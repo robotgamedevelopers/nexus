@@ -17,7 +17,8 @@ sync::EntryRef toRef(const store::Entry& e) {
     return std::make_shared<const sync::SessionEntry>(sync::SessionEntry{kind, e.text, e.closed, e.account_email_end,
         kind == EntryKind::Notice && e.detail_start <= e.text.size() ? e.detail_start : 0,
         kind == EntryKind::Notice && e.answer, kind == EntryKind::AI && e.continues,
-        (kind == EntryKind::AI || kind == EntryKind::Tool || kind == EntryKind::Bus) && e.peer});
+        (kind == EntryKind::AI || kind == EntryKind::Tool || kind == EntryKind::Bus) && e.peer,
+        kind == EntryKind::Notice && e.compaction});
 }
 
 sync::DriverState toState(const store::Driver& d) {
@@ -152,7 +153,8 @@ bool DurableStore::commit(sync::SessionId id, const std::vector<sync::SessionCha
                                     c.entry->kind == EntryKind::Notice && c.entry->answer,
                                     c.entry->kind == EntryKind::AI && c.entry->continues,
                                     (c.entry->kind == EntryKind::AI || c.entry->kind == EntryKind::Tool ||
-                                     c.entry->kind == EntryKind::Bus) && c.entry->peer};
+                                     c.entry->kind == EntryKind::Bus) && c.entry->peer,
+                                    c.entry->kind == EntryKind::Notice && c.entry->compaction};
         } else {
             sc.kind = store::Change::Kind::Enqueue;
             sc.prompt = c.prompt;

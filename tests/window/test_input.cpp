@@ -5387,6 +5387,134 @@ void hideModeClassificationIsPolicy() {
     }
 }
 
+// The compaction bubble (Glenn, 2026-12-01: "Can we have compacting as a green bubble?", "bold white text", "a new
+// color -- not used yet."; docs/compaction.md): while the AI's harness compacts its context, one bubble at the foot of
+// its transcript, green with bold white words, "Compacting…"; when it ends, the same bubble, where it stood, reads
+// "Compacted" (the compaction's entry). In hide mode as with it off; one bubble however many frames. Plant: the foot
+// bubble left out of the view, hideModeKeeps without its compaction exception, or the words not swapped, and this fails.
+void compactionBubble() {
+    const auto count = [](Harness& h, const std::string& text) {
+        int n = 0;
+        std::vector<PrLayoutNode> stack{h.window()};
+        while (!stack.empty()) {
+            const PrLayoutNode node = stack.back();
+            stack.pop_back();
+            if (prLayoutNodeKind(h.tree, node) == PrLayoutNodeKind_Text) {
+                const PrStringView t = prLayoutNodeText(h.tree, node);
+                n += t.data && std::string_view(t.data, t.size) == text;
+            }
+            for (PrLayoutNode c = prLayoutNodeFirstChild(h.tree, node); c != kPrLayoutNodeNone; c = prLayoutNodeNextSibling(h.tree, c))
+                stack.push_back(c);
+        }
+        return n;
+    };
+    for (const bool hide : {true, false}) {
+        Harness h;
+        hideModeTranscript(h.model, 0);
+        h.view.hideMode = hide;
+        bool compacting = false;
+        const std::size_t id = h.model.tab(0).id;
+        h.view.compacting = [&](std::size_t tab) { return compacting && tab == id; };
+        const auto frames = [&] { for (int i = 0; i < 3; ++i) h.frame(); };
+        frames();
+        CHECK(count(h, "Compacting…") == 0 && count(h, "Compacted") == 0);
+        compacting = true;
+        frames();
+        CHECK(count(h, "Compacting…") == 1 && count(h, "Compacted") == 0);
+        const auto running = h.findText(h.window(), "Compacting…");
+        const PrRect at = h.bounds(running);
+        // Bold white on the green: oklch(0.50 0.13 150), #137738, a hue nothing else in the window uses.
+        checkTextPaint(h, "Compacting…", 0xffffff, 0x137738);
+        CHECK(prTextFontStyle(prLayoutFontStyleRecord(h.tree, prLayoutStyleRecord(h.tree,
+            prLayoutNodeStyle(h.tree, prLayoutNodeParent(h.tree, running))).groups[PrLayoutGroup_Font]).font).weight >= 600);
+        CHECK(h.look.transcriptStyle.compaction.fill == 0x137738 && h.look.transcriptStyle.compaction.outline == 0x53be70);
+        // It ends: the server's entry, and the bubble reads "Compacted" in the same place.
+        Entry done{EntryKind::Notice, "Context compacted."};
+        done.compaction = true;
+        h.model.append(0, done);
+        compacting = false;
+        frames();
+        CHECK(count(h, "Compacting…") == 0 && count(h, "Compacted") == 1);
+        CHECK(!h.hasText(h.window(), "Context compacted."));
+        const PrRect after = h.bounds(h.findText(h.window(), "Compacted"));
+        CHECK(near(after.left, at.left) && near(after.top, at.top));
+        checkTextPaint(h, "Compacted", 0xffffff, 0x137738);
+        // The person and the AI go on: the compaction stays in the history, as one bubble.
+        h.model.append(0, Entry{EntryKind::Person, "go on"});
+        h.model.append(0, Entry{EntryKind::AI, "Going on."});
+        frames();
+        CHECK(count(h, "Compacted") == 1 && count(h, "Compacting…") == 0);
+        // Nexus's own /compact answer: the same green bubble.
+        Entry own{EntryKind::Notice, "Context compacted for the next turn."};
+        own.answer = true;
+        own.compaction = true;
+        h.model.append(0, Entry{EntryKind::Person, "/compact"});
+        h.model.append(0, own);
+        frames();
+        CHECK(count(h, "Compacted") == 2 && !h.hasText(h.window(), "Context compacted for the next turn."));
+        // A profile that hides every notice in hide mode (hide_mode kinds "notice") still shows a compaction: it is
+        // aimed at the person. The view hides an entry by hideModeKeeps alone (hiddenEntry).
+        TranscriptStyle notices;
+        notices.hideModeKinds = {EntryKind::Notice};
+        CHECK(hideModeKeeps(notices, own, true) && hideModeKeeps(notices, done, true));
+        CHECK(!hideModeKeeps(notices, Entry{EntryKind::Notice, "Context compacted."}, true));
+    }
+}
+
+// Compactions in a row with nothing shown between them are one bubble (as account switches are, switchRunIsOneBubble):
+// a second compaction that starts right after the first shows that one bubble as "Compacting…" again, and its end
+// "Compacted"; never two bubbles stacked. Plant: drop the compaction run in itemsOf, or draw the foot bubble beside a
+// compaction that is the last item, and two show.
+void compactionRunIsOneBubble() {
+    for (const bool hide : {true, false}) {
+        Harness h;
+        h.view.hideMode = hide;
+        bool compacting = false;
+        h.view.compacting = [&](std::size_t) { return compacting; };
+        const auto frames = [&] { for (int i = 0; i < 3; ++i) h.frame(); };
+        Entry done{EntryKind::Notice, "Context compacted."};
+        done.compaction = true;
+        h.model.append(0, Entry{EntryKind::Person, "hello"});
+        h.model.append(0, Entry{EntryKind::AI, "Working on it."});
+        compacting = true;
+        frames();
+        CHECK(h.hasText(h.window(), "Compacting…") && !h.hasText(h.window(), "Compacted"));
+        h.model.append(0, done);
+        compacting = false;
+        frames();
+        const PrRect first = h.bounds(h.findText(h.window(), "Compacted"));
+        compacting = true;      // the second, at once
+        frames();
+        CHECK(h.hasText(h.window(), "Compacting…") && !h.hasText(h.window(), "Compacted"));
+        CHECK(near(h.bounds(h.findText(h.window(), "Compacting…")).top, first.top));
+        h.model.append(0, done);
+        compacting = false;
+        frames();
+        CHECK(h.hasText(h.window(), "Compacted") && !h.hasText(h.window(), "Compacting…"));
+        CHECK(near(h.bounds(h.findText(h.window(), "Compacted")).top, first.top));
+        CHECK(h.hasText(h.window(), "Working on it."));
+    }
+}
+
+// transcript_style.compaction is read from the profile: its colours (oklch or #rrggbb) and its two lines of words; a
+// field left out keeps the default, and a malformed one is refused with the reason.
+void compactionStyleIsPolicy() {
+    TranscriptStyle style;
+    std::string why;
+    CHECK(readTranscriptStyleJson(R"({"compaction": {"fill": "#102030", "running": "Squeezing…"}})", style, why));
+    CHECK(style.compaction.fill == 0x102030 && style.compaction.outline == 0x53be70);
+    CHECK(style.compaction.running == "Squeezing…" && style.compaction.done == "Compacted");
+    CHECK(readTranscriptStyleJson(R"j({"compaction": {"outline": "oklch(0.72 0.15 150)"}})j", style, why));
+    CHECK(style.compaction.outline == 0x53be70);
+    CHECK(readTranscriptStyleJson(R"j({"compaction": {"ink": "oklch(1 0 0)"}})j", style, why) && style.compaction.ink == 0xffffff);
+    CHECK(readTranscriptStyleJson(R"({"compaction": {"ink": "#eeeeee"}})", style, why) && style.compaction.ink == 0xeeeeee);
+    for (const char* bad : {R"({"compaction": []})", R"({"compaction": {"fill": "green"}})",
+                            R"({"compaction": {"done": ""}})", R"({"compaction": {"running": "a\nb"}})",
+                            R"({"compaction": {"done": 1}})", R"({"compaction": {"colour": "#000000"}})"}) {
+        why.clear();
+        CHECK(!readTranscriptStyleJson(bad, style, why) && why.find("compaction") != std::string::npos);
+    }
+}
 // The cause of "/info didn't work" (Glenn, 2026-11-30: "while i was stuck in out of credits, /info didn't work"): the
 // server answers /info, /usage, /model, /effort, /goal and a setting's change as a notice, and hide mode, on by default,
 // hid every notice, so the answer never showed and the command looked dead. An answer to the person's own command is no
@@ -12472,6 +12600,9 @@ const InputCase kInputCases[] = {
     {"noModelUnderThePrompt", [] { noModelUnderThePrompt(); }},
     {"switchNoticeBubble", [] { switchNoticeBubble(); }},
     {"switchRunIsOneBubble", [] { switchRunIsOneBubble(); }},
+    {"compactionBubble", [] { compactionBubble(); }},
+    {"compactionRunIsOneBubble", [] { compactionRunIsOneBubble(); }},
+    {"compactionStyleIsPolicy", [] { compactionStyleIsPolicy(); }},
     {"noAttentionDotOnTabs", [] { noAttentionDotOnTabs(); }},
     {"driverErrorShowsItsDetailOneClickAway", [] { driverErrorShowsItsDetailOneClickAway(); }},
     {"namedBusBubbles", [] { namedBusBubbles(); }},

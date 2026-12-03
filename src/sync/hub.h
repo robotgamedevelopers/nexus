@@ -492,6 +492,9 @@ public:
     // shows for it, from the accounts registry: its email, else its label, else the name (creditsAccountText).
     // Returns true when the state changed.
     bool setCredits(SessionId id, Credits credits);
+    // Whether the harness of session `id` is compacting its AI's context now (Supervisor::compacting): in memory
+    // only, as the activity is; the window's "Compacting…" bubble. Returns true when the state changed.
+    bool setCompacting(SessionId id, bool compacting);
     // The text the "Out of credits" bubble names `account` by (Glenn, 2026-11-30: "Out of credits on <account email>"):
     // its email, else its label, else the name itself; empty for none.
     std::string creditsAccountText(const std::string& account) const;
@@ -908,6 +911,7 @@ private:
     std::vector<std::string> sentLines(const std::string& sender, const std::string& to, std::size_t most) const;
     std::map<SessionId, std::pair<std::uint64_t, unsigned>> restarts_; // each session's recoveries: UTC day, count
     std::map<SessionId, Credits> credits_;      // each session out of credits, and when they reset
+    std::set<SessionId> compacting_;            // each session whose harness is compacting its AI's context now
     AttentionDesk attention_;                       // the marks and what each window views, in memory only
     std::map<SessionId, std::uint64_t> turnStart_;  // when each running session's turn began (attentionClock_)
     std::function<std::uint64_t()> attentionClock_;

@@ -20,13 +20,15 @@ void put_entry(Writer& w, const Entry& e) {
     frame.u8(e.kind);
     frame.u8(e.closed ? 1 : 0);
     frame.str(e.text);
-    if (e.account_email_end != 0 || e.detail_start != 0 || e.answer) {
+    if (e.account_email_end != 0 || e.detail_start != 0 || e.answer || e.compaction) {
         // A notice's tail: where its highlighted email ends, then (when set) where its technical detail starts, then
-        // (when set) a byte 1 saying it answers the person's own command (docs/formats.md). A reader from before
-        // detail_start or answer takes what it knows and counts the rest as skipped.
+        // (when set) a byte 1 saying it answers the person's own command, then (when set) a byte 1 saying it is a
+        // compaction (docs/formats.md). A reader from before detail_start, answer or compaction takes what it knows
+        // and counts the rest as skipped.
         frame.u32(e.account_email_end);
-        if (e.detail_start != 0 || e.answer) frame.u32(e.detail_start);
-        if (e.answer) frame.u8(1);
+        if (e.detail_start != 0 || e.answer || e.compaction) frame.u32(e.detail_start);
+        if (e.answer || e.compaction) frame.u8(e.answer ? 1 : 0);
+        if (e.compaction) frame.u8(1);
     } else if (e.kind == 5 && (!e.bus_prompt.empty() || e.peer)) {
         // A bus message's tail: its original envelope, then (when set) a byte 1 saying it is peer talk.
         frame.str(e.bus_prompt);
@@ -56,6 +58,7 @@ bool get_entry(Reader& r, Entry& e, std::uint64_t* skipped) {
         e.account_email_end = in.u32();
         if (in.ok() && !in.done()) e.detail_start = in.u32();
         if (in.ok() && !in.done()) e.answer = in.u8() == 1;
+        if (in.ok() && !in.done()) e.compaction = in.u8() == 1;
     } else if (e.kind == 5 && in.ok() && !in.done()) {
         e.bus_prompt = in.str();
         if (in.ok() && !in.done()) e.peer = in.u8() == 1;

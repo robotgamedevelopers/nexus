@@ -966,6 +966,7 @@ async def codex_turn(rpc, turn, tid):
             continue
         if method == "thread/tokenUsage/updated" and params.get("turnId") == tid:
             codex_usage(turn, params.get("tokenUsage"))
+        codex_compaction(turn, method, params)
         if method == "item/completed" and params.get("turnId") == tid:
             item = params["item"]
             if item.get("type") == "agentMessage":
@@ -985,6 +986,26 @@ async def codex_turn(rpc, turn, tid):
             if completed["status"] != "completed":
                 raise Failure("Codex did not complete the turn.")
             return
+
+
+def codex_compaction(turn, method, params):
+    """Codex compacting the AI's own context (its thread, not a sub-agent's), as the server's one green bubble
+    (docs/compaction.md): a contextCompaction item's item/started begins it and its item/completed ends it, compacted.
+    The item and the two notifications are Codex's app server protocol's own (`codex app-server generate-ts`, 0.153.4:
+    ThreadItem {type: "contextCompaction", id}, ItemStartedNotification, ItemCompletedNotification); no recording of a
+    live compaction exists yet. A compaction that fails ends with the turn (its error), never with item/completed: the
+    server then clears the bubble and logs it. A completed one with no start seen is still one compaction."""
+    item = params.get("item")
+    if method not in ("item/started", "item/completed") or not isinstance(item, dict) or item.get("type") != "contextCompaction":
+        return
+    from .driver import emit
+    if method == "item/started":
+        if not getattr(turn, "compacting", False):
+            turn.compacting = True
+            emit("compaction", phase="start")
+    else:
+        turn.compacting = False
+        emit("compaction", phase="end", ok=True)
 
 
 def codex_gather(turn, agents, method, params):

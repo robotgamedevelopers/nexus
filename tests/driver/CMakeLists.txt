@@ -472,7 +472,7 @@ endforeach()
 add_dependencies(model_checks driver_protocol_test)
 
 foreach(group roundtrip encode_refusals property chunking refusals strings numbers forward secrets house limit steering
-              steering_driver)
+              steering_driver compaction)
     add_test(NAME driver_unit_${group} COMMAND driver_protocol_test ${group})
     set_tests_properties(driver_unit_${group} PROPERTIES LABELS unit TIMEOUT 60)
 endforeach()

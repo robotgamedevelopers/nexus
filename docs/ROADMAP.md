@@ -129,6 +129,8 @@ One robust way to put a new server and client in place, built on the takeover la
 | v1.0: a goal is the harness's own where it has one, the text every five minutes only where it has none, and the goal shown is one the AI has (Glenn, 2026-12-02: "This is also v1.0") | ❌ |
 | A long entry laid out by its pieces (paragraphs, a table's rows, a code block's lines) as the transcript is by its entries, so that a 32 KB entry coming into sight lays out only what shows, and the find bar's units made over frames (docs/frame-budget.md, "Long entries"); was 11 to 25 ms on amd-1 when one came into sight, now within the frame budget (window_frame_budget long_reply, big_table, find_in_a_long_transcript) | ✅ |
 | A Prax request: the frame after the window is shown from hidden spends 17 to 52 ms in Prax's render (the drawable acquired and the frame prepared, encoded and presented), growing with how long it was hidden; the owner's performance.jsonl of 2026-12-02 shows it on every show after an idle of more than 1.5 s, and the first show at 98 ms. The request: keep the swap chain and the GPU's state warm while hidden, or a way to prepare the first frame before the show (docs/frame-budget.md, the audit of 2026-12-02) (later) | ❌ |
+| A harness's compaction of the AI's context shows as one green bubble, "Compacting…" then "Compacted" in bold white, in hide mode too, never left standing after its turn, driver or server (Glenn, 2026-12-01: "Can we have compacting as a green bubble?"); Claude and Codex report it | ✅ |
+| The compaction bubble for Muse, Grok and Antigravity, once one recording of each harness compacting establishes its wire form (docs/compaction.md, "Per harness") | ❌ |
 | complete | 56% |
 
 [Source data](roadmap.sexp)

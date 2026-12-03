@@ -24,8 +24,8 @@ NoLimitStopTells == FALSE
 \* WSupResumeAsPerson.cfg).
 YesShowsSystemPrompt == TRUE
 
-\* For an instance that takes no reports of child agents, the harness's own work or limits (`AgentReports <- NoReports`,
-\* `LimitReports <- NoReports`): every instance but MCSupervisorReports.cfg, whose state spaces stay as they were.
+\* For an instance that takes no reports of child agents, the harness's own work, limits or compactions
+\* (`AgentReports <- NoReports`, `LimitReports <- NoReports`, `CompactionReports <- NoReports`): every instance but MCSupervisorReports.cfg, whose state spaces stay as they were.
 NoReports == FALSE
 
 \* For an instance that takes one limit report in a behaviour (`MaxLimitReports <- OneLimit`).

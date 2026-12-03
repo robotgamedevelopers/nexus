@@ -119,6 +119,10 @@ table EntryChange
     // Peer talk (docs/peer-talk.md): another AI's message that opens a turn, and the AI's text and tool lines in that
     // turn before the person wrote into it. Absent, as an older server leaves it: shown as any entry, which claims least.
     peer bool
+    // A notice that says the AI's context was compacted (by its harness, or by the person's /compact): the window draws
+    // it as the green compaction bubble, in hide mode too (docs/compaction.md). Absent, as an older server leaves it: an
+    // ordinary notice; an older window skips it and draws the notice as it always did.
+    compaction bool
 }
 
 // One session of a sessions diff. Unchanged (`changed` false): the state diffed from holds it as it is, and nothing
@@ -160,6 +164,11 @@ table SessionChange
     // AI's name"), which its tab shows; projected for windows only, never stored. Absent, as an older server leaves it
     // and when the AI gave none: the tab shows its harness's product, "Claude", "ChatGPT", "Gemini", "Grok" or "Muse".
     primary_name     *string
+    // Its AI's harness is compacting the AI's context now (server/supervisor.h compacting, models/Compaction.tla): the
+    // window shows one "Compacting…" bubble at the transcript's foot while it is, and none once it is not; its end
+    // stores one entry marked `compaction`. In memory only on the server, like the activity. Absent, as an older server
+    // leaves it: not compacting; an older window skips it.
+    compacting       bool
 }
 
 // An open secret request as every window that can take one receives it (sync/secrets.h): its id, its account, the file
@@ -331,6 +340,7 @@ table StoreEntry
     detail_start uint32
     answer bool
     peer bool
+    compaction bool
 }
 
 // A session's driver as the server keeps it across restarts: the next turn number, the turn open (0: none), the last

@@ -347,8 +347,18 @@ struct LedgerQuery {
     bool operator==(const LedgerQuery&) const = default;
 };
 
+// The harness compacts the AI's context (docs/driver-protocol.md, "Compaction"; docs/compaction.md): `start` when it
+// begins, `end` when it is over, `ok` false when it failed or was cut off (then it is logged, never shown). Written
+// with or without a turn open (Claude Code compacts an idle conversation too); it names no turn. A phase this version
+// does not know reads as Unknown, so a later driver's phase is skipped, never refused.
+struct Compaction {
+    bool start = true;      // false: the end
+    bool ok = true;         // the end: the context was compacted
+    bool operator==(const Compaction&) const = default;
+};
+
 using DriverMessage = std::variant<Hello, Credential, Session, Text, TextEnd, Tool, ChildAgents, Quota, Done, Error, AskSecret,
-    Queue, Settled, BusSend, BusQuery, House, LedgerQuery, Wake, Busy, GoalReport, Unknown>;
+    Queue, Settled, BusSend, BusQuery, House, LedgerQuery, Wake, Busy, GoalReport, Compaction, Unknown>;
 
 // ---- Encoding and decoding ----
 

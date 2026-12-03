@@ -160,6 +160,7 @@ std::string writeTables(const SessionsChange& change) {
         x->out_of_credits = s.credits.out;
         x->credits_reset_at = s.credits.out ? s.credits.resetAt : 0;
         if (s.credits.out) putText(b.main, x->credits_account, s.credits.account, scratch);
+        x->compacting = s.compacting;
         if (s.attention.level != AttentionLevel::None) {
             x->attention.level = static_cast<wire::Attention>(s.attention.level);
             x->attention.reason = static_cast<wire::AttentionReason>(s.attention.reason);
@@ -185,6 +186,7 @@ std::string writeTables(const SessionsChange& change) {
             y->answer = e.answer;
             y->continues = e.continues;
             y->peer = e.peer;
+            y->compaction = e.compaction;
             putText(b.main, y->tail, e.tail, scratch);
         }
         x->queue_changed = s.queueChanged;
@@ -311,6 +313,7 @@ SessionsChange readTables(const std::string& diff, int* unknown) {
             s.activeAgents = x.active_agents;
             s.credits = Credits{x.out_of_credits, x.out_of_credits ? x.credits_reset_at : 0,
                                 x.out_of_credits ? textOf(x.credits_account) : std::string()};
+            s.compacting = x.compacting;
             // A level or reason this build does not know reads None (schema's rule): no mark, or a mark of no reason.
             if (x.attention.level == wire::Attention::NeedsYou) {      // an Unread from an older server is no mark
                 s.attention.level = AttentionLevel::NeedsYou;
@@ -336,7 +339,7 @@ SessionsChange readTables(const std::string& diff, int* unknown) {
             s.entries.reserve(static_cast<std::size_t>(x.entries.size()));
             for (const wire::EntryChange& y : x.entries) {
                 s.entries.push_back(EntryChange{kindIn(y.kind), y.closed, y.offset, textOf(y.tail), y.account_email_end,
-                                                y.detail_start, y.answer, y.continues, y.peer});
+                                                y.detail_start, y.answer, y.continues, y.peer, y.compaction});
             }
             s.queueChanged = x.queue_changed;
             s.queueSkip = x.queue_skip;

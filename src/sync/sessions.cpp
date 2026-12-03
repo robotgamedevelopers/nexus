@@ -46,7 +46,7 @@ codec::EntryChange entryChange(const SessionEntry& e, const EntryRef* had) {
         offset = (*had)->text.size();
     }
     return codec::EntryChange{e.kind, e.closed, offset, e.text.substr(offset), e.accountEmailEnd, e.detailStart,
-        e.answer, e.continues, e.peer};
+        e.answer, e.continues, e.peer, e.compaction};
 }
 
 // One changed session: what it is, its activity, its first index, the index k of the first entry `a` does not hold as
@@ -62,6 +62,7 @@ codec::SessionChange sessionChange(const SessionView& b, const SessionView* a, b
     c.busSenders = b.busSenders;
     c.attention = b.attention;
     c.credits = b.credits;
+    c.compacting = b.compacting;
     c.first = b.first;
     std::uint64_t k = b.first;
     while (k < b.total()) {
@@ -98,6 +99,7 @@ SessionRef applySession(codec::SessionChange&& c, const SessionView* a) {
     t->busSenders = std::move(c.busSenders);
     t->attention = std::move(c.attention);
     t->credits = c.credits;
+    t->compacting = c.compacting;
     t->first = c.first;
     const std::uint64_t k = c.keepFrom;
     const std::uint64_t count = c.entries.size();
@@ -133,7 +135,7 @@ SessionRef applySession(codec::SessionChange&& c, const SessionView* a) {
             text = (*had)->text + text;
         }
         t->entries.push_back(std::make_shared<const SessionEntry>(SessionEntry{e.kind, std::move(text), e.closed, e.accountEmailEnd, e.detailStart,
-            e.answer, e.continues, e.peer}));
+            e.answer, e.continues, e.peer, e.compaction}));
         ++i;
     }
     if (!c.queueChanged) {
@@ -233,7 +235,7 @@ void Sessions::setOffers(std::vector<SignInOffer> offers) {
 bool SessionView::operator==(const SessionView& x) const {
     if (id != x.id || !(info == x.info) || activity != x.activity || activeAgents != x.activeAgents || first != x.first ||
             entries.size() != x.entries.size() || queue != x.queue || busSenders != x.busSenders ||
-            !(attention == x.attention) || !(credits == x.credits)) {
+            !(attention == x.attention) || !(credits == x.credits) || compacting != x.compacting) {
         return false;
     }
     for (std::size_t i = 0; i < entries.size(); ++i) {

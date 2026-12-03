@@ -64,6 +64,8 @@ std::string kindOf(const DriverMessage& message) {
             return "busy";
         } else if constexpr (std::is_same_v<M, GoalReport>) {
             return "goal";
+        } else if constexpr (std::is_same_v<M, Compaction>) {
+            return "compaction";
         } else {
             return m.kind;
         }
@@ -154,6 +156,7 @@ EntryKind entryKind(Effect::What what) {
         case Effect::What::Error:
         case Effect::What::Stopped:
         case Effect::What::Cut:
+        case Effect::What::Compacted:
         case Effect::What::Notice: return EntryKind::Notice;
     }
     return EntryKind::Notice;
@@ -955,6 +958,24 @@ void Supervisor::receive(const DriverMessage& message, Millis now) {
         harnessBusy_ = busy->busy;
     } else if (const auto* goal = std::get_if<GoalReport>(&message)) {
         out_.goals.push_back(*goal);    // the hub's alone (Hub::goalReported): nothing of the turn changes
+    } else if (const auto* c = std::get_if<Compaction>(&message)) {
+        // The harness compacts the AI's context (docs/compaction.md; models/Compaction.tla): its start shows the
+        // "Compacting…" bubble (compacting(), in memory); its end, ok, stores one compaction entry, which the window
+        // draws in that bubble's place as "Compacted"; a failed end is logged and shows nothing (a failure is never a
+        // transcript item). A second start while one is open is the same compaction (AtMostOne); an end with none open
+        // is still one compaction, stored once. The AI's text gathered before it goes in first, so the entry stands
+        // below what the AI said before the compaction.
+        if (c->start) {
+            compacting_ = true;
+        } else {
+            compacting_ = false;
+            if (c->ok) {
+                flush();
+                effect(Effect::What::Compacted, "Context compacted.", open);
+            } else {
+                out_.notes.push_back(config_.name + "'s harness reported a compaction that failed; nothing is shown");
+            }
+        }
     } else if (const auto* w = std::get_if<Wake>(&message)) {
         // The driver's harness has work for the AI with no turn open (its sub-agents finished): the next turn is
         // opened for it, ahead of anything waiting. One that crosses a send on the way (a turn open, or the driver not
@@ -1256,6 +1277,7 @@ Output Supervisor::exited(const std::string& how, Millis now) {
     childAgents_ = 0;
     childLabels_.clear();
     harnessBusy_ = false;
+    compactionCleared("its driver ended");
     if (phase_ == Phase::None) {
         return finish();
     }
@@ -1369,6 +1391,15 @@ Output Supervisor::shutdown(Millis now) {
     return finish();
 }
 
+// A compaction left open when its turn or its driver ends: the harness will never say its end, so the bubble goes,
+// nothing is stored, and the server log says why (models/Compaction.tla NeverStuck: a start is followed by its end or
+// by the end of what it ran in).
+void Supervisor::compactionCleared(const char* why) {
+    if (!std::exchange(compacting_, false)) return;
+    out_.notes.push_back(config_.name + "'s harness started a compaction and never said it ended before " + why +
+        "; nothing is shown");
+}
+
 void Supervisor::effect(Effect::What what, std::string text, std::uint64_t turn) {
     out_.effects.push_back(Effect{what, std::move(text), turn});
     // The AI's text and its tool lines in a peer turn are peer talk; a notice, an error, a stop or a cut never is: what
@@ -1440,6 +1471,7 @@ void Supervisor::end(const std::string& why, Millis now, const std::string& code
 // End the driver with no turn open: its input closed; TERM and KILL follow on deadlines.
 void Supervisor::endQuietly(Millis now) {
     limitRefusal_.clear();
+    compactionCleared("its driver is being ended");
     phase_ = Phase::Ending;
     stage_ = Stage::Closed;
     command(Command::Kind::CloseInput);
@@ -1454,6 +1486,7 @@ void Supervisor::close(Millis now) {
         owe(phase_ == Phase::Working, now);
     }
     giveBack();
+    compactionCleared("its turn ended");
     state_.openTurn = 0;
     openPrompt_.clear();
     clearContinuation();

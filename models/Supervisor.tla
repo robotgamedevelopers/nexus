@@ -32,7 +32,8 @@
 (* (what became of each prompt), fx (the entries the last step appended to *)
 (* the tab, each [k, t, p]: "P" the person's prompt p, "F" the AI's    *)
 (* text of turn t, "T" a tool line, "E" an error notice of the turn, "K"   *)
-(* the turn stopped, "X" the turn cut short, "N" any other notice) and     *)
+(* the turn stopped, "X" the turn cut short, "C" a compaction that ended  *)
+(* ok (Compaction.tla), "N" any other notice) and                          *)
 (* resumed (the --resume the last start was given, "" for none), stops    *)
 (* (the turn of every stop written to a driver, in order) and asked (the  *)
 (* step was the person's stop).                                            *)
@@ -188,7 +189,7 @@ Default == [m |-> "", e |-> ""]
 Phases == {"none", "starting", "idle", "working", "stopping", "ending"}
 Stages == {"none", "closed", "termed", "killed"}   \* while ending: input closed, then TERM sent, then KILL sent
 Fates == {"unsent", "queued", "waiting", "open", "answered", "cut"}
-Kinds == {"P", "F", "T", "E", "K", "X", "N"}
+Kinds == {"P", "F", "T", "E", "K", "X", "C", "N"}
 TurnKinds == {"F", "T", "E", "K", "X"}
 Billings == {"subscription", "api-key", "none"}
 Outcomes == {"ok", "stopped", "error"}
@@ -208,9 +209,11 @@ ServerPrompts == Resumes \cup LimitStops \cup Recovers
 
 \* Whether an instance takes the driver's reports of child agents and its harness's own work (AgentReports), and of
 \* usage and model limits (LimitReports, at most MaxLimitReports of them): TRUE here, and the trace's; the instances
-\* that spend their states on something else replace them with MCSupervisor's NoReports.
+\* that spend their states on something else replace them with MCSupervisor's NoReports. The same for its harness's
+\* compactions (CompactionReports): their own rules are Compaction.tla's; here only the entry an ok end appends.
 AgentReports == TRUE
 LimitReports == TRUE
+CompactionReports == TRUE
 MaxLimitReports == 1000
 
 Init ==
@@ -453,6 +456,9 @@ ReceiveWith(x, m, Txt(_, _)) ==
       [] m.kind = "agents"     -> [x EXCEPT !.agents = (m.v = "1")]
       [] m.kind = "busy"       -> [x EXCEPT !.busy = (m.v = "1")]
       [] m.kind = "limit"      -> Limited(x, m)
+      \* A compaction (Compaction.tla): an ok end appends its one entry after the text gathered so far, for whatever
+      \* turn is open (none between turns); a start and a failed end append nothing.
+      [] m.kind = "compaction" -> IF m.v = "ok" THEN Fx(Flush(x), E("C", x.open, 0)) ELSE x
       [] m.kind = "text"       -> Txt(x, m)
       [] m.t # x.open          -> End(x)
       [] m.kind = "text-end"   -> Flush(x)
@@ -480,6 +486,7 @@ Messages(x) ==
     \* A rate limit differs from another error only where a recovery can be owed.
     {[kind |-> "error", t |-> t, v |-> "rate-limit"] : t \in IF MaxRecoveries > 0 THEN Turns(x) ELSE {}} \cup
     (IF AgentReports THEN {[kind |-> k, t |-> 0, v |-> b] : k \in {"agents", "busy"}, b \in {"0", "1"}} ELSE {}) \cup
+    (IF CompactionReports THEN {[kind |-> "compaction", t |-> 0, v |-> v] : v \in {"start", "ok", "failed"}} ELSE {}) \cup
     (IF LimitReports /\ x.lc < MaxLimitReports
      THEN {[kind |-> "limit", t |-> t, v |-> c] : t \in Turns(x) \cup {0}, c \in {"usage", "model"}} ELSE {})
 

@@ -72,7 +72,9 @@ constexpr std::uint32_t kOldestServer = kActsFormat;
 // skips it and labels the tab with its harness's product, or "Chat" before that.
 // EntryChange.peer (peer talk, shown as nothing in hide mode) reads through: an older window skips it and shows the entry
 // as it always did.
-constexpr std::uint64_t kSchemaBuild = 0x4e9d045edcc1779dull;
+// EntryChange.compaction and SessionChange.compacting (the compaction bubble, docs/compaction.md) read through: an older
+// window skips both, draws a compaction's entry as the notice it is, and shows no "Compacting…" while it runs.
+constexpr std::uint64_t kSchemaBuild = 0x8390d602c2756850ull;
 
 // What each end says first on a link (schema/Nexus.schema table Hello): the format it speaks (proto), the oldest of
 // the other end it works with (minPeer), and schema's build version of the tables it speaks (schema; 0: an end from

@@ -253,8 +253,9 @@ inline constexpr std::size_t kFindUnitBytes = 48 * 1024;
 // transcript_style.hide_mode: stock, tool lines and bus messages); everything aimed at the person stays (Glenn,
 // 2026-11-30: "OK so hide mode does not apply to informational responses", "It's meant to hide AI to AI talk and
 // chatter", "and AI command line stuffs"). Off, every entry stays. Pure.
+// A compaction of the AI's context stays in hide mode too: it is aimed at the person (docs/compaction.md).
 inline bool hideModeKeeps(const TranscriptStyle& style, const Entry& e, bool hide) {
-    return !hide || !style.hideModeHides(e.kind, e.text, e.answer);
+    return !hide || e.compaction || !style.hideModeHides(e.kind, e.text, e.answer);
 }
 
 // Where a transcript's view stood when hide mode changed, to stand there again in the other mode: the entry of the item
@@ -648,6 +649,9 @@ struct View {
     // (CreditsShown); nullopt when it is not. The tab shows one "Out of credits" bubble while it is (credits_bubble.h).
     // Unset: never.
     std::function<std::optional<CreditsShown>(std::size_t id)> outOfCredits;
+    // With a server: whether the harness of a tab's AI (by Tab::id) is compacting its context now. The tab shows one
+    // "Compacting…" bubble while it is, in the place the "Compacted" one then stands (docs/compaction.md). Unset: never.
+    std::function<bool(std::size_t id)> compacting;
     // The goal a tab (by Tab::id) shows: the server's, or one the person just set with `/goal <text>`, from the press
     // until the server takes it or refuses it (FrameHost::pressedGoals_; Glenn, 2026-12-02: "everything driven by the
     // user from input, must have immediate change").

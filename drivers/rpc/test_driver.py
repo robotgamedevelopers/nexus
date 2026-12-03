@@ -597,6 +597,24 @@ class Protocol(unittest.TestCase):
             events = self.reply(p, 2)
             self.assertEqual([e for e in events if e["kind"] == "child-agents"], [])
 
+    def test_codex_reports_its_compaction(self):
+        # Codex compacting the AI's context mid-turn (docs/compaction.md): a contextCompaction item's item/started and
+        # item/completed on the AI's own thread, as Codex's app server protocol types say (generate-ts, 0.153.4), are
+        # one start and one end, before the turn's done; a sub-agent's thread compacting shows nothing.
+        def item(method, thread="provider-session"):
+            return {"method": method, "params": {"threadId": thread, "turnId": "t", "item": {
+                "type": "contextCompaction", "id": "c1"}}}
+        script = [item("item/started"), item("item/started"), item("item/completed"),
+                  item("item/started", thread="other"), item("item/completed", thread="other")]
+        with self.driver("codex") as (p, home):
+            (home / "codex-events.json").write_text(json.dumps(script))
+            events = self.reply(p, 1)
+            said = [(e["phase"], e.get("ok")) for e in events if e["kind"] == "compaction"]
+            self.assertEqual(said, [("start", None), ("end", True)], events)
+            kinds = [e["kind"] for e in events]
+            self.assertLess(kinds.index("compaction"), kinds.index("done"))
+            self.assertEqual(events[-1]["outcome"], "ok", events)
+
     def test_codex_reports_zero_when_a_turn_with_agents_fails(self):
         # The turn fails with an agent still counted: the driver reaps the app server and reports zero all the same,
         # where it once left the count standing until the driver exited.

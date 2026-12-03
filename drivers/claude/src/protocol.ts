@@ -133,6 +133,9 @@ export type DriverMessage =
     // What Claude said of its own goal (docs/goals.md, "Per harness"): set, cleared (or met), or refused with its words.
     | { kind: 'goal'; state: 'set' | 'cleared' | 'refused'; text?: string; cause?: string }
     | { kind: 'wake'; prompt: string }
+    // Claude Code compacts the AI's context: start, then end (ok false: it failed). An older server skips it.
+    | { kind: 'compaction'; phase: 'start' }
+    | { kind: 'compaction'; phase: 'end'; ok: boolean }
     | { kind: 'text-end'; turn: number }
     | { kind: 'tool'; turn: number; name: string; summary: string }
     | { kind: 'queue'; turn: number; steer: number[]; follow_up: number[] }

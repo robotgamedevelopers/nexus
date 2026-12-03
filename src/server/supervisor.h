@@ -192,8 +192,10 @@ struct Command {
 // An entry to append to the session: the person's prompt; the AI's text; a line for a tool the AI used; an
 // error the driver reported for the turn; the turn stopped; the turn cut short; any other notice. `turn` is the turn it
 // belongs to (0 for none).
+// Compacted: the harness compacted the AI's context (driver::Compaction, its end with ok), a Notice entry the server
+// marks as a compaction (sync::SessionEntry::compaction), which the window draws as the green bubble.
 struct Effect {
-    enum class What { Prompt, Reply, Tool, Error, Stopped, Cut, Notice };
+    enum class What { Prompt, Reply, Tool, Error, Stopped, Cut, Notice, Compacted };
     What what = What::Notice;
     std::string text;
     std::uint64_t turn = 0;
@@ -244,6 +246,9 @@ struct Output {
     // written: the hub marks each Nexus AI's message in it delivered (Hub::busWritten; models/BusMail.tla Open).
     std::vector<std::string> busWritten{};
     bool staleRetired = false;  // the step ended a driver adopted from an older build (retireStale): log it
+    // What the step says in the server log alone, never in the transcript: a compaction that failed, or one left open
+    // when its turn or its driver ended (models/Compaction.tla).
+    std::vector<std::string> notes{};
     bool operator==(const Output&) const = default;
 };
 
@@ -497,6 +502,10 @@ public:
     // What each child agent is working on, as its harness labelled it (ChildAgents::labels): at most childAgents_ of
     // them, in memory only (a server swap keeps the count, and the labels come back with the driver's next count).
     const std::vector<std::string>& childLabels() const { return childLabels_; }
+    // The harness is compacting the AI's context now (driver::Compaction start, and no end yet): the window's
+    // "Compacting…" bubble. Cleared by the end, by the end of the turn open then or after, and by the driver's end;
+    // in memory only, so a server that starts again shows none (models/Compaction.tla NeverStuck).
+    bool compacting() const { return compacting_; }
     // Whether this session holds work a handover must wait for (Drivers::busy; Handover.tla Work): an open turn, a
     // driver starting, a background task its driver reports (a sub-agent, a background shell, a monitor), or a turn
     // its harness runs of its own (server/driver_jobs.h holdsWork; models/DriverEnd.tla QuietMeansNoJobs).
@@ -660,7 +669,7 @@ private:
     Output finish();
     std::string brokeProtocol(const std::string& what) const;
 
-    // Every field below but config_, out_ and the stale* marks is in Snapshot: one added here goes there too, and into
+    // Every field below but config_, out_, the stale* marks and compacting_ is in Snapshot: one added here goes there too, and into
     // snapshot(), adopt() and the swap record (server/swap_record.cpp), or a swap loses it. The stale* marks are not
     // carried: every swap sets them again for the driver alive (adoptedFromSwap), whatever the image before held.
     Config config_;
@@ -720,6 +729,11 @@ private:
     bool staleBuild_ = false;           // the driver alive runs the build before a swap (adoptedFromSwap)
     bool staleReportsWork_ = true;      // its harness reports all its live work (adoptedFromSwap; Supervisor.tla Init)
     bool staleHeld_ = false;            // its AI says retire_at_idle false (adoptedFromSwap, setRetireAtIdle)
+    // A compaction under way (compacting()). Not carried by a swap either: the build after it shows no "Compacting…"
+    // until the adopted driver's end, which still stores the one "Compacted"; so a swap can only hide the bubble for
+    // the rest of a compaction, never leave it standing.
+    bool compacting_ = false;
+    void compactionCleared(const char* why);
     bool driverSteers_ = false;         // the alive driver's hello named steer, follow-up, settled
     bool driverFollowsUp_ = false;
     bool driverSettles_ = false;
