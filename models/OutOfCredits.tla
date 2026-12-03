@@ -251,6 +251,14 @@ ServerTurnWith(mode) ==
 \* What was kept goes: the turn the person did not ask for, once nothing holds.
 DeliverWith(mode) == ServerTurnWith(mode) /\ due /\ ~due'
 
+\* What was kept goes while a turn the person opened runs, once nothing holds: a bus message the inbox tries again is
+\* taken into that turn (steered, or waiting as the next prompt). A kept wake is gone by then: the turn took it.
+Queue ==
+    /\ open /\ ~pending /\ ~held /\ ~waits /\ due /\ due' = FALSE
+    /\ UNCHANGED <<credits, held, open, errored, bubbles, said, sent, reset, given, account, outOn, blockedOn, waits>>
+    /\ UNCHANGED hubVars
+    /\ UNCHANGED modelVars
+
 \* Something the person did not ask for comes while held or while a stated wait is ahead, and is kept to go after it:
 \* a wake the supervisor keeps, or a bus message Drivers refuses, which stays in its inbox and is tried again. Nothing
 \* opens and nothing shows.
@@ -465,8 +473,8 @@ Restart ==
     /\ UNCHANGED modelVars
 
 NextWith(mode) ==
-    Prompt \/ ServerTurnWith(mode) \/ Arrive \/ TimeWith(mode) \/ AnsweredWith(mode) \/ Error \/ Throttle \/ Stop \/
-    LimitWith(mode) \/ SwitchWith(mode) \/ Usage \/ (\E a \in Accounts : ResultWith(a, mode)) \/ Restart \/
+    Prompt \/ ServerTurnWith(mode) \/ Arrive \/ (mode # "stuck" /\ Queue) \/ TimeWith(mode) \/ AnsweredWith(mode) \/
+    Error \/ Throttle \/ Stop \/ LimitWith(mode) \/ SwitchWith(mode) \/ Usage \/ (\E a \in Accounts : ResultWith(a, mode)) \/ Restart \/
     ModelLimitWith(mode) \/ AutoSwitch \/ SwitchModelWith(mode) \/ StopHeld
 
 Spec == Init /\ [][NextWith("fixed")]_vars
@@ -482,7 +490,7 @@ WaitLiveSpec ==
     /\ WF_vars(TimeWith("fixed") /\ waits /\ ~waits')
     /\ WF_vars(TimeWith("fixed") /\ held /\ ~held')
     /\ WF_vars(NextWith("fixed") /\ open /\ ~open')
-    /\ SF_vars(DeliverWith("fixed"))
+    /\ SF_vars(DeliverWith("fixed") \/ Queue)
 
 \* ---- Properties ----
 
