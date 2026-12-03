@@ -169,7 +169,8 @@ def handle(event, state, config):
             text = text.replace("{harness}", harness).replace("{cause}", _text(state.get("cause", "")))
             return text[:1].upper() + text[1:]
         if kind == "goal_stopped":
-            return config.get("goal_stopped_text", "Goal stopped.")
+            # Silent by default: the gold goal bar going away is the signal (Glenn, 2026-12-02: "superfluous noise").
+            return config.get("goal_stopped_text", "")
         if kind == "goal_status":
             return (config.get("goal_status_heading", "**Active goal** · every five minutes") + "\n\n" + _text(state["goal"])) if state.get("goal") else config.get("goal_empty_text", "No active goal. Use `/goal <text>` to send now and repeat every five minutes.")
         fail("Unknown notice kind: " + kind)

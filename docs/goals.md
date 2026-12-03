@@ -60,7 +60,7 @@ or goes, and it takes no pointer. It is at most a third of the output area wide 
 and a third of it high (past that its last line ends with "…"; `/goal` still answers the whole text). It shows in hide
 mode, in every tab whose session has a goal and only there, under popups and the help sheet. Its look is the client
 policy's `transcript_style.goal_*` ([UI configuration](ui-configuration.md)). It stays until the server confirms
-cancellation; losing the connection cannot falsely claim that a goal was stopped.
+cancellation; losing the connection cannot falsely claim that a goal was stopped. A stopped or cleared goal writes no notice to the transcript (the goal bar going away is the signal; the policy owns it, and `goal_stopped_text` is empty by default).
 The help command documents goal commands, cancellation, and the current command and keyboard bindings.
 
 The goal text, deadline and resulting turn changes commit together before driver effects. Timed delivery bypasses
