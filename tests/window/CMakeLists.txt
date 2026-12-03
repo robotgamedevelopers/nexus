@@ -201,7 +201,7 @@ if(NEXUS_WINDOW_LOGIC)
 endif()
 
 # The overlay's toggle (src/overlay_toggle.h), the Linux window's hotkey: its socket, for real, in a directory of its own
-# under /tmp. No Prax and no window, so it runs wherever nexus-server does, and so in every Linux job.
+# under nexus::socketTempRoot (/tmp, or a CI runner's own short TMPDIR). No Prax and no window, so it runs wherever nexus-server does, and so in every Linux job.
 if(NEXUS_SERVER_PARTS)
     find_package(Threads REQUIRED)
     add_executable(nexus_overlay_toggle_test overlay_toggle_test.cpp ${PROJECT_SOURCE_DIR}/src/overlay_toggle.cpp)

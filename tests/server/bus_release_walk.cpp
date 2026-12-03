@@ -138,7 +138,9 @@ struct State {
 
 int run(int seed, const fs::path& outPath, const std::string& faulty, const fs::path& self) {
     const Case c = caseOf(seed);
-    char pattern[] = "/tmp/nexus-bus-release-XXXXXX";
+    const char* tmpRoot = std::getenv("TMPDIR"); // a runner's own short job temp; /tmp is unwritable in its sandbox
+    std::string patternText = std::string(tmpRoot != nullptr && tmpRoot[0] == '/' ? tmpRoot : "/tmp") + "/nexus-bus-release-XXXXXX";
+    char* pattern = patternText.data();
     require(::mkdtemp(pattern) != nullptr, "could not make the walk's home");
     const fs::path home = pattern;
     struct Cleanup {

@@ -10,6 +10,8 @@
 //        setup_functional macwindow <program> <dir>
 //        setup_functional mock <program> <dir>
 
+#include "socket_temp.h"
+
 #include <cerrno>
 #include <cstdio>
 #include <cstdlib>
@@ -1043,10 +1045,12 @@ int macWindow(const std::string& program, const std::string& root) {
 int main(int argc, char** argv) {
     const std::string which = argc > 1 ? argv[1] : "";
     // The server's socket lives in the test's directory, and a build tree's path can be longer than a Unix socket's
-    // address holds, so the test works in a short directory of its own under /tmp, named after the one it was given.
-    std::string pattern = "/tmp/nexus-" + (argc > 1 ? which : std::string("setup")) + "-XXXXXX";
+    // address holds, so the test works in a short directory of its own (nexus::socketTempRoot: /tmp, or a CI runner's
+    // own short TMPDIR), named after the one it was given.
+    const std::string under = nexus::socketTempRoot();
+    std::string pattern = under + "/nexus-" + (argc > 1 ? which : std::string("setup")) + "-XXXXXX";
     if (::mkdtemp(pattern.data()) == nullptr) {
-        std::fprintf(stderr, "setup_functional: cannot make a directory under /tmp: %s\n", std::strerror(errno));
+        std::fprintf(stderr, "setup_functional: cannot make a directory under %s: %s\n", under.c_str(), std::strerror(errno));
         return 1;
     }
     if (which == "first" && argc == 4) return first(argv[2], pattern);

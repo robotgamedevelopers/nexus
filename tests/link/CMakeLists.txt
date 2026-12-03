@@ -33,12 +33,13 @@ target_include_directories(link_e2e PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../sync 
 target_compile_options(link_e2e PRIVATE ${warnings})
 add_dependencies(link_e2e nexus-server nexus_fake_driver nexus_fake_claude nexus-server-leaky nexus-server-seams)
 
-# Each test's server lives in a directory of its own under /tmp (a Unix socket's path must be short), named by a hash
+# Each test's server lives in a directory of its own under NEXUS_SOCKET_TEMP (/tmp, or a CI runner's own TMPDIR:
+# cmake/socket_temp.cmake; a Unix socket's path must be short), named by a hash
 # of this build tree, so that two builds on one machine (two CI runners) never share one. The cleanup fixture stops
 # every one of them after the tests, whatever became of them; each test also stops what an earlier run left first.
 string(MD5 build_hash "${CMAKE_BINARY_DIR}")
 string(SUBSTRING "${build_hash}" 0 10 build_hash)
-set(e2e_dir "/tmp/nexus-e2e-${build_hash}")
+set(e2e_dir "${NEXUS_SOCKET_TEMP}/nexus-e2e-${build_hash}")
 # The one program under its compatibility name, nexus-server (a link to it the build makes: CMakeLists.txt), which
 # runs it in server mode.
 set(server ${NEXUS_SERVER_PROGRAM})
@@ -157,12 +158,12 @@ add_test(NAME link_e2e_stop_servers COMMAND link_e2e ${server} stop ${e2e_dirs})
 set_tests_properties(link_e2e_stop_servers PROPERTIES LABELS functional TIMEOUT 60
     FIXTURES_CLEANUP link_e2e_servers)
 
-# nexus-server's own home with no --dir (src/server/home.h): HOME is a directory of the test's own under /tmp, named for
-# this build tree like the servers above.
+# nexus-server's own home with no --dir (src/server/home.h): HOME is a directory of the test's own under NEXUS_SOCKET_TEMP,
+# named for this build tree like the servers above.
 add_executable(server_home server_home.cpp)
 target_compile_options(server_home PRIVATE ${warnings})
 add_dependencies(server_home nexus-server)
-add_test(NAME server_home_functional COMMAND server_home ${server} /tmp/nexus-home-${build_hash})
+add_test(NAME server_home_functional COMMAND server_home ${server} ${NEXUS_SOCKET_TEMP}/nexus-home-${build_hash})
 set_tests_properties(server_home_functional PROPERTIES LABELS functional TIMEOUT 60)
 
 # The time at the start of every line of server.log (src/server/log_stamp.h), the server's own and a driver's, in the
@@ -170,7 +171,7 @@ set_tests_properties(server_home_functional PROPERTIES LABELS functional TIMEOUT
 add_executable(server_log server_log.cpp)
 target_compile_options(server_log PRIVATE ${warnings})
 add_dependencies(server_log nexus-server)
-add_test(NAME server_log_functional COMMAND server_log ${server} /tmp/nexus-log-${build_hash})
+add_test(NAME server_log_functional COMMAND server_log ${server} ${NEXUS_SOCKET_TEMP}/nexus-log-${build_hash})
 set_tests_properties(server_log_functional PROPERTIES LABELS functional TIMEOUT 60)
 
 # The store's lock in the real nexus-server: servers raced on one store, `new` raced, the holder killed with SIGKILL,
@@ -180,7 +181,7 @@ target_link_libraries(server_lock PRIVATE nexus_store)
 target_compile_options(server_lock PRIVATE ${warnings})
 add_dependencies(server_lock nexus-server nexus-server-seams)
 # The test build of the server: the held-lock cases shorten its wait (NEXUS_TEST_HELD_WAIT_MS).
-add_test(NAME server_lock_functional COMMAND server_lock $<TARGET_FILE:nexus-server-seams> /tmp/nexus-lock-${build_hash})
+add_test(NAME server_lock_functional COMMAND server_lock $<TARGET_FILE:nexus-server-seams> ${NEXUS_SOCKET_TEMP}/nexus-lock-${build_hash})
 set_tests_properties(server_lock_functional PROPERTIES LABELS functional TIMEOUT 300)
 
 # The agents soak (agents_soak.cpp): the real nexus-server, five AIs on the soak driver (tests/driver/soak_driver.cpp)
@@ -195,11 +196,11 @@ if(NOT WIN32)
     target_include_directories(agents_soak PRIVATE ${CMAKE_SOURCE_DIR}/tests)
     target_compile_options(agents_soak PRIVATE ${warnings})
     add_dependencies(agents_soak nexus-server nexus_soak_driver)
-    add_test(NAME agents_soak COMMAND agents_soak ${server} $<TARGET_FILE:nexus_soak_driver> /tmp/nexus-soak-${build_hash}
+    add_test(NAME agents_soak COMMAND agents_soak ${server} $<TARGET_FILE:nexus_soak_driver> ${NEXUS_SOCKET_TEMP}/nexus-soak-${build_hash}
         0 2700)
     # Its reversed witness: drivers that hide their sub-agents, which the soak must catch showing grey while they work.
     add_test(NAME agents_soak_planted COMMAND agents_soak ${server} $<TARGET_FILE:nexus_soak_driver>
-        /tmp/nexus-soak-planted-${build_hash} 0 150 planted)
+        ${NEXUS_SOCKET_TEMP}/nexus-soak-planted-${build_hash} 0 150 planted)
     # Its own label: the nightly runs it in a job of its own (agents-soak), and the tier_nightly jobs leave it out.
     set_tests_properties(agents_soak agents_soak_planted PROPERTIES LABELS soak)
 endif()

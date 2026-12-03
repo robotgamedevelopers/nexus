@@ -1,9 +1,11 @@
 // Functional test of the overlay's toggle (src/overlay_toggle.h): a real Unix socket in a directory of its own under
-// /tmp. A request reaches the listener once, wakes it and is answered; the count is taken once; several requests count
+// /tmp (or a CI runner's own short TMPDIR: nexus::socketTempRoot). A request reaches the listener once, wakes it and is answered; the count is taken once; several requests count
 // each; anything but the word counts nothing and is not answered; with no listener the request says that no window
 // runs; a socket file left by a window that ended is replaced; the file goes with the listener.
 //
 // Usage: overlay_toggle_test
+
+#include "socket_temp.h"
 
 #include <atomic>
 #include <cerrno>
@@ -60,9 +62,10 @@ std::string raw(const std::string& path, const std::string& text) {
 } // namespace
 
 int main() {
-    std::string dir = "/tmp/nexus-toggle-XXXXXX";
+    std::string dir = nexus::socketTempRoot() + "/nexus-toggle-XXXXXX";
     if (::mkdtemp(dir.data()) == nullptr) {
-        std::fprintf(stderr, "overlay_toggle_test: cannot make a directory under /tmp: %s\n", std::strerror(errno));
+        std::fprintf(stderr, "overlay_toggle_test: cannot make a directory under %s: %s\n", nexus::socketTempRoot().c_str(),
+                     std::strerror(errno));
         return 1;
     }
     const std::string path = overlayTogglePath(dir);

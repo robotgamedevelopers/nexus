@@ -324,7 +324,11 @@ jobs:
           # inherited TMPDIR such as ~/.cache/runner-tmp, which pushes Unix domain socket paths past sun_path's 108-byte
           # limit on long runner names).
           runner_dir=${RUNNER_NAME// /_}
-          own="/tmp/$runner_dir"
+          # A fleet runner closes /tmp to its jobs and gives them a short TMPDIR of their own (/srv/runner-tmp): the
+          # directory goes there, as short as /tmp's.
+          base=/tmp
+          [ -w /tmp ] || base=${TMPDIR:?this runner closes /tmp to its jobs and gives no TMPDIR}
+          own="$base/$runner_dir"
           mkdir -p "$own"
           echo "TMPDIR=$own" >> "$GITHUB_ENV"
           caches="$HOME/.cache/nexus-ci"
@@ -1426,7 +1430,11 @@ jobs:
           # inherited TMPDIR such as ~/.cache/runner-tmp, which pushes Unix domain socket paths past sun_path's 108-byte
           # limit on long runner names).
           runner_dir=${RUNNER_NAME// /_}
-          own="/tmp/$runner_dir"
+          # A fleet runner closes /tmp to its jobs and gives them a short TMPDIR of their own (/srv/runner-tmp): the
+          # directory goes there, as short as /tmp's.
+          base=/tmp
+          [ -w /tmp ] || base=${TMPDIR:?this runner closes /tmp to its jobs and gives no TMPDIR}
+          own="$base/$runner_dir"
           mkdir -p "$own"
           echo "TMPDIR=$own" >> "$GITHUB_ENV"
           caches="$HOME/.cache/nexus-ci"

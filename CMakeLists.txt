@@ -29,6 +29,8 @@ endif()
 # What each test runs, recorded from here on, so the pull request tier builds its own targets alone (tier_pr_build,
 # cmake/tiers.cmake). Before the first add_test.
 include(cmake/test_targets.cmake)
+# Where a test's short directory holding a Unix socket lives (NEXUS_SOCKET_TEMP): /tmp, or a CI runner's own TMPDIR.
+include(cmake/socket_temp.cmake)
 # The app's platform layer (src/platform_mac.mm) is Objective-C++.
 if(APPLE)
     enable_language(OBJCXX)
@@ -1126,6 +1128,17 @@ if(TARGET nexus AND NEXUS_WINDOW)
     set_tests_properties(build_unit_ui_audio_packaged_detects PROPERTIES LABELS unit TIMEOUT 30
         PASS_REGULAR_EXPRESSION "ui_audio_packaged:MISSING")
 endif()
+# Where a private directory holding a Unix socket is made (src/socket_temp.h, cmake/socket_temp.cmake): both rules answer
+# every case of tests/build/socket_temp_cases.txt.
+add_executable(socket_temp_unit tests/server/socket_temp_unit.cpp)
+target_include_directories(socket_temp_unit PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_compile_options(socket_temp_unit PRIVATE ${NEXUS_WARNINGS})
+add_test(NAME socket_temp_unit COMMAND socket_temp_unit ${CMAKE_CURRENT_SOURCE_DIR}/tests/build/socket_temp_cases.txt)
+set_tests_properties(socket_temp_unit PROPERTIES LABELS unit TIMEOUT 30)
+add_test(NAME build_unit_socket_temp
+    COMMAND ${CMAKE_COMMAND} -DCASES=${CMAKE_CURRENT_SOURCE_DIR}/tests/build/socket_temp_cases.txt
+        -DRULE=${CMAKE_CURRENT_SOURCE_DIR}/cmake/socket_temp.cmake -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/build/socket_temp_check.cmake)
+set_tests_properties(build_unit_socket_temp PROPERTIES LABELS unit TIMEOUT 30)
 # The shipped program reads none of the server's test seams (cmake/no_test_seams.cmake, src/server/test_seams.h).
 if(TARGET nexus AND NEXUS_LINK)
     add_test(NAME nexus_no_test_seams
