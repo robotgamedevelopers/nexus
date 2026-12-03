@@ -6,4 +6,4 @@
 
 Your AI follows the [setup instructions](docs/setup.md) and does everything for you on macOS, Linux or Windows.
 
-[Using nexus](docs/README.md) · [Customize your client](docs/policy.md) · [Supported harnesses](drivers/rpc/README.md) · [Windows](docs/windows.md)
+[Using nexus](docs/README.md) · [Customize your client](docs/policy.md) · [Supported harnesses](drivers/rpc/README.md)
