@@ -138,8 +138,33 @@ class Grant(unittest.TestCase):
                              ("/" + "a" * SOCKET_ROOT_MAX, "longer than"), ("/nexus-no-such-dir", "not a directory")):
             with self.assertRaisesRegex(ValueError, why, msg=refused):
                 socket_root(refused)
-        self.assertEqual(socket_root("/usr/"), "/usr")
-        self.assertEqual(socket_root("/var/tmp"), "/var/tmp")
+        parent = tempfile.mkdtemp(prefix="r", dir="/tmp")  # short: a socket root is at most SOCKET_ROOT_MAX bytes
+        self.addCleanup(shutil.rmtree, parent, True)
+        if True:
+            good = os.path.join(parent, "s")
+            os.mkdir(good, 0o700)
+            self.assertEqual(socket_root(good + "/", shared=[]), good)
+            # planted: each way a root a sandbox could write or replace is refused, by its reason
+            os.chmod(good, 0o770)
+            with self.assertRaisesRegex(ValueError, "writable by its group or by everyone"):
+                socket_root(good, shared=[])
+            os.chmod(good, 0o702)
+            with self.assertRaisesRegex(ValueError, "writable by its group or by everyone"):
+                socket_root(good, shared=[])
+            os.chmod(good, 0o700)
+            with self.assertRaisesRegex(ValueError, "which every AI's sandbox can write"):
+                socket_root(good, shared=[parent])  # inside a directory the sandboxes write
+            with self.assertRaisesRegex(ValueError, "which every AI's sandbox can write"):
+                socket_root(good, environ={"TMPDIR": parent}, shared=None)  # inside TMPDIR
+            link = os.path.join(parent, "link")
+            os.symlink(good, link)
+            with self.assertRaisesRegex(ValueError, "which every AI's sandbox can write"):
+                socket_root(link, shared=[good])  # a link is judged by where it leads
+            with mock.patch("os.getuid", return_value=os.getuid() + 1):
+                with self.assertRaisesRegex(ValueError, "not owned by this user"):
+                    socket_root(good, shared=[])
+        with self.assertRaisesRegex(ValueError, "not owned by this user|writable by its group"):
+            socket_root("/var/tmp", shared=[])  # /var/tmp itself: shared, never given as the root
 
     def test_any_github_repository_over_the_persons_login_or_the_ais_alias(self):
         self.assertEqual(parse_alias("github.com"), "github.com")
