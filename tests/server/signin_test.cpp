@@ -1302,7 +1302,8 @@ void hub_slot_enrollment() {
     registry.ais.push_back(accounts::AI{"reviewer", {extra.name, spare.name}, extra.name});
     s.hub->useAccounts(registry, nullptr);
     CHECK(!s.hub->signIns().live(extra.name));
-    CHECK(s.hub->state().ais().back().accounts.front().needsSignIn);
+    // Never refused, so no card: unknown is signed in (the owner, 2026-11-30). A claim still enrolls it.
+    CHECK(!s.hub->state().ais().back().accounts.front().needsSignIn);
     sync::Action ensure;
     ensure.kind = sync::ActionKind::Ensure;
     ensure.aiName = "reviewer";
@@ -1340,7 +1341,8 @@ void hub_enrolled() {
     registry.ais.push_back(accounts::AI{"reviewer", {extra.name}, extra.name});
     s.hub->useAccounts(registry, nullptr);
     CHECK(!s.hub->signIns().live(extra.name));
-    CHECK(s.hub->state().ais().back().accounts.front().needsSignIn);
+    // Never refused, so no card: unknown is signed in (the owner, 2026-11-30). A claim still enrolls it.
+    CHECK(!s.hub->state().ais().back().accounts.front().needsSignIn);
     sync::Action ensure;
     ensure.kind = sync::ActionKind::Ensure;
     ensure.aiName = "reviewer";
@@ -1386,6 +1388,9 @@ void hub_enrolled() {
     s.hub->probeSignInWith([](const accounts::Account&) { return false; });
     s.hub->useAccounts(registry, nullptr);
     CHECK(!s.hub->signedIn().contains(named.name));
+    // No flow until a turn on the retired login is refused: a reload alone asks for nothing.
+    CHECK(!s.hub->signIns().flowOf(named.name));
+    s.hub->reportSignedIn(named.name, false);
     const auto waiting = s.hub->signIns().flowOf(named.name);
     CHECK(waiting);
     if (!waiting) return;
