@@ -32,13 +32,15 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # The largest instances, on the fleet Mac. On the hosted macos-26 image (3 cores, Prax built cold each night) it ran
-  # past its 30 minutes on 2026-11-25 (run 45683088547) and was cut off. A nightly has no time limit: the model jobs
+  # The largest instances, on a fleet Linux machine with the memory for them (the model checks are platform independent;
+  # mini-m5, 2026-12-03: their `ctest -j 18` of TLC javas took the 18-core Mac to load 367 while per-pull-request jobs
+  # had 2 minutes there, and a job ran past 2 hours). On the hosted macos-26 image (3 cores, Prax built cold each night)
+  # it ran past its 30 minutes on 2026-11-25 (run 45683088547) and was cut off. A nightly has no time limit: the model jobs
   # configure with NEXUS_TLC_UNCAPPED (CMakeLists.txt), so no check has a cap, and each job's 7200 minutes is the
-  # platform's most, not a budget.
+  # platform's most, not a budget. Runner label tlc-large: the fleet's Linux machines with 100 GB or more (record: hulk).
   model-large:
     if: (!inputs.only || contains(format(' {0} ', inputs.only), ' model-large '))
-    runs-on: [self-hosted, nexus-nightly, macOS, ARM64, xcode]
+    runs-on: [self-hosted, nexus-nightly, Linux, X64, tlc-large]
     timeout-minutes: 7200
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -49,22 +51,23 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          jdk=$(/usr/libexec/java_home -v 21)
-          "$jdk/bin/java" -version
-          echo "$jdk/bin" >> "$GITHUB_PATH"
+          java="$HOME/sdk/bin/java"
+          [ -x "$java" ] || { echo "::error::no $java on $(hostname -s): the fleet's sdk-toolchain installs the JDK"; exit 1; }
+          "$java" -version
+          dirname "$java" >> "$GITHUB_PATH"
           jar="$RUNNER_TEMP/tla2tools.jar"
           curl -fsSL --retry 3 https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar -o "$jar"
-          echo "$(cut -d' ' -f1 .github/tla2tools.sha256)  $jar" | shasum -a 256 -c -
+          echo "$(cut -d' ' -f1 .github/tla2tools.sha256)  $jar" | sha256sum -c -
           echo "TLA2TOOLS_JAR=$jar" >> "$GITHUB_ENV"
       - name: Prax's download cache, one per runner
         shell: bash
         run: |
           set -euo pipefail
-          downloads="$HOME/Library/Caches/nexus-ci/$RUNNER_NAME/prax-downloads"
+          downloads="$HOME/.cache/nexus-ci/$RUNNER_NAME/prax-downloads"
           mkdir -p "$downloads"
           echo "PR_DOWNLOAD_DIR=$downloads" >> "$GITHUB_ENV"
           echo "JOBS=$(sh .github/job-cores.sh)" >> "$GITHUB_ENV"
-          echo "TEST_JOBS=$(sysctl -n hw.ncpu)" >> "$GITHUB_ENV"
+          echo "TEST_JOBS=$(( $(nproc) / 2 ))" >> "$GITHUB_ENV"
       # Without the link's transport (mosh), which no check program uses.
       - name: Configure (Release)
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DNEXUS_LINK=OFF -DNEXUS_TLC_UNCAPPED=ON
@@ -133,7 +136,7 @@ jobs:
             echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE"
             echo "CCACHE_MAXSIZE=4G"
             echo "JOBS=$(sh .github/job-cores.sh)"
-            echo "TEST_JOBS=$(sysctl -n hw.ncpu)"
+            echo "TEST_JOBS=$(( ($(sysctl -n hw.ncpu) + 2) / 3 ))"
           } >> "$GITHUB_ENV"
       # Without the link's transport (mosh), which the walk does not use.
       - name: Configure (Release)
@@ -887,7 +890,7 @@ jobs:
           mkdir -p "$downloads"
           echo "PR_DOWNLOAD_DIR=$downloads" >> "$GITHUB_ENV"
           echo "JOBS=$(sh .github/job-cores.sh)" >> "$GITHUB_ENV"
-          echo "TEST_JOBS=$(getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
+          echo "TEST_JOBS=$(( ($(getconf _NPROCESSORS_ONLN) + 2) / 3 ))" >> "$GITHUB_ENV"
       - name: Install the pinned packages
         working-directory: drivers/claude
         run: npm ci --omit=optional --no-audit --no-fund
