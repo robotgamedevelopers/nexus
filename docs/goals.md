@@ -37,6 +37,14 @@ first completed in a local Responses fixture. A person's message can enter that 
 turn when Codex is idle. Nexus sends it immediately in either case. A queued Codex goal waits its turn in FIFO
 order. Each command travels separately so adjacent text cannot change its objective.
 
+The window shows the person's own `/goal <text>` on the press, ahead of the server (Glenn, 2026-12-02: "everything
+driven by the user from input, must have immediate change (visuals, sounds...)"): the send blip, the sent bubble and
+the goal's overlay with its text, as any send shows. The overlay holds from the press until the server shows that goal
+(a text goal at once; a native one once its harness says it holds it); if the server refuses it (an answer in the
+session after the press) or the AI is left not at work without it, the press's overlay goes and the server's goal, or
+none, shows (`FrameHost::pressedGoals_`; `GoalClears` in `models/PressedLook.tla`, bound by `pressed_look_walk`; `window_functional_immediate_feedback` `goalShowsOnThePress`). `/goal` and
+`/goal clear` are commands: no blip and no bubble, and a clear still waits for the server.
+
 ## The goal on the server
 
 The server owns and persists the goal and, for a text goal, its next deadline (none for a native goal: `goalNextMs` 0). It continues while the client is hidden or disconnected,

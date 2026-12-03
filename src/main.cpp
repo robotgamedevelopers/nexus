@@ -784,11 +784,11 @@ bool open(void* context, PrStudioWindow* window) {
     a.host.board = a.board.get();
     a.host.ui = prStudioWindowUi(window);
     // Command-V in the prompt: the clipboard's text comes back through the host, which cuts it to the prompt's room.
+    // The copy writes the clipboard only: its sound is the view's, once, on the press (view.cpp copyFrom; it played
+    // here too, and every copy sounded twice).
     a.view.copy = [&a](const std::string& text) {
-        if (!a.window || prAppDataWriteText(prStudioWindowApp(a.window), kPrAppDataSourceClipboard,
-                {text.data(), text.size()}) != PrStatus_Ok) return false;
-        a.play(a.view.windowApp.surface.copyChirp);
-        return true;
+        return a.window && prAppDataWriteText(prStudioWindowApp(a.window), kPrAppDataSourceClipboard,
+            {text.data(), text.size()}) == PrStatus_Ok;
     };
     // Files dropped on the window: attachments above the prompt.
     a.view.dropFiles = [&a](PrAppDataSource source) { attachFilesOf(a, source); };
