@@ -134,6 +134,8 @@ ssh-job              pr       ^tlc_ssh_job_                                  -  
 # A verified Claude login's renewal (models/Renewal.tla): its spec, eleven reversed witnesses and the helper's walks
 # (tests/server/renewal_walk.py, Python: no build) with its fault.
 renewal              pr       ^tlc_renewal_                                  -    -
+# The config helper's store and history journal (models/ConfigJournal.tla): its spec, witnesses and the code's walks.
+config-journal       pr       ^tlc_config_journal_                           -    -
 # The rest: every model test no shard above names. Its skip is one alternative per family of shards above; a
 # new family adds its prefix there.
 # The install traces (202 tests since the canary, 2026-12-01: about 180 s of TLC, in four slices), then the window's traces, take-queue, steering and queue checks
@@ -143,7 +145,7 @@ renewal              pr       ^tlc_renewal_                                  -  
 window-install       pr       ^tlc_install(_|$)                             -    -
 window-trace         pr       ^tlc_(trace|take|steer|queue)_                 -    -
 window-specs         pr       ^tlc_(attention_spec$|ai_readiness_two$|spec_no_board$|rpc_) -  -
-window               pr       -                                              -    ^tlc_(install|trace|take|steer|queue|supervisor|link|accounts|journal|store_lock|placement|handover|supervision|rollback|takeover|claude|witness|secrets|glide|overlay|watch|tailscale|strip_|spec_strip|spec_ais$|signin|reconnect|relay|loop_pass|bus_delivery|bus_staging|client_lock|session_life_|attention_spec$|ai_readiness_two$|spec_no_board$|rpc_|enroll_journal_|window_login_|renewal_|ssh_job_)
+window               pr       -                                              -    ^tlc_(install|trace|take|steer|queue|supervisor|link|accounts|journal|store_lock|placement|handover|supervision|rollback|takeover|claude|witness|secrets|glide|overlay|watch|tailscale|strip_|spec_strip|spec_ais$|signin|reconnect|relay|loop_pass|bus_delivery|bus_staging|client_lock|session_life_|config_journal_|attention_spec$|ai_readiness_two$|spec_no_board$|rpc_|enroll_journal_|window_login_|renewal_|ssh_job_)
 # Packs: shards whose tests are short share one job, which saves each its own job's setup (checkout, configure, the
 # programs' download). Sized from PR #350's measured test steps (runs 46517313880 and 46523969242; a pack's tests take
 # about the sum of its shards', as packed jobs showed: 85 s predicted, 81 s measured) to about 65 s of tests or less,
@@ -193,7 +195,7 @@ pack models-journal          accounts-rest journal
 pack models-supervisor       supervisor-rest supervisor-ai-rest supervisor-stale
 pack models-sync             signin-rest signin-trace-1 signin-trace-2 placement-rest rollback
 pack models-apps             watch-app claude-rest link-rest
-pack models-short            witnesses loop-pass-rest glide-overlay takeover-rest tailscale-rest supervision-rest ssh-job
+pack models-short            witnesses loop-pass-rest glide-overlay takeover-rest tailscale-rest supervision-rest ssh-job config-journal
 pack models-handover         handover-rest secrets-rest secrets-trace strip-rest session-life reconnect client-lock bus-delivery
 slices models-supervisor     7
 slices models-apps          4

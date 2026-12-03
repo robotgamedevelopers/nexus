@@ -264,7 +264,7 @@ function(tlc_test name module cfg expect)
         return()
     endif()
     set(options GOALTRACE ENROLLCANCELTRACE LOGINPREPTRACE SERVICETRACE PICKERTRACE PLUGINTRACE BOARDCHURN CHURN REPORTS SWAPS NIGHTLY LINKWALK LABEL OVERLAY LOCKWALK WATCHWALK GLIDEWALK MENUWALK SUPWALK PASSWALK ACCWALK
-        SECWALK SIGNWALK PASTEWALK RECONNECTWALK RELAYWALK DRIVERWALK DRIVERTESTS AGENTSWALK STRIPWALK SHARD TSWALK SPRINTWALK NODEADLOCK BUSDELIVERYTRACE BUSPEERTRACE
+        SECWALK SIGNWALK PASTEWALK RECONNECTWALK RELAYWALK DRIVERWALK DRIVERTESTS AGENTSWALK STRIPWALK SHARD TSWALK SPRINTWALK CONFIGWALK NODEADLOCK BUSDELIVERYTRACE BUSPEERTRACE
         IMAGEWALK ATTACHWALK ATTENTIONWALK PYWALK READYWALK)
     cmake_parse_arguments(T "${options}"
         "CREDITMODE;PROPERTY;SEED;STEPS;AIS;BOARDS;WINDOWS;FAULTY;WORKERS;CAP;SPLIT;SPLITMODE;TEMPORALCFG;SIMPLEWALK;DATA;PYSCRIPT" "" ${ARGN})
@@ -371,6 +371,9 @@ function(tlc_test name module cfg expect)
         endif()
     elseif(T_AGENTSWALK)
         list(APPEND defs -DNODE=${NEXUS_NODE} -DAGENTSWALK=${driver_dist}/agents-walk.js -DSEED=${T_SEED} -DSTEPS=${T_STEPS})
+    elseif(T_CONFIGWALK)
+        list(APPEND defs -DCONFIGWALK=${PROJECT_SOURCE_DIR}/tools/config -DGO=${NEXUS_GO_LOCAL} -DSEED=${T_SEED}
+             -DSTEPS=${T_STEPS})
     elseif(T_TSWALK)
         list(APPEND defs -DTSWALK=${PROJECT_SOURCE_DIR}/src/tailscale/lifecycle -DGO=${NEXUS_GO_LOCAL} -DSEED=${T_SEED}
              -DSTEPS=${T_STEPS})
@@ -1278,3 +1281,18 @@ foreach(seed 1 2 3)
 endforeach()
 tlc_test(tlc_find_cursor_trace_faulty_ordinal FindCursorTrace FindCursorTrace.cfg invariant PROPERTY TraceMatches
          SIMPLEWALK find_walk DATA FindCursorTraceData SEED 1 STEPS 400 FAULTY ordinal)
+
+# The config helper's store (tools/config/local.go, models/ConfigJournal.tla): state.json and its append-only history
+# journal, committed in two files with a crash at any step. The spec on its small instance; each reversed witness
+# rejected (state.json committed before the journal holds the entry, a reader past the committed length, a write that
+# does not truncate first); and the code's walks (journalWalk, run by `go test`) checked against the spec over seeds.
+tlc_test(tlc_config_journal_spec ConfigJournal ConfigJournal.cfg pass)
+tlc_test(tlc_config_journal_witness_state_first WCJStateFirst witnesses/WCJStateFirst.cfg invariant
+         PROPERTY HistoryExact)
+tlc_test(tlc_config_journal_witness_read_past WCJReadPast witnesses/WCJReadPast.cfg invariant PROPERTY ReadAll)
+tlc_test(tlc_config_journal_witness_no_truncate WCJNoTruncate witnesses/WCJNoTruncate.cfg invariant
+         PROPERTY HistoryExact)
+foreach(seed 1 2 3)
+    tlc_test(tlc_config_journal_trace_seed_${seed} ConfigJournalTrace ConfigJournalTrace.cfg pass SEED ${seed}
+             STEPS 300 CONFIGWALK)
+endforeach()

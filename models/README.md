@@ -4,6 +4,7 @@ Every state machine in nexus has a TLA+ module here (`Overlay.tla`, when the ove
 
 This file covers the window's model. The server's durable state has its own directory: `store/` (its README), the layout of the journal under `src/store/`, and the store's lock with the server's start-up order (`StoreLock.tla`). The server's installed builds have
 `placement/` (its README): placing a build, switching current and previous in one rename, and pruning. Replacing the running server with a placed build has `handover/` (its README): draining, starting, rolling back when a build fails to serve, and resuming from durable state on disk after any cut. Keeping the placed service running across boots, drain handovers, intentional stops, and post-start build failures has `supervision/` (its README). Checking the store's format against rollback has `rollback/` (its README). Binding all five takeover layers together end to end across upgrades, drains, cuts, post-start crashes, format bumps, and rollbacks has `takeover/` (its README).
+ The config helper's store (tools/config/local.go: state.json and its append-only history journal, committed in two files with a crash at any step) is `ConfigJournal.tla`, with its witnesses `witnesses/WCJ*` and its trace check `ConfigJournalTrace.tla`.
 
 ## What is modelled
 
