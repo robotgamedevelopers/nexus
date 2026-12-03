@@ -26,8 +26,10 @@ def scenario(harness, case):
     if case["form"] == "error":
         return {"response": {"error": case["error"]}}
     if harness == "codex":
+        # The message, then the turn's end: a driver that passed the message on as text ends the turn well, and fails.
         return {"events": [{"method": "item/completed", "params": {
-            "threadId": SESSION, "turnId": "t", "item": {"type": "agentMessage", "text": case["said"]}}}],
+            "threadId": SESSION, "turnId": "t", "item": {"type": "agentMessage", "text": case["said"]}}},
+            {"method": "turn/completed", "params": {"threadId": SESSION, "turn": {"id": "t", "status": "completed"}}}],
             "response": {"result": {"turn": {"id": "t"}}}}
     return {"events": [{"method": "session/update", "params": {"sessionId": SESSION, "update": {
         "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": case["said"]}}}}],
