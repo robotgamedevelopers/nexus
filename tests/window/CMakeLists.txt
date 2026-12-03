@@ -449,6 +449,10 @@ if(NEXUS_WINDOW)
     # draws, and with none set it draws today's.
     add_test(NAME window_unit_profile_knobs COMMAND nexus_input_tests --profile-knobs)
     set_tests_properties(window_unit_profile_knobs PROPERTIES LABELS unit TIMEOUT 30)
+    # A pasted image is its own rounded bubble, above the prompt and in a sent message: nothing painted behind it, the
+    # prompt's left edge, one spacing around and between, no click that removes it, Command-Delete takes them all.
+    add_test(NAME window_unit_image_bubbles COMMAND nexus_input_tests --image-bubbles)
+    set_tests_properties(window_unit_image_bubbles PROPERTIES LABELS unit TIMEOUT 30)
     set_tests_properties(window_functional_cursor_states PROPERTIES LABELS functional TIMEOUT 30)
     # The glow round the cursors and the scanner's lamps: scaled by each lamp's light, drawn, moving nothing, every
     # setting read.
@@ -721,12 +725,19 @@ if(NEXUS_WINDOW)
             "-DEXTRA=--help-sheet;--help-scroll;300;--size;1280x800" -P ${CMAKE_CURRENT_SOURCE_DIR}/state_screenshot.cmake)
         set_tests_properties(window_help_screenshot PROPERTIES LABELS functional TIMEOUT 60)
         # A person's message holding a pasted image followed by text (--demo-image, fixtures/benchmarks.png, 1600 x 900):
-        # the image inset from the bubble's corner as its text is, one paragraph gap above the text.
+        # the image its own rounded bubble, one footer_padding above the text's bubble.
         add_test(NAME window_image_bubble_screenshot COMMAND ${CMAKE_COMMAND} -DNEXUS=$<TARGET_FILE:nexus>
             -DSTATE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/busy.state -DWORK=${CMAKE_CURRENT_BINARY_DIR}/image_bubble_screenshot
             "-DEXTRA=--demo-image;${CMAKE_CURRENT_SOURCE_DIR}/fixtures/benchmarks.png;--size;1280x1200"
             -P ${CMAKE_CURRENT_SOURCE_DIR}/state_screenshot.cmake)
         set_tests_properties(window_image_bubble_screenshot PROPERTIES LABELS functional TIMEOUT 60)
+        # Two pasted images waiting above the prompt (--demo-pending), each its own rounded bubble on the prompt's left
+        # edge, footer_padding from the output card, the prompt and each other, under a held message (--demo-held).
+        add_test(NAME window_pending_images_screenshot COMMAND ${CMAKE_COMMAND} -DNEXUS=$<TARGET_FILE:nexus>
+            -DSTATE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/busy.state -DWORK=${CMAKE_CURRENT_BINARY_DIR}/pending_images_screenshot
+            "-DEXTRA=--demo-pending;${CMAKE_CURRENT_SOURCE_DIR}/fixtures/benchmarks.png;--demo-pending;${CMAKE_CURRENT_SOURCE_DIR}/fixtures/benchmarks.png;--demo-held;After that, look at the queue;--size;1280x900"
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/state_screenshot.cmake)
+        set_tests_properties(window_pending_images_screenshot PROPERTIES LABELS functional TIMEOUT 60)
         # The help sheet with its banner at its top, at a laptop's, a MacBook's and a large display's sizes, a narrow
         # window (cropped from the right), a very narrow one and a short one (capped at a fifth of the height).
         foreach(size 1280x800 1728x1117 2560x1440 860x1117 480x900 1728x600)

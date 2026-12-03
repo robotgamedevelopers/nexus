@@ -1350,13 +1350,43 @@ struct Builder {
         prLayoutTreeFrameSetStyle(tree, node, prLayoutStyleIntern(tree, &record));
     }
 
-    // The active tab's pending attachments (View::attachments), in one small bubble above the prompt's box: a
+    // The one spacing around the pending attachments: between the output card and their row, between the row and the
+    // prompt, and between two stamps across and down. It is the gap the window already keeps between the output card
+    // and the prompt (footer_padding), more than double the 6 points the row once had above the prompt (Glenn,
+    // 2026-12-03: "verticla gap shoudl be at least double this.").
+    float attachmentSpacing() const { return look.ui.footer_padding * k(); }
+
+    // An image bubble's corner: the text bubbles' radius (transcript_style.radius), never more than a quarter of the
+    // image's shorter side, so a small image keeps its corners and never becomes a circle.
+    float attachmentCorner(float width, float height) const {
+        return std::min(look.transcriptStyle.radius * k(), std::min(width, height) / 4);
+    }
+
+    // A box's corners rounded to `cornerPx` and what it holds clipped to them, with no fill and no outline: an image
+    // that is its own bubble (Glenn, 2026-12-03: "Just make the image the bubble (no grey). rounded edges are good.").
+    void roundedClip(PrLayoutNode node, float cornerPx) {
+        auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, node));
+        auto& group = record.groups[PrLayoutGroup_Decoration];
+        auto decoration = prLayoutDecorationStyleRecord(tree, group);
+        radius(decoration, cornerPx);
+        group = prLayoutDecorationStyleIntern(tree, &decoration);
+        prLayoutTreeFrameSetStyle(tree, node, prLayoutStyleIntern(tree, &record));
+    }
+
+    // The active tab's pending attachments (View::attachments), above the prompt's box, in one row in paste order: a
     // postage-stamp thumbnail for an image, an abstract document glyph for any other file, a dotted glyph while it
-    // loads, a warning glyph when it failed. Several lie over one another like a pile of files, each one offset a little
-    // from the one beneath, the newest on top, up to ui_style.attachment_stamp_stack of them; a count says how many lie
-    // beneath. No name and no size is shown (Glenn, 2026-11-29), so a failure alone says why, in a line under the
-    // bubble. A stamp clicked is removed, and so is the newest by ui_keys.remove_attachment at the prompt's start.
+    // loads, a warning glyph when it failed. An image is its own bubble, its corners rounded (attachmentCorner), with
+    // nothing around it; a glyph keeps its own small frame. The row starts on the prompt's left edge, the edge the
+    // output card shares, and stands one attachmentSpacing from the card above and from the prompt below, the same
+    // spacing between stamps and, when the row wraps, between rows (Glenn, 2026-12-03: "align with the left of the
+    // prompt and output windows.", "add a nice spacing vertically between it and the prompt/output windows
+    // below/above", "same spacing if i paste a second image, it goes to the right."). Up to
+    // ui_style.attachment_stamp_stack of them show, the newest; a count says how many more there are. No name and no
+    // size is shown (Glenn, 2026-11-29), so a failure alone says why, in a line under the row. A click on a stamp does
+    // nothing (Glenn, 2026-12-03: "eh... clicking on it removed it. please don't do that."): the clear-prompt key
+    // (WindowCommand::ClearComposer) takes them all, and ui_keys.remove_attachment at the prompt's start the newest.
     void attachmentStrip(PrLayoutNode footer, std::size_t tabId) {
+        view.attachmentTray = kPrLayoutNodeNone;
         if (view.attachments == nullptr) return;
         for (auto it = view.trayStamps.begin(); it != view.trayStamps.end();) {
             if (view.attachments->find(it->first) != nullptr) {
@@ -1369,24 +1399,23 @@ struct Builder {
         if (list.empty()) return;
         const float s = k();
         const float size = look.ui.attachment_stamp_size * s;
-        const float step = look.ui.attachment_stamp_offset * s;
+        const float spacing = attachmentSpacing();
         const std::size_t room = std::max<std::size_t>(1, std::size_t(look.ui.attachment_stamp_stack));
         const std::size_t from = list.size() > room ? list.size() - room : 0;
-        const float edge = std::min(look.transcriptStyle.radius, look.ui.bubble_padding_x) * s;
+        const float corner = attachmentCorner(size, size);
         PrKitBoxStyle trayStyle{};
         trayStyle.direction = PrKitDirection_Row;
-        trayStyle.align = PrKitAlign_Start;
-        trayStyle.gap = 8 * s;
-        trayStyle.padding = prKitEdgesAll(8 * s);
-        trayStyle.place.align = PrKitAlign_Start;
-        trayStyle.place.margin.bottom = 6 * s;
+        trayStyle.align = PrKitAlign_Center;
+        trayStyle.wrap = true;
+        trayStyle.gap = spacing;
+        // As wide as the prompt's box and centred as it is, so the row starts on the prompt's left edge.
+        trayStyle.place.width = prKitPercent(look.prompt.width);
+        trayStyle.place.flex = PrKitFlex_Fixed;
+        trayStyle.place.margin.bottom = spacing;
         const auto tray = prKitBox(kit, footer, {.key = prHashString(sv("attachment-tray"), 0)}, trayStyle);
-        trayFrame(tray, look.transcriptStyle.codeFill, look.prompt.border, edge, look.ui.output_border_width * s);
-        std::uint64_t clicked = 0;   // removed once the tray is drawn: the removal changes the list drawn from
-        const auto pile = prKitBox(kit, tray, {}, {.direction = PrKitDirection_Row, .align = PrKitAlign_Start});
+        view.attachmentTray = tray;
         for (std::size_t i = from; i < list.size(); ++i) {
             const auto* a = list[i];
-            const std::size_t n = i - from;
             PrKitBoxStyle stampStyle{};
             stampStyle.direction = PrKitDirection_Column;
             stampStyle.justify = PrKitJustify_Center;
@@ -1394,10 +1423,7 @@ struct Builder {
             stampStyle.overflow = PrKitOverflow_Clip;
             stampStyle.place.width = stampStyle.place.height = prKitPx(size);
             stampStyle.place.flex = PrKitFlex_Fixed;
-            stampStyle.place.margin.left = n == 0 ? 0 : -(size - step);
-            stampStyle.place.margin.top = float(n) * step;
-            const auto stamp = prKitBox(kit, pile, {.key = prHashString(sv("attachment-stamp"), a->id)}, stampStyle);
-            trayFrame(stamp, look.prompt.fill, look.prompt.border, edge / 2, look.ui.output_border_width * s);
+            const auto stamp = prKitBox(kit, tray, {.key = prHashString(sv("attachment-stamp"), a->id)}, stampStyle);
             PrStudioIconKind glyph = PrStudioIconKind_Script;
             PrKitTone tone = PrKitTone_Secondary;
             if (a->state == AttachmentState::Loading) {
@@ -1427,11 +1453,12 @@ struct Builder {
                     tone = PrKitTone_Faint;
                 }
             }
-            if (glyph != PrStudioIconKind_None)
+            if (glyph == PrStudioIconKind_None) {
+                roundedClip(stamp, corner);
+            } else {
+                trayFrame(stamp, look.prompt.fill, look.prompt.border, corner, look.ui.output_border_width * s);
                 prKitIcon(kit, stamp, PrKitIcon{.key = 0, .icon = glyph}, PrKitIconStyle{.size = size / 2, .tone = tone, ._pad = {}});
-            prUiSetFlags(ui, stamp, PrUiFlag_Pressable);
-            prUiSetCursor(ui, stamp, PrAppCursor_Hand);
-            if (prUiClicked(ui, stamp, 0) && view.removeAttachment) clicked = a->id;
+            }
         }
         if (from > 0)
             label(tray, uiFormat(look.words.attachment_more, {{"count", std::to_string(from)}}),
@@ -1442,10 +1469,10 @@ struct Builder {
             appearance.wrap = PrKitWrap_Wrap;
             const auto line = label(footer, uiFormat(look.words.attachment_failed, {{"reason", a->error}}), appearance);
             PrKitPlace place{};
-            place.margin.bottom = 6 * s;
+            place.width = prKitPercent(look.prompt.width);
+            place.margin.bottom = spacing;
             prKitPlace(kit, line, place);
         }
-        if (clicked) view.removeAttachment(clicked);
     }
 
     // Takes the kit text area's own frame off: the kit draws a text area with a square frame (3 px corners), a border in
@@ -2931,41 +2958,42 @@ struct Builder {
         prLayoutTreeFrameSetStyle(tree, bubble, prLayoutStyleIntern(tree, &record));
     }
 
-    // The one gap between an image and what stands next to it in a message, text or another image: a paragraph's gap,
-    // the blank line between two paragraphs (Part::Paragraphs), as an AI's reply already puts around its images (Glenn,
-    // 2026-12-01: "make it so there is a clear vertical spacing between the image and the text below it").
-    float imageGap() const { return look.ui.line_pitch * k(); }
-
-    // The picture at its size (pictureSize), or while it loads a box of that size, so that nothing moves when it comes;
-    // false if it did not load.
+    // The picture at its size (pictureSize), its own bubble: its corners rounded (attachmentCorner) and nothing drawn
+    // around it, no fill, no padding and no outline (Glenn, 2026-12-03: "I don't want the image surrounded by a bubble.
+    // Just make the image the bubble (no grey). rounded edges are good."). While it loads, an empty box of that size,
+    // so that nothing moves when it comes; false if it did not load.
     bool picture(PrLayoutNode parent, View::Picture& picture, const std::shared_ptr<const std::string>& bytes,
                  const ImageFacts& facts, std::uint64_t key, PrKitAlign align, float room) {
         const PictureState state = openPicture(picture, bytes);
         if (state == PictureState::Failed) return false;
         const auto [w, h] = pictureSize(facts, room);
-        PrKitPlace place{};
-        place.width = prKitPx(w);
-        place.height = prKitPx(h);
-        place.maxWidth = prKitPercent(100);
-        place.flex = PrKitFlex_Fixed;
-        if (state == PictureState::Loading) {
-            prKitBox(kit, parent, {.key = key}, {.place = place});
-            return true;
-        }
+        PrKitBoxStyle frame{};
+        frame.overflow = PrKitOverflow_Clip;
+        frame.place.width = prKitPx(w);
+        frame.place.height = prKitPx(h);
+        frame.place.maxWidth = prKitPercent(100);
+        frame.place.flex = PrKitFlex_Fixed;
+        const auto box = prKitBox(kit, parent, {.key = key}, frame);
+        roundedClip(box, attachmentCorner(w, h));
+        if (state == PictureState::Loading) return true;
         PrKitImageStyle style{.fit = PrKitImageFit_Contain, .alignX = align};
-        style.place = place;
-        prKitImage(kit, parent, {.key = key, .image = picture->source}, style);
+        style.place.width = prKitPercent(100);
+        style.place.height = prKitPercent(100);
+        style.place.flex = PrKitFlex_Fixed;
+        prKitImage(kit, box, {.key = prHashMixKeys(key, 1), .image = picture->source}, style);
         return true;
     }
 
-    // The images a person's message sent as attachments (View::sentPictures), drawn at the top of its bubble, in the
-    // order their lines come, ahead of its text. They stand in from the bubble's top as far as from its sides, the text's
-    // inset (bubble_padding_x), and so from its bottom when nothing follows; one imageGap apart, and above the text
-    // (Glenn, 2026-12-01: "Please get proper spacing in the top left for the image"). `keys` is the message as the window sent it (a line per attachment,
-    // by its marker while it uploads, by its path in incoming/ once sent); `label` is what the bubble would show
-    // (the markers the person's own message was composed with). An image drawn takes its line out of the text, so the
-    // bubble never names it; a line whose picture is not held, or did not decode, stays. Returns the text left.
-    std::string sentPictures(PrLayoutNode bubble, const Tab& tab, const std::string& keys, const std::string& label) {
+    // The images a person's message sent as attachments (View::sentPictures), in the order their lines come, ahead of
+    // its text: each its own rounded bubble (picture) in the message's entry, above the text's bubble, never inside it,
+    // so no grey box holds them. They stand one attachmentSpacing apart and one above the text's bubble, the spacing the
+    // pending row keeps (Glenn, 2026-12-03: "same spacing if i paste a second image, it goes to the right."), and line
+    // up on the edge the text's bubble stands on. An image is as wide as a person's bubble at its widest where its
+    // pixels allow (pictureSize). `keys` is the message as the window sent it (a line per attachment, by its marker
+    // while it uploads, by its path in incoming/ once sent); `label` is what the bubble would show (the markers the
+    // person's own message was composed with). An image drawn takes its line out of the text, so the bubble never names
+    // it; a line whose picture is not held, or did not decode, stays. Returns the text left, for the caller's bubble.
+    std::string sentPictures(PrLayoutNode entry, const Tab& tab, const std::string& keys, const std::string& label) {
         if (view.sentPictures.empty()) return label;
         auto split = [](const std::string& text) {
             std::vector<std::string> lines;
@@ -2983,12 +3011,12 @@ struct Builder {
         std::string rest;
         bool first = true;
         PrLayoutNode pictures = kPrLayoutNodeNone;
-        const float room = personRoom(tab);
+        const float room = personRoom(tab) + 2 * look.ui.bubble_padding_x * k();
         for (std::size_t i = 0; i < key.size(); ++i) {
             const auto it = view.sentPictures.find({tab.id, key[i]});
             if (it != view.sentPictures.end()) {
                 if (pictures == kPrLayoutNodeNone)
-                    pictures = prKitBox(kit, bubble, {}, {.align = PrKitAlign_Start, .gap = imageGap()});
+                    pictures = prKitBox(kit, entry, {}, {.align = PrKitAlign_End, .gap = attachmentSpacing()});
                 if (picture(pictures, it->second.picture, it->second.bytes, it->second.facts,
                         prHashMixKeys(std::hash<std::string>{}(key[i]), tab.id), PrKitAlign_Start, room)) continue;
             }
@@ -2996,15 +3024,10 @@ struct Builder {
             rest += shown[i];
             first = false;
         }
-        if (pictures != kPrLayoutNodeNone) {
-            // The bubble's own padding is bubble_padding_y above and below: the box makes up the rest to the side's.
-            const float corner = std::max(0.f, (look.ui.bubble_padding_x - look.ui.bubble_padding_y) * k());
-            auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, pictures));
-            auto box = prLayoutBoxStyleRecord(tree, record.groups[PrLayoutGroup_Box]);
-            box.padding[PrRectSide_Top] = px(corner);
-            box.padding[PrRectSide_Bottom] = px(rest.empty() ? corner : imageGap());
-            record.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(tree, &box);
-            prLayoutTreeFrameSetStyle(tree, pictures, prLayoutStyleIntern(tree, &record));
+        if (pictures != kPrLayoutNodeNone && !rest.empty()) {
+            PrKitPlace place{};
+            place.margin.bottom = attachmentSpacing();
+            prKitPlace(kit, pictures, place);
         }
         return rest;
     }
@@ -4566,8 +4589,10 @@ struct Builder {
                     prLayoutTreeFrameSetStyle(tree, entry, prLayoutStyleIntern(tree, &record));
                 }
                 const std::string_view switched = switchLine(e);
+                // A person's bubble is made once its images stand in the entry above it (sentPictures), and only when
+                // text is left for it.
                 PrLayoutNode bubble = e.kind == EntryKind::AI ? element(entry, Part::AssistantMessage) :
-                    e.kind == EntryKind::Person ? element(entry, Part::PersonBubble) :
+                    e.kind == EntryKind::Person ? kPrLayoutNodeNone :
                     element(entry, switched.empty() ? Part::CaptionBubble : Part::SwitchBubble);
                 if (!switched.empty()) {
                     // The account switch: one line, "Switched to <email>", bold white in the blue bubble (Glenn,
@@ -4618,8 +4643,10 @@ struct Builder {
                     }
                     const auto compact = e.kind == EntryKind::Person ? view.attachmentLabels.find({tab.id, e.text}) : view.attachmentLabels.end();
                     const std::string& label = compact == view.attachmentLabels.end() ? e.text : compact->second;
-                    const std::string text = e.kind == EntryKind::Person ? sentPictures(bubble, tab, e.text, label) :
+                    const std::string text = e.kind == EntryKind::Person ? sentPictures(entry, tab, e.text, label) :
                         joined ? whole : label;
+                    if (e.kind == EntryKind::Person && (!text.empty() || text == label))
+                        bubble = element(entry, Part::PersonBubble);
                     if (e.kind == EntryKind::Person && text == label)
                         balanceSentBubble(bubble, tab, text);
                     if (e.kind != EntryKind::Person || !text.empty())
@@ -5247,15 +5274,19 @@ struct Builder {
         for (const auto& text : tab.queue) {
             const auto compact = view.attachmentLabels.find({tab.id, text});
             const std::string& shown = compact == view.attachmentLabels.end() ? text : compact->second;
-            const auto bubble = element(element(column, Part::Entry), Part::PersonBubble);
-            const auto left = sentPictures(bubble, tab, text, shown);
+            const auto entry = element(column, Part::Entry);
+            const auto left = sentPictures(entry, tab, text, shown);
+            if (left.empty() && left != shown) continue;
+            const auto bubble = element(entry, Part::PersonBubble);
             if (left == shown) balanceSentBubble(bubble, tab, left);
             if (!left.empty()) message(bubble, left, EntryKind::Person);
         }
         for (const auto& sendingBubble : view.outgoing) {
             if (sendingBubble.tab != tab.id) continue;
-            const auto bubble = element(element(column, Part::Entry), Part::PersonBubble);
-            const auto left = sentPictures(bubble, tab, sendingBubble.text, sendingBubble.text);
+            const auto entry = element(column, Part::Entry);
+            const auto left = sentPictures(entry, tab, sendingBubble.text, sendingBubble.text);
+            if (left.empty() && left != sendingBubble.text) continue;
+            const auto bubble = element(entry, Part::PersonBubble);
             if (left == sendingBubble.text) balanceSentBubble(bubble, tab, left);
             if (!left.empty()) message(bubble, left, EntryKind::Person);
         }
@@ -7212,13 +7243,22 @@ struct Builder {
                 prLayoutNodeSetScroll(tree, view.transcript, target);
                 break;
             }
-            case WindowCommand::ClearComposer:
+            case WindowCommand::ClearComposer: {
                 if (view.cancelGoal) view.cancelGoal();
-                if (model.tab_count() && (!model.tab(model.active()).draft.empty() || !model.tab(model.active()).held.empty()))
+                // The attachments waiting above the prompt go with the draft, on the key, whether or not there is text
+                // (Glenn, 2026-12-03: "obviously if i go cmd-delete the images / files queued up are removed."): each
+                // removed as a click on its stamp removes it, and its stamp's picture is let go on the next draw.
+                std::vector<std::uint64_t> pending;
+                if (model.tab_count() && view.attachments && view.removeAttachment)
+                    for (const auto* a : view.attachments->of(model.tab(model.active()).id)) pending.push_back(a->id);
+                if (model.tab_count() && (!model.tab(model.active()).draft.empty() || !model.tab(model.active()).held.empty() ||
+                        !pending.empty()))
                     view.chirp(view.windowApp.surface.discardChirp);
+                for (const auto id : pending) view.removeAttachment(id);
                 model.clear_composer(model.active());
                 view.prompted = ~std::size_t(0);
                 break;
+            }
             case WindowCommand::ReplaceDraft:
                 if (model.tab_count() && model.tab(model.active()).kind == TabKind::AI) {
                     model.set_draft(model.active(), key.type);
