@@ -15,19 +15,19 @@
 // The driver checks the SDK's billing and credential source before handing it a prompt.
 
 import { randomUUID } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { mkdir, rename, rm, writeFile } from 'node:fs/promises';
-import { homedir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { query } from '@anthropic-ai/claude-agent-sdk';
 
 import type { Account } from './account.js';
 import { kModelName, modelAfterStart, startModel } from './catalog.js';
 import { parseArguments, kSecretMcpToolName, kSecretToolName, nexusMcpServer, type Harness, type HarnessStart } from './driver.js';
-import { harnessEnv, scrub, withoutCredentials } from './env.js';
+import { cacheEnv, harnessEnv, scrub, withoutCredentials } from './env.js';
 import { runProcess } from './run.js';
 import { realHomeFs, realToolsSystem, sandboxHomeFiles, sandboxTools } from './tools.js';
-import { hardenedGitEnv, kDriverDir, wallOptions, spawnWithToken } from './wall.js';
+import { hardenedGitEnv, kDriverDir, rootHooks, wallOptions, spawnWithToken } from './wall.js';
 import { sendName } from './bus-sender.js';
 import { busListener } from './bus-listener.js';
 import { workRoutes } from './work-routes.js';
@@ -88,6 +88,16 @@ const configuredRoutes = env['NEXUS_WORK_ROUTES'];
 delete env['NEXUS_WORK_ROUTES'];
 let work: ReturnType<typeof workRoutes> | undefined;
 let busSocket: string | undefined;
+let ownTmp: string | undefined;
+/** This driver's own temporary directory, under the login's, made once and removed when the driver exits. */
+function aiTmp(): string {
+    if (ownTmp === undefined) {
+        const made = mkdtempSync(join(tmpdir(), 'nexus-ai-'));
+        ownTmp = made;
+        process.on('exit', () => { rmSync(made, { recursive: true, force: true }); });
+    }
+    return ownTmp;
+}
 function startHarness(start: HarnessStart, account: Account): Harness {
     if (start.gitRemote) grant ??= gitGrant(start.gitRemote, env);
     const wall = start.noSandbox ? undefined : wallOptions(account, process.env['HOME'] ?? '', start.cwd, (data) => process.stderr.write(data),
@@ -112,6 +122,9 @@ function startHarness(start: HarnessStart, account: Account): Harness {
     }
     // Git outside the sandbox and in it takes no command from a repository's own files (wall.ts kGitHardening).
     if (wall) childEnv = hardenedGitEnv(childEnv);
+    // A walled AI's temporary files and caches go to its own temporary directory, which the wall writes: no tool
+    // reaches for a cache outside the allow-list (env.ts cacheEnv).
+    if (wall) childEnv = cacheEnv(childEnv, aiTmp());
     // A walled AI's commands get none of the credentials in nexus-server's environment (env.ts isCredentialVariable).
     if (wall) {
         const kept = withoutCredentials(childEnv);
@@ -184,7 +197,9 @@ function startHarness(start: HarnessStart, account: Account): Harness {
                 ...(start.sendMail || start.busSender ? {[sendName]: `mcp__nexus__${sendName}`} : {}),
             },
             // A limited AI (--limit cwd) reads and writes only its directory (wall.ts limitOf).
-            ...(wall ?? {sandbox: {enabled: false}, spawnClaudeCodeProcess: spawnWithToken(account.token, data => process.stderr.write(data))}),
+            // An AI with no sandbox (the admin mark) still has the root rule's hook (roots.ts): nothing it runs acts on /.
+            ...(wall ?? {sandbox: {enabled: false}, hooks: rootHooks(start.cwd, process.env['HOME'] ?? ''),
+                spawnClaudeCodeProcess: spawnWithToken(account.token, data => process.stderr.write(data))}),
             // The AI's own memory, whatever the account (memory.ts): Claude's auto-memory directory, in the flag
             // settings. Without it Claude keeps memory per account and per directory.
             ...(memorySettings === undefined ? {} : { settings: memorySettings }),

@@ -278,8 +278,9 @@ Nothing nexus starts may read or write the home directory beyond this list:
 
 | Grant | Directories |
 |---|---|
-| read and write | the AIs' work root (`process_wall.work_roots` in `config.json`, `~/NexusWorkspaces` by default), each AI's own directory on this machine (the drivers file's `ai` rows and `ais.json` instances), the temporary directories (TMPDIR as given and resolved, its parent `/private/var/folders/<a>/<b>`, `/tmp`, `/private/tmp`) |
-| read only | the system's roots (`/usr`, `/bin`, `/sbin`, `/System`, `/Library`, `/Applications`, `/opt/homebrew`, `/opt/local`, `/private/etc`), this build's own directory (`~/.nexus/server/builds/<hash>`), and `process_wall.reads` |
+| nexus-server's own wall | the AIs' work root (`process_wall.work_roots` in `config.json`, `~/NexusWorkspaces` by default), each AI's own directory on this machine (the drivers file's `ai` rows and `ais.json` instances), the temporary directories (TMPDIR as given and resolved, its parent `/private/var/folders/<a>/<b>`, `/tmp`, `/private/tmp`) |
+| what one AI writes | its own directory (`--cwd`), the temporary directories, and the extra directories `ais.json` names for that AI (`--write-dir`, each named and justified there); never another AI's directory or the work root, limited or not (`policy::limitedWall`, owner, 2026-11-30: "writes are the AI's own work dir plus tmp, for every AI"). An AI configured admin in `ais.json` (sandbox disabled; any AI may be set so) is unlimited by design, and a `--no-sandbox` a drivers line gives any other AI is taken off: it starts walled |
+| read only | an allow-list of the system's roots (`/usr`, `/bin`, `/sbin`, `/opt/homebrew`, `/opt/local`, `/System/Library`, `/System/Cryptexes`, `/System/Volumes/Preboot/Cryptexes`, `/System/iOSSupport`, `/System/DriverKit`, `/Library/Developer`, `/Library/Frameworks`, `/Library/Apple`, `/Library/Java`, `/Library/Preferences/com.apple.dt.Xcode.plist`, `/private/etc`, `/private/var/select`, `/private/var/db/timezone`, `/dev`), never `/System`, `/Library` or `/Applications` whole (`/System/Volumes/Data` is every home directory by firmlink; `/Library` holds the privacy database), this build's own directory (`~/.nexus/server/builds/<hash>`), and `process_wall.reads` |
 | the harness only | each harness's own state, where its sign-in lives (`~/.nexus/server/harness/<harness>/<account>`, the HOME every RPC harness and Claude run with); never given to a command an AI runs |
 
 Not Music, Pictures, Movies, Documents, Desktop, Downloads, `~/Library` (Mail, Messages), `~/.ssh`, the rest of
@@ -299,7 +300,7 @@ The server computes the wall each time it starts a driver and puts it in the dri
   nexus-nova passes each grant resolved and the wall itself to nova-sandbox, which checks every grant again on the
   resolution it builds the wall from (on Linux, on the descriptor each rule is added by): a directory a link replaced
   after the first check is refused, never granted.
-  For a limited AI (`--limit cwd`) the server narrows both variables to that session's own wall (`policy::limitedWall`): its
+  For every AI not configured admin, limited or not, the server narrows both variables to that session's own wall (`policy::limitedWall`): its
   own directory, its `--write-dir`s and the temporary directories to write, those, its `--read-dir`s and the read-only
   roots to read, so its nexus_sandbox grants never reach another AI's directory. Its `--keep-out`s go in `NEXUS_WALL_DENY`:
   a grant inside one is refused, and nova-sandbox gets each as `--deny`, so a grant of the AI's own directory never
@@ -334,10 +335,16 @@ slot in the host's one ledger, counted with every other build on the machine, an
   (`/System/Library/Perl`, read only), which `:minimal` leaves out and `/usr/bin/shasum` and the other `/usr/bin` perl
   scripts need to start.
 - Claude, for an AI that is not limited (`drivers/claude/src/wall.ts` `processWallDirs`): its sandbox and file tools
-  get a limited AI's reads and writes, widened to the wall's directories, never all of the home directory. A wall
-  directory that holds or is inside a path the driver protects (the session's own `.claude` settings, `~/.nexus`, a
-  keep-out) is left out, so the work root itself is never writable to a Claude AI working inside it: its own directory
-  and each other AI's are, as their own entries of the wall.
+  get a limited AI's reads and writes, widened to its own wall's directories, never all of the home directory; with
+  no wall named it is walled all the same, to its own directory and the temporary ones. On macOS its sandbox's reads
+  are an allow-list: `denyRead: ['/']` and `allowRead` the system roots above, every PATH directory, the Xcode the
+  developer tools name, its own directories and the temporary ones (on Linux, where bubblewrap cannot deny `/` and
+  grant inside it, the data roots are denied). A wall directory that holds or is inside a path the driver protects
+  (the session's own `.claude` settings, `~/.nexus`, a keep-out) is left out.
+- Every walled AI's temporary files and caches are in its own temporary directory: `TMPDIR`, `TMPPREFIX`,
+  `PYTHONPYCACHEPREFIX`, `XDG_CACHE_HOME`, and `GOCACHE` and `npm_config_cache` where none is set (`env.ts`
+  `cacheEnv`, `account_runtime.cache_env`), so no tool reaches for a cache outside the list (Apple's `python3` writes
+  its bytecode under HOME's `Library/Caches` otherwise).
 - Grok and Antigravity run whole inside their own sandbox-exec profiles (their account and room only); Muse has its
   shell, writes and file reads off. Each RPC driver's login-shell probe for PATH (`project_tools.login_path`) starts
   in `/`, not the home directory.
@@ -349,6 +356,30 @@ slot in the host's one ledger, counted with every other build on the machine, an
 
 To widen it for your machine, add a directory to `process_wall.work_roots` (read and write) or `process_wall.reads`
 (read only) in your fork's `config.json` and apply the server side again. The floor above still holds.
+
+`models/ProcessWall.tla` models a walk (`find /`, `find ~`, `find ../../..`) against the allow-list: no read of a
+private folder reaches the OS, every read that does is on the list as the file system resolves it (the firmlink
+folded), and the home directory and the directories above the AI's are never listed. Its reversed witnesses
+(`models/witnesses/WProcessWall*.cfg`) add `~`, `/System` and `/Library` whole, or the work root, and each is caught.
+The four code lists of system roots are checked equal to the model's by their own unit tests.
+
+## No command acts on a root
+
+Owner, 2026-11-30, after an AI's `find / -name tla2tools.jar` walked the disk and put up macOS's Apple Music, Photos
+and network volume prompts: "find / is explicitly forbidden" and "also anything that acts on the root dir is
+forbidden". No command an AI runs acts on `/`, the home directory, `/Users`, `/Volumes`, `/Library`, `/System`, or a
+directory above the AI's own, whether named as an argument, as a glob's fixed part (`/*`), or as where it runs (`cd /`,
+`cd ..` above its own); `mdfind` is refused anywhere. Paths are decided as they land: `~`, `$HOME`, `..`, links and the
+`/System/Volumes/Data` firmlink resolved first. The rule is refused before the command runs, with its words, in each
+place nexus sees an AI's command: the Claude driver's PreToolUse hook for Bash and the file tools (`roots.ts`, for the
+admin with no sandbox too), `project_shell` (`roots.py`) and `nexus_sandbox` (`tools/nova/roots.go`). The three answer
+one shared corpus, `tests/wall/root-commands.txt`. Every AI's standing instructions carry the rule
+(`drivers/rpc/nexus_rpc/file-access-rule.txt`): locate a program with `command -v` or a known path.
+
+Codex, Grok and Antigravity run their own shells, with no hook nexus can refuse a command in; for them the
+allow-list wall is what holds (a walk is denied at `/Users`, `/Volumes`, `/Library` and `/System`, before macOS is
+asked). `tests/wall/privacy_scan.cmake` (ctest `privacy_unit_scan`) fails when the macOS client declares a privacy
+usage description, a target links a privacy framework, or nexus's own sources name a privacy API or a guarded folder.
 
 ## Server timers and limits
 

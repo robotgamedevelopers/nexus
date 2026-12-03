@@ -10,7 +10,7 @@ import { after, test } from 'node:test';
 import {
     accountsDir, isAccount, kAccountsUnderHome, openConfigDir, readAccount, type Account, type AccountRefusal,
 } from '../../src/account.js';
-import { harnessEnv, isCredentialVariable, scrub, withoutCredentials } from '../../src/env.js';
+import { cacheEnv, harnessEnv, isCredentialVariable, scrub, withoutCredentials } from '../../src/env.js';
 import { prepare } from '../../src/run.js';
 
 const home = mkdtempSync(join(process.cwd(), '.account-test-'));
@@ -266,4 +266,13 @@ void test('a walled AI\'s commands get no credential from the server\'s environm
     assert.deepEqual(kept.removed, ['GH_TOKEN', 'HCLOUD_TOKEN']);
     assert.deepEqual(Object.keys(kept.env).sort(), ['GIT_CONFIG_COUNT', 'GIT_CONFIG_KEY_0', 'GIT_CONFIG_VALUE_0', 'GOPATH', 'HOME',
         'LANG', 'NEXUS_BUS_AI', 'PATH', 'TMPDIR']);
+});
+
+void test('a walled AI\'s temporary files and caches are in its own temporary directory, the ones it set kept', () => {
+    const out = cacheEnv({ PATH: '/usr/bin', XDG_CACHE_HOME: '/home/person/.cache', GOCACHE: '/w/go' }, '/t/ai');
+    assert.deepEqual(out, {
+        PATH: '/usr/bin', TMPDIR: '/t/ai', TMPPREFIX: '/t/ai/zsh', PYTHONPYCACHEPREFIX: '/t/ai/pycache',
+        XDG_CACHE_HOME: '/t/ai/cache', GOCACHE: '/w/go', npm_config_cache: '/t/ai/npm',
+    });
+    assert.equal(cacheEnv({}, '/t/ai')['GOCACHE'], '/t/ai/go-build');
 });

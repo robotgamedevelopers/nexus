@@ -1425,6 +1425,9 @@ def main():
         if args.primary_context_fd is None:
             setup_guide = Path(__file__).with_name("ai-setup.txt").read_text(encoding="utf-8").strip()
             args.instructions += "\n\n" + setup_guide
+        # The file-access rule (owner, 2026-11-30: "find / is explicitly forbidden"), for every session, the primary
+        # one too; project_shell refuses such a command as well (roots.py).
+        args.instructions += "\n\n" + Path(__file__).with_name("file-access-rule.txt").read_text(encoding="utf-8").strip()
         step = "account"
         try:
             args.account_home = home_for(args.harness, args.account)

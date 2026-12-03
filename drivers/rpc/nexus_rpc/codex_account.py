@@ -9,7 +9,7 @@ import sys
 from contextlib import contextmanager
 from pathlib import Path
 
-from .account_runtime import EnrollmentRefused, nova_reserve_dir, nova_stand_ins
+from .account_runtime import EnrollmentRefused, cache_env, nova_reserve_dir, nova_stand_ins
 
 PERSONAL_PAID_PLANS = frozenset({"go", "plus", "pro", "prolite", "promax"})
 PROFILE = "nexus-chat"
@@ -214,9 +214,9 @@ def permission_settings(home, cwd, *, keep_out=(), limited=False, write_dirs=(),
                              for path in (git_grant.sockets if git_grant else ()))
     shell_env = {}
     if tmp_dir:
-        shell_env["TMPDIR"] = str(Path(tmp_dir).resolve())
-        # zsh writes a here-document under TMPPREFIX, /tmp/zsh unless set.
-        shell_env["TMPPREFIX"] = str(Path(tmp_dir).resolve() / "zsh")
+        # TMPDIR, zsh's TMPPREFIX (a here-document, /tmp/zsh unless set) and the tools' caches (python3's bytecode,
+        # Go's, npm's, XDG_CACHE_HOME): all in the AI's own temporary directory, which the sandbox writes.
+        shell_env.update(cache_env(Path(tmp_dir).resolve()))
     if limited:
         # A limited AI cannot read the person's ~/.gitconfig, and git refuses to run when it cannot: none, so git
         # runs on the checkout's own config.

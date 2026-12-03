@@ -124,16 +124,20 @@ class RoomEnvironment(unittest.TestCase):
         setup = {"path": "/sdk/bin:/usr/bin", "reads": [Path("/sdk/bin"), Path("/sdk/go1")],
                  "env": {"GH_CONFIG_DIR": "/gh", "GIT_CONFIG_COUNT": "0"}}
         argv, env = shell_command("/wall", "/root", "/scratch", "go version", setup)
+        caches = ["PYTHONPYCACHEPREFIX", "XDG_CACHE_HOME", "GOCACHE", "npm_config_cache"]
         self.assertEqual(argv, ["/wall", "--read", "/sdk/bin", "--read", "/sdk/go1", "--write", "/root",
-                                "--write", "/scratch", "--write", TMP, "--deny-sockets", TMP, "--env", "TMPDIR", "--env", "TMPPREFIX", "--env", "GH_CONFIG_DIR",
+                                "--write", "/scratch", "--write", TMP, "--deny-sockets", TMP, "--env", "TMPDIR", "--env", "TMPPREFIX",
+                                *[a for name in caches for a in ("--env", name)], "--env", "GH_CONFIG_DIR",
                                 "--env", "GIT_CONFIG_COUNT", "--", "/bin/sh", "-c", "go version"])
         self.assertEqual(env, {"PATH": "/sdk/bin:/usr/bin", "HOME": "/scratch", "TMPDIR": "/scratch",
-                               "TMPPREFIX": "/scratch/zsh", "LANG": "en_US.UTF-8", "GH_CONFIG_DIR": "/gh",
+                               "TMPPREFIX": "/scratch/zsh", "PYTHONPYCACHEPREFIX": "/scratch/pycache",
+                               "XDG_CACHE_HOME": "/scratch/cache", "GOCACHE": "/scratch/go-build",
+                               "npm_config_cache": "/scratch/npm", "LANG": "en_US.UTF-8", "GH_CONFIG_DIR": "/gh",
                                "GIT_CONFIG_COUNT": "0"})
         # The driver's own environment (the server's) never reaches a walled command, whatever it holds.
         with mock.patch.dict(os.environ, {"GH_TOKEN": "x", "AWS_SECRET_ACCESS_KEY": "x", "SSH_AUTH_SOCK": "/agent"}):
             argv, env = shell_command("/wall", "/root", "/scratch", "pwd")
-        self.assertEqual(set(env), {"PATH", "HOME", "TMPDIR", "TMPPREFIX", "LANG"})
+        self.assertEqual(set(env), {"PATH", "HOME", "TMPDIR", "TMPPREFIX", "LANG", *caches})
         self.assertEqual(env["PATH"], SYSTEM_PATH)
         self.assertNotIn("--read", argv)
 

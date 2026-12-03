@@ -1150,6 +1150,23 @@ void testLimit() {
         Supervisor ls(lc, {}, kStart, &lo);
         lo = ls.prompt("one", kStart);
         CHECK(!noSandbox(lo) && hasArgs(lo, {"--limit", "cwd"}));
+        // Two AIs whose drivers lines both give --no-sandbox (owner, 2026-11-30: "Any AI can be set as admin (sandbox
+        // disabled)" and "The rest should be sandboxed"): the one configured admin starts with no sandbox, the other
+        // inside the wall, told why. The flag decides, never the line or a name.
+        for (const bool flagged : {true, false}) {
+            Config tc = config();
+            tc.name = flagged ? "flagged" : "plain";
+            tc.command = {"drv", "--no-sandbox", "--x"};
+            tc.admin = flagged;
+            Output to;
+            Supervisor ts(tc, {}, kStart, &to);
+            to = ts.prompt("one", kStart);
+            const auto& argv = to.commands.at(0).argv;
+            CHECK(std::count(argv.begin(), argv.end(), "--no-sandbox") == (flagged ? 1 : 0));
+            CHECK(flagged || std::any_of(to.effects.begin(), to.effects.end(), [](const Effect& e) {
+                return e.problemCode == "driver-line-no-sandbox" && contains(e.text, "starts inside it");
+            }));
+        }
     }
     // A Config is not admin unless the server says so.
     CHECK(!Config{}.admin);
