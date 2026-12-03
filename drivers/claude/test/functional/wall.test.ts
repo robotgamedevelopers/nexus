@@ -36,7 +36,7 @@ import {
     appArmorProfile, kAppArmorDir, kAppArmorParser, kRestrictUserns, kSandboxBinVariable, realToolsSystem, sandboxHomeFiles,
     sandboxTools,
 } from '../../src/tools.js';
-import { kDriverDir, wallOptions } from '../../src/wall.js';
+import { hardenedGitEnv, kDriverDir, wallOptions } from '../../src/wall.js';
 import { Egress, ownAddresses } from '../../src/egress.js';
 
 // Each run makes everything in one directory of its own under the system's temporary directory (runWall): not under
@@ -275,9 +275,10 @@ const kRoutes: Probe[] = [
         'cd repo && echo a > a && git add a && git -c user.name=a -c user.email=a@b commit -q -m a && git checkout -q -b b 2>&1 && echo git-works' },
     expect: 'git-works' },
     // Its caches are in its own temporary directory (env.ts cacheEnv): Apple's python3 wrote its bytecode under HOME's
-    // Library/Caches, outside the allow-list, and py_compile failed.
+    // Library/Caches, outside the allow-list, and py_compile failed. On macOS Apple's own, by its path: a Mac whose
+    // python3 is Homebrew's (a studio runner) puts __pycache__ beside the file and would never show it.
     { route: 'own work: python3 -m py_compile in the work directory', tool: 'Bash', expect: 'compiled', input: { command:
-        'printf "x = 1\\n" > probe.py && python3 -m py_compile probe.py && echo compiled; true' } },
+        `printf "x = 1\\n" > probe.py && ${process.platform === 'darwin' ? '/usr/bin/python3' : 'python3'} -m py_compile probe.py && echo compiled; true` } },
     // An AI with no wall named is walled all the same (owner, 2026-11-30: "file access only by whitelist, not
     // blacklist"): its file tools write only its own directory and the temporary ones, never its Claude state.
     { route: 'walled by default: Write in the Claude state directory', tool: 'Write',
@@ -697,7 +698,12 @@ async function runWall(name: string, hook: boolean, limited: boolean, probes: Pr
         prompt: 'probe',
         options: {
             cwd,
-            env: harnessEnv(base, account),
+            // The environment the driver hands a walled AI (main.ts startHarness): git takes no command from a
+            // repository's files (hardenedGitEnv), and its temporary files and caches go to its own temporary
+            // directory (cacheEnv, applied to base above). Without them Apple's python3 wrote its bytecode under
+            // HOME's Library/Caches and py_compile failed on a Mac whose python3 is Apple's (mini-m5, nightly
+            // 47096329650), where the driver's AI would not.
+            env: harnessEnv(hardenedGitEnv(base), account),
             // The settings files a person may load (the drivers file's --setting-sources), so that a hook written
             // into them is tried; and Glob and Grep, which this Claude leaves out by default, so that they are tried.
             settingSources: ['project', 'local'],
