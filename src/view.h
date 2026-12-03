@@ -875,6 +875,21 @@ void closeHelp(View& view);
 // sheet took it (always, for input).
 bool helpInput(View& view, PrUi* ui, const PrAppEvent& e);
 
+// Every modal popup that Escape (the policy's `ui_keys.dismiss`) backs out of, by kind, topmost first: the help sheet,
+// the secret and server dialogs, the /account and /logout dialog, the /select card, the model and effort pickers, and
+// the account selector (the signed-out sign-in card, or the account picker however it shows). The popups that have no
+// cancel (the Disconnected card, the lock screen, the lone centred lines) are not here: Escape hides the overlay over
+// them, as ever. The Escape test (tests/window/test_modal_escape.cpp) walks every kind; a new modal names its kind here.
+inline constexpr const char* kModalKinds[] = {"help", "secret", "server", "account_dialog", "account_modal",
+    "choice_picker", "account_selector"};
+// The topmost modal that shows (a kModalKinds entry), or null when none does.
+const char* openModal(const View& view);
+// Escape out of a modal: the one path every modal's Escape goes through (Glenn, 2026-12-03: "Feels like we should have
+// a consistent sound when you esc backout of a modal popup"). On the key event itself, before anything else is done,
+// it plays `sounds.cancel` once (through View::chirp, so /quiet and the lock mute it as every cue), then closes the
+// topmost modal as that modal's own Escape did: nothing is chosen, sent or changed. False, and silent, with no modal.
+bool dismissModal(View& view, PrUi* ui);
+
 // The most a prompt holds, in bytes: the server's text limit (sync/hub.h Limits::text), past which the server refuses a
 // prompt anyway. A text area relays out the whole of its text at each edit, so a prompt of a megabyte took 100 ms a
 // keystroke; within this it stays well inside a frame.
