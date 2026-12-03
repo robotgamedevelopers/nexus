@@ -17,6 +17,7 @@
 #include <cmath>
 #include <cstdio>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
@@ -25,6 +26,7 @@
 #include "pr/kit.h"
 #include "pr/kit_panel.h"
 #include "pr/layout_query.h"
+#include "pr/layout_style.h"
 #include "pr/layout_tree.h"
 #include "pr/text.h"
 #include "pr/ui.h"
@@ -32,6 +34,7 @@
 #include "frame_host.h"
 #include "ui_compositor.h"
 #include "model.h"
+#include "scanner_glow.h"
 #include "test_link_port.h"
 #include "view.h"
 
@@ -89,8 +92,10 @@ struct Window {
     FakeSecrets secrets;
     FakeServerChoice server;
     double time = 1000;
+    PrAppUserPreferences preferences{};
     PrVec2 extent;
     std::string current = "a1";
+    std::string catalog;
 
     explicit Window(PrVec2 size) : extent(size) {
         prFontSetSetSystem(fonts, system);
@@ -148,6 +153,7 @@ struct Window {
             r->entries.push_back(e);
         }
         r->info = {"rowan", "claude", current, "", ""};
+        r->info.catalog = catalog;
         link.state.phase = sync::LinkPhase::Connected;
         link.state.heardMsAgo = 0;
         link.state.sessions = sync::Sessions({r});
@@ -163,7 +169,7 @@ struct Window {
         time += kFrame;
         host.beginFrame(kit, fonts, time, prAppDisplayDefault());
         PrUiFrameDesc desc{.time = time, .delta = kFrame, .extent = extent, .maxRounds = 4,
-            .display = prAppDisplayDefault(), .preferences = {}};
+            .display = prAppDisplayDefault(), .preferences = preferences};
         prUiFrame(ui, &desc, [](void* context, PrUi*, const PrUiRound*) {
             Window& w = *static_cast<Window*>(context);
             const PrLayoutNode root = prKitPanel(w.kit, kPrLayoutNodeNone, {}, PrKitPanelStyle{
@@ -384,6 +390,177 @@ void everyKindWalked() {
     CHECK(walked == named);
 }
 
+
+// --- The golden outline (Glenn, 2026-12-03: "Please give the select and login pages the golden outline treatment") ---
+//
+// The help sheet's thick pulsing outline (view.cpp modalOutline: the caret's lamp, its pulse modal_pulse_slowdown times
+// slower, held lit when idle animation is off) is on every select page and the login page too, through the same code:
+// the /select modal ("account_modal"), the signed-out selector and the model and effort choices ("account_selector"),
+// the /account dialog, and the sign-in card ("sign_in"). Each is checked on the outline's own box: over the popup's card
+// (or the face drawn on it), as big and with its corners, at the outermost edge any fill in the card reaches, in the lamp, and stacked so nothing inside the card can paint
+// over it (Prax paints an outline with its box, so a box painted later covers it: the /account dialog's
+// title bar, a selector's face). Plants: draw the outline on the card's own decoration (the title bar and the face
+// cover it); leave the sign-in card without one; give a page a lamp of its own; let it take the pointer.
+
+struct Outlined {
+    bool drawn = false;
+    PrColor ink{};
+    int level = -1;
+};
+
+// The stack level a node takes, if it is positioned with one.
+std::optional<int32_t> level(const Window& w, PrLayoutNode node) {
+    if (!(prLayoutNodeKind(w.tree, node) & PrLayoutNodeKindFlag_Box)) return std::nullopt;   // text: no style of its own
+    const PrLayoutStyle record = prLayoutStyleRecord(w.tree, prLayoutNodeStyle(w.tree, node));
+    const auto box = prLayoutBoxStyleRecord(w.tree, record.groups[PrLayoutGroup_Box]);
+    if (box.position == PrLayoutPosition_Static || !box.zIndexed) return std::nullopt;
+    return prLayoutEffectStyleRecord(w.tree, record.groups[PrLayoutGroup_Effect]).zIndex;
+}
+
+// A box inside `node`, at any depth, but `except`, stacked at or above `top`: it could paint over the outline.
+bool stackedOver(const Window& w, PrLayoutNode node, PrLayoutNode except, int32_t top) {
+    for (PrLayoutNode c = prLayoutNodeFirstChild(w.tree, node); c != kPrLayoutNodeNone; c = prLayoutNodeNextSibling(w.tree, c)) {
+        if (c == except) continue;
+        const auto z = level(w, c);
+        if (z && *z >= top) {
+            const PrRect b = w.bounds(c);
+            std::fprintf(stderr, "a box at level %d, (%g, %g)-(%g, %g), stacks over the outline\n", *z, b.left, b.top, b.right, b.bottom);
+            return true;
+        }
+        if (stackedOver(w, c, except, top)) return true;
+    }
+    return false;
+}
+
+// A box in `node` (or `node`) that paints a fill outside `edge`: past the outline, where the card's face shows.
+bool fillsPast(const Window& w, PrLayoutNode node, const PrRect& edge) {
+    if (prLayoutNodeKind(w.tree, node) & PrLayoutNodeKindFlag_Box) {
+        const PrLayoutStyle record = prLayoutStyleRecord(w.tree, prLayoutNodeStyle(w.tree, node));
+        const PrColor fill = prLayoutDecorationStyleRecord(w.tree, record.groups[PrLayoutGroup_Decoration]).background;
+        const PrRect b = w.bounds(node);
+        if (fill.a > 0 && b.right > b.left && (b.left < edge.left - 0.5f || b.top < edge.top - 0.5f ||
+                b.right > edge.right + 0.5f || b.bottom > edge.bottom + 0.5f)) {
+            std::fprintf(stderr, "a fill at (%g, %g)-(%g, %g) reaches past the outline (%g, %g)-(%g, %g)\n", b.left, b.top,
+                b.right, b.bottom, edge.left, edge.top, edge.right, edge.bottom);
+            return true;
+        }
+    }
+    for (PrLayoutNode c = prLayoutNodeFirstChild(w.tree, node); c != kPrLayoutNodeNone; c = prLayoutNodeNextSibling(w.tree, c))
+        if (fillsPast(w, c, edge)) return true;
+    return false;
+}
+
+// The popup of `kind` is drawn with the modal outline: its own box over the card (or over the face drawn on it), as
+// big as it and with its corners, in the lamp, never the pointer's target, stacked above everything in the card.
+Outlined outlined(Window& w, const std::string& kind) {
+    Outlined out;
+    const PrLayoutNode card = w.popup(kind);
+    const auto& drawn = w.view.modalOutlineDrawn;
+    if (card == kPrLayoutNodeNone || drawn.node == kPrLayoutNodeNone || !prLayoutNodeIsValid(w.tree, drawn.node)) {
+        std::fprintf(stderr, "%s: no popup (%d) or no outline drawn\n", kind.c_str(), card != kPrLayoutNodeNone);
+        return out;
+    }
+    const PrLayoutNode over = prLayoutNodeParent(w.tree, drawn.node);
+    const bool onCard = over == card || prLayoutNodeParent(w.tree, over) == card;
+    const PrLayoutStyle record = prLayoutStyleRecord(w.tree, prLayoutNodeStyle(w.tree, drawn.node));
+    const auto d = prLayoutDecorationStyleRecord(w.tree, record.groups[PrLayoutGroup_Decoration]);
+    const PrColor color = d.outlineColor;
+    const PrColor ink = prColor16FromColor(drawn.ink);
+    const bool lamp = d.outlineStyle == PrDrawBorderStyle_Solid && std::fabs(prLayoutUnitToPx(d.outlineWidth) - drawn.width) < 0.01f &&
+        color.r == ink.r && color.g == ink.g && color.b == ink.b && color.a == ink.a;
+    const PrLayoutStyle overRecord = prLayoutStyleRecord(w.tree, prLayoutNodeStyle(w.tree, over));
+    const auto overDecoration = prLayoutDecorationStyleRecord(w.tree, overRecord.groups[PrLayoutGroup_Decoration]);
+    bool corners = true;
+    for (int i = 0; i < 8; ++i) corners = corners && d.radii[i].bits == overDecoration.radii[i].bits;
+    const PrRect a = w.bounds(drawn.node), b = w.bounds(over);
+    const bool covers = std::fabs(a.left - b.left) < 0.5f && std::fabs(a.top - b.top) < 0.5f && std::fabs(a.right - b.right) < 0.5f &&
+        std::fabs(a.bottom - b.bottom) < 0.5f && a.right - a.left > 1;
+    const bool through = prLayoutColorStyleRecord(w.tree, record.groups[PrLayoutGroup_Color]).pointerEvents == PrLayoutPointerEvents_None;
+    const bool outermost = !fillsPast(w, card, a);
+    const auto top = level(w, drawn.node);
+    const bool above = top && !stackedOver(w, card, drawn.node, *top);
+    if (!covers)
+        std::fprintf(stderr, "%s: outline box (%g, %g)-(%g, %g), card (%g, %g)-(%g, %g)\n", kind.c_str(), a.left, a.top, a.right,
+            a.bottom, b.left, b.top, b.right, b.bottom);
+    if (!onCard || !lamp || !corners || !covers || !outermost || !through || !above)
+        std::fprintf(stderr, "%s: on the card %d, the lamp %d, its corners %d, its size %d, at the face's edge %d, pointer "
+            "through %d, on top %d\n", kind.c_str(), onCard, lamp, corners, covers, outermost, through, above);
+    out.drawn = onCard && lamp && corners && covers && outermost && through && above;
+    out.ink = drawn.ink;
+    out.level = drawn.level;
+    return out;
+}
+
+// Each page, its window made by `open`, at a frame time `at`.
+template <class Open>
+Outlined pageAt(const std::string& kind, double at, Open open, bool reducedMotion = false) {
+    Window w(kSizes[0]);
+    w.preferences.reducedMotion = reducedMotion;
+    open(w);
+    w.frames(4);
+    w.time = at - kFrame;
+    w.frame();
+    return outlined(w, kind);
+}
+
+void goldenOutlines() {
+    const Look look;
+    const auto& style = look.transcriptStyle;
+    const PipPulse pulse{&style.scannerCurve, style.scannerSeconds * std::max(1.0f, style.modalPulseSlowdown),
+        style.scannerPulseFloor, style.scannerMotion};
+    const auto help = [](Window& w) { CHECK(openHelp(w.view)); };
+    const auto select = [](Window& w) { CHECK(openAccountDialog(w.view, AccountMenuView::Dialog::Select)); };
+    const auto account = [](Window& w) { CHECK(openAccountDialog(w.view, AccountMenuView::Dialog::Account)); };
+    const auto signedOut = [](Window& w) { w.current = "a3"; w.publish(); };
+    const auto choice = [](const char* kind) {
+        return [kind](Window& w) {
+            w.catalog = R"({"default":"model-a","models":{"model-a":["low","high"],"model-b":["high"]}})";
+            w.publish();
+            w.frames(2);
+            w.view.choiceKind = kind;
+            w.view.choiceTab = w.model.tab(w.model.active()).id;
+        };
+    };
+    for (const double at : {1000.0, 1000.375, 1000.75, 1001.5}) {
+        const auto expected = int(std::lround(pulse.opposite(at) * 255));
+        const Outlined pages[] = {
+            pageAt("help", at, help),
+            pageAt("account_modal", at, select),
+            pageAt("account_dialog", at, account),
+            pageAt("account_selector", at, signedOut),
+            pageAt("account_selector", at, choice("model")),
+            pageAt("account_selector", at, choice("effort")),
+        };
+        for (const auto& page : pages) {
+            CHECK(page.drawn);
+            // The same lamp: the help sheet's colour and light, the slowed pulse at the frame's time.
+            CHECK(page.level == expected);
+            CHECK(page.ink.r == pages[0].ink.r && page.ink.g == pages[0].ink.g && page.ink.b == pages[0].ink.b);
+        }
+    }
+    // No idle animation (reduced motion: view.cpp idleAnimation): every page holds the lamp lit, at any time.
+    for (const double at : {1000.0, 1000.375}) {
+        for (const auto& page : {pageAt("help", at, help, true), pageAt("account_modal", at, select, true),
+                                 pageAt("account_selector", at, signedOut, true), pageAt("account_dialog", at, account, true)}) {
+            CHECK(page.drawn);
+            CHECK(page.level == 255);
+        }
+    }
+}
+
+// The login page: a signed-out account's sign-in, which the shipped profile draws as the signed-out selector
+// ("account_selector"), and a profile with no selector as the sign-in card ("sign_in", accountPanel). Whichever shows
+// draws the outline.
+void loginOutline() {
+    Window w(kSizes[0]);
+    w.current = "a3";
+    w.publish();
+    w.frames(4);
+    const bool card = w.popup("sign_in") != kPrLayoutNodeNone;
+    CHECK(card || w.popup("account_selector") != kPrLayoutNodeNone);
+    CHECK(outlined(w, card ? "sign_in" : "account_selector").drawn);
+}
+
 } // namespace
 
 int main() {
@@ -395,6 +572,8 @@ int main() {
     help();
     lines();
     everyKindWalked();
+    goldenOutlines();
+    loginOutline();
     if (failures) {
         std::fprintf(stderr, "popup tests: %d failure(s)\n", failures);
         return 1;
