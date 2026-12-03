@@ -28,7 +28,7 @@ A unit test stays per pull request only while it is fast. One that takes 1 s or 
 
 ## What a pull request builds
 
-The per-pull-request build jobs (`macos` and `linux`; `windows` and ios.yml's `ios-simulator` when run by hand) build `tier_pr_build` alone: the targets the `tier_pr` tests run, and nothing else. A change that relinks every program (the policy runtime's archive after a `policy/rules` edit, say) then relinks only those. The nightly and cache-warm build everything.
+The per-pull-request build jobs (`macos`, `macos-link` and `linux`; `windows` and ios.yml's `ios-simulator` when run by hand) build `tier_pr_build` alone (the two macOS jobs each the share their tests run, below): the targets the `tier_pr` tests run, and nothing else. A change that relinks every program (the policy runtime's archive after a `policy/rules` edit, say) then relinks only those. The nightly and cache-warm build everything.
 
 `cmake/test_targets.cmake` wraps `add_test` and records each test's command line; at the end of the configure `cmake/tiers.cmake` makes `tier_pr_build` depend on, for each `tier_pr` test, the target its command names and every target an argument names with `$<TARGET_FILE:...>` (or `_FILE_DIR`, `_LINKER_FILE`, `_BUNDLE_DIR`). A program a test starts by a path of its own goes in the test's `NEXUS_NEEDS` property. The configure fails for a `tier_pr` test registered before the wrapper, or one whose command is a build-tree file that no target makes. A program the list still misses fails its test, never skips it (`.github/ctest.sh`). `.github/tiers-selftest.sh` checks both against planted cases.
 
@@ -37,7 +37,7 @@ The per-pull-request build jobs (`macos` and `linux`; `windows` and ios.yml's `i
 Per pull request and on every push to main (`ci.yml`), with `-L '^tier_pr$'`:
 
 - `runners`: every workflow names fleet runners only.
-- `macos`: macOS Debug.
+- `macos` and `macos-link`: macOS Debug, in two parallel jobs that split the `tier_pr` tests between them (`NEXUS_MAC_LINK` in `ci.yml`, one regular expression: `macos-link` runs the tests that start the real server, `macos` every other test), each building only what its own tests run (`.github/build-tests.sh`, through `nexus-build`'s `selection`). One job that built a pull request's changes (66 to 94 s of cache misses on the Studio) and then ran the longest real-server test (41 to 46 s alone) went past its 2 minutes on PRs #775 and #781 and passed on the re-run, whose build directory already held the objects; the limit stays, and a test that long goes to the nightly by name in `tests/tiers.txt`, with its time.
 - `linux`: Linux (nexus-server, the link, the window's logic). For instructions for building the Wayland desktop client, see [Linux setup](setup.md#linux).
 - `tailscale.yml`: the shim's unit tests, macOS and Linux.
 - `server-policy` and `server-policy-rpc`: the Python tests, side by side: the policy host's (with the Go helpers' unit tests) and the rpc drivers'. `.github/python-tests.py` runs each test in its own worker process, one per core, and lists the slowest at the end.

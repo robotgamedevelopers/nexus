@@ -24,7 +24,13 @@ inputs:
     description: mac-release, mac-debug, mac-asan, ios-device, ios-simulator, linux-release or linux-asan
     required: true
   targets:
-    description: the targets to build (empty for all)
+    description: the targets to build (empty for all, unless `selection` is given)
+    default: ""
+  selection:
+    description: >-
+      a ctest selection (-L/-R/-E words, no spaces inside a word): builds what those tests run and nothing else
+      (.github/build-tests.sh), in place of all; `targets` are built as well when both are given. ci.yml's macOS jobs
+      each build what their share of the tier_pr tests runs.
     default: ""
   lto:
     description: >-
@@ -132,9 +138,20 @@ runs:
       shell: bash
       env:
         TARGETS: ${{ inputs.targets }}
+        SELECTION: ${{ inputs.selection }}
         DIR: ${{ inputs.dir || 'build' }}
       run: |
         set -euo pipefail
+        start=$(date +%s)
+        if [ -n "$SELECTION" ]; then
+          read -r -a selected <<< "$SELECTION"
+          bash .github/build-tests.sh "$DIR" "${selected[@]}"
+          if [ -z "$TARGETS" ]; then
+            echo "built in $(( $(date +%s) - start )) s"
+            ccache --show-log-stats
+            exit 0
+          fi
+        fi
         targets=()
         for t in $TARGETS; do targets+=(--target "$t"); done
         # On a fleet machine other runners' jobs share the cores: Ninja starts no new compile while the load is above
@@ -143,7 +160,6 @@ runs:
         if [ "$RUNNER_ENVIRONMENT" = self-hosted ] && grep -q '^CMAKE_GENERATOR:INTERNAL=Ninja$' "$DIR/CMakeCache.txt"; then
           load=(-- -l "$JOBS")
         fi
-        start=$(date +%s)
         cmake --build "$DIR" --parallel "$JOBS" ${targets[@]+"${targets[@]}"} ${load[@]+"${load[@]}"}
         echo "built in $(( $(date +%s) - start )) s"
         ccache --show-log-stats

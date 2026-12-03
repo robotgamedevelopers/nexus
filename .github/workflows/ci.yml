@@ -37,6 +37,15 @@ on:
 permissions:
   contents: read
 
+env:
+  # The tier_pr tests that start the real server (the link, setup, the supervision swap, the Claude login's renewal and the
+  # bus hook): the macos-link job runs them (-R), the macos job runs every other tier_pr test (-E). One definition, so the
+  # two jobs partition the tier by construction, and each builds only what its own tests run (nexus-build `selection`).
+  # Why: one job built the pull request's changes (66 to 94 s of cache misses on the Studio, PRs #775 and #781) and then
+  # ran these tests, 41 to 46 s alone at the longest, and went past its 2 minutes with the host busy; the re-run passed
+  # because its build directory already held the objects. Neither job takes the other's build time any more.
+  NEXUS_MAC_LINK: '^(link_e2e_|setup_functional_|supervision_functional_|claude_auth_|bus_listener_functional$)'
+
 # A pull request's run is superseded by a newer push to it. A run on main never is: each commit to main has a group of
 # its own (a group holds one pending run, and a newer one cancels it, cancel-in-progress or not), so every merge gets a
 # finished result.
@@ -85,12 +94,39 @@ jobs:
         uses: ./.github/actions/fleet-build
         with:
           name: mac-debug
+      # What this job's tests run and nothing else: every tier_pr test but the real-server ones (NEXUS_MAC_LINK, macos-link).
       - name: Configure and build
         uses: ./.github/actions/nexus-build
         with:
           config: mac-debug
           dir: ${{ env.NEXUS_BUILD }}
-          targets: tier_pr_build
+          selection: -L ^tier_pr$ -E ${{ env.NEXUS_MAC_LINK }}
+      # The fast unit tests and the window's happy paths (tests/tiers.txt).
+      - name: The tier_pr tests
+        run: bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -L '^tier_pr$' -E "$NEXUS_MAC_LINK" -j "$TEST_JOBS" --output-on-failure
+
+  # The tier_pr tests that start the real server (NEXUS_MAC_LINK above), in a job of their own beside macos, in the same
+  # kind of build directory on the fleet Mac: it builds Nexus.app (the window and the server, one program) and what these
+  # tests run, and no window test.
+  macos-link:
+    runs-on: [self-hosted, nexus-pr, macOS, ARM64, xcode]
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - name: Build directory and caches
+        uses: ./.github/actions/fleet-build
+        with:
+          name: mac-debug
+      - name: Configure and build
+        uses: ./.github/actions/nexus-build
+        with:
+          config: mac-debug
+          dir: ${{ env.NEXUS_BUILD }}
+          targets: nexus
+          selection: -L ^tier_pr$ -R ${{ env.NEXUS_MAC_LINK }}
       # Nexus.app and nexus-server (one program) load only the operating system's libraries: nothing from Homebrew,
       # so a brew upgrade can never stop an installed nexus starting (.github/system-libraries.sh; its planted listings
       # first).
@@ -109,9 +145,8 @@ jobs:
             exit 1
           fi
           echo "ssh localhost works for $(id -un)"
-      # The fast unit tests and each feature's happy path (tests/tiers.txt).
-      - name: The tier_pr tests
-        run: bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -L '^tier_pr$' -j "$TEST_JOBS" --output-on-failure
+      - name: The tier_pr tests that start the real server
+        run: bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -L '^tier_pr$' -R "$NEXUS_MAC_LINK" -j "$TEST_JOBS" --output-on-failure
 
   # The Apple Watch app (watch/, docs/watch.md): its core alone (cmake -S watch: no Prax, no link) with its unit tests,
   # then the watchOS app built warning-free for the simulator and for a watch (arm64_32, signed ad hoc), on the fleet Mac
