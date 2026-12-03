@@ -339,6 +339,14 @@ PrRect displayNotch(const PrSurface& surface) {
     return {};
 }
 
+void prepareOverlayPanel(const PrSurface& surface) {
+    if (surface.kind != PrSurfaceKind_NsView || surface.handle == nullptr) return;
+    NSWindow* window = ((__bridge NSView*)surface.handle).window;
+    if (window == nil) return;
+    window.animationBehavior = NSWindowAnimationBehaviorNone;
+    window.restorable = NO;
+}
+
 bool coverScreen(const PrSurface& surface) {
     if (surface.kind != PrSurfaceKind_NsView) {
         return false;
