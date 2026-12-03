@@ -1005,7 +1005,7 @@ struct Builder {
         view.menuViewport = clip;
         PrKitBoxStyle column{};
         column.justify = PrKitJustify_Center;
-        column.align = PrKitAlign_Center;
+        column.align = PrKitAlign_Start;  // one left edge, as everything in nexus aligns left
         column.gap = 0.25f * kLinePitch * k();
         column.padding = {0.5f * kLinePitch * k(), kLinePitch * k(), 0.5f * kLinePitch * k(), kLinePitch * k()};
         column.place.minHeight = prKitPercent(100);
@@ -1015,7 +1015,7 @@ struct Builder {
         view.menuContent = list;
         if (model.tab_count() == 0) {
             caption(list, "No AIs yet: the server sends them once it is reached.",
-                textStyle(PrKitTextRole_Body, kStatusTone, PrKitTextAlign_Center));
+                textStyle(PrKitTextRole_Body, kStatusTone));
         }
         const auto& titles = view.windowApp.surface.tabTitles;
         std::vector<std::size_t> rows;
@@ -7178,7 +7178,7 @@ struct Builder {
         if (menu.slotPicker()) {
             const auto count = menu.dialogRows.size();
             if (count) menu.loginHighlighted = std::min(menu.loginHighlighted, count - 1);
-            std::vector<AccountItem> items{{menu.dialog == Dialog::Select ? look.words.account_title : view.windowApp.signInHeading, "", false}};
+            std::vector<AccountItem> items{{look.words.account_title, "", false}};
             if (!count) items.push_back({look.words.no_linked_accounts, "", false});
             for (std::size_t i = 0; i < count; ++i) {
                 const auto& row = menu.dialogRows[i];

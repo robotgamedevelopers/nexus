@@ -5,6 +5,7 @@
 // the keyboard still over frames with no input. Pure: made-up time, no window.
 
 #include <cmath>
+#include <vector>
 #include <cstdio>
 #include <string>
 
@@ -190,6 +191,43 @@ void theKeyboardHoldsStill(PrFontSet* fonts) {
     CHECK(editing && focused);
 }
 
+// The list of AIs on the phone shares one left edge, as everything in nexus aligns left: each row and its name start at
+// the same x near the screen's left, however long the name, never centred one under another.
+void theListAlignsLeft(PrFontSet* fonts) {
+    nexus::Model model({{"Jo", ""}, {"Margaret", ""}, {"Maximiliana", ""}});
+    nexus::Look look;
+    nexus::View view;
+    view.model = &model;
+    view.look = &look;
+    view.idiom = "phone";
+    view.phoneMenu = true;
+    view.windowApp.panels = {nexus::Panel::Back, nexus::Panel::Transcript, nexus::Panel::Prompt};
+    view.windowApp.surface.showTabs = false;
+    view.windowApp.surface.tabTitles = {"Jo", "Margaret", "Maximiliana"};
+    nexus::OffscreenFrame off(view, fonts, PrVec2{kWidth, kHeight}, 3, false);
+    for (int i = 0; i < 6; ++i)
+        off.frame();
+    CHECK(view.menuContent != kPrLayoutNodeNone);
+    const PrLayoutTree* tree = off.kit()->tree;
+    std::vector<PrRect> rows, names;
+    for (PrLayoutNode n = prLayoutNodeFirstChild(tree, view.menuContent); n != kPrLayoutNodeNone;
+         n = prLayoutNodeNextSibling(tree, n)) {
+        rows.push_back(boundsOf(off, n));
+        const PrLayoutNode name = prLayoutNodeFirstChild(tree, n);
+        if (name != kPrLayoutNodeNone) names.push_back(boundsOf(off, name));
+    }
+    CHECK(rows.size() == 3);
+    CHECK(names.size() == rows.size());
+    for (std::size_t i = 0; i < rows.size() && i < names.size(); ++i) {
+        if (std::fabs(rows[i].left - rows[0].left) > 0.5f || std::fabs(names[i].left - names[0].left) > 0.5f)
+            std::fprintf(stderr, "  row %zu starts at %.1f (name %.1f), row 0 at %.1f (name %.1f)\n", i, rows[i].left,
+                         names[i].left, rows[0].left, names[0].left);
+        CHECK(std::fabs(rows[i].left - rows[0].left) <= 0.5f);
+        CHECK(std::fabs(names[i].left - names[0].left) <= 0.5f);
+    }
+    if (!names.empty()) CHECK(names[0].left < kWidth / 6);  // at the left, not centred
+}
+
 } // namespace
 
 int main() {
@@ -204,6 +242,7 @@ int main() {
     theMicrophoneTakesItsPress(fonts);
     thePromptIsInTheRoomLeft(fonts, 0);
     thePromptIsInTheRoomLeft(fonts, 538);
+    theListAlignsLeft(fonts);
     prFontSetDestroy(fonts);
     prFontSystemDestroy(system);
     if (failures) {

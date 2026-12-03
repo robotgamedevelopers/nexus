@@ -85,6 +85,7 @@
 #include "model.h"
 #include "platform.h"
 #include "server_choice.h"
+#include "ui_sounds.h"
 #include "state_window.h"
 #include "style.h"
 #include "tab_order.h"
@@ -106,6 +107,7 @@ using namespace nexus;
 struct App {
     Model* model = nullptr;
     View view;
+    UiSounds sounds;    // the window's sounds, the path every client shares (ui_sounds.h)
     FrameTrace frameTrace;
     Look look;
     PrFontSet* fonts = nullptr;
@@ -302,6 +304,7 @@ void stopLock(App& a) {
 // every AI tab's held message and draft (tab_order.h ServerKept), each change then saved for that server. Before the
 // link starts no state has come, so the strip has taken nothing and is made again from what keepHome read.
 void keepServer(App& a, const std::string& server) {
+    if (!a.home.empty()) a.sounds.keep(a.home, server);     // each conversation's /quiet, kept for this server
     if (!a.host.keep || a.host.strip.taken()) return;
     std::vector<std::string> warnings;
     ServerKept kept = loadServerKept(a.keptDrafts, a.composerStore, server, &warnings);
@@ -740,6 +743,9 @@ int main(int argc, char** argv) {
     a.host.view = &a.view;
     a.host.hitch = &a.hitch;
     a.view.idiom = idiom != nullptr ? idiom : deviceIdiom();
+    // Every `sounds` cue through the voice, as on the desktop (ui_sounds.h); quiet while locked (View::chirp).
+    mixSoundsWithOthers();
+    a.sounds.attach(a.view, [&a] { return a.host.soundScope(); });
     a.voice = std::make_unique<VoiceWindow>(model, a.view);
     a.voice->setSpeech(voiceFile != nullptr ? std::make_unique<FileSpeech>(a.voice->inbox(), voiceFile)
                                             : voice::makeAppleSpeech(a.voice->inbox()));

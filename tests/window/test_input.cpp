@@ -4821,9 +4821,10 @@ void signInCardInTheShippedMenu() {
     CHECK(h.view.transcript != kPrLayoutNodeNone);
     CHECK(h.view.accountMenu != kPrLayoutNodeNone && h.view.accountAnchor == kPrLayoutNodeNone);
     if (h.view.accountMenu == kPrLayoutNodeNone) return;
-    // The product a person knows the harness by (accounts/product_names.h), never the harness's own word "codex".
-    CHECK(h.hasText(h.view.accountMenu, "Please sign in to ChatGPT") && h.hasText(h.view.accountMenu, email));
-    CHECK(!h.hasText(h.view.accountMenu, "Please sign in to codex"));
+    // The card is the /select picker itself (Glenn, 2026-12-03: "it's the same as \"/select\" innit"): its "Account"
+    // title and the accounts by their emails, never a "Please sign in to <harness>" card of its own.
+    CHECK(h.hasText(h.view.accountMenu, "Account") && h.hasText(h.view.accountMenu, email));
+    CHECK(!h.hasText(h.window(), "Please sign in"));
     CHECK(h.view.accountRows.size() == 2 && h.view.signInAccount().name == "work" && link.sent.empty());
     CHECK(colorMatches(fillOf(h, h.view.accountMenu), h.look.messageCard.fill));
     CHECK(h.look.messageCard.fill == 0x303030 && h.look.messageCard.ink == 0xffffff);
@@ -4857,7 +4858,43 @@ void signInCardInTheShippedMenu() {
     // Signed in, the conversation is back and the card is gone.
     publish(false);
     CHECK(h.view.accountMenu == kPrLayoutNodeNone && h.view.transcript != kPrLayoutNodeNone);
-    CHECK(h.hasText(h.window(), "A reply.") && !h.hasText(h.window(), "Please sign in to codex"));
+    CHECK(h.hasText(h.window(), "A reply.") && !h.hasText(h.window(), "Please sign in"));
+}
+
+// A machine with one account (as Terra's, with Cairn's one Claude login): the signed-out card is the /select picker with
+// exactly one row, that account's email, and it is the selected one; Enter signs in to it.
+void signInCardWithOneAccount() {
+    Harness h(aisNamed(1), true, true);
+    test::FakeLink link;
+    FrameHost host;
+    host.model = &h.model;
+    host.view = &h.view;
+    host.connect(&link, "test");
+    h.view.selected = [&] { host.personSelected(); };
+    auto session = std::make_shared<sync::SessionView>();
+    session->id = 31;
+    session->info = {"f1", "claude", "main", "", ""};
+    link.state.phase = sync::LinkPhase::Connected;
+    link.state.loopback = true;
+    link.state.sessions = sync::Sessions({session});
+    link.state.sessions.setAIs({{"f1", {{"main", "", true, "user@example.com"}}}});
+    link.changed = true;
+    host.pollLink();
+    h.frame();
+    h.frame();
+    CHECK(h.view.accountMenu != kPrLayoutNodeNone);
+    if (h.view.accountMenu == kPrLayoutNodeNone) return;
+    CHECK(h.hasText(h.view.accountMenu, "Account") && !h.hasText(h.window(), "Please sign in"));
+    CHECK(h.view.accountRows.size() == 1);
+    if (h.view.accountRows.size() != 1) return;
+    CHECK(h.hasText(h.view.accountRows[0], "user@example.com") && !h.hasText(h.view.accountMenu, "main"));
+    CHECK(h.view.signInAccount().name == "main");
+    const float opacity = fillOf(h, h.view.accountRows[0]).a;
+    CHECK(opacity > 0.4f);   // the selected row's accent fill
+    h.enter();
+    h.frame();
+    CHECK(link.sent.size() == 1 && link.sent[0].kind == sync::ActionKind::SignInClaim && link.sent[0].account == "main" &&
+          link.sent[0].session == 31);
 }
 void overlayKeepsAllButTheBackgroundOpaque() {
     Harness h(std::vector<AIInfo>{AIInfo{"alex", "m1"}, AIInfo{"emma", "m2"}}, true);
@@ -12889,6 +12926,7 @@ const InputCase kInputCases[] = {
     {"warningsUseReplyWidthFromTheLeft", [] { warningsUseReplyWidthFromTheLeft(); }},
     {"conversationBubblesAndSignInCard", [] { conversationBubblesAndSignInCard(); }},
     {"signInCardInTheShippedMenu", [] { signInCardInTheShippedMenu(); }},
+    {"signInCardWithOneAccount", [] { signInCardWithOneAccount(); }},
     {"overlayKeepsAllButTheBackgroundOpaque", [] { overlayKeepsAllButTheBackgroundOpaque(); }},
     {"longUnbrokenTextWraps", [] { longUnbrokenTextWraps(); }},
     {"noAIsShowsTheNotice", [] { noAIsShowsTheNotice(); }},
@@ -13370,7 +13408,7 @@ int main(int argc, char** argv) {
               link.sent[0].account == "c" && link.sent[0].session == 17);
         publish("c", link.sent.size() + 1, true);
         CHECK(!h.view.accountPicker && h.view.accountRows.size() == 3);
-        CHECK(h.hasText(h.view.accountMenu, "Please sign in to ChatGPT"));
+        CHECK(h.hasText(h.view.accountMenu, "Account") && !h.hasText(h.view.accountMenu, "Please sign in"));
         CHECK(h.view.transcript != kPrLayoutNodeNone);
         CHECK(h.hasText(h.view.accountMenu, "c@example.test"));
         h.view.askedTextSteps = 3;
@@ -13406,7 +13444,7 @@ int main(int argc, char** argv) {
         CHECK(h.active().name == "f2" && h.view.accountMenu == kPrLayoutNodeNone);
         h.commandDigit(2);
         h.frame();
-        auto previous = h.bounds(h.findText(h.view.accountMenu, "Please sign in to ChatGPT"));
+        auto previous = h.bounds(h.findText(h.view.accountMenu, "Account"));
         for (auto row : h.view.accountRows) {
             const auto bounds = h.bounds(row);
             CHECK(bounds.bottom - bounds.top >= 1.4f * lineHeight);
@@ -13420,7 +13458,7 @@ int main(int argc, char** argv) {
         h.type(" again");
         h.enter();
         h.frame();
-        CHECK(h.hasText(h.view.accountMenu, "Please sign in to ChatGPT"));
+        CHECK(h.hasText(h.view.accountMenu, "Account") && !h.hasText(h.view.accountMenu, "Please sign in"));
         CHECK(h.view.transcript != kPrLayoutNodeNone);
         CHECK(link.sent.size() == sent && h.active().draft == "draft kept again");
         // The card carries no status text (Glenn, 2026-12-01: "Stop showing me status text in the popup"): a sign-in's

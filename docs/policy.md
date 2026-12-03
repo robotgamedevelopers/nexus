@@ -720,6 +720,8 @@ A heading stands a paragraph's blank line below what is above it and `transcript
 Markdown list items share a marker column. Set `transcript_style.list_gap_em` to change the space between the marker and the text at every zoom level (0–4, default 0.4).
 
 When the selected account needs sign-in, the shipped client policy shows a centered sign-in card and the composer.
+The card is the `/select` picker itself: its title is `ui_text.account_title` ("Account") and its rows are the AI's
+accounts, each by its email, the current one selected; there is no separate "Please sign in to ..." card.
 A client profile can customize this card by setting `message_card` in
 `config.json` or returning it from `app.window`. Its defaults are
 `{"fill":"#ffffff","ink":"#000000","email_ink":"#477fba","text_size":34,"radius":20}`. Colors are opaque `#RRGGBB`.
