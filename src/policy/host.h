@@ -115,12 +115,18 @@ ProcessWall processWall(Host& host, const std::string& path, const WallContext& 
 // caller is nexus-server). Each dropped path goes to `dropped`.
 std::vector<std::string> wallFloor(const std::vector<std::string>& paths, const std::string& home,
     std::vector<std::string>* dropped = nullptr);
+// The temporary directory of the AI working in `cwd`, inside `tmpRoot` (the server's TMPDIR, resolved): a directory of
+// its own, `nexus-ai-<cwd's name>-<8 hex of cwd>`, never /tmp, /private/tmp or the login's whole temporary directory,
+// which every process of the login writes and other AIs' and the person's files sit in (owner's security sweep,
+// 2026-11-30: a stale scratchpad there held the person's keys, readable by every AI). Empty when either is not absolute.
+std::string aiTemp(const std::string& tmpRoot, const std::string& cwd);
 // The wall of every driver but an AI configured admin (`--no-sandbox`, which keeps `wall`), limited or not (an
 // allow-list; owner, 2026-11-30): writable, its own
 // directory (`--cwd`), its `--write-dir`s (each an extra directory named in ais.json for that AI) and the temporary
 // directories (`temp`); readable, those, its `--read-dir`s and the read-only part of `wall`; each only as far as
 // `wall` already grants it; denied, its `--keep-out`s, even inside those. Never another AI's directory or the AIs'
-// work root, which `wall`, the server's own, holds.
+// work root, which `wall`, the server's own, holds. The server passes as `temp` the AI's own temporary directory
+// (aiTemp) alone.
 ProcessWall limitedWall(const ProcessWall& wall, const std::vector<std::string>& argv,
     const std::vector<std::string>& temp);
 // The wall of a driver that is not the admin's (no `--no-sandbox` in `argv`) never writes the admin AI's directories

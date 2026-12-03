@@ -279,7 +279,7 @@ Nothing nexus starts may read or write the home directory beyond this list:
 | Grant | Directories |
 |---|---|
 | nexus-server's own wall | the AIs' work root (`process_wall.work_roots` in `config.json`, `~/NexusWorkspaces` by default), each AI's own directory on this machine (the drivers file's `ai` rows and `ais.json` instances), the temporary directories (TMPDIR as given and resolved, its parent `/private/var/folders/<a>/<b>`, `/tmp`, `/private/tmp`) |
-| what one AI writes | its own directory (`--cwd`), the temporary directories, and the extra directories `ais.json` names for that AI (`--write-dir`, each named and justified there); never another AI's directory or the work root, limited or not (`policy::limitedWall`, owner, 2026-11-30: "writes are the AI's own work dir plus tmp, for every AI"). An AI configured admin in `ais.json` (sandbox disabled; any AI may be set so) is unlimited by design, and a `--no-sandbox` a drivers line gives any other AI is taken off: it starts walled |
+| what one AI writes | its own directory (`--cwd`), its own temporary directory (`policy::aiTemp`, below), and the extra directories `ais.json` names for that AI (`--write-dir`, each named and justified there); never another AI's directory or the work root, limited or not (`policy::limitedWall`, owner, 2026-11-30: "writes are the AI's own work dir plus tmp, for every AI"). An AI configured admin in `ais.json` (sandbox disabled; any AI may be set so) is unlimited by design, and a `--no-sandbox` a drivers line gives any other AI is taken off: it starts walled |
 | read only | an allow-list of the system's roots (`/usr`, `/bin`, `/sbin`, `/opt/homebrew`, `/opt/local`, `/System/Library`, `/System/Cryptexes`, `/System/Volumes/Preboot/Cryptexes`, `/System/iOSSupport`, `/System/DriverKit`, `/Library/Developer`, `/Library/Frameworks`, `/Library/Apple`, `/Library/Java`, `/Library/Preferences/com.apple.dt.Xcode.plist`, `/private/etc`, `/private/var/select`, `/private/var/db/timezone`, `/dev`), never `/System`, `/Library` or `/Applications` whole (`/System/Volumes/Data` is every home directory by firmlink; `/Library` holds the privacy database), this build's own directory (`~/.nexus/server/builds/<hash>`), and `process_wall.reads` |
 | the harness only | each harness's own state, where its sign-in lives (`~/.nexus/server/harness/<harness>/<account>`, the HOME every RPC harness and Claude run with); never given to a command an AI runs |
 
@@ -341,6 +341,17 @@ slot in the host's one ledger, counted with every other build on the machine, an
   developer tools name, its own directories and the temporary ones (on Linux, where bubblewrap cannot deny `/` and
   grant inside it, the data roots are denied). A wall directory that holds or is inside a path the driver protects
   (the session's own `.claude` settings, `~/.nexus`, a keep-out) is left out.
+- Every AI not configured admin has a temporary directory of its own, and no other (owner's security sweep,
+  2026-11-30: tmp in every wall is a per-AI tmp, never `/tmp`, `/private/tmp` or the whole TMPDIR parent, where a
+  stale scratchpad held the person's keys, readable by every AI): `nexus-ai-<its directory's name>-<8 hex of its
+  directory>` inside the server's TMPDIR as resolved (`policy::aiTemp`), made 0700 by the server and refused unless it
+  is the login's own directory, not a link, that no one else can enter (`ownTemp` in `src/server/drivers.cpp`). The
+  server passes it as the driver's `TMPDIR` and `TMPPREFIX` and as the wall's only temporary directory, so
+  `NEXUS_WALL_READ` and `NEXUS_WALL_WRITE` hold no shared one. The Claude driver grants `TMPDIR` alone (never `/tmp`
+  or `/private/tmp`); the Codex driver sets `/tmp`, `/private/tmp` and the login's temporary directory (and its
+  parent) to `none` in the permission profile, which Codex's own seatbelt would otherwise grant, the AI's own
+  temporary directory staying `write` as the more specific rule, and reads no file of `~/.ssh`. The admin keeps the
+  server's temporary directories.
 - Every walled AI's temporary files and caches are in its own temporary directory: `TMPDIR`, `TMPPREFIX`,
   `PYTHONPYCACHEPREFIX`, `XDG_CACHE_HOME`, and `GOCACHE` and `npm_config_cache` where none is set (`env.ts`
   `cacheEnv`, `account_runtime.cache_env`), so no tool reaches for a cache outside the list (Apple's `python3` writes

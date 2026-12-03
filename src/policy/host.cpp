@@ -2,6 +2,7 @@
 #include "policy/stale.h"
 
 #include <algorithm>
+#include <cctype>
 #include <charconv>
 #include <cstdio>
 #include <filesystem>
@@ -566,6 +567,20 @@ ProcessWall processWall(Host& host, const std::string& path, const WallContext& 
     return wall;
 }
 
+std::string aiTemp(const std::string& tmpRoot, const std::string& cwd) {
+    if (tmpRoot.empty() || tmpRoot[0] != '/' || cwd.empty() || cwd[0] != '/') return {};
+    std::uint32_t h = 2166136261u;      // FNV-1a over the directory as given: one AI, one directory
+    for (const unsigned char c : cwd) h = (h ^ c) * 16777619u;
+    std::string name;
+    for (const char c : std::filesystem::path(cwd).filename().string())
+        if (name.size() < 32) name += (std::isalnum(static_cast<unsigned char>(c)) || c == '-' || c == '_' || c == '.') ? c : '_';
+    char hex[9];
+    std::snprintf(hex, sizeof hex, "%08x", h);
+    std::string root = tmpRoot;
+    while (root.size() > 1 && root.back() == '/') root.pop_back();
+    return root + "/nexus-ai-" + (name.empty() ? "ai" : name) + "-" + hex;
+}
+
 ProcessWall limitedWall(const ProcessWall& wall, const std::vector<std::string>& argv,
     const std::vector<std::string>& temp) {
     // Every driver but the admin's, limited or not (owner, 2026-11-30: writes are "the AI's own work dir plus tmp,
@@ -596,7 +611,7 @@ ProcessWall limitedWall(const ProcessWall& wall, const std::vector<std::string>&
     for (const auto& d : writeDirs)
         if (grants(wall.write, d)) add(out.write, d);
     for (const auto& t : temp)
-        if (std::find(wall.write.begin(), wall.write.end(), t) != wall.write.end()) add(out.write, t);
+        if (grants(wall.write, t)) add(out.write, t);
     for (const auto& r : wall.read)
         if (std::find(wall.write.begin(), wall.write.end(), r) == wall.write.end()) add(out.read, r);
     for (const auto& d : readDirs)

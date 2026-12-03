@@ -87,8 +87,15 @@ class Profile(unittest.TestCase):
     def test_the_ai_has_its_own_writable_tmpdir(self):
         command = self.command()
         self.assertEqual(self.filesystem(command)[json.dumps(str(self.tmp.resolve()))], '"write"')
-        with mock.patch.object(codex_account, "user_temp_dir", return_value=self.tmp.parent.resolve() / "user"):
-            self.assertEqual(self.filesystem(self.command())[json.dumps(str(self.tmp.parent.resolve() / "user"))], '"write"')
+        # The shared temporary directories, the login's own among them, are none, never write (owner's sweep,
+        # 2026-11-30: a stale scratchpad there held the person's keys, readable by every AI).
+        user = self.tmp.parent.resolve() / "user" / "T"
+        with mock.patch.object(codex_account, "user_temp_dir", return_value=user):
+            access = self.filesystem(self.command())
+        for shared in (user, user.parent, Path("/tmp").resolve(), Path("/private/tmp").resolve()):
+            self.assertEqual(access[json.dumps(str(shared))], '"none"', shared)
+        self.assertEqual(access[json.dumps(str(self.tmp.resolve()))], '"write"')
+        self.assertEqual({v for k, v in access.items() if ".ssh" in k}, {'"none"'}, "no ~/.ssh file is read")
         self.assertNotIn('":slash_tmp"', self.filesystem(command))
         self.assertIn(f"TMPPREFIX={json.dumps(str(self.tmp.resolve() / 'zsh'))}", setting(command, "shell_environment_policy.set="))
         self.assertIn(f"TMPDIR={json.dumps(str(self.tmp.resolve()))}", setting(command, "shell_environment_policy.set="))

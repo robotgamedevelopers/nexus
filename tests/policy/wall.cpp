@@ -138,6 +138,36 @@ int main() {
                 "a driver never writes the work root or the rest of the home directory", self);
         }
     }
+    // Each AI but the admin gets a temporary directory of its own, never a shared one (owner's security sweep,
+    // 2026-11-30: tmp in every wall is a per-AI tmp, never /tmp, /private/tmp or the whole TMPDIR parent; a stale
+    // scratchpad there held the person's keys, readable by every AI). The server passes only that one as `temp`.
+    const std::string tmpRoot = "/private/var/folders/ab/cd/T";
+    std::vector<std::string> owns;
+    for (const std::string& self : ais) {
+        const std::string own = aiTemp(tmpRoot, self);
+        check(own.rfind(tmpRoot + "/nexus-ai-", 0) == 0, "an AI's temporary directory is its own, inside TMPDIR", own);
+        check(aiTemp(tmpRoot + "/", self) == own, "the same AI gets the same temporary directory", own);
+        for (const std::string& seen : owns) check(seen != own, "two AIs never share a temporary directory", own);
+        owns.push_back(own);
+        const ProcessWall walled = limitedWall(wall, {"driver", "--cwd", self}, {own});
+        std::vector<std::string> want;
+        if (covers(wall.write, self)) want.push_back(self);
+        want.push_back(own);
+        check(walled.write == want, "a driver writes its own directory and its own temporary one only",
+            self + " " + text(walled.write));
+        for (const std::string& shared : {std::string("/tmp"), std::string("/private/tmp"), tmpRoot,
+                 std::string("/private/var/folders/ab/cd"), std::string("/var/folders/ab/cd/T"), std::string("/tmp/x"),
+                 tmpRoot + "/x"}) {
+            check(!covers(walled.write, shared), "a driver never writes a shared temporary directory", self + " " + shared);
+            check(!covers(walled.read, shared), "a driver never reads a shared temporary directory", self + " " + shared);
+        }
+        for (const std::string& seen : owns)
+            if (seen != own) check(!covers(walled.write, seen) && !covers(walled.read, seen),
+                "a driver never reaches another AI's temporary directory", self + " -> " + seen);
+    }
+    check(aiTemp("relative", ais[0]).empty() && aiTemp(tmpRoot, "relative").empty() && aiTemp("", ais[0]).empty(),
+        "no temporary directory from a path that is not absolute");
+
     check(limitedWall(wall, {"driver", "--limit", "cwd", "--cwd", home + "/Music"}, context.temp).write ==
         std::vector<std::string>{"/var/folders/ab/cd/T", "/private/var/folders/ab/cd/T", "/private/var/folders/ab/cd",
         "/tmp", "/private/tmp"}, "a limited directory outside the wall is not made writable");
