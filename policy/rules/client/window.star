@@ -1087,12 +1087,14 @@ def handle(event, state, config):
             # The force full send (Glenn, 2026-12-02: "if i have no queued bubbles and i go cmd-shift-enter, that is
             # force full send"): while the AI works, the typed prompt (and any queued bubble) is sent and interrupts, one
             # press, with the nudge; idle, a send.
-            if state["key"] == "Command+Shift+Enter":
-                if state.get("busy", False) and (state.get("held", False) or state["text"].strip()):
+            # Both always play the nudge's sound and knight rider; the interrupt goes with them while the AI works, and
+            # with nothing to interrupt they are cosmetic (Glenn, 2026-12-02: "If there is NOTHING to interrupt the AI
+            # for. play the fucking sound and thing and make it cosmetic."; "i did a full send on a queue of 3 bubbles.
+            # no nudge. no interrupt sound."). There is no silent full send.
+            if state["key"] == "Command+Shift+Enter" or (state["key"] == "Command+Enter" and state.get("held", False)):
+                if state.get("busy", False):
                     return [{"op": "nudge"}, {"op": "interrupt"}, {"op": "release"}]
-                return [{"op": "release"}]
-            if state["key"] == "Command+Enter" and state.get("busy", False) and state.get("held", False):
-                return [{"op": "nudge"}, {"op": "interrupt"}, {"op": "release"}]
+                return [{"op": "nudge"}, {"op": "release"}]
             if state["key"] == "Command+Enter" or (state["key"] == "Enter" and not state["text"].strip()):
                 return [{"op": "release"}]
             if state["key"] == "Enter":

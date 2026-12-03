@@ -68,17 +68,20 @@ int main() {
     CHECK(plan("Command+Enter", "", 2, true, false) == Delivery::Release && !nudged);
     // The full send (Glenn, 2026-12-02: "if i have a bubble, and I go cmd-enter, that's a "full send" which is send the
     // queue + interrupt (one step)"): working, Command-Enter with a bubble or a draft releases and takes, with the
-    // nudge; idle, it is a send.
+    // nudge; idle, the nudge is cosmetic (Glenn, 2026-12-02: "If there is NOTHING to interrupt the AI for. play the
+    // fucking sound and thing and make it cosmetic."; "i did a full send on a queue of 3 bubbles. no nudge."). There is
+    // no silent full send.
     CHECK(plan("Command+Enter", "", 0, true, true) == Delivery::Release && nudged && interrupted);
     // No queue: an ordinary send ("when i go cmd-enter, but there is no *queue*, ... it just means send normally").
     CHECK(plan("Command+Enter", "more", 0, true, false) == Delivery::Release && !nudged && !interrupted);
-    CHECK(plan("Command+Enter", "", 0, false, true) == Delivery::Release && !nudged && !interrupted);
+    CHECK(plan("Command+Enter", "", 0, false, true) == Delivery::Release && nudged && !interrupted);
     CHECK(plan("Enter", "", 0, true, true) == Delivery::Release && !nudged && !interrupted);
     // The force full send (Glenn, 2026-12-02: "if i have no queued bubbles and i go cmd-shift-enter, that is force
-    // full send"): working, the typed prompt is sent and interrupts; idle, a send.
+    // full send"): working, the typed prompt is sent and interrupts; idle, the cosmetic nudge with the send.
     CHECK(plan("Command+Shift+Enter", "now", 0, true, false) == Delivery::Release && nudged && interrupted);
     CHECK(plan("Command+Shift+Enter", "", 0, true, true) == Delivery::Release && nudged && interrupted);
-    CHECK(plan("Command+Shift+Enter", "now", 0, false, false) == Delivery::Release && !nudged && !interrupted);
+    CHECK(plan("Command+Shift+Enter", "now", 0, false, false) == Delivery::Release && nudged && !interrupted);
+    CHECK(plan("Command+Shift+Enter", "", 0, false, true) == Delivery::Release && nudged && !interrupted);
     // The one interrupt (Glenn, 2026-12-02: "I should only be able to interrupt, if there are queued up messages
     // ready to send, and I have sent them, but the AI has not actually processed them yet."): over every prompt key,
     // draft, queue, working or idle, and held or not, the client plans the take only for an empty Enter while the AI
