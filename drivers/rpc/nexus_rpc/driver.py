@@ -576,12 +576,22 @@ class Turn:
             lines.append("Bus: you send over the message bus (nexus_bus_send); delivery is not checked here.")
         else:
             lines.append("Bus: none for this AI.")
+        lines.append(self.capacity())
+        return {"isError": False, "content": [{"type": "text", "text": "\n".join(lines)}]}
+
+    def capacity(self):
+        """The AI's sub-agent slots, as nexus_health reads them out: for Muse, used of limit and who holds them
+        (spawn_slots.SpawnSlots); for another harness, which reports no limit, the sub-agents running, each by the
+        label its harness gave it, and the background programs (spawn_slots.running_readout)."""
         slots = getattr(self, "slots", None)
         if slots is not None:
-            lines.append(slots.readout())
-        else:
-            lines.append(f"Sub-agents: {self.agent_count} running; {self.harness} reports no slot limit to nexus.")
-        return {"isError": False, "content": [{"type": "text", "text": "\n".join(lines)}]}
+            return slots.readout()
+        from .spawn_slots import running_readout
+        tracker = getattr(self, "agents", None)
+        said = list(tracker.labels()) if self.agent_count and hasattr(tracker, "labels") else []
+        labels = [child_label(label) for label in said[:self.agent_count]]
+        labels += [""] * (self.agent_count - len(labels))
+        return running_readout(self.harness, labels, len(getattr(self, "programs", ())))
 
     async def ask_ledger(self, name, args):
         """nexus_own and nexus_duty (docs/coming-back.md): one ledger line, answered as a bus-send is."""
