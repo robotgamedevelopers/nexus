@@ -3,14 +3,17 @@
 # runners, never GitHub-hosted runners"; 2026-11-26: "Yes, fleet runners"; ci.yml's header).
 #
 # Every workflow under .github/workflows is in scope: the per-commit ones, the ones they call, the nightly, cache-warm
-# and anything run by hand. In each, every job's runs-on must be a literal list that starts with self-hosted
-# (`runs-on: [self-hosted, ...]`): a hosted label (ubuntu-*, macos-*, windows-*), a bare label, or an expression (which
-# could name a hosted one) is refused, by file and line. A `uses: ./.github/workflows/...` that names no file is refused
-# too, so a called workflow is never out of sight.
+# and anything run by hand. In each, every job's runs-on must be a list that starts with self-hosted
+# (`runs-on: [self-hosted, ...]`): a hosted label (ubuntu-*, macos-*, windows-*), a bare label, or a runs-on that is an
+# expression or starts with one (it could name a hosted runner) is refused, by file and line. An expression later in a
+# list that starts with self-hosted is a label like any other (cache-warm's runner name, `"${{ matrix.runner }}"`): a
+# runner takes the job only if it carries every label, and no GitHub-hosted runner carries self-hosted. A
+# `uses: ./.github/workflows/...` that names no file is refused too, so a called workflow is never out of sight.
 #
 #   bash .github/hosted-runners-check.sh [ROOT]   checks ROOT/.github/workflows (ROOT defaults to .); exits 1 on a refusal
 #   bash .github/hosted-runners-check.sh --selftest   runs it against its planted cases (tests/ci/hosted-runners): good
-#                                                     passes, and hosted, expression, called, bare and nightly each fail
+#                                                     passes, and hosted, expression, leading-expression, called,
+#                                                     bare and nightly each fail
 set -uo pipefail
 
 check() {
@@ -27,7 +30,7 @@ check() {
     while IFS=: read -r line text; do
       jobs=$((jobs + 1))
       value=$(printf '%s' "$text" | sed -E 's/^[[:space:]]*runs-on:[[:space:]]*//; s/[[:space:]]+#.*$//; s/[[:space:]]+$//')
-      if [[ "$value" =~ ^\[[[:space:]]*self-hosted[[:space:]]*(,|\]) ]] && ! [[ "$value" =~ (ubuntu-|macos-|windows-[0-9]|-latest|\$\{\{) ]]; then
+      if [[ "$value" =~ ^\[[[:space:]]*self-hosted[[:space:]]*(,|\]) ]] && ! [[ "$value" =~ (ubuntu-|macos-|windows-[0-9]|-latest) ]]; then
         continue
       fi
       echo "::error file=${f#"$root"/},line=$line::runs-on: $value is not a fleet runner: every job runs on [self-hosted, ...] labels only, never a GitHub-hosted runner or an expression that could name one"
@@ -49,7 +52,7 @@ if [ "${1-}" = --selftest ]; then
   else
     echo "::error title=hosted-runners-check self-test::the good case failed"; echo "$out"; bad=1
   fi
-  for case in hosted expression called bare nightly; do
+  for case in hosted expression leading-expression called bare nightly; do
     if out=$(check "$planted/$case" 2>&1); then
       echo "::error title=hosted-runners-check self-test::the $case case passed; it should fail"; echo "$out"; bad=1
     else
