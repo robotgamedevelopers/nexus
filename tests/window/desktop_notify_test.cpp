@@ -217,12 +217,12 @@ void connectedSaysHelloFirst() {
 void notificationSound() {
     FakeBus bus;
     bus.notices.connected();
-    bus.notices.post(3, "Ada needs you", "Which branch?", false);
+    bus.notices.post(3, "Ada needs you", "Which branch?", nexus::NoticeLook{true, false});
     Notify quiet = readNotify(bus.last());
     CHECK(quiet.ok && quiet.summary == "Ada needs you" && quiet.timeout == 0xffffffffu);
     CHECK(quiet.hints.size() == 1 && quiet.hints[0].key == "suppress-sound" && quiet.hints[0].boolean &&
           quiet.hints[0].flag);
-    bus.notices.post(4, "Emma finished", "Done.", true);
+    bus.notices.post(4, "Emma finished", "Done.", nexus::NoticeLook{true, true});
     Notify loud = readNotify(bus.last());
     CHECK(loud.ok && loud.hints.size() == 1 && loud.hints[0].key == "sound-name" &&
           loud.hints[0].text == "message-new-instant");
@@ -240,6 +240,33 @@ void notificationSound() {
     other[other.size() - 8] = 'u';
     dbus::BodyReader bad(other);
     CHECK(!bad.variants(back));
+}
+
+// ui_flags.notification_when_active off while nexus is active (notice_look.h): no banner and no sound, so the notice goes
+// at low urgency, which the desktops keep in their history without a popup, and asks for no sound.
+void notificationWhenActive() {
+    FakeBus bus;
+    bus.notices.connected();
+    bus.notices.post(5, "Ada needs you", "Which branch?", nexus::noticeLook(true, false, true));
+    Notify n = readNotify(bus.last());
+    CHECK(n.ok && n.summary == "Ada needs you");
+    CHECK(n.hints.size() == 2 && n.hints[0].key == "suppress-sound" && n.hints[0].flag && n.hints[1].key == "urgency" &&
+          n.hints[1].isByte && n.hints[1].byte == 0);
+    // Not active, or with the flag on: the banner, at the server's own urgency (no hint), and the sound.
+    for (const auto look : {nexus::noticeLook(true, false, false), nexus::noticeLook(true, true, true)}) {
+        bus.notices.post(6, "Ada needs you", "Which branch?", look);
+        n = readNotify(bus.last());
+        CHECK(n.ok && n.hints.size() == 1 && n.hints[0].key == "sound-name");
+    }
+    // A byte entry's layout: "urgency", the signature "y", the byte; and it reads back.
+    dbus::BodyWriter w;
+    w.variants({{"urgency", "", false, false, true, 0}});
+    const std::string want = std::string("\20\0\0\0", 4) + std::string(4, '\0') + std::string("\7\0\0\0urgency\0", 12) +
+        std::string("\1y\0", 3) + std::string(1, '\0');
+    CHECK(w.bytes() == want);
+    std::vector<dbus::BodyWriter::Variant> back;
+    dbus::BodyReader r(w.bytes());
+    CHECK(r.variants(back) && back.size() == 1 && back[0].isByte && back[0].byte == 0 && back[0].key == "urgency");
 }
 
 void postReplaceWithdraw() {
@@ -386,6 +413,7 @@ int main() {
     connectedSaysHelloFirst();
     postReplaceWithdraw();
     notificationSound();
+    notificationWhenActive();
     withdrawnBeforeTheAnswer();
     clicks();
     launchErrorHasNoClick();

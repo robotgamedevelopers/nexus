@@ -102,8 +102,9 @@ void BodyWriter::variants(const std::vector<Variant>& entries) {
     for (const Variant& entry : entries) {
         align(8);
         string(entry.key);
-        signature(entry.boolean ? "b" : "s");
-        if (entry.boolean) u32(entry.flag ? 1 : 0);
+        signature(entry.isByte ? "y" : entry.boolean ? "b" : "s");
+        if (entry.isByte) byte(entry.byte);
+        else if (entry.boolean) u32(entry.flag ? 1 : 0);
         else string(entry.text);
     }
     const std::uint32_t length = static_cast<std::uint32_t>(out_.size() - start);
@@ -142,6 +143,10 @@ bool BodyReader::variants(std::vector<BodyWriter::Variant>& values) {
             if (!u32(flag) || flag > 1) return failed_ = true, false;
             entry.boolean = true;
             entry.flag = flag == 1;
+        } else if (type == std::string_view("\001y\000", 3)) {
+            if (failed_ || at_ >= body_.size()) return failed_ = true, false;
+            entry.isByte = true;
+            entry.byte = static_cast<std::uint8_t>(body_[at_++]);
         } else {
             return failed_ = true, false;
         }
@@ -393,7 +398,7 @@ void DesktopNotices::connected() {
     send_(dbus::encodeMessage(match));
 }
 
-void DesktopNotices::post(std::uint64_t session, const std::string& title, const std::string& body, bool sound) {
+void DesktopNotices::post(std::uint64_t session, const std::string& title, const std::string& body, NoticeLook look) {
     const auto shown = ids_.find(session);
     dbus::BodyWriter w;
     w.string("nexus");                                           // app_name
@@ -403,9 +408,12 @@ void DesktopNotices::post(std::uint64_t session, const std::string& title, const
     w.string(body);                                              // body
     // The default action is the click on the notice's body; its label is for servers that draw actions as buttons.
     w.strings(session != 0 ? std::vector<std::string>{"default", "Show"} : std::vector<std::string>{});
-    // hints: the sound, or none (the class header says why both are said).
-    if (sound) w.variants({{"sound-name", "message-new-instant"}});
-    else w.variants({{"suppress-sound", "", true, true}});
+    // hints: the sound, or none (the class header says why both are said), and low urgency for no banner.
+    std::vector<dbus::BodyWriter::Variant> hints;
+    if (look.sound) hints.push_back({"sound-name", "message-new-instant"});
+    else hints.push_back({"suppress-sound", "", true, true});
+    if (!look.banner) hints.push_back({"urgency", "", false, false, true, 0});
+    w.variants(hints);
     w.i32(-1);                                                   // expire_timeout: the server's own
     const std::uint32_t serial = call("Notify", "susssasa{sv}i", w.bytes());
     pending_[serial] = session;
@@ -687,10 +695,10 @@ SessionBusNotices::~SessionBusNotices() {
     if (state_->fd >= 0) ::shutdown(state_->fd, SHUT_RDWR);
 }
 
-void SessionBusNotices::post(std::uint64_t session, const std::string& title, const std::string& body, bool sound) {
+void SessionBusNotices::post(std::uint64_t session, const std::string& title, const std::string& body, NoticeLook look) {
     std::lock_guard<std::mutex> hold(state_->mutex);
     ensureConnected(state_);
-    state_->notices->post(session, title, body, sound);
+    state_->notices->post(session, title, body, look);
 }
 
 void SessionBusNotices::withdraw(std::uint64_t session) {
