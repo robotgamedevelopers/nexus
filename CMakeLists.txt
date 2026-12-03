@@ -1136,6 +1136,20 @@ foreach(plant renamed hardcoded)
         PASS_REGULAR_EXPRESSION "deploy_files:FAIL")
 endforeach()
 
+# The same deploy restores the claude driver's node_modules itself, with `npm ci`, when it is missing or its lock changed
+# (housekeeping removes a quiet node_modules; tests/build/deploy_node_modules_check.cmake). Reversed case: a block that
+# ignores a missing node_modules, as the script did.
+if(UNIX)
+    add_test(NAME build_unit_deploy_node_modules COMMAND ${CMAKE_COMMAND} "-DROOT=${PROJECT_SOURCE_DIR}"
+        "-DWORK=${CMAKE_BINARY_DIR}/deploy_node_modules" -P "${PROJECT_SOURCE_DIR}/tests/build/deploy_node_modules_check.cmake")
+    set_tests_properties(build_unit_deploy_node_modules PROPERTIES LABELS unit TIMEOUT 30)
+    add_test(NAME build_unit_deploy_node_modules_detects_skip_missing COMMAND ${CMAKE_COMMAND}
+        "-DROOT=${PROJECT_SOURCE_DIR}" "-DWORK=${CMAKE_BINARY_DIR}/deploy_node_modules_skip_missing" -DPLANT=skip-missing
+        -P "${PROJECT_SOURCE_DIR}/tests/build/deploy_node_modules_check.cmake")
+    set_tests_properties(build_unit_deploy_node_modules_detects_skip_missing PROPERTIES LABELS unit TIMEOUT 30
+        PASS_REGULAR_EXPRESSION "deploy_nm:FAIL")
+endif()
+
 # The policy tool runs on the build machine, so the reload check runs in the desktop trees; an iOS tree builds for a
 # simulator or a device, where a test is a program the simulator runner starts (tests/ios). NEXUS_POLICY_TOOL_TESTS
 # says which (tests/tiers.txt names these tests where it is on).
