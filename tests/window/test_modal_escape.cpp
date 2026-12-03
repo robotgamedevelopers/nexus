@@ -311,7 +311,10 @@ void accountSelector() {
         w.publish();
         w.frames(4);
         if (w.popup("account_selector") != kPrLayoutNodeNone) backsOut(w, "account_selector", "account_selector");
-        else CHECK(!"the signed-out account shows its selector card");
+        else {
+            std::fprintf(stderr, "the signed-out account shows no selector card\n");
+            CHECK(false);
+        }
     }
     {
         Window w(kSize);
