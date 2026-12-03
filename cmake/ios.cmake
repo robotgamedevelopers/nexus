@@ -180,13 +180,17 @@ function(nexus_ios_targets)
     target_compile_options(nexus_ios_voice PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_ios_voice PUBLIC nexus_ios_view nexus_voice)
 
-    add_executable(nexus_ios MACOSX_BUNDLE src/main_ios.cpp src/platform_ios.mm src/lock_ios.mm)
+    # The window's sounds, as the desktop's (src/ui_sounds.h): the voice over an AudioQueue (src/ui_audio_queue.cpp), and
+    # the audio session set to mix with other apps (platform_ios.mm mixSoundsWithOthers, AVFoundation).
+    add_executable(nexus_ios MACOSX_BUNDLE src/main_ios.cpp src/platform_ios.mm src/lock_ios.mm
+        src/ui_sounds.cpp src/ui_audio.cpp src/ui_audio_queue.cpp)
     set_source_files_properties(src/platform_ios.mm src/lock_ios.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
     target_compile_options(nexus_ios PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_ios PRIVATE nexus_ios_frame nexus_ios_view nexus_ios_link nexus_ios_lock nexus_ios_voice nexus_ios_speech
+        nexus_sound_choices nexus_ui_audio_session nexus_ui_audio_cue
         prax::studio_app
         prax::app_select prax::gpu_select prax::draw_select prax::image_select prax::compress_select "-framework UIKit"
-        "-framework LocalAuthentication")
+        "-framework LocalAuthentication" "-framework AudioToolbox" "-framework AVFoundation")
     # The app icon (docs/icon/ios, Stella's, made from docs/icon/nexus-1024.png without alpha), at the bundle's top level
     # where cmake/ios_info.plist.in's CFBundleIcons names it.
     file(GLOB nexus_ios_icons "${PROJECT_SOURCE_DIR}/docs/icon/ios/AppIcon*@*.png")
@@ -199,6 +203,13 @@ function(nexus_ios_targets)
         MACOSX_BUNDLE_BUNDLE_NAME nexus
         MACOSX_BUNDLE_SHORT_VERSION_STRING ${PROJECT_VERSION}
         MACOSX_BUNDLE_BUNDLE_VERSION ${PROJECT_VERSION})
+    # The app plays the window's sounds: its binary holds the voice over an AudioQueue (cmake/ui_audio_packaged.cmake).
+    add_custom_command(TARGET nexus_ios POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -DBINARY=$<TARGET_FILE:nexus_ios> -P ${PROJECT_SOURCE_DIR}/cmake/ui_audio_packaged.cmake
+        VERBATIM)
+    add_test(NAME build_unit_ui_audio_packaged_ios
+        COMMAND ${CMAKE_COMMAND} -DBINARY=$<TARGET_FILE:nexus_ios> -P ${PROJECT_SOURCE_DIR}/cmake/ui_audio_packaged.cmake)
+    set_tests_properties(build_unit_ui_audio_packaged_ios PROPERTIES LABELS unit TIMEOUT 30)
     add_custom_command(TARGET nexus_ios POST_BUILD
         COMMAND codesign --force --sign - $<TARGET_BUNDLE_DIR:nexus_ios> VERBATIM)
 

@@ -589,6 +589,12 @@ add_library(nexus_ui_audio_cue STATIC src/ui_audio_cue.cpp)
 target_include_directories(nexus_ui_audio_cue PUBLIC src)
 target_compile_options(nexus_ui_audio_cue PRIVATE ${NEXUS_WARNINGS})
 
+# Which conversations are quiet (src/sound_choices.h): the person's /quiet and /loud, per conversation of a server, for
+# the window's sounds on every client (src/ui_sounds.h). No OS, no time, no Prax.
+add_library(nexus_sound_choices STATIC src/sound_choices.cpp)
+target_include_directories(nexus_sound_choices PUBLIC src)
+target_compile_options(nexus_sound_choices PRIVATE ${NEXUS_WARNINGS})
+
 # The Linux UI output's stream (src/ui_audio_pcm.h): PulseAudio's simple API, else ALSA, reached through a seam of
 # dlopen and dlsym, and the pump that feeds it. No OS, no time, no Prax, so its unit test drives each library's stream
 # with fake functions on every platform; src/ui_audio_linux.cpp is the window's real loader on Linux.
@@ -965,7 +971,7 @@ if(NEXUS_PROGRAM_CLIENT)
     # default-output unit, which asks macOS for the microphone; Prax's WASAPI backend on Windows; and on Linux a
     # PulseAudio or ALSA stream of nexus's own (src/ui_audio_pcm.h), since Prax has no Linux backend and its default
     # there plays nothing.
-    target_sources(nexus PRIVATE src/ui_audio.cpp src/offscreen.cpp)
+    target_sources(nexus PRIVATE src/ui_sounds.cpp src/ui_audio.cpp src/offscreen.cpp)
     # `nexus ui ...`: the person's customization layer of this machine's window (src/ui_tool.cpp, src/ui_layer.h), a verb
     # of the one program (launch_mode.h).
     target_sources(nexus PRIVATE src/ui_tool.cpp)
@@ -983,7 +989,7 @@ if(NEXUS_PROGRAM_CLIENT)
     add_custom_command(TARGET nexus POST_BUILD
         COMMAND ${CMAKE_COMMAND} -DBINARY=$<TARGET_FILE:nexus> -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/ui_audio_packaged.cmake
         VERBATIM)
-    target_link_libraries(nexus PRIVATE prax::png nexus_ui_audio_session nexus_ui_audio_cue)
+    target_link_libraries(nexus PRIVATE prax::png nexus_ui_audio_session nexus_ui_audio_cue nexus_sound_choices)
     target_compile_options(nexus PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus PRIVATE nexus_policy nexus_frame nexus_view nexus_terminals nexus_board
         prax::studio_app prax::app_select prax::gpu_select prax::draw_select prax::image_select prax::compress_select)

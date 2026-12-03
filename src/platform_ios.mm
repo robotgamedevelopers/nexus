@@ -4,6 +4,9 @@
 #include "idiom.h"
 #include "platform.h"
 
+#include <cstdio>
+
+#import <AVFoundation/AVFoundation.h>
 #import <UIKit/UIKit.h>
 
 namespace nexus {
@@ -19,6 +22,13 @@ bool coverScreen(const PrSurface& surface) {
         return false;
     UIView* view = (__bridge UIView*)surface.handle;
     return view.window != nil;
+}
+
+void mixSoundsWithOthers() {
+    NSError* error = nil;
+    if (![[AVAudioSession sharedInstance] setCategory:AVAudioSessionCategoryAmbient error:&error])
+        std::fprintf(stderr, "nexus: ui audio: the audio session would not mix with other apps (%s); a sound may pause "
+            "what another app plays\n", error.localizedDescription.UTF8String);
 }
 
 bool regularWidth(const PrSurface& surface) {
