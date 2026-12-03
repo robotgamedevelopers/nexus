@@ -112,10 +112,12 @@ FetchContent_Declare(prax
     # scales 1, 1.25 and 2. And a fourth (the fork's wayland-layer-shell-overlay, 2fdca7b8): where the compositor has
     # wlr-layer-shell (sway, river, labwc, Hyprland, KDE), an Overlay window is a layer surface of the overlay layer,
     # over the whole output, bars and panels included, taking the keyboard once focused; GNOME keeps the fullscreen
-    # toplevel. Tested headless on sway 1.11 and labwc 0.9.3, Ubuntu 26.04. Prax is not patched here: the pin is a
-    # commit.
-    URL https://codeload.github.com/robotgamedevelopers/prax/tar.gz/2fdca7b8ba12a2d34aa25263464a72a3e7a0ca03
-    URL_HASH SHA256=6172cff5d415c639bf7e5559352616468d65c9aa2b44a0f8f81f1d09aec681bc
+    # toplevel. Tested headless on sway 1.11 and labwc 0.9.3, Ubuntu 26.04. And a fifth (the fork's slang-stamp,
+    # d428e1a3): pr_slang's command outputs a stamp it touches on every run, with the shader header its byproduct, so a
+    # build tool that compares times (MSBuild on Windows) stops compiling the shaders on every build once an input is
+    # newer than an unchanged header. Prax is not patched here: the pin is a commit.
+    URL https://codeload.github.com/robotgamedevelopers/prax/tar.gz/d428e1a315c7d45863fe04625fd912c1813d5323
+    URL_HASH SHA256=dd30564c7aaff10db86210b4b34359ebec66e1c88961e46051fbc35a4223cccf
     # SYSTEM: Prax's headers use Clang nullability, which -Wpedantic rejects in our code otherwise.
     SYSTEM
     EXCLUDE_FROM_ALL)
