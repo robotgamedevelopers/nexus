@@ -65,7 +65,7 @@ std::vector<Emitted> emitted() {
         scan(file, failure, [](const std::smatch& m) { return m[3].matched ? m[3].str() : std::string("harness"); });
         scan(file, error, [](const std::smatch& m) { return m[1].str(); });
     }
-    // The launcher's refusals (policy): "Nexus driver policy: " and the ValueError's words, code other.
+    // The launcher's refusals (policy): "nexus driver policy: " and the ValueError's words, code other.
     const std::regex launcher(R"re(raise ValueError\(\s*()f?"((?:[^"\\]|\\.)*)")re");
     for (const char* file : {"policy/ai_identity.py", "policy/nexus_policy.py"}) {
         const std::string text = read(root / file);

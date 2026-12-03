@@ -2250,7 +2250,7 @@ bool Hub::requestSignIn(const std::string& account, std::string* said) {
         return true;
     }
     if (a->requiresVerifiedEmail() && pasteInstead()) {
-        *said = "Open an updated Nexus window to verify " + a->email + " in the browser.";
+        *said = "Open an updated nexus window to verify " + a->email + " in the browser.";
         return false;
     }
     const bool before = desk_.busy(account);

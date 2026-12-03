@@ -603,7 +603,7 @@ class Portal(HTTPServer):
 
 
 PAGE = """<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
-<title>Sign in to {provider} · Nexus</title>
+<title>Sign in to {provider} · nexus</title>
 <style nonce="{nonce}">:root{{color-scheme:light dark;font:17px Inter,Roboto,system-ui}}
 body{{max-width:32rem;margin:12vh auto;padding:0 1rem}}code{{font-size:1.4em}}input,button{{font:inherit}}
 [hidden]{{display:none}}</style><h1>Sign in to {provider}</h1>

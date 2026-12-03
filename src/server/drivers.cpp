@@ -1352,7 +1352,7 @@ bool Drivers::swappable(std::string* why) const {
         return false;
     }
     if (!relay_.idle()) {
-        *why = "a message to an AI outside Nexus is being sent on the message bus";
+        *why = "a message to an AI outside nexus is being sent on the message bus";
         return false;
     }
     for (const auto& [id, t] : slots_) {

@@ -465,7 +465,7 @@ esac
     env = {"HOME": str(home), "PATH": os.defpath, "LC_ALL": "C", "GIT_CONFIG_NOSYSTEM": "1"}
     shown = ["Message from sprint on the message bus (id 1730900000000-1)",
              "TAKEN c1 repo=r base=b0 branch=sprint/c1 deadline=3600s forge=none\nthe brief: do the thing", withdrawn,
-             "A notice nova-sprint added later.", failing + "\n\nNexus could not take this deal for you (the sprint "
+             "A notice nova-sprint added later.", failing + "\n\nnexus could not take this deal for you (the sprint "
              "helper exited 3: the sprint's store is not reachable); take it with nexus_sprint, as it says."]
     with (home / "server-output").open("ab") as log:
         server = subprocess.Popen([binary, "serve"], env=env, stdout=log, stderr=log)
