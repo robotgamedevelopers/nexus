@@ -302,7 +302,6 @@ def guarded(setup, environ=os.environ):
             "reads": [*setup["reads"], *([] if root in setup["reads"] else [root])]}
 
 
-
 def room_setup(keep_out=(), account=None, routes=None, path=None, reserve=nova_reserve_dir, write_dirs=(),
                read_dirs=()):
     """The shell's PATH, its read and write grants and its extra environment, worked out once per driver."""
