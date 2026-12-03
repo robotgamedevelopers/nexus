@@ -373,7 +373,7 @@ void everyKindWalked() {
 // slower, held lit when idle animation is off) is on every select page and the login page too, through the same code:
 // the /select modal ("account_modal"), the signed-out selector and the model and effort choices ("account_selector"),
 // the /account dialog, and the sign-in card ("sign_in"). Each is checked on the outline's own box: over the popup's card
-// (or the face drawn on it), as big and with its corners, in the lamp, and stacked so nothing inside the card can paint
+// (or the face drawn on it), as big and with its corners, at the outermost edge any fill in the card reaches, in the lamp, and stacked so nothing inside the card can paint
 // over it (Prax paints an outline with its box, so a box painted later covers it: the /account dialog's
 // title bar, a selector's face). Plants: draw the outline on the card's own decoration (the title bar and the face
 // cover it); leave the sign-in card without one; give a page a lamp of its own; let it take the pointer.
@@ -408,6 +408,24 @@ bool stackedOver(const Window& w, PrLayoutNode node, PrLayoutNode except, int32_
     return false;
 }
 
+// A box in `node` (or `node`) that paints a fill outside `edge`: past the outline, where the card's face shows.
+bool fillsPast(const Window& w, PrLayoutNode node, const PrRect& edge) {
+    if (prLayoutNodeKind(w.tree, node) & PrLayoutNodeKindFlag_Box) {
+        const PrLayoutStyle record = prLayoutStyleRecord(w.tree, prLayoutNodeStyle(w.tree, node));
+        const PrColor fill = prLayoutDecorationStyleRecord(w.tree, record.groups[PrLayoutGroup_Decoration]).background;
+        const PrRect b = w.bounds(node);
+        if (fill.a > 0 && b.right > b.left && (b.left < edge.left - 0.5f || b.top < edge.top - 0.5f ||
+                b.right > edge.right + 0.5f || b.bottom > edge.bottom + 0.5f)) {
+            std::fprintf(stderr, "a fill at (%g, %g)-(%g, %g) reaches past the outline (%g, %g)-(%g, %g)\n", b.left, b.top,
+                b.right, b.bottom, edge.left, edge.top, edge.right, edge.bottom);
+            return true;
+        }
+    }
+    for (PrLayoutNode c = prLayoutNodeFirstChild(w.tree, node); c != kPrLayoutNodeNone; c = prLayoutNodeNextSibling(w.tree, c))
+        if (fillsPast(w, c, edge)) return true;
+    return false;
+}
+
 // The popup of `kind` is drawn with the modal outline: its own box over the card (or over the face drawn on it), as
 // big as it and with its corners, in the lamp, never the pointer's target, stacked above everything in the card.
 Outlined outlined(Window& w, const std::string& kind) {
@@ -434,15 +452,16 @@ Outlined outlined(Window& w, const std::string& kind) {
     const bool covers = std::fabs(a.left - b.left) < 0.5f && std::fabs(a.top - b.top) < 0.5f && std::fabs(a.right - b.right) < 0.5f &&
         std::fabs(a.bottom - b.bottom) < 0.5f && a.right - a.left > 1;
     const bool through = prLayoutColorStyleRecord(w.tree, record.groups[PrLayoutGroup_Color]).pointerEvents == PrLayoutPointerEvents_None;
+    const bool outermost = !fillsPast(w, card, a);
     const auto top = level(w, drawn.node);
     const bool above = top && !stackedOver(w, card, drawn.node, *top);
     if (!covers)
         std::fprintf(stderr, "%s: outline box (%g, %g)-(%g, %g), card (%g, %g)-(%g, %g)\n", kind.c_str(), a.left, a.top, a.right,
             a.bottom, b.left, b.top, b.right, b.bottom);
-    if (!onCard || !lamp || !corners || !covers || !through || !above)
-        std::fprintf(stderr, "%s: on the card %d, the lamp %d, its corners %d, its size %d, pointer through %d, on top %d\n",
-            kind.c_str(), onCard, lamp, corners, covers, through, above);
-    out.drawn = onCard && lamp && corners && covers && through && above;
+    if (!onCard || !lamp || !corners || !covers || !outermost || !through || !above)
+        std::fprintf(stderr, "%s: on the card %d, the lamp %d, its corners %d, its size %d, at the face's edge %d, pointer "
+            "through %d, on top %d\n", kind.c_str(), onCard, lamp, corners, covers, outermost, through, above);
+    out.drawn = onCard && lamp && corners && covers && outermost && through && above;
     out.ink = drawn.ink;
     out.level = drawn.level;
     return out;
