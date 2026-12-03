@@ -1102,8 +1102,9 @@ if(TARGET nexus AND NOT NEXUS_TEST_AUTHENTICATOR)
         PASS_REGULAR_EXPRESSION "no_test_authenticator:FOUND")
 endif()
 # The shipped app plays the window's sounds: its voice over a real output (cmake/ui_audio_packaged.cmake), and the
-# check fails on a binary whose output is Prax's memory backend (tests/build/ui_audio_planted.txt).
-if(TARGET nexus)
+# check fails on a binary whose output is Prax's memory backend (tests/build/ui_audio_planted.txt). With the window only:
+# a configure without it (a Linux server, WSL2) builds nexus as the server alone, which has no window and no sounds.
+if(TARGET nexus AND NEXUS_WINDOW)
     add_test(NAME build_unit_ui_audio_packaged
         COMMAND ${CMAKE_COMMAND} -DBINARY=$<TARGET_FILE:nexus> -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/ui_audio_packaged.cmake)
     set_tests_properties(build_unit_ui_audio_packaged PROPERTIES LABELS unit TIMEOUT 30)
