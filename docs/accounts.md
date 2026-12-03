@@ -53,8 +53,8 @@ product a person knows its harness by (owner, 2026-12-01: "Claude", "ChatGPT", "
 | `mock` | Mock (the Mock provider, for testing with no AI account: [setup.md](setup.md#testing-without-an-ai-account)) |
 
 The table is `kProducts` in `src/accounts/product_names.h`, the one place nexus keeps it; a sixth harness is one line
-there. The sign-in card uses it too: "Please sign in to ChatGPT", not "codex" (your own word for a provider in
-nova-config's directory still wins).
+there. The sign-in card does not name a provider: it is the `/select` picker, titled "Account", with each account by
+its email ([policy.md](policy.md)).
 
 - **A fresh install's tab.** The one tab setup makes, the primary conversation, is called the name its AI gave setup
   (`--name`, [setup](setup.md)), else its harness's product: "Claude" on a Claude install, "ChatGPT" on Codex. It was

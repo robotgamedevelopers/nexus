@@ -890,16 +890,7 @@ def handle(event, state, config):
                 panels = ["transcript", "account", "prompt"]
             for chord, command in config.get("account_picker_keys", {"ArrowUp": "previous", "ArrowDown": "next", "Enter": "confirm", "Escape": "cancel"}).items():
                 shortcuts = _bind(shortcuts, chord, ["account_picker", command])
-        account = state.get("sign_in_account") or {}
-        provider = account.get("provider", "")
-        directory = config.get("nova_ais", {})
-        ai = directory.get("ais", {}).get(account.get("ai", ""), {})
-        provider = provider or ai.get("harness", "")
-        # The person's own word for the provider (nova-config), else the product the host names for it (Claude,
-        # ChatGPT, Gemini, Grok, Muse: accounts/product_names.h), else the provider's own name.
-        display = directory.get("providers", {}).get(provider, "") or account.get("product", "") or provider
         window = {
-            "sign_in_heading": "Please sign in to " + display if display else "Please sign in",
             "sounds": config.get("sounds", {}),
             "ui_style": config.get("ui_style", {}),
             "ui_colors": config.get("ui_colors", {}),
