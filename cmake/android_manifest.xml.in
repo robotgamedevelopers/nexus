@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- The Android app's manifest (cmake/android.cmake fills in the version; tools/android-apk.sh packs it). One activity,
-     the platform's own android.app.NativeActivity over libnexus.so (src/main_android.cpp), and no code of nexus's own
-     in Java yet (hasCode false).
+     NexusActivity (src/android/com/robotgamedevelopers/nexus/NexusActivity.java), the platform's own
+     android.app.NativeActivity over libnexus.so (src/main_android.cpp) with what only Java can report to it: the
+     window's insets. Its classes.dex is the app's only code in Java (hasCode true).
      - configChanges: every change the activity takes itself rather than be made again, which would end the window and
        its link. Prax's Android backend reports a change of display or locale to the window (pr/app_android.h).
      - allowBackup false: nothing of the app's goes into a backup, the device's ssh key in no_backup above all
@@ -15,11 +16,11 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <application
         android:label="nexus"
-        android:hasCode="false"
+        android:hasCode="true"
         android:allowBackup="false"
         android:extractNativeLibs="false">
         <activity
-            android:name="android.app.NativeActivity"
+            android:name=".NexusActivity"
             android:exported="true"
             android:theme="@android:style/Theme.DeviceDefault.NoActionBar"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|density|keyboard|keyboardHidden|navigation|uiMode|fontScale|locale|layoutDirection">
