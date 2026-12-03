@@ -135,6 +135,23 @@ TabOrderStore fileServerStore(const std::string& dir) {
     return store;
 }
 
+std::string keepGivenServer(const TabOrderStore& store, std::string_view given, bool needUser, std::string* warning) {
+    warning->clear();
+    std::string ignored;
+    if (!loadServerAddress(store, needUser, &ignored).empty()) return {};
+    std::string address;
+    std::string why;
+    if (!parseServerAddress(given, needUser, &address, &why)) {
+        *warning = "the server given at launch is not kept: " + why;
+        return {};
+    }
+    if (!store.write(formatServerFile(address), &why)) {
+        *warning = "the server given at launch is not kept: " + why;
+        return {};
+    }
+    return address;
+}
+
 std::string loadServerAddress(const TabOrderStore& store, bool needUser, std::string* warning) {
     warning->clear();
     std::string text;

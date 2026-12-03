@@ -465,7 +465,8 @@ checks every row of this table with the setting on and off for Linux and Windows
 | `no_signed_in_account` | `"{ai} has no signed-in account."` |
 | `sign_in_another` | `"Sign in to another account…"` |
 | `server_title` | `"Server"` |
-| `server_description` | `"The nexus-server this device connects to, as user@host."` |
+| `server_description` | `"Your login on the machine that runs nexus-server, then @ and its name: on a tailnet, its Tailscale name."` |
+| `server_placeholder` | `"you@your-mac.your-tailnet.ts.net"` |
 | `service_required` | `"Connect to a server and configure a service for this tab type."` |
 | `renderer_unavailable` | `"The native renderer for this tab is unavailable. Check its registration."` |
 | `change_server` | `"Change server"` |
