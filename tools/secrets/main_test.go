@@ -32,6 +32,7 @@ type call struct {
 
 type harness struct {
 	t           *testing.T
+	home        string // HOME for the tool: a directory of the test's own, never made by the harness, so a default under it is absent
 	store       string
 	key         string
 	calls       []call
@@ -73,7 +74,7 @@ const pubRec = "age1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqr"
 func newHarness(t *testing.T) *harness {
 	t.Helper()
 	dir := t.TempDir()
-	h := &harness{t: t, keyPub: pubA, heads: map[string]bool{}, store: filepath.Join(dir, "store"), key: filepath.Join(dir, "keys", "ada.key"), pins: filepath.Join(dir, "pins")}
+	h := &harness{t: t, home: filepath.Join(dir, "home"), keyPub: pubA, heads: map[string]bool{}, store: filepath.Join(dir, "store"), key: filepath.Join(dir, "keys", "ada.key"), pins: filepath.Join(dir, "pins")}
 	require.NoError(t, os.MkdirAll(h.pins, 0o700))
 	require.NoError(t, os.WriteFile(filepath.Join(h.pins, "recovery.pub"), []byte(pubRec+"\n"), 0o600))
 	require.NoError(t, os.MkdirAll(h.store, 0o700))
@@ -82,7 +83,7 @@ func newHarness(t *testing.T) *harness {
 	require.NoError(t, os.WriteFile(filepath.Join(h.store, "recovery.pub"), []byte(pubRec+"\n"), 0o644))
 	require.NoError(t, os.WriteFile(filepath.Join(h.store, ".sops.yaml"),
 		[]byte("creation_rules:\n  - path_regex: ^ada\\.yaml$\n    age: "+pubA+","+pubRec+"\n"), 0o644))
-	h.environ = []string{"PATH=" + os.Getenv("PATH"), "HOME=/home/ada", "SOPS_AGE_KEY=AGE-SECRET-KEY-INHERITED", "GH_TOKEN=inherited", "KEEP=yes"}
+	h.environ = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + h.home, "SOPS_AGE_KEY=AGE-SECRET-KEY-INHERITED", "GH_TOKEN=inherited", "KEEP=yes"}
 	return h
 }
 
@@ -307,7 +308,7 @@ func TestExecDeliversOnlyTheNamedValues(t *testing.T) {
 	assert.Empty(t, h.stdout.String(), "stdout is the command's alone: a caller parses it")
 	sops := envMap(h.calls[0].env)
 	assert.Equal(t, h.key, sops["SOPS_AGE_KEY_FILE"])
-	assert.NotEqual(t, "/home/ada", sops["HOME"], "sops gets a HOME of its own, so no keys.txt of the caller's is read")
+	assert.NotEqual(t, h.home, sops["HOME"], "sops gets a HOME of its own, so no keys.txt of the caller's is read")
 	assert.NotContains(t, sops, "SOPS_AGE_KEY")
 	h.noLeak("ghp-sealed-one", "sk-sealed-two", "sealed-three")
 }
@@ -546,7 +547,7 @@ func TestExecWithoutAKeyNamesTheDefault(t *testing.T) {
 	} {
 		code := h.main(args...)
 		assert.Equal(t, 125, code, "%v", args)
-		assert.Contains(t, h.stderr.String(), "reason=no-key: key file /home/ada/.config/nova-secrets/ada.key does not exist")
+		assert.Contains(t, h.stderr.String(), "reason=no-key: key file "+h.home+"/.config/nova-secrets/ada.key does not exist")
 		assert.Empty(t, h.calls, "%v", args)
 	}
 }
@@ -727,7 +728,7 @@ func TestNextNamesTheGivenStoreAndSeat(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(filepath.Dir(other), "pins", "recovery.pub"), []byte(pubRec+"\n"), 0o600))
 	h.stdout.Reset()
 	require.Equal(t, 0, h.main("seat", "add", "here", pubC, "--store", other), h.stderr.String())
-	assert.Contains(t, h.stdout.String(), " --pins /home/ada/.config/nova-secrets/pins\n", "pins beside the store holding another recovery key are not this store's")
+	assert.Contains(t, h.stdout.String(), " --pins "+h.home+"/.config/nova-secrets/pins\n", "pins beside the store holding another recovery key are not this store's")
 	h.stdout.Reset()
 	h.environ = append(h.environ, "NOVA_SECRETS_PINS="+pins)
 	require.Equal(t, 0, h.main("seat", "add", "ada", pubA, "--store", store), h.stderr.String())
@@ -1327,7 +1328,7 @@ func TestRefusalsSayWhatToRunNext(t *testing.T) {
 	assert.Equal(t, 2, h.main("seat", "add", "bo", pubA, "--store", h.store))
 	assert.Contains(t, h.stderr.String(), ".sops.yaml already has a seat with that key; run: nova-secrets seat list --store "+h.store+"\n")
 	assert.Equal(t, 2, h.main("seat", "add", "bo", pubRec, "--store", h.store))
-	assert.Contains(t, h.stderr.String(), "that key is the recovery key, not a seat's; make the seat a key of its own: run: age-keygen -pq=false -o /home/ada/.config/nova-secrets/bo.key\n")
+	assert.Contains(t, h.stderr.String(), "that key is the recovery key, not a seat's; make the seat a key of its own: run: age-keygen -pq=false -o "+h.home+"/.config/nova-secrets/bo.key\n")
 }
 
 // A seat file that cannot be read says so, with the read error, not that it does not parse.
