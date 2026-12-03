@@ -478,6 +478,10 @@ checks every row of this table with the setting on and off for Linux and Windows
 | `clipboard_size` | `"Paste individual files up to 32 MiB each."` |
 | `clipboard_image_failed` | `"The clipboard image could not be read within the 32 MiB limit."` |
 | `bus_label` | `"message from {sender}"` (the line above a bus message's body) |
+| `peer_talk_one` / `peer_talk_many` | `"1 message with {names}"` / `"{count} messages with {names}"` (peer talk's quiet line, docs/peer-talk.md) |
+| `peer_talk_none` | `"Talk with the other AIs"` (the line of a run with no message in it) |
+| `peer_talk_and` | `" and "` (joins the last two names) |
+| `peer_talk_show` / `peer_talk_hide` | `"Show"` / `"Hide"` (the quiet line's button) |
 | `find_count` | `"{current} of {total}"` |
 | `find_count_loading` | `"{current} of {total}, history still loading"` (older entries are still being fetched) |
 | `find_none` | `"No matches"` |
@@ -684,7 +688,10 @@ scroll to the top). `/help` lists them under "Model and account" once bound. `Ne
 **Bus messages.** A bus (AI-to-AI) message always shows whole in the conversation (Glenn, 2026-11-29: "I would like AI
 messages sent between them just to show up in full. I don't want to see the expandable summary OK?"), under one short
 line, `ui_text.bus_label` ("message from nexus/stella"), both in `transcript_style.bus_ink` (blue). Nothing folds or
-expands. The AI receives the message exactly as before; only the display is this.
+expands. The AI receives the message exactly as before; only the display is this. In hide mode, a turn another AI
+opened folds as a whole into one quiet line, "3 messages with Stella and Emma", with a Show button; shown, each bus
+message in it is whole as above (docs/peer-talk.md; `transcript_style.hide_mode.peer_talk`, docs/policy.md "Hide
+mode").
 
 **Copying.** There are no copy buttons (Glenn, 2026-11-29: "I don't like this new "copy" feature with a button to click.
 please remove it."). Select text and press Command+C; Command+C on a selected code block copies its lines without the

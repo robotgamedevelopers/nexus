@@ -216,6 +216,7 @@ public:
     std::string nativeGoal(sync::SessionId id, const sync::SessionInfo&) const override;
     std::vector<sync::SessionChange> prepareBus(sync::SessionId id, const std::string& prompt, std::string& why) override;
     bool busHeld(sync::SessionId id) const override;
+    bool busPeer() const override { return busPeer_; }
     std::vector<sync::SessionChange> queue(sync::SessionId id, const std::string& prompt) override;
     std::vector<sync::SessionChange> queueGoal(sync::SessionId id, const std::string& prompt) override;
     std::vector<sync::SessionChange> resetContext(sync::SessionId, const sync::DriverState&, bool compact) override;
@@ -349,6 +350,7 @@ private:
     };
 
     std::string aiOf(sync::SessionId id) const;
+    bool busPeer_ = false;      // the bus message prepareBus admitted last is peer talk (Supervisor's Prompt effect)
     bool listed(sync::SessionId id) const;     // its AI is in ais.json (false while the hub holds no registry)
     ResolvedDriver resolve(sync::SessionId id) const;
     const accounts::Instance* instanceOf(const sync::SessionInfo& info) const;

@@ -33,6 +33,7 @@ struct EntryChange {
     std::uint32_t detailStart = 0;
     bool answer = false;    // SessionEntry::answer
     bool continues = false;     // an AI entry that goes on the block of the AI entry before it (SessionEntry)
+    bool peer = false;      // SessionEntry::peer
 };
 
 // One session of a diff. Unchanged: the state diffed from holds it as it is, and only its id is set. Changed: what it

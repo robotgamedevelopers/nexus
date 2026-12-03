@@ -49,6 +49,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <map>
 #include <optional>
@@ -196,6 +197,10 @@ struct Effect {
     // A Reply whose text goes on the AI's text block of the Reply before it: the server cut the block there, where a
     // message was taken into the turn or at the entry limit, and the driver had not ended it (sync::SessionEntry).
     bool continues = false;
+    // Peer talk (docs/peer-talk.md, models/PeerTalk.tla): the AI's text or a tool line of a turn another AI's message
+    // opened, before anything the person wrote into it; or, on a bus message's Prompt, that the message opens its own
+    // turn or goes into such a turn. Never on the person's prompt, a notice, an error or a cut.
+    bool peer = false;
     bool operator==(const Effect&) const = default;
 };
 
@@ -251,7 +256,9 @@ public:
     // if it cannot be written as a protocol line. A prompt lifts the hold that failed starts put on starting drivers.
     // `person` false: the prompt is the server's, not typed by the person (a goal reminder, a bus message): while the
     // credits are held (creditsHeld) it is not taken: nothing changes, and the caller tries it again later.
-    Output prompt(const std::string& text, Millis now, bool person = true, bool goalCommand = false);
+    // `peer`: another AI's message over the bus (Drivers::prepareBus). The turn it opens is peer talk: its text and tool
+    // lines are marked (Effect::peer) until the person writes into the turn (models/PeerTalk.tla).
+    Output prompt(const std::string& text, Millis now, bool person = true, bool goalCommand = false, bool peer = false);
     // The person queued `text` for later, which the hub has put at the end of the session's queue (any number, of any size):
     // it is taken at once if no turn is open and nothing waits. Like a prompt, it lifts the hold on starting drivers.
     Output queued(const std::string& text, Millis now, bool goalCommand = false);
@@ -271,7 +278,8 @@ public:
     // Another AI's message (sync/bus_peer.h busPrompt), which the server is not the person: into the running turn when
     // its driver takes a message there and nothing waits ahead of it, else after what waits, never ahead of an older
     // message (Emma, 2026-12-01: a reply jumped ahead of older broadcasts; models/BusMail.tla InOrder). Held, as
-    // prompt(person false) is, while the credits are.
+    // prompt(person false) is, while the credits are. It is peer talk (models/PeerTalk.tla): a turn it opens is a
+    // peer turn, and written into one it leaves the turn's mark as it is, where the person's message ends it.
     Output bus(const std::string& text, Millis now);
     Output followUp(const std::string& text, Millis now);
     // The person stopped the AI's work: a stop for the open turn, if one is open and no stop is out; while the
@@ -407,6 +415,9 @@ public:
     bool present() const { return config_.present; }                     // the session's AI is in ais.json
     bool retiring() const { return retiring_; }     // the driver is being ended for an account change
     const std::string& openPrompt() const { return openPrompt_; }
+    // The open turn is peer talk: another AI's message opened it and the person has written nothing into it since
+    // (models/PeerTalk.tla PeerTurn). The block still growing is marked as its entries will be.
+    bool peerTurn() const { return peerTurn_ && state_.openTurn != 0; }
     // What the AI is doing, for the window's state cursor (models/Supervisor.tla Activity): Down while starting is
     // held back (failed starts, or no credential); otherwise Busy while a turn is open or about to begin (a prompt
     // waits with the instance here and the AI in ais.json, or a driver starts, or a recovery is owed with a driver
@@ -694,6 +705,15 @@ private:
     bool owed_ = false;                 // a recovery is owed, run at recoverAt_
     bool owedWork_ = false;             // the AI was working when it broke: it is told to go on
     Millis recoverAt_ = 0;
+    // Peer talk (models/PeerTalk.tla). Like the stale* marks, not in Snapshot and not carried by a swap, and in memory
+    // only: a swap or a restart forgets them, and what follows is shown in full, which claims least (nothing hidden).
+    // peerWaiting_: the bus messages admitted to wait, which open turns of their own (at most kPeerWaiting, oldest
+    // dropped: one dropped opens a turn shown in full). peerWritten_: the ids of the bus messages written into the
+    // open turn, so one given back at its done waits as peer talk again. peerTurn_: the open turn is peer talk.
+    static constexpr std::size_t kPeerWaiting = 64;
+    std::deque<std::string> peerWaiting_;
+    std::set<std::uint64_t> peerWritten_;
+    bool peerTurn_ = false;
     Output out_;                        // the output of the event in progress
 };
 

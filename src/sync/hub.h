@@ -212,6 +212,10 @@ public:
     // Whether another AI's message to session `id` waits now for a reason of the responder's: its account is out of
     // credits until the reset time (Supervisor::creditsHeld). The hub then holds a Nexus AI's message (Hub::sendBus).
     virtual bool busHeld(SessionId id) const { (void)id; return false; }
+    // Whether the bus message prepareBus admitted last is peer talk: it opens a turn of its own, or goes into a turn
+    // another AI's message opened that the person has not written into (docs/peer-talk.md, models/PeerTalk.tla). Its
+    // entry is marked so (SessionEntry::peer). False for a responder that does not tell.
+    virtual bool busPeer() const { return false; }
     // The changes a queue of `prompt` makes: the prompt at the end of the queue first, then anything that follows (the
     // oldest taken at once, when the AI is free), committed the same way.
     virtual std::vector<SessionChange> queue(SessionId id, const std::string& prompt) = 0;
@@ -445,9 +449,9 @@ public:
 
     // The AI's text still growing in session `id`, its open entry, after the stored transcript (empty: none). In
     // memory only. A session the store does not hold has none. Within the hub's text limit: longer text is refused
-    // (false). `continues`: it goes on the block of the AI entry before it (SessionEntry::continues). Returns true when
-    // the state changed.
-    bool setOpen(SessionId id, const std::string& text, bool continues = false);
+    // (false). `continues`: it goes on the block of the AI entry before it (SessionEntry::continues). `peer`: it is peer
+    // talk (SessionEntry::peer). Returns true when the state changed.
+    bool setOpen(SessionId id, const std::string& text, bool continues = false, bool peer = false);
 
     // What the AI of session `id` is doing now (sync/sessions.h Activity), as its Responder works it out: in memory
     // only, Idle until set. A session the store does not hold has none (false). Returns true when the state changed.

@@ -93,7 +93,7 @@ bool Mirror::reconcileBus(Model& model, std::size_t tab, Shown& seen, const Sess
         if (visible == slot.visible && (!visible || !tail || tail->text == transcript[at].text)) continue;
         TranscriptEdit edit{at, slot.visible, std::nullopt};
         if (visible) {
-            if (tail) edit.replacement = Entry{EntryKind::Bus, tail->text, tail->accountEmailEnd, slot.rawIndex + 1};
+            if (tail) edit.replacement = Entry{EntryKind::Bus, tail->text, tail->accountEmailEnd, slot.rawIndex + 1, 0, false, false, tail->peer};
             else edit.replacement = std::move(*slot.withdrawn);
             slot.withdrawn.reset();
         } else {
@@ -210,7 +210,7 @@ bool Mirror::apply(Model& model, const Sessions& state) {
                 ++seen.next;
                 continue;
             }
-            model.append(i, Entry{e.kind, e.text, e.accountEmailEnd, seen.next + 1, e.detailStart, e.answer, e.continues});
+            model.append(i, Entry{e.kind, e.text, e.accountEmailEnd, seen.next + 1, e.detailStart, e.answer, e.continues, e.peer});
             ++seen.next;
             changed = true;
         }

@@ -554,6 +554,73 @@ void test_answer_reconnect() {
     }
 }
 
+// Peer talk (docs/peer-talk.md): another AI's message is marked as the responder says (Responder::busPeer), and the
+// marks on the AI's text, its tool lines and bus messages, with an envelope or none, outlive the journal's recovery
+// and compaction, and reach a window; an entry not marked stays unmarked.
+void test_peer_reconnect() {
+    class Driver final : public Responder {
+    public:
+        bool peer = true;
+        SessionInfo defaults(const std::string& name) const override { return {name, "driver", {}, {}, {}}; }
+        std::vector<SessionChange> prepareBus(SessionId, const std::string&, std::string&) override { return {}; }
+        bool busPeer() const override { return peer; }
+        std::vector<SessionChange> send(SessionId, const std::string&) override { return {}; }
+        std::vector<SessionChange> queue(SessionId, const std::string&) override { return {}; }
+        std::vector<SessionChange> stop(SessionId) override { return {}; }
+        void sent(SessionId, bool) override {}
+        void configured(SessionId, const SessionInfo&) override {}
+    } driver;
+    accounts::Registry registry;
+    for (const auto* name : {"ada", "bo"}) registry.ais.push_back({name, {}, {}, {}});
+    for (bool compact : {false, true}) {
+        store::MemFs fs;
+        std::string why;
+        {
+            server::DurableStore ds;
+            store::StoreOptions options;
+            if (compact) options.compact_bytes = 0;
+            CHECK(openOn(fs, ds, options));
+            Hub hub(ds, Limits{}, &driver);
+            hub.useAccounts(registry, nullptr);
+            CHECK(hub.apply(ensure(1, "ada"), &why, "w"));
+            driver.peer = true;
+            CHECK(hub.receiveBus("ada", "100-0", "bo", "Shall we?", "Message from bo\n\nShall we?", &why));
+            auto mark = [](EntryKind kind, std::string text, bool peer) {
+                auto e = std::make_shared<SessionEntry>(SessionEntry{kind, std::move(text), true});
+                e->peer = peer;
+                return SessionChange{std::move(e), {}};
+            };
+            CHECK(hub.commit(1, {mark(EntryKind::AI, "Noted.", true),
+                                 mark(EntryKind::Tool, "nexus_bus_send: to stella", true),
+                                 mark(EntryKind::Bus, "bo\nno envelope", true),
+                                 mark(EntryKind::AI, "Mine.", false)}, nullptr));
+            driver.peer = false;
+            CHECK(hub.receiveBus("ada", "101-0", "bo", "In your turn", "Message from bo\n\nIn your turn", &why));
+        }
+        fs.crash(fs.plan_all(false));
+        server::DurableStore ds;
+        CHECK(openOn(fs, ds));
+        Hub hub(ds, Limits{}, &driver);
+        hub.useAccounts(registry, nullptr);
+        const std::vector<bool> want{true, true, true, true, false, false};
+        const auto* stored = ds.find(1);
+        CHECK(stored && stored->transcript.size() == 6);
+        if (stored && stored->transcript.size() == 6) {
+            for (std::size_t i = 0; i < want.size(); ++i) CHECK(stored->transcript[i]->peer == want[i]);
+            CHECK(stored->transcript[0]->kind == EntryKind::Bus && stored->transcript[5]->kind == EntryKind::Bus);
+        }
+        // A window: the AI's text and tool lines carry their marks (a bus message from a sender outside this
+        // window's roster reaches it redacted, as any does).
+        Sessions window;
+        window.apply_string(hub.state().init_diff());
+        const auto* session = window.find(1);
+        CHECK(session && session->entries.size() == 6);
+        if (session && session->entries.size() == 6)
+            for (std::size_t i : {1, 2, 4}) CHECK(session->entries[i]->peer == want[i]);
+        CHECK(stored && stored->busPrompts.size() == 2);    // the envelopes kept beside the marks
+    }
+}
+
 // A new window can reconstruct the sender and body after journal recovery or compaction. An
 // identical human-authored payload remains a human entry, even when it resembles a bus record.
 void test_bus_reconnect() {
@@ -1241,7 +1308,7 @@ void test_close_batch() {
 const Group kGroups[] = {{"restart", test_restart}, {"resend", test_resend}, {"crash", test_crash},
                          {"batch", test_batch}, {"batch_flush", test_batch_flush}, {"take", test_take},
                          {"migrate", test_migrate}, {"kinds", test_kinds}, {"switch_notice_reconnect", test_switch_notice_reconnect},
-                         {"answer_reconnect", test_answer_reconnect},
+                         {"answer_reconnect", test_answer_reconnect}, {"peer_reconnect", test_peer_reconnect},
                          {"bus_reconnect", test_bus_reconnect}, {"bus_history", test_bus_history}, {"native_bus", test_native_bus}, {"bus_sent_time", test_bus_sent_time}, {"native_bus_held", test_native_bus_held},
                          {"native_bus_outside", test_native_bus_outside}, {"friend_status", test_friend_status},
                          {"close", test_close}, {"close_batch", test_close_batch}};

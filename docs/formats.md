@@ -603,3 +603,13 @@ Appended within format 6 (`schema/Nexus.schema`, `src/server/credits.h`, `models
   always did. It reads through: no format number moves (`sync::kSchemaBuild`). The store writes it in a Notice's tail
   as one byte 1 after `detail_start` (written as 0 when only the answer is set); a store reader from before it reads
   the email offset and the detail and counts the byte as skipped.
+- `EntryChange.peer` (`bool`, appended after `continues`) and `StoreEntry.peer` (after `answer`): peer talk (docs/peer-talk.md), an
+  entry of a turn another AI's bus message opened (the bus message itself, the AI's text and its tool lines), which
+  the window's hide mode folds into one quiet line (`Supervisor::peerTurn`, `Hub::receiveBus`). Absent, as an older
+  server leaves it: not peer talk, drawn as it always was. An older window skips it (schema's read rule) and draws the
+  entry as it always did. It reads through: no format number moves (`sync::kSchemaBuild`). The store writes it in
+  the entry's tail as one byte 1: a tool line's tail is that byte alone, an AI text's is its `continues` byte (0
+  or 1) then the byte, and a bus message's is its
+  envelope (`bus_prompt`, written empty when only the mark is set) then the byte. A store reader from before it
+  counts the byte as skipped. A supervisor's waiting marks are in memory only: after a swap or a restart, a waiting
+  bus message opens a turn that shows in full, which claims least.

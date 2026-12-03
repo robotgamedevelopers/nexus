@@ -372,13 +372,20 @@ bool readTranscriptStyle(const PrJson* d, Index obj, TranscriptStyle& style, std
     if (hideMode != kPrJsonMissing) {
         const auto invalid = [&] {
             why = "transcript_style.hide_mode must be an object with \"kinds\" (an array of \"tool\", \"bus\" and "
-                  "\"notice\") and \"notice_fragments\" (an array of at most 32 nonempty strings, each at most 256 bytes)";
+                  "\"notice\"), \"notice_fragments\" (an array of at most 32 nonempty strings, each at most 256 bytes) "
+                  "and \"peer_talk\" (\"fold\" or \"show\")";
             return false;
         };
         if (prJsonKind(d, hideMode) != PrJsonKind_Object) return invalid();
         for (auto i = prJsonFirst(d, hideMode); i != kPrJsonMissing; i = prJsonAfter(d, hideMode, i)) {
             const auto key = stringAt(d, i);
-            if (key != "kinds" && key != "notice_fragments") return invalid();
+            if (key != "kinds" && key != "notice_fragments" && key != "peer_talk") return invalid();
+        }
+        const auto peerTalk = prJsonMember(d, hideMode, {"peer_talk", 9});
+        if (peerTalk != kPrJsonMissing) {
+            const std::string value = prJsonKind(d, peerTalk) == PrJsonKind_String ? std::string(stringAt(d, peerTalk)) : std::string();
+            if (value != "fold" && value != "show") return invalid();
+            style.hideModeFoldsPeerTalk = value == "fold";
         }
         const auto kinds = prJsonMember(d, hideMode, {"kinds", 5});
         if (kinds != kPrJsonMissing) {

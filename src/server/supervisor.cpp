@@ -603,7 +603,7 @@ std::optional<Millis> Supervisor::forgetDue() const {
     return forgetAt_;
 }
 
-Output Supervisor::prompt(const std::string& text, Millis now, bool person, bool goalCommand) {
+Output Supervisor::prompt(const std::string& text, Millis now, bool person, bool goalCommand, bool peer) {
     if (!person && creditsHeld()) {
         return finish();    // not taken: the caller tries it again after the reset time (OutOfCredits.tla Held)
     }
@@ -616,6 +616,12 @@ Output Supervisor::prompt(const std::string& text, Millis now, bool person, bool
     } else {
         effect(Effect::What::Prompt, text);
         if (goalCommand) state_.waitingGoals.push_back(state_.waiting.size());
+        // Another AI's message waits for a turn of its own: that turn is peer talk (models/PeerTalk.tla Admit).
+        out_.effects.back().peer = peer;
+        if (peer) {
+            peerWaiting_.push_back(text);
+            if (peerWaiting_.size() > kPeerWaiting) peerWaiting_.pop_front();
+        }
         state_.waiting.push_back(text);
         out_.durable = true;
         if (held_) {
@@ -732,6 +738,7 @@ bool Supervisor::queueIntoTurn(const std::string& join, Millis now) {
     out_.taken += parts;
     ++nextWritten_;
     flush(true);    // the person's entry goes after every word of the reply shown so far (models/SteerPlace.tla Placed)
+    peerTurn_ = false;  // the person's queue is in the turn: from here it is the person's (models/PeerTalk.tla Join)
     effect(Effect::What::Prompt, joined, state_.openTurn);
     written_.push_back(Written{id, false, joined, goal});
     writtenAt_[id] = now;
@@ -1093,6 +1100,10 @@ void Supervisor::giveBack() {
         if (!taken(w.id)) {
             if (w.goalCommand) goals.push_back(back.size());
             back.push_back(w.text);
+            if (peerWritten_.count(w.id) != 0) {
+                peerWaiting_.push_back(w.text);
+                if (peerWaiting_.size() > kPeerWaiting) peerWaiting_.pop_front();
+            }
         }
     }
     if (!back.empty()) {
@@ -1122,6 +1133,7 @@ void Supervisor::cutWritten() {
 void Supervisor::clearSteering() {
     written_.clear();
     writtenAt_.clear();
+    peerWritten_.clear();
     reported_ = Queue{};
     everReported_.clear();
     settled_ = false;
@@ -1139,14 +1151,16 @@ Output Supervisor::bus(const std::string& text, Millis now) {
     if (phase_ == Phase::Working && driverSteers_ && state_.waiting.empty()) {
         return into(text, false, now, false);
     }
-    return prompt(text, now, false);
+    return prompt(text, now, false, false, true);
 }
 
 // Into the open turn when the driver takes that kind and the turn is open, not stopping and not settled, and it holds
 // fewer than kMaxQueued the harness has not taken in (models/Steering.tla Steer, CanSteer, InTurn); otherwise a prompt
 // for the next turn, which waits however many wait already. A message the person writes is never refused for count or
 // size.
+// A message that is not the person's is another AI's (bus): peer talk (models/PeerTalk.tla).
 Output Supervisor::into(const std::string& text, bool followUp, Millis now, bool person, bool goalCommand) {
+    const bool peer = !person;
     const bool takes = followUp ? driverFollowsUp_ : driverSteers_;
     if (phase_ == Phase::Working && takes && !settled_ && untaken() < kMaxQueued) {
         const std::uint64_t id = nextWritten_;
@@ -1161,9 +1175,14 @@ Output Supervisor::into(const std::string& text, bool followUp, Millis now, bool
         // reply shown so far, and the reply after it flows below (Glenn, 2026-11-30; models/SteerPlace.tla Placed).
         // The text after it goes on that block (Effect::continues), so a window that hides the message draws one text.
         flush(true);
+        // The person's message makes the turn theirs from here; another AI's leaves its mark as it was, and stands
+        // with the turn: peer talk in a peer turn, shown in the person's (models/PeerTalk.tla Join, PeerSteer).
+        if (!peer) peerTurn_ = false;
         effect(Effect::What::Prompt, text, state_.openTurn);
+        out_.effects.back().peer = peer && peerTurn_;
         written_.push_back(Written{id, followUp, text, goalCommand});
         writtenAt_[id] = now;
+        if (peer) peerWritten_.insert(id);
         command(Command::Kind::Write, {}, line.line);
         if (!person) {
             out_.busWritten.push_back(text);
@@ -1174,7 +1193,7 @@ Output Supervisor::into(const std::string& text, bool followUp, Millis now, bool
         effect(Effect::What::Notice, config_.name + "'s driver does not take a message into a turn that runs (its "
             "hello names no \"steer\"), so this one waits for the next turn.");
     }
-    return prompt(text, now, person, goalCommand);
+    return prompt(text, now, person, goalCommand, peer);
 }
 
 Output Supervisor::refused(const std::string& cause, Millis now) {
@@ -1296,6 +1315,9 @@ Output Supervisor::shutdown(Millis now) {
 
 void Supervisor::effect(Effect::What what, std::string text, std::uint64_t turn) {
     out_.effects.push_back(Effect{what, std::move(text), turn});
+    // The AI's text and its tool lines in a peer turn are peer talk; a notice, an error, a stop or a cut never is: what
+    // went wrong, and what the person must know, always shows (models/PeerTalk.tla Surfaces).
+    out_.effects.back().peer = (what == Effect::What::Reply || what == Effect::What::Tool) && peerTurn();
 }
 
 void Supervisor::problem(const std::string& code, const std::string& cause) {
@@ -1535,6 +1557,7 @@ void Supervisor::writeNext() {
                 "before repeating any operation whose outcome is uncertain. Do not repeat completed work.]\n\n";
         }
         openPrompt_ = state_.continuationPrompt;
+        peerTurn_ = false;
     } else {
         state_.goalTurn = !state_.waitingGoals.empty() && state_.waitingGoals.front() == 0;
         if (!state_.goalTurn && state_.summary && config_.summarize) {
@@ -1542,6 +1565,11 @@ void Supervisor::writeNext() {
         }
         openPrompt_ = std::move(state_.waiting.front());
         popWaiting();
+        // A turn another AI's message opens is peer talk; any other (the person's, a goal's, a wake, a recovery's) is
+        // not (models/PeerTalk.tla Open).
+        const auto peer = std::find(peerWaiting_.begin(), peerWaiting_.end(), openPrompt_);
+        peerTurn_ = peer != peerWaiting_.end();
+        if (peerTurn_) peerWaiting_.erase(peer);
         wake = std::exchange(wakeNext_, false);
         if (batchBus() || sync::busPrompt(openPrompt_)) {
             out_.busWritten.push_back(openPrompt_);

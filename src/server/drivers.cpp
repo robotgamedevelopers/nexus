@@ -954,6 +954,7 @@ bool Drivers::busHeld(sync::SessionId id) const {
 
 std::vector<sync::SessionChange> Drivers::prepareBus(sync::SessionId id, const std::string& prompt, std::string& why) {
     why.clear();
+    busPeer_ = false;
     return preparePrompt(id, prompt, &why, false);
 }
 
@@ -1014,6 +1015,8 @@ std::vector<sync::SessionChange> Drivers::preparePrompt(sync::SessionId id, cons
     }
     // Another AI's message never overtakes an older one that waits (Supervisor::bus).
     const bool into = sup.phase() == Phase::Working && sup.driverSteers();
+    // Another AI's message over the bus is peer talk where it opens a turn or goes into one (Supervisor::bus,
+    // models/PeerTalk.tla).
     auto submitted = busRefusal ? sup.bus(prompt, now) : into ? sup.steer(prompt, now, goalCommand) :
         sup.prompt(prompt, now, person, goalCommand);
     if (busRefusal) {
@@ -1026,6 +1029,7 @@ std::vector<sync::SessionChange> Drivers::preparePrompt(sync::SessionId id, cons
             *busRefusal = submitted.effects.empty() ? "The driver could not admit the message." : submitted.effects.front().text;
             return {};
         }
+        busPeer_ = admitted->peer;
         submitted.effects.erase(admitted);
     }
     append(pendingOut_, std::move(submitted));
@@ -1562,6 +1566,13 @@ std::vector<sync::SessionChange> Drivers::changes(const Output& out, const Super
             continue;
         }
         sync::EntryRef plain = id != 0 && !e.problemCode.empty() ? plainEntry(id, e) : nullptr;
+        if (!plain && e.peer) {
+            // Peer talk: the AI's text or tool line in a turn another AI's message opened (models/PeerTalk.tla).
+            auto made = std::make_shared<sync::SessionEntry>(sync::SessionEntry{entryKind(e.what), e.text, true, 0, 0,
+                                                                                false, e.continues});
+            made->peer = true;
+            plain = std::move(made);
+        }
         changes.push_back(sync::SessionChange{plain ? plain : entry(entryKind(e.what), e.text, e.continues), {}});
     }
     if (out.durable) {
@@ -1613,7 +1624,7 @@ sync::EntryRef Drivers::plainEntry(sync::SessionId id, const Effect& e) const {
 // The AI's text still growing, as the session's open entry, and what the AI is doing (the window's state
 // cursor): in memory only, never in the store. True when either changed.
 bool Drivers::showOpen(sync::SessionId id, const Slot& t) {
-    const bool open = hub_->setOpen(id, t.sup.gathered(), t.sup.continuing());
+    const bool open = hub_->setOpen(id, t.sup.gathered(), t.sup.continuing(), t.sup.peerTurn());
     // A failure is no transcript item, so the cursor says it: red after a crash or a turn that ended in an error, once
     // the recoveries the window allows are spent (Supervisor::activity, kMaxRecoveries; shownActivity).
     const sync::Activity shown = t.sup.shownActivity();

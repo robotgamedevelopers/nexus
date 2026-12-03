@@ -80,6 +80,7 @@ struct Entry {
     std::string bus_prompt{}; // optional kind-5 frame tail; original server-side input for a fresh harness summary
     bool answer = false;      // a notice's: it answers the person's own command or act (sync::SessionEntry::answer)
     bool continues = false;   // an AI entry's tail: its text goes on the block of the AI entry before it (sync::SessionEntry)
+    bool peer = false;        // the AI's text's, a tool line's or a bus message's: peer talk (sync::SessionEntry::peer)
     bool operator==(const Entry&) const = default;
 };
 
