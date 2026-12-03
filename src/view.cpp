@@ -33,6 +33,7 @@
 #include "pr/layout_query.h"
 #include "pr/layout_style.h"
 #include "pr/text_layout.h"
+#include "pr/text_shaping.h"
 #include "pr/text.h"
 #include "pr/ui_records.h"
 #include "pr/ui_text_edit.h"
@@ -2232,6 +2233,15 @@ struct Builder {
                     items.height[item] = r.bottom - r.top + gapAfter(items, item);
             }
         }
+        // The first round of a frame keeps what the previous frame declared (its last round's), the overscan's free
+        // items; a tab not built in the previous frame holds none.
+        if (view.frameSerial != items.builtFrame) {
+            items.held.clear();
+            if (!switched && items.builtFrame != 0 && items.builtFrame + 1 == view.frameSerial)
+                for (const auto& d : items.declared) items.held.push_back(d.first);
+            std::sort(items.held.begin(), items.held.end());
+            items.builtFrame = view.frameSerial;
+        }
         items.declared.clear();
         if (items.width < 1)
             items.width = view.extent.x * look.prompt.width / 100;
@@ -2268,8 +2278,8 @@ struct Builder {
         return rows * look.ui.line_pitch * s + pad + gap;
     }
 
-    // Declares the items from the scroll's `offset` (or the end) a screen either side of the `viewport`, the spacers
-    // for the items before and after them, and keeps which items it declared for the next round to measure.
+    // Declares the items from the scroll's `offset` (or the end) and up to a screen either side of the `viewport`, the
+    // spacers for the items before and after them, and keeps which items it declared for the next round to measure.
     // With `fromTop` the items start at the one at `offset`, none above it: where the view stands again after a change of
     // hide mode (View::hideAnchors), the item there is placed exactly where the heights say, whatever the layout of the
     // items above it would make of their estimates.
@@ -2282,11 +2292,25 @@ struct Builder {
         std::size_t end = n;
         float above = 0;        // the items before `first`, px
         float below = 0;        // the items from `end` on, px
+        // The overscan, beyond the items in sight, takes on the items the previous frame declared and others up to
+        // kOverscanBytes of text a frame (TranscriptItems::held); the rest of it follows on the next frames. A window
+        // that counts no frames takes it all at once.
+        std::uint32_t budget = view.frameSerial != 0 ? kOverscanBytes : ~std::uint32_t(0);
+        const auto overscan = [&](std::size_t i) {
+            if (std::binary_search(items.held.begin(), items.held.end(), std::uint32_t(i))) return true;
+            if (items.chars[i] > budget) return false;
+            budget -= items.chars[i];
+            return true;
+        };
         if (atEnd) {
-            // From the newest back, two screens' worth.
+            // From the newest back, a screen in sight, then a second screen's worth of overscan above it.
             float acc = 0;
             first = n;
-            while (first > 0 && acc < 2 * viewport) {
+            while (first > 0 && acc < viewport) {
+                --first;
+                acc += heightOf(items, first, tab);
+            }
+            while (first > 0 && acc < 2 * viewport && overscan(first - 1)) {
                 --first;
                 acc += heightOf(items, first, tab);
             }
@@ -2317,6 +2341,16 @@ struct Builder {
             if (first == n) {
                 first = n - 1;
                 above -= heightOf(items, first, tab);
+            }
+            // The overscan below the view (the items that start under its bottom), as far as it may go this frame. The
+            // overscan above stays whole: an item there laid out later would change its height above the view.
+            float at = columnInset + above;
+            for (std::size_t i = first; i < end; ++i) {
+                if (i > first && at >= offset + viewport && !overscan(i)) {
+                    end = i;
+                    break;
+                }
+                at += heightOf(items, i, tab);
             }
             for (std::size_t i = end; i < n; ++i)
                 below += heightOf(items, i, tab);
@@ -2549,18 +2583,52 @@ struct Builder {
         auto* shaper = view.windowShaper ? view.windowShaper : fallbackTabShaper.get();
         if (!shaper) return 0;
         if (!tabLayout) tabLayout.reset(prTextLayoutCreate());
-        const auto linesAt = [&](float width) {
-            const PrTextLayoutDesc desc{.text = sv(text), .font = font, .shaper = shaper, .width = width};
-            prTextLayoutSet(tabLayout.get(), &desc);
+        // The text is shaped once and broken at each width from that shaping, as a text layout breaks it
+        // (prTextLayoutSet: prTextShapingBreakLine from each line's start; a line's width its content's, without the line
+        // feed and the spaces that end it; an empty line after a final line feed): the same lines, without shaping the
+        // whole text again for each of up to 64 widths, which cost a window's first frame at the studio's size 7 ms of
+        // its 11 over a long history (docs/frame-budget.md, the audit of 2026-12-02).
+        struct Line { uint32_t start, end; float width; };
+        std::vector<Line> wrapped;
+        const auto bytes = static_cast<uint32_t>(text.size());
+        std::unique_ptr<PrTextShaping, decltype(&prTextShapingDestroy)> shaping{prTextShapingCreate(), prTextShapingDestroy};
+        {
+            std::unique_ptr<PrTextShapingScratch, decltype(&prTextShapingScratchDestroy)> scratch{
+                prTextShapingScratchCreate(), prTextShapingScratchDestroy};
+            const PrTextFeatureSetDesc plain{};
+            PrTextFeatureSet* features = prTextFeatureSetCreate(&plain);
+            const PrTextPiece piece{.kind = PrTextPieceKind_Text, .end = bytes, .font = font, .features = features};
+            const PrTextShapingDesc desc{.text = sv(text), .pieces = &piece, .pieceCount = 1, .shaper = shaper};
+            prTextShapingSet(shaping.get(), &desc, scratch.get());
+            prTextFeatureSetRelease(features);
             ++view.typesetLayouts;
-            return prTextLayoutLineCount(tabLayout.get());
+        }
+        const auto widthOf = [&](uint32_t start, uint32_t end) {
+            while (end > start && (text[end - 1] == '\n' || text[end - 1] == ' ')) --end;
+            const PrTextShapingLine content{.start = start, .end = end};
+            return prTextShapingLineWidth(shaping.get(), &content);
         };
-        // The line count first, and each paragraph's from the same layout: a bubble with no paragraph that wraps, or
-        // one that wraps to five lines and more, is settled by one layout.
+        const auto linesAt = [&](float width) {
+            wrapped.clear();
+            for (uint32_t first = 0;;) {
+                const PrTextShapingLine line{.start = first, .end = bytes};
+                const uint32_t end = prTextShapingBreakLine(shaping.get(), sv(text), &line,
+                    width > 0 ? width : std::numeric_limits<float>::infinity(), nullptr);
+                wrapped.push_back(Line{first, end, widthOf(first, end)});
+                if (end >= bytes) {
+                    if (end != 0 && text[end - 1] == '\n') wrapped.push_back(Line{end, end, widthOf(end, end)});
+                    break;
+                }
+                first = end;
+            }
+            return static_cast<uint32_t>(wrapped.size());
+        };
+        // The line count first, and each paragraph's from the same breaking: a bubble with no paragraph that wraps, or
+        // one that wraps to five lines and more, is settled by one.
         const uint32_t lines = linesAt(innerCap);
         uint32_t most = 0, run = 0;
         for (uint32_t i = 0; i < lines; ++i) {
-            const auto end = prTextLayoutLine(tabLayout.get(), i).end;
+            const auto end = wrapped[i].end;
             most = std::max(most, ++run);
             if (end == 0 || end >= text.size() || text[end - 1] == '\n') run = 0;
         }
@@ -2592,16 +2660,16 @@ struct Builder {
         for (int step = 0; step < 64 && width >= narrowest; ++step) {
             const uint32_t count = linesAt(width);
             float widest = 0;
-            for (uint32_t i = 0; i < count; ++i) widest = std::max(widest, prTextLayoutLine(tabLayout.get(), i).width);
+            for (uint32_t i = 0; i < count; ++i) widest = std::max(widest, wrapped[i].width);
             if (!(widest > 0)) break;
             float cost = 0;
             for (uint32_t i = 0, first = 0; i < count; ++i) {
-                const auto line = prTextLayoutLine(tabLayout.get(), i);
+                const auto& line = wrapped[i];
                 const bool last = line.end == 0 || line.end >= text.size() || text[line.end - 1] == '\n';
                 if (!last) continue;
                 if (i > first)
                     for (uint32_t j = first; j <= i; ++j) {
-                        const float room = (widest - prTextLayoutLine(tabLayout.get(), j).width) / widest;
+                        const float room = (widest - wrapped[j].width) / widest;
                         cost += room * room * (j == i ? 3 : 1);
                     }
                 first = i + 1;
@@ -2899,13 +2967,39 @@ struct Builder {
         const float room = (column - panelPadding) * look.transcriptStyle.replyWidth / 100;
         const float cellEdges = 2 * look.transcriptStyle.captionPaddingX * k() + look.ui.output_border_width * k();
         const float letter = kit->theme.types[PrKitTextRole_Body].size;
+        const auto roleOf = [](std::size_t r, PrKitTextRole role) {
+            return r != 0 ? role : role == PrKitTextRole_Body ? PrKitTextRole_Strong :
+                role == PrKitTextRole_Mono ? PrKitTextRole_MonoStrong : role;
+        };
+        // Kept by the cells' text and roles, the faces they are set in and the room (View::tableWholeWords).
+        std::string key;
+        const auto put = [&](const auto& value) { key.append(reinterpret_cast<const char*>(&value), sizeof value); };
+        put(room);
+        put(cellEdges);
+        put(letter);
+        put(look.ui.output_border_width * k());
+        for (const auto role : {PrKitTextRole_Body, PrKitTextRole_Strong, PrKitTextRole_Mono, PrKitTextRole_MonoStrong}) {
+            put(kit->fonts[role]);
+            if (kit->fonts[role]) put(prTextFontStyle(kit->fonts[role]).size);
+        }
+        for (size_t r = 0; r < rows.size(); ++r) {
+            put(rows[r].size());
+            for (const auto& cell : rows[r]) {
+                put(cell.runs.size());
+                for (const auto& run : cell.runs) {
+                    put(roleOf(r, run.role));
+                    put(run.text.size());
+                    key.append(run.text);
+                }
+            }
+        }
+        if (const auto found = view.tableWholeWords.find(key); found != view.tableWholeWords.end()) return found->second;
         std::vector<float> longest(rows.front().size(), 0.f);
         for (size_t c = 0; c < longest.size(); ++c)
             for (size_t r = 0; r < rows.size(); ++r) {
                 if (c >= rows[r].size()) continue;
                 for (const auto& run : rows[r][c].runs) {
-                    const auto role = r != 0 ? run.role : run.role == PrKitTextRole_Body ? PrKitTextRole_Strong :
-                        run.role == PrKitTextRole_Mono ? PrKitTextRole_MonoStrong : run.role;
+                    const auto role = roleOf(r, run.role);
                     std::string_view text = run.text;
                     while (!text.empty()) {
                         const auto space = text.find_first_of(" \n");
@@ -2926,6 +3020,8 @@ struct Builder {
             whole[widest] = false;
             needed -= std::max(0.f, longest[widest] - letter);
         }
+        if (view.tableWholeWords.size() >= 64) view.tableWholeWords.clear();
+        view.tableWholeWords.emplace(std::move(key), whole);
         return whole;
     }
 
@@ -3056,7 +3152,9 @@ struct Builder {
             units.emplace_back(source);
             return units;
         }
-        for (const auto& paragraph : view.markdown.get(source, e.kind != EntryKind::AI)) {
+        // Parsed here, not through the view's cache of the messages it draws (View::markdown): a count over thousands of
+        // entries would push every message in sight out of it, and the next round would parse them all again.
+        for (const auto& paragraph : parseChatMarkdown(source, e.kind != EntryKind::AI)) {
             if (!paragraph.marker.empty()) units.push_back(paragraph.marker);
             for (const auto& row : paragraph.tableRows)
                 for (const auto& cell : row)
@@ -3172,6 +3270,7 @@ struct Builder {
         auto& bar = view.find;
         bar.open = true;
         bar.focus = true;
+        if (bar.tab != model.tab(model.active()).id) bar.matches.forget();
         bar.tab = model.tab(model.active()).id;
         bar.matches.refresh({}, ~std::uint64_t(0), {}, true);
         bar.reveal = true;
@@ -3306,7 +3405,7 @@ struct Builder {
             }
             return advance;
         });
-        if (view.orphanBreaks.size() >= 512) view.orphanBreaks.clear();
+        if (view.orphanBreaks.size() >= 4096) view.orphanBreaks.clear();
         view.orphanBreaks.emplace(std::move(key), at);
         return at;
     }
@@ -4153,8 +4252,10 @@ struct Builder {
         // The find bar's current match, scrolled to when it changed and its item stands outside the view; the view then
         // reveals its very line (lightMatches).
         if (view.find.open && view.find.tab == tab.id) {
+            const bool stale = std::exchange(view.findStale, false);
+            if (stale) view.find.matches.forget();
             view.find.matches.refresh(tab.transcript, tab.transcriptGeneration, [&](std::size_t i) { return findUnits(tab, i); },
-                std::exchange(view.findStale, false));
+                stale);
             const auto* current = view.find.matches.current();
             if (view.find.reveal && current) {
                 float top = columnInset, bottom = top;
@@ -7478,6 +7579,7 @@ UiMetrics askedUiOf(const View& view) {
 } // namespace
 
 bool beginWindowFrame(View& view, PrKit* kit, PrFontSet* fonts) {
+    ++view.frameSerial;
     Look& look = *view.look;
     const auto& surface = view.windowApp.surface;
     if (view.board) {
@@ -7496,7 +7598,11 @@ bool beginWindowFrame(View& view, PrKit* kit, PrFontSet* fonts) {
     if (!scaleChanged && !opacityChanged && !cardChanged && !transcriptChanged && !uiChanged) return false;
     if (scaleChanged || cardChanged) view.tabWidths.clear();
     if (opacityChanged || cardChanged || transcriptChanged || uiChanged) {
-        if (uiChanged || transcriptChanged) view.items.clear();
+        if (uiChanged || transcriptChanged) {
+            view.items.clear();
+            view.tableWholeWords.clear();   // kept by the fonts' addresses, which a new set of fonts may reuse
+            view.findStale = true;  // what the find bar searches is what the transcript shows
+        }
         look.ui = askedMetrics;
         look.colors = surface.colors;
         look.words = surface.words;

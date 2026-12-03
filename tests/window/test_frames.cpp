@@ -36,6 +36,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -624,28 +625,33 @@ struct Window {
 
 // An AI's history of `count` entries, as the mirror leaves it in the model after a long conversation: the person's
 // prompts, the AI's replies (some long, wrapping over many lines), tool lines and notices.
-void history(Model& model, std::size_t tab, int count, int salt = 0) {
+// With `origin`, each entry is numbered as the server numbers them (Entry::origin), from *origin + 1 on.
+void history(Model& model, std::size_t tab, int count, int salt = 0, std::uint64_t* origin = nullptr) {
+    const auto add = [&](Entry e) {
+        if (origin != nullptr) e.origin = ++*origin;
+        model.append(tab, std::move(e));
+    };
     const std::string paragraph = "The layout of a long reply wraps across the column, and each line of it has to be set "
         "in the system's font before it can be drawn; a transcript of thousands of these is what a day of work leaves. ";
     for (int i = 0; i < count; ++i) {
         const int n = i + salt;
         switch (n % 5) {
             case 0:
-                model.append(tab, Entry{EntryKind::Person, "question " + std::to_string(n) + ": " + paragraph});
+                add(Entry{EntryKind::Person, "question " + std::to_string(n) + ": " + paragraph});
                 break;
             case 1:
             case 2: {
                 std::string reply;
                 for (int p = 0; p < 1 + n % 4; ++p)
                     reply += paragraph;
-                model.append(tab, Entry{EntryKind::AI, reply});
+                add(Entry{EntryKind::AI, reply});
                 break;
             }
             case 3:
-                model.append(tab, Entry{EntryKind::Tool, "Read src/view.cpp (lines " + std::to_string(n) + ")"});
+                add(Entry{EntryKind::Tool, "Read src/view.cpp (lines " + std::to_string(n) + ")"});
                 break;
             default:
-                model.append(tab, Entry{EntryKind::Notice, "read 3 files"});
+                add(Entry{EntryKind::Notice, "read 3 files"});
                 break;
         }
     }
@@ -689,8 +695,8 @@ LinkState connected(sync::Sessions sessions, std::uint64_t heardMsAgo = 0) {
 struct Case {
     const char* name;
     void (*run)(Window& w);
-    // A known hitch whose fix is outside nexus (docs/frame-budget.md, known hitches): the frames the case marks known
-    // (Window::known) may pass the budget while under `ceiling` ms, the worst measured on the studio and about 15%,
+    // A known hitch whose fix is outside nexus or past v1.0 (docs/frame-budget.md, known hitches): the frames the case
+    // marks known (Window::known) may pass the budget while under `ceiling` ms, the worst measured and about 15%,
     // so that a regression on nexus's side still fails; every other frame of the case keeps the budget. Null for every
     // case nexus keeps within the budget.
     const char* known = nullptr;
@@ -1358,6 +1364,252 @@ void manyAIsWhileStreaming(Window& w) {
     w.frames(10);
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// The audit of 2026-12-02 (docs/frame-budget.md, "The audit of 2026-12-02"): every path that could do slow work on the
+// frame thread, at the sizes of a day's real use and in the window's size on the studio's screen (2560 by 1440).
+
+constexpr PrVec2 kStudioScreen{2560, 1440};
+
+// The window's first frame drawn at the test's size, empty, and every frame after it at the studio's screen. A first
+// frame at 2560 by 1440 over a long history sets a whole screen of text, 5.6 to 6.3 ms of work on amd-1 and on the
+// studio, past the first frame's 4 ms (docs/frame-budget.md, the audit of 2026-12-02); these cases are about what
+// comes after it, and each of their frames keeps 8.3 ms.
+void atTheStudiosSize(Window& w) {
+    w.frame();
+    w.extent = kStudioScreen;
+}
+
+// `text` as the server's supervisor puts a long reply into the session: whole entries of at most 32 KB (the hub's text
+// limit, server/supervisor.cpp cutAt), cut at a character.
+void appendCut(Model& model, std::size_t tab, const std::string& text, std::uint64_t* origin = nullptr) {
+    constexpr std::size_t kEntry = 32 * 1024;
+    for (std::size_t at = 0; at < text.size();) {
+        std::size_t cut = std::min(kEntry, text.size() - at);
+        while (at + cut < text.size() && cut > 0 && (static_cast<unsigned char>(text[at + cut]) & 0xC0) == 0x80)
+            --cut;
+        model.append(tab, Entry{EntryKind::AI, text.substr(at, cut), 0, origin != nullptr ? ++*origin : 0});
+        at += cut;
+    }
+}
+
+// A reply of 5,000 lines: paragraphs of prose, lists and a long code block, as an AI's report on a large change.
+std::string fiveThousandLines() {
+    std::string out;
+    for (int i = 0; i < 5000; ++i) {
+        if (i % 1000 == 400) out += "```cpp\n";
+        if (i % 1000 >= 400 && i % 1000 < 800) {
+            out += "    const auto value" + std::to_string(i) + " = compute(input[" + std::to_string(i) + "], 0x" +
+                std::to_string(i * 7919 % 65536) + ");\n";
+        } else if (i % 10 == 0) {
+            out += "\n## Part " + std::to_string(i / 10) + "\n";
+        } else if (i % 3 == 0) {
+            out += "- an item about line " + std::to_string(i) + ", with `code` and **bold** words in it\n";
+        } else {
+            out += "Line " + std::to_string(i) + " of the report says what changed and why, in a sentence long enough "
+                "to wrap.\n";
+        }
+        if (i % 1000 == 799) out += "```\n";
+    }
+    return out;
+}
+
+// A markdown table of 2,000 rows.
+std::string twoThousandRows() {
+    std::string out = "| card | state | owner | time | title |\n| --- | --- | --- | --- | --- |\n";
+    for (int i = 0; i < 2000; ++i) {
+        out += "| card " + std::to_string(i) + " | landed | rowan | " + std::to_string(i * 37 % 1000) +
+            " ms | a card's title, long enough to wrap in a narrow column |\n";
+    }
+    return out;
+}
+
+// Scrolls a tab's transcript to the top a screen a frame and back to the end.
+// `known`: each scroll's frame is a known hitch (one that brings a 32 KB entry into sight lays it out whole).
+void scrollThrough(Window& w, int screens, bool known = false) {
+    for (int i = 0; i < screens; ++i) {
+        w.wheel(-w.extent.y * 0.8f);
+        if (known) w.known();
+        w.frame();
+    }
+    for (int i = 0; i < screens; ++i) {
+        w.wheel(w.extent.y * 0.8f);
+        if (known) w.known();
+        w.frame();
+    }
+}
+
+// A 5,000-line reply arrives in the tab that shows (eight 32 KB entries at once), at the studio's size; it is read from
+// its end up to its top a screen a frame and back; then Command-Up and Command-Down jump to the transcript's top and end.
+void longReply(Window& w) {
+    atTheStudiosSize(w);
+    history(w.model, 1, 200);
+    w.link.set(connected(stateOf(w.model, sync::Activity::Idle)));
+    w.frames(5);
+    appendCut(w.model, 1, fiveThousandLines());
+    w.frames(5);
+    scrollThrough(w, 120, true);
+    w.key(PrAppKey_Up, PrAppKeyCode_ArrowUp, style::kCommand);
+    w.frames(5);
+    w.key(PrAppKey_Down, PrAppKeyCode_ArrowDown, style::kCommand);
+    w.frames(5);
+}
+
+// A table of 2,000 rows arrives (cut into 32 KB entries as the server cuts it) and is scrolled through.
+void bigTable(Window& w) {
+    atTheStudiosSize(w);
+    history(w.model, 1, 200);
+    w.link.set(connected(stateOf(w.model, sync::Activity::Idle)));
+    w.frames(5);
+    appendCut(w.model, 1, twoThousandRows());
+    w.known();      // the table's last entry, in sight at the end, laid out whole
+    w.frames(5);
+    scrollThrough(w, 60, true);
+}
+
+// The find bar over 5,000 entries and a 5,000-line reply: Command-F, a query typed a key a frame, stepped with Enter,
+// then a reply streams in while the bar stays open, and the bar is closed.
+void findInALongTranscript(Window& w) {
+    atTheStudiosSize(w);
+    // Numbered as the server numbers its entries (Entry::origin), which the find bar keeps its counts by.
+    std::uint64_t origin = 0;
+    history(w.model, 1, 5000, 0, &origin);
+    appendCut(w.model, 1, fiveThousandLines(), &origin);
+    w.link.set(connected(stateOf(w.model, sync::Activity::Idle)));
+    w.frames(5);
+    w.command('F', PrAppKeyCode_KeyF);
+    // Each key of the query is a known hitch: the first sets every entry's units, and a key that moves the cursor to
+    // another 32 KB entry brings it into sight, laid out whole.
+    for (const char c : std::string_view("the layout")) {
+        const char typed[2] = {c, 0};
+        w.known();
+        w.key(PrAppKey(c), 0, 0, typed);
+    }
+    for (int i = 0; i < 5; ++i)
+        w.key(PrAppKey_Enter, PrAppKeyCode_Enter);
+    std::string open;
+    for (int i = 0; i < 60; ++i) {
+        open += "streamed text with the layout in it arrives in pieces; ";
+        w.link.set(connected(stateOf(w.model, sync::Activity::Busy, open)));
+        w.frame();
+    }
+    w.key(PrAppKey_Escape, PrAppKeyCode_Escape);
+    w.frames(5);
+}
+
+// The help sheet (/help and Command-?) over a long history at the studio's size, opened, scrolled and closed.
+void helpSheet(Window& w) {
+    atTheStudiosSize(w);
+    history(w.model, 1, 3000);
+    w.link.set(connected(stateOf(w.model, sync::Activity::Idle)));
+    w.frames(5);
+    w.type("/help");
+    w.key(PrAppKey_Enter, PrAppKeyCode_Enter);
+    w.frames(5);
+    w.wheel(-400);
+    w.frames(3);
+    w.key(PrAppKey_Escape, PrAppKeyCode_Escape);
+    w.frames(3);
+    w.key(PrAppKey('?'), PrAppKeyCode_Slash, style::kCommand | PrAppModifierFlag_Shift);
+    w.frames(3);
+    w.key(PrAppKey('?'), PrAppKeyCode_Slash, style::kCommand | PrAppModifierFlag_Shift);
+    w.frames(3);
+}
+
+// The /model list and the /select account picker over a long history: each opened, stepped through and left.
+void modelAndAccountPickers(Window& w) {
+    atTheStudiosSize(w);
+    history(w.model, 1, 3000);
+    auto session = std::make_shared<sync::SessionView>();
+    session->id = 1;
+    session->info = {"alex", "codex", "a", "model-a", ""};
+    session->info.catalog = R"({"default":"model-a","models":{"model-a":["low","high"],"model-b":["high"],)"
+        R"("model-c":["low","medium","high"],"model-d":["high"]}})";
+    LinkState s = connected(sync::Sessions({session}));
+    std::vector<sync::AccountChoice> accounts;
+    for (int i = 0; i < 12; ++i) {
+        const std::string n = std::to_string(i);
+        accounts.push_back({"a" + n, "Account " + n, false, "a" + n + "@example.test"});
+    }
+    s.sessions.setAIs({{"alex", accounts, true}, {"emma"}, {"stella"}});
+    w.link.set(s);
+    w.frames(5);
+    w.type("/model");
+    w.key(PrAppKey_Enter, PrAppKeyCode_Enter);
+    w.frames(3);
+    for (int i = 0; i < 4; ++i)
+        w.key(PrAppKey_Down, PrAppKeyCode_ArrowDown);
+    w.key(PrAppKey_Escape, PrAppKeyCode_Escape);
+    w.frames(3);
+    w.type("/select");
+    w.key(PrAppKey_Enter, PrAppKeyCode_Enter);
+    w.frames(3);
+    for (int i = 0; i < 12; ++i)
+        w.key(PrAppKey_Down, PrAppKeyCode_ArrowDown);
+    w.key(PrAppKey_Escape, PrAppKeyCode_Escape);
+    w.frames(3);
+}
+
+// 200 AIs, each with a history of 300 entries, at the studio's size: the tabs stepped through with Command-Right, a
+// tab a frame, and back with Command-Left.
+void twoHundredTabsOfHistory(Window& w) {
+    atTheStudiosSize(w);
+    std::vector<sync::ServerAI> list{{"alex"}, {"emma"}, {"stella"}};
+    for (int i = 0; list.size() < 200; ++i)
+        list.push_back(sync::ServerAI{"ai-" + std::to_string(i)});
+    LinkState s = connected(stateOf(w.model, sync::Activity::Idle));
+    s.sessions.setAIs(list);
+    w.link.set(s);
+    w.frames(5);
+    CHECK(w.model.tab_count() == 1 + 200);
+    for (std::size_t t = 1; t < w.model.tab_count(); ++t)
+        history(w.model, t, 300, int(t));
+    w.frames(5);
+    for (int i = 0; i < 199; ++i)
+        w.key(PrAppKey_Right, PrAppKeyCode_ArrowRight, style::kCommand);
+    for (int i = 0; i < 199; ++i)
+        w.key(PrAppKey_Left, PrAppKeyCode_ArrowLeft, style::kCommand);
+    w.frames(5);
+}
+
+// The overlay hidden for a while (no frames) as three AIs write long replies, then shown: the first frame after it, at
+// the studio's size, sets what arrived while it was hidden. Then the newest reply copied (Command-Shift-C).
+void shownAfterReplies(Window& w) {
+    atTheStudiosSize(w);
+    history(w.model, 1, 3000);
+    history(w.model, 2, 3000, 1);
+    history(w.model, 3, 3000, 2);
+    w.link.set(connected(stateOf(w.model, sync::Activity::Idle)));
+    w.frames(5);
+    // Hidden: no frames while the replies arrive.
+    for (std::size_t t = 1; t <= 3; ++t) {
+        history(w.model, t, 200, 11);
+        appendCut(w.model, t, fiveThousandLines());
+    }
+    w.link.set(connected(stateOf(w.model, sync::Activity::Idle)));
+    w.frames(10);
+    w.key(PrAppKey('C'), PrAppKeyCode_KeyC, style::kCommand | PrAppModifierFlag_Shift);
+    w.frames(3);
+    w.commandDigit(3);
+    w.frames(3);
+    w.commandDigit(4);
+    w.frames(3);
+}
+
+// A long draft with markdown in the prompt: quotes, code and lists typed at the end of a 6 KB draft, a key a frame.
+void longMarkdownDraft(Window& w) {
+    atTheStudiosSize(w);
+    history(w.model, 1, 1000);
+    w.link.set(connected(stateOf(w.model, sync::Activity::Idle)));
+    w.frames(5);
+    std::string draft;
+    while (draft.size() < 6 * 1024)
+        draft += "> a quoted line of the reply\n\n- a point with `code` and **bold**\n\nsome prose that wraps "
+            "across the prompt's width and goes on a little further\n\n";
+    w.commandV(draft, false);
+    w.type(" and **more** typed at the end");
+    w.frames(5);
+}
+
 const Case kCases[] = {
     {"many_ais_while_streaming", manyAIsWhileStreaming},
     {"first_frames", firstFrames},
@@ -1382,6 +1634,18 @@ const Case kCases[] = {
     {"stored_vault", storedVault},
     {"sign_in", signIn},
     {"slow_ssh_link", slowSshLink},
+    {"long_reply", longReply, "a 32 KB entry (the server's cut) is one item of the transcript, laid out whole the "
+        "frame it comes into sight; virtualising inside an entry is past v1.0 (docs/roadmap.sexp "
+        "transcript-entry-virtualisation)", 32},
+    {"big_table", bigTable, "a 32 KB entry of a table (about 650 rows) is one item, laid out whole the frame it comes "
+        "into sight; virtualising inside an entry is past v1.0 (docs/roadmap.sexp transcript-entry-virtualisation)", 59},
+    {"find_in_a_long_transcript", findInALongTranscript, "the query's first key sets every entry's units (once a "
+        "tab), and a key that moves the cursor into another 32 KB entry lays it out whole (as long_reply)", 56},
+    {"help_sheet", helpSheet},
+    {"model_and_account_pickers", modelAndAccountPickers},
+    {"two_hundred_tabs_of_history", twoHundredTabsOfHistory},
+    {"shown_after_replies", shownAfterReplies},
+    {"long_markdown_draft", longMarkdownDraft},
 };
 
 // What a case's frames came to.

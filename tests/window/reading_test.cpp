@@ -80,12 +80,48 @@ void finds() {
     CHECK(f.query().size() == TranscriptFind::kMaxQueryBytes);
 }
 
+// An entry from the server keeps its units: a new query searches them without asking again, an entry that grows or
+// changes kind is asked again, and forget() lets go of them all (docs/frame-budget.md, the audit of 2026-12-02).
+void findKeepsUnits() {
+    std::vector<Entry> t{
+        {EntryKind::AI, "Apple pie", 0, 1}, {EntryKind::AI, "an APPLE", 0, 2}, {EntryKind::Person, "apple", 0, 0}};
+    std::vector<int> asked(3, 0);
+    const auto units = [&](std::size_t i) {
+        ++asked[i];
+        return std::vector<std::string>{t[i].text, "and an apple"};
+    };
+    TranscriptFind f;
+    f.setQuery("apple");
+    f.refresh(t, 1, units);
+    CHECK(f.count() == 6 && asked == (std::vector<int>{1, 1, 1}));
+    // A new query: the kept units, case folded as find() folds; the window's own entry (no origin) is asked again.
+    f.setQuery("APPLE P");
+    f.refresh(t, 1, units);
+    CHECK(f.count() == 1 && f.matchesIn(0) == 1 && asked == (std::vector<int>{1, 1, 2}));
+    f.setQuery("an");
+    f.refresh(t, 1, units);
+    CHECK(f.count() == 7 && f.matchesIn(1) == 3 && asked == (std::vector<int>{1, 1, 3}));
+    // The open entry grows: only it is asked again, and its count is the new text's.
+    t[1].text = "an APPLE and more";
+    f.refresh(t, 2, units);
+    CHECK(f.count() == 8 && f.matchesIn(1) == 4 && asked == (std::vector<int>{1, 2, 4}));
+    // It changes kind at the same length: asked again.
+    t[0].kind = EntryKind::Notice;
+    f.refresh(t, 3, units);
+    CHECK(asked == (std::vector<int>{2, 2, 5}));
+    // Forgotten: every entry is asked again.
+    f.forget();
+    f.refresh(t, 3, units, true);
+    CHECK(f.count() == 8 && asked == (std::vector<int>{3, 3, 6}));
+}
+
 } // namespace
 
 int main() {
     quotes();
     busLines();
     finds();
+    findKeepsUnits();
     if (failures) {
         std::fprintf(stderr, "%d checks failed\n", failures);
         return 1;

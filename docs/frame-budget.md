@@ -61,6 +61,14 @@ own and reports every hitch with its frame and phases.
 | `fallback_fonts` | emoji, CJK and Arabic text for the first time |
 | `secret_dialog` | a secret request arrives over a long history and its dialog opens (docs/secrets.md); keys typed and taken back, a 222-byte token pasted (shown masked), Enter sends it in one action and the dialog closes; a second request cancelled with Escape |
 | `slow_ssh_link` | the real link over an ssh that hangs for 3 s and fails |
+| `long_reply` | a 5,000-line reply (headings, lists, prose, 400-line code blocks: eight 32 KB entries, as the server cuts it) arrives over 200 entries at the studio's size (2560 by 1440), is read from its end to its top a screen a frame and back, then Command-Up and Command-Down |
+| `big_table` | a 2,000-row table (four 32 KB entries) arrives at the studio's size and is scrolled through a screen a frame |
+| `find_in_a_long_transcript` | Command-F over 5,000 entries and the 5,000-line reply, a query typed a key a frame, five Enters, a reply streaming 60 frames with the bar open, Escape |
+| `help_sheet` | `/help` and Command-? over 3,000 entries at the studio's size, scrolled and closed |
+| `model_and_account_pickers` | `/model` with a catalog and `/select` with 12 accounts, opened, stepped through and closed |
+| `two_hundred_tabs_of_history` | 200 AIs with 300 entries each, Command-Right through all of them and back |
+| `shown_after_replies` | three AIs with 3,000 entries each; while no frame is drawn (the window hidden) each gets 200 entries and a long reply; then frames, Command-Shift-C and tab switches |
+| `long_markdown_draft` | a 6 KB markdown draft pasted into the prompt, then typing |
 
 The preference files sit on a stand-in disk that takes 200 ms a write. Usage:
 `nexus_frame_tests SLOW_SSH [--inject CASE FRAME] [CASE...]` (no case: all of them).
@@ -119,11 +127,50 @@ Every hitch below failed the test before its fix.
 
 Prax starts a terminal process in its first measured frame. The worker runs that frame at the tab’s measured size and pixel ratio before handing the terminal to the window. A Prax API to launch at a supplied view extent would remove the need for the worker’s temporary layout tree.
 
-## Known hitches: fixes outside nexus
+## The audit of 2026-12-02
+
+After the hitch on paste (Glenn, 2026-12-02: "Are there any other places where we could hitch like that?"), every path
+that can do slow work on the frame thread was looked at, and the ones that could be driven were driven in the test at
+large sizes, in Release on amd-1 (x86 Linux, an idle bench), and the new cases again on the studio, which was under a
+load average of 40 to 100 the whole time. Paste, send and attachment loading were fixed apart. Worst frame by case on
+amd-1, wall time, before and after:
+
+| Path | Before | After | Fix |
+| --- | --- | --- | --- |
+| a sent message's balanced bubble on any first frame (`help_sheet`, `shown_after_replies`, `model_and_account_pickers`, `long_markdown_draft` at 2560 by 1440) | 11 to 13.6 ms (frame 1) | 4.2 to 6.4 ms | `measureBalancedWidth` shaped the message again for every width it tried (up to 64): it now shapes it once (`PrTextShaping`) and breaks it at each width |
+| `shown_after_replies`, frame 20 (a tab switch after replies arrived hidden) | 9.1 ms | within budget | the same, and the overscan budget below |
+| `long_reply`, scrolling a 5,000-line reply | 8.6 to 20.3 ms on 7 frames (frames 1, 29, 69, 103, 124, 167, 207) | 11 to 23 ms on 3 frames: known, below | the overscan past the view is declared by a 4 KB budget, each item already in the tree free (`kOverscanBytes`, `declareItems`), not a whole screen of 32 KB entries; the orphan check keeps 4,096 paragraphs, not 512 |
+| `big_table`, scrolling a 2,000-row table | 12.6 to 28 ms on 6 frames | 10 to 26 ms on 4 frames: known, below | the table's whole-word columns kept by their cells and width (`tableWholeWordColumns`); the overscan budget |
+| find over 5,000 entries and the long reply | 30 ms (the first key), 13.5 and 17.7 ms (two more keys) | 38 ms (the first key, once a tab), 9 to 10 and 13 ms: known, below | each entry from the server keeps its units, case folded, and its count of the query (`TranscriptFind`, by `Entry::origin`), so that a key, a streaming reply or history arriving searches what is kept and asks only for what changed; the count of a later key is 0.5 to 2.6 ms |
+| 200 tabs of history, Command-Right and back | 7.95 ms | 7.95 ms | within budget |
+| the help sheet, the model and account pickers, a long markdown draft (after the first frame) | within budget | within budget | |
+
+Looked at and found off the frame or bounded: file writes (`StoreWriter`), shells and their ends (the terminals'
+thread), the board's page (its own thread), fallback fonts (`FontPrefetch`), the client policy (compiled off the frame),
+notifications and chirps (handed to the OS), the clipboard (through the host, cut to 32 KB), the dashboard (as the
+board). The account menu and `/model` list are the pickers above.
+
+**A window's first frame at 2560 by 1440 over a long history: 5.6 to 6.3 ms**, on amd-1 and on the studio, past the
+first frame's 4 ms (kept at 1200 by 800 by every other case). It sets a whole screen of text for the first time, and
+it scales with the screen. The app draws it while the window is still hidden at launch. The new cases draw their first
+frame at the test's size, empty, and every frame after it at the studio's screen (`atTheStudiosSize`), each frame
+keeping 8.3 ms; the 4 ms bar is unchanged.
+
+**The ~60 ms frames in the owner's performance.jsonl of 2026-12-02.** Every frame after an idle of more than 1.5 s
+(the window hidden, then shown with the hotkey) spends 28 to 52 ms in render, growing with the idle (17 ms after 1.3 s,
+about 40 ms after 3 s or more); the first show after launch spent 98 ms in render and 43 in build. They are the reveal's
+first frame: the window is shown at opacity 0 and an unpaced frame is asked for, about 2 ms later. Render is Prax's
+(acquiring the drawable from the CAMetalLayer, preparing, encoding and presenting the frame), cold after the idle: a
+Prax request (`docs/roadmap.sexp` prax-render-after-show). The build part of those frames, 18 to 22 ms after five
+minutes hidden and 2 to 7 ms after short idles, is the layout of what arrived while hidden at 2560 by 1440;
+`shown_after_replies` drives it, and is now within budget. The three frames of about 700 ms are paste, fixed apart.
+
+## Known hitches: fixes outside nexus or past v1.0
 
 Each is a case marked known in the test. Only the frames the case marks known (`Window::known`) may pass the budget,
-each under the case's ceiling, the worst measured on the studio and about 15%; every other frame of the case keeps
-8.3 ms. Both are Prax requests. On a heavily loaded machine (load average over 50) the measured frames run up to
+each under the case's ceiling, the worst measured and about 15% (on the studio; for the three cases of the audit of
+2026-12-02, the worse of amd-1 and the studio under a load average of 40 to 90); every other frame of the case keeps 8.3 ms. `fallback_fonts` and
+`big_paste` are Prax requests. On a heavily loaded machine (load average over 50) the measured frames run up to
 several times longer; a known frame past its ceiling fails only if it is past it in every run, as above.
 
 - **`fallback_fonts`, 60 to 124 ms on the first frame that sets such text, ceiling 145 ms.** Each text font of the window's kit matches the font set's
@@ -135,6 +182,15 @@ several times longer; a known frame past its ceiling fails only if it is past it
 - **`big_paste`, 10.5 to 13 ms, ceiling 15 ms**, on each frame that sets 32 KB in the prompt: the paste, each edit of
   a full prompt, and a full prompt's tab shown again. The kit's text area shapes and lays out its whole text at each
   change, about 0.35 ms a KB on the studio. The request: a text area that reshapes only the paragraphs an edit changed.
+- **`long_reply` (11 to 23 ms on amd-1, 28 on the loaded studio, ceiling 32 ms), `big_table` (10 to 26 ms on amd-1,
+  51 on the loaded studio, ceiling 59 ms)**, on the scroll that brings a 32 KB entry into sight, and the table's
+  arrival. The server cuts a long reply into 32 KB entries, and an entry is one item of the transcript: it is shaped
+  and laid out whole the frame it comes into sight (a table of about 650 rows is one paragraph). The fix is to lay out a long entry by its pieces, as the transcript is laid out by its entries: past
+  v1.0 (`docs/roadmap.sexp` transcript-entry-virtualisation). Every scroll frame is marked, since which one brings an
+  entry in depends on the fonts' line heights.
+- **`find_in_a_long_transcript` (9 to 48 ms on amd-1, 9 to 43 on the loaded studio, ceiling 56 ms)**, on the
+  query's keys. The first key sets every entry's units (each entry's markdown parsed, about 13 ms over 5,000 entries
+  on amd-1), once a tab; a key that moves the cursor into another 32 KB entry lays it out whole, as above.
 
 ## Preferences on a kill
 

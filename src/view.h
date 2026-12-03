@@ -209,7 +209,16 @@ struct TranscriptItems {
     std::size_t runItem = kNoRun;
     std::size_t runLast = 0;
     bool runOpen = false;
+    // The items the previous frame declared (View::frameSerial), in order: the overscan keeps them at no cost, and
+    // takes on at most kOverscanBytes of others a frame (view.cpp declareItems).
+    std::vector<std::uint32_t> held;
+    std::uint64_t builtFrame = 0;               // the View::frameSerial of the frame that last declared items here
 };
+
+// The text of items newly declared beyond the view a frame may take on, bytes (view.cpp declareItems). The items in
+// sight are always declared; the screen of overscan beyond them fills over the next frames when it is new, so that a
+// window shown, a tab switched to or a jump sets one screen of new text in a frame, not two or three.
+inline constexpr std::uint32_t kOverscanBytes = 4096;
 
 // Hide mode (docs/policy.md, "Hide mode"): whether an entry stays in an AI's transcript. With the mode on, it hides only
 // what `style` classes as AI-to-AI talk, chatter and the AI's command-line activity (TranscriptStyle::hideModeHides,
@@ -464,9 +473,14 @@ struct View {
     // A sent bubble's balanced width (balancedSentMaxWidth) by its text, face and room, emptied past 512, so a bubble is
     // measured once, not per round: a round that draws it again only looks it up.
     std::unordered_map<std::string, float> balancedWidths;
-    // An AI paragraph's orphan break (view.cpp orphanBreak) by its text, faces and width, emptied past 512: the shaping
+    // An AI paragraph's orphan break (view.cpp orphanBreak) by its text, faces and width, emptied past 4,096 (a 32 KB
+    // entry in sight holds hundreds of paragraphs, and two of them past 512 emptied it within each round): the shaping
     // runs once per paragraph and width, never per round.
     std::unordered_map<std::string, std::size_t> orphanBreaks;
+    // A table's columns that wrap at spaces alone (view.cpp tableWholeWordColumns) by its cells' text and faces and its
+    // room, emptied past 64: each word of every cell is measured once per table and width, never per round (a
+    // 2,000-row table took 20 ms a round to measure, docs/frame-budget.md, the audit of 2026-12-02).
+    std::unordered_map<std::string, std::vector<bool>> tableWholeWords;
     // Text layouts made to typeset bubbles (balance, orphans) since the view began; a round served from the caches adds
     // none (window_functional_sent_balance, window_functional_reply_orphans).
     std::size_t typesetLayouts = 0;
@@ -760,6 +774,9 @@ struct View {
     static constexpr float kAtEnd = -1;
     std::vector<float> scrolls;
     std::optional<std::size_t> followEndTab; // a prompt action requests the newest transcript before the next layout
+    // Counts the window's frames (beginWindowFrame): 0 in a window that never begins one, where every round declares the
+    // whole overscan at once (declareItems).
+    std::uint64_t frameSerial = 0;
     std::vector<TranscriptItems> items;         // each AI's transcript as laid out, by Tab::id
     std::vector<TranscriptItems> hiddenItems;   // the same in hide mode, kept apart so each mode keeps its heights
     // Hide mode (docs/policy.md, "Hide mode"; Command-H, the policy's hide_mode command): one setting for every AI's
