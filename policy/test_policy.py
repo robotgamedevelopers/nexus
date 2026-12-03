@@ -745,5 +745,23 @@ class PersonalPolicy(unittest.TestCase):
         self.assertNotEqual(self.check().returncode, 0)
 
 
+
+class PrivateFolders(unittest.TestCase):
+    def test_ai_info_folders_are_owner_only_under_umask_002(self):
+        # hetzner2's login umask: Path.mkdir(parents=True) left ~/.nexus and ~/.nexus/server 0775, and the RPC driver
+        # then refused every account below them ("Unsafe ownership or permissions on the named account path").
+        import nexus_policy
+        old = os.umask(0o002)
+        try:
+            with tempfile.TemporaryDirectory() as root:
+                target = Path(root) / ".nexus/server/ai-info"
+                nexus_policy.private_dirs(target)
+                nexus_policy.private_dirs(target)   # again: nothing to make, nothing refused
+                for folder in (".nexus", ".nexus/server", ".nexus/server/ai-info"):
+                    self.assertEqual((Path(root) / folder).stat().st_mode & 0o777, 0o700, folder)
+        finally:
+            os.umask(old)
+
+
 if __name__ == "__main__":
     unittest.main()

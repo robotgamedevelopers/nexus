@@ -9,6 +9,22 @@ from pathlib import Path
 IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}")
 
 
+def private_dirs(path):
+    """`path` and each folder above it that is missing, made owner only (0700) whatever the login's umask. Path.mkdir's
+    mode applies to the last folder alone: under umask 002 (Ubuntu's default with a group per user) the parents it makes
+    are 0775, and the RPC driver refuses an account under a group-writable ~/.nexus or ~/.nexus/server
+    (account_runtime.home_for), so every AI on that host would stop."""
+    missing = []
+    while not path.exists():
+        missing.append(path)
+        path = path.parent
+    for folder in reversed(missing):
+        try:
+            folder.mkdir(mode=0o700)
+        except FileExistsError:
+            pass
+
+
 def save(provider, rows, resolved=None, default_efforts=None):
     models = {}
     for name, efforts, selected in rows:
@@ -25,7 +41,7 @@ def save(provider, rows, resolved=None, default_efforts=None):
     if len(data) > 16384:
         return
     root = Path.home() / ".nexus/server/catalogs"
-    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    private_dirs(root)
     with tempfile.NamedTemporaryFile(mode="w", dir=root, delete=False) as temp:
         temp.write(data)
     os.replace(temp.name, root / (provider + ".json"))
