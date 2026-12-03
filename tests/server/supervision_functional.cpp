@@ -5,6 +5,7 @@
 #include "server/builds.h"
 #include "server/handover.h"
 #include "server/supervision.h"
+#include "test_leftovers.h"
 
 #include <cerrno>
 #include <chrono>
@@ -290,6 +291,12 @@ void writeInterruptedHandoverState(const fs::path& sdir, const std::string& targ
     fs::rename(scratch, hdir / handover::kStateFile);
 }
 
+// This test's tag (test_leftovers.h) and its watchdog; main sets them. NEXUS_PLANT_NO_REAP=1 takes the reaping out, as the
+// test before 2026-12-03 had it (supervision_functional_abandoned_leaks_detected).
+std::string gTag;
+pid_t gWatchdog = -1;
+bool gNoReap = false;
+
 struct ChildProc {
     pid_t pid = -1;
 
@@ -297,7 +304,12 @@ struct ChildProc {
     ChildProc(const ChildProc&) = delete;
     ChildProc& operator=(const ChildProc&) = delete;
 
-    ~ChildProc() { killAndReap(); }
+    // The supervisor and, with it, everything this test started under its tag (a supervisor's servers are in groups of their
+    // own, so ending it and its group alone strands them).
+    ~ChildProc() {
+        killAndReap();
+        if (!gNoReap) (void)nexus::test::endProcessesTagged(gTag, {gWatchdog});
+    }
 
     void spawn(const std::string& exe, const std::vector<std::string>& args, const std::string& home,
                const std::string& logFile) {
@@ -569,6 +581,27 @@ void caseSpawnSeesSwapped(const std::string& fakeBin, const fs::path& work) {
     CHECK(sup.waitExit(&code, 10000));
     CHECK(code == kExitOk);
     CHECK(nowMs() - asked < 10000);
+}
+
+// A case that ends with its supervisor and its server running, as one does that fails a check or is cut at its limit: the
+// destructor of the supervisor's ChildProc ends both, and main finds nothing of the test alive. (Taken out, as
+// NEXUS_PLANT_NO_REAP=1 does, the server is left serving the directory and main fails the test.)
+void caseAbandoned(const std::string& fakeBin, const fs::path& work) {
+    const fs::path home = work / "home";
+    const fs::path sdir = work / "srv";
+    ensurePrivateServerDir(home, sdir);
+
+    const std::string b1 = placeFakeBuild(work, sdir, fakeBin, "good", "1");
+    {
+        builds::Builds b(sdir.string(), {});
+        builds::Result br;
+        CHECK(b.makeCurrent(b1, br, false) == builds::kExitOk);
+    }
+    const std::string supExe = (sdir / "current/bin/nexus-server").string();
+    const std::string sock = (sdir / "server.sock").string();
+    ChildProc sup;
+    sup.spawn(supExe, {"supervise", "--dir", sdir.string()}, home.string(), (work / "sup.log").string());
+    CHECK(waitForServingBuild(sock, b1, 15000));
 }
 
 void caseDrainHandover(const std::string& fakeBin, const fs::path& work) {
@@ -938,6 +971,10 @@ int main(int argc, char** argv) {
 
     removeAllSafe(work);
     int rc = 0;
+    gTag = work.filename().string() + "/";
+    gNoReap = std::getenv("NEXUS_PLANT_NO_REAP") != nullptr;
+    // Whatever ends this test (a failure, its limit, the runner's SIGKILL), what it started is ended after it.
+    if (!gNoReap) gWatchdog = nexus::test::watchdog(::getpid(), gTag);
     try {
         if (which == "start_and_stop") {
             caseStartAndStop(fakeBin, work);
@@ -945,6 +982,8 @@ int main(int argc, char** argv) {
             caseSwapKeepsCurrent(fakeBin, work);
         } else if (which == "spawn_sees_swapped") {
             caseSpawnSeesSwapped(fakeBin, work);
+        } else if (which == "abandoned") {
+            caseAbandoned(fakeBin, work);
         } else if (which == "drain_handover") {
             caseDrainHandover(fakeBin, work);
         } else if (which == "post_start_rollback") {
@@ -959,6 +998,15 @@ int main(int argc, char** argv) {
         }
     } catch (const std::exception& e) {
         std::fprintf(stderr, "supervision_functional (%s) failed: %s\n", which.c_str(), e.what());
+        rc = 1;
+    }
+    // Nothing this test started is alive now (a stop is given a moment to finish); what is, is ended and fails the test.
+    for (int i = 0; i < 50 && !nexus::test::processesTagged(gTag, {gWatchdog}).empty(); ++i) sleepMs(100);
+    const auto leftover = nexus::test::endProcessesTagged(gTag, {gWatchdog});
+    nexus::test::endWatchdog(gWatchdog);
+    if (!leftover.empty()) {
+        std::fprintf(stderr, "supervision_functional (%s): %zu process(es) the test started are still alive (ended now)\n",
+                     which.c_str(), leftover.size());
         rc = 1;
     }
     removeAllSafe(work);

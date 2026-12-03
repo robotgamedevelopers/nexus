@@ -3,6 +3,7 @@
 //
 // Usage: handover_functional <fake_build_server> <case> <dir>
 
+#include "test_leftovers.h"
 #include "server/builds.h"
 #include "server/drain.h"
 #include "server/handover.h"
@@ -763,14 +764,22 @@ int main(int argc, char** argv) {
     fs::permissions(root, fs::perms(0700));
     fs::permissions(serverDir, fs::perms(0700));
 
+    // What this test started is ended whatever ends it (test_leftovers.h): by the guard below on a failure, and by a
+    // watchdog if the runner kills the test.
+    const std::string tag = root.filename().string() + "/";
+    const pid_t watchdog = nexus::test::watchdog(::getpid(), tag);
     struct CleanGuard {
         fs::path r;
         std::string s;
+        std::string tag;
+        pid_t watchdog;
         ~CleanGuard() {
             stopAnyServer(s);
+            (void)nexus::test::endProcessesTagged(tag, {watchdog});
+            nexus::test::endWatchdog(watchdog);
             removeAllSafe(r);
         }
-    } guard{root, serverDir};
+    } guard{root, serverDir, tag, watchdog};
 
     if (which == "drain_idle_and_turn") {
         caseDrainIdleAndTurn(root, serverDir, fakeBin);
@@ -791,6 +800,17 @@ int main(int argc, char** argv) {
         return 2;
     }
 
+    // Nothing this test started is alive now (a stop is given a moment to finish); what is, is ended and fails the test.
+    stopAnyServer(serverDir);
+    for (int i = 0; i < 50 && !nexus::test::processesTagged(tag, {watchdog}).empty(); ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+    const auto leftover = nexus::test::endProcessesTagged(tag, {watchdog});
+    if (!leftover.empty()) {
+        std::fprintf(stderr, "handover_functional (%s): %zu process(es) the test started are still alive (ended now)\n",
+                     which.c_str(), leftover.size());
+        ++gFailures;
+    }
     if (gFailures != 0) {
         std::fprintf(stderr, "handover_functional (%s): %d failures\n", which.c_str(), gFailures);
         return 1;

@@ -29,6 +29,8 @@ reply_image_functional                      pr       NEXUS_SERVER_PARTS  # an im
 store_functional_adopt_lock                 pr       NEXUS_SERVER_PARTS  # the swap: the store's lock taken back across an exec
 store_functional_readdir_fails              pr       NEXUS_SERVER_PARTS+LINUX  # a listing cut short by an error is refused
 window_functional_kept_drafts_durable       pr       NEXUS_WINDOW_LOGIC+LINUX  # a kept draft's file synced with its name
+supervision_functional_abandoned            pr       NEXUS_SERVER_PARTS  # a case that ends with its supervisor and server running leaves nothing of the test alive (the strays of 2026-11-30 to 12-01)
+supervision_functional_abandoned_leaks_detected pr   NEXUS_SERVER_PARTS  # and with the reaping taken out the test fails, naming what is left
 supervision_functional_swap_keeps_current   pr       NEXUS_SERVER_PARTS  # the swap: a supervised server swapped in place is never drained
 supervision_functional_spawn_sees_swapped   pr       NEXUS_SERVER_PARTS  # the swap before the supervisor's start looked: kept serving, a stop answered at once
 setup_functional_first                      pr       NEXUS_LINK          # the first install: tested, placed, serving; a second run changes nothing; refusals
