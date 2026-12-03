@@ -28,7 +28,7 @@ import { query } from '@anthropic-ai/claude-agent-sdk';
 import type { Account } from './account.js';
 import { kModelName, modelAfterStart, startModel } from './catalog.js';
 import { parseArguments, kSecretMcpToolName, kSecretToolName, nexusMcpServer, type Harness, type HarnessStart } from './driver.js';
-import { cacheEnv, harnessEnv, scrub, withoutCredentials } from './env.js';
+import { cacheEnv, claudeTmpOf, harnessEnv, makeClaudeTmp, scrub, withoutCredentials } from './env.js';
 import { runProcess } from './run.js';
 import { realHomeFs, realToolsSystem, sandboxHomeFiles, sandboxTools } from './tools.js';
 import { hardenedGitEnv, kDriverDir, rootHooks, wallOptions, spawnWithToken } from './wall.js';
@@ -104,6 +104,8 @@ function aiTmp(): string {
 }
 function startHarness(start: HarnessStart, account: Account): Harness {
     if (start.gitRemote) grant ??= gitGrant(start.gitRemote, env);
+    // Claude's own temporary directory, made private before the wall names it (env.ts claudeTmpOf).
+    if (!start.noSandbox) makeClaudeTmp(claudeTmpOf(env['TMPDIR'] ?? tmpdir()));
     const wall = start.noSandbox ? undefined : wallOptions(account, process.env['HOME'] ?? '', start.cwd, (data) => process.stderr.write(data),
         egressPort, env, {hook: true}, start.limited, start.keepsOut, start.writeDirs, start.readDirs, start.memoryDir, start.claudePath);
     if (grant && wall?.sandbox.network) {

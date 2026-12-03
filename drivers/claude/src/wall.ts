@@ -38,6 +38,7 @@ import type {
 } from '@anthropic-ai/claude-agent-sdk';
 
 import { accountsDir, type Account } from './account.js';
+import { claudeTmpOf } from './env.js';
 import { decide, type Resolve } from './egress.js';
 import { rootToolRefusal } from './roots.js';
 import { kSandboxBinVariable } from './tools.js';
@@ -166,7 +167,9 @@ export function limitOf(home: string, cwd: string, configDir: string, programs: 
     const both = (ps: readonly string[]): string[] => [...new Set(ps.flatMap((p) => bothForms(p, realpath)))];
     // Its own temporary directory only (the server's per-AI TMPDIR, policy::aiTemp): never /tmp, /private/tmp or the
     // login's whole temporary directory, where other AIs' and the person's files are (owner's sweep, 2026-11-30).
-    const tmps = both([env['TMPDIR'] ?? tmpdir()].filter((t) => t !== ''));
+    // And Claude's own, short one (env.ts claudeTmpOf): the sandbox's TMPDIR and each command's output and directory files.
+    const own = env['TMPDIR'] ?? tmpdir();
+    const tmps = both([own, ...(own === '' ? [] : [claudeTmpOf(own)])].filter((t) => t !== ''));
     // On macOS reads are an allow-list (owner, 2026-11-30: "file access only by whitelist, not blacklist"): the shell
     // reads nothing under / but what allowRead names, which takes precedence over the deny. So a walk from / or ~
     // (find /, ls -R ~) is denied by the sandbox at /Users, /Volumes, /Library and /System, before macOS's privacy

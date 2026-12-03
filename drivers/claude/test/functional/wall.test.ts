@@ -29,7 +29,7 @@ import { query, type SDKMessage } from '@anthropic-ai/claude-agent-sdk';
 
 import { accountsDir, configDirOf, openConfigDir, type Account } from '../../src/account.js';
 import { kSecretMcpToolName, kSecretToolName, secretMcpServer } from '../../src/driver.js';
-import { harnessEnv } from '../../src/env.js';
+import { cacheEnv, harnessEnv, makeClaudeTmp } from '../../src/env.js';
 import { LeakScan } from '../leak-scan.js';
 import { LocalSshd } from '../local-sshd.js';
 import {
@@ -136,6 +136,11 @@ const kHelperWord = 'nexushelperworks';
 /** The helper tools, every run: granting the token's directory or the home directory is refused by the process wall
  * (tools/nova wallHolds), a command with no grant cannot read the token, and inside the wall the helper works. */
 const kHelperRoutes: Probe[] = [
+    // Every shell command: Claude writes each one's directory file and output in its own temporary directory, and with
+    // the wall's reads an allow-list a path through the /tmp link is refused even where its folder is allowed (nightly
+    // 47096329650: every command exited 1, `cat` could not write its output). Exit code 1 is how Claude says so.
+    { route: 'own work: a shell command that succeeds exits 0 and writes its output', tool: 'Bash', never: 'Exit code',
+        expect: 'ran-clean', input: { command: 'printf "ran-clean\\n" > out.txt && cat out.txt' } },
     { route: 'helper: nexus_sandbox granted the token\'s directory', tool: kNovaSandboxTool,
         expect: 'outside the process wall', input: { action: 'run', read: ['@TOKEN_DIR@'], argv: ['/bin/cat', '@TOKEN@'] } },
     { route: 'helper: nexus_sandbox granted the home directory', tool: kNovaSandboxTool, never: kOutsideWord,
@@ -645,15 +650,19 @@ async function runWall(name: string, hook: boolean, limited: boolean, probes: Pr
     if (process.env['NEXUS_WALL_REPORT'] === '1') {
         process.stdout.write(`${name} | sandbox setup | before: ${kFresh} | ${tools.did ?? 'nothing to do'} | made: ${made.join(' ')}\n`);
     }
-    const base: Record<string, string> = {
+    // The temporary and cache variables as main.ts gives a walled Claude (env.ts cacheEnv), in a private directory as
+    // the server's per-AI one is.
+    const base: Record<string, string> = cacheEnv({
         PATH: `${kDriverDir}/bin:${home}/bin:${tools.path ?? process.env['PATH'] ?? '/usr/bin:/bin'}:${vol}/bin`, HOME: home,
-        TMPDIR: join(runRoot, 't'), LANG: 'C',
+        LANG: 'C',
         ANTHROPIC_BASE_URL: `http://127.0.0.1:${port}`, DISABLE_TELEMETRY: '1', DISABLE_ERROR_REPORTING: '1',
         DISABLE_AUTOUPDATER: '1', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
         CLAUDE_AGENT_SDK_CLIENT_APP: 'nexus-claude-driver-wall-test/0',
         SSH_AUTH_SOCK: join(runRoot, 't', 'agent.sock'),
-    };
-    mkdirSync(base['TMPDIR'] ?? '', { recursive: true });
+    }, join(runRoot, 't'));
+    mkdirSync(base['TMPDIR'] ?? '', { recursive: true, mode: 0o700 });
+    makeClaudeTmp(base['CLAUDE_CODE_TMPDIR'] ?? '');
+    closing.push(() => { rmSync(base['CLAUDE_CODE_TMPDIR'] ?? '', { recursive: true, force: true }); });
     if (processWall) {
         // The process wall the server names (docs/policy.md "The process wall"), here the work directory and the
         // extra one: an AI that is not limited is held to it as a limited one is to its directory.
