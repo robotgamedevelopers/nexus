@@ -578,10 +578,12 @@ HoldOnItsModel == pending => model = "fable"
 \* Work held by a model limit runs no turn.
 HeldRunsNothing == pending => ~open
 
-\* What came while held or during a stated wait goes once they pass: it is sent, or a turn the person opened took it
-\* (a wake), or a restart or a new driver dropped it (a wake; a bus message stays in its inbox and goes), unless the
-\* work waits on the person's choice of model.
-HeldDeliversAfterWait == due ~> (~due \/ pending)
+\* What came during a stated wait goes once it passes: it is sent, or taken into a turn the person opened, or a
+\* restart dropped it (a wake; a bus message stays in its inbox and goes), unless by then the account is out of credits
+\* with a reset time ahead (held, whose own reset time it then waits for) or the work waits on the person's choice of
+\* model. Without the escape for held, a person who reaches the usage limit again before each reset keeps it held for
+\* ever: the person's turns, not the stated wait.
+HeldDeliversAfterWait == due ~> (~due \/ held \/ pending)
 
 \* Bounds for TLC: the counters stop where a broken mode has already shown itself.
 Bounded == bubbles <= 3 /\ said <= 3 /\ sent <= 3 /\ modelOut <= 3
