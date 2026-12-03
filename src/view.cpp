@@ -8652,8 +8652,7 @@ const char* openModal(const View& view) {
     if (view.secrets && view.secrets->showing()) return "secret";
     if (view.serverChoice && view.serverChoice->asking()) return "server";
     if (view.accounts.dialog != Dialog::None) return view.accounts.slotPicker() ? "account_modal" : "account_dialog";
-    if (!view.choiceKind.empty() && view.selectorVisible()) return "choice_picker";
-    if (view.selectorVisible() || view.accountPicker) return "account_selector";
+    if (view.selectorVisible() || view.accountPicker) return "account_selector";   // the model and effort pickers too
     return nullptr;
 }
 
@@ -8671,8 +8670,8 @@ bool dismissModal(View& view, PrUi* ui) {
         view.serverChoice->cancel();                // the server there was stays
     } else if (k == "account_dialog" || k == "account_modal") {
         view.accounts.dialog = AccountMenuView::Dialog::None;   // closing one changes nothing
-    } else if (k == "choice_picker") {
-        view.choiceKind.clear();                    // picker:close: nothing chosen, the draft as it was
+    } else if (!view.choiceKind.empty() && view.selectorVisible()) {
+        view.choiceKind.clear();                    // the model or effort picker, picker:close: nothing chosen, the draft as it was
         view.choiceValue.clear();
     } else if (view.accountAction) {
         view.accountAction("dismiss");              // the selector's cancel (client/accounts.star): the picker goes

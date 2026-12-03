@@ -298,7 +298,7 @@ void choicePickers() {
         w.view.choiceKind = kind;
         w.view.choiceTab = w.model.tab(w.model.active()).id;
         w.frames(4);
-        backsOut(w, "choice_picker", "account_selector");
+        backsOut(w, "account_selector", "account_selector");
         CHECK(w.view.choiceKind.empty());
     }
 }
@@ -342,12 +342,18 @@ void noCancelNoCue() {
     CHECK(w.popup("disconnected") != kPrLayoutNodeNone);
 }
 
-// Every modal kind the window names (view.h kModalKinds) was walked above, and every popup kind (kPopupKinds) is either
-// one of them or a popup with no cancel. Plants: a new kind in kModalKinds, or a new popup kind in kPopupKinds, with no
-// walk here.
+// Every modal kind the window names (view.h kModalKinds) was walked above, each is a popup kind (kPopupKinds: one list,
+// one name per modal for its placement, outline and Escape), and every popup kind is either one of them or a popup with
+// no cancel. Plants: a new kind in kModalKinds, or a new popup kind in kPopupKinds, with no walk here; a modal kind that
+// is no popup kind.
 void everyKindWalked() {
-    std::set<std::string> named;
-    for (const char* kind : kModalKinds) named.insert(kind);
+    std::set<std::string> named, popups;
+    for (const char* kind : kPopupKinds) popups.insert(kind);
+    for (const char* kind : kModalKinds) {
+        named.insert(kind);
+        if (!popups.contains(kind)) std::fprintf(stderr, "modal kind %s is not a popup kind (view.h kPopupKinds)\n", kind);
+        CHECK(popups.contains(kind));
+    }
     if (walked != named) {
         for (const auto& k : named) if (!walked.contains(k)) std::fprintf(stderr, "modal kind %s not walked\n", k.c_str());
     }
