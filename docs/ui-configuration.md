@@ -559,6 +559,7 @@ Everything it shows is config under `help`, read the next time it opens, with no
 | `help.dim` | `0.5` | How dark the window goes behind the popup, 0 (none) to 1 (black). |
 | `help.banner` | `false` | The nexus banner (`docs/nexus-banner.png`, carried in the program) at the top in place of the title; `false` shows the title text. |
 | `help.title`, `help.intro`, `help.close_text`, `help.more_title` | | The words. An empty intro is made from the send key. |
+| `help.version_format` | `"nexus v{version}"` | The running version, one line in the card's bottom right in the text colour; `{version}` is the program's (`1.0.3`). `""` shows none. |
 | `help.layout` | `_HELP_LAYOUT` | Type sizes at a reference window, weights, gaps in ems, `margin`, `column_gap`, `key_gap`, `max_columns`, and `min_scale`/`max_scale`: these set the breakpoints. The banner's: `banner_max_height` (a share of the window's height, 0.2), `banner_min_height` (ems kept before a narrow window shrinks it: it crops from the right first), `banner_word_left`/`banner_word_right` (where the word is across the image), `banner_keep`, the four `banner_fade_*` and `banner_gap`. |
 | `help.colors` | `_HELP_COLORS` | `"oklch(L C H)"` or `"#rrggbb"`: background, title, intro, section, heading, key, key_fill, text, rule. |
 | `help.key_names` | | How a key is drawn, over the platform's table: `_HELP_KEY_NAMES` on macOS and iPad (`{"Command": "⌘", "Enter": "return", ...}`), `_HELP_KEY_NAMES_PC` on Linux and Windows (`{"Command": "Alt", "Enter": "Enter", ...}`). |

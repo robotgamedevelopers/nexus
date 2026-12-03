@@ -6968,6 +6968,7 @@ struct Builder {
         });
         help.scroller = scroller;
         const auto content = helpBox(scroller, [&](PrLayoutBoxStyle& b, PrLayoutFlexStyle& flex, PrLayoutDecorationStyle&) {
+            b.position = PrLayoutPosition_Relative;     // the version line's corner
             b.width = px(std::max(1.0f, cardWidth));
             padding(b, plan.margin, plan.margin, plan.margin, plan.margin);
             flex.direction = PrLayoutFlexDirection_Column;
@@ -7017,6 +7018,21 @@ struct Builder {
             flex.rowGap = px(2 * s.groupGap * em);
         });
         for (std::size_t i = 0; i < sheet.sections.size(); ++i) helpSection(sections, i);
+        if (!sheet.version.empty()) {
+            // The running version (help.version_format; Glenn, 2026-12-03: "Can you please put the version in the
+            // help"): small, in the text colour, in the bottom margin's right corner. Out of the flow, so no row moves.
+            const float size = plan.type.text * 0.8f;
+            const float line = size * s.lineHeight;
+            const auto corner = helpBox(content, [&](PrLayoutBoxStyle& b, PrLayoutFlexStyle& flex, PrLayoutDecorationStyle&) {
+                b.position = PrLayoutPosition_Absolute;
+                b.inset[PrRectSide_Right] = px(plan.margin);
+                b.inset[PrRectSide_Bottom] = px(std::max(0.0f, (plan.margin - line) / 2));
+                b.inset[PrRectSide_Left] = b.inset[PrRectSide_Top] = prLayoutLengthAuto();
+                flex.direction = PrLayoutFlexDirection_Row;
+                flex.shrink = 0;
+            });
+            helpLabel(corner, sheet.version, size, s.textWeight, c.text, false);
+        }
         // A scroll asked for before the sheet had a layout (a screenshot's), once it has one.
         if (help.scrollTo) {
             PrLayoutScrollInfo info{};

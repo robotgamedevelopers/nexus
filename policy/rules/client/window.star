@@ -371,6 +371,9 @@ def _help_config(config, platform = "macos"):
         "title": help.get("title", "nexus help"),
         "intro": help.get("intro", ""),
         "close_text": help.get("close_text", "Close"),
+        # The running version, one quiet line in the card's bottom right; "{version}" is the program's ("1.0.3"). Glenn,
+        # 2026-12-03: "Can you please put the version in the help", "nexus v1.0.2"; "" shows none.
+        "version_format": help.get("version_format", "nexus v{version}"),
         "more_title": help.get("more_title", "More"),
         # The Nexus banner (docs/nexus-banner.png, carried in the program) in place of the title text. Glenn,
         # 2026-12-01: "Can you work in the nexus banner from the github?"; off since the sheet became a popup (Glenn,
@@ -562,7 +565,7 @@ _HELP_UNLISTED = [
     "quote_selected", "copy_message", "/help", "/restart", "/close", "/quit",
 ]
 
-def _help_sheet(config, platform = "macos"):
+def _help_sheet(config, platform = "macos", version = ""):
     help = _help_config(config, platform)
     names = help["key_names"]
     pc = help["pc"]
@@ -625,6 +628,7 @@ def _help_sheet(config, platform = "macos"):
         "banner": bool(help["banner"]),
         "dim": help["dim"],
         "intro": intro,
+        "version": help["version_format"].replace("{version}", version) if version else "",
         "close": {"keys": [_chord_label(dismiss, names, pc)], "text": help["close_text"]},
         "sections": out,
         "ungrouped": ungrouped,
@@ -732,7 +736,7 @@ def handle(event, state, config):
     if event == "quote_marks":
         return config.get("quote_style", {}).get("show_marks", False)
     if event == "help":
-        return _help_sheet(config, state.get("platform", "macos"))
+        return _help_sheet(config, state.get("platform", "macos"), state.get("version", ""))
     if event == "overlay":
         return config.get("overlay_hotkey", {"modifiers": "Command", "code": "Backquote"})
     if event == "lock":
