@@ -347,7 +347,7 @@
     "bubble_padding_x": 29.96,
     "bubble_padding_y": 21,
     "bubble_max_percent": 66.666667,
-    "person_bubble_max_percent": 66.666667,
+    "person_bubble_max_percent": 50,
     "attachment_stamp_size": 72,
     "attachment_stamp_offset": 14,
     "attachment_stamp_stack": 4,

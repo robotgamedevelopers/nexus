@@ -231,7 +231,7 @@ canonical, and `docs/policy.md` documents the existing style groups.
 | `bubble_padding_x` | `29.96` |
 | `bubble_padding_y` | `21` |
 | `bubble_max_percent` | `83` |
-| `person_bubble_max_percent` | `66.666667` |
+| `person_bubble_max_percent` | `50` |
 | `attachment_stamp_size` | `72` (a pending attachment's stamp, a square) |
 | `attachment_stamp_offset` | `14` (no longer drawn: pending attachments stand in a row, `footer_padding` apart, since 2026-12-03) |
 | `attachment_stamp_stack` | `4` (how many stamps show in the row, the newest; a count says how many more there are) |
@@ -373,7 +373,7 @@ canonical, and `docs/policy.md` documents the existing style groups.
 | `opaque_history_backdrop` | `true` |
 | `mobile_top_dialogs` | `true` |
 | `mobile_tap_ends_editing` | `true` |
-| `mobile_full_width_replies` | `true`: on iPad and iPhone the AI's replies and the person's messages take the conversation's whole width, where a desktop holds each to two thirds |
+| `mobile_full_width_replies` | `true`: on iPad and iPhone the AI's replies and the person's messages take the conversation's whole width, where a desktop holds the AI's replies to two thirds and the person's messages to half |
 | `mac_mode` | `true`: on Linux and Windows, text fields edit as on a Mac by key position (below); no effect on macOS |
 
 ### Mac mode
@@ -751,7 +751,7 @@ marks a new client run. The last partial batch is flushed on normal shutdown. Re
 reported to inspect the preceding frames, rather than starting a profiler after it has passed. The native limits
 bound diagnostic memory/disk usage. Set the flag to false to stop collecting; existing recordings remain available.
 
-User messages, including held and sending messages, are right aligned and wrap at two-thirds of the conversation width. `ui_style.person_bubble_max_percent` controls this independently of tool and information bubbles. A user message whose paragraphs wrap is balanced over all its lines at once, as CSS's `text-wrap: balance`: its bubble takes the one width that balances all its lines best, however many lines that takes, so each paragraph that wraps comes out as near-equal lines rather than full lines and a short last one. This applies when some paragraph wraps and none wraps to more than four lines, and is worked out afresh for the text a bubble shows, so prompts merged by taking the queue are balanced as one; a message with a picture, a quote, or a word wider than the bubble keeps the width above. AI replies use `transcript_style.reply_width` (two thirds) from the left. On iPad and iPhone both limits collapse: the person's messages and the AI's replies take the conversation's whole width (`ui_flags.mobile_full_width_replies`).
+User messages, including held, queued and sending messages, are right aligned and at most half the conversation width on a desktop or laptop (Glenn, 2026-12-03: "max for human bubble is 50% on desktop/laptop."). `ui_style.person_bubble_max_percent` controls this independently of tool and information bubbles. A user message whose paragraphs wrap is balanced over all its lines at once, as CSS's `text-wrap: balance`: its bubble takes the one width that balances all its lines best, however many lines that takes, so each paragraph that wraps comes out as near-equal lines rather than full lines and a short last one. A quote's lines take part like any other: each paragraph is measured as the bubble draws it, a quote's in its face and in the room its bar and gap leave, so a quote wraps to near-equal lines with the rest of the bubble. This applies when some paragraph wraps and none wraps to more than four lines, and is worked out afresh for the text a bubble shows, so prompts merged by taking the queue are balanced as one; a message with a picture, a code block or a table, or a word wider than the bubble keeps the width above. AI replies use `transcript_style.reply_width` (two thirds) from the left. On iPad and iPhone both limits collapse: the person's messages and the AI's replies take the conversation's whole width (`ui_flags.mobile_full_width_replies`).
 
 The overlay hides when you switch to another app. This is not a setting (Glenn, 2026-12-02: "i would settle for just
 hide"); an older config's `ui_flags.hide_on_blur` is ignored. The OS's app switcher hides it at once, on the switch:
