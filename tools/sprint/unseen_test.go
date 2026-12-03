@@ -16,7 +16,7 @@ func TestUnseenNamesTheNexusFix(t *testing.T) {
 		t.Fatalf("the harness's wake fix is still there:\n%s", out)
 	}
 	for _, s := range []string{"UNSEEN 84 judgements open, oldest 3h2m1s: ", "nexus_sprint next", "nexus_sprint judge", "NEEDS YOU",
-		"{\n  \"id\": \"c1\"\n}\nnext: nova-sprint next --as rowan\n"} {
+		"{\n  \"id\": \"c1\"\n}\nnext: nexus_sprint {\"action\":\"next\"}\n"} {
 		if !strings.Contains(out, s) {
 			t.Fatalf("lacks %q:\n%s", s, out)
 		}

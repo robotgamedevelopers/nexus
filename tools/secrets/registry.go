@@ -53,6 +53,8 @@ func registry(h storeExecHost, c registryConfig, ai string, args []string, proje
 		lines = lines[:n-1]
 	}
 	text = strings.Join(lines, "")
+	// A hint to run a nova-* command names the nexus_* call that runs it (capabilities.NexusHints).
+	text = string(capabilities.NexusHints([]byte(text)))
 	if shape != nil && status == 0 {
 		shaped, err := shape(text)
 		if err != nil {
