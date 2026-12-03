@@ -218,7 +218,7 @@ void checks() {
         CHECK(n.command("/goal") && n.sends() == 1 && n.last().find("tests pass") != std::string::npos);
         CHECK(n.command("/goal clear") && n.lastPerson() == "/goal clear" && n.sends() == 2 && r.goalCommands == 2);
         CHECK(n.info().goal == "tests pass");           // shown until the harness confirms the clear
-        CHECK(n.hub->goalReported(1, "cleared", "", "") && n.info().goal.empty() && n.last() == "Goal stopped.");
+        CHECK(n.hub->goalReported(1, "cleared", "", "") && n.info().goal.empty() && n.last() == "/goal clear");  // no "Goal stopped." line: the goal bar going away is the signal
         CHECK(!n.hub->goalReported(1, "cleared", "", ""));
         CHECK(n.command("/goal impossible") && n.hub->goalReported(1, "refused", "", "hooks are restricted"));
         CHECK(n.info().goal.empty() && n.last().find("hooks are restricted") != std::string::npos);

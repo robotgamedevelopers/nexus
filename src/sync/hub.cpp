@@ -1065,8 +1065,9 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
                         info.goalNextMs = 0;
                         changes.push_back(infoChange(std::move(info)));
                     }
-                    changes.push_back({answer(policy::noticeText(application_, bundlePath_(),
-                        plan.text ? "goal_stopped" : "goal_status", {{"goal", session.info.goal}})), {}});
+                    const auto notice = policy::noticeText(application_, bundlePath_(),
+                        plan.text ? "goal_stopped" : "goal_status", {{"goal", session.info.goal}});
+                    if (!notice.empty()) changes.push_back({answer(notice), {}});   // the policy may stay silent
                     const auto had = session.info.goal.size();     // read before the commit, which can replace `session`
                     const bool ok = commit(changes);
                     if (ok && plan.text && had) logGoal("stopped", action.session, ai, had);
@@ -1261,7 +1262,8 @@ bool Hub::goalReported(SessionId id, const std::string& state, const std::string
         info.goal.clear();
         info.goalNextMs = 0;
         changes.push_back(infoChange(std::move(info)));
-        changes.push_back({answer(policy::noticeText(application_, bundlePath_(), "goal_stopped", {{"goal", text}})), {}});
+        const auto notice = policy::noticeText(application_, bundlePath_(), "goal_stopped", {{"goal", text}});
+        if (!notice.empty()) changes.push_back({answer(notice), {}});   // the policy may stay silent
         what = "stopped";
     } else {
         // Loud, with the harness's own words: a goal the harness did not take is never shown as active.

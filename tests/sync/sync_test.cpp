@@ -1150,13 +1150,16 @@ void every_command_answered_out_of_credits_and_signed_out() {
             // A /model that takes prints nothing (Glenn, 2026-11-30: "I don't want the model change stuff printing"):
             // its answer is the setting itself.
             const bool setting = command == "/model m1" || command == "/model m1 high";
+            // Stopping a goal prints nothing either (Glenn, 2026-12-02: "superfluous noise"): the goal bar going away is the answer.
+            const bool goalStop = command == "/goal clear" || command == "/goal off";
             const bool answered = command == "/clear" ? s->info.contextEpoch == epoch + 1 && s->transcript.empty() :
+                goalStop ? s->info.goal.empty() && s->transcript.size() == before :
                 setting ? s->info.model == "m1" && s->transcript.size() == before :
                 s->transcript.size() > before && s->transcript.back()->kind == EntryKind::Notice &&
                 s->transcript.back()->answer;
             // The answer reaches the window marked, as the hub's state carries it.
             const auto* view = hub.state().find(1);
-            const bool carried = command == "/clear" || setting || (view && !view->entries.empty() && view->entries.back()->answer);
+            const bool carried = command == "/clear" || setting || goalStop || (view && !view->entries.empty() && view->entries.back()->answer);
             if (prompted || !answered || !carried) {
                 std::fprintf(stderr, "%s, %s: %s was not answered by Nexus (prompted %d, answered %d, carried %d, sent %zu)\n",
                     named, kind == ActionKind::Send ? "sent" : "queued", command.c_str(), prompted, answered, carried, responder.sentTo.size() - sentTo);
