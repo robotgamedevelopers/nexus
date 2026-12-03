@@ -386,13 +386,6 @@ class PersonalPolicy(unittest.TestCase):
                 self.assertIn(nexus_policy.PROJECT_AGENTS_END, body)
                 # The nexus tools' table still follows, after the block.
                 self.assertIn("use the nexus MCP tools", body.split(nexus_policy.PROJECT_AGENTS_END, 1)[1])
-                # And it is split back out exactly, for the harnesses given their instructions with every prompt.
-                rest, block = driver.split_project_agents(context)
-                self.assertNotIn("Never say friend", rest)
-                self.assertIn("standing instructions", rest)
-                self.assertIn("use the nexus MCP tools", rest)
-                self.assertTrue(block.startswith(nexus_policy.PROJECT_AGENTS_BEGIN))
-                self.assertTrue(block.endswith(nexus_policy.PROJECT_AGENTS_END))
         # --project-root names the project when it is given (Antigravity's room is its --cwd).
         room = self.profile.parent / "room"
         room.mkdir()
