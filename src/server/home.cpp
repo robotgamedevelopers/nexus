@@ -75,11 +75,11 @@ bool takesMemoryDir(const std::string& harness) {
 }
 
 bool takesNoMemory(const std::string& harness) {
-    return harness == "claude";
+    return takesMemoryDir(harness);
 }
 
 bool takesReadDirs(const std::string& harness) {
-    return harness == "claude";
+    return takesMemoryDir(harness);
 }
 
 void addMemory(std::vector<std::string>* command, const std::string& harness, const std::string& home,

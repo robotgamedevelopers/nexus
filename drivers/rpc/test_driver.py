@@ -5,6 +5,7 @@ import errno
 import json
 import os
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -39,6 +40,9 @@ def run_fixture():
             if "--keep-out" in sys.argv:
                 assert sys.argv[sys.argv.index("--keep-out") + 1] in kwargs["keep_out"]
         (home / "room").mkdir(mode=0o700, exist_ok=True)
+        # Codex's own memories turned off (--no-memory), for a test to see.
+        if kwargs.get("memory_off"):
+            (home / "memory-off").touch()
         # The driver's tool socket, for a fake harness that calls the tools the driver serves.
         if kwargs.get("project_socket"):
             (home / "mcp-socket").write_text(str(kwargs["project_socket"]))
@@ -407,6 +411,71 @@ class Protocol(unittest.TestCase):
                 done = self.reply(p, 2)[-1]
                 self.assertNotIn("usage", done)
                 self.assertNotIn("session_cost_usd", done)
+
+    def test_memory_is_the_same_directory_on_every_account(self):
+        # Rowan, 2026-12-01: an AI woke with an empty memory after an account switch. The AI's one memory directory
+        # (--memory-dir) reaches every harness on every account: what is written there on one is given on the next.
+        for h in HARNESSES:
+            with self.subTest(h=h), tempfile.TemporaryDirectory() as root:
+                memory = Path(root) / ".nexus/server/ais/stella/memory"
+                said = []
+                for name in ("sample", "second"):
+                    with self.driver(h, "--memory-dir", str(memory), root=root, name=name) as (p, account):
+                        self.assertEqual(self.reply(p, 1)[-1]["outcome"], "ok")
+                        said.append((account / "instructions.jsonl").read_text().splitlines()[0])
+                    if name == "sample":
+                        # Made at the first start, owner only, and the AI keeps its index there.
+                        self.assertEqual(stat.S_IMODE(memory.stat().st_mode), 0o700)
+                        (memory / "MEMORY.md").write_text("- [fleet](fleet.md) the fleet is mine to administer\n")
+                first, second = map(json.loads, said)
+                self.assertIn(f"Your memory is the directory {memory.resolve()}.", first)
+                self.assertIn("It has no MEMORY.md yet.", first)
+                self.assertIn("- [fleet](fleet.md) the fleet is mine to administer", second)
+                # Codex's own tools reach it; the others' only through the project shell, which an AI not limited
+                # has none of, so it is told that it has the index alone.
+                self.assertEqual("Read and write it by its full path" in second, h == "codex")
+
+    def test_no_memory_loads_nothing_makes_nothing_and_turns_the_harness_own_off(self):
+        # ais.json's "memory": false (Glenn, 2026-12-01, for Patrick): no directory made, no index in the startup
+        # text, and the harness's own memory off where it has a switch (Codex's memories, Grok's GROK_MEMORY=0).
+        for h in HARNESSES:
+            with self.subTest(h=h), tempfile.TemporaryDirectory() as root:
+                with self.driver(h, "--no-memory", root=root) as (p, account):
+                    self.assertEqual(self.reply(p, 1)[-1]["outcome"], "ok")
+                    said = json.loads((account / "instructions.jsonl").read_text().splitlines()[0])
+                    self.assertNotIn("memory is the directory", said)
+                    self.assertNotIn("MEMORY.md", said)
+                    self.assertEqual((account / "memory-off").exists(), h == "codex")
+                    self.assertEqual((account / "grok-memory").read_text() if h == "grok" else None,
+                                     "0" if h == "grok" else None)
+                self.assertFalse(Path(root, ".nexus/server/ais").exists())
+        # Both at once is the server's mistake, refused in one line, never one of them quietly.
+        with tempfile.TemporaryDirectory() as root:
+            memory = Path(root) / ".nexus/server/ais/stella/memory"
+            for h in HARNESSES:
+                with self.subTest(h=h, pair=True), \
+                        self.driver(h, "--no-memory", "--memory-dir", str(memory), root=root) as (p, account):
+                    error = self.read(p)
+                    self.assertEqual(error["code"], "other")
+                    self.assertIn("--no-memory", error["cause"])
+                    self.assertIn("memory directory", error["cause"])
+                    self.assertEqual(p.wait(timeout=3), 1)
+                    self.assertFalse((account / "sent").exists())
+            self.assertFalse(memory.exists())
+
+    def test_memory_directory_refusals(self):
+        with tempfile.TemporaryDirectory() as root:
+            for h in ("codex", "grok"):
+                for extra in (["--memory-dir", root], ["--memory-dir", root + "/.ssh"],
+                              ["--memory-dir", root + "/kept/memory"],
+                              ["--memory-dir", root + "/.nexus/server/harness"]):
+                    with self.subTest(h=h, extra=extra), self.driver(h, *extra, root=root) as (p, account):
+                        error = self.read(p)
+                        self.assertEqual(error["code"], "other")
+                        self.assertIn("memory directory", error["cause"])
+                        self.assertEqual(p.wait(timeout=3), 1)
+                        self.assertFalse((account / "sent").exists())
+            self.assertFalse(Path(root, "kept").exists())
 
     def test_primary_conversation_and_driver_restart(self):
         for harness in HARNESSES:
