@@ -603,6 +603,9 @@ HeldDeliversAfterWait == due ~> (~due \/ held \/ pending)
 \* and no model limit, parts the wait never touches and whose own properties the full spec checks.
 WaitInstance == flying = {} /\ ~pending
 
+\* CheckEnds on the instance it had before the stated wait (OutOfCreditsLive.cfg): lookups never touch the wait.
+NoWait == ~waits /\ ~due
+
 \* Bounds for TLC: the counters stop where a broken mode has already shown itself.
 Bounded == bubbles <= 3 /\ said <= 3 /\ sent <= 3 /\ modelOut <= 3
 
