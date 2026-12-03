@@ -1,6 +1,6 @@
 # Formats across versions
 
-A window and `nexus-server` never have to be the same version, and a server reads every store an older one left.
+The window and server negotiate a wire format at connection time. Different build versions can connect when each accepts the other’s format. For example, the current window requires a server that understands format 6 or later. Store compatibility is checked separately when the server opens its data.
 This page is the whole scheme. The code is `src/sync/formats.h` (the numbers, the Hello, the refusals),
 `src/sync/sessions.cpp` and `src/sync/actions.cpp` (what a diff says, the same in every format), `src/sync/codec.h`
 (the codecs: `tables_codec.cpp` for format 4, `legacy_codec.cpp` for 1 to 3), `src/link/bootstrap.h` and
@@ -464,7 +464,7 @@ and every reader, older or newer, reads the renamed field as before. When nexus 
 became `ai_name`, `ais`, `ais_known`, `ais_sent`, `AI` and `AddAI` this way; `schema/tables.baseline` records each
 first name, and `wire_unit_versions` and the fixtures of main's formats read them both ways unchanged.
 
-Encode and decode on the link thread, never the window's frame thread (`tests/sync/wire_bench`, release build, mean of
+Encode and decode on the link thread, never the window's frame thread ([the wire benchmark](../tests/sync/wire_bench.cpp), release build, mean of
 one): a typical frame's diff (one open entry grown by 120 bytes, 404 bytes) 0.023 ms to encode and 0.002 ms to
 decode; a first state of sixteen sessions of sixteen 1 KiB entries (267 KB) 0.18 ms and 0.26 ms; eight 200-byte sends
 up 0.023 ms and 0.003 ms. Format 3 is faster per message (0.001 ms for the typical diff), and every one is far inside
@@ -491,8 +491,7 @@ received credential is still stored before a later explicit sign-out.
 
 ### Session goals
 
-`SessionInfo.goal` and `goal_next_ms` are appended table fields. Empty text means inactive; the deadline is server
-wall-clock milliseconds. Old readers skip them and old writers default to no goal. The store appends optional tag
+`SessionInfo.goal` and `goal_next_ms` are appended table fields. Empty text means inactive. For a [text reminder](goals.md#the-goal-on-the-server), the deadline is in server wall-clock milliseconds. A native goal has a zero deadline even while its objective is active. Old readers skip them and old writers default to no goal. The store appends optional tag
 `0xA4`, a length-prefixed goal string and a uint64 deadline after its existing info extensions, in both framed info
 changes and snapshots. Default inactive goals omit the tail, preserving old bytes. Goal and turn admission commit
 together. Older servers do not execute goals; downgrading and rewriting a session can discard its unknown goal tail.

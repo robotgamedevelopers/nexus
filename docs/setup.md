@@ -13,6 +13,8 @@ Pick the platform first:
 
 Each step says how to check it worked. If a step fails, fix that step and run it again: every step can be run twice.
 
+If nexus is already installed and you want a newer build, use the [update procedure](builds.md#install). To try the window without signing in to a provider, choose the [Mock provider](#testing-without-an-ai-account).
+
 ## macOS
 
 ### 1. Prerequisites
@@ -50,7 +52,7 @@ brew --version
   If `brew install` stops at `Fetching downloads` and never finishes, you are probably running it over ssh. Homebrew 7
   hung there on a Mac reached by ssh. Run the `brew install` line in Terminal on the Mac itself, or ask the person to.
 
-Your own harness is already installed: `claude` (or `codex`) is on your PATH.
+Setup uses the harness you choose. Make its executable available on your PATH or pass its path with `--binary`. See the [driver and harness reference](../drivers/rpc/README.md) for the supported programs.
 
 ### 2. Build
 
@@ -75,8 +77,6 @@ know, or it is the person's choice, ask them, then pass the answer.
   Gemini, Grok or Muse. Both are fine; it is yours and the person's choice. Setup prints which it used, as
   `tab: NAME` or `tab: Claude (no name given)`, and a name can be given or changed later
   ([accounts.md](accounts.md#an-ais-name), "Renaming").
-
-More questions about you will be asked here.
 
 #### Run it
 
@@ -103,9 +103,7 @@ That one command, from the checkout, does the rest (`build/nexus-server setup he
 - runs the build's unit tests (`ctest -L unit`) and refuses a build whose tests do not all pass, or that ran none;
 - places the tested build under `~/.nexus/server` and builds the Claude driver into it;
 - makes the drivers' Python environment in `~/.nexus/server/venv` (with uv);
-- configures one AI: you, as the primary conversation, named as above, on the account `main`, working in
-  `~/NexusWorkspaces/claude` (the drivers file; the server makes `accounts.json` and `ais.json` from it, so you write
-  neither, and `nexus-server check-ais` names the primary below its table of further AIs);
+- configures you as the primary AI, using account `main` and workspace `~/NexusWorkspaces/<harness>` by default (for example, `~/NexusWorkspaces/codex`). Setup writes the drivers file. The server creates `accounts.json` and `ais.json` from it. Run `nexus-server check-ais` to see the primary conversation and any other configured AIs.
 - writes and loads the login items: the server's, and the window's, which starts nexus hidden now and at every login;
 - confirms the server answers `SERVING`, and prints the person's one step.
 
@@ -115,8 +113,7 @@ program is not on your PATH); `--workspace DIR` for the folder you should work i
 with no AI account, `--harness mock` ([below](#testing-without-an-ai-account)).
 
 If it stops with exit 4, it names each missing program and the command that installs it; install those and run it
-again. If it stops with exit 3, a server is already here: a newer build goes in with `nexus server install`
-([Install](builds.md#install)), never with setup. Running setup again when it is set up changes nothing.
+again. For exit 3, read the reason setup prints. If it reports the wrong desktop session, run it from the person’s graphical login. If it reports an existing installation, follow the [update procedure](builds.md#install).
 
 ### 4. The person signs in
 

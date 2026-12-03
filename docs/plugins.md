@@ -8,13 +8,17 @@ The [plugin test fixtures](../tests/policy/fixtures/plugins) exercise both regis
 Each open tab has its own buffer. Submitting to a service uses the existing conversation transport and requires
 the target AI in the server roster. Tabs targeting the same conversation share its latest result.
 
-## Built-in tools for every AI (planned)
+<a id="built-in-tools-for-every-ai-planned"></a>
 
-A person installs nexus, adds their AIs, and can ask any of them to send a message, recall a project decision, or pick up a Sprint card. nexus owns the AI roster, working directories, sessions and service lifetime. Each driver attaches the same server-owned tool catalog when it starts or resumes. MCP provides tool discovery and calls. A harness with a different tool protocol needs an adapter to that same catalog. See the [MCP tool contract](https://modelcontextprotocol.io/specification/2025-11-25/server/tools).
+## Built-in tools and the service migration
+
+For the tools an AI can call today, start with the [packaged tool catalog](nova-tools.md) and the [source map](the-code-that-runs-you.md#3-the-tools-you-see). Local peer messaging works between AIs on the same server. External bus delivery and Sprint require the corresponding services and operator configuration.
+
+The rest of this section describes the migration target and its acceptance tests. Today the server can [supervise separate service processes](service-migration.md); the target brings durable messaging, scheduling and worker coordination into nexus.
 
 The server binds the calling AI, session, workspace and grants when it opens the connection. A message tool takes the recipient and message. A Sprint tool takes the card and the requested change. nexus supplies the sender and checks the role. The dashboard reads the same Sprint state the tools change. nexus resolves credentials for the operation that needs them.
 
-**Runtime ownership.** nexus is the only required background executable on each host. Its process hosts the MCP endpoint, durable inbox, embedded storage, scheduler, worker coordination and dashboard service. The operating system starts nexus at boot. A provider harness, build or test may run as a child for an active session or job. nexus owns its lifetime and reaps it when the work ends. Reusable Nova code can be linked into nexus. On existing installations, migration must account for the data and in-flight work held by Redis, PostgreSQL, bus hooks and Sprint services.
+**Target runtime.** nexus is the only required background executable on each host. Its process hosts the MCP endpoint, durable inbox, embedded storage, scheduler, worker coordination and dashboard service. The operating system starts nexus at boot. A provider harness, build or test may run as a child for an active session or job. nexus owns its lifetime and reaps it when the work ends. Reusable Nova code can be linked into nexus. On existing installations, migration must account for the data and in-flight work held by Redis, PostgreSQL, bus hooks and Sprint services.
 
 **Installation acceptance test.** Start with a clean host and install nexus. Inspect startup registrations, listeners and processes while two AIs exchange a message and complete a Sprint card. Close the clients, restart nexus and verify the receipt, card and queued work. Check the process list again after the job ends. This tests both independence from preinstalled services and cleanup of temporary children.
 

@@ -28,8 +28,7 @@ SHA-256 (`cmake/ios_link.cmake`): mbedTLS and libssh2.
 
 The app is `build-ios*/nexus.app`, signed ad hoc as the simulator requires. The simulator build's tests run on a
 simulator device through Prax's runner (ctest's emulator), which boots an available iOS device unless
-`PR_SIMULATOR_DEVICE` names one. CI builds both on every pull request and runs the tier_pr tests on a simulator
-device (`.github/workflows/ios.yml`); the nightly runs the rest (nightly.yml ios-nightly, docs/ci-tiers.md).
+`PR_SIMULATOR_DEVICE` names one. The [iOS workflow](../.github/workflows/ios.yml) builds the device and simulator targets and runs the simulator’s `tier_pr` tests when dispatched manually. Before a release, build both targets at the exact release commit. See [CI coverage for parked platforms](ci-tiers.md#parked-platforms-windows-ios-and-watch).
 
 To see the app in the simulator: `xcrun simctl install booted build-ios-sim/nexus.app`, then
 `xcrun simctl launch booted com.robotgamedevelopers.nexus`. With `--state FILE` after the identifier it shows a server's
