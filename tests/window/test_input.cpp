@@ -3307,7 +3307,7 @@ void promptEmphasisLeavesTheRestInTheNormalInk() {
         "This is a very good step. I think having this solid foundation, and then we can go. OK. We stand here now what is next. *here*",
         "This is a very good step. I think having this *solid* foundation,\nand then we can go. OK. We stand here now what is next.",
         "This is *a very good step. I think having this solid foundation, and then we can go. OK. We stand here now what is next.",
-        "This is **strong** and ***both*** then plain words to the end of the line.",
+        "This is **strong** and `code` and ***both*** then plain words to the end of the line.",
     };
     for (const bool typed : {true, false}) {
         for (const auto& text : forms) {
@@ -3317,8 +3317,10 @@ void promptEmphasisLeavesTheRestInTheNormalInk() {
             for (const auto& x : p.highlights) {
                 const auto shown = p.text.substr(x.start, x.end - x.start);
                 const bool marker = shown.find_first_not_of("*_`\\") == std::string::npos;
-                if (!marker || x.color.a == 0) std::fprintf(stderr, "  [%s] in a highlight of %s\n", shown.c_str(), text.c_str());
-                CHECK(marker && x.color.a != 0 && x.background.a == 0);
+                const bool code = shown == "code";      // an inline code span's own text is on the code fill
+                if (!(marker || code)) std::fprintf(stderr, "  [%s] in a highlight of %s\n", shown.c_str(), text.c_str());
+                CHECK(marker || code);
+                if (marker) CHECK(x.color.a != 0 && x.background.a == 0);
             }
             for (const auto& ink : inkOf(h))
                 CHECK(std::memcmp(&ink, &normalInk, sizeof ink) == 0);
