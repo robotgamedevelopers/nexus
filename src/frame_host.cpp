@@ -15,6 +15,7 @@
 #include "pr/hash.h"
 #include "pr/ui_records.h"
 #include "pr/ui_text_edit.h"
+#include "pr/layout_query.h"
 
 #include "platform.h"
 #include "board.h"
@@ -665,6 +666,9 @@ void FrameHost::pollLink() {
     }
     mirror.apply(*model, s.sessions);
     attentionChanged_ = true;
+    // The server's terminals, for a window whose terminal tabs are the server's (remote_terminals.h).
+    if (view->terminals != nullptr)
+        view->terminals->received(s.sessions, s.phase == sync::LinkPhase::Connected, *model);
     if (s.phase == sync::LinkPhase::Connected) {
         for (std::size_t i = 0; i < model->tab_count(); ++i) {
             const auto id = model->tab(i).id;
@@ -2246,6 +2250,54 @@ bool FrameHost::disconnectedPasses(const PrAppEvent& e) {
     }
 }
 
+// The phone's list under the finger (finger_scroll.h): a press in it starts the scroll's tracking and goes on to the
+// rows (a tap is theirs); once it moves past the slop it is a drag, the rows' press is cancelled, and the drag's events
+// are the scroll's alone.
+bool FrameHost::menuFinger(const PrAppEvent& e) {
+    auto& scroll = view->menuScroll;
+    const bool pointer = e.kind == PrAppEventKind_PointerDown || e.kind == PrAppEventKind_PointerMove ||
+                         e.kind == PrAppEventKind_PointerUp || e.kind == PrAppEventKind_PointerCancel;
+    if (!pointer) return false;
+    if (e.kind == PrAppEventKind_PointerDown) {
+        menuPress_ = false;
+        if (!view->phoneMenu || !ui || e.pointer.button != 0) return false;
+        auto* tree = prUiTree(ui);
+        if (view->menuViewport == kPrLayoutNodeNone || !prLayoutNodeIsValid(tree, view->menuViewport)) return false;
+        const auto r = prLayoutRectToPx(prLayoutNodeBounds(tree, view->menuViewport, PrLayoutCoordinates_Viewport));
+        const auto p = e.pointer.position;
+        if (p.x < r.left || p.x >= r.right || p.y < r.top || p.y >= r.bottom) return false;
+        menuPress_ = true;
+        scroll.down(p.y, e.time, view->time);
+        return false;
+    }
+    if (!menuPress_) return false;
+    if (e.kind == PrAppEventKind_PointerMove) {
+        const bool was = scroll.dragging();
+        scroll.move(e.pointer.position.y, e.time);
+        if (!was && scroll.dragging() && ui) {
+            PrAppEvent cancel = e;
+            cancel.kind = PrAppEventKind_PointerCancel;
+            prUiPushEvent(ui, kPrUiViewportMain, &cancel);
+        }
+        return scroll.dragging();
+    }
+    menuPress_ = false;
+    if (e.kind == PrAppEventKind_PointerCancel) {
+        scroll.cancel(view->time);
+        return false;
+    }
+    const bool dragged = scroll.dragging();
+    const bool tap = scroll.up(e.time, view->time);
+    if (!dragged && !tap && ui) {
+        // A press that only caught a moving list is no tap: the row under it must not take it.
+        PrAppEvent cancel = e;
+        cancel.kind = PrAppEventKind_PointerCancel;
+        prUiPushEvent(ui, kPrUiViewportMain, &cancel);
+        return true;
+    }
+    return dragged;
+}
+
 bool FrameHost::event(const PrAppEvent& e) {
     HitchScope scope(hitch, Phase::Input);
     return route(e) || (view != nullptr && editKeyTaken(*view, ui, e));
@@ -2372,6 +2424,7 @@ bool FrameHost::route(const PrAppEvent& e) {
     }
     if (selected && (e.kind == PrAppEventKind_Text || e.kind == PrAppEventKind_Paste)) view->selection.clear();
     if (!selected || e.kind != PrAppEventKind_KeyDown) watchTap(e);
+    if (menuFinger(e)) return true;
     // While the secret dialog shows, every event is the window's tree's, where the dialog's field has the focus: none
     // reaches the sprint tab's page or a terminal's shell, so a value typed or pasted goes only to the field.
     if (view->secrets != nullptr && view->secrets->showing() != nullptr) {
@@ -2462,6 +2515,13 @@ bool FrameHost::route(const PrAppEvent& e) {
     }
     if (board != nullptr && board->event(e)) {
         return true;
+    }
+    // Typed while a terminal tab whose shell is the server's shows: sent to that shell (remote_terminals.h).
+    if (view->terminals != nullptr && model->tab_count() != 0) {
+        const Tab& tab = model->tab(model->active());
+        if (tab.kind == TabKind::Terminal && view->terminals->typed(tab.id, e)) {
+            return true;
+        }
     }
 #if NEXUS_PROCESSES
     // Typed into a terminal tab before its screen can take it: held for its shell, in order.

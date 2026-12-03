@@ -777,6 +777,42 @@ void composersComeBackAfterAQuit() {
     CHECK(mem.writes == writes);            // given back as saved: nothing to write
 }
 
+// A window that learns its server only after launch (iOS: the server the person types in the Server dialog, or the
+// one kept in server.txt; main_ios.cpp keepServer) reads what it kept for that server then: the drafts of AIs without a
+// tab come back as their tabs arrive, and each AI tab's held message and draft as it was. Another server's window gets
+// nothing of it; a server that cannot key an entry keeps nothing and says so; a file that did not read is not written.
+void serverKeptLoadsWhenTheServerIsKnown() {
+    MemoryKept kept;
+    MemoryComposers composers;
+    std::string error;
+    CHECK(saveKeptChange(kept.store(), KeptChange{"me@mac", {{"bo", "for bo"}}, {}}, &error));
+    CHECK(saveComposerChange(composers.store(), ComposerChange{"me@mac", {{"ada", {"held line", "typing"}}}}, &error));
+    std::vector<std::string> warnings;
+    ServerKept none = loadServerKept(kept.store(), composers.store(), "me@other", &warnings);
+    CHECK(none.drafts.empty() && none.composers.empty() && none.draftsReadable && none.composersReadable);
+    CHECK(warnings.empty());
+
+    ServerKept back = loadServerKept(kept.store(), composers.store(), "me@mac", &warnings);
+    CHECK(back.draftsReadable && back.composersReadable && warnings.empty());
+    Model model({});
+    sync::AIStrip strip({}, std::string(), std::move(back.drafts));
+    ComposerKeeper keeper(std::move(back.composers));
+    strip.take(model, aiList({"ada", "bo"}));
+    keeper.step(model);
+    const Tab& ada = model.tab(tabNamed(model, "ada"));
+    CHECK(ada.held == "held line" && ada.draft == "typing");
+    CHECK(model.tab(tabNamed(model, "bo")).draft == "for bo");
+
+    ServerKept spaced = loadServerKept(kept.store(), composers.store(), "me@mac x", &warnings);
+    CHECK(!spaced.draftsReadable && !spaced.composersReadable && spaced.drafts.empty() && spaced.composers.empty());
+    CHECK(warnings.size() == 1 && has(warnings[0], "kept in this window only"));
+    warnings.clear();
+    composers.text = "something else\n";
+    ServerKept bad = loadServerKept(kept.store(), composers.store(), "me@mac", &warnings);
+    CHECK(bad.draftsReadable && bad.drafts.size() == 1 && !bad.composersReadable && bad.composers.empty());
+    CHECK(warnings.size() == 1 && has(warnings[0], "/fake/composers.txt"));
+}
+
 // The person's send (Command-Enter, as view.cpp's Release makes it: the held message and the draft go as one) clears
 // the saved entry; so does Command-Delete.
 void aSendClearsTheSavedEntry() {
@@ -883,6 +919,7 @@ int main() {
     keptDraftsAcrossARestart();
     composersTextRoundTrips();
     composersComeBackAfterAQuit();
+    serverKeptLoadsWhenTheServerIsKnown();
     aSendClearsTheSavedEntry();
     aCrashLosesAtMostTheLastChange();
     composersFollowATabThatReturns();

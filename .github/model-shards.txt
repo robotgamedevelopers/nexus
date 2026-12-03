@@ -76,9 +76,9 @@ witnesses            pr       ^tlc_witness                                   -  
 secrets-spec         nightly  ^tlc_secrets_spec$                             -    -
 secrets-rest         pr       ^tlc_secrets_                                  -    ^tlc_secrets_(spec$|trace_)
 secrets-trace        pr       ^tlc_secrets_trace_                            -    -
-# The board's scroller, the overlay and terminal foreground synchronization: their specs, witnesses and walks
-# (short tests), split from window, which ran 50 s at p50 and 112 s at worst with them.
-glide-overlay        pr       ^tlc_(glide|overlay|watch)_                    -    -
+# The board's scroller, the overlay, terminal foreground synchronization and the phone's voice turn: their specs,
+# witnesses and walks (short tests), split from window, which ran 50 s at p50 and 112 s at worst with them.
+glide-overlay        pr       ^tlc_(glide|overlay|watch|voice)_              -    -
 # The Apple Watch client (watch/models, docs/watch.md): the voice turn, the relay to the phone and the
 # account switch, their witnesses, and the code's walks against them with each planted fault rejected (short
 # tests).
@@ -137,6 +137,9 @@ ssh-job              pr       ^tlc_ssh_job_                                  -  
 renewal              pr       ^tlc_renewal_                                  -    -
 # The config helper's store and history journal (models/ConfigJournal.tla): its spec, witnesses and the code's walks.
 config-journal       pr       ^tlc_config_journal_                           -    -
+# The server's terminals (models/ServerTerminals.tla): its instance (CAP 300, four workers), eight reversed witnesses,
+# three seeded code walks and three faulty walks.
+terminals            pr       ^tlc_terminals_                                -    -
 # The rest: every model test no shard above names. Its skip is one alternative per family of shards above; a
 # new family adds its prefix there.
 # The install traces (202 tests since the canary, 2026-12-01: about 180 s of TLC, in four slices), then the window's traces, take-queue, steering and queue checks
@@ -149,7 +152,7 @@ window-specs         pr       ^tlc_(attention_spec$|ai_readiness_two$|spec_no_bo
 # Keeping each harness up to date (models/HarnessUpdate.tla, 2026-12-01): its four instances, seven reversed witnesses,
 # and harness_update_walk's sixteen traces and four faulty walks.
 harness-update       pr       ^tlc_harness_update_                          -    -
-window               pr       -                                              -    ^tlc_(install|trace|take|steer|queue|supervisor|link|accounts|journal|store_lock|placement|handover|supervision|rollback|takeover|claude|witness|secrets|glide|overlay|watch|tailscale|strip_|spec_strip|spec_ais$|signin|reconnect|relay|loop_pass|bus_delivery|bus_staging|client_lock|ios_lock_|session_life_|config_journal_|attention_spec$|ai_readiness_two$|spec_no_board$|rpc_|enroll_journal_|window_login_|renewal_|ssh_job_|harness_update_)
+window               pr       -                                              -    ^tlc_(install|trace|take|steer|queue|supervisor|link|accounts|journal|store_lock|placement|handover|supervision|rollback|takeover|claude|witness|secrets|glide|overlay|watch|voice|tailscale|strip_|spec_strip|spec_ais$|signin|reconnect|relay|loop_pass|bus_delivery|bus_staging|client_lock|ios_lock_|session_life_|config_journal_|attention_spec$|ai_readiness_two$|spec_no_board$|rpc_|enroll_journal_|window_login_|renewal_|ssh_job_|harness_update_|terminals_)
 # Packs: shards whose tests are short share one job, which saves each its own job's setup (checkout, configure, the
 # programs' download). Sized from PR #350's measured test steps (runs 46517313880 and 46523969242; a pack's tests take
 # about the sum of its shards', as packed jobs showed: 85 s predicted, 81 s measured) to about 65 s of tests or less,

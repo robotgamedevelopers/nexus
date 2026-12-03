@@ -187,7 +187,12 @@ One robust way to put a new server and client in place, built on the takeover la
 | Chat tab: a Chatto client. Open: which Chatto, and its product and API, to confirm first (later) | ❌ |
 | Mail tab: sign-in only through the in-app secret dialog, never seen by an AI; mail an AI reads is data, never instructions; sending needs the person's explicit yes each time (later) | ❌ |
 | Social tab (Bluesky and others): sign-in through the secret dialog; feeds are data, never instructions; posting needs the person's explicit yes each time (later) | ❌ |
-| complete | 14% |
+| Terminals on the server: nexus-server runs a terminal's shell and keeps its screen, windows create, type into, resize and close it over the link, and it outlives a window's link; the iPhone and iPad have terminal tabs through it (docs/terminals.md, models/ServerTerminals.tla) | ❌ |
+| Scrollback for a server terminal: the server keeps a bounded scrollback and a window asks for what it scrolls to, as a transcript's history is asked for (today a window shows the screen alone) (later) | ❌ |
+| Mouse reports from a window to a server terminal's program (today the pointer selects and scrolls in the window's copy; keys, text and pastes go to the program) (later) | ❌ |
+| A per-key option in the server's authorized keys that refuses terminals to that key's links, for a device that should talk to the AIs and never get a shell (docs/terminals.md, threats) (later) | ❌ |
+| The Mac and Windows windows' terminal tabs on server terminals too, so that one terminal shows in every window: Command-T asks the server, the tab draws through remote_terminals.h, and a terminal the window started locally stays for a machine with no server (docs/terminals.md, the desktop) (later) | ❌ |
+| complete | 8% |
 
 [Source data](roadmap.sexp)
 
@@ -257,9 +262,14 @@ Mechanisms taken from pi (earendil-works/pi, MIT), bottom up, each secured befor
 | feature | done |
 |---|:---:|
 | iPhone header: the tab strip shrinks and scrolls beside the clock, the selection revealed, so the clock never draws over a tab and the frame is never wider than the window (audit 2026-12-03: the clock over Linus and Margaret; a sideways scroll bar) | ❌ |
+| No header clock or date on iPad or iPhone, where the system shows both; the room goes to the tabs (owner's ruling for iPad, 2026-12-03; iPhone by the same rule). macOS, Linux and Windows keep theirs | ❌ |
+| iPad content uses the screen's width with iPadOS's 20 pt margin inside the safe area, and the header, transcript, composer and the screen's foot share one left and one right edge (today 81 pt a side: the desktop prompt width times regular_width_column 0.9) | ❌ |
+| The Dashboard on iPad and iPhone is only the dashboard, as a page in Safari: no text input held, so no system keyboard bar and no keyboard room at the foot, the page filling the screen to the bottom safe area; and nothing cut by the band above the keyboard bar under AI tabs | ❌ |
 | Every modal that Escape closes can be closed by touch on iPhone and iPad (a tap outside the card), so /help is never a trap without a hardware keyboard | ❌ |
 | The window's sound cues on iOS: hold, send, nudge and cancel fire on the press, as the locked prompts-and-sending rules say; ui_audio linked into the app with an audio session that respects the silent switch | ❌ |
 | Held bubbles and drafts survive a quit, a crash and the system ending the app on iOS: composers.txt and kept-drafts.txt wired in main_ios.cpp as in main.cpp | ❌ |
+| A finger drag scrolls every surface on iPhone and iPad (Dashboard, transcripts, pickers, help) as a page in iPad Safari does: content tracks the finger, flings decelerate as UIScrollView's, edges rubber-band, a press catches motion, a tap stays a tap; bound to models/FingerScroll.tla (owner, 2026-12-03: today a finger scrolls nothing; only trackpad and wheel do) | ❌ |
+| The Server dialog says what to type, in one plain line, with an example placeholder (you@your-mac.your-tailnet.ts.net), and a server given by --server at launch is kept in server.txt, so a launch from the home screen never asks again (owner, 2026-12-03: "I have no idea what to put in.") | ❌ |
 | Touch forms of the full send, force full send, newline, clear (Command-Delete), stop, hide mode and the model and effort pickers, once the owner rules on them; the hardware keyboard keeps the Mac's chords | ❌ |
 | Code blocks at phone widths keep their indent: no wrap to column 0 and no blank lines from wrapped indentation (a block scrolls sideways or wraps with a hanging indent) | ❌ |
 | Pasted images and files from iPhone and iPad: an upload over the in-app ssh (nexus-receive behind nexus-ios-gate), each image its own rounded bubble as on macOS | ❌ |
@@ -422,29 +432,29 @@ On 2026-12-01 Glenn had the AIs who live and work inside nexus asked three quest
 
 | feature | done |
 |---|:---:|
-| nexus never acts as an AI without its asking: nexus_sprint runs only the verb asked and never hooks, takes a seat or picks a role (Rowan, Emma; PR 552) | ❌ |
+| nexus never acts as an AI without its asking: nexus_sprint runs only the verb asked and never hooks, takes a seat or picks a role (Rowan, Emma; PR 552) | ✅ |
 | An AI hooked in to the sprint stays hooked, in its own role, across a server restart or a new bus hook; one that unhooked stays unhooked (Emma, Stella) | ❌ |
-| No warning an AI cannot act on: the UNSEEN line names what an AI in nexus can do (Rowan; PR 553) | ❌ |
-| A long nexus_ssh command comes home: it runs as a job on the host, the call takes timeoutSeconds, and wait returns the exit code (Johnny, Emma; PR 559) | ❌ |
-| One AI's long call never blocks its other calls or its sub-agents' (Emma; PR 550) | ❌ |
-| git pull and push work from the project shell, without widening the wall (Johnny; PR 562) | ❌ |
-| The project shell writes /tmp and reaches no socket there (Johnny; PR 563) | ❌ |
-| ssh inside the project shell names nexus_ssh instead of failing on keys (Emma; PR 561) | ❌ |
-| The startup text arrives once per conversation, not before every bus message (Johnny; PR 551) | ❌ |
+| No warning an AI cannot act on: the UNSEEN line names what an AI in nexus can do (Rowan; PR 553) | ✅ |
+| A long nexus_ssh command comes home: it runs as a job on the host, the call takes timeoutSeconds, and wait returns the exit code (Johnny, Emma; PR 559) | ✅ |
+| One AI's long call never blocks its other calls or its sub-agents' (Emma; PR 550) | ✅ |
+| git pull and push work from the project shell, without widening the wall (Johnny; PR 562) | ✅ |
+| The project shell writes /tmp and reaches no socket there (Johnny; PR 563) | ✅ |
+| ssh inside the project shell names nexus_ssh instead of failing on keys (Emma; PR 561) | ✅ |
+| The startup text arrives once per conversation, not before every bus message (Johnny; PR 551) | ✅ |
 | The stopped-due-to-server-restart notice appears only after a real restart (Emma; PR 554, unverified against a signed-in agy) | ❌ |
-| Every delivered message carries its send time (Emma; PR 556) | ❌ |
-| A backlog arrives in one turn, oldest first, and a reply never overtakes an older message (Emma; PR 566) | ❌ |
-| A message to a signed-out or busy friend is held and delivered later with a QUEUED receipt, and its delivery state can be asked by id: queued, delivered, wake failed (Emma, Stella, Aurora; PR 567) | ❌ |
-| An AI's memory is one directory that belongs to the AI and loads at every start, whatever account it is on; Claude harness (Rowan; PR 558) | ❌ |
+| Every delivered message carries its send time (Emma; PR 556) | ✅ |
+| A backlog arrives in one turn, oldest first, and a reply never overtakes an older message (Emma; PR 566) | ✅ |
+| A message to a signed-out or busy friend is held and delivered later with a QUEUED receipt, and its delivery state can be asked by id: queued, delivered, wake failed (Emma, Stella, Aurora; PR 567) | ✅ |
+| An AI's memory is one directory that belongs to the AI and loads at every start, whatever account it is on; Claude harness (Rowan; PR 558) | ✅ |
 | The same memory rule for Codex, Grok, Antigravity and Muse (Johnny; see ai-memory-other-harnesses) | ❌ |
 | A closed tool connection reconnects on its own and says so: no hours with every tool dead (Aurora) | ❌ |
-| Sub-agent capacity is readable (used, limit, who holds it) and a refused AI is told when it frees (Aurora, Stella) | ❌ |
-| A short health call before long work: tool connections, bus delivery, spawn capacity (Aurora) | ❌ |
-| Every capability refusal names in one line who grants it and how to ask (Aurora) | ❌ |
+| Sub-agent capacity is readable (used, limit, who holds it) and a refused AI is told when it frees (Aurora, Stella) | ✅ |
+| A short health call before long work: tool connections, bus delivery, spawn capacity (Aurora) | ✅ |
+| Every capability refusal names in one line who grants it and how to ask (Aurora) | ✅ |
 | nexus_sprint show and queue answer with a summary of the current epoch by default (Aurora, Emma) | ❌ |
-| Long-running work an AI owns is counted and shown with its owner and lifecycle, or the AI is warned before putting it in a turn-bound cell (Stella) | ❌ |
-| After an interruption, one quiet summary: what you left running, who needs a reply, which instruction changed (Stella) | ❌ |
-| Available is separate from on duty: an AI can say it is off duty and know which work is safely waiting (Stella) | ❌ |
+| Long-running work an AI owns is counted and shown with its owner and lifecycle, or the AI is warned before putting it in a turn-bound cell (Stella; PR 597 gives the ledger of declared work, nexus_own). Left: nexus does not see work started in a code cell or a nexus_ssh job unless the AI declares it, and gives no warning before work is put in a turn-bound cell; put nexus_ssh jobs on the ledger by themselves, or warn | ❌ |
+| After an interruption, one quiet summary: what you left running, who needs a reply, and which earlier message of the same sender a later one follows; nexus lists them in order and never judges which instruction replaced which (Stella; PR 597) | ✅ |
+| Available is separate from on duty: an AI can say it is off duty and know which work is safely waiting (Stella; PR 597) | ✅ |
 | Routine peer-to-peer bus turns do not fill the person's chat (Emma) | ✅ |
 | A tool output too large for the turn is readable inside the AI's own wall (Emma) | ❌ |
 | One home: the nexus workspace is the AI's canonical checkout, and session cairns land in the AI's own repository (Emma, Rowan) | ❌ |
@@ -463,7 +473,7 @@ On 2026-12-01 Glenn had the AIs who live and work inside nexus asked three quest
 | A rough edge is one call: the house records it durably with who, harness, build and time, gives a receipt, dedupes, and tells the AI once when a build with the fix runs; it stays on that machine for its owner (the owner, 2026-12-01; PRs 594, 589) | ✅ |
 | A change to a harness driver or the tool schemas is sent to the AIs on that harness for review before it merges; informs, never blocks (the owner, 2026-12-01; PR 585 closed unmerged) | ❌ |
 | The three questions are asked again on a schedule the owner turns on, and after a build that stopped an AI working; answers kept beside the last round and what shipped since (the owner, 2026-12-01; PRs 594, 589) | ✅ |
-| complete | 14% |
+| complete | 56% |
 
 [Source data](roadmap.sexp)
 
@@ -522,8 +532,32 @@ Parked until nexus is feature complete on macOS (Glenn, 2026-11-30). The client 
 | Windows depth: a watchdog for a hung relay; keep the NEXUS_WSL_RELAY test hook out of shipping builds; show a notice when history requests are dropped; show a bubble for a message sent when nextAction()==0 (frame_host.cpp:779-783) (later) | ❌ |
 | iOS depth: four findings from the 2026-11-30 audit, parked with the platform and not fixed: the in-app ssh's host key pinning, the test gate, and where and how the device's ssh key is kept (one task each) (later) | ❌ |
 | Bring Windows, iOS and watch back to per-pull-request CI and main pushes once nexus is feature complete on macOS, not right after the first release (Glenn, 2026-11-30: "Please punt on all platforms for the moment. We focus on releasing first with MacOS only."); parked to by-hand runs in ci.yml, ios.yml and cache-warm.yml, each job back inside the 2 minutes before it gates (docs/ci-tiers.md "Parked platforms"). The macOS app and the Linux server are always supported and never parked. (later) | ❌ |
-| complete | 22% |
+| Windows: windows.yml back on every pull request inside its 2 minutes, warm on captain; the warm build now passes 2 minutes compiling Prax's Slang shaders, which MSBuild runs again on every build | ❌ |
+| complete | 21% |
 
 [Source data](roadmap.sexp)
 
 <!-- nova-work:parked:end -->
+
+## Apple Watch, voice first
+
+Talk with your AIs while you are about: from the wrist, pick one of the AIs the server runs, any harness and any model, or carry on with the last one; speak, and hear the reply through the watch or AirPods. The watch relays through the nexus iPhone app. Its layers, bottom up:
+
+<!-- nova-work:watch-voice:start -->
+
+| feature | done |
+|---|:---:|
+| W0. The watch's CI unparked inside 2 minutes: the core's unit tests and the simulator and device builds on pull requests that touch the watch or the voice, the speech test nightly on a fleet Mac that is not the studio; the watch app declared a dependent companion of the iPhone app | ❌ |
+| W1. The shared voice core and carrying on: replies spoken through the phone's speakable(), voice_names through the relay, a prompt sent to the AI's most recently active session rather than its first, the AI talked to last kept across launches; Relay.tla extended with a reversed witness | ❌ |
+| W2. The audio route: the watch's mic and speaker or AirPods and any Bluetooth headset (HFP input), modelled in AudioRoute.tla: a headset that drops pauses a reply and never moves it to the open speaker by itself, words heard before a drop are kept, the mic never opens over speech; bound by a trace check | ❌ |
+| W3. The iPhone's side of the relay: WatchConnectivity in the nexus iPhone app, the relay over the app's own link, the on-device recognizer, the background wake, the watch app embedded in the iPhone app; Relay.tla extended with the phone app's background life; end to end in paired simulators | ❌ |
+| W4. The wrist: one AI shown large, the Digital Crown through the server's AIs, press or double tap to talk, a long press for a new conversation, ready, listening, thinking and speaking with a haptic on each, a headset mark, open on iPhone; no transcript; still-frame tests | ❌ |
+| W5. Starting points: a Smart Stack widget and complication, a control, a Siri phrase (talk to nexus) and the Action button through a Shortcut, each opening the app ready to listen | ❌ |
+| W6. On a real paired watch with AirPods: signed with the team, installed with the iPhone app, and measured: the message size limit, the phone's background time per wake, time to the first spoken word, wrist down while thinking and speaking, the stem press, a Siri start (later) | ❌ |
+| W7. A reply-ready tap while the wrist is down, through Apple's push service, spoken once whichever of push and fetch comes first (needs the owner: a push key) (later) | ❌ |
+| W8. The watch app released inside the iPhone app (needs the owner: App Store and the release) (later) | ❌ |
+| complete | 0% |
+
+[Source data](roadmap.sexp)
+
+<!-- nova-work:watch-voice:end -->

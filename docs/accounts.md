@@ -869,8 +869,9 @@ has no refresh grant. nexus applies these checks to that login format.
 - Checks each legacy Claude login when it starts and once an hour. 30 days, 7 days and 1 day before the end it tells
   every session on the account, and `server.log`, the date and that nothing changes until then; each notice once (a
   restart tells the one due then again).
-- On the day, signs the account out and asks for a new token in the window: "a1's Claude login ended on 2027-11-14, a
-  year after it was pasted, and cannot be renewed: run claude setup-token and paste the token it prints".
+- On the day, tells the account's sessions too: "a1's Claude login ended on 2027-11-14, a year after it was pasted,
+  and cannot be renewed: run claude setup-token and paste the token it prints". The window asks for a new token only
+  once the provider refuses a turn on it (below).
 - When the driver reports the token was refused before its year is out, asks for a new one, saying it was refused by
   the provider (revoked, or no longer valid), with the provider's words in `server.log`.
 - When the file is there but cannot be used as it lies (a symbolic link, another user's, open to other users, not
@@ -878,7 +879,9 @@ has no refresh grant. nexus applies these checks to that login format.
   the link) instead.
 - When the file is not one token (two words, empty), asks for a new one, saying so.
 
-At startup, these legacy checks mark a missing, malformed, inaccessible or expired setup token as requiring sign-in.
+A start, a swap or a reconnect asks for nothing: an account the server has not yet heard from counts as signed in, and
+a sign-in card appears only once its provider refuses a turn for auth in this run of the server (or the person signs
+out in Nexus).
 
 ## Known limits
 

@@ -43,6 +43,8 @@
 #include "credits_bubble.h"
 #include "reply_images.h"
 #include "cursor.h"
+#include "device_facts.h"
+#include "finger_scroll.h"
 #include "hitch.h"
 #include "model.h"
 #include "prompt_quotes.h"
@@ -55,6 +57,9 @@
 #include "native_tabs.h"
 
 namespace nexus {
+namespace sync {
+class Sessions;
+}
 
 // How the window's own records are drawn. Its address owns the window's records (pr/ui_records.h).
 struct Look {
@@ -100,6 +105,27 @@ struct Terminals {
     virtual std::string title(std::size_t id) = 0;
     virtual void setFontFamily(const std::string&) {}
     virtual void setTextScale(float k) = 0;     // every terminal's font, at the text scale k
+    // Whether a new terminal can be opened now (on iOS: the server runs them and is heard; remote_terminals.h).
+    virtual bool available() const { return true; }
+    // Terminals whose shells run on the server (remote_terminals.h): the state each frame's link brings
+    // (`connected`: while the server is heard), and a key, text or paste typed while the terminal `id` shows (true:
+    // taken, sent to its shell). The desktop's own terminals take neither.
+    virtual void received(const sync::Sessions& state, bool connected, Model& model) {
+        (void)state;
+        (void)connected;
+        (void)model;
+    }
+    virtual bool typed(std::size_t id, const PrAppEvent& e) {
+        (void)id;
+        (void)e;
+        return false;
+    }
+    // Whether the terminal id's own close control was tapped since last asked (iOS, with no Command-W to hand): the
+    // view then closes its tab as Command-W does. The desktop's terminals have none.
+    virtual bool takeCloseAsked(std::size_t id) {
+        (void)id;
+        return false;
+    }
 };
 
 // The sprint tab's page: nova-sprint's served board. Our own seam, as Terminals is, so that the tab logic runs in tests
@@ -386,8 +412,28 @@ struct HelpOverlay {
 };
 
 
+// The voice panel's side of the window (src/voice_window.h, docs/voice.md): what the microphone is doing, what it
+// heard as it forms, the one line saying who the prompt went to or why nothing was sent, and the person's choice of
+// how replies come back. Unset in View, the panel shows that this build has no voice.
+struct VoicePanel {
+    bool listening = false;     // the microphone is on (or its final transcript is still to come)
+    bool asking = false;        // the OS is asking the person for the microphone and speech recognition
+    bool speaking = false;      // a reply is being spoken
+    std::string heard;          // the transcript as it forms
+    std::string line;           // who the last prompt went to, or why nothing was heard, sent or allowed
+    bool trouble = false;       // the line says what went wrong (the prompt's dictation shows only that)
+    // On the menu: the AI the last prompt from the menu went to, its reply so far, and the way into its tab.
+    std::string to;
+    std::string toTitle;
+    std::string replyText;
+    std::function<void()> press;   // the microphone button
+    std::function<void()> openTo;  // opens `to`'s tab
+};
+
 struct View {
     WindowCalendar calendar;
+    // What this device is and what its system shows (device_facts.h): set by the build, and by a test to each value.
+    DeviceFacts device = buildDeviceFacts();
     std::unique_ptr<PrTextFont, decltype(&prTextFontRelease)> connectingFont{nullptr, prTextFontRelease};
     std::unique_ptr<PrTextFont, decltype(&prTextFontRelease)> clockFont{nullptr, prTextFontRelease};
     std::function<void(const Chirp&)> playChirp;
@@ -571,6 +617,7 @@ struct View {
     Model* model = nullptr;
     Look* look = nullptr;
     Terminals* terminals = nullptr;             // the terminal tabs' shells; unset, Command-T adds none
+    bool newTerminalButton = false;             // a + after the last tab opens a terminal (iOS: no Command-T to hand)
     Board* board = nullptr;                     // the sprint tab's page; unset, the tab says it has none
     PrVec2 extent{};                            // the window's extent in px, which the host sets before each frame
     PrRect headerNotch{};                       // host-measured display obstruction in logical view coordinates
@@ -793,6 +840,24 @@ struct View {
     // refused): the one line that says which side to update, shown in the same centred card over the dashboard and AI
     // tabs (its node is disconnectedCard too); empty, none. It stands in place of the "Disconnected" card.
     std::string refusal;
+    // The phone's form (docs/voice.md): the device's idiom ("desktop", "pad" or "phone"), which the client policy reads
+    // as ui.idiom to choose its panels, and whether the phone shows its menu of tabs (ui.menu) rather than one tab.
+    std::string idiom = "desktop";
+    bool phoneMenu = true;
+    VoicePanel* voice = nullptr;
+    // The phone's list of AIs: its scroll under the finger, and its viewport and content from the last layout (their
+    // heights give the scroll's range; the viewport's bounds which presses it takes).
+    FingerScroll menuScroll;
+    PrLayoutNode menuViewport = kPrLayoutNodeNone;
+    PrLayoutNode menuContent = kPrLayoutNodeNone;
+    PrLayoutNode promptMic = kPrLayoutNodeNone;  // the phone prompt's microphone, inside the prompt's box
+    // An AI's page on the phone: its back chevron and its title, centred on the window's width under the chevron; the
+    // title as shown (shortened with an ellipsis to the room both sides of the chevron leave) and its full text.
+    PrLayoutNode phoneBackButton = kPrLayoutNodeNone;
+    PrLayoutNode phoneTitle = kPrLayoutNodeNone;
+    PrLayoutNode phoneTitleRoom = kPrLayoutNodeNone;
+    std::string phoneTitleFull, phoneTitleShown;
+    bool phoneTitleFitting = false;             // the shown title was shortened this frame: lay out again
     bool promptOpen = true;                     // false: no prompt on an AI's tab (before the server is reached)
     std::string status;                         // one plain line where the prompt stands (the link's state); empty,
                                                 // none

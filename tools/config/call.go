@@ -171,7 +171,8 @@ func call(args []string, in io.Reader, out io.Writer) error {
 			return err
 		}
 		if !allowed() {
-			return errors.New("capability revoked")
+			// Taken away while this call waited for the store: said as any other refusal, with who grants it again.
+			return capabilities.Refusal(root, actor, grant)
 		}
 		st, err := openLocal(dir)
 		if err != nil {

@@ -374,8 +374,11 @@ The state machine is `models/SignIn.tla`, bound to the code by [sign-in trace wa
 
 **The flow.**
 
-1. **Needed.** The server marks a claude account needed when it has no login: at the start (none stored), when its
-   driver reports no credential or its login ends, or when an AI asks with `nexus-server config sign-in <account>`.
+1. **Needed.** The server marks a claude account needed when it has no login and its provider refused a turn on it
+   in this run of the server (its driver reports no credential), or when an AI asks with
+   `nexus-server config sign-in <account>`. A start, a restart, a swap or a reload asks for nothing: an account the
+   server has not heard from yet counts as signed in (the owner, 2026-11-30: "Stop false signing in please. That's
+   the bug."; `NeedOnlyAfterRefusal` in `models/SignIn.tla`), and a login's end date is a notice, not a sign-in.
    That mints a flow id, durable and never reused across restarts (the store's applied counter of the client
    `nexus:sign-ins`), and offers the flow in the state every window receives. One flow per account at most; none while
    a login for it is held in the one-chance store. Each session on the account gets one notice: "needs signing in:

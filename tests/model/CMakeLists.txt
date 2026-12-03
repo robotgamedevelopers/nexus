@@ -1035,13 +1035,14 @@ foreach(fault ready url close table down stale sticky)
 endforeach()
 
 # In-app sign-in (docs/secrets.md "Sign-in"): SignIn.tla on three small instances, distinct states measured on a
-# bench with four workers (MCSignInOne.cfg, one window on another machine, every property: 2,321 states, 1 s;
-# MCSignInTwo.cfg, one window on each machine, its safety: 250,670 states, 4 s, and its liveness nightly as
-# MCSignInTwoLive.cfg, 45 s; MCSignInGate.cfg, one window on another machine with two flows, its safety: 327,571
-# states, 5 s), and its reversed witnesses, each rejected by the rule it breaks (WSignInStrayHostile.cfg passes: a gate
-# that sends anything up is still met by the server's own check; WSignInNoMatchCheck.cfg, the same gate met by a server
-# that checks all but the callback's state, is rejected). MCSignInRestartLoss.cfg, one remote window, two logins and two
-# flows, a lost login and a restart, its safety: 139,216 states, 2 s; with the disk failing once and its liveness,
+# bench with four workers (MCSignInOne.cfg, one window on another machine, every property: 3,585 states, 3 s;
+# MCSignInTwo.cfg, one window on each machine, its safety: 371,722 states, 10 s, and its liveness nightly as
+# MCSignInTwoLive.cfg, 45 s; MCSignInGate.cfg, one window on another machine with two flows, its safety: 924,850
+# states, 21 s; each measured 2026-12-03 with the refused set), and its reversed witnesses, each rejected by the rule
+# it breaks (WSignInStrayHostile.cfg passes: a gate that sends anything up is still met by the server's own check;
+# WSignInNoMatchCheck.cfg, the same gate met by a server that checks all but the callback's state, is rejected).
+# MCSignInRestartLoss.cfg, one remote window, two logins and two flows, a lost login and a restart, its safety:
+# 160,334 states, 5 s; with the disk failing once and its liveness,
 # nightly as MCSignInRestartLossLive.cfg: 450,544 states, 3 min. MCSignIn.cfg (two flows, a restart, a lost login) is
 # a bench run, not a test: an earlier form of the model was past 14 million states in 30 minutes on four workers,
 # unfinished. Bound to the code by trace checks: tests/sync's signin_walk, tlc_signin_trace_*.
@@ -1067,6 +1068,9 @@ tlc_test(tlc_signin_witness_ask_kept WSignInAskKept WSignInAskKept.cfg invariant
 tlc_test(tlc_signin_witness_token_in_log WSignInTokenInLog WSignInTokenInLog.cfg invariant PROPERTY NoTokenInLog)
 tlc_test(tlc_signin_witness_no_timeout WSignInNoTimeout WSignInNoTimeout.cfg liveness)
 tlc_test(tlc_signin_witness_need_twice WSignInNeedTwice WSignInNeedTwice.cfg invariant PROPERTY OneFlowPerAccount)
+# A flow minted at a start for an account no vendor refused in this run (the sign-in card after every restart).
+tlc_test(tlc_signin_witness_need_unrefused WSignInNeedUnrefused WSignInNeedUnrefused.cfg action
+         PROPERTY NeedOnlyAfterRefusal)
 tlc_test(tlc_signin_witness_expired_keeps WSignInExpiredKeeps WSignInExpiredKeeps.cfg invariant
          PROPERTY ProcessHasItsFlow)
 
@@ -1349,12 +1353,16 @@ foreach(seed 1 2 3)
 endforeach()
 
 # One home (models/OneHome.tla, docs/one-home.md): an AI's memory is one directory on every account and across every
-# restart, and a driver never reads an old home the server no longer grants; its reversed witnesses, a grant taken
-# away that leaves the driver reading it, and a memory per account.
+# restart, a driver never reads an old home the server no longer grants, and a turn whose grant is taken away goes
+# on; its reversed witnesses, a grant taken away that leaves the driver reading it, a memory per account, and a turn
+# ended for good by a grant taken away.
 tlc_test(tlc_one_home_spec OneHome OneHome.cfg pass)
 tlc_test(tlc_one_home_keep_read_rejected OneHome witnesses/WOneHomeKeepRead.cfg invariant PROPERTY NeverWider)
 tlc_test(tlc_one_home_memory_per_account_rejected OneHome witnesses/WOneHomeMemoryPerAccount.cfg invariant
          PROPERTY MemorySame)
+# A grant taken away mid-turn that ends the turn for good, as before the server's stop was resumed (Supervisor::
+# stopWeaker): rejected by TurnEndsOnlyAtFinish.
+tlc_test(tlc_one_home_stop_ends_rejected OneHome witnesses/WOneHomeStopEnds.cfg action PROPERTY TurnEndsOnlyAtFinish)
 # Bound to the code: the Supervisor's walks (one_home_walk: prompts, turns, account switches, restarts, old homes
 # dropped, added and let go of, syncs), each a behaviour of the spec; a sync that leaves the driver, and a memory per
 # account, rejected.
@@ -1398,6 +1406,38 @@ if(NEXUS_SERVER_PARTS)
     foreach(fault recheck dirty outside)
         tlc_test(tlc_housekeeping_trace_faulty_${fault} HousekeepingTrace HousekeepingTrace.cfg invariant
                  PROPERTY TraceMatches SIMPLEWALK housekeeping_walk DATA HousekeepingTraceData SEED 1 STEPS 1500
+                 FAULTY ${fault})
+    endforeach()
+    # The server terminals' walk (src/server/terminal_book.h, sync::Applier, sync::terminalFate), for
+    # ServerTerminalsTrace.tla.
+    add_executable(terminals_walk terminals_walk.cpp)
+    target_link_libraries(terminals_walk PRIVATE nexus_terminal_book)
+    target_compile_options(terminals_walk PRIVATE ${warnings})
+    add_dependencies(model_checks terminals_walk)
+
+    # The server's terminals (docs/terminals.md, ServerTerminals.tla): the bounded state space with liveness, a reversed
+    # witness per property, code traces of TerminalBook, sync::Applier and sync::terminalFate, and faulty traces
+    # rejected.
+    tlc_test(tlc_terminals_spec ServerTerminals ServerTerminals.cfg pass WORKERS 4 CAP 300)
+    tlc_test(tlc_terminals_witness_replay WTermReplay witnesses/WTermReplay.cfg invariant PROPERTY InputOnceInOrder)
+    tlc_test(tlc_terminals_witness_any_epoch WTermAnyEpoch witnesses/WTermAnyEpoch.cfg invariant
+             PROPERTY InputOnlyToItsRun)
+    tlc_test(tlc_terminals_witness_input_after_end WTermInputAfterEnd witnesses/WTermInputAfterEnd.cfg action
+             PROPERTY NoInputUnlessRunning)
+    tlc_test(tlc_terminals_witness_detach_kills WTermDetachKills witnesses/WTermDetachKills.cfg action
+             PROPERTY DetachKeepsRunning)
+    tlc_test(tlc_terminals_witness_restart_silent WTermRestartSilent witnesses/WTermRestartSilent.cfg action
+             PROPERTY RestartShown)
+    tlc_test(tlc_terminals_witness_exit_hidden WTermExitHidden witnesses/WTermExitHidden.cfg liveness)
+    tlc_test(tlc_terminals_witness_restart_kept WTermRestartKept witnesses/WTermRestartKept.cfg liveness)
+    tlc_test(tlc_terminals_witness_apply_stalls WTermApplyStalls witnesses/WTermApplyStalls.cfg liveness)
+    foreach(seed 1 2 3)
+        tlc_test(tlc_terminals_trace_seed_${seed} ServerTerminalsTrace ServerTerminalsTrace.cfg pass
+                 SIMPLEWALK terminals_walk DATA ServerTerminalsTraceData SEED ${seed} STEPS 600)
+    endforeach()
+    foreach(fault replay fate epoch)
+        tlc_test(tlc_terminals_trace_faulty_${fault}_rejected ServerTerminalsTrace ServerTerminalsTrace.cfg invariant
+                 PROPERTY TraceMatches SIMPLEWALK terminals_walk DATA ServerTerminalsTraceData SEED 1 STEPS 600
                  FAULTY ${fault})
     endforeach()
 endif()

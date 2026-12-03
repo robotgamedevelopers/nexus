@@ -1448,9 +1448,9 @@ sync::Action signInAction(sync::ActionKind kind, std::uint64_t id, const std::st
 // mosh's transport): the flow is offered to both; the first claims it and its state alone carries the URL, the other
 // sees it held; the first window's link ends and the flow is let go of; the second takes it over, and its state now
 // carries the URL; it sends the callback up as a window on another machine would, the server replays it to the fake's
-// listener, and the fake's login lands in a1's verified-claude.json, its identity as a1's email.
-// An AI's `config sign-in a1`, asked while the flow waits, answers
-// `signed in` once it does; one for an account not set up is refused. Then, the server stopped, every file the run
+// listener, and the fake's login lands in a1's verified-claude.json, its identity as a1's email. The start offers
+// nothing (a1 was refused by nobody in this run): the flow is the one an AI's `config sign-in a1` asks for, which answers
+// `signed in` once it is; one for an account not set up is refused. Then, the server stopped, every file the run
 // left (server.log first) and every state the second window held before it held the flow is searched for the URL's
 // state, the code and the token.
 //
@@ -1505,18 +1505,22 @@ int signin(const std::string& binary, const std::string& dir, const std::string&
     const std::string tok1 = "tokE2eWindowOne1";
     const std::string tok2 = "tokE2eWindowTwo2";
 
+    // The start offers nothing: a1, never refused in this run, counts as signed in (Hub::refused_; the owner,
+    // 2026-11-30: "Stop false signing in please. That's the bug.").
+    CHECK(settle([&] { return w1.session->state().aisKnown() && w2.session->state().aisKnown(); }));
+    CHECK(w1.session->state().offers().empty() && w2.session->state().offers().empty());
+    // The AI's ask mints the flow; it answers once the account is signed in.
+    CommandResult asked;
+    std::thread ai([&] {
+        asked = runCommand(Command{binary, {"config", "sign-in", "a1", "--dir", dir}, "nexus-server config sign-in a1"},
+                           120);
+    });
     // Offered to both: flow 1, a1's, held by no window.
     CHECK(settle([&] {
         const sync::SignInOffer* a = offerOf(w1.session->state(), 1);
         const sync::SignInOffer* b = offerOf(w2.session->state(), 1);
         return a != nullptr && b != nullptr && a->opener.empty() && b->opener.empty();
     }));
-    // The AI's ask, while the flow waits: it answers once the account is signed in.
-    CommandResult asked;
-    std::thread ai([&] {
-        asked = runCommand(Command{binary, {"config", "sign-in", "a1", "--dir", dir}, "nexus-server config sign-in a1"},
-                           120);
-    });
     const CommandResult nobody = runCommand(Command{binary, {"config", "sign-in", "nobody", "--dir", dir},
                                                     "nexus-server config sign-in nobody"}, 20);
     CHECK(nobody.end == CommandResult::End::Exited && nobody.code == 1 &&
@@ -1733,7 +1737,9 @@ int helperSignIn(const std::string& binary, const std::string& dir, const std::s
                     }
             return std::nullopt;
         };
-        CHECK(until([&] { return needsSignIn() == (start == 0); }));
+        // No card at the start, with a login or without: nobody refused the account in this run (Hub::refused_; the
+        // owner, 2026-11-30: "Stop false signing in please. That's the bug."). The person's claim signs it in.
+        CHECK(until([&] { return needsSignIn() == false; }));
         const auto request = [&] { return control(dir, "config sign-in " + account); };
         if (start == 0) {
             CHECK(!std::filesystem::exists(grant) && !std::filesystem::exists(receipt));
@@ -1920,7 +1926,9 @@ int verifiedClaude(const std::string& binary, const std::string& dir, const std:
         return false;
     };
     const std::string verified = accounts + "/" + account + "/verified-claude.json";
-    CHECK(selectedNeedsLogin(true));
+    // No card at the start: nobody refused work in this run (Hub::refused_; the owner, 2026-11-30: "Stop false signing
+    // in please. That's the bug."). The person's claim signs it in all the same.
+    CHECK(selectedNeedsLogin(false));
     for (bool wrong : {true, false}) {
         const std::string opener = "fixtureWindowOpener1";
         auto claim = signInAction(sync::ActionKind::SignInClaim, 0, opener);
@@ -1950,24 +1958,26 @@ int verifiedClaude(const std::string& binary, const std::string& dir, const std:
                 return 1;
             }
             CHECK(std::filesystem::exists(accounts + "/" + second + "/verified-claude.json"));
-            CHECK(selectedNeedsLogin(true) && !std::filesystem::exists(verified));
+            CHECK(selectedNeedsLogin(false) && !std::filesystem::exists(verified));
             CHECK(readFile(accounts + "/" + account + "/oauth-token") == kFakeToken);
             CHECK(!notice("did not finish") && !notice("Could not sign in") && !notice("different email"));
             CHECK(control(dir, "config sign-in " + second) == "OK signed in");
         } else {
-            if (!until([&] { return selectedNeedsLogin(false); })) { CHECK(false); return 1; }
+            if (!until([&] { return selectedNeedsLogin(false) && w.session->state().offers().empty() &&
+                                    std::filesystem::exists(verified); })) { CHECK(false); return 1; }
             CHECK(std::filesystem::exists(verified) && control(dir, "config sign-in " + account) == "OK signed in");
         }
     }
-    // Changing a configured email invalidates the cached login immediately. Switching back recognizes the
-    // existing matching grant, without a second browser approval.
+    // Changing a configured email invalidates the cached login immediately, and shows no card until a turn on it is
+    // refused (a new login is unknown, so signed in). Switching back recognizes the existing matching grant, without a
+    // second browser approval.
     for (const bool change : {true, false}) {
         registry.accounts.front().email = change ? "new@example.test" : row.email;
         CHECK(writeFile(config + "/accounts.json", accounts::accountsText(registry)));
         const auto reload = runCommand(Command{"/usr/bin/env", {"HOME=" + dir + "/home", binary, "config", "reload",
                                                "--dir", dir}, "reload test accounts"}, 20);
         CHECK(reload.end == CommandResult::End::Exited && reload.code == 0);
-        CHECK(until([&] { return selectedNeedsLogin(change); }));
+        CHECK(until([&] { return selectedNeedsLogin(false); }));
         CHECK(std::filesystem::exists(verified));
     }
     sync::Action logout;
@@ -2163,7 +2173,9 @@ int accountSwitch(const std::string& binary, const std::string& dir, const std::
     // 1. The first account, then (below) the second and the third: each signs in to its own login, and the identity
     // it signed in as becomes its email.
     CHECK(accountNow() == "a1");
-    CHECK(needsSignIn(w.session->state(), "a1") == true && emailShown("a1").empty());
+    // No card for an account nobody refused in this run (Hub::refused_; the owner, 2026-11-30: "Stop false signing in
+    // please. That's the bug."): each login below is the person's own choice of the account.
+    CHECK(needsSignIn(w.session->state(), "a1") == false && emailShown("a1").empty());
     CHECK(login("a1", "a1"));
     CHECK(until([&] { return needsSignIn(w.session->state(), "a1") == false && emailShown("a1") == "a1@example.test"; }));
     CHECK(notices("Signed in to a1 as a1@example.test.") == 1);
@@ -2178,7 +2190,7 @@ int accountSwitch(const std::string& binary, const std::string& dir, const std::
     CHECK(login("a2", "a1") && accountNow() == "a1");
     CHECK(until([&] { return notices("which is a1's login") >= 1; }));
     CHECK(accountNow() == "a1" && !std::filesystem::exists(loginFile("a2")));
-    CHECK(needsSignIn(w.session->state(), "a2") == true && emailShown("a2").empty());
+    CHECK(needsSignIn(w.session->state(), "a2") == false && emailShown("a2").empty());
     CHECK(readFile(config + "/accounts.json").find("\"a2@example.test\"") == std::string::npos);
     CHECK((filesHolding(home, tokenOf("a1")) == loginOnly("a1")));
     // The person signs in as a2's own identity: the switch goes through.
@@ -2196,7 +2208,7 @@ int accountSwitch(const std::string& binary, const std::string& dir, const std::
     CHECK(login("a3", ""));
     CHECK(until([&] { return notices("stays on a2") == 1; }));
     CHECK(accountNow() == "a2" && !std::filesystem::exists(loginFile("a3")));
-    CHECK(needsSignIn(w.session->state(), "a3") == true && needsSignIn(w.session->state(), "a2") == false);
+    CHECK(needsSignIn(w.session->state(), "a3") == false && needsSignIn(w.session->state(), "a2") == false);
     CHECK(prompt());
     CHECK(lastLogin() == "login a2=" + tokenOf("a2"));
     // The second try: a3 signed in, the conversation on it.

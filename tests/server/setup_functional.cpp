@@ -567,9 +567,12 @@ bool needsSignIn(mock::Client& c, const std::string& ai, const std::string& acco
            v->info.primaryAccount->needsSignIn;
 }
 
-void signIn(mock::Client& c, const std::string& ai, const std::string& account) {
+// An account no provider refused counts as signed in (Hub::refused_; the owner, 2026-11-30: "Stop false signing in
+// please. That's the bug."), and the Mock's driver never refuses: no card asks. The person signs in all the same by
+// choosing the account (the claim names the session and the account), and the hub's receipt says it is enrolled.
+void signIn(mock::Client& c, const std::string& ai, const std::string& account, const std::string& receipt) {
     const sync::SessionView* v = sessionOf(c, ai);
-    CHECK(v != nullptr && needsSignIn(c, ai, account));
+    CHECK(v != nullptr && !needsSignIn(c, ai, account));
     if (v == nullptr) return;
     sync::Action claim;
     claim.kind = sync::ActionKind::SignInClaim;
@@ -578,7 +581,7 @@ void signIn(mock::Client& c, const std::string& ai, const std::string& account) 
     claim.text = "mocktest" + account;
     c.session->add(claim);
     std::string why;
-    const bool in = c.until([&] { return !needsSignIn(c, ai, account); }, 30, &why);
+    const bool in = c.until([&] { return read(receipt) == "mock\n" && !needsSignIn(c, ai, account); }, 30, &why);
     if (!in) std::fprintf(stderr, "mock: %s did not sign in to %s: %s\n", ai.c_str(), account.c_str(), why.c_str());
     CHECK(in);
 }
@@ -636,8 +639,8 @@ int mockRun(const std::string& program, const std::string& root) {
     }
     const std::string primary = "@primary";
     CHECK(c.until([&] { return c.session->state().aisKnown() && sessionOf(c, primary) != nullptr; }, 30, &why));
-    // The primary Mock AI: sign in, a prompt, its reply naming it and the prompt.
-    signIn(c, primary, "mock");
+    // The primary Mock AI: no card (its driver has its login), a prompt, its reply naming it and the prompt.
+    CHECK(!needsSignIn(c, primary, "mock"));
     prompt(c, primary, "hello mock");
     CHECK(c.until([&] { return replied(c, primary, "**Mock** (Mock) heard: hello mock\n\n"); }, 30, &why));
 
@@ -662,14 +665,13 @@ int mockRun(const std::string& program, const std::string& root) {
         for (const sync::AccountChoice& a : ai.accounts)
             shown = shown || (ai.name == "Ada" && a.name == "mock2" && a.email == "mock2@localhost");
     CHECK(shown);
-    signIn(c, "Ada", "mock2");
+    signIn(c, "Ada", "mock2", home + "/.nexus/server/harness/mock/mock2/.nexus-enrolled");
     prompt(c, "Ada", "hello Ada");
     CHECK(c.until([&] { return replied(c, "Ada", "**Ada** (Mock) heard: hello Ada\n\n"); }, 30, &why));
     // Each reply in its own session alone.
     CHECK(!replied(c, primary, "**Ada**") && !replied(c, "Ada", "**Mock**"));
     // The receipts the hub checks, and nothing more: no credential anywhere.
-    for (const std::string account : {"mock", "mock2"})
-        CHECK(read(home + "/.nexus/server/harness/mock/" + account + "/.nexus-enrolled") == "mock\n");
+    CHECK(read(home + "/.nexus/server/harness/mock/mock2/.nexus-enrolled") == "mock\n");
     if (failures != 0) std::fprintf(stderr, "--- server log ---\n%s\n", read(ctx.serverDir + "/server.log").c_str());
     c.close();
     stopServer(bin, ctx.serverDir, f);

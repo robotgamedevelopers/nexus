@@ -363,6 +363,12 @@ public:
     // makes a native goal active or stops it, so the goal shown is the one the harness holds. True when it changed
     // what a window gets.
     bool goalReported(SessionId id, const std::string& state, const std::string& text, const std::string& cause);
+    // An action applied outside the hub (a terminal's, server/terminal_host.h): only `client`'s counter moves to its
+    // number, in the store's step, so that it is applied once across a reconnect. False, with why, when the store did
+    // not take it.
+    bool countAction(const Action& action, std::string* why, const std::string& client);
+    // The server's terminals in the state every window receives (sync/terminal_state.h).
+    void setTerminals(bool served, std::uint64_t epoch, std::vector<TerminalRef> terminals);
 
     // Admit this bus envelope once into the recipient's first session on its default instance. Its transcript
     // entry, pending turn and receipt commit together. The caller acknowledges the bus only after the batch flush.
@@ -657,6 +663,14 @@ public:
     void reportQuota(const std::string& account, unsigned minutes, unsigned percent, const std::string& model = {});
     void reportSignedIn(const std::string& account, bool signedIn);
     const std::set<std::string>& signedIn() const { return signedIn_; }
+    // The accounts whose vendor refused a turn for auth in this run, or the person signed out in Nexus (refused_): the
+    // only ones a sign-in card shows for. Any other account, its state unknown after a restart, swap or reconnect,
+    // counts as signed in (the owner, 2026-11-30: "Stop false signing in please").
+    const std::set<std::string>& refused() const { return refused_; }
+    bool usable(const std::string& account) const {
+        return accounts_ && accounts_->account(account) != nullptr && !refused_.contains(account);
+    }
+    std::set<std::string> usableAccounts() const;
     // The login switches waiting (switchOnSignIn_): each account being signed in, and the sessions that move to it once
     // it is. For the trace walk (tests/model/login_switch_walk.cpp, models/LoginSwitch.tla pending).
     const std::map<std::string, std::set<SessionId>>& switchesWaiting() const { return switchOnSignIn_; }
@@ -937,6 +951,7 @@ private:
     std::uint64_t creditsNow();
     std::string resetText(std::uint64_t resetAt) const;
     std::set<std::string> signedIn_;
+    std::set<std::string> refused_;     // refused for auth in this run (refused()): never read from disk
     std::map<std::string, Health> health_;   // by AI name: the health check's last word (setHealth)
     std::string newAIMachine_, newAIHome_;   // placeNewAIs
     std::function<bool(const accounts::Account&)> probe_;

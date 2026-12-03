@@ -1,0 +1,66 @@
+# The Apple Watch app: its core's unit tests and the watchOS app built for the simulator and a watch. In a workflow of
+# its own, beside ci.yml, with ci.yml's rules: the fleet's own runners only, each job in 2 minutes, warnings are errors,
+# and the runner's own build directory, so only what changed is rebuilt.
+#
+# BY HAND ONLY (`gh workflow run watch.yml --ref <branch>`): never per pull request or on a push to main. Parked with
+# the platforms (Glenn, 2026-11-30: "Please punt on all platforms for the moment."). It was a job of ci.yml that ran
+# only on workflow_dispatch, so every pull request showed it skipped, and a skipped job is a failure. To bring it back
+# per pull request, add the push (branches: [main]) and pull_request triggers above workflow_dispatch, once the job
+# passes inside its 2 minutes on a warm runner (docs/ci-tiers.md "Parked platforms").
+
+name: watch
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: watch-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  # The Apple Watch app (watch/, docs/watch.md): its core alone (cmake -S watch: no Prax, no link) with its unit tests,
+  # then the watchOS app built warning-free for the simulator and for a watch (arm64_32, signed ad hoc), on the fleet Mac
+  # (Xcode's watchOS SDKs, Ninja), each in the runner's own build directory. Its models run nightly (nightly.yml, shard
+  # watch-app); its speech test is nightly.yml's watch-speech job.
+  watch:
+    runs-on: [self-hosted, nexus-pr, macOS, ARM64, xcode]
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Build directory
+        uses: ./.github/actions/fleet-build
+        with:
+          name: watch
+          rust: "false"
+      - name: The watchOS SDKs
+        shell: bash
+        run: |
+          set -euo pipefail
+          for sdk in watchos watchsimulator; do
+            if ! xcrun --sdk "$sdk" --show-sdk-path >/dev/null; then
+              echo "::error::no $sdk SDK in $(xcode-select -p) on $(hostname -s)"
+              exit 1
+            fi
+          done
+      - name: The core and its unit tests
+        run: |
+          cmake -S watch -B "$NEXUS_BUILD/core" -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build "$NEXUS_BUILD/core" --parallel "$JOBS" --target watch_core_test
+          bash .github/ctest.sh --test-dir "$NEXUS_BUILD/core" -L unit --output-on-failure
+      - name: The app, for the simulator
+        run: |
+          cmake -S . -B "$NEXUS_BUILD/sim" -G Ninja -DCMAKE_SYSTEM_NAME=watchOS -DCMAKE_OSX_SYSROOT=watchsimulator \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=26.0 -DCMAKE_BUILD_TYPE=Release
+          cmake --build "$NEXUS_BUILD/sim" --parallel "$JOBS"
+          cmake "-DAPP=$NEXUS_BUILD/sim/watch/nexus.app/nexus" -P watch/tests/no_test_options.cmake
+      - name: The app, for a watch
+        run: |
+          cmake -S . -B "$NEXUS_BUILD/device" -G Ninja -DCMAKE_SYSTEM_NAME=watchOS -DCMAKE_OSX_SYSROOT=watchos \
+            -DCMAKE_OSX_ARCHITECTURES=arm64_32 -DCMAKE_OSX_DEPLOYMENT_TARGET=26.0 -DCMAKE_BUILD_TYPE=Release
+          cmake --build "$NEXUS_BUILD/device" --parallel "$JOBS"
+          cmake "-DAPP=$NEXUS_BUILD/device/watch/nexus.app/nexus" -P watch/tests/no_test_options.cmake

@@ -1345,7 +1345,9 @@ void test_native_bus_held() {
         hub.useAccounts(registry, nullptr);
         hub.goalsWith([&] { return clock; });
         CHECK(hub.apply(ensure(1, "ada"), &why, "w"));
-        // bo's account is signed out: held, with a receipt that says so, and nothing given to its driver.
+        // bo's account is signed out (its vendor refused it in this run: an account never heard of counts as signed
+        // in, Hub::refused_): held, with a receipt that says so, and nothing given to its driver.
+        hub.reportSignedIn("w", false);
         first = hub.sendBus(1, std::string(32, 'a'), "bo", "Plan", "Stop the build.", {}, why);
         CHECK(!first.empty() && why.empty());
         bo = ds.nextId() - 1;
@@ -1376,6 +1378,8 @@ void test_native_bus_held() {
         hub.useAccounts(registry, nullptr);
         hub.goalsWith([&] { return clock; });
         CHECK(hub.busDelivery(1, first).starts_with("QUEUED since 2025-12-01T12:03:07Z"));
+        // The refusal is of the run before (Hub::refused_ is never read from disk); the vendor refuses it again here.
+        hub.reportSignedIn("w", false);
         CHECK(!hub.deliverHeld() && driver.given.empty());
         // Out of credits after it signs in: still held, saying why.
         hub.reportSignedIn("w", true);

@@ -20,7 +20,7 @@ if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CXX_COMPILER AND NOT DE
     endif()
 endif()
 
-project(nexus VERSION 1.0.14 LANGUAGES C CXX)
+project(nexus VERSION 1.0.16 LANGUAGES C CXX)
 # Apple Watch builds the watch app alone, without Prax or the desktop's parts (cmake/watchos.cmake, docs/watch.md).
 if(CMAKE_SYSTEM_NAME STREQUAL "watchOS")
     include(cmake/watchos.cmake)
@@ -119,16 +119,23 @@ FetchContent_Declare(prax
     # scales 1, 1.25 and 2. And a fourth (the fork's wayland-layer-shell-overlay, 2fdca7b8): where the compositor has
     # wlr-layer-shell (sway, river, labwc, Hyprland, KDE), an Overlay window is a layer surface of the overlay layer,
     # over the whole output, bars and panels included, taking the keyboard once focused; GNOME keeps the fullscreen
-    # toplevel. Tested headless on sway 1.11 and labwc 0.9.3, Ubuntu 26.04. And the Android client's three (the fork's
-    # nexus-android, 74409a85: 2fdca7b8 merged with each, a branch of its own offered to Prax): android-surface, a
-    # PrSurfaceKind_AndroidWindow surface (the activity's ANativeWindow) that the Vulkan backend presents through
-    # VK_KHR_android_surface; android-app, lib/app's Android backend over NativeActivity and the NDK's
-    # native_app_glue (pr/app_android.h: android_main hands the glue's activity over with prAppAndroidSetActivity,
-    # then prAppCreate's default backend is Android's), its lifecycle a TLA+ module of its own; and android-font,
-    # lib/font's Android backend (PrFontSystemBackend_Android, the default there), the system's fonts as
-    # /system/etc/fonts.xml lists them. Prax is not patched here: the pin is a commit.
-    URL https://codeload.github.com/robotgamedevelopers/prax/tar.gz/74409a8515043de0591b99518a42d547fbf058bd
-    URL_HASH SHA256=edb130825b17ed89a09c794b7dababd88f689a2c5197cfea8a21fceb1018251b
+    # toplevel. Tested headless on sway 1.11 and labwc 0.9.3, Ubuntu 26.04. And a fifth (the fork's slang-stamp,
+    # d428e1a3): pr_slang's command outputs a stamp it touches on every run, with the shader header its byproduct, so a
+    # build tool that compares times (MSBuild on Windows) stops compiling the shaders on every build once an input is
+    # newer than an unchanged header. And the Android client's (the fork's nexus-android, aa58bc07: d428e1a3 merged
+    # with each, a branch of its own offered to Prax): android-surface, a PrSurfaceKind_AndroidWindow surface (the
+    # activity's ANativeWindow) that the Vulkan backend presents through VK_KHR_android_surface; android-app, lib/app's
+    # Android backend over NativeActivity and the NDK's native_app_glue (pr/app_android.h: android_main hands the glue's
+    # activity over with prAppAndroidSetActivity, then prAppCreate's default backend is Android's), its lifecycle a TLA+
+    # module of its own, with the activity's insets as the frame's safe area and keyboard (prAppAndroidSetInsets), the
+    # hardware keyboard's presence (prAppAndroidSetHardwareKeyboard) and the input method's text both ways
+    # (prAppAndroidSetTextInputFn, prAppAndroidTextInput); android-font, lib/font's Android backend
+    # (PrFontSystemBackend_Android, the default there), the system's fonts as /system/etc/fonts.xml lists them;
+    # vulkan-vertex-stores-optional, so a GPU without vertexPipelineStoresAndAtomics (the SM-X940's Mali-G1-Ultra) still
+    # draws; and studio-surface-change, a new swap chain when the window's surface changes (an Android app's resume).
+    # Prax is not patched here: the pin is a commit.
+    URL https://codeload.github.com/robotgamedevelopers/prax/tar.gz/aa58bc073ee1b1e287fc89c67225cb22155c125b
+    URL_HASH SHA256=0d1253480a6dd06a5e21e8b95006f2bb22d80fca26b5d525d42c93e3a64c61c6
     # SYSTEM: Prax's headers use Clang nullability, which -Wpedantic rejects in our code otherwise.
     SYSTEM
     EXCLUDE_FROM_ALL)
@@ -185,6 +192,10 @@ set(CMAKE_OPTIMIZE_DEPENDENCIES ON)
 
 if(MSVC)
     set(NEXUS_WARNINGS /W4 /WX)
+    # Sources and strings are UTF-8, as with every other compiler. Without /utf-8 MSVC writes a \u escape in a narrow
+    # string in the ANSI code page: the phone title's ellipsis (\u2026) was the single byte 0x85, not UTF-8. Prax sets
+    # it for its own directory only. src/view.cpp asserts it.
+    add_compile_options(/utf-8)
     # getenv, strerror and the like are standard C, which MSVC's CRT deprecates in favour of its own; Prax does the same.
     add_compile_definitions(_CRT_SECURE_NO_WARNINGS _CRT_NONSTDC_NO_WARNINGS)
 else()
@@ -313,6 +324,13 @@ include(cmake/ui_defaults.cmake)
 target_include_directories(nexus_model PUBLIC src "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_compile_options(nexus_model PRIVATE ${NEXUS_WARNINGS})
 
+# Voice (src/voice): which AI a spoken prompt is for (name_match.h) and one voice turn of a client (voice_turn.h).
+# Pure C++, with no Prax, no OS and no time, so that the iPhone's window and a native watch client share it
+# (docs/voice.md). The OS's speech recognition and synthesis are the host's, behind src/voice/speech.h.
+add_library(nexus_voice STATIC src/voice/name_match.cpp src/voice/voice_turn.cpp src/voice/voice_host.cpp)
+target_include_directories(nexus_voice PUBLIC src)
+target_compile_options(nexus_voice PRIVATE ${NEXUS_WARNINGS})
+
 # The accounts and AIs nexus-server holds (src/accounts/registry.h): their rules, their JSON files' text (with
 # Prax's JSON), and the accounts the server picks. No OS, no time.
 add_library(nexus_accounts STATIC src/accounts/registry.cpp)
@@ -329,7 +347,7 @@ add_library(nexus_sync STATIC src/sync/wire.cpp src/sync/formats.cpp src/sync/ac
     src/sync/hub.cpp src/sync/friend_notes.cpp src/sync/mirror.cpp src/sync/client.cpp src/sync/ai_strip.cpp src/sync/secrets.cpp src/sync/notes.cpp
     src/sync/signin.cpp src/sync/redial.cpp src/sync/disconnected.cpp src/sync/dashboards.cpp src/sync/attention.cpp
     src/sync/problem_lines.cpp src/sync/sign_in_notices.cpp src/sync/bus_envelope.cpp
-    src/sync/ledger.cpp)
+    src/sync/ledger.cpp src/sync/terminal_state.cpp)
 target_include_directories(nexus_sync PUBLIC src)
 target_compile_options(nexus_sync PRIVATE ${NEXUS_WARNINGS})
 target_link_libraries(nexus_sync PUBLIC nexus_model nexus_accounts nexus_wire nexus_policy)
@@ -413,6 +431,22 @@ if(NEXUS_SERVER_PARTS)
     add_library(nexus_harness_update STATIC src/server/harness_update.cpp)
     target_include_directories(nexus_harness_update PUBLIC src)
     target_compile_options(nexus_harness_update PRIVATE ${NEXUS_WARNINGS})
+
+    # The server's terminals (docs/terminals.md): what each terminal action does (src/server/terminal_book.h, pure, the
+    # code models/ServerTerminals.tla's trace check drives), the screens' rows and input modes over Prax's lib/vterm
+    # (src/server/terminal_screen.h), and the shells on pseudoterminals in the server's poll loop
+    # (src/server/terminal_host.h).
+    add_library(nexus_terminal_book STATIC src/server/terminal_book.cpp)
+    target_include_directories(nexus_terminal_book PUBLIC src)
+    target_compile_options(nexus_terminal_book PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(nexus_terminal_book PUBLIC nexus_sync)
+    add_library(nexus_terminal_host STATIC src/server/terminal_screen.cpp src/server/terminal_host.cpp)
+    target_include_directories(nexus_terminal_host PUBLIC src)
+    target_compile_options(nexus_terminal_host PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(nexus_terminal_host PUBLIC nexus_terminal_book prax::vterm)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        target_link_libraries(nexus_terminal_host PRIVATE util)     # forkpty
+    endif()
 
     add_library(nexus_services STATIC src/server/service_process.cpp src/server/service_manifest.cpp)
     target_include_directories(nexus_services PUBLIC src)
@@ -564,9 +598,9 @@ add_library(nexus_ui_audio_cue STATIC src/ui_audio_cue.cpp)
 target_include_directories(nexus_ui_audio_cue PUBLIC src)
 target_compile_options(nexus_ui_audio_cue PRIVATE ${NEXUS_WARNINGS})
 
-# The sprint board's scrolling (src/scroll_glide.h): the curves and the scroller over its page. No OS, no time, no
-# Prax, so that the model job builds its trace walk alone.
-add_library(nexus_scroll STATIC src/scroll_glide.cpp)
+# The sprint board's scrolling (src/scroll_glide.h), and the phone list's under the finger (src/finger_scroll.h): the
+# curves and the scrollers. No OS, no time, no Prax, so that the model job builds their trace walks alone.
+add_library(nexus_scroll STATIC src/scroll_glide.cpp src/finger_scroll.cpp)
 target_include_directories(nexus_scroll PUBLIC src "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_compile_options(nexus_scroll PRIVATE ${NEXUS_WARNINGS})
 
@@ -706,7 +740,7 @@ if(NEXUS_LINK)
     target_link_libraries(nexus_server PUBLIC nexus_bus nexus_policy nexus_link nexus_durable nexus_drivers nexus_config_repo nexus_builds
         nexus_signin_runner nexus_handover nexus_supervision nexus_services nexus_install nexus_setup nexus_ai_health
         nexus_test_seams_off nexus_house nexus_housekeeping
-        nexus_harness_update_posix)
+        nexus_harness_update_posix nexus_terminal_host)
     find_program(NEXUS_GO go HINTS "$ENV{HOME}/sdk/bin" REQUIRED)
     set(roadmap_src ${CMAKE_CURRENT_SOURCE_DIR}/tools/roadmap)
     add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/nexus-roadmap
@@ -786,7 +820,7 @@ if(NEXUS_LINK)
     target_link_libraries(nexus_server_leaky PUBLIC nexus_bus nexus_policy nexus_link nexus_durable nexus_drivers nexus_config_repo
         nexus_builds nexus_signin_runner nexus_handover nexus_supervision nexus_services nexus_install nexus_setup nexus_ai_health
         nexus_test_seams_off nexus_house nexus_housekeeping
-        nexus_harness_update_posix)
+        nexus_harness_update_posix nexus_terminal_host)
     add_library(nexus_server_main_leaky STATIC EXCLUDE_FROM_ALL src/server/main.cpp)
     target_compile_options(nexus_server_main_leaky PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_server_main_leaky PUBLIC nexus_server_leaky nexus_launch_mode nexus_mock_provider nexus_house)
@@ -1131,6 +1165,20 @@ foreach(plant renamed hardcoded)
         PASS_REGULAR_EXPRESSION "deploy_files:FAIL")
 endforeach()
 
+# The same deploy restores the claude driver's node_modules itself, with `npm ci`, when it is missing or its lock changed
+# (housekeeping removes a quiet node_modules; tests/build/deploy_node_modules_check.cmake). Reversed case: a block that
+# ignores a missing node_modules, as the script did.
+if(UNIX)
+    add_test(NAME build_unit_deploy_node_modules COMMAND ${CMAKE_COMMAND} "-DROOT=${PROJECT_SOURCE_DIR}"
+        "-DWORK=${CMAKE_BINARY_DIR}/deploy_node_modules" -P "${PROJECT_SOURCE_DIR}/tests/build/deploy_node_modules_check.cmake")
+    set_tests_properties(build_unit_deploy_node_modules PROPERTIES LABELS unit TIMEOUT 30)
+    add_test(NAME build_unit_deploy_node_modules_detects_skip_missing COMMAND ${CMAKE_COMMAND}
+        "-DROOT=${PROJECT_SOURCE_DIR}" "-DWORK=${CMAKE_BINARY_DIR}/deploy_node_modules_skip_missing" -DPLANT=skip-missing
+        -P "${PROJECT_SOURCE_DIR}/tests/build/deploy_node_modules_check.cmake")
+    set_tests_properties(build_unit_deploy_node_modules_detects_skip_missing PROPERTIES LABELS unit TIMEOUT 30
+        PASS_REGULAR_EXPRESSION "deploy_nm:FAIL")
+endif()
+
 # The policy tool runs on the build machine, so the reload check runs in the desktop trees; an iOS tree builds for a
 # simulator or a device, where a test is a program the simulator runner starts (tests/ios). NEXUS_POLICY_TOOL_TESTS
 # says which (tests/tiers.txt names these tests where it is on).
@@ -1221,6 +1269,7 @@ if(NEXUS_SERVER_PARTS)
 endif()
 add_subdirectory(tests/wire)
 add_subdirectory(tests/relay)
+add_subdirectory(tests/voice)
 if(NEXUS_LINK)
     add_subdirectory(tests/link)
     # The mock (docs/mock.md): a real nexus-server with fake AIs, for driving the clients. POSIX, as the fake driver is.

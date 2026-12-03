@@ -25,9 +25,11 @@
 // variables (all but `log`, which the model
 // keeps per step; every log line is searched for every made-up value instead, and one found fails the walk).
 //
-// The server mints a fresh flow in the same call that ends one (Hub::signInEffects needAgain) and for every account
-// with no login at a start, where the model takes a Need step after: the walk writes such a step as two records, the
-// step with the new flows not yet minted (their ids unused, `next` before them), then a `need` record for each.
+// The server mints a fresh flow in the same call that ends one (Hub::signInEffects needAgain) and in the call that
+// tells it an account with no login was refused (Hub::reportSignedIn: the walk refuses each such account right after
+// a start, a `refuse` record each, since an account not heard from counts as signed in and only a refusal asks), where
+// the model takes a Need step after: the walk writes such a step as two records, the step with the new flows not yet
+// minted (their ids unused, `next` before them), then a `need` record for each.
 //
 // The faults show the binding can fail:
 //   --faulty-claim     a takeover claim starts a second process (SignInDesk::injectClaimFault)
@@ -459,6 +461,7 @@ struct Walk {
         });
         o << ", badcb |-> " << ids(badcb);
         o << ", signedin |-> " << byAcct([&](const std::string& a) { return b(hub->signedIn().count(a) != 0); });
+        o << ", refused |-> " << byAcct([&](const std::string& a) { return b(hub->refused().count(a) != 0); });
         o << ", losses |-> " << losses;
         o << ", conn |-> " << byClient([](const Window& w) { return b(w.conn); });
         o << ", armed |-> " << byClient([](const Window& w) { return b(w.opener.armed()); });
@@ -584,11 +587,25 @@ int main(int argc, char** argv) {
         }
     };
 
-    // The first start's needs: one flow for each account with no login.
+    // The vendor refuses a turn of each account the probe did not find signed in, after a start: only that asks for a
+    // sign-in (Hub::refused; the owner, 2026-11-30: "Stop false signing in please"). Each is the model's Refuse, then
+    // its Need.
+    auto refuseUnsigned = [&] {
+        for (const std::string& a : kAccts) {
+            if (w.hub->signedIn().count(a) == 0) {
+                const std::uint64_t before = w.nextId();
+                w.hub->reportSignedIn(a, false);
+                emit("refuse", "a |-> " + q(a), before);
+            }
+        }
+    };
+
+    // The first start: nothing is needed until a refusal (a "need" record here would be a flow minted at the start).
     {
         const std::uint64_t before = w.nextId();
         w.wire();
         emit("need", "", before);
+        refuseUnsigned();
     }
 
     for (long step = 0; step < steps; ++step) {
@@ -1002,6 +1019,9 @@ int main(int argc, char** argv) {
             ++w.restarts;
         }
         emit(op, fields, nextBefore);
+        if (op == "restart") {
+            refuseUnsigned();
+        }
     }
 
     std::ofstream out(args[2]);

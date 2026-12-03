@@ -209,7 +209,9 @@ add_executable(secrets_test secrets_test.cpp)
 target_link_libraries(secrets_test PRIVATE nexus_durable nexus_driver)
 target_compile_options(secrets_test PRIVATE ${warnings})
 target_include_directories(secrets_test PRIVATE ${CMAKE_SOURCE_DIR}/tests)
-foreach(group desk prompt codecs hub files files_crash leak leak_scan login_life)
+# The shared refusal cases (tests/policy/refusal_cases.json), which refusal_cases answers for the hub.
+target_compile_definitions(secrets_test PRIVATE NEXUS_REFUSAL_CASES="${CMAKE_SOURCE_DIR}/tests/policy/refusal_cases.json")
+foreach(group desk prompt codecs hub refusal_cases files files_crash leak leak_scan login_life)
     add_test(NAME secrets_unit_${group} COMMAND secrets_test ${group})
     set_tests_properties(secrets_unit_${group} PROPERTIES LABELS unit TIMEOUT 30)
 endforeach()
@@ -230,7 +232,7 @@ add_executable(signin_test signin_test.cpp)
 target_link_libraries(signin_test PRIVATE nexus_durable)
 target_compile_options(signin_test PRIVATE ${warnings})
 target_include_directories(signin_test PRIVATE ${CMAKE_SOURCE_DIR}/tests)
-foreach(group urls desk opener gate scanner codecs hub hub_switch hub_late hub_check_login hub_older hub_notice_once leak leak_scan paste)
+foreach(group urls desk opener gate scanner codecs hub hub_switch hub_late hub_check_login hub_older hub_notice_once hub_restart_no_card leak leak_scan paste)
     add_test(NAME signin_unit_${group} COMMAND signin_test ${group})
     set_tests_properties(signin_unit_${group} PROPERTIES LABELS unit TIMEOUT 30)
 endforeach()
@@ -1185,11 +1187,17 @@ if(NOT WIN32)
 
     set(supervision_func_base "/tmp/nexus-sup-${handover_build_hash}")
     foreach(case start_and_stop drain_handover post_start_rollback dual_fail_halt units_and_locks swap_keeps_current
-                 spawn_sees_swapped)
+                 spawn_sees_swapped abandoned)
         add_test(NAME supervision_functional_${case} COMMAND supervision_functional
                  $<TARGET_FILE:nexus_fake_build_server> ${case} ${supervision_func_base}-${case})
         set_tests_properties(supervision_functional_${case} PROPERTIES LABELS functional TIMEOUT 120)
     endforeach()
+    # Every case ends with nothing it started alive (tests/server/test_leftovers.h). A case that ends with its supervisor
+    # and server running, with the reaping taken out (NEXUS_PLANT_NO_REAP=1, as before 2026-12-03), must fail by it.
+    add_test(NAME supervision_functional_abandoned_leaks_detected COMMAND supervision_functional
+             $<TARGET_FILE:nexus_fake_build_server> abandoned ${supervision_func_base}-abandoned-planted)
+    set_tests_properties(supervision_functional_abandoned_leaks_detected PROPERTIES LABELS functional TIMEOUT 120
+        ENVIRONMENT NEXUS_PLANT_NO_REAP=1 PASS_REGULAR_EXPRESSION "still alive")
 
     add_executable(supervision_walk supervision_walk.cpp)
     target_link_libraries(supervision_walk PRIVATE nexus_supervision nexus_handover nexus_builds nexus_store
@@ -1527,7 +1535,8 @@ endforeach()
 add_executable(drivers_swap_test drivers_swap_test.cpp)
 target_link_libraries(drivers_swap_test PRIVATE nexus_drivers nexus_durable)
 target_compile_options(drivers_swap_test PRIVATE ${warnings})
-foreach(group midturn refusals presentfirst relay newconfig stale_idle stale_working queued_goal stale_kept_claude stale_held)
+foreach(group midturn refusals presentfirst relay newconfig stale_idle stale_working queued_goal stale_kept_claude stale_held
+        pinned_claude)
     add_test(NAME swap_unit_drivers_${group} COMMAND drivers_swap_test ${group})
     set_tests_properties(swap_unit_drivers_${group} PROPERTIES LABELS unit TIMEOUT 30)
 endforeach()
@@ -1834,6 +1843,10 @@ endforeach()
 add_executable(credentials_test credentials_test.cpp)
 target_link_libraries(credentials_test PRIVATE nexus_credentials)
 target_compile_options(credentials_test PRIVATE ${warnings})
+target_include_directories(credentials_test PRIVATE ${CMAKE_SOURCE_DIR}/tests)
+target_link_libraries(credentials_test PRIVATE prax::json)
+# The shared refusal cases (tests/policy/refusal_cases.json): credentials.star's answers, through the server's call.
+target_compile_definitions(credentials_test PRIVATE NEXUS_REFUSAL_CASES="${CMAKE_SOURCE_DIR}/tests/policy/refusal_cases.json")
 add_test(NAME server_unit_credentials COMMAND credentials_test)
 set_tests_properties(server_unit_credentials PROPERTIES LABELS unit TIMEOUT 30)
 file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/credentials_work)
@@ -2000,4 +2013,26 @@ if(TARGET nexus_harness_update)
         tlc_test(tlc_harness_update_trace_faulty_${fault}_rejected HarnessUpdateTrace HarnessUpdateTrace.cfg deadlock
                  SIMPLEWALK harness_update_walk DATA HarnessUpdateTraceData SEED 1 STEPS 200 FAULTY ${fault})
     endforeach()
+endif()
+
+# The server's terminals (docs/terminals.md). terminals_unit_*: the book's decisions and refusals, the input modes,
+# the rows painted from a real lib/vterm, the terminals in the sessions state and what a window paints, logic only.
+# terminals_functional_*: shells on real pseudoterminals, each case in a directory of its own under the build tree.
+add_executable(terminals_test terminals_test.cpp)
+target_link_libraries(terminals_test PRIVATE nexus_terminal_host)
+target_compile_options(terminals_test PRIVATE ${warnings})
+foreach(group book modes rows state paint)
+    add_test(NAME terminals_unit_${group} COMMAND terminals_test ${group})
+    set_tests_properties(terminals_unit_${group} PROPERTIES LABELS unit TIMEOUT 30)
+endforeach()
+if(NOT WIN32)
+    add_executable(terminals_functional terminals_functional.cpp)
+    target_link_libraries(terminals_functional PRIVATE nexus_terminal_host)
+    target_compile_options(terminals_functional PRIVATE ${warnings})
+    foreach(group create modes resize exit close env owner)
+        add_test(NAME terminals_functional_${group} COMMAND terminals_functional ${group}
+                 ${CMAKE_CURRENT_BINARY_DIR}/terminals_work/${group})
+        set_tests_properties(terminals_functional_${group} PROPERTIES LABELS functional TIMEOUT 30)
+    endforeach()
+    file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/terminals_work)
 endif()

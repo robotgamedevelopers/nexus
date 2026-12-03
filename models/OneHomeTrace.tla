@@ -51,4 +51,5 @@ TypeOK == Q!TypeOK
 NeverWider == Q!NeverWider
 SeenConfigured == Q!SeenConfigured
 MemorySame == Q!MemorySame
+TurnEndsOnlyAtFinish == Q!TurnEndsOnlyAtFinish
 =============================================================================

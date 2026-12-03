@@ -1,0 +1,11 @@
+# Planted: a list whose first label is an expression, not self-hosted (it could name a hosted runner); refused.
+name: ci
+on:
+  pull_request:
+jobs:
+  build:
+    runs-on: ["${{ matrix.os }}", self-hosted]
+    strategy:
+      matrix:
+        os: [ubuntu-24.04]
+    steps: [{run: "true"}]

@@ -91,8 +91,15 @@ func Refusal(dir, principal, capability string) error {
 	if principal == "" {
 		who, line = "this AI", "<your AI name> "+capability
 	}
-	return fmt.Errorf("requires the %s capability, which %s does not hold; the person, or the AI marked admin in "+
-		"ais.json, grants it by adding the line %q to %s; ask for it with nexus_bus_send to the admin AI, or ask the "+
-		"person in your tab, naming %s and what you need it for", capability, who, line,
-		filepath.Join(dir, "tool-grants"), capability)
+	return fmt.Errorf("requires the %s capability, which %s does not hold; %s", capability, who,
+		WayOut(fmt.Sprintf("adding the line %q to %s", line, filepath.Join(dir, "tool-grants")), capability))
+}
+
+// WayOut is the end of every capability refusal nexus gives an AI, whatever grants it (a tool-grants line, a
+// credentials.json entry, a link in ais.json): who grants it, how, and how to ask. how is the change that grants it
+// ("adding the line ... to ..."), what is what the AI names when it asks. The words are defined once, in
+// tests/policy/refusal_cases.json, and said the same by credentials.star (_way_out) and src/accounts/way_out.h.
+func WayOut(how, what string) string {
+	return "the person, or the AI marked admin in ais.json, grants it by " + how + "; ask for it with nexus_bus_send " +
+		"to the admin AI, or ask the person in your tab, naming " + what + " and what you need it for"
 }

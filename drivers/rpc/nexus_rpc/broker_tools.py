@@ -562,15 +562,20 @@ def ssh_argv(arguments, home, cwd, *, machines=(), local=this_machine, tmp=()):
 # <job>`. An exit once reported marks the job collected; a job collected more than a day before goes at the next run.
 # It is POSIX sh, run by the login shell ssh starts (bash or zsh on the fleet); the command itself runs in that login
 # shell ($SHELL -c), in the home directory, as a plain ssh command did.
+# A run claims its job with a file made by the shell with O_EXCL (set -C), <job>.claim beside the job's directory, so
+# one run of a job id starts it however many arrive at once (a retried call overlapping the first). It used to be
+# `mkdir "$d"`, but mkdir is not atomic everywhere: on Ubuntu 26.04 it is uutils', and two concurrent calls both
+# succeed. The claim goes with the directory when a collected job is removed.
 JOB_SCRIPT = r"""set -u
 base="$HOME/.nexus-jobs"
 d="$base/$2"
 umask 077
 case $1 in
 run)
-  mkdir -p "$base" && mkdir "$d" || { echo "nexus-job-refused $2 could not make $d"; exit 0; }
+  mkdir -p "$base" && ( set -C; : > "$d.claim" ) 2>/dev/null && mkdir -p "$d" \
+    || { echo "nexus-job-refused $2 could not make $d"; exit 0; }
   find "$base" -mindepth 2 -maxdepth 2 -name collected -mtime +0 2>/dev/null | while IFS= read -r f; do
-    rm -rf "${f%/collected}"
+    rm -rf "${f%/collected}" "${f%/collected}.claim"
   done
   printf '%s\n' "$4" > "$d/command"
   : > "$d/out"

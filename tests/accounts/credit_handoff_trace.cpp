@@ -79,6 +79,8 @@ int creditHandoffTrace(const std::string& mode, const std::string& path) {
     hub.useAccounts(roster, nullptr);
     for (const auto* account : {"a", "api", "b", "c"})
         hub.reportSignedIn(account, true);
+    // out's vendor refused it: an account never refused counts as signed in (Hub::refused_), and rotation skips it.
+    hub.reportSignedIn("out", false);
     if (!hub.apply({1, sync::ActionKind::Create, 0, "ai", "", ""}))
         return 1;
     const auto id = store.ids().front();
@@ -103,7 +105,7 @@ int creditHandoffTrace(const std::string& mode, const std::string& path) {
             << ", pinned |-> " << (session.info.autoAccount ? "FALSE" : "TRUE") << ", eligible |-> {";
         bool first = true;
         for (const auto& name : hub.accounts()->aiNamed("ai")->accounts) {
-            if (hub.accounts()->account(name)->billing == accounts::Billing::Subscription && hub.signedIn().contains(name)) {
+            if (hub.accounts()->account(name)->billing == accounts::Billing::Subscription && hub.usable(name)) {
                 if (!first) out << ", ";
                 out << std::quoted(name);
                 first = false;

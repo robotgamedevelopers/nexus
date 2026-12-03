@@ -57,6 +57,10 @@ runs:
           caches="$HOME/.cache/nexus-ci"
           cores=$(nproc)
         fi
+        # The nightly's tests on a Mac share it with per-pull-request jobs that have 2 minutes (mini-m5, 2026-12-03: ctest -j 18
+        # of TLC javas took its load to 367): a third of the cores there. Every other job keeps all of them.
+        tests=$cores
+        if [ "$RUNNER_OS" = macOS ] && [ "$GITHUB_WORKFLOW" = nightly ]; then tests=$(( (cores + 2) / 3 )); fi
         build="$RUNNER_WORKSPACE/fleet-build/$NAME"
         case "$build" in "$GITHUB_WORKSPACE"/*) echo "::error::the build directory $build is inside the checkout"; exit 1 ;; esac
         mkdir -p "$build" "$caches/ccache" "$caches/$RUNNER_NAME/prax-downloads" "$RUNNER_WORKSPACE/fleet-build/cargo-target-$NAME"
@@ -80,23 +84,25 @@ runs:
         if [ "$RUST" = true ]; then
           toolchain=1.98.1
           export RUSTUP_HOME="$caches/rustup" CARGO_HOME="$caches/cargo"
-          # The machine's runners share the toolchain: one installs it at a time (a lock directory; two installs at
-          # once break each other's downloads), and a toolchain left half installed is installed again.
-          lock="$caches/rustup.lock"
+          # The machine's runners share the toolchain: one installs it at a time (a lock file made with O_EXCL, bash's
+          # noclobber; not a directory, since mkdir is not atomic everywhere: Ubuntu 26.04's uutils mkdir lets two
+          # concurrent calls both succeed; two installs at once break each other's downloads), and a toolchain left half
+          # installed is installed again.
+          lock="$caches/rustup.lockfile"
           mkdir -p "$caches"
           waited=0
-          until mkdir "$lock" 2>/dev/null; do
+          until ( set -o noclobber; echo "$$" > "$lock" ) 2>/dev/null; do
             # A lock older than 10 minutes was left by a job that was cut off.
-            if [ -n "$(find "$lock" -maxdepth 0 -mmin +10 2>/dev/null)" ]; then rmdir "$lock" 2>/dev/null || true; continue; fi
+            if [ -n "$(find "$lock" -maxdepth 0 -mmin +10 2>/dev/null)" ]; then rm -f "$lock"; continue; fi
             sleep 1; waited=$((waited + 1))
           done
-          trap 'rmdir "$lock" 2>/dev/null || true' EXIT
+          trap 'rm -f "$lock"' EXIT
           if ! rustup run "$toolchain" cargo --version >/dev/null 2>&1; then
             rustup toolchain uninstall "$toolchain" >/dev/null 2>&1 || true
             rustup toolchain install "$toolchain" --profile minimal --no-self-update
           fi
           rustup run "$toolchain" cargo --version
-          rmdir "$lock"; trap - EXIT
+          rm "$lock"; trap - EXIT
           if [ "$waited" -gt 0 ]; then echo "waited $waited s for another runner's Rust install"; fi
           {
             echo "RUSTUP_HOME=$RUSTUP_HOME"
@@ -115,6 +121,6 @@ runs:
           echo "NEXUS_CARGO_TARGET_DIR=$RUNNER_WORKSPACE/fleet-build/cargo-target-$NAME"
           echo "JOBS=$cores"
           echo "CARGO_BUILD_JOBS=$cores"
-          echo "TEST_JOBS=$cores"
+          echo "TEST_JOBS=$tests"
         } >> "$GITHUB_ENV"
         echo "$(hostname -s) ($RUNNER_NAME): $cores cores; build directory $build ($(du -sh "$build" | cut -f1))"

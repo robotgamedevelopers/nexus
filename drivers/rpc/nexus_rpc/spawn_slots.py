@@ -45,6 +45,25 @@ def _numbers(value, out):
     return out
 
 
+# How many holders a readout names; the rest are counted.
+SHOWN = 16
+
+
+def running_readout(harness, labels, programs=0):
+    """The sub-agent readout of a harness that reports no slot limit to nexus (every one but Muse): how many run and
+    who holds them, each by the label its harness gave it at its start ("unlabelled" where it gave none), and the AI's
+    background programs, counted. The words are defined once, in tests/driver/slots_cases.json, and said the same by
+    the Claude driver (drivers/claude/src/slots.ts runningReadout)."""
+    line = f"Sub-agents: {len(labels) or 'none'} running"
+    if programs:
+        line += f", and {programs} background program{'' if programs == 1 else 's'}"
+    line += f"; {harness} reports no slot limit to nexus."
+    rows = [f"- {label or 'unlabelled'}" for label in labels[:SHOWN]]
+    if len(labels) > SHOWN:
+        rows.append(f"- and {len(labels) - SHOWN} more")
+    return line + ("\nHeld by:\n" + "\n".join(rows) if rows else "")
+
+
 class SpawnSlots:
     """The slots of one Muse AI's sub-agents, across the hosts its driver starts (models/SpawnSlots.tla: held,
     refused, notice)."""
@@ -113,7 +132,9 @@ class SpawnSlots:
             line += (f" Muse counted {self.occupied} at its last refusal: {self.occupied - used} held by sub-agents"
                      " this driver did not see start (subagent_status lists them).")
         rows = [f"- {label} ({status}): {objective[:120]}" if objective else f"- {label} ({status})"
-                for label, objective, status in list(self.holders.values())[:16]]
+                for label, objective, status in list(self.holders.values())[:SHOWN]]
+        if len(self.holders) > SHOWN:
+            rows.append(f"- and {len(self.holders) - SHOWN} more")
         if rows:
             line += "\nHeld by:\n" + "\n".join(rows)
         return line

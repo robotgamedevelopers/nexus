@@ -79,12 +79,14 @@ public:
     // Every line the drivers were told, in order: a send or a stop by its turn (and prompt), any other line by its
     // kind, so a line a swap adds or drops shows in the comparisons below.
     std::vector<std::string> events;
+    std::vector<std::vector<std::string>> spawned;   // the command of each driver started, in order
 
     pid_t spawn(const std::vector<std::string>& argv, int* in, int* out, std::string* why) override {
         if (argv.empty()) {
             *why = "no program";
             return -1;
         }
+        spawned.push_back(argv);
         const pid_t pid = next_++;
         *in = fd_++;
         *out = fd_++;
@@ -199,6 +201,7 @@ struct Image {
     BusRelay::Spawn busSpawn;
     std::string build;           // the build this image runs (Options::build)
     std::string harness = "claude";
+    std::string driverLine;      // the drivers file's `driver` line for `harness`; "/fake/driver" when empty
     std::string toolkit;         // its helper, told to each driver at its hello (Options::toolkit)
     std::string from;            // the build the swap adopts from (Drivers::adopt)
     std::vector<std::string> logged;   // the drivers' log lines (Options::logged)
@@ -223,7 +226,8 @@ struct Image {
         o.machine = "box";
         o.host = &host;
         o.readTable = [this](std::string* text, std::string*) {
-            *text = "driver " + harness + " /fake/driver\nai ada " + harness + " /work\n";
+            *text = "driver " + harness + " " + (driverLine.empty() ? "/fake/driver" : driverLine) + "\nai ada " + harness +
+                    " /work\n";
             return true;
         };
         o.quiet = true;
@@ -849,6 +853,62 @@ void testStaleHeld() {
 
 } // namespace
 
+// ---- pinned_claude: a harness update holds a Claude line that names no --claude (harness_update.h pinHolds) ----------
+// A drivers file from before setup wrote `--claude <path>` has a Claude line that finds its own claude, so a start during
+// a Claude update would run the version being tried: the update waited for a hand edit of that file, on every live
+// install. While the update pins claude, each start names the pinned file itself (Drivers::resolve); a line that
+// already names it is not given a second; another harness is never given one; and with no pin a start runs the line as
+// it is.
+
+// The command of the first driver a prompt starts, under `line` as the harness's `driver` line, with `pin` applied (the
+// real file of the program a Claude update pinned) for `pinFor`; empty `pin`: none.
+std::vector<std::string> startedCommand(const std::string& harness, const std::string& line, const std::string& pin,
+                                        const std::string& pinFor) {
+    Run r;
+    r.image.harness = harness;
+    r.image.driverLine = line;
+    std::string why;
+    CHECK(r.image.open(r.fs, r.host, nullptr, &why));
+    if (!pin.empty()) r.image.drivers->pinPrograms({{"/x/claude", pin}}, pinFor);
+    sync::Action ensure;
+    ensure.num = ++r.num;
+    ensure.kind = sync::ActionKind::Ensure;
+    ensure.aiName = "ada";
+    CHECK(r.image.hub->apply(ensure, &why, "window"));
+    CHECK(r.image.serve());
+    const std::vector<sync::SessionId> ids = r.image.store->ids();
+    CHECK(ids.size() == 1);
+    if (ids.empty()) return {};
+    r.id = ids[0];
+    r.send("first prompt");
+    CHECK(r.host.spawned.size() == 1);
+    return r.host.spawned.empty() ? std::vector<std::string>{} : r.host.spawned.back();
+}
+
+bool hasPair(const std::vector<std::string>& c, const std::string& a, const std::string& b) {
+    for (std::size_t i = 0; i + 1 < c.size(); ++i)
+        if (c[i] == a && c[i + 1] == b) return true;
+    return false;
+}
+
+void testPinnedClaude() {
+    const std::string real = "/real/versions/2.1.300";
+    // A line from before setup named the person's claude: the pinned file is named for the start.
+    const auto bare = startedCommand("claude", "/n/node /d/main.js", real, "claude");
+    CHECK(hasPair(bare, "--claude", real));
+    CHECK(std::count(bare.begin(), bare.end(), "--claude") == 1);
+    // With no update running, the line is run as it is (the driver finds its own claude).
+    const auto unpinned = startedCommand("claude", "/n/node /d/main.js", "", "");
+    CHECK(std::find(unpinned.begin(), unpinned.end(), "--claude") == unpinned.end());
+    // A line that names the program: the word is the real file, and no second --claude is added.
+    const auto named = startedCommand("claude", "/n/node /d/main.js --claude /x/claude", real, "claude");
+    CHECK(hasPair(named, "--claude", real));
+    CHECK(std::count(named.begin(), named.end(), "--claude") == 1);
+    // A pin for another harness never gives a Claude line one.
+    const auto other = startedCommand("claude", "/n/node /d/main.js", real, "codex");
+    CHECK(std::find(other.begin(), other.end(), "--claude") == other.end());
+}
+
 int main(int argc, char** argv) {
     struct Group {
         const char* name;
@@ -857,7 +917,8 @@ int main(int argc, char** argv) {
     const Group groups[] = {{"midturn", testMidturn}, {"refusals", testRefusals},
                             {"presentfirst", testPresentFirst}, {"relay", testRelay}, {"newconfig", testNewConfig},
                             {"stale_idle", testStaleIdle}, {"stale_working", testStaleWorking}, {"queued_goal", testQueuedGoal},
-                            {"stale_kept_claude", testStaleKeptClaude}, {"stale_held", testStaleHeld}};
+                            {"stale_kept_claude", testStaleKeptClaude}, {"stale_held", testStaleHeld},
+                            {"pinned_claude", testPinnedClaude}};
     bool ran = false;
     for (const Group& g : groups) {
         if (argc > 1 && std::strcmp(argv[1], g.name) != 0) continue;

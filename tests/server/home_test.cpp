@@ -306,7 +306,16 @@ void noMemory() {
     CHECK((c == std::vector<std::string>{"/node", "/main.js", "--no-memory"}));
 }
 
+void pushGuard() {
+    const std::string place = "/home/me/.nexus/server/push-guard";
+    CHECK(pushGuardNotice(place, [](const std::string&) { return true; }).empty());
+    const std::string said = pushGuardNotice(place, [&](const std::string& p) { return p != place; });
+    CHECK(has(said, "no push guard is installed at " + place) && has(said, "git-hooks/"));
+    CHECK(said.find('\n') == std::string::npos);
+}
+
 int main() {
+    pushGuard();
     home();
     oldLayout();
     memory();

@@ -25,7 +25,9 @@ cmake --build build-ios -j "$(sysctl -n hw.ncpu)"
 
 The build also fetches and compiles what the desktop takes from the machine, each a pinned release checked by its
 SHA-256 (`cmake/ios_link.cmake`): OpenSSL 3.5's libcrypto (Apache-2.0) and libssh2 (BSD-3-Clause), the latter pinned
-to an upstream commit until a libssh2 release has post-quantum key exchange.
+to an upstream commit until a libssh2 release has post-quantum key exchange. A host include path in the environment (`CPATH`, `C_INCLUDE_PATH`, `CPLUS_INCLUDE_PATH`,
+`OBJC_INCLUDE_PATH`, as a Homebrew shell setup may set) would shadow them, so configure refuses while one is set: build
+with `env -u CPATH cmake ...`.
 
 The app is `build-ios*/nexus.app`, signed ad hoc as the simulator requires. The simulator build's tests run on a
 simulator device through Prax's runner (ctest's emulator), which boots an available iOS device unless
@@ -34,6 +36,14 @@ simulator device through Prax's runner (ctest's emulator), which boots an availa
 To see the app in the simulator: `xcrun simctl install booted build-ios-sim/nexus.app`, then
 `xcrun simctl launch booted com.robotgamedevelopers.nexus`. With `--state FILE` after the identifier it shows a server's
 state file, as `nexus --screenshot --state FILE` draws it on the desktop.
+
+## On an iPhone: Talk to your AIs
+
+On an iPhone the app opens on a menu of your tabs with a microphone at the bottom: say an AI's name and what to
+ask, and the reply comes back on the menu, spoken. Speech is recognized on the phone and sent as an ordinary prompt.
+An AI's own page has the way back, the transcript and the prompt, whose microphone is plain dictation. The form comes
+from the client policy by device idiom; an iPad keeps the desktop's strip. See [voice.md](voice.md) for the form, the
+voice turn, its tests (`-DNEXUS_IOS_SPEECH_TESTS=ON`, then `ctest -L speech` on a simulator) and how a watch reuses it.
 
 ## Reaching the server
 
@@ -85,10 +95,27 @@ An iOS app starts no processes: the system gives it none. So the iOS build leave
 run time, everything that runs one (`src/build_parts.h`, `NEXUS_PROCESSES`; `cmake/ios.cmake`):
 
 - **nexus-server**, its store and drivers. The server runs on a Mac or Linux machine; the app reaches it.
-- **Terminal tabs.** A terminal tab is a local login shell. There is no Command-T.
 - **Attachments.** A file goes to the server through ssh running `nexus-receive`, a child process. The in-app ssh
   runs only the link's commands, so attaching a file, or pasting text long enough to become one, says that it is not
   available on iOS yet; nothing is lost.
+
+## Terminal tabs
+
+A terminal tab on iOS is a shell that runs on the server (`docs/terminals.md`): nexus-server starts it, keeps its
+screen and keeps it running while the app is away; the tab shows the screen and sends what is typed, through the link
+the app already has. On the iPad, the + after the last tab, or Command-T on a keyboard, opens one; on the iPhone, the
+New terminal row at the end of the list does (the stock client policy's `menu_rows`, while the server can open one).
+The close at the end of the key row, or Command-W, closes the tab and ends its shell, as on the Mac. A terminal another
+window opened, on this device or another, shows in a tab of its own here too, and as a row in the iPhone's list.
+
+Under the screen is a row of the keys the on-screen keyboard lacks: Escape, Tab, Control (held for the next key) and
+the arrows, then close. The phone's keyboard types the rest; a hardware keyboard types everything. iOS hands a
+hardware key's character to the app after the key itself, at times after the next keys: so a key that types a
+character sends it as the key goes down, and the character that follows is dropped, so that `ls` then Return reaches
+the shell as typed
+(`TerminalKeys`, `src/remote_terminals.h`; Prax's own terminal view would need the same on iOS).
+
+What a terminal tab keeps on the device: the screen, in memory, while the tab is open. Nothing in a file or a log.
 
 ## Where it keeps things
 
@@ -117,11 +144,25 @@ tap on the lock screen, so that a refusal is never answered by the same prompt i
 
 It locks again when the app goes to the background, when it goes inactive while unlocked (the app switcher, Control
 Centre, a call), when the device's screen locks, and after the idle timeout. Input that arrives locked is dropped, never
-held for later. While the app is not active its window is covered, so the app switcher's snapshot shows nothing of
-nexus. What each iOS event means to the lock is `src/ios_lock.h`; its behaviour is checked against
-`models/ClientLock.tla` by the traces of `tests/model/ios_lock_walk.cpp`, and `ios_lock_unit` tests it on a simulator.
+held for later; the voice stops listening and speaking, and an AI's reply is not spoken until the unlock. While the app
+is not active its window is covered, so the app switcher's snapshot shows nothing of nexus. What each iOS event means to
+the lock is `src/ios_lock.h`; its behaviour is checked against `models/ClientLock.tla` by the traces of
+`tests/model/ios_lock_walk.cpp`, and `ios_lock_unit` tests it on a simulator.
 
 On the simulator, Features > Face ID > Enrolled, then Matching Face or Non-matching Face, answers the prompt; from a
 shell, `xcrun simctl spawn DEVICE notifyutil -s com.apple.BiometricKit.enrollmentChanged 1` and `notifyutil -p
 com.apple.BiometricKit.enrollmentChanged` enroll, and `notifyutil -p com.apple.BiometricKit_Sim.pearl.match` (or
 `.nomatch`) answers.
+
+## For Prax
+
+What nexus works around on iOS, for Prax to take up (Prax stays pinned; nexus does not patch it):
+
+- Studio's window panel pads its content to the safe area but stays the screen's height, so a window of full height
+  runs past the home indicator; and it does not leave room for the on-screen keyboard (`PrAppFrame.keyboard`). nexus
+  builds its window in a box of its own from `PrAppFrame.safeArea` and `keyboard` (src/keyboard_room.h contentBox,
+  FrameHost::buildAbove).
+- A button has no accessibility label: the back chevron on an AI's page should read "Back" to VoiceOver.
+- Text has no ellipsis: nexus shortens a long title from the last layout's measure (src/view.cpp fitPhoneTitle).
+- The UIKit backend sends touches as pointer events with no scrolling, so the menu's scroll is nexus's own
+  (src/finger_scroll.h).

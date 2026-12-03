@@ -16,6 +16,26 @@ WORK=${NEXUS_DEPLOY_WORK:-$HOME/NexusWorkspaces}
 SRC=${NEXUS_DEPLOY_SRC:-$WORK/nexus-cfe8810}
 DIR=~/.nexus/server
 DRY_RUN=${DRY_RUN:-0}
+# BEGIN restore_claude_node_modules (tests/build/deploy_node_modules_check.cmake runs exactly this block)
+# restore_claude_node_modules <last deployed sha> <log file>, in the checkout's top directory, with the PATH the build
+# below uses for node: runs `npm ci` in drivers/claude when node_modules is missing (the compiler is not there) or the lock
+# changed since that sha, says why in one `deploy:` line, and on a failure names it and returns 1.
+restore_claude_node_modules() {
+  local why=""
+  if [ ! -f drivers/claude/node_modules/typescript/bin/tsc ]; then
+    why="drivers/claude/node_modules is missing"
+  elif ! git diff --quiet "$1" HEAD -- drivers/claude/package-lock.json; then
+    why="drivers/claude/package-lock.json changed since $1"
+  fi
+  [ -n "$why" ] || return 0
+  echo "deploy: $why: running npm ci in drivers/claude"
+  (cd drivers/claude && PATH=~/.nexus/studio-recovery/bin:$PATH && npm ci) > "$2" 2>&1 || {
+    tail -20 "$2"
+    echo "deploy: npm ci in drivers/claude failed ($why); its log is $2"
+    return 1
+  }
+}
+# END restore_claude_node_modules
 cd "$SRC"
 git fetch -q origin
 REF=${1:-origin/main}
@@ -39,9 +59,12 @@ rm -rf "$S/bin/nexus-server.app" "$S/bin/nexus-server" "$S/bin/nexus-signin-open
 cp build-release/nexus-claude-auth "$S/bin/nexus-claude-auth"; chmod 755 "$S/bin/nexus-claude-auth"
 cp build-release/nexus-policy "$S/bin/nexus-policy"; chmod 755 "$S/bin/nexus-policy"
 cmp -s src/server/nexus-claude-auth "$S/bin/nexus-claude-auth" || { echo "deploy: staged nexus-claude-auth is not this commit's"; exit 1; }
-# drivers: the node claude driver is rebuilt from this commit (dist/ replaced; node_modules kept unless the lock changed)
+# drivers: the node claude driver is rebuilt from this commit (dist/ replaced). Its node_modules is kept while it is
+# there and the lock is as the last deploy saw it; otherwise it is restored here with `npm ci`, never by a hand step: nexus's
+# own housekeeping removes a node_modules beside its lock in a managed root once it is quiet (docs/housekeeping.md), and
+# this checkout is one (2026-12-03: gone, and the build died on a raw "Cannot find module"). DRY_RUN=1 restores it too.
 LAST=$(cat "$WORK/nexus-deployed-sha")
-if ! git diff --quiet "$LAST" HEAD -- drivers/claude/package-lock.json; then echo "deploy: drivers/claude/package-lock.json changed since $LAST; refresh node_modules first"; exit 1; fi
+restore_claude_node_modules "$LAST" "$PWD/npm-ci-$SHA.log" || exit 1
 (cd drivers/claude && PATH=~/.nexus/studio-recovery/bin:$PATH && node node_modules/typescript/bin/tsc -p tsconfig.json && cmake -DDRIVER=. -DFROM=../rpc/nexus_rpc -DTO=dist/src -P ../../tools/nexus-deploy-driver-files.cmake) > npm-build-$SHA.log 2>&1 || { tail -20 npm-build-$SHA.log; echo "deploy: claude driver build failed"; exit 1; }
 rsync -a --delete drivers/claude/dist/ "$S/drivers/claude/dist/"
 cp -p drivers/claude/package.json "$S/drivers/claude/package.json"

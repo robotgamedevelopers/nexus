@@ -64,6 +64,7 @@
 #include "server/install.h"
 #include "server/swap_record.h"
 #include "server/test_seams.h"
+#include "server/terminal_host.h"
 #include "store/fs.h"
 #include "store/store.h"
 #include "sync/formats.h"
@@ -393,6 +394,10 @@ struct Link {
     std::string client;     // empty: a session that did not name its client
     std::unique_ptr<link::ServerSession> link;
     std::string signIn;     // the claim token its window claims sign-ins by (sync/signin.h): its state carries their URLs
+    // Made by the server's owner: true only when the `new` that asked for it came over the control socket from a
+    // process of the server's own user (control() checks the peer's credentials and refuses every other request). A
+    // terminal runs a shell as that user, so its actions are taken only from such a link (server/terminal_book.h).
+    bool owner = false;
 };
 
 class Server : private StartSteps, private PassSteps {
@@ -546,6 +551,9 @@ private:
     DurableStore store_;
     std::unique_ptr<Drivers> drivers_;
     std::unique_ptr<sync::Hub> hub_;
+    // The terminals' shells (server/terminal_host.h, docs/terminals.md), from the start to the stop.
+    std::unique_ptr<TerminalHost> terminals_;
+    void publishTerminals() { hub_->setTerminals(true, terminals_->epoch(), terminals_->views()); }
     std::unique_ptr<BusInbox> bus_;
     Millis nextBusRefresh_ = 0;
     std::unique_ptr<ConfigRepo> config_;
@@ -682,6 +690,14 @@ bool Server::restoreAll(std::string* why) {
         std::fprintf(stderr, "nexus-server: this machine has no name (gethostname failed, and the config sets no "
             "machine), so no AI's instance runs here; set `machine <name>` in %s\n", paths_.config.c_str());
     }
+    // Once per server, not once per AI start (docs/security.md, "The push guard"): the launcher is silent about it.
+    {
+        const std::string notice = pushGuardNotice(paths_.home + "/.nexus/server/push-guard", [](const std::string& p) {
+            std::error_code ec;
+            return std::filesystem::exists(p, ec);
+        });
+        if (!notice.empty()) std::fprintf(stderr, "%s\n", notice.c_str());
+    }
     machine_ = machine;
     host_ = host;
     probes_ = std::make_unique<health::Probes>(health::posixProbes());
@@ -762,6 +778,8 @@ bool Server::restoreAll(std::string* why) {
     hub_->goalsLogWith([](const std::string& l) { std::fprintf(stderr, "nexus-server: %s\n", l.c_str()); });
     // The dashboards every window shows a tab for, from this server's config (home.h).
     hub_->setDashboards(settings_.dashboards);
+    terminals_ = std::make_unique<TerminalHost>(newEpoch(), loginShell(environ));
+    publishTerminals();
     makeBus();
     loadUpdates();   // the harnesses' book: when each was last checked, the versions refused (docs/harness-updates.md)
     // The secret dialog (docs/secrets.md): a value goes to its account's file, durable before the asker hears
@@ -1590,7 +1608,7 @@ void Server::control(int fd) {
         const std::uint32_t format = sync::linkFormat(helloOf(client).proto, sync::kStateFormat);
         Link s{nextId_++, client.id,
             std::make_unique<link::ServerSession>(hub_->state(), applied, client.next, format, client.udp),
-            std::string()};
+            std::string(), uid == getuid()};
         const std::string line = link::connectLine(s.link->port(), s.link->key(),
             client.format == 0 && !client.hasHello ? 0 : format,
             client.hasHello ? sync::helloText(sync::kHello) : std::string());
@@ -1696,7 +1714,7 @@ void Server::healthScan(Millis now) {
     } else {
         world.table = parseDriverTable("", paths_.home);
     }
-    world.signedIn = hub_->signedIn();
+    world.signedIn = hub_->usableAccounts();    // unknown counts as signed in: only a refusal in this run is out
     for (const sync::SessionId id : store_.ids()) {
         if (const auto* row = store_.find(id)) world.sessions.emplace_back(row->info.aiName, row->info.account);
     }
@@ -2063,7 +2081,8 @@ bool Server::endDrivers() {
 }
 
 // Each stored login's end (server/login_life.h): a notice in its account's sessions 30, 7 and 1 days ahead, and on the
-// day it is signed out and a new one asked for in the window, saying why.
+// day itself a notice too: the sign-in card comes only when the vendor refuses a turn for it (Hub::refused), never
+// from this check (the owner, 2026-11-30: "Stop false signing in please").
 void Server::checkLogins() {
     const accounts::Registry* registry = hub_->accounts();
     if (registry == nullptr) {
@@ -2082,11 +2101,7 @@ void Server::checkLogins() {
         }
     }
     for (const LoginWatch::Notice& n : loginWatch_.check(logins, static_cast<std::uint64_t>(wallMs()))) {
-        if (n.expired) {
-            hub_->needsSignIn(n.account, n.text);
-        } else {
-            hub_->tellAccount(n.account, n.text);
-        }
+        hub_->tellAccount(n.account, n.text);
     }
 }
 
@@ -2242,7 +2257,7 @@ void Server::serveUpdates(Millis now) {
                 saveUpdates();
                 continue;
             }
-            drivers_->pinPrograms({{program, std::string(real)}});
+            drivers_->pinPrograms({{program, std::string(real)}}, h);
             std::fprintf(stderr, "nexus-server: harness %s: %s at a moment no AI on it works; its drivers start %s "
                 "meanwhile\n", h.c_str(), step->kind == harness::StepKind::Recover ? "going back after a stop in the "
                 "middle of an update" : ("updating from " + b->installed + (step->target.empty() ? std::string() :
@@ -2557,6 +2572,11 @@ PassOrder::Outcome Server::wait(std::string* why) {
     }
     // The drivers' pipes last: serve() below looks at every driver, so their events need no owner.
     pass_.linkFds = pass_.fds.size();
+    // The terminals' pseudoterminals: serve() reads every one without blocking, so they need no owner either.
+    for (const pollfd& p : terminals_->fds())
+        pass_.fds.push_back(p);
+    if (const int termWait = terminals_->waitMs(); termWait >= 0)
+        waitMs = std::min(waitMs, termWait);
     for (const pollfd& p : drivers_->fds())
         pass_.fds.push_back(p);
     if (!drain_.draining()) {
@@ -2672,6 +2692,8 @@ PassOrder::Outcome Server::apply(std::string* why) {
             return PassOrder::Outcome::Failed;
         }
     }
+    // The terminals' shells: their output into their screens, their input that waited, their ends.
+    bool terminalsChanged = terminals_->serve();
     std::string linkWhy;
     for (std::size_t k = 1; k < pass_.linkFds; ++k) {
         if (!(pass_.fds[k].revents & POLLIN))
@@ -2694,6 +2716,22 @@ PassOrder::Outcome Server::apply(std::string* why) {
                 std::fprintf(stderr, "nexus-server: leaky witness build: callback %s\n", a.secret.bytes().c_str());
             }
 #endif
+            // A terminal's action goes to the terminals: counted first, in this pass's batch, so that one a window
+            // sends again after a reconnect is skipped (the Applier), then applied. Its refusal names the terminal
+            // and never holds its input (sync::describe).
+            if (sync::isTerminal(a.kind)) {
+                if (hub_->countAction(a, &refused, s.client)) {
+                    refused = terminals_->apply(a, s.owner);
+                    terminalsChanged = true;
+                }
+                changed = true;
+                if (!refused.empty())
+                    std::fprintf(stderr, "nexus-server: link %llu, %s: %s\n", static_cast<unsigned long long>(s.id),
+                        sync::describe(a).c_str(), refused.c_str());
+                if (hub_->failed())
+                    break;
+                continue;
+            }
             // The claim token a window claims by names its link: that link's state carries the URLs it holds. An
             // opened, a callback or a pasted code counts only from the link that claimed by its token: no other window
             // speaks for a flow (sync::Hub::fromLink; models/SignInPaste.tla CodeOnlyFromHolder).
@@ -2726,6 +2764,10 @@ PassOrder::Outcome Server::apply(std::string* why) {
     // What each AI is told of its friends without asking (Hub::serveFriendNotes; models/FriendPush.tla).
     if (!hub_->failed() && !drain_.draining() && !stopping_ && hub_->serveFriendNotes()) changed = true;
     if (!hub_->failed() && !drain_.draining() && !stopping_ && housePass(nowMs())) changed = true;
+    if (terminalsChanged) {
+        publishTerminals();
+        changed = true;
+    }
     if (hub_->failed()) {
         // What reached the disk is unknown: stop before acknowledging anything more. A restart reopens the store from
         // what is durable, and the windows reconnect.
@@ -2978,6 +3020,9 @@ int Server::run() {
     // Every sign-in is dropped and its process ended.
     hub_->dropSignIns();
     signIns_.reset();
+    // Every terminal's shell ends with the server: a window that links to the next run finds its terminals ended by
+    // the restart (sync/terminal_state.h TerminalFate::Restarted).
+    terminals_.reset();
     // After the control socket closes, so no window sends a prompt to a driver being ended.
     if (!endDrivers() && status == 0) {
         std::fprintf(stderr, "nexus-server: the store failed while the drivers were ended; their turns are cut when "

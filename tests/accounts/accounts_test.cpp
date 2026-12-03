@@ -6,6 +6,7 @@
 //   accounts_test            runs every group
 //   accounts_test <group>    runs one
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <set>
@@ -14,7 +15,9 @@
 
 #include "accounts/product_names.h"
 #include "accounts/registry.h"
+#include "accounts/way_out.h"
 #include "model.h"
+#include "refusal_cases.h"
 #include "sync/hub.h"
 
 namespace {
@@ -501,6 +504,8 @@ void hubActions() {
     CHECK(hub.apply(sync::Action{n++, sync::ActionKind::Create, 1, "ada", "", ""}, &why, "w"));
     CHECK(store.find(3)->info.account == "work");
 
+    // cx's vendor refused it: nothing else usable (an account never refused counts as signed in).
+    hub.reportSignedIn("cx", false);
     // Unlinking moves the AI's sessions on it, each told; with nothing signed in, to none.
     CHECK(hub.apply(act(n++, sync::ActionKind::UnlinkAccount, "ada", "work"), &why, "w"));
     CHECK(store.find(1)->info.account.empty() && store.find(3)->info.account.empty());
@@ -620,6 +625,7 @@ void hubReloadAndRotate() {
     Registry registry = sample();
     registry.accounts[1].email = "subscriber@example.test";
     registry.accounts[1].label = "weekend";
+    for (const accounts::Account& a : registry.accounts) hub.reportSignedIn(a.name, false);   // each refused by its vendor
     std::vector<std::string> report = hub.useAccounts(registry, &keeper);
     CHECK(has(report, "session 1 (ada): account old -> none"));
     CHECK(store.find(1)->info.account.empty());
@@ -696,6 +702,7 @@ void hubAutoSubscriptions() {
     fleet.ais[1].accounts.clear();
     hub.probeSignInWith([](const accounts::Account& a) { return a.name != "auto"; });
     CHECK(hub.useAccounts(fleet, &keeper).empty());
+    hub.reportSignedIn("auto", false);   // its vendor refused it
     std::uint64_t n = 0;
     auto make = [&](sync::SessionId from = 0) {
         return hub.apply(sync::Action{++n, sync::ActionKind::Create, from, "ada", "", ""}, nullptr, "w");
@@ -1273,8 +1280,24 @@ struct Group {
     void (*run)();
 };
 
+// The way out's words, as the shared refusal cases define them (tests/policy/refusal_cases.json, site way-out): the
+// end of every capability refusal the server says (accounts::wayOut, as the hub's secret-ask refusal uses it).
+void wayOutCases() {
+    const test::RefusalCorpus corpus = test::readRefusalCases(NEXUS_REFUSAL_CASES);
+    CHECK(corpus.error.empty());
+    int answered = 0;
+    for (const auto& c : corpus.cases) {
+        CHECK(std::find(corpus.sites.begin(), corpus.sites.end(), c.at("site")) != corpus.sites.end());
+        if (c.at("site") != "way-out") continue;
+        ++answered;
+        CHECK(accounts::wayOut(c.at("how"), c.at("what")) == c.at("line"));
+    }
+    CHECK(answered > 0);
+}
+
 const Group kGroups[] = {
     {"layout", layout},
+    {"way_out", wayOutCases},
     {"refusals", refusals},
     {"versions", versions},
     {"consistency", consistency},

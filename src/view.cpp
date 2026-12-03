@@ -19,6 +19,7 @@
 #include "pr/draw_list.h"
 #include "pr/json.h"
 #include "pr/kit_choice.h"
+#include "pr/kit_box.h"
 #include "pr/kit_button.h"
 #include "pr/kit_icon.h"
 #include "pr/kit_image.h"
@@ -975,6 +976,215 @@ struct Builder {
             label(element(parent, Part::CaptionBubble), text, appearance);
     }
 
+    // The phone's list of AIs (docs/voice.md): one row per tab, in the strip's order and with its titles, centred in
+    // the room above the microphone while the rows fit, and under the finger (FingerScroll) when they do not; a tap on
+    // a row opens its tab. Below, the microphone: a prompt spoken here goes to the AI named (or the first), and who it
+    // went to and the reply show here, with the way into that AI's tab.
+    void phoneMenu(PrLayoutNode window) {
+        PrKitBoxStyle screen{};
+        screen.place.flex = PrKitFlex_Fill;
+        screen.align = PrKitAlign_Stretch;
+        const auto root = prKitBox(kit, window, {.key = prHashString(sv("phone-menu"), 0)}, screen);
+
+        // The range: the content's height less the viewport's, from the last layout.
+        auto height = [&](PrLayoutNode node) {
+            if (node == kPrLayoutNodeNone || !prLayoutNodeIsValid(tree, node)) return 0.f;
+            const PrRect r = prLayoutRectToPx(prLayoutNodeBounds(tree, node, PrLayoutCoordinates_Layout));
+            return std::max(0.f, r.bottom - r.top);
+        };
+        const float viewH = height(view.menuViewport), contentH = height(view.menuContent);
+        if (viewH > 0) view.menuScroll.setRange(contentH - viewH, viewH);
+        view.menuScroll.frame(view.time);
+
+        PrKitBoxStyle viewport{};
+        viewport.overflow = PrKitOverflow_Clip;
+        viewport.place.flex = PrKitFlex_Fill;
+        viewport.align = PrKitAlign_Stretch;
+        const auto clip = prKitBox(kit, root, {.key = prHashString(sv("phone-menu-viewport"), 0)}, viewport);
+        view.menuViewport = clip;
+        PrKitBoxStyle column{};
+        column.justify = PrKitJustify_Center;
+        column.align = PrKitAlign_Center;
+        column.gap = 0.25f * kLinePitch * k();
+        column.padding = {0.5f * kLinePitch * k(), kLinePitch * k(), 0.5f * kLinePitch * k(), kLinePitch * k()};
+        column.place.minHeight = prKitPercent(100);
+        column.place.flex = PrKitFlex_Fixed;
+        column.place.margin.top = -float(view.menuScroll.offset());
+        const auto list = prKitBox(kit, clip, {.key = prHashString(sv("phone-menu-list"), 0)}, column);
+        view.menuContent = list;
+        if (model.tab_count() == 0) {
+            caption(list, "No AIs yet: the server sends them once it is reached.",
+                textStyle(PrKitTextRole_Body, kStatusTone, PrKitTextAlign_Center));
+        }
+        const auto& titles = view.windowApp.surface.tabTitles;
+        std::vector<std::size_t> rows;
+        if (const auto& order = view.windowApp.surface.menuTabs) {
+            for (const auto i : *order)
+                if (i < model.tab_count()) rows.push_back(i);
+        } else {
+            for (std::size_t i = 0; i < model.tab_count(); ++i) rows.push_back(i);
+        }
+        for (const auto i : rows) {
+            const auto& tab = model.tab(i);
+            const std::string title = i < titles.size() ? titles[i] : std::string(label(tab));
+            const auto row = prKitButton(kit, list, {.key = prHashString(sv("menu/" + std::to_string(tab.id)), 0)},
+                                         {.variant = PrKitButtonVariant_Ghost, .size = PrKitControlSize_Lg});
+            PrKitPlace place{};
+            place.height = prKitPx(1.9f * kLinePitch * k());
+            place.flex = PrKitFlex_Fixed;
+            prKitPlace(kit, row, place);
+            label(row, title, textStyle(PrKitTextRole_Title, kChatTone));
+            if (!asking && prKitActivated(kit, row) && !view.menuScroll.dragging()) {
+                model.select_tab(i);
+                view.phoneMenu = false;
+            }
+        }
+        // The policy's own rows after the tabs (menu_rows): each runs its window command as its shortcut would.
+        for (const auto& extra : view.windowApp.surface.menuRows) {
+            const auto row = prKitButton(kit, list, {.key = prHashString(sv("menu-row/" + extra.title), 0)},
+                                         {.variant = PrKitButtonVariant_Ghost, .size = PrKitControlSize_Lg});
+            PrKitPlace place{};
+            place.height = prKitPx(1.9f * kLinePitch * k());
+            place.flex = PrKitFlex_Fixed;
+            prKitPlace(kit, row, place);
+            label(row, extra.title, textStyle(PrKitTextRole_Title, kChatTone));
+            if (!asking && prKitActivated(kit, row) && !view.menuScroll.dragging()) {
+                view.phoneMenu = false;
+                shortcut(extra.command);
+            }
+        }
+        if (view.voice && view.windowApp.surface.voiceMic) menuTalk(root);
+    }
+
+    // The list's microphone, at the bottom in reach of the thumb: what is heard as it forms, who the prompt went to and
+    // the reply, the way into that AI's tab, and the button.
+    void menuTalk(PrLayoutNode root) {
+        const auto& voice = *view.voice;
+        PrKitBoxStyle area{};
+        area.align = PrKitAlign_Center;
+        area.gap = 0.25f * kLinePitch * k();
+        area.padding = {0.25f * kLinePitch * k(), kLinePitch * k(), 1.25f * kLinePitch * k(), kLinePitch * k()};
+        area.place.flex = PrKitFlex_Fixed;
+        const auto bottom = prKitBox(kit, root, {.key = prHashString(sv("phone-menu-talk"), 0)}, area);
+        auto body = textStyle(PrKitTextRole_Body, kChatTone, PrKitTextAlign_Center);
+        body.wrap = PrKitWrap_Wrap;
+        const auto small = textStyle(PrKitTextRole_BodySmall, kStatusTone, PrKitTextAlign_Center);
+        if (voice.listening) {
+            if (!voice.heard.empty()) caption(bottom, voice.heard, body);
+        } else if (!voice.to.empty()) {
+            caption(bottom, voice.line, small);
+            if (!voice.replyText.empty()) {
+                // The reply's end, as much as fits a few lines: the whole of it is in the AI's tab.
+                std::string tail = voice.replyText;
+                constexpr std::size_t kTail = 280;
+                if (tail.size() > kTail) {
+                    std::size_t cut = tail.size() - kTail;
+                    while (cut < tail.size() && (static_cast<unsigned char>(tail[cut]) & 0xC0) == 0x80) ++cut;
+                    tail = "\u2026" + tail.substr(cut);
+                }
+                caption(bottom, tail, body);
+            }
+            const auto open = prKitButton(kit, bottom, {.key = prHashString(sv("phone-menu-open"), 0),
+                                                        .text = sv("Open " + voice.toTitle),
+                                                        .icon = PrStudioIconKind_ChevronRight},
+                                          {.variant = PrKitButtonVariant_Ghost, .size = PrKitControlSize_Sm});
+            if (!asking && prKitActivated(kit, open) && voice.openTo) voice.openTo();
+        } else if (!voice.line.empty()) {
+            caption(bottom, voice.line, small);
+        }
+        const char* say = voice.asking ? "Allow\u2026" : voice.listening ? "Done" : voice.speaking ? "Talk over" : "Talk";
+        const auto mic = prKitButton(kit, bottom, {.key = prHashString(sv("phone-menu-mic"), 0), .text = sv(say),
+                                                   .icon = PrStudioIconKind(voice.listening ? PrStudioIconKind_Stop : PrStudioIconKind_Audio),
+                                                   .selected = voice.listening},
+                                     {.variant = PrKitButtonVariant_Primary, .size = PrKitControlSize_Lg});
+        if (!asking && prKitActivated(kit, mic) && voice.press) voice.press();
+    }
+
+    // The way back from a tab to the phone's menu: a back chevron alone (no words), laid over the bar, and the AI's
+    // title centred on the window's width whatever the chevron's, kept clear of it by the same room on both sides, and
+    // shortened at its end with an ellipsis when it does not fit that room.
+    void phoneBack(PrLayoutNode window) {
+        const float edge = 0.5f * kLinePitch * k();
+        const float clear = edge + 2.2f * kLinePitch * k();  // the chevron's room, kept on both sides of the title
+        PrKitBoxStyle bar{};
+        bar.align = PrKitAlign_Stretch;
+        const auto stack = prKitStack(kit, window, {.key = prHashString(sv("phone-back"), 0)}, bar);
+        PrKitBoxStyle room{};
+        room.direction = PrKitDirection_Row;
+        room.justify = PrKitJustify_Center;
+        room.align = PrKitAlign_Center;
+        room.padding = {0.25f * kLinePitch * k(), clear, 0, clear};
+        room.place.minHeight = prKitPx(2.2f * kLinePitch * k());
+        room.overflow = PrKitOverflow_Clip;
+        const auto titleRoom = prKitBox(kit, stack, {.key = prHashString(sv("phone-title-room"), 0)}, room);
+        view.phoneTitleRoom = titleRoom;
+        const PrLayoutNode lastTitle = view.phoneTitle;  // the last layout's, which fitPhoneTitle measures
+        view.phoneTitle = kPrLayoutNodeNone;
+        if (model.tab_count()) {
+            const auto& tab = model.tab(model.active());
+            const auto& titles = view.windowApp.surface.tabTitles;
+            const std::string title = model.active() < titles.size() ? titles[model.active()] : std::string(label(tab));
+            fitPhoneTitle(title, lastTitle);
+            auto style = textStyle(PrKitTextRole_Heading, kChatTone, PrKitTextAlign_Center);
+            style.wrap = PrKitWrap_Nowrap;
+            view.phoneTitle = label(titleRoom, view.phoneTitleShown, style);
+            PrKitPlace whole{};
+            whole.flex = PrKitFlex_Fixed;  // never squeezed: a title wider than its room is shortened, above
+            prKitPlace(kit, view.phoneTitle, whole);
+        }
+        PrKitBoxStyle over{};
+        over.direction = PrKitDirection_Row;
+        over.align = PrKitAlign_Center;
+        over.padding = {0.25f * kLinePitch * k(), 0, 0, edge};
+        const auto layer = prKitLayer(kit, stack, {.key = prHashString(sv("phone-back-layer"), 0)}, over);
+        // Icon only: Prax has no accessibility label to give it ("Back"; docs/ios.md, For Prax).
+        const auto back = prKitButton(kit, layer, {.key = prHashString(sv("phone-back-button"), 0),
+                                                   .icon = PrStudioIconKind_ChevronLeft},
+                                      {.variant = PrKitButtonVariant_Ghost, .size = PrKitControlSize_Lg});
+        view.phoneBackButton = back;
+        if (!asking && prKitActivated(kit, back)) view.phoneMenu = true;
+    }
+
+    // The title as shown: the whole title while it fits the room the last layout gave it; else as many of its
+    // characters as fit, then an ellipsis, measured from the last layout (the next one checks it again).
+    void fitPhoneTitle(const std::string& title, PrLayoutNode shownNode) {
+        // Narrow strings are UTF-8 (MSVC needs /utf-8, CMakeLists.txt): the ellipsis is three bytes, not 0x85.
+        static_assert(std::string_view("\u2026") == std::string_view("\xe2\x80\xa6"), "narrow strings are UTF-8");
+        view.phoneTitleFitting = false;
+        if (title != view.phoneTitleFull) {
+            view.phoneTitleFull = title;
+            view.phoneTitleShown = title;
+            return;
+        }
+        auto width = [&](PrLayoutNode node) {
+            if (node == kPrLayoutNodeNone || !prLayoutNodeIsValid(tree, node)) return 0.f;
+            const PrRect r = prLayoutRectToPx(prLayoutNodeBounds(tree, node, PrLayoutCoordinates_Layout));
+            return std::max(0.f, r.right - r.left);
+        };
+        const float shown = width(shownNode);
+        float room = width(view.phoneTitleRoom);
+        if (room <= 0 || shown <= 0) return;
+        room -= 2 * (0.5f * kLinePitch * k() + 2.2f * kLinePitch * k());
+        if (shown <= room + 0.5f || view.phoneTitleShown.size() <= 1) return;
+        // Characters (UTF-8 lead bytes) in what is shown, less the ellipsis: keep the share that fits, then one fewer.
+        const std::string& now = view.phoneTitleShown;
+        const bool ellipsis = now.size() >= 3 && now.compare(now.size() - 3, 3, "\u2026") == 0;
+        const std::string body = ellipsis ? now.substr(0, now.size() - 3) : now;
+        std::size_t chars = 0;
+        for (unsigned char c : body) chars += (c & 0xC0) != 0x80;
+        std::size_t keep = std::size_t(float(chars) * room / shown);
+        keep = keep > 1 ? keep - 1 : 1;
+        std::size_t at = 0, seen = 0;
+        while (at < body.size()) {
+            if ((static_cast<unsigned char>(body[at]) & 0xC0) != 0x80 && seen++ == keep) break;
+            ++at;
+        }
+        std::string cut = body.substr(0, at);
+        while (!cut.empty() && cut.back() == ' ') cut.pop_back();
+        view.phoneTitleShown = cut + "\u2026";
+        view.phoneTitleFitting = view.phoneTitleShown != now;
+    }
+
     void limitPanel(PrLayoutNode parent) {
         const auto& app = view.windowApp;
         if (!app.limitOffer.request) return;
@@ -1488,6 +1698,24 @@ struct Builder {
         }
     }
 
+    // The phone prompt's microphone (docs/voice.md), inside the prompt's rounded box at its right end: plain
+    // dictation into the prompt, as the words form; the person edits and sends. Stop while it listens.
+    void promptMic(PrLayoutNode box) {
+        view.promptMic = kPrLayoutNodeNone;
+        if (!view.voice || !view.windowApp.surface.voiceMic || view.phoneMenu || pickerInput) return;
+        const auto& voice = *view.voice;
+        const auto mic = prKitButton(kit, box, {.key = prHashString(sv("prompt-mic"), 0),
+                                                .icon = PrStudioIconKind(voice.listening ? PrStudioIconKind_Stop : PrStudioIconKind_Audio),
+                                                .selected = voice.listening || voice.asking},
+                                     {.variant = PrKitButtonVariant_Ghost, .size = PrKitControlSize_Md});
+        PrKitPlace place{};
+        place.flex = PrKitFlex_Fixed;
+        place.margin.bottom = std::max(0.f, (oneLineArea(k(), look.ui.line_pitch) - 1.3f * kU * k()) / 2);
+        prKitPlace(kit, mic, place);
+        view.promptMic = mic;
+        if (!asking && prKitActivated(kit, mic) && voice.press) voice.press();
+    }
+
     // Takes the kit text area's own frame off: the kit draws a text area with a square frame (3 px corners), a border in
     // the accent while focused and a focus ring, and offers no option to round it, quiet it or leave it out (the bare
     // style is not honoured by text areas), so the prompt's rounded box draws the frame and the area's decoration is
@@ -1849,7 +2077,10 @@ struct Builder {
             const auto band = element(window, Part::StripRow);
             prKitPlace(kit, band, {.height = prKitPx(notch.bottom), .flex = PrKitFlex_Fixed});
         }
-        const PrLayoutNode row = many || clock || obstructed ? element(window, Part::StripRow) : window;
+        // The + after the last tab, where a window has no Command-T to hand (the iPad's, newTerminalButton): a new
+        // terminal, while one can be opened. It shares a row with the strips.
+        const bool plus = view.newTerminalButton && view.terminals != nullptr && view.terminals->available();
+        const PrLayoutNode row = many || clock || obstructed || plus ? element(window, Part::StripRow) : window;
         if (lanes)
             prKitPlace(kit, row, {.height = prKitPx(std::max(height, notch.bottom)), .flex = PrKitFlex_Fixed});
         PrLayoutNode tabsParent = row;
@@ -1880,8 +2111,14 @@ struct Builder {
             if (!tabs) tabs.reset(prKitTabsCreate());
             if (many && extensions) caption(tabsParent, group, textStyle(PrKitTextRole_BodySmall, kStatusTone));
             strip(tabsParent, tabs.get(), first, end, group, exchanges,
-                  static_cast<PrKitFlex>(!obstructed && (many || clock) && end == model.tab_count() ? PrKitFlex_Fill : PrKitFlex_Fixed));
+                  static_cast<PrKitFlex>(!obstructed && !plus && (many || clock) && end == model.tab_count() ? PrKitFlex_Fill : PrKitFlex_Fixed));
             first = end;
+        }
+        if (plus) {
+            const PrLayoutNode button = prKitButton(kit, tabsParent, {.key = prHashString(sv("new-terminal"), 0),
+                .text = sv("+")}, {.variant = PrKitButtonVariant_Ghost, .size = PrKitControlSize_Lg});
+            prKitPlace(kit, button, {.flex = PrKitFlex_Fixed, .align = PrKitAlign_Center});
+            if (prKitActivated(kit, button)) openTerminal();
         }
         if (drop.id) {
             for (std::size_t i = 0; i < model.tab_count(); ++i) {
@@ -2086,6 +2323,9 @@ struct Builder {
             return;
         }
         view.terminals->show(tab.id, window);
+        if (view.terminals->takeCloseAsked(tab.id))
+            shortcut(Shortcut{.key = PrAppKey(0), .modifiers = 0, .command = WindowCommand::CloseTerminal,
+                              .argument = 0});
     }
 
     // The sprint tab: its page fills the window's width and the height below the strip, with no prompt; or, while there
@@ -2950,7 +3190,7 @@ struct Builder {
         // changes a long text makes every fraction of a pixel are not walked one by one: at most about a hundred
         // breakings of the text, once per text (balancedWidths). Runs of up to four lines are tried and costed as
         // before.
-        float best = innerCap, bestCost = std::numeric_limits<float>::max();
+        float best = innerCap, bestTried = innerCap, bestCost = std::numeric_limits<float>::max();
         float width = innerCap;
         const float narrowest = std::max(longest - 0.5f, innerCap / 2);
         const bool longRuns = most > 4;
@@ -2973,11 +3213,13 @@ struct Builder {
                 first = i + 1;
                 ++r;
             }
-            if (cost < bestCost) { bestCost = cost; best = widest; }
+            if (cost < bestCost) { bestCost = cost; best = widest; bestTried = width; }
             width = std::min(std::min(width, widest) - 0.5f, width - stride);
         }
-        // A pixel to spare, so the line the measure fitted fits the layout too (goalFitted).
-        const float inner = std::min(innerCap, std::ceil(best) + 1.f);
+        // A pixel to spare, so the line the measure fitted fits the layout too (goalFitted), but never past the width the
+        // chosen wrap was broken at: a wrap whose widest line is within that pixel of the next one changes there, and the
+        // bubble drew a wrap that was never costed (a long run ending on a short line, seen with DejaVu Sans on Linux).
+        const float inner = std::min({innerCap, bestTried, std::ceil(best) + 1.f});
         if (inner >= innerCap - 0.5f) return 0;
         return inner + 2 * pad;
     }
@@ -3505,10 +3747,10 @@ struct Builder {
                     const auto text = prKitText(kit, cell, {}, body);
                     // No height, its overflow hidden and unseen: it sizes the column alone.
                     auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, text));
-                    auto box = prLayoutBoxStyleRecord(tree, record.groups[PrLayoutGroup_Box]);
-                    box.height = px(0);
-                    box.overflowX = box.overflowY = PrLayoutOverflow_Hidden;
-                    record.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(tree, &box);
+                    auto clipBox = prLayoutBoxStyleRecord(tree, record.groups[PrLayoutGroup_Box]);
+                    clipBox.height = px(0);
+                    clipBox.overflowX = clipBox.overflowY = PrLayoutOverflow_Hidden;
+                    record.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(tree, &clipBox);
                     prLayoutTreeFrameSetStyle(tree, text, prLayoutStyleIntern(tree, &record));
                     unseen(text);
                     if (wholeWords[c]) breakOnlyLongWords(text);
@@ -4081,7 +4323,9 @@ struct Builder {
             for (const auto& paragraph : parseChatMarkdown(source, true)) {
                 for (const auto& run : paragraph.runs) {
                     if (run.text.empty()) continue;
-                    auto runStyle = textStyle(run.inlineCode ? PrKitTextRole_Mono : PrKitTextRole_Body, tone);
+                    // Cast: the roles are an unnamed enum, which MSVC warns of narrowing to PrKitTextRole (C4244).
+                    const auto runRole = static_cast<PrKitTextRole>(run.inlineCode ? PrKitTextRole_Mono : PrKitTextRole_Body);
+                    auto runStyle = textStyle(runRole, tone);
                     runStyle.wrap = PrKitWrap_Wrap;
                     const auto span = prKitText(kit, text, {}, runStyle);
                     ink(span, run.href.empty() ? style.noticeInk : style.linkInk.value_or(look.tabs.selectedFill), true);
@@ -4688,8 +4932,8 @@ struct Builder {
                     if (e.kind == EntryKind::AI && reply.tab == tab.id && reply.generation == tab.transcriptGeneration &&
                             !reply.ranges.empty()) {
                         if (!joined && items.first[i] == reply.entry) trail = &reply;
-                        for (const auto& [entry, at] : starts) {
-                            if (entry != reply.entry) continue;
+                        for (const auto& [startEntry, at] : starts) {
+                            if (startEntry != reply.entry) continue;
                             shifted = reply;
                             for (auto& range : shifted.ranges) { range.start += at; range.end += at; }
                             trail = &shifted;
@@ -5696,7 +5940,28 @@ struct Builder {
         PrLayoutRect bounds{};
         if (!prLayoutNodeTextCaret(tree, caret.position.node, caret.position.offset, caret.affinity,
                 PrLayoutCoordinates_Viewport, &bounds)) return;
-        const auto at = prLayoutRectToPx(bounds);
+        auto at = prLayoutRectToPx(bounds);
+        // At the end of a span's hidden closing marker the caret's leaf has no height (hiddenLook: no line height of its
+        // own), so its rect sits on the line's baseline and the caret would stand lower than on any other text: the
+        // caret takes the line's top and bottom from the last leaf before it that has a height, where that leaf ends.
+        if (at.bottom - at.top < 1) {
+            PrLayoutNode before = kPrLayoutNodeNone;
+            bool reached = false;
+            textNodes(tree, edit, [&](PrLayoutNode leaf) {
+                reached |= leaf == caret.position.node;
+                if (reached) return;
+                PrLayoutRect end{};
+                if (prLayoutNodeTextCaret(tree, leaf, uint32_t(prLayoutNodeText(tree, leaf).size), PrLayoutTextAffinity_Downstream,
+                        PrLayoutCoordinates_Viewport, &end) && prLayoutRectToPx(end).bottom - prLayoutRectToPx(end).top >= 1)
+                    before = leaf;
+            });
+            PrLayoutRect end{};
+            if (before != kPrLayoutNodeNone && prLayoutNodeTextCaret(tree, before, uint32_t(prLayoutNodeText(tree, before).size),
+                    PrLayoutTextAffinity_Downstream, PrLayoutCoordinates_Viewport, &end)) {
+                at.top = prLayoutRectToPx(end).top;
+                at.bottom = prLayoutRectToPx(end).bottom;
+            }
+        }
         const auto field = prLayoutRectToPx(prLayoutNodeBounds(tree, edit, PrLayoutCoordinates_Viewport));
         const auto origin = prLayoutRectToPx(prLayoutNodeBounds(tree, parent, PrLayoutCoordinates_Viewport));
         prLayoutTreeFrameSetCarets(tree, nullptr, 0);
@@ -6256,6 +6521,12 @@ struct Builder {
         // for an icon inside one (frameless). Enter sends and Command-Enter queues, captured on the box, so the area
         // never sees them; every other Enter (Shift-Enter among them) goes to the area, which breaks the line (pr/ui.h).
         attachmentStrip(footer, model.tab(active).id);
+        // The prompt's dictation says only what went wrong (a refused microphone, a recognizer that stopped), above it.
+        if (view.voice && view.voice->trouble && !view.phoneMenu && view.windowApp.surface.voiceMic) {
+            auto why = textStyle(PrKitTextRole_BodySmall, kNoticeTone, PrKitTextAlign_Center);
+            why.wrap = PrKitWrap_Wrap;
+            caption(footer, view.voice->line, why);
+        }
         PrLayoutNode box = element(footer, Part::Prompt, 0, prHashString(sv("prompt-box"), 0));
         view.promptBox = box;
         // The remove key with the caret at the prompt's start and nothing selected removes the last attachment; it is
@@ -6342,6 +6613,7 @@ struct Builder {
         fill.flex = PrKitFlex_Fill;
         prKitPlace(kit, edit, fill);
         frameless(edit);
+        promptMic(box);
         quoteAreaHeight(edit);
         // The area's value (its first child) is read off the last layout, so a round that builds the area for the
         // first time (a switch from the Dashboard, which has no prompt, or a tab chosen before the frame) finds none.
@@ -6408,6 +6680,12 @@ struct Builder {
                     if (styleHere == kPromptCode) inlineCodeLook(box);
                     else if (styleHere == kPromptHidden) hiddenLook(box);
                     else promptFace(box, styleHere);
+                    // A style's box has an ink of its own (its tone), which stands over the value's: the prompt's text
+                    // peak (prompt_style.text_peak, the whole draft's HDR brightness) is put on each box, or the draft
+                    // drew in plain SDR white, dimmer than before it held a span. A quote keeps the muted ink
+                    // (promptMarkdown) and a hidden marker none.
+                    if (styleHere != kPromptQuote && styleHere != kPromptHidden)
+                        ink(box, look.prompt.ink, false, std::clamp(prUiDisplay(ui).headroom, 1.f, look.prompt.textPeak));
                     if (quoteText) quoteLinePitch(box);
                     offset += size;
                 });
@@ -6447,7 +6725,8 @@ struct Builder {
         // The focus is the secret dialog's while it shows (secretDialog), and the account dialog's while it shows
         // (accountDialog): Prax's modal takes focus into its content, and its Escape closes it.
         if (!pickerInput && asking == nullptr && view.accounts.dialog == AccountMenuView::Dialog::None &&
-                prUiFocus(ui) != edit && !view.promptDismissed && !view.find.open)
+                view.windowApp.surface.focusPrompt && prUiFocus(ui) != edit && !view.promptDismissed &&
+                !view.find.open)
             prUiSetFocus(ui, edit);
         PrStringView changed{};
         const bool coming = view.cutComing;
@@ -7076,6 +7355,8 @@ struct Builder {
         field.key = prHashString(sv("server-field"), 0);
         const std::string_view typed = choice->typed();
         field.text = sv(typed);
+        // What an address looks like, in the empty field (the owner 2026-12-02: "I have no idea what to put in.").
+        field.placeholder = sv(look.words.server_placeholder);
         field.inputKind = PrAppTextInputKind_Email;   // a keyboard with @, and no capitals put in
         const PrLayoutNode edit = prKitTextField(kit, body, field, PrKitFieldStyle{});
         view.textFields.push_back(edit);
@@ -7105,7 +7386,8 @@ struct Builder {
             prJsonWriterKey(w, sv(key)); prJsonWriterNumber(w, value);
         }
         prJsonWriterEndObject(w);
-        if (view.calendar.valid) {
+        // No clock where the system shows one (DeviceFacts::systemShowsClock): the policy draws none (clock_text "").
+        if (view.calendar.valid && !view.device.systemShowsClock) {
             prJsonWriterKey(w, sv("clock"));
             prJsonWriterBeginObject(w);
             const auto number = [&](const char* key, int value) {
@@ -7129,6 +7411,21 @@ struct Builder {
             prJsonWriterEndObject(w);
         }
         prJsonWriterEndArray(w);
+        // A new terminal can be opened now (Terminals::available): the phone's list offers its New terminal row.
+        prJsonWriterKey(w, sv("terminals"));
+        prJsonWriterBool(w, view.terminals != nullptr && view.terminals->available());
+        field("idiom", view.idiom);
+        prJsonWriterKey(w, sv("menu"));
+        prJsonWriterBool(w, view.phoneMenu);
+        if (view.voice) {
+            prJsonWriterKey(w, sv("voice"));
+            prJsonWriterBeginObject(w);
+            prJsonWriterKey(w, sv("listening"));
+            prJsonWriterBool(w, view.voice->listening);
+            prJsonWriterKey(w, sv("speaking"));
+            prJsonWriterBool(w, view.voice->speaking);
+            prJsonWriterEndObject(w);
+        }
         prJsonWriterKey(w, sv("dismissed"));
         prJsonWriterBool(w, view.dismissedSignIn.has_value());
         prJsonWriterKey(w, sv("goal_active"));
@@ -7250,6 +7547,16 @@ struct Builder {
         const auto selected = view.selection.aiText([&](size_t entry) { return selectedReplyParts(view, entry); });
         view.selection.clear();
         quoteIntoPrompt(view, ui, selected, true);
+    }
+
+    // A new terminal tab, at the end of the terminals, with its shell (Command-T, the strip's + on iOS, the phone's New
+    // terminal row); a shell that cannot start takes its tab away again, having said why.
+    void openTerminal() {
+        if (!view.terminals) return;
+        const auto id = model.add_terminal();
+        HitchScope scope(view.hitch, Phase::TerminalTab, std::uint32_t(id));
+        if (!view.terminals->open(id))
+            model.close_tab(model.active());
     }
 
     void shortcut(const Shortcut& key) {
@@ -7417,12 +7724,7 @@ struct Builder {
                     int(std::floor((look.ui.zoom_max - 1) / look.ui.zoom_step)));
                 break;
             case WindowCommand::OpenTerminal:
-                if (view.terminals) {
-                    const auto id = model.add_terminal();
-                    HitchScope scope(view.hitch, Phase::TerminalTab, std::uint32_t(id));
-                    if (!view.terminals->open(id))
-                        model.close_tab(model.active());
-                }
+                openTerminal();
                 break;
             case WindowCommand::OpenTab: {
                 auto found = view.windowApp.types.find(key.type);
@@ -8228,6 +8530,8 @@ struct Builder {
                             view.serverChoice->change();
                     }
                     break;
+                case Panel::Menu: phoneMenu(window); break;
+                case Panel::Back: phoneBack(window); break;
             }
         }
         if (!view.extensionProblem.empty() && model.tab_count() && model.tab(model.active()).kind == TabKind::Extension)
@@ -8501,7 +8805,10 @@ bool windowWantsFrame(const View& view) {
            view.look->words != view.windowApp.surface.words || view.look->fonts != view.windowApp.surface.fonts ||
            view.look->prompt != askedPromptOf(view) || view.look->tabs != view.windowApp.surface.tabs || view.look->transcriptStyle != askedTranscriptOf(view) ||
            view.look->messageCard != view.windowApp.messageCard || view.look->textSteps != view.askedTextSteps ||
-           (view.look->overlay && view.look->overlayOpacity != view.windowApp.overlayOpacity) || view.breathing || view.energyAnimating || view.cutComing;
+           (view.look->overlay && view.look->overlayOpacity != view.windowApp.overlayOpacity) || view.breathing || view.energyAnimating || view.cutComing ||
+           (view.phoneMenu && (view.menuScroll.moving() || view.menuScroll.dragging())) || view.phoneTitleFitting ||
+           // The speech's words and its end arrive from another thread, read each frame: frames go on while it is under way.
+           (view.voice && (view.voice->listening || view.voice->asking || view.voice->speaking));
 }
 
 // Forward margin drags through the native editor so its UTF-8 selection, clipboard and editing agree.
@@ -8609,6 +8916,11 @@ bool routePromptPointer(View& view, PrUi* ui, const PrAppEvent& event) {
         if (selected.anchor != selected.caret && !(event.modifiers & PrAppModifierFlag_Shift))
             prUiTextEditSetSelection(ui, edit, {selected.caret, selected.caret});
         if (p.x < panel.left || p.x >= panel.right || p.y < panel.top || p.y >= panel.bottom) return false;
+        // The phone prompt's microphone is a button in the box: its press is its own, not the text's margin.
+        if (view.promptMic != kPrLayoutNodeNone && prLayoutNodeIsValid(tree, view.promptMic)) {
+            const auto mic = prLayoutRectToPx(prLayoutNodeBounds(tree, view.promptMic, coords));
+            if (p.x >= mic.left && p.x < mic.right && p.y >= mic.top && p.y < mic.bottom) return false;
+        }
         view.promptPointerDown = true;
     }
     const auto field = prLayoutRectToPx(prLayoutNodeBounds(tree, edit, coords));

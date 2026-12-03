@@ -348,7 +348,10 @@ public:
     // the real file it names (a word of the driver's command equal to a key is replaced by its value), so that no turn
     // starts on the version being tried (models/HarnessUpdate.tla TurnsOnGood). Empty: none. A driver already running
     // keeps what it was started with; every session's next start is told at once.
-    void pinPrograms(std::map<std::string, std::string> pins);
+    // `harness` names the harness being updated: for claude, a start whose command names no --claude (a drivers file
+    // written before setup named the person's own claude) is given `--claude <the real file>`, as setup now writes it,
+    // so that such a line is held to the version before like any other (harness_update.h pinHolds); empty: none given.
+    void pinPrograms(std::map<std::string, std::string> pins, std::string harness = {});
     // Whether no AI on `harness` works: no turn open, no driver starting, no child agent or background work its
     // driver reports, on any session whose driver runs that harness (Supervisor::holdsWork), and no send between its
     // step and its commit. False with which session, otherwise (models/HarnessUpdate.tla NeverCut).
@@ -521,6 +524,7 @@ private:
     // Native sends to AIs outside Nexus, sent on the message bus; each answer goes back to its driver if it lives.
     BusRelay relay_;
     std::map<std::string, std::string> pins_;   // pinPrograms: a harness's program, and the real file starts run
+    std::string pinHarness_;                    // pinPrograms: the harness those pins are for
 };
 
 // A session number as the control socket's requests write it: decimal digits alone, at most 20, that fit in 64 bits.

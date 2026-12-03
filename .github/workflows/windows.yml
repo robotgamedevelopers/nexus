@@ -1,0 +1,59 @@
+# Windows: nexus.exe, the native window, and its tier_pr unit tests. In a workflow of its own, beside ci.yml, with
+# ci.yml's rules: the fleet's own runners only, each job in 2 minutes, warnings are errors, and the runner's own build
+# directory, so only what changed is rebuilt.
+#
+# BY HAND ONLY (`gh workflow run windows.yml --ref <branch>`): never per pull request or on a push to main. Parked with
+# the platforms (Glenn, 2026-11-30: "Please punt on all platforms for the moment."), and on 2026-12-03 its warm run on
+# captain still did not fit: the build passed its 2 minutes compiling Prax's Slang shaders, which MSBuild runs again on
+# every build (docs/roadmap.sexp "windows-per-pr"). It was a job of ci.yml that ran only on workflow_dispatch, so every
+# pull request showed it skipped, and a skipped job is a failure. To bring it back per pull request, add the push
+# (branches: [main]) and pull_request triggers above workflow_dispatch, once the job passes inside its 2 minutes on a
+# warm runner (docs/ci-tiers.md "Parked platforms").
+
+name: windows
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  # 64-bit Windows (x64 only; there is no 32-bit build), with MSVC at /W4 and warnings as errors (CMakeLists.txt sets
+  # the flags): the native window and its unit tests, on captain's Windows side. On Windows only the overlay window is
+  # native; nexus-server, its store, the driver protocol and supervisor, the link over mosh and every test of them build
+  # and run as the Linux build inside WSL2 (the nightly's wsl2-functional and wsl2-link) and on Linux (the linux job),
+  # so a native Windows build leaves them out (CMakeLists.txt NEXUS_SERVER_PARTS, NEXUS_LINK), and the model checks'
+  # walks with them, which TLC runs on Linux and macOS. What is built here: nexus.exe over Prax's Win32 backend of
+  # lib/app, its window logic, its link to nexus-link-relay inside WSL2 (src/relay/relay_port.h), the libraries it
+  # links, and the unit tests among them that run per pull request (tier_pr_build); the two tests the nightly's
+  # wsl2-terminal and wsl2-link run across the WSL2 boundary are built by its windows-wsl2-test. The runner's own
+  # build directory, on D: (.github/actions/windows-build).
+  windows:
+    runs-on: [self-hosted, nexus-pr, Windows, X64]
+    timeout-minutes: 2
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Build directory, configure and build
+        uses: ./.github/actions/windows-build
+        with:
+          # What the tier_pr tests run, and the window itself (no tier_pr test runs nexus.exe).
+          target: tier_pr_build nexus
+          # Whole-program optimisation is for shipping (CMakeLists.txt NEXUS_LTO); off for a pull request.
+          lto: "OFF"
+      # The fast unit tests (tests/tiers.txt); the slower ones run in the nightly's windows-nightly.
+      - name: The tier_pr tests
+        run: |
+          & ./.github/ctest.ps1 --test-dir "$env:NEXUS_BUILD" -C Release -L '^tier_pr$' -j $env:TEST_JOBS --output-on-failure
+          if ($LASTEXITCODE -ne 0) { throw "ctest exited $LASTEXITCODE" }
+      - name: The window was built
+        run: if (-not (Test-Path "$env:NEXUS_BUILD\Release\nexus.exe")) { throw "no nexus.exe in $env:NEXUS_BUILD\Release" }

@@ -341,6 +341,20 @@ std::map<std::string, Composer> loadComposers(const ComposerStore& store, const 
 // Applies a change to the file. Returns false, with one line in `error` naming the file and the cause.
 bool saveComposerChange(const ComposerStore& store, const ComposerChange& change, std::string* error);
 
+// What a window keeps for the server it links to, read once that server is known (at launch from --server, or on iOS
+// when the person names it in the Server dialog): the drafts of AIs that have no tab (loadKeptDrafts) and every AI
+// tab's held message and draft (loadComposers), each with whether its file read, so that a file that did not is never
+// written. A server that cannot key an entry (keptServer) keeps nothing, both unreadable, and `warnings` says so; each
+// file that did not read adds its line to `warnings`.
+struct ServerKept {
+    std::map<std::string, std::string> drafts;
+    bool draftsReadable = false;
+    std::map<std::string, Composer> composers;
+    bool composersReadable = false;
+};
+ServerKept loadServerKept(const KeptDraftsStore& kept, const ComposerStore& composers, const std::string& server,
+    std::vector<std::string>* warnings);
+
 // What a window saves and gives back, a step each frame (FrameHost::keepComposers) and as the server's AIs arrive
 // (FrameHost::takeAIs). Pure: the model in, the changes to save out.
 class ComposerKeeper {

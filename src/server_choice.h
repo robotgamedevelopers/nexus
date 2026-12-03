@@ -39,4 +39,10 @@ TabOrderStore fileServerStore(const std::string& dir);
 // what is kept is not an address (the window asks again).
 std::string loadServerAddress(const TabOrderStore& store, bool needUser, std::string* warning);
 
+// A server named at launch (`--server`, as tools/ios-device-run passes it) is kept as the dialog keeps one, when none
+// is kept yet, so that the next launch from the home screen connects to it and does not ask. Returns the address it
+// kept, or empty: one is kept already (it stays), `given` is not an address, or the write failed; the last two with
+// `warning` saying why.
+std::string keepGivenServer(const TabOrderStore& store, std::string_view given, bool needUser, std::string* warning);
+
 } // namespace nexus

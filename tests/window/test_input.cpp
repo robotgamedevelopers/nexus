@@ -2015,6 +2015,43 @@ int promptMarkdownShot(const char* path, int caret = -1) {
     return shot.write(path, false) ? 0 : 1;
 }
 
+// `nexus_input_tests --draft-shot FILE TEXT`: the prompt holding TEXT with the caret at its end, at 2x as the window draws it.
+int draftShot(const char* path, const char* text, float headroom = 0) {
+    Harness h;
+    if (headroom > 0) h.display.headroom = h.display.potentialHeadroom = headroom;
+    h.extent = h.view.extent = {1200, 300};
+    h.model.set_draft(0, text);
+    h.frame();
+    h.frame();
+    h.view.prompted = ~std::size_t(0);
+    OffscreenFrame shot(h.view, h.fonts, h.extent, 2, false);
+    if (headroom > 0) shot.setHeadroom(headroom);
+    for (int i = 0; i < 2; ++i) shot.frame();
+    const auto end = uint32_t(std::strlen(text));
+    prUiTextEditSetSelection(shot.ui(), h.view.prompt, PrUiTextSelection{end, end});
+    for (int i = 0; i < 4; ++i) shot.frame();
+    if (headroom > 0) {
+        // With headroom, the brightest red of the text's first 40 characters (linear half floats), as a display of that
+        // headroom draws them: the number the person's eye sees as the white of the text.
+        std::vector<uint8_t> bytes;
+        if (!shot.pixelsHdr(bytes, false)) return 1;
+        const auto half = [](uint16_t v) {
+            const int e = (v >> 10) & 31;
+            const float m = float(v & 1023);
+            return e == 0 ? m / 1024 * std::ldexp(1.f, -14) : (1 + m / 1024) * std::ldexp(1.f, e - 15);
+        };
+        float best = 0;
+        for (uint32_t y = 420; y < 500; ++y)
+            for (uint32_t x = 70; x < 600; ++x) {
+                uint16_t v;
+                std::memcpy(&v, &bytes[(size_t(y) * 2400 + x) * 8], 2);
+                best = std::max(best, half(v));
+            }
+        std::printf("text peak red %g at headroom %g\n", double(best), double(headroom));
+    }
+    return shot.write(path, false) ? 0 : 1;
+}
+
 PrLayoutDecorationStyle decorationOf(const Harness& h, PrLayoutNode node) {
     if (prLayoutNodeKind(h.tree, node) == PrLayoutNodeKind_Text) return prLayoutDecorationStyleDefault();
     const auto record = prLayoutStyleRecord(h.tree, prLayoutNodeStyle(h.tree, node));
@@ -3194,6 +3231,103 @@ void promptDrawsEmphasisAsTyped() {
     CHECK(!h.active().transcript.empty() && h.active().transcript.back().text == kItalicSentence);
 }
 
+// The caret stands at the same height after a span's hidden closing marker as after plain text (the marker's leaf has no
+// height of its own: Glenn, 2026-12-03, the caret sat lower after an italic word).
+void promptCaretStaysOnTheLineAfterASpan() {
+    const auto drawn = [&](const char* text) {
+        Harness h({AIInfo{"alex", "m1"}}, true);
+        h.frame();
+        h.frame();
+        h.type(text);
+        h.frame();
+        h.frame();
+        const auto cell = prLayoutNodeNextSibling(h.tree, h.view.prompt);
+        CHECK(cell != kPrLayoutNodeNone);
+        return h.bounds(cell);
+    };
+    const auto plain = drawn("Where as here it is before italic. italic");
+    for (const char* text : {"Where as here it is before italic. *italic*", "Where as here it is before italic. _italic_",
+                             "Where as here it is before italic. **italic**", "Where as here it is before italic. ***italic***"}) {
+        const auto spanned = drawn(text);
+        if (!near(spanned.top, plain.top) || !near(spanned.bottom, plain.bottom))
+            std::fprintf(stderr, "  [%s] caret %g..%g, plain %g..%g\n", text, double(spanned.top), double(spanned.bottom),
+                         double(plain.top), double(plain.bottom));
+        CHECK(near(spanned.top, plain.top) && near(spanned.bottom, plain.bottom));
+    }
+}
+
+// The ink a text leaf is drawn in: the nearest ancestor's color that sets one, then the leaf's own highlights over it.
+PrColor16 leafInk(const Harness& h, PrLayoutNode leaf) {
+    for (auto n = prLayoutNodeParent(h.tree, leaf); n != kPrLayoutNodeNone; n = prLayoutNodeParent(h.tree, n)) {
+        const auto record = prLayoutStyleRecord(h.tree, prLayoutNodeStyle(h.tree, n));
+        const auto color = prLayoutColorStyleRecord(h.tree, record.groups[PrLayoutGroup_Color]).color;
+        if (color.a != 0) return color;
+    }
+    return PrColor16{};
+}
+
+// Glenn, 2026-12-03, on 1.0.13: the prompt held "... We stand *here* now what is next." and the whole line drew in one
+// light grey. Every character outside a span's own markers is drawn in the prompt's normal ink (no highlight over it,
+// the same leaf ink as the same sentence with no Markdown), whichever way the span is written, wherever it lies, and
+// whether the text was typed or set.
+void promptEmphasisLeavesTheRestInTheNormalInk() {
+    Harness h;
+    // A display with headroom: the prompt's text is drawn past SDR white (prompt_style.text_peak) on it.
+    h.display.headroom = h.display.potentialHeadroom = 4;
+    CHECK(h.look.prompt.textPeak > 1);
+    h.frame();
+    h.frame();
+    const std::string plain = "This is a very good step. I think having this solid foundation, and then we can go. OK. We stand here now what is next.";
+    const auto normal = [&](const std::string& text, bool typed) {
+        h.model.set_draft(0, "");
+        h.frame();
+        if (typed) h.type(text.c_str());
+        else h.model.set_draft(0, text);
+        h.frame();
+        h.frame();
+        CHECK(h.active().draft == text);
+        return promptPaint(h);
+    };
+    const auto base = normal(plain, true);
+    CHECK(base.highlights.empty());
+    const auto inkOf = [&](const Harness& hh) {
+        std::vector<PrColor16> inks;
+        textNodes(hh.tree, hh.view.prompt, [&](PrLayoutNode leaf) {
+            const auto face = leafFace(hh, leaf);
+            if (!outOfSight(face)) inks.push_back(leafInk(hh, leaf));
+        });
+        return inks;
+    };
+    const auto normalInk = inkOf(h).front();
+    const std::vector<std::string> forms = {
+        "This is a very good step. I think having this solid foundation, and then we can go. OK. We stand *here* now what is next.",
+        "This is a very good step. I think having this solid foundation, and then we can go. OK. We stand _here_ now what is next.",
+        "*This* is a very good step. I think having this solid foundation, and then we can go. OK. We stand here now what is next.",
+        "This is a very good step. I think having this solid foundation, and then we can go. OK. We stand here now what is *next.*",
+        "This is a very good step. I think having this solid foundation, and then we can go. OK. We stand here now what is next. *here*",
+        "This is a very good step. I think having this *solid* foundation,\nand then we can go. OK. We stand here now what is next.",
+        "This is *a very good step. I think having this solid foundation, and then we can go. OK. We stand here now what is next.",
+        "This is **strong** and `code` and ***both*** then plain words to the end of the line.",
+    };
+    for (const bool typed : {true, false}) {
+        for (const auto& text : forms) {
+            if (typed && text.find('\n') != std::string::npos) continue;     // Enter sends: a line break is set, not typed
+            const auto p = normal(text, typed);
+            // Highlights: only the span's own markers may be dimmed; nothing else on the line is in any other ink.
+            for (const auto& x : p.highlights) {
+                const auto shown = p.text.substr(x.start, x.end - x.start);
+                const bool marker = shown.find_first_not_of("*_`\\") == std::string::npos;
+                const bool code = shown == "code";      // an inline code span's own text is on the code fill
+                if (!(marker || code)) std::fprintf(stderr, "  [%s] in a highlight of %s\n", shown.c_str(), text.c_str());
+                CHECK(marker || code);
+                if (marker) CHECK(x.color.a != 0 && x.background.a == 0);
+            }
+            for (const auto& ink : inkOf(h))
+                CHECK(std::memcmp(&ink, &normalInk, sizeof ink) == 0);
+        }
+    }
+}
+
 // What the person's bubble draws once sent, the prompt draws while it is typed: emphasis both ways and strong emphasis
 // italic at the text's weight, strong at the strong weight, inline code in the bubble's monospace face on its fill, each
 // with its markers out of sight while the caret is elsewhere; a marker that does not pair yet styles and hides nothing.
@@ -4358,6 +4492,16 @@ void sentBubblesBalanceShortWraps() {
         if (n == 1) CHECK(person.lines == 1 && person.bubble < cap - 24);
     }
     CHECK(seen[1]);
+    // The same text as a sent bubble (n = 3 above), for the held one below.
+    Harness sentThree;
+    sentThree.extent = sentThree.view.extent = {viewport, 800};
+    std::string threeText;
+    for (int i = 0; i < 3; ++i) threeText += unit;
+    threeText += "zz";
+    sentThree.model.append(0, {EntryKind::Person, threeText});
+    sentThree.frame();
+    sentThree.frame();
+    const auto sent = bubbleWrap(sentThree, sentThree.entries().front());
     Harness one;
     one.extent = one.view.extent = {viewport, 800};
     one.model.append(0, {EntryKind::Person, "Hi"});
@@ -4381,7 +4525,11 @@ void sentBubblesBalanceShortWraps() {
     const auto waiting = bubbleWrap(held, held.entries().back());
     const float heldCap = waiting.row / 2;
     std::printf("held lines=%d bubble=%.1f cap=%.1f\n", waiting.lines, waiting.bubble, heldCap);
-    CHECK(waiting.lines == 2);
+    // A held bubble wraps as the same text sent does: as many lines, the same width (two lines with SF Pro, three with
+    // DejaVu Sans, whose three units cannot share two lines under the cap), and it wraps, inside the cap.
+    std::printf("sent lines=%d bubble=%.1f\n", sent.lines, sent.bubble);
+    CHECK(waiting.lines >= 2);
+    CHECK(waiting.lines == sent.lines && near(waiting.bubble, sent.bubble));
     CHECK(waiting.bubble < heldCap - 24);
     CHECK(near(waiting.bubbleRight, waiting.rowRight));
 }
@@ -6076,7 +6224,10 @@ void markupCutByATakenMessageDrawsWhole() {
 void aLinkCompletingLateDoesNotJump() {
     for (const bool cut : {true, false}) {
         Harness h;
-        h.extent = h.view.extent = {1200, 900};    // one line: a line added would move the text up a line
+        // One line on every desktop's face, so a line added would move the text up a line. At 1200 DejaVu Sans (Linux),
+        // wider than SF Pro, wrapped the reply to two lines: growth moved it up, and the close took the paragraph's orphan
+        // break the growing text leaves alone (the reply-orphan rule), so neither said anything about the link.
+        h.extent = h.view.extent = {1600, 900};
         h.view.hideMode = true;
         std::string growing;
         bool continues = cut;
@@ -11942,6 +12093,33 @@ void notchAwareHeader() {
     CHECK(h.bounds(h.view.tabNodes.front()).top < 38);
 }
 
+// The header's clock on a device whose system shows the time (DeviceFacts::systemShowsClock: iOS, iPadOS and Android,
+// phone and tablet alike): none, and the tabs keep the room; a desktop keeps its clock (owner, 2026-12-03, of the iPad:
+// "on ipad there is no reason to show the time/date, because ipad does that already"; and "OK please remove the time
+// from the android too"). Plant: draw the clock whatever the fact says.
+void noClockWhereTheSystemShowsIt() {
+    const std::string clockText = "Fri 27 Nov 10:45 AM";
+    // The desktop and the tablet draw the header strip, the clock in it unless the system shows one. The phone's form
+    // (its menu of AIs, an AI's page) has no clock of its own in either case.
+    for (const bool systemShows : {false, true}) {
+        for (const char* idiom : {"desktop", "pad", "phone"}) {
+            Harness h(aisNamed(3), true, true);
+            h.view.idiom = idiom;
+            h.view.device.systemShowsClock = systemShows;
+            h.view.calendar = {5, 27, 11, 2026, 10, 45, 0, true};
+            h.frame(); h.frame();
+            const bool strip = std::string_view(idiom) != "phone";
+            CHECK(h.hasText(h.window(), clockText) == (strip && !systemShows));
+        }
+    }
+    // This build's own fact: a desktop build shows the clock, an iOS or Android build does not.
+#if (defined(__APPLE__) && TARGET_OS_IPHONE) || defined(__ANDROID__)
+    CHECK(buildDeviceFacts().systemShowsClock);
+#else
+    CHECK(!buildDeviceFacts().systemShowsClock);
+#endif
+}
+
 // The compact header (t-compact-header): the strip is six points shorter than it was (3.1 u = 86.8 points, now 80.8),
 // the tabs' own pills keep their height, the clock stays centred on the tab labels, the notch is still avoided, and
 // nothing about the header changes from one still frame to the next. Plant: put the strip back to 3.1 u, or give the
@@ -12785,10 +12963,14 @@ int main(int argc, char** argv) {
     }
     if (argc == 3 && std::string(argv[1]) == "--prompt-markdown-shot") return promptMarkdownShot(argv[2]);
     if (argc == 4 && std::string(argv[1]) == "--prompt-markdown-shot") return promptMarkdownShot(argv[2], std::atoi(argv[3]));
+    if (argc == 4 && std::string(argv[1]) == "--draft-shot") return draftShot(argv[2], argv[3]);
+    if (argc == 5 && std::string(argv[1]) == "--draft-shot") return draftShot(argv[2], argv[3], std::strtof(argv[4], nullptr));
     if (argc == 2 && std::string(argv[1]) == "--prompt-markdown-cost") return promptMarkdownCost();
     if (argc == 2 && std::string(argv[1]) == "--prompt-markdown") {
         promptShowsMarkdownAsTyped();
         promptDrawsEmphasisAsTyped();
+        promptEmphasisLeavesTheRestInTheNormalInk();
+        promptCaretStaysOnTheLineAfterASpan();
         promptFacesMatchTheBubble();
         promptHidesOnlyWhatTheBubbleParses();
         promptCodeDoesNotJump();
@@ -12928,6 +13110,7 @@ int main(int argc, char** argv) {
         return failures ? 1 : 0;
     }
     if (argc == 2 && std::string(argv[1]) == "--compact-header") { compactHeader(); return failures ? 1 : 0; }
+    if (argc == 2 && std::string(argv[1]) == "--system-clock") { noClockWhereTheSystemShowsIt(); return failures ? 1 : 0; }
     if (argc == 4 && std::string(argv[1]) == "--ui-config") { idlePulseAndConfiguration(argv[2], argv[3]); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--list-select") { listItemSelectionLeavesOutTheMarker(); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--goal") { activeGoalOverlay(); return failures ? 1 : 0; }
@@ -12979,7 +13162,9 @@ int main(int argc, char** argv) {
         h.type("/effort");
         h.enter();
         h.frame();
-        CHECK(h.view.choiceKind == "effort" && h.view.accountRows.size() == 2);
+        // The /model sent shows from its press (ac50e98d), before the server takes it: the effort picker offers
+        // model-b's efforts, "high" alone.
+        CHECK(h.view.choiceKind == "effort" && h.view.accountRows.size() == 1);
         CHECK(near(fillOf(h, prLayoutNodePreviousSibling(h.tree, prLayoutNodeParent(h.tree, h.view.accountMenu))).a, 0.5f));
         CHECK(prUiFocus(h.ui) == h.view.accountRows.front());
         CHECK(host.event(textEvent(PrAppEventKind_Paste, {"stray text", 10})));
@@ -13010,12 +13195,13 @@ int main(int argc, char** argv) {
         h.key('M', PrAppKeyCode_KeyM, style::kCommand);
         h.frame();
         CHECK(h.view.choiceKind == "model" && h.active().draft == "keep this");
+        // The picker opens on model-b, the model sent (shown from its press); a repeat steps on, wrapping to model-a.
         h.key('M', PrAppKeyCode_KeyM, style::kCommand);
         h.frame();
-        CHECK(h.view.choiceValue == "model-b");
+        CHECK(h.view.choiceValue == "model-a");
         h.enter();
         h.frame();
-        CHECK(h.view.choiceKind.empty() && !link.sent.empty() && link.sent.back().text == "/model model-b");
+        CHECK(h.view.choiceKind.empty() && !link.sent.empty() && link.sent.back().text == "/model model-a");
         CHECK(h.active().draft == "keep this");
         h.key('E', PrAppKeyCode_KeyE, style::kCommand);
         h.frame();
@@ -13129,8 +13315,13 @@ int main(int argc, char** argv) {
         CHECK(std::abs(backdrop.right - card.right - extension) < 2);
 
         const auto otherAI = h.centre(h.tabs()[2]);
+        // The menu's layer is the whole window (centreOverWholeWindow: every modal centred over the entire window) and
+        // passes the pointer through to the strip; the dim behind it starts below the strip, so the other AI's tab
+        // stays in sight and takes the click below.
         const auto layer = h.bounds(prLayoutNodeParent(h.tree, h.view.accountMenu));
-        CHECK(layer.top >= h.bounds(h.tabs()[2]).bottom);
+        const auto dim = h.bounds(prLayoutNodePreviousSibling(h.tree, prLayoutNodeParent(h.tree, h.view.accountMenu)));
+        CHECK(layer.top <= 0.5f && layer.left <= 0.5f && layer.bottom >= h.extent.y - 0.5f && layer.right >= h.extent.x - 0.5f);
+        CHECK(dim.top >= h.bounds(h.tabs()[2]).bottom);
         h.pointer(PrAppEventKind_PointerDown, otherAI);
         h.pointer(PrAppEventKind_PointerUp, otherAI);
         h.frame();

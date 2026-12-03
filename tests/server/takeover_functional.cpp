@@ -10,6 +10,7 @@
 //      breaking reader = 5 to <dir>/store -> repeated post-start crashes -> Builds::rollbackTo refuses rolling back
 //      to Build 1, supervise shuns Build 1 without spinning, and halts cleanly with exit 78 (EX_CONFIG).
 
+#include "test_leftovers.h"
 #include "server/builds.h"
 #include "server/handover.h"
 #include "server/supervise_state.h"
@@ -508,10 +509,20 @@ int main(int argc, char** argv) {
     const fs::path base = fs::path(argv[3]);
     removeAllSafe(base);
 
+    // What this test started is ended whatever ends it (test_leftovers.h): a supervisor killed on its own leaves the server it
+    // ran (a group of its own) serving; the watchdog covers the runner's SIGKILL.
+    const std::string tag = base.filename().string() + "/";
+    const pid_t watchdog = nexus::test::watchdog(::getpid(), tag);
     struct Cleanup {
         fs::path root;
-        ~Cleanup() { removeAllSafe(root); }
-    } cleanup{base};
+        std::string tag;
+        pid_t watchdog;
+        ~Cleanup() {
+            (void)nexus::test::endProcessesTagged(tag, {watchdog});
+            nexus::test::endWatchdog(watchdog);
+            removeAllSafe(root);
+        }
+    } cleanup{base, tag, watchdog};
 
     try {
         if (tc == "e2e_old_layout_refused_handover_drain") {
@@ -526,6 +537,14 @@ int main(int argc, char** argv) {
         }
     } catch (const std::exception& ex) {
         std::fprintf(stderr, "takeover_functional (%s) failed: %s\n", tc.c_str(), ex.what());
+        return 1;
+    }
+    // Nothing this test started is alive now; what is, is ended and fails the test.
+    for (int i = 0; i < 50 && !nexus::test::processesTagged(tag, {watchdog}).empty(); ++i) sleepMs(100);
+    const auto leftover = nexus::test::endProcessesTagged(tag, {watchdog});
+    if (!leftover.empty()) {
+        std::fprintf(stderr, "takeover_functional (%s): %zu process(es) the test started are still alive (ended now)\n",
+                     tc.c_str(), leftover.size());
         return 1;
     }
     std::printf("takeover_functional (%s): PASS\n", tc.c_str());

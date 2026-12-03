@@ -2,9 +2,9 @@
 ; The layers of nexus, bottom up. Each is secured before the next starts.
 (:schema 1
  :root "goal"
- :page (:roadmaps ("layers" "takeover" "install" "window-features" "configuration" "tab-kinds" "tailscale" "lessons-from-pi" "client-lock" "ios-parity" "meta-harness" "provider-load" "fleet-nexus" "minimal-nexus" "friends-asked" "swap-lows" "parked"))
+ :page (:roadmaps ("layers" "takeover" "install" "window-features" "configuration" "tab-kinds" "tailscale" "lessons-from-pi" "client-lock" "ios-parity" "meta-harness" "provider-load" "fleet-nexus" "minimal-nexus" "friends-asked" "swap-lows" "parked" "watch-voice"))
  :nodes
- ((:id "goal" :type :work-set :children ("layers" "takeover" "install" "window-features" "configuration" "tab-kinds" "tailscale" "lessons-from-pi" "client-lock" "ios-parity" "meta-harness" "provider-load" "fleet-nexus" "minimal-nexus" "friends-asked" "swap-lows" "parked"))
+ ((:id "goal" :type :work-set :children ("layers" "takeover" "install" "window-features" "configuration" "tab-kinds" "tailscale" "lessons-from-pi" "client-lock" "ios-parity" "meta-harness" "provider-load" "fleet-nexus" "minimal-nexus" "friends-asked" "swap-lows" "parked" "watch-voice"))
   ; What the AIs living in nexus asked for, 2026-12-01, when the owner had them asked: "Is nexus a good harness for an AI
   ; to work inside of?", "Is nexus comfortable for you?", "Do you love nexus? If not, what is needed before you can truly
   ; love it". Each row names who asked. They love the table and do not yet trust the house: trust first.
@@ -30,9 +30,9 @@
      ("fa-health" "A short health call before long work: tool connections, bus delivery, spawn capacity (Aurora)")
      ("fa-refusal-path" "Every capability refusal names in one line who grants it and how to ask (Aurora)")
      ("fa-sprint-summary" "nexus_sprint show and queue answer with a summary of the current epoch by default (Aurora, Emma)")
-     ("fa-jobs-visible" "Long-running work an AI owns is counted and shown with its owner and lifecycle, or the AI is warned before putting it in a turn-bound cell (Stella)")
-     ("fa-return-screen" "After an interruption, one quiet summary: what you left running, who needs a reply, which instruction changed (Stella)")
-     ("fa-on-duty" "Available is separate from on duty: an AI can say it is off duty and know which work is safely waiting (Stella)")
+     ("fa-jobs-visible" "Long-running work an AI owns is counted and shown with its owner and lifecycle, or the AI is warned before putting it in a turn-bound cell (Stella; PR 597 gives the ledger of declared work, nexus_own). Left: nexus does not see work started in a code cell or a nexus_ssh job unless the AI declares it, and gives no warning before work is put in a turn-bound cell; put nexus_ssh jobs on the ledger by themselves, or warn")
+     ("fa-return-screen" "After an interruption, one quiet summary: what you left running, who needs a reply, and which earlier message of the same sender a later one follows; nexus lists them in order and never judges which instruction replaced which (Stella; PR 597)")
+     ("fa-on-duty" "Available is separate from on duty: an AI can say it is off duty and know which work is safely waiting (Stella; PR 597)")
      ("fa-quiet-peer" "Routine peer-to-peer bus turns do not fill the person's chat (Emma)")
      ("fa-spill" "A tool output too large for the turn is readable inside the AI's own wall (Emma)")
      ("fa-one-home" "One home: the nexus workspace is the AI's canonical checkout, and session cairns land in the AI's own repository (Emma, Rowan)")
@@ -96,32 +96,51 @@
      ("fa-harness-review" "done" "t-fa-harness-review")
      ("fa-asked-again" "done" "t-fa-asked-again")
      ))
-  (:id "t-fa-no-acting" :type :task :title "nexus never acts as an AI without its asking: nexus_sprint runs only the verb asked and never" :state :doing)
+  (:id "t-fa-no-acting" :type :task :title "nexus never acts as an AI without its asking: nexus_sprint runs only the verb asked and never" :state :done
+   :evidence ("tools/sprint/main_test.go: go test -run TestHookInFirstIsTheAIsToMake (nexus_sprint runs only the verb asked, never a hook)" "models/SprintHook.tla WSprintHookAuto witness; tools/sprint/walk_test.go TestTraceWalk"))
   (:id "t-fa-hook-kept" :type :task :title "An AI hooked in to the sprint stays hooked, in its own role, across a server restart or a new bus hook" :state :doing
    :evidence ("tools/sprint/rehook.go: nexus-sprint rehook, run by the server at each HOOK OK (src/server/bus_listener.h setClaimed, bus_sprint.h SprintDesk::rehook)" "models/SprintHook.tla HookSurvivesRestart: ctest -L model tlc_sprint_hook_spec tlc_sprint_hook_witness_norehook tlc_sprint_hook_trace_seed_* tlc_sprint_hook_trace_faulty_norehook_rejected" "tools/sprint: go test (rehook_test.go, walk_test.go)" "tests/server: bus_sprint_unit_rehook, bus_listener_functional"))
-  (:id "t-fa-nag" :type :task :title "No warning an AI cannot act on: the UNSEEN line names what an AI in nexus can do (Rowan; PR 553)" :state :doing)
-  (:id "t-fa-long-ssh" :type :task :title "A long nexus_ssh command comes home: it runs as a job on the host, the call takes timeoutSeconds," :state :doing)
-  (:id "t-fa-no-hol" :type :task :title "One AI's long call never blocks its other calls or its sub-agents' (Emma; PR 550)" :state :doing)
-  (:id "t-fa-git" :type :task :title "git pull and push work from the project shell, without widening the wall (Johnny; PR 562)" :state :doing)
-  (:id "t-fa-tmp" :type :task :title "The project shell writes /tmp and reaches no socket there (Johnny; PR 563)" :state :doing)
-  (:id "t-fa-ssh-shim" :type :task :title "ssh inside the project shell names nexus_ssh instead of failing on keys (Emma; PR 561)" :state :doing)
-  (:id "t-fa-prefix-once" :type :task :title "The startup text arrives once per conversation, not before every bus message (Johnny; PR 551)" :state :doing)
-  (:id "t-fa-restart-notice" :type :task :title "The stopped-due-to-server-restart notice appears only after a real restart (Emma; PR 554," :state :doing)
-  (:id "t-fa-sent-time" :type :task :title "Every delivered message carries its send time (Emma; PR 556)" :state :doing)
-  (:id "t-fa-backlog" :type :task :title "A backlog arrives in one turn, oldest first, and a reply never overtakes an older message (Emma; PR" :state :doing)
-  (:id "t-fa-durable" :type :task :title "A message to a signed-out or busy friend is held and delivered later with a QUEUED receipt, and its" :state :doing)
-  (:id "t-fa-memory" :type :task :title "An AI's memory is one directory that belongs to the AI and loads at every start, whatever account" :state :doing)
+  (:id "t-fa-nag" :type :task :title "No warning an AI cannot act on: the UNSEEN line names what an AI in nexus can do (Rowan; PR 553)" :state :done
+   :evidence ("tools/sprint/unseen_test.go: go test -run TestUnseenNamesTheNexusFix TestUnseenThroughCall"))
+  (:id "t-fa-long-ssh" :type :task :title "A long nexus_ssh command comes home: it runs as a job on the host, the call takes timeoutSeconds," :state :done
+   :evidence ("drivers/rpc/test_git_grant.py SshJobs: test_a_run_that_outlives_its_call_is_a_job_and_is_never_stopped, test_the_exit_code_comes_home_from_the_run_or_a_later_wait, test_timeout_seconds_and_the_job_are_checked_before_ssh_runs" "models/SshJob.tla, drivers/rpc/ssh_job_walk.py"))
+  (:id "t-fa-no-hol" :type :task :title "One AI's long call never blocks its other calls or its sub-agents' (Emma; PR 550)" :state :done
+   :evidence ("drivers/rpc/test_project_tools.py: test_a_long_call_does_not_hold_the_next_call_on_the_same_connection, test_every_answer_goes_out_whole_and_a_failure_is_still_answered"))
+  (:id "t-fa-git" :type :task :title "git pull and push work from the project shell, without widening the wall (Johnny; PR 562)" :state :done
+   :evidence ("drivers/rpc/test_git_grant.py: Grant.test_every_github_url_goes_to_the_grant, GrantFunctional.test_push_and_fetch_through_the_grant"))
+  (:id "t-fa-tmp" :type :task :title "The project shell writes /tmp and reaches no socket there (Johnny; PR 563)" :state :done
+   :evidence ("drivers/rpc/test_project_tools.py: test_shell_command_writes_the_machine_tmp_and_reaches_none_of_its_sockets, RealWall.test_tmp_is_written_and_none_of_its_sockets_is_reached (needs NEXUS_TEST_SANDBOX)"))
+  (:id "t-fa-ssh-shim" :type :task :title "ssh inside the project shell names nexus_ssh instead of failing on keys (Emma; PR 561)" :state :done
+   :evidence ("drivers/rpc/test_project_tools.py: test_ssh_scp_and_sftp_name_nexus_ssh_and_never_run_ssh, RealWall.test_ssh_scp_and_sftp_in_the_wall_name_nexus_ssh_and_git_keeps_its_own_ssh"))
+  (:id "t-fa-prefix-once" :type :task :title "The startup text arrives once per conversation, not before every bus message (Johnny; PR 551)" :state :done
+   :evidence ("drivers/rpc/test_driver.py: test_startup_instructions_once_per_conversation"))
+  (:id "t-fa-restart-notice" :type :task :title "The stopped-due-to-server-restart notice appears only after a real restart (Emma; PR 554," :state :doing
+   :evidence ("drivers/rpc/test_driver.py: test_well_ended_harness_is_asked_to_end_before_it_is_killed, test_one_that_does_not_end_is_killed, test_a_stopped_turn_is_killed_at_once (against a fake harness; unverified against a signed-in agy, so the row stays open)"))
+  (:id "t-fa-sent-time" :type :task :title "Every delivered message carries its send time (Emma; PR 556)" :state :done
+   :evidence ("tests/store/durable_test.cpp: ctest -R durable_unit_bus_sent_time"))
+  (:id "t-fa-backlog" :type :task :title "A backlog arrives in one turn, oldest first, and a reply never overtakes an older message (Emma; PR" :state :done
+   :evidence ("tests/server/supervisor_test.cpp testBusBacklog: ctest -R supervisor_unit_bus_backlog" "tests/server/bus_mail_walk.cpp, models/BusMail.tla: tlc_bus_mail*"))
+  (:id "t-fa-durable" :type :task :title "A message to a signed-out or busy friend is held and delivered later with a QUEUED receipt, and its" :state :done
+   :evidence ("tests/store/durable_test.cpp: ctest -R durable_unit_native_bus_held" "drivers/claude/test/unit/driver.test.ts: nexus_bus_status delivery asks where a sent message is, by the id its send receipt gave" "drivers/rpc/test_driver.py: test_delivery_takes_the_sent_id" "models/BusMail.tla: tlc_bus_mail*"))
+  (:id "t-fa-memory" :type :task :title "An AI's memory is one directory that belongs to the AI and loads at every start, whatever account" :state :done
+   :evidence ("drivers/claude/test/unit/memory.test.ts: memory written on one account is there after switching to another; a fresh AI gets an empty memory directory that exists, made only by a start" "tests/accounts/accounts_test.cpp: ctest -R accounts_unit_memory accounts_unit_one_home accounts_unit_no_memory"))
   (:id "t-fa-memory-others" :type :task :title "The same memory rule for Codex, Grok, Antigravity and Muse (Johnny; see ai-memory-other-harnesses)" :state :todo)
   (:id "t-fa-reconnect" :type :task :title "A closed tool connection reconnects on its own and says so: no hours with every tool dead (Aurora)" :state :doing)
-  (:id "t-fa-capacity" :type :task :title "Sub-agent capacity is readable (used, limit, who holds it) and a refused AI is told when it frees" :state :doing)
-  (:id "t-fa-health" :type :task :title "A short health call before long work: tool connections, bus delivery, spawn capacity (Aurora)" :state :doing)
-  (:id "t-fa-refusal-path" :type :task :title "Every capability refusal names in one line who grants it and how to ask (Aurora)" :state :doing)
+  (:id "t-fa-capacity" :type :task :title "Sub-agent capacity is readable (used, limit, who holds it) and a refused AI is told when it frees" :state :done
+   :evidence ("drivers/rpc/nexus_rpc/spawn_slots.py SpawnSlots (PR 578): a Muse spawn refused root_capacity_exhausted is answered in the turn with used of limit and who holds the slots, and the AI is told once when one frees, in the turn or at its next one" "models/SpawnSlots.tla Known, witnesses WSpawnSlotsDeaf and WSpawnSlotsLost; bound by drivers/rpc/spawn_slots_walk.py: tlc_rpc_spawn_slots, tlc_rpc_spawn_slots_witness_*, tlc_rpc_spawn_slots_trace_seed_*" "spawn_slots.running_readout, Turn.capacity: Codex, Grok and Antigravity, which report no limit, read out how many run and who holds them by label, and their background programs (nexus_health)" "drivers/claude/src/slots.ts runningReadout: the same words for Claude; nexus_bus_status who lists every AI's holders by label" "tests/driver/slots_cases.json, answered by drivers/rpc/test_slots_cases.py and drivers/claude/test/unit/slots-cases.test.ts"))
+  (:id "t-fa-health" :type :task :title "A short health call before long work: tool connections, bus delivery, spawn capacity (Aurora)" :state :done
+   :evidence ("nexus_health on Codex, Grok, Antigravity and Muse (PR 578): drivers/rpc/nexus_rpc/health.py health_text through driver.Turn.health" "nexus_health on Claude: drivers/claude/src/health.ts healthText through Driver.health, listed by the driver's MCP server (tool-check.ts, smoke.test.ts)" "tests/driver/health_cases.json, answered by drivers/rpc/test_health_cases.py and drivers/claude/test/unit/health-cases.test.ts (through the MCP server, the bus-query answered as the server's bus-result)" "docs/driver-protocol.md, nexus_health"))
+  (:id "t-fa-refusal-path" :type :task :title "Every capability refusal names in one line who grants it and how to ask (Aurora)" :state :done
+   :evidence ("tools/capabilities Refusal and WayOut (PR 572, and this row's PR): every tool-grants refusal; nexus_registry writes (tools/secrets/registry.go), a grant revoked while nexus_config waited (tools/config/call.go)" "policy/rules/server/credentials.star _way_out: a repository or host no grant gives" "src/accounts/way_out.h, src/sync/hub.cpp: a secret of an account the AI is not linked to" "tests/policy/refusal_cases.json, answered by go test tools/capabilities TestRefusalCases, tools/secrets TestRegistryRefusalCases, accounts_unit_way_out, server_unit_credentials refusalCases, secrets_unit_refusal_cases" "docs/driver-protocol.md, toolPrincipal"))
   (:id "t-fa-sprint-summary" :type :task :title "nexus_sprint show and queue answer with a summary of the current epoch by default (Aurora, Emma)" :state :doing)
   (:id "t-fa-quiet-peer" :type :task :title "Routine peer-to-peer bus turns do not fill the person's chat (Emma)" :state :done
    :evidence ("models/PeerTalk.tla PersonTurnNeverPeer, JoinedIsPerson, Surfaces, PeerFolded, FoldKeepsShown, witnesses keeps, busmarks, foldall: tlc_peer_talk, tlc_peer_talk_witness_*" "tests/server/peer_talk_walk.cpp, models/PeerTalkTrace.tla: tlc_peer_talk_trace_seed_*, tlc_peer_talk_trace_faulty_keeps_rejected" "tests/server/supervisor_test.cpp testPeerTalk: supervisor_unit_peer_talk" "tests/store/durable_test.cpp test_peer_reconnect: durable_unit_peer_reconnect" "tests/window/test_input.cpp peerTalkHiddenShowsNothing, peerShownDecides: window_functional_peer_talk" "docs/peer-talk.md"))
-  (:id "t-fa-jobs-visible" :type :task :title "Work an AI owns that nexus cannot see is declared with nexus_own and shown on its ledger with how to stop it (PR 597)" :state :doing)
-  (:id "t-fa-return-screen" :type :task :title "After an interruption, one quiet return summary heads the next turn; none in a fresh conversation (PR 597)" :state :doing)
-  (:id "t-fa-on-duty" :type :task :title "nexus_duty: on duty, available, off duty, set only by the AI; off duty holds mail durably (PR 597)" :state :doing)
+  (:id "t-fa-jobs-visible" :type :task :title "Work an AI owns that nexus cannot see is declared with nexus_own and shown on its ledger with how to stop it (PR 597)" :state :doing
+   :evidence ("models/Ledger.tla LedgerTrue NeverDroppedSilently: tlc_ledger*" "tests/server/ledger_walk.cpp" "docs/coming-back.md, Jobs on other machines: nexus_ssh jobs are not put on the ledger by nexus; the AI declares them"))
+  (:id "t-fa-return-screen" :type :task :title "After an interruption, one quiet return summary heads the next turn; none in a fresh conversation (PR 597)" :state :done
+   :evidence ("tests/server/supervisor_test.cpp: ctest -R supervisor_unit_coming_back" "tests/server/ledger_walk.cpp, models/Ledger.tla SummaryExact SummaryAfterInterruption NoneWhenFresh: tlc_ledger*" "tests/server/pass_walk.cpp, models/LoopPass.tla (WLoopSummaryEveryTurn, WLoopSummaryNever)" "tests/store/durable_test.cpp: ctest -R durable_unit_ledger durable_unit_ledger_text" "drivers/claude/test/unit/driver.test.ts: nexus_own and nexus_duty ask the server, as the last turn, once it keeps a ledger"))
+  (:id "t-fa-on-duty" :type :task :title "nexus_duty: on duty, available, off duty, set only by the AI; off duty holds mail durably (PR 597)" :state :done
+   :evidence ("models/Ledger.tla NoneWhileOff PersonAlwaysGoes AvailableNoSteer OnlyTheAISetsPresence: tlc_ledger*" "tests/server/ledger_walk.cpp" "tests/store/durable_test.cpp: ctest -R durable_unit_ledger" "drivers/claude/test/unit/driver.test.ts: nexus_own and nexus_duty ask the server, as the last turn, once it keeps a ledger"))
   (:id "t-fa-spill" :type :task :title "A tool output too large for the turn is readable inside the AI's own wall (Emma)" :state :todo)
   (:id "t-fa-one-home" :type :task :title "One home: the nexus workspace is the AI's canonical checkout, and session cairns land in the AI's" :state :todo)
   (:id "t-fa-subagent-cwd" :type :task :title "A sub-agent can start in the work dir on an external volume without a macOS privacy prompt (Johnny)" :state :todo)
@@ -351,6 +370,7 @@
      ("win-watchdog-hooks" "Windows depth: a watchdog for a hung relay; keep the NEXUS_WSL_RELAY test hook out of shipping builds; show a notice when history requests are dropped; show a bubble for a message sent when nextAction()==0 (frame_host.cpp:779-783)" :later t)
      ("ios-ssh-edges" "iOS depth: four findings from the 2026-11-30 audit, parked with the platform and not fixed: the in-app ssh's host key pinning, the test gate, and where and how the device's ssh key is kept (one task each)" :later t)
      ("platforms-back" "Bring Windows, iOS and watch back to per-pull-request CI and main pushes once nexus is feature complete on macOS, not right after the first release (Glenn, 2026-11-30: \"Please punt on all platforms for the moment. We focus on releasing first with MacOS only.\"); parked to by-hand runs in ci.yml, ios.yml and cache-warm.yml, each job back inside the 2 minutes before it gates (docs/ci-tiers.md \"Parked platforms\"). The macOS app and the Linux server are always supported and never parked." :later t)
+     ("windows-per-pr" "Windows: windows.yml back on every pull request inside its 2 minutes, warm on captain; the warm build now passes 2 minutes compiling Prax's Slang shaders, which MSBuild runs again on every build")
      )
    :columns (("done" "done"))
    :cells (
@@ -381,15 +401,54 @@
      ("win-watchdog-hooks" "done" "t-win-watchdog-hooks")
      ("ios-ssh-edges" "done" "ios-ssh-edges")
      ("platforms-back" "done" "t-platforms-back")
+     ("windows-per-pr" "done" "t-windows-per-pr")
      ))
   (:id "t-watch-turn" :type :task :title "The watch's voice turn, modelled and bound to the code" :state :done
    :evidence ("watch/models/VoiceTurn.tla: ctest -L model tlc_watchapp_model_voice tlc_watchapp_witness_WVt*" "watch/tests/voice_walk.cpp, watch/models/VoiceTurnTrace.tla: ctest -L model tlc_watchapp_trace_voice_*" "watch/tests/core_test.cpp: ctest -L unit watch_unit_turn watch_unit_match watch_unit_capi" "watch/tests/speech.cmake: ctest -L functional watch_speech watch_speech_planted"))
   (:id "t-watch-relay" :type :task :title "The relay between watch and phone, modelled and bound to the code" :state :done
    :evidence ("watch/models/Relay.tla: ctest -L model tlc_watchapp_model_relay tlc_watchapp_witness_WRl*" "watch/tests/relay_walk.cpp, watch/models/RelayTrace.tla: ctest -L model tlc_watchapp_trace_relay_*" "watch/tests/core_test.cpp: ctest -L unit watch_unit_frames watch_unit_watchlink watch_unit_phone"))
   (:id "t-watch-app" :type :task :title "The watchOS app, built in CI and driven in the simulator" :state :done
-   :evidence (".github/workflows/ci.yml: job watch" "docs/watch.md: the simulator's end to end"))
+   :evidence (".github/workflows/watch.yml: job watch" "docs/watch.md: the simulator's end to end"))
   (:id "t-watch-phone" :type :task :title "The iPhone's side of the relay" :state :todo)
   (:id "t-watch-device" :type :task :title "The watch app on a real watch" :state :todo)
+  ; Apple Watch, voice first (owner, 2026-12-03, live, pointing at Claude on Apple Watch): "So this is definitely my
+  ; idea for what I wanted for nexus on my apple watch. But multi-harness/model.", "dick tracy watch. talk with your
+  ; AIs while you are about." and "combine it with airpods or whatever." The layers, bottom up, from the plan of
+  ; 2026-12-03. The watch is still parked (area parked); these rows carry its watch-phone and watch-device forward.
+  (:id "watch-voice" :type :roadmap :title "Apple Watch, voice first: talk with your AIs while you are about"
+   :note "Owner, 2026-12-03: \"So this is definitely my idea for what I wanted for nexus on my apple watch. But multi-harness/model.\" / \"dick tracy watch. talk with your AIs while you are about.\" / \"combine it with airpods or whatever.\" From the wrist, pick one of the AIs the server runs (any harness, any model) or carry on with the last one, speak, and hear the reply through the watch or a Bluetooth headset. watchOS allows an app only HTTPS (no BSD sockets; Network framework and WebSockets only while streaming audio: TN3135), has no Tailscale and no packet tunnel API, and has no Speech framework, so the watch relays through the nexus iPhone app over WatchConnectivity, words are recognized on the phone on-device, and replies are spoken on the watch."
+   :rows (
+     ("wv-ci" "W0. The watch's CI unparked inside 2 minutes: the core's unit tests and the simulator and device builds on pull requests that touch the watch or the voice, the speech test nightly on a fleet Mac that is not the studio; the watch app declared a dependent companion of the iPhone app")
+     ("wv-core" "W1. The shared voice core and carrying on: replies spoken through the phone's speakable(), voice_names through the relay, a prompt sent to the AI's most recently active session rather than its first, the AI talked to last kept across launches; Relay.tla extended with a reversed witness")
+     ("wv-route" "W2. The audio route: the watch's mic and speaker or AirPods and any Bluetooth headset (HFP input), modelled in AudioRoute.tla: a headset that drops pauses a reply and never moves it to the open speaker by itself, words heard before a drop are kept, the mic never opens over speech; bound by a trace check")
+     ("wv-phone" "W3. The iPhone's side of the relay: WatchConnectivity in the nexus iPhone app, the relay over the app's own link, the on-device recognizer, the background wake, the watch app embedded in the iPhone app; Relay.tla extended with the phone app's background life; end to end in paired simulators")
+     ("wv-wrist" "W4. The wrist: one AI shown large, the Digital Crown through the server's AIs, press or double tap to talk, a long press for a new conversation, ready, listening, thinking and speaking with a haptic on each, a headset mark, open on iPhone; no transcript; still-frame tests")
+     ("wv-start" "W5. Starting points: a Smart Stack widget and complication, a control, a Siri phrase (talk to nexus) and the Action button through a Shortcut, each opening the app ready to listen")
+     ("wv-device" "W6. On a real paired watch with AirPods: signed with the team, installed with the iPhone app, and measured: the message size limit, the phone's background time per wake, time to the first spoken word, wrist down while thinking and speaking, the stem press, a Siri start" :later t)
+     ("wv-push" "W7. A reply-ready tap while the wrist is down, through Apple's push service, spoken once whichever of push and fetch comes first (needs the owner: a push key)" :later t)
+     ("wv-release" "W8. The watch app released inside the iPhone app (needs the owner: App Store and the release)" :later t)
+     )
+   :columns (("done" "done"))
+   :cells (
+     ("wv-ci" "done" "t-wv-ci")
+     ("wv-core" "done" "t-wv-core")
+     ("wv-route" "done" "t-wv-route")
+     ("wv-phone" "done" "t-wv-phone")
+     ("wv-wrist" "done" "t-wv-wrist")
+     ("wv-start" "done" "t-wv-start")
+     ("wv-device" "done" "t-wv-device")
+     ("wv-push" "done" "t-wv-push")
+     ("wv-release" "done" "t-wv-release")
+     ))
+  (:id "t-wv-ci" :type :task :title "The watch's CI unparked inside 2 minutes" :state :todo)
+  (:id "t-wv-core" :type :task :title "The shared voice core and carrying on" :state :todo)
+  (:id "t-wv-route" :type :task :title "The audio route: watch or headset, modelled" :state :todo)
+  (:id "t-wv-phone" :type :task :title "The iPhone's side of the relay" :state :todo)
+  (:id "t-wv-wrist" :type :task :title "The wrist's screens, crown and haptics" :state :todo)
+  (:id "t-wv-start" :type :task :title "Starting points: widget, control, Siri, Action button" :state :todo)
+  (:id "t-wv-device" :type :task :title "On a real paired watch with AirPods, measured" :state :todo)
+  (:id "t-wv-push" :type :task :title "A reply-ready tap through Apple's push service" :state :todo)
+  (:id "t-wv-release" :type :task :title "The watch app released inside the iPhone app" :state :todo)
   (:id "takeover" :type :roadmap :title "Takeover: a new build replaces the running server, rebuilt bottom up"
    :rows (
      ("takeover-store-lock" "1. Store lock: at most one process ever has the store open for writing, enforced by the operating system (an exclusive flock on the store's directory itself, taken before the store is read, held for the life of the process, released by the OS however it ends; the store reached only through that directory's descriptor after); the server starts in the order probe, lock and replay, socket, drivers restored, waiting a bounded time for a writer that holds the lock without answering; only a start refused by a live server exits 0; readers take the lock shared, change nothing and give up past a limit; the lock checked where it lives, and network filesystems refused")
@@ -486,7 +545,7 @@
    :note "2026-12-01, Rowan: an AWS spot c7i.8xlarge, Ubuntu 24.04.5, GNOME 46 on Wayland (headless virtual monitor, lavapipe), main plus #576. The docs' two apt lines (18 s, 7 s), rustup, Go, Node, uv, the harness, clone, configure (10 s), build (205 s at -j32), then `build/nexus-server setup` (85 s: 293 unit tests passed, both units written, Alt-` bound in GNOME, SERVING). A real Alt-` through GNOME's shortcut showed the sign-in card. No step of the docs needed a guess on this path."
    :evidence ("docs/setup.md Linux" "the cold run's screenshot, in Rowan's dogfood-2026-12-01/linux-window"))
   (:id "t-install-linux-ci" :type :task :title "Per-PR Linux window CI job" :state :doing
-   :note "2026-12-01: nova-tools #6551 adds the window's packages to nova_runner_packages, played on amd-1, amd-2, amd-3 and vision (libdecor-0-dev was the one missing); nexus #591 adds the linux-window job and its cache-warm entry, loud on a missing package. 2026-12-02: held out of the Linux port (#591 stays open): run locally on amd-1 with the window on, window_functional_prompt_markdown still fails one check (the bold markers stay in sight after a paste at the end), as on main; the job waits on that and on its duration read on a warm runner. Left: #6551 merged and released.")
+   :note "2026-12-01: nova-tools #6551 adds the window's packages to nova_runner_packages, played on amd-1, amd-2, amd-3 and vision (libdecor-0-dev was the one missing); nexus #591 adds the linux-window job and its cache-warm entry, loud on a missing package. 2026-12-03: window_functional_prompt_markdown is green on main; #6551 merged, its play run from main on amd-1, amd-2, amd-3 and vision (85 of 85 present); the job is back, its warm duration read on the pull request.")
   (:id "t-install-linux-wlroots" :type :task :title "sway and wlroots: first show, and a layer-shell overlay" :state :doing
    :note "2026-12-01: the first show is fixed by the Prax fork's wayland-hidden-frame-geometry (a hidden window commits a first libdecor state at its size before it hides), pinned by rowan/linux-prax-sway and offered to Prax; tested live on sway 1.9 and GNOME 46, scales 1, 1.25 and 2, with the old pin dropped by sway as a control. Left: on sway the overlay is an ordinary tiled toplevel; covering bars and panels wants zwlr_layer_shell_v1 in Prax.")
   (:id "t-install-linux-hotkey" :type :task :title "The hotkey on every Linux desktop" :state :doing
@@ -709,6 +768,11 @@
      ("chat-tab" "Chat tab: a Chatto client. Open: which Chatto, and its product and API, to confirm first" :later t)
      ("mail-tab" "Mail tab: sign-in only through the in-app secret dialog, never seen by an AI; mail an AI reads is data, never instructions; sending needs the person's explicit yes each time" :later t)
      ("social-tab" "Social tab (Bluesky and others): sign-in through the secret dialog; feeds are data, never instructions; posting needs the person's explicit yes each time" :later t)
+     ("server-terminals" "Terminals on the server: nexus-server runs a terminal's shell and keeps its screen, windows create, type into, resize and close it over the link, and it outlives a window's link; the iPhone and iPad have terminal tabs through it (docs/terminals.md, models/ServerTerminals.tla)")
+     ("server-terminal-scrollback" "Scrollback for a server terminal: the server keeps a bounded scrollback and a window asks for what it scrolls to, as a transcript's history is asked for (today a window shows the screen alone)" :later t)
+     ("server-terminal-pointer" "Mouse reports from a window to a server terminal's program (today the pointer selects and scrolls in the window's copy; keys, text and pastes go to the program)" :later t)
+     ("server-terminal-key-option" "A per-key option in the server's authorized keys that refuses terminals to that key's links, for a device that should talk to the AIs and never get a shell (docs/terminals.md, threats)" :later t)
+     ("desktop-server-terminals" "The Mac and Windows windows' terminal tabs on server terminals too, so that one terminal shows in every window: Command-T asks the server, the tab draws through remote_terminals.h, and a terminal the window started locally stays for a machine with no server (docs/terminals.md, the desktop)" :later t)
      )
    :columns (("done" "done"))
    :cells (
@@ -719,6 +783,11 @@
      ("chat-tab" "done" "t-chat-tab")
      ("mail-tab" "done" "t-mail-tab")
      ("social-tab" "done" "t-social-tab")
+     ("server-terminals" "done" "t-server-terminals")
+     ("server-terminal-scrollback" "done" "t-server-terminal-scrollback")
+     ("server-terminal-pointer" "done" "t-server-terminal-pointer")
+     ("server-terminal-key-option" "done" "t-server-terminal-key-option")
+     ("desktop-server-terminals" "done" "t-desktop-server-terminals")
      ))
   (:id "tailscale" :type :roadmap :title "Tailscale built in"
    :rows (
@@ -762,9 +831,14 @@
   (:id "ios-parity" :type :roadmap :title "iPhone and iPad: what the macOS window has that they lack"
    :rows (
      ("ios-header-strip" "iPhone header: the tab strip shrinks and scrolls beside the clock, the selection revealed, so the clock never draws over a tab and the frame is never wider than the window (audit 2026-12-03: the clock over Linus and Margaret; a sideways scroll bar)")
+     ("ios-no-header-clock" "No header clock or date on iPad or iPhone, where the system shows both; the room goes to the tabs (owner's ruling for iPad, 2026-12-03; iPhone by the same rule). macOS, Linux and Windows keep theirs")
+     ("ios-ipad-edges" "iPad content uses the screen's width with iPadOS's 20 pt margin inside the safe area, and the header, transcript, composer and the screen's foot share one left and one right edge (today 81 pt a side: the desktop prompt width times regular_width_column 0.9)")
+     ("ios-dashboard-page" "The Dashboard on iPad and iPhone is only the dashboard, as a page in Safari: no text input held, so no system keyboard bar and no keyboard room at the foot, the page filling the screen to the bottom safe area; and nothing cut by the band above the keyboard bar under AI tabs")
      ("ios-modal-touch-exit" "Every modal that Escape closes can be closed by touch on iPhone and iPad (a tap outside the card), so /help is never a trap without a hardware keyboard")
      ("ios-sounds" "The window's sound cues on iOS: hold, send, nudge and cancel fire on the press, as the locked prompts-and-sending rules say; ui_audio linked into the app with an audio session that respects the silent switch")
      ("ios-composers-kept" "Held bubbles and drafts survive a quit, a crash and the system ending the app on iOS: composers.txt and kept-drafts.txt wired in main_ios.cpp as in main.cpp")
+     ("ios-finger-scroll" "A finger drag scrolls every surface on iPhone and iPad (Dashboard, transcripts, pickers, help) as a page in iPad Safari does: content tracks the finger, flings decelerate as UIScrollView's, edges rubber-band, a press catches motion, a tap stays a tap; bound to models/FingerScroll.tla (owner, 2026-12-03: today a finger scrolls nothing; only trackpad and wheel do)")
+     ("ios-server-dialog" "The Server dialog says what to type, in one plain line, with an example placeholder (you@your-mac.your-tailnet.ts.net), and a server given by --server at launch is kept in server.txt, so a launch from the home screen never asks again (owner, 2026-12-03: \"I have no idea what to put in.\")")
      ("ios-touch-queue-keys" "Touch forms of the full send, force full send, newline, clear (Command-Delete), stop, hide mode and the model and effort pickers, once the owner rules on them; the hardware keyboard keeps the Mac's chords")
      ("ios-code-block-narrow" "Code blocks at phone widths keep their indent: no wrap to column 0 and no blank lines from wrapped indentation (a block scrolls sideways or wraps with a hanging indent)")
      ("ios-attachments" "Pasted images and files from iPhone and iPad: an upload over the in-app ssh (nexus-receive behind nexus-ios-gate), each image its own rounded bubble as on macOS")
@@ -775,9 +849,14 @@
    :columns (("done" "done"))
    :cells (
      ("ios-header-strip" "done" "t-ios-header-strip")
+     ("ios-no-header-clock" "done" "t-ios-no-header-clock")
+     ("ios-ipad-edges" "done" "t-ios-ipad-edges")
+     ("ios-dashboard-page" "done" "t-ios-dashboard-page")
      ("ios-modal-touch-exit" "done" "t-ios-modal-touch-exit")
      ("ios-sounds" "done" "t-ios-sounds")
      ("ios-composers-kept" "done" "t-ios-composers-kept")
+     ("ios-finger-scroll" "done" "t-ios-finger-scroll")
+     ("ios-server-dialog" "done" "t-ios-server-dialog")
      ("ios-touch-queue-keys" "done" "t-ios-touch-queue-keys")
      ("ios-code-block-narrow" "done" "t-ios-code-block-narrow")
      ("ios-attachments" "done" "t-ios-attachments")
@@ -786,9 +865,14 @@
      ("ios-account-dialog-overflow" "done" "t-ios-account-dialog-overflow")
      ))
   (:id "t-ios-header-strip" :type :task :title "iPhone header: the tab strip shrinks and scrolls beside the clock, the selection revealed, so the clock never draws over a tab and the frame is never wider than the window (audit 2026-12-03: the clock over Linus and Margaret; a sideways scroll bar)" :state :todo)
+  (:id "t-ios-no-header-clock" :type :task :title "No header clock or date on iPad or iPhone, where the system shows both; the room goes to the tabs (owner's ruling for iPad, 2026-12-03; iPhone by the same rule). macOS, Linux and Windows keep theirs" :state :todo)
+  (:id "t-ios-ipad-edges" :type :task :title "iPad content uses the screen's width with iPadOS's 20 pt margin inside the safe area, and the header, transcript, composer and the screen's foot share one left and one right edge (today 81 pt a side: the desktop prompt width times regular_width_column 0.9)" :state :todo)
+  (:id "t-ios-dashboard-page" :type :task :title "The Dashboard on iPad and iPhone is only the dashboard, as a page in Safari: no text input held, so no system keyboard bar and no keyboard room at the foot, the page filling the screen to the bottom safe area; and nothing cut by the band above the keyboard bar under AI tabs" :state :todo)
   (:id "t-ios-modal-touch-exit" :type :task :title "Every modal that Escape closes can be closed by touch on iPhone and iPad (a tap outside the card), so /help is never a trap without a hardware keyboard" :state :todo)
   (:id "t-ios-sounds" :type :task :title "The window's sound cues on iOS: hold, send, nudge and cancel fire on the press, as the locked prompts-and-sending rules say; ui_audio linked into the app with an audio session that respects the silent switch" :state :todo)
   (:id "t-ios-composers-kept" :type :task :title "Held bubbles and drafts survive a quit, a crash and the system ending the app on iOS: composers.txt and kept-drafts.txt wired in main_ios.cpp as in main.cpp" :state :todo)
+  (:id "t-ios-finger-scroll" :type :task :title "A finger drag scrolls every surface on iPhone and iPad (Dashboard, transcripts, pickers, help) as a page in iPad Safari does: content tracks the finger, flings decelerate as UIScrollView's, edges rubber-band, a press catches motion, a tap stays a tap; bound to models/FingerScroll.tla (owner, 2026-12-03: today a finger scrolls nothing; only trackpad and wheel do)" :state :todo)
+  (:id "t-ios-server-dialog" :type :task :title "The Server dialog says what to type, in one plain line, with an example placeholder (you@your-mac.your-tailnet.ts.net), and a server given by --server at launch is kept in server.txt, so a launch from the home screen never asks again (owner, 2026-12-03: \"I have no idea what to put in.\")" :state :todo)
   (:id "t-ios-touch-queue-keys" :type :task :title "Touch forms of the full send, force full send, newline, clear (Command-Delete), stop, hide mode and the model and effort pickers, once the owner rules on them; the hardware keyboard keeps the Mac's chords" :state :todo)
   (:id "t-ios-code-block-narrow" :type :task :title "Code blocks at phone widths keep their indent: no wrap to column 0 and no blank lines from wrapped indentation (a block scrolls sideways or wraps with a hanging indent)" :state :todo)
   (:id "t-ios-attachments" :type :task :title "Pasted images and files from iPhone and iPad: an upload over the in-app ssh (nexus-receive behind nexus-ios-gate), each image its own rounded bubble as on macOS" :state :todo)
@@ -910,11 +994,17 @@
    :evidence ("policy/rules/config.json tab_groups, docs/plugins.md \"Group order and closing tabs\"" "tests/policy/group_close.cmake, tests/policy/group_drag.cmake: ctest window_group_close window_group_drag"))
   (:id "t-editor-tab":type :task :title "Editor tab after Sublime Text 3" :state :todo)
   (:id "t-files-tab" :type :task :title "File explorer tab" :state :todo)
+  (:id "t-server-terminals" :type :task :title "Terminals on the server, and terminal tabs on iPhone and iPad" :state :doing
+   :evidence ("models/ServerTerminals.tla: ctest -L model tlc_terminals_*" "tests/model/terminals_walk.cpp, models/ServerTerminalsTrace.tla: ctest -L model tlc_terminals_trace_*" "tests/server/terminals_test.cpp: ctest -L unit terminals_unit_*" "tests/server/terminals_functional.cpp: ctest -L functional terminals_functional_*" "tests/window/test_remote_terminals.cpp: ctest -L unit remote_terminals_unit" "docs/terminals.md"))
+  (:id "t-server-terminal-scrollback" :type :task :title "Scrollback for a server terminal" :state :todo)
+  (:id "t-server-terminal-pointer" :type :task :title "Mouse reports to a server terminal's program" :state :todo)
+  (:id "t-server-terminal-key-option" :type :task :title "A key that may not open terminals" :state :todo)
+  (:id "t-desktop-server-terminals" :type :task :title "The desktop windows' terminal tabs on server terminals" :state :todo)
   (:id "t-chat-tab" :type :task :title "Chat tab: a Chatto client" :state :todo)
   (:id "t-mail-tab" :type :task :title "Mail tab" :state :todo)
   (:id "t-social-tab" :type :task :title "Social tab" :state :todo)
   (:id "t-windows-wsl2" :type :task :title "Windows: native window to nexus-server in WSL2 through nexus-link-relay, tested across the boundary in CI; terminal tabs are WSL2 shells" :state :done
-   :evidence ("src/relay/relay_wire.h, src/relay/relay_life.h, src/relay/relay_port.h, src/link/relay_main.cpp" "tests/relay/relay_test.cpp: ctest -L unit relay_unit" "models/RelayLife.tla: ctest -L model tlc_relay_* (spec, eight reversed witnesses, tests/relay/relay_walk.cpp traces and three faulty walks rejected)" "tests/window/test_frame_host.cpp: ctest -L unit frame_host_unit (cutActionsAreShown)" "tests/link/link_unit.cpp: ctest -L unit link_unit (bootstrap_command_local)" "tests/relay/wsl2_link.cpp, tests/relay/wsl2_link.sh: .github/workflows/nightly.yml wsl2-link" ".github/workflows/ci.yml windows: nexus.exe at MSVC /W4 /WX" "tests/window/test_wsl2_terminal.cpp: .github/workflows/nightly.yml wsl2-terminal")
+   :evidence ("src/relay/relay_wire.h, src/relay/relay_life.h, src/relay/relay_port.h, src/link/relay_main.cpp" "tests/relay/relay_test.cpp: ctest -L unit relay_unit" "models/RelayLife.tla: ctest -L model tlc_relay_* (spec, eight reversed witnesses, tests/relay/relay_walk.cpp traces and three faulty walks rejected)" "tests/window/test_frame_host.cpp: ctest -L unit frame_host_unit (cutActionsAreShown)" "tests/link/link_unit.cpp: ctest -L unit link_unit (bootstrap_command_local)" "tests/relay/wsl2_link.cpp, tests/relay/wsl2_link.sh: .github/workflows/nightly.yml wsl2-link" ".github/workflows/windows.yml windows: nexus.exe at MSVC /W4 /WX" "tests/window/test_wsl2_terminal.cpp: .github/workflows/nightly.yml wsl2-terminal")
    :note "2026-11-25: Prax's Win32 lib/app compiles at the pin (87bcd16); what kept the window off Windows was nexus's own code at /W4 /WX, now fixed. mosh's transport, compiled unmodified, cannot run natively on Windows (its sender reads /dev/urandom for every datagram's chaff, src/crypto/prng.h), so the window's link runs as the Linux build inside WSL2 (nexus-link-relay) and the native window talks to it over wsl.exe's pipes: private to the two processes, no port, no key, no network setting. The Link and Reconnect models are unchanged: the relay's link is the window's link. The relays' life is models/RelayLife.tla, bound to RelayLife by trace: one relay at a time, a backoff of 1 s doubling to 10 s, the window's numbers across relays, and a relay that ends is a new link, as a new launch of the window is: its unacknowledged actions are cut, never sent again (nothing applied twice) and shown to the person, a message among them back in its tab. wsl2-link kills the relay across the real boundary and checks the window shows it, starts the next, and goes on. Not yet on Windows: attachment upload (ssh from Windows). 2026-12-02: drafts are kept across launches on Windows (src/tab_order.cpp, LockFileEx and MoveFileEx).")
   (:id "t-terminal-tabs" :type :task :title "Terminal tabs: a shell per tab after the AIs" :state :done
    :evidence ("tests/window/test_terminal.cpp" "tests/model: tlc_witness_add_before_ai, tlc_trace_faulty_close_rejected"))
@@ -1033,6 +1123,8 @@
   (:id "t-edge-3" :type :task :title "EDGE-3: nexus-ios-gate admits any argument and any NEXUS_ variable; admit only the exact command shapes and the variables the link sends" :state :todo)
   (:id "t-edge-4" :type :task :title "EDGE-4: the device's ssh key is a plain file that goes into backups; keep it in the Keychain, this device only" :state :todo)
   (:id "t-edge-18" :type :task :title "EDGE-18: the device's key file is written without O_NOFOLLOW, fchmod, a full-write loop or fsync; write it the way the journal writes" :state :todo)
+  (:id "t-windows-per-pr" :type :task :title "windows.yml per pull request inside 2 minutes" :state :todo
+   :note "2026-12-03: main builds again under MSVC /W4 (#803); cache-warm's windows-release green on both of captain's runners (run 47184427745). ci.yml's windows job, dispatched right after on a warm directory (run 47186302075), passed Prax's C++ libraries in 32 s, then compiled lib/draw's .slang shaders until the 2 minutes ran out. The likely cause, read from the code and not yet tried on captain: Prax's pr_slang writes its header with file(CONFIGURE), which leaves it untouched when unchanged; Ninja's restat takes that, MSBuild's timestamps do not, so the shaders compile on every build. The fix is Prax's (the fork, offered to pdoane/prax), then a pin. Until then the job is windows.yml, by hand only, so no pull request shows it skipped.")
   (:id "t-platforms-back" :type :task :title "Windows, iOS and watch back on per-pull-request CI after nexus is feature complete on macOS" :state :todo)
   (:id "t-real-isolation" :type :task :title "Real isolation: AIs, API-billed fleet workers and CI workers in a sandboxed microVM, VM or container (local hypervisor, or GCP or AWS)" :state :todo)
   (:id "t-sanitizers-fuzzing" :type :task :title "Sanitizers over every test program (derived, not listed), ThreadSanitizer, and fuzz targets for the hand-written parsers" :state :todo)

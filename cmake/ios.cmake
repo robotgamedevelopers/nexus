@@ -16,6 +16,18 @@
 # desktop takes from the machine built here (cmake/ios_link.cmake).
 
 set(NEXUS_IOS ON)
+
+# A host include path in the environment (CPATH and its kin, which a Homebrew shell setup may set) is searched before
+# -isystem, so the Mac's own libssh2.h and OpenSSL headers would stand in for the pinned ones this build compiles
+# (cmake/ios_link.cmake): libssh2 then fails to compile, or worse, the link's code compiles against another version's
+# headers. Refused here, with what to do, rather than built against the wrong headers.
+foreach(nexus_include_var CPATH C_INCLUDE_PATH CPLUS_INCLUDE_PATH OBJC_INCLUDE_PATH)
+    if(NOT "$ENV{${nexus_include_var}}" STREQUAL "")
+        message(FATAL_ERROR "nexus: ${nexus_include_var} is set ($ENV{${nexus_include_var}}); its headers are searched "
+            "before the iOS build's pinned libssh2 and OpenSSL and would stand in for them. Configure and build with it "
+            "unset: env -u ${nexus_include_var} cmake ...")
+    endif()
+endforeach()
 if(NOT CMAKE_OSX_ARCHITECTURES STREQUAL "arm64")
     message(FATAL_ERROR "nexus: iOS builds are arm64 only (devices and Apple Silicon's simulator); configure with "
         "-DCMAKE_OSX_ARCHITECTURES=arm64")
@@ -120,7 +132,7 @@ function(nexus_ios_targets)
         ${CMAKE_CURRENT_BINARY_DIR}/generated/help_banner.cpp)
     target_include_directories(nexus_ios_view PUBLIC src "${CMAKE_CURRENT_BINARY_DIR}/generated")
     target_compile_options(nexus_ios_view PRIVATE ${NEXUS_WARNINGS})
-    target_link_libraries(nexus_ios_view PUBLIC nexus_policy nexus_ios_logic nexus_sync nexus_hitch nexus_reply_images
+    target_link_libraries(nexus_ios_view PUBLIC nexus_policy nexus_ios_logic nexus_sync nexus_hitch nexus_reply_images nexus_scroll
         prax::image_select prax::compress_select prax::markdown prax::studio_kit prax::ui prax::ui_cpp prax::layout
         prax::font prax::text prax::draw prax::app prax::core_cpp)
 
@@ -134,13 +146,15 @@ function(nexus_ios_targets)
         prax::url_quickjs prax::dom prax::fetch prax::net prax::tls prax::http prax::image_select prax::compress_select
         prax::text prax::font prax::draw prax::layout prax::ui prax::studio_kit prax::app prax::core_cpp)
 
-    # What the window does around the view each frame (frame_host.h), with the board and without terminals or uploads
-    # (NEXUS_PROCESSES is 0 here, platform.h), and its offscreen frame (offscreen.h).
-    add_library(nexus_ios_frame STATIC src/frame_host.cpp src/url_opener.cpp src/offscreen.cpp src/state_window.cpp)
+    # What the window does around the view each frame (frame_host.h), with the board, without uploads or terminals of
+    # its own (NEXUS_PROCESSES is 0 here, platform.h), with the server's terminals (remote_terminals.h, Prax's terminal
+    # view with no program), and its offscreen frame (offscreen.h).
+    add_library(nexus_ios_frame STATIC src/frame_host.cpp src/url_opener.cpp src/offscreen.cpp src/state_window.cpp
+        src/remote_terminals.cpp)
     target_include_directories(nexus_ios_frame PUBLIC src)
     target_compile_options(nexus_ios_frame PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_ios_frame PUBLIC nexus_ios_view nexus_ios_board nexus_sync nexus_hitch nexus_signin_gate
-        prax::image_select prax::compress_select prax::gpu_select prax::draw_select Threads::Threads)
+        prax::studio_terminal prax::vterm prax::image_select prax::compress_select prax::gpu_select prax::draw_select Threads::Threads)
 
     # The link to nexus-server (src/link/client.h), the desktop's sources, with the in-app ssh in place of
     # /usr/bin/ssh. Apart from the window, so that another front (a watch's, say) links it alone.
@@ -153,10 +167,24 @@ function(nexus_ios_targets)
 
     # The app: one window filling its scene, on iPhone and iPad (cmake/ios_info.plist.in), signed ad hoc as the
     # simulator requires. A device needs the developer's signature (NEXUS_IOS_TEAM below, docs/ios.md).
+    # Voice (docs/voice.md): the matcher and the voice turn (nexus_voice, pure C++), the OS's speech behind its seam
+    # (src/voice/speech.h, Apple's Speech and AVFoundation), and the window's glue (src/voice_window.h). The first two
+    # take no Prax and no window, so that a watch client links them alone.
+    add_library(nexus_ios_speech STATIC src/voice/speech_apple.mm)
+    set_source_files_properties(src/voice/speech_apple.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+    target_include_directories(nexus_ios_speech PUBLIC src)
+    target_compile_options(nexus_ios_speech PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(nexus_ios_speech PUBLIC nexus_voice "-framework Speech" "-framework AVFoundation"
+        "-framework Foundation")
+    add_library(nexus_ios_voice STATIC src/voice_window.cpp)
+    target_compile_options(nexus_ios_voice PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(nexus_ios_voice PUBLIC nexus_ios_view nexus_voice)
+
     add_executable(nexus_ios MACOSX_BUNDLE src/main_ios.cpp src/platform_ios.mm src/lock_ios.mm)
     set_source_files_properties(src/platform_ios.mm src/lock_ios.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
     target_compile_options(nexus_ios PRIVATE ${NEXUS_WARNINGS})
-    target_link_libraries(nexus_ios PRIVATE nexus_ios_frame nexus_ios_view nexus_ios_link nexus_ios_lock prax::studio_app
+    target_link_libraries(nexus_ios PRIVATE nexus_ios_frame nexus_ios_view nexus_ios_link nexus_ios_lock nexus_ios_voice nexus_ios_speech
+        prax::studio_app
         prax::app_select prax::gpu_select prax::draw_select prax::image_select prax::compress_select "-framework UIKit"
         "-framework LocalAuthentication")
     # The app icon (docs/icon/ios, Stella's, made from docs/icon/nexus-1024.png without alpha), at the bundle's top level

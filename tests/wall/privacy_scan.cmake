@@ -9,6 +9,9 @@
 #     panel) or a guarded folder of the home directory (~/Music, ~/Pictures, ~/Library/Mail, ...), but the files that
 #     name them to refuse them or to test that refusal.
 # cmake -DROOT=<source dir> -P tests/wall/privacy_scan.cmake
+# Script mode starts with every policy unset (the old behaviours: no IN_LIST, empty list elements dropped), whatever cmake
+# runs it; the repo's minimum (CMakeLists.txt) makes it read the same on every version.
+cmake_minimum_required(VERSION 3.28)
 if(NOT ROOT)
     message(FATAL_ERROR "privacy_scan: give -DROOT=<the source directory>")
 endif()
@@ -17,9 +20,11 @@ set(failures "")
 # Info.plists: the usage descriptions each may declare.
 set(plists
     "cmake/Info.plist.in|"
-    # iOS: the server is on the person's own network, which iOS asks to reach; and the app lock (docs/ios.md, "The
-    # lock") confirms the device's owner with Face ID (no file, media or contact access in either).
-    "cmake/ios_info.plist.in|NSLocalNetworkUsageDescription,NSFaceIDUsageDescription"
+    # iOS: the server is on the person's own network, which iOS asks to reach; the app lock (docs/ios.md, "The lock")
+    # confirms the device's owner with Face ID; and the iPhone's voice (docs/voice.md) hears a prompt through the
+    # microphone and turns it into text on the device, as the watch's dictation does (no file, media or contact access
+    # in any).
+    "cmake/ios_info.plist.in|NSLocalNetworkUsageDescription,NSFaceIDUsageDescription,NSMicrophoneUsageDescription,NSSpeechRecognitionUsageDescription"
     # watchOS: dictating a prompt to an AI (no file, media or contact access).
     "watch/app/Info.plist.in|NSMicrophoneUsageDescription")
 foreach(row IN LISTS plists)

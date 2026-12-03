@@ -1462,6 +1462,22 @@ bool saveComposerChange(const ComposerStore& store, const ComposerChange& change
     return false;
 }
 
+ServerKept loadServerKept(const KeptDraftsStore& kept, const ComposerStore& composers, const std::string& server,
+        std::vector<std::string>* warnings) {
+    ServerKept out;
+    if (!keptServer(server)) {
+        warnings->push_back("the server's address holds a space or a control character, so the drafts and held "
+            "messages of its AIs are kept in this window only, until it quits");
+        return out;
+    }
+    std::string warning;
+    out.drafts = loadKeptDrafts(kept, server, &out.draftsReadable, &warning);
+    if (!warning.empty()) warnings->push_back(warning);
+    out.composers = loadComposers(composers, server, &out.composersReadable, &warning);
+    if (!warning.empty()) warnings->push_back(warning);
+    return out;
+}
+
 // One store's waiting write: the newest text, while `waiting`.
 struct StoreSlot {
     std::string where;
@@ -1629,9 +1645,9 @@ ComposerStore StoreWriter::wrap(ComposerStore store) {
                         slot->waiting = false;
                     }
                     bool ok = true;
-                    for (auto& [server, entries] : pending) {
+                    for (auto& [server, serverEntries] : pending) {
                         ComposerChange made{server, {}};
-                        for (auto& [name, composer] : entries) made.set.emplace_back(name, std::move(composer));
+                        for (auto& [name, composer] : serverEntries) made.set.emplace_back(name, std::move(composer));
                         std::string why;
                         if (!update(made, &why)) {
                             ok = false;

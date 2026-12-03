@@ -559,29 +559,32 @@ class Turn:
     async def health(self):
         """nexus_health: one short answer an AI reads before long work: are its tools up, does the bus answer, and
         how many of its sub-agent slots are in use (project_tools.HEALTH)."""
-        lines = ["Tools: up (this call came over them)."]
+        from .health import health_text
         drops = getattr(getattr(self, "tool_link", None), "drops", None) or []
-        if drops:
-            lines[0] += (f" They dropped and came back {len(drops)} time{'s' if len(drops) != 1 else ''} on this"
-                         f" host; the last cause: {drops[-1][0]}.")
         if getattr(self, "bus_status", False):
             answer = await self.query_bus({"action": "pending"}, wait=HEALTH_WAIT)
-            said = answer["content"][0]["text"].split("\n", 1)[0]
-            waiting = said.removeprefix("Waiting ")
-            lines.append(f"Bus: not answering ({said})." if answer["isError"] else
-                         f"Bus: delivering; {waiting} message{'' if waiting == '1' else 's'} waiting for this turn.")
+            bus = {"kind": "query", "error": answer["isError"], "text": answer["content"][0]["text"]}
         elif getattr(self, "native_bus", False):
-            lines.append("Bus: nexus_bus_send is yours; delivery is not checked here (no nexus_bus_status grant).")
+            bus = {"kind": "native"}
         elif getattr(self, "bus_sender", None):
-            lines.append("Bus: you send over the message bus (nexus_bus_send); delivery is not checked here.")
+            bus = {"kind": "sender"}
         else:
-            lines.append("Bus: none for this AI.")
+            bus = {"kind": "none"}
+        return {"isError": False, "content": [{"type": "text", "text": health_text(drops, bus, self.capacity())}]}
+
+    def capacity(self):
+        """The AI's sub-agent slots, as nexus_health reads them out: for Muse, used of limit and who holds them
+        (spawn_slots.SpawnSlots); for another harness, which reports no limit, the sub-agents running, each by the
+        label its harness gave it, and the background programs (spawn_slots.running_readout)."""
         slots = getattr(self, "slots", None)
         if slots is not None:
-            lines.append(slots.readout())
-        else:
-            lines.append(f"Sub-agents: {self.agent_count} running; {self.harness} reports no slot limit to nexus.")
-        return {"isError": False, "content": [{"type": "text", "text": "\n".join(lines)}]}
+            return slots.readout()
+        from .spawn_slots import running_readout
+        tracker = getattr(self, "agents", None)
+        said = list(tracker.labels()) if self.agent_count and hasattr(tracker, "labels") else []
+        labels = [child_label(label) for label in said[:self.agent_count]]
+        labels += [""] * (self.agent_count - len(labels))
+        return running_readout(self.harness, labels, len(getattr(self, "programs", ())))
 
     async def ask_ledger(self, name, args):
         """nexus_own and nexus_duty (docs/coming-back.md): one ledger line, answered as a bus-send is."""
