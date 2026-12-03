@@ -16,12 +16,13 @@ export interface BrokerContext {ai: string; home: string; registry?: string[]}
 
 /** The build's RPC runtime (docs/builds.md: drivers/rpc beside drivers/claude). */
 export const kBrokerPython = resolve(kDriverDir, '../rpc/bin/python');
-/** The broker's own bound on a call is 600 s (broker_tools.run): this one only ends a call that outlives it. */
-export const kBrokerTimeoutMs = 660 * 1000;
+/** The broker's own bound on a call: 600 s for a command (broker_tools.run), and up to an hour (JOB_MAX_SECONDS) for
+ * a nexus_ssh run or wait on its timeoutSeconds. This one only ends a call that outlives both. */
+export const kBrokerTimeoutMs = (3600 + 60) * 1000;
 const kResultLimit = 4 * 1024 * 1024;
 
 export interface BrokerSpec {name: string; description: string; inputSchema: ObjectSchema}
-interface JsonSchema {type?: string; enum?: unknown[]; items?: JsonSchema; minItems?: number; description?: string}
+interface JsonSchema {type?: string; enum?: unknown[]; items?: JsonSchema; minItems?: number; minimum?: number; maximum?: number; description?: string}
 interface ObjectSchema {type: 'object'; properties: Record<string, JsonSchema>; required: string[]; additionalProperties?: boolean}
 
 /** The tools as broker_tools.json lists them. */
@@ -36,10 +37,15 @@ function zodOf(s: JsonSchema, where: string): z.ZodType {
         out = z.enum(s.enum as [string, ...string[]]);
     } else if (s.type === 'string') {
         out = z.string();
+    } else if (s.type === 'integer' && !s.enum) {
+        let n = z.number().int();
+        if (typeof s.minimum === 'number') n = n.min(s.minimum);
+        if (typeof s.maximum === 'number') n = n.max(s.maximum);
+        out = n;
     } else if (s.type === 'array' && s.items?.type === 'string' && !s.items.enum) {
         out = s.minItems ? z.array(z.string()).min(s.minItems) : z.array(z.string());
     } else {
-        throw new Error(`${where}: a schema broker.ts does not read (strings, enums of strings and arrays of strings only)`);
+        throw new Error(`${where}: a schema broker.ts does not read (strings, enums of strings, whole numbers and arrays of strings only)`);
     }
     return s.description ? out.describe(s.description) : out;
 }
