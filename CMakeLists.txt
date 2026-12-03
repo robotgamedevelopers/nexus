@@ -128,9 +128,11 @@ FetchContent_Declare(prax
     # pans, as Scroll events with UIKit's own coast, where the ui context asks for it (prUiSetTouchPans); and no shortcuts
     # bar over the keyboard while nothing is edited; and a third (nexus-uikit-touch-3, 84f3f94d): the frame says whether a
     # hardware keyboard is attached (PrAppFrame::hardwareKeyboard), and while one is no shortcuts bar shows even while
-    # text is edited. Tested on the iOS 27.2 simulator beside Safari. Prax is not patched here: the pin is a commit.
-    URL https://codeload.github.com/robotgamedevelopers/prax/tar.gz/84f3f94d0e2050d12f5387e55393c7640a6e8968
-    URL_HASH SHA256=72f87d822daa740412bc593df4f43dcc245bb1b8fb6dd8750f3fa24296effc3f
+    # text is edited; and a fourth (nexus-uikit-touch-4, bcbb0269): that fact turns false once the system raises its
+    # on-screen keyboard anyway (the Simulator's Mac keyboard), until a keyboard is attached again. Tested on the iOS
+    # 27.2 simulator beside Safari. Prax is not patched here: the pin is a commit.
+    URL https://codeload.github.com/robotgamedevelopers/prax/tar.gz/bcbb02699f1c0b90813bc10bb88f127f37f5dedb
+    URL_HASH SHA256=b745a5813a5a55143b0a5854a76e44ccf60e5dc4e9770fddc51f08fe5b1135bd
     # SYSTEM: Prax's headers use Clang nullability, which -Wpedantic rejects in our code otherwise.
     SYSTEM
     EXCLUDE_FROM_ALL)
