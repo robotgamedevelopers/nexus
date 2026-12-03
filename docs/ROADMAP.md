@@ -346,6 +346,42 @@ Every AI set up the same by construction: fleet benches, one nexus executable, s
 
 <!-- nova-work:fleet-nexus:end -->
 
+## Nexus.app as small as possible
+
+Glenn, 2026-11-30: "Ideally we make Nexus.app as small as possible, with everything in starlark and data", "Nexus.app by default runs a client", "And with args, runs the server", "ONE BINARY", "(MacOS you get it... but same idea everywhere)", "The data driven win." One executable per platform (Nexus.app on macOS, nexus on Linux, nexus.exe on Windows) runs the client by default and the server or a tool when given arguments. The binary holds only primitives: window, render and input; processes and sandbox enforcement; files, sockets, TLS and the ssh/mosh link; store and journal; secrets and crypto; timers and logging; wire validation; and the Starlark engine with hot reload. Every behaviour, table, text, threshold and per-AI choice lives in Starlark or data. Vendor harnesses (claude, codex, agy, grok, muse) stay outside and are driven over their protocols.
+
+<!-- nova-work:minimal-nexus:start -->
+
+| feature | done |
+|---|:---:|
+| 1. Tool schemas defined once, served to every harness | ❌ |
+| 2. Failure classification table in server Starlark | ❌ |
+| 3. Quota and plan rules per harness as data | ❌ |
+| 4. Wake prompt text from one source | ❌ |
+| 5. Resume and recovery text and limits as policy | ❌ |
+| 6. The gh allowlist as data | ❌ |
+| 7. Per-harness branches become a per-AI table | ❌ |
+| 8. Sign-in per provider as data | ❌ |
+| 9. Check fixes and deadlines as data | ❌ |
+| 10. Server timers moved to policy | ❌ |
+| 11. Tool timeouts from one source | ❌ |
+| 12. Hide-mode classification in policy: hides only AI-to-AI talk, chatter and AI command-line activity, never answers to the person's commands | ❌ |
+| 13. Slash-command table and model aliases in policy | ❌ |
+| 14. nexus-policy (the Rust Starlark engine) folded into the binary as a library | ❌ |
+| 15. The Go helpers folded into verbs of the one binary | ❌ |
+| 16. nexus-ui folded into a verb | ❌ |
+| 17. The RPC driver ported to a native verb, removing the Python runtime | ❌ |
+| 18. Remove Node: the Claude driver becomes a native verb that drives the claude CLI over its own stream-json protocol, with no Agent SDK and no Node runtime; tables and text in Starlark | ❌ |
+| 19. nexus_policy.py, nova_steer.py and ai_identity.py ported to Starlark | ❌ |
+| 20. The client UI behaviour still in C++ sized and moved | ❌ |
+| 21. Linux and Windows ship the same single binary, and server hosts get only it | ❌ |
+| 22. Dead code removal and clean-up passes, area by area, after each move lands | ❌ |
+| complete | 0% |
+
+[Source data](roadmap.sexp)
+
+<!-- nova-work:minimal-nexus:end -->
+
 ## What the AIs living in nexus asked for
 
 On 2026-12-01 Glenn had the AIs who live and work inside nexus asked three questions: is nexus a good harness to work inside of, is it comfortable, and do you love it, and if not, what is needed. Each row names who asked. Their shared answer: they love the table and do not yet trust the house, so trust comes first.
