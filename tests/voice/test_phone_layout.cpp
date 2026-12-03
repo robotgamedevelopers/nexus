@@ -43,7 +43,7 @@ struct Page {
     nexus::Model model;
     nexus::Look look;
     nexus::View view;
-    explicit Page(const std::string& name) : model({{name, ""}}, false) {
+    explicit Page(const std::string& name) : model({{name, ""}}) {
         view.model = &model;
         view.look = &look;
         view.idiom = "phone";

@@ -38,7 +38,7 @@ struct FakeSpeech : nexus::voice::Speech {
 };
 
 struct Page {
-    nexus::Model model{{{"johnny", ""}}, false};
+    nexus::Model model{{{"johnny", ""}}};
     nexus::Look look;
     nexus::View view;
     std::unique_ptr<nexus::VoiceWindow> voice;

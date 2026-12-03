@@ -76,8 +76,8 @@ witnesses            pr       ^tlc_witness                                   -  
 secrets-spec         nightly  ^tlc_secrets_spec$                             -    -
 secrets-rest         pr       ^tlc_secrets_                                  -    ^tlc_secrets_(spec$|trace_)
 secrets-trace        pr       ^tlc_secrets_trace_                            -    -
-# The board's scroller, the overlay, terminal foreground synchronization and the phone's voice turn: their specs, witnesses and walks
-# (short tests), split from window, which ran 50 s at p50 and 112 s at worst with them.
+# The board's scroller, the overlay, terminal foreground synchronization and the phone's voice turn: their specs,
+# witnesses and walks (short tests), split from window, which ran 50 s at p50 and 112 s at worst with them.
 glide-overlay        pr       ^tlc_(glide|overlay|watch|voice)_              -    -
 # The Apple Watch client (watch/models, docs/watch.md): the voice turn, the relay to the phone and the
 # account switch, their witnesses, and the code's walks against them with each planted fault rejected (short

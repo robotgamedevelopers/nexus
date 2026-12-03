@@ -8,7 +8,7 @@
 //   Track   a finger is down and has not yet moved kSlopPixels: maybe a tap.
 //   Drag    the finger moves the content, offset = where it began - how far the finger went, rubber-banded past an end.
 //   Fling   let go at speed v0 inside the range: v(t) = v0 d^(1000 t), so the content goes v0 (d^(1000 t) - 1) / ln(d^1000)
-//           further, and comes to rest when slower than kSettleSpeed. Reaching an end, it springs there.
+//           further, and comes to rest when slower than ui_scroll's settle_speed. Reaching an end, it springs there.
 //   Spring  past an end: scroll_glide.h's critically damped spring back to the end, never crossing back inside; a
 //           speed away from the end (a fling's that reached it, a finger's let go past it) carries it on out first.
 // A press stops a fling or a spring where it shows (as a finger on a moving UIScrollView catches it), and is no tap.

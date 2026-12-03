@@ -1708,7 +1708,7 @@ struct Builder {
                                      {.variant = PrKitButtonVariant_Ghost, .size = PrKitControlSize_Md});
         PrKitPlace place{};
         place.flex = PrKitFlex_Fixed;
-        place.margin.bottom = std::max(0.f, (oneLineArea(k()) - 1.3f * kU * k()) / 2);
+        place.margin.bottom = std::max(0.f, (oneLineArea(k(), look.ui.line_pitch) - 1.3f * kU * k()) / 2);
         prKitPlace(kit, mic, place);
         view.promptMic = mic;
         if (!asking && prKitActivated(kit, mic) && voice.press) voice.press();

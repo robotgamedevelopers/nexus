@@ -190,7 +190,8 @@ void FingerScroll::frame(double now) {
         // Critically damped from past the end with no speed toward it (springFrom), it never crosses back inside.
         const double e = springOffset(p0_, v0_, s);
         const double v = springSpeed(p0_, v0_, s);
-        const bool settled = s >= kSpringMaxSeconds || (std::fabs(e) < kSettlePixels && std::fabs(v) < kSettleSpeed);
+        const bool settled =
+            s >= kSpringMaxSeconds || (std::fabs(e) < kSettlePixels && std::fabs(v) < UiScroll{}.settle_speed);
         offset_ = settled ? end_ : end_ + e;
         shown_ = std::max(shown_, now);
         if (settled) phase_ = FingerPhase::Rest;
