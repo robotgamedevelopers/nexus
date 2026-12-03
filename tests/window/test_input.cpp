@@ -4492,6 +4492,16 @@ void sentBubblesBalanceShortWraps() {
         if (n == 1) CHECK(person.lines == 1 && person.bubble < cap - 24);
     }
     CHECK(seen[1]);
+    // The same text as a sent bubble (n = 3 above), for the held one below.
+    Harness sentThree;
+    sentThree.extent = sentThree.view.extent = {viewport, 800};
+    std::string threeText;
+    for (int i = 0; i < 3; ++i) threeText += unit;
+    threeText += "zz";
+    sentThree.model.append(0, {EntryKind::Person, threeText});
+    sentThree.frame();
+    sentThree.frame();
+    const auto sent = bubbleWrap(sentThree, sentThree.entries().front());
     Harness one;
     one.extent = one.view.extent = {viewport, 800};
     one.model.append(0, {EntryKind::Person, "Hi"});
@@ -4515,7 +4525,11 @@ void sentBubblesBalanceShortWraps() {
     const auto waiting = bubbleWrap(held, held.entries().back());
     const float heldCap = waiting.row / 2;
     std::printf("held lines=%d bubble=%.1f cap=%.1f\n", waiting.lines, waiting.bubble, heldCap);
-    CHECK(waiting.lines == 2);
+    // A held bubble wraps as the same text sent does: as many lines, the same width (two lines with SF Pro, three with
+    // DejaVu Sans, whose three units cannot share two lines under the cap), and it wraps, inside the cap.
+    std::printf("sent lines=%d bubble=%.1f\n", sent.lines, sent.bubble);
+    CHECK(waiting.lines >= 2);
+    CHECK(waiting.lines == sent.lines && near(waiting.bubble, sent.bubble));
     CHECK(waiting.bubble < heldCap - 24);
     CHECK(near(waiting.bubbleRight, waiting.rowRight));
 }
@@ -6210,7 +6224,10 @@ void markupCutByATakenMessageDrawsWhole() {
 void aLinkCompletingLateDoesNotJump() {
     for (const bool cut : {true, false}) {
         Harness h;
-        h.extent = h.view.extent = {1200, 900};    // one line: a line added would move the text up a line
+        // One line on every desktop's face, so a line added would move the text up a line. At 1200 DejaVu Sans (Linux),
+        // wider than SF Pro, wrapped the reply to two lines: growth moved it up, and the close took the paragraph's orphan
+        // break the growing text leaves alone (the reply-orphan rule), so neither said anything about the link.
+        h.extent = h.view.extent = {1600, 900};
         h.view.hideMode = true;
         std::string growing;
         bool continues = cut;
