@@ -4,16 +4,24 @@
 // (Drivers::shutdown, served as Server::endDrivers serves it) ends both: SIGTERM, then SIGKILL after the grace. Before
 // the fix only the driver's own group was signalled, and both ran on ("marked stopped", and still running).
 //
+// Each job starts in the driver's group and leaves it (setsid) only after a look has seen it there, as a look every
+// kJobRefreshMs can when a loaded machine is slow to start a shell: such a job was no job for good, and ran on after the
+// driver (CI, 2026-12-03: "CHECK failed: ended(j)", on Linux). The look is made by moving the time served on, and each
+// job goes on when the test writes to go.fifo: no wait on time.
+//
 // Real processes and real time, so a functional test; the store is in memory. Run in its working directory: the jobs'
-// pids are written to jobs.pids there.
+// pids are written to early.pids as they start and to jobs.pids once each leads its own session, and go.fifo is there.
 
 #include <errno.h>
+#include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <chrono>
 #include <cstdio>
+#include <algorithm>
 #include <fstream>
 #include <string>
 #include <thread>
@@ -21,6 +29,7 @@
 
 #include "accounts/registry.h"
 #include "driver/protocol.h"
+#include "server/driver_jobs.h"
 #include "server/drivers.h"
 #include "server/durable.h"
 #include "store/fs.h"
@@ -57,9 +66,9 @@ bool ended(pid_t pid) {
     return close != std::string::npos && line.size() > close + 2 && line[close + 2] == 'Z';
 }
 
-std::vector<pid_t> readPids() {
+std::vector<pid_t> readPids(const char* file = "jobs.pids") {
     std::vector<pid_t> pids;
-    std::ifstream in("jobs.pids");
+    std::ifstream in(file);
     for (long p; in >> p;) pids.push_back(static_cast<pid_t>(p));
     return pids;
 }
@@ -68,14 +77,22 @@ std::vector<pid_t> readPids() {
 
 int main() {
     ::unlink("jobs.pids");
+    ::unlink("early.pids");
+    ::unlink("go.fifo");
+    if (::mkfifo("go.fifo", 0600) != 0) {
+        std::perror("driver_jobs_functional: mkfifo go.fifo");
+        return 1;
+    }
     const std::string hello = driver::encode(driver::Hello{driver::kProtocolVersion, "claude", {}}).line;
     std::string helloLine = hello;
     while (!helloLine.empty() && helloLine.back() == '\n') helloLine.pop_back();
-    // The driver: two jobs, each in a session of its own (setsid), the second ignoring SIGTERM; its hello; then it
-    // reads its input to the end and exits, leaving the jobs to init.
+    // The driver: two jobs, each started in the driver's group and then in a session of its own (setsid, which keeps
+    // the pid), the second ignoring SIGTERM; its hello; then it reads its input to the end and exits, leaving the jobs
+    // to init.
     const std::string script =
-        "setsid sh -c 'echo $$ >> jobs.pids; exec sleep 3000' &\n"
-        "setsid sh -c 'trap \"\" TERM; echo $$ >> jobs.pids; exec sleep 3001' &\n"
+        "sh -c 'echo $$ >> early.pids; read go < go.fifo; exec setsid sh -c \"echo \\$\\$ >> jobs.pids; exec sleep 3000\"' &\n"
+        "sh -c 'echo $$ >> early.pids; read go < go.fifo; "
+        "exec setsid sh -c \"trap \\\"\\\" TERM; echo \\$\\$ >> jobs.pids; exec sleep 3001\"' &\n"
         "printf '%s\\n' '" + helloLine + "'\n"
         "cat > /dev/null\n";
 
@@ -128,14 +145,26 @@ int main() {
     CHECK(drivers.serve(nowMs(), &changed));
     const pid_t driverPid = drivers.pid(ids[0]);
     CHECK(driverPid > 0);
-    // Both jobs running.
+    // Both jobs started, still in the driver's group: a look sees them there (the time served moved on to it).
     const Millis until = nowMs() + 10'000;
+    while (readPids("early.pids").size() < 2 && nowMs() < until) {
+        CHECK(drivers.serve(nowMs(), &changed));
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    const std::vector<pid_t> early = readPids("early.pids");
+    CHECK(early.size() == 2);
+    CHECK(drivers.serve(nowMs() + kJobRefreshMs, &changed));
+    // Then each leaves it (setsid), and both run, each leading a session of its own. The fifo stays open for writing
+    // until both have read their line.
+    const int go = ::open("go.fifo", O_RDWR);
+    CHECK(go >= 0 && ::write(go, "go\ngo\n", 6) == 6);
     while (readPids().size() < 2 && nowMs() < until) {
         CHECK(drivers.serve(nowMs(), &changed));
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
     }
+    if (go >= 0) ::close(go);
     const std::vector<pid_t> jobs = readPids();
-    CHECK(jobs.size() == 2);
+    CHECK(jobs.size() == 2 && early.size() == 2 && std::is_permutation(jobs.begin(), jobs.end(), early.begin()));
     for (pid_t j : jobs) CHECK(!ended(j));
     // The server stops, as Server::endDrivers runs it.
     CHECK(drivers.shutdown(nowMs()));
