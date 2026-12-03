@@ -1185,11 +1185,17 @@ if(NOT WIN32)
 
     set(supervision_func_base "/tmp/nexus-sup-${handover_build_hash}")
     foreach(case start_and_stop drain_handover post_start_rollback dual_fail_halt units_and_locks swap_keeps_current
-                 spawn_sees_swapped)
+                 spawn_sees_swapped abandoned)
         add_test(NAME supervision_functional_${case} COMMAND supervision_functional
                  $<TARGET_FILE:nexus_fake_build_server> ${case} ${supervision_func_base}-${case})
         set_tests_properties(supervision_functional_${case} PROPERTIES LABELS functional TIMEOUT 120)
     endforeach()
+    # Every case ends with nothing it started alive (tests/server/test_leftovers.h). A case that ends with its supervisor
+    # and server running, with the reaping taken out (NEXUS_PLANT_NO_REAP=1, as before 2026-12-03), must fail by it.
+    add_test(NAME supervision_functional_abandoned_leaks_detected COMMAND supervision_functional
+             $<TARGET_FILE:nexus_fake_build_server> abandoned ${supervision_func_base}-abandoned-planted)
+    set_tests_properties(supervision_functional_abandoned_leaks_detected PROPERTIES LABELS functional TIMEOUT 120
+        ENVIRONMENT NEXUS_PLANT_NO_REAP=1 PASS_REGULAR_EXPRESSION "still alive")
 
     add_executable(supervision_walk supervision_walk.cpp)
     target_link_libraries(supervision_walk PRIVATE nexus_supervision nexus_handover nexus_builds nexus_store
