@@ -1351,6 +1351,14 @@ int aisFromServer(const std::string& binary, const std::string& dir, const std::
         return false;
     };
     CHECK(settle(joinedAnswered));
+    // Answered by ada's driver, not by one restarted after the session broke on it.
+    const auto unbroken = [&] {
+        const sync::SessionView* s = w.session->state().find(adaSession);
+        return s != nullptr && std::none_of(s->entries.begin(), s->entries.end(), [](const sync::EntryRef& e) {
+            return e->text.find("no reply for send") != std::string::npos;
+        });
+    };
+    CHECK(unbroken());
     const std::size_t noted = w.model.tab(tabOf(w.model, "ada")).transcript.size();
     CHECK(noted > 2);
 
@@ -1417,6 +1425,7 @@ int aisFromServer(const std::string& binary, const std::string& dir, const std::
     const auto* result = pluginHub.state().find(sid("ada"));
     CHECK(result && !result->entries.empty() &&
         result->entries.back()->text == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    CHECK(unbroken());
 
     w.session->shutdown();
     const auto end = Clock::now() + std::chrono::seconds(3);
