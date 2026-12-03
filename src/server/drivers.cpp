@@ -1828,6 +1828,23 @@ void Drivers::readSome(sync::SessionId id, Slot& t, Output& out, Millis now, std
             }
             continue;
         }
+        if (const auto* house = std::get_if<driver::House>(&*item.message)) {
+            // The house (docs/house.md): answered as a bus-send is, from the session's last turn; the server adds who
+            // the AI is, its harness and the build. What the AI sent is data, kept and shown, never run.
+            const bool ok = options_.house && t.sup.takesBusSend(house->turn) && house->nonce.size() == 32 &&
+                house->nonce.find_first_not_of("0123456789abcdef") == std::string::npos;
+            const driver::BusResult r = ok ? options_.house(id, aiOf(id), p.harness, *house) :
+                driver::BusResult{house->nonce, {}, "Use the house from a live nexus session on a server that keeps it."};
+            tell(p, driver::encode(driver::BusResult{house->nonce, r.receipt, r.error}).line, now);
+            continue;
+        }
+        if (options_.turnEnded) {
+            if (const auto* done = std::get_if<driver::Done>(&*item.message); done && done->outcome == driver::Outcome::Ok)
+                options_.turnEnded(aiOf(id), true);
+            if (const auto* error = std::get_if<driver::Error>(&*item.message);
+                error && (error->code == driver::ErrorCode::Harness || error->code == driver::ErrorCode::Protocol))
+                options_.turnEnded(aiOf(id), false);
+        }
         if (const driver::AskSecret* ask = std::get_if<driver::AskSecret>(&*item.message); ask != nullptr && talking) {
             if (options_.secrets) {
                 asks_.push_back(Ask{id, *ask});
@@ -1840,6 +1857,7 @@ void Drivers::readSome(sync::SessionId id, Slot& t, Output& out, Millis now, std
         if (before == Phase::Starting && (after == Phase::Idle || after == Phase::Working)) {
             const auto* hello = std::get_if<driver::Hello>(&*item.message);
             p.nativeBus = hello && std::find(hello->features.begin(), hello->features.end(), "native-bus") != hello->features.end();
+            if (hello) p.harness = hello->harness;
             driver::ServerInfo info;
             if (options_.secrets) info.features.push_back("secrets");
             if (p.nativeBus) {
@@ -1859,6 +1877,12 @@ void Drivers::readSome(sync::SessionId id, Slot& t, Output& out, Millis now, std
             if (::access(options_.toolkit.c_str(), X_OK) == 0) info.toolkit = options_.toolkit;
             if (::access(options_.sandbox.c_str(), X_OK) == 0) info.sandbox = options_.sandbox;
             if (::access(options_.nova.c_str(), X_OK) == 0) info.nova = options_.nova;
+            if (options_.house) info.features.push_back("house");
+            if (!options_.source.empty()) {
+                info.source = options_.source;
+                info.build = options_.sourceBuild;
+                info.version = options_.sourceVersion;
+            }
             const auto* binding = store_.find(id);
             if (binding && accounts::isName(binding->info.aiName) && accounts::isName(binding->info.account) &&
                 binding->info.account == t.sup.account() && !options_.vaultRoot.empty() && ::access(options_.vault.c_str(), X_OK) == 0) {
@@ -1879,7 +1903,7 @@ void Drivers::readSome(sync::SessionId id, Slot& t, Output& out, Millis now, std
                 info.sprint = options_.sprint;
                 info.sprintServices = options_.sprintServices;
             }
-            if (!info.nova.empty() || !info.sprint.empty() || !info.fleetConfig.empty() || !info.vault.empty() || !info.toolkit.empty() || !info.sandbox.empty() || !info.reserve.empty() || !info.cairn.empty() || !info.roadmap.empty() || !info.features.empty()) tell(p, driver::encode(info).line, now);
+            if (!info.source.empty() || !info.nova.empty() || !info.sprint.empty() || !info.fleetConfig.empty() || !info.vault.empty() || !info.toolkit.empty() || !info.sandbox.empty() || !info.reserve.empty() || !info.cairn.empty() || !info.roadmap.empty() || !info.features.empty()) tell(p, driver::encode(info).line, now);
         }
     }
 }

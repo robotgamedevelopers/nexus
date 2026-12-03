@@ -562,6 +562,45 @@ void forward() {
     }
 }
 
+// ---- the house (docs/house.md): the server line's source, build and version, and the driver's house line ----
+
+void house() {
+    const auto roundTrips = [](const auto& m) {
+        const std::string line = encode(m).line;
+        if (line.empty()) return false;
+        const std::string_view body = std::string_view(line).substr(0, line.size() - 1);
+        if constexpr (std::is_same_v<std::decay_t<decltype(m)>, ServerMessage>) {
+            const Decoded<ServerMessage> d = decodeServerMessage(body);
+            return d.message && *d.message == m;
+        } else {
+            const Decoded<DriverMessage> d = decodeDriverMessage(body);
+            return d.message && *d.message == m;
+        }
+    };
+    ServerInfo info{{"house"}};
+    info.source = "/srv/builds/abc/drivers/source";
+    info.build = "abc";
+    info.version = "0.2.17";
+    CHECK(roundTrips(ServerMessage{info}));
+    CHECK(encode(ServerMessage{info}).line.find("\"source\":\"/srv/builds/abc/drivers/source\",\"build\":\"abc\",\"version\":\"0.2.17\"") != std::string::npos);
+    // No source: neither build nor version is written.
+    ServerInfo bare{{"house"}};
+    bare.build = "abc";
+    CHECK(encode(ServerMessage{bare}).line.find("build") == std::string::npos);
+
+    const std::string nonce(32, 'a');
+    House edge{7, nonce, "edge", "did a thing", "it broke\nbadly", "it to work", "often", "", "", "", ""};
+    CHECK(roundTrips(DriverMessage{edge}));
+    CHECK(encode(DriverMessage{edge}).line.find("\"round\"") == std::string::npos);   // a field not given is left out
+    House answer{7, nonce, "answer", "", "", "", "", "2026-12-08", "yes", "mostly", "not yet"};
+    CHECK(roundTrips(DriverMessage{answer}));
+    const Decoded<DriverMessage> d = decodeDriverMessage("{\"kind\":\"house\",\"turn\":3,\"nonce\":\"" + nonce +
+                                                         "\",\"action\":\"edges\"}");
+    CHECK(d.message && *d.message == DriverMessage(House{3, nonce, "edges", "", "", "", "", "", "", "", ""}));
+    CHECK(!decodeDriverMessage("{\"kind\":\"house\",\"turn\":3,\"nonce\":\"" + nonce + "\"}").error.empty());
+    CHECK(!decodeDriverMessage("{\"kind\":\"house\",\"turn\":3,\"action\":\"edges\"}").error.empty());
+}
+
 // ---- the secret dialog's kinds (docs/secrets.md) ----
 
 void secrets() {
@@ -880,6 +919,7 @@ const Group kGroups[] = {
     {"numbers", numbers},
     {"forward", forward},
     {"secrets", secrets},
+    {"house", house},
     {"limit", limit},
     {"steering", steering},
     {"steering_driver", steeringDriver},

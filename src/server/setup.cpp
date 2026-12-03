@@ -634,6 +634,47 @@ std::string windowUnit(const std::string& program, const std::string& home, cons
     return out;
 }
 
+// The source the build is made from, into the stage as `drivers/source/` (docs/house.md, docs/builds.md "The layout"): the
+// checkout's tracked files as they are in it now, which are what was built, and NEXUS-SOURCE saying the commit, whether
+// the checkout held changes not committed, Nexus's version and how many files. It is in the build's hash and read-only
+// like the rest of it, so an AI reading it (nexus_source) reads what runs it. Empty, or why it was left out: a source
+// that is not a git checkout gives a build without source, which runs the same.
+namespace {
+std::string stageSource(const Ports& ports, const std::string& source, const std::string& stage, std::size_t* count) {
+    *count = 0;
+    const Run list = ports.run({"git", "-C", source, "-c", "core.quotepath=off", "ls-files"}, source, true);
+    const Run head = ports.run({"git", "-C", source, "rev-parse", "HEAD"}, source, true);
+    if (list.code != 0 || head.code != 0 || head.out.size() < 40) return "git ls-files or rev-parse in " + source + " failed (not a git checkout?)";
+    const Run status = ports.run({"git", "-C", source, "status", "--porcelain", "--untracked-files=no"}, source, true);
+    std::error_code ec;
+    std::istringstream lines(list.out);
+    for (std::string path; std::getline(lines, path);) {
+        if (path.empty() || path.front() == '"' || path.front() == '/' || path.find("..") != std::string::npos) continue;
+        const fs::path from = fs::path(source) / path, to = fs::path(stage) / "drivers" / "source" / path;
+        if (!fs::exists(fs::symlink_status(from, ec))) continue;   // tracked, removed in the checkout: not built
+        fs::create_directories(to.parent_path(), ec);
+        if (!ec) fs::copy(from, to, fs::copy_options::copy_symlinks, ec);
+        if (ec) return "copying " + path + " into the stage failed: " + ec.message();
+        ++*count;
+    }
+    std::string version, cmake;
+    if (readFile(source + "/CMakeLists.txt", &cmake)) {
+        const std::size_t at = cmake.find("project(nexus VERSION ");
+        if (at != std::string::npos) {
+            const std::size_t from = at + 22, end = cmake.find_first_of(" )", from);
+            version = cmake.substr(from, end == std::string::npos ? std::string::npos : end - from);
+        }
+    }
+    std::string commit = head.out.substr(0, head.out.find_first_of("\r\n"));
+    std::string why;
+    if (!writeFile(stage + "/drivers/source/NEXUS-SOURCE", "commit " + commit + "\nchanges " +
+                   std::string(status.code == 0 && status.out.find_first_not_of(" \r\n") == std::string::npos ? "none" : "uncommitted") +
+                   "\nversion " + version + "\nfiles " + std::to_string(*count) + "\n", 0644, &why))
+        return why;
+    return {};
+}
+} // namespace
+
 bool buildTreeOf(const std::string& self, bool macos, std::string* build, std::string* source, std::string* why) {
     std::string dir;
     const std::string tail = kAppProgramTail;
@@ -916,6 +957,14 @@ int run(const Context& ctx, const Options& given, Ports& ports, Result& r) {
                 return s.fail(kExitFailed, "`npm ci --omit=dev` for the staged Claude driver exited " +
                                            std::to_string(m.code) + " (its output is above)");
             if (!writeFile(stage + "/formats", builds::thisBuildFormats(), 0644, &why)) return s.fail(kExitFailed, why);
+            std::size_t sourceFiles = 0;
+            const std::string leftOut = stageSource(ports, source, stage, &sourceFiles);
+            if (leftOut.empty()) {
+                s.did("staged the source it was built from: " + std::to_string(sourceFiles) + " files, for nexus_source");
+            } else {
+                fs::remove_all(stage + "/drivers/source", ec);
+                s.note("the build holds no source, so its AIs cannot read the code that runs them (nexus_source): " + leftOut);
+            }
 
             // place: the evidence names the staged tree's hash.
             const store::Status hashed = builds::hashTree(stage, &hash);

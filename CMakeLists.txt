@@ -420,6 +420,14 @@ if(NEXUS_SERVER_PARTS)
     target_link_libraries(nexus_builds PUBLIC nexus_store)
     target_link_libraries(nexus_supervisor PRIVATE nexus_builds)
 
+    # The house (src/server/house.h, docs/house.md): the rough edges the AIs report and the rounds of the three
+    # questions, in plain files under the server's directory, and the source a placed build holds. No time but what is
+    # passed in; its writes go through a seam (house::Disk).
+    add_library(nexus_house STATIC src/server/house.cpp)
+    target_include_directories(nexus_house PUBLIC src)
+    target_compile_options(nexus_house PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(nexus_house PUBLIC nexus_builds)
+
     # Handover (src/server/handover.h, src/server/drain.h, docs/builds.md): durable, resumable handover state machine
     # under an OS lock, draining the old server and rolling back to previous when a target build fails to serve.
     add_library(nexus_handover STATIC src/server/drain.cpp src/server/supervise_state.cpp src/server/handover.cpp
@@ -629,7 +637,7 @@ if(NEXUS_LINK)
     target_compile_definitions(nexus_server PRIVATE NEXUS_CLAUDE_AUTH_SHA256="${NEXUS_CLAUDE_AUTH_SHA256}")
     target_link_libraries(nexus_server PUBLIC nexus_bus nexus_policy nexus_link nexus_durable nexus_drivers nexus_config_repo nexus_builds
         nexus_signin_runner nexus_handover nexus_supervision nexus_services nexus_install nexus_setup nexus_ai_health
-        nexus_test_seams_off)
+        nexus_test_seams_off nexus_house)
     find_program(NEXUS_GO go HINTS "$ENV{HOME}/sdk/bin" REQUIRED)
     set(roadmap_src ${CMAKE_CURRENT_SOURCE_DIR}/tools/roadmap)
     add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/nexus-roadmap
@@ -693,7 +701,7 @@ if(NEXUS_LINK)
     # The server mode of the one program (src/server/main.cpp nexusServerMain), linked into nexus below.
     add_library(nexus_server_main STATIC src/server/main.cpp)
     target_compile_options(nexus_server_main PRIVATE ${NEXUS_WARNINGS})
-    target_link_libraries(nexus_server_main PUBLIC nexus_server nexus_launch_mode nexus_mock_provider)
+    target_link_libraries(nexus_server_main PUBLIC nexus_server nexus_launch_mode nexus_mock_provider nexus_house)
     # The window's link for the native window on Windows, run inside WSL2 (src/link/relay_main.cpp, relay/relay_wire.h):
     # the one program under the name nexus-link-relay.
     add_library(nexus_link_relay_main STATIC src/link/relay_main.cpp)
@@ -708,10 +716,10 @@ if(NEXUS_LINK)
         NEXUS_CLAUDE_AUTH_SHA256="${NEXUS_CLAUDE_AUTH_SHA256}")
     target_link_libraries(nexus_server_leaky PUBLIC nexus_bus nexus_policy nexus_link nexus_durable nexus_drivers nexus_config_repo
         nexus_builds nexus_signin_runner nexus_handover nexus_supervision nexus_services nexus_install nexus_setup nexus_ai_health
-        nexus_test_seams_off)
+        nexus_test_seams_off nexus_house)
     add_library(nexus_server_main_leaky STATIC EXCLUDE_FROM_ALL src/server/main.cpp)
     target_compile_options(nexus_server_main_leaky PRIVATE ${NEXUS_WARNINGS})
-    target_link_libraries(nexus_server_main_leaky PUBLIC nexus_server_leaky nexus_launch_mode nexus_mock_provider)
+    target_link_libraries(nexus_server_main_leaky PUBLIC nexus_server_leaky nexus_launch_mode nexus_mock_provider nexus_house)
     add_executable(nexus-server-leaky EXCLUDE_FROM_ALL tests/link/server_leaky_main.cpp)
     target_compile_options(nexus-server-leaky PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus-server-leaky PRIVATE nexus_server_main_leaky)

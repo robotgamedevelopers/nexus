@@ -175,6 +175,17 @@ public:
         // busy, so that a stale driver of one, idle with neither, runs nothing (Supervisor::adoptedFromSwap): only
         // such a driver is retired at idle. The server's config may name others (`retire-at-idle`, docs/builds.md).
         std::set<std::string> retireAtIdle{kRetireAtIdleHarnesses.begin(), kRetireAtIdleHarnesses.end()};
+        // The house (docs/house.md, server/house.h): an AI's nexus_rough_edge or nexus_asked, answered with the receipt or
+        // why not; empty, no driver is told of the house and every such line is refused. `turnEnded` hears each turn an
+        // AI ends, well (true) or in a harness or driver error (false).
+        std::function<driver::BusResult(sync::SessionId, const std::string& ai, const std::string& harness,
+                                        const driver::House&)> house{};
+        std::function<void(const std::string& ai, bool ok)> turnEnded{};
+        // The running build's source folder, its hash and Nexus's version (house::Source): each driver is told them,
+        // and serves nexus_source from the folder. Empty: no source.
+        std::string source{};
+        std::string sourceBuild{};
+        std::string sourceVersion{};
     };
 
     // Over the sessions in `store`; attach() the hub that commits to it before anything else.
@@ -319,6 +330,7 @@ private:
     struct Process {
         pid_t pid = -1;
         bool nativeBus = false;
+        std::string harness;            // as its hello names it
         int in = -1;                    // its standard input, our end
         int out = -1;                   // its standard output, our end
         std::string pending;            // bytes not yet written to it

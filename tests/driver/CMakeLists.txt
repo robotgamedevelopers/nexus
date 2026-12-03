@@ -453,7 +453,7 @@ endforeach()
 # The unit test runs under the sanitizers with the model's programs (cmake --build <dir> --target model_checks).
 add_dependencies(model_checks driver_protocol_test)
 
-foreach(group roundtrip encode_refusals property chunking refusals strings numbers forward secrets limit steering
+foreach(group roundtrip encode_refusals property chunking refusals strings numbers forward secrets house limit steering
               steering_driver)
     add_test(NAME driver_unit_${group} COMMAND driver_protocol_test ${group})
     set_tests_properties(driver_unit_${group} PROPERTIES LABELS unit TIMEOUT 60)

@@ -15,7 +15,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <algorithm>
 #include <fstream>
+#include <iterator>
 #include <map>
 #include <set>
 #include <sstream>
@@ -190,6 +192,13 @@ Ports fakePorts(const Context& ctx, Fakes& f, const std::string& dir) {
             if (argv[1] == "run") write(cwd + "/dist/src/main.js", "// the driver\n");
             return Run{0, ""};
         }
+        // git in the test's checkout: its tracked files, a commit, and no change (setup stages them as the build's source).
+        if (argv[0] == "git") {
+            const auto said = [&](const char* w) { return std::find(argv.begin(), argv.end(), w) != argv.end(); };
+            if (said("ls-files")) return Run{0, "CMakeLists.txt\ndrivers/claude/package.json\ndrivers/claude/bin/bus\n"};
+            if (said("rev-parse")) return Run{0, std::string(40, 'a') + "\n"};
+            if (said("status")) return Run{0, ""};
+        }
         if (argv[0] == f.root + "/fake/uv") {
             ++f.uv;
             if (argv[1] == "venv") write(argv[4] + "/bin/python", "#!/bin/sh\nexit 0\n", fs::perms::owner_all);
@@ -288,6 +297,15 @@ int first(const std::string& program, const std::string& root) {
     // The placed build is tested, and its Claude driver holds production modules only.
     CHECK(fs::exists(ctx.serverDir + "/current/drivers/claude/dist/src/main.js"));
     CHECK(fs::exists(ctx.serverDir + "/current/drivers/claude/node_modules/sdk"));
+    // The source it was built from, in the build (docs/house.md): what nexus_source reads.
+    {
+        std::string facts;
+        std::ifstream in(ctx.serverDir + "/current/drivers/source/NEXUS-SOURCE");
+        facts.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+        CHECK(has(facts, "commit " + std::string(40, 'a')) && has(facts, "changes none") && has(facts, "files 3"));
+        CHECK(fs::exists(ctx.serverDir + "/current/drivers/source/drivers/claude/bin/bus"));
+        CHECK(access((ctx.serverDir + "/current/drivers/source/CMakeLists.txt").c_str(), W_OK) != 0);
+    }
     CHECK(has(read(ctx.serverDir + "/builds/" + rec.build + "/manifest"), "tested " + rec.build + " pass"));
     // Nothing outside the test's directory: no PATH links for a directory that is not the default.
     CHECK(!fs::exists(home + "/.local/bin/nexus-server"));
