@@ -55,11 +55,31 @@ struct Page {
     }
 };
 
-void theTitleIsCentredOnTheWindow(PrFontSet* fonts, const std::string& name, bool shortened) {
+// What a title case expects: shown whole, shortened, or whichever its width on this system's font gives (a name that fits
+// SF Pro's widths, the iPhone's, can be wider than the room in DejaVu Sans, Linux's default face).
+enum class Fits { Whole, Shortened, ByItsWidth };
+
+void theTitleIsCentredOnTheWindow(PrFontSet* fonts, const std::string& name, Fits fits) {
+    // The title's whole width, laid out on a window wide enough for any of these names, so it is never shortened.
+    float wholeWidth = 0;
+    {
+        Page wide(name);
+        nexus::OffscreenFrame off(wide.view, fonts, PrVec2{8 * kWidth, kHeight}, 3, false);
+        for (int i = 0; i < 6; ++i)
+            off.frame();
+        CHECK(wide.view.phoneTitleShown == name);
+        const PrRect whole = boundsOf(off, wide.view.phoneTitle);
+        wholeWidth = whole.right - whole.left;
+    }
     Page page(name);
     nexus::OffscreenFrame off(page.view, fonts, PrVec2{kWidth, kHeight}, 3, false);
     for (int i = 0; i < 6; ++i)
         off.frame();
+    // The room the title has: the title room's width less the chevron's clearance on both sides.
+    const float roomWidth = prLayoutUnitToPx(prLayoutNodeContainingInlineSize(off.kit()->tree, page.view.phoneTitle));
+    CHECK(roomWidth > 0 && roomWidth < kWidth);
+    const bool shortened = wholeWidth > roomWidth + 0.5f;
+    if (fits != Fits::ByItsWidth) CHECK(shortened == (fits == Fits::Shortened));  // the case is what it says on any face
     CHECK(page.view.phoneTitle != kPrLayoutNodeNone);
     CHECK(page.view.phoneBackButton != kPrLayoutNodeNone);
     const PrRect title = boundsOf(off, page.view.phoneTitle);
@@ -79,6 +99,7 @@ void theTitleIsCentredOnTheWindow(PrFontSet* fonts, const std::string& name, boo
         page.view.phoneTitleShown.compare(page.view.phoneTitleShown.size() - 3, 3, "…") == 0;
     CHECK(ellipsis == shortened);
     if (!shortened) CHECK(page.view.phoneTitleShown == name);
+    if (shortened) CHECK(title.right - title.left <= roomWidth + 0.5f);  // shortened to the room, not past it
 }
 
 // The iPhone's safe area, upright: the status bar and the home indicator.
@@ -176,9 +197,9 @@ int main() {
     PrFontSystem* system = prFontSystemCreate(PrFontSystemBackend_Default);
     prFontSetSetSystem(fonts, system);
     prFontSetSetDefaultFamily(fonts, prFontFamilyGeneric(PrFontGeneric_SystemUi));
-    theTitleIsCentredOnTheWindow(fonts, "Johnny Grok", false);
-    theTitleIsCentredOnTheWindow(fonts, "Jo", false);
-    theTitleIsCentredOnTheWindow(fonts, "Maximiliana Wolkenstein-Hohenberg of the Northern Reach", true);
+    theTitleIsCentredOnTheWindow(fonts, "Johnny Grok", Fits::ByItsWidth);  // whole in SF Pro, shortened in DejaVu Sans
+    theTitleIsCentredOnTheWindow(fonts, "Jo", Fits::Whole);
+    theTitleIsCentredOnTheWindow(fonts, "Maximiliana Wolkenstein-Hohenberg of the Northern Reach", Fits::Shortened);
     theKeyboardHoldsStill(fonts);
     theMicrophoneTakesItsPress(fonts);
     thePromptIsInTheRoomLeft(fonts, 0);
