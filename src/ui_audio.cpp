@@ -37,7 +37,8 @@ void UiAudio::play(const Chirp& cue) {
 static void report(UiAudioSession::Note note) {
     switch (note) {
     case UiAudioSession::Note::Refused:
-        std::fprintf(stderr, "nexus: ui audio: the output did not start; cues are dropped until it does\n");
+        std::fprintf(stderr, "nexus: ui audio: the output (%s) did not start; cues are dropped until it does\n",
+                     uiAudioOutputBackend());
         break;
     case UiAudioSession::Note::Recovered:
         std::fprintf(stderr, "nexus: ui audio: the output starts again\n");
