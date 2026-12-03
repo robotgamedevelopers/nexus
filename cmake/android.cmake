@@ -190,17 +190,28 @@ function(nexus_android_window)
     # The app: libnexus.so, the library android.app.NativeActivity loads (the manifest's android.app.lib_name). Prax's
     # Android backend links native_app_glue and keeps its ANativeActivity_onCreate, the activity's entry, exported
     # from the library (lib/app/CMakeLists.txt); android_main is src/main_android.cpp's.
-    add_library(nexus_android SHARED src/main_android.cpp)
+    # The window's sounds, the path every client shares (src/ui_sounds.h): the voice (src/ui_audio.cpp) over Prax's
+    # AAudio output (src/ui_audio_prax.cpp; Prax's lib/audio/backends/aaudio: a sonification's stream, shared, at low
+    # latency, which mixes with other apps and follows the ringer's volume and silent mode).
+    add_library(nexus_android SHARED src/main_android.cpp src/ui_sounds.cpp src/ui_audio.cpp src/ui_audio_prax.cpp)
     target_compile_options(nexus_android PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_android PRIVATE nexus_android_frame nexus_android_view nexus_android_link
         nexus_android_launch nexus_android_ime nexus_touch_pan prax::studio_app prax::app_select prax::gpu_select prax::draw_select prax::image_select
-        prax::compress_select android log)
+        prax::compress_select nexus_sound_choices nexus_ui_audio_session nexus_ui_audio_cue prax::audio android log)
     set_target_properties(nexus_android PROPERTIES OUTPUT_NAME nexus)
     # The activity's entry is the library's only export (cmake/android_exports.map): everything else stays inside it,
     # and what nothing reaches is left out.
     target_link_options(nexus_android PRIVATE "LINKER:--version-script=${PROJECT_SOURCE_DIR}/cmake/android_exports.map"
         "LINKER:--gc-sections")
     set_property(TARGET nexus_android APPEND PROPERTY LINK_DEPENDS ${PROJECT_SOURCE_DIR}/cmake/android_exports.map)
+    # The app plays the window's sounds: libnexus.so holds the voice over AAudio (cmake/ui_audio_packaged.cmake), after
+    # every link and as a unit test; tools/android-apk.sh checks the library the APK carries again.
+    add_custom_command(TARGET nexus_android POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -DBINARY=$<TARGET_FILE:nexus_android> -P ${PROJECT_SOURCE_DIR}/cmake/ui_audio_packaged.cmake
+        VERBATIM)
+    add_test(NAME build_unit_ui_audio_packaged_android
+        COMMAND ${CMAKE_COMMAND} -DBINARY=$<TARGET_FILE:nexus_android> -P ${PROJECT_SOURCE_DIR}/cmake/ui_audio_packaged.cmake)
+    set_tests_properties(build_unit_ui_audio_packaged_android PROPERTIES LABELS "unit;android" TIMEOUT 30)
 
     # The APK's manifest (cmake/android_manifest.xml.in), with the version, for tools/android-apk.sh: its version code
     # is the version's three numbers, two digits each for the second and the third.

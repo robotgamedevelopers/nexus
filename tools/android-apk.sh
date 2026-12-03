@@ -3,7 +3,8 @@
 # (BUILD/android/AndroidManifest.xml, cmake/android_manifest.xml.in) linked by aapt2 against the platform's android.jar,
 # the activity's one Java class (src/android/.../NexusActivity.java) compiled by javac against the same android.jar and
 # made classes.dex by d8, libnexus.so stripped into lib/arm64-v8a/ uncompressed, zipalign'd (the library on a 16 KiB
-# page, as Android 15 and newer want), then signed by apksigner.
+# page, as Android 15 and newer want), then signed by apksigner. The signed APK's library is read back: it must hold the
+# window's voice over AAudio and link libaaudio.so (cmake/ui_audio_packaged.cmake), or the script fails.
 #
 #   tools/android-apk.sh BUILD OUT.apk KEYSTORE
 #
@@ -73,5 +74,20 @@ with zipfile.ZipFile("unaligned.apk", "a") as apk:
 "$tools/apksigner" sign --ks "$keystore" --ks-key-alias androiddebugkey --ks-pass pass:android --key-pass pass:android \
     --out "$out" "$stage/aligned.apk"
 "$tools/apksigner" verify "$out"
+# The APK plays the window's sounds: the library it carries holds the voice over AAudio (cmake/ui_audio_packaged.cmake)
+# and links libaaudio.so, read back out of the signed APK.
+mkdir -p "$stage/shipped"
+python3 -I -c '
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1]) as apk:
+    open(sys.argv[2], "wb").write(apk.read("lib/arm64-v8a/libnexus.so"))
+' "$out" "$stage/shipped/libnexus.so"
+cmake -DBINARY="$stage/shipped/libnexus.so" -P "$(cd "$(dirname "$0")/.." && pwd)/cmake/ui_audio_packaged.cmake"
+readelf=$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf
+if ! "$readelf" -d "$stage/shipped/libnexus.so" | grep -q "NEEDED.*\[libaaudio.so\]"; then
+    echo "tools/android-apk.sh: the APK's libnexus.so does not link libaaudio.so, so it plays no sound" >&2
+    exit 1
+fi
+echo "tools/android-apk.sh: the APK's libnexus.so has its voice and links libaaudio.so"
 rm -rf "$stage"
 echo "tools/android-apk.sh: $out ($(wc -c < "$out") bytes)"

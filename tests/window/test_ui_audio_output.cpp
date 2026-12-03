@@ -32,6 +32,7 @@ const std::vector<std::string> kInputSurface = {
     "AVAudioSession", "AVAudioApplication", "requestRecordPermission", "AudioQueueNewInput", "kAudioObjectPropertyScopeInput",
     "kAudioDevicePropertyScopeInput", "kAudioHardwarePropertyDefaultInputDevice", "kTCCServiceMicrophone",
     "NSMicrophoneUsageDescription", "eCapture", "AUDCLNT_STREAMFLAGS_LOOPBACK", "waveInOpen", "PrAudioInput", "capture",
+    "AAUDIO_DIRECTION_INPUT", "RECORD_AUDIO",
     "Capture", "microphone", "Microphone"};
 
 // A fake output: the interface is all the voice sees of a backend, and it carries only playback.
@@ -73,13 +74,16 @@ int main() {
     const auto prax = read("src/ui_audio_prax.cpp");
     CHECK(prax.find("PrAudioOutputBackend_Windows") != std::string::npos);
     CHECK(prax.find("PrAudioOutputBackend_Default") == std::string::npos);
+    // Android asks Prax for AAudio by name, and its app links that output (cmake/android.cmake).
+    CHECK(prax.find("PrAudioOutputBackend_AAudio") != std::string::npos);
+    CHECK(read("cmake/android.cmake").find("src/ui_audio_prax.cpp") != std::string::npos);
     CHECK(cmake.find("src/ui_audio_linux.cpp") != std::string::npos);
     CHECK(read("src/ui_audio_linux.cpp").find("pr/audio.h") == std::string::npos);
 
-    // Every client's window plays its sounds through the one shared path (src/ui_sounds.h): the desktop's and the iOS and
-    // iPadOS app's mains attach their View to it, which sets View::playChirp. A main that does not plays nothing (iOS
+    // Every client's window plays its sounds through the one shared path (src/ui_sounds.h): the desktop's, the iOS and
+    // iPadOS app's and the Android app's mains attach their View to it, which sets View::playChirp. A main that does not plays nothing (iOS
     // until 2026-12-03); cmake/ui_audio_packaged.cmake checks that each app's binary holds the voice.
-    for (const char* main : {"src/main.cpp", "src/main_ios.cpp"})
+    for (const char* main : {"src/main.cpp", "src/main_ios.cpp", "src/main_android.cpp"})
         check(read(main).find("a.sounds.attach(a.view") != std::string::npos,
               std::string(main) + " does not attach its View to UiSounds: its window plays no sound", __LINE__);
 
