@@ -2,7 +2,7 @@
 
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {mkdtemp, rm} from 'node:fs/promises';
+import {chmod, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import { test } from 'node:test';
@@ -1165,51 +1165,79 @@ void test('toolSummary for each of Claude Code\'s tools', () => {
     assert.equal(toolSummary('Bash', { command: `curl -s \\\n${url}\n| head` }), `curl -s \\ ${url} | head`);
 });
 
-void test('roadmap discovery before hello uses the packaged helper announced before the first turn', {
-    skip: !process.env['NEXUS_TEST_ROADMAP'],
-}, async () => {
+// The roadmap and reserve helpers for the two tests below: the packaged helper CI builds and names (NEXUS_TEST_ROADMAP,
+// NEXUS_TEST_RESERVE; .github/workflows/ci.yml), or, where none is named (`npm run check` on a bench), a stand-in as
+// sprint.test.ts has one: a script in a temporary directory that records its arguments and standard input beside it and
+// prints its answer. Before, these two were skipped where no helper was named, and a skip is a failure.
+async function toolHelper(prefix: string, packaged: string | undefined, answer: string):
+        Promise<{dir: string; helper: string; standIn: boolean}> {
+    const dir = await mkdtemp(join(tmpdir(), prefix));
+    if (packaged) return {dir, helper: packaged, standIn: false};
+    const helper = join(dir, 'helper');
+    await writeFile(helper, `#!/bin/sh
+here=$(dirname "$0")
+printf '%s\\n' "$@" > "$here/argv"
+cat > "$here/stdin"
+echo '${answer}'
+`);
+    await chmod(helper, 0o755);
+    return {dir, helper, standIn: true};
+}
+
+void test('roadmap discovery before hello uses the packaged helper announced before the first turn', async () => {
     const {host, driver} = await started();
     const start = host.harness.start;
     const mcp = secretMcpServer(start.askSecret, undefined, undefined, undefined, start.roadmap);
     const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
     const client = new Client({name: 'roadmap-test', version: '1'});
+    const {dir, helper, standIn} = await toolHelper('nx-roadmap-', process.env['NEXUS_TEST_ROADMAP'], '(:id "t-example" :type :task)');
     await mcp.instance.connect(serverSide);
     await client.connect(clientSide);
     try {
-        driver.feed(line({kind: 'server', features: [], roadmap: process.env['NEXUS_TEST_ROADMAP']}));
         assert.ok((await client.listTools()).tools.some(t => t.name === 'nexus_roadmap'));
-        const response = await client.callTool({name: 'nexus_roadmap', arguments: {action: 'example'}});
+        const example = () => client.callTool({name: 'nexus_roadmap', arguments: {action: 'example'}});
+        assert.equal((await example()).isError, true);
+        driver.feed(line({kind: 'server', features: [], roadmap: helper}));
+        const response = await example();
         assert.equal(response.isError, false);
         assert.match(JSON.stringify(response.content), /:task/);
+        if (standIn) {
+            assert.deepEqual((await readFile(join(dir, 'argv'), 'utf8')).trim().split('\n'), ['mcp-call']);
+            assert.deepEqual(JSON.parse(await readFile(join(dir, 'stdin'), 'utf8')), {action: 'example'});
+        }
     } finally {
         await client.close();
         await mcp.instance.close();
+        await rm(dir, {recursive: true, force: true});
     }
 });
 
-void test('reserve uses the session context announced after MCP discovery', {
-    skip: !process.env['NEXUS_TEST_RESERVE'],
-}, async () => {
+void test('reserve uses the session context announced after MCP discovery', async () => {
     const {host, driver} = await started();
     const start = host.harness.start;
     const mcp = secretMcpServer(start.askSecret, undefined, undefined, undefined, undefined, undefined, start.reserve);
     const [a, b] = InMemoryTransport.createLinkedPair();
     const client = new Client({name: 'reserve-test', version: '1'});
-    const pool = await mkdtemp(join(tmpdir(), 'nx-reserve-'));
+    const {dir, helper, standIn} = await toolHelper('nx-reserve-', process.env['NEXUS_TEST_RESERVE'], '{"your_lease": 1}');
     try {
         await mcp.instance.connect(b);
         await client.connect(a);
         assert.ok((await client.listTools()).tools.some(t => t.name === 'nexus_reserve'));
         const acquire = () => client.callTool({name: 'nexus_reserve', arguments: {action: 'acquire'}});
         assert.equal((await acquire()).isError, true);
-        driver.feed(line({kind: 'server', features: [], reserve: process.env['NEXUS_TEST_RESERVE'], reserveContext: join(pool, '1')}));
+        const store = join(dir, 'pool', '1');
+        driver.feed(line({kind: 'server', features: [], reserve: helper, reserveContext: store}));
         const response = await acquire();
         assert.equal(response.isError, false);
         assert.match(JSON.stringify(response.content), /your_lease/);
+        if (standIn) {
+            assert.deepEqual((await readFile(join(dir, 'argv'), 'utf8')).trim().split('\n'), ['mcp-call', store]);
+            assert.deepEqual(JSON.parse(await readFile(join(dir, 'stdin'), 'utf8')), {action: 'acquire'});
+        }
     } finally {
         await client.close();
         await mcp.instance.close();
-        await rm(pool, {recursive: true, force: true});
+        await rm(dir, {recursive: true, force: true});
     }
 });
 
