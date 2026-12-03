@@ -822,8 +822,9 @@ std::vector<Hub::FriendStatus> Hub::friends() const {
             const auto* account = accounts_->account(shown->info.account);
             if (shownRank == 2)
                 f.offline = since ? "driver down since " + busSentLine(since).substr(6) : "driver down";
-            else if (account && ((account->requiresVerifiedEmail() || signsIn(account->name)) &&
-                                 !signedIn_.contains(account->name)))
+            // Signed out as the hold says it (holdReason): refused in this run, or a verified login not there.
+            else if (account && (account->requiresVerifiedEmail() || signsIn(account->name)) &&
+                     (!usable(account->name) || (account->requiresVerifiedEmail() && !(probe_ && probe_(*account)))))
                 f.offline = "signed out of " + creditsAccountText(account->name);
             else if (shown->credits.out)
                 f.offline = "out of credits, back " + resetText(shown->credits.resetAt);

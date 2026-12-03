@@ -139,6 +139,9 @@ public:
         if (rng_.below(2) == 0) {
             signedIn_ = true;
             hub_->reportSignedIn("w", true);
+        } else {
+            // Signed out at the start: its vendor refused it (an account never refused counts as signed in).
+            hub_->reportSignedIn("w", false);
         }
         startSignedIn_ = signedIn_;
         Output first;
