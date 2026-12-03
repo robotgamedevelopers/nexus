@@ -486,10 +486,7 @@ jobs:
         run: |
           set -euo pipefail
           echo "NEXUS_ANDROID_NDK=$(bash .github/android-ndk.sh "$NEXUS_CACHES" --have-only)" >> "$GITHUB_ENV"
-          if ! rustup target list --installed --toolchain "$RUSTUP_TOOLCHAIN" | grep -qx aarch64-linux-android; then
-            echo "::error::$(hostname -s) has no Rust aarch64-linux-android target in the nexus-ci cache yet: cache-warm.yml adds it"
-            exit 1
-          fi
+          bash .github/android-rust.sh "$NEXUS_CACHES" --have-only
           if ! command -v qemu-aarch64 >/dev/null 2>&1; then
             echo "::error::$(hostname -s) lacks qemu-aarch64 (qemu-user): a fleet runner package (nova-fleet runner-packages)"
             exit 1
