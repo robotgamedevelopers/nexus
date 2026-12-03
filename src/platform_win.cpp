@@ -287,7 +287,9 @@ void addIcon() {
     Shell_NotifyIconW(NIM_SETVERSION, &d);
 }
 
-void apply(const NoticeTray::Change& c, const std::string& title, const std::string& body) {
+static_assert(kBalloonUser == NIIF_USER && kBalloonNoSound == NIIF_NOSOUND && kBalloonLargeIcon == NIIF_LARGE_ICON);
+
+void apply(const NoticeTray::Change& c, const std::string& title, const std::string& body, bool sound) {
     if (gTrayWindow == nullptr) return;
     if (c.addIcon) addIcon();
     if (c.showBalloon || c.clearBalloon) {
@@ -296,7 +298,7 @@ void apply(const NoticeTray::Change& c, const std::string& title, const std::str
         if (c.showBalloon) {
             fill(d.szInfoTitle, title.empty() ? std::string("nexus") : title);
             fill(d.szInfo, body.empty() ? std::string(" ") : body);   // an empty body takes the balloon down
-            d.dwInfoFlags = NIIF_USER | NIIF_LARGE_ICON;
+            d.dwInfoFlags = balloonFlags(sound);
             d.hBalloonIcon = gBalloonIcon;
         }
         if (!Shell_NotifyIconW(NIM_MODIFY, &d) && c.showBalloon) say("the notification area refused a balloon");
@@ -367,14 +369,14 @@ void notificationsStart(std::function<void()> wake) {
     gNotifyWake = std::move(wake);
 }
 
-void postNotification(std::uint64_t session, const std::string& title, const std::string& body, bool, bool) {
+void postNotification(std::uint64_t session, const std::string& title, const std::string& body, bool sound, bool) {
     if (!trayWindow()) return;
-    apply(gTray.post(session), title, body);
+    apply(gTray.post(session), title, body, sound);
 }
 
 void withdrawNotification(std::uint64_t session) {
     if (gTrayWindow == nullptr) return;
-    apply(gTray.withdraw(session), {}, {});
+    apply(gTray.withdraw(session), {}, {}, false);
 }
 
 std::vector<std::uint64_t> takeNotificationClicks() {

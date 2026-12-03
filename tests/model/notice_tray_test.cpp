@@ -133,7 +133,18 @@ void faults() {
 
 } // namespace
 
+// The balloon's flags (platform_win.cpp apply): nexus's large icon always, and NIIF_NOSOUND exactly when
+// ui_flags.notification_sound is off, so that Windows' notification sound follows the flag as macOS's does.
+void balloonSound() {
+    using namespace nexus;
+    CHECK(balloonFlags(true) == (kBalloonUser | kBalloonLargeIcon));
+    CHECK((balloonFlags(true) & kBalloonNoSound) == 0);
+    CHECK(balloonFlags(false) == (kBalloonUser | kBalloonLargeIcon | kBalloonNoSound));
+    CHECK(kBalloonUser == 0x4 && kBalloonNoSound == 0x10 && kBalloonLargeIcon == 0x20);   // shellapi.h's NIIF_*
+}
+
 int main() {
+    balloonSound();
     postShowsLatest();
     repostMoves();
     withdrawClears();

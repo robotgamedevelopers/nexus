@@ -20,6 +20,16 @@
 
 namespace nexus {
 
+// The balloon's dwInfoFlags (NOTIFYICONDATAW): nexus's own icon, large, and with `sound` false NIIF_NOSOUND, so that
+// ui_flags.notification_sound off keeps Windows' notification sound quiet as it does macOS's. The values are
+// shellapi.h's, here so that the unit test reads them without Windows (platform_win.cpp checks that they match).
+inline constexpr std::uint32_t kBalloonUser = 0x4;        // NIIF_USER
+inline constexpr std::uint32_t kBalloonNoSound = 0x10;    // NIIF_NOSOUND
+inline constexpr std::uint32_t kBalloonLargeIcon = 0x20;  // NIIF_LARGE_ICON
+constexpr std::uint32_t balloonFlags(bool sound) {
+    return kBalloonUser | kBalloonLargeIcon | (sound ? 0u : kBalloonNoSound);
+}
+
 class NoticeTray {
 public:
     // What the caller does to the shell, in this order: add the icon, show the balloon of `session` (replacing any),
