@@ -5738,7 +5738,7 @@ struct Builder {
 
     bool pickerInput = false;
     PrLayoutNode popupParent_ = kPrLayoutNodeNone;   // the page's window this round: popups are declared under it
-    std::vector<PrLayoutNode> modalLayers_;           // the layers centreOverWholeWindow placed this round
+    std::vector<PrLayoutNode> modalLayers_{};         // the layers centreOverWholeWindow placed this round
     bool transcriptFlush_ = false;   // this round's panel meets the line under the tabs (transcript, flushTop)
 
     // The lock screen (View::lockScreen): one centred card with the lock's title and message, and nothing else of the
