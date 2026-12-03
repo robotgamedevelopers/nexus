@@ -1461,7 +1461,8 @@ void test_ledger() {
         // bo goes off duty, until a time, with a note. Its sender is told, by who and by the receipt; nothing is given.
         auto off = hub.ledgerAsk(bo, Ask("duty", {}, {}, "2025-12-01T18:00:00Z", {}, "off", "reading"), why);
         CHECK(off.starts_with("You are off duty until 2025-12-01T18:00:00Z (\"reading\").") && why.empty());
-        CHECK(has(hub.busStatus(1, "who"), "bo\tidle\toff duty until 2025-12-01T18:00:00Z (\"reading\")"));
+        const auto whoOff = hub.busStatus(1, "who");   // its line in who: state, pips, then the presence it said
+        CHECK(has(whoOff, "bo\tidle\tpips ") && has(whoOff, "\toff duty until 2025-12-01T18:00:00Z (\"reading\")"));
         held = hub.sendBus(1, std::string(32, 'a'), "bo", "Stop the bench", "Please stop it.", {}, why);
         CHECK(!held.empty() && why.empty() && driver.given.empty());
         CHECK(has(hub.busDelivery(1, held), "bo is off duty until 2025-12-01T18:00:00Z (\"reading\"); nexus gives it to "
@@ -1520,7 +1521,7 @@ void test_ledger() {
                                "You were off duty since 2025-12-01T12:03:07Z."));
         CHECK(has(back, "\"Restart the bench\" (follows ada's message"));
         CHECK(hub.deliverHeld() && driver.given.size() == 2 && has(driver.given[0], "(id " + held + ")"));
-        CHECK(hub.busStatus(1, "who").find("bo\tidle\t") == std::string::npos);
+        CHECK(hub.busStatus(1, "who").find("\toff duty") == std::string::npos);
 
         // The until time passes: the next turn asks about it, once, and the declaration stays.
         clock += 3 * 60 * 60 * 1000;
