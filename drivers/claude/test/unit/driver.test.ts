@@ -1577,6 +1577,19 @@ void test('a malformed, duplicate or late server line, or a malformed secret lin
     assert.equal(late.host.exitCode, 3);
 });
 
+void test('a bus subject is one line, with no control characters, in both send tools', () => {
+    const send: NativeSend = () => Promise.resolve({receipt: '', error: ''});
+    const schemas = [nativeBusTool(send).inputSchema, busSendTool('ada@127.0.0.1:6379').inputSchema] as unknown as
+        Record<string, {safeParse(v: unknown): {success: boolean}}>[];
+    for (const schema of schemas) {
+        for (const subject of ['Review', 'Re: the build — ok', 'x'.repeat(4096)])
+            assert.ok(schema['subject']?.safeParse(subject).success, subject);
+        for (const subject of ['two\nlines', 'a\rb', 'tab\there', 'bell\u0007', 'del\u007f', 'c1\u0085', 'ls ',
+            'ps ', '', 'x'.repeat(4097)])
+            assert.ok(!schema['subject']?.safeParse(subject).success, JSON.stringify(subject));
+    }
+});
+
 void test('a reply to a nova-bus id goes back over the nova-bus, or natively with the id in the text', async () => {
     const sent: unknown[] = [];
     const send: NativeSend = args => { sent.push(args); return Promise.resolve({receipt: 'nx-1-' + 'a'.repeat(32), error: ''}); };

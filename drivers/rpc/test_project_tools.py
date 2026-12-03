@@ -690,7 +690,8 @@ class NativeBus(unittest.IsolatedAsyncioTestCase):
             self.assertIsNotNone(re.fullmatch(bus_tool.NATIVE_SCHEMA["properties"]["to"]["pattern"], to), to)
         for bad in ({"to": "a/b"}, {"to": "nexus/"}, {"to": "nexus/a/b"}, {"to": "/rowan"}, {"to": "rowan/"},
                     {"to": "a" * 129}, {"to": "-rowan"}, {"to": ""}, {"to": 3}, {"reply_to": "1796003958742-0"},
-                    {"subject": "two\nlines"}, {"subject": " "}, {"subject": "x" * 4097}, {"body": None}, {"extra": "x"}):
+                    {"subject": "two\nlines"}, {"subject": "tab\there"}, {"subject": "c1\x85"}, {"subject": "ls x"},
+                    {"subject": " "}, {"subject": "x" * 4097}, {"body": None}, {"extra": "x"}):
             sent.clear()
             answer = await Turn.send_mail(Fake(), {**message, **bad})
             self.assertTrue(answer["isError"], bad)
@@ -797,6 +798,21 @@ class NativeBus(unittest.IsolatedAsyncioTestCase):
         self.assertIn("an AI outside nexus in your message bus roster", bus_tool.NATIVE_TOOL["description"])
         # The tool that sends as a granted bus name keeps the plain names.
         self.assertIsNone(re.fullmatch(bus_tool.SCHEMA["properties"]["to"]["pattern"], "nexus/rowan"))
+
+    def test_a_bus_subject_is_one_line_in_both_send_tools(self):
+        # A subject with a control character in it would start a line of the prompt it reaches an AI in
+        # (src/sync/bus_envelope.h, audit BUS-1): both send tools refuse it, the one that sends as a granted bus name
+        # before it runs anything (run is replaced, so a missing check runs nothing here either).
+        from unittest import mock
+        from nexus_rpc import bus_tool
+        message = {"to": "rowan", "subject": "Review", "body": "Ready?"}
+        for subject in ("Review", "Re: the build — ok", "x" * 4096):
+            self.assertTrue(bus_tool.one_line(subject) and bus_tool.native_message({**message, "subject": subject}))
+        with mock.patch.object(bus_tool.subprocess, "run", side_effect=AssertionError("nova-bus ran")):
+            for subject in ("two\nlines", "a\rb", "tab\there", "bell\x07", "del\x7f", "c1\x85", "ls x", "ps x"):
+                self.assertFalse(bus_tool.native_message({**message, "subject": subject}), repr(subject))
+                with self.assertRaises(ValueError, msg=repr(subject)):
+                    bus_tool.send("ada@127.0.0.1:6379", {**message, "subject": subject})
 
     def test_the_native_schema_accepts_both_id_forms(self):
         import re

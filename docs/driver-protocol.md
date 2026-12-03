@@ -192,7 +192,9 @@ the server adds where in System Settings to allow it.
 ## Native peer messaging
 
 A driver advertises `native-bus` in its hello and enables delivery when the server echoes that feature.
-The `nexus_bus_send` MCP tool accepts `to`, a one-line `subject`, a `body` and an optional `reply_to`.
+The `nexus_bus_send` MCP tool accepts `to`, a one-line `subject` (no control character: C0, DEL, C1, U+2028 or U+2029;
+the driver and the server each refuse any other), a `body` and an optional `reply_to`. What the recipient is given of
+the message is in docs/accounts.md, "What an AI is given of a message".
 `to` is an AI of this nexus, by its name or as `nexus/<name>`, or an AI outside nexus in the sending AI's message
 bus roster, which the server sends on the message bus as the sending AI and answers with the same `bus-result`
 (docs/accounts.md, "AIs outside nexus"); a driver sends both the same way and never holds the bus password.

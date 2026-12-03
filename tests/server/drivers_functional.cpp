@@ -1264,8 +1264,14 @@ void continuation(Server& s, const std::string& dir, const std::string& fake) {
 
 // A quota handoff replays one attributed bus request. Earlier bus attachments keep their readable
 // paths in the handoff, and messages already waiting keep their own later turns; after a fresh context, the messages
-// that waited go together in one turn.
+// that waited go together in one turn. An earlier message's lines stand indented under "Message bus:", so that none
+// starts a line of the summary (sync::summaryLines, audit BUS-1).
 void busContinuation(Server& s, const std::string& dir, const std::string& fake) {
+    const auto indented = [](const std::string& text) {
+        std::string out;
+        for (const char c : text) out += c == '\n' ? std::string("\n  ") : std::string(1, c);
+        return out;
+    };
     const std::string record = "send\nrecord-send " + dir + "/sends\n";
     const std::string done = "emit {\"kind\":\"done\",\"outcome\":\"ok\"}\n";
     setUpAccounts(s, dir, fake, "count-starts " + dir + "/starts\n" + kHello + record + done + record +
@@ -1292,7 +1298,7 @@ void busContinuation(Server& s, const std::string& dir, const std::string& fake)
     CHECK(sends.starts_with(prefix) && sends.ends_with(suffix));
     if (!sends.starts_with(prefix) || !sends.ends_with(suffix)) return;
     const std::string history = sends.substr(prefix.size(), sends.size() - prefix.size() - suffix.size());
-    CHECK(has(history, "Message bus: " + past));
+    CHECK(has(history, "Message bus: " + indented(past)) && !has(history, "\nSubject: reference"));
     CHECK(!has(history, "edit the reference") && !has(history, "publish afterwards"));
 
     // An ordinary fresh context after /compact builds a summary through a separate driver path.
@@ -1311,7 +1317,7 @@ void busContinuation(Server& s, const std::string& dir, const std::string& fake)
     CHECK(all.starts_with(start) && all.ends_with(finish));
     if (!all.starts_with(start) || !all.ends_with(finish)) return;
     const std::string compacted = all.substr(start.size(), all.size() - start.size() - finish.size());
-    CHECK(has(compacted, "Message bus: " + past));
+    CHECK(has(compacted, "Message bus: " + indented(past)) && !has(compacted, "\nText attachment: "));
     CHECK(!has(compacted, "review final draft") && !has(compacted, "notify the editor"));
 }
 
