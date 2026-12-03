@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "bus_line.h"
+#include "chat_markdown.h"
 #include "chat_selection.h"
 #include "model.h"
 #include "transcript_find.h"
@@ -150,12 +151,60 @@ void findMakesUnitsOverFrames() {
 
 } // namespace
 
+// A heading belongs to what is under it (chat_markdown.h chatGapAbove; Glenn, 2026-12-03: "they don't feel
+// \"connected\""): the block after a `#` line or a line bold throughout stands at the heading's gap, a paragraph leads into
+// the list right after it, and everything else keeps a paragraph's blank line.
+void blockGaps() {
+    const auto gaps = [](std::string_view source, bool breaks) {
+        const auto p = parseChatMarkdown(source, breaks);
+        std::vector<ChatGap> out;
+        for (size_t i = 0; i < p.size(); ++i) out.push_back(chatGapAbove(p, i));
+        return out;
+    };
+    using enum ChatGap;
+    CHECK(gaps("Intro.\n\n## Findings\n\nText.", false) == std::vector<ChatGap>({Paragraph, Paragraph, AfterHeading}));
+    CHECK(gaps("# Title\n\n- one\n- two", false) == std::vector<ChatGap>({Paragraph, AfterHeading, Paragraph}));
+    CHECK(gaps("**Session info**\n\n- **AI:** ada", true) == std::vector<ChatGap>({Paragraph, AfterHeading}));
+    CHECK(gaps("Lead:\n\n- one\n- two\n\nAfter.", false) == std::vector<ChatGap>({Paragraph, LeadIn, Paragraph, Paragraph}));
+    // Glenn's live reply (nexus 1.0.6): a bold label over its list heads it; the paragraph after the list keeps its line.
+    CHECK(gaps("**Likely outcomes:**\n\n* item one\n* item two\n\nNothing changes.", false) ==
+        std::vector<ChatGap>({Paragraph, AfterHeading, Paragraph, Paragraph}));
+    // A bold lead-in with words after it is a paragraph, not a heading; a bold list item heads nothing.
+    CHECK(gaps("**Note:** words.\n\nNext.", false) == std::vector<ChatGap>({Paragraph, Paragraph}));
+    CHECK(gaps("- **bold item**\n- next", false) == std::vector<ChatGap>({Paragraph, Paragraph}));
+    // A quote keeps its own gap (view.cpp quoteMargins); a heading over a table or code still heads it.
+    CHECK(gaps("## H\n\n> quoted", false) == std::vector<ChatGap>({Paragraph, Paragraph}));
+    CHECK(gaps("## H\n\n| a |\n|---|\n| 1 |", false) == std::vector<ChatGap>({Paragraph, AfterHeading}));
+    CHECK(gaps("## H\n\n```\ncode\n```", false) == std::vector<ChatGap>({Paragraph, AfterHeading}));
+    CHECK(!chatHeading(parseChatMarkdown("```\n**x**\n```", false).front()));
+}
+
+// The /info answer read as rows (chat_markdown.h chatSessionInfo), each fact exactly as the server wrote it.
+void sessionInfoRows() {
+    const auto info = chatSessionInfo("**Session info**\n\n- **AI:** ada\n- **Harness:** claude\n"
+        "- **Model:** `opus` → `claude-opus-5-5`\n\n**Working directories**\n\n- `/a/b`\n- `/c`");
+    CHECK(info.size() == 2);
+    if (info.size() == 2) {
+        CHECK(info[0].title == "Session info" && info[1].title == "Working directories");
+        CHECK(info[0].rows == std::vector<ChatInfoRow>({{"AI", "ada"}, {"Harness", "claude"},
+            {"Model", "`opus` → `claude-opus-5-5`"}}));
+        CHECK(info[1].rows == std::vector<ChatInfoRow>({{"", "`/a/b`"}, {"", "`/c`"}}));
+    }
+    const auto unreported = chatSessionInfo("**Session info**\n\n- **AI:** ada\n\n**Working directories**\n\nUnreported");
+    CHECK(unreported.size() == 2 && unreported[1].rows == std::vector<ChatInfoRow>({{"", "Unreported"}}));
+    CHECK(chatSessionInfo("**Usage**\n\nWeekly 50% left").empty());
+    CHECK(chatSessionInfo("Session info").empty());
+    CHECK(chatSessionInfo("**Session info**\n\n").empty());
+}
+
 int main() {
     quotes();
     busLines();
     finds();
     findKeepsUnits();
     findMakesUnitsOverFrames();
+    blockGaps();
+    sessionInfoRows();
     if (failures) {
         std::fprintf(stderr, "%d checks failed\n", failures);
         return 1;
