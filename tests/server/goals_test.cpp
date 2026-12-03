@@ -39,12 +39,13 @@ struct Responder : sync::Responder {
         ++effects;
     }
 };
-// A driver per harness kind (docs/goals.md, "Per harness"): "claude" and "grok" have a native goal, every other
-// harness the text.
+// A driver per harness kind (docs/goals.md, "Per harness").
 // `admit` false: the send is refused with a notice, as Drivers refuses one for an AI with no driver.
 struct HarnessResponder : sync::Responder {
     bool admit = true;
     bool last = true;
+    int goalCommands = 0;
+    int queuedGoalCommands = 0;
     sync::SessionInfo defaults(const std::string& ai) const override { return {ai, "test", {}, {}, {}}; }
     std::vector<sync::SessionChange> send(sync::SessionId, const std::string& text) override {
         last = admit;
@@ -59,8 +60,16 @@ struct HarnessResponder : sync::Responder {
     void configured(sync::SessionId, const sync::SessionInfo&) override {}
     void sent(sync::SessionId, bool) override {}
     bool admitted() const override { return last; }
-    std::string nativeGoal(const sync::SessionInfo& info) const override {
-        return info.harness == "claude" || info.harness == "grok" ? "/goal" : "";
+    std::vector<sync::SessionChange> sendGoal(sync::SessionId id, const std::string& text) override {
+        ++goalCommands;
+        return send(id, text);
+    }
+    std::vector<sync::SessionChange> queueGoal(sync::SessionId id, const std::string& text) override {
+        ++queuedGoalCommands;
+        return queue(id, text);
+    }
+    std::string nativeGoal(sync::SessionId, const sync::SessionInfo& info) const override {
+        return info.harness == "claude" || info.harness == "codex" || info.harness == "grok" ? "/goal" : "";
     }
 };
 struct Fixture {
@@ -100,6 +109,20 @@ struct Fixture {
     }
 };
 void checks() {
+    {
+        HarnessResponder responder;
+        Fixture queued("codex");
+        queued.drive(responder);
+        sync::Action action;
+        action.kind = sync::ActionKind::Queue;
+        action.session = 1;
+        for (const auto* text : {"ordinary", "/goal queued objective", "/goal clear"}) {
+            action.text = text;
+            CHECK(queued.hub->apply(action));
+        }
+        CHECK(queued.info().goal.empty() && responder.goalCommands == 0 && responder.queuedGoalCommands == 2);
+        CHECK((queued.store.find(1)->queue == std::vector<std::string>{"ordinary", "/goal queued objective", "/goal clear"}));
+    }
     for (const auto* harness : {"claude", "codex", "antigravity", "grok", "muse"}) {
         Fixture f(harness);
         CHECK(f.command("/goal keep working"));
@@ -180,20 +203,20 @@ void checks() {
     }
 
     // Per harness (Glenn, 2026-12-02: "Per-harness. Goals are supposed to use the native goal support, and only do it
-    // via text, if the harness doesn't have goal"). Native first: Claude's and Grok's own /goal goes to the harness,
-    // the goal shows only once the harness says it holds it, and Nexus never repeats it.
-    for (const auto* harness : {"claude", "grok"}) {
+    // via text, if the harness doesn't have goal"). Native first: the harness receives its own /goal, the goal shows only
+    // once the harness says it holds it, and Nexus never repeats it.
+    for (const auto* harness : {"claude", "codex", "grok"}) {
         HarnessResponder r;
         Fixture n(harness); n.drive(r);
         CHECK(n.command("/goal tests pass") && n.lastPerson() == "/goal tests pass" && n.sends() == 1);
-        CHECK(n.info().goal.empty());                   // not shown before the harness said it holds it
+        CHECK(n.info().goal.empty() && r.goalCommands == 1);
         CHECK(n.hub->goalReported(1, "set", "tests pass", ""));
         CHECK(n.info().goal == "tests pass" && n.info().goalNextMs == 0);
         n.now += 20 * sync::Hub::kGoalIntervalMs;
         CHECK(!n.hub->serveGoals() && n.sends() == 1);  // the harness keeps it going: no text reminders
         n.restart(); CHECK(!n.hub->serveGoals() && n.sends() == 1);
         CHECK(n.command("/goal") && n.sends() == 1 && n.last().find("tests pass") != std::string::npos);
-        CHECK(n.command("/goal clear") && n.lastPerson() == "/goal clear" && n.sends() == 2);
+        CHECK(n.command("/goal clear") && n.lastPerson() == "/goal clear" && n.sends() == 2 && r.goalCommands == 2);
         CHECK(n.info().goal == "tests pass");           // shown until the harness confirms the clear
         CHECK(n.hub->goalReported(1, "cleared", "", "") && n.info().goal.empty() && n.last() == "Goal stopped.");
         CHECK(!n.hub->goalReported(1, "cleared", "", ""));
@@ -203,10 +226,28 @@ void checks() {
         CHECK(n.command("/goal met") && n.hub->goalReported(1, "set", "met", "") && n.info().goal == "met");
         CHECK(n.hub->goalReported(1, "cleared", "", "") && n.info().goal.empty());
     }
+    // An upgraded Codex session used to receive text reminders. Retire the timer once,
+    // including when the first native snapshot arrives before the server's maintenance tick.
+    for (const bool snapshotFirst : {false, true}) {
+        Fixture old("codex");
+        CHECK(old.command("/goal verify the report") && old.sends() == 1 && old.info().goalNextMs);
+        HarnessResponder native;
+        old.drive(native);
+        if (snapshotFirst) {
+            CHECK(old.hub->goalReported(1, "set", "confirmed goal", ""));
+            CHECK(old.info().goal == "confirmed goal");
+        } else {
+            CHECK(old.hub->serveGoals() && old.info().goal.empty());
+        }
+        CHECK(old.info().goalNextMs == 0 && old.sends() == 1 && native.goalCommands == 0);
+        CHECK(old.last().find("/goal verify the report") != std::string::npos);
+        old.restart();
+        CHECK(!old.hub->serveGoals() && old.sends() == 1);
+    }
     // Then the text: a harness with no native goal Nexus drives gets the literal text, every five minutes.
     {
         HarnessResponder r;
-        Fixture t("codex"); t.drive(r);
+        Fixture t("text-only"); t.drive(r);
         CHECK(t.command("/goal tests pass") && t.lastPerson() == "tests pass" && t.sends() == 1);
         CHECK(t.info().goal == "tests pass" && t.info().goalNextMs == t.now + sync::Hub::kGoalIntervalMs);
         t.now = t.info().goalNextMs; CHECK(t.hub->serveGoals() && t.sends() == 2 && t.lastPerson() == "tests pass");
@@ -222,9 +263,7 @@ void checks() {
         CHECK(d.last().find("The goal was not set") != std::string::npos);
         d.now += sync::Hub::kGoalIntervalMs; CHECK(!d.hub->serveGoals());
         r.admit = true;
-        const bool native = std::string(harness) == "claude" || std::string(harness) == "grok";
-        CHECK(d.command("/goal delivered"));
-        CHECK(native ? d.info().goal.empty() : d.info().goal == "delivered");
+        CHECK(d.command("/goal delivered") && d.info().goal.empty());
     }
 
     store::MemFs fs;
@@ -235,11 +274,21 @@ void checks() {
             server::DurableStore disk; std::string why;
             CHECK(disk.open(fs, dir, &why, options));
             auto info = f.info(); info.goal = "persisted"; info.goalNextMs = 123456789;
-            CHECK(disk.commit(1, {sync::infoChange(info)}, {}, 0, &why));
+            sync::DriverState state;
+            state.waiting = {"/goal clear", "/goal clear"};
+            state.waitingGoals = {1};
+            state.queuedGoals = {0};
+            state.openTurn = 5;
+            state.goalTurn = true;
+            CHECK(disk.commit(1, {sync::infoChange(info), {nullptr, "/goal clear"}, {nullptr, {}, state}}, {}, 0, &why));
         }
         {
             server::DurableStore disk; std::string why;
             CHECK(disk.open(fs, dir, &why));
+            const auto& recovered = disk.find(1)->driver;
+            CHECK((recovered.waiting == std::vector<std::string>{"/goal clear", "/goal clear"}));
+            CHECK((recovered.queuedGoals == std::vector<std::uint64_t>{0}));
+            CHECK((recovered.waitingGoals == std::vector<std::uint64_t>{1}) && recovered.goalTurn);
             CHECK(disk.find(1)->info.goal == "persisted" && disk.find(1)->info.goalNextMs == 123456789);
             auto info = disk.find(1)->info; info.goal.clear(); info.goalNextMs = 0;
             CHECK(disk.commit(1, {sync::infoChange(info)}, {}, 0, &why));
@@ -259,18 +308,19 @@ void checks() {
 }
 void trace(const std::string& path, const std::string& fault) {
     HarnessResponder r;
-    Fixture f("codex");
+    Fixture f("text-only");
     f.drive(r);
     std::ofstream out(path);
     out << "---- MODULE SessionGoalTraceData ----\nTrace == <<\n";
     bool first = true;
+    std::string nativeHarness = "claude";
     auto step = [&](const std::string& event, std::uint64_t now, bool pending = false) {
         f.now = now;
         if (event == "set") f.command("/goal fixture");
         if (event == "off" && fault != "ignore_stop") f.command("/goal off");
         if (event == "restart") f.restart();
         if (event == "switch") {
-            auto info = f.info(); info.harness = info.harness == "claude" ? "codex" : "claude";
+            auto info = f.info(); info.harness = info.harness == "text-only" ? nativeHarness : "text-only";
             f.store.commit(1, {sync::infoChange(info)}, {}, 0, nullptr);
         }
         if (event == "ask") f.command("/goal fixture");
@@ -294,7 +344,7 @@ void trace(const std::string& path, const std::string& fault) {
         out << (first ? "" : ",\n") << "[event |-> \"" << event << "\", now |-> " << now
             << ", pending |-> " << (pending ? "TRUE" : "FALSE") << ", active |-> " << (f.info().goal.empty() ? "FALSE" : "TRUE")
             << ", due |-> " << f.info().goalNextMs << ", sends |-> " << f.sends()
-            << ", native |-> " << (f.info().harness == "claude" ? "TRUE" : "FALSE") << "]";
+            << ", native |-> " << (r.nativeGoal(1, f.info()).empty() ? "FALSE" : "TRUE") << "]";
         first = false;
     };
     step("init", 1000); step("set", 1000); step("tick", 300999); step("tick", 301000);
@@ -305,6 +355,10 @@ void trace(const std::string& path, const std::string& fault) {
     step("ask", 9600002); step("tick", 9900003); step("held", 9900004); step("tick", 12000000);
     step("restart", 12000001); step("tick", 12000002); step("cleared", 12000003); step("ask", 12000004);
     step("refused", 12000005); step("tick", 15000000); step("switch", 15000001); step("set", 15000002);
+    step("off", 15000003);
+    nativeHarness = "codex";
+    step("switch", 15000004); step("ask", 15000005); step("held", 15000006);
+    step("restart", 15000007); step("tick", 16000000); step("cleared", 16000001);
     out << "\n>>\n====\n";
     CHECK(bool(out));
 }

@@ -500,7 +500,11 @@ handover **swaps** instead (`docs/roadmap.sexp`, `t-takeover-no-interrupt`; `Srv
   a build of the one program"). The process stays the same process: its pid, its store lock (the open descriptor of the store's
   directory, never closed), its children (every driver and every service), and its login session, so a keychain that
   was readable stays readable.
-- **The swap record.** Versioned text (`nexus-swap 1`): the build swapped from and its binary; the store lock's
+- The server writes swap record version 1 for sessions carrying ordinary prompts. An open, queued, waiting or steered
+  Codex native goal command requires version 2, so the receiver can distinguish it from identical literal input.
+  The build advertises `server-swap 2 2` because reading its largest record requires a v2 reader. It can read both versions.
+
+- **The swap record.** Versioned text (`nexus-swap 1` or `nexus-swap 2`): the build swapped from and its binary; the store lock's
   descriptor; for each driver, its session, pid, the descriptors of its standard input and output, the bytes not yet
   written to it, the part of a line read but not yet whole, and its supervisor's whole state (the open turn, what was
   written into it, the queue it reported, its hello's features, its model and effort as started); and for each service,

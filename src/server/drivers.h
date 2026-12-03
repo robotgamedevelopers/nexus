@@ -189,18 +189,19 @@ public:
 
     // sync::Responder: a send, a queue (Command-Enter) and a stop (Command-Escape) of the person's, each committed by
     // the hub with the window's action before anything is written to a driver.
+    std::vector<sync::SessionChange> sendGoal(sync::SessionId id, const std::string& prompt) override;
     std::vector<sync::SessionChange> send(sync::SessionId id, const std::string& prompt) override;
     // A goal reminder (/goal): the server's prompt, not the person's, so it is skipped while the session's credits
     // are held (Supervisor::creditsHeld): nothing changes, and the next reminder comes at its time.
     std::vector<sync::SessionChange> remind(sync::SessionId id, const std::string& prompt) override;
     // The send or reminder just prepared was taken by a supervisor (pendingSup_), not refused with a notice.
     bool admitted() const override { return pendingSup_.has_value(); }
-    // The harnesses with a native goal Nexus drives (docs/goals.md, "Per harness"): Claude Code's /goal, and Grok's,
-    // whose answers the drivers report as a goal line (driver::GoalReport). Every other harness gets the goal as text.
-    std::string nativeGoal(const sync::SessionInfo& info) const override;
+    // Claude Code, Codex and Grok report their native goal through driver::GoalReport.
+    std::string nativeGoal(sync::SessionId id, const sync::SessionInfo&) const override;
     std::vector<sync::SessionChange> prepareBus(sync::SessionId id, const std::string& prompt, std::string& why) override;
     bool busHeld(sync::SessionId id) const override;
     std::vector<sync::SessionChange> queue(sync::SessionId id, const std::string& prompt) override;
+    std::vector<sync::SessionChange> queueGoal(sync::SessionId id, const std::string& prompt) override;
     std::vector<sync::SessionChange> resetContext(sync::SessionId, const sync::DriverState&, bool compact) override;
     std::string aiInfo(const std::string&) const override;
     std::string catalog(const sync::SessionInfo&) const override;
@@ -351,8 +352,9 @@ private:
     bool run(sync::SessionId id, Output out, Millis now, bool committed, bool* changed = nullptr);
     Supervisor& pending(sync::SessionId id, const ResolvedDriver& driver, Millis now);
     // `person`: typed by the person (a send), or the server's (a bus message, a goal reminder: Supervisor::prompt).
+    std::vector<sync::SessionChange> prepareQueued(sync::SessionId id, const std::string& prompt, bool goalCommand);
     std::vector<sync::SessionChange> preparePrompt(sync::SessionId id, const std::string& prompt, std::string* busRefusal,
-                                                   bool person);
+                                                   bool person, bool goalCommand = false);
     // `id` given (the driver's own step, commit): a failure is told in plain words (plainEntry); else as it is.
     std::vector<sync::SessionChange> changes(const Output& out, const Supervisor& sup, sync::SessionId id = 0) const;
     bool hiddenFailure(sync::SessionId id, const Effect& e) const;

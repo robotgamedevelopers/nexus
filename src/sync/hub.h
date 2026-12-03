@@ -66,6 +66,10 @@ struct DriverState {
     // while the server stops, so the next server knows which AIs a stop or a crash interrupted
     // (server/supervisor.h, "The session was interrupted"; models/ResumeInterrupted.tla).
     bool working = false;
+    // Positions in waiting for which the hub requested a native goal. Older stores contain only ordinary prompts.
+    std::vector<std::uint64_t> waitingGoals{};
+    bool goalTurn = false;      // the open or quota-interrupted turn is a native goal operation
+    std::vector<std::uint64_t> queuedGoals{};   // positions in the held queue, before delivery
     bool operator==(const DriverState&) const = default;
 };
 
@@ -185,6 +189,8 @@ public:
     // The changes a send of `prompt` makes to session `id` (the person's entry and anything after it, or a notice that
     // refuses it), which the hub commits in one step with the client's counter.
     virtual std::vector<SessionChange> send(SessionId id, const std::string& prompt) = 0;
+    // Only an explicit native goal action reaches this entry point. Ordinary input goes through send().
+    virtual std::vector<SessionChange> sendGoal(SessionId id, const std::string& prompt) { return send(id, prompt); }
     // The same for a goal reminder (/goal): the server's prompt, not the person's. A responder may hold it back while
     // nothing but the person's own prompt may go to the session's account (out of credits until a reset time).
     virtual std::vector<SessionChange> remind(SessionId id, const std::string& prompt) { return send(id, prompt); }
@@ -194,9 +200,9 @@ public:
     // nothding... is pretty lame"; docs/goals.md).
     virtual bool admitted() const { return true; }
     // The harness's own goal command for a session that runs `info` (docs/goals.md, "Per harness"): "/goal" for
-    // Claude Code, whose /goal <condition> and /goal clear the driver reports back (driver::GoalReport). Empty: the
+    // Claude Code and Codex, whose drivers report the outcome (driver::GoalReport). Empty: the
     // harness has no native goal Nexus drives, and the goal is its text, as typed, every five minutes.
-    virtual std::string nativeGoal(const SessionInfo& info) const { (void)info; return {}; }
+    virtual std::string nativeGoal(SessionId, const SessionInfo&) const { return {}; }
     // Prepare a literal prompt from the bus. On acceptance, return the driver's state changes without a person's
     // transcript entry. On refusal, set why. The hub finishes either outcome through sent().
     virtual std::vector<SessionChange> prepareBus(SessionId, const std::string&, std::string& why) {
@@ -209,6 +215,8 @@ public:
     // The changes a queue of `prompt` makes: the prompt at the end of the queue first, then anything that follows (the
     // oldest taken at once, when the AI is free), committed the same way.
     virtual std::vector<SessionChange> queue(SessionId id, const std::string& prompt) = 0;
+    // Drivers with queued command provenance preserve a person's Queue intent. Others submit as before.
+    virtual std::vector<SessionChange> queueGoal(SessionId id, const std::string& prompt) { return sendGoal(id, prompt); }
     // The changes a stop of the AI's work in session `id` makes (a start cancelled: its prompt no longer waiting,
     // and a notice; none for an open turn or nothing running), committed the same way.
     virtual std::vector<SessionChange> resetContext(SessionId, const DriverState& state, bool compact) {

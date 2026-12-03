@@ -67,7 +67,9 @@ Supervisor::Snapshot fullSnapshot() {
     s.state.nextTurn = 7;
     s.state.openTurn = 6;
     s.state.session = "sess-" + awkward();
-    s.state.waiting = {"w1", awkward(), ""};
+    s.state.waiting = {"/goal clear", "/goal clear", awkward(), ""};
+    s.state.waitingGoals = {1};
+    s.state.goalTurn = true;
     s.state.summary = true;
     s.state.sessionDir = "/w/" + awkward();
     s.state.sessionAccount = "";
@@ -76,6 +78,7 @@ Supervisor::Snapshot fullSnapshot() {
     s.state.modelLimitPending = true;
     s.state.working = true;
     s.queue = {"q1", awkward()};
+    s.state.queuedGoals = {1};
     s.phase = Phase::Stopping;
     s.stage = Stage::Termed;
     s.deadline = 123456789012345ull;
@@ -109,7 +112,7 @@ Supervisor::Snapshot fullSnapshot() {
     s.driverFollowsUp = true;
     s.driverSettles = true;
     s.nextWritten = 9;
-    s.written = {{3, false, "steer " + awkward()}, {4, true, ""}};
+    s.written = {{3, false, "/goal clear", true}, {4, true, "/goal clear"}};
     s.reported = Queue{6, {3}, {4, 5}};
     s.everReported = {1, 3, 4};
     s.settled = true;
@@ -170,7 +173,7 @@ SwapRecord fullRecord() {
 void testCodec() {
     const SwapRecord r = fullRecord();
     const std::string text = encodeSwapRecord(r);
-    CHECK(text.rfind("nexus-swap 1\n", 0) == 0);
+    CHECK(text.rfind("nexus-swap 2\n", 0) == 0);
     CHECK(text.size() >= 4 && text.substr(text.size() - 4) == "end\n");
     SwapRecord back;
     std::string why;
@@ -178,6 +181,24 @@ void testCodec() {
     CHECK(why.empty());
     CHECK(back == r);
     CHECK(encodeSwapRecord(back) == text);   // one spelling
+    // A v1 handoff had no command metadata; every prompt remains literal.
+    std::string legacy = "nexus-swap 1\n";
+    for (std::size_t at = text.find('\n') + 1; at < text.size();) {
+        auto end = text.find('\n', at) + 1;
+        auto line = text.substr(at, end - at);
+        if (!line.starts_with("queued-goal") && !line.starts_with("waiting-goal") && !line.starts_with("goal-turn ") && !line.starts_with("written-goal "))
+            legacy += line;
+        at = end;
+    }
+    SwapRecord old;
+    CHECK(decodeSwapRecord(legacy, &old, &why));
+    auto expected = r;
+    expected.sessions.front().sup.state.queuedGoals.clear();
+    expected.sessions.front().sup.state.waitingGoals.clear();
+    expected.sessions.front().sup.state.goalTurn = false;
+    expected.sessions.front().sup.written.front().goalCommand = false;
+    CHECK(old == expected);
+    CHECK(encodeSwapRecord(expected) == legacy);
     // Only the version line, `end`, and lines of `key value`: no raw control byte reaches the text but newlines.
     for (const char ch : text) {
         const auto b = static_cast<unsigned char>(ch);
@@ -217,8 +238,8 @@ void testRefusals() {
     const std::string good = encodeSwapRecord(fullRecord());
     refused("", "not a swap record", __LINE__);
     refused("hello\n", "not a swap record", __LINE__);
-    refused(replaced(good, "nexus-swap 1\n", "nexus-swap 2\n"), "version 2", __LINE__);
-    refused(replaced(good, "nexus-swap 1\n", "nexus-swap 01\n"), "version 01", __LINE__);
+    refused(replaced(good, "nexus-swap 2\n", "nexus-swap 3\n"), "version 3", __LINE__);
+    refused(replaced(good, "nexus-swap 2\n", "nexus-swap 01\n"), "version 01", __LINE__);
     refused(good.substr(0, good.size() - 4), "where `end` was due", __LINE__);
     refused(good.substr(0, good.size() - 1), "`end` has no newline", __LINE__);
     refused(good + "end\n", "goes on after its `end`", __LINE__);
@@ -231,6 +252,7 @@ void testRefusals() {
     refused(replaced(good, "\nsessions 3\n", "\nsessions 4\n"), "", __LINE__);
     refused(replaced(good, "\nsessions 3\n", "\nsessions 99999999\n"), "a count the record holds", __LINE__);
     refused(replaced(good, "\nsession 2\n", "\nsession 1\n"), "session 1 is named twice", __LINE__);
+    refused(replaced(good, "\nwaiting-goal 1\n", "\nwaiting-goal 4\n"), "invalid waiting goal position", __LINE__);
     refused(replaced(good, "\nphase stopping\n", "\nphase resting\n"), "not a phase", __LINE__);
     refused(replaced(good, "\nstage termed\n", "\nstage gone\n"), "not a stage", __LINE__);
     refused(replaced(good, "\nheld 1\n", "\nheld 2\n"), "not 0 or 1", __LINE__);
@@ -261,7 +283,7 @@ void testRefusals() {
     refused(replaced(good, "\nfrom abc123\n", "\nfrom\n"), "has no value", __LINE__);
     // The binary to go back to reads from any version, and from nothing else.
     CHECK(swapRecordBinary(good) == "/srv/builds/abc123/bin/nexus-server");
-    CHECK(swapRecordBinary(replaced(good, "nexus-swap 1\n", "nexus-swap 7\n")) == "/srv/builds/abc123/bin/nexus-server");
+    CHECK(swapRecordBinary(replaced(good, "nexus-swap 2\n", "nexus-swap 7\n")) == "/srv/builds/abc123/bin/nexus-server");
     CHECK(swapRecordBinary("nexus-swap 7\nfrom x\nbinary /b\nwhatever comes later\n") == "/b");
     CHECK(swapRecordBinary("").empty());
     CHECK(swapRecordBinary("hello\nfrom x\nbinary /b\n").empty());

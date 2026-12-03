@@ -821,6 +821,7 @@ bool Drivers::start(Millis now) {
                 " waiting for " + stored->info.aiName + " when nexus-server stopped could not be sent: " +
                 r.problem;
             state.waiting.clear();
+            state.waitingGoals.clear();
         }
         Output out;
         slots_.emplace(id, Slot(Supervisor(config(id, r), state, now, &out, stored->queue)));
@@ -860,18 +861,20 @@ std::vector<sync::SessionChange> Drivers::send(sync::SessionId id, const std::st
     return preparePrompt(id, prompt, nullptr, true);
 }
 
+std::vector<sync::SessionChange> Drivers::sendGoal(sync::SessionId id, const std::string& prompt) {
+    return preparePrompt(id, prompt, nullptr, true, sessionHarness(id) == "codex");
+}
+
 std::vector<sync::SessionChange> Drivers::remind(sync::SessionId id, const std::string& prompt) {
     return preparePrompt(id, prompt, nullptr, false);
 }
 
 // Read from each harness itself (docs/goals.md, "Per harness", with the build and the evidence): Claude Code 2.1.322
 // (claude-agent-sdk 0.3.322) runs /goal <condition> and /goal clear in a non-interactive session and says "Goal set: ...";
-// the Claude driver reports that back. Grok 1.0.92 takes /goal as an ACP prompt and reports goal_updated
-// (drivers/rpc/fixtures/grok-1.0.92-goal.json, grok-1.0.92-goal-pause.json); the rpc driver reports active and
-// user_paused as set, and cleared and complete as cleared. Codex, Muse and Antigravity have goals of their own too,
-// but their drivers do not drive them yet: their goal is the text, as typed, every five minutes.
-std::string Drivers::nativeGoal(const sync::SessionInfo& info) const {
-    return info.harness == "claude" || info.harness == "grok" ? "/goal" : std::string();
+// Codex performs thread-scoped goal RPCs and reports the resulting state. Grok 1.0.92 reports its native goal through ACP goal_updated.
+std::string Drivers::nativeGoal(sync::SessionId id, const sync::SessionInfo&) const {
+    const auto harness = sessionHarness(id);
+    return harness == "claude" || harness == "codex" || harness == "grok" ? "/goal" : std::string();
 }
 
 bool Drivers::busHeld(sync::SessionId id) const {
@@ -885,7 +888,7 @@ std::vector<sync::SessionChange> Drivers::prepareBus(sync::SessionId id, const s
 }
 
 std::vector<sync::SessionChange> Drivers::preparePrompt(sync::SessionId id, const std::string& prompt,
-                                                       std::string* busRefusal, bool person) {
+                                                       std::string* busRefusal, bool person, bool goalCommand) {
     const Millis now = options_.clock();
     pendingSup_.reset();
     pendingOut_ = Output{};
@@ -931,9 +934,18 @@ std::vector<sync::SessionChange> Drivers::preparePrompt(sync::SessionId id, cons
     // Steer; models/TurnStop.tla Steer, Accept). Otherwise, or when the turn cannot take it, it waits as the next prompt.
     // A driver adopted from an older build, idle, is retired first: this prompt starts one of this build.
     retireStale(id, sup, pendingOut_, now);
+    // An adopted driver may predate goalCommand and read a marked steer as model input.
+    // A retiring driver takes no input; pending prompts already go to its replacement.
+    if (goalCommand && sup.staleBuild() && sup.phase() != Phase::Ending && sup.phase() != Phase::None) {
+        pendingSup_.reset();
+        pendingOut_ = Output{};
+        return {{entry(EntryKind::Person, prompt), {}}, {entry(EntryKind::Notice,
+            "This Codex driver is still running an older build. Retry /goal once its replacement starts."), {}}};
+    }
     // Another AI's message never overtakes an older one that waits (Supervisor::bus).
     const bool into = sup.phase() == Phase::Working && sup.driverSteers();
-    auto submitted = busRefusal ? sup.bus(prompt, now) : into ? sup.steer(prompt, now) : sup.prompt(prompt, now, person);
+    auto submitted = busRefusal ? sup.bus(prompt, now) : into ? sup.steer(prompt, now, goalCommand) :
+        sup.prompt(prompt, now, person, goalCommand);
     if (busRefusal) {
         // The admission (the Prompt effect) comes before any effects of starting or advancing the turn; a steer that
         // could not go into the turn may first say why it waits. A refused bus message stays in its inbox. An admitted
@@ -952,17 +964,37 @@ std::vector<sync::SessionChange> Drivers::preparePrompt(sync::SessionId id, cons
 
 // The prompt at the end of the queue first: the supervisor's output follows it, and takes from the head.
 std::vector<sync::SessionChange> Drivers::queue(sync::SessionId id, const std::string& prompt) {
+    return prepareQueued(id, prompt, false);
+}
+
+std::vector<sync::SessionChange> Drivers::queueGoal(sync::SessionId id, const std::string& prompt) {
+    return sessionHarness(id) == "codex" ? prepareQueued(id, prompt, true) : sendGoal(id, prompt);
+}
+
+std::vector<sync::SessionChange> Drivers::prepareQueued(sync::SessionId id, const std::string& prompt, bool goalCommand) {
     const Millis now = options_.clock();
     pendingSup_.reset();
     pendingOut_ = Output{};
     std::vector<sync::SessionChange> out = {sync::SessionChange{nullptr, prompt}};
     const ResolvedDriver r = resolve(id);
     if ((!r.problem.empty() || !listed(id)) && slots_.find(id) == slots_.end()) {
+        if (goalCommand) {
+            const auto* stored = store_.find(id);
+            auto state = stored->driver;
+            state.queuedGoals.push_back(stored->queue.size());
+            out.push_back({nullptr, {}, std::move(state)});
+        }
         return out;     // no driver to give it to, or its AI not in ais.json: it stays queued until then
     }
     Supervisor& sup = pending(id, r, now);
     retireStale(id, sup, pendingOut_, now);   // a stale driver idle: the queued prompt starts one of this build
-    append(pendingOut_, sup.queued(prompt, now));
+    if (goalCommand && sup.staleBuild() && sup.phase() != Phase::Ending && sup.phase() != Phase::None) {
+        pendingSup_.reset();
+        pendingOut_ = Output{};
+        return {{entry(EntryKind::Notice, "The native goal was not queued: this driver is still running an older build. "
+            "Retry /goal once its replacement starts."), {}}};
+    }
+    append(pendingOut_, sup.queued(prompt, now, goalCommand));
     for (sync::SessionChange& c : changes(pendingOut_, sup)) {
         out.push_back(std::move(c));
     }
