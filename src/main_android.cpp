@@ -74,6 +74,7 @@
 #include "model.h"
 #include "platform.h"
 #include "server_choice.h"
+#include "soft_keyboard.h"
 #include "state_window.h"
 #include "style.h"
 #include "tab_order.h"
@@ -109,6 +110,7 @@ struct SystemUi {
     JavaVM* vm = nullptr;           // for the window's thread to reach NexusActivity.textInput
     jclass activityClass = nullptr; // a global reference to NexusActivity
     jmethodID textInput = nullptr;  // NexusActivity.textInput(boolean)
+    jmethodID promptTapped = nullptr; // NexusActivity.promptTapped()
 };
 
 SystemUi& systemUi() {
@@ -209,6 +211,28 @@ void textInputChanged(void*, bool editing, PrAppTextInputKind, PrRect) {
         return;
     }
     env->CallStaticVoidMethod(ui.activityClass, ui.textInput, editing ? JNI_TRUE : JNI_FALSE);
+    if (env->ExceptionCheck()) env->ExceptionClear();
+}
+
+// NexusActivity.nativeSoftKeyboardMove: whether the soft keyboard comes up, goes down or stays as it is
+// (soft_keyboard.h), for a cause numbered as SoftKeyboardCause; the move numbered as SoftKeyboardMove.
+jint JNICALL nativeSoftKeyboardMove(JNIEnv*, jclass, jint cause, jboolean hardwareKeyboard) {
+    if (cause < 0 || cause > jint(SoftKeyboardCause::WindowResumed)) return jint(SoftKeyboardMove::Keep);
+    return jint(softKeyboardMove(SoftKeyboardCause(cause), hardwareKeyboard == JNI_TRUE));
+}
+
+// The person tapped the prompt (soft_keyboard.h PromptTap), on the window's thread: the activity decides whether the
+// soft keyboard comes up (NexusActivity.promptTapped, which runs on its own thread).
+void promptTapped() {
+    SystemUi& ui = systemUi();
+    if (ui.vm == nullptr || ui.activityClass == nullptr || ui.promptTapped == nullptr) return;
+    JNIEnv* env = nullptr;
+    if (ui.vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) == JNI_EDETACHED &&
+            ui.vm->AttachCurrentThread(&env, nullptr) != JNI_OK) {
+        std::fprintf(stderr, "nexus: the window's thread could not reach Java: the soft keyboard stays down\n");
+        return;
+    }
+    env->CallStaticVoidMethod(ui.activityClass, ui.promptTapped);
     if (env->ExceptionCheck()) env->ExceptionClear();
 }
 
@@ -383,7 +407,8 @@ struct App {
     PrRect keyboard{};                      // the frame's on-screen keyboard, as last said in the log
     float keyboardRoom = 0;                 // px of content above the on-screen keyboard this frame; 0: none covers it
     bool framed = false;                    // a frame has begun: the first is said in the log
-    TouchPan pan;                           // a finger's drag as the pan iOS makes of it (touch_pan.h)
+    TouchPan pan;
+    PromptTap promptTap;            // a tap on the prompt brings the soft keyboard (soft_keyboard.h)                           // a finger's drag as the pan iOS makes of it (touch_pan.h)
     std::vector<PrAppEvent> panned;         // the events the pan gives in place of one
     HitchDetector hitch{HitchClock{[](void*) { return prTimeMonotonicMilliseconds(); }, nullptr},
         HitchLog{[](void*, const char* line) { std::fprintf(stderr, "%s\n", line); }, nullptr}};
@@ -567,8 +592,25 @@ void beginFrame(void* context, PrStudioWindow* window, const PrAppFrame* f) {
     for (const PrAppEvent& e : a.panned) take(a, window, e);
 }
 
+// The events the window takes, for a tap on the prompt's box (soft_keyboard.h PromptTap), which alone brings the soft
+// keyboard; a press is in the box by the same test as FrameHost::watchTap's.
+void watchPromptTap(App& a, PrStudioWindow* window, const PrAppEvent& e) {
+    bool inPrompt = false;
+    if (e.kind == PrAppEventKind_PointerDown) {
+        PrLayoutTree* tree = prUiTree(prStudioWindowUi(window));
+        const PrLayoutNode box = a.view.promptBox;
+        if (box != kPrLayoutNodeNone && prLayoutNodeIsValid(tree, box)) {
+            const PrRect r = prLayoutRectToPx(prLayoutNodeBounds(tree, box, PrLayoutCoordinates_Viewport));
+            const PrVec2 p = e.pointer.position;
+            inPrompt = p.x >= r.left && p.x < r.right && p.y >= r.top && p.y < r.bottom;
+        }
+    }
+    if (a.promptTap.event(e, inPrompt)) promptTapped();
+}
+
 // An event for the window, as Prax's Studio window gives it: to nexus, and what nexus does not take to the window's ui.
 void take(App& a, PrStudioWindow* window, const PrAppEvent& e) {
+    watchPromptTap(a, window, e);
     if (e.kind == PrAppEventKind_KeyDown || e.kind == PrAppEventKind_Text || e.kind == PrAppEventKind_PointerDown)
         a.view.lastInput = e.time;
     if (!a.host.event(e)) prUiPushEvent(prStudioWindowUi(window), kPrUiViewportMain, &e);
@@ -584,6 +626,7 @@ bool event(void* context, PrStudioWindow* window, const PrAppEvent* e) {
     if (a.panned.size() == 1 && a.panned[0].kind == e->kind) {
         if (e->kind == PrAppEventKind_KeyDown || e->kind == PrAppEventKind_Text || e->kind == PrAppEventKind_PointerDown)
             a.view.lastInput = e->time;
+        watchPromptTap(a, window, *e);
         return a.host.event(*e);
     }
     const std::vector<PrAppEvent> given = a.panned;
@@ -865,6 +908,7 @@ extern "C" JNIEXPORT jint JNI_OnLoad(JavaVM* vm, void*) {
         {"nativeImeStart", "()V", reinterpret_cast<void*>(nativeImeStart)},
         {"nativeImeEdit", "(ILjava/lang/String;II)[I", reinterpret_cast<void*>(nativeImeEdit)},
         {"nativeKeyText", "(IZZZ)Z", reinterpret_cast<void*>(nativeKeyText)},
+        {"nativeSoftKeyboardMove", "(IZ)I", reinterpret_cast<void*>(nativeSoftKeyboardMove)},
     };
     if (env->RegisterNatives(activity, methods, sizeof methods / sizeof methods[0]) != JNI_OK) {
         env->ExceptionClear();
@@ -880,6 +924,11 @@ extern "C" JNIEXPORT jint JNI_OnLoad(JavaVM* vm, void*) {
         if (ui.textInput == nullptr) {
             env->ExceptionClear();
             __android_log_write(ANDROID_LOG_ERROR, kLogTag, "NexusActivity has no textInput(boolean): no soft keyboard");
+        }
+        ui.promptTapped = env->GetStaticMethodID(activity, "promptTapped", "()V");
+        if (ui.promptTapped == nullptr) {
+            env->ExceptionClear();
+            __android_log_write(ANDROID_LOG_ERROR, kLogTag, "NexusActivity has no promptTapped(): no soft keyboard");
         }
     }
     env->DeleteLocalRef(activity);
