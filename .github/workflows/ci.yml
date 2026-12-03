@@ -523,9 +523,10 @@ jobs:
             -j "$TEST_JOBS" --output-on-failure
 
   # Android (cmake/android.cmake, docs/android.md): the client's libraries built for arm64-v8a with the NDK, and every
-  # unit test of that build run here through qemu's user mode, as static programs. The NDK and Rust's Android target
-  # come from the machine's nexus-ci cache, which cache-warm.yml fills: a job here never downloads them, and fails by
-  # name when they are not there.
+  # unit test of that build run here through qemu's user mode, as static programs. The NDK comes from the machine's
+  # nexus-ci cache, which cache-warm.yml fills: a job here never downloads it (about 700 MB), and fails by name when it
+  # is not there. Rust's Android target (about 30 MB, seconds) is added here when the machine's toolchain lacks it, as
+  # after fleet-build installs the toolchain again: cache-warm's slots need not reach every machine.
   android:
     runs-on: [self-hosted, nexus-pr, Linux, X64]
     timeout-minutes: 2
@@ -542,7 +543,7 @@ jobs:
         run: |
           set -euo pipefail
           echo "NEXUS_ANDROID_NDK=$(bash .github/android-ndk.sh "$NEXUS_CACHES" --have-only)" >> "$GITHUB_ENV"
-          bash .github/android-rust.sh "$NEXUS_CACHES" --have-only
+          bash .github/android-rust.sh "$NEXUS_CACHES"
           if ! command -v qemu-aarch64 >/dev/null 2>&1; then
             echo "::error::$(hostname -s) lacks qemu-aarch64 (qemu-user): a fleet runner package (nova-fleet runner-packages)"
             exit 1
