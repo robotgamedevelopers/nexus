@@ -750,6 +750,17 @@ elseif(DEFINED WALK AND NOT "${WALK}" STREQUAL "")
     endif()
 endif()
 
+# What the walk wrote: every module in WORK that is not a copy of a model's.
+file(GLOB work_modules "${WORK}/*.tla")
+set(compact_files)
+foreach(module_file IN LISTS work_modules)
+    get_filename_component(module_name "${module_file}" NAME)
+    if(NOT EXISTS "${MODELS}/${module_name}" AND NOT EXISTS "${MODELS}/witnesses/${module_name}")
+        list(APPEND compact_files "${module_file}")
+    endif()
+endforeach()
+include("${CMAKE_CURRENT_LIST_DIR}/tla-compact.cmake")
+
 if(NOT DEFINED CAP OR "${CAP}" STREQUAL "")
     set(CAP 60)
 endif()
