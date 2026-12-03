@@ -695,7 +695,7 @@ LinkState connected(sync::Sessions sessions, std::uint64_t heardMsAgo = 0) {
 struct Case {
     const char* name;
     void (*run)(Window& w);
-    // A known hitch whose fix is outside nexus or past v1.0 (docs/frame-budget.md, known hitches): the frames the case
+    // A known hitch whose fix is outside nexus (docs/frame-budget.md, known hitches): the frames the case
     // marks known (Window::known) may pass the budget while under `ceiling` ms, the worst measured and about 15%,
     // so that a regression on nexus's side still fails; every other frame of the case keeps the budget. Null for every
     // case nexus keeps within the budget.
@@ -1424,16 +1424,13 @@ std::string twoThousandRows() {
 }
 
 // Scrolls a tab's transcript to the top a screen a frame and back to the end.
-// `known`: each scroll's frame is a known hitch (one that brings a 32 KB entry into sight lays it out whole).
-void scrollThrough(Window& w, int screens, bool known = false) {
+void scrollThrough(Window& w, int screens) {
     for (int i = 0; i < screens; ++i) {
         w.wheel(-w.extent.y * 0.8f);
-        if (known) w.known();
         w.frame();
     }
     for (int i = 0; i < screens; ++i) {
         w.wheel(w.extent.y * 0.8f);
-        if (known) w.known();
         w.frame();
     }
 }
@@ -1447,7 +1444,7 @@ void longReply(Window& w) {
     w.frames(5);
     appendCut(w.model, 1, fiveThousandLines());
     w.frames(5);
-    scrollThrough(w, 120, true);
+    scrollThrough(w, 120);
     w.key(PrAppKey_Up, PrAppKeyCode_ArrowUp, style::kCommand);
     w.frames(5);
     w.key(PrAppKey_Down, PrAppKeyCode_ArrowDown, style::kCommand);
@@ -1461,9 +1458,8 @@ void bigTable(Window& w) {
     w.link.set(connected(stateOf(w.model, sync::Activity::Idle)));
     w.frames(5);
     appendCut(w.model, 1, twoThousandRows());
-    w.known();      // the table's last entry, in sight at the end, laid out whole
     w.frames(5);
-    scrollThrough(w, 60, true);
+    scrollThrough(w, 60);
 }
 
 // The find bar over 5,000 entries and a 5,000-line reply: Command-F, a query typed a key a frame, stepped with Enter,
@@ -1477,11 +1473,8 @@ void findInALongTranscript(Window& w) {
     w.link.set(connected(stateOf(w.model, sync::Activity::Idle)));
     w.frames(5);
     w.command('F', PrAppKeyCode_KeyF);
-    // Each key of the query is a known hitch: the first sets every entry's units, and a key that moves the cursor to
-    // another 32 KB entry brings it into sight, laid out whole.
     for (const char c : std::string_view("the layout")) {
         const char typed[2] = {c, 0};
-        w.known();
         w.key(PrAppKey(c), 0, 0, typed);
     }
     for (int i = 0; i < 5; ++i)
@@ -1634,13 +1627,9 @@ const Case kCases[] = {
     {"stored_vault", storedVault},
     {"sign_in", signIn},
     {"slow_ssh_link", slowSshLink},
-    {"long_reply", longReply, "a 32 KB entry (the server's cut) is one item of the transcript, laid out whole the "
-        "frame it comes into sight; virtualising inside an entry is past v1.0 (docs/roadmap.sexp "
-        "transcript-entry-virtualisation)", 32},
-    {"big_table", bigTable, "a 32 KB entry of a table (about 650 rows) is one item, laid out whole the frame it comes "
-        "into sight; virtualising inside an entry is past v1.0 (docs/roadmap.sexp transcript-entry-virtualisation)", 59},
-    {"find_in_a_long_transcript", findInALongTranscript, "the query's first key sets every entry's units (once a "
-        "tab), and a key that moves the cursor into another 32 KB entry lays it out whole (as long_reply)", 56},
+    {"long_reply", longReply},
+    {"big_table", bigTable},
+    {"find_in_a_long_transcript", findInALongTranscript},
     {"help_sheet", helpSheet},
     {"model_and_account_pickers", modelAndAccountPickers},
     {"two_hundred_tabs_of_history", twoHundredTabsOfHistory},

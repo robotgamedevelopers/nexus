@@ -115,6 +115,39 @@ void findKeepsUnits() {
     CHECK(f.count() == 8 && asked == (std::vector<int>{3, 3, 6}));
 }
 
+// The find bar makes units within a budget of bytes a call, the newest entries first, and counts only what is made:
+// pending() until every entry is made, and the cursor stays on its match as older matches are counted.
+void findMakesUnitsOverFrames() {
+    std::vector<Entry> t;
+    for (std::uint64_t i = 0; i < 10; ++i) t.push_back({EntryKind::AI, "apple " + std::to_string(i), 0, i + 1});
+    std::vector<int> asked(t.size(), 0);
+    const auto units = [&](std::size_t i) {
+        ++asked[i];
+        return std::vector<std::string>{t[i].text};
+    };
+    TranscriptFind f;
+    // The bar opens with no query: it starts making units, two entries (7 bytes each) a call.
+    f.refresh(t, 1, units, true, 14);
+    CHECK(f.pending() && f.count() == 0 && asked[9] == 1 && asked[8] == 1 && asked[7] == 0);
+    f.setQuery("apple");
+    f.refresh(t, 1, units, true, 14);
+    CHECK(f.pending() && f.count() == 4 && f.current() && f.current()->entry == 9);
+    f.previous();       // on entry 8
+    // An entry past the whole budget is made alone; a budget of 0 makes nothing and counts what is made.
+    f.refresh(t, 1, units, false, 3);
+    CHECK(f.pending() && f.count() == 5 && f.current()->entry == 8);
+    f.refresh(t, 1, units, false, 0);
+    CHECK(f.pending() && f.count() == 5);
+    for (int i = 0; i < 10 && f.pending(); ++i) f.refresh(t, 1, units, false, 14);
+    CHECK(!f.pending() && f.count() == 10 && f.current()->entry == 8);
+    CHECK(asked == std::vector<int>(t.size(), 1));     // each made once
+    // With no budget, as before: every entry at once.
+    TranscriptFind g;
+    g.setQuery("apple");
+    g.refresh(t, 1, units);
+    CHECK(!g.pending() && g.count() == 10 && g.current()->entry == 9);
+}
+
 } // namespace
 
 int main() {
@@ -122,6 +155,7 @@ int main() {
     busLines();
     finds();
     findKeepsUnits();
+    findMakesUnitsOverFrames();
     if (failures) {
         std::fprintf(stderr, "%d checks failed\n", failures);
         return 1;

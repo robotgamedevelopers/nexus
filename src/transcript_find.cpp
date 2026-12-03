@@ -52,18 +52,14 @@ void TranscriptFind::setQuery(std::string_view query) {
     generation_ = ~std::uint64_t(0);    // count again at the next refresh
 }
 
-void TranscriptFind::refresh(const std::vector<Entry>& entries, std::uint64_t generation, const Units& units, bool force) {
-    if (!force && generation == generation_ && entries.size() == counted_) return;
+void TranscriptFind::refresh(const std::vector<Entry>& entries, std::uint64_t generation, const Units& units, bool force,
+                             std::size_t budget) {
+    if (!force && !pending_ && generation == generation_ && entries.size() == counted_) return;
     generation_ = generation;
     counted_ = entries.size();
     const auto before = cursor_;
     matches_.clear();
     capped_ = false;
-    if (query_.empty()) {
-        cursor_.reset();
-        held_.reset();
-        return;
-    }
     // Kept entries the transcript no longer holds go once there are many more than it holds (an empty count, as the
     // bar opening makes, keeps them).
     if (!entries.empty() && kept_.size() > 2 * entries.size() + 64) {
@@ -72,6 +68,31 @@ void TranscriptFind::refresh(const std::vector<Entry>& entries, std::uint64_t ge
             if (const auto k = kept_.find(e.origin); e.origin != 0 && k != kept_.end()) still.emplace(k->first, std::move(k->second));
         }
         kept_ = std::move(still);
+    }
+    // The units of entries from the server not yet made, the newest first, within the budget.
+    const auto made = [&](const Entry& e) {
+        const auto k = kept_.find(e.origin);
+        return k != kept_.end() && k->second.kind == e.kind && k->second.size == e.text.size();
+    };
+    pending_ = false;
+    std::size_t spent = 0;      // an entry past the whole budget is made alone, in a call of its own
+    for (std::size_t i = entries.size(); i-- > 0;) {
+        const Entry& e = entries[i];
+        if (e.origin == 0 || made(e)) continue;
+        if (budget != SIZE_MAX && (budget == 0 || (spent > 0 && spent + e.text.size() > budget))) {
+            pending_ = true;
+            break;
+        }
+        spent += e.text.size();
+        Kept& k = kept_[e.origin];
+        k = Kept{e.kind, e.text.size(), units(i), 0, 0};
+        for (auto& unit : k.units)
+            for (char& c : unit) c = fold(c);
+    }
+    if (query_.empty()) {
+        cursor_.reset();
+        held_.reset();
+        return;
     }
     // The query folded once; a kept entry's units are kept folded, so counting them is a plain search (the same
     // matches find() gives: folding keeps every byte's place).
@@ -95,12 +116,8 @@ void TranscriptFind::refresh(const std::vector<Entry>& entries, std::uint64_t ge
         if (e.origin == 0) {
             n = counted(units(i));
         } else {
+            if (!made(e)) continue;     // not made yet (pending): counted once it is
             Kept& k = kept_[e.origin];
-            if (k.query == 0 || k.kind != e.kind || k.size != e.text.size()) {
-                k = Kept{e.kind, e.text.size(), units(i), 0, 0};
-                for (auto& unit : k.units)
-                    for (char& c : unit) c = fold(c);
-            }
             if (k.query != querySerial_) {
                 k.count = countedFolded(k.units);
                 k.query = querySerial_;

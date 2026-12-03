@@ -50,7 +50,16 @@ public:
     // entry from the server (Entry::origin) keeps its units and its count of the query while its kind and length stay,
     // so that a reply streaming in, or history arriving, sets only what changed, and a new query searches the units
     // kept (docs/frame-budget.md, the audit of 2026-12-02).
-    void refresh(const std::vector<Entry>& entries, std::uint64_t generation, const Units& units, bool force = false);
+    //
+    // `budget` is the bytes of entries from the server whose units a call may make: the newest first, the rest left for
+    // the next calls (pending()), and counted once made. So the bar never holds a frame to read a long transcript: it
+    // starts making units when it opens, with no query yet, and a query's first key counts what is made, the newest
+    // entries first, its count growing over the next frames as the rest are made. The cursor is a match's identity, so
+    // the matches counted later leave it where it is, as history arriving does.
+    void refresh(const std::vector<Entry>& entries, std::uint64_t generation, const Units& units, bool force = false,
+                 std::size_t budget = SIZE_MAX);
+    // Some entries from the server have no units made yet: the next refresh makes more and counts again.
+    bool pending() const { return pending_; }
     // Lets go of every entry's kept units: what `units` makes of an entry changed (hide mode, the transcript's style),
     // or the bar moved to another tab, whose entries are others.
     void forget() { kept_.clear(); }
@@ -93,6 +102,7 @@ private:
     };
     std::unordered_map<std::uint64_t, Kept> kept_;
     std::uint64_t querySerial_ = 1;
+    bool pending_ = false;
 };
 
 } // namespace nexus

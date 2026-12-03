@@ -5582,6 +5582,37 @@ void aReplyCutByATakenMessageDrawsWhole() {
         CHECK(h.entries().size() == 1 && h.hasText(h.window(), "board-trial-set.sh") &&
               !h.findTextStarting(h.window(), "Cards staged in [") && !h.findTextStarting(h.window(), "set.sh]("));
     }
+    // A long reply already laid out by its pieces (EntryPiece), then a text that goes on its block: the item is made
+    // whole again and draws the joined text, the link whole, the reply's first paragraph still in its place.
+    for (const bool hide : {false, true}) {
+        Harness h;
+        h.view.hideMode = hide;
+        std::string longHead;
+        for (int p = 0; p < 60; ++p)
+            longHead += "Paragraph " + std::to_string(p) + " of the long reply, long enough to fill a line or two of the "
+                "transcript at the harness's width, and then a little more.\n\n";
+        longHead += head;
+        h.model.append(0, Entry{EntryKind::AI, longHead});
+        h.frame();
+        h.frame();
+        CHECK((hide ? h.view.hiddenItems : h.view.items).size() > 0);
+        const auto& cut = hide ? h.view.hiddenItems[0] : h.view.items[0];
+        CHECK(cut.first.size() > 1);      // laid out by its pieces
+        h.model.append(0, Entry{EntryKind::Bus, "sage\nCard 12 is yours."});
+        Entry rest{EntryKind::AI, "](https://example.test/b.sh), all 100% proven."};
+        rest.continues = true;
+        h.model.append(0, rest);
+        h.frame();
+        h.frame();
+        if (hide) {
+            CHECK(!h.findTextStarting(h.window(), "Cards staged off-board in [") && !h.findTextStarting(h.window(), "]("));
+            CHECK(h.hasText(h.window(), "board-trial-set.sh") && h.hasText(h.window(), ", all 100% proven."));
+            const auto& items = h.view.hiddenItems[0];
+            CHECK(items.first.size() == 1 && items.pieces.size() == 1 && items.pieces[0].count == 1);
+        } else {
+            CHECK(h.hasText(h.window(), "Card 12 is yours."));
+        }
+    }
     // An AI text that does not go on the block before it (a block of its own) stands a paragraph below it, as before.
     {
         Harness h;
@@ -11627,8 +11658,95 @@ void profileKnobsReachTheWindow() {
     CHECK(h.hasText(h.window(), "<chart @ /ai/alex/c.png: pas de session>"));
 }
 
+
+// A long AI entry is laid out by its pieces (EntryPiece, docs/frame-budget.md "Long entries"), each piece an item of the
+// transcript: every word of it stands where the whole entry, laid out as one item (View::wholeEntries), sets it. Its
+// paragraphs, lists and headings; a code block cut between lines; a table cut between rows, whose pieces take the
+// whole table's columns. Each entry is long enough to be cut into several pieces, in a window tall enough to show all
+// of it.
+void longEntriesLayOutAsWhole() {
+    struct Word { std::string text; float left, top; };
+    const auto words = [](Harness& h, std::size_t& items) {
+        std::vector<Word> out;
+        const auto column = h.entries();
+        items = column.size();
+        std::vector<PrLayoutNode> stack(column.rbegin(), column.rend());
+        float origin = 0;
+        bool first = true;
+        while (!stack.empty()) {
+            const auto node = stack.back();
+            stack.pop_back();
+            const PrRect b = h.bounds(node);
+            if (b.bottom - b.top <= 0 && prLayoutNodeKind(h.tree, node) != PrLayoutNodeKind_Text) continue;   // sizing rows
+            if (prLayoutNodeKind(h.tree, node) == PrLayoutNodeKind_Text) {
+                const auto raw = prLayoutNodeText(h.tree, node);
+                const std::string_view text(raw.data, raw.size);
+                for (std::size_t at = 0; at < text.size();) {
+                    if (text[at] == ' ' || text[at] == '\n') { ++at; continue; }
+                    std::size_t end = at;
+                    while (end < text.size() && text[end] != ' ' && text[end] != '\n') ++end;
+                    PrLayoutRect box[2]{};
+                    if (prLayoutNodeTextRangeBoxes(h.tree, node, uint32_t(at), uint32_t(end), PrLayoutCoordinates_Viewport, box, 2) > 0) {
+                        const float top = prLayoutUnitToPx(box[0].top);
+                        if (first) { origin = top; first = false; }
+                        out.push_back(Word{std::string(text.substr(at, end - at)), prLayoutUnitToPx(box[0].left), top - origin});
+                    }
+                    at = end;
+                }
+            }
+            std::vector<PrLayoutNode> children;
+            for (auto c = prLayoutNodeFirstChild(h.tree, node); c != kPrLayoutNodeNone; c = prLayoutNodeNextSibling(h.tree, c))
+                children.push_back(c);
+            stack.insert(stack.end(), children.rbegin(), children.rend());
+        }
+        return out;
+    };
+    std::string prose, code = "Before the code.\n\n```cpp\n", table = "| card | state | owner | title |\n| --- | :---: | --- | --- |\n";
+    for (int i = 0; i < 120; ++i) {
+        if (i % 10 == 0) prose += "## Part " + std::to_string(i / 10) + "\n\n";
+        prose += i % 3 == 0 ? "- an item about line " + std::to_string(i) + ", with `code` and **bold** words in it\n" :
+            "Line " + std::to_string(i) + " of the report says what changed and why, in a sentence long enough to wrap "
+            "across the reply's measure at least once.\n\n";
+    }
+    for (int i = 0; i < 300; ++i) code += "    const auto value" + std::to_string(i) + " = compute(input[" + std::to_string(i) + "]);\n";
+    code += "```\n\nAfter the code.";
+    for (int i = 0; i < 300; ++i)
+        table += "| card " + std::to_string(i * 37) + " | " + (i % 7 ? "landed" : "in review, waiting") + " | rowan | a title " +
+            std::string(std::size_t(i % 23), 'w') + " long enough to wrap |\n";
+    for (const auto& [name, text] : {std::pair{"prose", prose}, std::pair{"code", code}, std::pair{"table", table}}) {
+        CHECK(text.size() > kPieceEntryBytes);
+        std::vector<Word> laid[2];
+        std::size_t items[2]{};
+        for (const bool whole : {false, true}) {
+            Harness h;
+            h.extent = h.view.extent = {2400, 60000};
+            h.view.wholeEntries = whole;
+            h.model.append(0, {EntryKind::Person, "go"});
+            h.model.append(0, {EntryKind::AI, text});
+            for (int i = 0; i < 4; ++i) h.frame();
+            laid[whole] = words(h, items[whole]);
+        }
+        std::fprintf(stderr, "long entries: %s: %zu words, %zu items in pieces, %zu whole\n", name, laid[0].size(), items[0], items[1]);
+        CHECK(items[0] > items[1] + 2);     // cut into pieces
+        CHECK(laid[0].size() == laid[1].size());
+        if (laid[0].size() != laid[1].size()) continue;
+        int moved = 0;
+        for (std::size_t i = 0; i < laid[0].size(); ++i) {
+            const auto& a = laid[0][i];
+            const auto& b = laid[1][i];
+            if (a.text != b.text || std::abs(a.left - b.left) > 0.5f || std::abs(a.top - b.top) > 0.5f) {
+                if (moved++ < 5)
+                    std::fprintf(stderr, "long entries: %s: word %zu \"%s\" at (%.1f, %.1f) in pieces, \"%s\" at (%.1f, %.1f) whole\n",
+                        name, i, a.text.c_str(), a.left, a.top, b.text.c_str(), b.left, b.top);
+            }
+        }
+        CHECK(moved == 0);
+    }
+}
+
 int main(int argc, char** argv) {
     if (argc == 3 && std::string(argv[1]) == "--stella-shot") return stellaShot(argv[2]);
+    if (argc == 2 && std::string(argv[1]) == "--long-entries") { longEntriesLayOutAsWhole(); if (failures) std::fprintf(stderr, "%d checks failed\n", failures); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--reply-orphans") { replyOrphansInTheWindow(); replyOrphanBreakAddsNoLine(); if (failures) std::fprintf(stderr, "%d checks failed\n", failures); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--bubble-widths") { personBubblesWrapFromTheRight(); desktopRepliesWrapAtTwoThirds(); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--balanced-bubbles") { sentBubblesBalanceTheirLines(); return failures ? 1 : 0; }
@@ -12401,6 +12519,7 @@ int main(int argc, char** argv) {
     replyMeasureLeavesCodeWholeAndTakesPlainReplies();
     replyOrphansInTheWindow();
     replyOrphanBreakAddsNoLine();
+    longEntriesLayOutAsWhole();
     promptShowsLinksAsTyped();
     toolLinesShowLinks();
     longReplyFirstLineSitsOnTheBubble();

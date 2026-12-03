@@ -409,6 +409,10 @@ if(NEXUS_WINDOW)
     # break is shaped once (view.cpp orphanBreak).
     add_test(NAME window_functional_reply_orphans COMMAND nexus_input_tests --reply-orphans)
     set_tests_properties(window_functional_reply_orphans PROPERTIES LABELS functional TIMEOUT 60)
+    # A long entry laid out by its pieces sets every word where the whole entry would (docs/frame-budget.md, "Long
+    # entries").
+    add_test(NAME window_functional_long_entries COMMAND nexus_input_tests --long-entries)
+    set_tests_properties(window_functional_long_entries PROPERTIES LABELS functional TIMEOUT 60)
     add_test(NAME window_functional_notch COMMAND nexus_input_tests --notch)
     # One left edge for everything from the AI, one right edge for everything from the person (docs/policy.md).
     add_test(NAME window_functional_edges COMMAND nexus_input_tests --edges)
