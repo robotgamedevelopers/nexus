@@ -228,6 +228,57 @@ void theListAlignsLeft(PrFontSet* fonts) {
     if (!names.empty()) CHECK(names[0].left < kWidth / 6);  // at the left, not centred
 }
 
+// The text leaf under `node` whose text starts with `text`, or none.
+PrLayoutNode leafOf(PrLayoutTree* tree, PrLayoutNode node, std::string_view text) {
+    if (node == kPrLayoutNodeNone) return kPrLayoutNodeNone;
+    if (prLayoutNodeKind(tree, node) == PrLayoutNodeKind_Text) {
+        const PrStringView t = prLayoutNodeText(tree, node);
+        return t.data && std::string_view(t.data, t.size).starts_with(text) ? node : kPrLayoutNodeNone;
+    }
+    for (PrLayoutNode n = prLayoutNodeFirstChild(tree, node); n != kPrLayoutNodeNone; n = prLayoutNodeNextSibling(tree, n))
+        if (const auto found = leafOf(tree, n, text)) return found;
+    return kPrLayoutNodeNone;
+}
+
+// The boxes a text leaf's lines take, top to bottom.
+std::vector<PrRect> linesOf(PrLayoutTree* tree, PrLayoutNode leaf) {
+    const auto length = uint32_t(prLayoutNodeText(tree, leaf).size);
+    std::vector<PrLayoutRect> boxes(prLayoutNodeTextRangeBoxes(tree, leaf, 0, length, PrLayoutCoordinates_Viewport, nullptr, 0));
+    prLayoutNodeTextRangeBoxes(tree, leaf, 0, length, PrLayoutCoordinates_Viewport, boxes.data(), uint32_t(boxes.size()));
+    std::vector<PrRect> lines;
+    for (const auto& b : boxes) lines.push_back(prLayoutRectToPx(b));
+    return lines;
+}
+
+// A code line too long for the phone's width wraps inside its code: its indent stays on its line, never a line of
+// spaces alone with the code at the left edge below it, and its next line hangs in from the block's left edge.
+// Plants: the indent wraps with the code; no hanging indent.
+void aLongCodeLineKeepsItsIndent(PrFontSet* fonts) {
+    Page page("Ada");
+    const std::string code = "pending_.append(chunk.substr(0, newline_position_in_the_chunk));";
+    page.model.append(0, nexus::Entry{nexus::EntryKind::AI, "```\nvoid f() {\n                " + code + "\n}\n```"});
+    nexus::OffscreenFrame off(page.view, fonts, PrVec2{kWidth, kHeight}, 3, false);
+    for (int i = 0; i < 6; ++i)
+        off.frame();
+    PrLayoutTree* tree = off.kit()->tree;
+    const PrLayoutNode root = prLayoutTreeRoot(tree);
+    const auto indent = leafOf(tree, root, std::string(16, ' '));
+    const auto line = leafOf(tree, root, code);
+    const auto first = leafOf(tree, root, "void f()");
+    CHECK(indent != kPrLayoutNodeNone && line != kPrLayoutNodeNone && first != kPrLayoutNodeNone);
+    if (!indent || !line || !first) return;
+    const auto indentBoxes = linesOf(tree, indent), codeBoxes = linesOf(tree, line), firstBoxes = linesOf(tree, first);
+    CHECK(!indentBoxes.empty() && codeBoxes.size() >= 2 && !firstBoxes.empty());
+    if (indentBoxes.empty() || codeBoxes.size() < 2 || firstBoxes.empty()) return;
+    const float edge = firstBoxes.front().left;                    // the block's left edge, where "void" starts
+    if (std::fabs(codeBoxes.front().top - indentBoxes.front().top) > 0.5f || codeBoxes[1].left < edge + 8)
+        std::fprintf(stderr, "  indent top %.1f, code top %.1f left %.1f, next line left %.1f, edge %.1f\n",
+                     indentBoxes.front().top, codeBoxes.front().top, codeBoxes.front().left, codeBoxes[1].left, edge);
+    CHECK(std::fabs(codeBoxes.front().top - indentBoxes.front().top) <= 0.5f);   // the code starts on its indent's line
+    CHECK(codeBoxes.front().left > edge + 40);                                    // after the indent, not at the edge
+    CHECK(codeBoxes[1].left >= edge + 8);                                         // the next line hangs in
+}
+
 } // namespace
 
 int main() {
@@ -242,6 +293,7 @@ int main() {
     theMicrophoneTakesItsPress(fonts);
     thePromptIsInTheRoomLeft(fonts, 0);
     thePromptIsInTheRoomLeft(fonts, 538);
+    aLongCodeLineKeepsItsIndent(fonts);
     theListAlignsLeft(fonts);
     prFontSetDestroy(fonts);
     prFontSystemDestroy(system);
