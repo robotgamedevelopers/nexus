@@ -1,0 +1,139 @@
+{
+ "about": "nexus_health's answer, the same on every harness (roadmap fa-health; Aurora, 2026-12-01: a short call before long work: tool connections, bus delivery, spawn capacity). Defined once, here; every case is answered by its harness's driver from what it read (drops: each time its tools dropped and came back on this host, cause and outcome, oldest first; bus: the server's answer to a pending query, or the kind of bus the AI has when there is none to ask; capacity: the slots' readout, tests/driver/slots_cases.json): drivers/rpc/test_health_cases.py for Codex, Grok, Antigravity and Muse (nexus_rpc.health.health_text, through Turn.health), drivers/claude/test/unit/health-cases.test.ts for Claude (health.ts healthText, through the driver's nexus_health). A Claude case's agents are the sub-agents its harness started, by the description each was given, for the driver to be shown. A harness with no case, or a case no driver answers, fails both tests.",
+ "cases": [
+  {
+   "name": "claude, the bus delivering, nothing waiting",
+   "harness": "claude",
+   "drops": [],
+   "bus": {
+    "kind": "query",
+    "error": false,
+    "text": "Waiting 0"
+   },
+   "capacity": "Sub-agents: none running; claude reports no slot limit to nexus.",
+   "answer": "Tools: up (this call came over them).\nBus: delivering; 0 messages waiting for this turn.\nSub-agents: none running; claude reports no slot limit to nexus.",
+   "agents": []
+  },
+  {
+   "name": "claude, one message waiting",
+   "harness": "claude",
+   "drops": [],
+   "bus": {
+    "kind": "query",
+    "error": false,
+    "text": "Waiting 1\nNexus message from emma  card 12"
+   },
+   "capacity": "Sub-agents: 1 running; claude reports no slot limit to nexus.\nHeld by:\n- Audit the sprint store",
+   "answer": "Tools: up (this call came over them).\nBus: delivering; 1 message waiting for this turn.\nSub-agents: 1 running; claude reports no slot limit to nexus.\nHeld by:\n- Audit the sprint store",
+   "agents": [
+    "Audit the sprint store"
+   ]
+  },
+  {
+   "name": "claude, the bus not answering",
+   "harness": "claude",
+   "drops": [],
+   "bus": {
+    "kind": "query",
+    "error": true,
+    "text": "nexus did not confirm delivery in time."
+   },
+   "capacity": "Sub-agents: none running; claude reports no slot limit to nexus.",
+   "answer": "Tools: up (this call came over them).\nBus: not answering: nexus did not confirm delivery in time.\nSub-agents: none running; claude reports no slot limit to nexus.",
+   "agents": []
+  },
+  {
+   "name": "claude, a server that answers no bus query",
+   "harness": "claude",
+   "drops": [],
+   "bus": {
+    "kind": "native"
+   },
+   "capacity": "Sub-agents: none running; claude reports no slot limit to nexus.",
+   "answer": "Tools: up (this call came over them).\nBus: nexus_bus_send is yours; delivery is not checked here (this nexus server answers no bus query: update it).\nSub-agents: none running; claude reports no slot limit to nexus.",
+   "agents": []
+  },
+  {
+   "name": "claude, sending over the message bus",
+   "harness": "claude",
+   "drops": [],
+   "bus": {
+    "kind": "sender"
+   },
+   "capacity": "Sub-agents: none running; claude reports no slot limit to nexus.",
+   "answer": "Tools: up (this call came over them).\nBus: you send over the message bus (nexus_bus_send); delivery is not checked here.\nSub-agents: none running; claude reports no slot limit to nexus.",
+   "agents": []
+  },
+  {
+   "name": "claude, no bus",
+   "harness": "claude",
+   "drops": [],
+   "bus": {
+    "kind": "none"
+   },
+   "capacity": "Sub-agents: none running; claude reports no slot limit to nexus.",
+   "answer": "Tools: up (this call came over them).\nBus: none for this AI.\nSub-agents: none running; claude reports no slot limit to nexus.",
+   "agents": []
+  },
+  {
+   "name": "codex, messages held in the driver",
+   "harness": "codex",
+   "drops": [],
+   "bus": {
+    "kind": "query",
+    "error": false,
+    "text": "Waiting 3 (2 in driver, oldest 18m)"
+   },
+   "capacity": "Sub-agents: 2 running; codex reports no slot limit to nexus.\nHeld by:\n- /root/a\n- /root/b",
+   "answer": "Tools: up (this call came over them).\nBus: delivering; 3 messages waiting for this turn (2 in driver, oldest 18m).\nSub-agents: 2 running; codex reports no slot limit to nexus.\nHeld by:\n- /root/a\n- /root/b"
+  },
+  {
+   "name": "muse, its tools dropped twice",
+   "harness": "muse",
+   "drops": [
+    [
+     "the host restarted",
+     "reconnected"
+    ],
+    [
+     "the socket closed",
+     "reconnected"
+    ]
+   ],
+   "bus": {
+    "kind": "query",
+    "error": false,
+    "text": "Waiting 2"
+   },
+   "capacity": "Sub-agent slots: 2 of 8 in use (your own turn holds one).\nHeld by:\n- main/a/1 (running): build a",
+   "answer": "Tools: up (this call came over them). They dropped and came back 2 times on this host; the last cause: the socket closed.\nBus: delivering; 2 messages waiting for this turn.\nSub-agent slots: 2 of 8 in use (your own turn holds one).\nHeld by:\n- main/a/1 (running): build a"
+  },
+  {
+   "name": "grok, its tools dropped once, the bus not answering",
+   "harness": "grok",
+   "drops": [
+    [
+     "the socket closed",
+     "reconnected"
+    ]
+   ],
+   "bus": {
+    "kind": "query",
+    "error": true,
+    "text": "nexus did not confirm delivery before the timeout."
+   },
+   "capacity": "Sub-agents: none running; grok reports no slot limit to nexus.",
+   "answer": "Tools: up (this call came over them). They dropped and came back 1 time on this host; the last cause: the socket closed.\nBus: not answering: nexus did not confirm delivery before the timeout.\nSub-agents: none running; grok reports no slot limit to nexus."
+  },
+  {
+   "name": "antigravity, no bus",
+   "harness": "antigravity",
+   "drops": [],
+   "bus": {
+    "kind": "none"
+   },
+   "capacity": "Sub-agents: 1 running; antigravity reports no slot limit to nexus.\nHeld by:\n- nexus-worker",
+   "answer": "Tools: up (this call came over them).\nBus: none for this AI.\nSub-agents: 1 running; antigravity reports no slot limit to nexus.\nHeld by:\n- nexus-worker"
+  }
+ ]
+}
