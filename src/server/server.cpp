@@ -30,6 +30,7 @@
 #include "link/bootstrap.h"
 #include "link/mosh_link.h"
 #include "policy/host.h"
+#include "policy/limits.h"
 #include "policy/stale.h"
 #include "server/ai_health.h"
 #include "server/ai_readiness.h"
@@ -40,7 +41,6 @@
 #include "server/driver_table.h"
 #include "server/drivers.h"
 #include "server/durable.h"
-#include "server/flush_gate.h"
 #include "server/home.h"
 #include "server/pass.h"
 #include "server/login_life.h"
@@ -55,6 +55,7 @@
 #include "server/swap.h"
 #include "server/install.h"
 #include "server/swap_record.h"
+#include "server/test_seams.h"
 #include "store/fs.h"
 #include "store/store.h"
 #include "sync/formats.h"
@@ -69,9 +70,6 @@ namespace {
 
 constexpr std::size_t kMaxLinks = 64;      // windows' links (mosh sessions) at once
 constexpr int kControlTimeoutMs = 2000;     // for one request or reply on the control socket
-// The last-resort bound on `new` (ask): past the started server's whole wait for the store's lock (kHeldWaitMs) and a
-// stop's end, so that only a server neither serving nor exiting reaches it.
-constexpr std::uint64_t kNewLimitMs = 30000;
 constexpr int kMaxWaitMs = 1000;
 constexpr int kUsagePollMs = 50;    // how soon a usage lookup in flight is looked at again
 // The longest a stopping server waits for its windows to acknowledge that their sessions ended: an acknowledgement
@@ -108,7 +106,6 @@ long long wallMs() {
 }
 
 // How often the stored logins' ends are checked: an hour, so a notice is at most an hour late against days of warning.
-constexpr Millis kLoginCheckMs = 60ULL * 60 * 1000;
 // How often the renewer looks at each account in use; the helper says whether its login is due (half its life).
 constexpr Millis kRenewCheckMs = 60ULL * 1000;
 // Renewals deferred in a row (the endpoint unreachable, or refusing for now) before the account's sessions are told.
@@ -369,10 +366,6 @@ struct Link {
     std::string signIn;     // the claim token its window claims sign-ins by (sync/signin.h): its state carries their URLs
 };
 
-// A test seam, set only by tests/link/server_lock.cpp: the start's wait for a lock held by a writer that does not
-// answer (server/start_order.h kHeldWaitMs), in milliseconds, so that a test sees it run out without waiting 10 s.
-constexpr const char* kHeldWaitVariable = "NEXUS_TEST_HELD_WAIT_MS";
-
 class Server : private StartSteps, private PassSteps {
 public:
     explicit Server(const Paths& p) : paths_(p) {}
@@ -486,6 +479,17 @@ private:
     LoginWatch loginWatch_;
     Millis nextLoginCheck_ = 0;
     void checkLogins();
+    // The timers and limits the policy owns (policy/limits.h, docs/policy.md "Server timers and limits"): read again each
+    // second from the policy, so an applied edit takes effect with no restart; a refused edit leaves the values in use
+    // and is said once. pushLimits gives them to every part that holds a timer.
+    policy::LimitsSource limits_{
+        [this](std::string& why) { return hub_ ? hub_->serverLimitsJson(why) : std::string("{}"); },
+        [](const std::string& why) {
+            std::fprintf(stderr, "nexus-server: policy: %s; the limits in use stay as they were\n", why.c_str());
+        }};
+    std::uint64_t limitsPushed_ = 0;
+    void pushLimits();
+    void refreshLimits();
     // The secret dialog's effects (docs/secrets.md): each answer to its asker's driver, each log line to server.log.
     SecretLines secretLines_{[this](sync::SessionId id, const std::string& line) {
                                  if (drivers_) {
@@ -561,10 +565,8 @@ StartOrder::Outcome Server::open(bool unlocked, std::string* why) {
 StartOrder::Outcome Server::openStore(std::string* why) {
     if (!fs_) {
         fs_ = store::make_posix_fs();
-        // A test seam, set only by tests/link/link_e2e.cpp's flush run (server/flush_gate.h).
-        if (const char* gate = std::getenv(kFlushGateVariable)) {
-            fs_ = withFlushGate(std::move(fs_), gate);
-        }
+        // The test build alone puts the flush gate in front (server/test_seams.h); the shipped program, nothing.
+        fs_ = seams::storeFs(std::move(fs_));
     }
     // An image swapped to takes the lock back from the descriptor the record names, and never takes it anew: the lock
     // was never let go of across the exec (docs/builds.md, "The swap").
@@ -660,6 +662,7 @@ bool Server::restoreAll(std::string* why) {
     // How long a turn ran, for its end's attention mark (sync/attention.h): the steady clock, as the drivers' deadlines.
     hub_->attentionWith([] { return static_cast<std::uint64_t>(nowMs()); });
     drivers_->attach(*hub_);
+    refreshLimits();   // the policy's timers and limits, before any driver starts
     hub_->placeNewAIs(machine, paths_.home);
     hub_->settlesLogWith([](const std::string& l) { std::fprintf(stderr, "nexus-server: config: %s\n", l.c_str()); });
     hub_->goalsLogWith([](const std::string& l) { std::fprintf(stderr, "nexus-server: %s\n", l.c_str()); });
@@ -667,17 +670,15 @@ bool Server::restoreAll(std::string* why) {
     hub_->setDashboards(settings_.dashboards);
     makeBus();
     // The secret dialog (docs/secrets.md): a value goes to its account's file, durable before the asker hears
-    // "stored" (server/secret_files.h); a request is offered to every window whose link reads requests.
+    // "stored" (server/secret_files.h); a request is offered to every linked window.
     secretFs_ = store::make_posix_fs();
     secretFiles_ = std::make_unique<AccountFiles>(*secretFs_, paths_.accounts);
     // A temporary file a write left (a crash, a failure) holds a value no one reads: it goes before anything is asked.
     for (const std::string& line : secretFiles_->sweep()) {
         std::fprintf(stderr, "nexus-server: accounts: %s\n", line.c_str());
     }
-    hub_->secretsWith(secretFiles_.get(), &secretLines_, [this] {
-        return std::any_of(links_.begin(), links_.end(),
-                           [](const Link& l) { return l.link->format() >= sync::kSecretsFormat; });
-    }, [] { return static_cast<std::uint64_t>(nowMs()); });
+    hub_->secretsWith(secretFiles_.get(), &secretLines_, [this] { return !links_.empty(); },
+                      [] { return static_cast<std::uint64_t>(nowMs()); });
     // The accounts and AIs: what the config repository's HEAD holds (server/config_repo.h). The sessions are
     // settled against them before any driver starts.
     config_ = std::make_unique<ConfigRepo>([this] { return dirNow("nexus-config"); });
@@ -820,6 +821,7 @@ bool Server::restoreAll(std::string* why) {
     }
     // In-app sign-in, once the accounts are held: each claude account with no login is offered for a browser sign-in.
     openSignIn(host);
+    pushLimits();
     if (std::ifstream in{dirNow("drivers")}) {
         std::ostringstream text;
         text << in.rdbuf();
@@ -865,6 +867,7 @@ void Server::makeBus() {
     bus_->sprintWith(paths_.bin.empty() ? "" : paths_.bin + "/nexus-sprint", paths_.dir + "/services.json",
                      runCommandWithInput);
     nextBusRefresh_ = 0;
+    pushLimits();
 }
 
 SwapPoint Server::swapPoint() const {
@@ -930,9 +933,15 @@ void Server::swapNow() {
         std::fflush(stderr);
         execSwap(swapArgv(binary, paths_.dir, fd, false), &why);
     }
-    // The exec failed: everything it would have carried is this image's again, as it was.
-    std::string ignored;
-    closeOnExec(record.descriptors(), true, &ignored);
+    // The exec failed: everything it would have carried is this image's again, as it was. Each descriptor is made
+    // close-on-exec again on its own, and one that cannot be is said (audit SWAP-23): drivers and services start with
+    // only the descriptors they are given, but nothing about it is silent.
+    for (const int held : record.descriptors()) {
+        std::string restoreWhy;
+        if (!closeOnExec({held}, true, &restoreWhy)) {
+            std::fprintf(stderr, "nexus-server: after the failed swap, %s\n", restoreWhy.c_str());
+        }
+    }
     if (fd >= 0) ::close(fd);
     std::fprintf(stderr, "nexus-server: the swap to build %s failed: %s; this server serves on and drains, and "
         "nothing it runs has ended\n", target.c_str(), why.c_str());
@@ -1288,13 +1297,16 @@ void Server::control(int fd) {
         std::string binary;
         std::string why;
         if (!swapTarget(paths_.dir, paths_.build, hash, &binary, &why, swapRecordVersion(drivers_->swapSessions()))) {
+            const std::string before = swapTarget_;
+            if (askSwap(&swapTarget_, &swapBinary_, hash, std::string())) {
+                std::fprintf(stderr, "nexus-server: the swap to build %s asked before is given up\n", before.c_str());
+            }
             drain_.request(static_cast<std::uint64_t>(nowMs()));
             std::fprintf(stderr, "nexus-server: swap refused: %s; draining instead\n", why.c_str());
             writeAll(fd, "ERROR " + why + "; draining instead\n");
             return;
         }
-        swapTarget_ = hash;
-        swapBinary_ = binary;
+        askSwap(&swapTarget_, &swapBinary_, hash, binary);
         swapDeadline_ = static_cast<std::uint64_t>(nowMs()) + drain_.limit();
         // A drain asked before (by a supervisor, or a handover before this one) is set aside: the swap replaces it, and
         // a swap given up at its deadline drains again (drain_.renew below).
@@ -1454,9 +1466,8 @@ void Server::control(int fd) {
         return;
     }
     try {
-        // The link's format: the newer one both ends read, the older of the two protos. A window that stated none
-        // reads format 1, and its CONNECT line states none, as it expects; the server's Hello goes back only to a
-        // window that stated one.
+        // The link's format: the newer one both ends read, the older of the two protos (a window below kMinPeer was
+        // refused above). The server's Hello goes back to a window that stated one.
         const std::uint32_t format = sync::linkFormat(helloOf(client).proto, sync::kStateFormat);
         Link s{nextId_++, client.id,
             std::make_unique<link::ServerSession>(hub_->state(), applied, client.next, format, client.udp),
@@ -1494,6 +1505,21 @@ void Server::configApply(int fd, const std::string& request) {
     accounts::Registry next;
     std::string message;
     bool ok = false;
+    std::string limitsLine;
+    // A reload reads the policy's timers and limits again, and refuses whole (nothing applied) when a value is outside
+    // its range or a key is unknown: the values in use stay.
+    if (request == "config reload") {
+        std::string limitsWhy;
+        bool limitsChanged = false;
+        if (!limits_.reload(limitsWhy, limitsChanged)) {
+            writeAll(fd, "refused: server_limits: " + limitsWhy + "\nERROR nothing was applied; the server keeps the accounts, AIs, timers and limits it had\n");
+            return;
+        }
+        if (limitsChanged) {
+            pushLimits();
+            limitsLine = "the policy's timers and limits (server_limits)";
+        }
+    }
     if (!config_) {
         lines.push_back("the server has no config repository");
     } else if (request == "config reload") {
@@ -1521,6 +1547,7 @@ void Server::configApply(int fd, const std::string& request) {
             s.link->setState(hub_->stateFor(s.signIn, s.client));
         }
     }
+    if (ok && !limitsLine.empty()) lines.push_back(limitsLine);
     if (ok && lines.empty()) {
         lines.push_back("nothing changed: the files already said what the server holds");
     }
@@ -1578,7 +1605,7 @@ void Server::healthScan(Millis now) {
         prints[s.name] = print;
     }
     healthPrints_ = std::move(prints);
-    const std::size_t room = health::kProbesAtOnce > probes_->running() ? health::kProbesAtOnce - probes_->running() : 0;
+    const std::size_t room = limits_.current().probesAtOnce > probes_->running() ? limits_.current().probesAtOnce - probes_->running() : 0;
     // The person prompted an AI shown not ready: it is checked again, as far as the provider (ReadinessBook::prompted).
     for (const std::string& ai : hub_->takePrompted()) book_.prompted(ai);
     book_.tick(now);
@@ -1932,7 +1959,30 @@ void Server::renewLogins(Millis now, bool startNew) {
     }
 }
 
+// Every part that holds a timer gets the limits in use now. Called once its part exists and whenever they change.
+void Server::pushLimits() {
+    const policy::ServerLimits& l = limits_.current();
+    limitsPushed_ = limits_.generation();
+    if (drivers_) drivers_->setLimits(l);
+    if (hub_) hub_->setSignInDeadlineMs(l.signInDeadlineMs);
+    if (signIns_) signIns_->setTiming(l.signInKillGraceMs, l.signInHelperMs, l.signInReplayMs);
+    if (probes_) probes_->setDeadline(l.probeMs);
+    book_.notReadyRecheckMs = l.notReadyRecheckMs;
+    book_.readyRecheckMs = l.readyRecheckMs;
+    if (bus_) {
+        using ms = std::chrono::milliseconds;
+        bus_->listeners.setTiming(ms(l.busRetryMs), ms(l.busRefusedRetryCapMs), ms(l.busDeliveryTimeoutMs),
+                                  ms(l.busReleaseWaitMs));
+    }
+}
+
+void Server::refreshLimits() {
+    limits_.get(static_cast<std::uint64_t>(nowMs()));
+    if (limits_.generation() != limitsPushed_) pushLimits();
+}
+
 void Server::tick() {
+    refreshLimits();
     services_->tick(nowMs());
     link::freezeClock();
     std::string why;
@@ -2121,7 +2171,7 @@ PassOrder::Outcome Server::apply(std::string* why) {
     // The stored logins' ends: notices ahead of one that cannot be renewed, and a new one asked for on its day.
     if (nowMs() >= nextLoginCheck_) {
         checkLogins();
-        nextLoginCheck_ = nowMs() + kLoginCheckMs;
+        nextLoginCheck_ = nowMs() + limits_.current().loginCheckMs;
         changed = true;
     }
     for (const sync::SessionId id : std::exchange(controlStops_, {})) {
@@ -2269,10 +2319,7 @@ int Server::run() {
     // dispatch the trace walk runs too: the socket asked, the store's lock and its replay (waiting, a bounded time,
     // while a writer holds the lock and no server answers), the socket bound, and only then the drivers restored. No
     // window is served before the loop, so no session is made on a state not yet read.
-    std::uint64_t heldWait = kHeldWaitMs;
-    if (const char* wait = std::getenv(kHeldWaitVariable)) {
-        heldWait = std::strtoull(wait, nullptr, 10);
-    }
+    const std::uint64_t heldWait = seams::heldWaitMs(kHeldWaitMs);   // shorter only in the test build (test_seams.h)
     StartOrder start(StartOrder::Fault::None, heldWait);
     std::string heldWhy;     // what the lock's holder is, from the last open that found it held
     bool said = false;
@@ -2334,13 +2381,7 @@ int Server::run() {
             return kFailedExit;
         }
     }
-    if (const char* drainEnv = std::getenv(kDrainLimitVariable)) {
-        char* end = nullptr;
-        const unsigned long long ms = std::strtoull(drainEnv, &end, 10);
-        if (end != drainEnv && *end == 0) {
-            drain_ = Drain(static_cast<std::uint64_t>(ms));
-        }
-    }
+    if (const std::optional<std::uint64_t> ms = seams::drainMs()) drain_ = Drain(*ms);   // the test build alone
     std::fprintf(stderr, "nexus-server: serving on %s\n", paths_.socket.c_str());
     if (adopting_) {
         std::size_t drivers = 0;
@@ -2551,13 +2592,29 @@ int printControlReport(const Paths& p, const std::string& request) {
 // on the outcomes a start reports (server/start_order.h), not a fixed time: a reply from a serving server; or the
 // started server's exit, 0 when another said it serves (asked again), else its code and the log, said as they are. A
 // connection closed unanswered is a server that has accepted `stop` (or ended): asked again, and once its socket goes a
-// server is started, which waits for the store's lock. kNewLimitMs bounds it all, for a server neither serving nor
+// server is started, which waits for the store's lock. policy server_limits new_limit_ms (30 s) bounds it all, for a server neither serving nor
 // exiting, as a last resort.
+// The timers and limits as the server policy gives them now, for a command that runs apart from the server (`new`,
+// `config sign-in`, the check after a reload): read once from the server's applied bundle, or the packaged rules. A policy
+// that fails or is refused is said, and the built-in values (today's) are used: a command never waits on a bad edit.
+policy::ServerLimits commandLimits(const Paths& p) {
+    policy::Host host("server");
+    std::string why;
+    policy::ServerLimits limits;
+    const std::string json = policy::serverLimitsJson(host, p.dir + "/policy.bundle.json", why);
+    if (!why.empty() || !policy::parseServerLimits(json, limits, why)) {
+        std::fprintf(stderr, "nexus-server: policy: %s; this command uses the built-in limits\n", why.c_str());
+        return policy::ServerLimits{};
+    }
+    return limits;
+}
+
 bool ask(const Paths& p, const std::string& request, const std::string& self, std::string* reply, std::string* why) {
     if (self.empty()) {
         return askOnce(p, request, reply, why);
     }
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(kNewLimitMs);
+    const std::uint64_t newLimitMs = commandLimits(p).newLimitMs;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(newLimitMs);
     pid_t child = -1;           // the server this `new` started and has not yet collected
     std::string last = "no server answered";
     for (;;) {
@@ -2599,7 +2656,7 @@ bool ask(const Paths& p, const std::string& request, const std::string& self, st
             }
         }
         if (std::chrono::steady_clock::now() >= deadline) {
-            *why = last + " within " + std::to_string(kNewLimitMs / 1000) + " s; see " + p.log;
+            *why = last + " within " + std::to_string(newLimitMs / 1000) + " s; see " + p.log;
             return false;
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
@@ -2729,7 +2786,8 @@ int config(const Paths& p, const std::vector<std::string>& args) {
         // Asks the running server once a second until the account is signed in or cannot be: one line out, `signed
         // in` or `refused: <why>`, and nothing of the sign-in itself. An AI asks this; the person signs in in the
         // browser from nexus's window. It gives up a minute past a sign-in's deadline.
-        const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(sync::kSignInDeadlineMs) +
+        const std::uint64_t signInMs = commandLimits(p).signInDeadlineMs;
+        const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(signInMs) +
             std::chrono::minutes(1);
         for (;;) {
             const int fd = connectControl(p.socket);
@@ -2754,7 +2812,7 @@ int config(const Paths& p, const std::vector<std::string>& args) {
             }
             if (std::chrono::steady_clock::now() >= until) {
                 std::printf("refused: %s was not signed in within %llu minutes\n", args[1].c_str(),
-                    static_cast<unsigned long long>(sync::kSignInDeadlineMs / 60000 + 1));
+                    static_cast<unsigned long long>(signInMs / 60000 + 1));
                 return 1;
             }
             std::this_thread::sleep_for(std::chrono::seconds(1));
@@ -3347,7 +3405,7 @@ void readinessAfterApply(const Paths& p) {
     std::string reply, why;
     std::vector<health::Row> rows;
     bool settled = false;
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(health::kProbeMs + 5000);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(commandLimits(p).probeMs + 5000);
     while (true) {
         if (!askLines(p, "check-ais", &reply, &why) || !health::parseRows(reply, &rows, &settled)) return;
         if (settled || std::chrono::steady_clock::now() >= deadline) break;
@@ -3392,7 +3450,7 @@ int checkAIs(const Paths& p, const std::vector<std::string>& args, const std::st
         if (askLines(p, "check-ais recheck", &reply, &why) && reply == "OK\n") {
             asked = true;
             const auto deadline = std::chrono::steady_clock::now() +
-                std::chrono::milliseconds(health::kProbeMs + 2 * kResolveMs + 5000);
+                std::chrono::milliseconds(commandLimits(p).probeMs + 2 * kResolveMs + 5000);
             bool settled = false;
             while (std::chrono::steady_clock::now() < deadline) {
                 if (!askLines(p, "check-ais", &reply, &why) || !health::parseRows(reply, &rows, &settled)) {

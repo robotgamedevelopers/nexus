@@ -14,6 +14,10 @@ def decide(event, context, config):
         # account shows its state at once (docs/accounts.md, "Credits at a switch"). A lookup still runs at most once
         # per account per five minutes whatever this says.
         return config.get("credits", {}).get("reuse_seconds", 300)
+    if event == "server_limits":
+        # The server's timers and limits (docs/policy.md, "Server timers and limits"): the keys config.json
+        # "server_limits" names, and only those; the server checks each name and range, and refuses a bad one whole.
+        return config.get("server_limits", {})
     if event == "take_queue":
         # Enter on an empty prompt while the AI works with prompts queued (Glenn, 2026-11-30: "stop what you are doing
         # and read any queued up prompts that you aren't reading yet", and "just to wake up his primary session"): with

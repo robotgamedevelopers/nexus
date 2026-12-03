@@ -96,13 +96,12 @@ std::string seqOf(const std::vector<std::uint64_t>& q) {
 }
 
 // The prompts a diff carries, read back from its bytes: what the model calls its cost.
-std::size_t carried(const std::string& diff, std::uint32_t format) {
+std::size_t carried(const std::string& diff) {
     if (diff.empty()) {
         return 0;
     }
     int unknown = 0;
-    const codec::SessionsChange c = format >= kTablesFormat ? codec::readTables(diff, &unknown) :
-        codec::readLegacy(diff, format);
+    const codec::SessionsChange c = codec::readTables(diff, &unknown);
     std::size_t n = 0;
     for (const codec::SessionChange& s : c.sessions) {
         if (s.changed && s.queueChanged) {
@@ -197,7 +196,7 @@ struct Walk {
         }
         if (!known) {
             Sessions applied = step;
-            flight.push_back(Wire{p.oldNum, p.newNum, seqOf(applied), carried(p.diff, sendFormat()), p});
+            flight.push_back(Wire{p.oldNum, p.newNum, seqOf(applied), carried(p.diff), p});
         }
         record("send");
     }

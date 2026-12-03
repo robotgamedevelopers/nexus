@@ -84,6 +84,7 @@
 #include "server/handover.h"
 #include "server/home.h"
 #include "server/install.h"
+#include "server/log_stamp.h"
 #include "server/server.h"
 #include "server/service_process.h"
 #include "server/setup.h"
@@ -165,6 +166,16 @@ int nexusServerMain(int argc, char** argv) {
         argv[1] = argv[0];
         ++argv;
         --argc;
+    }
+    // The relay that stamps what the server and what it starts write to server.log (server/log_stamp.h).
+    if (argc >= 2 && std::strcmp(argv[1], "log-relay") == 0)
+        return argc == 2 ? nexus::server::logstamp::relayMain() : usage();
+    // A server or a supervisor writing to server.log stamps each line with its time, its own and those of everything it
+    // starts (server/log_stamp.h), before it writes anything.
+    if (argc >= 2 && (std::strcmp(argv[1], "serve") == 0 || std::strcmp(argv[1], "supervise") == 0)) {
+        const nexus::server::logstamp::Installed stamped = nexus::server::logstamp::stampThisProcess(
+            nexus::server::serverCommand(selfPath()), nexus::server::logstamp::systemWallMs);
+        if (!stamped.note.empty()) std::fprintf(stderr, "nexus-server: %s\n", stamped.note.c_str());
     }
     // No core file holds a secret this process wrote (no_core.h).
     if (!nexus::noCoreDumps()) {

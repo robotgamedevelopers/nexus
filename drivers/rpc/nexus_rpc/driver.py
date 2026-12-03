@@ -5,6 +5,7 @@ import asyncio
 import errno
 import importlib
 import json
+import math
 import os
 import re
 import signal
@@ -16,12 +17,15 @@ from collections import deque
 from contextlib import AsyncExitStack
 from pathlib import Path
 
+from . import secret_tool
 from .account_runtime import enrolled, home_for, process_env, remove_receipt_if_current
-from .backends import BACKENDS, IDLE, PROMPTS, Failure, own_work, turn_quota, usage_limit
+from .backends import BACKENDS, IDLE, PROMPTS, RESET_QUERIES, Failure, own_work, quota_reset, turn_quota, usage_limit
 from .tool_link import RECONNECT, ToolLink
 from .codex_goal import goal_request
 
 LIMIT = 1 << 20
+# How long the one query of a harness's usage read after a usage limit may take (Turn.ask_reset), in seconds.
+RESET_QUERY_SECONDS = 5
 # The longest line a harness's RPC stream may send (Rpc.read): a notification carries a whole turn's items, a command's
 # output among them, so a long build's can be many megabytes. A line past it ends the turn with a cause that says so.
 RPC_LINE_LIMIT = 64 << 20
@@ -290,7 +294,7 @@ class Rpc:
                     ):
                         code = "turn-ended"
                     elif quota_provider and turn_quota(quota_provider, err):
-                        raise usage_limit()
+                        raise usage_limit(quota_reset(quota_provider, err))
                     else:
                         code = "harness"
                     raise Failure(refused(method, err), code, revoked=code == "no-credential")
@@ -341,6 +345,8 @@ class Turn:
         self.results = {}       # sub-agents' results the AI has not had, for the next turn (backends.codex_gather)
         self.paths = {}         # each Codex sub-agent's path, by its thread (backends.codex_gather)
         self.resets_at = None   # when an exhausted quota window resets, Unix seconds, as the harness said (codex_quota)
+        self.usage = {}         # the turn's token counts as the harness reported them, for its done (Turn.tokens)
+        self.session_cost = None  # the harness's own estimate of the whole session's cost in USD, for its done
         # The model (and, on ACP, the effort) the harness session was set to; a kept host's next turn sets what the
         # server has chosen since (renew, backends).
         self.session_model = self.session_effort = None
@@ -355,6 +361,7 @@ class Turn:
         self.model = self.args.model or self.model
         self.effort = self.args.effort
         self.writing = self.abandoned = self.settled = False
+        self.usage, self.session_cost = {}, None
         self.steers = []
         self.target = None
         self.flight, self.refused = set(), set()
@@ -568,6 +575,24 @@ class Turn:
         emit("session", id=sid)
         return sid
 
+    async def ask_reset(self, rpc):
+        """A usage limit whose failure, and the usage the turn read, gave no reset time: one query of the harness's own
+        usage read for it, on the host the turn ran on (backends.RESET_QUERIES; Glenn, 2026-12-01: "You can add a load
+        if you have something you can QUERY to get it (once)"). Once while the account is out: never retried, never on a
+        timer; a turn answered with no error lets the next limit ask again. Whatever goes wrong is no reset time."""
+        query = RESET_QUERIES.get(self.harness)
+        if query is None or rpc is None or getattr(self.args, "reset_asked", False):
+            return None
+        self.args.reset_asked = True
+        try:
+            async with asyncio.timeout(RESET_QUERY_SECONDS):
+                await query(rpc, self)
+        except (Failure, TimeoutError, OSError, EOFError, ValueError, KeyError, TypeError, AttributeError) as exc:
+            print(f"nexus-rpc-driver: {self.harness} turn {self.number}: no reset time read: {type(exc).__name__}",
+                  file=sys.stderr, flush=True)
+            return None
+        return self.resets_at
+
     def missing(self):
         self.args.resume = None
         error("session-not-found", "The harness could not find the saved conversation.", turn=self.number)
@@ -576,6 +601,21 @@ class Turn:
         if (type(minutes) is int and 1 <= minutes <= 525600
                 and type(percent) in (int, float) and 0 <= percent <= 2147483647):
             emit("quota", minutes=minutes, used_percent=round(percent))
+
+    def tokens(self, input=None, output=None, cache_read=None, cache_write=None):
+        """Adds one report of the harness's token counts to the turn's (its done's `usage`, docs/driver-protocol.md):
+        `input` the input not read from or written to a cache, as Claude's input_tokens. A count the harness did not
+        give, or one that is not a whole number from zero, is left out, never guessed."""
+        for key, value in (("input_tokens", input), ("output_tokens", output), ("cache_read_tokens", cache_read),
+                           ("cache_write_tokens", cache_write)):
+            if type(value) is int and 0 <= value < 2**53:
+                self.usage[key] = min(self.usage.get(key, 0) + value, 2**53 - 1)
+
+    def cost(self, usd):
+        """The harness's own estimate of what the whole session has cost so far, in US dollars (its done's
+        `session_cost_usd`); the latest it gave stands."""
+        if type(usd) in (int, float) and math.isfinite(usd) and usd >= 0:
+            self.session_cost = float(usd)
 
     def child_agents(self, count=None):
         """Reports the turn's running child agents, and the background programs the harness runs for the AI, when
@@ -630,6 +670,9 @@ class Turn:
         self.end()
 
     async def run(self):
+        asker = getattr(self, "asker", None)
+        if asker:
+            asker.opened()   # RpcAskSecret.tla Open
         home = self.account_home
         env = process_env(self.harness, home)
         if self.parked and not self.signed_in():
@@ -650,6 +693,7 @@ class Turn:
             if kept:
                 await PROMPTS[self.harness](rpc, self)
                 outcome = "ok"
+                self.args.reset_asked = False
                 return False
             try:
                 receipt = enrolled(home_for(self.harness, self.account), self.harness)
@@ -704,7 +748,10 @@ class Turn:
             broker = broker_binding(self.harness, project, ai_name(self), self.cwd, vault)
             sprint = getattr(self, "sprint", None)
             nova = getattr(self, "nova", None)
-            if project or native or roadmap or fleet_config or vault or cairn or reserve or toolkit or broker or sprint or nova:
+            # nexus_ask_secret for every harness (secret_tool), as the Claude driver's AI has it, on a server that
+            # takes asks (its features line named "secrets"); a driver with no such server runs as it did.
+            asker = secret_tool.served(self)
+            if project or native or roadmap or fleet_config or vault or cairn or reserve or toolkit or broker or sprint or nova or asker:
                 from .project_tools import project_tools
                 self.tool_link = ToolLink(self.harness)
                 room, socket = await resources.enter_async_context(project_tools(
@@ -716,7 +763,10 @@ class Turn:
                     link=self.tool_link,
                     # Its own conversation's harness data (project_tools.antigravity_grants), by the id it has then.
                     conversation=(lambda: self.args.resume) if self.harness == "antigravity" and project else None,
-                    memory=getattr(self, "memory_dir", None) if project else None))
+                    memory=getattr(self, "memory_dir", None) if project else None,
+                    # A nexus-worker sub-agent's definition carries them: it inherits none of the parent's.
+                    instructions=self.instructions if self.harness == "antigravity" else None,
+                    ask_secret=asker.ask if asker else None))
                 self.room = room
                 self.project_socket = socket
                 self.project_enabled = bool(project)
@@ -728,9 +778,8 @@ class Turn:
                                           " nexus MCP tool mcp__nexus__project_shell, which runs in your assigned project.")
                 if self.harness == "muse":
                     # The host outlives the turn while a sub-agent runs, and their results come as a new turn (Turn.run).
-                    self.instructions += ("\nYou can start sub-agents with subagent_spawn: each has your nexus tools and"
-                                          " no others. They keep running after your reply ends, and when they finish"
-                                          " nexus gives you their results in a new turn.")
+                    from .muse_account import subagent_instructions
+                    self.instructions += subagent_instructions()
                 if self.harness == "grok":
                     self.instructions += ("\nYour nexus tools are MCP tools of the nexus_project server: find them with"
                                           " search_tool and call them with use_tool by their full names, for example"
@@ -775,6 +824,7 @@ class Turn:
             self.host, self.resources = (proc, rpc), resources
             await BACKENDS[self.harness](rpc, self)
             outcome = "ok"
+            self.args.reset_asked = False   # the credits are back: the next limit may ask its reset time once
         except asyncio.CancelledError:
             outcome = "stopped"
         except Failure as exc:
@@ -789,8 +839,12 @@ class Turn:
                 except (OSError, ValueError):
                     code = "other"
                     cause = "The provider refused the login, and nexus could not update its enrollment receipt."
-            # Out of credits: when they come back, only as the harness said it (docs/driver-protocol.md resets_at).
-            resets = {"resets_at": self.resets_at} if code == "usage-limit" and self.resets_at else {}
+            # Out of credits: when they come back, only as the harness said it (docs/driver-protocol.md resets_at):
+            # its failure's own time, else the usage it reported on the turn, else one query of its usage read.
+            at = None
+            if code == "usage-limit":
+                at = exc.resets_at or self.resets_at or await self.ask_reset(rpc)
+            resets = {"resets_at": at} if at else {}
             error(code, cause, account=self.account, turn=self.number, **resets)
             fatal = code == "no-credential"
         except (TimeoutError, OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
@@ -804,6 +858,9 @@ class Turn:
                 turn=self.number,
             )
         finally:
+            if asker:
+                # The turn's end, before its done: its open ask is cancelled (RpcAskSecret.tla Close).
+                asker.closed()
             # A turn that ends well while sub-agents it started still run, or with results of theirs the AI has not
             # had, keeps the host for them: they go on, and their results wake the AI (Turn.idle, docs/driver-protocol.md
             # "Waking the AI"). Any other end reaps it. models/RpcWake.tla, TurnEndWith and Keeps("fixed").
@@ -844,7 +901,10 @@ class Turn:
                     # the next turn. Nothing of the turn but its done follows.
                     self.settled = True
                     emit("settled", turn=self.number, aborted=outcome == "stopped")
-                emit("done", turn=self.number, outcome=outcome)
+                spent = {"session_cost_usd": self.session_cost} if self.session_cost is not None else {}
+                if self.usage:
+                    spent["usage"] = dict(self.usage)
+                emit("done", turn=self.number, outcome=outcome, **spent)
         return fatal
 
 
@@ -940,6 +1000,9 @@ async def serve(args, reader=None):
             lambda: asyncio.StreamReaderProtocol(reader), sys.stdin.buffer
         )
     line = asyncio.create_task(reader.readline())
+    # nexus_ask_secret's asks, the driver's own across its turns (secret_tool.Asker, models/RpcAskSecret.tla).
+    from .secret_tool import Asker
+    args.asker = Asker(emit)
     active = None
     watch = None        # Turn.idle on a host kept for its sub-agents, with no turn open
     turn = None
@@ -1004,6 +1067,8 @@ async def serve(args, reader=None):
                 active = asyncio.create_task(turn.run())
             elif kind == "stop":
                 if turn_number(msg) == last and active:
+                    # A stopping turn takes no ask, and its open one is cancelled (RpcAskSecret.tla Close).
+                    args.asker.closed()
                     active.cancel()
                 elif turn_number(msg) == last and turn and turn.host:
                     # The person's stop with no turn open: the sub-agents that outlived the last turn end.
@@ -1026,6 +1091,9 @@ async def serve(args, reader=None):
                     await turn.push_steers()
             elif kind == "follow-up":
                 raise ValueError("This driver takes no follow-up.")
+            elif kind == "secret":
+                # The server's one answer to an ask-secret (RpcAskSecret.tla Answer); a late one resolves nothing.
+                args.asker.answer(msg)
             elif kind == "bus-result" and turn:
                 pending = turn.mail.get(msg.get("nonce"))
                 if pending and not pending.done() and all(isinstance(msg.get(k), str) for k in ("receipt", "error")):
@@ -1088,6 +1156,7 @@ async def serve(args, reader=None):
                         raise ValueError(f"Invalid {name} helper")
                     setattr(args, name, path)
                 args.native_bus = "native-bus" in msg["features"]
+                args.asker.features(msg["features"])
                 args.bus_status = "bus-status" in msg["features"]
             line = asyncio.create_task(reader.readline())
     except (ValueError, RecursionError):

@@ -737,7 +737,7 @@ Output Supervisor::message(const DriverMessage& message, Millis now) {
             limitRefusal_ = config_.name + "'s driver does not support the limit to its directory (its hello lists "
                 "no \"limit\" feature), and " + config_.name + " is limited, so it was ended. Install a driver that "
                 "supports it (" + config_.configured + "), or set the AI's \"limit\" to false (docs/accounts.md).";
-            deadline_ = now + std::min(config_.timing.hello, kLimitRefusalGrace);
+            deadline_ = now + std::min(config_.timing.hello, config_.timing.limitRefusalGrace);
         } else if (hello != nullptr && hello->protocol == kProtocolVersion &&
                    (names(*hello, kFeatureSteer) || names(*hello, kFeatureFollowUp)) && !names(*hello, kFeatureSettled)) {
             // Without settled the server cannot tell a turn's end from one model run's, nor what the driver never took.

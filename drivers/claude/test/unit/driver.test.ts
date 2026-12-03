@@ -626,6 +626,8 @@ void test('the usage limit fails the turn with its cause; the driver goes on', a
     assert.equal(e.code, 'usage-limit');
     assert.equal(e.turn, 1);
     assert.ok(e.cause.includes(said));
+    // The reset time Claude's words name, in the host's zone (New York, EST) since they name none: 4 am is 9:00 UTC.
+    assert.equal(e.resets_at, Date.UTC(2026, 10, 14, 9) / 1000);
     assert.deepEqual(out[1], { kind: 'done', turn: 1, outcome: 'error',
         usage: { input_tokens: 100, output_tokens: 20, cache_read_tokens: 5, cache_write_tokens: 0 } });
     assert.equal(host.exitCode, undefined);
@@ -711,6 +713,39 @@ void test('out of credits: the usage limit carries when the rejected window rese
     const m = errorOf(host.take());
     assert.equal(m.code, 'model-limit');
     assert.equal(m.resets_at, undefined);
+});
+
+void test('out of credits: with no rejected window, the reset time is the one Claude\'s message names, with its zone', async () => {
+    // Glenn, 2026-12-01: "Aurora is out of credits. I'd love to see when she resets!" The server log of that day:
+    // "rate_limit: You've hit your weekly limit · resets Dec 3 at 12am (America/New_York)".
+    const cases: [string, number | undefined][] = [
+        ['You\'ve hit your weekly limit · resets Dec 3 at 12am (America/New_York)', Date.UTC(2026, 11, 3, 5) / 1000],
+        ['You\'ve hit your session limit · resets 5pm (Europe/London)', Date.UTC(2026, 11, 1, 17) / 1000],
+        ['You\'ve hit your weekly limit · resets soon', undefined],
+        ['You\'ve hit your weekly limit · resets Dec 3 at 12am (Mars/Olympus_Mons)', undefined],
+    ];
+    for (const [said, resets] of cases) {
+        const { host, driver } = await started();
+        host.nowMs = Date.UTC(2026, 11, 1, 15);
+        driver.feed(line({ kind: 'send', turn: 1, prompt: 'continue' }));
+        await settle();
+        host.harness.emit(init(S), assistant(S, 'm1', [{ type: 'text', text: said }], 'rate_limit'),
+            result(S, { isError: true, result: said, cost: 0 }));
+        await settle();
+        const e = errorOf(host.take());
+        assert.equal(e.code, 'usage-limit', said);
+        assert.equal(e.resets_at, resets, said);
+    }
+    // The rejected window's own time comes first.
+    const { host, driver } = await started();
+    driver.feed(line({ kind: 'send', turn: 1, prompt: 'continue' }));
+    await settle();
+    const said = 'You\'ve hit your weekly limit · resets Nov 14 at 4am (America/New_York)';
+    host.harness.emit(init(S), assistant(S, 'm1', [{ type: 'text', text: said }], 'rate_limit'),
+        rateLimit(S, { status: 'rejected', rateLimitType: 'seven_day', resetsAt: 1796090400 }),
+        result(S, { isError: true, result: said, cost: 0 }));
+    await settle();
+    assert.equal(errorOf(host.take()).resets_at, 1796090400);
 });
 
 void test('a login that fails ends the turn and the driver with no-credential', async () => {

@@ -4,13 +4,9 @@
 // counter, the drivers run over an in-memory Drivers::Host harness, the values' files are the server's AccountFiles
 // over MemFs, and the values are fake ones the walk makes up.
 //
-//   secrets_walk <seed> <steps> [--format 3|4|7]
+//   secrets_walk <seed> <steps>
 //       [--faulty-store-late | --faulty-echo | --faulty-driver | --faulty-driver-echo | --faulty-retire-silent]
 //       <out.tla>
-//
-// --format is the format of the windows that take requests and of their actions (3 unless given; 4, or 7, the state
-// format the server writes now, sync::kStateFormat): CI walks each, so both the hand-written codec and schema's tables
-// carry the values the model checks.
 //
 // The pieces are the real ones, wired as nexus-server and the windows wire them: Drivers over an in-memory fake
 // harness (Drivers::Host) starting a driver per AI session, writing `server` (`features: ["secrets"]`) after each
@@ -19,9 +15,9 @@
 // askSecret, apply, expireSecrets, retrySecrets and dropSecrets (a restart ends the old Drivers and Hub and starts new
 // ones over the same store); the server's AccountFiles writing each value (server/secret_files.h) and its SecretLines
 // sending each session answer to Drivers::tellSecret and each log line to server.log (server/secret_lines.h); each
-// window's state is the hub's Sessions sent as a diff in the window's format (the walk's, 2 for the old window, which
-// never receives a request) and applied to the window's copy, then given to its SecretPrompt; each answer or cancel is
-// an Action encoded by Actions in that format and parsed back by Actions::parse before the hub applies it. Each
+// window's state is the hub's Sessions sent as a diff in the state format (schema's tables, where a value rides as table
+// bytes through the wiping allocator and the wiped read region) and applied to the window's copy, then given to its SecretPrompt; each answer or cancel is
+// an Action encoded by Actions and parsed back by Actions::parse before the hub applies it. Each
 // session asker's reply in the trace is built solely from the `secret` line decoded off its driver's standard input
 // (driver::LineReader and decodeServerMessage).
 //
@@ -85,8 +81,7 @@ namespace {
 using namespace nexus;
 
 const std::vector<std::string> kAccts{"a1", "a2"};
-const std::vector<std::string> kClients{"c1", "c2", "c3"};
-const std::string kOld = "c3";             // a window from before secret requests (state format 2)
+const std::vector<std::string> kClients{"c1", "c2"};
 constexpr std::uint64_t kMaxRequests = 16;
 constexpr std::uint64_t kMaxRestarts = 2;
 constexpr std::uint64_t kMaxFailures = 4;
@@ -100,10 +95,6 @@ const std::vector<std::string> kTokens{"v1", "v2", "b1"};
 
 std::uint64_t rngState = 0;
 
-// The format of the windows that take requests and of their actions (--format): 3, the first with secret requests, or
-// 4, schema's tables, where a value rides as table bytes through the wiping allocator and the wiped read region. The
-// old window is format 2 either way.
-std::uint32_t walkFormat = sync::kSecretsFormat;
 std::uint64_t next() {
     rngState ^= rngState >> 12;
     rngState ^= rngState << 25;
@@ -488,7 +479,6 @@ struct Events : server::SecretLines {
 
 struct Window {
     std::string name;
-    bool old = false;
     bool conn = true;
     sync::Sessions got;             // the state as the window last received it
     sync::SecretPrompt prompt;
@@ -496,7 +486,7 @@ struct Window {
 };
 
 struct Flight {
-    std::string wire;               // the action as it travels: Actions in the walk's format
+    std::string wire;               // the action as it travels: Actions as encoded
     std::uint64_t id = 0;
     bool secret = false;
     std::string token;              // the value's token, or none for a cancel
@@ -542,8 +532,6 @@ struct Walk {
         for (const std::string& c : kClients) {
             Window w;
             w.name = c;
-            w.old = c == kOld;
-            w.got.setFormat(w.old ? 2 : walkFormat);
             windows.push_back(std::move(w));
         }
         // Two AIs' sessions, whose AIs ask through their drivers.
@@ -651,7 +639,7 @@ struct Walk {
             hub->injectSecretEchoFault();
         }
         hub->secretsWith(&keeper, &events, [this] {
-            return std::any_of(windows.begin(), windows.end(), [](const Window& w) { return w.conn && !w.old; });
+            return std::any_of(windows.begin(), windows.end(), [](const Window& w) { return w.conn; });
         }, [this] { return now; });
     }
 
@@ -858,23 +846,15 @@ struct Walk {
             w.leak = t;
         }
         w.got.apply_string(diff);
-        if (w.old) {
-            if (!w.got.requests().empty()) {
-                fail("the old window received a request");
-            }
-            return viewOf(w) + dialogOf(w) != before;
-        }
         w.prompt.received(w.got.requests());
         return viewOf(w) + dialogOf(w) != before;
     }
 
-    // An answer or a cancel, as the window sends it: one action, encoded in the walk's format.
+    // An answer or a cancel, as the window sends it: one action, encoded.
     void send(sync::Action action, const std::string& token) {
         clean(sync::describe(action), "an action's description");
         sync::Actions mine(++num);
-        mine.setFormat(walkFormat);
         sync::Actions base(num);
-        base.setFormat(walkFormat);
         const std::uint64_t id = action.request;
         const bool secret = action.kind == sync::ActionKind::SecretAnswer;
         mine.add(std::move(action));
@@ -904,21 +884,13 @@ int main(int argc, char** argv) {
             faulty = "driver-echo";
         } else if (std::strcmp(argv[i], "--faulty-retire-silent") == 0) {
             faulty = "retire-silent";
-        } else if (std::strcmp(argv[i], "--format") == 0 && i + 1 < argc) {
-            const unsigned long f = std::strtoul(argv[++i], nullptr, 10);
-            if (f != sync::kSecretsFormat && f != sync::kTablesFormat && f != sync::kStateFormat) {
-                std::fprintf(stderr, "secrets_walk: --format is %lu, not %u, %u or %u\n", f, sync::kSecretsFormat,
-                    sync::kTablesFormat, sync::kStateFormat);
-                return 2;
-            }
-            walkFormat = static_cast<std::uint32_t>(f);
         } else {
             args.emplace_back(argv[i]);
         }
     }
     if (args.size() != 3) {
         std::fprintf(stderr,
-            "usage: secrets_walk <seed> <steps> [--format 3|4|7] "
+            "usage: secrets_walk <seed> <steps> "
             "[--faulty-store-late | --faulty-echo | --faulty-driver | --faulty-driver-echo | --faulty-retire-silent] "
             "<out.tla>\n");
         return 2;
@@ -1052,7 +1024,6 @@ int main(int argc, char** argv) {
             c.conn = false;
             c.prompt.lost();
             c.got = sync::Sessions();
-            c.got.setFormat(c.old ? 2 : walkFormat);
             fields = "c |-> " + q(c.name);
         } else if (choice < 700) {
             if (c.conn) {
@@ -1069,7 +1040,7 @@ int main(int argc, char** argv) {
             const std::size_t i = pick(w.up.size());
             Flight m = w.up[i];
             w.up.erase(w.up.begin() + static_cast<std::ptrdiff_t>(i));
-            const std::vector<sync::Action> actions = sync::Actions::parse(m.wire, walkFormat);
+            const std::vector<sync::Action> actions = sync::Actions::parse(m.wire);
             sync::wipeBytes(m.wire);
             if (actions.size() != 1) {
                 fail("an action in flight read back as " + std::to_string(actions.size()));
@@ -1221,8 +1192,7 @@ int main(int argc, char** argv) {
         << (faulty.empty() ? std::string() : ", faulty " + faulty) << ".\n"
         << "EXTENDS TLC\n"
         << "CONSTANTS v1, v2, b1\n"
-        << "TraceClients == {\"c1\", \"c2\", \"c3\"}\n"
-        << "TraceOldClients == {\"c3\"}\n"
+        << "TraceClients == {\"c1\", \"c2\"}\n"
         << "TraceAccounts == {\"a1\", \"a2\"}\n"
         << "TraceAskers == {\"nexus\", \"s1\", \"s2\"}\n"
         << "TraceValues == {v1, v2, b1}\n"

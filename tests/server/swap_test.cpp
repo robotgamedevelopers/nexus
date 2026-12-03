@@ -130,6 +130,18 @@ void testDecisions() {
     CHECK(swapVerdict(true, true, false) == SwapVerdict::Abandon);
     CHECK(swapVerdict(true, true, true) == SwapVerdict::Swap);
 
+    // askSwap: the latest ask decides; a refused one gives up a swap asked before (audit SWAP-16).
+    std::string pendingTarget;
+    std::string pendingBinary;
+    CHECK(!askSwap(&pendingTarget, &pendingBinary, "h1", "/b1"));
+    CHECK(pendingTarget == "h1" && pendingBinary == "/b1");
+    CHECK(!askSwap(&pendingTarget, &pendingBinary, "h2", "/b2"));
+    CHECK(pendingTarget == "h2" && pendingBinary == "/b2");
+    CHECK(askSwap(&pendingTarget, &pendingBinary, "h3", ""));
+    CHECK(pendingTarget.empty() && pendingBinary.empty());
+    CHECK(!askSwap(&pendingTarget, &pendingBinary, "h4", ""));
+    CHECK(pendingTarget.empty() && pendingBinary.empty());
+
     // swapArgv.
     CHECK((swapArgv("/s/builds/h/bin/nexus-server", "/s", 7, false) ==
            std::vector<std::string>{"/s/builds/h/bin/nexus-server", "serve", "--dir", "/s", "--swap", "7"}));
@@ -205,7 +217,22 @@ void testTarget() {
     const std::string v1 = place(work, serverDir, "v1", without(formats, kSwapFormatName) +
         "format server-swap 1 1\n", true);
     CHECK(!v1.empty());
-    CHECK(!good.empty() && !untested.empty() && !older.empty());
+    // A build that reads a checked format only up to a version below the reader of what this build writes (audit
+    // SWAP-13): it takes a swap, and still is no target, as `current` refuses it.
+    builds::Formats mine;
+    std::string mineWhy;
+    CHECK(builds::readFormats(formats, &mine, &mineWhy));
+    std::string behindFormats;
+    for (const std::string& name : builds::kCheckedFormats) {
+        const builds::Format* f = builds::findFormat(mine, name);
+        if (behindFormats.empty() && f != nullptr && f->reader >= 1) {
+            behindFormats = without(formats, name) + "format " + name + " " + std::to_string(f->reader - 1) + " " +
+                std::to_string(f->reader - 1) + "\n";
+        }
+    }
+    CHECK(!behindFormats.empty());
+    const std::string behind = place(work, serverDir, "behind", behindFormats, true);
+    CHECK(!good.empty() && !untested.empty() && !older.empty() && !behind.empty());
     CHECK(good != untested && good != older);
 
     std::string binary;
@@ -228,6 +255,10 @@ void testTarget() {
     CHECK(contains(why, "untested"));
     CHECK(!swapTarget(serverDir, "", older, &binary, &why));
     CHECK(contains(why, "does not take a swap"));
+    binary.clear();
+    CHECK(!swapTarget(serverDir, "", behind, &binary, &why));
+    CHECK(contains(why, "could not read what the current build wrote"));
+    CHECK(binary.empty());
     const std::string absent(good.size(), 'a');
     CHECK(!swapTarget(serverDir, "", absent, &binary, &why));
     CHECK(contains(why, "cannot be swapped to"));

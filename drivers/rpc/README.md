@@ -59,6 +59,14 @@ selects each offered model in turn, records the levels it reports in the model
 catalog, then selects the turn's model and sets its effort. A model with no
 levels runs at its own, and an effort it lacks is refused before sending.
 
+An rpc turn's start rewrites its harness's model catalog
+(`~/.nexus/server/catalogs/<harness>.json`, read by the model and effort
+pickers). To refresh one by hand, `python -m nexus_rpc.refresh_catalog
+<harness> <binary>` for `claude`, `codex` and `muse`, which list their models
+with no login; Grok and Antigravity list theirs only to a signed-in session, so
+they take the account too: `python -m nexus_rpc.refresh_catalog grok <binary>
+--account <name>`. It opens a session for the list alone and sends no prompt.
+
 Each adapter resumes the specific conversation from the server. A missing conversation
 starts a fresh one with the same identity. A stop ends the provider process for the
 current turn. nexus controls the next prompt and can restart the driver.
@@ -109,3 +117,10 @@ concurrency and global limits. Muse reports a tier limit on the failed turn.
 Antigravity can report exhausted credits explicitly. Its generic quota code also
 covers individual models, so nexus needs the account-credit diagnostic before
 requesting rotation. The driver keeps the enrollment receipt in all these cases.
+
+A `usage-limit` carries `resets_at` only as the harness said it: Muse's failure
+(`quota.resetsAtMs`), else the usage the turn read (Codex's used-up rate-limit
+window, Muse's used-up usage window, Grok's used-up billing period's end), else one
+query of the harness's usage read (`backends.RESET_QUERIES`), made once while the
+account is out. Antigravity reports no quota over ACP, so its limit carries none
+(docs/driver-protocol.md, `usage-limit`).

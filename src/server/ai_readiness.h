@@ -88,6 +88,9 @@ public:
     // TimedSession: every recheck may reach the provider (models/witnesses/WReadyTimedSession).
     enum class Fault { None, TakesStale, TimedSession };
     Fault fault = Fault::None;
+    // How often an AI not ready, and one ready, is checked again from its next verdict on (policy server_limits).
+    Millis notReadyRecheckMs = kNotReadyRecheckMs;
+    Millis readyRecheckMs = kReadyRecheckMs;
 
     // The AIs the server holds now: one not held before is added, Unknown, and wanted; one no longer held is dropped
     // (a check of it still running is dropped when its verdict comes).

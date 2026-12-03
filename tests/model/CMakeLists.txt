@@ -55,6 +55,12 @@ if(NEXUS_SERVER_PARTS)
     target_link_libraries(bus_delivery_trace PRIVATE nexus_durable)
     target_compile_options(bus_delivery_trace PRIVATE ${warnings})
     add_dependencies(model_checks bus_delivery_trace)
+    # A bus delivery's body staged as it arrives (src/server/bus_frame.h), for BusBodyStagingTrace.tla.
+    add_executable(bus_body_walk bus_body_walk.cpp ${PROJECT_SOURCE_DIR}/src/server/bus_frame.cpp
+        ${PROJECT_SOURCE_DIR}/src/server/bus_attachment.cpp ${PROJECT_SOURCE_DIR}/src/server/sha256.cpp)
+    target_link_libraries(bus_body_walk PRIVATE nexus_durable)
+    target_compile_options(bus_body_walk PRIVATE ${warnings})
+    add_dependencies(model_checks bus_body_walk)
 
     add_executable(trace_walk trace_walk.cpp)
     target_link_libraries(trace_walk PRIVATE nexus_model)
@@ -261,7 +267,7 @@ function(tlc_test name module cfg expect)
         SECWALK SIGNWALK PASTEWALK RECONNECTWALK RELAYWALK DRIVERWALK DRIVERTESTS AGENTSWALK STRIPWALK SHARD TSWALK SPRINTWALK NODEADLOCK BUSDELIVERYTRACE BUSPEERTRACE
         IMAGEWALK ATTACHWALK ATTENTIONWALK PYWALK READYWALK)
     cmake_parse_arguments(T "${options}"
-        "CREDITMODE;PROPERTY;SEED;STEPS;AIS;BOARDS;WINDOWS;FAULTY;FORMAT;WORKERS;CAP;SPLIT;SPLITMODE;TEMPORALCFG;SIMPLEWALK;DATA;PYSCRIPT" "" ${ARGN})
+        "CREDITMODE;PROPERTY;SEED;STEPS;AIS;BOARDS;WINDOWS;FAULTY;WORKERS;CAP;SPLIT;SPLITMODE;TEMPORALCFG;SIMPLEWALK;DATA;PYSCRIPT" "" ${ARGN})
     # SPLIT P=A+B: <name>_rest checks every property of the cfg but P, and <name>_temporal_1, _2 check A and B in its
     # place, each with every invariant (tlc.cmake, SPLIT); the spec defines A /\ B as P, so between them every property
     # of the cfg is checked. TEMPORALCFG optionally appends model configuration to just the temporal parts.
@@ -380,7 +386,7 @@ function(tlc_test name module cfg expect)
     elseif(T_RELAYWALK)
         list(APPEND defs -DRELAYWALK=$<TARGET_FILE:relay_walk> -DSEED=${T_SEED} -DSTEPS=${T_STEPS})
     elseif(T_SECWALK)
-        list(APPEND defs -DSECWALK=$<TARGET_FILE:secrets_walk> -DSEED=${T_SEED} -DSTEPS=${T_STEPS} -DFORMAT=${T_FORMAT})
+        list(APPEND defs -DSECWALK=$<TARGET_FILE:secrets_walk> -DSEED=${T_SEED} -DSTEPS=${T_STEPS})
     elseif(T_CREDITMODE)
         list(APPEND defs -DCREDITWALK=$<TARGET_FILE:accounts_walk> -DCREDITMODE=${T_CREDITMODE})
     elseif(T_ACCWALK)
@@ -447,6 +453,19 @@ tlc_test(tlc_bus_delivery_trace BusDeliveryTrace BusDeliveryTrace.cfg pass BUSDE
 tlc_test(tlc_bus_delivery_trace_faulty_release_rejected BusDeliveryTrace BusDeliveryTrace.cfg invariant
          PROPERTY AckOnlyDurable BUSDELIVERYTRACE FAULTY release-before-flush)
 tlc_test(tlc_bus_delivery_peer_spec BusPeerFilter BusPeerFilter.cfg pass)
+# A delivery's body staged as it arrives, never refused for its size (models/BusBodyStaging.tla): the spec, its reversed
+# witnesses (the whole body held in memory, a cut delivery's part put in place, a body over a cap refused), the code's
+# walks (bus_body_walk) checked against it, and its faulty walk (every body held in memory) rejected.
+tlc_test(tlc_bus_staging_spec BusBodyStaging BusBodyStaging.cfg pass)
+tlc_test(tlc_bus_staging_witness_no_spill WBusStageNoSpill witnesses/WBusStageNoSpill.cfg invariant PROPERTY MemBounded)
+tlc_test(tlc_bus_staging_witness_partial WBusStagePartial witnesses/WBusStagePartial.cfg invariant PROPERTY NeverPartial)
+tlc_test(tlc_bus_staging_witness_cap WBusStageCap witnesses/WBusStageCap.cfg liveness)
+foreach(seed 1 2 3)
+    tlc_test(tlc_bus_staging_trace_seed_${seed} BusBodyStagingTrace BusBodyStagingTrace.cfg pass
+             SIMPLEWALK bus_body_walk DATA BusBodyStagingTraceData SEED ${seed} STEPS 400)
+endforeach()
+tlc_test(tlc_bus_staging_trace_faulty_unbounded_rejected BusBodyStagingTrace BusBodyStagingTrace.cfg invariant
+         PROPERTY TraceMatches SIMPLEWALK bus_body_walk DATA BusBodyStagingTraceData SEED 1 STEPS 400 FAULTY unbounded)
 foreach(witness Cached:DecisionMatchesEvidence Outage:DecisionMatchesEvidence Stall:DecisionMatchesEvidence
                 Forget:FilteredNeverStored)
     string(REPLACE ":" ";" parts "${witness}")
@@ -885,13 +904,12 @@ endforeach()
 tlc_test(tlc_wsl_foreground_trace_faulty_keep_rejected WslForegroundTrace WslForegroundTrace.cfg deadlock
          SIMPLEWALK wsl_foreground_walk DATA WslForegroundTraceData SEED 1 STEPS 600 FAULTY keep)
 
-# The secret dialog (docs/secrets.md): Secrets.tla on four small instances (MCSecretsBad: a paste not of a token's
+# The secret dialog (docs/secrets.md): Secrets.tla on its small instances (MCSecretsBad: a paste not of a token's
 # shape and a failing disk), every property, and a witness per
 # property, per commit (each a second or two); its four larger instances nightly (MCSecretsTwo.cfg took 7 s of the
 # model job's 2 minutes; MCSecretsBadTwo.cfg, two requests, 57 s, past the per-commit cap). Bound to the code by trace checks: tests/sync's secrets_walk, tlc_secrets_trace_*.
 tlc_test(tlc_secrets_spec      MCSecrets MCSecrets.cfg      pass WORKERS 8 SHARD)
 tlc_test(tlc_secrets_spec_one  MCSecrets MCSecretsOne.cfg   pass NIGHTLY)
-tlc_test(tlc_secrets_spec_old  MCSecrets MCSecretsOld.cfg   pass)
 tlc_test(tlc_secrets_spec_two  MCSecrets MCSecretsTwo.cfg   pass WORKERS 4 NIGHTLY)
 tlc_test(tlc_secrets_spec_wide  MCSecrets MCSecretsWide.cfg  pass WORKERS 8 NIGHTLY CAP 600)
 tlc_test(tlc_secrets_spec_mixed MCSecrets MCSecretsMixed.cfg pass WORKERS 8 NIGHTLY CAP 600)
@@ -1134,6 +1152,8 @@ tlc_test(tlc_managed_service_spec ManagedService ManagedService.cfg pass)
 tlc_test(tlc_managed_service_overlap_rejected ManagedService witnesses/WManagedServiceOverlap.cfg invariant PROPERTY OneProcessGroup)
 tlc_test(tlc_managed_service_early_rejected ManagedService witnesses/WManagedServiceEarly.cfg action PROPERTY OnlyWhenDue)
 tlc_test(tlc_managed_service_lost_schedule_rejected ManagedService witnesses/WManagedServiceForget.cfg invariant PROPERTY OneRunPerInterval)
+# A stranger's group under the lease marker's old number never wedges the service (audit SWAP-20).
+tlc_test(tlc_managed_service_number_rejected ManagedService witnesses/WManagedServiceNumber.cfg liveness)
 tlc_test(tlc_managed_service_trace ManagedServiceTrace ManagedServiceTrace.cfg pass SERVICETRACE)
 
 # The code trace includes delayed replies, confirmation and loss. Planted host mistakes must fail Matches.

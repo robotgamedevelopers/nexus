@@ -1,5 +1,10 @@
 # nexus on Apple Watch
 
+**This is a sketch.** The watch app, its core and its models run, in the simulator against a Mac standing in for the
+phone. The iPhone's side of the relay is not built, so on a real watch the app cannot reach a server yet, and the
+phone's lock described below is not enforced anywhere yet: it is the design, and the Mac's stand-in only imitates it
+(`--locked`). See "Not yet" at the end.
+
 Talk to your AIs, and they talk back. That is all the watch does.
 
 Hold the button and speak. Start with an AI's name to talk to that AI: "Hey Rowan, is main green?" or "Emma, what's on
@@ -31,11 +36,6 @@ action the iPad and Mac windows send. The phone checks the account against the s
 signed out since, the switch is refused and the watch says why. The watch holds its choice, across relaunches, until
 the phone says the server has it, so a switch is never dropped silently. The list always shows the account the server
 says the AI is on, never the watch's own wish.
-
-**This is a sketch.** The watch app, its core and its models run, in the simulator against a Mac standing in for the
-phone. The iPhone's side of the relay is not built, so on a real watch the app cannot reach a server yet, and the
-phone's lock described below is not enforced anywhere yet: it is the design, and the Mac's stand-in only imitates it
-(`--locked`). See "Not yet" at the end.
 
 ## Only for the watch's owner
 
@@ -124,16 +124,16 @@ is signed with `-DNEXUS_WATCH_TEAM=<identity>`, or ad hoc without one, which no 
 
 ## Tests
 
-- **Per change** (`ci.yml`, job `watch`): the core's unit tests, and the app built warning-free for the simulator and
+- **Manual workflow** ([CI](../.github/workflows/ci.yml), job `watch`): the core's unit tests, and the app built warning-free for the simulator and
   for a watch. The still-frames test is among the unit tests (`watch_unit_screen`): a fresh launch's frames are all
   its first until the phone reaches the server. They run only there, in the watch's own build (`cmake -S watch`):
   nexus's own build leaves the watch out of its default targets.
-- **The models**, in a nightly shard of their own (`nightly.yml`, shard `watch-app`):
+- **The models** run in the `watch-app` pull-request shard of the [model workflow](../.github/workflows/models.yml). The [shard list](../.github/model-shards.txt) selects the following checks:
   - TLC on `VoiceTurn.tla`, `Relay.tla` and `AccountSwitch.tla`.
   - Every reversed witness under `watch/models/witnesses`.
   - The code's walks over four seeds.
   - Each planted fault, which must be rejected.
-- **Speech**, nightly (`nightly.yml`, job `watch-speech`; `watch/tests/speech.cmake`):
+- **Speech**, on manual dispatch of the [nightly workflow](../.github/workflows/nightly.yml) (job `watch-speech`, `watch/tests/speech.cmake`):
   - `say` speaks recordings, which go through the phone's recognizer and the name matcher.
   - Silence must be refused with its reason.
   - A planted twin of the test must fail.

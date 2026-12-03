@@ -2,6 +2,7 @@
 
 import asyncio
 import base64
+from datetime import datetime
 import os
 import re
 import secrets
@@ -9,8 +10,8 @@ import stat
 import time
 import uuid
 import logging
-from datetime import datetime
 
+from . import secret_tool
 from .catalog import acp_catalog, acp_option, acp_values, discover
 from .codex_goal import CodexGoal, goal_request
 from .codex_account import PERSONAL_PAID_PLANS
@@ -18,14 +19,35 @@ from pathlib import Path
 
 
 class Failure(Exception):
-    def __init__(self, message, code="harness", *, revoked=False):
+    def __init__(self, message, code="harness", *, revoked=False, resets_at=None):
         super().__init__(message)
         self.code = code
         self.revoked = revoked
+        self.resets_at = resets_at  # a usage limit's reset, Unix seconds, when the provider's failure said it
 
 
-def usage_limit():
-    return Failure("The provider reports that this account has exhausted its included usage.", "usage-limit")
+def usage_limit(resets_at=None):
+    return Failure("The provider reports that this account has exhausted its included usage.", "usage-limit",
+                   resets_at=resets_at)
+
+
+def _ms_reset(value):
+    """A reset time a harness gives in epoch milliseconds (Muse's resetsAtMs), as Unix seconds; None for anything else."""
+    if type(value) is int and 0 < value <= 2**53 * 1000:
+        return value // 1000
+    return None
+
+
+def quota_reset(provider, error):
+    """When an exhausted quota resets, as the provider's own turn failure says it, Unix seconds; None when it does not.
+    Muse's TurnError (and an RPC error's data) carries QuotaDetail {limitKind, resetsAtMs} (the strings of Muse's MSP
+    schema in the deployed binary: TurnError kind, message, retryable, quota; QuotaDetail limitKind, resetsAtMs).
+    Codex, Grok and Antigravity give no reset time in a failure: theirs comes from the usage the driver reads."""
+    if provider != "muse" or not isinstance(error, dict):
+        return None
+    data = error.get("data", error)
+    quota = data.get("quota") if isinstance(data, dict) else None
+    return _ms_reset(quota.get("resetsAtMs")) if isinstance(quota, dict) else None
 
 
 def grok_quota_kind(fields):
@@ -321,6 +343,8 @@ def grok_quota(turn, billing):
     days = (end - start) / 86400
     minutes = 10080 if 6.5 <= days <= 7.5 else 43200 if 27.5 <= days <= 31.5 else round(days * 1440)
     turn.quota(minutes, used)
+    # The period used up resets when it ends: that is when the credits come back. Nothing else is read as a reset.
+    turn.resets_at = int(end) if used >= 100 and 0 < end <= 2**53 else None
 
 
 def codex_quota(turn, limits):
@@ -337,6 +361,33 @@ def codex_quota(turn, limits):
                         and (resets is None or at > resets)):
                     resets = at
         turn.resets_at = resets
+
+
+def uncached(total, *cached):
+    """The input not read from or written to a cache, where the harness's input count holds the cached tokens too."""
+    if type(total) is not int:
+        return None
+    return max(0, total - sum(c for c in cached if type(c) is int))
+
+
+def codex_usage(turn, usage):
+    """A thread/tokenUsage/updated of the turn: `last` is one model call's counts, OpenAI's way, the cached input
+    inside inputTokens (fixtures/codex-0.167.2-steer-late.json). Codex reports no cost."""
+    last = usage.get("last") if isinstance(usage, dict) else None
+    if isinstance(last, dict):
+        read, write = last.get("cachedInputTokens"), last.get("cacheWriteInputTokens")
+        turn.tokens(uncached(last.get("inputTokens"), read, write), last.get("outputTokens"), read, write)
+
+
+def acp_usage(turn, usage):
+    """The token counts of an ACP prompt's result: Antigravity's `usage` (cachedWriteTokens,
+    fixtures/antigravity-1.5.16-subagent-cancel.json), Grok's `_meta.usage` (cacheCreationTokens, its turn_completed's
+    `usage` alike). Each counts the cached input inside inputTokens (Grok's headless-mode guide: ACP
+    `_meta.usage.inputTokens` is the full prompt sum)."""
+    if isinstance(usage, dict):
+        read = usage.get("cachedReadTokens")
+        write = usage.get("cachedWriteTokens", usage.get("cacheCreationTokens"))
+        turn.tokens(uncached(usage.get("inputTokens"), read, write), usage.get("outputTokens"), read, write)
 
 
 class CodexAgents:
@@ -775,6 +826,8 @@ async def codex_turn(rpc, turn, tid):
         codex_background(turn, method, params)
         if params.get("threadId") != sid:
             continue
+        if method == "thread/tokenUsage/updated" and params.get("turnId") == tid:
+            codex_usage(turn, params.get("tokenUsage"))
         if method == "item/completed" and params.get("turnId") == tid:
             item = params["item"]
             if item.get("type") == "agentMessage":
@@ -875,7 +928,7 @@ def served_methods(turn):
         shell=project, broker=project or get("harness") == "codex", toolkit_path=get("toolkit"), reserve=get("reserve"),
         fleet_config=get("fleet_config"), sprint=get("sprint"), vault=get("vault"), cairn=get("cairn"),
         roadmap=get("roadmap"), nova=get("nova"), sandbox=get("sandbox"), query_bus=get("bus_status"),
-        native_send=get("native_bus"), sender=get("bus_sender"))}
+        native_send=get("native_bus"), sender=get("bus_sender"), ask_secret=secret_tool.served(turn))}
 
 
 def serve_project_methods(rpc, turn, sid):
@@ -1045,6 +1098,12 @@ def acp_update(turn):
             and u.get("sessionUpdate") == "agent_message_chunk"
         ) and u["content"].get("type") == "text":
             turn.delta(u["content"]["text"])
+        if method == "session/update" and params.get("sessionId") == sid and u.get("sessionUpdate") == "usage_update":
+            # ACP's usage_update may carry the session's cumulative cost; Antigravity 1.5.16 gives none
+            # (fixtures/antigravity-1.5.16-subagent-spawn.json), so then nothing is said.
+            cost = u.get("cost")
+            if isinstance(cost, dict) and cost.get("currency") == "USD":
+                turn.cost(cost.get("amount"))
     return update
 
 
@@ -1063,6 +1122,7 @@ async def acp_prompt(rpc, turn):
         u = params.get("update") if isinstance(params.get("update"), dict) else {}
         if (method == "_x.ai/session_notification" and params.get("sessionId") == sid
                 and u.get("sessionUpdate") == "turn_completed" and u.get("prompt_id") == own):
+            acp_usage(turn, u.get("usage"))
             break
     if turn.wake:
         return
@@ -1096,6 +1156,10 @@ async def acp_prompt(rpc, turn):
                             quota_provider=turn.harness, written=lambda: turn.steering(rpc, *into))
     await turn.steered_end(rpc, update)
     metadata = result.get("_meta")
+    if turn.harness == "grok":
+        acp_usage(turn, metadata.get("usage") if isinstance(metadata, dict) else None)
+    else:
+        acp_usage(turn, result.get("usage"))
     if turn.harness == "grok" and isinstance(metadata, dict) and grok_quota_kind(metadata):
         raise usage_limit()
     if result.get("stopReason") != "end_turn":
@@ -1106,14 +1170,60 @@ MUSE_APPROVAL = "promptUnmatched"
 
 
 def muse_quota(turn, usage):
+    """Muse's SubscriptionUsage {window, weekly, tier, observedAtMs}: the window {usedPercent, windowDurationMins,
+    resetsAtMs} and the weekly one {usedPercent, resetsAtMs}, usedPercent over 100 when over quota. A window used up says
+    when it resets: the latest of them is when the credits come back (as codex_quota reads Codex's)."""
     if not isinstance(usage, dict):
         return
+    resets = None
     window = usage.get("window")
     if isinstance(window, dict):
         turn.quota(window.get("windowDurationMins"), window.get("usedPercent"))
     weekly = usage.get("weekly")
     if isinstance(weekly, dict):
         turn.quota(10080, weekly.get("usedPercent"))
+    for row in (window, weekly):
+        if isinstance(row, dict):
+            used, at = row.get("usedPercent"), _ms_reset(row.get("resetsAtMs"))
+            if type(used) in (int, float) and used >= 100 and at is not None and (resets is None or at > resets):
+                resets = at
+    turn.resets_at = resets
+
+
+# One query of the harness's own usage read, for a usage limit whose failure gave no reset time (Turn.ask_reset;
+# Glenn, 2026-12-01: "You can add a load if you have something you can QUERY to get it (once)"). Each reads what the
+# driver already reads elsewhere: Muse's usage cache (usage/read, no credential mint), Codex's rate-limit windows
+# (account/rateLimits/read, as nexus_rpc.usage does), Grok's billing (_x.ai/billing, as the turn's start does).
+# Antigravity's ACP reports no quota at all, so it has none.
+async def muse_reset_query(rpc, turn):
+    snapshot = await rpc.call("usage/read", {}, optional=True)
+    muse_quota(turn, snapshot.get("usage") if isinstance(snapshot, dict) else None)
+
+
+async def codex_reset_query(rpc, turn):
+    snapshot = await rpc.call("account/rateLimits/read", {})
+    if isinstance(snapshot, dict):
+        codex_quota(turn, (snapshot.get("rateLimitsByLimitId") or {}).get("codex") or snapshot.get("rateLimits"))
+
+
+async def grok_reset_query(rpc, turn):
+    grok_quota(turn, await rpc.call("_x.ai/billing", {}))
+
+
+RESET_QUERIES = {"muse": muse_reset_query, "codex": codex_reset_query, "grok": grok_reset_query}
+
+
+def muse_usage(turn, params):
+    """A session/tokenUsage of the turn, one per model call (fixtures/muse-1.4.25-steer-late.json): promptTokens is the
+    prompt counted once under the provider's cache convention, the cache reads and writes inside it; the cumulative
+    cost is Muse's own estimate for the session, said only when no leg of it lacked a price (MSP CumulativeCost)."""
+    usage = params.get("usage") if isinstance(params.get("usage"), dict) else {}
+    read, write = usage.get("cacheReadTokens"), usage.get("cacheWriteTokens")
+    turn.tokens(uncached(params.get("promptTokens"), read, write), usage.get("outputTokens"), read, write)
+    cumulative = params.get("cumulative")
+    cost = cumulative.get("cost") if isinstance(cumulative, dict) else None
+    if isinstance(cost, dict) and cost.get("partial") is False:
+        turn.cost(cost.get("usd"))
 
 
 async def muse(rpc, turn):
@@ -1131,7 +1241,9 @@ async def muse(rpc, turn):
     # are the only ones: the empty preset and toolset leave Muse no built-in tool. Under denyUnmatched the policy
     # denied the served tools too, before the driver was asked.
     opts = {"commandId": uuid7(), "workspaceRoot": turn.cwd, "approvalMode": MUSE_APPROVAL}
-    resume_opts = {"commandId": uuid7(), "sessionId": turn.resume, "excludeItems": True}
+    # missingInputAssets: a pasted image Muse kept with the conversation and can no longer read is replaced with a
+    # marker on resume, never a resume that fails and loses the conversation.
+    resume_opts = {"commandId": uuid7(), "sessionId": turn.resume, "excludeItems": True, "missingInputAssets": "report"}
     if getattr(turn, "project_socket", None):
         config = {"mcpServers": {"nexus": {"transport": "stdio", "command": "/usr/bin/nc",
                   "args": ["-U", str(turn.project_socket)], "framing": "lineDelimitedJson"}}}
@@ -1177,6 +1289,8 @@ async def muse_turn(rpc, turn, tid):
             continue
         if params.get("sessionId") != sid:
             continue
+        if method == "session/tokenUsage" and params.get("turnId") == tid:
+            muse_usage(turn, params)
         turn.child_agents(agents.update(method, params))
         await muse_recovered(rpc, sid, method, params)
         if method == "item/completed":
@@ -1186,10 +1300,16 @@ async def muse_turn(rpc, turn, tid):
         if method == "turn/completed" and params["turnId"] == tid:
             await turn.steered_end(rpc)
             if params["terminal"] == "failed" and turn_quota("muse", params.get("error")):
-                raise usage_limit()
+                raise usage_limit(quota_reset("muse", params.get("error")))
             if params["terminal"] != "completed":
                 raise Failure("Muse did not complete the turn.")
             return
+
+
+def muse_image(kind, data):
+    width, height = image_extent(data, kind)
+    return {"type": "image", "mediaType": kind, "base64Data": base64.b64encode(data).decode("ascii"),
+            "width": width, "height": height}
 
 
 async def muse_prompt(rpc, turn):
@@ -1204,11 +1324,14 @@ async def muse_prompt(rpc, turn):
         await muse_turn(rpc, turn, own)
     if turn.wake:
         return
+    prompt, images = with_images(turn, True)
+    # Muse 1.4.25's MSP TurnInputPart takes an image part: its media type, base64 bytes, and pixel width and height
+    # together (`muse schema generate-json-schema`).
     opts = {
         "sessionId": sid,
         "commandId": uuid7(),
         "input": ([text(turn.instructions + "\n\n")] if take_instructions(turn) else [])
-        + [text(with_images(turn, False)[0])],
+        + [text(prompt)] + [muse_image(kind, data) for _, kind, data in images],
         "displayText": turn.prompt,
     }
     if turn.model and turn.model != turn.session_model:

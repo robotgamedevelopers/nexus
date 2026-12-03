@@ -1,13 +1,8 @@
 # Session goals
 
-`/goal <text>` sets this session's goal, per harness (Glenn, 2026-12-02: "Per-harness. Goals are supposed to use the
-native goal support, and only do it via text, if the harness doesn't have goal."). Where the harness has a goal of its
-own that nexus drives (the table below), the goal is the harness's: nexus sends the harness's own command, and the
-harness keeps the AI at it; nexus sends no reminders. Where it has none, nexus sends the literal text immediately and
-repeats it every five minutes ("we literally stick it in like I type it, every 5 minutes"). Setting another goal
-replaces the old one (and, for the text, restarts the interval). `/goal` shows its status; `/goal clear` stops it.
-Command–Delete also stops the goal while clearing the composer and held message. A turn already submitted is not
-recalled; Command–Escape stops current work.
+Type `/goal <objective>` in the AI’s tab to set a goal for that session. Use `/goal` to see the whole objective and `/goal clear` to clear it. To stop work already in progress, use Command–Escape. Clearing the goal alone leaves the current turn running.
+
+Claude, Codex and Grok manage goals in the harness. For a session using text reminders, nexus sends the objective immediately and repeats it every five minutes. A replacement objective resets that interval. Command–Delete clears the goal along with the composer and held message.
 
 ## Per harness
 
@@ -21,7 +16,7 @@ Each answer was read from the harness nexus runs, never guessed (2026-12-02, the
 | Muse | as the drivers file runs it | yes: `goal/set`, `goal/clear`, `goal/pause`, `goal/resume`, `session/goalChanged` | the binary's method names | the text |
 | Antigravity | `agy` as installed | a `/goal` command in its changelog; no ACP method for it found | the binary's strings | the text |
 
-A native goal appears once the harness confirms it is active. Clearing or completing the goal removes it. Codex
+The window gives immediate feedback when you enter a goal. The server records native goal state when the harness confirms it. Clearing or completing the goal removes it. Codex
 also reports objectives that are paused, blocked or limited. Their bar stays hidden until Codex reports them active again. A harness that does not take the command (Claude
 refusing it, or ending the turn without running it) is said in the session in its own words: "The goal command was not
 taken by <AI>'s harness: <cause>", and no goal is shown. A text goal is shown only once its text reached the AI's driver:

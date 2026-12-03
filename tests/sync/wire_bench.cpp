@@ -1,5 +1,5 @@
 // A measurement, not a test (no ctest entry): how long the sessions diff and the actions take to encode and decode,
-// in each state format, so that a change to the wire is weighed against the window's 120 Hz frame (8.3 ms). The
+// in each state format a link speaks today (6 and 7), so that a change to the wire is weighed against the window's 120 Hz frame (8.3 ms). The
 // window decodes on the link thread, not the frame thread; the numbers say what that thread spends.
 //
 //   wire_bench [rounds]     prints, per message and format, its size and the mean ms of one encode and one decode
@@ -76,9 +76,8 @@ void sessionsCase(const char* name, const Sessions& from, const Sessions& to, st
         ms(e1 - e0, rounds), ms(d1 - d0, rounds));
 }
 
-void actionsCase(std::uint32_t format, int rounds) {
+void actionsCase(int rounds) {
     Actions a(1);
-    a.setFormat(format);
     for (int i = 0; i < 8; ++i) {
         Action x;
         x.kind = ActionKind::Send;
@@ -96,14 +95,14 @@ void actionsCase(std::uint32_t format, int rounds) {
     std::size_t read = 0;
     const Clock::time_point d0 = Clock::now();
     for (int i = 0; i < rounds; ++i) {
-        read += Actions::parse(diff, format).size();
+        read += Actions::parse(diff).size();
     }
     const Clock::time_point d1 = Clock::now();
     if (read != static_cast<std::size_t>(rounds) * 8) {
-        std::fprintf(stderr, "wire_bench: actions format %u read back short\n", format);
+        std::fprintf(stderr, "wire_bench: actions read back short\n");
         std::exit(1);
     }
-    std::printf("%-8s format %u  %8zu bytes  encode %.4f ms  decode %.4f ms\n", "actions", format, diff.size(),
+    std::printf("%-8s           %8zu bytes  encode %.4f ms  decode %.4f ms\n", "actions", diff.size(),
         ms(e1 - e0, rounds), ms(d1 - d0, rounds));
 }
 
@@ -130,10 +129,10 @@ int main(int argc, char** argv) {
     }
     const Sessions empty;
     const Sessions largeTo(large);
-    for (std::uint32_t format : {kTablesFormat, kSecretsFormat}) {
+    for (std::uint32_t format : {kMinPeer, kStateFormat}) {
         sessionsCase("typical", typicalFrom, typicalTo, format, rounds);
         sessionsCase("large", empty, largeTo, format, rounds / 20 + 1);
-        actionsCase(format, rounds);
     }
+    actionsCase(rounds);
     return 0;
 }

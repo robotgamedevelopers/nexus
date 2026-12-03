@@ -57,8 +57,8 @@
 #               reap, no-busy; turn_walk.py: ends-unanswered, interrupt-kills, tool-survives; child_agents_walk.py:
 #               zero-on-success, blind)
 #   SECWALK     optional, in place of WALK: tests/sync's secrets_walk; it is run first and writes
-#               SecretsTraceData.tla into WORK, with SEED and STEPS, FORMAT (3, 4 or 5, the windows' and actions'
-#               format; 3 unless given), and FAULTY one of store-late, echo, driver, driver-echo
+#               SecretsTraceData.tla into WORK, with SEED and STEPS, and FAULTY one of store-late, echo, driver, driver-echo,
+#               retire-silent
 #   SIGNWALK    optional, in place of WALK: tests/sync's signin_walk; it is run first and writes
 #               SignInTraceData.tla into WORK, with SEED and STEPS, and FAULTY one of claim, callback, stray
 #   PASTEWALK   optional, in place of WALK: tests/sync's signin_paste_walk; it is run first and writes
@@ -390,9 +390,6 @@ elseif(DEFINED SECWALK AND NOT "${SECWALK}" STREQUAL "")
         list(APPEND walk_args "--faulty-${FAULTY}")
     elseif(DEFINED FAULTY AND NOT FAULTY STREQUAL "")
         message(FATAL_ERROR "tlc.cmake: FAULTY is ${FAULTY}, not store-late, echo, driver, driver-echo or retire-silent")
-    endif()
-    if(DEFINED FORMAT AND NOT FORMAT STREQUAL "")
-        list(APPEND walk_args "--format" "${FORMAT}")
     endif()
     execute_process(COMMAND "${SECWALK}" ${walk_args} "${WORK}/SecretsTraceData.tla"
         RESULT_VARIABLE walk_rc OUTPUT_VARIABLE walk_out ERROR_VARIABLE walk_out TIMEOUT 30)

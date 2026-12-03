@@ -148,7 +148,7 @@ add_dependencies(model_checks resume_walk)
 
 foreach(group start turns waiting waiting_unbounded bus_backlog protocol deadlines text failed_starts credential stop stop_hammered ai_removed
               hub_ai_removed queue take_queue take_queue_keeps_agents steer_place shutdown restart continuation settings account place limit activity
-              holds_work wake busy interrupted recover recover_restart recover_ending_restart system_prompts signin steering out_of_credits credits_held fable_only_limit
+              holds_work wake busy interrupted recover recover_limits recover_restart recover_ending_restart system_prompts signin steering out_of_credits credits_held fable_only_limit
               credits_kept credits_switch credits_cursor stale_build stale_kept)
     add_test(NAME supervisor_unit_${group} COMMAND supervisor_test ${group})
     set_tests_properties(supervisor_unit_${group} PROPERTIES LABELS unit TIMEOUT 30)
@@ -163,6 +163,13 @@ target_link_libraries(ai_health_test PRIVATE nexus_ai_health nexus_sync)
 target_compile_options(ai_health_test PRIVATE ${warnings})
 add_test(NAME ais_unit_health COMMAND ai_health_test)
 set_tests_properties(ais_unit_health PROPERTIES LABELS unit TIMEOUT 30)
+# The policy's timers and limits (src/policy/limits.h): the shipped values, the refusals, a change read again on an injected
+# clock reaching the readiness book and the sign-in desk (the supervisor's is the recover_limits group above).
+add_executable(server_limits_test server_limits_test.cpp)
+target_link_libraries(server_limits_test PRIVATE nexus_ai_health nexus_sync nexus_policy)
+target_compile_options(server_limits_test PRIVATE ${warnings})
+add_test(NAME policy_unit_server_limits COMMAND server_limits_test)
+set_tests_properties(policy_unit_server_limits PROPERTIES LABELS unit TIMEOUT 30)
 add_executable(ai_health_functional ai_health_functional.cpp)
 target_link_libraries(ai_health_functional PRIVATE nexus_ai_health nexus_sync)
 target_compile_options(ai_health_functional PRIVATE ${warnings})
@@ -233,12 +240,39 @@ if(NOT WIN32)
 endif()
 
 if(NEXUS_LINK)
+    # The server's test seams (src/server/test_seams.h): ignored by the shipped program's build of them, read by the
+    # test build's (test_seams_test.cpp).
+    add_executable(server_seams_shipped_test test_seams_test.cpp)
+    target_link_libraries(server_seams_shipped_test PRIVATE nexus_test_seams_off)
+    target_compile_options(server_seams_shipped_test PRIVATE ${NEXUS_WARNINGS})
+    add_test(NAME server_unit_seams_shipped COMMAND server_seams_shipped_test)
+    set_tests_properties(server_unit_seams_shipped PROPERTIES LABELS unit TIMEOUT 30)
+    add_executable(server_seams_test_build_test test_seams_test.cpp ${CMAKE_SOURCE_DIR}/src/server/test_seams_on.cpp
+        ${CMAKE_SOURCE_DIR}/src/server/flush_gate.cpp)
+    target_compile_definitions(server_seams_test_build_test PRIVATE NEXUS_SEAMS_ON=1)
+    target_include_directories(server_seams_test_build_test PRIVATE ${CMAKE_SOURCE_DIR}/src)
+    target_link_libraries(server_seams_test_build_test PRIVATE nexus_store)
+    target_compile_options(server_seams_test_build_test PRIVATE ${NEXUS_WARNINGS})
+    add_test(NAME server_unit_seams_test_build COMMAND server_seams_test_build_test)
+    set_tests_properties(server_unit_seams_test_build PROPERTIES LABELS unit TIMEOUT 30)
+
     foreach(test bus_attachment_functional bus_listener_functional bus_grants_functional)
         add_executable(${test} ${test}.cpp)
         target_compile_options(${test} PRIVATE ${NEXUS_WARNINGS})
         target_link_libraries(${test} PRIVATE nexus_bus)
         add_test(NAME ${test} COMMAND ${test})
         set_tests_properties(${test} PROPERTIES LABELS functional TIMEOUT 30)
+    endforeach()
+    # A delivery's body staged as it arrives, never refused for its size (src/server/bus_frame.h,
+    # models/BusBodyStaging.tla, docs/accounts.md "Message bus ownership"): the decoder's unit tests (bus_frame_test,
+    # staging inside their working directory). Its spec, witnesses and walks are in tests/model. End to end:
+    # bus_listener_functional's 33 MiB message.
+    add_executable(bus_frame_test bus_frame_test.cpp)
+    target_compile_options(bus_frame_test PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(bus_frame_test PRIVATE nexus_bus)
+    foreach(group inline staged escapes large cut invalid nostaging)
+        add_test(NAME bus_frame_unit_${group} COMMAND bus_frame_test ${group})
+        set_tests_properties(bus_frame_unit_${group} PROPERTIES LABELS unit)
     endforeach()
     # Mail from the sprint (src/server/bus_sprint.h, models/BusSprintMail.tla, docs/accounts.md "Mail from the
     # sprint"): the unit tests (bus_sprint_test) run the desk in memory with a fake sprint helper. The spec on three
@@ -280,7 +314,7 @@ if(NEXUS_LINK)
         target_compile_options(bus_chat_probe PRIVATE ${NEXUS_WARNINGS})
         target_link_libraries(bus_chat_probe PRIVATE nexus_link)
         add_test(NAME bus_chat_functional COMMAND ${Python3_EXECUTABLE}
-            ${CMAKE_CURRENT_SOURCE_DIR}/bus_chat_functional.py ${NEXUS_SERVER_PROGRAM}
+            ${CMAKE_CURRENT_SOURCE_DIR}/bus_chat_functional.py $<TARGET_FILE:nexus-server-seams>
             $<TARGET_FILE:nexus_fake_driver> $<TARGET_FILE:bus_chat_probe>)
         set_tests_properties(bus_chat_functional PROPERTIES LABELS functional TIMEOUT 60 NEXUS_NEEDS nexus-server)
     endif()
@@ -748,6 +782,11 @@ if(NOT WIN32)
         placement_tlc_test(tlc_placement_trace_${fault}_rejected PlacementTrace.cfg PlacementTrace pass
                            WALK ${seed} 800 --fault ${fault})
     endforeach()
+    # A walk cut short leaves its sealed builds writable, so its WORK, and a CI runner's checkout, can be emptied.
+    add_test(NAME tlc_placement_walk_unsealed COMMAND ${CMAKE_COMMAND}
+             -DWORK=${CMAKE_CURRENT_BINARY_DIR}/tlc/tlc_placement_walk_unsealed -DMODELS=${placement_models}
+             -DTLC=${placement_tlc} -P ${PROJECT_SOURCE_DIR}/tests/store/tlc_unsealed.cmake)
+    set_tests_properties(tlc_placement_walk_unsealed PROPERTIES LABELS model TIMEOUT 60)
 endif()
 
 # One pass of nexus-server's loop (models/LoopPass.tla): tick, hold, apply, flush, release, state and crashes.
@@ -881,6 +920,8 @@ if(NOT WIN32)
     handover_tlc_test(tlc_handover_cut_resume HandoverCutResume.cfg Handover pass WORKERS 4 CAP 80)
     handover_tlc_test(tlc_handover_legacy HandoverLegacy.cfg Handover pass WORKERS 4 CAP 80)
     handover_tlc_test(tlc_handover_large HandoverLarge.cfg Handover pass WORKERS 8 NIGHTLY CAP 600)
+    # A turn and background agents on the server at once (every other instance begins at most one piece of work).
+    handover_tlc_test(tlc_handover_turn_and_agents HandoverTurnAndAgents.cfg Handover pass WORKERS 4 NIGHTLY CAP 600)
     # Where a launchd agent's supervisor runs the server: starts handed to it, the lock with them (Sup, Await).
     handover_tlc_test(tlc_handover_agent HandoverAgent.cfg Handover pass WORKERS 4 CAP 120 NIGHTLY)
     handover_tlc_test(tlc_handover_agent_cut_resume HandoverAgentCutResume.cfg Handover pass WORKERS 4 CAP 80 NIGHTLY)
@@ -1013,6 +1054,15 @@ target_compile_options(supervision_test PRIVATE ${warnings})
 foreach(group state units lifecycle handover_stop rollback dual_fail crash unreadable swap_adopted)
     add_test(NAME supervision_unit_${group} COMMAND supervision_test ${group})
     set_tests_properties(supervision_unit_${group} PROPERTIES LABELS unit TIMEOUT 30)
+endforeach()
+
+# The time at the start of every line of server.log (src/server/log_stamp.h): unit, time an argument.
+add_executable(log_stamp_test log_stamp_test.cpp)
+target_link_libraries(log_stamp_test PRIVATE nexus_supervision)
+target_compile_options(log_stamp_test PRIVATE ${warnings})
+foreach(group format lines)
+    add_test(NAME log_stamp_unit_${group} COMMAND log_stamp_test ${group})
+    set_tests_properties(log_stamp_unit_${group} PROPERTIES LABELS unit TIMEOUT 30)
 endforeach()
 
 if(NOT WIN32)

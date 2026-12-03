@@ -125,7 +125,7 @@ bool parseConnect(const std::string& line, Connect* out) {
 }
 
 bool statesHello(const Bootstrap& b, sync::Hello* out) {
-    if (b.stateFormat < sync::kTablesFormat) {
+    if (b.stateFormat < sync::kHelloFormat) {
         return false;
     }
     *out = b.stateFormat == sync::kStateFormat ? sync::kWindowHello : sync::Hello{b.stateFormat, 1, 0};

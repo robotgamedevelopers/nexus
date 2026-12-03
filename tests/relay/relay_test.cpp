@@ -202,10 +202,10 @@ std::vector<LinkState> run() {
     s.phase = sync::LinkPhase::Connecting;
     states.push_back(s);
     s.phase = sync::LinkPhase::Connected;
-    s.sessions = sessions({view(2, "bo", {entry(EntryKind::Notice, "bo's notice")})}, sync::kTablesFormat);
+    s.sessions = sessions({view(2, "bo", {entry(EntryKind::Notice, "bo's notice")})}, sync::kMinPeer);
     states.push_back(s);
     s.sessions = sessions({view(2, "bo", {entry(EntryKind::Notice, "bo's notice"),
-        entry(EntryKind::Person, "in format 4")})}, sync::kTablesFormat);
+        entry(EntryKind::Person, "in format 6")})}, sync::kMinPeer);
     states.push_back(s);
     s.phase = sync::LinkPhase::Failed;
     s.problem = "`ssh studio` ended with 255";
@@ -250,13 +250,13 @@ void state_refusals() {
     CHECK(reader.apply(second[0].body, &why));
     // A diff over a reader that holds a whole state of another format is refused, and changes nothing.
     StateWriter older;
-    LinkState four = states[1];
-    four.sessions.setFormat(sync::kTablesFormat);
-    const std::vector<Frame> whole4 = cut(older.frame(four), 64);
-    StateReader reader4;
-    CHECK(whole4.size() == 1 && reader4.apply(whole4[0].body, &why));
-    CHECK(!reader4.apply(second[0].body, &why) && why.find("from sessions held in 4") != std::string::npos);
-    CHECK(same(reader4.state(), four));
+    LinkState six = states[1];
+    six.sessions.setFormat(sync::kMinPeer);
+    const std::vector<Frame> whole6 = cut(older.frame(six), 64);
+    StateReader reader6;
+    CHECK(whole6.size() == 1 && reader6.apply(whole6[0].body, &why));
+    CHECK(!reader6.apply(second[0].body, &why) && why.find("from sessions held in 6") != std::string::npos);
+    CHECK(same(reader6.state(), six));
     CHECK(same(reader.state(), states[2]));
 }
 

@@ -909,7 +909,7 @@ class Reserve(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(hold["state"], "held")
                     self.assertEqual(hold["available"], 0)
                     self.assertEqual(json.loads(await invoke(action="status"))["your_lease"], hold["your_lease"])
-                    released = json.loads(await invoke(action="release", lease=hold["your_lease"]["token"]))
+                    released = json.loads(await invoke(action="release", lease=hold["your_lease"]["lease"]))
                     self.assertEqual(released["available"], 1)
                 finally:
                     writer.close()

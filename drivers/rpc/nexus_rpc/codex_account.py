@@ -18,7 +18,10 @@ SUPPORTS_LIMIT = sys.platform == "darwin" and Path("/usr/bin/sandbox-exec").is_f
 # approval"): every tool project_tools.listed_tools can list but project_shell (Codex has its own shell).
 APPROVED_TOOLS = ("nexus_roadmap", "nexus_cairn", "nexus_secrets", "nexus_registry", "nexus_bus_status", "nexus_config",
                   "nexus_reserve", "nexus_tools", "nexus_bus_send", "nexus_github", "nexus_ssh", "nexus_sprint",
-                  "nexus_fleet", "nexus_sandbox", "nexus_go_cache_clean")
+                  "nexus_fleet", "nexus_sandbox", "nexus_go_cache_clean", "nexus_ask_secret")
+# How long Codex waits for a nexus tool's answer: nexus_ask_secret's, past the server's 10-minute dialog deadline
+# (secret_tool.TIMEOUT_SECONDS), so the server's own timeout answers first. Codex's default is 60 s.
+TOOL_TIMEOUT_SECONDS = 660
 # A conversation starts only inside the macOS sandbox, limited or not (chat_command); the admin runs with none.
 NEEDS_SANDBOX = True
 _AUTH = (
@@ -75,7 +78,15 @@ def login_command(binary, home):
 
 def admin_settings():
     """ais.json's admin (--no-sandbox): Codex's own full access, no permission profile, nothing asked."""
-    return ['sandbox_mode="danger-full-access"', 'approval_policy="never"']
+    return ['sandbox_mode="danger-full-access"', 'approval_policy="never"', MULTI_AGENT]
+
+
+# Sub-agents, for every Codex AI as for every other harness's (docs/driver-protocol.md). Codex 0.167.2 takes the
+# version from each model's catalog entry (multi_agent_version): a v2 model offers its agent tools whatever this
+# says, which is how Codex AIs ran sub-agents while it said false; a v1 model offers them only with this on. They run
+# in the app server that runs the AI and have its MCP servers, the served nexus tools with their approvals among
+# them (fixtures/codex-0.167.2-subagent-after-turn.json: the sub-agent's project_shell call on the nexus server).
+MULTI_AGENT = "features.multi_agent=true"
 
 
 def permission_settings(home, cwd, *, keep_out=(), limited=False, write_dirs=(), tmp_dir=None, git_grant=None,
@@ -235,7 +246,8 @@ def chat_command(binary, home, cwd, *, keep_out=(), limited=False, write_dirs=()
         settings = admin_settings()
         if project_socket:
             settings.extend(['mcp_servers.nexus.command="/usr/bin/nc"',
-                             "mcp_servers.nexus.args=" + json.dumps(["-U", str(project_socket)])])
+                             "mcp_servers.nexus.args=" + json.dumps(["-U", str(project_socket)]),
+                             f"mcp_servers.nexus.tool_timeout_sec={TOOL_TIMEOUT_SECONDS}"])
         return [binary, "app-server", "--stdio", *_AUTH, *(item for setting in settings for item in ("-c", setting))]
     if not SUPPORTS_LIMIT:
         raise ValueError("The Codex permission profile requires a verified macOS sandbox.")
@@ -257,7 +269,7 @@ def chat_command(binary, home, cwd, *, keep_out=(), limited=False, write_dirs=()
         "features.hooks=false",
         "features.plugins=false",
         "features.apps=false",
-        "features.multi_agent=false",
+        MULTI_AGENT,
         "features.skill_mcp_dependency_install=false",
     ]
     if shell_env:
@@ -266,6 +278,7 @@ def chat_command(binary, home, cwd, *, keep_out=(), limited=False, write_dirs=()
     if project_socket:
         settings.extend(['mcp_servers.nexus.command="/usr/bin/nc"',
                          "mcp_servers.nexus.args=" + json.dumps(["-U", str(project_socket)]),
+                         f"mcp_servers.nexus.tool_timeout_sec={TOOL_TIMEOUT_SECONDS}",
                          *(f'mcp_servers.nexus.tools.{name}.approval_mode="approve"' for name in APPROVED_TOOLS)])
     elif bus_sender:
         import sys

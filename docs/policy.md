@@ -350,6 +350,53 @@ slot in the host's one ledger, counted with every other build on the machine, an
 To widen it for your machine, add a directory to `process_wall.work_roots` (read and write) or `process_wall.reads`
 (read only) in your fork's `config.json` and apply the server side again. The floor above still holds.
 
+## Server timers and limits
+
+Glenn, 2026-11-30: "Ideally we make Nexus.app as small as possible, with everything in starlark and data". The server
+binary keeps the primitives (a deadline, a count); how long and how many are policy. Every one is a named key of
+`server_limits` in `policy/rules/config.json`, which ships with today's value, so a fork that names none behaves as the
+build always did. Leave a key out to keep its default; the stock `server.star` answers the `server_limits` event with
+the object as written.
+
+The server reads the policy's answer again each second, so an applied edit (`nexus-policy apply server policy/rules`)
+takes effect with no restart: a deadline already running keeps the value it was set with, and the next one uses the
+new. `nexus-server config reload` reads it at once. Each value has a range. A value outside it, a key this build does
+not know, or a value that is not a whole number is refused whole, never clamped: the values in use stay, the server logs
+`policy: server_limits ... outside ...` once, and `config reload` answers `refused: server_limits: ...` and applies
+nothing. A command that runs apart from the server (`nexus-server new`, `config sign-in`, the check after a reload) reads
+the same keys once and, on a refusal, says so and uses the built-in values. Times are milliseconds.
+
+| Key | Default | Range | What it is |
+|---|---|---|---|
+| `new_limit_ms` | 30000 | 1000 to 3600000 | `nexus-server new`'s last-resort wait for a server to start and answer |
+| `probe_ms` | 20000 | 1000 to 600000 | the longest an AI's health check (a driver started with `--check`) may take before the AI shows not ready |
+| `probes_at_once` | 3 | 1 to 32 | how many health checks run at once |
+| `not_ready_recheck_ms` | 30000 | 1000 to 86400000 | how often an AI shown not ready is checked again |
+| `ready_recheck_ms` | 900000 | 1000 to 86400000 | how often an AI shown ready is checked again |
+| `login_check_ms` | 3600000 | 60000 to 86400000 | how often the stored logins' ends are checked |
+| `signin_deadline_ms` | 600000 | 10000 to 3600000 | how long a claimed browser sign-in has before it is ended |
+| `signin_kill_grace_ms` | 2000 | 100 to 60000 | a sign-in process ended: the wait between SIGTERM and SIGKILL |
+| `signin_helper_ms` | 2000 | 100 to 60000 | the sign-in helper's wait to say its line |
+| `signin_replay_ms` | 5000 | 100 to 60000 | a sign-in replay's wait for an answer |
+| `bus_delivery_timeout_ms` | 8000 | 1000 to 120000 | nova-bus's `--exec` deadline for one delivery |
+| `bus_retry_ms` | 2000 | 100 to 60000 | the wait before a bus hook that exited is started again |
+| `bus_refused_retry_cap_ms` | 30000 | 1000 to 600000 | the cap of the doubling restart wait while an inbox keeps refusing (it starts at 1 s) |
+| `bus_release_wait_ms` | 5000 | 4000 to 60000 | how long a hook asked to release its inbox is waited for before it is killed (nova-bus's own clean exit takes up to 4 s) |
+| `max_recoveries` | 3 | 0 to 100 | recoveries of a broken session within one window before it shows red (0 turns recovery off) |
+| `recovery_window_ms` | 600000 | 1000 to 86400000 | the window `max_recoveries` is counted in |
+| `recovery_backoff_ms` | `[5000, 30000, 120000]` | 1 to 16 entries, each 0 to 3600000 | the wait before each recovery, by the number already run in the window (the last repeats) |
+| `max_failed_starts` | 3 | 1 to 100 | failed driver starts in a row after which none starts until the person's next prompt |
+| `hello_ms` | 10000 | 1000 to 300000 | a driver's start to its hello |
+| `stop_ms` | 10000 | 1000 to 300000 | a stop to its turn's done |
+| `end_grace_ms` | 2000 | 0 to 60000 | closing a driver's input to SIGTERM |
+| `term_grace_ms` | 2000 | 0 to 60000 | SIGTERM to SIGKILL |
+| `limit_refusal_grace_ms` | 1000 | 0 to 60000 | a limited start whose hello lacks `limit`: the wait for the line that says why |
+
+The driver's `long_turn_seconds` (above) and the text of the interrupted prompt are separate policy. What stays in the
+binary is not a policy choice: the lock and handover waits of `nexus-server`'s own start, stop and swap (they bound
+each other: `models/` and `src/server/handover.h` keep their sums), the control socket's per-request timeouts, and the
+unit-test seams.
+
 ## Events available in the native hosts
 
 | Host and event | Context | Result |
@@ -363,6 +410,7 @@ To widen it for your machine, add a directory to `process_wall.work_roots` (read
 | Server `model_after_limit` | `ai`, concrete `account`, current `model` after a Claude Fable limit | The model to switch to, or offer, on the same account, or `None` to omit this choice. Stock policy reads `fable_fallback_model`, defaulting to the Claude `opus` alias. |
 | Server `switch_model_after_limit` | the same | `True`: the server switches the session to `model_after_limit`'s model by itself, at the same effort, and the interrupted work goes on there, with a transcript notice and a notification (Glenn, 2026-12-02). `False`: the person is offered the choice, and the server resumes only when they select an available option or `/model` another model. Stock policy reads `fable_fallback_auto`, default `True`. Anything but a bool reads `False`. |
 | Server `take_queue` | `turn_open` (a turn of the session is open) and `queued` (how many prompts its queue holds), as the server holds them when it applies an empty Enter | `{"join": text}` (at most 64 bytes) to give the AI every queued prompt, in order, joined by that text, as one message: into the open turn when its driver takes one there, else as the next turn's one prompt (the turn stopped first only when no child agent runs), or `None` to leave the AI as it is. Stock policy answers `None` unless a turn is open and something is queued, and joins with `take_queue.join`, a blank line by default. A failing or invalid answer takes nothing and is logged. |
+| Server `server_limits` | none | An object of the keys of `config.json` `server_limits` (see "Server timers and limits" below), each a whole number in its range. A value outside its range, an unknown key or a value that is not a whole number refuses the whole answer: the limits in use stay, the refusal is logged once, and `nexus-server config reload` reports it as `refused:`. |
 
 The shipped client advances a tab by the key's delta. A server-side relative account command uses the linked accounts in order.
 The server reads a bundle at the decision and reuses the compiled module while its contents are the same. The window reads and compiles updates off its frame thread. The
@@ -540,7 +588,7 @@ echo '{"ai":"reviewer","intent":"send","text":"hello","model":"","queued":0,"bus
 
 Server message command lists accept up to 16 operations; client lists accept up to 128. Each operation is a dictionary with an `op` field. A `notice`
 carries `text`. A client `draft` replaces the current draft. A final `send` or `queue` can supply replacement
-`text` or use the input. A final server `goal` with text starts or replaces a five-minute session goal and sends it immediately; empty text stops it, and omitted text reports its status (see `docs/goals.md`). A final server `native` names a registered service in `name` and can supply input
+`text` or use the input. A final server `goal` with text sets or replaces the session goal. Claude, Codex and Grok use their native goal commands. The text fallback repeats the objective every five minutes. Empty text clears the goal and omitted text reports its status. [Goals by harness](goals.md#per-harness) A final server `native` names a registered service in `name` and can supply input
 `text`. An empty list consumes the input. The server validates the entire plan before acting and commits its
 changes together with the request acknowledgement. The client accepts a single `sign_out` operation for Enter on
 the exact draft `/logout`. It targets the account the server confirmed for this conversation. The command stays in the
@@ -743,7 +791,7 @@ the person's next key, as every line under the transcript does. `/usage` and `/i
 | `/logout` | window | no | asks, naming the email | asks, naming the email |
 | `/model`, `/effort` | server (the picker: window) | no | lists, sets for the next turn | lists, sets |
 | `/goal`, `/goal clear` | server | no | answers, stops | answers, stops |
-| `/goal <text>` | server | no (its text is a prompt) | sets the goal; the text goes as the person's prompt | refused with the reason: sign in first |
+| `/goal <text>` | server | no (its text is a prompt) | requests the goal through the session’s harness | refused with the reason: sign in first |
 | `/compact` | server | no | marks the next turn | marks the next turn |
 | `/clear` | server | no | clears | clears the window's own copy |
 | `/quiet`, `/quiet off`, `/loud` | window | no | sets | sets |
@@ -760,8 +808,7 @@ nothing in the transcript (Glenn, 2026-11-30: "I don't want the model change stu
 in one line that lists the choices, and nothing changes.
 
 `/compact` asks the model for nothing: it releases the provider session and starts the next turn from nexus's own
-bounded transcript handoff. `/goal <text>` stores the goal (a setting) and sends its text as the person's prompt, so
-while out of credits that prompt is the check, as any prompt of the person's is. `/usage` while out of credits shows
+bounded transcript handoff. A person's `/goal <text>` reaches the harness through the [goal path for that harness](goals.md#per-harness). While out of credits, an explicit goal request counts as a person's prompt. `/usage` while out of credits shows
 what the server already knows of the account; nexus sends no usage request of its own to the provider for it (AGENTS.md,
 "nexus puts no load on a provider's paid account that no person asked for": a lookup only when the person asks, with
 `/usage` or by switching a session to the account, at most once per five minutes per account, and once more after the
@@ -1041,11 +1088,11 @@ The window policy can return a `sounds` object with `tab` and `confirm` cues. Ea
 
 The client profile's `clear_draft_keys` binds the `clear_composer` action, which clears the active AI's draft and all its locally staged bubbles in one press. The defaults cover Command with either the Mac Delete key (Backspace) or forward Delete.
 
-Set `hold_on_enter` for client-side message staging. Enter holds the current draft in memory for that tab. Each additional Enter appends a line to the same bubble. Empty Enter sends the combined message. Command-Enter appends the current draft and sends it. Messages reach the server only on release. Slash commands execute directly.
+Set `hold_on_enter` for client-side message staging. Enter holds the current draft in memory for that tab. Each additional Enter appends a line to the same bubble. Empty Enter sends the combined message. Command-Enter appends the current draft and sends the held message. With an empty composer and nothing held locally, Command-Enter gives the tab the nudge (its sound and the scanner's flash) and sends nothing. Even when the server has a queued message, this shortcut leaves it queued. Messages reach the server only on release. Slash commands execute directly.
 
 Pasting a file, clipboard image, or at least 4096 bytes of text into an AI prompt, or dropping files on the window lists each as an attachment in a strip above the prompt's text, loading at once while its bytes are read, converted and checked off the frame thread, then ready or failed; typing goes on below it meanwhile (`docs/ui-configuration.md`, the `attachment_*` words). The contents are held in client memory until send. Enter or Command-Enter sends the ready attachments with the text and leaves a loading or failed one above the prompt for the next message. Releasing the bubble uploads each attachment over SSH to the server helper `~/.local/bin/nexus-receive` (Python 3 and Git). The helper resolves the AI’s configured instance and stores the bytes under `incoming/<unique directory>/<original basename>` inside its working directory. The AI receives that relative path, one line per attachment ahead of the text, and an image sent shows in the person's message from the window's own copy, inset from the bubble's corner as its text is, one paragraph gap above the text, as wide as the bubble allows where its pixels do (never larger than it is). Clipboard images use `pasted-image.png` and text uses `pasted.txt`. The client accepts up to 32 MiB per attachment and 128 MiB staged across tabs. An interrupted upload keeps the bubble available to retry during the current run.
 
-A pasted image reaches the AI as an image. The AI's driver reads each `incoming/<24 hex digits>/<name>` path the prompt names, from its own working directory alone (a regular file of one name, not through a symlink), and gives each that is a PNG, JPEG, GIF or WebP by its bytes to the harness as an image with the prompt, the path kept in the text: Claude as an image block, Codex as an image input, Antigravity and Grok as an ACP image when the agent says it takes images. An image past 3.75 MiB, past 8000 pixels a side, damaged, or past 20 in one prompt, and every image for a harness that takes none (Muse), is not attached: the prompt tells the AI its path and why, and the person sees a notice saying the same. The upload needs the repository's `tools/nexus-receive` on the server login's PATH; an older copy that reads `friends.json` refuses every upload with `nexus-receive: Command '['git', ... 'HEAD:friends.json']' returned non-zero exit status 128`, and the window shows that line.
+A pasted image reaches the AI as an image. The AI's driver reads each `incoming/<24 hex digits>/<name>` path the prompt names, from its own working directory alone (a regular file of one name, not through a symlink), and gives each that is a PNG, JPEG, GIF or WebP by its bytes to the harness as an image with the prompt, the path kept in the text: Claude as an image block, Codex as an image input, Muse as an image part of the turn (its media type, bytes, width and height), Antigravity and Grok as an ACP image when the agent says it takes images. An image past 3.75 MiB, past 8000 pixels a side, damaged, or past 20 in one prompt, and every image for a harness that takes none, is not attached: the prompt tells the AI its path and why, and the person sees a notice saying the same. The upload needs the repository's `tools/nexus-receive` on the server login's PATH; an older copy that reads `friends.json` refuses every upload with `nexus-receive: Command '['git', ... 'HEAD:friends.json']' returned non-zero exit status 128`, and the window shows that line.
 
 ### Images in replies
 

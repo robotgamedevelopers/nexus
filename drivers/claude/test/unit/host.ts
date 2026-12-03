@@ -23,6 +23,13 @@ export class TestHost implements Host {
     readonly logs: string[] = [];
     readonly harnesses: FakeHarness[] = [];
     exitCode: number | undefined;
+    /** The time now for the driver (no clock in a unit test): 10 November 2026, noon UTC, unless a test sets it. */
+    nowMs = Date.UTC(2026, 10, 10, 12);
+    /** The zone of a reset time Claude names with no zone. */
+    timeZone = 'America/New_York';
+    now(): number {
+        return this.nowMs;
+    }
     /** The files a prompt's pasted images are read from (src/images.ts): none, unless a test gives some. */
     files: ImageFiles = {
         realpath: () => { throw new Error('no files in a unit test'); },

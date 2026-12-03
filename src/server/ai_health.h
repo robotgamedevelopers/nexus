@@ -173,6 +173,8 @@ ProbeHost& posixProbes();
 class Probes {
 public:
     Probes(ProbeHost& host, Millis deadline = kProbeMs) : host_(host), deadline_(deadline) {}
+    // The longest a check from now on may take (policy server_limits probe_ms); one running keeps the deadline it has.
+    void setDeadline(Millis deadline) { deadline_ = deadline; }
     ~Probes();
     Probes(const Probes&) = delete;
     Probes& operator=(const Probes&) = delete;

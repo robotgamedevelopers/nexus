@@ -237,7 +237,11 @@ for line in sys.stdin:
             assert Path.cwd() == (home / "room").resolve()
             if m == "session/start":
                 assert Path(p["workspaceRoot"]) == home / "room"
-        if mode == "antigravity":
+            else:
+                # A pasted image Muse can no longer read is a marker on resume, never a lost conversation.
+                assert p.get("missingInputAssets") == "report"
+        if mode == "antigravity" and not (home / "catalog-only").exists():
+            # A catalog refresh (refresh_catalog.account_catalog) opens a session for its models alone, with no AI.
             check_context(p["_meta"]["antigravity"]["systemPrompt"]["append"])
             # Where each conversation runs, and whether its room holds the sub-agent type, for the test to compare.
             with open(home / "rooms.jsonl", "a") as f:
@@ -363,7 +367,9 @@ for line in sys.stdin:
         prompts += 1
         # The pasted images given with the prompt, as the harness took them, and the text it read.
         (home / "images.json").write_text(json.dumps({"text": texts[-1], "images": [
-            x.get("url") or x.get("mimeType") + ";" + x.get("data") for x in parts if x.get("type") == "image"]}))
+            x.get("url") or (f"{x['mediaType']};{x['width']}x{x['height']};{x['base64Data']}" if mode == "muse"
+                             else x.get("mimeType") + ";" + x.get("data"))
+            for x in parts if x.get("type") == "image"]}))
         (home / "sent").touch()
         if mode == "codex" and "model" in p:
             chose(p["model"])
@@ -408,6 +414,10 @@ for line in sys.stdin:
                 },
             )
             result = {"stopReason": "end_turn"}
+            # A test's fields of the prompt's result (its usage, say).
+            extra = home / "prompt-result.json"
+            if extra.exists():
+                result.update(json.loads(extra.read_text()))
         elif mode == "codex":
             event(
                 "item/completed",
@@ -439,6 +449,11 @@ for line in sys.stdin:
             held, pending = pending, []
             steers_left = int((home / "steers").read_text()) if (home / "steers").exists() else 1
             refuse = prompt == "steer-refuse"
+    # A test's answers to the usage reads (usage/read, usage/refresh, account/rateLimits/read, _x.ai/billing): each
+    # method's fields replace those above.
+    answers = home / "usage-answers.json"
+    if answers.exists() and m in json.loads(answers.read_text()):
+        result = {**result, **json.loads(answers.read_text())[m]}
     print(json.dumps({"id": msg["id"], "result": result}), flush=True)
     for method, params in pending:
         event(method, **params)

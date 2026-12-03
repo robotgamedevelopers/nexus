@@ -186,7 +186,13 @@ version change. They land with the code, in the same pull request as `src/driver
 The driver gives its AI one tool, such as `nexus_ask_secret(account, what, why)`, which writes `ask-secret` and returns
 `stored` or `refused: <reason>` from the `secret` line. Both the server's side (the `server` line and both kinds) and
 the Claude driver's tool (`drivers/claude/src/driver.ts` `secretMcpServer`, an in-process SDK MCP server exposing
-`nexus_ask_secret` and checking `account`, `what` and `why` locally before writing `ask-secret`) are in. The AI then uses what the account can now do (its
+`nexus_ask_secret` and checking `account`, `what` and `why` locally before writing `ask-secret`) are in, and so is the
+rpc driver's, the same tool with the same name, schema, checks and answers for every other harness (Codex, Grok, Muse
+and Antigravity), served from its project tools (`drivers/rpc/nexus_rpc/secret_tool.py` `Asker`, bound in
+`project_tools.py`; `models/RpcAskSecret.tla`): one ask open at a time, only in an open turn and only once the server's
+`server` line named `"secrets"`, each number minted once, an answer resolving only its own ask (a late one, for an ask
+its turn's end already answered `refused: cancelled`, resolves nothing), and Codex waiting 11 minutes for the answer.
+Every AI in Nexus has it, by construction. The AI then uses what the account can now do (its
 driver starts with the credential, or the server's sign-in goes on). The design is that the AI never reads the value,
 and that each driver keeps the harness's own tools out of `~/.nexus/server/accounts/`. The Claude driver does: it hands
 the token to the harness on a descriptor, never in an environment, and walls the directory off from every tool its AI
@@ -360,7 +366,7 @@ See [account selection and sign-in](accounts.md#signing-in-to-the-right-claude-a
 For a slot without an email, the server accepts the long-lived token printed by Claude's
 `setup-token` flow. The steps below describe that flow.
 
-The state machine is `models/SignIn.tla`, bound to the code by `tests/sync/signin_walk` and `models/SignInTrace.tla`
+The state machine is `models/SignIn.tla`, bound to the code by [sign-in trace walk](../tests/sync/signin_walk.cpp) and `models/SignInTrace.tla`
 (`models/README.md`). The code: `src/sync/signin.h` (the server's `SignInDesk`, the window's `SignInOpener` and
 `CallbackGate`, the scanners), `src/sync/hub.cpp` (the desk in the hub), `src/server/signin_runner.h` (the processes),
 `src/server/signin_open.cpp` (the URL helper), `src/signin_gate.h` (the window's gate) and `src/frame_host.h`
@@ -495,7 +501,7 @@ helper or opens a browser by its own path is not measured; the terminal's URL is
 ## Versions
 
 A window, a server and a driver of different versions always work together; the asker learns in one plain answer
-when the secret cannot be asked for.
+when the secret cannot be asked for. Since 2026-12-01 a server refuses a window of state format 5 or older at connect (`docs/formats.md`, "Formats 1 to 5, retired"), so the rows below on windows of 4 or older, and on servers of 4 or older (which every window of 6 already refused), are history; the server keeps the paste fallback while no window that takes a sign-in is linked.
 
 | pairing | what happens |
 |---|---|
@@ -519,7 +525,7 @@ model's do).
 
 ## Binding and leak tests
 
-**The trace binding.** `tests/sync/secrets_walk` drives the hub, the state's codec, the actions, each window's prompt,
+**The trace binding.** [secret-request trace walk](../tests/sync/secrets_walk.cpp) drives the hub, the state's codec, the actions, each window's prompt,
 the real `AccountFiles` (over the in-memory filesystem, at every write), the real `SecretLines` (the server's encoder
 of each driver line and each `server.log` line) and the real `Drivers` (over an in-memory `Drivers::Host` harness, with
 `Drivers::hold` and `Drivers::release` around each step) at random, and TLC checks each trace against
@@ -549,7 +555,7 @@ the account's name), and each fake value is made up by the test:
 - `tests/server/secrets_test leak` (unit): a value pasted, answered late, cancelled and dropped across three windows,
   an asker and a restart; every output (the bytes the server's own `SecretLines` writes for the driver and the log,
   the session lines, the store's files, each state sent to each window, each action's description) is searched.
-- `tests/server/drivers_functional` `secret_ask` and `secret_sign_in` (functional): real driver processes, the file
+- [driver functional tests](../tests/server/drivers_functional.cpp) `secret_ask` and `secret_sign_in` (functional): real driver processes, the file
   0600 in a 0700 directory, and every other file in the test's directory (the store, what the driver read, the
   driver's whole environment), the transcript and the bytes written to the driver and the log searched.
 - `tests/link/link_e2e secret` (functional): the real `nexus-server`, started by the test with a HOME of the test's own
@@ -563,7 +569,7 @@ the account's name), and each fake value is made up by the test:
 - `tests/server/signin_test leak` (unit): a whole sign-in with stray callbacks, an API key, a held login and a
   restart; every log line, transcript, store file and state sent (the other window's whole) searched for the URL's
   state, the code and the token.
-- `tests/server/signin_functional` (functional): the runner with the FAKE `claude` under a pty, the helper, the gate
+- [sign-in functional tests](../tests/server/signin_functional.cpp) (functional): the runner with the FAKE `claude` under a pty, the helper, the gate
   on loopback and the replay; each case's log lines searched. `crashed`: a runner's process outlives its server and
   the next runner ends it and removes `.signin`.
 - `tests/link/link_e2e signin` (functional): the real `nexus-server` with the FAKE `claude` and two windows over the

@@ -66,21 +66,22 @@ using Millis = std::uint64_t;   // a time, in milliseconds, from any fixed start
 // The deadlines. Each is a judgement, not measured: a driver writes hello before it starts its harness, so ten
 // seconds is generous; a harness answers a stop within seconds when it is alive; the grace periods let a driver and
 // its harness save what they hold before they are signalled.
+// How long a limited start whose hello lacks "limit" waits for the line that follows (an error that says why the
+// driver cannot run) before it is refused for the limit. A launcher that fails writes its error at once, after its
+// hello; a judgement, not measured.
+constexpr Millis kLimitRefusalGrace = 1'000;
+
 struct Timing {
     Millis hello = 10'000;      // from the start to the driver's hello
     Millis stop = 10'000;       // from a stop to its turn's done
     Millis endGrace = 2'000;    // from closing the driver's input to SIGTERM
     Millis termGrace = 2'000;   // from SIGTERM to SIGKILL
+    Millis limitRefusalGrace = kLimitRefusalGrace;  // a limited start whose hello lacks "limit": the wait for the line after
 };
 
 // Consecutive failed starts (the driver ended before it finished a turn) after which no driver is started for the
 // session until the person's next prompt. A judgement, not measured: three tries outlast a passing fault.
 constexpr int kMaxFailedStarts = 3;
-
-// How long a limited start whose hello lacks "limit" waits for the line that follows (an error that says why the
-// driver cannot run) before it is refused for the limit. A launcher that fails writes its error at once, after its
-// hello; a judgement, not measured.
-constexpr Millis kLimitRefusalGrace = 1'000;
 
 // What the server writes to an AI that was working when the server stopped (a stop, a crash or a kill), once that
 // server starts again, so the AI goes on by itself (Glenn, 2026-11-29: "write in \"The session was interrupted. Please
@@ -324,6 +325,16 @@ public:
     // ended quietly once no turn is open, like a change of place (an open turn runs to its end first); the next starts
     // under this one.
     Output setLimited(bool limited, Millis now);
+    // The timers and limits the policy gives now (policy/limits.h), for what is decided from here on: a deadline already
+    // set keeps the value it was set with. Never an effect: nothing is written, started or ended by it.
+    void adopt(const Timing& timing, int maxFailedStarts, int maxRecoveries, Millis recoveryWindow,
+               const std::vector<Millis>& recoveryBackoff) {
+        config_.timing = timing;
+        config_.maxFailedStarts = maxFailedStarts;
+        config_.maxRecoveries = maxRecoveries;
+        config_.recoveryWindow = recoveryWindow;
+        config_.recoveryBackoff = recoveryBackoff;
+    }
     // The directories a limited driver keeps out changed (ais.json "limit_keeps_out"): as a change of the limit. A
     // limited driver not keeping out every one of them is weaker than the session's limit: a turn open on it is stopped
     // now and the driver ended; one keeping out more than them is ended once no turn is open.

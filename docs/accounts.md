@@ -905,6 +905,23 @@ The AI is given each message under a header that names its sender, its id, the t
 sent it, and the time in the stream id (`1796003830024-0`) when it came over the message bus: a message that waited
 reads as old, whenever it arrives.
 
+No message is refused for its size. A body longer than 4096 bytes is staged as it arrives, in a private file the
+server makes in its own directory and unlinks at once, so no other process can open it and a stop or a crash leaves
+nothing behind; while it arrives the server holds at most 64 KiB of it in memory, whatever its size. From that file it is
+copied into place, a buffer at a time: as the `message.txt` above, or as the last field of a filtered message's envelope
+in `bus-filtered/`. The sprint's mail is the one exception: the server reads its body back to sort it line by line
+("Mail from the sprint", below). What the server refuses is an envelope that is not one: a malformed id, a sender
+whose name has characters a bus name does not, an unescaped carriage return, or a subject over 1 MiB (it goes to the
+AI on one driver line). The model is `models/BusBodyStaging.tla`.
+
+nova-bus gives each delivery 8 seconds (its `--exec` deadline). A delivery cut before the server took it (that deadline,
+a hook's end, a disk too full to stage the body) stays on the bus and comes again whole, and is never delivered twice.
+A body is not split to fit: one too large to cross from the bus and be put in place within those 8 seconds on that
+machine (hundreds of MiB, at the speed of nova-bus and the disk) is tried again and again and never delivered, and the
+server log says so, once for each run of cuts (`a delivery was not taken within nova-bus's 8 s --exec deadline`, or
+`a delivery ended before its whole message arrived`). The bus's Redis holds at most 512 MiB in one
+field unless it is configured otherwise.
+
 Messages that wait for an AI are given to it together, in one turn, oldest first, each with its own header and send
 time, under a line that says how many there are. nexus does not decide whether a later message replaces an earlier
 one: each stands as written, unless its own words say otherwise. A message arriving while the AI works waits behind
@@ -934,6 +951,8 @@ on this server (no `bus_owner` `nexus-server`, above) is refused, since nova-bus
 holds. A reply to an AI outside nexus names the message bus id of its message (`1796003830024-0`), which goes on the
 bus as `--re`. A name that is neither an AI of this nexus nor in the sending AI's roster is refused, in words that
 say so and what to do.
+
+If `who` lists an outside AI but sending says that you have no message bus inbox on this server, check the **sender’s** inbox assignment with the operator. Seeing the recipient confirms roster membership. Sending also requires this server to own an inbox for the sending AI. Local peer messages use the server’s own delivery path.
 
 The answer is a receipt with the message's bus id once nova-bus has taken it; why it was not sent, when nova-bus
 refused it or could not run; or, when nova-bus did not finish within 15 s, that it may have been sent, so that the AI
@@ -1052,4 +1071,4 @@ An AI with `"admin": true` in ais.json (above, "admin") runs commands with the o
 nexus checks the AI registry in the background (normally every 30 seconds).
 
 Slash commands in an AI conversation use that session and its selected account. Use `/select` to explicitly change its binding; the account menu and `/account` remain available. Run `/usage` to see only the bound account’s subscription limits. Claude shows the weekly and Fable percentages remaining separately. Grok shows the share of its plan's included credits left in the current billing period, Weekly or Monthly by the period's length, from the billing answer its driver already reads at each start (`_x.ai/billing`'s `config.creditUsagePercent` and `currentPeriod`). Antigravity's ACP reports its plan's tier and no quota, so `/usage` says "Antigravity does not report usage" (agy's own `/usage` and `/quota` show it).
-nexus looks up a verified Claude or standard Codex RPC slot's usage only when a person asks, with `/usage` in a session using it or by switching a session to it ("Credits at a switch" above), at most once per account per five minutes, and once more after the account's reset time arrived; never on a timer, at a start, a swap or a deploy, nor at the server's own switch at a limit, so an account no session uses is never contacted. The lookup runs in the background, and the next `/usage` shows what it found; until then, the readings the harness reported on its own turns, or unreported. API-billed accounts are excluded. The command uses no model turn.
+nexus looks up a verified Claude or standard Codex RPC slot's usage only when a person asks, with `/usage` in a session using it or by switching a session to it ("Credits at a switch" above), at most once per account per five minutes, and once more after the account's reset time arrived; never on a timer, at a start, a swap or a deploy, nor at the server's own switch at a limit, so an account no session uses is never contacted. The one exception is a turn's own usage limit with no reset time: its driver reads that harness's usage once for it (docs/driver-protocol.md, `usage-limit`; Glenn, 2026-12-01: "You can add a load if you have something you can QUERY to get it (once)"). The lookup runs in the background, and the next `/usage` shows what it found; until then, the readings the harness reported on its own turns, or unreported. API-billed accounts are excluded. The command uses no model turn.

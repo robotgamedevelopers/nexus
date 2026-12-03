@@ -357,6 +357,57 @@ class Protocol(unittest.TestCase):
                     self.assertEqual([s["carried"] for s in sent], expected, sent)
                     self.assertEqual([s["began"] for s in sent], expected, sent)
 
+    def test_every_harness_reports_what_it_spent(self):
+        # Each harness's own token reports, in the shapes its fixtures record, reach the turn's done as one usage, the
+        # cached input apart; a report for another turn or thread is not counted. The session's cost goes in only
+        # where the harness gives a whole one (Muse's cumulative cost, an ACP usage_update's); none is made up.
+        sid = "provider-session"
+        codex = [{"method": "thread/tokenUsage/updated", "params": {"threadId": sid, "turnId": turn, "tokenUsage": {
+                     "last": {"inputTokens": i, "cachedInputTokens": c, "cacheWriteInputTokens": 0,
+                              "outputTokens": o, "reasoningOutputTokens": 0, "totalTokens": i + o}}}}
+                 for turn, i, c, o in (("t", 10, 4, 5), ("t", 20, 0, 7), ("other", 99, 0, 99))]
+        codex.append({"method": "thread/tokenUsage/updated", "params": {"threadId": "sub", "turnId": "t", "tokenUsage": {
+            "last": {"inputTokens": 50, "cachedInputTokens": 0, "outputTokens": 50}}}})
+        muse = [{"method": "session/tokenUsage", "params": {
+                    "sessionId": sid, "turnId": turn, "promptTokens": p, "totalTokens": p + o,
+                    "usage": {"inputTokens": p, "outputTokens": o, "cachedTokens": r, "cacheReadTokens": r,
+                              "cacheWriteTokens": 0, "reasoningTokens": 0},
+                    "cumulative": {"promptTokens": p, "outputTokens": o, "totalTokens": p + o, **cost}}}
+                for turn, p, r, o, cost in (("t", 10, 3, 5, {"cost": {"usd": 0.25, "partial": True}}),
+                                            ("t", 12, 0, 6, {"cost": {"usd": 0.5, "partial": False}}),
+                                            ("old", 70, 0, 70, {}))]
+        acp_cost = [{"method": "session/update", "params": {"sessionId": sid, "update": {
+            "sessionUpdate": "usage_update", "used": 15, "size": 1000000, "cost": {"amount": 0.125, "currency": "USD"}}}}]
+        cases = {
+            "codex": ("codex-events.json", codex, None,
+                      {"input_tokens": 26, "output_tokens": 12, "cache_read_tokens": 4, "cache_write_tokens": 0}, None),
+            "muse": ("muse-events.json", muse, None,
+                     {"input_tokens": 19, "output_tokens": 11, "cache_read_tokens": 3, "cache_write_tokens": 0}, 0.5),
+            "antigravity": ("acp-events.json", acp_cost, {"usage": {
+                "cachedReadTokens": 2, "cachedWriteTokens": 1, "inputTokens": 20, "outputTokens": 10,
+                "thoughtTokens": 0, "totalTokens": 30}},
+                {"input_tokens": 17, "output_tokens": 10, "cache_read_tokens": 2, "cache_write_tokens": 1}, 0.125),
+            "grok": ("acp-events.json", [], {"_meta": {"inputTokens": 10, "outputTokens": 5, "usage": {
+                "inputTokens": 20, "outputTokens": 10, "cachedReadTokens": 6, "cacheCreationTokens": 0,
+                "totalTokens": 30, "modelCalls": 2}}},
+                {"input_tokens": 14, "output_tokens": 10, "cache_read_tokens": 6, "cache_write_tokens": 0}, None),
+        }
+        for h, (name, script, result, usage, cost) in cases.items():
+            with self.subTest(h=h), self.driver(h) as (p, home):
+                (home / name).write_text(json.dumps(script))
+                if result:
+                    (home / "prompt-result.json").write_text(json.dumps(result))
+                done = self.reply(p, 1)[-1]
+                self.assertEqual(done["outcome"], "ok", done)
+                self.assertEqual(done.get("usage"), usage)
+                self.assertEqual(done.get("session_cost_usd"), cost)
+                (home / name).unlink()
+                (home / "prompt-result.json").unlink(missing_ok=True)
+                # A turn the harness reports nothing for says nothing: the last turn's counts are not carried over.
+                done = self.reply(p, 2)[-1]
+                self.assertNotIn("usage", done)
+                self.assertNotIn("session_cost_usd", done)
+
     def test_primary_conversation_and_driver_restart(self):
         for harness in HARNESSES:
             with self.subTest(harness=harness), tempfile.TemporaryDirectory() as home:
@@ -626,7 +677,9 @@ class Protocol(unittest.TestCase):
             events = []
             while not events or events[-1]["kind"] != "done":
                 events.append(self.read(p))
-            self.assertEqual(events[-1], {"kind": "done", "turn": 2, "outcome": "ok"})
+            # The wake's turn, Muse's or Grok's own, carries the one model call its fixture records: 10 in, 5 out.
+            self.assertEqual(events[-1], {"kind": "done", "turn": 2, "outcome": "ok", "usage": {
+                "input_tokens": 10, "output_tokens": 5, "cache_read_tokens": 0, "cache_write_tokens": 0}})
             # The wake's turn ends with nothing on the host: it is reaped, and said not busy before the done (and its
             # settled, which comes just before the done).
             self.assertEqual(events[-3:-1], [{"kind": "busy", "busy": False}, {"kind": "settled", "turn": 2, "aborted": False}])
@@ -716,7 +769,9 @@ class Protocol(unittest.TestCase):
             events = []
             while not events or events[-1]["kind"] != "done":
                 events.append(self.read(p))
-            self.assertEqual(events[-1], {"kind": "done", "turn": 2, "outcome": "ok"})
+            # The wake's turn, Muse's or Grok's own, carries the one model call its fixture records: 10 in, 5 out.
+            self.assertEqual(events[-1], {"kind": "done", "turn": 2, "outcome": "ok", "usage": {
+                "input_tokens": 10, "output_tokens": 5, "cache_read_tokens": 0, "cache_write_tokens": 0}})
             start = max(i for i in range(wake_end) if messages[i][0] == "_x.ai/queue/changed" and messages[i][1].get("runningPromptId"))
             wake_reply = [pr["update"]["content"]["text"] for m, pr in messages[start:wake_end]
                           if m == "session/update" and pr["update"].get("sessionUpdate") == "agent_message_chunk"
@@ -976,9 +1031,10 @@ class Protocol(unittest.TestCase):
                         self.assertTrue((home / account_runtime.RECEIPT).exists())
 
     def test_out_of_credits_resets_at_only_as_the_harness_said(self):
-        # Glenn, 2026-11-30: "if you can show something nice as well in the bubble like "Resets at <date and time>"".
-        # Codex says when a used-up window resets; no other harness the driver runs says it, so their usage limit
-        # carries no reset time, and none is ever made up.
+        # Glenn, 2026-11-30: "if you can show something nice as well in the bubble like "Resets at <date and time>"",
+        # and 2026-12-01: "Aurora is out of credits. I'd love to see when she resets!" A usage limit carries the reset
+        # time its harness said: in the failure itself (Muse's quota.resetsAtMs), in the usage the turn read (Codex's
+        # rate-limit windows, Muse's usage windows, Grok's billing period), and none is ever made up.
         limits = {"method": "account/rateLimits/updated", "params": {"rateLimits": {
             "primary": {"windowDurationMins": 300, "usedPercent": 100, "resetsAt": 1796090400},
             "secondary": {"windowDurationMins": 10080, "usedPercent": 64, "resetsAt": 1796500000}}}}
@@ -993,15 +1049,98 @@ class Protocol(unittest.TestCase):
                 self.assertEqual(reply[-1]["outcome"], "error")
                 self.assertEqual(reply[-2]["code"], "usage-limit", reply)
                 self.assertEqual(reply[-2].get("resets_at"), resets, reply)
-        for provider, detail in (("grok", {"kind": "usage_pool_exhausted"}),
-                                 ("antigravity", {"reason": "QUOTA_EXHAUSTED", "message": "Out of credits."}),
-                                 ("muse", {"quota": {"limitKind": "tierLimit"}})):
-            with self.subTest(provider=provider), self.driver(provider) as (p, home):
+        muse_said = {"quota": {"limitKind": "tierLimit", "resetsAtMs": 1796090400123}}
+        for provider, detail, resets in (
+                ("grok", {"kind": "usage_pool_exhausted"}, None),
+                ("antigravity", {"reason": "QUOTA_EXHAUSTED", "message": "Out of credits."}, None),
+                ("muse", {"quota": {"limitKind": "tierLimit"}}, None),
+                ("muse", muse_said, 1796090400),
+                ("muse", {"quota": {"limitKind": "tierLimit", "resetsAtMs": "soon"}}, None),
+                ("muse", {"quota": {"limitKind": "tierLimit", "resetsAtMs": -5}}, None)):
+            with self.subTest(provider=provider, detail=detail), self.driver(provider) as (p, home):
                 error = {"code": -32000, "data": detail}
                 (home / "prompt-errors.json").write_text(json.dumps({"response": {"error": error}}))
                 reply = self.reply(p, 1)
                 self.assertEqual(reply[-2]["code"], "usage-limit", reply)
-                self.assertNotIn("resets_at", reply[-2])
+                self.assertEqual(reply[-2].get("resets_at"), resets, reply)
+        # Muse's failure as the turn's end says it too (TurnError.quota).
+        with self.driver("muse") as (p, home):
+            ended = {"method": "turn/completed", "params": {"sessionId": "provider-session", "turnId": "t",
+                                                            "terminal": "failed", "error": muse_said}}
+            (home / "prompt-errors.json").write_text(json.dumps({"events": [ended],
+                                                                  "response": {"result": {"turnId": "t"}}}))
+            reply = self.reply(p, 1)
+            self.assertEqual(reply[-2]["code"], "usage-limit", reply)
+            self.assertEqual(reply[-2].get("resets_at"), 1796090400, reply)
+
+    def test_out_of_credits_reset_from_the_usage_the_turn_read(self):
+        # Muse's usage at the turn's start (usage/refresh) with its weekly window used up; Grok's billing at the
+        # session's start with the period used up: the window's reset, or the period's end, is the reset time.
+        weekly = {"usage": {"window": {"usedPercent": 40, "windowDurationMins": 300, "resetsAtMs": 1796000000000},
+                            "weekly": {"usedPercent": 112, "resetsAtMs": 1796090400000}}}
+        grok = {"subscription_tier": "SuperGrok", "on_demand_enabled": False,
+                "config": {"creditUsagePercent": 100, "currentPeriod": {"start": "2026-11-30T00:00:00Z",
+                                                                         "end": "2026-12-07T00:00:00Z"}}}
+        for provider, answers, detail, resets in (
+                ("muse", {"usage/refresh": weekly}, {"quota": {"limitKind": "tierLimit"}}, 1796090400),
+                ("grok", {"_x.ai/billing": grok}, {"kind": "usage_pool_exhausted"}, 1796601600)):
+            with self.subTest(provider=provider), self.driver(provider) as (p, home):
+                (home / "usage-answers.json").write_text(json.dumps(answers))
+                (home / "prompt-errors.json").write_text(json.dumps({"response": {"error": {"code": -32000,
+                                                                                             "data": detail}}}))
+                reply = self.reply(p, 1)
+                self.assertEqual(reply[-2]["code"], "usage-limit", reply)
+                self.assertEqual(reply[-2].get("resets_at"), resets, reply)
+
+    def test_out_of_credits_queries_the_usage_read_once(self):
+        # Glenn, 2026-12-01: "You can add a load if you have something you can QUERY to get it (once)". A limit whose
+        # failure and turn gave no reset time asks the harness's usage read once; the next limit, still out, asks
+        # nothing; a turn answered with no error lets the next limit ask once again. Antigravity has no such read.
+        used_up = {
+            "muse": ("usage/read", {"usage/refresh": {"usage": {"weekly": {"usedPercent": 50}}},
+                                    "usage/read": {"usage": {"weekly": {"usedPercent": 100,
+                                                                        "resetsAtMs": 1796090400000}}}},
+                     {"quota": {"limitKind": "tierLimit"}}),
+            "codex": ("account/rateLimits/read", {"account/rateLimits/read": {"rateLimits": {
+                "primary": {"windowDurationMins": 300, "usedPercent": 100, "resetsAt": 1796090400}}}},
+                {"codexErrorInfo": "usageLimitExceeded"}),
+            "grok": ("_x.ai/billing", None, {"kind": "usage_pool_exhausted"}),
+            "antigravity": (None, None, {"reason": "QUOTA_EXHAUSTED", "message": "Out of credits."}),
+        }
+        for provider, (method, answers, detail) in used_up.items():
+            with self.subTest(provider=provider), self.driver(provider) as (p, home):
+                fault = json.dumps({"response": {"error": {"code": -32000, "data": detail}}})
+
+                def asked():
+                    log = home / "methods.log"
+                    return log.read_text().split().count(method) if method and log.exists() else 0
+
+                if answers:
+                    (home / "usage-answers.json").write_text(json.dumps(answers))
+                (home / "prompt-errors.json").write_text(fault)
+                before = asked()
+                reply = self.reply(p, 1)
+                self.assertEqual(reply[-2]["code"], "usage-limit", reply)
+                first = asked()
+                if provider == "antigravity":
+                    self.assertNotIn("resets_at", reply[-2])
+                    continue
+                # Codex's rate limits and Grok's billing are read at every turn's start (Muse's usage came with
+                # usage/refresh); the query is one more read, made only when no reset time was known. Codex's start
+                # read already said it, so Codex queries nothing; Grok's billing period is not used up, so it says none.
+                start, query = {"muse": (0, 1), "codex": (1, 0), "grok": (1, 1)}[provider]
+                self.assertEqual(first - before, start + query, (home / "methods.log").read_text())
+                self.assertEqual(reply[-2].get("resets_at"), None if provider == "grok" else 1796090400, reply)
+                reply = self.reply(p, 2)
+                self.assertEqual(reply[-2]["code"], "usage-limit", reply)
+                second = asked()
+                self.assertEqual(second - first, start, "the second limit, still out, queried again")
+                (home / "prompt-errors.json").unlink()
+                self.assertEqual(self.reply(p, 3)[-1]["outcome"], "ok")
+                third = asked()
+                (home / "prompt-errors.json").write_text(fault)
+                self.reply(p, 4)
+                self.assertEqual(asked() - third, start + query, "a limit after credits came back asked nothing")
 
     def test_acp_transcript_and_success_message_cannot_request_rotation(self):
         for provider in ("antigravity", "grok"):
@@ -1327,9 +1466,10 @@ class Protocol(unittest.TestCase):
                 self.assertTrue(any(f"incoming/{big}/huge.png is " in n for n in notices), notices)
                 self.assertIn(f"(nexus: incoming/{big}/huge.png is ", seen["text"])
                 self.assertTrue(seen["text"].startswith(prompt))
+                # Every harness takes a pasted image as an image: none is left as its path alone.
+                self.assertFalse(any("takes no images" in n for n in notices), notices)
                 if h == "muse":
-                    self.assertEqual(seen["images"], [])
-                    self.assertTrue(any("takes no images" in n for n in notices), notices)
+                    self.assertEqual(seen["images"], [f"image/png;1x1;{b64}"])
                 elif h == "codex":
                     self.assertEqual(seen["images"], [f"data:image/png;base64,{b64}"])
                 else:

@@ -42,10 +42,16 @@ bool swapTargetStill(const std::string& serverDir, const std::string& runningBui
                      const std::string& binary, std::string* why, std::uint32_t version = kSwapRecordVersion);
 
 // The build `hash` under `serverDir`/builds, checked for a swap to it from `runningBuild`: a build's hash, placed
-// and whole (builds::checkBuild), tested, not the build running, and taking a swap (takesSwap). True with the path of
-// its nexus-server in `binary`; false with why.
+// and whole (builds::checkBuild), tested, not the build running, taking a swap (takesSwap), and keeping the formats rule
+// (builds::formatsRefusal: it reads what this program writes). True with the path of its nexus-server in `binary`;
+// false with why.
 bool swapTarget(const std::string& serverDir, const std::string& runningBuild, const std::string& hash,
                 std::string* binary, std::string* why, std::uint32_t version = kSwapRecordVersion);
+
+// The swap pending once `swap <hash>` has been answered (audit SWAP-16): the latest ask decides. Accepted (`binary` not
+// empty), its target replaces any pending one; refused (`binary` empty), any pending one is given up too, so the server
+// drains as its answer says and never execs a target asked before. True when a pending swap was given up.
+bool askSwap(std::string* pendingTarget, std::string* pendingBinary, const std::string& hash, const std::string& binary);
 
 // What the server is at the end of a round of its loop, for its swap point.
 struct SwapPoint {

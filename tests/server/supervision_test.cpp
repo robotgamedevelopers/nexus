@@ -272,6 +272,21 @@ void testState() {
     const SuperviseState merged = loadStateFromMem(fs);
     CHECK(merged.stopped);
     CHECK(merged.picked == kB2);
+
+    // A damaged state file is refused by every update and left as it is, never replaced by a default that would drop
+    // the builds it shuns (audit SWAP-22).
+    const std::string damaged = "nexus-supervise 1\nbuild none\ncrashes 0\nhalted 0\nstopped 0\nshun bad\nend\n";
+    CHECK(fs.remove(std::string("/supervise/") + kStateFile).is_ok());
+    CHECK(fs.write_new(std::string("/supervise/") + kStateFile,
+        std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(damaged.data()), damaged.size())).is_ok());
+    CHECK(!noteHandoverBegin(fs, "/supervise").is_ok());
+    CHECK(!noteHandoverTarget(fs, "/supervise", kB3).is_ok());
+    CHECK(!noteHandoverStart(fs, "/supervise").is_ok());
+    store::Bytes left;
+    CHECK(fs.read_all(std::string("/supervise/") + kStateFile, left).is_ok());
+    CHECK(std::string(left.begin(), left.end()) == damaged);
+    SuperviseState refused;
+    CHECK(!loadEffectiveState(fs, "/supervise", &refused).is_ok());
 }
 
 void testUnits() {

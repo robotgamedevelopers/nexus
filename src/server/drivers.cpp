@@ -795,11 +795,28 @@ Config Drivers::config(sync::SessionId id, const ResolvedDriver& driver) const {
     };
     c.configured = options_.table;
     c.timing = options_.timing;
+    c.maxFailedStarts = options_.maxFailedStarts;
     c.maxRecoveries = options_.maxRecoveries;
     c.recoveryWindow = options_.recoveryWindow;
     c.recoveryBackoff = options_.recoveryBackoff;
     c.maxEntryBytes = hub_->limits().text;
     return c;
+}
+
+void Drivers::setLimits(const policy::ServerLimits& l) {
+    options_.timing.hello = l.helloMs;
+    options_.timing.stop = l.stopMs;
+    options_.timing.endGrace = l.endGraceMs;
+    options_.timing.termGrace = l.termGraceMs;
+    options_.timing.limitRefusalGrace = l.limitRefusalGraceMs;
+    options_.maxFailedStarts = static_cast<int>(l.maxFailedStarts);
+    options_.maxRecoveries = static_cast<int>(l.maxRecoveries);
+    options_.recoveryWindow = l.recoveryWindowMs;
+    options_.recoveryBackoff.assign(l.recoveryBackoffMs.begin(), l.recoveryBackoffMs.end());
+    for (auto& [id, slot] : slots_) {
+        slot.sup.adopt(options_.timing, options_.maxFailedStarts, options_.maxRecoveries, options_.recoveryWindow,
+                       options_.recoveryBackoff);
+    }
 }
 
 bool Drivers::start(Millis now) {
