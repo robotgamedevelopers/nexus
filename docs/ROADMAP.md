@@ -537,3 +537,26 @@ Parked until nexus is feature complete on macOS (Glenn, 2026-11-30). The client 
 [Source data](roadmap.sexp)
 
 <!-- nova-work:parked:end -->
+
+## Apple Watch, voice first
+
+Talk with your AIs while you are about: from the wrist, pick one of the AIs the server runs, any harness and any model, or carry on with the last one; speak, and hear the reply through the watch or AirPods. The watch relays through the nexus iPhone app. Its layers, bottom up:
+
+<!-- nova-work:watch-voice:start -->
+
+| feature | done |
+|---|:---:|
+| W0. The watch's CI unparked inside 2 minutes: the core's unit tests and the simulator and device builds on pull requests that touch the watch or the voice, the speech test nightly on a fleet Mac that is not the studio; the watch app declared a dependent companion of the iPhone app | ❌ |
+| W1. The shared voice core and carrying on: replies spoken through the phone's speakable(), voice_names through the relay, a prompt sent to the AI's most recently active session rather than its first, the AI talked to last kept across launches; Relay.tla extended with a reversed witness | ❌ |
+| W2. The audio route: the watch's mic and speaker or AirPods and any Bluetooth headset (HFP input), modelled in AudioRoute.tla: a headset that drops pauses a reply and never moves it to the open speaker by itself, words heard before a drop are kept, the mic never opens over speech; bound by a trace check | ❌ |
+| W3. The iPhone's side of the relay: WatchConnectivity in the nexus iPhone app, the relay over the app's own link, the on-device recognizer, the background wake, the watch app embedded in the iPhone app; Relay.tla extended with the phone app's background life; end to end in paired simulators | ❌ |
+| W4. The wrist: one AI shown large, the Digital Crown through the server's AIs, press or double tap to talk, a long press for a new conversation, ready, listening, thinking and speaking with a haptic on each, a headset mark, open on iPhone; no transcript; still-frame tests | ❌ |
+| W5. Starting points: a Smart Stack widget and complication, a control, a Siri phrase (talk to nexus) and the Action button through a Shortcut, each opening the app ready to listen | ❌ |
+| W6. On a real paired watch with AirPods: signed with the team, installed with the iPhone app, and measured: the message size limit, the phone's background time per wake, time to the first spoken word, wrist down while thinking and speaking, the stem press, a Siri start (later) | ❌ |
+| W7. A reply-ready tap while the wrist is down, through Apple's push service, spoken once whichever of push and fetch comes first (needs the owner: a push key) (later) | ❌ |
+| W8. The watch app released inside the iPhone app (needs the owner: App Store and the release) (later) | ❌ |
+| complete | 0% |
+
+[Source data](roadmap.sexp)
+
+<!-- nova-work:watch-voice:end -->

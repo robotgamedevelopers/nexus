@@ -2,9 +2,9 @@
 ; The layers of nexus, bottom up. Each is secured before the next starts.
 (:schema 1
  :root "goal"
- :page (:roadmaps ("layers" "takeover" "install" "window-features" "configuration" "tab-kinds" "tailscale" "lessons-from-pi" "client-lock" "ios-parity" "meta-harness" "provider-load" "fleet-nexus" "minimal-nexus" "friends-asked" "swap-lows" "parked"))
+ :page (:roadmaps ("layers" "takeover" "install" "window-features" "configuration" "tab-kinds" "tailscale" "lessons-from-pi" "client-lock" "ios-parity" "meta-harness" "provider-load" "fleet-nexus" "minimal-nexus" "friends-asked" "swap-lows" "parked" "watch-voice"))
  :nodes
- ((:id "goal" :type :work-set :children ("layers" "takeover" "install" "window-features" "configuration" "tab-kinds" "tailscale" "lessons-from-pi" "client-lock" "ios-parity" "meta-harness" "provider-load" "fleet-nexus" "minimal-nexus" "friends-asked" "swap-lows" "parked"))
+ ((:id "goal" :type :work-set :children ("layers" "takeover" "install" "window-features" "configuration" "tab-kinds" "tailscale" "lessons-from-pi" "client-lock" "ios-parity" "meta-harness" "provider-load" "fleet-nexus" "minimal-nexus" "friends-asked" "swap-lows" "parked" "watch-voice"))
   ; What the AIs living in nexus asked for, 2026-12-01, when the owner had them asked: "Is nexus a good harness for an AI
   ; to work inside of?", "Is nexus comfortable for you?", "Do you love nexus? If not, what is needed before you can truly
   ; love it". Each row names who asked. They love the table and do not yet trust the house: trust first.
@@ -390,6 +390,44 @@
    :evidence (".github/workflows/ci.yml: job watch" "docs/watch.md: the simulator's end to end"))
   (:id "t-watch-phone" :type :task :title "The iPhone's side of the relay" :state :todo)
   (:id "t-watch-device" :type :task :title "The watch app on a real watch" :state :todo)
+  ; Apple Watch, voice first (owner, 2026-12-03, live, pointing at Claude on Apple Watch): "So this is definitely my
+  ; idea for what I wanted for nexus on my apple watch. But multi-harness/model.", "dick tracy watch. talk with your
+  ; AIs while you are about." and "combine it with airpods or whatever." The layers, bottom up, from the plan of
+  ; 2026-12-03. The watch is still parked (area parked); these rows carry its watch-phone and watch-device forward.
+  (:id "watch-voice" :type :roadmap :title "Apple Watch, voice first: talk with your AIs while you are about"
+   :note "Owner, 2026-12-03: \"So this is definitely my idea for what I wanted for nexus on my apple watch. But multi-harness/model.\" / \"dick tracy watch. talk with your AIs while you are about.\" / \"combine it with airpods or whatever.\" From the wrist, pick one of the AIs the server runs (any harness, any model) or carry on with the last one, speak, and hear the reply through the watch or a Bluetooth headset. watchOS allows an app only HTTPS (no BSD sockets; Network framework and WebSockets only while streaming audio: TN3135), has no Tailscale and no packet tunnel API, and has no Speech framework, so the watch relays through the nexus iPhone app over WatchConnectivity, words are recognized on the phone on-device, and replies are spoken on the watch."
+   :rows (
+     ("wv-ci" "W0. The watch's CI unparked inside 2 minutes: the core's unit tests and the simulator and device builds on pull requests that touch the watch or the voice, the speech test nightly on a fleet Mac that is not the studio; the watch app declared a dependent companion of the iPhone app")
+     ("wv-core" "W1. The shared voice core and carrying on: replies spoken through the phone's speakable(), voice_names through the relay, a prompt sent to the AI's most recently active session rather than its first, the AI talked to last kept across launches; Relay.tla extended with a reversed witness")
+     ("wv-route" "W2. The audio route: the watch's mic and speaker or AirPods and any Bluetooth headset (HFP input), modelled in AudioRoute.tla: a headset that drops pauses a reply and never moves it to the open speaker by itself, words heard before a drop are kept, the mic never opens over speech; bound by a trace check")
+     ("wv-phone" "W3. The iPhone's side of the relay: WatchConnectivity in the nexus iPhone app, the relay over the app's own link, the on-device recognizer, the background wake, the watch app embedded in the iPhone app; Relay.tla extended with the phone app's background life; end to end in paired simulators")
+     ("wv-wrist" "W4. The wrist: one AI shown large, the Digital Crown through the server's AIs, press or double tap to talk, a long press for a new conversation, ready, listening, thinking and speaking with a haptic on each, a headset mark, open on iPhone; no transcript; still-frame tests")
+     ("wv-start" "W5. Starting points: a Smart Stack widget and complication, a control, a Siri phrase (talk to nexus) and the Action button through a Shortcut, each opening the app ready to listen")
+     ("wv-device" "W6. On a real paired watch with AirPods: signed with the team, installed with the iPhone app, and measured: the message size limit, the phone's background time per wake, time to the first spoken word, wrist down while thinking and speaking, the stem press, a Siri start" :later t)
+     ("wv-push" "W7. A reply-ready tap while the wrist is down, through Apple's push service, spoken once whichever of push and fetch comes first (needs the owner: a push key)" :later t)
+     ("wv-release" "W8. The watch app released inside the iPhone app (needs the owner: App Store and the release)" :later t)
+     )
+   :columns (("done" "done"))
+   :cells (
+     ("wv-ci" "done" "t-wv-ci")
+     ("wv-core" "done" "t-wv-core")
+     ("wv-route" "done" "t-wv-route")
+     ("wv-phone" "done" "t-wv-phone")
+     ("wv-wrist" "done" "t-wv-wrist")
+     ("wv-start" "done" "t-wv-start")
+     ("wv-device" "done" "t-wv-device")
+     ("wv-push" "done" "t-wv-push")
+     ("wv-release" "done" "t-wv-release")
+     ))
+  (:id "t-wv-ci" :type :task :title "The watch's CI unparked inside 2 minutes" :state :todo)
+  (:id "t-wv-core" :type :task :title "The shared voice core and carrying on" :state :todo)
+  (:id "t-wv-route" :type :task :title "The audio route: watch or headset, modelled" :state :todo)
+  (:id "t-wv-phone" :type :task :title "The iPhone's side of the relay" :state :todo)
+  (:id "t-wv-wrist" :type :task :title "The wrist's screens, crown and haptics" :state :todo)
+  (:id "t-wv-start" :type :task :title "Starting points: widget, control, Siri, Action button" :state :todo)
+  (:id "t-wv-device" :type :task :title "On a real paired watch with AirPods, measured" :state :todo)
+  (:id "t-wv-push" :type :task :title "A reply-ready tap through Apple's push service" :state :todo)
+  (:id "t-wv-release" :type :task :title "The watch app released inside the iPhone app" :state :todo)
   (:id "takeover" :type :roadmap :title "Takeover: a new build replaces the running server, rebuilt bottom up"
    :rows (
      ("takeover-store-lock" "1. Store lock: at most one process ever has the store open for writing, enforced by the operating system (an exclusive flock on the store's directory itself, taken before the store is read, held for the life of the process, released by the OS however it ends; the store reached only through that directory's descriptor after); the server starts in the order probe, lock and replay, socket, drivers restored, waiting a bounded time for a writer that holds the lock without answering; only a start refused by a live server exits 0; readers take the lock shared, change nothing and give up past a limit; the lock checked where it lives, and network filesystems refused")
