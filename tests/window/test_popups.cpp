@@ -436,6 +436,9 @@ Outlined outlined(Window& w, const std::string& kind) {
     const bool through = prLayoutColorStyleRecord(w.tree, record.groups[PrLayoutGroup_Color]).pointerEvents == PrLayoutPointerEvents_None;
     const auto top = level(w, drawn.node);
     const bool above = top && !stackedOver(w, card, drawn.node, *top);
+    if (!covers)
+        std::fprintf(stderr, "%s: outline box (%g, %g)-(%g, %g), card (%g, %g)-(%g, %g)\n", kind.c_str(), a.left, a.top, a.right,
+            a.bottom, b.left, b.top, b.right, b.bottom);
     if (!onCard || !lamp || !corners || !covers || !through || !above)
         std::fprintf(stderr, "%s: on the card %d, the lamp %d, its corners %d, its size %d, pointer through %d, on top %d\n",
             kind.c_str(), onCard, lamp, corners, covers, through, above);
