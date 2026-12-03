@@ -46,7 +46,10 @@ export class Trace {
             case 'ask-secret':
                 w = { k: 'ask-secret', t: m.ask };
                 break;
+            // nexus_own and nexus_duty: the server takes a ledger ask as it takes a bus-send, and the driver records
+            // it as the model's bus-send step (src/driver.ts sendMail), so its line is the bus-send that step writes.
             case 'bus-send':
+            case 'ledger':
                 w = { k: 'bus-send', t: m.turn };
                 break;
             case 'wake':

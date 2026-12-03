@@ -1758,10 +1758,14 @@ void test('nexus_own and nexus_duty ask the server, as the last turn, once it ke
         until: '+2h', how_to_stop: 'pkill bench'});
     driver.feed(line({kind: 'bus-result', nonce: sent.nonce, receipt: 'Declared own-1: bench on macbook.', error: ''}));
     assert.equal((await declared).receipt, 'Declared own-1: bench on macbook.');
-    void ask({action: 'duty', state: 'off', note: 'reading'});
+    const duty = ask({action: 'duty', state: 'off', note: 'reading'});
     const second = host.take().find(m => m.kind === 'ledger');
-    assert.deepEqual(second, {kind: 'ledger', turn: 1, nonce: second?.kind === 'ledger' ? second.nonce : '', action: 'duty',
-        state: 'off', note: 'reading'});
+    assert.ok(second?.kind === 'ledger');
+    assert.deepEqual(second, {kind: 'ledger', turn: 1, nonce: second.nonce, action: 'duty', state: 'off', note: 'reading'});
+    // Answered, so no ask is left waiting on the driver's 30-second delivery timer: one left open holds node --test past
+    // the trace check's cap (tests/model/tlc.cmake, tlc_claude_driver_trace_unit).
+    driver.feed(line({kind: 'bus-result', nonce: second.nonce, receipt: 'Off duty: reading.', error: ''}));
+    assert.equal((await duty).receipt, 'Off duty: reading.');
 });
 
 void test('nexus_own and nexus_duty check their fields before asking', async () => {
