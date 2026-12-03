@@ -587,8 +587,8 @@ std::string Hub::busStatus(SessionId from, const std::string& action,
     if (action == "show agents" || action == "show codex-agents")
         return "nexus delivers incoming peer messages to this conversation. Send with nexus_bus_send, to another "
                "nexus AI or to an AI outside nexus in your message bus roster. Set reply_to to the received message ID "
-               "when replying. A turn another AI's message opens is peer talk: the person sees it folded into one "
-               "quiet line, so answer that AI with nexus_bus_send, and you may end the turn with no text at all. To "
+               "when replying. A turn another AI's message opens is peer talk: the person does not see it at "
+               "all, so answer that AI with nexus_bus_send, and you may end the turn with no text at all. To "
                "ask the person something from it, end the turn with the question.";
     if (action.starts_with("status ")) {
         auto& [note, taking] = notes_[source->info.aiName];
@@ -2021,7 +2021,7 @@ bool Hub::setOpen(SessionId id, const std::string& text, bool continues, bool pe
         return false;
     } else {
         auto open = std::make_shared<SessionEntry>(SessionEntry{EntryKind::AI, text, false, 0, 0, false, continues});
-        open->peer = peer;  // peer talk grows folded from its first word: never drawn whole, then folded
+        open->peer = peer;  // peer talk grows hidden from its first word: never drawn, then taken away
         open_[id] = std::move(open);
     }
     refresh(id);

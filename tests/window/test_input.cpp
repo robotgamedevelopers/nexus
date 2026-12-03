@@ -1539,13 +1539,14 @@ void switchRunIsOneBubble() {
     }
 }
 
-// Peer talk (docs/peer-talk.md): in hide mode a run of what the server marked peer talk (another AI's message that opened
-// a turn, and the AI's text and tool lines in it) is one quiet line, "3 messages with Stella and Emma", never the full
-// exchange between the person's own messages; the line's Show draws it whole, Hide folds it again; with hide mode off
-// everything shows as before; a turn the person started is never folded; the AI's text that ends a peer turn with a
-// question shows whole under the line once the turn is over; peer text still growing is never drawn whole first.
-// Plant: drop the fold in itemsOf (view.cpp); the exchange shows whole and no line stands.
-void peerTalkFoldsToOneQuietLine() {
+// Peer talk (docs/peer-talk.md): in hide mode what the server marked peer talk (another AI's message that opened a
+// turn, and the AI's text and tool lines in it) shows nothing at all: no line, no count, no Show, no space (Glenn,
+// 2026-12-02: "i don't need or want to see 3 messages with stella"). The transcript lays out exactly as it would with
+// the peer entries absent: the same items, the person's next message at the same place. With hide mode off everything
+// shows as before; a turn the person started is never hidden; the AI's text that ends a peer turn with a question
+// shows once the turn is over; peer text still growing is never drawn.
+// Plant: put back the quiet line (any item for a run of peer talk); the items differ and the next message moves.
+void peerTalkHiddenShowsNothing() {
     const auto peer = [](EntryKind kind, std::string text) {
         Entry e{kind, std::move(text)};
         e.peer = true;
@@ -1557,80 +1558,85 @@ void peerTalkFoldsToOneQuietLine() {
         for (const auto& t : texts) if (t.find(part) != std::string::npos) return true;
         return false;
     };
-    const auto click = [](Harness& h, const std::string& words) {
-        const auto node = h.findText(h.window(), words);
-        CHECK(node != kPrLayoutNodeNone);
-        if (node == kPrLayoutNodeNone) return;
-        h.pointer(PrAppEventKind_PointerDown, h.centre(node));
-        h.pointer(PrAppEventKind_PointerUp, h.centre(node));
-        for (int i = 0; i < 3; ++i) h.frame();
-    };
-    const auto table = [&](Model& model) {
+    const auto frames = [](Harness& h) { for (int i = 0; i < 3; ++i) h.frame(); };
+    const auto table = [&](Model& model, bool withPeer) {
         model.append(0, Entry{EntryKind::Person, "hello"});
         model.append(0, Entry{EntryKind::AI, "Hi there."});
-        model.append(0, peer(EntryKind::Bus, "stella\nCan you check the ring test?"));
-        model.append(0, peer(EntryKind::AI, "Noted, checking."));
-        model.append(0, peer(EntryKind::Tool, "nexus_bus_send: to stella"));
-        model.append(0, peer(EntryKind::Bus, "nexus/emma\nAlso the queue."));
-        model.append(0, peer(EntryKind::AI, "Done with both."));
+        if (withPeer) {
+            model.append(0, peer(EntryKind::Bus, "stella\nCan you check the ring test?"));
+            model.append(0, peer(EntryKind::AI, "Noted, checking."));
+            model.append(0, peer(EntryKind::Tool, "nexus_bus_send: to stella"));
+            model.append(0, peer(EntryKind::Bus, "nexus/emma\nAlso the queue."));
+            model.append(0, peer(EntryKind::AI, "Done with both."));
+        }
+        model.append(0, Entry{EntryKind::Person, "what are you two doing?"});
     };
     {
-        Harness h;
-        h.view.hideMode = true;
-        table(h.model);
-        for (int i = 0; i < 3; ++i) h.frame();
-        CHECK(contains(h, "Hi there.") && contains(h, "hello"));
-        CHECK(contains(h, "3 messages with Stella and Emma"));
-        CHECK(!contains(h, "Noted, checking.") && !contains(h, "Done with both.") && !contains(h, "ring test"));
-        // Show: the run whole, its messages among it; Hide: one line again.
-        click(h, h.look.words.peer_talk_show);
-        CHECK(contains(h, "Noted, checking.") && contains(h, "Done with both.") && contains(h, "ring test"));
-        CHECK(contains(h, "3 messages with Stella and Emma") && contains(h, "Hi there."));
-        click(h, h.look.words.peer_talk_hide);
-        CHECK(!contains(h, "Noted, checking.") && contains(h, "3 messages with Stella and Emma"));
-        // The person writes: their message and the reply to it show, and a new run after it is a line of its own.
-        h.model.append(0, Entry{EntryKind::Person, "what are you two doing?"});
-        h.model.append(0, Entry{EntryKind::AI, "Fixing the ring test."});
-        h.model.append(0, peer(EntryKind::Bus, "johnny\nthanks"));
-        for (int i = 0; i < 3; ++i) h.frame();
-        CHECK(contains(h, "what are you two doing?") && contains(h, "Fixing the ring test."));
-        CHECK(contains(h, "1 message with Johnny") && contains(h, "3 messages with Stella and Emma"));
+        // Hidden: nothing of it, and the layout is the one without it.
+        Harness with, without;
+        with.view.hideMode = without.view.hideMode = true;
+        table(with.model, true);
+        table(without.model, false);
+        frames(with);
+        frames(without);
+        CHECK(contains(with, "Hi there.") && contains(with, "hello") && contains(with, "what are you two doing?"));
+        CHECK(!contains(with, "Noted, checking.") && !contains(with, "Done with both.") && !contains(with, "ring test"));
+        CHECK(!contains(with, "messages with") && !contains(with, "message with") && !contains(with, "Stella"));
+        CHECK(with.findText(with.window(), "Show") == kPrLayoutNodeNone);
+        CHECK(with.view.hiddenItems.size() > 0 && without.view.hiddenItems.size() > 0);
+        if (with.view.hiddenItems.empty() || without.view.hiddenItems.empty()) return;
+        CHECK(with.view.hiddenItems[0].first.size() == without.view.hiddenItems[0].first.size());
+        // No space: from the AI's reply to the person's next message is the same distance with the peer talk as
+        // without it, wherever the transcript is scrolled.
+        const auto gap = [](Harness& h) {
+            const auto above = h.findText(h.window(), "Hi there.");
+            const auto below = h.findText(h.window(), "what are you two doing?");
+            CHECK(above != kPrLayoutNodeNone && below != kPrLayoutNodeNone);
+            if (above == kPrLayoutNodeNone || below == kPrLayoutNodeNone) return -1.0f;
+            return h.bounds(below).top - h.bounds(above).bottom;
+        };
+        const float withGap = gap(with), withoutGap = gap(without);
+        CHECK(withoutGap > 0 && std::abs(withGap - withoutGap) < 0.5f);
     }
     {
-        // Hide mode off: every entry as before, and no line.
+        // Hide mode off: every entry as before.
         Harness h;
         h.view.hideMode = false;
-        table(h.model);
-        for (int i = 0; i < 3; ++i) h.frame();
+        table(h.model, true);
+        frames(h);
         CHECK(contains(h, "Noted, checking.") && contains(h, "Done with both.") && contains(h, "ring test"));
-        CHECK(!contains(h, "3 messages with"));
+        CHECK(!contains(h, "messages with"));
     }
     {
-        // A turn the person started is never folded: another AI's message steered into it is not peer talk.
+        // A turn the person started is never hidden: another AI's message steered into it is not peer talk.
         Harness h;
         h.view.hideMode = true;
         h.model.append(0, Entry{EntryKind::Person, "fix it"});
         h.model.append(0, Entry{EntryKind::Bus, "stella\nI can help"});
         h.model.append(0, Entry{EntryKind::AI, "Working on it with Stella."});
-        for (int i = 0; i < 3; ++i) h.frame();
-        CHECK(contains(h, "Working on it with Stella.") && !contains(h, "message with"));
+        frames(h);
+        CHECK(contains(h, "Working on it with Stella."));
     }
     {
-        // A question that ends a peer turn shows whole under the line once the turn is over, not while it runs.
+        // A question that ends a peer turn shows once the turn is over, not while it runs; a question mid-turn (a
+        // tool line of the turn follows) never does.
         Harness h;
         h.view.hideMode = true;
         CursorState cursor = CursorState::Busy;
         h.view.cursor = [&](std::size_t) { return cursor; };
         h.model.append(0, peer(EntryKind::Bus, "stella\nShall we merge?"));
+        h.model.append(0, peer(EntryKind::AI, "Which branch, Stella?"));
+        h.model.append(0, peer(EntryKind::Tool, "nexus_bus_send: to stella"));
         h.model.append(0, peer(EntryKind::AI, "Should I merge Stella's branch now?"));
-        for (int i = 0; i < 3; ++i) h.frame();
-        CHECK(contains(h, "1 message with Stella") && !contains(h, "Should I merge"));
+        frames(h);
+        CHECK(!contains(h, "Should I merge") && !contains(h, "Which branch") && !contains(h, "message with"));
         cursor = CursorState::Idle;
-        for (int i = 0; i < 3; ++i) h.frame();
-        CHECK(contains(h, "1 message with Stella") && contains(h, "Should I merge Stella's branch now?"));
+        frames(h);
+        CHECK(contains(h, "Should I merge Stella's branch now?") && !contains(h, "Which branch"));
+        CHECK(!contains(h, "message with") && !contains(h, "Shall we merge"));
     }
     {
-        // Peer text still growing is folded from its first word; the person's reply growing shows as ever.
+        // Peer text still growing shows nothing; the person's reply growing shows as ever.
         Harness h;
         h.view.hideMode = true;
         std::string live = "Streaming to Stella";
@@ -1638,40 +1644,37 @@ void peerTalkFoldsToOneQuietLine() {
         h.view.growing = [&](std::size_t) { return &live; };
         h.view.growingPeer = [&](std::size_t) { return growingPeer; };
         h.model.append(0, peer(EntryKind::Bus, "stella\nping"));
-        for (int i = 0; i < 3; ++i) h.frame();
-        CHECK(!contains(h, "Streaming to Stella") && contains(h, "1 message with Stella"));
+        frames(h);
+        CHECK(!contains(h, "Streaming to Stella") && !contains(h, "message with"));
         growingPeer = false;
-        for (int i = 0; i < 3; ++i) h.frame();
+        frames(h);
         CHECK(contains(h, "Streaming to Stella"));
     }
 }
 
-// The window's words for a run (src/peer_talk.h): names without nexus's prefix, joined; messages both ways counted; a
-// question that ends a turn and one that does not.
-void peerRunWords() {
-    CHECK(peerName("nexus/stella") == "Stella" && peerName("emma") == "Emma" && peerName("") == "");
-    CHECK(peerNames({"Stella"}, " and ") == "Stella");
-    CHECK(peerNames({"Stella", "Emma"}, " and ") == "Stella and Emma");
-    CHECK(peerNames({"Stella", "Emma", "Johnny"}, " and ") == "Stella, Emma and Johnny");
+// Which peer entries hide mode shows (src/peer_talk.h): only the AI's question that ends its turn, and that one
+// undecided while it is the last entry and the turn still runs.
+void peerShownDecides() {
     std::vector<Entry> t;
-    const auto add = [&](EntryKind kind, std::string text, bool isPeer) {
+    const auto add = [&](EntryKind kind, std::string text) {
         Entry e{kind, std::move(text)};
-        e.peer = isPeer;
+        e.peer = true;
         t.push_back(std::move(e));
     };
-    add(EntryKind::Bus, "nexus/stella\nhi", true);
-    add(EntryKind::AI, "Which one, Stella?", true);       // a question to Stella, mid-turn: a tool follows
-    add(EntryKind::Tool, "nexus_bus_send: to stella", true);
-    add(EntryKind::AI, "Glenn, may I deploy?", true);     // ends the turn: another message follows
-    add(EntryKind::Bus, "stella\nagain", true);
-    add(EntryKind::AI, "Fine?", true);                    // the last entry: ends the turn only when not busy
-    PeerRun run = peerRun(t, 0, t.size(), false, false);
-    CHECK(run.messages == 3 && run.names == std::vector<std::string>{"Stella"});
-    CHECK((run.asks == std::vector<std::size_t>{3, 5}));
-    run = peerRun(t, 0, t.size(), true, false);
-    CHECK((run.asks == std::vector<std::size_t>{3}));
-    run = peerRun(t, 0, t.size(), false, true);
-    CHECK((run.asks == std::vector<std::size_t>{3}));
+    add(EntryKind::Bus, "nexus/stella\nhi");
+    add(EntryKind::AI, "Which one, Stella?");       // a question to Stella, mid-turn: a tool follows
+    add(EntryKind::Tool, "nexus_bus_send: to stella");
+    add(EntryKind::AI, "Glenn, may I deploy?");     // ends the turn: another message follows
+    add(EntryKind::Bus, "stella\nagain");
+    add(EntryKind::AI, "Fine?");                    // the last entry: ends the turn only when not busy
+    CHECK(peerShown(t, 0, false, false) == PeerShown::Hidden);
+    CHECK(peerShown(t, 1, false, false) == PeerShown::Hidden);
+    CHECK(peerShown(t, 2, false, false) == PeerShown::Hidden);
+    CHECK(peerShown(t, 3, false, false) == PeerShown::Ask);
+    CHECK(peerShown(t, 4, false, false) == PeerShown::Hidden);
+    CHECK(peerShown(t, 5, false, false) == PeerShown::Ask);
+    CHECK(peerShown(t, 5, true, false) == PeerShown::Undecided);
+    CHECK(peerShown(t, 5, false, true) == PeerShown::Undecided);
 }
 
 void copyMarkdownConversation() {
@@ -11877,8 +11880,8 @@ int main(int argc, char** argv) {
         return failures ? 1 : 0;
     }
     if (argc == 2 && std::string(argv[1]) == "--peer") {
-        peerTalkFoldsToOneQuietLine();
-        peerRunWords();
+        peerTalkHiddenShowsNothing();
+        peerShownDecides();
         return failures ? 1 : 0;
     }
     if (argc == 2 && std::string(argv[1]) == "--hide") {

@@ -233,14 +233,6 @@ struct TranscriptItems {
                                                 // pieces of a long entry stand as its paragraphs, lines and rows do
     std::vector<EntryPiece> pieces;             // the part of its entry each item lays out
     float inset = 0;                            // the column's inset above the first item at the last layout, px
-    // Peer talk (docs/peer-talk.md), in hide mode: each item that is a run's quiet line (its first entry is the run's
-    // first), and the run still open at the end, which an entry of peer talk with only hidden entries before it joins:
-    // its quiet line's item, its last entry, and whether it is shown whole (View::openPeer).
-    std::vector<std::uint8_t> peer;
-    static constexpr std::size_t kNoRun = ~std::size_t(0);
-    std::size_t runItem = kNoRun;
-    std::size_t runLast = 0;
-    bool runOpen = false;
     // The items the previous frame declared (View::frameSerial), in order: the overscan keeps them at no cost, and
     // takes on at most kOverscanBytes of others a frame (view.cpp declareItems).
     std::vector<std::uint32_t> held;
@@ -636,8 +628,8 @@ struct View {
     // Whether that growing text goes on the AI's text block of the AI entry before it (sync::SessionEntry::continues):
     // then the transcript draws it as one text with that entry's item (TranscriptItems). Unset: it does not.
     std::function<bool(std::size_t id)> growingContinues;
-    // Whether the AI's text still growing in a tab is peer talk (sync::SessionEntry::peer): folded with its run in hide
-    // mode, never drawn whole and then folded (docs/peer-talk.md).
+    // Whether the AI's text still growing in a tab is peer talk (sync::SessionEntry::peer): in hide mode it shows
+    // nothing, never drawn and then taken away (docs/peer-talk.md).
     std::function<bool(std::size_t id)> growingPeer;
     // With a server: the state cursor of an AI's tab (by Tab::id), under its last text (cursor.h). Unset: none.
     // It shows a send at once (FrameHost::cursorShown): a send pressed shows the AI at work until the server's state
@@ -665,10 +657,6 @@ struct View {
     // The notices whose technical detail shows (by Tab::id and transcript index): a click on a notice's
     // ui_text.show_details opens it, and on hide_details closes it. The window's own, visual only, like a scroll place.
     std::set<std::pair<std::size_t, std::size_t>> openDetails;
-    // The runs of peer talk shown whole in hide mode (by Tab::id and the run's first entry): a click on a quiet line's
-    // ui_text.peer_talk_show opens its run, and peer_talk_hide folds it again (docs/peer-talk.md). Visual only.
-    std::set<std::pair<std::size_t, std::size_t>> openPeer;
-    std::optional<std::pair<std::size_t, std::size_t>> peerToggle;     // pressed last round, applied before layout
     std::string choiceKind, choiceValue;
     std::size_t choiceTab = SIZE_MAX;
     // Each AI tab's working scanner (by Tab::id), kept whichever tab shows: the sweep is a function of the time since
