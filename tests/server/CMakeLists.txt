@@ -1778,12 +1778,13 @@ tlc_test(tlc_driver_end DriverEnd DriverEnd.cfg pass)
 tlc_test(tlc_driver_end_witness_group_only DriverEnd witnesses/WDriverEndGroupOnly.cfg invariant PROPERTY NoGhost)
 tlc_test(tlc_driver_end_witness_quiet DriverEnd witnesses/WDriverEndQuiet.cfg invariant PROPERTY QuietMeansNoJobs)
 tlc_test(tlc_driver_end_witness_whole_tree DriverEnd witnesses/WDriverEndWholeTree.cfg invariant PROPERTY Spared)
+tlc_test(tlc_driver_end_witness_first_sight DriverEnd witnesses/WDriverEndFirstSight.cfg invariant PROPERTY NoGhost)
 foreach(seed 1 2 3 4 5 6)
     tlc_test(tlc_driver_end_trace_seed_${seed} DriverEndTrace DriverEndTrace.cfg pass
-             SIMPLEWALK driver_end_walk DATA DriverEndTraceData SEED ${seed} STEPS 300)
+             SIMPLEWALK driver_end_walk DATA DriverEndTraceData SEED ${seed} STEPS 1000)
 endforeach()
 # Seed 1 is the first whose faulty walk leaves the model (every fault).
-foreach(fault group quiet whole)
+foreach(fault group quiet whole first-sight)
     tlc_test(tlc_driver_end_trace_faulty_${fault}_rejected DriverEndTrace DriverEndTrace.cfg deadlock
              SIMPLEWALK driver_end_walk DATA DriverEndTraceData SEED 1 STEPS 300 FAULTY ${fault})
 endforeach()

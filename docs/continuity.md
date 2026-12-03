@@ -18,8 +18,11 @@ So the server follows each driver's process tree, not only its group (`src/serve
 When the driver ends (`Drivers::endTree`), the server:
 
 1. Ends the driver's own group, as before.
-2. Sends SIGTERM to the group of each background job (`planEnd`). A job is a process seen, when first seen, leading a
-   group of its own with its parent the driver or in the driver's group: the harness's shells and Monitors. Nothing
+2. Sends SIGTERM to the group of each background job (`planEnd`). A job is a process seen, at any look, leading a
+   group of its own with its parent the driver or in the driver's group: the harness's shells and Monitors. A shell
+   starts in the driver's group and leaves it (`setsid`) a moment later; one seen in that moment is a job from the
+   next look that sees it lead its group (the model's `Lead`; the witness `WDriverEndFirstSight.cfg` puts back the
+   first look's verdict kept for good, and shows the shell running on after the driver). Nothing
    else in the tree is signalled.
 3. Never signals nexus's own program (`nexus`, `nexus`, `nexus-server`) or anything below it. An AI that runs
    `nexus install --interrupt` or a stop from its shell is ending its own driver, and its installer must outlive it. A
