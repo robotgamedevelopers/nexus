@@ -410,6 +410,10 @@ void life_across() {
     std::string bytes;
     CHECK(life.take(&bytes) && bytes == helloFrame());
     CHECK(first.feed(bytes.data(), bytes.size(), &why));
+    // Nothing more until the relay's Hello is read.
+    CHECK(life.phase() == RelayLife::Phase::Hello && !life.wantsWrite() && !life.take(&bytes) && life.written() == 0);
+    std::string up = first.open();
+    CHECK(life.feed(up.data(), up.size(), &why) && life.phase() == RelayLife::Phase::Running && life.wantsWrite());
     std::string two;
     CHECK(life.take(&two));
     CHECK(life.take(&bytes));
@@ -417,10 +421,8 @@ void life_across() {
     CHECK(!life.take(&bytes) && life.written() == 2);
     CHECK(first.feed(two.data(), two.size(), &why) && first.take().size() == 2);
     CHECK(life.send(action(sync::ActionKind::Send, 1, "three")) == 3);   // waits: the relay is about to end
-    CHECK(life.phase() == RelayLife::Phase::Hello);
-    std::string up = first.open() + stateWith(&first, 2);
-    CHECK(life.feed(up.data(), up.size(), &why) && life.phase() == RelayLife::Phase::Running);
-    CHECK(life.acked() == 1);
+    up = stateWith(&first, 2);
+    CHECK(life.feed(up.data(), up.size(), &why) && life.acked() == 1);
     LinkState shown;
     CHECK(life.poll(&shown) && shown.sessions.nextAction() == 2 && shown.cut.empty());
 
@@ -431,12 +433,15 @@ void life_across() {
     CHECK(shown.problem.find("1 action the server had not acknowledged") != std::string::npos);
     CHECK(!life.poll(&shown));                    // in one poll only
 
-    // The next relay: its Hello, then 3, its link's first; never 2.
+    // The next relay: its Hello, then, once its own Hello is read, 3, its link's first; never 2.
     CHECK(life.started(1100));
     RelayServer next;
+    CHECK(drain(&life, &next).empty() && life.written() == 2);
+    up = next.open();
+    CHECK(life.feed(up.data(), up.size(), &why));
     CHECK(drain(&life, &next) == std::vector<std::string>{"three"});
     CHECK(life.base() == 2 && life.written() == 3);
-    up = next.open() + stateWith(&next, 1);
+    up = stateWith(&next, 1);
     CHECK(life.feed(up.data(), up.size(), &why) && life.acked() == 2);
     CHECK(life.poll(&shown) && shown.sessions.nextAction() == 3 && shown.cut.empty());
     up = stateWith(&next, 2);
@@ -460,8 +465,11 @@ void life_refusals() {
     CHECK(life.started(0));
     life.send(action(sync::ActionKind::Send, 1, "one"));
     RelayServer relay;
+    CHECK(drain(&life, &relay).empty());
+    std::string up = relay.open();
+    CHECK(life.feed(up.data(), up.size(), &why));
     CHECK(drain(&life, &relay).size() == 1);
-    std::string up = relay.open() + stateWith(&relay, 9);
+    up = stateWith(&relay, 9);
     CHECK(life.feed(up.data(), up.size(), &why) && life.acked() == 1);
     const std::string junk = "\x09junk";
     CHECK(!life.feed(junk.data(), junk.size(), &why) && !why.empty());
@@ -472,6 +480,77 @@ void life_refusals() {
     LinkState shown;
     life.poll(&shown);
     CHECK(shown.cut.empty() && life.cut().empty());
+}
+
+// Another build's Hello: its version one past this build's.
+std::string anotherBuildsHello() {
+    const std::vector<Frame> mine = cut(helloFrame(), 1);
+    std::string body = mine.at(0).body;
+    body[11] = static_cast<char>(kRelayVersion + 1);
+    return frameBytes(FrameKind::Hello, body);
+}
+
+// Held until the relay's Hello: a sign-in step and a secret sent before any relay, or while one's Hello is not yet
+// read, are written to none but a relay of this build whose Hello was read. A relay of another build, one that is
+// missing (wsl.exe running a shell's "not found") and one that dies before its Hello each fail loudly, take nothing
+// with them and cut nothing; the next relay of this build is handed them all, in order.
+void life_held_until_hello() {
+    RelayLife life;
+    std::string why, bytes;
+    LifeMs now = 0;
+    CHECK(life.send(action(sync::ActionKind::Send, 1, "sign-in step")) == 1);
+    CHECK(life.send(action(sync::ActionKind::Send, 1, "secret")) == 2);
+    life.history(1, 0, 40);
+
+    // Another build's relay: the window's Hello goes; nothing else; its Hello is refused, saying why.
+    CHECK(life.started(now));
+    CHECK(life.take(&bytes) && bytes == helloFrame());
+    CHECK(!life.wantsWrite() && !life.take(&bytes) && life.written() == 0);
+    const std::string other = anotherBuildsHello();
+    CHECK(!life.feed(other.data(), other.size(), &why) && why.find("install the same nexus") != std::string::npos);
+    CHECK(life.phase() == RelayLife::Phase::Hello && !life.wantsWrite() && life.written() == 0);
+    life.ended("nexus-link-relay in WSL2 was ended: " + why, now + 50);
+    LinkState shown;
+    CHECK(life.poll(&shown) && shown.phase == sync::LinkPhase::Failed);
+    CHECK(shown.problem.find("install the same nexus") != std::string::npos && shown.cut.empty());
+    CHECK(life.cut().empty() && life.written() == 0);
+
+    // A missing relay: a shell's "not found", not the protocol: refused, nothing written, nothing cut.
+    now += 50 + life.leftMs(now + 50);
+    CHECK(life.started(now));
+    CHECK(life.take(&bytes) && bytes == helloFrame() && !life.take(&bytes));
+    const std::string shell = "sh: 1: nexus-link-relay: not found\n";
+    why.clear();
+    CHECK(!life.feed(shell.data(), shell.size(), &why) && !why.empty());
+    CHECK(!life.wantsWrite() && life.written() == 0);
+    life.ended("nexus-link-relay in WSL2 ended (exit 127): " + shell, now + 10);
+    CHECK(life.poll(&shown) && shown.phase == sync::LinkPhase::Failed && shown.cut.empty());
+    CHECK(shown.problem.find("not found") != std::string::npos);
+
+    // A relay that dies before its Hello, with no bytes at all: nothing cut.
+    now += 10 + life.leftMs(now + 10);
+    CHECK(life.started(now));
+    CHECK(life.take(&bytes) && !life.take(&bytes));
+    life.ended("nexus-link-relay in WSL2 ended (exit 1)", now + 10);
+    CHECK(life.cut().empty() && life.written() == 0);
+
+    // This build's relay: after its Hello, every action and the history request, in the order sent.
+    now += 10 + life.leftMs(now + 10);
+    CHECK(life.started(now));
+    RelayServer relay;
+    CHECK(drain(&life, &relay).empty());
+    const std::string hello = relay.open();
+    CHECK(life.feed(hello.data(), hello.size(), &why) && life.phase() == RelayLife::Phase::Running);
+    std::string all;
+    while (life.take(&bytes)) all += bytes;
+    CHECK(relay.feed(all.data(), all.size(), &why));
+    const std::vector<RelayServer::Request> got = relay.take();
+    using Kind = RelayServer::Request::Kind;
+    CHECK(got.size() == 3);
+    CHECK(got.size() == 3 && got[0].kind == Kind::Action && got[0].action.text == "sign-in step");
+    CHECK(got.size() == 3 && got[1].kind == Kind::Action && got[1].action.text == "secret");
+    CHECK(got.size() == 3 && got[2].kind == Kind::History);
+    CHECK(life.written() == 2 && life.base() == 0 && life.relays() == 4 && life.cut().empty());
 }
 } // namespace
 
@@ -494,6 +573,30 @@ void words_default() {
     // A program of the test's.
     CHECK((relayCommand("localhost", {"/tmp/r.sh", "--", "x"}) ==
         std::vector<std::string>{"/tmp/r.sh", "--local", "--", "x"}));
+}
+
+// --server-command (or the config's server-command) on Windows: `-- WORDS` after the host, for the relay to run in place
+// of nexus-server new, split as serverCommandWords splits it elsewhere. Plant: drop the "--" and the relay refuses the
+// words as arguments (usage, exit 2).
+void words_server_command() {
+    std::string why;
+    std::vector<std::string> relay;
+    CHECK(relayWithServerCommand(&relay, "  /usr/bin/env HOME=/tmp/h\tnexus-server new --dir d ", &why));
+    CHECK((relay == std::vector<std::string>{"", "--", "/usr/bin/env", "HOME=/tmp/h", "nexus-server", "new", "--dir",
+        "d"}));
+    CHECK((relayCommand("box", relay) == std::vector<std::string>{"/bin/sh", "-c", kDefaultRelayScript,
+        "nexus-link-relay", "--server", "box", "--", "/usr/bin/env", "HOME=/tmp/h", "nexus-server", "new", "--dir",
+        "d"}));
+    // A relay program of the test's (NEXUS_WSL_RELAY) keeps its program and takes the command after its own words.
+    std::vector<std::string> own{"/tmp/r.sh", "-v"};
+    CHECK(relayWithServerCommand(&own, "fake", &why));
+    CHECK((relayCommand("localhost", own) == std::vector<std::string>{"/tmp/r.sh", "--local", "-v", "--", "fake"}));
+    // Refused, never dropped: no word, or a second command.
+    std::vector<std::string> empty;
+    CHECK(!relayWithServerCommand(&empty, " \t ", &why) && why.find("empty") != std::string::npos && empty.empty());
+    std::vector<std::string> twice{"/tmp/r.sh", "--", "x"};
+    CHECK(!relayWithServerCommand(&twice, "fake", &why) && why.find("NEXUS_WSL_RELAY") != std::string::npos &&
+          twice.size() == 3);
 }
 
 // Each word quoted as CommandLineToArgvW reads it back.
@@ -536,8 +639,51 @@ void words_plain() {
     CHECK(cut.size() == 300 + 3 && cut.substr(0, 300) == accents.substr(0, 300));
 }
 
+// WSL with no Linux distribution answers wsl.exe -e with its own message, in UTF-16, where the relay's Hello belongs;
+// read as a frame, its W is "a frame of kind 87". The window's line says what is wrong in plain words, with the fix and
+// WSL's own words, and never calls it a frame (the cold Windows run, 2026-12-02). Text from anything else before the
+// first frame is said as text; a relay that spoke the protocol and then ended is said as before.
+void ended_before_hello() {
+    const std::string wsl = utf16("Windows Subsystem for Linux has no installed distributions.\r\nYou can resolve this "
+                                  "by installing a distribution with the instructions below:\r\n\r\nUse 'wsl.exe --list "
+                                  "--online' to list available distributions\r\nand 'wsl.exe --install <Distro>' to "
+                                  "install.\r\n");
+    for (const std::string& said : {wsl, "\xFF\xFE" + wsl}) {
+        RelayClient window;
+        window.open();
+        std::string broken;
+        CHECK(!window.feed(said.data(), said.size(), &broken) && !broken.empty());
+        const std::string why = relayEnded(broken, 4294967295ul, "", said, window.helloRead());
+        if (why.find("WSL has no Linux distribution") != 0) std::fprintf(stderr, "no distribution: %s\n", why.c_str());
+        CHECK(why.find("WSL has no Linux distribution") == 0);
+        CHECK(why.find("`wsl --install -d Ubuntu`") != std::string::npos);
+        CHECK(why.find("WSL said: \"Windows Subsystem for Linux has no installed distributions.") != std::string::npos);
+        CHECK(why.find("frame") == std::string::npos && why.find("kind") == std::string::npos);
+    }
+    // Other text where the first frame belongs: said as text, not as a frame.
+    const std::string other = "hello from a profile\n";
+    RelayClient window;
+    window.open();
+    std::string broken;
+    CHECK(!window.feed(other.data(), other.size(), &broken));
+    const std::string text = relayEnded(broken, 1, "sh: 1: oops", other, false);
+    CHECK(text.find("nexus-link-relay did not start in WSL2: its output began with text") == 0);
+    CHECK(text.find("\"hello from a profile\"") != std::string::npos && text.find("sh: 1: oops") != std::string::npos);
+    CHECK(text.find("frame") == std::string::npos);
+    // A relay that sent its Hello and then something wrong, or ended without a word: as before.
+    CHECK(relayEnded("nexus-link-relay in WSL2 sent a frame of kind 9, which the relay protocol has not", 0, "",
+                     helloFrame(), true) ==
+          "nexus-link-relay in WSL2 was ended: nexus-link-relay in WSL2 sent a frame of kind 9, which the relay "
+          "protocol has not (exit 0)");
+    CHECK(relayEnded("", 127, "sh: nexus-link-relay: not found", "", false) ==
+          "nexus-link-relay in WSL2 ended (exit 127): sh: nexus-link-relay: not found; install nexus in WSL2 so that "
+          "~/.local/bin holds nexus-link-relay");
+}
+
 int main() {
     words_default();
+    ended_before_hello();
+    words_server_command();
     words_quoted();
     words_plain();
     frames_cut_anywhere();
@@ -552,6 +698,7 @@ int main() {
     life_one_relay();
     life_across();
     life_refusals();
+    life_held_until_hello();
     if (failures != 0) {
         std::fprintf(stderr, "relay_unit: %d check(s) failed\n", failures);
         return 1;

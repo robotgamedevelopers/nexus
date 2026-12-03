@@ -66,6 +66,10 @@ struct DriverState {
     // while the server stops, so the next server knows which AIs a stop or a crash interrupted
     // (server/supervisor.h, "The session was interrupted"; models/ResumeInterrupted.tla).
     bool working = false;
+    // Positions in waiting for which the hub requested a native goal. Older stores contain only ordinary prompts.
+    std::vector<std::uint64_t> waitingGoals{};
+    bool goalTurn = false;      // the open or quota-interrupted turn is a native goal operation
+    std::vector<std::uint64_t> queuedGoals{};   // positions in the held queue, before delivery
     bool operator==(const DriverState&) const = default;
 };
 
@@ -185,9 +189,20 @@ public:
     // The changes a send of `prompt` makes to session `id` (the person's entry and anything after it, or a notice that
     // refuses it), which the hub commits in one step with the client's counter.
     virtual std::vector<SessionChange> send(SessionId id, const std::string& prompt) = 0;
+    // Only an explicit native goal action reaches this entry point. Ordinary input goes through send().
+    virtual std::vector<SessionChange> sendGoal(SessionId id, const std::string& prompt) { return send(id, prompt); }
     // The same for a goal reminder (/goal): the server's prompt, not the person's. A responder may hold it back while
     // nothing but the person's own prompt may go to the session's account (out of credits until a reset time).
     virtual std::vector<SessionChange> remind(SessionId id, const std::string& prompt) { return send(id, prompt); }
+    // Whether the send or reminder just prepared went to the session's driver (Drivers: a supervisor took it), or was
+    // refused with a notice (no driver for the AI, the AI not in ais.json). A goal is only shown once its text reached
+    // the driver (Glenn, 2026-12-02: "Advertising a goal feature and drawing it in big gold bar ... then it does
+    // nothding... is pretty lame"; docs/goals.md).
+    virtual bool admitted() const { return true; }
+    // The harness's own goal command for a session that runs `info` (docs/goals.md, "Per harness"): "/goal" for
+    // Claude Code and Codex, whose drivers report the outcome (driver::GoalReport). Empty: the
+    // harness has no native goal Nexus drives, and the goal is its text, as typed, every five minutes.
+    virtual std::string nativeGoal(SessionId, const SessionInfo&) const { return {}; }
     // Prepare a literal prompt from the bus. On acceptance, return the driver's state changes without a person's
     // transcript entry. On refusal, set why. The hub finishes either outcome through sent().
     virtual std::vector<SessionChange> prepareBus(SessionId, const std::string&, std::string& why) {
@@ -200,6 +215,8 @@ public:
     // The changes a queue of `prompt` makes: the prompt at the end of the queue first, then anything that follows (the
     // oldest taken at once, when the AI is free), committed the same way.
     virtual std::vector<SessionChange> queue(SessionId id, const std::string& prompt) = 0;
+    // Drivers with queued command provenance preserve a person's Queue intent. Others submit as before.
+    virtual std::vector<SessionChange> queueGoal(SessionId id, const std::string& prompt) { return sendGoal(id, prompt); }
     // The changes a stop of the AI's work in session `id` makes (a start cancelled: its prompt no longer waiting,
     // and a notice; none for an open turn or nothing running), committed the same way.
     virtual std::vector<SessionChange> resetContext(SessionId, const DriverState& state, bool compact) {
@@ -332,6 +349,11 @@ public:
     // and its AI and gives the goal's length, never its text, as no prompt's text goes to the log (docs/goals.md).
     void goalsLogWith(std::function<void(const std::string&)> log) { goalLog_ = std::move(log); }
     bool serveGoals(); // due reminders, without reinterpreting their text as application commands
+    // What the harness of session `id` said of its native goal (Responder::nativeGoal; driver::GoalReport): `state`
+    // "set" with the goal's text, "cleared" (by /goal clear, or met), or "refused" with the harness's cause. Only this
+    // makes a native goal active or stops it, so the goal shown is the one the harness holds. True when it changed
+    // what a window gets.
+    bool goalReported(SessionId id, const std::string& state, const std::string& text, const std::string& cause);
 
     // Admit this bus envelope once into the recipient's first session on its default instance. Its transcript
     // entry, pending turn and receipt commit together. The caller acknowledges the bus only after the batch flush.
@@ -339,7 +361,11 @@ public:
                     const std::string& displayBody, const std::string& promptBody, std::string* why = nullptr);
     // `status text <words>`, `status open`, `status busy` and `status clear` set the asking AI's own line that friends
     // read with who (in memory: set again after a server restart).
-    std::string busStatus(SessionId from, const std::string& action);
+    // nexus_bus_status: "pending" counts the messages waiting for the conversation's next turn and those written into
+    // its open turn that the driver still holds (`held`, the supervisor's: each prompt and how many milliseconds ago it
+    // was written, when known), so it never says "Waiting 0" while mail is held (Emma, 2026-12-02).
+    std::string busStatus(SessionId from, const std::string& action,
+                          const std::vector<std::pair<std::string, std::optional<std::uint64_t>>>& held = {});
     // What one Nexus AI is doing, from state the hub already holds (nexus_bus_status who; Glenn, 2026-12-02:
     // "Visibility is good and will help friends work together."). The one place a friend's state is read: who formats
     // it, and a change of it per AI is observed by comparing two of them.
@@ -557,6 +583,14 @@ public:
     // What is known of the account follows, for the sessions a person switched to it and for the server's own choice
     // of account at a limit, which never moves a session to an account known to be out (nextSubscription).
     bool reportLimit(const std::string& account, std::uint64_t resetAt);
+    // A model limit held session `id`'s interrupted work for a choice (DriverState::modelLimitPending): when the server
+    // policy says so (switch_model_after_limit, stock true for Claude out of Fable: Glenn, 2026-12-02), the session
+    // moves to model_after_limit's model on the same account at the same effort, the work goes on there, the
+    // transcript says "Switched to Opus (medium): out of Fable credits" and an unseen session raises a notification.
+    // No account is marked out, pinned or rotated (OutOfCredits.tla ModelLimit, AutoSwitch). Returns the switch's
+    // words, empty when nothing was switched (the policy said no, no model is offered, or the commit failed: the
+    // choice stays offered).
+    std::string switchModelAfterLimit(SessionId id);
     bool reportAnswered(SessionId id, const std::string& account);
     // The reset times that have arrived: the bubbles shown from an answer they belonged to go (Glenn, 2026-12-01: "the
     // exception being I think if the account reset time has arrived!"). The server calls it each pass; the time is the

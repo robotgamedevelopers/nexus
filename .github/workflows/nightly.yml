@@ -1105,6 +1105,86 @@ jobs:
         if: always()
         run: bash .github/ssh-localhost.sh --stop "$RUNNER_TEMP/ssh-localhost"
 
+  # The Linux path of docs/setup.md as a newcomer's AI follows it (Glenn, 2026-12-02: "Let's get nexus building on linux
+  # and windows"): nexus is never shipped built, so the page is the product's install. A fresh ubuntu:24.04 container
+  # (rootless podman on the runner), nothing cached, the page's own step 1 and 2 commands read out of it and run as a
+  # person with sudo, then setup (no systemd in a container: --no-login-item, the page's fallback) and SERVING
+  # (.github/from-source-linux.sh says each step). The build is the page's own (Release, no NEXUS_* options), so its
+  # unit tests, which setup runs, keep their own per-test caps; this job adds no limit of its own. Nightly only, never
+  # per pull request.
+  linux-from-source:
+    if: (!inputs.only || contains(format(' {0} ', inputs.only), ' linux-from-source '))
+    runs-on: [self-hosted, nexus-nightly, Linux, X64, tlc]
+    timeout-minutes: 7200
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: docs/setup.md, Linux, on a fresh Ubuntu 24.04
+        run: bash .github/from-source-linux.sh .
+
+  # The window's build of docs/windows.md (section 2) as a newcomer's AI runs it, on a fleet Windows runner (captain's
+  # Windows side): a fresh clone of this commit into a new directory, nothing cached (Prax and its downloads fetched as
+  # the page's build fetches them), the page's own configure and build (`-A x64`, `--config Release`, NEXUS_LTO left on
+  # as for a build to keep) and its unit tests (`ctest -C Release -L unit`). The server's side of Windows is the Linux
+  # build inside WSL2, which linux-from-source follows on Ubuntu. Rust is the machine's (D:\nexus-ci, the pinned toolchain
+  # windows-build installs; the page's rustup-init, once per machine). Nightly only, never per pull request; the parked
+  # Windows jobs (docs/ci-tiers.md) stay parked.
+  windows-from-source:
+    if: (!inputs.only || contains(format(' {0} ', inputs.only), ' windows-from-source '))
+    runs-on: [self-hosted, nexus-pr, Windows, X64]
+    timeout-minutes: 7200
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: The machine's Rust, and a new directory
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = 'D:\nexus-ci'
+          $toolchain = '1.98.1-x86_64-pc-windows-msvc'
+          $rustup = "$root\cargo\bin\rustup.exe"
+          if (-not (Test-Path $rustup)) { throw "no rustup at $rustup on $env:COMPUTERNAME: the windows-build action installs it (run ci.yml's windows job once)" }
+          $env:RUSTUP_HOME = "$root\rustup"
+          $env:CARGO_HOME = "$root\cargo"
+          & $rustup run $toolchain cargo --version
+          if ($LASTEXITCODE -ne 0) { throw "Rust $toolchain is not installed under $root (the windows-build action installs it)" }
+          "$root\cargo\bin" >> $env:GITHUB_PATH
+          "RUSTUP_HOME=$root\rustup" >> $env:GITHUB_ENV
+          "CARGO_HOME=$root\cargo" >> $env:GITHUB_ENV
+          "RUSTUP_TOOLCHAIN=$toolchain" >> $env:GITHUB_ENV
+          # A short path, as the page asks (Windows' path-length limit), new each run.
+          $runner = $env:RUNNER_NAME -replace '[^A-Za-z0-9_.-]', '_'
+          $src = "$root\$runner\from-source"
+          if (Test-Path $src) { Remove-Item -Recurse -Force $src }
+          New-Item -ItemType Directory -Force -Path (Split-Path $src) | Out-Null
+          "SRC=$src" >> $env:GITHUB_ENV
+      - name: Clone (the page's git clone, of this commit)
+        run: |
+          git clone --quiet $env:GITHUB_WORKSPACE $env:SRC
+          if ($LASTEXITCODE -ne 0) { throw "git clone exited $LASTEXITCODE" }
+          git -C $env:SRC rev-parse --short HEAD
+      - name: docs/windows.md, 2. Build the window
+        working-directory: ${{ env.SRC }}
+        run: |
+          # The page's configure, and NEXUS_TLC_UNCAPPED=ON as every nightly configure has (no test TIMEOUT).
+          cmake -S . -B build -A x64 -DNEXUS_TLC_UNCAPPED=ON
+          if ($LASTEXITCODE -ne 0) { throw "cmake configure exited $LASTEXITCODE" }
+          cmake --build build --config Release --parallel
+          if ($LASTEXITCODE -ne 0) { throw "cmake --build exited $LASTEXITCODE" }
+          if (-not (Test-Path build\Release\nexus.exe)) { throw "no build\Release\nexus.exe" }
+      - name: docs/windows.md, the unit tests
+        working-directory: ${{ env.SRC }}
+        run: |
+          & "$env:GITHUB_WORKSPACE\.github\ctest.ps1" --test-dir build -C Release -L unit --output-on-failure
+          if ($LASTEXITCODE -ne 0) { throw "ctest exited $LASTEXITCODE" }
+      - name: Remove the directory
+        if: always()
+        run: if (Test-Path $env:SRC) { Remove-Item -Recurse -Force $env:SRC }
+
   # The agents soak (tests/link/agents_soak.cpp, label soak): the real nexus-server, five AIs on the soak driver and a
   # headless window, driven through 45 minutes of prompts, queues, empty Enters, Command-Escapes, late sub-agents,
   # crashes, out of credits, server restarts and reconnects, checking the state cursor and the transcript against
@@ -1675,7 +1755,7 @@ jobs:
   # The Python tests that need a vendor's own CLI on a real Mac (.github/python-vendor-tests.txt: codex, which the fleet
   # Mac has). Those that need agy, grok or Muse run nowhere: no CI machine carries them
   # (.github/python-no-runner-tests.txt). The Mac tests that need no CLI run on every pull request (ci.yml python-macos),
-  # and server-policy runs every other Python test. No test here needs a key
+  # and server-policy and server-policy-rpc run every other Python test. No test here needs a key
   # or a sign-in. .github/python-tests.py fails on any skip, so a CLI missing from the runner fails this job by name.
   python-native:
     if: (!inputs.only || contains(format(' {0} ', inputs.only), ' python-native '))

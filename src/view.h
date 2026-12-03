@@ -24,6 +24,7 @@
 #include "pr/font_set.h"
 #include "pr/image.h"
 #include "pr/texture.h"
+#include "pr/texture_cache.h"
 #include "pr/text_edit.h"
 #include "pr/text_font.h"
 #include "pr/kit.h"
@@ -115,6 +116,7 @@ struct Board {
     virtual void hidden() = 0;                  // the sprint tab does not show this round
     virtual void setScrollStyle(const UiScroll&) {}
     virtual void setBackgroundUpdates(bool) {}
+    virtual void setRetrySeconds(double) {}     // how long after a failed load it tries again (ui_style)
     virtual void setTextScale(float k) = 0;     // the page's zoom, at the text scale k
     // The sprint tab was chosen, by its Command key or a click on its tab, whether or not it showed already: a page
     // that has left the board goes back to it.
@@ -215,11 +217,11 @@ struct HideAnchor {
     float into = 0;
 };
 
-// The account menu that drops from the active AI's tab, and the /account, /login and /logout dialogs (account_menu.h,
+// The account menu that drops from the active AI's tab, and the /account, /select and /logout dialogs (account_menu.h,
 // docs/accounts.md "Switching accounts"). The menu's gesture is fed the pointer by routeAccountMenu before the tab strip
 // sees it; the menu draws below the tab's highlight and changes nothing about the tab.
 struct AccountMenuView {
-    enum class Dialog : std::uint8_t { None, Account, Login, Select, SelectLogin, Logout };
+    enum class Dialog : std::uint8_t { None, Account, Select, Logout };
     AccountMenuGesture gesture;
     std::size_t tab = ~std::size_t(0);          // the Tab::id the menu drops from, while it is open
     std::vector<AccountMenuRow> rows;           // the rows it opened with
@@ -231,7 +233,7 @@ struct AccountMenuView {
     std::vector<PrLayoutNode> rowTexts;         // each row's text
     Dialog dialog = Dialog::None;               // the dialog that shows
     std::size_t loginHighlighted = 0;           // keyboard selection in the centered sign-in card
-    bool slotPicker() const { return dialog == Dialog::Login || dialog == Dialog::Select || dialog == Dialog::SelectLogin; }
+    bool slotPicker() const { return dialog == Dialog::Select; }
     bool dialogShown = false;                   // a dialog showed last round
     std::size_t dialogTab = ~std::size_t(0);    // the Tab::id it was opened on
     std::vector<AccountMenuRow> dialogRows;     // its rows
@@ -243,6 +245,65 @@ struct AccountMenuView {
 inline constexpr const char* kPopupKinds[] = {"disconnected", "refusal", "account_selector", "sign_in",
     "account_dialog", "account_modal", "secret", "server", "lock", "dashboard_failed", "connecting",
     "terminal_problem", "no_tabs", "help"};
+
+// The pictures the window draws from an image's bytes: a pasted image's stamp, a sent image in the person's bubble,
+// an image an AI's reply names. Each is loaded off the frame thread, once for its bytes: the texture source opened and,
+// where the window has a texture cache, realized there too (decoded and put on the device), since a cache with no task
+// pool, as the app's has none, realizes an image inside the ask that first draws it. The frame only reads the image's
+// header for its size (checkImage) and draws the picture once it is loaded, a box of its size until then; a frame
+// never decodes, scales or uploads an image (Glenn, 2026-12-02: "please these must both be in the background, and don't
+// load the same image twice pls!").
+//
+// Once: the bytes a paste loaded are the bytes its send uploads and the bytes its bubble draws (one shared buffer from
+// the attachment to View::sentPictures), and a load is keyed by that buffer, so the stamp, the sending bubble (by its
+// marker) and the sent bubble (by its path in incoming/) share one picture: one open, one decode, one texture. The
+// load holds the bytes, so no other image's bytes take the key while it lives; it ends with the last holder.
+class PictureLoads {
+public:
+    struct Picture {
+        std::shared_ptr<const std::string> bytes;
+        bool done = false;                          // the load ended: `source`, or `error` why not
+        const PrTextureSource* source = nullptr;
+        std::string error;
+        std::uint64_t id = 0;
+        Picture() = default;
+        Picture(const Picture&) = delete;
+        Picture& operator=(const Picture&) = delete;
+        ~Picture() { prTextureSourceRelease(source); }
+    };
+    using Handle = std::shared_ptr<Picture>;
+
+    // Runs a load off the frame thread. Unset: a thread of its own. A test sets one that keeps the jobs.
+    std::function<void(std::function<void()>)> runner;
+    // Any thread: a load ended, so a frame soon (the app's wake).
+    std::function<void()> wake;
+
+    // The picture of `bytes`, its load started the first time they are wanted; `textures` is the cache the window draws
+    // from (null: none, as in a test), which the load realizes the picture in.
+    Handle want(const std::shared_ptr<const std::string>& bytes, PrTextureCache* textures);
+    // The loads that ended taken in, on the frame thread. Never waits.
+    void poll();
+    // The picture of `bytes` if one is held already (a paste's, while its stamp shows), or null; starts nothing.
+    Handle held(const std::shared_ptr<const std::string>& bytes) const;
+    // Waits for the loads running (the window's end: the cache they realize in is about to go).
+    void finish();
+    std::uint64_t started() const { return started_; }     // loads started: one per picture
+    PictureLoads();
+    ~PictureLoads();
+
+private:
+    struct Done {
+        std::uint64_t id = 0;
+        const PrTextureSource* source = nullptr;
+        std::string error;
+    };
+    struct Inbox;
+    std::shared_ptr<Inbox> inbox_;
+    std::map<const std::string*, std::weak_ptr<Picture>> held_;
+    std::map<std::uint64_t, std::weak_ptr<Picture>> loading_;
+    std::uint64_t started_ = 0;
+};
+
 
 // The help sheet (help_sheet.h) while it is open: a popup card in the window's middle over a layer darkening the whole
 // window, the strip included (help.dim), fully modal.
@@ -264,14 +325,14 @@ struct HelpOverlay {
     HelpMeasure measured;
     PrVec2 plannedExtent{};
     float plannedK = 0;
+    bool plannedBanner = false;               // whether the banner had loaded when the plan was made
     std::uint64_t sheetGeneration = 0, plannedGeneration = ~std::uint64_t(0);
     std::map<std::pair<int, int>, std::unique_ptr<PrTextFont, decltype(&prTextFontRelease)>> fonts;   // by size, weight
     const PrFontSet* fontSet = nullptr;     // the set the fonts were made from
-    // The banner (docs/nexus-banner.png, carried in the program: helpBannerSource), opened once. It is drawn from the
-    // window's first frame, too small to see, while the sheet is closed, so that its texture is on the device before
-    // the sheet first opens and the sheet never shows without it (Builder::helpBannerWarm).
-    std::unique_ptr<const PrTextureSource, void (*)(const PrTextureSource*)> banner{nullptr, prTextureSourceRelease};
-    bool bannerTried = false;
+    // The banner (docs/nexus-banner.png, carried in the program: helpBannerSource), loaded once, off the frame thread
+    // (PictureLoads), from the window's first frame. Once loaded it is drawn, too small to see, while the sheet is
+    // closed, so that its texture stays on the device and the sheet never shows without it (Builder::helpBannerWarm).
+    std::shared_ptr<PictureLoads::Picture> banner;
     PrLayoutNode bannerNode = kPrLayoutNodeNone;   // the banner as the last round drew it, in the sheet or warming
 };
 
@@ -291,9 +352,12 @@ struct View {
     // The active AI's menu rows (its signed-in accounts and the sign-in row); none while it has no accounts, the link is
     // down, or a switch is on its way.
     std::function<std::optional<std::vector<AccountMenuRow>>()> accountMenuRows;
-    std::function<std::vector<AccountMenuRow>(bool onlySignedOut)> accountLoginRows;
+    // The /select card's rows: every account linked to the active AI, signed in or not, the current one marked.
+    std::function<std::vector<AccountMenuRow>()> accountLoginRows;
     std::function<void(const std::string&)> switchAccount;          // the active AI's session goes to this account
+    // Signs in to the account and leaves the session where it is (the sign-in card's own sign-in, FrameHost::startLogin).
     std::function<void(const std::string&)> loginAccount;
+    // /select: the session goes to the account, signed in to first when it is signed out (FrameHost::startLogin).
     std::function<void(const std::string&)> selectAccount;
     // /logout: the active AI's current account, its email, and where the AI goes after (empty: the sign-in prompt).
     std::function<bool(std::string&, std::string&, std::string&)> logoutTarget;
@@ -332,8 +396,10 @@ struct View {
     std::uint64_t imageFrame = 0;               // the host counts its frames for images.trim
     // The session an AI tab shows, for its images; unset or 0: none yet, and the place says so.
     std::function<std::uint64_t(const Tab&)> sessionOf;
-    // Each shown image's picture, made when first drawn and let go with its slot (dropImage).
-    struct Picture { const PrTextureSource* source = nullptr; std::string error; };
+    // Every picture's load (PictureLoads), shared by the stamps, the sent bubbles and the replies' images.
+    PictureLoads pictureLoads;
+    // Each shown image's picture, wanted when first drawn and let go with its slot (dropImage).
+    using Picture = PictureLoads::Handle;
     std::map<ImageRef, Picture> pictures;
     // The images this window sent as attachments, kept from the send (FrameHost::finishUpload) and drawn in the
     // person's message, under its line that names the image's path in incoming/: by tab id and that path. The window's
@@ -385,8 +451,17 @@ struct View {
     std::vector<PrLayoutNode> promptQuoteBars;  // the bars drawn beside the prompt's quotes this round, in draft order
     // Each tool line's links by the line's shown text, emptied past 512 lines, so a line is parsed once, not per round.
     std::unordered_map<std::string, std::vector<ChatLink>> toolLinks;
+    // A sent bubble's balanced width (balancedSentMaxWidth) by its text, face and room, emptied past 512, so a bubble is
+    // measured once, not per round: a round that draws it again only looks it up.
+    std::unordered_map<std::string, float> balancedWidths;
+    // An AI paragraph's orphan break (view.cpp orphanBreak) by its text, faces and width, emptied past 512: the shaping
+    // runs once per paragraph and width, never per round.
+    std::unordered_map<std::string, std::size_t> orphanBreaks;
+    // Text layouts made to typeset bubbles (balance, orphans) since the view began; a round served from the caches adds
+    // none (window_functional_sent_balance, window_functional_reply_orphans).
+    std::size_t typesetLayouts = 0;
     std::unique_ptr<PrTextFont, decltype(&prTextFontRelease)> inlineFont{nullptr, prTextFontRelease};
-    // Faces a run's look needs that no kit role has (the prompt's bold, bold italic for emphasis in bold text), each
+    // Faces a run's look needs that no kit role has (a bold prompt, bold italic for emphasis in bold text), each
     // made once for its family and style (madeFace).
     struct MadeFace {
         const PrFontFamily* family;
@@ -403,6 +478,8 @@ struct View {
     ChatSelection selection;
     bool promptPointerDown = false;
     std::optional<uint32_t> marginAnchor;
+    // Writes the text to the clipboard, true when it did. It plays nothing: the view sounds the copy once, on the
+    // press (copyFrom), whichever path copied.
     std::function<bool(const std::string&)> copy;
     std::function<void(const std::string&)> openLink;
     // With a server: whether entries older than the window holds are still being fetched for an AI's tab (Tab::id).
@@ -456,10 +533,10 @@ struct View {
     // The share of the policy's prompt width the prompt box and the transcript's column take, applied at the next
     // frame's start: 1 on a desktop, style::kRegularWidthColumn on an iPad (main_ios.cpp).
     float columnScale = 1;
-    // The AI's replies take the column's whole width rather than the policy's reply_width, applied at the next frame's
-    // start: false on a desktop and an iPad, true on a compact width (an iPhone, main_ios.cpp), where the policy's share
-    // wraps a reply at about half the screen.
-    bool fullWidthReplies = false;
+    // The AI's replies and the person's messages take the column's whole width rather than the policy's reply_width and
+    // person_bubble_max_percent (two thirds each), applied at the next frame's start: false on a desktop, true on an
+    // iPad and an iPhone (main_ios.cpp, ui_flags.mobile_full_width_replies), where two thirds wraps text short.
+    bool fullWidthMessages = false;
     // The dialogs typed into (the server, a secret) stand at the window's top rather than its centre: true on iOS and
     // iPadOS (main_ios.cpp), where the on-screen keyboard covers the window's lower part and a modal is placed over
     // the whole window.
@@ -487,13 +564,27 @@ struct View {
     std::vector<std::pair<PrAppKey, PrAppModifierFlags>> forwardedChords;
     std::function<const std::string*(std::size_t id)> growing;
     // With a server: the state cursor of an AI's tab (by Tab::id), under its last text (cursor.h). Unset: none.
+    // It shows a send at once (FrameHost::cursorShown): a send pressed shows the AI at work until the server's state
+    // holds it; nothing pressed shows idle ahead of the server (models/PressedLook.tla).
     std::function<CursorState(std::size_t id)> cursor;
+    // The server's state cursor alone, as `cursor` is before any press shows (sync::cursorOf): what the keys read
+    // (whether the AI works, for the prompt's keys: AGENTS.md "Prompts and sending", unchanged by what a press shows).
+    // Unset: `cursor`.
+    std::function<CursorState(std::size_t id)> serverCursor;
     // With a server: whether the AI of a tab (by Tab::id) is out of credits, on which account and when they reset
     // (CreditsShown); nullopt when it is not. The tab shows one "Out of credits" bubble while it is (credits_bubble.h).
     // Unset: never.
     std::function<std::optional<CreditsShown>(std::size_t id)> outOfCredits;
+    // The goal a tab (by Tab::id) shows: the server's, or one the person just set with `/goal <text>`, from the press
+    // until the server takes it or refuses it (FrameHost::pressedGoals_; Glenn, 2026-12-02: "everything driven by the
+    // user from input, must have immediate change").
     std::function<std::string(std::size_t id)> goal;
     std::function<void()> cancelGoal;
+    // With a server: whether a send of `text` from the tab at this position would be refused here, before it reaches
+    // the link (FrameHost::sendRefused: no session yet, an upload in flight, a sign-in the Enter opens instead, a
+    // prompt over the limit, nothing to send). Asked before the send blip, so a send refused here makes no sound (the
+    // refusal is local and instant: it is decided first). Unset: never refused.
+    std::function<bool(std::size_t tab, const std::string& text)> sendRefused;
     std::function<unsigned(std::size_t)> activeAgents;
     // The notices whose technical detail shows (by Tab::id and transcript index): a click on a notice's
     // ui_text.show_details opens it, and on hide_details closes it. The window's own, visual only, like a scroll place.
@@ -543,6 +634,22 @@ struct View {
     // With a server (main.cpp --server): Enter and Command-Enter on an AI's tab call this with the tab's position
     // and whether it queues, in place of the model's send and queue; the server's state comes back into the model.
     std::function<void(std::size_t tab, bool queue)> submit;
+    // The goal `/goal <text>` sets (server/conversation.star _command): the text after the command, trimmed; empty for
+    // any other line, `/goal` alone (its status) and `/goal clear` (or the unlisted `off`) among them. Such a line is a
+    // prompt the person sends (the server sends its text to the AI): it blips and shows its bubble on the press.
+    static std::string goalSetText(std::string_view line) {
+        const auto space = [](char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\v' || c == '\f'; };
+        const auto trim = [&](std::string_view s) {
+            while (!s.empty() && space(s.front())) s.remove_prefix(1);
+            while (!s.empty() && space(s.back())) s.remove_suffix(1);
+            return s;
+        };
+        line = trim(line);
+        if (!line.starts_with("/goal") || (line.size() > 5 && !space(line[5]))) return {};
+        const auto text = trim(line.substr(5));
+        if (text == "clear" || text == "off") return {};
+        return std::string(text);
+    }
     std::function<void(std::size_t tabId)> clearOpen;
     std::function<bool()> signOut; // true when the selected account accepted the explicit composer command
     std::function<LimitOffer()> limitOffer;
@@ -588,6 +695,13 @@ struct View {
     // "Disconnected" card (disconnectedCard, its node in the last round; none, kPrLayoutNodeNone).
     bool disconnected = false;
     PrLayoutNode disconnectedCard = kPrLayoutNodeNone;
+    // The last modal outline drawn (Builder::modalOutline): its width in pixels, its colour, and the caret's light level
+    // it was drawn at. Read by the tests.
+    struct ModalOutline {
+        float width = 0;
+        PrColor ink{};
+        uint8_t level = 0;
+    } modalOutlineDrawn;
     // Every popup drawn in the last round, by its kind and its card's node: each one is in the window's middle (view.cpp
     // popupLayer, and Prax's centred dialogs).
     struct Popup {
@@ -617,6 +731,10 @@ struct View {
     std::uint64_t secretShown = 0;              // the request the dialog showed last round (0: none)
     std::size_t vaultSelection = 0;
     PrLayoutNode secretField = kPrLayoutNodeNone;   // its field, as the last round built it
+    // Every text field the last round built (the prompt, the find bar's, a dialog's, a native tab's text area), so that a
+    // key for the focused one is read as mac mode has it (FrameHost::editKeyTaken). A field that edits a value has no
+    // PrTextEditView, so prUiTextEditView cannot tell it from any other focused node.
+    std::vector<PrLayoutNode> textFields;
     // Each AI's transcript scroll from the top in px, by Tab::id, kept while another shows; kAtEnd while it showed
     // its newest entry, where it follows what arrives.
     static constexpr float kAtEnd = -1;
@@ -669,7 +787,7 @@ inline bool disconnectedHolds(const View& view) {
 }
 // The banner's texture source, opened from the bytes the program carries the first time it is asked for: null if it
 // did not open.
-const PrTextureSource* helpBannerSource(View& view);
+const PrTextureSource* helpBannerSource(View& view, PrTextureCache* textures);
 
 
 // Opens the help sheet from the client policy's help event (view.application), at its top: false, with view.problem
@@ -728,7 +846,7 @@ bool routePromptPointer(View& view, PrUi* ui, const PrAppEvent& event);
 // active AI's tab opens the menu; a sideways drag past the threshold becomes the tab's move, given to the tree as a press
 // at the origin and the movement; a lift on a row chooses it.
 bool routeAccountMenu(View& view, PrUi* ui, const PrAppEvent& event);
-// Opens a dialog on the active AI's tab: Account (/account), Login (/login) or Logout (/logout). False, with
+// Opens a dialog on the active AI's tab: Account (/account), Select (/select) or Logout (/logout). False, with
 // view.problem saying why, when there is nothing to show.
 bool openAccountDialog(View& view, AccountMenuView::Dialog dialog);
 void buildWindow(View& view, PrKit* kit, PrLayoutNode parent);

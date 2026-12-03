@@ -15,6 +15,8 @@ struct MessagePlan {
     std::optional<std::string> effort;
     std::string service;
     std::vector<std::string> notices;
+    bool interrupt = false; // the full send: the release, then the take-queue, one press (client "interrupt" op)
+    bool nudge = false;     // the window's nudge as feedback: its sound and the scanner's flash (client "nudge" op)
 };
 struct UsageRow {
     std::string harness, account;

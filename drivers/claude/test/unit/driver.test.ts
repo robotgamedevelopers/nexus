@@ -21,6 +21,8 @@ import {
     assistant,
     blockStop,
     init,
+    messageStop,
+    moreText,
     kSubscription,
     openText,
     rateLimit,
@@ -641,6 +643,31 @@ void test('a reported Fable cap is a model choice; a transient throttle stays an
     }
 });
 
+void test('"switch to another model" is a model limit, whatever window the rejection names (Glenn, 2026-12-02)', async () => {
+    // The text Claude gave when Fable's credits ran out on an account with credits on its other models.
+    const said = 'You\'re out of usage credits. Switch to another model to continue.';
+    for (const window of [undefined, 'seven_day_fable', 'seven_day_opus', 'overage'] as const) {
+        const { host, driver } = await started();
+        driver.feed(line({ kind: 'send', turn: 1, prompt: 'continue' }));
+        await settle();
+        host.harness.emit(init(S), assistant(S, 'm1', [{ type: 'text', text: said }], 'rate_limit'),
+            ...(window ? [rateLimit(S, { status: 'rejected', rateLimitType: window })] : []),
+            result(S, { isError: true, result: said, cost: 0 }));
+        await settle();
+        const e = errorOf(host.take());
+        assert.equal(e.code, 'model-limit', `window ${window ?? 'none'}`);
+        assert.equal(e.resets_at, undefined);
+    }
+    // Out of usage credits with no word of another model stays the account's limit.
+    const { host, driver } = await started();
+    driver.feed(line({ kind: 'send', turn: 1, prompt: 'continue' }));
+    await settle();
+    host.harness.emit(init(S), assistant(S, 'm1', [{ type: 'text', text: 'You\'re out of usage credits.' }], 'rate_limit'),
+        result(S, { isError: true, result: 'You\'re out of usage credits.', cost: 0 }));
+    await settle();
+    assert.equal(errorOf(host.take()).code, 'usage-limit');
+});
+
 void test('the rejected subscription window scopes a failed turn, even when it follows the assistant error', async () => {
     for (const [window, code] of [['five_hour', 'usage-limit'], ['seven_day_fable', 'model-limit'],
         ['seven_day_opus', 'harness']] as const) {
@@ -751,6 +778,28 @@ void test('whole characters: a pair split across deltas is written together', as
     const texts = host.take().flatMap((m) => (m.kind === 'text' ? [m.delta] : []));
     assert.deepEqual(texts, ['hi ', face + '!']);
     assert.ok(texts.every((t) => t.isWellFormed()));
+});
+
+void test('a content_block_stop mid-word does not split the reply into two text blocks', async () => {
+    // Claude closes a content block in the middle of a word and continues it in the next one
+    // ("sc" | "oring"). That stop is not a paragraph: one text block is stored, so the window
+    // has no second entry to draw a gap between.
+    const { host, driver } = await started();
+    driver.feed(line({ kind: 'send', turn: 1, prompt: 'a' }));
+    await settle();
+    host.harness.emit(
+        ...openText(S, 'm1', 'her count needs the sc'),
+        blockStop(S),
+        ...moreText(S, 'oring receipts'),
+        messageStop(S),
+        result(S),
+    );
+    await settle();
+    assert.deepEqual(host.take().flatMap((m) => (m.kind === 'text' || m.kind === 'text-end' ? [m] : [])), [
+        { kind: 'text', turn: 1, delta: 'her count needs the sc' },
+        { kind: 'text', turn: 1, delta: 'oring receipts' },
+        { kind: 'text-end', turn: 1 },
+    ]);
 });
 
 void test('a subagent\'s stream is dropped; Claude\'s messages after a turn\'s result never reach that turn but wake the AI', async () => {
@@ -1133,7 +1182,7 @@ function mail(start: HarnessStart): NativeSend {
     return send;
 }
 
-void test('nexus_bus_send from a turn the harness began itself, with no Nexus turn open, sends as the last turn', async () => {
+void test('nexus_bus_send from a turn the harness began itself, with no nexus turn open, sends as the last turn', async () => {
     const {host, driver} = await started();
     driver.feed(line({kind: 'server', features: ['native-bus']}));
     driver.feed(line({kind: 'send', turn: 1, prompt: 'start a background agent'}));
@@ -1179,7 +1228,7 @@ void test('nexus_bus_send is refused before any turn, without native-bus, while 
         assert.match(r.error, why);
         assert.ok(!host.take().some(m => m.kind === 'bus-send'));
     };
-    const live = /live Nexus session/;
+    const live = /live nexus session/;
 
     // Before the server has sent a turn: nothing to send as.
     const first = await started();
@@ -1497,7 +1546,7 @@ void test('a reply to a nova-bus id goes back over the nova-bus, or natively wit
         assert.ok(schema['to']?.safeParse(to).success, to);
     for (const to of ['a/b', 'nexus/', 'nexus/a/b', '/rowan', 'rowan/', 'a'.repeat(129), '-rowan', ''])
         assert.ok(!schema['to']?.safeParse(to).success, to);
-    assert.match(nativeBusTool(send).description, /an AI outside Nexus in your message bus roster/u);
+    assert.match(nativeBusTool(send).description, /an AI outside nexus in your message bus roster/u);
 
     const over = await nativeBusTool(send, legacy, () => true).handler(reply, {});
     assert.deepEqual(legacyCalls, [reply]);

@@ -81,7 +81,7 @@ bool contains(std::string_view text, std::string_view lowerWord) {
     return false;
 }
 
-constexpr std::string_view kLauncherPrefix = "Nexus driver policy: ";
+constexpr std::string_view kLauncherPrefix = "nexus driver policy: ";
 
 } // namespace
 
@@ -122,8 +122,9 @@ std::string causeInWords(std::string_view cause) {
 }
 
 std::string harnessName(std::string_view harness) {
-    static constexpr std::array<std::pair<std::string_view, std::string_view>, 5> kNames{{
-        {"claude", "Claude"}, {"codex", "Codex"}, {"antigravity", "Antigravity"}, {"grok", "Grok"}, {"muse", "Muse"}}};
+    static constexpr std::array<std::pair<std::string_view, std::string_view>, 6> kNames{{
+        {"claude", "Claude"}, {"codex", "Codex"}, {"antigravity", "Antigravity"}, {"grok", "Grok"}, {"muse", "Muse"},
+        {"mock", "Mock"}}};
     for (const auto& [key, name] : kNames) {
         if (harness == key) return std::string(name);
     }

@@ -1,5 +1,7 @@
 #include "relay/relay_port.h"
 
+#include "launch_paths.h"
+
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -36,13 +38,6 @@ std::string lastError(const char* what) {
     return std::string(what) + ": " + message + " (error " + std::to_string(code) + ")";
 }
 
-// wsl.exe from System32, not whatever the PATH finds first.
-std::string systemWsl() {
-    char dir[MAX_PATH];
-    const UINT n = GetSystemDirectoryA(dir, MAX_PATH);
-    if (n == 0 || n >= MAX_PATH) return "wsl.exe";
-    return std::string(dir, n) + "\\wsl.exe";
-}
 
 constexpr DWORD kStopWaitMs = 3000;
 // Of what the relay's process writes before its Hello, kept to show.
@@ -69,6 +64,11 @@ struct RelayPort::Process {
     }
 
     bool start(const std::string& wsl, const std::vector<std::string>& words, std::string* why) {
+        // wsl.exe by its full path only (launch_paths.h): a missing one is said, never looked for on PATH.
+        if (const std::string missing = missingProgram(wsl, isFileHere); !missing.empty()) {
+            *why = missing;
+            return false;
+        }
         SECURITY_ATTRIBUTES inherit{sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
         HANDLE childIn = nullptr, childOut = nullptr, childErr = nullptr;
         if (!CreatePipe(&childIn, &input, &inherit, 0) || !CreatePipe(&output, &childOut, &inherit, 0) ||
@@ -107,7 +107,7 @@ struct RelayPort::Process {
 };
 
 RelayPort::RelayPort(Options options) : options_(std::move(options)) {
-    if (options_.wsl == "wsl.exe") options_.wsl = systemWsl();
+    if (options_.wsl.empty()) options_.wsl = systemWsl();
     thread_ = std::thread([this] { run(); });
 }
 
@@ -237,6 +237,8 @@ void RelayPort::run() {
                     TerminateProcess(process.info.hProcess, 1);
                     break;
                 }
+                // The relay's Hello read lets the actions that waited for it go: the writer asks again.
+                changed_.notify_all();
                 wake();
             }
             // The relay has ended only once its process has: RelayLife hears of it after, never before.
@@ -254,15 +256,7 @@ void RelayPort::run() {
             std::lock_guard<std::mutex> lock(mutex_);
             // Every reason there is, none hiding another: the protocol's refusal, the exit code, the last line of its
             // standard error, and what it wrote before its Hello.
-            why = broken.empty() ? "nexus-link-relay in WSL2 ended" : "nexus-link-relay in WSL2 was ended: " + broken;
-            why += " (exit " + std::to_string(code) + ")";
-            if (!lastLine.empty()) why += ": " + lastLine;
-            if (!helloRead) {
-                const std::string text = plainText(beforeHello);
-                if (!text.empty()) why += "; before its hello its output was \"" + text + "\"";
-            }
-            if (code == 127)
-                why += "; install nexus in WSL2 so that ~/.local/bin holds nexus-link-relay";
+            why = relayEnded(broken, code, lastLine, beforeHello, helloRead);
         }
         {
             std::lock_guard<std::mutex> lock(mutex_);

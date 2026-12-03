@@ -312,14 +312,14 @@ bool readTranscriptStyle(const PrJson* d, Index obj, TranscriptStyle& style, std
     for (auto i = prJsonFirst(d, obj); i != kPrJsonMissing; i = prJsonAfter(d, obj, i)) {
         const auto key = stringAt(d, i);
         if (key != "fill" && key != "ink" && key != "person_ink" && key != "bus_ink" && key != "message_inks" && key != "notice_ink" && key != "status_ink" && key != "switch_email_ink" &&
-                key != "idle_animations" && key != "battery_animation_idle_seconds" && key != "goal_outline_width" && key != "goal_gap" && key != "goal_max_height_percent" && key != "goal_min_height" && key != "goal_padding" && key != "goal_max_width_fraction" && key != "goal_max_height_fraction" && key != "goal_ink" && key != "goal_fill" && key != "caption_padding_x" && key != "caption_padding_y" && key != "tool_gap" && key != "tool_chevron" && key != "tool_chevron_size" && key != "tool_chevron_gap" && key != "tool_chevron_ink" && key != "work_lines" && key != "goal_label" && key != "radius" && key != "show_notices" && key != "hidden_notice_fragments" && key != "hide_mode" && key != "show_tools" && key != "reply_width" && key != "markdown" && key != "conversation_panel" && key != "tool_previews" && key != "tool_prompts" && key != "tool_inks" && key != "list_gap_em" && key != "list_item_gap_lines" &&
-                key != "panel_fill" && key != "link_ink" && key != "pending_text_pulse" && key != "pending_text_seconds" && key != "pending_dash_seconds" && key != "pending_outline_width" && key != "sent_outline_width" && key != "sent_outline_ink" && key != "read_path_ink" && key != "command_ink" && key != "code_ink" && key != "code_fill" &&
+                key != "idle_animations" && key != "battery_animation_idle_seconds" && key != "goal_outline_width" && key != "goal_gap" && key != "goal_max_height_percent" && key != "goal_min_height" && key != "goal_padding" && key != "goal_max_width_fraction" && key != "goal_max_height_fraction" && key != "goal_ink" && key != "goal_fill" && key != "caption_padding_x" && key != "caption_padding_y" && key != "tool_gap" && key != "tool_chevron" && key != "tool_chevron_size" && key != "tool_chevron_gap" && key != "tool_chevron_ink" && key != "work_lines" && key != "goal_label" && key != "radius" && key != "show_notices" && key != "hidden_notice_fragments" && key != "hidden_tool_prefixes" && key != "hide_mode" && key != "show_tools" && key != "reply_width" && key != "reply_measure" && key != "markdown" && key != "conversation_panel" && key != "tool_previews" && key != "tool_prompts" && key != "tool_inks" && key != "list_gap_em" && key != "list_item_gap_lines" &&
+                key != "panel_fill" && key != "link_ink" && key != "pending_text_pulse" && key != "pending_text_seconds" && key != "pending_dash_seconds" && key != "pending_outline_width" && key != "modal_outline_width" && key != "modal_pulse_slowdown" && key != "sent_outline_width" && key != "sent_outline_ink" && key != "read_path_ink" && key != "command_ink" && key != "code_ink" && key != "code_fill" &&
                 key != "code_background" && key != "code_padding" && key != "code_radius" && key != "code_size_offset" &&
                 key != "glyph_peak" && key != "glyph_seconds" && key != "glyph_stagger" &&
                 key != "person_bold" && key != "person_flash_peak" && key != "person_flash_seconds" &&
                 key != "scanner_curve" && key != "scanner_motion" && key != "scanner_pause" && key != "scanner_ease" && key != "scanner_fade" &&
                 key != "scanner_gap" && key != "highlight_seconds" && key != "flash_seconds" &&
-                key != "scanner_ink" && key != "scanner_seconds" && key != "scanner_peak" && key != "scanner_pulse_floor" && key != "scanner_nudge_peak" && key != "scanner_nudge_seconds" && key != "scanner_count_hold" && key != "highlight_energy") {
+                key != "scanner_ink" && key != "scanner_seconds" && key != "scanner_peak" && key != "scanner_pulse_floor" && key != "scanner_nudge_peak" && key != "scanner_nudge_seconds" && key != "scanner_nudge_dark_seconds" && key != "scanner_count_hold" && key != "highlight_energy") {
             why = "unknown transcript_style field: " + std::string(key);
             return false;
         }
@@ -348,6 +348,22 @@ bool readTranscriptStyle(const PrJson* d, Index obj, TranscriptStyle& style, std
             const auto text = stringAt(d, prJsonElement(d, hidden, i));
             if (text.empty() || text.size() > 256) return invalid();
             style.hiddenNoticeFragments.emplace_back(text);
+        }
+    }
+    const auto prefixes = prJsonMember(d, obj, {"hidden_tool_prefixes", 20});
+    if (prefixes != kPrJsonMissing) {
+        const auto invalid = [&] {
+            why = "hidden_tool_prefixes must be an array of at most 32 nonempty strings, each at most 256 bytes";
+            return false;
+        };
+        if (prJsonKind(d, prefixes) != PrJsonKind_Array || prJsonCount(d, prefixes) > 32) return invalid();
+        style.hiddenToolPrefixes.clear();
+        for (unsigned i = 0; i < prJsonCount(d, prefixes); ++i) {
+            const auto item = prJsonElement(d, prefixes, i);
+            if (prJsonKind(d, item) != PrJsonKind_String) return invalid();
+            const auto text = stringAt(d, item);
+            if (text.empty() || text.size() > 256) return invalid();
+            style.hiddenToolPrefixes.emplace_back(text);
         }
     }
     // hide_mode: {"kinds": ["tool", "bus", "notice"], "notice_fragments": [...]} (docs/policy.md "Hide mode"). The AI's
@@ -473,6 +489,7 @@ bool readTranscriptStyle(const PrJson* d, Index obj, TranscriptStyle& style, std
         readPoints(d, obj, {"scanner_peak", 12}, style.scannerPeak, 1, 8) &&
         readPoints(d, obj, {"scanner_nudge_peak", 18}, style.scannerNudgePeak, 0, 1) &&
         readPoints(d, obj, {"scanner_nudge_seconds", 21}, style.scannerNudgeSeconds, 0.05, 2) &&
+        readPoints(d, obj, {"scanner_nudge_dark_seconds", 26}, style.scannerNudgeDarkSeconds, 0, 2) &&
         readPoints(d, obj, {"scanner_count_hold", 18}, style.scannerCountHold, 0, 3) &&
         readColor(d, obj, {"person_ink", 10}, style.personInk) &&
         readColor(d, obj, {"bus_ink", 7}, style.busInk) &&
@@ -494,11 +511,13 @@ bool readTranscriptStyle(const PrJson* d, Index obj, TranscriptStyle& style, std
         readPoints(d, obj, {"pending_text_seconds", 20}, style.pendingTextSeconds, 0.2f, 30) &&
         readPoints(d, obj, {"pending_dash_seconds", 20}, style.pendingDashSeconds, 0, 60) &&
         readPoints(d, obj, {"pending_outline_width", 21}, style.pendingOutlineWidth, 0, 8) &&
+        readPoints(d, obj, {"modal_outline_width", 19}, style.modalOutlineWidth, 0, 8) &&
+        readPoints(d, obj, {"modal_pulse_slowdown", 20}, style.modalPulseSlowdown, 1, 20) &&
         readPoints(d, obj, {"radius", 6}, style.radius, 0, 64) &&
         readFlag(d, obj, {"show_notices", 12}, style.showNotices) && readFlag(d, obj, {"show_tools", 10}, style.showTools) &&
         readPoints(d, obj, {"list_item_gap_lines", 19}, style.listItemGapLines, 0, 4) &&
         readPoints(d, obj, {"list_gap_em", 11}, style.listGap, 0, 4) &&
-        readPoints(d, obj, {"reply_width", 11}, style.replyWidth, 1, 100) && readFlag(d, obj, {"markdown", 8}, style.markdown) && readFlag(d, obj, {"conversation_panel", 18}, style.conversationPanel);
+        readPoints(d, obj, {"reply_width", 11}, style.replyWidth, 1, 100) && readPoints(d, obj, {"reply_measure", 13}, style.replyMeasure, 1, 400) && readFlag(d, obj, {"markdown", 8}, style.markdown) && readFlag(d, obj, {"conversation_panel", 18}, style.conversationPanel);
     if (prJsonMember(d, obj, {"person_ink", 10}) == kPrJsonMissing)
         style.personInk = style.ink;
     if (!valid)
@@ -644,6 +663,9 @@ bool readSurface(const PrJson* doc, AccountSurface& surface) {
 #define NEXUS_UI_FLAGS(key, value) #key,
 #include "nexus_ui_defaults.inc"
 #undef NEXUS_UI_FLAGS
+            // Retired, and ignored where an older config or a person's layer still has it: the overlay always hides
+            // when the person switches to another app (Glenn, 2026-12-02: "i would settle for just hide").
+            "hide_on_blur",
         };
         for (auto i = prJsonFirst(doc, flags); i != kPrJsonMissing; i = prJsonAfter(doc, flags, i))
             if (!allowed.contains(stringAt(doc, i))) return false;
@@ -701,12 +723,12 @@ bool readSurface(const PrJson* doc, AccountSurface& surface) {
 #undef NEXUS_UI_TEXT
 #undef NEXUS_UI_KEYS
     if (surface.scroll.coast_decay_per_ms >= 1) return false;
+    if (surface.ui.dashboard_retry_seconds < 1 || surface.ui.credits_outline_width > 16) return false;
     const auto& metricsValue = surface.ui;
     if (metricsValue.body_size < 1 || metricsValue.line_pitch < 1 || metricsValue.tool_pitch < 1 ||
         metricsValue.zoom_step < 0.01 || metricsValue.zoom_step > 1 || metricsValue.zoom_min < 0.1 ||
         metricsValue.zoom_min > 1 || metricsValue.zoom_max < 1 || metricsValue.zoom_max > 8 ||
         metricsValue.bubble_max_percent < 1 || metricsValue.bubble_max_percent > 100 ||
-        metricsValue.desktop_person_viewport_percent < 1 || metricsValue.desktop_person_viewport_percent > 100 ||
         metricsValue.person_bubble_max_percent < 1 || metricsValue.person_bubble_max_percent > 100 ||
         metricsValue.action_width < 1 || metricsValue.action_width > 100 ||
         metricsValue.selection_opacity > 1 || metricsValue.transcript_selection_opacity > 1 ||
@@ -719,6 +741,30 @@ bool readSurface(const PrJson* doc, AccountSurface& surface) {
         metricsValue.caret_floor > 1 || metricsValue.selection_pulse_amplitude > 1 ||
         metricsValue.default_zoom_desktop < metricsValue.zoom_min || metricsValue.default_zoom_desktop > metricsValue.zoom_max ||
         metricsValue.default_zoom_mobile < metricsValue.zoom_min || metricsValue.default_zoom_mobile > metricsValue.zoom_max) return false;
+    // The clock's names (config.json clock), for the dates the window words itself ("Resets at", credits_bubble.h).
+    if (const auto clock = prJsonMember(doc, 0, {"clock", 5}); clock != kPrJsonMissing) {
+        if (prJsonKind(doc, clock) != PrJsonKind_Object) return false;
+        const auto names = [&](PrStringView key, auto& into) {
+            const auto list = prJsonMember(doc, clock, key);
+            if (list == kPrJsonMissing) return true;
+            if (prJsonKind(doc, list) != PrJsonKind_Array || prJsonCount(doc, list) != into.size()) return false;
+            for (unsigned i = 0; i < into.size(); ++i) {
+                const auto item = prJsonElement(doc, list, i);
+                if (prJsonKind(doc, item) != PrJsonKind_String || stringAt(doc, item).size() > 64) return false;
+                into[i] = stringAt(doc, item);
+            }
+            return true;
+        };
+        const auto word = [&](PrStringView key, std::string& into) {
+            const auto item = prJsonMember(doc, clock, key);
+            if (item == kPrJsonMissing) return true;
+            if (prJsonKind(doc, item) != PrJsonKind_String || stringAt(doc, item).size() > 64) return false;
+            into = stringAt(doc, item);
+            return true;
+        };
+        if (!names({"weekdays", 8}, surface.clockNames.weekdays) || !names({"months", 6}, surface.clockNames.months) ||
+                !word({"am", 2}, surface.clockNames.am) || !word({"pm", 2}, surface.clockNames.pm)) return false;
+    }
     const auto clockText = prJsonMember(doc, 0, {"clock_text", 10});
     if (clockText != kPrJsonMissing) {
         if (prJsonKind(doc, clockText) != PrJsonKind_String || stringAt(doc, clockText).size() > 256) return false;
@@ -751,7 +797,8 @@ bool readSurface(const PrJson* doc, AccountSurface& surface) {
             !readFlag(doc, box, {"bold", 4}, prompt.bold))) return false;
     if (!readFlag(doc, 0, {"prompt_command", 14}, surface.promptCommand) ||
             !readFlag(doc, 0, {"show_tabs", 9}, surface.showTabs) ||
-            !readFlag(doc, 0, {"reorder_tabs", 12}, surface.reorderTabs)) return false;
+            !readFlag(doc, 0, {"reorder_tabs", 12}, surface.reorderTabs) ||
+            !readFlag(doc, 0, {"draft_commands_only", 19}, surface.draftCommandsOnly)) return false;
     const auto titles = prJsonMember(doc, 0, {"tab_titles", 10});
     if (titles != kPrJsonMissing) {
         if (prJsonKind(doc, titles) != PrJsonKind_Array || prJsonCount(doc, titles) > 1024) return false;
@@ -976,6 +1023,44 @@ struct StockClient {
     std::unique_ptr<policy::Host> host;
 };
 
+// Whether a draft is one a draft_commands_only answer reads only as "not empty": its first character is neither "/"
+// nor whitespace as Starlark's split() sees it (Unicode White_Space), so its first word is no command and it starts
+// with none. Control characters and malformed UTF-8 count as read, to be safe.
+bool plainDraft(std::string_view draft) {
+    if (draft.empty()) return false;
+    const auto c = static_cast<unsigned char>(draft[0]);
+    if (c < 0x80) return c > 0x20 && c < 0x7f && c != '/';
+    uint32_t code = 0;
+    std::size_t length = 0;
+    if ((c & 0xe0) == 0xc0) code = c & 0x1f, length = 2;
+    else if ((c & 0xf0) == 0xe0) code = c & 0x0f, length = 3;
+    else if ((c & 0xf8) == 0xf0) code = c & 0x07, length = 4;
+    else return false;
+    if (draft.size() < length) return false;
+    for (std::size_t i = 1; i < length; ++i) {
+        const auto next = static_cast<unsigned char>(draft[i]);
+        if ((next & 0xc0) != 0x80) return false;
+        code = (code << 6) | (next & 0x3f);
+    }
+    if (code < 0xa0) return false;   // C1 controls, U+0085 among them
+    return code != 0xa0 && code != 0x1680 && !(code >= 0x2000 && code <= 0x200a) && code != 0x2028 && code != 0x2029 &&
+        code != 0x202f && code != 0x205f && code != 0x3000;
+}
+
+// ui with the draft put in as its last member: the draft itself, or (keyed) only that it is a plain draft.
+std::string withDraft(const std::string& ui, const std::string* draft, bool keyed) {
+    if (!draft || ui.empty() || ui.back() != '}') return ui;
+    std::string out(ui, 0, ui.size() - 1);
+    if (out.find_last_not_of(" \t\r\n") != out.find_last_of('{')) out += ',';
+    if (keyed) return out + "\"draft_class\":\"plain\"}";
+    std::unique_ptr<PrJsonWriter, decltype(&prJsonWriterDestroy)> json(prJsonWriterCreate(), prJsonWriterDestroy);
+    prJsonWriterString(json.get(), {draft->data(), draft->size()});
+    const auto text = prJsonWriterText(json.get());
+    out += "\"draft\":";
+    out.append(text.data, text.size);
+    return out + '}';
+}
+
 // Never destroyed: a policy host closed during the process's exit panics in Rust's cleanup and aborts the process.
 StockClient& stockState() {
     static StockClient* stock = new StockClient;
@@ -1009,7 +1094,8 @@ policy::Host* stockClient() {
 }
 
 void WindowApplication::update(policy::Host& host, const char* tab, const std::string& type, bool promptOpen,
-    bool hasStatus, std::size_t activeTab, std::size_t tabCount, const std::string& group, SignInAccount account, bool pickerOpen, LimitOffer offer, const std::string& ui) {
+    bool hasStatus, std::size_t activeTab, std::size_t tabCount, const std::string& group, SignInAccount account, bool pickerOpen, LimitOffer offer, const std::string& ui,
+    const char* platform, const std::string* draft) {
     std::string escapedGroup;
     for (const char c : group) {
         if (c == '\\' || c == '"') escapedGroup += '\\';
@@ -1018,14 +1104,31 @@ void WindowApplication::update(policy::Host& host, const char* tab, const std::s
     auto context = std::string("{\"tab\":\"") + tab + "\",\"type\":\"" + type + "\",\"prompt_open\":" + (promptOpen ? "true" : "false") +
         ",\"has_status\":" + (hasStatus ? "true" : "false") + ",\"active_tab\":" + std::to_string(activeTab) +
         ",\"account_picker_open\":" + (pickerOpen ? "true" : "false") +
-        ",\"needs_sign_in\":" + (account.name.empty() ? "false" : "true") + ",\"tab_count\":" + std::to_string(tabCount) + ",\"group\":\"" + escapedGroup + "\"}";
+        ",\"needs_sign_in\":" + (account.name.empty() ? "false" : "true") + ",\"tab_count\":" + std::to_string(tabCount) + ",\"group\":\"" + escapedGroup + "\"" +
+        // The keyboard the limit card's buttons name their keys for (window.star _help_config, style.h), and whose
+        // editing keys mac mode maps (window.star _ui_keys).
+        ",\"platform\":\"" + (platform ? platform : style::kKeyboardPlatform) + "\"}";
     context.pop_back();
-    context += ",\"ui\":" + ui + "}";
+    // What the cache compares: the context with a plain draft only as its class when the answer in use said it reads
+    // no more of it (draft_commands_only). A keystroke into a plain draft then changes nothing here, and the rules are
+    // not asked again: typing never waits on Starlark. Enter and its chords are decided by app.prompt_key on the
+    // press (view.cpp promptKey), not here.
+    const std::string base = context;
+    const auto keyFor = [&](bool commandsOnly) {
+        return base + ",\"ui\":" + withDraft(ui, draft, commandsOnly && draft && plainDraft(*draft)) + "}";
+    };
+    auto key = keyFor(draftCommandsOnly_);
     prepareStockClient();   // the fallback below, made off the frame from the first update on
-    const bool sameContext = context == lastContext_ && account == signInAccount && offer == limitOffer;
+    const bool sameContext = key == lastContext_ && account == signInAccount && offer == limitOffer;
     const auto generation = host.refresh();
     if (sameContext && generation == generation_) return;
-    lastContext_ = context;
+    // The key the next update compares against, once the answer asked for here says whether it reads the draft.
+    const auto keyFrom = [&](bool commandsOnly) {
+        draftCommandsOnly_ = commandsOnly;
+        lastContext_ = keyFor(commandsOnly);
+    };
+    lastContext_ = std::move(key);
+    context = base + ",\"ui\":" + withDraft(ui, draft, false) + "}";
     generation_ = generation;
     signInAccount = std::move(account);
     limitOffer = std::move(offer);
@@ -1120,6 +1223,7 @@ void WindowApplication::update(policy::Host& host, const char* tab, const std::s
         overlayOpacity = opacity;
         messageCard = card;
         transcriptStyle = transcript;
+        keyFrom(surface.draftCommandsOnly);
     } else {
         std::fprintf(stderr, "nexus: window application: %s. Check client/window.star and apply again.\n", why.c_str());
         if (sameContext)
@@ -1167,6 +1271,7 @@ void WindowApplication::update(policy::Host& host, const char* tab, const std::s
         overlayOpacity = opacity;
         messageCard = card;
         transcriptStyle = transcript;
+        keyFrom(false);
     }
 }
 

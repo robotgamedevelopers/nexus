@@ -190,6 +190,7 @@ struct ServerEncoder {
     void operator()(const Send& m) {
         w.str("kind", "send").turn(m.turn).str("prompt", m.prompt);
         if (m.wake) w.boolean("wake", true);
+        if (m.goalCommand) w.boolean("goalCommand", true);
     }
     void operator()(const Stop& m) { w.str("kind", "stop").turn(m.turn); }
     void operator()(const Settings& m) {
@@ -239,6 +240,7 @@ struct ServerEncoder {
     }
     void operator()(const Steer& m) {
         w.str("kind", "steer").turn(m.turn).num("id", double(m.id)).str("text", m.text);
+        if (m.goalCommand) w.boolean("goalCommand", true);
     }
     void operator()(const FollowUp& m) {
         w.str("kind", "follow-up").turn(m.turn).num("id", double(m.id)).str("text", m.text);
@@ -319,6 +321,11 @@ struct DriverEncoder {
     void operator()(const Settled& m) { w.str("kind", "settled").turn(m.turn).boolean("aborted", m.aborted); }
     void operator()(const Wake& m) { w.str("kind", "wake").str("prompt", m.prompt); }
     void operator()(const Busy& m) { w.str("kind", "busy").boolean("busy", m.busy); }
+    void operator()(const GoalReport& m) {
+        w.str("kind", "goal").str("state", m.state);
+        if (!m.text.empty()) w.str("text", m.text);
+        if (!m.cause.empty()) w.str("cause", m.cause);
+    }
     void operator()(const Unknown&) { refuseUnknown(w); }
 
     void count(std::string_view key, const std::optional<std::uint64_t>& v) {
@@ -640,6 +647,8 @@ Decoded<ServerMessage> decodeServerMessage(std::string_view line) {
         m.turn = f.turn();
         m.prompt = f.str("prompt", true);
         m.wake = f.boolean("wake", false);
+        m.goalCommand = f.boolean("goalCommand", false);
+        if (m.wake && m.goalCommand) f.fail("a wake cannot be a native goal command");
         return result<ServerMessage>(std::move(m), f);
     }
     if (p.kind == "stop")
@@ -680,7 +689,7 @@ Decoded<ServerMessage> decodeServerMessage(std::string_view line) {
         const std::uint64_t id = f.integer("id", true, 1, kMaxInteger).value_or(0);
         std::string text = f.str("text", true);
         if (p.kind == "steer") {
-            return result<ServerMessage>(Steer{turn, id, std::move(text)}, f);
+            return result<ServerMessage>(Steer{turn, id, std::move(text), f.boolean("goalCommand", false)}, f);
         }
         return result<ServerMessage>(FollowUp{turn, id, std::move(text)}, f);
     }
@@ -829,6 +838,14 @@ Decoded<DriverMessage> decodeDriverMessage(std::string_view line) {
         return result<DriverMessage>(Wake{f.str("prompt", true, true)}, f);
     if (kind == "busy")
         return result<DriverMessage>(Busy{f.boolean("busy", true)}, f);
+    if (kind == "goal") {
+        GoalReport m{f.str("state", true), f.str("text", false), f.str("cause", false)};
+        if (f.error().empty() && m.state != "set" && m.state != "cleared" && m.state != "refused")
+            f.fail("has \"state\" \"" + m.state + "\"; it is one of set, cleared, refused");
+        else if (f.error().empty() && m.state == "set" && m.text.empty())
+            f.fail("is a goal \"set\" with no \"text\"");
+        return result<DriverMessage>(std::move(m), f);
+    }
     return result<DriverMessage>(Unknown{kind}, f);
 }
 

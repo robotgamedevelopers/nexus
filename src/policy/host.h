@@ -35,10 +35,13 @@ public:
 
     // Returns a JSON value, or an empty string and an actionable error on failure.
     std::string decide(const std::string& bundlePath, const char* event, const std::string& context, std::string& why);
+    // How many decisions this host has been asked for: the seam a test counts Starlark evaluations through.
+    uint64_t decisions() const { return decisions_; }
 
 private:
     NexusPolicyHost* host_;
     std::string initError_;
+    uint64_t decisions_ = 0;
 };
 
 // A plan is validated in full before the caller executes its first command.
@@ -73,6 +76,12 @@ bool takeQueue(Host& host, const std::string& path, bool turnOpen, std::size_t q
 int textZoom(Host& host, const std::string& path, int current, int delta, int low, int high);
 // Returns an empty string when the bundle disables the fallback or returns an invalid model.
 std::string modelAfterLimit(Host& host, const std::string& path, const std::string& aiName,
+    const std::string& account, const std::string& model);
+// Whether a model limit switches the session to modelAfterLimit's model by itself, the interrupted work going on there
+// at once (decide("switch_model_after_limit"), same context; stock: config.json fable_fallback_auto, true: Glenn,
+// 2026-12-02, "If you are out of fable on Claude, please automatically switch to opus."). False: the person's choice
+// is offered, as before. A policy that fails or answers anything but a bool reads false.
+bool switchModelAfterLimit(Host& host, const std::string& path, const std::string& aiName,
     const std::string& account, const std::string& model);
 std::string accountCommand(Host& host, const std::string& path, const std::string& current,
     const std::vector<std::string>& linked, const std::string& command, std::string& why);

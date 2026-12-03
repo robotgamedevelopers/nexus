@@ -3,7 +3,7 @@ import {z} from 'zod';
 import {callHelper, type SessionToolContext} from './tool-helper.js';
 
 export function cairnTool(getContext: () => SessionToolContext | undefined) {
-    return tool('nexus_cairn', 'Keep and search private notes for this Nexus session. Append with a stable entry ID, read its exact text with receipt, list recent IDs with index, or search by keywords.', {
+    return tool('nexus_cairn', 'Keep and search private notes for this nexus session. Append with a stable entry ID, read its exact text with receipt, list recent IDs with index, or search by keywords.', {
         action: z.enum(['append', 'receipt', 'index', 'search', 'open', 'stats', 'check', 'verify', 'document-search', 'self-talk', 'version']),
         files: z.record(z.string(), z.string()).optional().describe('Relative Markdown filenames mapped to document text for inspection'),
         links: z.enum(['gate','info']).optional(),

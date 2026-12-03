@@ -1,4 +1,4 @@
-"""GitHub and ssh for an AI as Nexus tools: run by the driver, outside the AI's sandbox, on the person's own logins.
+"""GitHub and ssh for an AI as nexus tools: run by the driver, outside the AI's sandbox, on the person's own logins.
 
 nexus_github runs `gh` with the person's GitHub login (pull requests, issues, checks, the API); nexus_ssh runs a command
 on a fleet machine, or copies a file between the AI's home and one, with the person's ssh setup. The AI never reads the
@@ -62,6 +62,7 @@ TOOLS = [
          "remote": {"type": "string", "description": "For copy_to and copy_from: the path on the machine"}}}},
 ]
 NAMES = {tool["name"] for tool in TOOLS}
+SCHEMAS = {tool["name"]: tool["inputSchema"] for tool in TOOLS}
 
 # gh's commands an AI may run, each with the subcommands it may run (named right after the command). Left out: auth,
 # config, secret, variable, ssh-key, gpg-key, codespace, extension, alias, gist and the rest, which print, change or hold
@@ -353,7 +354,7 @@ def home_root(home):
 def places(home, tmp=()):
     """Where an AI's copy may read or write, each as the kernel names it: its work directory (the home, first) and its
     temporary directories (`tmp`: its TMPDIR and /tmp, the process wall's tmp), each that exists. Glenn, 2026-11-30:
-    Nexus AIs are confined to their work directory and tmp."""
+    nexus AIs are confined to their work directory and tmp."""
     roots = [home_root(home)]
     for folder in tmp:
         try:
@@ -566,7 +567,7 @@ def ssh_argv(arguments, home, cwd, *, machines=(), local=this_machine, tmp=()):
         return ["/usr/bin/ssh", *options, "--", host, job_command(verb, job, seconds, command)], None
     remote = arguments.get("remote")
     if not isinstance(remote, str) or not remote or remote.startswith("-") or "\n" in remote:
-        raise ValueError("Give the path on the machine.")
+        raise ValueError("Give remote, the path on the machine (and path, the file in your work directory or tmp).")
     if action == "copy_to":
         return ["/usr/bin/scp", "-q", *options, "--", str(copy_out_of_home(home, arguments.get("path"), cwd, tmp)),
                 f"{host}:{remote}"], None
@@ -742,6 +743,12 @@ async def call(name, arguments, *, ai, home, registry=None, tmp=(), runner=run, 
     fleet's machine list is read through (registry_tool); `tmp` the AI's temporary directories, which a copy may read
     from or land in besides its home. `job` names a new run's job (tests give a fixed one)."""
     arguments = arguments if isinstance(arguments, dict) else {}
+    unknown = sorted(set(arguments) - set(SCHEMAS[name]["properties"]))
+    if unknown:
+        # A field the tool does not take is named with the ones it does, not left to a failure further on (Emma,
+        # 2026-12-02: localPath and remotePath for path and remote got a bare refusal).
+        log(ai, name, "-", "-", "refused")
+        return refused(f"{name} takes {', '.join(SCHEMAS[name]['properties'])}; not {', '.join(unknown)}.")
     if name == SSH and arguments.get("action") == "run":
         arguments = {**arguments, "job": job()}
     with tempfile.TemporaryDirectory(prefix="nexus-broker-") as cwd:

@@ -43,7 +43,7 @@ std::string oldLayoutRefusal(const std::string& top, const std::string& dir,
         return {};
     }
     return "the old layout from before " + dir + " is still here (" + found + "), and this release no longer moves "
-        "it, so nothing was started or changed. Either start Nexus 0.2.17 or older once, which moves it into " + dir +
+        "it, so nothing was started or changed. Either start nexus 0.2.17 or older once, which moves it into " + dir +
         " (and finishes a cut move), or stop every nexus-server, move store, drivers, config and server.log from " +
         top + " into " + dir + " yourself and delete a server.sock left in " + top + "; then start again";
 }
@@ -70,8 +70,12 @@ std::string aiMemoryDir(const std::string& home, const accounts::Registry* regis
     return (h == "/" ? std::string() : h) + "/" + kAIsUnderHome + "/" + name + "/memory";
 }
 
+bool takesMemoryDir(const std::string& harness) {
+    return harness == "claude" || harness == "codex" || harness == "grok" || harness == "antigravity" || harness == "muse";
+}
+
 void addMemoryDir(std::vector<std::string>* command, const std::string& harness, const std::string& dir) {
-    if (command->empty() || harness != kMemoryHarness || dir.empty()) {
+    if (command->empty() || !takesMemoryDir(harness) || dir.empty()) {
         return;
     }
     for (std::size_t i = 1; i + 1 < command->size(); ++i) {

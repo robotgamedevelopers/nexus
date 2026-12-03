@@ -1150,15 +1150,18 @@ void every_command_answered_out_of_credits_and_signed_out() {
             // A /model that takes prints nothing (Glenn, 2026-11-30: "I don't want the model change stuff printing"):
             // its answer is the setting itself.
             const bool setting = command == "/model m1" || command == "/model m1 high";
+            // Stopping a goal prints nothing either (Glenn, 2026-12-02: "superfluous noise"): the goal bar going away is the answer.
+            const bool goalStop = command == "/goal clear" || command == "/goal off";
             const bool answered = command == "/clear" ? s->info.contextEpoch == epoch + 1 && s->transcript.empty() :
+                goalStop ? s->info.goal.empty() && s->transcript.size() == before :
                 setting ? s->info.model == "m1" && s->transcript.size() == before :
                 s->transcript.size() > before && s->transcript.back()->kind == EntryKind::Notice &&
                 s->transcript.back()->answer;
             // The answer reaches the window marked, as the hub's state carries it.
             const auto* view = hub.state().find(1);
-            const bool carried = command == "/clear" || setting || (view && !view->entries.empty() && view->entries.back()->answer);
+            const bool carried = command == "/clear" || setting || goalStop || (view && !view->entries.empty() && view->entries.back()->answer);
             if (prompted || !answered || !carried) {
-                std::fprintf(stderr, "%s, %s: %s was not answered by Nexus (prompted %d, answered %d, carried %d, sent %zu)\n",
+                std::fprintf(stderr, "%s, %s: %s was not answered by nexus (prompted %d, answered %d, carried %d, sent %zu)\n",
                     named, kind == ActionKind::Send ? "sent" : "queued", command.c_str(), prompted, answered, carried, responder.sentTo.size() - sentTo);
                 ++failures;
             }
@@ -1455,9 +1458,12 @@ void hub_model_limit_choice() {
         Actions actions(1);
         actions.add(select);
         select = Actions::parse(actions.init_diff()).at(0);
-        for (const auto kind : {ActionKind::SetAccount, ActionKind::SetModel}) {
+        // An account change, or the same model again, waits for the choice (a /model to another model is the
+        // person's choice: hub_model_switch_ends_the_hold).
+        for (const auto& [kind, text] : {std::pair{ActionKind::SetAccount, "other"}, std::pair{ActionKind::SetModel,
+                                                                                          "fable"}}) {
             std::string why;
-            CHECK(!hub.apply(act(kind, 1, "other"), &why));
+            CHECK(!hub.apply(act(kind, 1, text), &why));
             CHECK(why.find("pending model-limit choice") != std::string::npos);
         }
         auto stale = select;
@@ -1495,6 +1501,86 @@ void hub_model_limit_choice() {
         CHECK(!restarted.apply(select));
         CHECK(store.find(1)->transcript.size() == 1);
     }
+}
+
+// The server's switch at a Fable limit (Glenn, 2026-12-02: "If you are out of fable on Claude, please automatically
+// switch to opus." and "(and put up a notification)"; Hub::switchModelAfterLimit, OutOfCredits.tla AutoSwitch): the
+// session goes to Opus on the same account at the same effort, the interrupted work goes on there (the hold ends, the
+// continuation stays), the transcript says so, an unseen session raises a notification, and nothing of the account
+// changes: no account marked out, no move. A session with no hold, or not on Claude, is left as it is.
+void hub_model_limit_auto_switch() {
+    MemoryStore store;
+    DriverState paused;
+    paused.nextTurn = 4;
+    paused.modelLimitPending = true;
+    paused.continuationPrompt = "continue my work";
+    paused.exhaustedAccounts = {"one"};
+    CHECK(store.commit(1, {infoChange({"ada", "claude", "one", "fable", "medium"}),
+        SessionChange{nullptr, {}, paused}}, {}, 0, nullptr));
+    RecordingResponder r;
+    Hub hub(store, Limits{}, &r);
+    accounts::Registry registry;
+    registry.accounts = {{"one", "claude"}, {"two", "claude"}};
+    registry.ais = {{"ada", {"one", "two"}, "one"}};
+    hub.useAccounts(registry, nullptr);
+    hub.reportSignedIn("one", true);
+    hub.reportSignedIn("two", true);
+    const std::string words = hub.switchModelAfterLimit(1);
+    CHECK(words == "Switched to Opus (medium): out of Fable credits");
+    const auto* result = store.find(1);
+    CHECK(result->info.model == "opus" && result->info.effort == "medium" && result->info.account == "one");
+    CHECK(!result->driver.modelLimitPending && result->driver.continuationPrompt == "continue my work");
+    CHECK(result->driver.exhaustedAccounts.empty());
+    CHECK(!result->transcript.empty() && result->transcript.back()->kind == EntryKind::Notice &&
+          result->transcript.back()->text == words);
+    CHECK(r.configuredTo.size() == 1 && r.configuredTo[0].second.model == "opus");
+    // The notification: no window views the session, so it is marked, with the switch's words.
+    const AttentionMark mark = hub.attention().mark(1);
+    CHECK(mark.level == AttentionLevel::NeedsYou && mark.text == "Ada switched to Opus: out of Fable credits");
+    // Nothing of the account: not known out, no "Out of credits".
+    CHECK(hub.creditChecks().known("one").verdict != CreditVerdict::Out);
+    CHECK(!hub.state().find(1)->credits.out);
+    // Done once: no hold now, so nothing more.
+    CHECK(hub.switchModelAfterLimit(1).empty() && r.configuredTo.size() == 1);
+    // A session on another harness is left to its choice.
+    MemoryStore other;
+    CHECK(other.commit(1, {infoChange({"bo", "codex", "c", "gpt", ""}), SessionChange{nullptr, {}, paused}}, {}, 0,
+        nullptr));
+    Hub codex(other);
+    CHECK(codex.switchModelAfterLimit(1).empty() && other.find(1)->driver.modelLimitPending);
+}
+
+// The person's /model while a model limit holds the work (Glenn, 2026-12-02; Hub::set, OutOfCredits.tla SwitchModel):
+// to another model, the hold ends at once, the work goes on on the new model, and the switch is said; /effort alone,
+// or the same model again, leaves the hold. A /model with no hold still prints nothing (Glenn, 2026-11-30: "I don't
+// want the model change stuff printing").
+void hub_model_switch_ends_the_hold() {
+    MemoryStore store;
+    DriverState paused;
+    paused.nextTurn = 4;
+    paused.modelLimitPending = true;
+    paused.continuationPrompt = "continue my work";
+    paused.exhaustedAccounts = {"one"};
+    CHECK(store.commit(1, {infoChange({"ada", "claude", "one", "fable", "medium"}),
+        SessionChange{nullptr, {}, paused}}, {}, 0, nullptr));
+    RecordingResponder r;
+    Hub hub(store, Limits{}, &r);
+    std::string why;
+    CHECK(hub.apply(act(ActionKind::SetEffort, 1, "high"), &why));
+    CHECK(store.find(1)->driver.modelLimitPending && store.find(1)->info.effort == "high");
+    CHECK(!hub.apply(act(ActionKind::SetModel, 1, "fable"), &why));
+    CHECK(store.find(1)->driver.modelLimitPending);
+    const std::size_t before = store.find(1)->transcript.size();
+    auto pick = act(ActionKind::SetModel, 1, "opus");
+    CHECK(hub.apply(pick, &why));
+    const auto* result = store.find(1);
+    CHECK(result->info.model == "opus" && !result->driver.modelLimitPending);
+    CHECK(result->driver.continuationPrompt == "continue my work" && result->driver.exhaustedAccounts.empty());
+    CHECK(result->transcript.size() == before + 1 && result->transcript.back()->text.starts_with("Switched to Opus"));
+    CHECK(!r.configuredTo.empty() && r.configuredTo.back().second.model == "opus");
+    // No hold: a /model prints nothing.
+    CHECK(hub.apply(act(ActionKind::SetModel, 1, "sonnet"), &why));
+    CHECK(store.find(1)->info.model == "sonnet" && store.find(1)->transcript.size() == before + 1);
 }
 
 void hub_stop_reaches_the_responder_once() {
@@ -2457,10 +2543,10 @@ void mirror_signed_out_console() {
     model.set_draft(0, "new draft");
     model.restore_held(0, "pending prompt");
     model.append(1, Entry{EntryKind::AI, "other console"});
-    rows.push_back(entry(EntryKind::AI, "Signed out of work in Nexus."));
+    rows.push_back(entry(EntryKind::AI, "Signed out of work in nexus."));
     update();
     CHECK(model.tab(0).transcript.size() == 2);
-    rows.push_back(entry(EntryKind::Notice, "Signed out of work in Nexus."));
+    rows.push_back(entry(EntryKind::Notice, "Signed out of work in nexus."));
     rows.push_back(entry(EntryKind::Notice, "work needs signing in: show nexus's window (its hotkey) to sign in in the browser"));
     update();
     update();
@@ -2635,16 +2721,27 @@ void out_of_credits_reaches_the_window() {
     local.tm_wday = 2;
     local.tm_hour = 4;
     local.tm_min = 5;
-    CHECK(resetsAtLine(local) == "Resets at Tue 1 Dec, 4:05 AM");
+    // The words are the shipped profile's (ui_text credits_resets_at) and the names the clock's (config.json clock).
+    const nexus::UiText words;
+    const nexus::UiClockNames names;
+    const auto line = [&](const std::tm& at) { return resetsAtLine(at, words.credits_resets_at, names); };
+    CHECK(line(local) == "Resets at Tue 1 Dec, 4:05 AM");
     local.tm_hour = 16;
     local.tm_min = 30;
-    CHECK(resetsAtLine(local) == "Resets at Tue 1 Dec, 4:30 PM");
+    CHECK(line(local) == "Resets at Tue 1 Dec, 4:30 PM");
     local.tm_hour = 0;
-    CHECK(resetsAtLine(local) == "Resets at Tue 1 Dec, 12:30 AM");
+    CHECK(line(local) == "Resets at Tue 1 Dec, 12:30 AM");
     local.tm_hour = 12;
-    CHECK(resetsAtLine(local) == "Resets at Tue 1 Dec, 12:30 PM");
-    CHECK(resetsAtLine(std::uint64_t(0)).empty());
-    CHECK(resetsAtLine(std::uint64_t(1796090400)).rfind("Resets at ", 0) == 0);
+    CHECK(line(local) == "Resets at Tue 1 Dec, 12:30 PM");
+    CHECK(resetsAtLine(std::uint64_t(0), words.credits_resets_at, names).empty());
+    CHECK(resetsAtLine(std::uint64_t(1796090400), words.credits_resets_at, names).rfind("Resets at ", 0) == 0);
+    // A profile's own pattern and names reach the line: no day or month name of nexus's own is left in it.
+    nexus::UiClockNames french;
+    french.weekdays[2] = "mar.";
+    french.months[11] = "déc.";
+    french.pm = "";
+    CHECK(resetsAtLine(local, "Réinitialisé le {weekday} {day} {month} {year} à {hour24}:{minute}{ampm}", french) ==
+          "Réinitialisé le mar. 1 déc. 2026 à 12:30");
 }
 
 void sessions_tail_carries_open_apart() {
@@ -2700,7 +2797,15 @@ void mirror_marks_entries_not_received() {
     CHECK(tr[0].kind == EntryKind::Notice && tr[0].text == notShownNotice(7));
     CHECK(tr[1].text == "7" && tr[3].text == "9");
     CHECK(notShownNotice(1) == "1 earlier entry not shown");
+    // The person holds a bubble while the window has the tail only (a reconnect after a restart): the whole history
+    // arriving redraws the transcript and never eats the held bubble (Glenn, 2026-12-02: "sometimems the bubble gets
+    // eaten"). Planted: mirror.cpp clearing with clear_transcript, and this fails.
+    m.set_draft(1, "line one");
+    CHECK(m.hold_draft(1));
+    m.set_draft(1, "line two");
+    CHECK(m.hold_draft(1));
     CHECK(mirror.apply(m, stateOf("bo", t, {})));
+    CHECK(m.tab(1).held == "line one\nline two");
     CHECK(!mirror.missingHistory(m.tab(1).id) && tr.size() == 10);
     for (unsigned i = 0; i < 10; ++i) CHECK(tr[i].text == std::to_string(i));
 }
@@ -2934,13 +3039,6 @@ void take_prompt_rules() {
     CHECK(text == " hi " && m.tab(1).draft.empty() && m.tab(1).transcript.empty());
     CHECK(!takePrompt(m, 9, 100, &text, &why));
     CHECK(blankText("") && blankText(" \r\n\t\v\f") && !blankText(" a"));
-}
-
-void ensure_each_ai() {
-    Model m(ais2(), {"sprint"});
-    m.add_terminal();
-    CHECK((aisToEnsure(m) == std::vector<std::string>{"ada", "bo"}));
-    CHECK(aisToEnsure(Model({}, {"sprint"})).empty());
 }
 
 // ---- the AIs: the server's list over the wire, and the window's tabs from it ----
@@ -3315,7 +3413,7 @@ void primary_chat_follows_its_session() {
     bound.shareAIs(empty);
     deliver(bound);
     CHECK(received.aisKnown() && received.ais().empty() && received.aisList() == roster);
-    CHECK(sent.empty() && aisToEnsure(model).empty());
+    CHECK(sent.empty());
     CHECK(model.tab_count() == 1);
     if (model.tab_count() != 1) return;
     const auto tabId = model.tab(0).id;
@@ -3748,6 +3846,8 @@ const Case kCases[] = {
     {"every_command_answered_out_of_credits_and_signed_out", every_command_answered_out_of_credits_and_signed_out},
     {"model_command_forms", model_command_forms},
     {"hub_model_limit_choice", hub_model_limit_choice},
+    {"hub_model_limit_auto_switch", hub_model_limit_auto_switch},
+    {"hub_model_switch_ends_the_hold", hub_model_switch_ends_the_hold},
     {"hub_stop_reaches_the_responder_once", hub_stop_reaches_the_responder_once},
     {"hub_stop_without_responder_changes_nothing", hub_stop_without_responder_changes_nothing},
     {"hub_queue_goes_to_the_responder", hub_queue_goes_to_the_responder},
@@ -3756,7 +3856,6 @@ const Case kCases[] = {
     {"sessions_tail_carries_open_apart", sessions_tail_carries_open_apart},
     {"mirror_holds_open_entry_apart", mirror_holds_open_entry_apart},
     {"mirror_queue_follows_the_servers", mirror_queue_follows_the_servers},
-    {"ensure_each_ai", ensure_each_ai},
     {"ais_cross_the_wire", ais_cross_the_wire},
     {"ais_sent_only_when_changed", ais_sent_only_when_changed},
     {"hub_keeps_one_ais_list", hub_keeps_one_ais_list},

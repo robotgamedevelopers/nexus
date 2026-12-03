@@ -1,4 +1,4 @@
-# Customizing Nexus in your fork
+# Customizing nexus in your fork
 
 The window and server each run Starlark locally. Edit the files under `policy/rules/` in your fork, preview
 an event, apply the revision on the machine running that side, and commit the files. The server uses the new revision on its next event. The window picks it up at a frame boundary after its background reader compiles it. Client decisions work when the server is offline.
@@ -34,7 +34,7 @@ Then apply on the machine running the corresponding host:
 build/nexus-policy apply client policy/rules
 build/nexus-policy apply server policy/rules
 git add policy/rules
-git commit -m "Customize Nexus policy"
+git commit -m "Customize nexus policy"
 ```
 
 Each apply compiles that side's entry point and imports. It atomically replaces
@@ -145,16 +145,16 @@ style, never bigger; a long email is cut with "…", never wrapped.
 | `padding_x` | 14 | points either side of a row's text |
 | `radius` | 10 | the menu's corner radius |
 | `max_width_em` | 22 | the widest the menu grows, in the tab label's em |
-| `dialog_text_em` | 16 | the widest a row's text is in the `/account` and `/login` dialogs, in their text's em; longer is cut with "…" |
+| `dialog_text_em` | 16 | the widest a row's text is in the `/account` and `/select` dialogs, in their text's em; longer is cut with "…" |
 | `tab_move_threshold` | 12 | points sideways from the press past which the press becomes the tab's move |
 | `fill`, `ink` | `#2a2a2a`, `#ffffff` | the menu and its text |
 | `hover_fill`, `hover_opacity` | `#86c5ff`, 0.5 | the row under the finger |
 | `mark`, `mark_ink` | `✓`, `#86c5ff` | the current account's mark |
 
-`/account` and `/login` are bound in stock `client/window.star` to the `account_menu` shortcut op, whose
-argument is `account`, `login` or `logout`, with or without words after them. The window's `ui` carries
-`login_accounts`, the `/login` card's rows as shown (emails), which Tab completes after `/select ` and
-`/login `.
+`/account` and `/select` are bound in stock `client/window.star` to the `account_menu` shortcut op, whose
+argument is `account`, `select` or `logout`, with or without words after them; they fire with the sign-in card up
+too. The window's `ui` carries `login_accounts`, the `/select` card's rows as shown (emails), which Tab completes
+after `/select `.
 
 ### Editing sign-in and tabs in Starlark
 
@@ -216,20 +216,28 @@ Use UI Events physical codes such as `Backquote`, `KeyJ` and `F8`. In-window sho
 continue to use logical key names. Applying a client profile updates the global binding.
 
 The legacy `lock` event and `lock_idle_minutes` value are retained for compatibility with the isolated lock
-component. The live desktop client does not read them: the signed-in OS session is sufficient, and Nexus adds
+component. The live desktop client does not read them: the signed-in OS session is sufficient, and nexus adds
 no unlock prompt or idle relock ([security](security.md)).
 
-Type `/help` in an AI tab, or press Command-? on any tab, to open the help sheet: a compact popup card in the window's middle, the whole window behind it (tabs included) darkened by `help.dim`, fully modal, that only Escape closes, with the draft untouched. It works while signed out. It shows the slash commands and the keys in groups by function, flowing down balanced columns (one when the window is narrow), one short row per command or key: the keys drawn as keys, then what it does. While it is open it takes every key, click and scroll; the arrows, Page Up and Page Down, Space, Home and End and a trackpad scroll it. The prompt handler answers `/help` with the client-only operation `help`; the window then asks the client policy's `help` event (`app.help`, `_help_sheet` in `client/window.star`) for the sheet as data, made from the live command table (`_COMMAND_HELP`, `_COMMANDS`) and the config's key bindings, so a rebound key shows as rebound. Its groups, words, colours and layout numbers are config (`docs/ui-configuration.md`, "The help sheet"), changed live with `Nexus ui set`. A fork can reword or add command rows with the client config's `command_help` map.
+Type `/help` in an AI tab, or press Command-? on any tab (Alt+Shift+/ on Linux and Windows, where the sheet names keys as a PC keyboard prints them), to open the help sheet: a compact popup card in the window's middle, the whole window behind it (tabs included) darkened by `help.dim`, fully modal, that only Escape closes, with the draft untouched. It works while signed out. It shows the slash commands and the keys in groups by function, flowing down balanced columns (one when the window is narrow), one short row per command or key: the keys drawn as keys, then what it does. While it is open it takes every key, click and scroll; the arrows, Page Up and Page Down, Space, Home and End and a trackpad scroll it. The prompt handler answers `/help` with the client-only operation `help`; the window then asks the client policy's `help` event (`app.help`, `_help_sheet` in `client/window.star`) for the sheet as data, made from the live command table (`_COMMAND_HELP`, `_COMMANDS`) and the config's key bindings, so a rebound key shows as rebound. Its groups, words, colours and layout numbers are config (`docs/ui-configuration.md`, "The help sheet"), changed live with `Nexus ui set`. A fork can reword or add command rows with the client config's `command_help` map.
 
 `/restart` quits the window and starts it again (`src/client_restart.h`, `models/ClientRestart.tla`): the stock prompt
 handler returns `{"op": "restart"}`, alone. It restarts the client only, never the server or any AI's session. The
 window keeps what a quit would lose: every AI tab's unsent draft and held message (through the kept drafts), the
 selected tab, the layout and the terminals, whether the overlay showed, and a normal window's place. The old window
 ends only once the new one is up; if the new one cannot start, the old one stays and says why. An applied bundle from
-before `/restart` sends it as a message: the window takes it as the command anyway, never sending it to an AI. Not
-supported on Windows and iOS yet, where it says so.
+before `/restart` sends it as a message: the window takes it as the command anyway, never sending it to an AI. On
+Windows the handover is the same, over an inherited pipe and the old window's process handle in place of the socket
+pair. Not supported on iOS yet, where it says so.
 
 The fork can return `prompt_command` for a draft that should bypass the account reminder.
+`draft_commands_only: true` says the answer reads a `draft` whose first character is neither `/` nor whitespace
+only as "not empty": the window then asks `app.window` again for a keystroke into such a draft only when the draft
+starts or stops being one, so typing plain text runs no Starlark and never waits on the rules (Glenn, 2026-12-02:
+"every effect and sound should be triggered *immediately*"). A draft that starts with `/` or whitespace is asked
+about on every keystroke. The stock rules return it unless a `prompt_commands` entry does not start with `/`; a fork
+that reads more of the draft leaves it out, and every keystroke is asked about as before (`keystroke_rules_unit`).
+Enter, Command-Enter and Command-Shift-Enter are decided on the press by `app.prompt_key`, as ever.
 The prompt handler receives `signed_out` and can return `clear_local` to clear the active
 AI's visible history and draft. The window can bind a key to `["replace_draft", text]`.
 The stock Tab binding derives its completions from `ui.catalog.models` and `ui.model`.
@@ -308,19 +316,23 @@ session's socket or reach it through a grant, and each sandbox is allowed its ow
 The RPC drivers' project shell writes the project, its private scratch (its TMPDIR) and the machine's `/tmp` as it
 resolves (`/private/tmp` on macOS), where scripts and tools write by name; `/tmp` comes with nexus-sandbox's
 `--deny-sockets` on the same directory, so its files are written and none of its unix sockets (tmux's, the ssh
-agent's, another session's) is reached (`drivers/rpc/nexus_rpc/project_tools.py` `shell_command`).
+agent's, another session's) is reached (`drivers/rpc/nexus_rpc/project_tools.py` `shell_command`). It also writes the
+AI's own memory directory (`docs/accounts.md`, "Where an AI's memory lives"), that one directory and never another AI's
+or the rest of `~/.nexus`; Codex's profile writes it too.
 The one other place in `/var/tmp` an AI's command writes is nova-reserve's machine directory, `/var/tmp/nova-reserve`
 (by its real path, `/private/var/tmp/nova-reserve` on macOS, and only when it is a directory, never a link): a
 reservation taken inside the wall opens its `gate`, `all` and slot locks there to write. The RPC drivers' project shell
 and Codex's profile grant it (`drivers/rpc/nexus_rpc/account_runtime.py` `nova_reserve_dir`), and Claude's sandbox
 (`drivers/claude/src/wall.ts` `novaReserveDir`); a machine without one gets nothing more, since making it would need
 `/var/tmp` itself. The nova-reserve stand-in steers only `set` to nexus_reserve (`policy/nova_steer.py`): `run` and
-`status`, from the AI or from a test or a Makefile it runs, reach the real nova-reserve, so a build inside Nexus takes a
+`status`, from the AI or from a test or a Makefile it runs, reach the real nova-reserve, so a build inside nexus takes a
 slot in the host's one ledger, counted with every other build on the machine, and runs inside the same wall.
 
 - Codex, for an AI that is not limited (`drivers/rpc/nexus_rpc/codex_account.py`): its permission profile reads
   `:minimal` and the wall's read list, the nova stand-ins and the person's git and shell settings files, never `:root`
-  (the whole disk). A limited AI keeps `:minimal` and its own directory.
+  (the whole disk). A limited AI keeps `:minimal` and its own directory. Both read the system perl runtime
+  (`/System/Library/Perl`, read only), which `:minimal` leaves out and `/usr/bin/shasum` and the other `/usr/bin` perl
+  scripts need to start.
 - Claude, for an AI that is not limited (`drivers/claude/src/wall.ts` `processWallDirs`): its sandbox and file tools
   get a limited AI's reads and writes, widened to the wall's directories, never all of the home directory. A wall
   directory that holds or is inside a path the driver protects (the session's own `.claude` settings, `~/.nexus`, a
@@ -348,7 +360,8 @@ To widen it for your machine, add a directory to `process_wall.work_roots` (read
 | Server `credits_reuse_seconds` | none | A whole number of seconds from 0 to 86400: how long what the server knows of an account's credits is used again without asking, so that switching back to an account shows its state at once (`src/sync/credit_checks.h`, "Credits at a switch" below); 0 uses nothing again. It never makes a usage lookup more often than once per account per five minutes: that is the rule, not a setting. Stock policy reads `credits.reuse_seconds`, 300 by default. Any other answer reads 300. |
 | Server `app.notice` kind `driver_error` | `id` (a message id, `src/server/driver_messages.h`), `ai`, `harness` (its display name), `harness_id`, `cause` (the error's cause as a sentence) | The plain sentence the transcript shows for a driver's or the server's error, ahead of its technical text (shown one click away). Stock policy words each id in `driver_messages` (`{AI}` the AI's name capitalised, `{ai}` as it is, `{harness}`, `{cause}`) and maps a harness id to a name through `harness_names` when given. A sentence over the transcript's limit, or a failing policy, leaves the technical text alone. |
 | Server `process_wall` | `home`, `ai_dirs` (each AI's directory on this machine), `temp` (TMPDIR as given and resolved, the login's temporary directory, `/tmp`, `/private/tmp`), `install` (this build's directory), `harness_state` (`~/.nexus/server/harness`) | `{read, write, harness}`, each a list of absolute directories: what every process the server starts may read and write (see "The process wall" below). The server drops what no policy may grant; a failing policy grants nothing. |
-| Server `model_after_limit` | `ai`, concrete `account`, current `model` after a Claude Fable limit | The model to offer on the same account, or `None` to omit this choice. Stock policy reads `fable_fallback_model`, defaulting to the Claude `opus` alias. The server resumes only when the person selects an available option. |
+| Server `model_after_limit` | `ai`, concrete `account`, current `model` after a Claude Fable limit | The model to switch to, or offer, on the same account, or `None` to omit this choice. Stock policy reads `fable_fallback_model`, defaulting to the Claude `opus` alias. |
+| Server `switch_model_after_limit` | the same | `True`: the server switches the session to `model_after_limit`'s model by itself, at the same effort, and the interrupted work goes on there, with a transcript notice and a notification (Glenn, 2026-12-02). `False`: the person is offered the choice, and the server resumes only when they select an available option or `/model` another model. Stock policy reads `fable_fallback_auto`, default `True`. Anything but a bool reads `False`. |
 | Server `take_queue` | `turn_open` (a turn of the session is open) and `queued` (how many prompts its queue holds), as the server holds them when it applies an empty Enter | `{"join": text}` (at most 64 bytes) to give the AI every queued prompt, in order, joined by that text, as one message: into the open turn when its driver takes one there, else as the next turn's one prompt (the turn stopped first only when no child agent runs), or `None` to leave the AI as it is. Stock policy answers `None` unless a turn is open and something is queued, and joins with `take_queue.join`, a blank line by default. A failing or invalid answer takes nothing and is logged. |
 
 The shipped client advances a tab by the key's delta. A server-side relative account command uses the linked accounts in order.
@@ -376,7 +389,7 @@ appearance by tab. The shipped profile uses these defaults:
 }
 ```
 
-`fill` colors the sender’s bubble and `ink` colors the reply text. The conversation panel uses the tab strip fill and the prompt width. Set `reply_width` to a percentage from 1 to 100 (default two thirds). Set `conversation_panel` or `markdown` to false to disable the panel or Markdown rendering. Set `person_ink` to give sent and queued
+`fill` colors the sender’s bubble and `ink` colors the reply text. The conversation panel uses the tab strip fill and the prompt width. Set `reply_width` to a percentage from 1 to 100 (default two thirds). Set `reply_measure` to the line length of an AI reply in characters, from 1 to 400 (default 160 when unset, long enough that `reply_width` binds first on a desktop up to a 6K display's full screen). Paragraphs and bullets both wrap at that measure, never wider than `reply_width`. `reply_width` still sizes code blocks, tables, images, tool lines and notice bubbles. Set `conversation_panel` or `markdown` to false to disable the panel or Markdown rendering. Set `person_ink` to give sent and queued
 messages their own text color. Omitting it uses `ink` for both speakers. `notice_ink` sets the notice color and
 `status_ink` sets the status text color, including the words around the address in an account-switch notice.
 `switch_email_ink` set the address color in that notice; the shipped window now draws an account switch as a light blue bubble in bold white (docs/accounts.md), so it no longer applies. Colors accept six hexadecimal digits after `#`. The corner radius
@@ -531,7 +544,7 @@ carries `text`. A client `draft` replaces the current draft. A final `send` or `
 `text`. An empty list consumes the input. The server validates the entire plan before acting and commits its
 changes together with the request acknowledgement. The client accepts a single `sign_out` operation for Enter on
 the exact draft `/logout`. It targets the account the server confirmed for this conversation. The command stays in the
-window when queued or unsupported. Sign-out removes the selected Nexus login and returns the AI tab to its sign-in card. An active turn or browser sign-in must finish first. Stop, credential input and sign-in take dedicated engine paths.
+window when queued or unsupported. Sign-out removes the selected nexus login and returns the AI tab to its sign-in card. An active turn or browser sign-in must finish first. Stop, credential input and sign-in take dedicated engine paths.
 
 The shipped modules are `client/window.star`, `server/conversation.star` and `server/sessions.star`. Add modules in
 your fork, import them from an entry point, and check the imports in with the config. For a complete registration
@@ -644,12 +657,12 @@ drivers file's `friend <name> <harness>` lines and `{friend}` argument still rea
 
 A [driver startup](#claude-driver-startup) profile is read the old way too, for one release: its `policy.star`
 gets the AI's name as `context["friend"]` beside `context["ai"]`, and a `config.json` that keeps the AIs' settings
-under `"friends"` reads them as `"ais"` as well (`"ais"` wins when both are there). Nexus writes only the new names;
+under `"friends"` reads them as `"ais"` as well (`"ais"` wins when both are there). nexus writes only the new names;
 rename them in the profile before the release after.
 
 ## Install and use
 
-On the server, install the policy host once with Python 3.11 or newer. From the Nexus checkout:
+On the server, install the policy host once with Python 3.11 or newer. From the nexus checkout:
 
 ```sh
 runtime="$HOME/.nexus/server/policy-runtime"
@@ -680,7 +693,7 @@ To carry the AI roster too, copy the applied `accounts.json` and `ais.json` from
 `nexus-server config path` into your profile. These files contain the account names and links. On a new machine,
 adapt the instance machine and directory, install the driver binding, then use the normal `config check` and
 `config reload` workflow for the two files. An exported roster is a snapshot. Changes to those two copies take
-effect when applied to the server configuration. Each machine signs in through Nexus.
+effect when applied to the server configuration. Each machine signs in through nexus.
 
 
 ### The command table
@@ -689,16 +702,16 @@ Glenn, 2026-11-30: "while i was stuck in out of credits, /info didn't work" and 
 commands and which ones MUST wowrk even when out of credits."; of the ones that need the model, "I'd prefer if you
 just queue these up or discard them. I don't need chatty responses."
 
-A command Nexus itself answers, or one that changes the conversation's own settings, runs in every state: out of
+A command nexus itself answers, or one that changes the conversation's own settings, runs in every state: out of
 credits, signed out (with the sign-in card put aside, as it is for typing anything), and while the AI works. It is never
 sent to the AI as a prompt. Only a command that needs the model to do work may wait, with no notice: it goes as any
-prompt does. None of Nexus's own needs the model. A line starting with `/` that is not in the table goes to the AI as
+prompt does. None of nexus's own needs the model. A line starting with `/` that is not in the table goes to the AI as
 any prompt does, with no notice. The table is `_COMMANDS` in `policy/rules/client/window.star`: the
 window's `prompt_command` (which keeps the account reminder's Enter and the window's sign-in off a command) is its
 names, and the server's `server/conversation.star` `_command` answers its server rows, changed together. `/help` stays the reference for what each command does.
 
 A window row is never sent, in any state (Glenn, 2026-12-01: a typed account switch with an email went to the AI). The
-account commands (`/select`, `/account`, `/login`) bind Enter and Command-Enter whenever the prompt is open
+account commands (`/select`, `/account`) bind Enter and Command-Enter whenever the prompt is open
 and no picker is (the sign-in reminder's card up too). Words after a window command do the obvious thing where there
 is one, and otherwise get one short line saying what is wrong with them, the draft kept; no line ever says that the
 command was a command or was not sent (Glenn, 2026-12-01: "Please do not show me noise like this"). The line goes on
@@ -709,8 +722,7 @@ the person's next key, as every line under the transcript does. `/usage` and `/i
 |:--|:--|
 | `/help <anything>` | opens help |
 | `/account <anything>` | opens the account dialog |
-| `/select <email>` | switches to that account (its email or name); none of this AI's: "No account x here. Accounts: a, b" |
-| `/login <email>` | starts that account's sign-in, as choosing it on the card does; none of this AI's: the same line |
+| `/select <email>` | switches to that account (its email or name), signing in to it first when it is signed out, as choosing it on the card does; none of this AI's: "No account x here. Accounts: a, b" |
 | `/logout <anything>` | one line: it takes nothing after it |
 | `/quiet on`, `/quiet off` | mutes, unmutes; any other word: one line |
 | `/loud <anything>` | one line: it takes nothing after it |
@@ -719,6 +731,7 @@ the person's next key, as every line under the transcript does. `/usage` and `/i
 | `/close <anything>` | one line: type `/close` alone, it asks first |
 | `/restart <anything>`, `/quit <anything>` | one line: it takes nothing after it |
 | `/switch <anything>` | removed (Glenn, 2026-12-02: "Standardize on /select <account>", "remove switch"): one line, "Use /select <email>.", never sent |
+| `/login <anything>` | removed (Glenn, 2026-12-02: "Maybe there is no need to have two separate commands. They both need to the same thing exactly"): one line, "Use /select <email>.", never sent |
 
 | Command | Answered by | Needs the model | Out of credits | Signed out |
 |:--|:--|:--|:--|:--|
@@ -726,8 +739,7 @@ the person's next key, as every line under the transcript does. `/usage` and `/i
 | `/info` | server | no | answers | answers |
 | `/usage` | server | no | answers what is known | answers what is known |
 | `/account` | window | no | opens its dialog | opens its dialog |
-| `/select`, `/select <email>` | window | no | dialog, or switches to the email given | dialog, or switches |
-| `/login`, `/login <email>` | window | no | opens its card, or signs in to the account given | opens its card, or signs in |
+| `/select`, `/select <email>` | window | no | its card, or switches to the email given (signing in first) | its card, or switches |
 | `/logout` | window | no | asks, naming the email | asks, naming the email |
 | `/model`, `/effort` | server (the picker: window) | no | lists, sets for the next turn | lists, sets |
 | `/goal`, `/goal clear` | server | no | answers, stops | answers, stops |
@@ -747,11 +759,11 @@ nothing in the transcript (Glenn, 2026-11-30: "I don't want the model change stu
 ("model: claude-opus-5-5, effort medium"), and mid-turn it applies from the next turn. Input it does not know is refused
 in one line that lists the choices, and nothing changes.
 
-`/compact` asks the model for nothing: it releases the provider session and starts the next turn from Nexus's own
+`/compact` asks the model for nothing: it releases the provider session and starts the next turn from nexus's own
 bounded transcript handoff. `/goal <text>` stores the goal (a setting) and sends its text as the person's prompt, so
 while out of credits that prompt is the check, as any prompt of the person's is. `/usage` while out of credits shows
-what the server already knows of the account; Nexus sends no usage request of its own to the provider for it (AGENTS.md,
-"Nexus puts no load on a provider's paid account that no person asked for": a lookup only when the person asks, with
+what the server already knows of the account; nexus sends no usage request of its own to the provider for it (AGENTS.md,
+"nexus puts no load on a provider's paid account that no person asked for": a lookup only when the person asks, with
 `/usage` or by switching a session to the account, at most once per five minutes per account, and once more after the
 account's reset time arrived). There is no `/status`: that is a harness's command, and passes to the AI.
 
@@ -768,7 +780,7 @@ The stock server message handler implements `/model`, `/effort`, `/compact` and 
 The first two list choices or accept a value from the session's harness catalog. Switching
 models resets the effort to the new model's default. Clearing retains the AI, account
 and model settings. Compaction releases the provider session and starts the next turn with
-Nexus's bounded transcript handoff. Compaction requires an idle conversation. Clearing stops the current turn, retires its driver, and discards prompts already waiting in that conversation.
+nexus's bounded transcript handoff. Compaction requires an idle conversation. Clearing stops the current turn, retires its driver, and discards prompts already waiting in that conversation.
 When signed out, the stock client clears its own visible messages on `/clear`.
 
 `/stop` in an AI prompt sends the same session stop action as Command–Escape. Enter and Command–Enter both execute it immediately.
@@ -791,7 +803,17 @@ message:
   only when no child agent runs; with child agents running it runs on to its own end, since a stop ends them (Claude
   Code stops its background agents on an interrupt, and the rpc driver ends its harness with every tool it ran).
 
-Command-Escape stays a full stop. Idle, or with nothing queued, the empty Enter releases held messages as before.
+The empty Enter while the AI works goes in steps (Glenn, 2026-12-02: "When I press enter, and messages are queued up
+in the bubble with the orange dashed outline. send them." ... "if the ai is busy, and hasn't read the stuff i have
+sent to it." ... "enter again, NUDGES IT"). With something held (the orange dashed bubble) it releases it: a queue
+action, the prompts wait on the server sent but unread, shown with the queued outline, and nothing is interrupted.
+With prompts sent and unread and nothing held, the handler returns `nudge` then `take_queue`: the take above, with
+`sounds.nudge` and the scanner's flash, one sound (the merged prompt makes no send blip). With nothing unread it
+returns `nudge` alone: the sound and flash, cosmetic, nothing sent, nothing stopped ("If there is NOTHING to
+interrupt the AI for. play the fucking sound and thing and make it cosmetic. but doen't interrupt the AI"). `nudge`
+is a client-only operation that may come before a delivery. Each is one press of Enter, every press again: a held
+key's repeats are dropped ("it should correspond to a press, not a hold of enter"). Command-Escape stays a full stop.
+Idle, the empty Enter releases held messages as before, and otherwise does nothing.
 
 `/close` closes the session an AI tab shows, after a confirm. The stock prompt handler answers `/close` with a
 `draft` of `/close confirm` and a notice that says what closing does; Enter on `/close confirm` returns the
@@ -839,10 +861,13 @@ the remaining count numerically. `scanner_gap` sets the space between cells in p
 `highlight_seconds` sets the duration of a complete selection pulse (default 4 seconds). `flash_seconds` sets the selection flash’s exponential decay time (default 0.22 seconds). Idle settles to one cell in the prompt fill. Set `scanner_seconds`
 (0.4–10, default 1.5) for a full sweep, `scanner_peak` (1–8, default 3) for peak linear light,
 and `highlight_energy` (0–4, shipped setting 2.5) for the selection flash and pulse on tabs and in selectors. The empty Enter that
-interrupts a working AI (the nudge, `sounds.nudge`) flashes the whole strip: every cell lights to `scanner_nudge_peak` (0–1,
-default 1, the head's full light) at once and fades back over `scanner_nudge_seconds` (0.05–2, default 1.2; Glenn, 2026-12-01: "make the flash longer for the interrupt prompt. Make it 4X longer."), easing out, while
-the sweep restarts from the left edge, moving right; a second nudge during the fade starts both afresh. Reduced motion
-disables the sweep, the collapse and the flash. Both the overlay and opaque windows request HDR. Prax preserves transparency and falls back to SDR on displays without HDR.
+nudges a working AI (`sounds.nudge`, with or without a take) flashes the whole strip: every cell lights to `scanner_nudge_peak` (0–1,
+default 1, the head's full light) at once and fades to dark over `scanner_nudge_seconds` (0.05–2, default 0.3; Glenn, 2026-12-01: "make the flash longer for the interrupt prompt. Make it 4X longer.", then 2026-12-02: "reduce the delay after nudge before it goes to scanning again on knight rider to 25% of current time"), easing out; the strip
+stays dark for `scanner_nudge_dark_seconds` (0–2, default 0.055; the fade and the dark together, 0.355 s, still outlast `sounds.nudge`), and then the sweep restarts
+from the left edge, moving right (Glenn, 2026-12-02: "extend the nudge so it flashes, then goes dark, before restarting
+the knight rider sweep left to right"). No sweep lamp is lit from the nudge to the restart; a second nudge during the
+sequence starts it afresh. A take-queue (an empty Enter with prompts queued) is a send and does not flash. Reduced
+motion disables the sweep, the collapse, the flash and the dark. Both the overlay and opaque windows request HDR. Prax preserves transparency and falls back to SDR on displays without HDR.
 
 #### The four states of the activity cursor
 
@@ -856,7 +881,7 @@ one thing:
 | Blue, pulsing (one cell per active agent) | Busy, Working | The AI is at work: a turn open or about to open, prompts waiting for it, sub-agents running, or its harness's own work. |
 | Solid red cell, steady | Down | Broken, or held for you: the driver crashed, will not start or has no login, the last turn ended in an error or a limit, or work is held behind a model limit for your choice (`modelLimitPending`, also after a server restart). |
 | Red, pulsing (a slow breathe from a dimmer red up to the down red) | CreditsCheck | Out of credits, and a turn runs to check whether they are back (below, "Out of credits"). When it ends still out, the cell is the steady red again. |
-| Hollow outline, the idle cell's size and place, a 1.5 pt stroke in the prompt fill, steady | Lost | Nexus does not know right now: the server has not been heard for 6 s (`kQuietMs`), the link is down, or no state holds the session yet. What the window holds is stale, so it is drawn as neither grey nor blue. |
+| Hollow outline, the idle cell's size and place, a 1.5 pt stroke in the prompt fill, steady | Lost | nexus does not know right now: the server has not been heard for 6 s (`kQuietMs`), the link is down, or no state holds the session yet. What the window holds is stale, so it is drawn as neither grey nor blue. |
 
 A link quiet for less than 6 s (mosh's heartbeat is every 3 s) keeps the state last heard, so a working AI stays blue
 through a short gap and turns to the outline only once the link is lost. A change of state never flickers: the new look
@@ -976,7 +1001,7 @@ next switch or the next turn says otherwise.
 
 ### Editing motion in the client profile
 
-Sent bubbles have no outline by default. To add one, set `transcript_style.sent_outline_width` and `transcript_style.sent_outline_ink`. Pending bubbles use a dashed selection-color outline. Set `transcript_style.pending_dash_seconds` to the time for one dash and gap to travel (default 2 seconds, 0 for stationary). Reduced Motion holds the dashes and text still. The unsent text gently dims and brightens over `pending_text_seconds` (2.8 by default). Set `pending_text_pulse` to zero to disable it. The default is 0.10. Set `sounds.discard` to tune the click when Command-Delete clears the composer. Set `transcript_style.pending_outline_width` from 0 to 8 points before text scaling (default 3). `sounds.startup` plays once the overlay hotkey registers. Set `synth` to true for a layered tone that swells and fades. `sounds.step` is the quiet tick when the selected menu row changes. `sounds.hold` plays on staging (silent by default), and `sounds.send` plays when a new outgoing message appears in the live server transcript. `sounds.nudge` plays when an empty Enter interrupts a working AI to read its queued prompts, in place of the send blip for the prompt that opens its next turn: a two-note rising sine chime by default (660 then 990 Hz), a little louder than the blip. Set `notes` (1 to 4, a whole number, default 1) on any cue to play that many equal notes, struck one after another, stepping evenly from `from_hz` to `to_hz` instead of one glide (equal pitches make a double tap).
+Sent bubbles have no outline by default. To add one, set `transcript_style.sent_outline_width` and `transcript_style.sent_outline_ink`. Pending bubbles use a dashed selection-color outline. Set `transcript_style.pending_dash_seconds` to the time for one dash and gap to travel (default 2 seconds, 0 for stationary). Reduced Motion holds the dashes and text still. The unsent text gently dims and brightens over `pending_text_seconds` (2.8 by default). Set `pending_text_pulse` to zero to disable it. The default is 0.10. Set `sounds.discard` to tune the click when Command-Delete clears the composer. Set `transcript_style.pending_outline_width` from 0 to 8 points before text scaling (default 3). Every card that takes all input draws a solid, thick outline in the prompt caret's colour and pulse, inside its edge so its size does not change: the help sheet, the account, sign-in, sign-out and server dialogs, the secret dialog and the lock screen (the whole window's), and the account selector and the Disconnected card (their tab's). Set `transcript_style.modal_outline_width` from 0 to 8 points before text scaling (default 3; 0 draws none). It breathes `transcript_style.modal_pulse_slowdown` times slower than the caret (1 to 20, default 5). Reduced Motion holds it lit. A prompt the server holds in its queue (sent while the AI works, not yet read by it; the next empty Enter interrupts for it) is the sent bubble with the same dashes, still, thinner and fainter: `transcript_style.queued_outline_width` from 0 to 8 points (default 1.5; 0 draws none) and `transcript_style.queued_outline_opacity` from 0 to 1 of the selection color (default 0.55). When the AI takes it, only the outline goes. `sounds.startup` plays once the overlay hotkey registers. Set `synth` to true for a layered tone that swells and fades. `sounds.step` is the quiet tick when the selected menu row changes. `sounds.hold` plays on staging (silent by default), and `sounds.send` plays when a new outgoing message appears in the live server transcript. `sounds.nudge` plays on every empty Enter while the AI works with nothing held: with prompts queued it is the take's one sound (its merged prompt makes no send blip), and with none it is feedback only: a two-note rising sine chime by default (660 then 990 Hz), a little louder than the blip. Set `notes` (1 to 4, a whole number, default 1) on any cue to play that many equal notes, struck one after another, stepping evenly from `from_hz` to `to_hz` instead of one glide (equal pitches make a double tap).
 
 The shipped `transcript_style.tool_previews` displays file operations with an action and filename, tool lookups with the selected name, and task controls with a short label. A tail monitor shows the filename it watches. The stored tool summary keeps the original details.
 
@@ -994,8 +1019,8 @@ The scanner takes `scanner_pause` seconds before collapsing, uses `scanner_ease`
 Set `prompt_style.caret_gap` to the trailing space in points between typed text and the prompt cursor. The keyboard profile uses 2 points.
 
 The basic inline styles render in the prompt as they are typed, as the person's bubble will draw them once sent:
-`*emphasis*` and `_emphasis_` in italic at the prompt's own weight (bold italic in the bold prompt, and so in the
-person's bold bubble), `**strong**` in bold, `***strong emphasis***` in bold italic (in an AI's reply too), and inline
+`*emphasis*` and `_emphasis_` in italic at the prompt's own weight (the regular weight, and so in the
+person's bubble), `**strong**` in bold, `***strong emphasis***` in bold italic (in an AI's reply too), and inline
 code in the bubble's monospace face on `transcript_style.code_fill`, from the frame the closing marker is typed. A
 finished span's markers are hidden; they come back, dimmed by `ui_style.prompt_markup_opacity`, while the caret is
 in the span or on either edge of it, or a selection overlaps it (the caret that just typed the closing marker leaves
@@ -1012,7 +1037,7 @@ Strikethrough is drawn nowhere: `~~` is plain text in the bubbles and the prompt
 
 The window policy can return a `sounds` object with `tab` and `confirm` cues. Each has `from_hz`, `to_hz`, `duration_ms`, and `gain` (0–1). Omit a cue or set its gain to zero to silence it.
 
-`prompt_style.text_peak` sets steady HDR brightness for the entire draft, capped by display headroom. The keyboard profile uses `prompt_style.bold` for the editor and `transcript_style.person_bold` for the person's messages. In `transcript_style`, `person_flash_peak` and `person_flash_seconds` set the initial brightness and fade of a submitted message. `glyph_peak`, `glyph_seconds`, and `glyph_stagger` control an optional short-lived glow of newly streamed reply text. The shipped `glyph_peak` is 1, so new AI text has no HDR flash. Peak brightness is a linear-light multiplier capped by the display's available HDR headroom. A peak of 1 disables the corresponding effect. Reduced Motion disables both.
+`prompt_style.text_peak` sets steady HDR brightness for the entire draft, capped by display headroom. The keyboard profile ships `prompt_style.bold` and `transcript_style.person_bold` off, so the person's own text is the regular weight in the editor and in the person's messages; either flag still turns that text bold, and markdown bold stays bold. In `transcript_style`, `person_flash_peak` and `person_flash_seconds` set the initial brightness and fade of a submitted message. `glyph_peak`, `glyph_seconds`, and `glyph_stagger` control an optional short-lived glow of newly streamed reply text. The shipped `glyph_peak` is 1, so new AI text has no HDR flash. Peak brightness is a linear-light multiplier capped by the display's available HDR headroom. A peak of 1 disables the corresponding effect. Reduced Motion disables both.
 
 The client profile's `clear_draft_keys` binds the `clear_composer` action, which clears the active AI's draft and all its locally staged bubbles in one press. The defaults cover Command with either the Mac Delete key (Backspace) or forward Delete.
 
@@ -1064,4 +1089,4 @@ first seen (a handover's new server is heard sooner, so it shows nothing), never
 the frame the link is heard again; the link reconnects by itself meanwhile (`src/sync/disconnected.h`,
 `models/Disconnected.tla`).
 
-The client’s `quote_style` accepts `show_marks` (default false) and `outline_width` (0–12 logical points, default 3): the width of the bar beside every quote, in the prompt and in each message of the transcript alike (the name is kept from when a message drew its quote in an outlined box). Forks can override `app.quote_marks` and `app.quote_width`. The `output_selection_keys` map binds Shift-Up, Shift-Down, Escape and Enter to `previous`, `next`, `dismiss` and `quote` while an AI paragraph is selected; `quote` inserts the selection into the prompt as a Markdown quote through `Model::insert_text`. The reading keys (`find_keys`, `find_bar_keys`, `copy_message_keys`) bind the window commands `find` (`open`, `next`, `previous`, `close`) and `copy_message`, and the panel `find` stands before `transcript` while the find bar is open (`docs/ui-configuration.md`, "Reading the transcript").
+The client’s `quote_style` accepts `show_marks` (default false) and `outline_width` (0–12 logical points, default 3): the width of the bar beside every quote, in the prompt and in each message of the transcript alike (the name is kept from when a message drew its quote in an outlined box). A quote stands one `ui_style` `bubble_padding_y` (the space a bubble leaves above a quote that starts it) from the text, image or table above and below it, never a paragraph's blank line, in the prompt as in every message, and the prompt's line under a quote starts right after that gap, as the bubble it is sent in shows it. Forks can override `app.quote_marks` and `app.quote_width`. The `output_selection_keys` map binds Shift-Up, Shift-Down, Escape and Enter to `previous`, `next`, `dismiss` and `quote` while an AI paragraph is selected; `quote` inserts the selection into the prompt as a Markdown quote through `Model::insert_text`. The reading keys (`find_keys`, `find_bar_keys`, `copy_message_keys`) bind the window commands `find` (`open`, `next`, `previous`, `close`) and `copy_message`, and the panel `find` stands before `transcript` while the find bar is open (`docs/ui-configuration.md`, "Reading the transcript").

@@ -9,6 +9,7 @@
 #include "server/home.h"
 #include "server/install.h"
 #include "server/supervision.h"
+#include "wsl_version.h"
 
 #include <fcntl.h>
 #include <signal.h>
@@ -19,6 +20,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cerrno>
 #include <chrono>
 #include <cstdio>
@@ -28,6 +30,7 @@
 #include <fstream>
 #include <sstream>
 #include <thread>
+#include <tuple>
 
 namespace fs = std::filesystem;
 
@@ -50,7 +53,7 @@ const std::vector<std::pair<std::string, std::string>> kHelpers = {
     {"nexus-claude-auth", ""},
 };
 
-const std::vector<std::string> kHarnesses = {"claude", "codex", "antigravity", "grok", "muse"};
+const std::vector<std::string> kHarnesses = {"claude", "codex", "antigravity", "grok", "muse", "mock"};
 
 // The program each harness other than claude runs, as found on the PATH when --binary does not name it.
 std::string harnessProgram(const std::string& harness) {
@@ -151,6 +154,17 @@ std::string lastLines(const std::string& text, std::size_t n) {
     return out;
 }
 
+// The first line of a program's output, without its line end (a Windows program's \r\n included).
+std::string firstLine(const std::string& text) {
+    std::string line = text.substr(0, text.find('\n'));
+    while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
+    return line;
+}
+
+// The Run key of the person's Windows login, where the window is started at login (as macOS's client launch agent).
+const char* const kRunKey = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+const char* const kRunValue = "Nexus";
+
 // One step of the run, and what it says.
 struct Step {
     const Context& ctx;
@@ -227,6 +241,18 @@ std::string driversText(const Options& o, const std::string& workspace, const Dr
                       "# on the account " + o.account + ", in " + workspace + ". docs/accounts.md says how to add AIs.\n";
     out += "primary " + o.harness + " " + o.account + " " + workspace + "\n";
     if (!o.name.empty()) out += "primary-name " + o.name + "\n";
+    if (o.harness == accounts::kMockHarness) {
+        // The Mock provider (docs/setup.md, "Testing without an AI account"): its driver and its sign-in are verbs of
+        // the placed program itself, with no launcher, harness or Python. Its replies name the AI they speak as.
+        const std::string shown = !o.name.empty() ? o.name : std::string(accounts::productName(o.harness));
+        out += "primary-driver mock " + jsonArray({p.binary, "mock-driver", "--ai", shown}) + "\n";
+        if (!hasSpace(p.binary))
+            out += "driver mock " + p.binary + " mock-driver --ai {ai} --account " + o.account + "\n";
+        std::vector<std::string> signin = {p.binary, "mock-signin"};
+        if (o.autoSignIn) signin.push_back("--auto");
+        out += "signin mock " + jsonArray(signin) + "\n";
+        return out;
+    }
     const std::vector<std::string> launcher = {p.python, "-I", "-m", "nexus_policy", "primary-driver", o.harness};
     std::vector<std::string> driver;
     if (o.harness == "claude") {
@@ -277,6 +303,337 @@ std::size_t testsPassed(const std::string& output, std::string* why) {
     return n;
 }
 
+namespace {
+
+// A value inside a quoted systemd word: the specifier sign and the two characters a quoted word escapes.
+std::string unitQuoted(const std::string& text) {
+    std::string out;
+    for (const char c : text) {
+        if (c == '\r' || c == '\n') out += ' ';
+        else if (c == '\\') out += "\\\\";
+        else if (c == '"') out += "\\\"";
+        else if (c == '%') out += "%%";
+        else out += c;
+    }
+    return out;
+}
+
+// GNOME's settings for the hotkey (the `hotkey` step): its list of custom shortcuts, ours in it, and the window
+// manager's own use of the same key.
+const char* const kGnomeKeysSchema = "org.gnome.settings-daemon.plugins.media-keys";
+const char* const kGnomeKeyPath = "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/nexus/";
+const char* const kGnomeWmSchema = "org.gnome.desktop.wm.keybindings";
+const char* const kGnomeBinding = "<Alt>grave";
+
+// `text` in lower case (ASCII), as a desktop's name is compared.
+std::string lowered(std::string text) {
+    for (char& c : text)
+        if (c >= 'A' && c <= 'Z') c = char(c - 'A' + 'a');
+    return text;
+}
+
+// The person's step for the hotkey on a desktop setup does not bind itself (every one but GNOME), by its
+// XDG_CURRENT_DESKTOP, lowered: the one line or the one place to add Alt-` running `toggle`. Pure.
+std::string hotkeyStep(const std::string& desktop, const std::string& toggle) {
+    const auto is = [&](const char* name) { return desktop.find(name) != std::string::npos; };
+    if (is("sway"))
+        return "add `bindsym Mod1+grave exec " + toggle + "` to ~/.config/sway/config, then `swaymsg reload`";
+    if (is("hyprland"))
+        return "add `bind = ALT, grave, exec, " + toggle + "` to ~/.config/hypr/hyprland.conf (Hyprland reloads it)";
+    if (is("kde"))
+        return "KWin's shortcut service did not answer, so nothing was bound: run setup again from a terminal in the "
+               "Plasma session (it binds Alt-` there), or in System Settings, Keyboard, Shortcuts, take Alt-` from "
+               "KWin's \"Walk Through Windows of Current Application\", then Add New, Command or Script: `" + toggle +
+               "`, and give it Alt-` (the key left of 1)";
+    if (is("river"))
+        return "add `riverctl map normal Alt grave spawn '" + toggle + "'` to ~/.config/river/init";
+    if (is("labwc"))
+        return "add `<keybind key=\"A-grave\"><action name=\"Execute\" command=\"" + toggle +
+               "\"/></keybind>` to the <keyboard> of ~/.config/labwc/rc.xml, then `labwc --reconfigure`";
+    return "bind Alt-` (the key left of 1) in your desktop's keyboard shortcuts to the command `" + toggle +
+           "` (sway: `bindsym Mod1+grave exec " + toggle + "`; setup binds it on GNOME, not on this desktop)";
+}
+
+// A gsettings string value: single-quoted, as GVariant's text form.
+std::string gvariantString(const std::string& text) {
+    std::string out = "'";
+    for (const char c : text) {
+        if (c == '\'' || c == '\\') out += '\\';
+        out += c;
+    }
+    return out + "'";
+}
+
+std::string trimmed(std::string text) {
+    while (!text.empty() && (text.back() == '\n' || text.back() == '\r' || text.back() == ' ')) text.pop_back();
+    return text;
+}
+
+// A gsettings list of strings (`['a', 'b']`, or `@as []`) without `item`, or with it added, in GVariant's text form.
+// `changed` says whether the list differs from the one read. Items hold no quote or comma here (key names and dconf
+// paths), so the text is split on its quotes.
+std::string gvariantList(const std::string& had, const std::string& item, bool add, bool* changed) {
+    std::vector<std::string> items;
+    for (std::size_t at = had.find('\''); at != std::string::npos;) {
+        const std::size_t end = had.find('\'', at + 1);
+        if (end == std::string::npos) break;
+        items.push_back(had.substr(at + 1, end - at - 1));
+        at = had.find('\'', end + 1);
+    }
+    const auto found = std::find(items.begin(), items.end(), item);
+    *changed = add ? found == items.end() : found != items.end();
+    if (add && found == items.end()) items.push_back(item);
+    if (!add && found != items.end()) items.erase(found);
+    if (items.empty()) return "@as []";
+    std::string out = "[";
+    for (std::size_t i = 0; i < items.size(); ++i) out += (i ? ", '" : "'") + items[i] + "'";
+    return out + "]";
+}
+
+// KDE's shortcut service (kdeHotkey): kglobalaccel's D-Bus interface, the KWin pair setup takes its keys from, and
+// Nexus's own shortcut. A key sequence is up to four Qt key codes (QKeySequence on the bus, `ai`); Alt-` is
+// Qt::ALT | Qt::Key_QuoteLeft and Alt-~ Qt::ALT | Qt::Key_AsciiTilde, as KWin's tabbox names them.
+const char* const kKdeWalk = "Walk Through Windows of Current Application";
+const char* const kKdeWalkReverse = "Walk Through Windows of Current Application (Reverse)";
+const char* const kKdeSignature = "asa(ai)";
+constexpr long long kKdeAlt = 0x08000000;
+constexpr long long kKdeAltGrave = kKdeAlt | 0x60;
+constexpr long long kKdeAltTilde = kKdeAlt | 0x7e;
+// kglobalaccel's setShortcutKeys flags: SetPresent (the shortcut is live now, as a running program's is) and
+// NoAutoloading (the keys given, not ones kept from before).
+constexpr int kKdeSetPresentNoAutoloading = 2 | 4;
+
+using KeySequences = std::vector<std::vector<long long>>;
+
+std::vector<std::string> kdeWalkId(const char* action) { return {"kwin", action, "KWin", action}; }
+std::vector<std::string> kdeNexusId() { return {kKdeDesktopFile, "_launch", "Nexus", "Show or hide nexus"}; }
+
+// `busctl --user call` of kglobalaccel's `method` with these words after the signature.
+std::vector<std::string> kdeCall(const std::string& busctl, const char* method, const std::string& signature,
+                                 const std::vector<std::string>& words) {
+    std::vector<std::string> argv = {busctl, "--user", "call", "org.kde.kglobalaccel", "/kglobalaccel",
+                                     "org.kde.KGlobalAccel", method, signature};
+    argv.insert(argv.end(), words.begin(), words.end());
+    return argv;
+}
+
+// An action id (`as`): its count, then its words.
+std::vector<std::string> kdeIdWords(const std::vector<std::string>& id) {
+    std::vector<std::string> words = {std::to_string(id.size())};
+    words.insert(words.end(), id.begin(), id.end());
+    return words;
+}
+
+// Key sequences (`a(ai)`) as busctl's words: their count, then each one's length and codes.
+std::vector<std::string> kdeKeyWords(const KeySequences& keys) {
+    std::vector<std::string> words = {std::to_string(keys.size())};
+    for (const auto& sequence : keys) {
+        words.push_back(std::to_string(sequence.size()));
+        for (const long long code : sequence) words.push_back(std::to_string(code));
+    }
+    return words;
+}
+
+// busctl's answer `a(ai) 2 4 268435552 0 0 0 4 134217824 0 0 0` as its key sequences. False when it is not one.
+bool kdeParseKeys(const std::string& out, KeySequences* keys) {
+    std::istringstream in(out);
+    std::string type;
+    long long count = -1;
+    if (!(in >> type >> count) || type != "a(ai)" || count < 0) return false;
+    keys->clear();
+    for (long long i = 0; i < count; ++i) {
+        long long length = -1;
+        if (!(in >> length) || length < 0) return false;
+        std::vector<long long> sequence;
+        for (long long j = 0; j < length; ++j) {
+            long long code = 0;
+            if (!(in >> code)) return false;
+            sequence.push_back(code);
+        }
+        keys->push_back(sequence);
+    }
+    return true;
+}
+
+// Whether `sequence` is the one key `code` (kglobalaccel pads a sequence with zeros to four).
+bool kdeIsKey(const std::vector<long long>& sequence, long long code) {
+    if (sequence.empty() || sequence[0] != code) return false;
+    return std::all_of(sequence.begin() + 1, sequence.end(), [](long long c) { return c == 0; });
+}
+
+KeySequences kdeWithout(const KeySequences& keys, long long code) {
+    KeySequences left;
+    for (const auto& sequence : keys)
+        if (!kdeIsKey(sequence, code)) left.push_back(sequence);
+    return left;
+}
+
+// A word for a shell line: as it is when it holds nothing a shell reads, else in single quotes.
+std::string shellWord(const std::string& word) {
+    const bool plain = !word.empty() && std::all_of(word.begin(), word.end(), [](unsigned char c) {
+        return std::isalnum(c) || c == '/' || c == '.' || c == '_' || c == '-' || c == ':' || c == '=' || c == '+' ||
+               c == ',' || c == '@';
+    });
+    if (plain) return word;
+    std::string out = "'";
+    for (const char c : word) {
+        if (c == '\'') out += "'\\''";
+        else out += c;
+    }
+    return out + "'";
+}
+
+std::string shellLine(const std::vector<std::string>& argv) {
+    std::string out;
+    for (const std::string& word : argv) out += (out.empty() ? "" : " ") + shellWord(word);
+    return out;
+}
+
+} // namespace
+
+std::string kdeDesktopEntry(const std::string& toggle) {
+    // Exec: each word quoted where it must be (a space, or a reserved character), with ", `, $ and \ escaped inside
+    // the quotes, and % doubled, as the Desktop Entry Specification says; toggle is "<program> --toggle".
+    std::string exec;
+    const std::string flag = " --toggle";
+    const bool hasFlag = toggle.size() > flag.size() && toggle.compare(toggle.size() - flag.size(), flag.size(), flag) == 0;
+    const std::string program = hasFlag ? toggle.substr(0, toggle.size() - flag.size()) : toggle;
+    const bool quote = std::any_of(program.begin(), program.end(), [](char c) {
+        return c == ' ' || c == '\t' || c == '"' || c == '\'' || c == '\\' || c == '>' || c == '<' || c == '~' ||
+               c == '|' || c == '&' || c == ';' || c == '$' || c == '*' || c == '?' || c == '#' || c == '(' ||
+               c == ')' || c == '`';
+    });
+    if (quote) exec += '"';
+    for (const char c : program) {
+        if (c == '%') exec += "%%";
+        else if (quote && c == '\\') exec += "\\\\\\\\";
+        else if (quote && (c == '"' || c == '`' || c == '$')) exec += std::string("\\\\") + c;
+        else exec += c;
+    }
+    if (quote) exec += '"';
+    if (hasFlag) exec += flag;
+    std::string out;
+    out += "[Desktop Entry]\n";
+    out += "Type=Application\n";
+    out += "Name=nexus\n";
+    out += "Comment=Show or hide nexus (Alt-`, bound by nexus server setup)\n";
+    out += "Exec=" + exec + "\n";
+    out += "NoDisplay=true\n";
+    // `nexus --toggle` opens no window of its own: without this, each press shows Plasma's launch feedback (a busy
+    // cursor and a task-bar entry) until it times out.
+    out += "StartupNotify=false\n";
+    return out;
+}
+
+KdeHotkey kdeHotkey(const std::string& busctl, const std::string& home, const std::string& toggle,
+                    const std::function<Run(const std::vector<std::string>& argv)>& run) {
+    KdeHotkey k;
+    const auto read = [&](const std::vector<std::string>& id, KeySequences* keys) {
+        const Run r = run(kdeCall(busctl, "shortcutKeys", "as", kdeIdWords(id)));
+        return r.code == 0 && kdeParseKeys(trimmed(r.out), keys);
+    };
+    KeySequences walk, reverse, ours;
+    if (busctl.empty() || !read(kdeWalkId(kKdeWalk), &walk) || !read(kdeWalkId(kKdeWalkReverse), &reverse) ||
+        !read(kdeNexusId(), &ours))
+        return k;
+    k.reached = true;
+
+    const std::string file = home + "/.local/share/applications/" + kKdeDesktopFile;
+    const std::string entry = kdeDesktopEntry(toggle);
+    const KeySequences wanted = {{kKdeAltGrave, 0, 0, 0}};
+    const KeySequences walkLeft = kdeWithout(walk, kKdeAltGrave);
+    const KeySequences reverseLeft = kdeWithout(reverse, kKdeAltTilde);
+    std::string had;
+    const bool fileSame = readFile(file, &had) && had == entry;
+    const bool oursSame = ours.size() == 1 && kdeIsKey(ours[0], kKdeAltGrave);
+
+    std::vector<std::vector<std::string>> undo;   // the undo's commands, in the order they run
+    bool removeFile = false;                      // the undo ends by removing the desktop entry
+    const auto finish = [&] {
+        if (removeFile) undo.push_back({"rm", "-f", file});
+        std::string line;
+        for (const auto& argv : undo) line += (line.empty() ? "" : " && ") + shellLine(argv);
+        k.undo = line;
+        return k;
+    };
+    const auto set = [&](const char* method, const std::string& signature, std::vector<std::string> words) {
+        const Run r = run(kdeCall(busctl, method, signature, words));
+        if (r.code != 0) k.fail = std::string("kglobalaccel refused ") + method + " (busctl exited " +
+                                  std::to_string(r.code) + ":" + lastLines(r.out, 3) + ")";
+        return r;
+    };
+    const auto join = [](std::vector<std::string> a, const std::vector<std::string>& b) {
+        a.insert(a.end(), b.begin(), b.end());
+        return a;
+    };
+
+    // KWin's pair first: kglobalaccel gives a key to one shortcut only.
+    if (walkLeft.size() != walk.size() || reverseLeft.size() != reverse.size()) {
+        for (const auto& [action, left, before] : {std::tuple{kKdeWalk, walkLeft, walk},
+                                                   std::tuple{kKdeWalkReverse, reverseLeft, reverse}}) {
+            if (left.size() == before.size()) continue;
+            if (set("setForeignShortcutKeys", kKdeSignature, join(kdeIdWords(kdeWalkId(action)), kdeKeyWords(left)))
+                    .code != 0)
+                return finish();
+            undo.push_back(kdeCall(busctl, "setForeignShortcutKeys", kKdeSignature,
+                                   join(kdeIdWords(kdeWalkId(action)), kdeKeyWords(before))));
+        }
+        std::string taken;
+        if (walkLeft.size() != walk.size()) taken = "Alt-` from KWin's \"" + std::string(kKdeWalk) + "\"";
+        if (reverseLeft.size() != reverse.size())
+            taken += (taken.empty() ? "" : " and ") + std::string("Alt-~ from \"") + kKdeWalkReverse + "\"";
+        k.did.push_back("took " + taken + "; their other keys stay (Meta-` and Meta-~ by default)");
+    }
+    if (!fileSame) {
+        std::string why;
+        if (!writeFile(file, entry, 0644, &why)) {
+            k.fail = why;
+            return finish();
+        }
+        removeFile = true;
+        k.did.push_back("wrote " + file + ", which runs `" + toggle + "`");
+    }
+    if (!oursSame || !fileSame) {
+        if (set("doRegister", "as", kdeIdWords(kdeNexusId())).code != 0) return finish();
+        const Run r = set("setShortcutKeys", std::string(kKdeSignature) + "u",
+                          join(join(kdeIdWords(kdeNexusId()), kdeKeyWords(wanted)),
+                               {std::to_string(kKdeSetPresentNoAutoloading)}));
+        if (r.code != 0) return finish();
+        undo.insert(undo.begin(), kdeCall(busctl, "unRegister", "as", kdeIdWords(kdeNexusId())));
+        removeFile = true;
+        KeySequences got;
+        if (!kdeParseKeys(trimmed(r.out), &got) || got != wanted) {
+            k.fail = "kglobalaccel did not give Alt-` to nexus (it answered " + trimmed(r.out) + "): another " +
+                     "shortcut may hold it, in System Settings, Keyboard, Shortcuts";
+            return finish();
+        }
+        k.did.push_back("bound Alt-` in KDE to `" + toggle + "` (System Settings, Keyboard, Shortcuts: nexus)");
+    }
+    return finish();
+}
+
+std::string windowUnit(const std::string& program, const std::string& home, const std::string& path) {
+    std::string out;
+    out += "[Unit]\n";
+    out += "Description=nexus window (hidden until Alt-backtick)\n";
+    out += "PartOf=graphical-session.target\n";
+    out += "After=graphical-session.target\n";
+    // Only in a Wayland session: with nobody logged in, or on X11, the unit is skipped rather than failed.
+    out += "ConditionEnvironment=WAYLAND_DISPLAY\n\n";
+    out += "[Service]\n";
+    out += "Type=simple\n";
+    if (!home.empty()) out += "Environment=\"HOME=" + unitQuoted(home) + "\"\n";
+    if (!path.empty()) out += "Environment=\"PATH=" + unitQuoted(path) + "\"\n";
+    out += "ExecStart=\"" + unitQuoted(program) + "\"\n";
+    // Always: a window whose compositor dropped it ends with status 0 (Prax delivers a quit), and the person has no
+    // other way to get it back. The session's end stops the unit (PartOf), which no restart follows.
+    out += "Restart=always\n";
+    out += "RestartSec=2\n\n";
+    out += "[Install]\n";
+    out += "WantedBy=graphical-session.target\n";
+    return out;
+}
+
 bool buildTreeOf(const std::string& self, bool macos, std::string* build, std::string* source, std::string* why) {
     std::string dir;
     const std::string tail = kAppProgramTail;
@@ -316,9 +673,12 @@ int run(const Context& ctx, const Options& given, Ports& ports, Result& r) {
     const std::string home = trimSlash(ctx.home);
     const bool defaultDir = dir == home + "/.nexus/server";
 
+    // check: Windows needs WSL2 (wsl_version.h). Refused before anything else: no file, program or port is touched.
+    if (ctx.wsl1) return s.fail(kExitRefused, wsl1Refusal(ctx.distro));
+
     // check: the options.
     if (std::find(kHarnesses.begin(), kHarnesses.end(), o.harness) == kHarnesses.end())
-        return s.fail(kExitUsage, "unknown harness `" + o.harness + "`: claude, codex, antigravity, grok or muse");
+        return s.fail(kExitUsage, "unknown harness `" + o.harness + "`: claude, codex, antigravity, grok, muse or mock");
     if (!accounts::isName(o.account))
         return s.fail(kExitUsage, "the account `" + o.account + "` is not a name: 1 to 64 letters, digits, '-', '_' "
                                   "or '.'");
@@ -336,6 +696,23 @@ int run(const Context& ctx, const Options& given, Ports& ports, Result& r) {
         return s.fail(kExitUsage, dir + "/server.sock is longer than a Unix socket's address holds (" +
                                       std::to_string(sizeof(sockaddr_un{}.sun_path) - 1) + " bytes): give a shorter "
                                       "--dir");
+
+    // check (macOS): the login items load into this user's desktop (Aqua) session, gui/<uid>, and launchd takes them
+    // only from a process inside it: over ssh, from su, or as a user with no desktop open, `launchctl bootstrap` fails
+    // ("125: Domain does not support specified action"). `launchctl managername` names the session this process is in,
+    // which is that very condition; `launchctl print gui/<uid>` would not do, as it answers over ssh too whenever the
+    // person is logged in at the screen. Refused before anything is written; --no-login-item registers nothing.
+    if (ctx.macos && o.loginItem) {
+        const Run m = ports.run({"/bin/launchctl", "managername"}, "/", true);
+        if (m.code != 0 || firstLine(m.out) != "Aqua")
+            return s.fail(kExitRefused,
+                "this is not your desktop session (launchctl managername says " +
+                (m.code == 0 && !firstLine(m.out).empty() ? "\"" + firstLine(m.out) + "\"" : std::string("nothing")) +
+                ", not \"Aqua\": over ssh, from su, or as a user not logged in at the screen), where the login items "
+                "cannot load, so setup changes nothing. Either run setup from Terminal in the person's own desktop "
+                "session on this Mac, or pass --no-login-item (the server is started from this session and does not "
+                "come back after a restart) and open " + dir + "/current/Nexus.app yourself later");
+    }
 
     // check: a build tree.
     std::string build, source, why;
@@ -358,7 +735,9 @@ int run(const Context& ctx, const Options& given, Ports& ports, Result& r) {
             return s.fail(kExitRefused, "a server is already set up in " + dir + " (" + there + "), so setup changes "
                 "nothing: to put a newer build in place, use `nexus server install` (docs/builds.md \"Install\")");
     }
-    if (o.loginItem) {
+    // The server's own login item: none inside WSL with no systemd, where the window's relay starts the server.
+    const bool serverItem = o.loginItem && !(ctx.wsl && !ctx.systemd);
+    if (serverItem) {
         const std::string from = ports.loadedFrom(unitName);
         if (!from.empty() && from != unitFile)
             return s.fail(kExitRefused, "a login item named " + unitName + " is loaded from " + from + ", not " +
@@ -417,7 +796,9 @@ int run(const Context& ctx, const Options& given, Ports& ports, Result& r) {
             if (python3.empty()) missing.push_back(installHint("python", ctx.macos));
         }
     }
-    if (o.harness == "claude") {
+    if (o.harness == accounts::kMockHarness) {
+        binary = dir + "/current/bin/nexus-server";   // the Mock is a verb of the program setup places: nothing to find
+    } else if (o.harness == "claude") {
         binary = o.binary.empty() ? ports.which("claude") : o.binary;
         if (binary.empty()) missing.push_back(installHint("claude", ctx.macos));
     } else {
@@ -425,8 +806,29 @@ int run(const Context& ctx, const Options& given, Ports& ports, Result& r) {
         if (binary.empty()) missing.push_back(installHint(harnessProgram(o.harness), ctx.macos));
     }
     if (!binary.empty() && binary.front() != '/') return s.fail(kExitUsage, "--binary must be an absolute path");
-    if (o.loginItem && !ctx.macos && ports.which("systemctl").empty())
+    if (serverItem && !ctx.macos && ports.which("systemctl").empty())
         missing.push_back(installHint("systemctl", ctx.macos));
+    // window (WSL): the Windows build's nexus.exe, as WSL reaches it and as Windows names it.
+    std::string windowHere, windowThere;
+    if (ctx.wsl) {
+        if (o.window.empty()) {
+            missing.push_back("the window: build it on Windows (docs/windows.md, \"Build the window\"), then name its "
+                              "program: --window 'C:\\src\\nexus\\build\\Release\\nexus.exe'");
+        } else {
+            windowHere = o.window;
+            if (windowHere.front() != '/') {
+                const Run u = ports.run({"wslpath", "-u", o.window}, "/", true);
+                windowHere = u.code == 0 ? firstLine(u.out) : std::string();
+            }
+            if (windowHere.empty() || !exists(windowHere))
+                return s.fail(kExitUsage, "--window " + o.window + ": no such file (the Windows build's "
+                                          "build\\Release\\nexus.exe)");
+            const Run w = ports.run({"wslpath", "-w", windowHere}, "/", true);
+            windowThere = w.code == 0 ? firstLine(w.out) : std::string();
+            if (windowThere.empty())
+                return s.fail(kExitFailed, "wslpath -w " + windowHere + " gave no Windows path: " + lastLines(w.out, 3));
+        }
+    }
     if (!missing.empty()) {
         for (const std::string& m : missing) r.err.push_back("missing: " + m);
         r.err.push_back("install what is missing (none of it needs root), then run setup again");
@@ -617,9 +1019,12 @@ int run(const Context& ctx, const Options& given, Ports& ports, Result& r) {
     // links: the server's name, the client policy tool (docs/policy.md) and the attachment receiver on the PATH.
     if (defaultDir) {
         const std::string bin = home + "/.local/bin";
-        for (const char* name : {"nexus-server", "nexus-policy"}) {
+        std::vector<std::string> names = {"nexus-server", "nexus-policy"};
+        // Inside WSL, the relay the Windows window runs through wsl.exe (launch_mode.h: the one program, by this name).
+        if (ctx.wsl) names.push_back("nexus-link-relay");
+        for (const std::string& name : names) {
             std::error_code ec;
-            const std::string want = dir + "/current/bin/" + name;
+            const std::string want = dir + "/current/bin/" + (name == "nexus-link-relay" ? "nexus-server" : name);
             const std::string link = bin + "/" + name;
             const bool there = fs::is_symlink(link, ec) || exists(link);
             const std::string at = fs::read_symlink(link, ec).string();
@@ -659,11 +1064,39 @@ int run(const Context& ctx, const Options& given, Ports& ports, Result& r) {
             // Nothing under ~/Library/LaunchAgents or ~/.config/systemd: a file there with the default label would be
             // taken by `supervise` for this server's agent, and a server of the person's own may be loaded under it.
             s.note("no login item written (--no-login-item): it would be " + unitFile);
+        } else if (!serverItem) {
+            s.note("no systemd here (WSL without it), so the server has no login item of its own: the window's relay "
+                   "starts it whenever the window finds none serving");
         } else if (!same) {
             if (o.dryRun) s.did("write the login item " + unitFile);
             else if (!writeFile(unitFile, text, 0644, &why)) return s.fail(kExitFailed, why);
             else s.did("wrote the login item " + unitFile);
         }
+        const ServerSeen now = ports.status();
+        if (o.dryRun) {
+            if (!now.serving)
+                s.did(serverItem ? "register " + unitName + " with the service manager and start it"
+                                 : "start the server from this session (no login item registered)");
+        } else if (!serverItem) {
+            if (!now.serving) {
+                if (!ports.startHere(&why)) return s.fail(kExitFailed, "the server did not start: " + why);
+                s.did(ctx.wsl ? "started the server from this session; after a restart the window's relay starts it"
+                              : "started the server from this session; no login item is registered (--no-login-item), "
+                                "so it does not come back after a restart");
+            }
+        } else if (const std::string from = ports.loadedFrom(unitName); !from.empty() && from != unitFile) {
+            return s.fail(kExitRefused, "a login item named " + unitName + " is loaded from " + from + ", not " +
+                          unitFile + ": that is another server's, and setup leaves it (run setup with --no-login-item, "
+                          "or as the user whose server it is)");
+        } else if (from.empty()) {
+            if (!ports.registerItem(unitFile, unitName, &why))
+                return s.fail(kExitFailed, "the login item " + unitName + " did not load: " + why);
+            s.did("registered the login item " + unitName + ": the server starts now and at every login");
+        } else if (!now.serving) {
+            if (!ports.startItem(unitName, &why)) return s.fail(kExitFailed, "the login item did not start: " + why);
+            s.did("started the login item " + unitName);
+        }
+        // The window's login item comes after the server's: one that does not load still leaves a server running.
         if (ctx.macos && defaultDir && o.loginItem) {
             const std::string clientFile = home + "/Library/LaunchAgents/" + kClientLabel + ".plist";
             const std::string clientText =
@@ -685,35 +1118,134 @@ int run(const Context& ctx, const Options& given, Ports& ports, Result& r) {
             } else if (hadClient != clientText) {
                 s.note(clientFile + " is there and differs: left as it is");
             }
-            const std::string clientFrom = o.dryRun ? clientFile : ports.loadedFrom(kClientLabel);
-            if (clientFrom.empty()) {
-                if (!ports.registerItem(clientFile, kClientLabel, &why))
+            // Asked of the service manager in a dry run too (a read), so that it says the window's registration.
+            if (ports.loadedFrom(kClientLabel).empty()) {
+                if (o.dryRun) {
+                    s.did("register the window's login item " + std::string(kClientLabel) + " (nexus starts hidden at "
+                          "login, and now)");
+                } else if (!ports.registerItem(clientFile, kClientLabel, &why)) {
                     return s.fail(kExitFailed, "the window's login item did not load: " + why);
-                s.did("loaded the window's login item: Nexus starts hidden at login, and now");
+                } else {
+                    s.did("loaded the window's login item: nexus starts hidden at login, and now");
+                }
             }
         }
-        const ServerSeen now = ports.status();
-        if (o.dryRun) {
-            if (!now.serving)
-                s.did(o.loginItem ? "register " + unitName + " with the service manager and start it"
-                                  : "start the server from this session (no login item registered)");
-        } else if (!o.loginItem) {
-            if (!now.serving) {
-                if (!ports.startHere(&why)) return s.fail(kExitFailed, "the server did not start: " + why);
-                s.did("started the server from this session; no login item is registered (--no-login-item), so it "
-                      "does not come back after a restart");
+        // Inside WSL the window is the Windows build's (--window, below), never this one.
+        if (!ctx.macos && !ctx.wsl && ctx.window && defaultDir) {
+            // The Linux window's login item (left out with --no-login-item), and the browser check and the desktop's
+            // shortcut that shows it, which a window started by hand needs as much as one started at login.
+            const std::string program = dir + "/" + builds::kStable + "/" + builds::kBinProgram;
+            if (o.loginItem) {
+                const std::string clientFile = home + "/.config/systemd/user/" + kWindowUnitName;
+                const std::string clientText = windowUnit(program, home, ctx.path);
+                std::string hadClient;
+                if (!readFile(clientFile, &hadClient)) {
+                    if (o.dryRun) s.did("write the window's login item " + clientFile);
+                    else if (!writeFile(clientFile, clientText, 0644, &why)) return s.fail(kExitFailed, why);
+                    else s.did("wrote the window's login item " + clientFile);
+                } else if (hadClient != clientText) {
+                    s.note(clientFile + " is there and differs: left as it is");
+                }
+                if (ports.loadedFrom(kWindowUnitName).empty()) {
+                    if (o.dryRun) {
+                        s.did("register the window's login item " + std::string(kWindowUnitName) + " (nexus starts "
+                              "hidden in each Wayland session)");
+                    } else if (!ports.registerItem(clientFile, kWindowUnitName, &why)) {
+                        return s.fail(kExitFailed, "the window's login item did not load: " + why);
+                    } else {
+                        s.did("loaded the window's login item: nexus starts hidden in each Wayland session, and now if "
+                              "one is up");
+                    }
+                }
             }
-        } else if (const std::string from = ports.loadedFrom(unitName); !from.empty() && from != unitFile) {
-            return s.fail(kExitRefused, "a login item named " + unitName + " is loaded from " + from + ", not " +
-                          unitFile + ": that is another server's, and setup leaves it (run setup with --no-login-item, "
-                          "or as the user whose server it is)");
-        } else if (from.empty()) {
-            if (!ports.registerItem(unitFile, unitName, &why))
-                return s.fail(kExitFailed, "the login item " + unitName + " did not load: " + why);
-            s.did("registered the login item " + unitName + ": the server starts now and at every login");
-        } else if (!now.serving) {
-            if (!ports.startItem(unitName, &why)) return s.fail(kExitFailed, "the login item did not start: " + why);
-            s.did("started the login item " + unitName);
+            // browser: the sign-in page opens in this machine's default browser, through xdg-open, and its page returns
+            // to this machine; with none, Enter on the card opens nothing. Said here, where the AI installing reads it.
+            if (const std::string mime = ports.which("xdg-mime"); mime.empty()) {
+                s.note("browser: xdg-open is missing (sudo apt install xdg-utils), and the sign-in page opens through "
+                       "it in this machine's default browser");
+            } else if (const Run https = ports.run({mime, "query", "default", "x-scheme-handler/https"}, "/", true);
+                       https.code != 0 || trimmed(https.out).empty()) {
+                s.note("browser: this desktop has no default web browser, and the sign-in page opens in one on this "
+                       "machine: install one (sudo apt install firefox), or set one (xdg-settings set "
+                       "default-web-browser firefox.desktop)");
+            }
+            // hotkey: no Wayland client takes a key itself, so the desktop's shortcut runs `nexus --toggle`.
+            const std::string toggle = program + " --toggle";
+            const std::string gsettings = ports.which("gsettings");
+            const std::string desktop = lowered(ctx.desktop);
+            const bool named = !desktop.empty();
+            const bool gnome = (!named || desktop.find("gnome") != std::string::npos) && !gsettings.empty() &&
+                ports.run({gsettings, "get", kGnomeKeysSchema, "custom-keybindings"}, "/", true).code == 0;
+            const bool kde = desktop.find("kde") != std::string::npos;
+            if (kde && o.dryRun) {
+                s.did("bind Alt-` in KDE to `" + toggle + "` (kglobalaccel), and take Alt-` and Alt-~ from KWin's \"" +
+                      kKdeWalk + "\" and its reverse");
+            } else if (kde) {
+                const KdeHotkey k = kdeHotkey(ports.which("busctl"), home, toggle,
+                                              [&](const std::vector<std::string>& argv) { return ports.run(argv, "/", true); });
+                for (const std::string& line : k.did) s.did(line);
+                if (!k.reached) s.note("hotkey: " + hotkeyStep(desktop, toggle));
+                if (!k.undo.empty()) s.note("hotkey: to undo this, run: " + k.undo);
+                if (!k.fail.empty())
+                    return s.fail(kExitFailed, "KDE's shortcut for Alt-` could not be set: " + k.fail + "; bind Alt-` "
+                                  "to `" + toggle + "` in System Settings, Keyboard, Shortcuts, and run setup again");
+            } else if (!gnome) {
+                s.note("hotkey: " + hotkeyStep(desktop, toggle));
+            } else if (o.dryRun) {
+                s.did("bind Alt-` in GNOME to `" + toggle + "` (gsettings), and take Alt-` and Alt-Escape from GNOME's window keys");
+            } else {
+                const std::string keySchema = std::string(kGnomeKeysSchema) + ".custom-keybinding:" + kGnomeKeyPath;
+                const Run list = ports.run({gsettings, "get", kGnomeKeysSchema, "custom-keybindings"}, "/", true);
+                const Run command = ports.run({gsettings, "get", keySchema, "command"}, "/", true);
+                const Run binding = ports.run({gsettings, "get", keySchema, "binding"}, "/", true);
+                bool listChanged = false;
+                const std::string wanted = gvariantList(trimmed(list.out), kGnomeKeyPath, true, &listChanged);
+                const bool same = !listChanged && command.code == 0 && trimmed(command.out) == gvariantString(toggle) &&
+                                  binding.code == 0 && trimmed(binding.out) == gvariantString(kGnomeBinding);
+                if (!same) {
+                    const std::vector<std::vector<std::string>> sets = {
+                        {gsettings, "set", keySchema, "name", gvariantString("Nexus")},
+                        {gsettings, "set", keySchema, "command", gvariantString(toggle)},
+                        {gsettings, "set", keySchema, "binding", gvariantString(kGnomeBinding)},
+                        {gsettings, "set", kGnomeKeysSchema, "custom-keybindings", wanted},
+                    };
+                    for (const auto& set : sets) {
+                        const Run done = ports.run(set, "/", true);
+                        if (done.code != 0)
+                            return s.fail(kExitFailed, "GNOME's shortcut for Alt-` could not be set (gsettings set " +
+                                          set[2] + " " + set[3] + " exited " + std::to_string(done.code) + ":" +
+                                          lastLines(done.out, 3) + "): bind Alt-` to `" + toggle + "` in Settings, "
+                                          "Keyboard, Custom Shortcuts, and run setup again");
+                    }
+                    s.did("bound Alt-` in GNOME to `" + toggle + "` (Settings, Keyboard, Custom Shortcuts: nexus)");
+                }
+                // GNOME's own window keys are taken before any window sees them, so nexus takes back the two it binds
+                // as on a Mac: Alt-` (GNOME's next window of the same app; Super-` keeps doing that) and Alt-Escape,
+                // the stop key (Command-Escape, AGENTS.md; GNOME's "switch windows directly", which Alt-Tab also does).
+                struct Taken {
+                    const char* key;
+                    const char* binding;
+                    const char* name;
+                    const char* did;
+                };
+                for (const Taken& t : {Taken{"switch-group", "<Alt>Above_Tab", "Alt-`",
+                                             "took Alt-` from GNOME's \"switch windows of an application\", which "
+                                             "keeps Super-`"},
+                                       Taken{"cycle-windows", "<Alt>Escape", "Alt-Escape",
+                                             "took Alt-Escape (nexus's stop) from GNOME's \"switch windows "
+                                             "directly\", which Alt-Tab also does"}}) {
+                    const Run had = ports.run({gsettings, "get", kGnomeWmSchema, t.key}, "/", true);
+                    bool changed = false;
+                    const std::string left = gvariantList(trimmed(had.out), t.binding, false, &changed);
+                    if (had.code != 0 || !changed) continue;
+                    const Run done = ports.run({gsettings, "set", kGnomeWmSchema, t.key, left}, "/", true);
+                    if (done.code != 0)
+                        return s.fail(kExitFailed, std::string("GNOME keeps ") + t.name + " for itself (gsettings set " +
+                                      kGnomeWmSchema + " " + t.key + " exited " + std::to_string(done.code) + ":" +
+                                      lastLines(done.out, 3) + ")");
+                    s.did(t.did);
+                }
+            }
         }
     }
 
@@ -731,24 +1263,77 @@ int run(const Context& ctx, const Options& given, Ports& ports, Result& r) {
         s.note("SERVING: build " + (last.build.empty() ? std::string("none") : last.build));
     }
 
+    // window (WSL): in the Run key, so that it starts hidden at login, and started now, once the server serves.
+    if (ctx.wsl) {
+        // Windows programs are run from a Windows folder: started in a Linux one, they warn and fall back to their own.
+        const std::string cwd = exists("/mnt/c") ? "/mnt/c" : "/";
+        const std::string quoted = "\"" + windowThere + "\"";
+        if (!o.loginItem) {
+            s.note("no login item for the window (--no-login-item): start " + windowThere + " yourself after a restart");
+        } else {
+            const Run q = ports.run({"reg.exe", "query", kRunKey, "/v", kRunValue}, cwd, true);
+            if (q.code == 0 && q.out.find(quoted) != std::string::npos) {
+                // already there
+            } else if (q.code == 0) {
+                s.note(std::string(kRunKey) + "\\" + kRunValue + " is there and starts another program: left as it is");
+            } else if (o.dryRun) {
+                s.did("put the window in " + std::string(kRunKey) + " as " + kRunValue + ", so it starts at login");
+            } else {
+                const Run a = ports.run({"reg.exe", "add", kRunKey, "/v", kRunValue, "/t", "REG_SZ", "/d", quoted, "/f"},
+                                        cwd, true);
+                if (a.code != 0) return s.fail(kExitFailed, "reg.exe add " + std::string(kRunKey) + ": " + lastLines(a.out, 3));
+                s.did("put the window in " + std::string(kRunKey) + " as " + kRunValue + ": nexus starts hidden at login");
+            }
+        }
+        const Run t = ports.run({"tasklist.exe", "/FI", "IMAGENAME eq nexus.exe", "/NH"}, cwd, true);
+        if (t.code == 0 && t.out.find("nexus.exe") != std::string::npos) {
+            // running
+        } else if (o.dryRun) {
+            s.did("start the window " + windowThere);
+        } else {
+            std::string single = windowThere;   // in PowerShell's single quotes, a quote is written twice
+            for (std::size_t at = 0; (at = single.find('\'', at)) != std::string::npos; at += 2) single.insert(at, 1, '\'');
+            const Run st = ports.run({"powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+                                      "Start-Process -FilePath '" + single + "'"}, cwd, true);
+            if (st.code != 0) return s.fail(kExitFailed, "the window did not start: " + lastLines(st.out, 3));
+            s.did("started the window " + windowThere + " (hidden until its shortcut)");
+        }
+    }
+
     // next.
     const std::string& acct = o.account;
     const std::string_view product = accounts::productName(o.harness);
     const std::string harness = product.empty() ? o.harness : std::string(product);
-    if (ctx.macos) {
+    if (ctx.wsl) {
+        r.out.push_back("next: press Alt-` (Alt and the key left of 1) to show nexus, and sign in to your " + harness +
+                        " account (" + acct + ") in the card it shows. That is all; then type to your AI there.");
+    } else if (ctx.macos) {
         if (o.loginItem && defaultDir) {
-            r.out.push_back("next: press Command-` (the key left of 1) to show Nexus, and sign in to your " + harness +
+            r.out.push_back("next: press Command-` (the key left of 1) to show nexus, and sign in to your " + harness +
                             " account (" + acct + ") in the card it shows. That is all; then type to your AI there.");
         } else {
             r.out.push_back("next: open " + dir + "/current/Nexus.app, press Command-` (the key left of 1), and sign in"
                             " to your " + harness + " account (" + acct + ") in the card it shows.");
         }
+    } else if (ctx.window && o.loginItem && defaultDir) {
+        r.out.push_back("next: press Alt-` (Alt and the key left of 1) to show nexus, and sign in to your " + harness +
+                        " account (" + acct + ") in the card it shows. That is all; then type to your AI there.");
+    } else if (ctx.window && defaultDir) {
+        // --no-login-item: nothing starts the window, so it is started by hand, and the hotkey setup bound (or named
+        // the line for) shows it.
+        r.out.push_back("next: run " + dir + "/current/bin/nexus in your desktop session (nothing starts it at login), "
+                        "press Alt-` (Alt and the key left of 1) to show it, and sign in to your " + harness +
+                        " account (" + acct + ") in the card it shows.");
+    } else if (ctx.window) {
+        r.out.push_back("next: run " + dir + "/current/bin/nexus in your desktop session, show it with " + dir +
+                        "/current/bin/nexus --toggle, and sign in to your " + harness + " account (" + acct +
+                        ") in the card it shows.");
     } else {
-        r.out.push_back("next: this machine runs the server only (Linux has no window). On your Mac, ask your AI to "
-                        "connect Nexus to `" + (ctx.hostName.empty() ? std::string("this machine") : ctx.hostName) +
+        r.out.push_back("next: this machine runs the server only (this build has no window). On your Mac, ask your AI to "
+                        "connect nexus to `" + (ctx.hostName.empty() ? std::string("this machine") : ctx.hostName) +
                         "` (docs/setup.md, Linux, step 4), then sign in to your " + harness +
-                        " account (" + acct + ") in the card Nexus shows.");
-        if (o.loginItem)
+                        " account (" + acct + ") in the card nexus shows.");
+        if (serverItem)
             r.out.push_back("to keep it running while you are logged out: `loginctl enable-linger` (the one step that "
                             "may ask for your password)");
     }
@@ -925,11 +1510,14 @@ Ports realPorts(const Context& ctx) {
 }
 
 std::string help() {
-    return "nexus server setup [--harness claude|codex|antigravity|grok|muse] [--name NAME] [--account NAME]\n"
-           "                   [--workspace DIR] [--binary PATH] [--no-login-item] [--dry-run] [--dir DIR]\n"
+    return "nexus server setup [--harness claude|codex|antigravity|grok|muse|mock] [--name NAME] [--account NAME]\n"
+           "                   [--workspace DIR] [--binary PATH] [--window PATH] [--no-login-item] [--dry-run]\n"
+           "                   [--auto-sign-in]\n"
+           "                   [--dir DIR]\n"
            "  the first install of nexus on this machine, from the build tree you just built (build/nexus-server\n"
            "  setup in the checkout), in one command; a second run changes nothing:\n"
-           "  1. check: a build tree; no server here that setup did not make (else exit 3: use `install`); every\n"
+           "  1. check: on macOS, your own desktop session (else exit 3: run it there, or pass --no-login-item);\n"
+           "     a build tree; no server here that setup did not make (else exit 3: use `install`); every\n"
            "     program it needs (else exit 4, each named with its install command, none needing root)\n"
            "  2. test: the build's unit tests (ctest -L unit), at least one run and none failed: the build's evidence\n"
            "  3. stage and place: the program, its helpers and the Claude driver, placed tested and made current\n"
@@ -938,9 +1526,15 @@ std::string help() {
            "     (default main) in the workspace (default ~/NexusWorkspaces/<harness>); its tab is called --name NAME,\n"
            "     the name you go by, else your harness's product (Claude, ChatGPT, Gemini, Grok, Muse)\n"
            "  6. login item: the launch agent (macOS; and the window's, which starts it hidden) or the systemd user\n"
-           "     unit (Linux), written under HOME and registered; --no-login-item registers nothing and starts the\n"
-           "     server from this session\n"
-           "  7. confirm SERVING, and print the person's one step: the sign-in in Nexus's window\n"
+           "     unit (Linux; and the window's, nexus-window.service, in a build with the window, with Alt-` bound in\n"
+           "     GNOME to show it), written under HOME and registered, the server's first; --no-login-item\n"
+           "     registers nothing and starts the server from this session\n"
+           "     inside WSL: no systemd, no login item for the server (the window's relay starts it); and the\n"
+           "     Windows window (--window, its build's nexus.exe) put in the person's Run key and started\n"
+           "  7. confirm SERVING, and print the person's one step: the sign-in in nexus's window\n"
+           "  --harness mock: the Mock provider, a scripted AI for testing with no AI account, no network and no cost\n"
+           "     (docs/setup.md, \"Testing without an AI account\"); its account defaults to mock (mock@localhost), and\n"
+           "     --auto-sign-in makes its sign-in complete with no click, for unattended runs\n"
            "  --dry-run says each step it would take and changes nothing\n"
            "exit statuses: 0 set up, 1 failed, 2 usage, 3 refused, 4 a program it needs is missing\n";
 }
@@ -948,6 +1542,7 @@ std::string help() {
 int command(const Context& ctx, const std::vector<std::string>& args, Result& r) {
     r = Result{};
     Options o;
+    bool accountGiven = false;
     for (std::size_t i = 0; i < args.size(); ++i) {
         const std::string& a = args[i];
         const bool more = i + 1 < args.size();
@@ -966,19 +1561,29 @@ int command(const Context& ctx, const std::vector<std::string>& args, Result& r)
             }
         } else if (a == "--account" && more) {
             o.account = args[++i];
+            accountGiven = true;
         } else if (a == "--workspace" && more) {
             o.workspace = args[++i];
         } else if (a == "--binary" && more) {
             o.binary = args[++i];
+        } else if (a == "--window" && more) {
+            o.window = args[++i];
         } else if (a == "--no-login-item") {
             o.loginItem = false;
         } else if (a == "--dry-run") {
             o.dryRun = true;
+        } else if (a == "--auto-sign-in") {
+            o.autoSignIn = true;
         } else {
             r.err.push_back("usage: nexus server setup [--harness H] [--name NAME] [--account NAME] [--workspace DIR] [--binary PATH]"
-                            " [--no-login-item] [--dry-run] [--dir DIR]   (`nexus server setup help`)");
+                            " [--window PATH] [--no-login-item] [--dry-run] [--auto-sign-in] [--dir DIR]   (`nexus server setup help`)");
             return r.exit = kExitUsage;
         }
+    }
+    if (o.harness == accounts::kMockHarness && !accountGiven) o.account = "mock";   // shown as mock@localhost
+    if (o.autoSignIn && o.harness != accounts::kMockHarness) {
+        r.err.push_back("--auto-sign-in is for --harness mock alone: a real provider's sign-in is always the person's");
+        return r.exit = kExitUsage;
     }
     Ports ports = realPorts(ctx);
     return run(ctx, o, ports, r);

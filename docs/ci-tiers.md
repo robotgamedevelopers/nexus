@@ -40,7 +40,7 @@ Per pull request and on every push to main (`ci.yml`), with `-L '^tier_pr$'`:
 - `macos`: macOS Debug.
 - `linux`: Linux (nexus-server, the link, the window's logic).
 - `tailscale.yml`: the shim's unit tests, macOS and Linux.
-- `server-policy`: the Python tests.
+- `server-policy` and `server-policy-rpc`: the Python tests, side by side: the policy host's (with the Go helpers' unit tests) and the rpc drivers'. `.github/python-tests.py` runs each test in its own worker process, one per core, and lists the slowest at the end.
 - `python-macos`: the Python tests that need a real Mac and no vendor CLI (`.github/python-mac-tests.txt`).
 - `claude-driver`: the Claude driver's own unit tests.
 - `go-functional`: the Go helpers' tests on Linux: the toolkit's unit tests, and the functional tests (`-tags functional`) of the nova-tools runner, nexus_secrets on a real store and the sandbox's Linux wall. `.github/go-tests.sh` fails a failed, skipped or empty run. `go-functional-macos`: the sandbox's macOS wall.
@@ -82,7 +82,7 @@ a tool the harness refuses for a reason the schema check does not know. So every
 driver against an offline fake of its harness and requires the harness's toolbox to build from the driver's own MCP
 server, with every binding on, and a turn to be answered:
 
-- `drivers/rpc/test_harness_smoke.py` (the `server-policy` job): Codex, Antigravity, Grok and Muse, each the real rpc
+- `drivers/rpc/test_harness_smoke.py` (the `server-policy-rpc` job): Codex, Antigravity, Grok and Muse, each the real rpc
   driver over `fake_harness.py`, which at session open asks the driver's socket `initialize` and `tools/list`, as the
   harness does, and refuses the toolbox as the harness does (arguments that are not an object; for Antigravity a
   pattern Go's regexp lacks), ending the session with Antigravity's own error. Its reversed witness plants the
@@ -111,6 +111,8 @@ Nightly (`nightly.yml`), with `-L '^tier_nightly$'`:
   - `watch-speech`: the watch's speech test, on the fleet Mac.
   - `agents-soak`: the agents soak (label `soak`, tests/link/agents_soak.cpp), 45 minutes of five AIs on the real server
     checked against the state cursor's rules, and its reversed witness, on Linux.
+- `linux-from-source`: the Linux path of docs/setup.md as a newcomer follows it, in a fresh `ubuntu:24.04` container (rootless podman on the runner), nothing cached: the page's own step 1 and 2 commands, read out of the page, then setup and `SERVING` (`.github/from-source-linux.sh`). nexus is never shipped built, so the page is the install, and this job fails when the page does.
+- `windows-from-source`: the window's build of docs/windows.md as a newcomer runs it, on captain's Windows side: a fresh clone of the commit into a new directory, nothing cached, the page's configure (`-A x64`) and build (`--config Release`, LTO on) and its unit tests (`ctest -C Release -L unit`). Nightly only: Windows per pull request stays parked (below).
 - The nightly also runs configurations a pull request does not build: the Release build with LTO, the sanitizers, WSL2, the token walls, and the Tailscale shim's functional tests and Windows build.
 - `python-native`: the Python tests that need a vendor's CLI on a real Mac (`.github/python-vendor-tests.txt`), on the fleet Mac; the ones that need agy, grok or Muse run in no job, as no CI machine carries those harnesses (`.github/python-no-runner-tests.txt`); the ones that need a Mac and no CLI (`.github/python-mac-tests.txt`) run on every pull request in `python-macos`. `.github/python-tests.py` holds them to the same rule as ctest: a skip fails the run.
 - By hand, the nightly runs every job, or only the ones its `only` input names: `gh workflow run nightly.yml --ref main -f only=python-native` proves a fix to one job without starting the rest.
@@ -129,5 +131,9 @@ Glenn, 2026-11-30: "Please punt on all platforms for the moment. We focus on rel
 - `cache-warm.yml`'s `windows`, `ios` and `watch` jobs run by hand only too, so a push to main warms only the macOS and Linux directories.
 - `nightly.yml`'s Windows, WSL2, iOS and watch jobs run by hand only too (Glenn, 2026-11-30: "Do not wait on visual studio. ... MacOS only for now."): `watch-speech`, `wsl2-functional`, `claude-driver-wall-wsl2`, `windows-wsl2-test`, `wsl2-terminal`, `wsl2-link`, `tailscale-windows`, `ios-nightly`, `windows-nightly`. The macOS client, the macOS and Linux server and the Linux jobs stay in the nightly.
 - The workflows, the code and the jobs for them stay as they are; nothing is deleted.
+- Parked is not unbuilt: before a release is cut, both iOS builds of the commit being cut compile on a Mac with Xcode
+  (the device build for `iphoneos` and the simulator build for `iphonesimulator`, as `docs/ios.md` "Building" gives
+  them; `gh workflow run ios.yml --ref <branch>` runs the same two). No per-PR job builds iOS while it is parked, so a
+  desktop change can break it unseen, as mac mode did (`src/edit_keys.h`, before v1.0.0).
 
-They come back once Nexus is feature complete on macOS (Glenn, 2026-11-30), not right after the first release: restore `ios.yml`'s push and pull_request triggers, drop the `if: github.event_name == 'workflow_dispatch'` lines in `ci.yml`, `cache-warm.yml` and `nightly.yml`, warm the runners by hand (`gh workflow run cache-warm.yml --ref main`), and bring each job back inside the 2 minutes before it gates. The roadmap row `platforms-back` (docs/roadmap.sexp) tracks it.
+They come back once nexus is feature complete on macOS (Glenn, 2026-11-30), not right after the first release: restore `ios.yml`'s push and pull_request triggers, drop the `if: github.event_name == 'workflow_dispatch'` lines in `ci.yml`, `cache-warm.yml` and `nightly.yml`, warm the runners by hand (`gh workflow run cache-warm.yml --ref main`), and bring each job back inside the 2 minutes before it gates. The roadmap row `platforms-back` (docs/roadmap.sexp) tracks it.

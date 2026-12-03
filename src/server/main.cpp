@@ -71,6 +71,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <string>
 #include <vector>
 
@@ -87,7 +88,10 @@
 #include "server/service_process.h"
 #include "server/setup.h"
 #include "server/supervision.h"
+#include "server/mock_signin.h"
+#include "driver/scripted.h"
 #include "sync/formats.h"
+#include "wsl_version.h"
 
 namespace {
 
@@ -108,6 +112,7 @@ int usage() {
                          "       nexus-server config sign-in <account> [--dir DIR]\n"
                          "       nexus-server store check [--dir DIR]\n"
                          "       nexus-server check-ais [--here | --static] [--dir DIR]   (each AI's readiness)\n"
+                         "       nexus-server mock-driver|mock-signin ...   (the Mock provider: docs/setup.md)\n"
                          "  accounts and ais: DIR/nexus-config/accounts.json, ais.json (docs/accounts.md)\n"
                          "ID is 1 to 64 letters, digits, '-' or '_'; N is a number from 1\n"
                          "DIR ($HOME/.nexus/server unless given) holds the file drivers, read at each prompt, with lines\n"
@@ -169,6 +174,10 @@ int nexusServerMain(int argc, char** argv) {
         return usage();
     const std::string command = argv[1];
     if (command == "bus-deliver") return argc == 3 ? nexus::server::busDeliver(argv[2]) : usage();
+    // The Mock provider (docs/setup.md, "Testing without an AI account"): its driver and its sign-in helper, each with
+    // argv[0] the verb.
+    if (command == "mock-driver") return nexus::driver::mockDriverMain(argc - 1, argv + 1);
+    if (command == "mock-signin") return nexus::server::mockSigninMain(argc - 1, argv + 1);
     if (command == "service-child")
         return nexus::server::runServiceChild(argc, argv);
     std::string dir;
@@ -362,8 +371,23 @@ int nexusServerMain(int argc, char** argv) {
 #if defined(__APPLE__)
         ctx.macos = true;
 #endif
+        ctx.window = nexus::programHasWindow();
         char host[256] = {};
         if (gethostname(host, sizeof host - 1) == 0) ctx.hostName = host;
+        if (const char* desktop = std::getenv("XDG_CURRENT_DESKTOP")) ctx.desktop = desktop;
+#if !defined(__APPLE__)
+        // Inside WSL the window is the Windows build (setup.h, --window); with no systemd the server has no login item.
+        ctx.wsl = std::getenv("WSL_DISTRO_NAME") != nullptr || ::access("/proc/sys/fs/binfmt_misc/WSLInterop", F_OK) == 0;
+        ctx.systemd = ::access("/run/systemd/system", F_OK) == 0;
+        // Windows needs WSL2: setup refuses WSL1 (wsl_version.h).
+        if (ctx.wsl) {
+            std::ifstream release("/proc/sys/kernel/osrelease");
+            std::string text;
+            std::getline(release, text);
+            ctx.wsl1 = nexus::isWsl1(text);
+            if (const char* distro = std::getenv("WSL_DISTRO_NAME")) ctx.distro = distro;
+        }
+#endif
         const long cores = sysconf(_SC_NPROCESSORS_ONLN);
         ctx.cores = cores > 0 ? static_cast<unsigned>(cores) : 4;
         nexus::server::setup::Result r;

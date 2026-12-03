@@ -86,6 +86,7 @@ std::string Host::decide(const std::string& path, const char* event, const std::
         return {};
     }
     char* error = nullptr;
+    ++decisions_;
     auto answer = take(nexus_star_call_v1(host_, path.c_str(), event, context.c_str(), &error));
     why = take(error);
     return answer;
@@ -243,6 +244,13 @@ bool messagePlan(Host& host, const std::string& path, bool client, const char* i
             plan.delivery = Delivery::Stop;
         } else if (client && !text.data && name == "take_queue" && std::string_view(intent) == "Enter") {
             plan.delivery = Delivery::TakeQueue;
+        } else if (client && !text.data && name == "nudge" &&
+                   (std::string_view(intent) == "Enter" || std::string_view(intent) == "Command+Enter" ||
+                    std::string_view(intent) == "Command+Shift+Enter")) {
+            plan.nudge = true;      // feedback only: it sends nothing, and a delivery may follow it
+        } else if (client && !text.data && name == "interrupt" &&
+                   (std::string_view(intent) == "Command+Enter" || std::string_view(intent) == "Command+Shift+Enter")) {
+            plan.interrupt = true;  // after the release: take the queue at once (the full send)
         } else if (client && !text.data && name == "help" && prJsonCount(d, 0) == 1) {
             plan.delivery = Delivery::Help;     // the help sheet over the whole window (help_sheet.h)
         } else if (client && !text.data && name == "quit") {
@@ -352,6 +360,32 @@ int textZoom(Host& host, const std::string& path, int current, int delta, int lo
     std::fprintf(stderr, "nexus: text_zoom: %s. Check client.star and apply it again.\n",
         why.empty() ? "return an integer in the supplied range" : why.c_str());
     return current;
+}
+
+namespace {
+
+std::string limitContext(const std::string& aiName, const std::string& account, const std::string& model) {
+    std::unique_ptr<PrJsonWriter, decltype(&prJsonWriterDestroy)> w(prJsonWriterCreate(), prJsonWriterDestroy);
+    prJsonWriterBeginObject(w.get());
+    auto field = [&](const char* key, const std::string& value) {
+        prJsonWriterKey(w.get(), pr(key));
+        prJsonWriterString(w.get(), pr(value));
+    };
+    field("ai", aiName);
+    field("account", account);
+    field("model", model);
+    prJsonWriterEndObject(w.get());
+    const auto context = prJsonWriterText(w.get());
+    return std::string(context.data, context.size);
+}
+
+} // namespace
+
+bool switchModelAfterLimit(Host& host, const std::string& path, const std::string& aiName,
+    const std::string& account, const std::string& model) {
+    std::string why;
+    const auto answer = host.decide(path, "switch_model_after_limit", limitContext(aiName, account, model), why);
+    return why.empty() && answer == "true";
 }
 
 std::string modelAfterLimit(Host& host, const std::string& path, const std::string& aiName,
@@ -577,10 +611,16 @@ std::string workDirRefusal(const std::vector<std::string>& argv, const std::stri
     if (cwd.empty() || cwd[0] != '/' || home.empty() || home[0] != '/') return {};
     // As the file system has it: a link, a trailing slash or a .. part does not hide the home directory.
     auto real = [](const std::string& path) {
+#ifdef _WIN32
+        // The server's paths are POSIX ones, and the server never runs on Windows (it runs in WSL2 there), so they are
+        // not this file system's: taken as written, as Windows would make "/Users/u" a drive's "C:\\Users\\u".
+        std::string s = std::filesystem::path(path).lexically_normal().generic_string();
+#else
         std::error_code ec;
         std::filesystem::path p = std::filesystem::weakly_canonical(path, ec);
         if (ec) p = std::filesystem::path(path).lexically_normal();
         std::string s = p.string();
+#endif
         while (s.size() > 1 && s.back() == '/') s.pop_back();
         return s;
     };

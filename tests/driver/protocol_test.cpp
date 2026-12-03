@@ -58,6 +58,7 @@ const std::vector<std::string> kTexts = {"", "hi", "two\nlines\r\n", "\"q\" \\ /
 
 std::vector<ServerMessage> serverMessages() {
     std::vector<ServerMessage> all = {Stop{3}, Stop{kMaxTurn}, Send{kMaxTurn, "last"}, Send{2, "woken", true},
+        Send{3, "/goal clear", false, true}, Steer{3, 2, "/goal clear", true},
         Settings{"claude-opus-5-5", "high"}, Settings{"opus", ""}, Settings{"", "low"},
         ServerInfo{{"secrets"}}, ServerInfo{{}, "/build/bin/nexus-roadmap"},
         ServerInfo{{}, "", "/build/bin/nexus-cairn", "/store/cairn/42"},
@@ -164,6 +165,7 @@ void roundtrip() {
     }
     // The wire names, as the document gives them.
     CHECK(encode(ServerMessage{Send{1, "hi"}}).line == "{\"kind\":\"send\",\"turn\":1,\"prompt\":\"hi\"}\n");
+    CHECK(contains(encode(ServerMessage{Send{1, "/goal clear", true, true}}).error, "wake"));
     CHECK(encode(ServerMessage{Stop{4}}).line == "{\"kind\":\"stop\",\"turn\":4}\n");
     CHECK(encode(ServerMessage{Settings{"opus", "max"}}).line ==
         "{\"kind\":\"settings\",\"model\":\"opus\",\"effort\":\"max\"}\n");
@@ -740,6 +742,15 @@ void steering() {
     CHECK(roundTrips(DriverMessage{Busy{true}}) && roundTrips(DriverMessage{Busy{false}}));
     CHECK(!driverError("{\"kind\":\"busy\"}").empty());
     CHECK(!driverError("{\"kind\":\"busy\",\"busy\":1}").empty());
+    // goal: what the harness said of its own goal (docs/goals.md, "Per harness"), any time, in a turn or not.
+    CHECK(encode(DriverMessage{GoalReport{"set", "tests pass", ""}}).line ==
+        "{\"kind\":\"goal\",\"state\":\"set\",\"text\":\"tests pass\"}\n");
+    CHECK(roundTrips(DriverMessage{GoalReport{"set", "tests pass", ""}}) &&
+        roundTrips(DriverMessage{GoalReport{"cleared", "", ""}}) &&
+        roundTrips(DriverMessage{GoalReport{"refused", "", "hooks are disabled"}}));
+    CHECK(!driverError("{\"kind\":\"goal\"}").empty());
+    CHECK(!driverError("{\"kind\":\"goal\",\"state\":\"maybe\"}").empty());
+    CHECK(!driverError("{\"kind\":\"goal\",\"state\":\"set\"}").empty());
     for (const std::string& t : kTexts) {
         CHECK(roundTrips(ServerMessage{Steer{1, kMaxInteger, t}}));
         CHECK(roundTrips(ServerMessage{FollowUp{kMaxTurn, 1, t}}));

@@ -1,4 +1,4 @@
-"""Codex's ChatGPT browser login and named permission profile for Nexus turns."""
+"""Codex's ChatGPT browser login and named permission profile for nexus turns."""
 
 import base64
 import errno
@@ -46,6 +46,10 @@ def user_temp_dir():
 CREDENTIAL_STORES = (".config/gh", ".git-credentials", ".netrc", "_netrc", ".config/git/credentials", ".config/nova-secrets")
 
 
+# The macOS perl runtime /usr/bin/perl links (CORE/libperl.dylib) and its modules (permission_settings).
+SYSTEM_PERL = Path("/System/Library/Perl")
+
+
 # Under HOME, single files a shell and git read at every start (the Claude driver's kLimitedReadsUnderHome).
 HOME_SETTINGS = (".gitconfig", ".config/git/config", ".config/git/ignore", ".config/git/attributes", ".profile",
                  ".bash_profile", ".bashrc", ".zshrc", ".zshenv", ".zprofile", ".inputrc")
@@ -74,7 +78,8 @@ def admin_settings():
     return ['sandbox_mode="danger-full-access"', 'approval_policy="never"']
 
 
-def permission_settings(home, cwd, *, keep_out=(), limited=False, write_dirs=(), tmp_dir=None, git_grant=None):
+def permission_settings(home, cwd, *, keep_out=(), limited=False, write_dirs=(), tmp_dir=None, git_grant=None,
+                        memory_dir=None):
     """The working directory, resolved, the -c settings of the permission profile the AI's commands run under (its
     filesystem: what it reads, writes and never reaches; and its network), and the environment its shell is given.
     tmp_dir: the AI's own temporary directory, writable and its TMPDIR. git_grant: the driver's GitHub grant
@@ -123,6 +128,12 @@ def permission_settings(home, cwd, *, keep_out=(), limited=False, write_dirs=(),
     # names (the AIs' work directories, the temporary ones, the system's roots and this build), never the whole disk:
     # a command walking the home directory put up macOS's Music and Photos prompts (2026-11-30).
     access = {":minimal": "read", ":workspace_roots": "write"}
+    # The system perl runtime, read only, limited or not: :minimal holds /usr/bin/perl but not the libperl.dylib it
+    # links or the modules it loads, so shasum, pod2text and every other /usr/bin perl script died in dyld (Stella,
+    # 2026-12-02: shasum exited 134, libperl.dylib "(blocked by sandbox)"). It is part of the OS, sealed and
+    # read-only, and holds nothing of the person's.
+    if SYSTEM_PERL.is_dir():
+        access[str(SYSTEM_PERL)] = "read"
     if not limited:
         for path in wall_reads():
             if path.is_dir() and not any(c in str(path) for c in "*?[]") and not any(
@@ -172,8 +183,15 @@ def permission_settings(home, cwd, *, keep_out=(), limited=False, write_dirs=(),
             if (git / part).exists():
                 access[str(git / part)] = "read"
     access.update({str(path): "none" for path in sorted(resolved)})
+    if memory_dir:
+        # The AI's own memory directory (memory.open_memory_dir, which refused it on a floor or a keep-out): written,
+        # the more specific entry winning over ~/.nexus's none (Johnny, 2026-12-02: memory notes could not be updated
+        # from the AI's shell). That one directory, never another AI's or the rest of ~/.nexus.
+        access[str(Path(memory_dir).resolve(strict=True))] = "write"
     if git_grant:
         access[str(git_grant.directory)] = "read"
+        if git_grant.helper:
+            access[str(git_grant.helper)] = "read"
     # ssh's host keys and host aliases, never a key: the more specific read wins over ~/.ssh's none.
     for name in ("known_hosts", "config", "config.d"):
         if (operator / ".ssh" / name).exists():
@@ -210,7 +228,7 @@ def permission_settings(home, cwd, *, keep_out=(), limited=False, write_dirs=(),
 
 
 def chat_command(binary, home, cwd, *, keep_out=(), limited=False, write_dirs=(), bus_sender=None, project_socket=None,
-                 tmp_dir=None, git_grant=None, admin=False):
+                 tmp_dir=None, git_grant=None, admin=False, memory_dir=None):
     """The app server under the named permission profile. tmp_dir: the AI's own temporary directory, writable and
     its TMPDIR. git_grant: the driver's GitHub grant (git_grant.GitGrant) whose sockets the AI's git reaches."""
     if admin:
@@ -222,7 +240,8 @@ def chat_command(binary, home, cwd, *, keep_out=(), limited=False, write_dirs=()
     if not SUPPORTS_LIMIT:
         raise ValueError("The Codex permission profile requires a verified macOS sandbox.")
     workspace, profile, shell_env = permission_settings(home, cwd, keep_out=keep_out, limited=limited,
-                                                        write_dirs=write_dirs, tmp_dir=tmp_dir, git_grant=git_grant)
+                                                        write_dirs=write_dirs, tmp_dir=tmp_dir, git_grant=git_grant,
+                                                        memory_dir=memory_dir)
     operator = Path.home()
     # A fresh private CODEX_HOME has no trusted projects. Pin that decision for
     # each ancestor too, so a checkout cannot introduce an MCP server or hook.

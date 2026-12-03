@@ -15,8 +15,10 @@
 (*            keyboard (platform.h rememberOverlayFocusOwner)              *)
 (*                                                                         *)
 (* Inputs: the hotkey, Escape, a frame (observe: a change of visible or    *)
-(* active asks for one), the key check firing. The OS: a show gets the     *)
-(* keyboard or not; the overlay loses it (Command-Tab, a click on another  *)
+(* active asks for one), the key check firing, the OS's app switcher       *)
+(* (Switch: Command-Tab; Alt-Tab, Win-Tab; Alt-Tab, Super-Tab; the same    *)
+(* action on every platform, platform.h watchAppSwitcher). The OS: a show  *)
+(* gets the keyboard or not; the overlay loses it (a click on another     *)
 (* app); a click on the overlay gives it back. Prax: the window's open,    *)
 (* which comes only with a frame of a shown window.                        *)
 (*                                                                         *)
@@ -33,7 +35,7 @@ VARIABLES visible, active, keyed, armed, last, held, prior
 vars == <<visible, active, keyed, armed, last, held, prior>>
 
 Acts == {"None", "Show", "Hide"}
-Ops == {"init", "hotkey", "escape", "observe", "keycheck", "lose", "click", "restore", "open"}
+Ops == {"init", "hotkey", "escape", "observe", "keycheck", "switch", "lose", "click", "restore", "open"}
 
 \* Each input and each act of the OS leaves nexus's hold on the window as it is: only Open changes it.
 Did(op, a) == last' = [op |-> op, act |-> a] /\ held' = held
@@ -112,6 +114,16 @@ KeyCheck ==
     /\ keyed' = IF visible THEN active ELSE keyed
     /\ Did("keycheck", a)
 
+\* The OS's app switcher (OverlayRules::switchedAway, main.cpp beginFrame): a shown overlay hides at once, with the
+\* keyboard or without, as the hotkey's hide; carried out as a hand-off, so nexus gives no keyboard back: the switcher
+\* gives it to the app the person picks, which the OS does after (Lose, or nothing when the overlay had none).
+Switch ==
+    LET a == IF visible THEN "Hide" ELSE "None" IN
+    /\ CarryWith(a, FALSE, FALSE)
+    /\ Arm(a)
+    /\ keyed' = IF a = "None" THEN keyed ELSE FALSE
+    /\ Did("switch", a)
+
 \* The OS. The rules see these at the next frame (Observe).
 \* Lose: the keyboard goes to another app, which may be the one from before.
 Lose ==
@@ -147,7 +159,9 @@ Open ==
     /\ last' = [op |-> "open", act |-> "None"]
 
 \* A witness passes its broken action in place of the real one.
-NextWith(H, E, O, K) == H \/ E \/ O \/ K \/ Lose \/ Click \/ Restore \/ Open
+NextWithSwitch(H, E, O, K, S) == H \/ E \/ O \/ K \/ S \/ Lose \/ Click \/ Restore \/ Open
+
+NextWith(H, E, O, K) == NextWithSwitch(H, E, O, K, Switch)
 
 Next == NextWith(Hotkey, Escape, Observe, KeyCheck)
 
@@ -197,8 +211,15 @@ LossHides == [][last'.op = "observe" /\ visible /\ keyed /\ ~active => ~visible'
 RefusedShowHides == [][last'.op = "keycheck" /\ visible /\ ~active => ~visible']_vars
 
 \* A hide of the overlay that has the keyboard gives it back to the app the person was in before it showed, with no
-\* click: Escape, Command-Q and the hotkey.
-HideReturnsKeyboard == [][last'.act = "Hide" /\ held /\ active => prior']_vars
+\* click: Escape, Command-Q and the hotkey. Not the app switcher's, which gives it to the app the person picks.
+HideReturnsKeyboard == [][last'.act = "Hide" /\ last'.op # "switch" /\ held /\ active => prior']_vars
+
+\* After the OS's app switcher the overlay is hidden (Glenn, 2026-12-02: "When ctrl-tab is pressed (handled by OS),
+\* please hide nexus overlay").
+SwitchedIsHidden == last.op = "switch" => ~visible
+
+\* The switcher's hide gives no keyboard back: where it goes is the switcher's.
+SwitchKeepsKeyboard == [][last'.op = "switch" => prior' = prior]_vars
 
 \* A hide of an overlay that has lost the keyboard (Command-Tab, a click on another app) leaves it where it went.
 HideKeepsOthers == [][last'.act = "Hide" /\ ~active => prior' = prior]_vars

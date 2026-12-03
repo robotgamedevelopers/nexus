@@ -95,8 +95,8 @@ later field goes after them.
   needed a new number (that server had to know, before any claim, which windows read flows at all). Each mix of
   versions ends in a plain line, never a silent wait for the flow's deadline:
   - An earlier window on this server: its claim of an Antigravity flow reads `pastes_code` false, and the server
-    refuses it with a line in that session ("... signs in with a code pasted into Nexus, which this window cannot
-    take. Update this Nexus window, ..."); the flow stays needed, for an updated window to claim.
+    refuses it with a line in that session ("... signs in with a code pasted into nexus, which this window cannot
+    take. Update this nexus window, ..."); the flow stays needed, for an updated window to claim.
   - This window on an earlier server: that server still offers its private loopback page for an Antigravity flow. A
     window on the server's machine opens it as before; one on another machine opens nothing and says "nexus-server is
     too old to sign in to <account> from another machine", and that a window on the server's machine can press Sign
@@ -247,12 +247,17 @@ server's state is.
 - Absent instance: **the AI's default instance**, settled at the server's start with a notice, as above.
 - An interrupted request may append a continuation to the driver record or session snapshot. Tag `0xA3` introduces the original prompt (`str`), the exhausted account names (`u32` count, then each `str`), and a model-limit decision pending (`u8`). No tag means no outstanding continuation. Its transcript effects and turn boundary commit together. An open turn on recovery may already have executed, so the server cuts it. A checkpoint between turns can safely continue.
 - The AI was working when the driver record was committed (a turn open, or background agents its driver reports): tag
-  `0xA6`, no payload, last in a SetDriver change (after `0xA3`'s continuation when there is one) and last in a
+  `0xA6`, no payload, in a SetDriver change (after `0xA3`'s continuation when there is one) and in a
   session's snapshot frame (after `0xA5`). No tag means not working, as in every older record. The server keeps the mark
   as it was while it stops, and the next server sends each marked session `The session was interrupted. Please
   continue` as a system prompt, which no transcript entry shows (Glenn, 2026-11-30), clearing the mark in the
   same step (`models/ResumeInterrupted.tla`). An older reader skips the tag, as it skips any trailing extension, and
   loses nothing before it.
+- A native goal command waiting for Codex, or an open goal command, adds the optional trailing tag `0xA7` to the
+  driver change or snapshot. Its payload is an open-command flag (`u8`), then the count (`u32`) and sorted zero-based
+  positions (`u32`) of marked waiting prompts. While the held queue contains goal commands, tag `0xA8` follows with
+  their count and sorted zero-based positions (all `u32`). Identical neighboring prompts can have different origins.
+  Absent `0xA7`, every prompt is ordinary input. Absent `0xA8`, every held prompt is ordinary input.
 - Absent summary flag: **none owed**. An absent session account means the owner of the harness ID is unknown.
   The server starts a new harness session and provides recent transcript entries on its first send. An explicitly
   empty account identifies the accountless harness. A known account may resume in the same working directory,
@@ -281,7 +286,7 @@ server's state is.
   reader bytes under the store's shared lock without mutating anything on disk (`models/rollback/Rollback.tla`).
 - A server layout from before `~/.nexus/server` existed (`~/.nexus/{store,drivers,config,server.log,server.sock}`, or a
   `~/.nexus/server/.migrating` left by a cut move) is refused at startup, never moved (`server/home.h`
-  `oldLayoutRefusal`): the server exits `1` naming each path found, and says to start Nexus 0.2.17 or older once (it
+  `oldLayoutRefusal`): the server exits `1` naming each path found, and says to start nexus 0.2.17 or older once (it
   moves the layout) or to move those files into `~/.nexus/server` by hand. Releases up to 0.2.17 moved it once.
 
 ### One writer: the store's lock

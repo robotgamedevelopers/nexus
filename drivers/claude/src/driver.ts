@@ -471,7 +471,7 @@ export function secretMcpServer(askSecret: HarnessStart['askSecret'], busSender?
             ...(fleetConfig ? [configTool(fleetConfig)] : []),
             ...(sprint ? [sprintTool(sprint)] : []),
             ...(vault ? [vaultTool(vault), registryTool(vault)] : []),
-            ...(roadmap ? [roadmapTool(roadmap)] : []),
+            ...(roadmap ? [roadmapTool(roadmap, () => reserve?.()?.project)] : []),
             ...(sendMail ? [nativeBusTool(sendMail, busSender ? busSendTool(busSender) : undefined, supportsNativeMail)] : busSender ? [busSendTool(busSender)] : []),
             tool(
                 kSecretToolName,
@@ -525,6 +525,10 @@ export class Driver {
     private quelled = false;                     // a turn of Claude's own the person stopped, until its result
     // A wake was written: the turn Claude began itself, with no Nexus turn open, waits here for the next send.
     private held: SDKMessage[] | undefined;
+    // Claude Code's own /goal (docs/goals.md, "Per harness"): the server sends `/goal <condition>` or `/goal clear` as a
+    // prompt or a steer, Claude runs it as its command and says what it did as a local_command_output; the driver
+    // reports that as a goal line. True from such a prompt until Claude's answer to it, or the turn's end without one.
+    private goalAsked = false;
     private readonly host: Host;
     private readonly args: Arguments;
     private readonly reader = new LineReader();
@@ -645,7 +649,7 @@ export class Driver {
     private quit(code: number): void {
         this.ended = true;
         this.cancelAsk();
-        this.cancelMail('The Nexus driver ended.');
+        this.cancelMail('The nexus driver ended.');
         const harness = this.harness;
         const close = (): void => {
             this.prompts.close();
@@ -673,27 +677,27 @@ export class Driver {
      */
     private async sendMail(generation: number, args: PeerMessage | {action: string}) {
         if (this.ended || generation !== this.generation)
-            return {receipt: '', error: 'Send from a live Nexus session; this one has ended.'};
+            return {receipt: '', error: 'Send from a live nexus session; this one has ended.'};
         const nonce = randomUUID().replaceAll('-', '');
         let msg: {kind: 'bus-query'; turn: number; nonce: string; action: string} | ({kind: 'bus-send'; turn: number; nonce: string} & PeerMessage);
         if ('action' in args) {
             const t = this.current();
             if (!this.nativeBus || !t || t.stopping)
-                return {receipt: '', error: 'Send from an active turn on a Nexus server with native messaging.'};
+                return {receipt: '', error: 'Send from an active turn on a nexus server with native messaging.'};
             if (!this.busStatus) return {receipt: '', error: 'Bus status unavailable on this server.'};
             msg = {kind: 'bus-query' as const, turn: t.turn, nonce, action: args.action};
         } else {
             if (!this.nativeBus || !this.ready || this.lastTurn === 0 || this.open?.stopping === true) {
                 this.record('bus-refused');
-                return {receipt: '', error: 'Send from a live Nexus session on a server with native messaging, after its first prompt and not while it is being stopped.'};
+                return {receipt: '', error: 'Send from a live nexus session on a server with native messaging, after its first prompt and not while it is being stopped.'};
             }
             msg = {kind: 'bus-send' as const, turn: this.lastTurn, nonce, ...args};
         }
         if (Buffer.byteLength(encode(msg)) > 1024 * 1024)
-            return {receipt: '', error: 'This message exceeds the Nexus driver line limit.'};
+            return {receipt: '', error: 'This message exceeds the nexus driver line limit.'};
         return new Promise<{receipt: string; error: string}>(resolve => {
             const timer = setTimeout(() => {
-                finish({receipt: '', error: 'Nexus did not confirm delivery in time.'});
+                finish({receipt: '', error: 'nexus did not confirm delivery in time.'});
             }, 30000);
             const finish = (result: {receipt: string; error: string}) => {
                 clearTimeout(timer);
@@ -1143,6 +1147,7 @@ export class Driver {
     /** The settings received so far go with this turn: a stop before it starts gives them back (finish). */
     private send(turn: number, prompt: string, wake: boolean): void {
         this.lastTurn = turn;
+        if (isGoalCommand(prompt)) this.goalAsked = true;
         const t: Turn = {
             turn, prompt, changes: this.pending, applying: false, pushed: false, taken: false, stopping: false,
             textOpen: false, held: '', streamed: new Set(), steers: [],
@@ -1223,6 +1228,10 @@ export class Driver {
                 const old = this.harness;
                 const commands = [...this.children.keys()].filter((id) => this.described.get(id)?.startsWith('c'));
                 const stopTask = old?.stopTask?.bind(old);
+                // Said in the server's log: a new Claude process is a restart the AI notices, and was unexplained
+                // there (2026-12-02, 13:30Z: the login renewed, the next turn's start replaced the harness).
+                this.host.log(`nexus-claude-driver: the login was renewed: a new Claude process takes over at turn ${String(t.turn)}`
+                    + (commands.length > 0 ? `, after stopping ${String(commands.length)} background command${commands.length === 1 ? '' : 's'}` : ''));
                 if (stopTask !== undefined && commands.length > 0) {
                     await Promise.allSettled(commands.map((id) => stopTask(id)));
                     if (!waiting()) return;
@@ -1368,6 +1377,7 @@ export class Driver {
         if (t?.turn !== turn || t.stopping || this.ended) {
             return;
         }
+        if (isGoalCommand(text)) this.goalAsked = true;
         t.steers.push({ id, text, uuid: randomUUID(), pushed: false, taken: false });
         this.queueReport(t);
         this.pushSteers(t);
@@ -1512,6 +1522,7 @@ export class Driver {
         }
         const requested = this.claudeTurn;     // a request of this turn was seen before this message
         if (!replay) {
+            this.goalSaid(m);
             this.steersTaken(m);
             // Claude's own state, as it comes: a request of the main thread begins (it takes what is queued), or its
             // turn ends. A result with results still queued means Claude begins a turn of its own next: busy now,
@@ -1546,7 +1557,12 @@ export class Driver {
             case 'system': {
                 const before = this.children.size;
                 // A child agent, or another task (a shell) once it runs in the background; never an ambient
-                // (housekeeping) task, which the SDK says is no activity (models/ClaudeChildAgents.tla).
+                // (housekeeping) task, which the SDK says is no activity (models/ClaudeChildAgents.tla). The SDK sets
+                // is_backgrounded only for agents and shells (sdk.d.ts SDKTaskStartedMessage: "Set for local_agent and
+                // local_bash tasks"); a task started without it (a Monitor watching a log or a remote run, a workflow)
+                // runs on past the call that started it, so it counts as a background command until its notification:
+                // the AI shows working while it waits, a quiet point waits for it, and an end stops it (2026-12-02:
+                // Monitors were cut by restarts with nothing counted).
                 if (m.subtype === 'task_started' && m.ambient !== true) {
                     const agent = m.task_type === 'local_agent' || Boolean(m.subagent_type) || Boolean(m.spawn_depth);
                     // An agent's description is its own (the Agent tool requires one); a shell's only where its call named one.
@@ -1556,7 +1572,7 @@ export class Driver {
                     this.foreground.delete(m.task_id);
                     this.background.delete(m.task_id);
                     if (m.parent_task_id) this.nested.add(m.task_id); else this.nested.delete(m.task_id);
-                    if (agent || m.is_backgrounded === true) {
+                    if (agent || m.is_backgrounded === true || (m.is_backgrounded === undefined && m.task_type !== 'local_bash')) {
                         this.children.set(m.task_id, m.run_id);
                         this.described.set(m.task_id, (agent ? 'a' : 'c') + oneLine(m.description));
                         this.labels.set(m.task_id, label);
@@ -1593,6 +1609,32 @@ export class Driver {
                     if (!this.children.has(m.task_id) && !this.foreground.has(m.task_id)) {
                         this.nested.delete(m.task_id);
                         this.labels.delete(m.task_id);
+                    }
+                } else if (m.subtype === 'background_tasks_changed') {
+                    // The SDK's level: every live background task, to replace our set with (sdk.d.ts
+                    // SDKBackgroundTasksChangedMessage), so a missed task_notification never holds the AI working or a
+                    // drain open (cold review 2026-12-02: a Monitor that never ends). A background task we count that
+                    // the level leaves out has ended; one in it we never saw start is counted. A foreground agent is
+                    // not in the level and is left as it is. Ambient tasks are no activity.
+                    const level = new Map(m.tasks.filter((t) => t.ambient !== true).map((t) => [t.task_id, t]));
+                    for (const id of [...this.children.keys()]) {
+                        const command = this.described.get(id)?.startsWith('c') ?? false;
+                        if (level.has(id) || !(command || this.background.has(id))) continue;
+                        this.children.delete(id);
+                        this.described.delete(id);
+                        this.background.delete(id);
+                        this.nested.delete(id);
+                        this.labels.delete(id);
+                    }
+                    for (const [id, t] of level) {
+                        if (this.children.has(id)) continue;
+                        const agent = t.task_type === 'local_agent' || Boolean(t.subagent_type);
+                        this.foreground.delete(id);
+                        this.children.set(id, t.run_id);
+                        this.described.set(id, (agent ? 'a' : 'c') + oneLine(t.description));
+                        // An agent's description is its own label; a shell keeps the one its start gave, if any (who).
+                        if (agent) this.labels.set(id, oneLine(t.description));
+                        if (t.parent_task_id) this.nested.add(id); else this.background.add(id);
                     }
                 }
                 // Rising before falling: the server never reads a count of zero ahead of the busy that follows it.
@@ -1667,7 +1709,10 @@ export class Driver {
             if (this.text(t, e.delta.text)) {
                 this.record('delta');
             }
-        } else if (e.type === 'content_block_stop' || e.type === 'message_stop') {
+        } else if (e.type === 'message_stop') {
+            // A content_block_stop is not the reply's end. Claude closes a block mid-word and the next
+            // block continues it; text-end on that stop stores a second entry and the window draws a
+            // paragraph gap. The block stays open until message_stop, a tool, or the turn's end.
             this.closeText(t);
             this.record('block-end');
         }
@@ -1871,8 +1916,42 @@ export class Driver {
         });
     }
 
+    /**
+     * What Claude said of its own goal (Claude Code 2.1.322, read from the build: its non-interactive /goal answers
+     * "Goal set: <condition>", "Goal cleared: <condition>" or "No goal set", and anything else is why it did not take
+     * it; an active_goal whose value is null says the goal was met and cleared), as a goal line for the server.
+     */
+    private goalSaid(m: SDKMessage): void {
+        const said = m as { type?: string; subtype?: string; content?: unknown; value?: unknown };
+        if (said.type === 'active_goal') {
+            if (said.value === null) this.write({ kind: 'goal', state: 'cleared' });
+            return;
+        }
+        if (said.type !== 'system' || said.subtype !== 'local_command_output' || typeof said.content !== 'string') return;
+        const content = said.content.trim();
+        if (content.startsWith('Goal set: ')) {
+            this.goalAsked = false;
+            this.write({ kind: 'goal', state: 'set', text: content.slice('Goal set: '.length) });
+        } else if (content.startsWith('Goal cleared') || content === 'No goal set') {
+            this.goalAsked = false;
+            this.write({ kind: 'goal', state: 'cleared' });
+        } else if (this.goalAsked) {
+            this.goalAsked = false;
+            this.write({ kind: 'goal', state: 'refused', cause: cut(content, 400) });
+        }
+    }
+
     private finish(t: Turn, outcome: 'ok' | 'stopped' | 'error', r?: SDKResultMessage): void {
         this.cancelAsk();
+        // A /goal steer the query never read goes back to the server, which sends it again as the next turn's prompt.
+        const again = t.steers.some((st) => !st.pushed && isGoalCommand(st.text));
+        if (this.goalAsked && !again) {
+            // Never silent (docs/goals.md): a /goal Claude did not answer as its command was not taken as one.
+            this.goalAsked = false;
+            this.write({ kind: 'goal', state: 'refused', cause: outcome === 'ok'
+                ? 'Claude ended the turn without running its /goal command, so no goal is set'
+                : 'the turn that carried the /goal command ended before Claude ran it, so no goal is set' });
+        }
         this.closeText(t);
         if (t.steers.length > 0) {
             // The queue is final: what the query never read waits again on the server; what Claude read reaches the AI
@@ -1944,9 +2023,13 @@ function failure(code: NonNullable<SDKAssistantMessage['error']>, said: string, 
         case 'rate_limit': {
             // Older SDKs only give the scope in the provider's typed error message.
             const fable = /\bfable(?:['’]s)?(?: usage| weekly| credit)? limits?\b|\bout of fable\b|\blimit (?:reached )?for (?:claude[- ])?fable\b/i.test(said);
+            // "You're out of usage credits. Switch to another model to continue." (Claude, 2026-12-02, on an account
+            // with credits left on other models): the credits of the model in use ran out, not the account's. Another
+            // model goes on, so it is a model limit (Glenn, 2026-12-02: "YOU ARE THE SAME ACCOUNT").
+            const otherModel = /\bswitch to (?:another|a different) model\b/i.test(said);
             const accountQuota = /\b(?:weekly|session|subscription|five[- ]hour|5[- ]hour|usage) limit\b|\bout of (?:subscription |usage )?credits\b/i.test(said);
             return { cause: `Claude reported a rate limit (${detail})`, rateLimited: true,
-                code: fable ? 'model-limit' : accountQuota ? 'usage-limit' : 'harness',
+                code: fable || otherModel ? 'model-limit' : accountQuota ? 'usage-limit' : 'harness',
                 fix: 'check the reported limit and reset time' };
         }
         case 'model_not_found':
@@ -1957,6 +2040,11 @@ function failure(code: NonNullable<SDKAssistantMessage['error']>, said: string, 
 }
 
 /** A fresh session id. */
+/** A prompt that is Claude Code's own /goal command (docs/goals.md, "Per harness"). */
+export function isGoalCommand(text: string): boolean {
+    return text === '/goal' || text.startsWith('/goal ');
+}
+
 export function newSessionId(): string {
     return randomUUID();
 }

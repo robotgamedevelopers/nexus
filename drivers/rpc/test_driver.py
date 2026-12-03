@@ -1218,6 +1218,62 @@ class Protocol(unittest.TestCase):
                 self.assertNotIn("turn/interrupt", methods)
                 self.assertNotIn("session/cancel", methods)
 
+    def read_or_fail(self, p, why, guard=30):
+        """The driver's next line; the test fails, rather than hangs, when none comes. The guard is never a step of
+        the scenario: every line awaited follows from what the test wrote."""
+        # A thread reads the lines: select on the pipe would miss lines already in the text stream's buffer.
+        import queue
+        if not hasattr(p, "lines"):
+            p.lines = queue.Queue()
+
+            def pump():
+                try:
+                    for line in iter(p.stdout.readline, ""):
+                        p.lines.put(line)
+                except (OSError, ValueError):
+                    pass    # the pipe closed at the test's end
+            threading.Thread(target=pump, daemon=True).start()
+        try:
+            return json.loads(p.lines.get(timeout=guard))
+        except queue.Empty:
+            self.fail(why)
+
+    def test_antigravity_mail_not_held_behind_sub_agents(self):
+        # Emma, 2026-12-02: twice in a day (59 and 22 minutes) messages from Glenn, Rowan and Stella sat in the driver
+        # while her nexus-worker sub-agents ran. agy keeps a prompt open for as long as a sub-agent runs; the first
+        # message written into the turn answers the turn's own prompt and runs at once
+        # (fixtures/antigravity-1.5.16-subagent-prompt-during.json), but the driver then wrote nothing more into the
+        # turn, so the next message waited for the sub-agents to end. Every one goes to agy as it comes, and each
+        # leaves the queue once agy runs it, not at its answer, which comes only when the sub-agents end.
+        recorded = json.loads((HERE / "fixtures" / "antigravity-1.5.16-subagent-prompt-during.json").read_text())
+        spawn = [{"method": method, "params": params} for method, params in recorded["messages"]
+                 if (params.get("update") or {}).get("name") == "invoke_subagent"]
+        spawn = json.loads(json.dumps(spawn).replace(recorded["session"], "provider-session"))
+        with self.driver("antigravity") as (p, account):
+            (account / "acp-events.json").write_text(json.dumps(spawn))
+            (account / "steers").write_text("2")
+            self.send(p, "send", turn=1, prompt="steer-wait")
+            self.send(p, "steer", turn=1, id=1, text="Nexus message from glenn: look at this")
+            seen = []
+            while [e["steer"] for e in seen if e["kind"] == "queue"] != [[1], []]:
+                seen.append(self.read_or_fail(
+                    p, f"the first message was not taken in while the sub-agent ran: {seen}"))
+            self.assertIn({"kind": "child-agents", "count": 1}, seen)
+            # The sub-agent runs, and agy runs the first message: the second goes to agy too, at once.
+            self.send(p, "steer", turn=1, id=2, text="Nexus message from stella: and this")
+            events = []
+            while not events or events[-1]["kind"] != "done":
+                events.append(self.read_or_fail(
+                    p, f"the second message was held behind the running sub-agent: {seen + events}"))
+            steered = [json.loads(line) for line in (account / "steered.jsonl").read_text().splitlines()]
+            self.assertEqual(steered, [["Nexus message from glenn: look at this"],
+                                       ["Nexus message from stella: and this"]])
+            self.assertEqual([e["steer"] for e in events if e["kind"] == "queue"], [[2], []])
+            self.assertEqual(events[-2:], [{"kind": "settled", "turn": 1, "aborted": False},
+                                           {"kind": "done", "turn": 1, "outcome": "ok"}])
+            methods = (account / "methods.log").read_text().split()
+            self.assertNotIn("session/cancel", methods)
+
     def test_native_steer_refused_stays_queued(self):
         # The harness refuses a steer for a turn that ended first (fixtures/codex-0.167.2-steer-late.json: "no active
         # turn to steer"; fixtures/muse-1.4.25-steer-late.json: already_terminal): it stays in the queue the driver
@@ -1417,6 +1473,16 @@ class DeliveryQuery(unittest.TestCase):
         self.assertEqual(asked, [("bus-query", {"action": "delivery " + sent})])
         self.assertFalse(answer["isError"])
         self.assertTrue(asyncio.run(turn.query_bus({"action": "delivery"}))["isError"])
+
+    def test_a_refused_query_names_every_action(self):
+        # Emma, 2026-12-02: action "help" got a bare "Invalid status query."
+        turn = driver.Turn.__new__(driver.Turn)
+        answer = asyncio.run(turn.query_bus({"action": "help"}))
+        self.assertTrue(answer["isError"])
+        text = answer["content"][0]["text"]
+        for action in ("who", "pending", "show agents", "delivery"):
+            self.assertIn(action, text)
+        self.assertIn("id", text)
 
 
 class RpcLines(unittest.TestCase):
@@ -1705,6 +1771,114 @@ class RecordedGrokAgents(unittest.TestCase):
             if agents.labels() and agents.labels() not in seen:
                 seen.append(agents.labels())
         self.assertEqual(seen, [["hostname probe"]])
+
+
+class RecordedGrokGoals(unittest.TestCase):
+    """backends.grok_goal over Grok 1.0.92's ACP recordings (fixtures/grok-1.0.92-goal.json and
+    grok-1.0.92-goal-pause.json). A goal line comes only from goal_updated: active or user_paused sets
+    the objective, cleared or complete clears it. budget_limited, status text and the typed prompt do
+    not. A pause prompt does not pause; session/cancel does."""
+
+    OBJECTIVE = "Reply with the single word done."
+
+    def walk(self, name):
+        recorded = json.loads((HERE / "fixtures" / name).read_text())
+        shown = None
+        changes, lines, ignored = [], [], []
+        pause_at = cancel_at = None
+        for index, item in enumerate(recorded["wire"]):
+            if not isinstance(item, list) or len(item) < 3:
+                continue
+            obj = item[2]
+            if isinstance(obj, str):
+                if "/goal pause" in obj and pause_at is None:
+                    pause_at = index
+                if "session/cancel" in obj and cancel_at is None:
+                    cancel_at = index
+                continue
+            if not isinstance(obj, dict):
+                continue
+            method, params = obj.get("method"), obj.get("params") if isinstance(obj.get("params"), dict) else {}
+            if method == "session/prompt":
+                prompt = params.get("prompt")
+                text = ""
+                if isinstance(prompt, list) and prompt and isinstance(prompt[0], dict):
+                    text = prompt[0].get("text") or ""
+                if isinstance(text, str) and text.startswith("/goal pause") and pause_at is None:
+                    pause_at = index
+            if method == "session/cancel" and cancel_at is None:
+                cancel_at = index
+            report = backends.grok_goal(method, params)
+            update = params.get("update") if isinstance(params.get("update"), dict) else {}
+            if update.get("sessionUpdate") == "goal_updated" and report is None:
+                ignored.append(update.get("status"))
+            if report is None:
+                continue
+            lines.append((index, report, update.get("status")))
+            nxt = report["text"] if report["state"] == "set" else None
+            if nxt != shown:
+                shown = nxt
+                changes.append(("set", shown) if shown is not None else ("cleared",))
+        return {"changes": changes, "lines": lines, "ignored": ignored, "pause_at": pause_at, "cancel_at": cancel_at}
+
+    def test_a_soft_budget_holds_until_clear(self):
+        walked = self.walk("grok-1.0.92-goal.json")
+        self.assertEqual(walked["changes"], [("set", self.OBJECTIVE), ("cleared",)])
+        self.assertEqual(walked["ignored"], ["budget_limited"])
+        self.assertGreater(sum(status == "active" for _, _, status in walked["lines"]), 1)
+        self.assertEqual([status for _, _, status in walked["lines"] if status != "active"], ["cleared"])
+
+    def test_pause_waits_for_cancel_and_complete_clears(self):
+        walked = self.walk("grok-1.0.92-goal-pause.json")
+        self.assertEqual(walked["changes"], [("set", self.OBJECTIVE), ("cleared",)])
+        self.assertEqual(walked["ignored"], [])
+        self.assertLess(walked["pause_at"], walked["cancel_at"])
+        self.assertFalse(any(status == "user_paused" for index, _, status in walked["lines"] if index < walked["cancel_at"]))
+        self.assertTrue(any(status == "user_paused" for index, _, status in walked["lines"] if index > walked["cancel_at"]))
+        self.assertIn("complete", [status for _, _, status in walked["lines"]])
+        self.assertEqual(walked["lines"][-1][2], "cleared")
+
+    def test_other_statuses_and_shapes_write_nothing(self):
+        def note(status, **extra):
+            update = {"sessionUpdate": "goal_updated", "status": status, "objective": self.OBJECTIVE}
+            update.update(extra)
+            return "_x.ai/session_notification", {"sessionId": "s", "update": update}
+
+        self.assertIsNone(backends.grok_goal(*note("budget_limited")))
+        self.assertIsNone(backends.grok_goal(*note("active", objective="")))
+        self.assertIsNone(backends.grok_goal(*note("active", objective=None)))
+        self.assertEqual(backends.grok_goal(*note("user_paused")), {"state": "set", "text": self.OBJECTIVE})
+        self.assertEqual(backends.grok_goal(*note("complete")), {"state": "cleared"})
+        self.assertEqual(backends.grok_goal(*note("cleared", objective="")), {"state": "cleared"})
+        self.assertIsNone(backends.grok_goal("session/prompt", {"prompt": [{"type": "text", "text": "/goal " + self.OBJECTIVE}]}))
+        self.assertIsNone(backends.grok_goal("session/update", {"update": {
+            "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Goal token budget reached"}}}))
+        self.assertIsNone(backends.grok_goal("_x.ai/session_notification", {"update": "text"}))
+        self.assertIsNone(backends.grok_goal("_x.ai/session_notification", None))
+
+    def test_the_turn_handler_reports_only_its_sessions_goal(self):
+        class Turn:
+            def __init__(self, harness):
+                self.harness, self.sid, self.agents, self.lines = harness, "s", None, []
+
+            def goal(self, state, text=""):
+                self.lines.append((state, text))
+
+        turn = Turn("grok")
+        update = backends.acp_update(turn)
+        update("_x.ai/session_notification", {"sessionId": "s", "update": {
+            "sessionUpdate": "goal_updated", "status": "active", "objective": self.OBJECTIVE}})
+        update("_x.ai/session_notification", {"sessionId": "other", "update": {
+            "sessionUpdate": "goal_updated", "status": "cleared", "objective": ""}})
+        update("_x.ai/session_notification", {"sessionId": "s", "update": {
+            "sessionUpdate": "goal_updated", "status": "budget_limited", "objective": self.OBJECTIVE}})
+        update("_x.ai/session_notification", {"sessionId": "s", "update": {
+            "sessionUpdate": "goal_updated", "status": "complete", "objective": self.OBJECTIVE}})
+        self.assertEqual(turn.lines, [("set", self.OBJECTIVE), ("cleared", "")])
+        other = Turn("antigravity")
+        backends.acp_update(other)("_x.ai/session_notification", {"sessionId": "s", "update": {
+            "sessionUpdate": "goal_updated", "status": "active", "objective": self.OBJECTIVE}})
+        self.assertEqual(other.lines, [])
 
 
 class AntigravityAgentCount(unittest.TestCase):

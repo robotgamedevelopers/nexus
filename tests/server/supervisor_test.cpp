@@ -1217,7 +1217,7 @@ void testLimit() {
         Supervisor fs(lc, {}, kStart, &fo);
         fs.prompt("one", kStart);
         fs.message(Hello{1, "grok"}, kStart + 1);
-        fo = fs.message(Error{"Nexus driver policy: cy's home folder /Volumes/external/cy cannot be read",
+        fo = fs.message(Error{"nexus driver policy: cy's home folder /Volumes/external/cy cannot be read",
             "Grant nexus-server Full Disk Access.", std::nullopt, ErrorCode::Other}, kStart + 1);
         CHECK(ended(fs, fo));
         bool real = false, limit = false;
@@ -1484,7 +1484,7 @@ void testBusSend() {
     CHECK(s.takesBusSend(1) && !s.takesBusSend(0) && !s.takesBusSend(2));
     s.message(Done{1, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 2);
     CHECK(s.phase() == Phase::Idle && s.state().openTurn == 0);
-    CHECK(s.takesBusSend(1));                       // the harness's own turn, after the Nexus turn's done
+    CHECK(s.takesBusSend(1));                       // the harness's own turn, after the nexus turn's done
     CHECK(!s.takesBusSend(0) && !s.takesBusSend(2));
     s.prompt("two", kStart + 3);
     CHECK(s.phase() == Phase::Working && s.takesBusSend(2) && !s.takesBusSend(1));
@@ -2536,6 +2536,66 @@ void testCreditsHeld() {
 // the hold: before it, the report with no time wrote 0 over the known time, the bubble lost its "Resets at" line and
 // wakes and bus messages went to the account again. A newer report that gives a time replaces it; credits back, it
 // goes.
+// Fable's own limit is the model's, never the account's (Glenn, 2026-12-02: "seeing as in this session YOU ARE THE SAME
+// ACCOUNT"; OutOfCredits.tla NoAccountOutForModel): a usage-limit error while the driver's own reading shows Fable alone
+// used up holds the work for a choice of model and marks nothing of the account (no usage limit to the hub, no bubble,
+// no rotation). The account's own windows used up, or a driver told another model, keep the account's limit.
+void testFableOnlyLimit() {
+    Config c = config();
+    c.account = "first";
+    c.autoAccount = false;
+    struct Case {
+        const char* name;
+        std::vector<Quota> readings;
+        std::string model;
+        bool modelLimit;
+    };
+    const std::vector<Case> cases = {
+        {"fable alone", {{10080, 40, ""}, {300, 10, ""}, {10080, 100, "Fable"}}, "", true},
+        {"fable alone, on fable", {{10080, 40, ""}, {10080, 100, "Fable"}}, "fable", true},
+        {"the week used up", {{10080, 100, ""}, {10080, 100, "Fable"}}, "", false},
+        {"the short window used up", {{10080, 40, ""}, {300, 100, ""}, {10080, 100, "Fable"}}, "", false},
+        {"no reading of the week", {{10080, 100, "Fable"}}, "", false},
+        {"fable not used up", {{10080, 40, ""}, {10080, 80, "Fable"}}, "", false},
+        {"on opus", {{10080, 40, ""}, {10080, 100, "Fable"}}, "opus", false},
+    };
+    for (const Case& k : cases) {
+        Output o;
+        Config here = c;
+        here.model = k.model;
+        Supervisor s(here, {}, kStart, &o);
+        s.prompt("go", kStart);
+        s.message(Hello{1, "h"}, kStart);
+        for (const Quota& q : k.readings) s.message(q, kStart);
+        const Output limit = s.message(Error{"out of usage credits", "switch", 1, ErrorCode::UsageLimit}, kStart);
+        if (k.modelLimit) {
+            CHECK(!limit.usageLimit && s.state().modelLimitPending && !s.awaitingRotation());
+            CHECK(!s.limitErrored() && s.state().continuationPrompt == "go");
+        } else {
+            CHECK(limit.usageLimit && !s.state().modelLimitPending);
+        }
+        if (limit.usageLimit) s.rotationExhausted();     // as Drivers does, on the account's limit alone
+        if (k.modelLimit != !s.credits().out) std::fprintf(stderr, "fable_only_limit: case %s\n", k.name);
+        CHECK(k.modelLimit == !s.credits().out);
+    }
+    // A reading from an earlier driver is not this one's: a new driver starts with none.
+    Output o;
+    Supervisor s(c, {}, kStart, &o);
+    s.prompt("go", kStart);
+    s.message(Hello{1, "h"}, kStart);
+    s.message(Quota{10080, 40, ""}, kStart);
+    s.message(Quota{10080, 100, "Fable"}, kStart);
+    s.message(Done{1, Outcome::Ok, std::nullopt, std::nullopt}, kStart);
+    s.setAccount("second", kStart);       // the idle driver is ended: the next starts afresh
+    s.exited("exited with status 0", kStart);
+    s.setAccount("first", kStart);
+    s.prompt("again", kStart);
+    s.message(Hello{1, "h"}, kStart);
+    const std::uint64_t open = s.state().openTurn;
+    CHECK(open != 0);
+    CHECK(s.message(Error{"out of usage credits", "wait", open, ErrorCode::UsageLimit}, kStart).usageLimit);
+}
+
 void testCreditsKept() {
     Config c = config();
     c.account = "first";
@@ -2865,7 +2925,7 @@ void testBusBacklog() {
             const std::string& p = std::get<Send>(w[0]).prompt;
             CHECK(std::get<Send>(w[0]).turn == 2);
             CHECK(contains(p, "3 messages from other AIs waited for you") && contains(p, "oldest first"));
-            CHECK(contains(p, "Nexus does not decide whether a later one replaces an earlier one"));
+            CHECK(contains(p, "nexus does not decide whether a later one replaces an earlier one"));
             const auto ia = p.find("[1 of 3]\n" + a), ib = p.find("[2 of 3]\n" + b), ic = p.find("[3 of 3]\n" + c);
             CHECK(ia != p.npos && ib != p.npos && ic != p.npos && ia < ib && ib < ic);
         }
@@ -3094,6 +3154,65 @@ void refusesSteering(Supervisor s, const DriverMessage& m, const std::string& pa
 }
 
 void testSteering() {
+    // Same bytes, different intent: steer now, return untouched at done, and write each in the same order.
+    {
+        const std::string literal = "/goal clear";
+        Supervisor s = steered();
+        CHECK((written(s.steer(literal, kStart + 2)) == std::vector<ServerMessage>{driver::Steer{1, 1, literal}}));
+        CHECK((written(s.steer(literal, kStart + 3, true)) ==
+            std::vector<ServerMessage>{driver::Steer{1, 2, literal, true}}));
+        s.message(Settled{1, false}, kStart + 4);
+        CHECK(sends(s.message(doneOf(1), kStart + 5), 2, literal));
+        CHECK((s.state().waitingGoals == std::vector<std::uint64_t>{0}));
+        s.message(Settled{2, false}, kStart + 6);
+        CHECK((written(s.message(doneOf(2), kStart + 7)) ==
+            std::vector<ServerMessage>{Send{3, literal, false, true}}));
+        CHECK(s.state().waitingGoals.empty());
+    }
+    // A server restart with a native goal queued behind ordinary text, and a stopped first prompt.
+    {
+        Supervisor s = make();
+        s.prompt("/goal clear", kStart, true, true);
+        s.prompt("/goal clear", kStart + 1, false);
+        s.prompt("/goal clear", kStart + 2, true, true);
+        s.stop(kStart + 3);
+        auto resumed = make(s.state());
+        CHECK(sends(resumed.message(Hello{1, "h"}, kStart + 4), 1, "/goal clear"));
+        CHECK((written(resumed.message(doneOf(1), kStart + 5)) ==
+            std::vector<ServerMessage>{Send{2, "/goal clear", false, true}}));
+    }
+    // A native call has no model prompt. Retain the restart notice and summary for the next literal send.
+    {
+        auto c = config();
+        c.summarize = [](const std::string&) { return std::string("SUMMARY "); };
+        sync::DriverState old;
+        old.waiting = {"/goal clear", "next"};
+        old.waitingGoals = {0};
+        old.summary = true;
+        Output initial;
+        Supervisor s(c, old, kStart, &initial);
+        s.noteEndedJobs("worker 42");
+        auto native = written(s.message(Hello{1, "h"}, kStart + 1));
+        CHECK((native == std::vector<ServerMessage>{Send{1, "/goal clear", false, true}}));
+        auto literal = written(s.message(doneOf(1), kStart + 2));
+        CHECK(literal.size() == 1 && std::holds_alternative<Send>(literal.front()));
+        if (literal.size() == 1 && std::holds_alternative<Send>(literal.front())) {
+            const auto& next = std::get<Send>(literal.front());
+            CHECK(!next.goalCommand && contains(next.prompt, "worker 42") && next.prompt.ends_with("SUMMARY next"));
+        }
+        CHECK(!s.state().summary && s.endedJobs().empty());
+    }
+    // Wakes, bus prompts and server reminders cannot become native operations by copying the command.
+    {
+        Supervisor s = steered();
+        CHECK((written(s.bus("/goal clear", kStart + 2)) == std::vector<ServerMessage>{driver::Steer{1, 1, "/goal clear"}}));
+        s.message(driver::Queue{1, {1}, {}}, kStart + 3);
+        s.message(driver::Queue{1, {}, {}}, kStart + 4);
+        s.message(Settled{1, false}, kStart + 5);
+        s.message(doneOf(1), kStart + 6);
+        CHECK((written(s.message(Wake{"/goal clear"}, kStart + 7)) ==
+            std::vector<ServerMessage>{Send{2, "/goal clear", true}}));
+    }
     // Into the open turn, each kind once, with ids from 1; shown as the person's entries of the turn.
     {
         Supervisor s = steered();
@@ -3108,8 +3227,13 @@ void testSteering() {
         o = s.message(driver::Queue{1, {1}, {2}}, kStart + 4);
         CHECK(o.commands.empty() && (s.reported() == driver::Queue{1, {1}, {2}}));
         CHECK(!s.taken(1) && !s.taken(2));
+        // Each one the harness has not taken in is held, with how long ago it was written (nexus_bus_status pending).
+        CHECK((s.held(kStart + 4) == std::vector<std::pair<std::string, std::optional<Millis>>>{
+            {"go left", 2}, {"then run the tests", 1}}));
         s.message(driver::Queue{1, {}, {2}}, kStart + 5);
         CHECK(s.taken(1) && !s.taken(2));
+        CHECK((s.held(kStart + 65000) == std::vector<std::pair<std::string, std::optional<Millis>>>{
+            {"then run the tests", 65000 - 3}}));
         s.message(driver::Queue{1, {}, {}}, kStart + 6);
         CHECK(s.taken(2));
         o = s.message(Settled{1, false}, kStart + 7);
@@ -3313,6 +3437,7 @@ const Group kGroups[] = {
     {"continuation", testContinuation},
     {"out_of_credits", testOutOfCredits},
     {"credits_held", testCreditsHeld},
+    {"fable_only_limit", testFableOnlyLimit},
     {"credits_kept", testCreditsKept},
     {"credits_switch", testCreditsSwitch},
     {"credits_cursor", testCreditsCursor},

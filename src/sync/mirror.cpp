@@ -1,4 +1,5 @@
 #include "sync/mirror.h"
+#include "sync/signin.h"
 
 #include <algorithm>
 #include <vector>
@@ -147,7 +148,9 @@ bool Mirror::apply(Model& model, const Sessions& state) {
         }
         Shown& seen = seen_[tab.id];
         if (seen.epoch != view->info.contextEpoch || (seen.missingHistory && view->first == 0)) {
-            model.clear_transcript(i);
+            // The transcript only: the held bubble is the person's and stays (Glenn, 2026-12-02: "the fisrt time i do a
+            // bubble queue when i reconnect after restart, sometimems the bubble gets eaten").
+            model.clear_output(i);
             seen = {};
             seen.epoch = view->info.contextEpoch;
             changed = true;
@@ -179,7 +182,7 @@ bool Mirror::apply(Model& model, const Sessions& state) {
                 break;
             }
             if (e.kind == EntryKind::Notice && !view->info.account.empty() &&
-                    e.text == "Signed out of " + view->info.account + " in Nexus.") {
+                    e.text == "Signed out of " + view->info.account + " in nexus.") {
                 model.clear_output(i);
                 seen.bus.clear();
                 seen.visibleBus = 0;
@@ -189,8 +192,7 @@ bool Mirror::apply(Model& model, const Sessions& state) {
                 continue;
             }
             // The account picker already explains how to sign in.
-            if (e.kind == EntryKind::Notice && e.text == view->info.account +
-                    " needs signing in: show nexus's window (its hotkey) to sign in in the browser") {
+            if (e.kind == EntryKind::Notice && e.text == signInNeededNotice(view->info.account)) {
                 ++seen.next;
                 continue;
             }

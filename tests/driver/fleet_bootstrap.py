@@ -1,4 +1,4 @@
-"""Run the real release installer and Nexus server in a disposable login.
+"""Run the real release installer and nexus server in a disposable login.
 
 Substitute only the login service manager so this test never installs a host
 service. fleet_guest_bootstrap exercises the actual manager inside its VM.
@@ -82,7 +82,7 @@ def verify(stage):
                     except subprocess.TimeoutExpired:
                         os.killpg(proc.pid, signal.SIGKILL)
                         proc.wait()
-    print("A real Nexus server served the pinned release. Retry, wrong digest and unrelated test evidence passed.")
+    print("A real nexus server served the pinned release. Retry, wrong digest and unrelated test evidence passed.")
 
 
 if __name__ == "__main__":

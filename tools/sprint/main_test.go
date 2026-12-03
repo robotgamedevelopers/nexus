@@ -246,7 +246,7 @@ func TestHookInFirstIsTheAIsToMake(t *testing.T) {
 		}
 		out := string(r.Output)
 		fix := `nexus_sprint {"action":"hook","args":["--role","` + c.role + `"]}`
-		for _, s := range []string{refusal, "Nexus did not hook you in", fix} {
+		for _, s := range []string{refusal, "nexus did not hook you in", fix} {
 			if !strings.Contains(out, s) {
 				t.Fatalf("%s as %s: output lacks %q:\n%s", c.verb, c.role, s, out)
 			}
@@ -460,7 +460,7 @@ func TestACoordinatorsVerbNeverHooksTheCallerInAsAWorker(t *testing.T) {
 	// A help that does not say who the verb is for hooks no one in either: the refusal and the AI's own fix.
 	f := &fake{answers: []result{asWorker, {Output: []byte("SPRINT REFUSED help: no verb hold\n"), Code: 1}}}
 	if r, _ := callWith(t, f, "stella", `{"action":"hold","args":["x"]}`); len(f.calls) != 2 || ranVerb(f, "hook") ||
-		!strings.HasPrefix(string(r.Output), string(asWorker.Output)) || !strings.Contains(string(r.Output), "Nexus did not hook you in") {
+		!strings.HasPrefix(string(r.Output), string(asWorker.Output)) || !strings.Contains(string(r.Output), "nexus did not hook you in") {
 		t.Fatalf("no who: %d runs, %q", len(f.calls), r.Output)
 	}
 }

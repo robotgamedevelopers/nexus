@@ -20,11 +20,28 @@ extern const char* const kDefaultRelayScript;
 // as nexus-link-relay takes them). An empty `relay` is the default with nothing after the host.
 std::vector<std::string> relayCommand(const std::string& host, const std::vector<std::string>& relay);
 
+// `relay` (as relayCommand takes it) with a server command after the host: `-- WORDS`, the words of `command` (the
+// window's --server-command or the config's server-command) split at spaces and tabs with no quoting, exactly as
+// link/bootstrap.h serverCommandWords splits them on macOS and Linux. The relay runs them in place of `nexus-server new`
+// (link/relay_main.cpp). An empty `relay` gets the default program (an empty first word). False, with why, when
+// `command` has no word, or when `relay` already carries a `--` (NEXUS_WSL_RELAY's own command): the window never
+// drops one of the two.
+bool relayWithServerCommand(std::vector<std::string>* relay, const std::string& command, std::string* why);
+
 // A Windows command line for `words`, each quoted as CommandLineToArgvW reads it back.
 std::string windowsCommandLine(const std::vector<std::string>& words);
 
 // Bytes a process wrote, as one line of plain text to show: UTF-16LE (wsl.exe writes its own messages so, on the
 // relay's output and error) decoded, control bytes and runs of spaces as one space, trimmed, at most 300 bytes.
 std::string plainText(const std::string& bytes);
+
+// Why a relay ended, as the window shows it: `broken` the protocol's refusal of what it wrote (empty if none), `code`
+// its exit code, `lastLine` the last line of its standard error, `beforeHello` what its output held before its Hello
+// was read and `helloRead` whether it was. Text in place of the relay's first frame (whose kind byte is then a letter's,
+// "a frame of kind 87" for the W of WSL's own "Windows Subsystem for Linux has no installed distributions.") is never
+// called a frame: it is wsl.exe speaking, and the line says so with its words; when they name a distribution, the line
+// says WSL has no Linux distribution and gives the fix.
+std::string relayEnded(const std::string& broken, unsigned long code, const std::string& lastLine,
+                       const std::string& beforeHello, bool helloRead);
 
 } // namespace nexus::relay

@@ -36,7 +36,6 @@ pub const CLIENT_KEYS: &[&str] = &[
 pub const LOCKED: &[(&str, &str)] = &[
     ("overlay_hotkey", "the hotkey is Command-backtick (AGENTS.md, \"Launch and the overlay\")"),
     ("ui_flags.overlay_accessory", "nexus runs as an Accessory app with no Dock icon (AGENTS.md, \"Launch and the overlay\")"),
-    ("ui_flags.hide_on_blur", "an overlay that yields the keyboard hides (AGENTS.md, \"Launch and the overlay\")"),
     ("ui_keys.dismiss", "Escape backs out one context and hides the overlay (AGENTS.md, \"Launch and the overlay\")"),
     ("ui_keys.submit", "Enter holds the message, and an empty Enter releases (AGENTS.md, \"AI tabs\")"),
     ("ui_keys.queue", "Command-Enter sends the held messages with the draft (AGENTS.md, \"AI tabs\")"),
@@ -445,7 +444,7 @@ mod tests {
                     for a in allowed {
                         rest = rest.replace(a, "");
                     }
-                    assert!(!rest.contains("Nexus"), "{name}:{}: \"{literal}\" says Nexus; write nexus", n + 1);
+                    assert!(!rest.contains("Nexus"), "{name}:{}: \"{literal}\" says nexus; write nexus", n + 1);
                 }
             }
         }

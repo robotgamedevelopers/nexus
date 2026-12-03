@@ -50,6 +50,7 @@ product a person knows its harness by (owner, 2026-12-01: "Claude", "ChatGPT", "
 | `antigravity` | Gemini |
 | `grok` | Grok |
 | `muse` | Muse |
+| `mock` | Mock (the Mock provider, for testing with no AI account: [setup.md](setup.md#testing-without-an-ai-account)) |
 
 The table is `kProducts` in `src/accounts/product_names.h`, the one place nexus keeps it; a sixth harness is one line
 there. The sign-in card uses it too: "Please sign in to ChatGPT", not "codex" (your own word for a provider in
@@ -268,7 +269,7 @@ sent once, to that sign-in alone, and the field is cleared. **Esc** puts the fie
 in that window brings it back. A code with no sign-in waiting, a second code, or one pasted in another window is
 refused with a plain line in the session. Something that is not a code (two words, a sentence) is never sent: the
 window says so and keeps the field open. If the server refuses a code, the field opens again so you can paste the
-right one. A Nexus window from before this cannot take a code: the server says so in the session, and an updated
+right one. A nexus window from before this cannot take a code: the server says so in the session, and an updated
 window signs in. A server from before this can sign Antigravity in only from a window on its own machine; a window
 elsewhere says the server is too old. Its attempt holds the sign-in until it ends, within 10 minutes; then press
 **Sign in** in a window on the server's machine.
@@ -290,7 +291,8 @@ email is configured (Glenn, 2026-11-30: "If you auto switch to another account, 
 white text", "Switched to <account email>"). It shows in hide mode too; it is an event, one per switch, while the red
 "Out of credits" bubble is a status display at the transcript's foot that goes when the account changes. The stored
 notice keeps its full text, `Switched to <email> (<label>)`, and a fork that sets `hidden_notice_fragments` or draws
-notices its own way still can; its colours are `kSwitchFill` and `kSwitchOutline` in `src/credits_bubble.h`.
+notices its own way still can; its colours are `ui_colors` `switch_fill`, `switch_outline` and `switch_ink` in
+`policy/rules/config.json`.
 When the account has no configured email, the bubble shows its short name.
 
 ### Credits at a switch
@@ -313,7 +315,7 @@ Down and Enter) and stop on one that has credits.
 What the server learns is used again for five minutes (`credits.reuse_seconds` in the server policy's config), so
 going back to an account shows its state at once with no new lookup, and an account is looked up at most once in five
 minutes. An account known to be out stops being so at its reset time: the bubble goes then, and the next switch to it
-looks it up again. While a lookup runs, and whenever nothing is known, the tab is ready: Nexus never shows "Out of
+looks it up again. While a lookup runs, and whenever nothing is known, the tab is ready: nexus never shows "Out of
 credits" on a guess. The bubble is always the current account's: a late answer for an account you have left draws
 nothing. It holds nothing back either: your prompt always goes, and an answer with no error removes the bubble.
 
@@ -325,26 +327,37 @@ soonest reset known (docs/policy.md, "Credits at a switch").
 
 Choosing another account manually keeps the transcript and lets an open turn finish on its original
 account. The first prompt on a new payer starts a fresh harness session with recent conversation
-history. On the same account and in the same working directory Nexus can resume the harness session.
+history. On the same account and in the same working directory nexus can resume the harness session.
 
 In **auto**, an account-wide subscription limit reported during a turn starts a new turn on the next
-eligible subscription. The AI keeps its working directory. Nexus supplies the unfinished request,
+eligible subscription. The AI keeps its working directory. nexus supplies the unfinished request,
 recent conversation, partial reply and available tool activity so the AI can check completed work
-before continuing. The continuation runs before queued prompts. Nexus tries each eligible account
+before continuing. The continuation runs before queued prompts. nexus tries each eligible account
 once for that request and reports when the list is exhausted. An ordinary throttle or failed connection
 does not establish that an account is out of credits.
 
-When Claude reports a **Fable-only** limit, Nexus pauses the turn. If both alternatives are available,
-the AI tab asks **“Out of Fable. Switch to another account or drop to Opus?”** Choose the account
-option to keep the model or the model option to keep the account. Each button shows its keyboard
-shortcut. The server checks the choice again and continues the unfinished work. Both named and
-automatic selections get this choice. Forks can set `fable_fallback_model` in server policy and
-`limit_choice_keys` in client policy.
+When Claude reports a **Fable-only** limit, the account is not out of credits: only Fable is. Claude says it as
+"You're out of usage credits. Switch to another model to continue.", or its usage reading shows Fable's week used up
+while the account's week and five-hour window are not. nexus never marks the account out, pins it or moves the
+session for it, and shows no "Out of credits" bubble. By default it switches the session to Opus on the same account
+at the same effort and the unfinished work goes on there at once (Glenn, 2026-12-02: "If you are out of fable on
+Claude, please automatically switch to opus." and "(and put up a notification)"). The transcript says **"Switched to
+Opus (medium): out of Fable credits"**, and a session no window shows raises a notification, under the notification
+settings of `config.json`.
+
+With `fable_fallback_auto` set false in server policy, nexus pauses the turn instead. If both alternatives are
+available, the AI tab asks **“Out of Fable. Switch to another account or drop to Opus?”** Choose the account option to
+keep the model or the model option to keep the account. Each button shows its keyboard shortcut. The server checks the
+choice again and continues the unfinished work. A `/model` to another model is that choice too: the pause ends and the
+work goes on on that model, and the transcript says the switch; `/effort` alone leaves the pause. Both named and
+automatic selections get this choice. Forks can set `fable_fallback_model` and `fable_fallback_auto` in server policy
+and `limit_choice_keys` in client policy.
 
 ### Signing in to the right Claude account
 
-Type `/login` in an AI’s prompt and press Enter to open the account picker, or `/login <email>` to sign in to that
-account directly. Choose the address you want to use and sign in in the browser. That is all there is to it (Glenn,
+Type `/select` in an AI’s prompt and press Enter to open the account card, or `/select <email>` to go to that account
+directly: one signed out is signed in first, and the conversation moves to it once the login is there. Choose the
+address you want to use and sign in in the browser. That is all there is to it (Glenn,
 2026-12-01: "nexus says 'sign in with this account', i go to the browser and sign in to that account. the end.").
 
 The account's email only fills in Claude's login page. The login is kept under the account whose email Claude reports
@@ -365,7 +378,7 @@ rule (SignInAs, LoginIsItsAccounts), and `link_e2e_verified_claude` runs it thro
 ### The server's login switch
 
 The server also takes a sign-in claim that names a session and another of its AI's linked accounts as a switch (the
-window's `/login` signs out first instead, below, "Switching accounts"). The conversation stays on its account until the new sign-in succeeds; then it moves at
+window's `/select` signs in first and then switches, below, "Switching accounts"). The conversation stays on its account until the new sign-in succeeds; then it moves at
 once, its driver ends as soon as no turn is open, and the next one starts on the new account's own login. A sign-in
 that fails, is declined on the page or expires changes nothing: the conversation stays where it was and is told so.
 An account that is signed in already needs no browser: the conversation moves to it at once. Each account's login is
@@ -381,18 +394,18 @@ a browser still signed in to one account (a personal session, say) cannot quietl
 conversation is told why, and stays where it was. Without nexus-claude-auth beside the server, an account with no email
 signs in by the older `claude setup-token`, which proves no identity.
 
-To clear an existing Nexus login, open the AI tab, type `/logout`
+To clear an existing nexus login, open the AI tab, type `/logout`
 in the AI's prompt, press **Enter**, and confirm. Finish or stop active work using that login and finish
-or cancel an in-progress sign-in first. Nexus clears the credential only when this is the sole open conversation bound to it. Other account slots and the sign-in session in your browser are independent.
+or cancel an in-progress sign-in first. nexus clears the credential only when this is the sole open conversation bound to it. Other account slots and the sign-in session in your browser are independent.
 Press **Enter** on the sign-in card to enroll that account again.
 
 A configured Claude email also applies to existing accounts at upgrade. An older `setup-token`
-contains no email that Nexus can verify. The first use requires one browser sign-in to establish
+contains no email that nexus can verify. The first use requires one browser sign-in to establish
 the identity for that slot. The upgrade preserves the old credential file and conversation history.
 
 ### Switching accounts
 
-Up and Down never switch the account (Glenn, 2026-12-02: "I want to remove the fast up/down switching. It's too easy for a casual user to accidentally do it, unintended."). In the prompt they are the text's: they move the caret a displayed line, and on the first or last line to the start or end of the text; on an empty prompt they do nothing. Switching is a deliberate act: `/select <email>`, `/login <email>` and the picker. Inside the picker, or the sign-in card, Up and Down move the highlight and Enter chooses. A person who wants keys for the previous and next account can bind their own (`account_switch_keys`, docs/ui-configuration.md "Keys for the previous and next account").
+Up and Down never switch the account (Glenn, 2026-12-02: "I want to remove the fast up/down switching. It's too easy for a casual user to accidentally do it, unintended."). In the prompt they are the text's: they move the caret a displayed line, and on the first or last line to the start or end of the text; on an empty prompt they do nothing. Switching is a deliberate act: `/select <email>` and the picker. Inside the picker, or the sign-in card, Up and Down move the highlight and Enter chooses. A person who wants keys for the previous and next account can bind their own (`account_switch_keys`, docs/ui-configuration.md "Keys for the previous and next account").
 
 Use `/select email` to choose a configured slot for the AI in this conversation, or `/select` to open the keyboard-accessible list. `/switch` is the same command by another name (`/switch email`, `/switch`); both stay, and both work while the conversation is out of credits: the switch clears the old account's "Out of credits" state and its queued prompts go on the new account, and the new account's own credits are checked ("Credits at a switch"). An email that is not one of the AI's accounts sends nothing, and the prompt says so, naming the accounts that are. A saved login switches immediately. Choosing a signed-out slot opens sign-in and switches this conversation after verification. Other conversations keep their own account selection.
 
@@ -402,15 +415,20 @@ Each configured account has a credential slot. The AI's roster determines which 
 - **The menu under the tab.** Double-tap the AI’s tab and hold the second press (on iPhone, use the AI’s name). The
   menu opens at once, just below the tab's highlight, its left edge on the highlight's. It lists the AI's
   signed-in accounts, the current one marked, and last **Log in to a new account…**. Keep the finger down,
-  slide onto an account and lift to select it for this conversation. The last row opens the signed-out slots for this AI. Choosing one signs in and selects it after verification. Lift anywhere else and the menu closes with no change;
+  slide onto an account and lift to select it for this conversation. The last row opens the `/select` card, every account linked to this AI. Choosing a signed-out one signs in and selects it after verification. Lift anywhere else and the menu closes with no change;
   no menu stays open for a tap. Slide mostly sideways instead and the menu closes and the tab moves, as a drag of
   a tab always did. A press on another tab is unchanged: a tap switches to it, a drag moves it. The tab and its
   label look exactly the same throughout.
-- **`/account`** opens the same list as a dialog. Its last row runs `/login`.
-- **`/login`** opens the centered card listing all configured emails for this AI. Choose an email to enroll its slot in the local browser. Once verified, the slot becomes available for switching. The conversation can continue on its current account during enrollment.
-- **`/login <email>`** (or the account's name in `accounts.json`) starts that account's sign-in at once, the same as
-  choosing it on the card. An email that is none of this AI's accounts gets one line naming the ones that are, and the
-  draft stays. Tab completes the email after `/login ` and `/select `.
+- **`/account`** opens the same list as a dialog. Its last row opens the `/select` card.
+- **`/select`** opens the centered card listing every account linked to this AI, signed in or not, the current one
+  marked. Choose a signed-in one and the conversation switches to it; choose a signed-out one and its sign-in opens in
+  the local browser, and the conversation switches to it once the login is verified. The conversation continues on its
+  current account while the sign-in runs.
+- **`/select <email>`** (or the account's name in `accounts.json`) does the same at once, as choosing it on the card.
+  It works with the sign-in card up and out of credits. An email that is none of this AI's accounts gets one line
+  naming the ones that are, and the draft stays. Tab completes the email after `/select `.
+- **`/login`** is gone (Glenn, 2026-12-02: "Maybe there is no need to have two separate commands. They both need to the
+  same thing exactly"): typed, it is never sent, and one line says "Use /select <email>.", as `/switch` does.
 - **`/logout`** asks first, naming the email, then deletes that account's saved login. The conversation keeps its binding and offers sign-in for the same account. Use `/select` to change slots.
 
 The server checks slot membership and verified login status. The menu gesture is modelled in `models/AccountMenu.tla`.
@@ -555,8 +573,11 @@ Claude takes it as its auto-memory directory (its `MEMORY.md` index and the note
 kept memory under each account's own state, `~/.nexus/server/harness/claude/<account>/projects/<directory>/memory`,
 so an AI on a new account, or in a new directory, woke with none; what is there is left as it was, and an AI may move
 it into its memory directory. Codex, Grok, Antigravity and Muse keep their memory their own way, in each account's
-harness home (`~/.nexus/server/harness/<harness>/<account>`), and do not take this directory yet
-(`docs/roadmap.sexp`, `ai-memory-other-harnesses`).
+harness home (`~/.nexus/server/harness/<harness>/<account>`), and do not read this directory at their start yet
+(`docs/roadmap.sexp`, `ai-memory-other-harnesses`). Their drivers are given it all the same (`--memory-dir`), and the
+AI's shell writes it: the project shell (`drivers/rpc/nexus_rpc/project_tools.py` `with_memory`) and Codex's own
+(its permission profile). The harness home itself, beside the sign-in, is never the shell's. A start whose directory
+cannot be used is refused with the cause and the fix, as Claude's is (`drivers/rpc/nexus_rpc/memory.py`).
 
 ## limit: an AI kept to its directory
 
@@ -753,14 +774,15 @@ Adding a required Claude email to a legacy login requires a browser sign-in to e
 |---|---|---|---|---|---|
 | `claude` with `email` | `verified-claude.json` with the verified address and private OAuth grant | the grant declares its access expiry | the server, with the CLI's own refresh request (rotating refresh tokens) | checks the email before use; renews at half the access token's life while the account is in use, journalled and saved before use, presenting a refresh token at most twice (one resend after an unknown outcome) and never after its successor is saved | [Verified Claude sign-in](secrets.md#verified-claude-sign-in), [renewal](secrets.md#renewing-a-claude-login) |
 | `claude` without `email` | `oauth-token`: the token `claude setup-token` prints, for the account's Claude subscription | one year from when it was made | nothing: it has no refresh token; a person runs `claude setup-token` again | built: counts the year from the file's time, tells the account's sessions 30, 7 and 1 days ahead, and on the day asks for a new one in the window, saying why | code.claude.com/docs/en/authentication ("Generate a long-lived token": one year, no refresh); code.claude.com/docs/en/errors ("OAuth token has expired", "OAuth token revoked") |
-| `codex` | ChatGPT browser grant in the account’s private Codex home | managed by the Codex CLI | Codex | Nexus enrolls the named account through the normal ChatGPT browser flow and verifies its subscription on every turn | [Codex adapter](../drivers/rpc/README.md) |
-| `antigravity` | Google browser grant in the named account’s private harness home | managed by the vendor CLI | Antigravity's `agy` | From any window on any machine: Nexus opens Google's page, takes the code Google shows in that tab's masked field and hands it once to the waiting `agy`; verifies the account’s receipt on restart and checks subscription access before sending a prompt | [Harness drivers](../drivers/rpc/README.md), [Sign-in](secrets.md#browser-sign-in-for-codex-antigravity-grok-and-muse) |
-| `grok`, `muse` | browser grant in the named account’s private harness home | managed by the vendor CLI | the corresponding CLI | Nexus opens a private enrollment page from a window on the server's machine, verifies the account’s receipt on restart and checks subscription access before sending a prompt | [Harness drivers](../drivers/rpc/README.md) |
+| `codex` | ChatGPT browser grant in the account’s private Codex home | managed by the Codex CLI | Codex | nexus enrolls the named account through the normal ChatGPT browser flow and verifies its subscription on every turn | [Codex adapter](../drivers/rpc/README.md) |
+| `antigravity` | Google browser grant in the named account’s private harness home | managed by the vendor CLI | Antigravity's `agy` | From any window on any machine: nexus opens Google's page, takes the code Google shows in that tab's masked field and hands it once to the waiting `agy`; verifies the account’s receipt on restart and checks subscription access before sending a prompt | [Harness drivers](../drivers/rpc/README.md), [Sign-in](secrets.md#browser-sign-in-for-codex-antigravity-grok-and-muse) |
+| `grok`, `muse` | browser grant in the named account’s private harness home | managed by the vendor CLI | the corresponding CLI | nexus opens a private enrollment page from a window on the server's machine, verifies the account’s receipt on restart and checks subscription access before sending a prompt | [Harness drivers](../drivers/rpc/README.md) |
+| `mock` | only a receipt, `harness/mock/<account>/.nexus-enrolled`: no credential exists | until signed out | nothing | signs in on its own loopback page, and its driver answers from a script ([setup.md](setup.md#testing-without-an-ai-account)) | `src/server/mock_signin.h`, `src/driver/scripted.h` |
 | gemini (Google sign-in) | `oauth_creds.json`: access and refresh tokens | access tokens about an hour | google-auth-library refreshes them from the refresh token, unattended | roadmap (`login-life-gemini`): no gemini driver yet | geminicli.com/docs/get-started/authentication; google-gemini/gemini-cli `packages/core/src/code_assist/oauth2.ts` |
 | an API key (Anthropic Console, OpenAI, Gemini, xAI) | the key | until it is revoked; an xAI key may carry an optional expiry chosen when it is made | nothing needed | roadmap (`login-life-api-keys`): no provider of nexus stores a key yet | each provider's key docs (docs.x.ai for the optional expiry) |
 
 **Claude without a configured email.** The legacy `claude setup-token` login lasts one year and
-has no refresh grant. Nexus applies these checks to that login format.
+has no refresh grant. nexus applies these checks to that login format.
 
 - Counts the year from when the file was written (its modification time). A token made some days before it was pasted
   ends that much sooner than the server counts; the 30 days' notice covers that.
@@ -796,7 +818,7 @@ by subscription and every AI it held when committed **not** limited, as it ran b
 version 1 file while the edit is pending reads limited: it never ran), and the upgrade writes each AI's `"limit"`
 and each account's `"billing": "subscription"` into the files, so that the choice is plain to see and to change.
 
-Nexus writes accounts.json as version 3 when an account has a display label or email, or enables `sign_in_on_use`.
+nexus writes accounts.json as version 3 when an account has a display label or email, or enables `sign_in_on_use`.
 A registry that uses none of these options is written as version 2. The AIs file continues to use version 2.
 
 **A downgrade drops the limit for everyone.** An older nexus-server refuses the version 2 files, so it holds no
@@ -839,7 +861,7 @@ to those two sockets. Host keys must already be trusted. Grants take effect on t
 ### Message bus ownership
 
 For a registry-managed AI, the server uses the AI’s `startup.bus_listener` as its loopback
-Redis endpoint. Set `startup.bus_owner` to `"nexus-server"` to give that AI’s inbox to Nexus.
+Redis endpoint. Set `startup.bus_owner` to `"nexus-server"` to give that AI’s inbox to nexus.
 For example, add these two fields to the AI’s existing startup object:
 
 ```json
@@ -848,7 +870,7 @@ For example, add these two fields to the AI’s existing startup object:
 
 Transfer an existing inbox by stopping its current hook before changing the registry row. Install
 the matching server and server policy runtime first. A grant with only `bus_listener` keeps the
-existing macOS Claude driver listener. Upgrading Nexus alone does not move that inbox. To move it
+existing macOS Claude driver listener. Upgrading nexus alone does not move that inbox. To move it
 back, remove `bus_owner`, wait for the server to release the inbox, then relaunch the previous hook.
 When the server stops, is handed over or swaps to a new build, it asks each of its hooks to release its inbox (the
 hook deletes its presence key in Redis and exits) and waits for each to exit before it ends its services, the bus's
@@ -863,7 +885,7 @@ AI with the matching harness. The bus connection and credentials stay with the s
 
 For each new delivery, the server checks the sender named in the bus envelope against a fresh
 `bus-roster` snapshot from the recipient’s nova-config profile. Enabled AIs can send from
-any harness or machine, including AIs who have no Nexus inbox. An unavailable or incomplete
+any harness or machine, including AIs who have no nexus inbox. An unavailable or incomplete
 roster leaves the delivery pending. Mail from other senders (but the sprint's: see "Mail from the sprint" below),
 and from any sender whose name holds `/`, goes into the server’s private
 `bus-filtered/` directory under an identity derived from the bus endpoint, recipient and message ID.
@@ -879,38 +901,38 @@ the chat shows the filename and byte count, and the AI receives a path to the co
 closed. Reconnecting or replaying an acknowledged message preserves its original bubble.
 
 The AI is given each message under a header that names its sender, its id, the time it was sent (`Sent:
-2026-12-01T14:03:07Z`, in UTC), what it replies to and its subject. The send time is the hub's clock when a Nexus AI
+2026-12-01T14:03:07Z`, in UTC), what it replies to and its subject. The send time is the hub's clock when a nexus AI
 sent it, and the time in the stream id (`1796003830024-0`) when it came over the message bus: a message that waited
 reads as old, whenever it arrives.
 
 Messages that wait for an AI are given to it together, in one turn, oldest first, each with its own header and send
-time, under a line that says how many there are. Nexus does not decide whether a later message replaces an earlier
+time, under a line that says how many there are. nexus does not decide whether a later message replaces an earlier
 one: each stands as written, unless its own words say otherwise. A message arriving while the AI works waits behind
 any older message to it, so a reply never goes ahead of a broadcast sent before it.
 
-A message from one Nexus AI to another is never refused because the recipient cannot take it now. When the
+A message from one nexus AI to another is never refused because the recipient cannot take it now. When the
 recipient's account is signed out, when the person has prompts queued for it, when its account is out of credits
-until its reset, or when older messages to it already wait, Nexus holds the message durably (it survives a restart)
+until its reset, or when older messages to it already wait, nexus holds the message durably (it survives a restart)
 and gives it to the recipient as soon as it can, after the older ones. The send's receipt is the normal one, its
-message id followed by where the message is: `QUEUED since <sent time>: Nexus holds it.` and why, or `QUEUED <time>:
+message id followed by where the message is: `QUEUED since <sent time>: nexus holds it.` and why, or `QUEUED <time>:
 given to <ai>'s driver, for its next turn.` The sender asks again later with `nexus_bus_status` action `delivery`
 and the id: the answer is `QUEUED` (held, or given to the driver), `DELIVERED <time>: <ai> was given it in a turn.`,
-or the queued line with `WAKE FAILED <time>` when the recipient's driver could not be started for it (Nexus starts it
+or the queued line with `WAKE FAILED <time>` when the recipient's driver could not be started for it (nexus starts it
 again for what waits). Each state is kept in the store; the times are kept in memory, so a time from before the
 server last started reads `at a time not known (before the server last started)`. Only the AI that sent a message
 can ask after it (`models/BusMail.tla`).
 
-### AIs outside Nexus
+### AIs outside nexus
 
-An AI's `nexus_bus_send` reaches an AI outside Nexus, one enabled in the fleet's nova-config with no row in this
+An AI's `nexus_bus_send` reaches an AI outside nexus, one enabled in the fleet's nova-config with no row in this
 server's `ais.json`, when the sending AI's `bus-roster` names it; `nexus_bus_status who` lists those as `outside
-Nexus`. The server sends it on the message bus as the sending AI, with its subject, body and reply id as given: one
+nexus`. The server sends it on the message bus as the sending AI, with its subject, body and reply id as given: one
 `nova-bus send`, through the nova-secrets and nova-bus programs in `~/.local/bin` (or the server config's
 `bus-launcher <absolute path>`) and the Redis address of the sending AI's own inbox, with only the environment that
 inbox's hook has. The bus password goes from nova-secrets to nova-bus alone, never to a driver. An AI with no inbox
 on this server (no `bus_owner` `nexus-server`, above) is refused, since nova-bus sends only as a name its hook
-holds. A reply to an AI outside Nexus names the message bus id of its message (`1796003830024-0`), which goes on the
-bus as `--re`. A name that is neither an AI of this Nexus nor in the sending AI's roster is refused, in words that
+holds. A reply to an AI outside nexus names the message bus id of its message (`1796003830024-0`), which goes on the
+bus as `--re`. A name that is neither an AI of this nexus nor in the sending AI's roster is refused, in words that
 say so and what to do.
 
 The answer is a receipt with the message's bus id once nova-bus has taken it; why it was not sent, when nova-bus
@@ -920,7 +942,7 @@ driver's retry of the same message (the same nonce) is answered the same and nev
 new build, and a swap waits until no send runs and every answer is told (`models/BusRelay.tla`, bound to
 `src/server/bus_relay.h` by the traces `tests/server/bus_relay_walk.cpp` writes).
 
-A name never holds `/` (owner, 2026-11-30). As a recipient, `nexus/<name>` is the AI `<name>` of this Nexus and
+A name never holds `/` (owner, 2026-11-30). As a recipient, `nexus/<name>` is the AI `<name>` of this nexus and
 nothing else; any other name with `/` is refused. Mail from a bus sender whose name holds `/` is never delivered: it
 is filtered, as above.
 
@@ -928,7 +950,7 @@ The names this server's AIs go by on the message bus are its config's `bus-names
 
 - `bare`, the default: each AI's inbox is hooked, and its sends go, by the AI's own name.
 - `prefixed`: each inbox is hooked by `nova-bus hook --as nexus/<name> --nexus-server`, a send goes by
-  `nova-bus send --as nexus/<name> --nexus-server`, and mail from outside Nexus is addressed to `nexus/<name>`. It
+  `nova-bus send --as nexus/<name> --nexus-server`, and mail from outside nexus is addressed to `nexus/<name>`. It
   needs nova-tools after v2.0.93 and nova-sprint after v2.0.64 on the machine, and the server's mark,
   `~/.config/nova-bus/nexus-server`: a regular file of the server's login, mode 0600, in a folder no other login can
   write, which nova-bus checks before it acts as `nexus/<name>`. The deploy creates the mark; the server never does,
@@ -949,7 +971,7 @@ own hook elsewhere; an AI with none is not on the bus, and nova-sprint refuses t
 one or the names are `prefixed`. The admin (no sandbox) is hooked only at its own listener, so that bus mail reaches
 it only where its registry row asks for it.
 
-One function makes the name a Nexus AI goes by outside Nexus: `outsideBusName` in `src/sync/bus_peer.h`.
+One function makes the name a nexus AI goes by outside nexus: `outsideBusName` in `src/sync/bus_peer.h`.
 
 ### Mail from the sprint
 
@@ -1025,9 +1047,9 @@ login. Git uses `gh auth git-credential` for `https://github.com`, and the repos
 `git@github.com:` origin goes over HTTPS. The AI can read the login in that directory, so use the AI's
 own GitHub CLI config. Without an entry, the shell has no GitHub login.
 
-An AI with `"admin": true` in ais.json (above, "admin") runs commands with the operating-system access of the Nexus server login; nova-config's `startup.no_sandbox` no longer does. Claude and Codex AIs with a server-owned bus inbox can send directly with `nexus_bus_send` and supply `reply_to` to reply. The receiving AI sees the message in chat.
+An AI with `"admin": true` in ais.json (above, "admin") runs commands with the operating-system access of the nexus server login; nova-config's `startup.no_sandbox` no longer does. Claude and Codex AIs with a server-owned bus inbox can send directly with `nexus_bus_send` and supply `reply_to` to reply. The receiving AI sees the message in chat.
 
-Nexus checks the AI registry in the background (normally every 30 seconds).
+nexus checks the AI registry in the background (normally every 30 seconds).
 
 Slash commands in an AI conversation use that session and its selected account. Use `/select` to explicitly change its binding; the account menu and `/account` remain available. Run `/usage` to see only the bound account’s subscription limits. Claude shows the weekly and Fable percentages remaining separately. Grok shows the share of its plan's included credits left in the current billing period, Weekly or Monthly by the period's length, from the billing answer its driver already reads at each start (`_x.ai/billing`'s `config.creditUsagePercent` and `currentPeriod`). Antigravity's ACP reports its plan's tier and no quota, so `/usage` says "Antigravity does not report usage" (agy's own `/usage` and `/quota` show it).
-Nexus looks up a verified Claude or standard Codex RPC slot's usage only when a person asks, with `/usage` in a session using it or by switching a session to it ("Credits at a switch" above), at most once per account per five minutes, and once more after the account's reset time arrived; never on a timer, at a start, a swap or a deploy, nor at the server's own switch at a limit, so an account no session uses is never contacted. The lookup runs in the background, and the next `/usage` shows what it found; until then, the readings the harness reported on its own turns, or unreported. API-billed accounts are excluded. The command uses no model turn.
+nexus looks up a verified Claude or standard Codex RPC slot's usage only when a person asks, with `/usage` in a session using it or by switching a session to it ("Credits at a switch" above), at most once per account per five minutes, and once more after the account's reset time arrived; never on a timer, at a start, a swap or a deploy, nor at the server's own switch at a limit, so an account no session uses is never contacted. The lookup runs in the background, and the next `/usage` shows what it found; until then, the readings the harness reported on its own turns, or unreported. API-billed accounts are excluded. The command uses no model turn.

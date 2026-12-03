@@ -145,6 +145,8 @@ struct Window {
         view.terminals = &terminals;
         view.board = &board;
         view.hide = [this] { ++hides; };
+        // The banner's picture loads at once, inside the round that wants it (the app loads it off the frame thread).
+        view.pictureLoads.runner = [](std::function<void()> job) { job(); };
         host.model = &model;
         host.view = &view;
         host.ui = ui;
@@ -312,8 +314,9 @@ struct Window {
     }
     // Every text the sheet holds, the row descriptions and keys included: what a whole sheet draws.
     std::size_t sheetTexts() const {
-        // The title (unless the banner stands in its place), the intro, the close keys and their text.
-        std::size_t n = (view.help.plan.banner.shown ? 0 : 1) + 1 + view.help.sheet.closeKeys.size() + 1;
+        // The title (unless the banner stands in its place), the intro, the close keys and their text, the version.
+        std::size_t n = (view.help.plan.banner.shown ? 0 : 1) + 1 + view.help.sheet.closeKeys.size() + 1 +
+                        (view.help.sheet.version.empty() ? 0 : 1);
         for (const auto& section : view.help.sheet.sections) {
             n += section.title.empty() ? 0 : 1;   // a section with no title draws no heading
             for (const auto& group : section.groups) {
@@ -450,6 +453,43 @@ void popupOverADimmedWindow() {
     CHECK(w.view.help.open && std::fabs(helpDim(w) - 0.8f) < 0.01f);
 }
 
+// The sheet is full modal, and says so with the modal outline (Glenn, 2026-12-02: "Please do a pulsing orange thick
+// outline, like the cursor OK?" / "This indicates full modal."): transcript_style.modal_outline_width, shipped and by
+// default 3 points, drawn in the prompt caret's orange, breathing modal_pulse_slowdown times slower than the caret. The time is the frame's, made up. Plants: the old one-pixel rule outline; a
+// pulse on a clock or curve of its own; a colour of its own.
+void modalOutlineIsTheCaret() {
+    CHECK(TranscriptStyle{}.modalOutlineWidth == 3);
+    Window w(PrVec2{1728, 1117});
+    const auto& style = w.look.transcriptStyle;
+    CHECK(style.modalOutlineWidth == 3);
+    w.commandQuestion();
+    w.frame();
+    CHECK(w.view.help.open);
+    // Its own breath, modal_pulse_slowdown (default 5) times the caret's cycle (Glenn, 2026-12-02: "make the nexus help
+    // thick outline pulse MUCH slower" / "maybe 5X"), on the frame's clock.
+    CHECK(TranscriptStyle{}.modalPulseSlowdown == 5 && style.modalPulseSlowdown == 5);
+    const PipPulse pulse{&style.scannerCurve, style.scannerSeconds * style.modalPulseSlowdown, style.scannerPulseFloor,
+        style.scannerMotion};
+    std::set<int> levels;
+    for (const double at : {1000.0, 1000.375, 1000.75}) {
+        w.time = at;
+        w.frame();
+        const auto& drawn = w.view.modalOutlineDrawn;
+        // Thick: 3 points times the scale, never the one-pixel rule.
+        CHECK(drawn.width >= 3);
+        // The slowed pulse's light at the frame's time.
+        const auto expected = int(std::lround(pulse.opposite(w.view.time) * 255));
+        CHECK(drawn.level == expected);
+        levels.insert(drawn.level);
+        // The caret's orange: red over green over blue, as the caret's ink #ff801f is, at any light.
+        CHECK(drawn.ink.r >= drawn.ink.g && drawn.ink.g >= drawn.ink.b && drawn.ink.r > drawn.ink.b);
+    }
+    CHECK(levels.size() >= 2);   // it pulses
+    w.escape();
+    w.frame();
+    CHECK(!w.view.help.open);
+}
+
 // Open, held, closed: the first frame after the key shows the whole sheet, every frame while it is held is that frame
 // again, and the first frame after Escape shows the page again, with no sheet. Plants: build the sheet's rows a frame
 // after its layer; plan it a frame late; let a held frame move (a scroll reset each frame).
@@ -540,6 +580,17 @@ void resize() {
     Window w(PrVec2{1728, 1117});
     w.commandQuestion();
     w.frame();
+    // Three columns from the start, so that the narrow sizes below take columns away. How wide three are depends on the
+    // system's font: SF's fit 1728, DejaVu Sans's (Linux's default, a 595-pixel column against Liberation's 514) need
+    // more, so the window starts as wide as three of its measured columns, its gaps and its margins.
+    {
+        const auto& p = w.view.help.plan;
+        const float three = std::ceil(2 * p.margin + 3 * p.column + 2 * p.columnGap + 1);
+        if (three > w.extent.x) {
+            w.extent = PrVec2{three, w.extent.y};
+            w.frame();
+        }
+    }
     const int wide = w.view.help.plan.columns;
     CHECK(wide >= 3 && !w.view.help.plan.stacked);
     for (const PrVec2 size : {PrVec2{860, 1117}, PrVec2{2560, 1440}, PrVec2{1280, 800}, PrVec2{620, 900}}) {
@@ -861,6 +912,31 @@ HelpSheet sheetWith(const std::string& settings) {
     return sheet;
 }
 
+// The running version on the sheet (Glenn, 2026-12-03: "Can you please put the version in the help", "nexus
+// v1.0.2"): the policy words it, "nexus v" and CMake's PROJECT_VERSION by default, and the card draws it in its bottom
+// right, below every other line of the sheet. help.version_format changes the words; "" shows none.
+void versionShown() {
+    const std::string expected = std::string("nexus v") + NEXUS_TEST_VERSION;
+    CHECK(sheetWith("{}").version == expected);
+    CHECK(sheetWith(R"({"help":{"version_format":"build {version}"}})").version == std::string("build ") + NEXUS_TEST_VERSION);
+    CHECK(sheetWith(R"({"help":{"version_format":""}})").version.empty());
+    Window w(PrVec2{1728, 1117});
+    w.commandQuestion();
+    CHECK(w.view.help.open && w.view.help.sheet.version == expected);
+    std::vector<Drawn> drawn;
+    w.texts(w.view.help.layer, drawn);
+    const auto at = std::find_if(drawn.begin(), drawn.end(), [&](const Drawn& d) { return d.text == expected; });
+    CHECK(at != drawn.end());
+    if (at == drawn.end()) {
+        std::fprintf(stderr, "the sheet does not draw \"%s\"\n", expected.c_str());
+        return;
+    }
+    const PrRect card = w.bounds(w.view.help.card);
+    CHECK(at->frame.right <= card.right && at->frame.bottom <= card.bottom && at->frame.left > (card.left + card.right) / 2);
+    for (const auto& d : drawn)
+        if (&d != &*at) CHECK(d.frame.bottom <= at->frame.top + 0.5f);
+}
+
 const HelpRow* rowOf(const HelpSheet& sheet, std::string_view id) {
     for (const auto& section : sheet.sections)
         for (const auto& group : section.groups)
@@ -920,11 +996,12 @@ void sheetFollowsTheConfig() {
                 }
     const HelpSheet everyKey = sheetWith(everyKeySettings());
     const HelpRow* every = rowOf(everyKey, "stop");
-    // 36 keys, Backspace and Delete one key on a Mac ("delete").
+    // 36 keys, Backspace and Delete one key on a Mac ("delete"). On a PC keyboard, with Shift held, "?" is the "/" key
+    // and "+" the "=" key (window.star _HELP_PC_SHIFTED), so those two pairs are one key each.
 #if defined(__APPLE__)
     CHECK(every && every->keys.size() == 35);
 #else
-    CHECK(every && every->keys.size() >= 35);
+    CHECK(every && every->keys.size() == 34);
 #endif
 }
 
@@ -951,10 +1028,11 @@ void shippedEssentialsAndNoReload() {
     // screen dummy."), and the set row says no more than it sets ("Remove (repeated every 5m)").
     CHECK(text.find("/goal <text>  Set goal\n") != std::string::npos && text.find("/goal clear  Clear goal") != std::string::npos);
     CHECK(text.find("Show goal") == std::string::npos && text.find("repeated") == std::string::npos);
-    CHECK(text.find("/select <email>  Select account") != std::string::npos && text.find("/login <email>  Sign in") != std::string::npos);
-    // /switch is gone (Glenn: "Standardize on /select <account>", "remove switch"); /secrets is configuration ("Secrets are
-    // handled by talking with you. That's configuration.").
-    for (const char* gone : {"/account", "/switch", "/secrets"}) {
+    CHECK(text.find("/select <email>  Select account") != std::string::npos);
+    // /switch and /login are gone (Glenn: "Standardize on /select <account>", "remove switch"; "Maybe there is no need to
+    // have two separate commands"); /secrets is configuration ("Secrets are handled by talking with you. That's
+    // configuration.").
+    for (const char* gone : {"/account", "/switch", "/login", "/secrets"}) {
         if (text.find(gone) != std::string::npos) std::fprintf(stderr, "the sheet lists %s\n", gone);
         CHECK(text.find(gone) == std::string::npos);
     }
@@ -974,10 +1052,10 @@ void shippedEssentialsAndNoReload() {
         {"Essentials", {"overlay", "escape", "help"}},
         {"AI", {"model", "effort", "stop", "hide_mode"}},
         {"Sound", {"/quiet", "/loud"}},
-        {"Prompt", {"hold", "send_now", "newline", "clear_draft", "quote_click", "select_drag"}},
+        {"Prompt", {"hold", "send_now", "force_send", "newline", "clear_draft", "quote_click"}},
         {"Tabs", {"tab_select", "tab_step", "terminal_open", "tab_close", "tab_move"}},
         {"Conversation", {"/clear", "/compact", "/goal", "/goal", "/stop"}},
-        {"Model and account", {"/model", "/effort", "/select", "/login", "/logout", "/usage", "/info"}},
+        {"Model and account", {"/select", "/model", "/effort", "/logout", "/usage", "/info"}},
     };
     std::vector<std::pair<std::string, std::vector<std::string>>> drawn;
     for (const auto& group : all.groups) {
@@ -989,12 +1067,11 @@ void shippedEssentialsAndNoReload() {
         for (const auto& [title, ids] : drawn)
             for (const auto& id : ids) std::fprintf(stderr, "%s: %s\n", title.c_str(), id.c_str());
     const HelpRow* quote = rowOf(sheet, "quote_click");
-    const HelpRow* drag = rowOf(sheet, "select_drag");
     const HelpRow* chatter = rowOf(sheet, "hide_mode");
     CHECK(chatter && chatter->text == "Hide or show AI chatter");
     CHECK(quote && quote->keys == std::vector<std::string>{"double-click"} && quote->text == "Quote in prompt");
-    CHECK(drag && drag->keys == std::vector<std::string>{"click-drag"} && drag->text == "Select text");
-    for (const char* gone : {"select_message", "quote_selected", "copy_message"}) CHECK(rowOf(sheet, gone) == nullptr);
+    // Click-drag is off the sheet (Glenn, 2026-12-02: "Remove click drag from help. that's obvious.").
+    for (const char* gone : {"select_drag", "select_message", "quote_selected", "copy_message"}) CHECK(rowOf(sheet, gone) == nullptr);
     CHECK(std::find(sheet.unlisted.begin(), sheet.unlisted.end(), "Command+Shift+C") != sheet.unlisted.end());
     // Nothing closes or quits but the terminal's row (Glenn: "like closing session, quit window -- these are just ESC",
     // "there is no close tab!", "only the fucking terminal", "cmd-w"): no Window commands; ⌘W "Close terminal" sits
@@ -1179,15 +1256,88 @@ void keysAsOnAMac() {
 }
 #endif
 
+// On Linux and Windows keys read as a PC keyboard prints them (Glenn, 2026-12-02: "Make sure the windows help and linux
+// help are translated to the actual typical PC keyboards, not mac."): words joined by "+", Command as Alt (style.h, by
+// key position), never a Mac symbol or the Mac's "return", "delete" or "esc", every row listed back (help.unlisted []);
+// the word keys are the Windows (Super) key's with mac mode (Option's place; Alt's arrows and Backspace are the
+// window's) and Ctrl's without, the clipboard keys Alt's with mac mode and Ctrl's without (edit_keys.h), the help key is
+// the "/" key, and the Mac's Command-Q row, which nothing binds on a PC, is not shown. macOS and iPad get the very
+// sheet the window had before it named its platform. Plants: one table of names for every platform; join PC keys with
+// nothing between them; drop _HELP_PC_SHIFTED; word keys on Alt on a PC; hide_app on a PC; "ios" read as a PC; mac
+// mode's word or clipboard keys swapped for the other mode's.
+void keysNamedForPlatform() {
+    auto sheetOn = [](const char* platform, bool macMode = true) {
+        policy::Host host("client");
+        std::string why;
+        CHECK(host.adoptLayer("./help-overlay-test.bundle.json", std::string(R"({"version":1,"settings":{"help":{"unlisted":[]},)") +
+            R"("ui_flags":{"mac_mode":)" + (macMode ? "true" : "false") + "}}}", why) != 0 && why.empty());
+        HelpSheet sheet;
+        CHECK(helpSheetOf(host, sheet, why, platform));
+        return sheet;
+    };
+    for (const char* platform : {"linux", "windows"}) {
+        using Keys = std::vector<std::string>;
+        const HelpSheet pc = sheetOn(platform, false);
+        CHECK(rowOf(pc, "word_move") && rowOf(pc, "word_move")->keys == (Keys{"Ctrl+←", "Ctrl+→"}));
+        CHECK(rowOf(pc, "word_delete") && rowOf(pc, "word_delete")->keys == (Keys{"Ctrl+Backspace", "Ctrl+Del"}));
+        CHECK(rowOf(pc, "clipboard") && rowOf(pc, "clipboard")->keys == (Keys{"Ctrl+C", "Ctrl+X", "Ctrl+V"}));
+        CHECK(rowOf(pc, "clear_draft") && rowOf(pc, "clear_draft")->keys == (Keys{"Alt+Backspace", "Alt+Del"}));
+        const HelpSheet sheet = sheetOn(platform);
+        for (const auto& [where, text] : sheetStrings(sheet)) {
+            const bool key = where == "intro" || (where.size() > 4 && where.compare(where.size() - 4, 4, " key") == 0);
+            if (!key) continue;
+            for (const char* mac : {"⌘", "⌥", "⇧", "⌃", "◆", "↩", "⌫", "⌦", "⎋", "return", "delete", "esc", "page "})
+                if (text.find(mac) != std::string::npos) {
+                    std::fprintf(stderr, "%s: %s \"%s\" draws the Mac's %s\n", platform, where.c_str(), text.c_str(), mac);
+                    CHECK(false);
+                }
+        }
+        auto keys = [&](const char* id) {
+            const HelpRow* row = rowOf(sheet, id);
+            return row ? row->keys : std::vector<std::string>{};
+        };
+        CHECK(keys("overlay") == Keys{"Alt+`"});
+        CHECK(keys("help") == Keys{"Alt+Shift+/"});
+        CHECK(keys("stop") == Keys{"Alt+Esc"});
+        CHECK(keys("hold") == Keys{"Enter"} && keys("send_now") == Keys{"Alt+Enter"});
+        CHECK(keys("newline") == Keys{"Shift+Enter"});
+        CHECK(keys("clear_draft") == (Keys{"Alt+Backspace", "Alt+Del"}));
+        CHECK(keys("word_move") == (Keys{"Super+←", "Super+→"}));
+        CHECK(keys("word_delete") == (Keys{"Super+Backspace", "Super+Del"}));
+        CHECK(keys("tab_select") == Keys{"Alt+1 … Alt+0"});
+        CHECK(keys("tab_move") == (Keys{"Alt+Shift+PgUp", "Alt+Shift+PgDn"}));
+        CHECK(keys("clipboard") == (Keys{"Alt+C", "Alt+X", "Alt+V"}));
+        CHECK(keys("scroll_page") == (Keys{"PgUp", "PgDn"}));
+        CHECK(rowOf(sheet, "hide_app") == nullptr);
+        CHECK(sheet.closeKeys == Keys{"Esc"});
+        CHECK(sheet.intro == "Type to talk to this tab's AI: Enter queues, Alt+Enter sends.");
+    }
+    // The Mac's sheet is the one asked for with no platform, on macOS and on iPad alike.
+    policy::Host host("client");
+    std::string why;
+    const std::string none = host.decide({}, "app.help", "{}", why);
+    CHECK(why.empty() && !none.empty());
+    for (const char* platform : {"macos", "ios"})
+        CHECK(host.decide({}, "app.help", std::string(R"({"platform":")") + platform + R"("})", why) == none);
+    const HelpSheet mac = sheetOn("macos");
+    CHECK(rowOf(mac, "help") && rowOf(mac, "help")->keys == std::vector<std::string>{"⌘⇧?"});
+    CHECK(rowOf(mac, "word_move") && rowOf(mac, "word_move")->keys == (std::vector<std::string>{"⌥←", "⌥→"}));
+    CHECK(rowOf(mac, "hide_app") != nullptr && mac.closeKeys == std::vector<std::string>{"esc"});
+    // Mac mode changes nothing on a Mac.
+    const HelpSheet macOff = sheetOn("macos", false);
+    CHECK(helpText(macOff) == helpText(mac));
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
-    // --print: the shipped sheet as text, for a person or a log to read.
-    if (argc == 2 && std::strcmp(argv[1], "--print") == 0) {
+    // --print [PLATFORM]: the shipped sheet as text, for a person or a log to read, its keys named for this machine's
+    // keyboard or PLATFORM's (macos, ios, linux, windows).
+    if ((argc == 2 || argc == 3) && std::strcmp(argv[1], "--print") == 0) {
         policy::Host host("client");
         HelpSheet sheet;
         std::string why;
-        if (!helpSheetOf(host, sheet, why)) return 1;
+        if (!helpSheetOf(host, sheet, why, argc == 3 ? argv[2] : style::kKeyboardPlatform)) return 1;
         std::printf("%s\n%s\n", sheet.intro.c_str(), helpText(sheet).c_str());
         return 0;
     }
@@ -1207,10 +1357,13 @@ int main(int argc, char** argv) {
     everyCharacterDraws();
     introIsTrue();
     sheetFollowsTheConfig();
+    versionShown();
     shippedEssentialsAndNoReload();
+    modalOutlineIsTheCaret();
 #if defined(__APPLE__)
     keysAsOnAMac();
 #endif
+    keysNamedForPlatform();
     if (failures) {
         std::fprintf(stderr, "help overlay tests: %d failure(s)\n", failures);
         return 1;

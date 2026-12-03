@@ -501,7 +501,11 @@ void notATapOutside(const Device& d) {
         if (stella >= w.view.tabNodes.size()) return;
         const PrRect tab = w.boundsOf(w.view.tabNodes[stella]);
         CHECK(tab.bottom > tab.top);
-        w.tap(PrVec2{(tab.left + tab.right) / 2, (tab.top + tab.bottom) / 2});
+        // The middle of the part of the tab the window shows, as a finger finds it: on a phone's width the last tab
+        // runs past the window's edge, by how wide the system's font sets the names (DejaVu Sans, Linux's default,
+        // put its middle outside a 402-point window and the tap missed).
+        CHECK(tab.left < w.extent.x - 1);
+        w.tap(PrVec2{(tab.left + std::min(tab.right, w.extent.x)) / 2, (tab.top + tab.bottom) / 2});
         drawStill(w, 60);
         CHECK(w.model.active() == stella);  // the tab switched, as it does
         CHECK(w.editing);                   // and its prompt edits

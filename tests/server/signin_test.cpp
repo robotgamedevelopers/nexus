@@ -475,7 +475,7 @@ void gate() {
     }
     // The one: taken, answered plainly, its query handed over.
     CHECK(g.take(get("/callback?" + kCallback), &q, &response) == sync::CallbackGate::Verdict::Take);
-    CHECK(q.bytes() == kCallback && holds(response, "200 OK") && holds(response, "Sign-in response received. Return to Nexus."));
+    CHECK(q.bytes() == kCallback && holds(response, "200 OK") && holds(response, "Sign-in response received. Return to nexus."));
     CHECK(!leaks(response) && g.taken());
     // After the one, every request is refused, the same one too.
     sync::SecretValue again;
@@ -1538,6 +1538,46 @@ void hub_late() {
 
 // An older window (format 3, from before sign-ins) and a newer server: with only such windows linked, an account is
 // asked for by a paste, as before sign-ins; the newer window with an older server is the codecs group's.
+std::size_t occurrences(const std::string& text, const std::string& part) {
+    std::size_t n = 0;
+    for (std::size_t at = text.find(part); at != std::string::npos; at = text.find(part, at + part.size())) {
+        ++n;
+    }
+    return n;
+}
+
+// Abandoned sign-ins do not pile up (Hub::noteAccount): an account notice the session's newest entry already says is not
+// written again. Each failure writes "ended without a login" and then the fresh flow's "needs signing in", which the window
+// hides, so two failures in a row leave one of each; another entry in between, and the next failure shows again.
+void hub_notice_once() {
+    store::MemFs fs;
+    Keeper k;
+    Server s(fs, k);
+    const std::string ended = "a1's sign-in ended without a login";
+    const std::string needs = sync::signInNeededNotice("a1");
+    const auto fail = [&](std::uint64_t id) {
+        CHECK(s.hub->state().offers().size() == 1 && s.hub->state().offers()[0].id == id);
+        CHECK(s.act(sync::ActionKind::SignInClaim, id, "w1"));
+        s.hub->signInUrl("a1", id, secret(kUrl));
+        s.hub->signInPrinted("a1", secret(kApiKey));
+        CHECK(s.hub->signIns().stateOf(id) == sync::SignInState::Failed);
+    };
+    const std::size_t needsAtStart = occurrences(s.transcript(1), needs);
+    CHECK(needsAtStart == 1);
+    fail(1);
+    CHECK(occurrences(s.transcript(1), ended) == 1 && occurrences(s.transcript(1), needs) == 2);
+    const std::size_t entries = s.store.find(1)->transcript.size();
+    // Two identical in a row: the second failure's notice, and its flow's, are not written.
+    fail(2);
+    CHECK(occurrences(s.transcript(1), ended) == 1 && occurrences(s.transcript(1), needs) == 2);
+    CHECK(s.store.find(1)->transcript.size() == entries);
+    // Another entry between: the next failure is written again, then its flow's notice.
+    s.hub->tellAccount("a1", "a1 notice between");
+    fail(3);
+    CHECK(occurrences(s.transcript(1), ended) == 2 && occurrences(s.transcript(1), needs) == 3);
+    CHECK(s.store.find(1)->transcript.size() == entries + 3);
+}
+
 void hub_older() {
     // Which windows act on a sign-in is the link's format, the older of the two Hellos' protos, and nothing else
     // (sync::takesSignIn): a window of format 4 (from before sign-ins) with this server does not, one of 5 does.
@@ -1757,10 +1797,10 @@ void paste_desk() {
     // Another window's code: refused, said so; a code for no flow: refused.
     why.clear();
     e = d.code(1, "w2", secret(kPasted), &why);
-    CHECK(e.codes.empty() && holds(why, "another Nexus window"));
+    CHECK(e.codes.empty() && holds(why, "another nexus window"));
     why.clear();
     e = d.code(1, "", secret(kPasted), &why);
-    CHECK(e.codes.empty() && holds(why, "another Nexus window"));
+    CHECK(e.codes.empty() && holds(why, "another nexus window"));
     why.clear();
     e = d.code(9, "w1", secret(kPasted), &why);
     CHECK(e.codes.empty() && holds(why, "No sign-in is waiting"));
@@ -1802,7 +1842,7 @@ void paste_desk() {
     t.codeWanted("g1", 2);
     t.windowGone("w1");
     why.clear();
-    CHECK(t.code(2, "w1", secret(kPasted), &why).codes.empty() && holds(why, "another Nexus window"));
+    CHECK(t.code(2, "w1", secret(kPasted), &why).codes.empty() && holds(why, "another nexus window"));
     t.claim(2, "w2", 0);
     CHECK(t.offersFor("w2")[0].codeWanted);
     why.clear();
@@ -2028,7 +2068,7 @@ void paste_hub() {
     old.session = 2;
     old.account = g.name;
     CHECK(!s.hub->apply(old, &why, "c1") && holds(why, "cannot take") && s.runner.started.empty());
-    CHECK(holds(s.transcript(2), "Update this Nexus window") && s.store.applied("c1") == s.num);
+    CHECK(holds(s.transcript(2), "Update this nexus window") && s.store.applied("c1") == s.num);
     CHECK(s.hub->signIns().flowOf(g.name) && s.hub->signIns().flowOf(g.name)->second == sync::SignInState::Needed);
     sync::Action claim;
     claim.num = ++s.num;
@@ -2070,14 +2110,14 @@ void paste_hub() {
         return s.hub->apply(a, &why, "c1");
     };
     // From another window: refused, a plain line in the tab, nothing handed over; counted all the same.
-    CHECK(!paste("w2", id, kPasted) && holds(why, "another Nexus window") && s.runner.codes.empty());
-    CHECK(holds(s.transcript(2), "another Nexus window") && s.store.applied("c1") == s.num);
+    CHECK(!paste("w2", id, kPasted) && holds(why, "another nexus window") && s.runner.codes.empty());
+    CHECK(holds(s.transcript(2), "another nexus window") && s.store.applied("c1") == s.num);
     // A refusal naming a session not on the code's account (session 1), or none the server holds: no notice there,
     // a log line instead.
     CHECK(s.store.find(1) != nullptr && s.store.find(1)->info.account != g.name);
     const std::string one = s.transcript(1);
     const std::size_t logged = s.events.lines.size();
-    CHECK(!paste("w2", id, kPasted, 1) && holds(why, "another Nexus window") && s.transcript(1) == one);
+    CHECK(!paste("w2", id, kPasted, 1) && holds(why, "another nexus window") && s.transcript(1) == one);
     CHECK(!paste("w2", id, kPasted, 99) && s.runner.codes.empty());
     CHECK(std::count_if(s.events.lines.begin() + static_cast<std::ptrdiff_t>(logged), s.events.lines.end(),
                         [](const std::string& l) { return holds(l, "no notice written"); }) == 2);
@@ -2125,7 +2165,7 @@ struct Group {
 
 const Group kGroups[] = {
     {"urls", urls}, {"desk", desk}, {"opener", opener}, {"gate", gate}, {"scanner", scanner},
-    {"codecs", codecs}, {"hub", [] { hub(); hub_slot_enrollment(); hub_enrolled(); signOut(); }}, {"hub_switch", [] { hubSwitch(); hubEnrolledAs(); }}, {"hub_late", hub_late}, {"hub_check_login", hub_check_login}, {"hub_older", hub_older}, {"leak", leak}, {"leak_scan", leak_scan},
+    {"codecs", codecs}, {"hub", [] { hub(); hub_slot_enrollment(); hub_enrolled(); signOut(); }}, {"hub_switch", [] { hubSwitch(); hubEnrolledAs(); }}, {"hub_late", hub_late}, {"hub_check_login", hub_check_login}, {"hub_older", hub_older}, {"hub_notice_once", hub_notice_once}, {"leak", leak}, {"leak_scan", leak_scan},
     {"paste", paste},
 };
 

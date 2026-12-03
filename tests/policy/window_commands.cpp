@@ -47,7 +47,7 @@ bool sent(const nexus::policy::MessagePlan& p) {
 
 // The noise Glenn asked to be rid of, in any wording it had.
 bool noisy(const std::string& line) {
-    return line.find("not sent to the AI") != std::string::npos || line.find("is a Nexus command") != std::string::npos;
+    return line.find("not sent to the AI") != std::string::npos || line.find("is a nexus command") != std::string::npos;
 }
 
 bool quiet(const nexus::policy::MessagePlan& p) {
@@ -80,13 +80,12 @@ std::vector<std::string> commands(nexus::policy::Host& host) {
 int main() {
     using nexus::policy::Delivery;
     nexus::policy::Host host("client");
-    const std::vector<std::string> window{"/help", "/account", "/select", "/login", "/logout", "/quiet",
+    const std::vector<std::string> window{"/help", "/account", "/select", "/logout", "/quiet",
                                           "/loud", "/secrets", "/stop", "/close", "/restart", "/quit"};
     for (const char* key : {"Enter", "Command+Enter"}) {
         // The account commands reach prompt_key only when their keys are not bound (a picker is open): never a
         // prompt, one short line, no noise.
-        for (const char* text : {"/select a@example.test", "/select", "/account",
-                                 "/login", "/account extra", "/login glenn@example.test"}) {
+        for (const char* text : {"/select a@example.test", "/select", "/account", "/account extra"}) {
             const auto p = plan(host, key, text);
             CHECK(!sent(p) && p.delivery == Delivery::None && !p.text);
             CHECK(p.notices.size() == 1 && quiet(p));
@@ -101,9 +100,10 @@ int main() {
                        p.notices.front().find(name) != std::string::npos);  // one short line naming the command
         }
     }
-    // /switch is gone (Glenn, 2026-12-02: "Standardize on /select <account>", "remove switch", "Use /select <email>"):
-    // typed, it is never sent, and one line says what to type instead.
-    for (const char* text : {"/switch", "/switch glenn@example.test"}) {
+    // /switch is gone (Glenn, 2026-12-02: "Standardize on /select <account>", "remove switch", "Use /select <email>"),
+    // and /login with it ("Maybe there is no need to have two separate commands. They both need to the same thing
+    // exactly"): typed, neither is ever sent, and one line says what to type instead.
+    for (const char* text : {"/switch", "/switch glenn@example.test", "/login", "/login glenn@example.test"}) {
         const auto p = plan(host, "Enter", text);
         CHECK(!sent(p) && p.notices.size() == 1 && p.notices.front() == "Use /select <email>.");
     }
@@ -129,8 +129,8 @@ int main() {
     // /close and /quit still work, and are left off: Glenn, 2026-12-02, "like closing session, quit window -- these are
     // just ESC").
     auto all = commands(host);
-    const std::vector<std::string> listed{"/quiet", "/loud", "/clear", "/compact", "/goal", "/stop", "/model",
-                                          "/effort", "/select", "/login", "/logout", "/usage", "/info"};   // Sound: column one
+    const std::vector<std::string> listed{"/quiet", "/loud", "/clear", "/compact", "/goal", "/stop", "/select",
+                                          "/model", "/effort", "/logout", "/usage", "/info"};   // Sound: column one
     CHECK(all == listed);
     if (all != listed)
         for (const auto& c : all) std::fprintf(stderr, "listed: %s\n", c.c_str());
@@ -138,9 +138,9 @@ int main() {
     // /switch is gone: it is neither listed nor run, and answers with the one form to use.
     for (const auto& c : all) CHECK(c != "/switch");
     for (const auto& name : window) {
-        bool listed = false;
-        for (const auto& c : all) listed |= c == name;
-        CHECK(listed);
+        bool inSheet = false;   // not `listed`, the vector above (MSVC C4456)
+        for (const auto& c : all) inSheet |= c == name;
+        CHECK(inSheet);
     }
     for (const auto& name : all) {
         bool isWindow = false;

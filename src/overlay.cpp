@@ -37,12 +37,56 @@ OverlayAct OverlayRules::keyCheck(bool visible, bool active) {
     return act(visible ? OverlayAct::Hide : OverlayAct::None);
 }
 
+OverlayAct OverlayRules::switchedAway(bool visible) {
+    return act(visible ? OverlayAct::Hide : OverlayAct::None);
+}
+
+bool appSwitcherHeld(SwitcherOs os, HeldKeys held) {
+    switch (os) {
+    case SwitcherOs::Mac: return held.command && held.tab;
+    case SwitcherOs::Windows:
+    case SwitcherOs::Linux: return held.alt || held.super;
+    }
+    return false;
+}
+
+bool SwitchOnLoss::frame(bool visible, bool active, SwitcherOs os) {
+    const bool switched = had_ && visible && !active && appSwitcherHeld(os, held_);
+    had_ = visible && active;
+    // Keys from before a loss are stale once it is seen: the compositor sends no release to a window without the
+    // keyboard, and sends the modifiers afresh when it gives the keyboard back.
+    if (!active) held_ = {};
+    return switched;
+}
+
 bool overlayMayRestoreFocus(bool enabled, bool visible, bool keyed, bool yielded) {
     return enabled && visible && keyed && !yielded;
 }
 
 bool overlayReturnsFocus(bool hadKeyboard, bool handOff) {
     return hadKeyboard && !handOff;
+}
+
+void OverlayFocusOwner::otherActivated(std::uintptr_t window, bool overlayShown) {
+    if (window == 0) return;
+    lastOther_ = window;
+    if (overlayShown) owner_ = window;
+}
+
+void OverlayFocusOwner::shown(std::uintptr_t front) {
+    if (front != 0) owner_ = front;
+    else if (owner_ == 0) owner_ = lastOther_;
+}
+
+std::uintptr_t OverlayFocusOwner::hidden(bool giveBack, std::uintptr_t front,
+        const std::function<bool(std::uintptr_t)>& alive) {
+    std::uintptr_t to = owner_;
+    owner_ = 0;
+    if (!giveBack) return 0;
+    for (const std::uintptr_t each : {to, front, lastOther_}) {
+        if (each != 0 && alive(each)) return each;
+    }
+    return 0;
 }
 
 bool overlayCloseFailed(bool opened, bool stopping) {

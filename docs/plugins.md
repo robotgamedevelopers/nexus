@@ -1,4 +1,4 @@
-# Wiring a plugin into Nexus
+# Wiring a plugin into nexus
 
 A fork can register a new tab type, group, shortcut and server handler together. The window can call a native Prax
 renderer by name or draw a panel list composed in Starlark. The server can dispatch to a native service, handle
@@ -10,15 +10,15 @@ the target AI in the server roster. Tabs targeting the same conversation share i
 
 ## Built-in tools for every AI (planned)
 
-A person installs Nexus, adds their AIs, and can ask any of them to send a message, recall a project decision, or pick up a Sprint card. Nexus owns the AI roster, working directories, sessions and service lifetime. Each driver attaches the same server-owned tool catalog when it starts or resumes. MCP provides tool discovery and calls. A harness with a different tool protocol needs an adapter to that same catalog. See the [MCP tool contract](https://modelcontextprotocol.io/specification/2025-11-25/server/tools).
+A person installs nexus, adds their AIs, and can ask any of them to send a message, recall a project decision, or pick up a Sprint card. nexus owns the AI roster, working directories, sessions and service lifetime. Each driver attaches the same server-owned tool catalog when it starts or resumes. MCP provides tool discovery and calls. A harness with a different tool protocol needs an adapter to that same catalog. See the [MCP tool contract](https://modelcontextprotocol.io/specification/2025-11-25/server/tools).
 
-The server binds the calling AI, session, workspace and grants when it opens the connection. A message tool takes the recipient and message. A Sprint tool takes the card and the requested change. Nexus supplies the sender and checks the role. The dashboard reads the same Sprint state the tools change. Nexus resolves credentials for the operation that needs them.
+The server binds the calling AI, session, workspace and grants when it opens the connection. A message tool takes the recipient and message. A Sprint tool takes the card and the requested change. nexus supplies the sender and checks the role. The dashboard reads the same Sprint state the tools change. nexus resolves credentials for the operation that needs them.
 
-**Runtime ownership.** Nexus is the only required background executable on each host. Its process hosts the MCP endpoint, durable inbox, embedded storage, scheduler, worker coordination and dashboard service. The operating system starts Nexus at boot. A provider harness, build or test may run as a child for an active session or job. Nexus owns its lifetime and reaps it when the work ends. Reusable Nova code can be linked into Nexus. On existing installations, migration must account for the data and in-flight work held by Redis, PostgreSQL, bus hooks and Sprint services.
+**Runtime ownership.** nexus is the only required background executable on each host. Its process hosts the MCP endpoint, durable inbox, embedded storage, scheduler, worker coordination and dashboard service. The operating system starts nexus at boot. A provider harness, build or test may run as a child for an active session or job. nexus owns its lifetime and reaps it when the work ends. Reusable Nova code can be linked into nexus. On existing installations, migration must account for the data and in-flight work held by Redis, PostgreSQL, bus hooks and Sprint services.
 
-**Installation acceptance test.** Start with a clean host and install Nexus. Inspect startup registrations, listeners and processes while two AIs exchange a message and complete a Sprint card. Close the clients, restart Nexus and verify the receipt, card and queued work. Check the process list again after the job ends. This tests both independence from preinstalled services and cleanup of temporary children.
+**Installation acceptance test.** Start with a clean host and install nexus. Inspect startup registrations, listeners and processes while two AIs exchange a message and complete a Sprint card. Close the clients, restart nexus and verify the receipt, card and queued work. Check the process list again after the job ends. This tests both independence from preinstalled services and cleanup of temporary children.
 
-**First acceptance test.** Give Emma two open sessions. Send her a message from Rowan, confirm that only her designated Nexus conversation receives it, and reply from that conversation. Restart the server between acceptance and delivery, then repeat with a different harness. Check the durable receipt and the transcript for one delivery. An external process holding Emma’s old bus lease must be surfaced during handoff. MCP carries the tool call. Nexus retains the inbox, receipt and pending delivery across harness restarts.
+**First acceptance test.** Give Emma two open sessions. Send her a message from Rowan, confirm that only her designated nexus conversation receives it, and reply from that conversation. Restart the server between acceptance and delivery, then repeat with a different harness. Check the durable receipt and the transcript for one delivery. An external process holding Emma’s old bus lease must be surfaced during handoff. MCP carries the tool call. nexus retains the inbox, receipt and pending delivery across harness restarts.
 
 The remaining work covers the upstream [Nova tools](https://github.com/mas-bandwidth/nova-tools/tree/07c6fed583b731a8b2c285d771136d761da68002/cmd) and [Sprint workflows](https://github.com/mas-bandwidth/nova-sprint/tree/7bfde6cbd3ab7a786706181470f25cbfeb019206/docs). The [roadmap](ROADMAP.md) tracks harness coverage, inbox migration, work tools, Sprint and the one-install check.
 
@@ -39,7 +39,7 @@ A native UI developer registers a C++ draw function in the [view](../src/view.h)
 The draw function gets Prax's kit and parent node, the model and permission to take keyboard focus. A native
 server developer registers a bounded, side-effect-free text handler through `Hub::registerService` in the server
 composition root. A script developer imports a module from [the conversation application](../policy/rules/server/conversation.star)
-and returns ordinary Nexus commands. Installing new compiled implementations currently requires building their
+and returns ordinary nexus commands. Installing new compiled implementations currently requires building their
 host. Rebinding installed implementations or changing script-only plugins takes a policy apply.
 
 ## Group order and closing tabs

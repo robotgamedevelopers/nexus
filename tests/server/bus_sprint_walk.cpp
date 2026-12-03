@@ -126,7 +126,7 @@ std::set<std::string> shownOf(int m, const std::string& body) {
         if (line.starts_with("DEAL ")) deal = true;
     }
     if (contains(body, "nova-sprint's answer is in its place above")) s.insert("refused");
-    if (contains(body, "Nexus could not take this deal for you (") || contains(body, "nova-sprint's wake had no time left"))
+    if (contains(body, "nexus could not take this deal for you (") || contains(body, "nova-sprint's wake had no time left"))
         s.insert("reason");
     if (deal && !s.contains("refused") && !s.contains("reason")) s.insert("deal");
     return s;

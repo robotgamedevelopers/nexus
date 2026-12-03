@@ -1,5 +1,6 @@
 // Trace walk: drives the window's account state for one conversation (src/frame_host.cpp: startLogin through /select
-// and /login, activateSignIn through the sign-in card, switchAccount through the account menu, and pollLink's taking of
+// and the sign-in card's own sign-in (loginAccount), activateSignIn through the sign-in card, switchAccount through the
+// account menu, and pollLink's taking of
 // each state, a lost link and a cut action, with settleLogin after it) with a seeded random walk, and writes the trace
 // as WindowLoginTraceData.tla for models/WindowLoginTrace.tla, under which TLC checks it is a behaviour of
 // models/WindowLogin.tla.

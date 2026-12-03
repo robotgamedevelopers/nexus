@@ -36,9 +36,15 @@ add_executable(prompt_quotes_test prompt_quotes_test.cpp)
 target_link_libraries(prompt_quotes_test PRIVATE nexus_model)
 target_compile_options(prompt_quotes_test PRIVATE ${warnings})
 
+# The Windows notification's bookkeeping (src/notice_tray.h): its unit tests, and the walk whose traces
+# NoticeTrayTrace.tla checks.
+add_executable(notice_tray_test notice_tray_test.cpp)
+target_link_libraries(notice_tray_test PRIVATE nexus_model)
+target_compile_options(notice_tray_test PRIVATE ${warnings})
+
 # Every program the tests run, to build without the rest of the project: cmake --build <dir> --target model_checks
 add_custom_target(model_checks DEPENDS model_test overlay_test client_lock_test attachments_test prompt_quotes_test
-    reload_attempts_test)
+    reload_attempts_test notice_tray_test)
 
 # The walks whose traces TLC checks, which run on Linux and macOS only: a native Windows build has no TLC tests
 # (tlc_test below) and so no walks (NEXUS_SERVER_PARTS in CMakeLists.txt).
@@ -112,6 +118,12 @@ if(NEXUS_SERVER_PARTS)
     target_link_libraries(watch_walk PRIVATE nexus_terminal_watch)
     target_compile_options(watch_walk PRIVATE ${warnings})
 
+    # The WSL2 foreground helper's life (src/wsl_foreground.h), for WslForegroundTrace.tla.
+    add_executable(wsl_foreground_walk wsl_foreground_walk.cpp)
+    target_link_libraries(wsl_foreground_walk PRIVATE nexus_foreground)
+    target_compile_options(wsl_foreground_walk PRIVATE ${warnings})
+    add_dependencies(model_checks wsl_foreground_walk)
+
     # The window's record of reply images (src/reply_images.h), for ReplyImagesTrace.tla.
     add_executable(reply_images_walk reply_images_walk.cpp)
     target_link_libraries(reply_images_walk PRIVATE nexus_reply_images)
@@ -136,6 +148,12 @@ if(NEXUS_SERVER_PARTS)
     target_link_libraries(attachments_walk PRIVATE nexus_model)
     target_compile_options(attachments_walk PRIVATE ${warnings})
     add_dependencies(model_checks attachments_walk)
+
+    # The Windows notification's bookkeeping (src/notice_tray.h), for NoticeTrayTrace.tla.
+    add_executable(notice_tray_walk notice_tray_walk.cpp)
+    target_link_libraries(notice_tray_walk PRIVATE nexus_model)
+    target_compile_options(notice_tray_walk PRIVATE ${warnings})
+    add_dependencies(model_checks notice_tray_walk)
 
     # The find bar's cursor over a growing transcript (src/transcript_find.h), for FindCursorTrace.tla: its one source
     # file over the model alone, so the model shards (no window logic, no Prax) build it too.
@@ -164,6 +182,8 @@ add_test(NAME model_unit COMMAND model_test)
 set_tests_properties(model_unit PROPERTIES LABELS unit TIMEOUT 30)
 add_test(NAME overlay_unit COMMAND overlay_test)
 set_tests_properties(overlay_unit PROPERTIES LABELS unit TIMEOUT 30)
+add_test(NAME notice_tray_unit COMMAND notice_tray_test)
+set_tests_properties(notice_tray_unit PROPERTIES LABELS unit TIMEOUT 30)
 add_test(NAME client_lock_unit COMMAND client_lock_test)
 set_tests_properties(client_lock_unit PROPERTIES LABELS unit TIMEOUT 30)
 add_test(NAME attachments_unit COMMAND attachments_test)
@@ -202,7 +222,7 @@ add_dependencies(model_checks reply_images_test)
 # (the link, WINDOWS windows), and FAULTY names one of its faults (applier, mirror, tail). Called from tests/sync too.
 # With SEED and LABEL, the walk is label_walk (a terminal tab's label, AIS remotes).
 # With SEED and OVERLAY, the walk is overlay_walk (the overlay's rules, STEPS steps), and FAULTY names one of its faults
-# (hide-unkeyed, hotkey-hides, strand). With GLIDEWALK, it is glide_walk (the board's scroller), and FAULTY keyup its one fault.
+# (hide-unkeyed, hotkey-hides, strand, switch-kept). With GLIDEWALK, it is glide_walk (the board's scroller), and FAULTY keyup its one fault.
 # With STRIPWALK, it is strip_walk (the AI strip, AIS ais), and FAULTY one of its faults (forget, wait).
 # With SUPWALK, it is tests/server's supervisor_walk (an AI tab's driver supervisor), and FAULTY one of its faults
 # (turn, resume, queue, ...); REPORTS has it send the driver's reports of child agents, busy and limits; SWAPS has
@@ -730,6 +750,10 @@ tlc_test(tlc_overlay_witness_hide_steals       WOverlayHideSteals       WOverlay
          PROPERTY HideKeepsOthers)
 tlc_test(tlc_overlay_witness_recover_hidden    WOverlayRecoverHidden    WOverlayRecoverHidden.cfg    invariant
          PROPERTY NoKeyWhileHidden)
+tlc_test(tlc_overlay_witness_switch_kept       WOverlaySwitchKept       WOverlaySwitchKept.cfg       invariant
+         PROPERTY SwitchedIsHidden)
+tlc_test(tlc_overlay_witness_switch_gives_back WOverlaySwitchGivesBack  WOverlaySwitchGivesBack.cfg  action
+         PROPERTY SwitchKeepsKeyboard)
 foreach(seed 1 2 3)
     tlc_test(tlc_overlay_trace_seed_${seed} OverlayTrace OverlayTrace.cfg pass OVERLAY SEED ${seed} STEPS 1000)
 endforeach()
@@ -739,6 +763,9 @@ tlc_test(tlc_overlay_trace_faulty_hotkey_hides_rejected OverlayTrace OverlayTrac
          OVERLAY SEED 1 STEPS 1000 FAULTY hotkey-hides)
 tlc_test(tlc_overlay_trace_faulty_strand_rejected OverlayTrace OverlayTrace.cfg invariant PROPERTY TraceMatches
          OVERLAY SEED 1 STEPS 1000 FAULTY strand)
+# The switch that hides nothing is a step the spec cannot take (Switch hides a shown overlay): a deadlock.
+tlc_test(tlc_overlay_trace_faulty_switch_kept_rejected OverlayTrace OverlayTrace.cfg deadlock
+         OVERLAY SEED 1 STEPS 1000 FAULTY switch-kept)
 
 # The client lock (ClientLock.tla): the whole state space, a witness per property, code traces, and faulty traces
 # rejected.
@@ -841,6 +868,22 @@ tlc_test(tlc_watch_trace_faulty_aba_rejected TerminalWatchTrace TerminalWatchTra
          WATCHWALK SEED 1 STEPS 1000 FAULTY aba)
 tlc_test(tlc_watch_trace_faulty_stale_rejected TerminalWatchTrace TerminalWatchTrace.cfg invariant PROPERTY TraceMatches
          WATCHWALK SEED 1 STEPS 1000 FAULTY stale)
+
+# The helper that reads a Windows terminal tab's foreground process inside WSL2 (src/wsl_foreground.h,
+# WslForeground.tla): the spec on three requests across three launches, a witness per property (a helper kept past its
+# deadline, whose late answer is taken for the next request; a request before "ready"), code traces, and a walk that
+# keeps the ended helper's pipes rejected (a deadlock).
+tlc_test(tlc_wsl_foreground_spec WslForeground WslForeground.cfg pass)
+tlc_test(tlc_wsl_foreground_witness_keeps_late_helper WslForeground witnesses/WWslKeepsLateHelper.cfg invariant
+         PROPERTY AnswerIsAsked)
+tlc_test(tlc_wsl_foreground_witness_ask_before_ready WslForeground witnesses/WWslAskBeforeReady.cfg invariant
+         PROPERTY AskOnlyReady)
+foreach(seed 1 2 3)
+    tlc_test(tlc_wsl_foreground_trace_seed_${seed} WslForegroundTrace WslForegroundTrace.cfg pass
+             SIMPLEWALK wsl_foreground_walk DATA WslForegroundTraceData SEED ${seed} STEPS 600)
+endforeach()
+tlc_test(tlc_wsl_foreground_trace_faulty_keep_rejected WslForegroundTrace WslForegroundTrace.cfg deadlock
+         SIMPLEWALK wsl_foreground_walk DATA WslForegroundTraceData SEED 1 STEPS 600 FAULTY keep)
 
 # The secret dialog (docs/secrets.md): Secrets.tla on four small instances (MCSecretsBad: a paste not of a token's
 # shape and a failing disk), every property, and a witness per
@@ -1014,6 +1057,19 @@ tlc_test(tlc_window_account_picker_focus AccountPicker AccountPickerFocus.cfg pa
 # reopened sign-in that outlived its flow and switched later; a cut switch waited for), a settle that switches over
 # one in flight, a menu pick that does not check sign-in, a lost link that keeps the sign-in. Bound to FrameHost by
 # tests/window/window_login_walk.cpp (macOS: the nightly's model-window).
+# What a press shows ahead of the server (models/PressedLook.tla, src/frame_host.cpp cursorShown, settlePressed, submit):
+# grey only from the server's idle, a pressed send never grey and gone once the server holds it, a pressed goal cleared
+# on a refusal or an AI left idle without it. The spec per commit (four actions, two answers), and a reversed witness
+# per rule: the first version of PR 721 (a stop shown idle from the press), a goal kept past its refusal, a sent bubble
+# kept past the server's state. Bound to FrameHost by tests/window/pressed_look_walk.cpp.
+tlc_test(tlc_pressed_look_spec PressedLook PressedLook.cfg pass WORKERS 4)
+foreach(row "stop_grey;StopGrey;GreyFromServerIdle" "goal_sticky;GoalSticky;GoalClears"
+            "send_stays;SendStays;PressEndsWhenHeld")
+    list(GET row 0 name)
+    list(GET row 1 cfg)
+    list(GET row 2 property)
+    tlc_test(tlc_pressed_look_witness_${name} PressedLook witnesses/WPressed${cfg}.cfg invariant PROPERTY ${property})
+endforeach()
 tlc_test(tlc_window_login_spec WindowLogin WindowLogin.cfg pass WORKERS 4)
 tlc_test(tlc_window_login_spec_full WindowLogin WindowLoginFull.cfg pass WORKERS 8 SHARD)
 foreach(row "reopen;Reopen;FlowLive" "stuck_cut;StuckCut;SelectionSettles" "double;Double;OneSwitchInFlight"
@@ -1112,7 +1168,7 @@ endforeach()
 
 if(NEXUS_SERVER_PARTS)
     tlc_test(tlc_session_goal_trace SessionGoalTrace SessionGoalTrace.cfg pass GOALTRACE)
-    foreach(fault ignore_stop early pending)
+    foreach(fault ignore_stop early pending trust drop)
         tlc_test(tlc_session_goal_${fault} SessionGoalTrace SessionGoalTrace.cfg invariant PROPERTY Matches GOALTRACE FAULTY ${fault})
     endforeach()
 endif()
@@ -1173,6 +1229,21 @@ tlc_test(tlc_reload_retry_trace_faulty_seen ReloadRetryTrace ReloadRetryTrace.cf
 # The find bar's cursor over a growing transcript (src/transcript_find.h, models/FindCursor.tla): the spec, its reversed
 # witness (a cursor kept as its place in the list, which history arriving moves), the code's walks on three seeds, and
 # the walk of the finder that keeps its place rejected.
+# The Windows notification's bookkeeping (src/notice_tray.h, models/NoticeTray.tla): the spec, its two reversed
+# witnesses (a withdrawal that leaves the balloon up, one that leaves the icon), the code's walks on three seeds, and the
+# two faulty trays' walks rejected.
+tlc_test(tlc_notice_tray_spec NoticeTray NoticeTray.cfg pass)
+tlc_test(tlc_notice_tray_stale NoticeTray witnesses/WNoticeTrayStale.cfg invariant PROPERTY BalloonOutstanding)
+tlc_test(tlc_notice_tray_keepicon NoticeTray witnesses/WNoticeTrayKeepIcon.cfg invariant PROPERTY IconWhileOutstanding)
+foreach(seed 1 2 3)
+    tlc_test(tlc_notice_tray_trace_${seed} NoticeTrayTrace NoticeTrayTrace.cfg pass SIMPLEWALK notice_tray_walk
+             DATA NoticeTrayTraceData SEED ${seed} STEPS 600)
+endforeach()
+foreach(fault stale keepicon)
+    tlc_test(tlc_notice_tray_trace_faulty_${fault} NoticeTrayTrace NoticeTrayTrace.cfg invariant PROPERTY TraceMatches
+             SIMPLEWALK notice_tray_walk DATA NoticeTrayTraceData SEED 1 STEPS 400 FAULTY ${fault})
+endforeach()
+
 tlc_test(tlc_find_cursor_spec FindCursor FindCursor.cfg pass WORKERS 4)
 tlc_test(tlc_find_cursor_ordinal FindCursor witnesses/WFindOrdinal.cfg action PROPERTY Stable)
 foreach(seed 1 2 3)

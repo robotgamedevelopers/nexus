@@ -1,6 +1,13 @@
 # The tests of the window's code. Those of its logic need NEXUS_WINDOW_LOGIC (CMakeLists.txt: it starts processes
 # through Prax's lib/process); the hitch detector's, the settings files' and the board scroller's build everywhere, native
 # Windows included; those that draw or set text need NEXUS_WINDOW.
+# Reply paragraphs do not leave one short word on the last line (src/reply_orphan.h). Pure logic, no window.
+add_executable(nexus_reply_orphan_tests test_reply_orphan.cpp)
+target_include_directories(nexus_reply_orphan_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+target_compile_options(nexus_reply_orphan_tests PRIVATE ${NEXUS_WARNINGS})
+add_test(NAME reply_orphan_unit COMMAND nexus_reply_orphan_tests)
+set_tests_properties(reply_orphan_unit PROPERTIES LABELS unit)
+
 if(NEXUS_WINDOW_LOGIC)
     # The window's unit tests: pure logic only (no OS, no clock, no window, no network).
     add_executable(nexus_window_tests test_window.cpp)
@@ -48,6 +55,16 @@ if(NEXUS_WINDOW_LOGIC)
         add_test(NAME travel_keys_unit COMMAND nexus_travel_keys_tests WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/travel_keys)
         set_tests_properties(travel_keys_unit PROPERTIES LABELS unit)
 
+        # Mac mode (edit_keys_test.cpp, src/edit_keys.h): every editing chord of a text field with the setting on and off,
+        # for Linux and Windows, macOS unchanged; and the shipped policy's keys in each mode. Pure logic; a person's layer
+        # is given as text, and the absent bundle it names is in its own working directory.
+        add_executable(nexus_edit_keys_tests edit_keys_test.cpp)
+        target_compile_options(nexus_edit_keys_tests PRIVATE ${NEXUS_WARNINGS})
+        target_link_libraries(nexus_edit_keys_tests PRIVATE nexus_view)
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/edit_keys)
+        add_test(NAME edit_keys_unit COMMAND nexus_edit_keys_tests WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/edit_keys)
+        set_tests_properties(edit_keys_unit PROPERTIES LABELS unit)
+
         # The model and effort keys in the shipped profile (model_effort_keys_test.cpp): Command+M and Command+E open
         # the pickers, and a repeat steps through the choices. Pure logic.
         add_executable(nexus_model_effort_keys_tests model_effort_keys_test.cpp)
@@ -55,6 +72,14 @@ if(NEXUS_WINDOW_LOGIC)
         target_link_libraries(nexus_model_effort_keys_tests PRIVATE nexus_view)
         add_test(NAME model_effort_keys_unit COMMAND nexus_model_effort_keys_tests)
         set_tests_properties(model_effort_keys_unit PROPERTIES LABELS unit)
+
+        # Typing never waits on the client rules (keystroke_rules_test.cpp): a plain keystroke runs no Starlark, a
+        # command draft and Enter's chords are decided as before. Pure logic.
+        add_executable(nexus_keystroke_rules_tests keystroke_rules_test.cpp)
+        target_compile_options(nexus_keystroke_rules_tests PRIVATE ${NEXUS_WARNINGS})
+        target_link_libraries(nexus_keystroke_rules_tests PRIVATE nexus_view)
+        add_test(NAME keystroke_rules_unit COMMAND nexus_keystroke_rules_tests)
+        set_tests_properties(keystroke_rules_unit PROPERTIES LABELS unit)
 
         # The reading features' logic: quotes, bus lines, the find bar's matches (reading_test.cpp). Pure logic.
         add_executable(nexus_reading_tests reading_test.cpp)
@@ -110,6 +135,21 @@ if(NEXUS_WINDOW_LOGIC)
     add_test(NAME client_restart_unit COMMAND nexus_client_restart_tests)
     set_tests_properties(client_restart_unit PROPERTIES LABELS unit)
 
+    # The attachment upload's command (src/command.h receiveCommand): through wsl.exe on Windows. Pure logic.
+    add_executable(nexus_receive_command_tests test_receive_command.cpp)
+    target_compile_options(nexus_receive_command_tests PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(nexus_receive_command_tests PRIVATE nexus_window_logic)
+    add_test(NAME receive_command_unit COMMAND nexus_receive_command_tests)
+    set_tests_properties(receive_command_unit PROPERTIES LABELS unit)
+
+    # Where the window finds ssh and wsl.exe (src/launch_paths.h): full paths only, and a missing one said loudly. Pure
+    # logic, its lookups injected.
+    add_executable(nexus_launch_paths_tests test_launch_paths.cpp)
+    target_compile_options(nexus_launch_paths_tests PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(nexus_launch_paths_tests PRIVATE nexus_window_logic nexus_terminal_launch)
+    add_test(NAME launch_paths_unit COMMAND nexus_launch_paths_tests)
+    set_tests_properties(launch_paths_unit PROPERTIES LABELS unit)
+
     # Running a command (src/command.h runCommand): real child processes and a real clock.
     add_executable(nexus_command_tests test_command.cpp)
     target_compile_options(nexus_command_tests PRIVATE ${NEXUS_WARNINGS})
@@ -127,16 +167,16 @@ if(NEXUS_WINDOW_LOGIC)
     set_tests_properties(tab_order_file PROPERTIES LABELS functional TIMEOUT 30)
 
     # The kept drafts' file and its lock (tab_order.h KeptDraftsStore): real files in a directory of the test's own,
-    # two windows of one server, two servers, and processes changing the file at once. Not on Windows, which keeps none.
+    # two windows of one server, two servers, and processes changing the file at once, on every desktop.
+    add_executable(nexus_kept_drafts_functional kept_drafts_functional.cpp)
+    target_compile_options(nexus_kept_drafts_functional PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(nexus_kept_drafts_functional PRIVATE nexus_window_logic nexus_sync)
+    foreach(case two_windows two_servers racing)
+        add_test(NAME window_functional_kept_drafts_${case} COMMAND nexus_kept_drafts_functional
+                 ${CMAKE_CURRENT_BINARY_DIR}/kept-drafts-${case} ${case})
+        set_tests_properties(window_functional_kept_drafts_${case} PROPERTIES LABELS functional TIMEOUT 30)
+    endforeach()
     if(NOT WIN32)
-        add_executable(nexus_kept_drafts_functional kept_drafts_functional.cpp)
-        target_compile_options(nexus_kept_drafts_functional PRIVATE ${NEXUS_WARNINGS})
-        target_link_libraries(nexus_kept_drafts_functional PRIVATE nexus_window_logic nexus_sync)
-        foreach(case two_windows two_servers racing)
-            add_test(NAME window_functional_kept_drafts_${case} COMMAND nexus_kept_drafts_functional
-                     ${CMAKE_CURRENT_BINARY_DIR}/kept-drafts-${case} ${case})
-            set_tests_properties(window_functional_kept_drafts_${case} PROPERTIES LABELS functional TIMEOUT 30)
-        endforeach()
         # The file's change synced with its name, seen by the preloaded shim (tests/fs_fault_shim.c): Linux only.
         if(TARGET nexus_fs_fault_shim)
             add_dependencies(nexus_kept_drafts_functional nexus_fs_fault_shim)
@@ -148,13 +188,94 @@ if(NEXUS_WINDOW_LOGIC)
     endif()
 endif()
 
+# The overlay's toggle (src/overlay_toggle.h), the Linux window's hotkey: its socket, for real, in a directory of its own
+# under /tmp. No Prax and no window, so it runs wherever nexus-server does, and so in every Linux job.
+if(NEXUS_SERVER_PARTS)
+    find_package(Threads REQUIRED)
+    add_executable(nexus_overlay_toggle_test overlay_toggle_test.cpp ${PROJECT_SOURCE_DIR}/src/overlay_toggle.cpp)
+    target_include_directories(nexus_overlay_toggle_test PRIVATE ${PROJECT_SOURCE_DIR}/src)
+    target_compile_options(nexus_overlay_toggle_test PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(nexus_overlay_toggle_test PRIVATE Threads::Threads)
+    add_test(NAME window_functional_overlay_toggle COMMAND nexus_overlay_toggle_test)
+    set_tests_properties(window_functional_overlay_toggle PROPERTIES LABELS functional TIMEOUT 30)
+endif()
+
+# The Linux window's notifications (src/desktop_notify.h): the D-Bus messages and what the answers mean, over a fake bus.
+# Pure logic, so it runs wherever a POSIX build does. The functional test is the same code on a real bus, a private
+# dbus-daemon in the test's own directory, beside the Linux window, whose desktop has one (never a skip: with no
+# dbus-daemon on PATH it fails and says so).
+if(NOT WIN32)
+    add_executable(nexus_desktop_notify_test desktop_notify_test.cpp ${PROJECT_SOURCE_DIR}/src/desktop_notify.cpp)
+    target_include_directories(nexus_desktop_notify_test PRIVATE ${PROJECT_SOURCE_DIR}/src)
+    target_compile_options(nexus_desktop_notify_test PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(nexus_desktop_notify_test PRIVATE Threads::Threads)
+    add_test(NAME window_unit_desktop_notify COMMAND nexus_desktop_notify_test)
+    set_tests_properties(window_unit_desktop_notify PROPERTIES LABELS unit TIMEOUT 30)
+endif()
+if(NEXUS_WINDOW AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_executable(nexus_desktop_notify_functional desktop_notify_functional.cpp
+        ${PROJECT_SOURCE_DIR}/src/desktop_notify.cpp)
+    target_include_directories(nexus_desktop_notify_functional PRIVATE ${PROJECT_SOURCE_DIR}/src)
+    target_compile_options(nexus_desktop_notify_functional PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(nexus_desktop_notify_functional PRIVATE Threads::Threads)
+    set(desktop_notify_dir ${CMAKE_CURRENT_BINARY_DIR}/desktop_notify_functional)
+    file(MAKE_DIRECTORY ${desktop_notify_dir})
+    add_test(NAME window_functional_desktop_notify COMMAND nexus_desktop_notify_functional
+        WORKING_DIRECTORY ${desktop_notify_dir})
+    set_tests_properties(window_functional_desktop_notify PROPERTIES LABELS functional TIMEOUT 30)
+endif()
+
+# The hotkey through the GlobalShortcuts portal (src/hotkey_portal.h), on Linux: its pure parts as a unit test, and the
+# portal's conversation over a private dbus-daemon with a fake portal as a functional one (sd-bus is loaded at run
+# time, src/dbus_linux.h, so neither needs a development package). The functional test is the window's build's (a
+# desktop, which has dbus-daemon); a window build without dbus-daemon is a configure error, never a test left out.
+if(NEXUS_SERVER_PARTS AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_executable(nexus_hotkey_portal_test hotkey_portal_test.cpp ${PROJECT_SOURCE_DIR}/src/hotkey_portal.cpp
+        ${PROJECT_SOURCE_DIR}/src/dbus_linux.cpp)
+    target_include_directories(nexus_hotkey_portal_test PRIVATE ${PROJECT_SOURCE_DIR}/src)
+    target_compile_options(nexus_hotkey_portal_test PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(nexus_hotkey_portal_test PRIVATE Threads::Threads ${CMAKE_DL_LIBS})
+    add_test(NAME window_unit_hotkey_portal COMMAND nexus_hotkey_portal_test unit)
+    set_tests_properties(window_unit_hotkey_portal PROPERTIES LABELS unit TIMEOUT 30)
+    if(NEXUS_WINDOW)
+        find_program(NEXUS_DBUS_DAEMON dbus-daemon)
+        if(NOT NEXUS_DBUS_DAEMON)
+            message(FATAL_ERROR "nexus: the Linux window's build tests its hotkey portal over a private dbus-daemon, "
+                "which was not found (on Ubuntu: apt install dbus-daemon)")
+        endif()
+        add_test(NAME window_functional_hotkey_portal COMMAND nexus_hotkey_portal_test functional ${NEXUS_DBUS_DAEMON})
+        set_tests_properties(window_functional_hotkey_portal PROPERTIES LABELS functional TIMEOUT 60)
+    endif()
+endif()
+
 # What a terminal tab's shell is (src/terminal_launch.h): the login shell, or on Windows a WSL2 bash, and what the probe
 # of WSL2 means, from made-up results. Pure logic, on every platform.
 add_executable(nexus_terminal_launch_tests test_terminal_launch.cpp)
 target_compile_options(nexus_terminal_launch_tests PRIVATE ${NEXUS_WARNINGS})
-target_link_libraries(nexus_terminal_launch_tests PRIVATE nexus_terminal_launch)
+target_link_libraries(nexus_terminal_launch_tests PRIVATE nexus_terminal_launch nexus_foreground)
 add_test(NAME terminal_launch_unit COMMAND nexus_terminal_launch_tests)
 set_tests_properties(terminal_launch_unit PROPERTIES LABELS unit)
+
+# What a terminal tab's label reads of its shell's foreground process (src/foreground.h, src/wsl_foreground.h): a /proc
+# stat line, a cmdline, and the life of the WSL2 helper that reads them on Windows. Pure logic, on every platform.
+add_executable(nexus_foreground_tests test_foreground.cpp)
+target_compile_options(nexus_foreground_tests PRIVATE ${NEXUS_WARNINGS})
+target_link_libraries(nexus_foreground_tests PRIVATE nexus_foreground)
+add_test(NAME foreground_unit COMMAND nexus_foreground_tests)
+set_tests_properties(foreground_unit PROPERTIES LABELS unit)
+
+# The foreground process of a real pseudoterminal, on macOS (sysctl) and Linux (/proc): real processes and real time.
+# Windows' is read through WSL2 in wsl2_terminal.
+if(NOT WIN32)
+    add_executable(nexus_foreground_functional foreground_functional.cpp)
+    target_compile_options(nexus_foreground_functional PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(nexus_foreground_functional PRIVATE nexus_foreground)
+    if(NOT APPLE)
+        target_link_libraries(nexus_foreground_functional PRIVATE util)
+    endif()
+    add_test(NAME foreground_functional COMMAND nexus_foreground_functional)
+    set_tests_properties(foreground_functional PROPERTIES LABELS functional TIMEOUT 30)
+endif()
 
 # Synchronization of a terminal tab's foreground process group between the background poll thread and the frame thread
 # (src/terminal_watch.h, models/TerminalWatch.tla). Pure logic, on every platform.
@@ -172,7 +293,7 @@ set_tests_properties(terminal_watch_unit PROPERTIES LABELS unit)
 if(WIN32)
     add_executable(nexus_wsl2_terminal_tests test_wsl2_terminal.cpp)
     target_compile_options(nexus_wsl2_terminal_tests PRIVATE ${NEXUS_WARNINGS})
-    target_link_libraries(nexus_wsl2_terminal_tests PRIVATE nexus_terminal_launch prax::process prax::core)
+    target_link_libraries(nexus_wsl2_terminal_tests PRIVATE nexus_terminal_launch nexus_foreground prax::process prax::core)
     add_test(NAME wsl2_terminal COMMAND nexus_wsl2_terminal_tests)
     set_tests_properties(wsl2_terminal PROPERTIES LABELS "functional;wsl2_terminal" TIMEOUT 120)
 endif()
@@ -183,7 +304,7 @@ if(WIN32)
     add_executable(nexus_error_log_win_tests test_error_log_win.cpp ../../src/platform_win.cpp)
     target_compile_options(nexus_error_log_win_tests PRIVATE ${NEXUS_WARNINGS})
     target_include_directories(nexus_error_log_win_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
-    target_link_libraries(nexus_error_log_win_tests PRIVATE prax::surface nexus_model)
+    target_link_libraries(nexus_error_log_win_tests PRIVATE prax::surface nexus_model shell32)
     add_test(NAME error_log_win_unit COMMAND nexus_error_log_win_tests WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
     set_tests_properties(error_log_win_unit PROPERTIES LABELS unit)
 endif()
@@ -233,6 +354,14 @@ target_include_directories(nexus_scanner_glow_tests PRIVATE ${PROJECT_SOURCE_DIR
 add_test(NAME scanner_glow_unit COMMAND nexus_scanner_glow_tests)
 set_tests_properties(scanner_glow_unit PROPERTIES LABELS unit)
 
+# One Command-V's two clipboard reads (src/paste_read.h): forms and text asked together on the press, joined in either
+# order. Pure logic: no clipboard, no clock.
+add_executable(nexus_paste_read_tests test_paste_read.cpp)
+target_compile_options(nexus_paste_read_tests PRIVATE ${NEXUS_WARNINGS})
+target_include_directories(nexus_paste_read_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+add_test(NAME paste_read_unit COMMAND nexus_paste_read_tests)
+set_tests_properties(paste_read_unit PROPERTIES LABELS unit)
+
 # The tests that draw or set text: on when the window is built (NEXUS_WINDOW in CMakeLists.txt).
 if(NEXUS_WINDOW)
     # The sprint tab's page (src/board.h) headless over Prax's HTML stack: a fixture board served from memory on Prax's null
@@ -271,9 +400,21 @@ if(NEXUS_WINDOW)
         -P "${PROJECT_SOURCE_DIR}/tests/policy/group_close.cmake")
     set_tests_properties(window_group_close PROPERTIES LABELS functional TIMEOUT 30)
     add_test(NAME window_input COMMAND nexus_input_tests)
+    add_test(NAME window_functional_reply_measure COMMAND nexus_input_tests --reply-measure)
+    set_tests_properties(window_functional_reply_measure PROPERTIES LABELS functional TIMEOUT 60)
+    # Sent bubbles of 2-4 lines use the narrowest width that keeps that line count.
+    add_test(NAME window_functional_sent_balance COMMAND nexus_input_tests --balance)
+    set_tests_properties(window_functional_sent_balance PROPERTIES LABELS functional TIMEOUT 60)
+    # A closed AI reply paragraph never ends on one short word alone; the streaming one keeps the greedy wrap; each
+    # break is shaped once (view.cpp orphanBreak).
+    add_test(NAME window_functional_reply_orphans COMMAND nexus_input_tests --reply-orphans)
+    set_tests_properties(window_functional_reply_orphans PROPERTIES LABELS functional TIMEOUT 60)
     add_test(NAME window_functional_notch COMMAND nexus_input_tests --notch)
     # One left edge for everything from the AI, one right edge for everything from the person (docs/policy.md).
     add_test(NAME window_functional_edges COMMAND nexus_input_tests --edges)
+    # A long AI reply's first line sits on the bubble's content top.
+    add_test(NAME window_functional_reply_band COMMAND nexus_input_tests --reply-band)
+    set_tests_properties(window_functional_reply_band PROPERTIES LABELS functional TIMEOUT 30)
     set_tests_properties(window_functional_notch PROPERTIES LABELS functional TIMEOUT 30)
     set_tests_properties(window_functional_edges PROPERTIES LABELS functional TIMEOUT 30)
     add_test(NAME window_functional_header_line COMMAND nexus_input_tests --header-line)
@@ -283,6 +424,10 @@ if(NEXUS_WINDOW)
     # Out of credits: one dark red bubble, in hide mode too, never stacked, gone when the credits are back.
     add_test(NAME window_functional_out_of_credits COMMAND nexus_input_tests --out-of-credits)
     set_tests_properties(window_functional_out_of_credits PROPERTIES LABELS functional TIMEOUT 30)
+    # The profile's knobs (ui_text, ui_colors, ui_style, transcript_style.hidden_tool_prefixes) reach what the window
+    # draws, and with none set it draws today's.
+    add_test(NAME window_unit_profile_knobs COMMAND nexus_input_tests --profile-knobs)
+    set_tests_properties(window_unit_profile_knobs PROPERTIES LABELS unit TIMEOUT 30)
     set_tests_properties(window_functional_cursor_states PROPERTIES LABELS functional TIMEOUT 30)
     # The glow round the cursors and the scanner's lamps: scaled by each lamp's light, drawn, moving nothing, every
     # setting read.
@@ -299,8 +444,17 @@ if(NEXUS_WINDOW)
     # arrows and a selection, the same bytes sent, several in the order added (Glenn, 2026-11-30).
     add_test(NAME window_functional_prompt_quotes COMMAND nexus_input_tests --prompt-quotes)
     set_tests_properties(window_functional_prompt_quotes PROPERTIES LABELS functional TIMEOUT 30)
+    # The person's own text is the regular weight in the prompt and in the sent bubble. Markdown strong stays bold.
+    # A quote stays the regular weight.
+    add_test(NAME window_functional_sent_weight COMMAND nexus_input_tests --sent-weight)
+    set_tests_properties(window_functional_sent_weight PROPERTIES LABELS functional TIMEOUT 30)
+    # Headless, offscreen at 2x: a person's message quoting an AI's line with the reply under it, a quote alone, and the
+    # prompt holding the same line quoted by a double-click with a word typed under it: one quote gap under each quote
+    # (Glenn, 2026-12-01: "This is too much vertical space").
+    add_test(NAME window_quote_gap_screenshot COMMAND nexus_input_tests --quote-gap-shot ${CMAKE_CURRENT_BINARY_DIR}/quote_gap.png)
+    set_tests_properties(window_quote_gap_screenshot PROPERTIES LABELS functional TIMEOUT 30)
     # Markdown renders in the prompt as it is typed, as the sent bubble draws it (Glenn, 2026-12-01: "the idea is that
-    # markdown renders as it's typed"): emphasis italic at the prompt's weight, strong, inline code, its markers dimmed;
+    # markdown renders as it's typed"): emphasis italic at the prompt's regular weight, strong, inline code, its markers dimmed;
     # no jump, the caret and the selection exact. The shot draws his sentence in the bubble and the prompt.
     add_test(NAME window_functional_prompt_markdown COMMAND nexus_input_tests --prompt-markdown)
     set_tests_properties(window_functional_prompt_markdown PROPERTIES LABELS functional TIMEOUT 30)
@@ -316,6 +470,11 @@ if(NEXUS_WINDOW)
         "-DROOT=${CMAKE_CURRENT_BINARY_DIR}/ui-config-test" "-DRULES=${PROJECT_SOURCE_DIR}/policy/rules"
         -P "${PROJECT_SOURCE_DIR}/tests/policy/ui_config.cmake")
     set_tests_properties(window_functional_ui_config PROPERTIES LABELS functional TIMEOUT 30)
+    # Input shows on the press (Glenn, 2026-12-02: "everything driven by the user from input, must have immediate
+    # change"): /goal's bubble, blip and overlay, one copy sound, no blip for a refused send, busy at once; and no grey
+    # ahead of the server on a stop (models/PressedLook.tla).
+    add_test(NAME window_functional_immediate_feedback COMMAND nexus_input_tests --immediate)
+    set_tests_properties(window_functional_immediate_feedback PROPERTIES LABELS functional TIMEOUT 30)
     add_test(NAME window_functional_goal COMMAND nexus_input_tests --goal)
     set_tests_properties(window_functional_goal PROPERTIES LABELS functional TIMEOUT 30)
     add_test(NAME window_functional_clean_notices COMMAND nexus_input_tests --clean-notices)
@@ -367,7 +526,7 @@ if(NEXUS_WINDOW)
     set_tests_properties(keyboard_frames_unit PROPERTIES LABELS unit TIMEOUT 30)
 
     # Switching an AI's account (src/account_menu.h): the menu a press on the active AI's tab opens under its highlight,
-    # its gesture, layout and still frames, and the /account, /login and /logout commands, over the real frame code, a
+    # its gesture, layout and still frames, and the /account, /select and /logout commands, over the real frame code, a
     # kit with no window and a fake link. The system's fonts, made-up time.
     add_executable(nexus_account_menu_tests test_account_menu.cpp)
     target_compile_options(nexus_account_menu_tests PRIVATE ${NEXUS_WARNINGS})
@@ -394,6 +553,7 @@ if(NEXUS_WINDOW)
     target_compile_options(nexus_help_overlay_tests PRIVATE ${NEXUS_WARNINGS})
     target_include_directories(nexus_help_overlay_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
     target_link_libraries(nexus_help_overlay_tests PRIVATE nexus_frame)
+    target_compile_definitions(nexus_help_overlay_tests PRIVATE NEXUS_TEST_VERSION="${PROJECT_VERSION}")
     add_test(NAME help_overlay_unit COMMAND nexus_help_overlay_tests)
     set_tests_properties(help_overlay_unit PROPERTIES LABELS unit TIMEOUT 30)
 
@@ -425,6 +585,19 @@ if(NEXUS_WINDOW)
             tlc_test(tlc_window_login_trace_seed_${seed} WindowLoginTrace WindowLoginTrace.cfg pass
                      SIMPLEWALK window_login_walk DATA WindowLoginTraceData SEED ${seed} STEPS 400)
         endforeach()
+        # What a press shows ahead of the server (models/PressedLook.tla): FrameHost's sent-prompt look and pressed goal
+        # walked over a fake server and link, each trace a behaviour of the spec; the walk of the first version of PR 721
+        # (a stop shown idle from the press: grey ahead of the server) rejected.
+        add_executable(pressed_look_walk pressed_look_walk.cpp)
+        target_compile_options(pressed_look_walk PRIVATE ${NEXUS_WARNINGS})
+        target_link_libraries(pressed_look_walk PRIVATE nexus_frame)
+        add_dependencies(model_checks pressed_look_walk)
+        foreach(seed 1 2 3 4)
+            tlc_test(tlc_pressed_look_trace_seed_${seed} PressedLookTrace PressedLookTrace.cfg pass
+                     SIMPLEWALK pressed_look_walk DATA PressedLookTraceData SEED ${seed} STEPS 300)
+        endforeach()
+        tlc_test(tlc_pressed_look_trace_faulty_stop_grey_rejected PressedLookTrace PressedLookTrace.cfg deadlock
+                 SIMPLEWALK pressed_look_walk DATA PressedLookTraceData SEED 1 STEPS 300 FAULTY stop-grey)
     endif()
 
     # The frame budget (test_frames.cpp): the window's real frame code (src/frame_host.h) driven against slow fakes, each
@@ -436,7 +609,7 @@ if(NEXUS_WINDOW)
         target_compile_options(nexus_slow_ssh PRIVATE ${NEXUS_WARNINGS})
         add_executable(nexus_frame_tests test_frames.cpp)
         target_compile_options(nexus_frame_tests PRIVATE ${NEXUS_WARNINGS})
-        target_link_libraries(nexus_frame_tests PRIVATE nexus_frame nexus_link)
+        target_link_libraries(nexus_frame_tests PRIVATE nexus_frame nexus_link prax::png prax::gpu prax::compress_select)
         add_dependencies(nexus_frame_tests nexus_slow_ssh)
         file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/frame_work)
         add_test(NAME window_frame_budget COMMAND nexus_frame_tests $<TARGET_FILE:nexus_slow_ssh>
@@ -478,10 +651,27 @@ if(NEXUS_WINDOW)
     add_executable(nexus_url_opener_tests test_url_opener.cpp)
     target_compile_options(nexus_url_opener_tests PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_url_opener_tests PRIVATE nexus_frame)
+    # Its end over a test clock and stub handlers (no real time, no process): joined when done, a stuck call left after
+    # the bound with nothing of the window's to borrow, a stuck handler left, and closing during a handler's wait.
+    set(url_opener_unit_cases done running borrow)
+    if(UNIX AND NOT APPLE)
+        list(APPEND url_opener_unit_cases handler stuckchild closing)
+    endif()
+    foreach(case IN LISTS url_opener_unit_cases)
+        add_test(NAME window_url_opener_${case}_unit COMMAND nexus_url_opener_tests ${case})
+        set_tests_properties(window_url_opener_${case}_unit PROPERTIES LABELS unit TIMEOUT 30)
+    endforeach()
     foreach(case ordered stuck)
         add_test(NAME window_functional_url_opener_${case} COMMAND nexus_url_opener_tests ${case})
         set_tests_properties(window_functional_url_opener_${case} PROPERTIES LABELS functional TIMEOUT 30)
     endforeach()
+    # Linux: the window runs xdg-open itself (url_opener.h runOpener): its exit says whether a browser took the link,
+    # and nothing a handler prints reaches the window's stderr. Real processes and time: functional.
+    if(UNIX AND NOT APPLE)
+        add_test(NAME window_functional_url_opener_opener COMMAND nexus_url_opener_tests opener
+            WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+        set_tests_properties(window_functional_url_opener_opener PROPERTIES LABELS functional TIMEOUT 30)
+    endif()
 
     # `nexus --state` against a fixture state (fixtures/busy.state, written by tests/server's ais_functional_window
     # from the fake driver), with HOME an empty directory: it draws from the file alone (state_screenshot.cmake).

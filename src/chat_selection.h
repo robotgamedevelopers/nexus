@@ -51,8 +51,10 @@ public:
     // What a double-click on a paragraph asked to quote, given once: an AI's block (read by its place) or the text shown.
     struct Quote { std::optional<Block> block; std::string text; };
     std::optional<Quote> takeQuote();
+    // C with the copy key (edit_keys.h outputCopyModifiers: Command or Control on a Mac; on a PC keyboard Alt with
+    // `macMode`, Control without) copies the selection.
     bool event(const PrAppEvent& event, PrLayoutNode viewport, const std::function<bool(const std::string&)>& copy,
-               const std::function<void(const std::string&)>& open = {});
+               const std::function<void(const std::string&)>& open = {}, bool macMode = true);
 private:
     struct Link { PrLayoutNode leaf; std::string url; };
     std::vector<Link> links_;

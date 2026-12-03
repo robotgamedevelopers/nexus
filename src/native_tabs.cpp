@@ -4,7 +4,7 @@
 #include "pr/ui.h"
 
 namespace nexus {
-void drawTabTextArea(PrKit* kit, PrLayoutNode parent, Model& model, bool canFocus) {
+PrLayoutNode drawTabTextArea(PrKit* kit, PrLayoutNode parent, Model& model, bool canFocus) {
     const auto& tab = model.tab(model.active());
     const auto id = "tab-text-area-" + std::to_string(tab.id);
     PrKitTextArea area{};
@@ -19,5 +19,6 @@ void drawTabTextArea(PrKit* kit, PrLayoutNode parent, Model& model, bool canFocu
     PrStringView changed{};
     if (prKitTextChanged(kit, node, &changed))
         model.edit_extension(model.active(), std::string(changed.data, changed.size));
+    return node;
 }
 }

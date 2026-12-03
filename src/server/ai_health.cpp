@@ -394,7 +394,7 @@ std::string privacyFix(const std::string& path, Place place, const std::string& 
     for (char& c : lower) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     const std::string::size_type app = lower.rfind(".app/contents/macos/");
     const std::string server = serverPath.empty() ? std::string("nexus-server") :
-        app != std::string::npos ? "Nexus (" + serverPath.substr(0, app + 4) + ")" :
+        app != std::string::npos ? "nexus (" + serverPath.substr(0, app + 4) + ")" :
         "nexus-server (" + serverPath + ")";
     std::string grant;
     if (place == Place::ProtectedFolder) {
@@ -518,7 +518,7 @@ Verdict judge(const Subject& s, const ProbeResult& r, FileLook& files, const std
         const driver::Error& e = *error;
         // A driver from before --check refuses the argument it does not know: that says nothing of the AI. Its AI
         // launcher's own refusals (the AI's definition, its home) and a missing login still do.
-        const bool launcher = e.cause.rfind("Nexus driver policy:", 0) == 0;
+        const bool launcher = e.cause.rfind("nexus driver policy:", 0) == 0;
         if (!checks && !launcher && e.code != driver::ErrorCode::NoCredential) {
             return Verdict{Readiness::Unknown, line(s.name + "'s driver is older than this nexus-server's start "
                            "check, so whether " + s.name + " can start is known only at its first prompt."),

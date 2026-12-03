@@ -1,4 +1,4 @@
-"""Install a hash-pinned, tested Nexus release as the remote login."""
+"""Install a hash-pinned, tested nexus release as the remote login."""
 import fcntl
 import hashlib
 import os
@@ -96,13 +96,13 @@ def install(transfer, expected):
             if status.returncode == 0 and "SERVING" in status.stdout.splitlines():
                 break
             if time.monotonic() >= deadline:
-                raise RuntimeError("Nexus service did not start")
+                raise RuntimeError("nexus service did not start")
             time.sleep(0.25)
         if "build " + target not in status.stdout.splitlines():
             run(current, "handover", target, "--dir", state, timeout=610)
         status = run(current, "status", "--dir", state).stdout.splitlines()
         if "SERVING" not in status or "build " + target not in status:
-            raise RuntimeError("Nexus is not serving the approved release")
+            raise RuntimeError("nexus is not serving the approved release")
 
 
 if __name__ == "__main__":

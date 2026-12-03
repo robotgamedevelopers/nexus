@@ -10,7 +10,16 @@
 #include <set>
 #include <thread>
 
-#if !defined(_WIN32)
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <filesystem>
+#else
 #include <fcntl.h>
 #include <sys/file.h>
 #include <sys/stat.h>
@@ -852,23 +861,313 @@ bool parseKeptDrafts(std::string_view text, KeptFile* file, std::string* error) 
     return true;
 }
 
+namespace {
+
+// The first line of the composers' file, and each entry's line's word.
+constexpr std::string_view kComposersHeader = "nexus composers 1";
+constexpr std::string_view kComposerPrefix = "composer ";
+
+// What a locked file's change does with the file's text as read (`exists` false: there is none yet): true with the
+// text to write in `next`, or false with `error`, and nothing is written.
+using Rewrite = std::function<bool(const std::string& text, bool exists, std::string* next, std::string* error)>;
+
+// A name that can key a composer: an AI's, or the primary conversation's.
+bool composerName(std::string_view name) {
+    return accounts::isName(name) || name == kPrimaryChat;
+}
+
+// A whole number of at most kMaxLengthDigits digits.
+bool lengthOf(std::string_view digits, std::size_t* length) {
+    if (digits.empty() || digits.size() > kMaxLengthDigits ||
+            digits.find_first_not_of("0123456789") != std::string_view::npos) {
+        return false;
+    }
+    *length = static_cast<std::size_t>(std::stoull(std::string(digits)));
+    return true;
+}
+
+} // namespace
+
+void applyComposerChange(ComposerFile* file, const ComposerChange& change) {
+    for (const auto& [name, composer] : change.set) {
+        if (composer.empty()) {
+            file->erase({change.server, name});
+        } else {
+            (*file)[{change.server, name}] = composer;
+        }
+    }
+}
+
+std::map<std::string, Composer> composersFor(const ComposerFile& file, const std::string& server) {
+    std::map<std::string, Composer> out;
+    for (auto at = file.lower_bound({server, std::string()}); at != file.end() && at->first.first == server; ++at) {
+        out.emplace(at->first.second, at->second);
+    }
+    return out;
+}
+
+std::string formatComposers(const ComposerFile& file) {
+    std::string text(kComposersHeader);
+    text += '\n';
+    for (const auto& [key, composer] : file) {
+        text += std::string(kComposerPrefix) + key.first + ' ' + key.second + ' ' +
+            std::to_string(composer.held.size()) + ' ' + std::to_string(composer.draft.size()) + '\n';
+        text += composer.held;
+        text += '\n';
+        text += composer.draft;
+        text += '\n';
+    }
+    return text;
+}
+
+bool parseComposers(std::string_view text, ComposerFile* file, std::string* error) {
+    file->clear();
+    auto refuse = [&](const std::string& why) {
+        *error = why;
+        file->clear();
+        return false;
+    };
+    std::size_t end = text.find('\n');
+    if (end == std::string_view::npos || text.substr(0, end) != kComposersHeader) {
+        return refuse("its first line is not \"" + std::string(kComposersHeader) + "\"");
+    }
+    std::size_t at = end + 1;
+    while (at < text.size()) {
+        end = text.find('\n', at);
+        if (end == std::string_view::npos) {
+            return refuse("its last line has no line feed");
+        }
+        std::string_view line = text.substr(at, end - at);
+        if (line.substr(0, kComposerPrefix.size()) != kComposerPrefix) {
+            return refuse("a line is not composer <server> <ai> <held bytes> <draft bytes>");
+        }
+        line.remove_prefix(kComposerPrefix.size());
+        std::string_view words[4];
+        for (std::size_t w = 0; w < 4; ++w) {
+            const std::size_t space = line.find(' ');
+            if ((space == std::string_view::npos) != (w == 3)) {
+                return refuse("a line is not composer <server> <ai> <held bytes> <draft bytes>");
+            }
+            words[w] = line.substr(0, space);
+            if (space != std::string_view::npos) line.remove_prefix(space + 1);
+        }
+        if (!keptServer(words[0]) || !composerName(words[1])) {
+            return refuse("a line is not composer <server> <ai> <held bytes> <draft bytes>");
+        }
+        std::size_t heldBytes = 0, draftBytes = 0;
+        if (!lengthOf(words[2], &heldBytes) || !lengthOf(words[3], &draftBytes)) {
+            return refuse("a held message's or a draft's length is not a number");
+        }
+        std::size_t from = end + 1;
+        if (heldBytes >= text.size() - from || text[from + heldBytes] != '\n') {
+            return refuse("a held message is cut short");
+        }
+        Composer composer;
+        composer.held = std::string(text.substr(from, heldBytes));
+        from += heldBytes + 1;
+        if (from >= text.size() || draftBytes >= text.size() - from || text[from + draftBytes] != '\n') {
+            return refuse("a draft is cut short");
+        }
+        composer.draft = std::string(text.substr(from, draftBytes));
+        if (!file->emplace(std::make_pair(std::string(words[0]), std::string(words[1])), std::move(composer)).second) {
+            return refuse("it keeps two entries for one AI of one server");
+        }
+        at = from + draftBytes + 1;
+    }
+    return true;
+}
+
+ComposerKeeper::ComposerKeeper(std::map<std::string, Composer> saved) : waiting_(saved), last_(std::move(saved)) {}
+
+std::vector<std::pair<std::string, Composer>> ComposerKeeper::step(Model& model) {
+    std::set<std::string> present;
+    for (std::size_t i = 0; i < model.tab_count(); ++i) {
+        const Tab& tab = model.tab(i);
+        if (tab.kind == TabKind::AI && !tab.name.empty()) present.insert(tab.name);
+    }
+    // A tab that went (its AI taken off the server, or closed by the person) gets what it held back when it returns.
+    // The primary conversation's tab goes only when the window's server binding changes, and the new binding's
+    // starts with nothing (sync/ai_strip.cpp).
+    for (const std::string& name : present_) {
+        if (present.count(name) != 0 || name == kPrimaryChat) continue;
+        const auto at = last_.find(name);
+        if (at != last_.end() && !at->second.empty()) waiting_[name] = at->second;
+    }
+    present_ = std::move(present);
+    // Each tab that arrived for an AI with something saved: its held message back as held, its draft as its draft. A
+    // draft the tab already holds (a kept draft, given back by the strip) is kept, and the saved one put before it
+    // unless it is that same text.
+    for (std::size_t i = 0; i < model.tab_count() && !waiting_.empty(); ++i) {
+        const Tab& tab = model.tab(i);
+        if (tab.kind != TabKind::AI) continue;
+        const auto at = waiting_.find(tab.name);
+        if (at == waiting_.end()) continue;
+        const Composer saved = std::move(at->second);
+        waiting_.erase(at);
+        if (!saved.held.empty() && tab.held.find(saved.held) == std::string::npos) model.restore_held(i, saved.held);
+        if (tab.draft.empty()) {
+            model.set_draft(i, saved.draft);
+        } else if (!saved.draft.empty() && tab.draft.find(saved.draft) == std::string::npos) {
+            model.set_draft(i, saved.draft + std::string(kKeptJoin) + tab.draft);
+        }
+    }
+    // What changed since the last step, for each tab there is; a tab that is not there leaves its entry as it was.
+    std::vector<std::pair<std::string, Composer>> changes;
+    for (std::size_t i = 0; i < model.tab_count(); ++i) {
+        const Tab& tab = model.tab(i);
+        if (tab.kind != TabKind::AI || tab.name.empty()) continue;
+        const auto at = last_.find(tab.name);
+        const bool same = at == last_.end() ? tab.held.empty() && tab.draft.empty() :
+            at->second.held == tab.held && at->second.draft == tab.draft;
+        if (same && !resend_) continue;
+        Composer now{tab.held, tab.draft};
+        if (now.empty()) {
+            if (at != last_.end()) last_.erase(at);
+        } else {
+            last_[tab.name] = now;
+        }
+        changes.emplace_back(tab.name, std::move(now));
+    }
+    resend_ = false;
+    return changes;
+}
+
 #if defined(_WIN32)
 
-KeptDraftsStore fileKeptDraftsStore(std::string path) {
-    KeptDraftsStore store;
-    store.where = path;
-    store.read = [](KeptFile*, std::string* error) {
-        *error = "drafts are not kept across launches on Windows yet: the kept drafts' file and its lock are POSIX only "
-            "(src/tab_order.cpp); this run keeps them in memory";
-        return false;
-    };
-    store.update = [](const KeptChange&, std::string* error) {
-        *error = "drafts are not kept across launches on Windows yet: the kept drafts' file and its lock are POSIX only "
-            "(src/tab_order.cpp); this run keeps them in memory";
-        return false;
-    };
-    return store;
+namespace {
+
+// The path as Windows takes it: UTF-8 to UTF-16 (client_home.cpp makes the home's path the same way).
+std::wstring widePath(const std::string& path) {
+    return std::filesystem::path(std::u8string(path.begin(), path.end())).wstring();
 }
+
+std::string windowsError(DWORD code) {
+    return "Windows error " + std::to_string(code);
+}
+
+// The whole of the file at `path`: true with `text` (empty, and `exists` false, when there is none), false with
+// `error`. Opened sharing delete, so that a writer's rename over it is never refused while it is read.
+bool readWhole(const std::string& path, std::string* text, bool* exists, std::string* error) {
+    text->clear();
+    *exists = false;
+    const HANDLE file = CreateFileW(widePath(path).c_str(), GENERIC_READ,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
+        const DWORD code = GetLastError();
+        if (code == ERROR_FILE_NOT_FOUND || code == ERROR_PATH_NOT_FOUND) {
+            return true;
+        }
+        *error = windowsError(code);
+        return false;
+    }
+    *exists = true;
+    char buffer[65536];
+    for (;;) {
+        DWORD n = 0;
+        if (!ReadFile(file, buffer, DWORD(sizeof buffer), &n, nullptr)) {
+            *error = windowsError(GetLastError());
+            CloseHandle(file);
+            return false;
+        }
+        if (n == 0) {
+            break;
+        }
+        text->append(buffer, n);
+    }
+    CloseHandle(file);
+    return true;
+}
+
+// Whether a rename refused for `code` may go through a moment later: another program (an indexer, an antivirus
+// scanner) holds the file open without sharing delete.
+bool heldByAnother(DWORD code) {
+    return code == ERROR_ACCESS_DENIED || code == ERROR_SHARING_VIOLATION || code == ERROR_LOCK_VIOLATION;
+}
+
+// `text` into `path` whole: a file beside it, written and flushed to the disk, then moved over it with write-through, so
+// that the move is on the disk when it returns (the POSIX side's directory sync). The file takes its directory's
+// permissions: the user's profile, which only the user, SYSTEM and Administrators may read, as tab-order.txt beside it.
+bool writeWhole(const std::string& path, const std::string& text, std::string* error) {
+    const std::string temp = path + "." + std::to_string(static_cast<unsigned long>(GetCurrentProcessId())) + ".tmp";
+    const std::wstring wideTemp = widePath(temp);
+    const HANDLE file = CreateFileW(wideTemp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL,
+        nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
+        *error = windowsError(GetLastError());
+        return false;
+    }
+    std::size_t done = 0;
+    while (done < text.size()) {
+        const DWORD chunk = DWORD(std::min<std::size_t>(text.size() - done, 1u << 20));
+        DWORD n = 0;
+        if (!WriteFile(file, text.data() + done, chunk, &n, nullptr)) {
+            *error = windowsError(GetLastError());
+            CloseHandle(file);
+            DeleteFileW(wideTemp.c_str());
+            return false;
+        }
+        done += n;
+    }
+    if (!FlushFileBuffers(file)) {
+        *error = windowsError(GetLastError());
+        CloseHandle(file);
+        DeleteFileW(wideTemp.c_str());
+        return false;
+    }
+    CloseHandle(file);
+    const std::wstring widePathTo = widePath(path);
+    // A program that holds the file without sharing delete refuses the move: tried again a few times, 20 ms apart, on
+    // the writer's thread (StoreWriter), never a frame's.
+    for (int attempt = 0;; ++attempt) {
+        if (MoveFileExW(wideTemp.c_str(), widePathTo.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+            return true;
+        }
+        const DWORD code = GetLastError();
+        if (!heldByAnother(code) || attempt == 4) {
+            *error = windowsError(code);
+            DeleteFileW(wideTemp.c_str());
+            return false;
+        }
+        Sleep(20);
+    }
+}
+
+// The lock beside `path`: kept-drafts.lock for kept-drafts.txt.
+std::string lockPathOf(const std::string& path) {
+    const std::string_view txt = ".txt";
+    if (path.size() > txt.size() && path.compare(path.size() - txt.size(), txt.size(), txt) == 0) {
+        return path.substr(0, path.size() - txt.size()) + ".lock";
+    }
+    return path + ".lock";
+}
+
+// The file at `path` read, changed by `rewrite` and written whole, under the lock `lock`. The lock is LockFileEx's
+// exclusive lock on the whole of the lock file, which waits for another window's; it is the process's until the
+// handle closes (or the process ends), as flock's is on the POSIX side.
+bool lockedRewrite(const std::string& path, const std::string& lock, const Rewrite& rewrite, std::string* error) {
+    const HANDLE handle = CreateFileW(widePath(lock).c_str(), GENERIC_READ | GENERIC_WRITE,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL,
+        nullptr);
+    if (handle == INVALID_HANDLE_VALUE) {
+        *error = "its lock " + lock + " cannot be opened (" + windowsError(GetLastError()) + ")";
+        return false;
+    }
+    OVERLAPPED whole{};
+    if (!LockFileEx(handle, LOCKFILE_EXCLUSIVE_LOCK, 0, MAXDWORD, MAXDWORD, &whole)) {
+        *error = "its lock " + lock + " cannot be taken (" + windowsError(GetLastError()) + ")";
+        CloseHandle(handle);
+        return false;
+    }
+    std::string text, next;
+    bool exists = false;
+    bool ok = readWhole(path, &text, &exists, error) && rewrite(text, exists, &next, error) &&
+        writeWhole(path, next, error);
+    UnlockFileEx(handle, 0, MAXDWORD, MAXDWORD, &whole);
+    CloseHandle(handle);    // and with it the lock
+    return ok;
+}
+
+} // namespace
 
 #else
 
@@ -981,7 +1280,37 @@ std::string lockPathOf(const std::string& path) {
     return path + ".lock";
 }
 
+// The file at `path` read, changed by `rewrite` and written whole, under flock's exclusive lock on `lock`.
+bool lockedRewrite(const std::string& path, const std::string& lock, const Rewrite& rewrite, std::string* error) {
+    const int fd = ::open(lock.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+    if (fd < 0) {
+        *error = "its lock " + lock + " cannot be opened (" + std::strerror(errno) + ")";
+        return false;
+    }
+    int locked = 0;
+    while ((locked = ::flock(fd, LOCK_EX)) != 0 && errno == EINTR) {
+    }
+    if (locked != 0) {
+        *error = "its lock " + lock + " cannot be taken (" + std::strerror(errno) + ")";
+        ::close(fd);
+        return false;
+    }
+    if (::fchmod(fd, 0600) != 0) {
+        *error = "its lock " + lock + " cannot be made private (" + std::strerror(errno) + ")";
+        ::close(fd);
+        return false;
+    }
+    std::string text, next;
+    bool exists = false;
+    bool ok = readWhole(path, &text, &exists, error) && rewrite(text, exists, &next, error) &&
+        writeWhole(path, next, error);
+    ::close(fd);    // and with it the lock
+    return ok;
+}
+
 } // namespace
+
+#endif
 
 KeptDraftsStore fileKeptDraftsStore(std::string path) {
     KeptDraftsStore store;
@@ -996,39 +1325,42 @@ KeptDraftsStore fileKeptDraftsStore(std::string path) {
         return !exists || parseKeptDrafts(text, file, error);
     };
     store.update = [path, lock = lockPathOf(path)](const KeptChange& change, std::string* error) {
-        const int fd = ::open(lock.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
-        if (fd < 0) {
-            *error = "its lock " + lock + " cannot be opened (" + std::strerror(errno) + ")";
-            return false;
-        }
-        int locked = 0;
-        while ((locked = ::flock(fd, LOCK_EX)) != 0 && errno == EINTR) {
-        }
-        if (locked != 0) {
-            *error = "its lock " + lock + " cannot be taken (" + std::strerror(errno) + ")";
-            ::close(fd);
-            return false;
-        }
-        if (::fchmod(fd, 0600) != 0) {
-            *error = "its lock " + lock + " cannot be made private (" + std::strerror(errno) + ")";
-            ::close(fd);
-            return false;
-        }
-        KeptFile file;
-        std::string text;
-        bool exists = false;
-        bool ok = readWhole(path, &text, &exists, error) && (!exists || parseKeptDrafts(text, &file, error));
-        if (ok) {
+        return lockedRewrite(path, lock, [&change](const std::string& text, bool exists, std::string* next,
+                                                   std::string* why) {
+            KeptFile file;
+            if (exists && !parseKeptDrafts(text, &file, why)) return false;
             applyKeptChange(&file, change);
-            ok = writeWhole(path, formatKeptDrafts(file), error);
-        }
-        ::close(fd);    // and with it the lock
-        return ok;
+            *next = formatKeptDrafts(file);
+            return true;
+        }, error);
     };
     return store;
 }
 
-#endif
+ComposerStore fileComposerStore(std::string path) {
+    ComposerStore store;
+    store.where = path;
+    store.read = [path](ComposerFile* file, std::string* error) {
+        file->clear();
+        std::string text;
+        bool exists = false;
+        if (!readWhole(path, &text, &exists, error)) {
+            return false;
+        }
+        return !exists || parseComposers(text, file, error);
+    };
+    store.update = [path, lock = lockPathOf(path)](const ComposerChange& change, std::string* error) {
+        return lockedRewrite(path, lock, [&change](const std::string& text, bool exists, std::string* next,
+                                                   std::string* why) {
+            ComposerFile file;
+            if (exists && !parseComposers(text, &file, why)) return false;
+            applyComposerChange(&file, change);
+            *next = formatComposers(file);
+            return true;
+        }, error);
+    };
+    return store;
+}
 
 KeptDraftsStore fileKeptDraftsStore() {
     std::string dir;
@@ -1080,6 +1412,56 @@ bool saveKeptChange(const KeptDraftsStore& store, const KeptChange& change, std:
     return false;
 }
 
+ComposerStore fileComposerStore() {
+    std::string dir;
+    std::string why;
+    if (!clientHome(&dir, &why)) {
+        ComposerStore none;
+        none.read = [why](ComposerFile*, std::string* error) {
+            *error = why;
+            return false;
+        };
+        none.update = [why](const ComposerChange&, std::string* error) {
+            *error = why;
+            return false;
+        };
+        return none;
+    }
+#if defined(_WIN32)
+    ComposerStore store = fileComposerStore(dir + "\\composers.txt");
+#else
+    ComposerStore store = fileComposerStore(dir + "/composers.txt");
+#endif
+    store.update = [dir, update = store.update](const ComposerChange& change, std::string* error) {
+        return makeClientHome(dir, error) && update(change, error);
+    };
+    return store;
+}
+
+std::map<std::string, Composer> loadComposers(const ComposerStore& store, const std::string& server, bool* readable,
+        std::string* warning) {
+    warning->clear();
+    *readable = true;
+    ComposerFile file;
+    std::string error;
+    if (!store.read(&file, &error)) {
+        *readable = false;
+        *warning = "the held messages and drafts " + store.where + " are not used: " + error +
+            "; the file is left as it is, and this run changes nothing in it";
+        return {};
+    }
+    return composersFor(file, server);
+}
+
+bool saveComposerChange(const ComposerStore& store, const ComposerChange& change, std::string* error) {
+    std::string why;
+    if (store.update(change, &why)) {
+        return true;
+    }
+    *error = "the held messages and drafts could not be saved to " + store.where + ": " + why;
+    return false;
+}
+
 // One store's waiting write: the newest text, while `waiting`.
 struct StoreSlot {
     std::string where;
@@ -1088,10 +1470,20 @@ struct StoreSlot {
     bool waiting = false;
 };
 
-// A change of the kept drafts handed to the writer: made once, in its turn.
+// A change of the kept drafts handed to the writer: made once, in its turn. The composers' changes go the same way,
+// named by `what` and `after` in a failure's line.
 struct KeptJob {
     std::string where;
     std::function<bool(std::string* error)> make;
+    std::string what = "the kept drafts";
+    std::string after = "the drafts of this change are kept in this window until it quits";
+};
+
+// The composers' changes waiting to be made: by server, each AI's newest held message and draft (a change sets each
+// AI's whole entry, so of several waiting only the newest is made), while `waiting` (a job is in the queue for them).
+struct ComposerSlot {
+    std::map<std::string, std::map<std::string, Composer>> pending;
+    bool waiting = false;
 };
 
 struct StoreWriter::Impl {
@@ -1100,6 +1492,7 @@ struct StoreWriter::Impl {
     std::condition_variable done;       // every write handed over is made
     std::deque<std::shared_ptr<StoreSlot>> queue;   // the stores with a write waiting, oldest first
     std::deque<KeptJob> changes;        // the kept drafts' changes, oldest first, each made
+    std::vector<std::shared_ptr<ComposerSlot>> composers;   // every composers' store wrapped
     std::size_t writing = 0;            // writes taken from the queues and not yet made
     bool ending = false;
     bool held = false;
@@ -1110,6 +1503,10 @@ struct StoreWriter::Impl {
         for (auto& slot : queue) slot->waiting = false;
         queue.clear();
         changes.clear();
+        for (auto& slot : composers) {
+            slot->pending.clear();
+            slot->waiting = false;
+        }
     }
 
     void run() {
@@ -1129,8 +1526,8 @@ struct StoreWriter::Impl {
                 lock.unlock();
                 std::string error;
                 if (!job.make(&error)) {
-                    std::fprintf(stderr, "nexus: the kept drafts %s were not changed (%s); the drafts of this change "
-                        "are kept in this window until it quits\n", job.where.c_str(), error.c_str());
+                    std::fprintf(stderr, "nexus: %s %s were not changed (%s); %s\n", job.what.c_str(),
+                        job.where.c_str(), error.c_str(), job.after.c_str());
                 }
                 lock.lock();
                 --writing;
@@ -1201,6 +1598,52 @@ KeptDraftsStore StoreWriter::wrap(KeptDraftsStore store) {
             impl->changes.push_back(KeptJob{where, [update, change](std::string* error) {
                 return update(change, error);
             }});
+        }
+        impl->wake.notify_one();
+        return true;
+    };
+    return store;
+}
+
+ComposerStore StoreWriter::wrap(ComposerStore store) {
+    Impl* impl = impl_.get();
+    auto slot = std::make_shared<ComposerSlot>();
+    {
+        std::lock_guard<std::mutex> lock(impl->mutex);
+        impl->composers.push_back(slot);
+    }
+    store.update = [impl, slot, where = store.where, update = std::move(store.update)](const ComposerChange& change,
+                                                                                    std::string*) {
+        {
+            std::lock_guard<std::mutex> lock(impl->mutex);
+            if (impl->discarding) return true;
+            auto& entries = slot->pending[change.server];
+            for (const auto& [name, composer] : change.set) entries[name] = composer;
+            if (!slot->waiting) {
+                slot->waiting = true;
+                KeptJob job{where, [impl, slot, update](std::string* error) {
+                    std::map<std::string, std::map<std::string, Composer>> pending;
+                    {
+                        std::lock_guard<std::mutex> inner(impl->mutex);
+                        pending.swap(slot->pending);
+                        slot->waiting = false;
+                    }
+                    bool ok = true;
+                    for (auto& [server, entries] : pending) {
+                        ComposerChange made{server, {}};
+                        for (auto& [name, composer] : entries) made.set.emplace_back(name, std::move(composer));
+                        std::string why;
+                        if (!update(made, &why)) {
+                            ok = false;
+                            *error = why;
+                        }
+                    }
+                    return ok;
+                }};
+                job.what = "the held messages and drafts";
+                job.after = "they are saved again when they next change";
+                impl->changes.push_back(std::move(job));
+            }
         }
         impl->wake.notify_one();
         return true;

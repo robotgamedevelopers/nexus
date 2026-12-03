@@ -1,7 +1,8 @@
 // The one thing the overlay needs from the system that Prax's lib/app does not give: covering the whole screen, the
 // menu bar or the taskbar included. Everything else about the overlay (a borderless panel above other apps, on every
 // Space and beside fullscreen apps, see-through, no Dock icon, the global hotkey, the keyboard) is Prax's (main.cpp).
-// Each system's code is beside this file: platform_mac.mm (AppKit) and platform_win.cpp (Win32).
+// Each system's code is beside this file: platform_mac.mm (AppKit), platform_win.cpp (Win32) and platform_linux.cpp
+// (Wayland, where the compositor sizes the surface and there is nothing to reach under Prax for).
 //
 // A request for Prax's author: Prax holds an overlay's size and position to the screen's work area, below the menu bar
 // and above the Dock or the taskbar. On macOS (visibleFrame): at create (lib/app/backends/cocoa/src/app_cocoa.mm:
@@ -36,14 +37,16 @@ bool appendStderrTo(const std::string& path);
 #endif
 
 // Shows `text` to the person, for the one failure that launch must explain because nothing else would (the hotkey that
-// did not register). On Windows a message box, which also names the error log; on macOS nothing more than the line on
-// stderr, which the caller has written already.
+// did not register). On Windows a message box, which also names the error log; on Linux a desktop notification
+// (desktop_notify.h), since the login item gives the window no terminal; on macOS nothing more than the line on stderr,
+// which the caller has written already.
 void showLaunchError(const std::string& text);
 
 // Gives the window behind `surface` (prAppWindowSurface) the whole frame of the screen with the pointer on it, or of
 // the main screen, menu bar or taskbar included. Returns false, changing nothing, if the surface is not this system's
 // kind, the view has no window, or there is no screen. On iOS and iPadOS a scene's window is the system's to size and
-// always fills the scene: true for a UIKit surface with a view in a window, else false.
+// always fills the scene: true for a UIKit surface with a view in a window, else false. On Linux the overlay is a
+// fullscreen Wayland surface, which main.cpp asks Prax for: true for a Wayland surface, else false.
 #if NEXUS_MACOS
 void prioritizeOverlayTransition(bool enabled);
 void trackForegroundPriority(const PrSurface& surface, const std::function<void()>& hide, bool enabled);
@@ -55,7 +58,8 @@ PrRect displayNotch(const PrSurface& surface);
 // Desktop overlay only: block unsolicited focus changes where the OS supports it, or recover the keyboard.
 // `restore` is true only after this showing has owned the keyboard. Hidden windows never acquire focus.
 // Disable before an intentional hide, external browser handoff, or shutdown.
-#if NEXUS_MACOS || defined(_WIN32)
+// On Linux nothing: a Wayland client can neither refuse nor take the keyboard, which is the compositor's to give.
+#if NEXUS_MACOS || defined(_WIN32) || defined(__linux__)
 void protectOverlayFocus(const PrSurface& surface, bool enabled, bool restore);
 #endif
 
@@ -66,23 +70,57 @@ void protectOverlayFocus(const PrSurface& surface, bool enabled, bool restore);
 // is frontmost the last other app that was. returnOverlayFocus, after the window is hidden, activates that app again
 // when `giveBack` (overlay.h overlayReturnsFocus), and in any case forgets it. Nothing here shows or focuses the
 // overlay, so no focus recovery can follow a hide.
-#if NEXUS_MACOS
+// On Windows the same, among windows (overlay.h OverlayFocusOwner): the window in front at the show, or the other
+// program's window the person went to while the overlay showed, is brought to the front again (SetForegroundWindow,
+// which Windows allows nexus as the process that took the dismissing key or hotkey).
+#if NEXUS_MACOS || defined(_WIN32)
 void rememberOverlayFocusOwner(const PrSurface& surface);
 void returnOverlayFocus(const PrSurface& surface, bool giveBack);
 #endif
 
+#if defined(_WIN32)
+// Desktop overlay on Windows: `activated` is called, on the window's thread, when another program's window comes to the
+// front while the overlay behind `surface` is visible, as macOS's NSWorkspaceDidActivateApplicationNotification hides
+// it (trackForegroundPriority). nexus's own windows (a menu, a file dialog) taking the front never call it. A
+// foreground WinEvent hook (SetWinEventHook, out of context, skipping nexus's own process); it also notes each other
+// window the person goes to, for returnOverlayFocus.
+void watchOtherPrograms(const PrSurface& surface, std::function<void()> activated);
+#endif
+
+// Desktop overlay: `switched` is called, on the window's thread, when the person uses the OS's app switcher while the
+// overlay behind `surface` shows; main.cpp asks the rules (overlay.h OverlayRules::switchedAway), which hide it. Each
+// platform reports the keys it can see and overlay.h appSwitcherHeld decides. On macOS, while the overlay has the
+// keyboard and Command is held, Tab's key state is read each 8 ms (a local flagsChanged monitor starts and stops the
+// read; CGEventSourceKeyState asks no permission), so the overlay hides on the press, while the switcher is up. On
+// Windows, Alt or Win held as another program's window takes the front (the foreground hook of watchOtherPrograms,
+// which must be set up first). On Linux the signal is main.cpp's (overlay.h SwitchOnLoss, over Prax's modifiers), as a
+// Wayland client has no key state to read, so this is nothing there.
+#if NEXUS_MACOS || defined(_WIN32) || defined(__linux__)
+void watchAppSwitcher(const PrSurface& surface, std::function<void()> switched);
+#endif
+
 bool coverScreen(const PrSurface& surface);
 
-// macOS system notifications (UserNotifications), for the sessions that need the person (frame_host.h FrameHost::notify,
-// docs/ui-configuration.md "Attention"). notificationsStart, once at launch: the delegate that takes a click, and
-// `wake`, called on any thread when one arrives. postNotification shows one for `session` (replacing that session's
-// earlier one); the first post asks the person's permission, once, and a refusal is said once on stderr.
-// withdrawNotification takes a session's away (its mark was read on some window). takeNotificationClicks: the sessions
-// whose notification the person clicked since the last call, oldest first. Nothing happens in a process with no bundle
-// identifier (a test binary), which the notification centre refuses.
-#if NEXUS_MACOS
+// System notifications, for the sessions that need the person (frame_host.h FrameHost::notify,
+// docs/ui-configuration.md "Attention"): on macOS the notification centre's (UserNotifications), on Windows a balloon on
+// a notification-area icon, which Windows shows as a toast (platform_win.cpp says why not a WinRT toast; notice_tray.h
+// keeps whose balloon is up). notificationsStart, once at launch: `wake`, called on any thread when a click arrives (on
+// macOS also the delegate that takes it). postNotification shows one for `session` (replacing that session's earlier
+// one; on Windows the balloon of the latest post is the one up, and the icon stands while any session's notice does);
+// on macOS the first post asks the person's permission, once, and a refusal is said once on stderr; on Windows a shell
+// that refuses the icon or the balloon is said once on stderr. withdrawNotification takes a session's away (its mark was
+// read on some window). takeNotificationClicks: the sessions whose notification the person clicked since the last call,
+// oldest first (on Windows a click on the icon is the newest outstanding session's). Nothing happens on macOS in a
+// process with no bundle identifier (a test binary), which the notification centre refuses. On macOS `sound` plays the
+// system's sound with it (ui_flags.notification_sound) and `whenActive` shows it while nexus is the active app too
+// (ui_flags.notification_when_active); Windows' balloon and Linux's desktop notice take neither.
+// On Linux the desktop's notification service over the session bus (desktop_notify.h), connected at the first post:
+// no permission is asked (the desktop has none to ask), a click is the notice's default action, and a desktop with no
+// notification server is said once on stderr.
+#if NEXUS_MACOS || defined(_WIN32) || defined(__linux__)
 void notificationsStart(std::function<void()> wake);
-void postNotification(std::uint64_t session, const std::string& title, const std::string& body);
+void postNotification(std::uint64_t session, const std::string& title, const std::string& body, bool sound = true,
+                      bool whenActive = true);
 void withdrawNotification(std::uint64_t session);
 std::vector<std::uint64_t> takeNotificationClicks();
 #endif

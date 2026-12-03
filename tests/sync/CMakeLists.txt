@@ -416,6 +416,10 @@ tlc_test(tlc_out_of_credits_witness_stale WCreditsStale witnesses/WCreditsStale.
 tlc_test(tlc_out_of_credits_witness_blind WCreditsBlind witnesses/WCreditsBlind.cfg invariant PROPERTY BrokenBlind)
 tlc_test(tlc_out_of_credits_witness_unknown WCreditsUnknown witnesses/WCreditsUnknown.cfg invariant PROPERTY BrokenUnknown)
 tlc_test(tlc_out_of_credits_witness_past_reset WCreditsPastReset witnesses/WCreditsPastReset.cfg invariant PROPERTY BrokenPastReset)
+# The model limit (Glenn, 2026-12-02): Fable's own limit taken as the account's (NoAccountOutForModel), and a /model to
+# another model that kept the limit's hold on the work (HoldOnItsModel).
+tlc_test(tlc_out_of_credits_witness_model_out WCreditsModelOut witnesses/WCreditsModelOut.cfg invariant PROPERTY BrokenModelOut)
+tlc_test(tlc_out_of_credits_witness_model_kept WCreditsModelKept witnesses/WCreditsModelKept.cfg invariant PROPERTY BrokenModelKept)
 
 # QueueFrames.tla (models/QueueFrames.tla): a queue of any length reaching a window in frames (src/sync/pacer.h), with
 # every property on two instances, its reversed witnesses (the state sent with no pacer, as main before it; a diff that

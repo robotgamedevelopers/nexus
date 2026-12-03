@@ -1,19 +1,19 @@
-# Authentication owned by Nexus
+# Authentication owned by nexus
 
 The requested account-switching behavior applies to every harness and every client platform. Choosing another
-account signs out the current Nexus account before starting its replacement. Nexus owns preparation, presentation,
+account signs out the current nexus account before starting its replacement. nexus owns preparation, presentation,
 cancellation, verification and completion. No manual browser logout or extra confirmation is part of a switch.
 
 Use an isolated in-app authentication session where the provider supports it. When the provider requires system
-authentication, open that automatically and keep its lifecycle attached to the Nexus attempt. Do not disguise an
+authentication, open that automatically and keep its lifecycle attached to the nexus attempt. Do not disguise an
 embedded browser to evade a provider's restrictions. A system window opening, a callback arriving, or a helper
 exiting is not proof of login: the server must verify and save the selected account's grant before reporting success.
-The person's ordinary browser session is independent of an authentication session owned by Nexus.
+The person's ordinary browser session is independent of an authentication session owned by nexus.
 
 A server may be a headless Linux machine. It never opens authentication UI or requires a desktop, display server,
 Safari, or a browser installation. Client and server operating systems are independent: browser interaction happens
 on the client, and verified harness credentials stay on the server. A device-code helper or callback listener on the
-server is reached through the authenticated Nexus connection, not through the public network.
+server is reached through the authenticated nexus connection, not through the public network.
 
 ## Contracts
 

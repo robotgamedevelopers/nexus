@@ -107,6 +107,11 @@ public:
         virtual void killGroup(pid_t pid, int sig) = 0;
         virtual bool exited(pid_t pid) = 0;
         virtual std::string reap(pid_t pid) = 0;
+        // This user's processes, for following each driver's tree (server/driver_jobs.h). A host with no OS
+        // processes (the walks' fakes) lists none, and nothing is followed.
+        virtual std::vector<ProcRow> processes() { return {}; }
+        // One signal to one process (an ended driver's job, by the pid processes() listed).
+        virtual void killOne(pid_t pid, int sig) { (void)pid; (void)sig; }
     };
 
     struct Options {
@@ -184,13 +189,19 @@ public:
 
     // sync::Responder: a send, a queue (Command-Enter) and a stop (Command-Escape) of the person's, each committed by
     // the hub with the window's action before anything is written to a driver.
+    std::vector<sync::SessionChange> sendGoal(sync::SessionId id, const std::string& prompt) override;
     std::vector<sync::SessionChange> send(sync::SessionId id, const std::string& prompt) override;
     // A goal reminder (/goal): the server's prompt, not the person's, so it is skipped while the session's credits
     // are held (Supervisor::creditsHeld): nothing changes, and the next reminder comes at its time.
     std::vector<sync::SessionChange> remind(sync::SessionId id, const std::string& prompt) override;
+    // The send or reminder just prepared was taken by a supervisor (pendingSup_), not refused with a notice.
+    bool admitted() const override { return pendingSup_.has_value(); }
+    // Claude Code, Codex and Grok report their native goal through driver::GoalReport.
+    std::string nativeGoal(sync::SessionId id, const sync::SessionInfo&) const override;
     std::vector<sync::SessionChange> prepareBus(sync::SessionId id, const std::string& prompt, std::string& why) override;
     bool busHeld(sync::SessionId id) const override;
     std::vector<sync::SessionChange> queue(sync::SessionId id, const std::string& prompt) override;
+    std::vector<sync::SessionChange> queueGoal(sync::SessionId id, const std::string& prompt) override;
     std::vector<sync::SessionChange> resetContext(sync::SessionId, const sync::DriverState&, bool compact) override;
     std::string aiInfo(const std::string&) const override;
     std::string catalog(const sync::SessionInfo&) const override;
@@ -277,6 +288,10 @@ public:
         relay_.setRoutes(std::move(launcher), prefixed, std::move(inboxes));
     }
     std::vector<SwapSession> swapSessions() const;
+    // Each session whose driver, adopted from the build before by the swap into this image, this server retired at its
+    // idle point (retireStale), with that driver's process: the `processes` answer's `retired` lines, so an install's
+    // confirm takes it as carried through the swap (install.h Processes).
+    const std::map<sync::SessionId, pid_t>& retiredAtIdle() const { return retiredAtIdle_; }
     // In the image swapped to, in place of start(): each session's supervisor adopted (Supervisor::adopt, under the
     // Config this server builds for it) and its driver process taken back with its pipes, its unwritten bytes and its
     // reader where it was. Nothing is started, written, committed or shown as anyone's act (PromptOnce,
@@ -307,6 +322,7 @@ private:
         std::optional<Millis> brokenSince;  // its output ended, or its input stopped taking bytes
         std::string broken;             // which: "output" or "input"
         bool brokenTold = false;        // the supervisor was told
+        Tracked tracked;                // every process it started, seen so far (server/driver_jobs.h track)
     };
     struct Slot {
         explicit Slot(Supervisor s) : sup(std::move(s)) {}
@@ -337,8 +353,9 @@ private:
     bool run(sync::SessionId id, Output out, Millis now, bool committed, bool* changed = nullptr);
     Supervisor& pending(sync::SessionId id, const ResolvedDriver& driver, Millis now);
     // `person`: typed by the person (a send), or the server's (a bus message, a goal reminder: Supervisor::prompt).
+    std::vector<sync::SessionChange> prepareQueued(sync::SessionId id, const std::string& prompt, bool goalCommand);
     std::vector<sync::SessionChange> preparePrompt(sync::SessionId id, const std::string& prompt, std::string* busRefusal,
-                                                   bool person);
+                                                   bool person, bool goalCommand = false);
     // `id` given (the driver's own step, commit): a failure is told in plain words (plainEntry); else as it is.
     std::vector<sync::SessionChange> changes(const Output& out, const Supervisor& sup, sync::SessionId id = 0) const;
     bool hiddenFailure(sync::SessionId id, const Effect& e) const;
@@ -378,6 +395,24 @@ private:
         int sig = 0;
     };
     std::vector<Held> held_;
+    // An ended driver's processes, sent SIGTERM at its exit and SIGKILLed at `deadline` (Timing::termGrace) if
+    // still running (models/DriverEnd.tla Sweep). alive() stays true while one waits, so a stopping server ends them
+    // before it exits.
+    struct Sweep {
+        sync::SessionId id = 0;
+        EndPlan plan;   // what the end signalled (planEnd): its targets are what the sweep may end
+        Millis deadline = 0;
+    };
+    std::vector<Sweep> sweeps_;
+    Millis nextLook_ = 0;       // the next look at the drivers' trees (kJobRefreshMs)
+    // A look at the running drivers' trees now (track): every one's, or `only`'s.
+    void lookAtTrees(Process* only = nullptr);
+    // The driver of `t` (exited, not yet collected) ends: its tree looked at once more, every process of it signalled
+    // SIGTERM (its own group gets SIGKILL from collect), a sweep set for what outlives the grace, one line logged and,
+    // for background jobs outside its group, a notice in the session and a note for the AI's next send.
+    void endTree(sync::SessionId id, Slot& t, Output& out, Millis now);
+    // SIGKILL for every sweep whose grace has passed, or for all of them (`all`: the server is ending them now).
+    void sweep(Millis now, bool all);
     // The drivers' asks for secrets read this round, for the hub once every slot is served.
     struct Ask {
         sync::SessionId id = 0;
@@ -385,6 +420,7 @@ private:
     };
     std::vector<Ask> asks_;
     std::string swappedFrom_;   // the build the swap adopted the drivers from (adopt), for the stale drivers' log
+    std::map<sync::SessionId, pid_t> retiredAtIdle_;   // retiredAtIdle()
     // A stale driver retired, if it is at an idle point and does not wait for the answer to a secret it asked for
     // (an ask read and not yet given to the hub, or a request the hub holds open for the session): its sign-in is
     // never cut. Appended to `out`.

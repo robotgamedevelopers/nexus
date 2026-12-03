@@ -48,7 +48,7 @@ type inventoryDoc struct {
 
 func parseInventory(full string) (*inventoryDoc, error) {
 	bad := func(why string) error {
-		return fmt.Errorf("nexus_registry: nova-config's inventory is not the JSON Nexus expects (%s); ask for the whole of it with args [\"inventory\", \"--list\"]", why)
+		return fmt.Errorf("nexus_registry: nova-config's inventory is not the JSON nexus expects (%s); ask for the whole of it with args [\"inventory\", \"--list\"]", why)
 	}
 	var raw map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(strings.TrimSpace(full)), &raw); err != nil {

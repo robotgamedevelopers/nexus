@@ -32,7 +32,7 @@ struct FakeAuthenticator final : LockAuthenticator {
     std::vector<std::uint64_t>* requests;
     int* cancels;
     FakeAuthenticator(std::vector<std::uint64_t>* r, int* c) : requests(r), cancels(c) {}
-    std::string method() const override { return "Touch ID or your password"; }
+    std::string method(const UiText&) const override { return "Touch ID or your password"; }
     void request(std::uint64_t attempt, const PrSurface&, LockPost) override { requests->push_back(attempt); }
     void cancel() override { ++*cancels; }
 };

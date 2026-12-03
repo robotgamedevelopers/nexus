@@ -37,6 +37,7 @@ target_link_libraries(take_queue_walk PRIVATE nexus_supervisor)
 target_include_directories(take_queue_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../sync)
 target_compile_options(take_queue_walk PRIVATE ${warnings})
 add_dependencies(supervisor_walk take_queue_walk)
+include(goal_queue.cmake)
 # Where a message taken into a running turn stands (models/SteerPlace.tla), for the same shard.
 add_executable(steer_place_walk steer_place_walk.cpp)
 target_link_libraries(steer_place_walk PRIVATE nexus_supervisor)
@@ -138,6 +139,7 @@ if(NOT WIN32)
     target_link_libraries(drivers_functional PRIVATE nexus_drivers nexus_durable)
     target_compile_options(drivers_functional PRIVATE ${warnings})
     target_include_directories(drivers_functional PRIVATE ${CMAKE_SOURCE_DIR}/tests)
+    target_compile_definitions(drivers_functional PRIVATE NEXUS_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
     add_dependencies(drivers_functional nexus_fake_driver)
 endif()
 
@@ -146,7 +148,7 @@ add_dependencies(model_checks resume_walk)
 
 foreach(group start turns waiting waiting_unbounded bus_backlog protocol deadlines text failed_starts credential stop stop_hammered ai_removed
               hub_ai_removed queue take_queue take_queue_keeps_agents steer_place shutdown restart continuation settings account place limit activity
-              holds_work wake busy interrupted recover recover_restart recover_ending_restart system_prompts signin steering out_of_credits credits_held
+              holds_work wake busy interrupted recover recover_restart recover_ending_restart system_prompts signin steering out_of_credits credits_held fable_only_limit
               credits_kept credits_switch credits_cursor stale_build stale_kept)
     add_test(NAME supervisor_unit_${group} COMMAND supervisor_test ${group})
     set_tests_properties(supervisor_unit_${group} PROPERTIES LABELS unit TIMEOUT 30)
@@ -204,7 +206,7 @@ add_executable(signin_test signin_test.cpp)
 target_link_libraries(signin_test PRIVATE nexus_durable)
 target_compile_options(signin_test PRIVATE ${warnings})
 target_include_directories(signin_test PRIVATE ${CMAKE_SOURCE_DIR}/tests)
-foreach(group urls desk opener gate scanner codecs hub hub_switch hub_late hub_check_login hub_older leak leak_scan paste)
+foreach(group urls desk opener gate scanner codecs hub hub_switch hub_late hub_check_login hub_older hub_notice_once leak leak_scan paste)
     add_test(NAME signin_unit_${group} COMMAND signin_test ${group})
     set_tests_properties(signin_unit_${group} PROPERTIES LABELS unit TIMEOUT 30)
 endforeach()
@@ -288,7 +290,7 @@ endif()
 if(NOT WIN32)
     foreach(case normal stop silent turn_error turn_error_recovers exit_mid_turn malformed ignores_stop kill flood fails_first_start resume primary_route restart
                  orphan escaped_output queue queue_unconfigured restart_unconfigured
-                 stop_hammered stop_logged steer_into_turn steer_place account window unconfigured bus_admission bus_default_instance sign_in no_credential usage_limit out_of_credits continuation bus_continuation fable_switch_account fable_switch_model limit_unsupported no_account
+                 stop_hammered stop_logged steer_into_turn steer_place account window unconfigured bus_admission bus_default_instance sign_in no_credential usage_limit out_of_credits continuation bus_continuation fable_switch_account fable_switch_model fable_auto_opus fable_reading_opus limit_unsupported no_account
                  ai_removed ai_back_limited ai_removed_starting ai_back_before_stop
                  ai_back_limited_queue ai_back_moved ai_back_account no_registry no_registry_listed
                  instance_dir image_scope instance_elsewhere instance_moved
@@ -660,7 +662,7 @@ if(NOT WIN32)
     target_link_libraries(builds_functional PRIVATE nexus_builds)
     target_compile_options(builds_functional PRIVATE ${warnings})
     foreach(case place_and_switch crash_place crash_switch crash_prune two_places two_switches refusals
-                 prune_in_use disk_full unkept_locks hold help one_program)
+                 prune_in_use disk_full unkept_locks hold help one_program stand_in)
         add_test(NAME builds_functional_${case} COMMAND builds_functional ${case}
                  ${CMAKE_CURRENT_BINARY_DIR}/builds-${case})
         set_tests_properties(builds_functional_${case} PROPERTIES LABELS functional TIMEOUT 120)
@@ -1297,14 +1299,14 @@ tlc_test(tlc_grey_cursor_trace_faulty_lost_solid_rejected GreyCursorTrace GreyCu
 # transcript while out, the bubble kept once answered, a turn the person did not type opened before the reset time, a
 # limit with no time writing over the known reset time (lost), a switch of account keeping the old account's credits
 # and hold (switch), a lookup's result given to the account the session is on by then (stale), no bubble drawn from
-# what is known (blind: the window before the check), and an "out" answer kept past its reset time (reset).
-# Seeds whose walks reach every part (the walk fails one that does not: seed 3 never switches to an account with no
-# lookup whose "out" is past the reuse time).
-foreach(seed 1 2 4 5)
+# what is known (blind: the window before the check), an "out" answer kept past its reset time (reset), Fable's own
+# limit taken as the account's (modelout), and a /model to another model that kept the model limit's hold (modelkept).
+# Seeds whose walks reach every part, the model limit's too (the walk fails one that does not).
+foreach(seed 1 10 19 30)
     tlc_test(tlc_out_of_credits_trace_seed_${seed} OutOfCreditsTrace OutOfCreditsTrace.cfg pass
              SIMPLEWALK credits_walk DATA OutOfCreditsTraceData SEED ${seed} STEPS 1000)
 endforeach()
-foreach(fault stack said stays sent lost switch red stale blind reset)
+foreach(fault stack said stays sent lost switch red stale blind reset modelout modelkept)
     tlc_test(tlc_out_of_credits_trace_faulty_${fault}_rejected OutOfCreditsTrace OutOfCreditsTrace.cfg deadlock
              SIMPLEWALK credits_walk DATA OutOfCreditsTraceData SEED 1 STEPS 1000 FAULTY ${fault})
 endforeach()
@@ -1361,7 +1363,7 @@ endforeach()
 add_executable(drivers_swap_test drivers_swap_test.cpp)
 target_link_libraries(drivers_swap_test PRIVATE nexus_drivers nexus_durable)
 target_compile_options(drivers_swap_test PRIVATE ${warnings})
-foreach(group midturn refusals presentfirst relay newconfig stale_idle stale_working stale_kept_claude stale_held)
+foreach(group midturn refusals presentfirst relay newconfig stale_idle stale_working queued_goal stale_kept_claude stale_held)
     add_test(NAME swap_unit_drivers_${group} COMMAND drivers_swap_test ${group})
     set_tests_properties(swap_unit_drivers_${group} PROPERTIES LABELS unit TIMEOUT 30)
 endforeach()
@@ -1387,11 +1389,12 @@ set_tests_properties(drivers_unit_input_bound PROPERTIES LABELS unit TIMEOUT 30)
 #          under a supervisor from before the swap (the confirm refuses a server serving the target) and a rollback
 #          that cannot swap handed over anyway (it cuts work), --interrupt asking a swap, and the job's supervisor of
 #          another build kept to start the target (it halts), the canary left out and the canary asking the
-#          drivers the server adopted through a swap (a target that stops an AI stays installed); and install_walk's
+#          drivers the server adopted through a swap (a target that stops an AI stays installed), and the confirm
+#          reading a driver the target retired at idle as lost (a good build rolled back); and install_walk's
 #          traces of the real engine checked against InstallTrace.tla on every start of the world (seeds 1 to 56), and
 #          on every start again with the job's supervisor of another build, with --interrupt, and both (every third
 #          seed of 57 to 224), with a target whose drivers stop an AI (225 to 280) and that with --force (every fourth
-#          of 449 to 504), with nine faulty engines' walks rejected.
+#          of 449 to 504), with ten faulty engines' walks rejected.
 add_executable(install_test install_test.cpp)
 target_link_libraries(install_test PRIVATE nexus_install)
 target_compile_options(install_test PRIVATE ${warnings})
@@ -1407,7 +1410,7 @@ add_dependencies(model_checks install_walk install_test)
 tlc_test(tlc_install Install Install.cfg pass)
 foreach(witness Fork:NeverForks EarlyStop:NeverCutsWork SwapOutside:HealthyInstalls NoConfirm:OkIsConfirmed
         SwapStale:HealthyInstalls RollbackStop:NeverCutsWork KeepUnreader:NeverHalts NoCanary:BrokenNeverKept
-        CanaryAdopted:BrokenNeverKept)
+        CanaryAdopted:BrokenNeverKept RetiredLost:HealthyInstalls RollbackRestart:NeverCutsWork)
     string(REPLACE ":" ";" parts "${witness}")
     list(GET parts 0 fault)
     list(GET parts 1 property)
@@ -1436,9 +1439,11 @@ endforeach()
 # fails the confirm; seed 15 under the job's supervisor from before the swap (seeds 15 to 28); seed 30 under the job
 # with a build before that takes no swap and a target that fails the confirm, work running (seeds 29 to 42); seed 61
 # outside the job, the job's supervisor of another build; seed 114 under the job with --interrupt, a swap taken; seed
-# 225 under the job, a swap taken, the target's drivers stopping an AI.
+# 225 under the job, a swap taken, the target's drivers stopping an AI; seed 1 under the job, a swap taken, a second
+# driver idle at it and retired by the target; seed 954 under the job's supervisor of another build, a swap taken, the
+# confirm failing, the swap back's answer lost with work running.
 foreach(faulty swap-outside:5 early-stop:5 no-confirm:2 swap-stale:15 rollback-stop:30 keep-unreader:61
-        interrupt-swaps:114 no-canary:225 canary-adopted:225)
+        interrupt-swaps:114 no-canary:225 canary-adopted:225 retired-lost:1 rollback-restart:954)
     string(REPLACE ":" ";" parts "${faulty}")
     list(GET parts 0 fault)
     list(GET parts 1 seed)
@@ -1504,20 +1509,32 @@ endif()
 
 # Setup, the first install from a build tree (src/server/setup.h, docs/setup.md):
 #   unit        setup_test: the record, the drivers file the server reads, ctest's summary (a failure or no test run is
-#               never a pass), the build tree's refusals, the command line. No time, files, processes or sockets.
+#               never a pass), the build tree's refusals, the command line, WSL1 refused before any step, macOS
+#               outside the desktop session refused before any step (launchctl faked); KDE's hotkey (setup_unit_kde)
+#               against a fake kglobalaccel and a fake HOME in its working directory: KWin's walk loses Alt-` and Alt-~
+#               only, Nexus gets Alt-`, the printed undo puts it all back, a second run changes nothing. No time,
+#               processes or sockets, and no file outside the working directory.
 #   functional  setup_functional_first: in a directory of its own with HOME inside it, a build tree made around a copy of
 #               the real program, with ctest, npm and uv faked and the login item's registration faked (the fake starts
 #               the supervisor, as the service manager would): tested, placed, configured, SERVING; a second run
 #               changes no file and runs nothing; a dry run says nothing to do; a directory holding a server setup did
 #               not make is refused, pointing to install, and left as it was; a login item of that name loaded from
 #               another file is refused before anything is done; not a build tree is refused.
+#               setup_functional_macwindow: the Mac window's login item, registered after the server's (a window's
+#               that does not load leaves the server serving), and a dry run says both.
 #               setup_functional_docs: every command in docs/setup.md's shell blocks exists: nexus's verbs run (setup
 #               as a dry run, the rest against an empty directory: never a usage error) and every other command is a
 #               prerequisite the page names.
+#               setup_functional_wsl: setup inside WSL with no systemd, the Windows programs faked: no login item for the
+#               server (started from the session), the relay's link, the window found through wslpath, put in the Run key
+#               and started; without --window nothing is done; a second run adds and starts nothing.
+#               setup_functional_mock: setup with --harness mock --auto-sign-in, then a client over the real link: the
+#               primary Mock AI signs in through the real sign-in path and answers; a second Mock AI on a second Mock
+#               account (mock2@localhost) signs in and answers in its own session, each reply naming its AI.
 add_executable(setup_test setup_test.cpp)
 target_link_libraries(setup_test PRIVATE nexus_setup nexus_supervisor)
 target_compile_options(setup_test PRIVATE ${warnings})
-foreach(group record drivers ctest tree usage name)
+foreach(group record drivers ctest tree usage name wsl1 desktop kde)
     add_test(NAME setup_unit_${group} COMMAND setup_test ${group})
     set_tests_properties(setup_unit_${group} PROPERTIES LABELS unit TIMEOUT 30)
 endforeach()
@@ -1529,7 +1546,75 @@ if(NEXUS_LINK AND NOT WIN32 AND TARGET nexus)
     add_test(NAME setup_functional_first COMMAND setup_functional first $<TARGET_FILE:nexus>
              ${CMAKE_CURRENT_BINARY_DIR}/setup-first)
     set_tests_properties(setup_functional_first PROPERTIES LABELS functional TIMEOUT 120)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        # The Linux window's part of setup (its unit and GNOME's shortcut), with the service manager and gsettings faked.
+        add_test(NAME setup_functional_window COMMAND setup_functional window $<TARGET_FILE:nexus>
+                 ${CMAKE_CURRENT_BINARY_DIR}/setup-window)
+        set_tests_properties(setup_functional_window PROPERTIES LABELS functional TIMEOUT 120)
+    endif()
+    if(APPLE)
+        # The Mac window's login item: registered after the server's, said by a dry run, launchctl faked.
+        add_test(NAME setup_functional_macwindow COMMAND setup_functional macwindow $<TARGET_FILE:nexus>
+                 ${CMAKE_CURRENT_BINARY_DIR}/setup-macwindow)
+        set_tests_properties(setup_functional_macwindow PROPERTIES LABELS functional TIMEOUT 120)
+    endif()
     add_test(NAME setup_functional_docs COMMAND setup_functional docs $<TARGET_FILE:nexus>
              ${PROJECT_SOURCE_DIR}/docs/setup.md ${CMAKE_CURRENT_BINARY_DIR}/setup-docs)
     set_tests_properties(setup_functional_docs PROPERTIES LABELS functional TIMEOUT 60)
+    # The Mock provider end to end: setup, sign-in through the real path, two Mock AIs each answering (mock_link: a
+    # client over the real link on loopback).
+    target_link_libraries(setup_functional PRIVATE nexus_mock_link)
+    target_include_directories(setup_functional PRIVATE ${CMAKE_SOURCE_DIR}/tests/mock)
+    add_test(NAME setup_functional_mock COMMAND setup_functional mock $<TARGET_FILE:nexus> ${CMAKE_CURRENT_BINARY_DIR}/setup-mock)
+    set_tests_properties(setup_functional_mock PROPERTIES LABELS functional TIMEOUT 120)
+    if(NOT APPLE)   # setup inside WSL is the Linux program's
+        add_test(NAME setup_functional_wsl COMMAND setup_functional wsl $<TARGET_FILE:nexus> ${CMAKE_CURRENT_BINARY_DIR}/setup-wsl)
+        set_tests_properties(setup_functional_wsl PROPERTIES LABELS functional TIMEOUT 120)
+    endif()
 endif()
+
+# Driver jobs (src/server/driver_jobs.h, docs/continuity.md, models/DriverEnd.tla): every process a driver started
+# ends with it (the tree followed by parent id, an orphan kept, SIGTERM then SIGKILL after the grace), the session
+# told, and background work shown working and holding the quiet point. Over a fake process table: no processes.
+add_executable(driver_jobs_test driver_jobs_test.cpp)
+target_link_libraries(driver_jobs_test PRIVATE nexus_drivers nexus_durable)
+target_compile_options(driver_jobs_test PRIVATE ${warnings})
+# Its working directory holds the memory test's directories (memoryIsTheSameAcrossRestarts), and nothing outside it.
+set(driver_jobs_unit_dir "${CMAKE_CURRENT_BINARY_DIR}/unit_driver_jobs")
+file(MAKE_DIRECTORY "${driver_jobs_unit_dir}")
+add_test(NAME drivers_unit_jobs COMMAND driver_jobs_test WORKING_DIRECTORY "${driver_jobs_unit_dir}")
+set_tests_properties(drivers_unit_jobs PROPERTIES LABELS unit TIMEOUT 30)
+# The same with real processes, on Linux (setsid): a driver's two background jobs in sessions of their own, one
+# ignoring SIGTERM, orphaned when the driver quits, ended by the server's stop.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_executable(driver_jobs_functional driver_jobs_functional.cpp)
+    target_link_libraries(driver_jobs_functional PRIVATE nexus_drivers nexus_durable)
+    target_compile_options(driver_jobs_functional PRIVATE ${warnings})
+    set(driver_jobs_dir "${CMAKE_CURRENT_BINARY_DIR}/functional_driver_jobs")
+    file(MAKE_DIRECTORY "${driver_jobs_dir}")
+    add_test(NAME drivers_functional_jobs_end COMMAND driver_jobs_functional WORKING_DIRECTORY "${driver_jobs_dir}")
+    set_tests_properties(drivers_functional_jobs_end PROPERTIES LABELS functional TIMEOUT 60)
+endif()
+
+# The end of a driver and everything it started, and the quiet point's view of its background work
+# (models/DriverEnd.tla): the model, three reversed witnesses, and driver_end_walk's traces of the server's own code
+# (driver_jobs.h track, planEnd, holdsWork; drain.h drainVerdict) checked against DriverEndTrace.tla, with the
+# three faulty walks (the end of the driver's group only; a quiet point blind to background tasks; the whole tree ended,
+# an install the AI ran with it) rejected (a deadlock).
+add_executable(driver_end_walk driver_end_walk.cpp)
+target_link_libraries(driver_end_walk PRIVATE nexus_handover nexus_supervisor)
+target_compile_options(driver_end_walk PRIVATE ${warnings})
+add_dependencies(model_checks driver_end_walk)
+tlc_test(tlc_driver_end DriverEnd DriverEnd.cfg pass)
+tlc_test(tlc_driver_end_witness_group_only DriverEnd witnesses/WDriverEndGroupOnly.cfg invariant PROPERTY NoGhost)
+tlc_test(tlc_driver_end_witness_quiet DriverEnd witnesses/WDriverEndQuiet.cfg invariant PROPERTY QuietMeansNoJobs)
+tlc_test(tlc_driver_end_witness_whole_tree DriverEnd witnesses/WDriverEndWholeTree.cfg invariant PROPERTY Spared)
+foreach(seed 1 2 3 4 5 6)
+    tlc_test(tlc_driver_end_trace_seed_${seed} DriverEndTrace DriverEndTrace.cfg pass
+             SIMPLEWALK driver_end_walk DATA DriverEndTraceData SEED ${seed} STEPS 300)
+endforeach()
+# Seed 1 is the first whose faulty walk leaves the model (every fault).
+foreach(fault group quiet whole)
+    tlc_test(tlc_driver_end_trace_faulty_${fault}_rejected DriverEndTrace DriverEndTrace.cfg deadlock
+             SIMPLEWALK driver_end_walk DATA DriverEndTraceData SEED 1 STEPS 300 FAULTY ${fault})
+endforeach()

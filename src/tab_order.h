@@ -9,6 +9,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -218,7 +219,8 @@ bool saveTerminals(const TabOrderStore& store, const std::vector<std::string>& d
 //
 // The file is changed only by a change (KeptChange), read, merged and written whole under an OS lock on a file beside
 // it (kept-drafts.lock), never by writing a window's own drafts over it: so two windows, each keeping or giving back
-// drafts, never lose each other's (models/AIStrip.tla FileKeepsOthers). It is written 0600, by a rename.
+// drafts, never lose each other's (models/AIStrip.tla FileKeepsOthers). It is written 0600 (on Windows, with the
+// profile's permissions), by a rename.
 using KeptFile = std::map<std::pair<std::string, std::string>, std::string>;    // (server, AI) -> draft
 
 // A window's change of the file, for its server: the drafts it keeps (`put`, each AI's name and draft) and those it
@@ -262,8 +264,9 @@ struct KeptDraftsStore {
 };
 
 // The store in kept-drafts.txt beside tab-order.txt, locked by kept-drafts.lock there. `where` is empty if there is no
-// home, and both calls fail saying so. Not on Windows yet, where the file and its lock are not written: both calls fail
-// there, saying so, and the window keeps that run's drafts in memory only.
+// home, and both calls fail saying so. The same file and format on every desktop: the lock is flock on macOS and
+// Linux and LockFileEx on Windows, the rename is rename(2) then a sync of the directory, or MoveFileEx with
+// write-through; on Windows the files take the user's profile's permissions rather than 0600.
 KeptDraftsStore fileKeptDraftsStore();
 // The store in the file at `path`, locked by `path` with ".lock" in place of its ".txt" (or after it).
 KeptDraftsStore fileKeptDraftsStore(std::string path);
@@ -276,6 +279,90 @@ std::map<std::string, std::string> loadKeptDrafts(const KeptDraftsStore& store, 
 
 // Applies a change to the file. Returns false, with one line in `error` naming the file and the cause.
 bool saveKeptChange(const KeptDraftsStore& store, const KeptChange& change, std::string* error);
+
+// Every AI tab's held message (Tab::held, the orange dashed bubble) and draft (Tab::draft), kept across a quit, a
+// crash, a kill, a reinstall and /restart (Glenn, 2026-12-02: "We should not clear draft bubbles basically ever." and
+// "if i have one, it should recover when you restart"). Saved by server and AI name, as the kept drafts are, whenever
+// either changes (ComposerKeeper, FrameHost::keepComposers), on the writer's thread; when the AI's tab arrives at the
+// next launch its held message comes back held and its draft as its draft, each exactly as it was. An entry with both
+// empty is removed. One file, composers.txt beside kept-drafts.txt, serves every window on this machine; each change
+// sets only its own AIs' entries, read, changed and written whole under an OS lock on composers.lock beside it, by a
+// rename, 0600, as the kept drafts are.
+struct Composer {
+    std::string held;
+    std::string draft;
+    bool empty() const { return held.empty() && draft.empty(); }
+    bool operator==(const Composer&) const = default;
+};
+using ComposerFile = std::map<std::pair<std::string, std::string>, Composer>;  // (server, AI) -> held and draft
+
+// A window's change of the file, for its server: each AI's held message and draft as they are now; both empty removes
+// the AI's entry.
+struct ComposerChange {
+    std::string server;
+    std::vector<std::pair<std::string, Composer>> set;
+};
+
+// `change` applied to `file`: only the entries it names change. Pure.
+void applyComposerChange(ComposerFile* file, const ComposerChange& change);
+
+// The entries `file` keeps for `server`, by AI name. Pure.
+std::map<std::string, Composer> composersFor(const ComposerFile& file, const std::string& server);
+
+// The file's text: a header line, then for each entry, in (server, AI) order, a line "composer <server> <ai>
+// <held bytes> <draft bytes>", then the held message's bytes and a line feed, then the draft's bytes and a line feed.
+// Pure.
+std::string formatComposers(const ComposerFile& file);
+
+// Reads the file's text into `file`. Returns false, with `error` saying what is wrong, for text that is not a
+// composers file. Pure.
+bool parseComposers(std::string_view text, ComposerFile* file, std::string* error);
+
+// Where the composers are: the seam that tests fill with an in-memory fake.
+struct ComposerStore {
+    std::string where;
+    std::function<bool(ComposerFile* file, std::string* error)> read;
+    // Applies `change` under the lock: read, change (applyComposerChange), write. False, with `error`, changes nothing.
+    std::function<bool(const ComposerChange& change, std::string* error)> update;
+};
+
+// The store in composers.txt beside kept-drafts.txt, locked by composers.lock there; `where` is empty if there is no
+// home, and both calls fail saying so. The same file, format, lock and rename on every desktop as the kept drafts'.
+ComposerStore fileComposerStore();
+// The store in the file at `path`, locked by `path` with ".lock" in place of its ".txt" (or after it).
+ComposerStore fileComposerStore(std::string path);
+
+// The entries kept for `server`: none if nothing is saved, and on an unreadable or malformed file none, `readable`
+// false and `warning` one line naming the file, what was wrong and that it is left as it is: the window then saves
+// nothing to it this run.
+std::map<std::string, Composer> loadComposers(const ComposerStore& store, const std::string& server, bool* readable,
+    std::string* warning);
+
+// Applies a change to the file. Returns false, with one line in `error` naming the file and the cause.
+bool saveComposerChange(const ComposerStore& store, const ComposerChange& change, std::string* error);
+
+// What a window saves and gives back, a step each frame (FrameHost::keepComposers) and as the server's AIs arrive
+// (FrameHost::takeAIs). Pure: the model in, the changes to save out.
+class ComposerKeeper {
+public:
+    ComposerKeeper() = default;
+    // At launch: what the file keeps for this window's server, given back as each AI's tab arrives.
+    explicit ComposerKeeper(std::map<std::string, Composer> saved);
+    // Gives back to each AI tab that arrived what was saved for its AI (the held message as held, the draft as its
+    // draft; a draft the tab already holds, a kept one, stays after the saved one unless it is that same text), keeps
+    // what a tab that went held for when it returns (the primary conversation's excepted: a new binding starts empty),
+    // and returns each AI tab whose held message or draft changed since the last step, as it is now. A tab not there
+    // leaves its saved entry as it was.
+    std::vector<std::pair<std::string, Composer>> step(Model& model);
+    // The next step returns every AI tab, changed or not (a restart that failed: the file is written again whole).
+    void resend() { resend_ = true; }
+
+private:
+    std::map<std::string, Composer> waiting_;   // saved, for a tab not there yet
+    std::map<std::string, Composer> last_;      // what the file holds for each AI, as this window last saved or read it
+    std::set<std::string> present_;             // the AI tabs at the last step
+    bool resend_ = false;
+};
 
 // The writer of the window's kept files: a thread of its own, so that a write to a slow or stalled disk never holds
 // up a frame. A store it wraps hands each write to the thread and returns at once; of the writes to one store waiting
@@ -294,6 +381,9 @@ public:
     // `store` with its update handed to this thread: every change is made, in the order given, none dropped for a
     // newer one (each is a change, not the whole file). A change that fails is logged on stderr with its cause.
     KeptDraftsStore wrap(KeptDraftsStore store);
+    // `store` with its update handed to this thread: of the changes waiting, each AI's newest is made (each sets that
+    // AI's whole entry), in one locked write per server. A change that fails is logged on stderr with its cause.
+    ComposerStore wrap(ComposerStore store);
     // Waits until every write handed over so far is made. Not while held.
     void flush();
     // A restarting window's (client_restart.h): hold makes no write until resume, which makes the waiting ones; discard

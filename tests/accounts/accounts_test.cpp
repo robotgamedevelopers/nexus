@@ -495,11 +495,13 @@ void hubUnnamedAIs() {
     for (const char* kept : {"Claude", "ada-2", "Claude-02", "Claude-", "Claude-2b", "rowan", "Rowan", "Stella"}) {
         CHECK(accounts::shownAIName(kept) == kept);
     }
-    // The one table: five harnesses, each its product (Glenn's five words).
-    CHECK(accounts::kProducts.size() == 5);
+    // The one table: five harnesses, each its product (Glenn's five words), and the Mock provider (2026-12-02).
+    CHECK(accounts::kProducts.size() == 6);
     CHECK(accounts::productName("claude") == "Claude" && accounts::productName("codex") == "ChatGPT" &&
           accounts::productName("antigravity") == "Gemini" && accounts::productName("grok") == "Grok" &&
-          accounts::productName("muse") == "Muse" && accounts::productName("other").empty());
+          accounts::productName("muse") == "Muse" && accounts::productName("mock") == "Mock" &&
+          accounts::productName("other").empty());
+    CHECK(accounts::defaultAIName(Registry{}, "mock", "claude") == "Mock");
 }
 
 // With the primary conversation on claude, the hub names the first unnamed Claude "Claude-2", and projects the name the

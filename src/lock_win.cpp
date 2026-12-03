@@ -53,7 +53,7 @@ std::string narrow(const std::wstring& text) {
 
 class WinAuthenticator final : public LockAuthenticator {
 public:
-    std::string method() const override { return "Windows Hello"; }
+    std::string method(const UiText& words) const override { return words.lock_method_windows; }
 
     void request(std::uint64_t attempt, const PrSurface& surface, LockPost post) override {
         const auto unavailable = [&](const std::string& why) {

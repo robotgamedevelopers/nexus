@@ -14,6 +14,12 @@
 namespace nexus {
 namespace {
 
+#ifdef NEXUS_VERSION
+constexpr const char* kVersion = NEXUS_VERSION;     // CMake's PROJECT_VERSION ("1.0.3")
+#else
+constexpr const char* kVersion = "";
+#endif
+
 using Index = PrJsonValueIndex;
 
 std::string_view stringAt(const PrJson* d, Index i) {
@@ -119,8 +125,9 @@ bool readHelpSheet(const std::string& json, HelpSheet& sheet, std::string& why) 
         return false;
     }
     HelpSheet out;
-    if (!readString(d, 0, "title", out.title) || !readString(d, 0, "intro", out.intro)) {
-        why = "help: title and intro are strings";
+    if (!readString(d, 0, "title", out.title) || !readString(d, 0, "intro", out.intro) ||
+            !readString(d, 0, "version", out.version)) {
+        why = "help: title, intro and version are strings";
         return false;
     }
     if (const auto close = member(d, 0, "close"); close != kPrJsonMissing) {
@@ -240,8 +247,9 @@ bool readHelpSheet(const std::string& json, HelpSheet& sheet, std::string& why) 
     return true;
 }
 
-bool helpSheetOf(policy::Host& host, HelpSheet& sheet, std::string& why) {
-    const auto answer = host.decide({}, "app.help", "{}", why);
+bool helpSheetOf(policy::Host& host, HelpSheet& sheet, std::string& why, const char* platform) {
+    const auto answer = host.decide({}, "app.help",
+        std::string(R"({"platform":")") + platform + R"(","version":")" + kVersion + R"("})", why);
     if (!why.empty()) return false;
     return readHelpSheet(answer, sheet, why);
 }

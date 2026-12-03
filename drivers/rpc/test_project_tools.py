@@ -306,6 +306,271 @@ class RealWall(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(refused["isError"], refused)
 
 
+    async def test_tmpdir_is_the_conversations_own_and_another_conversations_is_refused(self):
+        # Johnny, 2026-12-01 18:55Z, carried into the inside review of 2026-12-02: "/tmp writes from the shell tool are
+        # refused". Fixed for /tmp by name before release (v0.2.17); this holds the temp-directory contract whole: the
+        # shell's TMPDIR is its own conversation's scratch, where mktemp (plain, -d and -t) and a here-document land,
+        # and /tmp is written by name; another conversation's scratch and the home directory are not.
+        import asyncio
+        from nexus_rpc.codex_account import user_temp_dir
+        from nexus_rpc.project_tools import shell
+
+        wall = _wall()
+        with tempfile.TemporaryDirectory(dir=user_temp_dir()) as tmp, \
+                tempfile.TemporaryDirectory(dir="/tmp", prefix="nexus-t") as shared:
+            base = Path(tmp).resolve()
+            root, scratch, theirs, home = (base / n for n in ("project", "nx-work-mine", "nx-work-theirs", "home"))
+            for folder in (root, scratch, theirs, home):
+                folder.mkdir()
+            script = ('echo "TMPDIR=$TMPDIR"; mktemp; mktemp -d; '
+                      'mktemp -t nexus; '
+                      f'cat <<EOF\nheredoc\nEOF\necho kept > {shared}/f && cat {shared}/f')
+            ok = await asyncio.wait_for(shell(wall, root, scratch, script), 60)
+            self.assertFalse(ok["isError"], ok)
+            text = ok["content"][0]["text"].splitlines()
+            lines = text[text.index(f"TMPDIR={scratch}"):]
+            for made in lines[1:4]:
+                self.assertTrue(made.startswith(str(scratch) + "/"), lines)
+            self.assertEqual(lines[4:6], ["heredoc", "kept"])
+            for command in (f"echo x > {theirs}/f", f"ls {theirs}", f"echo x > {home}/f"):
+                with self.subTest(command=command):
+                    refused = await asyncio.wait_for(shell(wall, root, scratch, command), 60)
+                    self.assertTrue(refused["isError"], refused)
+                    self.assertIn("Operation not permitted", refused["content"][0]["text"])
+            self.assertEqual(list(theirs.iterdir()), [])
+
+
+MINE = "0b7e4c1a-1111-4222-8333-444455556666"
+THEIRS = "9d1a780f-f85f-46e6-9a74-4e1b5cbabf34"
+
+
+def _antigravity(tmp):
+    """A server home with an Antigravity account: two conversations' brain directories, the served tools' schemas,
+    and its login beside them."""
+    server = Path(tmp).resolve()
+    account = server / ".nexus/server/harness/antigravity/main"
+    data = account / ".gemini/antigravity-cli"
+    for folder in (f"brain/{MINE}/.system_generated/steps/7", f"brain/{THEIRS}", "mcp/nexus_project"):
+        (data / folder).mkdir(parents=True)
+    (data / f"brain/{MINE}/.system_generated/steps/7/output.txt").write_text("overflow\n")
+    (data / f"brain/{THEIRS}/secret.txt").write_text("theirs\n")
+    (data / "mcp/nexus_project/project_shell.json").write_text("{}\n")
+    (data / "antigravity-oauth-token").write_text("token\n")
+    return server, account, data
+
+
+class AntigravityGrants(unittest.TestCase):
+    """Emma, 2026-12-02: an MCP output over about 8 KB goes to <appDataDir>/brain/<conversation>/.system_generated/
+    steps/<N>/output.txt, and the nexus-worker sub-agents' tool schemas are in <appDataDir>/mcp/nexus_project; the wall
+    let the AI read neither. It now reads its own conversation's directory and those schemas, and writes neither: nothing
+    more."""
+
+    def test_the_grant_is_exactly_this_conversations_directory_and_the_served_schemas(self):
+        from nexus_rpc.project_tools import antigravity_grants
+        with tempfile.TemporaryDirectory() as tmp:
+            server, account, data = _antigravity(tmp)
+            reads = antigravity_grants(account, MINE, server)
+            self.assertEqual(reads, [data / "mcp/nexus_project", data / "brain" / MINE])
+            # Never another conversation, brain/ whole, the data directory, or the login beside it.
+            for path in (data / "brain" / THEIRS, data / "brain", data, account, data / "mcp"):
+                self.assertNotIn(path, reads)
+            self.assertEqual(antigravity_grants(account, THEIRS, server)[1], data / "brain" / THEIRS)
+
+    def test_an_id_that_is_not_a_conversation_id_grants_nothing(self):
+        from nexus_rpc.project_tools import antigravity_grants
+        with tempfile.TemporaryDirectory() as tmp:
+            server, account, data = _antigravity(tmp)
+            for bad in (None, "", ".", "..", f"../brain/{THEIRS}", f"{MINE}/..", f"{MINE}/../{THEIRS}", "/",
+                        MINE.upper(), MINE + "\n", "brain", 7):
+                with self.subTest(bad=bad):
+                    self.assertEqual(antigravity_grants(account, bad, server), [])
+
+    def test_a_link_or_a_missing_directory_is_never_granted(self):
+        from nexus_rpc.project_tools import antigravity_grants
+        with tempfile.TemporaryDirectory() as tmp:
+            server, account, data = _antigravity(tmp)
+            # A conversation directory that is a link to another's (or to the account) would point the grant there.
+            linked = "11111111-2222-4333-8444-555566667777"
+            (data / "brain" / linked).symlink_to(data / "brain" / THEIRS)
+            self.assertEqual(antigravity_grants(account, linked, server), [data / "mcp/nexus_project"])
+            # Not made yet by agy: nothing, and the next call looks again.
+            self.assertEqual(antigravity_grants(account, "22222222-2222-4333-8444-555566667777", server),
+                             [data / "mcp/nexus_project"])
+            # The schemas' directory as a link: not read.
+            (data / "mcp/nexus_project").rename(data / "mcp/elsewhere")
+            (data / "mcp/nexus_project").symlink_to(data)
+            self.assertEqual(antigravity_grants(account, MINE, server), [data / "brain" / MINE])
+
+    def test_data_outside_the_servers_harness_directory_grants_nothing(self):
+        from nexus_rpc.project_tools import antigravity_grants
+        with tempfile.TemporaryDirectory() as tmp:
+            server, account, data = _antigravity(tmp)
+            # The person's own ~/.gemini, as an account directory: never.
+            (server / ".gemini/antigravity-cli/brain" / MINE).mkdir(parents=True)
+            self.assertEqual(antigravity_grants(server, MINE, server), [])
+            # An account whose .gemini links out of the harness directory: never.
+            other = server / ".nexus/server/harness/antigravity/other"
+            other.mkdir()
+            (other / ".gemini").symlink_to(server / ".gemini")
+            self.assertEqual(antigravity_grants(other, MINE, server), [])
+
+    def test_the_shell_gets_the_grants_of_the_conversation_named_at_the_call(self):
+        from nexus_rpc.project_tools import conversation_setup
+        with tempfile.TemporaryDirectory() as tmp:
+            server, account, data = _antigravity(tmp)
+            setup = {"path": "/usr/bin", "reads": [Path("/sdk")], "env": {}, "writes": [Path("/grant")]}
+            current = {"id": None}
+            with mock.patch.object(Path, "home", return_value=server):
+                # No conversation yet (the harness has not begun it), or another harness: the setup as it is.
+                self.assertIs(conversation_setup(setup, account, lambda: current["id"]), setup)
+                self.assertIs(conversation_setup(setup, account, None), setup)
+                current["id"] = MINE
+                argv, _ = shell_command("/wall", "/root", "/scratch", "cat x",
+                                        conversation_setup(setup, account, lambda: current["id"]))
+            reads = [argv[i + 1] for i, a in enumerate(argv) if a == "--read"]
+            writes = [argv[i + 1] for i, a in enumerate(argv) if a == "--write"]
+            self.assertEqual(reads, ["/sdk", str(data / "mcp/nexus_project"), str(data / "brain" / MINE)])
+            self.assertEqual(writes, ["/root", "/scratch", "/grant", TMP])
+            self.assertEqual(setup["reads"], [Path("/sdk")])
+
+    def test_the_driver_names_the_conversation_for_antigravity_only(self):
+        import inspect
+        from nexus_rpc import driver
+        source = inspect.getsource(driver.Turn.run)
+        self.assertIn('conversation=(lambda: self.args.resume) if self.harness == "antigravity" and project else None',
+                      source)
+
+
+class AntigravityGrantsInTheWall(unittest.IsolatedAsyncioTestCase):
+    async def test_the_wall_reads_this_conversations_directory_writes_none_and_reaches_no_other(self):
+        import asyncio
+        from nexus_rpc.project_tools import antigravity_grants, shell
+
+        wall = _wall()
+        with tempfile.TemporaryDirectory() as tmp:
+            server, account, data = _antigravity(tmp)
+            root, scratch = server / "project", server / "scratch"
+            root.mkdir()
+            scratch.mkdir()
+            setup = {"path": SYSTEM_PATH, "reads": antigravity_grants(account, MINE, server), "env": {}}
+            mine = data / "brain" / MINE
+            ok = await asyncio.wait_for(shell(wall, root, scratch, f"cat {mine}/.system_generated/steps/7/output.txt "
+                                              f"{data}/mcp/nexus_project/project_shell.json",
+                                              setup), 60)
+            self.assertFalse(ok["isError"], ok)
+            self.assertIn("overflow", ok["content"][0]["text"])
+            for command in (f"cat {data}/brain/{THEIRS}/secret.txt", f"ls {data}/brain", f"cat {data}/antigravity-oauth-token",
+                            f"echo x > {data}/mcp/nexus_project/project_shell.json", f"echo w > {mine}/note",
+                            f"echo x > {mine}/.system_generated/steps/7/output.txt",
+                            f"ln -s {data}/antigravity-oauth-token {mine}/link"):
+                with self.subTest(command=command):
+                    refused = await asyncio.wait_for(shell(wall, root, scratch, command, setup), 60)
+                    self.assertTrue(refused["isError"], refused)
+            self.assertEqual((data / "mcp/nexus_project/project_shell.json").read_text(), "{}\n")
+            # The conversation's directory is read only: agy writes its own files there, the AI's shell never.
+            self.assertFalse((mine / "note").exists())
+            self.assertFalse((mine / "link").is_symlink())
+            self.assertEqual((mine / ".system_generated/steps/7/output.txt").read_text(), "overflow\n")
+
+
+def _not_in_tmp():
+    """A temporary tree outside /tmp, which the wall writes: on macOS the login's own temporary directory."""
+    from nexus_rpc.codex_account import user_temp_dir
+    return tempfile.TemporaryDirectory(dir=user_temp_dir())
+
+
+class OwnMemoryInTheWall(unittest.IsolatedAsyncioTestCase):
+    async def test_the_shell_writes_its_own_memory_and_no_other_ais_or_the_rest_of_nexus(self):
+        # Johnny, 2026-12-02: memory notes could not be updated from the project shell ("Operation not permitted").
+        # The AI's own memory directory (--memory-dir) is written; another AI's, its parent, the harness's own state
+        # beside the sign-in and the home directory are not.
+        import asyncio
+        from nexus_rpc.memory import open_memory_dir
+        from nexus_rpc.project_tools import shell, with_memory
+
+        wall = _wall()
+        with _not_in_tmp() as tmp:
+            home = Path(tmp).resolve() / "home"
+            ais = home / ".nexus/server/ais"
+            theirs = ais / "emma/memory"
+            theirs.mkdir(parents=True)
+            (theirs / "MEMORY.md").write_text("emma's\n")
+            harness = home / ".nexus/server/harness/grok/grok-main/.grok/memory-v2"
+            harness.mkdir(parents=True)
+            root, scratch = Path(tmp).resolve() / "project", Path(tmp).resolve() / "scratch"
+            root.mkdir()
+            scratch.mkdir()
+            mine = open_memory_dir(str(ais / "johnny/memory"), str(home))
+            self.assertTrue(mine.is_dir())
+            setup = with_memory({"path": SYSTEM_PATH, "reads": [], "env": {}}, mine)
+            ok = await asyncio.wait_for(shell(wall, root, scratch, f"printf 'note\\n' > {mine}/MEMORY.md && "
+                                              f"mkdir -p {mine}/topics && mv {mine}/MEMORY.md {mine}/topics/a.md && "
+                                              f"cat {mine}/topics/a.md", setup), 60)
+            self.assertFalse(ok["isError"], ok)
+            self.assertEqual((mine / "topics/a.md").read_text(), "note\n")
+            for command in (f"echo x > {theirs}/MEMORY.md", f"cat {theirs}/MEMORY.md", f"ls {ais}",
+                            f"echo x > {ais}/johnny/beside", f"echo x > {harness}/note", f"echo x > {home}/note",
+                            f"ln -s {theirs}/MEMORY.md {mine}/link && cat {mine}/link"):
+                with self.subTest(command=command):
+                    refused = await asyncio.wait_for(shell(wall, root, scratch, command, setup), 60)
+                    self.assertTrue(refused["isError"], refused)
+                    self.assertIn("Operation not permitted", refused["content"][0]["text"])
+            self.assertEqual((theirs / "MEMORY.md").read_text(), "emma's\n")
+            for path in (ais / "johnny/beside", harness / "note", home / "note"):
+                self.assertFalse(path.exists(), path)
+            # Without the grant (the build before), the same write is refused.
+            before = await asyncio.wait_for(shell(wall, root, scratch, f"echo x > {mine}/MEMORY.md",
+                                                  {"path": SYSTEM_PATH, "reads": [], "env": {}}), 60)
+            self.assertTrue(before["isError"], before)
+
+
+class OwnMemoryDirectory(unittest.TestCase):
+    def test_nexus_own_place_is_made_and_anything_else_must_exist_and_stay_off_the_floors(self):
+        from nexus_rpc.memory import MemoryRefused, open_memory_dir
+        with _not_in_tmp() as tmp:
+            home = Path(tmp).resolve() / "home"
+            home.mkdir()
+            own = home / ".nexus/server/ais/johnny/memory"
+            self.assertEqual(open_memory_dir(str(own), str(home), make=False), own)
+            self.assertFalse(own.exists())     # a check makes nothing
+            self.assertEqual(open_memory_dir(str(own), str(home)), own)
+            self.assertEqual(own.stat().st_mode & 0o777, 0o700)
+            named = Path(tmp).resolve() / "johnny-memory"
+            with self.assertRaisesRegex(MemoryRefused, "does not exist"):
+                open_memory_dir(str(named), str(home))
+            named.mkdir()
+            self.assertEqual(open_memory_dir(str(named), str(home)), named)
+            (home / ".ssh").mkdir()
+            (home / ".nexus/server/harness/grok").mkdir(parents=True)
+            for bad in ("/", str(home), str(home.parent), str(home / ".ssh"), str(home / ".nexus/server/harness/grok"),
+                        str(home / ".nexus/server/ais/johnny"), "relative/memory"):
+                with self.subTest(bad=bad), self.assertRaises(MemoryRefused):
+                    open_memory_dir(bad, str(home))
+            # A link out of the floors is refused by where it leads.
+            link = Path(tmp).resolve() / "link"
+            link.symlink_to(home / ".ssh")
+            with self.assertRaisesRegex(MemoryRefused, "~/.ssh"):
+                open_memory_dir(str(link), str(home))
+            with self.assertRaisesRegex(MemoryRefused, "kept-out"):
+                open_memory_dir(str(named), str(home), keep_out=[str(Path(tmp).resolve())])
+
+    def test_the_driver_takes_memory_dir_and_gives_it_to_the_shell_and_codex(self):
+        import inspect
+        from nexus_rpc import driver
+        run, main = inspect.getsource(driver.Turn.run), inspect.getsource(driver.main)
+        self.assertIn('memory=getattr(self, "memory_dir", None) if project else None', run)
+        self.assertIn('options["memory_dir"] = self.memory_dir', run)
+        self.assertIn('parser.add_argument("--memory-dir")', main)
+        self.assertIn("open_memory_dir(args.memory_dir, make=not args.check, keep_out=args.keep_out)", main)
+
+    def test_with_memory_adds_the_one_directory_to_the_writes(self):
+        from nexus_rpc.project_tools import with_memory
+        setup = {"path": "/usr/bin", "reads": [], "env": {}, "writes": [Path("/g")]}
+        self.assertIs(with_memory(setup, None), setup)
+        argv, _ = shell_command("/wall", "/root", "/scratch", "true", with_memory(setup, Path("/m")))
+        self.assertEqual(argv[argv.index("/g") + 1:argv.index("/g") + 3], ["--write", "/m"])
+
+
 class SshStandIns(unittest.TestCase):
     def test_ssh_scp_and_sftp_name_nexus_ssh_and_never_run_ssh(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -478,7 +743,7 @@ class NativeBus(unittest.IsolatedAsyncioTestCase):
             self.assertIsNotNone(re.fullmatch(pattern, ok), ok)
         for bad in ("a/b", "nexus/", "nexus/a/b", "/rowan", "rowan/", "a" * 129, "-rowan", ""):
             self.assertIsNone(re.fullmatch(pattern, bad), bad)
-        self.assertIn("an AI outside Nexus in your message bus roster", bus_tool.NATIVE_TOOL["description"])
+        self.assertIn("an AI outside nexus in your message bus roster", bus_tool.NATIVE_TOOL["description"])
         # The tool that sends as a granted bus name keeps the plain names.
         self.assertIsNone(re.fullmatch(bus_tool.SCHEMA["properties"]["to"]["pattern"], "nexus/rowan"))
 
@@ -515,6 +780,23 @@ class Roadmap(unittest.IsolatedAsyncioTestCase):
                 finally:
                     writer.close()
                     await writer.wait_closed()
+
+
+    def test_roadmap_paths_go_to_the_helper_with_the_project_as_its_root(self):
+        # Rowan, 2026-12-02: whole contents as arguments were impractical (335 KB data, 61 KB page). The project is the
+        # helper's context, from the driver; the paths are the AI's, read under it (tools/roadmap paths.go).
+        import subprocess
+        from nexus_rpc import roadmap_tool, tool_helper
+        props = roadmap_tool.TOOL["inputSchema"]["properties"]
+        self.assertTrue({"dataPath", "pagePath", "data", "page"} <= props.keys())
+        ok = subprocess.CompletedProcess([], 0, b"OK: wrote ROADMAP.md (3 bytes)\n", b"")
+        args = {"action": "render", "dataPath": "docs/roadmap.sexp", "pagePath": "ROADMAP.md"}
+        with mock.patch.object(tool_helper.subprocess, "run", return_value=ok) as run, mock.patch.object(tool_helper.sys, "stderr"):
+            roadmap_tool.call("/srv/nexus-roadmap", args, "/work/project")
+        self.assertEqual(run.call_args.args[0], ["/srv/nexus-roadmap", "mcp-call", "/work/project"])
+        with mock.patch.object(tool_helper.subprocess, "run", return_value=ok) as run, mock.patch.object(tool_helper.sys, "stderr"):
+            roadmap_tool.call("/srv/nexus-roadmap", {"action": "example"})
+        self.assertEqual(run.call_args.args[0], ["/srv/nexus-roadmap", "mcp-call"])
 
 
 class HelperLog(unittest.TestCase):
@@ -709,3 +991,105 @@ class OneConnection(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(broken["error"]["code"], -32603)
         self.assertIn("the tool broke", broken["error"]["message"])
         self.assertEqual(len(messages), 3)
+
+
+class ShellResult(unittest.IsolatedAsyncioTestCase):
+    """What project_shell hands back. Johnny, 2026-12-02: "Every project_shell result starts with the WALL read line,
+    and a long show is cut near 19.5KB, so the middle of the file I asked for is gone." The result starts with the
+    command's own output, the wall's line comes after it, and a long output is cut by nexus at a marker that says which
+    bytes were left out and how to read them, small enough that the harness never cuts it again unmarked."""
+
+    WALL = "WALL read=/r write=/w net=open"
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(__import__("shutil").rmtree, self.tmp)
+        # A stand-in for nexus-sandbox: its one WALL line on stderr before the command starts, then the command.
+        self.wall = self.tmp / "wall"
+        self.wall.write_text(f'#!/bin/sh\necho "{self.WALL}" >&2\nwhile [ "$1" != "--" ]; do shift; done\n'
+                             'shift\nexec "$@"\n')
+        self.wall.chmod(0o755)
+        (self.tmp / "root").mkdir()
+        (self.tmp / "scratch").mkdir()
+
+    async def run_shell(self, command):
+        from nexus_rpc.project_tools import shell
+        result = await shell(self.wall, self.tmp / "root", self.tmp / "scratch", command)
+        return result["content"][0]["text"]
+
+    async def test_the_result_starts_with_the_commands_output_and_the_wall_line_follows(self):
+        text = await self.run_shell("printf 'first\\n'")
+        self.assertTrue(text.startswith("Exit 0\nfirst\n"), text)
+        self.assertTrue(text.endswith(f"{self.WALL}\n"), text)
+        self.assertEqual(text.count("WALL"), 1, text)
+
+    async def test_a_long_output_is_cut_at_a_marker_naming_the_bytes_left_out_and_how_to_read_them(self):
+        import re
+        import subprocess
+        whole = subprocess.run(["seq", "1", "40000"], capture_output=True, check=True).stdout
+        text = await self.run_shell("seq 1 40000")
+        # Under the harness's own cut (near 19.5 KB), so nothing past Nexus cuts the result again, unmarked.
+        self.assertLess(len(text.encode()), 19000, len(text.encode()))
+        self.assertTrue(text.startswith("Exit 0\n1\n2\n3\n"), text[:40])
+        self.assertTrue(text.endswith(f"39999\n40000\n{self.WALL}\n"), text[-80:])
+        found = re.search(rf"bytes (\d+)-(\d+) of {len(whole)} were left out here", text)
+        self.assertIsNotNone(found, text)
+        first, last = int(found.group(1)), int(found.group(2))
+        self.assertIn(f"tail -c +{first} | head -c {last - first + 1}", text)
+        # What was kept, and the range the marker names, are the whole output.
+        body = text.encode()[len(b"Exit 0\n"):]
+        head, rest = body.split(b"\n[", 1)
+        tail = rest.split(b"]\n", 1)[1][:-len(f"{self.WALL}\n")]
+        self.assertEqual(head + whole[first - 1:last] + tail, whole)
+
+    async def test_the_wall_line_comes_once_a_session_and_again_with_a_refusal_or_a_new_grant(self):
+        # Emma, 2026-12-02: "Print project_shell's 1,905-byte WALL read=... banner only once per session (or on Exit
+        # 125 refusal)". The line is there to read a refused path or an open network off the result: so it comes with
+        # the first call, with every refused one, and when the grants it names change; never again for nothing new.
+        import inspect
+        from nexus_rpc.project_tools import SESSION_BANNER, WallBanner, project_tools, shell
+
+        banner = WallBanner()
+
+        async def run(command, wall=None):
+            result = await shell(wall or self.wall, self.tmp / "root", self.tmp / "scratch", command, banner=banner)
+            return result["content"][0]["text"]
+
+        first = await run("echo one")
+        self.assertEqual(first, f"Exit 0\none\n{self.WALL}\n")
+        for command in ("echo two", "echo three; exit 3", "printf 'no newline'"):
+            with self.subTest(command=command):
+                self.assertNotIn("WALL", await run(command))
+        # Refused: the wall would not start (exit 125), or a path it does not grant, whatever the command's exit.
+        for command in ("echo 'SANDBOX REFUSED: cwd' >&2; exit 125",
+                        "echo 'cat: /x: Operation not permitted'; exit 1",
+                        "echo 'ls: /y: Operation not permitted' >&2; echo done",
+                        "echo 'sh: /z: Permission denied' >&2; exit 2"):
+            with self.subTest(command=command):
+                self.assertTrue((await run(command)).endswith(f"{self.WALL}\n"))
+        self.assertNotIn("WALL", await run("echo quiet again"))
+        # A grant that came (or went): the new line once, then quiet.
+        other = self.tmp / "wall2"
+        other.write_text(self.wall.read_text().replace(self.WALL, self.WALL + ",/brain/id"))
+        other.chmod(0o755)
+        self.assertTrue((await run("echo new", other)).endswith(f"{self.WALL},/brain/id\n"))
+        self.assertNotIn("WALL", await run("echo new again", other))
+        # A session's calls share one banner: the driver's, for every project_tools it enters.
+        self.assertIs(inspect.signature(project_tools).parameters["banner"].default, SESSION_BANNER)
+        # A shell with no banner (no session) always has the line.
+        self.assertIn("WALL", await self.run_shell("echo x"))
+
+    def test_the_wall_line_split_across_reads_and_a_shell_with_no_wall(self):
+        from nexus_rpc.project_tools import ShellOutput
+        output = ShellOutput(walled=True)
+        for chunk in (b"WALL read=", b"/r net=open\nfir", b"st\n"):
+            output.feed(chunk)
+        self.assertEqual(output.text(), "first\nWALL read=/r net=open\n")
+        # An admin's shell has no wall: a first line that says WALL is the command's own.
+        output = ShellOutput(walled=False)
+        output.feed(b"WALL is mine\n")
+        self.assertEqual(output.text(), "WALL is mine\n")
+        # A walled run whose first line is not the sandbox's (a malformed call's one line) keeps it in its place.
+        output = ShellOutput(walled=True)
+        output.feed(b"nova-sandbox: bad flag\n")
+        self.assertEqual(output.text(), "nova-sandbox: bad flag\n")

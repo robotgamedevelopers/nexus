@@ -49,6 +49,11 @@ def _transcript_style(config):
     # speed, an instant bounce). Glenn, 2026-11-30, of linear: "the constant time looks terrible. Please go back to ease-in".
     if "scanner_motion" not in style:
         style["scanner_motion"] = "ease"
+    # Line length of an AI reply, in characters, shared by paragraphs and bullets. Unset means 160: long enough that on a
+    # desktop two thirds of the conversation (reply_width) binds first, up to a 6K display's full screen (Glenn, 2026-12-02:
+    # "It seems you have set the AI to have a 50% width limit on text, but it's supposed to be 2/3rds").
+    if "reply_measure" not in style:
+        style["reply_measure"] = 160
     return style
 
 # What each slash command does, one idea a row, as /help shows it (_help_sheet): the forms typed (each drawn as a key),
@@ -69,8 +74,7 @@ _COMMAND_HELP = [
     (["/model <model> <effort>"], "/model", "Switch model"),
     (["/effort <level>"], "/effort", "Set effort"),
     (["/select <email>"], "/select", "Select account"),
-    (["/login <email>"], "/login", "Sign in"),
-    (["/logout"], "/logout", "Sign out"),
+    (["/logout"], "/logout", "Log out"),
     (["/usage"], "/usage", "Show usage"),
     (["/info"], "/info", "Show info"),
     (["/help"], "/help", "Show help"),
@@ -90,8 +94,9 @@ _COMMAND_HELP = [
 _UNLISTED_COMMANDS = ["/account", "/secrets"]
 
 # Commands taken out, and the one line a person who types one is told instead (never sent to the AI). Glenn,
-# 2026-12-02: "Standardize on /select <account>", "remove switch", "Use /select <email>".
-_REMOVED_COMMANDS = {"/switch": "Use /select <email>."}
+# 2026-12-02: "Standardize on /select <account>", "remove switch", "Use /select <email>"; of /login and /select, "Maybe
+# there is no need to have two separate commands. They both need to the same thing exactly".
+_REMOVED_COMMANDS = {"/switch": "Use /select <email>.", "/login": "Use /select <email>."}
 
 # Forms the sheet leaves out because what they show is already on the screen (Glenn, 2026-12-02: "show goal is not
 # needed.... it's on the screen dummy."). Typed, they still work.
@@ -137,7 +142,7 @@ def _command_problem(words):
     name = words[0]
     if name in _COMMAND_PROBLEMS:
         return _COMMAND_PROBLEMS[name]
-    if name in ["/account", "/login", "/select"]:
+    if name in ["/account", "/select"]:
         # Their keys bind whenever the prompt is open and no picker is (handle, "window"): a picker is up.
         return "Close the open picker first, then press Enter on " + name + "."
     usage = _command_usage(name)
@@ -164,10 +169,9 @@ _COMMANDS = {
     "/help": ("window", False),
     "/info": ("server", False),
     "/usage": ("server", False),
-    # The way out: another account, a sign-in, a sign-out.
+    # The way out: another account (signed in, or signed in to first: /select), a sign-out.
     "/account": ("window", False),
     "/select": ("window", False),
-    "/login": ("window", False),
     "/logout": ("window", False),
     # The conversation's own settings. /model and /effort alone open the window's picker, whose choice the server sets.
     # /goal <text> stores the goal (a setting), and its text then goes as the person's own prompt, as any prompt does.
@@ -249,6 +253,50 @@ _HELP_KEY_NAMES = {
     "Backquote": "`", "-": "−",
 }
 
+# The same on Linux and Windows, as a PC keyboard prints its keys (Glenn, 2026-12-02: "Make sure the windows help and
+# linux help are translated to the actual typical PC keyboards, not mac."): words, joined by "+" ("Alt+Shift+C",
+# "Alt+Esc"), never a Mac symbol or the Mac's "return" and "delete". Command is the Alt key and Option the Windows
+# (Super) key there, by key position (src/style.h); the window names its platform in the help and window events'
+# state (src/style.h kKeyboardPlatform), and macOS and iPad read the table above. One table for both PC platforms.
+_HELP_KEY_NAMES_PC = {
+    "Command": "Alt", "Shift": "Shift", "Control": "Ctrl", "Alt": "Alt", "Option": "Super", "Super": "Super",
+    "Enter": "Enter", "Escape": "Esc", "Tab": "Tab", "Backspace": "Backspace", "Delete": "Del", "Space": "Space",
+    "ArrowUp": "↑", "ArrowDown": "↓", "ArrowLeft": "←", "ArrowRight": "→",
+    "PageUp": "PgUp", "PageDown": "PgDn", "Home": "Home", "End": "End", "Insert": "Ins", "Help": "Help",
+    "Clear": "Clear", "ContextMenu": "Menu",
+    "Backquote": "`", "-": "−",
+}
+
+# On a PC keyboard a chord with Shift names the key pressed, not the symbol Shift makes of it: Command-? is
+# "Alt+Shift+/" (Linux reports the key's first level, "/"; Windows the shifted "?"; help_keys binds both).
+_HELP_PC_SHIFTED = {"?": "/", "+": "="}
+
+def _pc_keys(platform):
+    # Linux and Windows name keys as a PC keyboard does; macOS and iPad (and a caller that names none) as a Mac does.
+    return platform in ["linux", "windows"]
+
+# Mac mode (Glenn, 2026-12-02: "I would like a mode personally (mac mode), where on windows and PC, all editing uses ALT
+# instead of CTRL", "so it feels the same", "Make it on by default."): on a PC keyboard (Linux, Windows) a text field
+# edits as on a Mac, by key position. Alt, the key left of space, is the Mac's Command (copy, cut, paste, select all,
+# undo, redo, the line's and the text's ends), the Windows (Super) key left of that is Option (word moves), and Control
+# does no editing (src/edit_keys.h). Off, the field edits as a PC's does, on Control. ui_flags.mac_mode, on by default;
+# no effect on macOS or iPad. Nexus's own chords are on Command (Alt) either way, and win over the field's keys as on
+# macOS: Command-Left/Right switch tabs, Command-Up/Down go to the transcript's top and bottom, Command-Backspace clears
+# the prompt.
+def _mac_mode(config):
+    return config.get("ui_flags", {}).get("mac_mode", True)
+
+# The prompt's own editing keys (ui_keys) as this platform's mode has them: with mac mode off on a PC keyboard, copy,
+# cut and paste are Control's where the config gives them on Command, as a PC's text fields have them.
+def _ui_keys(config, platform = "macos"):
+    keys = dict(config.get("ui_keys", {}))
+    if _pc_keys(platform) and not _mac_mode(config):
+        for name, default in [("copy", "Command+C"), ("cut", "Command+X"), ("paste", "Command+V")]:
+            chord = keys.get(name, default)
+            if chord.startswith("Command+"):
+                keys[name] = "Control+" + chord[len("Command+"):]
+    return keys
+
 # One section with no heading: the groups flow down the columns in this order, balanced (Glenn, 2026-12-02: "Yeah the
 # balance is challenging"; a command's row reads as one from its key, so no "Slash commands" or "Keyboard" heading).
 _HELP_SECTIONS = [
@@ -268,13 +316,14 @@ _HELP_GROUPS = [
                "find_open", "find_next", "find_previous", "find_bar_step", "find_bar_close"]},
     {"title": "Sound", "items": ["/quiet", "/loud"]},
     {"title": "Prompt",
-     "items": ["hold", "send_now", "newline", "clear_draft", "quote_click", "select_drag", "select_edge", "word_move",
+     "items": ["hold", "send_now", "force_send", "newline", "clear_draft", "quote_click", "select_edge", "word_move",
                "word_delete", "line_move", "clipboard", "remove_attachment", "select_message", "quote_selected",
                "copy_message"]},
     {"title": "Tabs",
      "items": ["tab_select", "tab_step", "terminal_open", "tab_close", "tab_move", "dashboard_reload", "tab_type"]},
     {"title": "Conversation", "items": ["/clear", "/compact", "/goal", "/stop"]},
-    {"title": "Model and account", "items": ["/model", "/effort", "/select", "/login", "/logout", "/usage", "/info"]},
+    # /select first: "It's the first thing you should know about." (Glenn, 2026-12-02)
+    {"title": "Model and account", "items": ["/select", "/model", "/effort", "/logout", "/usage", "/info"]},
 ]
 
 # The sheet's look and layout (docs/ui-configuration.md, "The help sheet"). Sizes are points at the reference window,
@@ -314,12 +363,17 @@ _HELP_COLORS = {
     "rule": "oklch(0.32 0.008 255)",
 }
 
-def _help_config(config):
+def _help_config(config, platform = "macos"):
     help = config.get("help", {})
     out = {
+        # Keys named as on a PC keyboard (Linux, Windows) or as on a Mac (macOS, iPad).
+        "pc": _pc_keys(platform),
         "title": help.get("title", "nexus help"),
         "intro": help.get("intro", ""),
         "close_text": help.get("close_text", "Close"),
+        # The running version, one quiet line in the card's bottom right; "{version}" is the program's ("1.0.3"). Glenn,
+        # 2026-12-03: "Can you please put the version in the help", "nexus v1.0.2"; "" shows none.
+        "version_format": help.get("version_format", "nexus v{version}"),
         "more_title": help.get("more_title", "More"),
         # The Nexus banner (docs/nexus-banner.png, carried in the program) in place of the title text. Glenn,
         # 2026-12-01: "Can you work in the nexus banner from the github?"; off since the sheet became a popup (Glenn,
@@ -331,14 +385,16 @@ def _help_config(config):
         "sections": help.get("sections", _HELP_SECTIONS),
         "groups": help.get("groups", _HELP_GROUPS),
     }
-    for name, defaults in [("layout", _HELP_LAYOUT), ("colors", _HELP_COLORS), ("key_names", _HELP_KEY_NAMES)]:
+    key_names = _HELP_KEY_NAMES_PC if out["pc"] else _HELP_KEY_NAMES
+    for name, defaults in [("layout", _HELP_LAYOUT), ("colors", _HELP_COLORS), ("key_names", key_names)]:
         merged = dict(defaults)
         merged.update(help.get(name, {}))
         out[name] = merged
     return out
 
-def _chord_label(chord, names):
-    # "Command+Shift+C" reads "⌘⇧C"; a key with a name of words stands a space after its modifiers ("⌘ esc").
+def _chord_label(chord, names, pc = False):
+    # "Command+Shift+C" reads "⌘⇧C" on a Mac; a key with a name of words stands a space after its modifiers ("⌘ esc").
+    # On a PC keyboard every part is a word, joined by "+": "Alt+Shift+C", "Alt+Esc".
     if chord.endswith("++"):
         mods, key = chord[:-2], "+"
     elif "+" in chord:
@@ -346,6 +402,11 @@ def _chord_label(chord, names):
         mods, key = chord[:at], chord[at + 1:]
     else:
         mods, key = "", chord
+    if pc:
+        held = [m for m in mods.split("+") if m]
+        if "Shift" in held:
+            key = _HELP_PC_SHIFTED.get(key, key)
+        return "+".join([names.get(m, m) for m in held] + [names.get(key, key.upper() if len(key) == 1 else key)])
     symbols = "".join([names.get(m, m) for m in mods.split("+") if m])
     name = names.get(key, key.upper() if len(key) == 1 else key)
     if symbols and len(name) > 1 and name[0].isalpha():
@@ -374,7 +435,7 @@ def _by_value(keys):
         out.setdefault(str(value), []).append(chord)
     return out
 
-def _help_key_rows(config, names):
+def _help_key_rows(config, names, pc = False, platform = "macos"):
     # Every key the window has, one idea a row: from the config's bindings (the same maps and defaults the window event
     # binds from), and the window's own keys (ui_keys, the overlay hotkey, the text area's editing keys).
     rows = []
@@ -383,11 +444,11 @@ def _help_key_rows(config, names):
         if not chords and keys == None:
             return
         labels = []
-        for label in (keys if keys != None else [_chord_label(c, names) for c in chords]):
+        for label in (keys if keys != None else [_chord_label(c, names, pc) for c in chords]):
             if label not in labels:
                 labels.append(label)
         rows.append({"id": id, "keys": labels, "chords": chords, "text": text})
-    ui_keys = config.get("ui_keys", {})
+    ui_keys = _ui_keys(config, platform)
     submit = ui_keys.get("submit", "Enter")
     queue = ui_keys.get("queue", "Command+Enter")
     dismiss = ui_keys.get("dismiss", "Escape")
@@ -395,6 +456,7 @@ def _help_key_rows(config, names):
     # Essentials.
     if config.get("hold_on_enter", False):
         row("send_now", [queue], "Send queue")
+        row("force_send", [ui_keys.get("force_send", "Command+Shift+Enter")], "Force full send")
         row("hold", [submit], "Add prompt to queue")
     else:
         row("send_now", [submit], "Send prompt")
@@ -404,7 +466,7 @@ def _help_key_rows(config, names):
     row("escape", [dismiss], "Close menu or hide nexus")
     row("overlay", [hotkey.get("modifiers", "Command") + "+" + _code_key(hotkey.get("code", "Backquote"))], "Show or hide nexus")
     help_keys = config.get("help_keys", _HELP_KEYS)
-    row("help", help_keys, "Show help", [_chord_label(help_keys[0], names)] if help_keys else None)
+    row("help", help_keys, "Show help", [_chord_label(help_keys[0], names, pc)] if help_keys else None)
     # Model and account.
     for chord, kind in config.get("model_effort_keys", _MODEL_EFFORT_KEYS).items():
         if kind in ["model", "effort"]:
@@ -425,7 +487,7 @@ def _help_key_rows(config, names):
     tabs = [window_keys.get("tab_" + str(n), [None])[0] for n in range(1, 11)]
     tabs = [c for c in tabs if c]
     if len(tabs) > 2:
-        row("tab_select", tabs, "Go to tab 1 to " + str(len(tabs)), [_chord_label(tabs[0], names) + " … " + _chord_label(tabs[-1], names)])
+        row("tab_select", tabs, "Go to tab 1 to " + str(len(tabs)), [_chord_label(tabs[0], names, pc) + " … " + _chord_label(tabs[-1], names, pc)])
     else:
         row("tab_select", tabs, "Go to tab by number")
     step = _by_value(config.get("tab_navigation", {"Command+ArrowLeft": -1, "Command+ArrowRight": 1}))
@@ -451,8 +513,6 @@ def _help_key_rows(config, names):
     row("scroll_bottom", scroll.get("bottom", []), "Go to newest")
     row("hide_mode", config.get("hide_mode_keys", _HIDE_MODE_KEYS), "Hide or show AI chatter")
     row("quote_click", [], "Quote in prompt", ["double-click"])
-    # A press and drag over the output selects its text, across paragraphs (chat_selection.cpp); the copy key copies it.
-    row("select_drag", [], "Select text", ["click-drag"])
     selection = _by_value(config.get("output_selection_keys", _OUTPUT_SELECTION_KEYS))
     row("select_message", selection.get("previous", []) + selection.get("next", []), "Select message")
     row("quote_selected", selection.get("quote", []) + selection.get("dismiss", []), "Quote or drop selection")
@@ -470,17 +530,24 @@ def _help_key_rows(config, names):
     row("clear_draft", config.get("clear_draft_keys", ["Command+Backspace", "Command+Delete"]), "Clear prompt and queue")
     edge = _by_value(config.get("prompt_selection_shortcuts", {"Command+Shift+ArrowLeft": "start", "Command+Shift+ArrowRight": "end"}))
     row("select_edge", edge.get("start", []) + edge.get("end", []), "Select to start or end")
-    row("word_move", ["Alt+ArrowLeft", "Alt+ArrowRight"], "Move by word")
-    row("word_delete", ["Alt+Backspace", "Alt+Delete"], "Delete word")
+    # The text area steps by word on Option (Alt) or Control (Prax prTextEditCommandFromKey). On a PC keyboard Alt is
+    # Command, whose arrows and Backspace the window binds (tab_navigation, clear_draft_keys) ahead of the text area:
+    # with mac mode the word keys are Option's by position, the Windows (Super) key's; without, Ctrl's, as a PC's text
+    # fields have them.
+    word = ("Super" if _mac_mode(config) else "Control") if pc else "Alt"
+    row("word_move", [word + "+ArrowLeft", word + "+ArrowRight"], "Move by word")
+    row("word_delete", [word + "+Backspace", word + "+Delete"], "Delete word")
     row("line_move", ["ArrowUp", "ArrowDown"], "Move up or down")
     row("clipboard", [ui_keys.get("copy", "Command+C"), ui_keys.get("cut", "Command+X"), ui_keys.get("paste", "Command+V")],
         "Copy, cut or paste")
     row("remove_attachment", [ui_keys.get("remove_attachment", "Backspace")], "Remove attachment")
     # Window.
     zoom_in = window_keys.get("zoom_in", [])
-    row("zoom_in", zoom_in, "Larger text", [_chord_label(zoom_in[0], names)] if zoom_in else None)
+    row("zoom_in", zoom_in, "Larger text", [_chord_label(zoom_in[0], names, pc)] if zoom_in else None)
     row("zoom_out", window_keys.get("zoom_out", []), "Smaller text")
-    row("hide_app", ["Command+Q"], "Hide nexus (keeps running)")
+    # Command-Q is the Mac's application menu key; nothing binds Alt+Q on Linux or Windows, so no row there.
+    if not pc:
+        row("hide_app", ["Command+Q"], "Hide nexus (keeps running)")
     return rows
 
 # Key rows the sheet leaves out because a person who has used a chat app, a browser or a terminal would expect them
@@ -498,11 +565,12 @@ _HELP_UNLISTED = [
     "quote_selected", "copy_message", "/help", "/restart", "/close", "/quit",
 ]
 
-def _help_sheet(config):
-    help = _help_config(config)
+def _help_sheet(config, platform = "macos", version = ""):
+    help = _help_config(config, platform)
     names = help["key_names"]
+    pc = help["pc"]
     hidden = config.get("help", {}).get("unlisted", _HELP_UNLISTED)
-    rows = _command_rows(config) + _help_key_rows(config, names)
+    rows = _command_rows(config) + _help_key_rows(config, names, pc, platform)
     unlisted = []
     for row in rows:
         if row["id"] in hidden:
@@ -542,9 +610,9 @@ def _help_sheet(config):
     # hold_on_enter, Enter adds the prompt to the queue and the queue chord sends it (Glenn, 2026-12-02: "\"Add prompt
     # to queue\"", "\"cmd-enter\" -> \"Send queue\""); without it, Enter sends (help.intro replaces it).
     if config.get("hold_on_enter", False):
-        keys = (_chord_label(ui_keys.get("submit", "Enter"), names) + " queues, " + _chord_label(send, names) + " sends.")
+        keys = (_chord_label(ui_keys.get("submit", "Enter"), names, pc) + " queues, " + _chord_label(send, names, pc) + " sends.")
     else:
-        keys = _chord_label(send, names) + " sends."
+        keys = _chord_label(send, names, pc) + " sends."
     intro = help["intro"] or ("Type to talk to this tab's AI: " + keys)
     out = []
     for section in sections:
@@ -560,7 +628,8 @@ def _help_sheet(config):
         "banner": bool(help["banner"]),
         "dim": help["dim"],
         "intro": intro,
-        "close": {"keys": [_chord_label(dismiss, names)], "text": help["close_text"]},
+        "version": help["version_format"].replace("{version}", version) if version else "",
+        "close": {"keys": [_chord_label(dismiss, names, pc)], "text": help["close_text"]},
         "sections": out,
         "ungrouped": ungrouped,
         "unlisted": unlisted,
@@ -667,7 +736,7 @@ def handle(event, state, config):
     if event == "quote_marks":
         return config.get("quote_style", {}).get("show_marks", False)
     if event == "help":
-        return _help_sheet(config)
+        return _help_sheet(config, state.get("platform", "macos"), state.get("version", ""))
     if event == "overlay":
         return config.get("overlay_hotkey", {"modifiers": "Command", "code": "Backquote"})
     if event == "lock":
@@ -760,14 +829,16 @@ def handle(event, state, config):
                 else:
                     caption = "Out of Fable. No other account or model is available."
                 keys = config.get("limit_choice_keys", {})
+                # The buttons name their keys as the help sheet does, as this platform's keyboard prints them.
+                keys_help = _help_config(config, state.get("platform", "macos"))
                 if account:
                     chord = keys.get("account", "Command+Shift+A")
-                    account_button = "Switch to " + account + "  " + _chord_label(chord, _help_config(config)["key_names"])
+                    account_button = "Switch to " + account + "  " + _chord_label(chord, keys_help["key_names"], keys_help["pc"])
                     if not state.get("account_picker_open"):
                         shortcuts = _bind(shortcuts, chord, ["resolve_limit", "account"])
                 if model:
                     chord = keys.get("model", "Command+Shift+O")
-                    model_button = "Use " + model_name + "  " + _chord_label(chord, _help_config(config)["key_names"])
+                    model_button = "Use " + model_name + "  " + _chord_label(chord, keys_help["key_names"], keys_help["pc"])
                     if not state.get("account_picker_open"):
                         shortcuts = _bind(shortcuts, chord, ["resolve_limit", "model"])
         if config.get("centered_account_menu", False) and state.get("needs_sign_in") and "account" in panels:
@@ -792,11 +863,12 @@ def handle(event, state, config):
             "ui_colors": config.get("ui_colors", {}),
             "ui_palette": config.get("ui_palette", {}),
             "ui_text": config.get("ui_text", {}),
-            "ui_keys": config.get("ui_keys", {}),
+            "ui_keys": _ui_keys(config, state.get("platform", "macos")),
             "ui_flags": config.get("ui_flags", {}),
             "ui_fonts": config.get("ui_fonts", {}),
             "ui_scroll": config.get("ui_scroll", {}),
             "clock_text": _clock(state, config),
+            "clock": config.get("clock", {}),
 
             "message_card": config.get("message_card", {"fill":"#303030", "ink":"#ffffff", "email_ink":"#477fba", "text_size":34, "radius":20}),
             "transcript_style": _transcript_style(config),
@@ -824,6 +896,11 @@ def handle(event, state, config):
         # A Nexus command (_COMMANDS) runs in every state, out of credits and signed out too: the account reminder's
         # Enter (client/accounts.star) and the window's sign-in leave it to the prompt, and it never goes to the AI.
         window["prompt_command"] = bool(words) and (words[0] == "/help" or words[0] in config.get("prompt_commands", _NEXUS_COMMANDS))
+        # This answer reads a draft whose first character is neither "/" nor whitespace only as "not empty" (every use
+        # of ui.draft below looks for a command at its start), so the window asks again for a keystroke into such a
+        # draft only when it starts or stops being one: typing never waits on these rules (Glenn, 2026-12-02: "every
+        # effect and sound should be triggered *immediately*"). A fork that reads more of the draft leaves it out.
+        window["draft_commands_only"] = all([c.startswith("/") for c in config.get("prompt_commands", _NEXUS_COMMANDS)])
         tabs = state.get("ui", {}).get("tabs", [])
         if config.get("centered_account_menu", False) or config.get("tab_labels"):
             window["tab_titles"] = [(t["label"][:1].upper() + t["label"][1:]) if t["kind"] == "ai" else config.get("tab_labels", {}).get(t["kind"], t["label"]) for t in tabs]
@@ -871,11 +948,11 @@ def handle(event, state, config):
                                  "ArrowDown": "point:" + values[(index+1) % len(values)], "Enter": "choose:" + values[index]})
                 for chord, operation in keys.items():
                     window["shortcuts"] = _bind(window["shortcuts"], chord, ["account_action", operation])
-            # Tab completes an account's email after /select and /login from this AI's linked accounts, the
-            # /login card's rows in server order (ui.login_accounts, src/view.cpp).
+            # Tab completes an account's email after /select from this AI's linked accounts, the /select card's rows
+            # in server order (ui.login_accounts, src/view.cpp).
             accounts = ui.get("login_accounts", [])
             completions = [("/model ", order), ("/effort ", efforts),
-                           ("/select ", accounts), ("/login ", accounts)]
+                           ("/select ", accounts)]
             if len(words) >= 2 and words[0] == "/model" and words[1] in models:
                 completions.append(("/model " + words[1] + " ", models[words[1]]))
             for command, choices in completions:
@@ -901,13 +978,14 @@ def handle(event, state, config):
         # reminder's card does not (_COMMANDS: a Nexus command runs signed out too), so they bind with the card up.
         if state["tab"] == "ai" and state["prompt_open"] and not state.get("account_picker_open") and not state.get("ui", {}).get("choice_kind"):
             command = state.get("ui", {}).get("draft", "").strip()
-            # Words after one are the window's too: /login <email or name> signs in to that account (src/view.cpp
-            # AccountMenu, the /login card's own sign-in), and /account <anything> opens the account dialog, as alone.
+            # Words after one are the window's too: /select <email or name> switches to that account, signing in to it
+            # first when it is signed out (src/view.cpp AccountMenu, FrameHost::startLogin), and /account <anything>
+            # opens the account dialog, as alone.
             verb = command.split()[:1]
             if verb == ["/select"]:
                 for chord in ["Enter", "Command+Enter"]:
                     window["shortcuts"] = _bind(window["shortcuts"], chord, ["account_menu", "select"])
-            elif verb in [["/account"], ["/login"]]:
+            elif verb == ["/account"]:
                 for chord in ["Enter", "Command+Enter"]:
                     window["shortcuts"] = _bind(window["shortcuts"], chord, ["account_menu", verb[0][1:]])
         if state["tab"] == "ai" and state["prompt_open"] and not state.get("account_picker_open") and not window.get("account_items") and not state.get("ui", {}).get("choice_kind"):
@@ -993,12 +1071,41 @@ def handle(event, state, config):
         if (state["key"] in ["Enter", "Command+Enter"] and words and
                 _COMMANDS.get(words[0], ("", False))[0] == "window"):
             return [{"op": "notice", "text": _command_problem(words)}]
-        # An empty Enter while the AI works with prompts queued, and nothing held to release: stop what it is doing and
-        # read the queue (Glenn, 2026-11-30). The server stops the turn and opens the next with every queued prompt.
-        if (state["key"] == "Enter" and not state["text"].strip() and not state.get("held", False) and
-                state.get("busy", False) and state.get("queued", 0) > 0):
-            return [{"op": "take_queue"}]
+        # An empty Enter while the AI works, nothing held (Glenn, 2026-12-02: "When I press enter, and messages are
+        # queued up in the bubble with the orange dashed outline. send them." ... "if the ai is busy, and hasn't read
+        # the stuff i have sent to it." ... "enter again, NUDGES IT"). With prompts sent and still unread on the
+        # server: the interrupt, the take (the server stops the turn and opens the next with every queued prompt),
+        # with the nudge's sound and the scanner's flash. With nothing unread: "If there is NOTHING to interrupt the
+        # AI for. play the fucking sound and thing and make it cosmetic. but doen't interrupt the AI": the nudge only,
+        # nothing sent, every press. Something held: the release below sends it (the orange dashed bubble), no more.
+        # LOCKED (AGENTS.md, Stopping). Glenn, 2026-12-02: "the interrupt sound and fx (knight rider) on the actual
+        # nudge." "(and cosmetic, if notihng to interrupt... ai is not working)" "(or nothing that the interrupt would
+        # advance the AI too...)": idle, or working with nothing sent and unread, the nudge is cosmetic.
+        # Command-Enter on nothing is the cosmetic nudge, never a take (Glenn, 2026-12-03: "cmd-enter on nothing."
+        # "--> cosmetic nudge."; the one interrupt stays the empty Enter).
+        if state["key"] == "Command+Enter" and not state["text"].strip() and not state.get("held", False):
+            return [{"op": "nudge"}]
+        if state["key"] == "Enter" and not state["text"].strip() and not state.get("held", False):
+            if state.get("busy", False) and state.get("queued", 0) > 0:
+                return [{"op": "nudge"}, {"op": "take_queue"}]
+            return [{"op": "nudge"}]
         if config.get("hold_on_enter", False) and not state["text"].lstrip().startswith("/"):
+            # The full send (Glenn, 2026-12-02: "if i have a bubble, and I go cmd-enter, that's a "full send" which is
+            # send the queue + interrupt (one step)"): while the AI works, Command-Enter sends the bubble and
+            # interrupts for it, with the nudge; idle, there is nothing to interrupt, and it is a send.
+            # No queue (nothing held): Command-Enter is an ordinary send (Glenn, 2026-12-02: "when i go cmd-enter, but
+            # there is no *queue*, that does not mean a "full send". it just means send normally").
+            # The force full send (Glenn, 2026-12-02: "if i have no queued bubbles and i go cmd-shift-enter, that is
+            # force full send"): while the AI works, the typed prompt (and any queued bubble) is sent and interrupts, one
+            # press, with the nudge; idle, a send.
+            # Both always play the nudge's sound and knight rider; the interrupt goes with them while the AI works, and
+            # with nothing to interrupt they are cosmetic (Glenn, 2026-12-02: "If there is NOTHING to interrupt the AI
+            # for. play the fucking sound and thing and make it cosmetic."; "i did a full send on a queue of 3 bubbles.
+            # no nudge. no interrupt sound."). There is no silent full send.
+            if state["key"] == "Command+Shift+Enter" or (state["key"] == "Command+Enter" and state.get("held", False)):
+                if state.get("busy", False):
+                    return [{"op": "nudge"}, {"op": "interrupt"}, {"op": "release"}]
+                return [{"op": "nudge"}, {"op": "release"}]
             if state["key"] == "Command+Enter" or (state["key"] == "Enter" and not state["text"].strip()):
                 return [{"op": "release"}]
             if state["key"] == "Enter":

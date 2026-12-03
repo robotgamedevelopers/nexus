@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <string>
 
 namespace nexus::relay {
 
@@ -21,6 +22,31 @@ std::vector<std::string> relayCommand(const std::string& host, const std::vector
     words.insert(words.end(), where.begin(), where.end());
     if (!relay.empty()) words.insert(words.end(), relay.begin() + 1, relay.end());
     return words;
+}
+
+bool relayWithServerCommand(std::vector<std::string>* relay, const std::string& command, std::string* why) {
+    std::vector<std::string> words;
+    std::size_t at = 0;
+    while (at < command.size()) {
+        const std::size_t start = command.find_first_not_of(" \t", at);
+        if (start == std::string::npos) break;
+        const std::size_t end = std::min(command.find_first_of(" \t", start), command.size());
+        words.push_back(command.substr(start, end - start));
+        at = end;
+    }
+    if (words.empty()) {
+        *why = "the server command is empty: give the command to run in place of `nexus-server new`, as "
+            "`/usr/bin/env HOME=<home> <nexus-server> new --dir <dir>`";
+        return false;
+    }
+    if (std::find(relay->begin(), relay->end(), "--") != relay->end()) {
+        *why = "NEXUS_WSL_RELAY already gives the relay a server command (after its `--`); give one or the other";
+        return false;
+    }
+    if (relay->empty()) relay->push_back("");
+    relay->push_back("--");
+    relay->insert(relay->end(), words.begin(), words.end());
+    return true;
 }
 
 std::string windowsCommandLine(const std::vector<std::string>& words) {
@@ -111,6 +137,31 @@ std::string plainText(const std::string& bytes) {
         out = out.substr(0, at) + "...";
     }
     return out;
+}
+
+std::string relayEnded(const std::string& broken, unsigned long code, const std::string& lastLine,
+                       const std::string& beforeHello, bool helloRead) {
+    const std::string exit = " (exit " + std::to_string(code) + ")";
+    const std::string install = code == 127 ? "; install nexus in WSL2 so that ~/.local/bin holds nexus-link-relay" : "";
+    // Text where the first frame belongs: its first byte is no frame's kind (relay_wire.h FrameKind, 1 to 4).
+    const std::string text = helloRead ? std::string() : plainText(beforeHello);
+    const unsigned first = beforeHello.empty() ? 0u : static_cast<unsigned char>(beforeHello.front());
+    if (!text.empty() && (first < 1 || first > 4)) {
+        std::string lowered = text;
+        std::transform(lowered.begin(), lowered.end(), lowered.begin(),
+                       [](unsigned char c) { return static_cast<char>(c >= 'A' && c <= 'Z' ? c + 32 : c); });
+        if (lowered.find("distribu") != std::string::npos)
+            return "WSL has no Linux distribution, so nexus cannot start its link there. Install one with `wsl --install "
+                   "-d Ubuntu` in PowerShell, set it up as docs/setup.md says, then open nexus again. WSL said: \"" +
+                   text + "\"" + exit;
+        return "nexus-link-relay did not start in WSL2: its output began with text, not the relay's hello: \"" + text +
+               "\"" + exit + (lastLine.empty() ? std::string() : ": " + lastLine) + install;
+    }
+    std::string why = broken.empty() ? "nexus-link-relay in WSL2 ended" : "nexus-link-relay in WSL2 was ended: " + broken;
+    why += exit;
+    if (!lastLine.empty()) why += ": " + lastLine;
+    if (!text.empty()) why += "; before its hello its output was \"" + text + "\"";
+    return why + install;
 }
 
 } // namespace nexus::relay

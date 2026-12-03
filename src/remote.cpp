@@ -101,9 +101,14 @@ Command machineListCommand(const char* override, const char* shell) {
     return novaConfigCommand(override, shell, {"machine", "list", "--json"});
 }
 
-MachineList loadMachines(const Command& command, const CommandRunner& run) {
+MachineList loadMachines(const Command& command, const CommandRunner& run, bool configured) {
     CommandResult r = run(command, kMachineListTimeoutSeconds);
     MachineList list;
+    if (!configured && (r.end == CommandResult::End::NotFound ||
+            (r.end == CommandResult::End::Exited && r.code == 127))) {
+        list.calm = "no fleet machine list (nova-config not installed)";
+        return list;
+    }
     list.error = commandProblem(command, r, kMachineListTimeoutSeconds);
     if (!list.error.empty()) {
         list.error += "; until then a terminal tab in ssh shows the host as typed, not the fleet machine's name";
@@ -113,7 +118,8 @@ MachineList loadMachines(const Command& command, const CommandRunner& run) {
 }
 
 MachineList loadMachines() {
-    return loadMachines(machineListCommand(clientConfig().novaConfig.c_str(), std::getenv("SHELL")), runCommand);
+    return loadMachines(machineListCommand(clientConfig().novaConfig.c_str(), std::getenv("SHELL")), runCommand,
+        !clientConfig().novaConfig.empty());
 }
 
 std::string sshDestination(const std::vector<std::string>& argv) {

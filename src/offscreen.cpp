@@ -85,13 +85,14 @@ OffscreenFrame::OffscreenFrame(View& view, PrFontSet* fonts, PrVec2 extent, floa
     }
     // The window paints its fill once over the transparent canvas, as in the live overlay; at the text scale the view
     // asks for, as the live window's first frame takes it (view.h beginWindowFrame).
-    // The prompt and the column take the share of the width the view asks for, and the replies the column's whole
-    // width where it asks for that, as beginWindowFrame gives them (an iPad's regular width, View::columnScale; an
-    // iPhone's compact one, View::fullWidthReplies).
+    // The prompt and the column take the share of the width the view asks for, and the replies and the person's
+    // messages the column's whole width where it asks for that, as beginWindowFrame gives them (an iPad's regular
+    // width, View::columnScale; iOS and iPadOS, View::fullWidthMessages).
     if (view_.look != nullptr) {
         view_.look->textSteps = view_.askedTextSteps;
         view_.look->prompt.width *= view_.columnScale;
-        if (view_.fullWidthReplies) view_.look->transcriptStyle.replyWidth = 100;
+        if (view_.fullWidthMessages) view_.look->transcriptStyle.replyWidth = 100;
+        if (view_.fullWidthMessages) view_.look->ui.person_bubble_max_percent = 100;
     }
     PrKitTheme theme = windowTheme(fonts, seeThrough, view_.askedTextSteps);
     // The compositor's clock is the frames' made-up time (frame, frameAt), so what it animates (a scrollbar's fade)

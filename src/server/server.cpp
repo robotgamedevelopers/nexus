@@ -726,7 +726,7 @@ bool Server::restoreAll(std::string* why) {
     });
     // A login lost: ask in the window only when a paste can fix it, saying why (server/login_life.h loginAsk).
     hub_->loginsWith([logins = paths_.accounts](const accounts::Account& a) {
-        if (a.requiresVerifiedEmail()) return sync::Hub::LoginAsk{false, "Sign in to " + a.email + " in Nexus to verify this account."};
+        if (a.requiresVerifiedEmail()) return sync::Hub::LoginAsk{false, "Sign in to " + a.email + " in nexus to verify this account."};
         return loginAsk(a.name, a.provider, inspectLogin(logins + "/" + a.name + "/" + sync::loginFile(a.provider)),
                         static_cast<std::uint64_t>(wallMs()));
     });
@@ -885,12 +885,13 @@ SwapPoint Server::swapPoint() const {
 void Server::swapNow() {
     const std::string target = std::exchange(swapTarget_, std::string());
     const std::string binary = std::exchange(swapBinary_, std::string());
+    auto sessions = drivers_->swapSessions();
     // The target checked again now, as it was when the swap was asked (placed, whole, tested, taking a swap): a prune
     // or a damaged file since then is found here, with nothing closed yet, and the swap given up as an exec that fails
     // is: this server serves on and drains.
     {
         std::string why;
-        if (!swapTargetStill(paths_.dir, paths_.build, target, binary, &why)) {
+        if (!swapTargetStill(paths_.dir, paths_.build, target, binary, &why, swapRecordVersion(sessions))) {
             std::fprintf(stderr, "nexus-server: the swap to build %s is given up at its swap point: %s; this server "
                 "serves on and drains, and nothing it runs has ended\n", target.c_str(),
                 why.c_str());
@@ -921,7 +922,7 @@ void Server::swapNow() {
     record.binary = paths_.self;
     record.storeLock = store_.lockDescriptor();
     record.dir = dirFd_;
-    record.sessions = drivers_->swapSessions();
+    record.sessions = std::move(sessions);
     record.services = services_->snapshot();
     std::string why;
     const int fd = writeSwapFile(paths_.dir, encodeSwapRecord(record), &why);
@@ -1286,7 +1287,7 @@ void Server::control(int fd) {
         const std::string hash = request.substr(5);
         std::string binary;
         std::string why;
-        if (!swapTarget(paths_.dir, paths_.build, hash, &binary, &why)) {
+        if (!swapTarget(paths_.dir, paths_.build, hash, &binary, &why, swapRecordVersion(drivers_->swapSessions()))) {
             drain_.request(static_cast<std::uint64_t>(nowMs()));
             std::fprintf(stderr, "nexus-server: swap refused: %s; draining instead\n", why.c_str());
             writeAll(fd, "ERROR " + why + "; draining instead\n");
@@ -1345,6 +1346,9 @@ void Server::control(int fd) {
                 if (s.process && s.process->pid > 0) {
                     p.drivers[static_cast<std::uint64_t>(s.id)] = s.process->pid;
                 }
+            }
+            for (const auto& [id, pid] : drivers_->retiredAtIdle()) {
+                p.retired[static_cast<std::uint64_t>(id)] = pid;
             }
         }
         if (services_) {
