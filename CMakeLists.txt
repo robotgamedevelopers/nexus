@@ -457,6 +457,14 @@ if(NEXUS_SERVER_PARTS)
     target_include_directories(nexus_setup PUBLIC src)
     target_compile_options(nexus_setup PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_setup PUBLIC nexus_install nexus_supervision nexus_builds nexus_accounts)
+
+    # nexus_ssh and git-connect's primitives (src/server/ssh_call.h): the request's shape, the target's floor and each
+    # call's processes as data (a per-call ssh-agent holding one nova-secrets key); and the fleet as the server reads it
+    # for the server policy (src/server/fleet_read.h, policy/rules/server/fleet.star). Nothing runs a process here.
+    add_library(nexus_ssh_call STATIC src/server/ssh_call.cpp src/server/fleet_read.cpp)
+    target_include_directories(nexus_ssh_call PUBLIC src)
+    target_compile_options(nexus_ssh_call PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(nexus_ssh_call PUBLIC nexus_policy PRIVATE prax::json prax::core)
 endif()
 
 # Which mode a start of the one program, nexus, is (src/launch_mode.h): the window, the server, or a helper, from its

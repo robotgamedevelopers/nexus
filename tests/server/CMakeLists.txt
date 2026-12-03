@@ -1717,3 +1717,20 @@ foreach(fault group quiet whole)
     tlc_test(tlc_driver_end_trace_faulty_${fault}_rejected DriverEndTrace DriverEndTrace.cfg deadlock
              SIMPLEWALK driver_end_walk DATA DriverEndTraceData SEED 1 STEPS 300 FAULTY ${fault})
 endforeach()
+# nexus_ssh and git-connect's primitives (server/ssh_call.h) and the fleet as the server reads it (server/fleet_read.h),
+# with the shipped server policy's ssh_target and fleet (policy/rules/server/fleet.star) on a made-up inventory and
+# tailnet. Unit groups run no process and open no socket; ssh_here_shell runs the ssh_here command under /bin/sh in its
+# own working directory, with no ssh and no network.
+if(NOT WIN32)
+    add_executable(ssh_call_test ssh_call_test.cpp)
+    target_compile_options(ssh_call_test PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(ssh_call_test PRIVATE nexus_ssh_call)
+    foreach(group request target plan never_login_ssh ssh_here_text git fleet_parse policy_ssh_target policy_fleet)
+        add_test(NAME ssh_call_unit_${group} COMMAND ssh_call_test ${group})
+        set_tests_properties(ssh_call_unit_${group} PROPERTIES LABELS unit TIMEOUT 30)
+    endforeach()
+    file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/ssh_here_shell)
+    add_test(NAME ssh_call_functional_ssh_here_shell COMMAND ssh_call_test ssh_here_shell
+             WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/ssh_here_shell)
+    set_tests_properties(ssh_call_functional_ssh_here_shell PROPERTIES LABELS functional TIMEOUT 30)
+endif()
