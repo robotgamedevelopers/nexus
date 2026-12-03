@@ -20,8 +20,9 @@ from pathlib import Path
 from . import secret_tool
 from .account_runtime import enrolled, home_for, process_env, remove_receipt_if_current
 from .ai_dirs import Refused, memory_text, place_text
+from . import backends
 from .backends import (BACKENDS, IDLE, PROMPTS, RESET_QUERIES, Failure, own_work, quota_reset, rate_limit, turn_quota,
-                       turn_throttle, usage_limit)
+                       quota_notice, turn_throttle, usage_limit)
 from .tool_link import RECONNECT, ToolLink
 from .codex_goal import goal_request
 
@@ -691,6 +692,12 @@ class Turn:
     def delta(self, value):
         if not isinstance(value, str):
             raise Failure("The harness returned non-text output.")
+        # A harness's own out-of-credits notice said as reply text is the turn's usage limit, never text in the
+        # transcript (Glenn, 2026-12-02: "they shouldn't tell me they are out of credits in the text"): the window
+        # shows the one "Out of credits" bubble, and the server holds the account to the reset time it names.
+        limit = quota_notice(self.harness, value, backends.now())
+        if limit is not None:
+            raise limit
         for pos in range(0, len(value), 32000):
             emit("text", turn=self.number, delta=value[pos : pos + 32000])
             self.writing = True

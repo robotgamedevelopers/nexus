@@ -40,11 +40,44 @@ def _ms_reset(value):
     return None
 
 
-def quota_reset(provider, error):
+def now():
+    """The time now, Unix seconds: the one clock a reset time said as a wait ("Resets in 1h29m53s") is read against.
+    A test sets it (test_driver.run_fixture, NEXUS_TEST_NOW); nothing else reads the wall clock for a reset."""
+    return time.time()
+
+
+# The longest wait a harness's "resets in" can name: a subscription's windows are hours to a month. A wait further off
+# is a misreading, never a time to show.
+LATEST_RESET_SECONDS = 32 * 24 * 3600
+_UNITS = {"d": 86400, "h": 3600, "m": 60, "s": 1}
+
+
+def reset_in(said, at):
+    """The reset time a harness's words give as a wait from now ("Resets in 1h29m53s", Antigravity's quota notice),
+    Unix seconds, with `at` the time now (Unix seconds); None when the words give none that can be read with certainty."""
+    if not isinstance(said, str) or type(at) not in (int, float):
+        return None
+    m = re.search(r"\bresets?\s+in\s+((?:\d{1,5}\s*[dhms]\s*){1,4})(?![a-z])", said, re.I)
+    if m is None:
+        return None
+    seconds = sum(int(n) * _UNITS[u.lower()] for n, u in re.findall(r"(\d+)\s*([dhms])", m.group(1), re.I))
+    return int(at + seconds) if 0 < seconds <= LATEST_RESET_SECONDS else None
+
+
+def quota_reset(provider, error, at=None):
     """When an exhausted quota resets, as the provider's own turn failure says it, Unix seconds; None when it does not.
     Muse's TurnError (and an RPC error's data) carries QuotaDetail {limitKind, resetsAtMs} (the strings of Muse's MSP
     schema in the deployed binary: TurnError kind, message, retryable, quota; QuotaDetail limitKind, resetsAtMs).
-    Codex, Grok and Antigravity give no reset time in a failure: theirs comes from the usage the driver reads."""
+    Antigravity's message names a wait ("Resets in 1h29m53s"), read against `at` (the time now, else now()).
+    Codex and Grok give no reset time in a failure: theirs comes from the usage the driver reads."""
+    if provider == "antigravity" and isinstance(error, dict):
+        data = error.get("data", error)
+        fields = data if isinstance(data, dict) else {}
+        for said in (error.get("message"), fields.get("message"), data):
+            found = reset_in(said, now() if at is None else at)
+            if found is not None:
+                return found
+        return None
     if provider != "muse" or not isinstance(error, dict):
         return None
     data = error.get("data", error)
@@ -103,14 +136,48 @@ def turn_quota(provider, error):
     # Some ACP and older app-server errors only carry a human-readable diagnostic.
     # Match explicit provider phrases at the start. Other balances, 429s and
     # ambiguous throttling errors must leave the selected account alone.
-    prefixes = {
-        "antigravity": r"out of (?:ai )?credits",
-        "grok": r"usage limit reached|usage balance exhausted|out of credits",
-        "codex": r"usage limit reached|you(?:'ve| have) (?:hit|reached) your usage limit",
-    }
-    pattern = rf"^(?:{prefixes[provider]})(?:[.!:]|$)"
-    return any(isinstance(value, str) and re.match(pattern, value.strip(), re.I)
+    pattern = rf"^(?:{QUOTA_PHRASES[provider]})(?:[.!:]|$)"
+    return any(isinstance(value, str) and re.match(pattern, _unmarked(value), re.I)
                for value in (error.get("message"), fields.get("message"), data))
+
+
+# Each harness's own words for its account's exhausted usage at the start of a failure's message (never of reply
+# text: turn_quota). Antigravity's account quota reads "Individual quota reached. ..." (agy 1.5.x).
+QUOTA_PHRASES = {
+    "antigravity": r"individual quota reached|out of (?:ai )?credits",
+    "grok": r"usage limit reached|usage balance exhausted|out of credits",
+    "codex": r"usage limit reached|you(?:'ve| have) (?:hit|reached) your usage limit",
+    "muse": r"out of credits",
+}
+
+# A harness that says its account's limit as the turn's reply text rather than as a failure, and the whole of that
+# notice. Only Antigravity does: "⚠ Individual quota reached. Please upgrade your subscription to increase your limits.
+# Resets in 1h29m53s." (agy 1.5.x, in Glenn's transcript 2026-12-02, once per prompt written into the turn). Codex,
+# Grok and Muse fail the turn with a typed limit (turn_quota). Reply text is the model's to write, so a phrase alone
+# ("Out of credits.") is never a limit: only this notice, whole, with nothing before or after it.
+QUOTA_NOTICES = {
+    "antigravity": (r"individual quota reached\. please upgrade your subscription to increase your limits\."
+                    r"(?:\s+resets in\s+(?:\d{1,5}\s*[dhms]\s*){1,4}\.?)?"),
+}
+
+
+def _unmarked(said):
+    """The words without the warning sign and spaces a harness puts before a notice ("⚠ Individual quota ...")."""
+    return said.strip().lstrip("\u26a0\ufe0f").strip()
+
+
+def quota_notice(harness, said, at):
+    """The usage limit a harness said as reply text (QUOTA_NOTICES), or None: the text the harness gave at once (one
+    ACP chunk, one Codex or Muse message) must be the whole notice. It is never shown as text: it is the turn's
+    usage-limit, with the wait it names read against `at` (the time now, Unix seconds), so the server holds the account
+    until then and the window draws its one "Out of credits" bubble (docs/driver-protocol.md), as Claude's does."""
+    notice = QUOTA_NOTICES.get(harness)
+    if notice is None or not isinstance(said, str):
+        return None
+    words = _unmarked(said)
+    if not re.fullmatch(notice, words, re.I):
+        return None
+    return usage_limit(reset_in(words, at))
 
 
 # Keep unknown or newly introduced plans out of the prompt path until their billing is known.

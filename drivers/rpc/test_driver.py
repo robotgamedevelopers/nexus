@@ -69,8 +69,13 @@ def run_fixture():
         sprint_tool.TOOL["inputSchema"]["properties"]["action"]["pattern"] = planted
 
     sandbox = getattr(provider, "NEEDS_SANDBOX", False) and "NEXUS_TEST_REAL_SANDBOX" in os.environ
+    # The time now a reset said as a wait is read against (backends.now): a test's own, never the wall clock.
+    from nexus_rpc import backends as clock
+    fixed = os.environ.get("NEXUS_TEST_NOW")
+    stamp = patch.object(clock, "now", lambda: float(fixed), create=True) if fixed else contextlib.nullcontext()
     with patch.object(provider, "chat_command", fake_command), patch.object(driver, "CHECK_DEADLINE", deadline), \
-            patch.object(provider, "NEEDS_SANDBOX", sandbox, create=True), patch.object(os, "listdir", privacy):
+            patch.object(provider, "NEEDS_SANDBOX", sandbox, create=True), patch.object(os, "listdir", privacy), \
+            stamp:
         sys.exit(main())
 
 
