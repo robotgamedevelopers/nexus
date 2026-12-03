@@ -371,8 +371,8 @@ def _help_config(config, platform = "macos"):
         "title": help.get("title", "nexus help"),
         "intro": help.get("intro", ""),
         "close_text": help.get("close_text", "Close"),
-        # The running version, one quiet line in the card's bottom right; "{version}" is the program's ("1.0.3"). Glenn,
-        # 2026-12-03: "Can you please put the version in the help", "nexus v1.0.2"; "" shows none.
+        # The running version as the sheet's title, top left; "{version}" is the program's ("1.0.4"). Glenn, 2026-12-03:
+        # "Can you please put the version in the help", "It should be in the top left mate"; "" falls back to help.title.
         "version_format": help.get("version_format", "nexus v{version}"),
         "more_title": help.get("more_title", "More"),
         # The Nexus banner (docs/nexus-banner.png, carried in the program) in place of the title text. Glenn,
@@ -624,11 +624,13 @@ def _help_sheet(config, platform = "macos", version = ""):
         out.append({"id": section["id"], "title": section["title"], "groups": groups})
     dismiss = ui_keys.get("dismiss", "Escape")
     return {
-        "title": help["title"],
+        # The title is the running version, top left (Glenn, 2026-12-03: "It should be in the top left mate", "or just
+        # nexus v.1.0.4"); help.title when the version is unknown or version_format is "".
+        "title": help["version_format"].replace("{version}", version) if version and help["version_format"] else help["title"],
         "banner": bool(help["banner"]),
         "dim": help["dim"],
         "intro": intro,
-        "version": help["version_format"].replace("{version}", version) if version else "",
+        "version": "",
         "close": {"keys": [_chord_label(dismiss, names, pc)], "text": help["close_text"]},
         "sections": out,
         "ungrouped": ungrouped,
