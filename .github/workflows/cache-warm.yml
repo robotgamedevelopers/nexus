@@ -147,7 +147,7 @@ jobs:
         run: |
           set -euo pipefail
           echo "NEXUS_ANDROID_NDK=$(bash .github/android-ndk.sh "$NEXUS_CACHES")" >> "$GITHUB_ENV"
-          rustup target add aarch64-linux-android --toolchain "$RUSTUP_TOOLCHAIN"
+          bash .github/android-rust.sh "$NEXUS_CACHES"
       - name: Configure and build
         uses: ./.github/actions/nexus-build
         with:

@@ -1292,7 +1292,7 @@ jobs:
         run: |
           set -euo pipefail
           echo "NEXUS_ANDROID_NDK=$(bash .github/android-ndk.sh "$NEXUS_CACHES")" >> "$GITHUB_ENV"
-          rustup target add aarch64-linux-android --toolchain "$RUSTUP_TOOLCHAIN"
+          bash .github/android-rust.sh "$NEXUS_CACHES"
           if ! command -v qemu-aarch64 >/dev/null 2>&1; then
             echo "::error::$(hostname -s) lacks qemu-aarch64 (qemu-user): a fleet runner package (nova-fleet runner-packages)"
             exit 1
