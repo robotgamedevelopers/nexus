@@ -98,6 +98,8 @@ One robust way to put a new server and client in place, built on the takeover la
 | feature | done |
 |---|:---:|
 | PictureLoads realize in the texture cache off the frame thread; a device lost and replaced (prTextureCacheSetDevice, which no other thread may ask during) waits for the loads running first (View::pictureLoads.finish) before the cache moves | ❌ |
+| A real nexus dashboard: AIs and their work, health, accounts and credits, the build; hidden until it is ready (later) | ❌ |
+| The nexus banner drawn live from sines: the curves converge on one point in real time (later) | ❌ |
 | Let an AI see a display or window the human chooses with Screen Recording permission (later) | ❌ |
 | Let an AI click and type in other apps with separate Accessibility permission and a human stop control (later) | ❌ |
 | Audit session isolation across the client and server. Exercise two simultaneous sessions, including sessions on one account, and verify that messages, drafts, errors, prompts, actions and delayed replies stay with their originating session through tab switches and reconnects. | ✅ |
@@ -122,7 +124,7 @@ One robust way to put a new server and client in place, built on the takeover la
 | The window reconnects by itself when its server stops or is replaced, and after a crash, with no message and the state cursor grey meanwhile; it names itself (--client) and resends from its first unacknowledged action (--next) | ✅ |
 | Not planned for now: headings, code blocks, rules and tables drawn in the prompt as typed; the prompt draws only the basic inline styles (Glenn, 2026-12-01: "I really don't need full markup." "I was just hoping for the basics, bold, cursive etc.") (later) | ❌ |
 | v1.0: a goal is the harness's own where it has one, the text every five minutes only where it has none, and the goal shown is one the AI has (Glenn, 2026-12-02: "This is also v1.0") | ❌ |
-| complete | 64% |
+| complete | 59% |
 
 [Source data](roadmap.sexp)
 
