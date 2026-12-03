@@ -1,4 +1,4 @@
-// The macOS UI output: an AudioQueue, which plays and cannot capture (src/ui_audio_output.h says why not Core Audio's
+// The macOS, iOS and iPadOS UI output: an AudioQueue, which plays and cannot capture (src/ui_audio_output.h says why not Core Audio's
 // default-output unit, which asks macOS for the microphone). It makes no call on the input side of any device.
 #include "ui_audio_output.h"
 
@@ -58,6 +58,10 @@ private:
     UiAudioRender render_ = nullptr;
     void* context_ = nullptr;
 };
+}
+
+const char* uiAudioOutputBackend() {
+    return "nexus ui audio output: apple audioqueue";
 }
 
 std::unique_ptr<UiAudioOutput> openUiAudioOutput(UiAudioFormat format) {

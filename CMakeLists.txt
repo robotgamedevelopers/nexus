@@ -587,6 +587,15 @@ add_library(nexus_ui_audio_cue STATIC src/ui_audio_cue.cpp)
 target_include_directories(nexus_ui_audio_cue PUBLIC src)
 target_compile_options(nexus_ui_audio_cue PRIVATE ${NEXUS_WARNINGS})
 
+# The Linux UI output's stream (src/ui_audio_pcm.h): PulseAudio's simple API, else ALSA, reached through a seam of
+# dlopen and dlsym, and the pump that feeds it. No OS, no time, no Prax, so its unit test drives each library's stream
+# with fake functions on every platform; src/ui_audio_linux.cpp is the window's real loader on Linux.
+add_library(nexus_ui_audio_pcm STATIC src/ui_audio_pcm.cpp)
+target_include_directories(nexus_ui_audio_pcm PUBLIC src)
+target_compile_options(nexus_ui_audio_pcm PRIVATE ${NEXUS_WARNINGS})
+find_package(Threads REQUIRED)
+target_link_libraries(nexus_ui_audio_pcm PUBLIC Threads::Threads)
+
 # The sprint board's scrolling (src/scroll_glide.h), and the phone list's under the finger (src/finger_scroll.h): the
 # curves and the scrollers. No OS, no time, no Prax, so that the model job builds their trace walks alone.
 add_library(nexus_scroll STATIC src/scroll_glide.cpp src/finger_scroll.cpp)
@@ -951,7 +960,9 @@ if(NEXUS_PROGRAM_CLIENT)
         target_compile_definitions(nexus PRIVATE NEXUS_TEST_WSL_RELAY=1)
     endif()
     # The UI voice plays through a playback-only output (src/ui_audio_output.h): an AudioQueue on macOS, never Prax's
-    # default-output unit, which asks macOS for the microphone.
+    # default-output unit, which asks macOS for the microphone; Prax's WASAPI backend on Windows; and on Linux a
+    # PulseAudio or ALSA stream of nexus's own (src/ui_audio_pcm.h), since Prax has no Linux backend and its default
+    # there plays nothing.
     target_sources(nexus PRIVATE src/ui_audio.cpp src/offscreen.cpp)
     # `nexus ui ...`: the person's customization layer of this machine's window (src/ui_tool.cpp, src/ui_layer.h), a verb
     # of the one program (launch_mode.h).
@@ -959,10 +970,17 @@ if(NEXUS_PROGRAM_CLIENT)
     if(APPLE)
         target_sources(nexus PRIVATE src/ui_audio_queue.cpp)
         target_link_libraries(nexus PRIVATE "-framework AudioToolbox")
+    elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        target_sources(nexus PRIVATE src/ui_audio_linux.cpp)
+        target_link_libraries(nexus PRIVATE nexus_ui_audio_pcm ${CMAKE_DL_LIBS})
     else()
         target_sources(nexus PRIVATE src/ui_audio_prax.cpp)
         target_link_libraries(nexus PRIVATE prax::audio)
     endif()
+    # Every app that ships has its voice and a real output (cmake/ui_audio_packaged.cmake), checked after each link.
+    add_custom_command(TARGET nexus POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -DBINARY=$<TARGET_FILE:nexus> -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/ui_audio_packaged.cmake
+        VERBATIM)
     target_link_libraries(nexus PRIVATE prax::png nexus_ui_audio_session nexus_ui_audio_cue)
     target_compile_options(nexus PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus PRIVATE nexus_policy nexus_frame nexus_view nexus_terminals nexus_board
@@ -1094,6 +1112,19 @@ if(TARGET nexus AND NOT NEXUS_TEST_AUTHENTICATOR)
             -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/no_test_authenticator.cmake)
     set_tests_properties(nexus_no_test_authenticator_detects PROPERTIES LABELS unit TIMEOUT 30
         PASS_REGULAR_EXPRESSION "no_test_authenticator:FOUND")
+endif()
+# The shipped app plays the window's sounds: its voice over a real output (cmake/ui_audio_packaged.cmake), and the
+# check fails on a binary whose output is Prax's memory backend (tests/build/ui_audio_planted.txt). With the window only:
+# a configure without it (a Linux server, WSL2) builds nexus as the server alone, which has no window and no sounds.
+if(TARGET nexus AND NEXUS_WINDOW)
+    add_test(NAME build_unit_ui_audio_packaged
+        COMMAND ${CMAKE_COMMAND} -DBINARY=$<TARGET_FILE:nexus> -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/ui_audio_packaged.cmake)
+    set_tests_properties(build_unit_ui_audio_packaged PROPERTIES LABELS unit TIMEOUT 30)
+    add_test(NAME build_unit_ui_audio_packaged_detects
+        COMMAND ${CMAKE_COMMAND} -DBINARY=${CMAKE_CURRENT_SOURCE_DIR}/tests/build/ui_audio_planted.txt
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/ui_audio_packaged.cmake)
+    set_tests_properties(build_unit_ui_audio_packaged_detects PROPERTIES LABELS unit TIMEOUT 30
+        PASS_REGULAR_EXPRESSION "ui_audio_packaged:MISSING")
 endif()
 # The shipped program reads none of the server's test seams (cmake/no_test_seams.cmake, src/server/test_seams.h).
 if(TARGET nexus AND NEXUS_LINK)

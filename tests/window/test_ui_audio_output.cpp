@@ -50,7 +50,7 @@ void render(void* context, float*, uint32_t frames) { *static_cast<uint32_t*>(co
 
 int main() {
     for (const char* file : {"src/ui_audio_output.h", "src/ui_audio_queue.cpp", "src/ui_audio_prax.cpp", "src/ui_audio.cpp",
-                             "src/ui_audio.h"}) {
+                             "src/ui_audio.h", "src/ui_audio_pcm.h", "src/ui_audio_pcm.cpp", "src/ui_audio_linux.cpp"}) {
         const auto text = read(file);
         CHECK(!text.empty());
         for (const auto& word : kInputSurface) {
@@ -68,6 +68,13 @@ int main() {
     CHECK(read("src/ui_audio_queue.cpp").find("AudioQueueNewOutput") != std::string::npos);
     const auto cmake = read("CMakeLists.txt");
     CHECK(cmake.find("src/ui_audio_queue.cpp") != std::string::npos);
+    // Windows asks Prax for WASAPI by name, never Prax's default, which where Prax has no backend is its memory one and
+    // plays nothing; Linux plays through nexus's own stream, and never through Prax's audio at all.
+    const auto prax = read("src/ui_audio_prax.cpp");
+    CHECK(prax.find("PrAudioOutputBackend_Windows") != std::string::npos);
+    CHECK(prax.find("PrAudioOutputBackend_Default") == std::string::npos);
+    CHECK(cmake.find("src/ui_audio_linux.cpp") != std::string::npos);
+    CHECK(read("src/ui_audio_linux.cpp").find("pr/audio.h") == std::string::npos);
 
     uint32_t frames = 0;
     FakeOutput output;

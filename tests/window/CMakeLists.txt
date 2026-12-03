@@ -336,6 +336,13 @@ target_link_libraries(nexus_ui_audio_session_tests PRIVATE nexus_ui_audio_sessio
 add_test(NAME ui_audio_session_unit COMMAND nexus_ui_audio_session_tests)
 set_tests_properties(ui_audio_session_unit PROPERTIES LABELS unit)
 
+# The Linux UI output's stream (src/ui_audio_pcm.h): PulseAudio, else ALSA, over fake libraries that hear every sample.
+add_executable(nexus_ui_audio_pcm_tests test_ui_audio_pcm.cpp)
+target_compile_options(nexus_ui_audio_pcm_tests PRIVATE ${NEXUS_WARNINGS})
+target_link_libraries(nexus_ui_audio_pcm_tests PRIVATE nexus_ui_audio_pcm)
+add_test(NAME ui_audio_pcm_unit COMMAND nexus_ui_audio_pcm_tests)
+set_tests_properties(ui_audio_pcm_unit PROPERTIES LABELS unit)
+
 # The UI voice's output is playback only (src/ui_audio_output.h): no input surface in the sources that open it.
 add_executable(nexus_ui_audio_output_tests test_ui_audio_output.cpp)
 target_compile_options(nexus_ui_audio_output_tests PRIVATE ${NEXUS_WARNINGS})
