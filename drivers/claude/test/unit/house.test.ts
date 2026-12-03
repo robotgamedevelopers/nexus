@@ -29,7 +29,7 @@ function house(start: HarnessStart): HouseBinding {
 
 async function connected(start: HarnessStart) {
     const mcp = secretMcpServer(start.askSecret, undefined, undefined, undefined, undefined, undefined, undefined,
-        undefined, undefined, undefined, undefined, undefined, undefined, undefined, house(start));
+        undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, house(start));
     const client = new Client({name: 'house-test', version: '1'});
     let changed = 0;
     client.setNotificationHandler(ToolListChangedNotificationSchema, () => { changed++; });

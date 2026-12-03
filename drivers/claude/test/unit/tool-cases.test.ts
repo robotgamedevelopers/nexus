@@ -70,7 +70,7 @@ void test('nexus_source answers every shared source case word for word, as the r
     const binding: HouseBinding = {server: () => server, watch: () => undefined,
         call: () => Promise.reject(new Error('no house line in these cases'))};
     const mcp = secretMcpServer(() => Promise.resolve('unused'), undefined, undefined, undefined, undefined, undefined,
-        undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, binding);
+        undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, binding);
     const client = new Client({name: 'source-cases', version: '1'});
     const [x, y] = InMemoryTransport.createLinkedPair();
     try {

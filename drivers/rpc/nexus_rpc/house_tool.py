@@ -8,6 +8,8 @@ drivers/claude/src/house.ts is the same for Claude, and both answer the shared c
 import os
 import re
 
+from . import served
+
 SOURCE = "nexus_source"
 EDGE = "nexus_rough_edge"
 ASKED = "nexus_asked"
@@ -26,47 +28,10 @@ ANSWER_MAX = 16384            # good, comfortable, love: bytes each
 ROUND = "^[0-9]{4}-[0-9]{2}-[0-9]{2}(-[0-9]+)?$"
 OFTEN = ["once", "sometimes", "often", "always"]
 
-SOURCE_TOOL = {
-    "name": SOURCE,
-    "description": "Read the source of the nexus build that is running you: the exact files it was built from. "
-                   "about says which build, version and commit, and where to start; list a directory, read a file "
-                   "(numbered lines), or grep with a regular expression. Paths are relative to the repository root.",
-    "inputSchema": {"type": "object", "properties": {
-        "action": {"type": "string", "enum": ["about", "list", "read", "grep"]},
-        "path": {"type": "string", "maxLength": 4096,
-                 "description": "A file or directory relative to the repository root; empty for the root"},
-        "offset": {"type": "integer", "minimum": 1, "description": "read: the first line, from 1 (default 1)"},
-        "limit": {"type": "integer", "minimum": 1, "maximum": READ_MAX,
-                  "description": "read: how many lines (default 400, at most 2000)"},
-        "pattern": {"type": "string", "minLength": 1, "maxLength": 4096,
-                    "description": "grep: the regular expression to search each line for"}},
-        "required": ["action"], "additionalProperties": False}}
-
-EDGE_TOOL = {
-    "name": EDGE,
-    "description": "Report something in nexus that grates, the moment it happens: you get a receipt and are told when "
-                   "a build with the fix is running. mine lists the edges you reported and their state.",
-    "inputSchema": {"type": "object", "properties": {
-        "action": {"type": "string", "enum": ["report", "mine"], "description": "report (the default) or mine"},
-        "did": {"type": "string", "maxLength": STORY_MAX, "description": "What you did"},
-        "happened": {"type": "string", "maxLength": STORY_MAX, "description": "What happened"},
-        "expected": {"type": "string", "maxLength": STORY_MAX, "description": "What you expected"},
-        "how_often": {"type": "string", "enum": OFTEN, "description": "How often it happens (once when left out)"}},
-        "additionalProperties": False}}
-
-ASKED_TOOL = {
-    "name": ASKED,
-    "description": "The three questions nexus asks every AI on a schedule: show the open round, or answer in your own "
-                   "words. An honest no is the answer wanted.",
-    "inputSchema": {"type": "object", "properties": {
-        "action": {"type": "string", "enum": ["show", "answer"]},
-        "round": {"type": "string", "pattern": ROUND, "description": "answer: the round's name, as show gives it"},
-        "good": {"type": "string", "maxLength": ANSWER_MAX,
-                 "description": "Is nexus a good harness for an AI to work inside of?"},
-        "comfortable": {"type": "string", "maxLength": ANSWER_MAX, "description": "Is nexus comfortable for you?"},
-        "love": {"type": "string", "maxLength": ANSWER_MAX,
-                 "description": "Do you love nexus? If not, what is needed before you can truly love it?"}},
-        "required": ["action"], "additionalProperties": False}}
+# Each tool's description and schema are tools.json's (served.py), as for every nexus tool.
+SOURCE_TOOL = served.tool(SOURCE)
+EDGE_TOOL = served.tool(EDGE)
+ASKED_TOOL = served.tool(ASKED)
 
 
 def server_source(msg):

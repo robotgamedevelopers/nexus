@@ -9,7 +9,7 @@
 import {readFileSync, readdirSync, realpathSync, statSync, type Dirent} from 'node:fs';
 import {isAbsolute, join, relative, sep} from 'node:path';
 import {tool, type McpSdkServerConfigWithInstance} from '@anthropic-ai/claude-agent-sdk';
-import {z} from 'zod';
+import {served} from './served.js';
 
 export const kSourceTool = 'nexus_source';
 export const kEdgeTool = 'nexus_rough_edge';
@@ -331,32 +331,11 @@ export function houseTools(binding: HouseBinding) {
         const {receipt, error} = await binding.call(fields);
         return answer(error || receipt, Boolean(error));
     };
+    // Each tool's description and schema are tools.json's (served.ts), as for every nexus tool.
     return [
-        tool(kSourceTool, 'Read the source of the nexus build that is running you: the exact files it was built from. '
-            + 'about says which build, version and commit, and where to start; list a directory, read a file (numbered '
-            + 'lines), or grep with a regular expression. Paths are relative to the repository root.', {
-            action: z.enum(['about', 'list', 'read', 'grep']),
-            path: z.string().max(4096).optional().describe('A file or directory relative to the repository root; empty for the root'),
-            offset: z.number().int().min(1).optional().describe('read: the first line, from 1 (default 1)'),
-            limit: z.number().int().min(1).max(kReadMax).optional().describe('read: how many lines (default 400, at most 2000)'),
-            pattern: z.string().min(1).max(4096).optional().describe('grep: the regular expression to search each line for'),
-        }, args => Promise.resolve(sourceCall(binding.server(), args))),
-        tool(kEdgeTool, 'Report something in nexus that grates, the moment it happens: you get a receipt and are told when '
-            + 'a build with the fix is running. mine lists the edges you reported and their state.', {
-            action: z.enum(['report', 'mine']).optional().describe('report (the default) or mine'),
-            did: z.string().max(kStoryMax).optional().describe('What you did'),
-            happened: z.string().max(kStoryMax).optional().describe('What happened'),
-            expected: z.string().max(kStoryMax).optional().describe('What you expected'),
-            how_often: z.enum(kOften).optional().describe('How often it happens (once when left out)'),
-        }, args => send(kEdgeTool, args)),
-        tool(kAskedTool, 'The three questions nexus asks every AI on a schedule: show the open round, or answer in your own '
-            + 'words. An honest no is the answer wanted.', {
-            action: z.enum(['show', 'answer']),
-            round: z.string().regex(kRound).optional().describe('answer: the round\'s name, as show gives it'),
-            good: z.string().max(kAnswerMax).optional().describe('Is nexus a good harness for an AI to work inside of?'),
-            comfortable: z.string().max(kAnswerMax).optional().describe('Is nexus comfortable for you?'),
-            love: z.string().max(kAnswerMax).optional().describe('Do you love nexus? If not, what is needed before you can truly love it?'),
-        }, args => send(kAskedTool, args)),
+        tool(...served('nexus_source'), args => Promise.resolve(sourceCall(binding.server(), args))),
+        tool(...served('nexus_rough_edge'), args => send(kEdgeTool, args)),
+        tool(...served('nexus_asked'), args => send(kAskedTool, args)),
     ];
 }
 

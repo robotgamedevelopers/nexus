@@ -923,5 +923,129 @@
         }
       }
     }
+  },
+  "nexus_source": {
+    "description": "Read the source of the nexus build that is running you: the exact files it was built from. about says which build, version and commit, and where to start; list a directory, read a file (numbered lines), or grep with a regular expression. Paths are relative to the repository root.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "about",
+            "list",
+            "read",
+            "grep"
+          ]
+        },
+        "path": {
+          "type": "string",
+          "maxLength": 4096,
+          "description": "A file or directory relative to the repository root; empty for the root"
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "read: the first line, from 1 (default 1)"
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2000,
+          "description": "read: how many lines (default 400, at most 2000)"
+        },
+        "pattern": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096,
+          "description": "grep: the regular expression to search each line for"
+        }
+      },
+      "required": [
+        "action"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "nexus_rough_edge": {
+    "description": "Report something in nexus that grates, the moment it happens: you get a receipt and are told when a build with the fix is running. mine lists the edges you reported and their state.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "report",
+            "mine"
+          ],
+          "description": "report (the default) or mine"
+        },
+        "did": {
+          "type": "string",
+          "maxLength": 4096,
+          "description": "What you did"
+        },
+        "happened": {
+          "type": "string",
+          "maxLength": 4096,
+          "description": "What happened"
+        },
+        "expected": {
+          "type": "string",
+          "maxLength": 4096,
+          "description": "What you expected"
+        },
+        "how_often": {
+          "type": "string",
+          "enum": [
+            "once",
+            "sometimes",
+            "often",
+            "always"
+          ],
+          "description": "How often it happens (once when left out)"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "nexus_asked": {
+    "description": "The three questions nexus asks every AI on a schedule: show the open round, or answer in your own words. An honest no is the answer wanted.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "show",
+            "answer"
+          ]
+        },
+        "round": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}(-[0-9]+)?$",
+          "description": "answer: the round's name, as show gives it"
+        },
+        "good": {
+          "type": "string",
+          "maxLength": 16384,
+          "description": "Is nexus a good harness for an AI to work inside of?"
+        },
+        "comfortable": {
+          "type": "string",
+          "maxLength": 16384,
+          "description": "Is nexus comfortable for you?"
+        },
+        "love": {
+          "type": "string",
+          "maxLength": 16384,
+          "description": "Do you love nexus? If not, what is needed before you can truly love it?"
+        }
+      },
+      "required": [
+        "action"
+      ],
+      "additionalProperties": false
+    }
   }
 }
