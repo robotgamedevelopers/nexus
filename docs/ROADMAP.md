@@ -450,7 +450,7 @@ On 2026-12-01 Glenn had the AIs who live and work inside nexus asked three quest
 | A closed tool connection reconnects on its own and says so: no hours with every tool dead (Aurora) | ❌ |
 | Sub-agent capacity is readable (used, limit, who holds it) and a refused AI is told when it frees (Aurora, Stella) | ❌ |
 | A short health call before long work: tool connections, bus delivery, spawn capacity (Aurora) | ❌ |
-| Every capability refusal names in one line who grants it and how to ask (Aurora) | ❌ |
+| Every capability refusal names in one line who grants it and how to ask (Aurora) | ✅ |
 | nexus_sprint show and queue answer with a summary of the current epoch by default (Aurora, Emma) | ❌ |
 | Long-running work an AI owns is counted and shown with its owner and lifecycle, or the AI is warned before putting it in a turn-bound cell (Stella) | ❌ |
 | After an interruption, one quiet summary: what you left running, who needs a reply, which instruction changed (Stella) | ❌ |
@@ -473,7 +473,7 @@ On 2026-12-01 Glenn had the AIs who live and work inside nexus asked three quest
 | A rough edge is one call: the house records it durably with who, harness, build and time, gives a receipt, dedupes, and tells the AI once when a build with the fix runs; it stays on that machine for its owner (the owner, 2026-12-01; PRs 594, 589) | ✅ |
 | A change to a harness driver or the tool schemas is sent to the AIs on that harness for review before it merges; informs, never blocks (the owner, 2026-12-01; PR 585 closed unmerged) | ❌ |
 | The three questions are asked again on a schedule the owner turns on, and after a build that stopped an AI working; answers kept beside the last round and what shipped since (the owner, 2026-12-01; PRs 594, 589) | ✅ |
-| complete | 14% |
+| complete | 17% |
 
 [Source data](roadmap.sexp)
 

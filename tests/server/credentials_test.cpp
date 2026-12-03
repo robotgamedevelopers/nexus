@@ -4,7 +4,9 @@
 // `credentials_test file` is the functional part: readCredentialsFile on real files in the working directory.
 #include "policy/host.h"
 #include "server/credentials.h"
+#include "refusal_cases.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <fcntl.h>
@@ -93,8 +95,8 @@ void emptyConfigurationRefusesEverything() {
         check(a.outcome == "refused-credential", which + " refuses, never the person's own ssh keys", said(a));
         // The admin may reach everything (the refusal is for want of a credential, not of a grant); another AI not.
         a = call(text, "github", "stella", false, "robotgamedevelopers/nexus", false, present);
-        check(a.outcome == "refused-grant" && has(a.why, "grant it in default.repos"), which + ": no grant refuses",
-            said(a));
+        check(a.outcome == "refused-grant" && has(a.why, "to default.repos in nexus-config/credentials.json") &&
+                  has(a.why, "nexus_bus_send"), which + ": no grant refuses, naming who grants it and how to ask", said(a));
     }
 }
 
@@ -151,7 +153,7 @@ void grantsAreOwnElseDefaultsAndAdminIsAll() {
              {"rowan", true, "mas-bandwidth/anything", true, true}}) {
         const auto a = call(kSample, "github", k.ai, k.admin, k.repo, k.write);
         const std::string what = std::string(k.ai) + " " + k.repo + (k.write ? " write" : " read");
-        check(k.allows ? a.ran() : a.outcome == "refused-grant" && has(a.why, "grant it in"), what, said(a));
+        check(k.allows ? a.ran() : a.outcome == "refused-grant" && has(a.why, "grants it by adding"), what, said(a));
     }
     auto a = call(kSample, "github", "emma", false, "robotgamedevelopers/nexus");
     check(has(a.why, "ais.emma.repos"), "the refusal names the AI's own grant", said(a));
@@ -309,6 +311,23 @@ void fileRead() {
 
 } // namespace
 
+// credentials.star's cases of the shared refusals (tests/policy/refusal_cases.json, site credentials), on the corpus's
+// own credentials text: a repository or a host no grant gives is refused in one line naming who grants it and how to ask.
+void refusalCases() {
+    const nexus::test::RefusalCorpus corpus = nexus::test::readRefusalCases(NEXUS_REFUSAL_CASES);
+    check(corpus.error.empty(), "the refusal cases read", corpus.error);
+    int answered = 0;
+    for (const auto& c : corpus.cases) {
+        check(std::find(corpus.sites.begin(), corpus.sites.end(), c.at("site")) != corpus.sites.end(),
+            c.at("name") + ": a site the answerers know");
+        if (c.at("site") != "credentials") continue;
+        ++answered;
+        const auto a = call(corpus.credentials, c.at("op"), c.at("ai"), false, c.at("target"), c.at("write") == "true");
+        check(a.outcome == "refused-grant" && a.why == c.at("line"), c.at("name"), said(a));
+    }
+    check(answered > 0, "a credentials case");
+}
+
 int main(int argc, char** argv) {
     if (argc > 1 && std::strcmp(argv[1], "file") == 0) {
         fileRead();
@@ -325,6 +344,7 @@ int main(int argc, char** argv) {
         show();
         largeFile();
         secretNames();
+        refusalCases();
     }
     if (failures) {
         std::fprintf(stderr, "%d failed\n", failures);

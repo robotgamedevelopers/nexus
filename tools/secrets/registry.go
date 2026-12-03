@@ -71,6 +71,7 @@ func registry(h storeExecHost, c registryConfig, ai string, args []string, proje
 type registryPermit struct {
 	admin   bool
 	granted func(capability string) bool
+	refuse  func(capability string) error // the refusal for one it lacks, naming who grants it (capabilities.Refusal)
 }
 
 // The global flags only the server sets: the registry's address (NOVA_PG_DSN), the actor a write is recorded under
@@ -84,7 +85,8 @@ var serverFlag = regexp.MustCompile(`^--?(pg|actor|output)(=|$)`)
 func registryGrant(args []string) (string, error) {
 	refused := errors.New("nova-config: without the admin mark an AI runs help, schema, inventory [--list | --host <name> | --group <name> | --hosts <a,b>], " +
 		"history [<kind> [<name>]] [--since <t>] [--max <n>] [--json], <kind> list [--json], <kind> show <name> [--json], " +
-		"and with its capability <kind> add|set|remove <name> [--<field> <value>]... [--reason <line>] [--dry-run]")
+		"and with its capability registry.<kind>.<op> <kind> add|set|remove <name> [--<field> <value>]... [--reason <line>] [--dry-run]; " +
+		capabilities.WayOut("adding the line \"<your AI name> registry.<kind>.<op>\" to the server's tool-grants", "the capability"))
 	plain := func(v string) bool { return v != "" && !strings.HasPrefix(v, "-") }
 	for _, a := range args {
 		if serverFlag.MatchString(a) {
@@ -169,7 +171,7 @@ func (who registryPermit) allows(args []string) error {
 		return err
 	}
 	if grant != "" && (who.granted == nil || !who.granted(grant)) {
-		return errors.New("nova-config: " + strings.Join(args[:2], " ") + " requires the admin mark or an explicit " + grant + " capability")
+		return errors.New("nova-config: " + strings.Join(args[:2], " ") + " " + who.refuse(grant).Error())
 	}
 	return nil
 }

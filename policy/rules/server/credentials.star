@@ -289,6 +289,12 @@ def _refused(kind, why):
 def _no_grant(why):
     return _refused("refused-grant", why)
 
+def _way_out(how, what):
+    """The end of every capability refusal: who grants it, how, and how to ask. The words are defined once, in
+    tests/policy/refusal_cases.json, and said the same by tools/capabilities (WayOut) and src/accounts/way_out.h."""
+    return ("the person, or the AI marked admin in ais.json, grants it by " + how + "; ask for it with nexus_bus_send " +
+            "to the admin AI, or ask the person in your tab, naming " + what + " and what you need it for")
+
 def _no_credential(why):
     return _refused("refused-credential", why)
 
@@ -361,8 +367,10 @@ def repo_grant(c, ai, admin, repo, write):
     if have == "write" or (have == "read" and not write):
         return None
     _, where = _repos(c, ai)
-    return _no_grant(ai + " may not " + ("write" if write else "read") + " " + repo + ": grant it in " + where +
-                     " in nexus-config/" + FILE)
+    want = "write" if write else "read"
+    return _no_grant(ai + " may not " + want + " " + repo + "; " +
+                     _way_out("adding \"" + repo + "\": \"" + want + "\" to " + where + " in nexus-config/" + FILE,
+                              want + " access to " + repo))
 
 def host_grant(c, ai, admin, host):
     """None when ai may reach host, else the refusal naming the grant to add. The admin AI may reach every host."""
@@ -371,7 +379,8 @@ def host_grant(c, ai, admin, host):
     grants, where = _hosts(c, ai)
     if admin or _host_matches(grants or [], host):
         return None
-    return _no_grant(ai + " may not reach " + host + ": grant it in " + where + " in nexus-config/" + FILE)
+    return _no_grant(ai + " may not reach " + host + "; " +
+                     _way_out("adding \"" + host + "\" to " + where + " in nexus-config/" + FILE, "ssh to " + host))
 
 def for_github(c, ai, admin, repo, write):
     """The decision for a GitHub call of ai's on repo: the grant first, so an AI without it learns nothing of the

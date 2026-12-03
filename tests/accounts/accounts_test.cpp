@@ -6,6 +6,7 @@
 //   accounts_test            runs every group
 //   accounts_test <group>    runs one
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <set>
@@ -14,7 +15,9 @@
 
 #include "accounts/product_names.h"
 #include "accounts/registry.h"
+#include "accounts/way_out.h"
 #include "model.h"
+#include "refusal_cases.h"
 #include "sync/hub.h"
 
 namespace {
@@ -1277,8 +1280,24 @@ struct Group {
     void (*run)();
 };
 
+// The way out's words, as the shared refusal cases define them (tests/policy/refusal_cases.json, site way-out): the
+// end of every capability refusal the server says (accounts::wayOut, as the hub's secret-ask refusal uses it).
+void wayOutCases() {
+    const test::RefusalCorpus corpus = test::readRefusalCases(NEXUS_REFUSAL_CASES);
+    CHECK(corpus.error.empty());
+    int answered = 0;
+    for (const auto& c : corpus.cases) {
+        CHECK(std::find(corpus.sites.begin(), corpus.sites.end(), c.at("site")) != corpus.sites.end());
+        if (c.at("site") != "way-out") continue;
+        ++answered;
+        CHECK(accounts::wayOut(c.at("how"), c.at("what")) == c.at("line"));
+    }
+    CHECK(answered > 0);
+}
+
 const Group kGroups[] = {
     {"layout", layout},
+    {"way_out", wayOutCases},
     {"refusals", refusals},
     {"versions", versions},
     {"consistency", consistency},

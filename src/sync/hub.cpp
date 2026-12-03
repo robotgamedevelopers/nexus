@@ -1,5 +1,6 @@
 #include "sync/hub.h"
 #include "accounts/product_names.h"
+#include "accounts/way_out.h"
 #include "sync/bus_envelope.h"
 #include "sync/notes.h"
 #include "sync/bus_peer.h"
@@ -3421,7 +3422,10 @@ bool Hub::askSecret(const SecretAsker& asker, const std::string& account, const 
                                 store_.find(asker.session)->info.account == account;
     if (asker.session != 0 && !primaryAccount && !accounts_->linked(asker.name, account)) {
         return refuse("the account " + account + " is not linked to the AI of session " +
-                      std::to_string(asker.session) + " in ais.json, so its AI may not ask for its secrets");
+                      std::to_string(asker.session) + " in ais.json, so its AI may not ask for its secrets; " +
+                      accounts::wayOut("adding \"" + account + "\" to the \"accounts\" of " + asker.name +
+                                           " in ais.json and running nexus-server config reload",
+                                       "the account " + account));
     }
     if (a->requiresVerifiedEmail() && what == loginFile(a->provider)) {
         return refuse("Sign in to " + a->email + " in the browser so nexus can verify the email.");
