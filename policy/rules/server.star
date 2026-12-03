@@ -3,6 +3,7 @@ load("server/wall.star", "process_wall")
 load("server/fleet.star", "fleet", "ssh_target")
 load("server/github.star", "github_call", "github_git", "github_release")
 load("server/credentials.star", "credentials")
+load("server/housekeeping.star", "housekeeping")
 
 # The server supplies linked accounts in configuration order and current eligibility.
 def decide(event, context, config):
@@ -28,6 +29,9 @@ def decide(event, context, config):
         # Which GitHub login and ssh key an AI's call runs on, and whether it may run (server/credentials.star,
         # nexus-config/credentials.json, docs/policy.md "Credentials"); or, with op "show", what each AI is given.
         return credentials(context)
+    if event == "housekeeping":
+        # What nexus cleans by itself, where and when (server/housekeeping.star, docs/housekeeping.md).
+        return housekeeping(context, config)
     if event == "long_turn_seconds":
         # A turn that runs this long wants the person when it ends (an attention mark and a notification); 0: never.
         return config.get("attention", {}).get("long_turn_seconds", 120)

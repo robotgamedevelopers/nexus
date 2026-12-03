@@ -1855,3 +1855,17 @@ foreach(fault_seed mid_turn:1 fires_twice:2 lost:1 double_take:1)
     tlc_test(tlc_notes_trace_faulty_${fault}_rejected NotesTrace NotesTrace.cfg deadlock
              SIMPLEWALK notes_walk DATA NotesTraceData SEED ${seed} STEPS 300 FAULTY ${fault})
 endforeach()
+
+# nexus keeps house (src/server/housekeeping.h, docs/housekeeping.md): each rule, every "never" planted and shown to
+# survive, the judgement made again at the removal, dry runs, the timer and the pressure trigger, and the real Fs on
+# files in the test's own directory. Unit: time is an argument, no sockets, no network. Its walk and TLC checks are in
+# tests/model (models/Housekeeping.tla).
+add_executable(housekeeping_test housekeeping_test.cpp)
+target_link_libraries(housekeeping_test PRIVATE nexus_housekeeping nexus_policy)
+target_compile_options(housekeeping_test PRIVATE ${warnings})
+file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/housekeeping-test")
+foreach(group rules never recheck dry schedule args floor posix policy)
+    add_test(NAME server_unit_housekeeping_${group} COMMAND housekeeping_test ${group}
+        WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/housekeeping-test")
+    set_tests_properties(server_unit_housekeeping_${group} PROPERTIES LABELS unit TIMEOUT 30)
+endforeach()

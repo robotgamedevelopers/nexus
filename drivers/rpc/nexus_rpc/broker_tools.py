@@ -6,6 +6,7 @@ token or a key: gh runs only the commands, subcommands and API endpoints on its 
 requests, issues, reviews, runs and releases; never a credential, a key, a hook, a secret or a setting), and reads no
 local file but a release's files from the AI's home, copied first. Each call is one plain line in the server log
 (git_grant.log)."""
+from . import served
 import asyncio
 import ipaddress
 import json
@@ -31,9 +32,7 @@ from .git_grant import log
 
 GITHUB = "nexus_github"
 SSH = "nexus_ssh"
-# The two tools' names, descriptions and input schemas, in one file that both drivers read: this one, and the Claude
-# driver (drivers/claude/src/broker.ts, which runs `mcp-call` below), so neither lists a copy that could drift.
-TOOLS = json.loads(Path(__file__).with_name("broker_tools.json").read_text(encoding="utf-8"))
+TOOLS = [served.tool(GITHUB), served.tool(SSH)]
 NAMES = {tool["name"] for tool in TOOLS}
 SCHEMAS = {tool["name"]: tool["inputSchema"] for tool in TOOLS}
 

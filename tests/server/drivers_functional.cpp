@@ -1342,7 +1342,7 @@ std::string noAutoSwitchBundle(const std::string& dir) {
     std::string sources;
     for (const std::string name : {"server.star", "server/conversation.star", "server/sessions.star",
                                    "server/wall.star", "server/fleet.star", "server/github.star",
-                                   "server/credentials.star"})
+                                   "server/credentials.star", "server/housekeeping.star"})
         sources += std::string(sources.empty() ? "" : ",") + json(name) + ":" + json(readFile(rules + name));
     std::string config = readFile(rules + "config.json");
     const auto brace = config.find('{');

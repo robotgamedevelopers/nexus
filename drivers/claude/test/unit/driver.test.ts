@@ -1597,17 +1597,20 @@ void test('a malformed, duplicate or late server line, or a malformed secret lin
     assert.equal(late.host.exitCode, 3);
 });
 
-void test('a bus subject is one line, with no control characters, in both send tools', () => {
-    const send: NativeSend = () => Promise.resolve({receipt: '', error: ''});
-    const schemas = [nativeBusTool(send).inputSchema, busSendTool('ada@127.0.0.1:6379').inputSchema] as unknown as
-        Record<string, {safeParse(v: unknown): {success: boolean}}>[];
-    for (const schema of schemas) {
-        for (const subject of ['Review', 'Re: the build — ok', 'x'.repeat(4096)])
+void test('a bus subject is one line, with no control characters, in both send tools', async () => {
+    const sent: unknown[] = [];
+    const send: NativeSend = args => { sent.push(args); return Promise.resolve({receipt: '', error: ''}); };
+    for (const t of [nativeBusTool(send), busSendTool('ada@127.0.0.1:6379')]) {
+        const schema = t.inputSchema as unknown as Record<string, {safeParse(v: unknown): {success: boolean}}>;
+        for (const subject of ['Review', 'Re: the build \u2014 ok', 'x'.repeat(4096)])
             assert.ok(schema['subject']?.safeParse(subject).success, subject);
-        for (const subject of ['two\nlines', 'a\rb', 'tab\there', 'bell\u0007', 'del\u007f', 'c1\u0085', 'ls ',
-            'ps ', '', 'x'.repeat(4097)])
+        for (const subject of ['two\nlines', 'a\rb', 'tab\there', 'bell\u0007', 'del\u007f', 'c1\u0085', '', 'x'.repeat(4097)])
             assert.ok(!schema['subject']?.safeParse(subject).success, JSON.stringify(subject));
+        // The line and paragraph separators: refused by the tool itself, before anything is sent (src/bus-sender.ts).
+        for (const subject of ['ls\u2028', 'ps\u2029'])
+            assert.ok((await t.handler({to: 'ada', subject, body: 'b'}, {})).isError, JSON.stringify(subject));
     }
+    assert.deepEqual(sent, []);
 });
 
 void test('a reply to a nova-bus id goes back over the nova-bus, or natively with the id in the text', async () => {
@@ -1629,17 +1632,17 @@ void test('a reply to a nova-bus id goes back over the nova-bus, or natively wit
         assert.ok(!schema['to']?.safeParse(to).success, to);
     assert.match(nativeBusTool(send).description, /an AI outside nexus in your message bus roster/u);
 
-    const over = await nativeBusTool(send, legacy, () => true).handler(reply as never, {});
+    const over = await nativeBusTool(send, legacy, () => true).handler(reply, {});
     assert.deepEqual(legacyCalls, [reply]);
     assert.deepEqual(sent, []);
     assert.deepEqual(over.content, [{type: 'text', text: 'rowan 1796003958800-0'}]);
 
-    await nativeBusTool(send).handler(reply as never, {});
+    await nativeBusTool(send).handler(reply, {});
     assert.deepEqual(sent, [{to: 'rowan', subject: 'Re: check', body: 'In reply to message bus id 1796003958742-0\n\nAll pass.'}]);
 
     sent.length = 0;
     const native = {...kPeer, reply_to: 'nx-2-' + 'b'.repeat(32)};
-    await nativeBusTool(send, legacy, () => true).handler(native as never, {});
+    await nativeBusTool(send, legacy, () => true).handler(native, {});
     assert.deepEqual(sent, [native]);
     assert.equal(legacyCalls.length, 1);
 });
@@ -1657,12 +1660,12 @@ void test('nexus_bus_status delivery asks where a sent message is, by the id its
     for (const id of ['1796003958742-0', 'nx-3-' + 'a'.repeat(32) + ' who', 'nx-0-' + 'a'.repeat(32)])
         assert.equal(idSchema.safeParse(id).success, false, id);
     const sent = 'nx-3-' + 'a'.repeat(32);
-    const answer = await status.handler({action: 'delivery', id: sent} as never, {});
+    const answer = await status.handler({action: 'delivery', id: sent}, {});
     assert.deepEqual(asked, ['delivery ' + sent]);
     assert.deepEqual(answer.content, [{type: 'text', text: 'DELIVERED at 2025-12-01T12:03:11Z: bo was given it in a turn.'}]);
     assert.ok(!answer.isError);
-    assert.ok((await status.handler({action: 'delivery', id: undefined} as never, {})).isError);
-    assert.ok((await status.handler({action: 'who', id: sent} as never, {})).isError);
+    assert.ok((await status.handler({action: 'delivery', id: undefined}, {})).isError);
+    assert.ok((await status.handler({action: 'who', id: sent}, {})).isError);
     assert.deepEqual(asked, ['delivery ' + sent]);
 });
 

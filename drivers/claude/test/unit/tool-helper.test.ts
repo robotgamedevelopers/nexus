@@ -4,8 +4,10 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { helperWait, logLine } from '../../src/tool-helper.js';
-import { kVaultDescription } from '../../src/vault.js';
-import { kRegistryDescription } from '../../src/registry.js';
+import { served } from '../../src/served.js';
+
+const kVaultDescription = served('nexus_secrets')[1];
+const kRegistryDescription = served('nexus_registry')[1];
 
 void test('a helper call logs its helper, action and exit, never an argument', () => {
     assert.equal(logLine('/srv/nexus-secrets', { action: 'exec', name: 'hunter2-job' }, 0), 'nexus-mcp: nexus-secrets exec exit 0');
@@ -14,14 +16,14 @@ void test('a helper call logs its helper, action and exit, never an argument', (
     assert.equal(logLine('/srv/h', undefined, 1), 'nexus-mcp: h - exit 1');
 });
 
-void test('a command run through a helper gets its own wait, and secrets exec says what it redacts and who may run it', () => {
-    assert.equal(helperWait('/srv/nexus-secrets', 'exec'), 615);
-    assert.equal(helperWait('/srv/nexus-secrets', 'registry'), 615);
-    assert.equal(helperWait('/srv/nexus-reserve', 'run'), 10815);
-    assert.equal(helperWait('/srv/nexus-secrets', 'names'), 15);
-    assert.equal(helperWait('/srv/nexus-sprint', 'take'), 615);
-    assert.equal(helperWait('/srv/nexus-sprint', 'stream add'), 615);
-    assert.equal(helperWait('/srv/nexus-cairn', 'exec'), 15);
+void test('a command run through a helper gets its own wait, from tools.json, and secrets exec says what it redacts and who may run it', () => {
+    assert.equal(helperWait('nexus_secrets', 'exec'), 615);
+    assert.equal(helperWait('nexus_registry', 'registry'), 615);
+    assert.equal(helperWait('nexus_reserve', 'run'), 10815);
+    assert.equal(helperWait('nexus_secrets', 'names'), 15);
+    assert.equal(helperWait('nexus_sprint', 'take'), 615);
+    assert.equal(helperWait('nexus_sprint', 'stream add'), 615);
+    assert.equal(helperWait('nexus_cairn', 'exec'), 15);
     assert.match(kVaultDescription, /replaced by its name/u);
     assert.match(kVaultDescription, /secrets\.exec capability: the admin AI has it/u);
 });
