@@ -18,6 +18,9 @@
 
 #include <cstdint>
 #include <functional>
+#include <string>
+#include <string_view>
+#include <vector>
 
 namespace nexus {
 
@@ -86,6 +89,36 @@ public:
 private:
     bool had_ = false;
     HeldKeys held_{};
+};
+
+// A launcher opening over the overlay hides it (Glenn, 2026-12-03: "whenever I launch quicksilver via control-space, can
+// you please hide the nexus window." / "this will remove teh last focus weirdness"). The apps are client policy,
+// `hide_when_apps_open` (bundle ids; stock Quicksilver's, com.blacktree.Quicksilver), never code. Quicksilver's
+// Control-Space interface is a non-activating borderless panel (its QSBorderlessWindow): it takes the keyboard without
+// activating Quicksilver, so macOS posts no NSWorkspaceDidActivateApplicationNotification and Quicksilver posts nothing
+// outside its own process. What nexus does see, with no permission asked, is its overlay losing the keyboard, and the
+// window list's owners (CGWindowListCopyWindowInfo gives each window's owner and layer without Screen Recording; only
+// window titles need it). So at the loss, a window of a listed app that was not on screen when the overlay took the
+// keyboard is the launcher opening: main.cpp carries it out as the app switcher's hide (OverlayRules::switchedAway, the
+// model's Switch: hidden as the hotkey hides, the keyboard left with the launcher), so the next hotkey shows the
+// overlay exactly as it was. platform.h watchLaunchers reads the windows; this decides, with no OS.
+struct ScreenWindow {
+    std::uint32_t id = 0;       // the window server's number
+    std::string bundle;         // the owner's bundle id; empty for an owner with none
+    int layer = 0;              // the window's level (kCGWindowLayer)
+};
+bool launcherListed(const std::vector<std::string>& listed, std::string_view bundle);
+class LauncherWatch {
+public:
+    // The overlay took the keyboard: the listed apps' windows on screen now are not a launcher opening (a shelf, a
+    // window already up).
+    void keyed(const std::vector<ScreenWindow>& onScreen, const std::vector<std::string>& listed);
+    // The overlay lost the keyboard: true when a listed app has a window on screen that was not there at keyed(), other
+    // than in the menu bar (its status item). The window found is noted, so one opening is told once.
+    bool keyLost(const std::vector<ScreenWindow>& onScreen, const std::vector<std::string>& listed);
+
+private:
+    std::vector<std::uint32_t> seen_;
 };
 
 // Whether the overlay's window closing means it failed. Prax closes a window whose swap chain cannot be made before

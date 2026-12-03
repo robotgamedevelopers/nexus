@@ -883,6 +883,7 @@ def handle(event, state, config):
             "prompt_style": _prompt_style(config),
             "tab_style": config.get("tab_style", {}),
             "notification_quiet_ais": config.get("notification_quiet_ais", []),
+            "hide_when_apps_open": config.get("hide_when_apps_open", ["com.blacktree.Quicksilver"]),
             "account_menu": config.get("account_menu", {}),
             "overlay_opacity": config.get("overlay_opacity", 0.60),
             "tab_groups": groups,

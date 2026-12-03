@@ -73,6 +73,7 @@
   },
   "take_queue": {"join": "\n\n"},
   "notification_quiet_ais": [],
+  "hide_when_apps_open": ["com.blacktree.Quicksilver"],
   "driver_messages": {
     "conversation_not_resumed": "{AI}'s {harness} couldn't find the earlier conversation, so it carries on in a fresh one.",
     "model_unavailable": "{AI}'s {harness} doesn't offer that model, so it keeps the one it had. /model lists the choices.",

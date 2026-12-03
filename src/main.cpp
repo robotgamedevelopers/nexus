@@ -206,7 +206,8 @@ struct App {
 #if defined(_WIN32)
     bool otherProgramActive = false;    // another program came to the front while the overlay showed (platform.h)
 #endif
-    bool appSwitched = false;           // the person used the OS's app switcher (platform.h watchAppSwitcher)
+    bool appSwitched = false;           // the person used the OS's app switcher (platform.h watchAppSwitcher), or a
+                                        // listed launcher opened over the overlay (watchLaunchers)
 #if defined(__linux__)
     SwitchOnLoss switchOnLoss;          // Linux's switcher signal: the keyboard lost with Alt or Super held (overlay.h)
 #endif
@@ -715,6 +716,16 @@ bool open(void* context, PrStudioWindow* window) {
     PrSurface switchSurface{};
     if (a.overlay && prAppWindowSurface(prStudioWindowAppWindow(window), &switchSurface) == PrStatus_Ok)
         watchAppSwitcher(switchSurface, [&a] {
+            a.appSwitched = true;
+            requestFrame(a);
+        });
+#endif
+#if NEXUS_MACOS
+    // A launcher the client policy lists (hide_when_apps_open, stock Quicksilver) opening over the overlay hides it as the
+    // app switcher does: noted here, carried out by the next frame (beginFrame), the same hide as the hotkey's.
+    PrSurface launcherSurface{};
+    if (a.overlay && prAppWindowSurface(prStudioWindowAppWindow(window), &launcherSurface) == PrStatus_Ok)
+        watchLaunchers(launcherSurface, [&a] { return a.view.windowApp.surface.hideWhenAppsOpen; }, [&a] {
             a.appSwitched = true;
             requestFrame(a);
         });

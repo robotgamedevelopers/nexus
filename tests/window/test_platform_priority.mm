@@ -3,6 +3,8 @@
 #include <cstdio>
 #include <cmath>
 #include <cstdlib>
+#include <string>
+#include <vector>
 #include <mach/mach.h>
 #include <mach/task_policy.h>
 #import <AppKit/AppKit.h>
@@ -140,6 +142,65 @@ static int focusHandBack() {
     return 0;
 }
 
+// A launcher the client policy lists opening over the overlay (platform.h watchLaunchers), with the window list given by
+// the test: the overlay's loss of the keyboard to a new window of a listed bundle id hides it, once, and marks the loss
+// a yield so the focus protection takes nothing back; another id's window, or the listed app's status item, does not.
+// Nothing is shown or activated on the desktop the test runs on. Returns 0, or the failing check's code.
+static int launcherOpens() {
+    std::vector<nexus::ScreenWindow> onScreen;
+    nexus::setScreenWindowSource([&] { return onScreen; });
+    auto* window = [[PriorityTestWindow alloc] initWithContentRect:NSMakeRect(0, 0, 100, 100)
+        styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:YES];
+    window.releasedWhenClosed = NO;
+    const PrSurface surface{.kind = PrSurfaceKind_NsView, .handle = (__bridge void*)window.contentView};
+    nexus::trackForegroundPriority(surface, {}, false);
+    std::vector<std::string> listed{"com.blacktree.Quicksilver"};
+    int opened = 0;
+    nexus::watchLaunchers(surface, [&] { return listed; }, [&] { ++opened; });
+    auto center = NSNotificationCenter.defaultCenter;
+    auto key = [&] {
+        window.pretendForeground = YES;
+        [center postNotificationName:NSWindowDidBecomeKeyNotification object:window];
+    };
+    auto lose = [&] {
+        window.pretendForeground = NO;
+        window.pretendVisible = YES;
+        [center postNotificationName:NSWindowDidResignKeyNotification object:window];
+    };
+    // Shown with the keyboard; Safari and Quicksilver's status item on screen.
+    onScreen = {{11, "com.apple.Safari", 0}, {12, "com.blacktree.Quicksilver", 25}};
+    key();
+    // Another id's panel takes the keyboard: no launcher's hide.
+    onScreen.insert(onScreen.begin(), {14, "com.example.OtherLauncher", 8});
+    lose();
+    if (opened != 0) return 50;
+    // Back, then Quicksilver's Control-Space panel takes the keyboard: hidden, and no focus recovery follows.
+    onScreen = {{11, "com.apple.Safari", 0}, {12, "com.blacktree.Quicksilver", 25}};
+    key();
+    onScreen.insert(onScreen.begin(), {13, "com.blacktree.Quicksilver", 8});
+    lose();
+    if (opened != 1) return 51;
+    const int before = window.focusRequests;
+    nexus::protectOverlayFocus(surface, true, true);
+    if (window.focusRequests != before) return 52;
+    // A hidden overlay is never hidden again.
+    window.pretendVisible = NO;
+    onScreen.insert(onScreen.begin(), {15, "com.blacktree.Quicksilver", 8});
+    [center postNotificationName:NSWindowDidResignKeyNotification object:window];
+    if (opened != 1) return 53;
+    // Shown again by the hotkey: Quicksilver closed, and an empty list hides for nothing.
+    onScreen = {{11, "com.apple.Safari", 0}, {12, "com.blacktree.Quicksilver", 25}};
+    key();
+    listed.clear();
+    onScreen.insert(onScreen.begin(), {13, "com.blacktree.Quicksilver", 8});
+    lose();
+    if (opened != 1) return 54;
+    nexus::setScreenWindowSource({});
+    window.pretendVisible = NO;
+    [window close];
+    return 0;
+}
+
 static task_role_t role() {
     task_category_policy_data_t category{};
     mach_msg_type_number_t count = TASK_CATEGORY_POLICY_COUNT;
@@ -244,6 +305,7 @@ int main() {
         if (unobstructed.bottom != 0 || nexus::displayNotch({}).bottom != 0) return 7;
         [window close];
         if (const int failed = focusHandBack()) return failed;
+        if (const int failed = launcherOpens()) return failed;
         // The overlay's panel as Prax makes it (borderless, non-activating), never shown here: prepareOverlayPanel
         // turns off AppKit's order in and order out animation (the zoom and fade that drew the panel after a hide and
         // before a show's frame, 2026-11-30) and its restoration.
@@ -260,6 +322,7 @@ int main() {
         nexus::prepareOverlayPanel({});   // no surface: nothing
         [panel close];
     }
-    std::puts("foreground scheduling, notch coordinate conversion, the focus hand-back and the overlay panel's "
+    std::puts("foreground scheduling, notch coordinate conversion, the focus hand-back, a listed launcher's hide and "
+              "the overlay panel's "
               "animation passed");
 }
