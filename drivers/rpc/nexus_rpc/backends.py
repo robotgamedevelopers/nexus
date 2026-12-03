@@ -882,8 +882,32 @@ async def acp_select(rpc, turn, sid, configs, known, model=True):
     turn.configs, turn.session_model, turn.session_effort = configs, turn.model, turn.effort
 
 
+def grok_goal(method, params):
+    """A Grok goal_updated notification as a protocol goal line, or None.
+
+    Grok 1.0.92 (fixtures/grok-1.0.92-goal.json, grok-1.0.92-goal-pause.json): the overlay is set
+    only from `_x.ai/session_notification` `goal_updated` whose status is `active` or `user_paused`
+    (the objective), and cleared on `cleared` or `complete`. `budget_limited`, a status answer and
+    the typed `/goal` prompt do not set or clear it (docs/goals.md).
+    """
+    if method != "_x.ai/session_notification" or not isinstance(params, dict):
+        return None
+    update = params.get("update")
+    if not isinstance(update, dict) or update.get("sessionUpdate") != "goal_updated":
+        return None
+    status = update.get("status")
+    if status in ("active", "user_paused"):
+        objective = update.get("objective")
+        if isinstance(objective, str) and objective:
+            return {"state": "set", "text": objective}
+        return None
+    if status in ("cleared", "complete"):
+        return {"state": "cleared"}
+    return None
+
+
 def acp_update(turn):
-    """The handler of an ACP turn's notifications: its replies, its sub-agents and its quota."""
+    """The handler of an ACP turn's notifications: its replies, its sub-agents, its quota and, for Grok, its goal."""
     sid, agents = turn.sid, turn.agents
 
     def update(method, params):
@@ -892,6 +916,9 @@ def acp_update(turn):
         if (turn.harness == "grok" and method == "_x.ai/session/prompt_complete"
                 and params.get("sessionId") == sid and grok_quota_kind(params)):
             raise usage_limit()
+        report = grok_goal(method, params) if turn.harness == "grok" and params.get("sessionId") == sid else None
+        if report:
+            turn.goal(report["state"], report.get("text", ""))
         u = params.get("update", {})
         if (
             method == "session/update"

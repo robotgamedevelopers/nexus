@@ -866,10 +866,12 @@ std::vector<sync::SessionChange> Drivers::remind(sync::SessionId id, const std::
 
 // Read from each harness itself (docs/goals.md, "Per harness", with the build and the evidence): Claude Code 2.1.322
 // (claude-agent-sdk 0.3.322) runs /goal <condition> and /goal clear in a non-interactive session and says "Goal set: ...";
-// the Claude driver reports that back. Codex, Grok, Muse and Antigravity have goals of their own too, but their drivers
-// do not drive them yet: their goal is the text, as typed, every five minutes.
+// the Claude driver reports that back. Grok 1.0.92 takes /goal as an ACP prompt and reports goal_updated
+// (drivers/rpc/fixtures/grok-1.0.92-goal.json, grok-1.0.92-goal-pause.json); the rpc driver reports active and
+// user_paused as set, and cleared and complete as cleared. Codex, Muse and Antigravity have goals of their own too,
+// but their drivers do not drive them yet: their goal is the text, as typed, every five minutes.
 std::string Drivers::nativeGoal(const sync::SessionInfo& info) const {
-    return info.harness == "claude" ? "/goal" : std::string();
+    return info.harness == "claude" || info.harness == "grok" ? "/goal" : std::string();
 }
 
 bool Drivers::busHeld(sync::SessionId id) const {

@@ -549,6 +549,13 @@ class Turn:
         self.programs.clear()
         self.child_agents(0)
 
+    def goal(self, state, text=""):
+        """What the harness said of its own goal (docs/goals.md): set with the text it holds, or cleared."""
+        if state == "set" and isinstance(text, str) and text:
+            emit("goal", state="set", text=text)
+        elif state == "cleared":
+            emit("goal", state="cleared")
+
     def delta(self, value):
         if not isinstance(value, str):
             raise Failure("The harness returned non-text output.")
