@@ -31,7 +31,7 @@ if(NOT WIN32)
     target_compile_options(nexus_fake_driver PRIVATE ${warnings})
     set_target_properties(nexus_fake_driver PROPERTIES OUTPUT_NAME nexus-fake-driver)
 
-    # The Mock provider (docs/setup.md, "Testing without an AI account"): its script, its sign-in page and its names.
+    # The Mock provider (docs/mock.md, "The Mock provider"): its script, its sign-in page and its names.
     add_executable(mock_provider_test mock_provider_test.cpp)
     target_link_libraries(mock_provider_test PRIVATE nexus_mock_provider)
     target_compile_options(mock_provider_test PRIVATE ${warnings})

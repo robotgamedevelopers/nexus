@@ -548,6 +548,14 @@ public:
     //    puts its AI back settles it, then tells the responder, and what waits goes on.
     // Returns the lines that say what settling did (empty: nothing).
     std::vector<std::string> useAccounts(accounts::Registry registry, AccountsKeeper* keeper);
+    // Whether this server serves the Mock provider, the scripted AI for testing nexus itself: only when its config says
+    // `mock-provider on` (docs/mock.md, "The Mock provider"), which `nexus server setup --harness mock` writes. Off, as
+    // on every person's server (Glenn, 2026-12-03: "A new user you should NEVER see that"), useAccounts() and
+    // applyAccounts() take every account of the Mock provider and every AI on it alone out of the registry
+    // (accounts::withoutMock), committed with why, so a Mock tab saved by an older build goes at the next start; and an
+    // account of the Mock provider added from a window is refused. Set before useAccounts().
+    void serveMock(bool on) { mockServed_ = on; }
+    bool servesMock() const { return mockServed_; }
     // Where an AI added in a window works (AddAI): one instance on `machine` (this server's), in
     // `home`/NexusWorkspaces/<name>, on the internal disk, which the server makes (server/ai_health.h defaultHome), so
     // that an AI added with every default works as added (docs/accounts.md, "Adding an AI"). Unset (a test, or a
@@ -942,6 +950,7 @@ private:
     std::optional<SessionId> primary_;
     std::string primaryName_;
     std::optional<accounts::Registry> accounts_;
+    bool mockServed_ = false;   // serveMock(): the config's mock-provider on; off on every person's server
     AccountsKeeper* keeper_ = nullptr;
     std::map<std::string, NativeService> services_;
     mutable policy::Host application_{"server"};

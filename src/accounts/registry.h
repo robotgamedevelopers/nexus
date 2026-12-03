@@ -192,6 +192,16 @@ bool limitedFor(const Registry* registry, std::string_view aiName, std::string_v
 // Deny-leaning: anything it cannot read is not admin.
 bool adminFor(const Registry* registry, std::string_view aiName, std::string_view account);
 
+// The Mock provider (product_names.h kMockHarness) is for testing nexus itself, never for a person: a server serves it
+// only when its config says `mock-provider on` (docs/mock.md, "The Mock provider"). withoutMock takes out of
+// `registry` every account of the Mock provider, unlinks it from every AI (and clears it as a default), and takes out
+// every AI that linked accounts and is left with none, so that no tab of it is shown. Returns what it took out, one
+// line each (empty when the registry held no Mock), for the log and the config repository's commit.
+std::vector<std::string> withoutMock(Registry* registry);
+// Why: the words of the commit that takes the Mock provider out, and of each line that says what was taken out.
+inline constexpr std::string_view kMockTakenOut =
+    "the Mock provider is for testing nexus itself, and this server's config does not say mock-provider on (docs/mock.md)";
+
 // The words of a billing in the files ("subscription", "api").
 std::string_view billingName(Billing billing);
 
