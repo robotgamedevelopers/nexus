@@ -463,6 +463,8 @@ private:
         std::vector<LoadedAttachment> done;
     };
     std::shared_ptr<AttachmentInbox> inbox_ = std::make_shared<AttachmentInbox>();
+    bool menuFinger(const PrAppEvent& e);
+    bool menuPress_ = false; // a press began in the phone's list (menuFinger)
     std::future<void> uploadWorker_;
     struct UploadResult {
         sync::Action action;
