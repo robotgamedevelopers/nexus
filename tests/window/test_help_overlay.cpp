@@ -916,13 +916,15 @@ HelpSheet sheetWith(const std::string& settings) {
 // v1.0.2"): the policy words it, "nexus v" and CMake's PROJECT_VERSION by default, and the card draws it in its bottom
 // right, below every other line of the sheet. help.version_format changes the words; "" shows none.
 void versionShown() {
+    // The title is the running version, top left (Glenn, 2026-12-03: "It should be in the top left mate", "or just nexus
+    // v.1.0.4", "we know its help dude", "less is more").
     const std::string expected = std::string("nexus v") + NEXUS_TEST_VERSION;
-    CHECK(sheetWith("{}").version == expected);
-    CHECK(sheetWith(R"({"help":{"version_format":"build {version}"}})").version == std::string("build ") + NEXUS_TEST_VERSION);
-    CHECK(sheetWith(R"({"help":{"version_format":""}})").version.empty());
+    CHECK(sheetWith("{}").title == expected && sheetWith("{}").version.empty());
+    CHECK(sheetWith(R"({"help":{"version_format":"build {version}"}})").title == std::string("build ") + NEXUS_TEST_VERSION);
+    CHECK(sheetWith(R"({"help":{"version_format":""}})").title == "nexus help");
     Window w(PrVec2{1728, 1117});
     w.commandQuestion();
-    CHECK(w.view.help.open && w.view.help.sheet.version == expected);
+    CHECK(w.view.help.open && w.view.help.sheet.title == expected);
     std::vector<Drawn> drawn;
     w.texts(w.view.help.layer, drawn);
     const auto at = std::find_if(drawn.begin(), drawn.end(), [&](const Drawn& d) { return d.text == expected; });
@@ -932,9 +934,8 @@ void versionShown() {
         return;
     }
     const PrRect card = w.bounds(w.view.help.card);
-    CHECK(at->frame.right <= card.right && at->frame.bottom <= card.bottom && at->frame.left > (card.left + card.right) / 2);
-    for (const auto& d : drawn)
-        if (&d != &*at) CHECK(d.frame.bottom <= at->frame.top + 0.5f);
+    CHECK(at->frame.left < (card.left + card.right) / 2);
+    for (const auto& d : drawn) CHECK(d.frame.top >= at->frame.top - 0.5f);
 }
 
 const HelpRow* rowOf(const HelpSheet& sheet, std::string_view id) {
