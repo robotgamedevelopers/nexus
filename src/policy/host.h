@@ -35,10 +35,13 @@ public:
 
     // Returns a JSON value, or an empty string and an actionable error on failure.
     std::string decide(const std::string& bundlePath, const char* event, const std::string& context, std::string& why);
+    // How many decisions this host has been asked for: the seam a test counts Starlark evaluations through.
+    uint64_t decisions() const { return decisions_; }
 
 private:
     NexusPolicyHost* host_;
     std::string initError_;
+    uint64_t decisions_ = 0;
 };
 
 // A plan is validated in full before the caller executes its first command.

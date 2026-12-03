@@ -16,18 +16,34 @@ Each answer was read from the harness Nexus runs, never guessed (2026-12-02, the
 | harness | build | native goal | how it was read | what Nexus does |
 |---|---|---|---|---|
 | Claude Code | 2.1.322 (claude-agent-sdk 0.3.322) | yes: `/goal <condition>`, `/goal clear`; runs in a non-interactive session (`supportsNonInteractive`); a separate check after each turn keeps Claude working until the condition is met | the bundled `claude` binary: the command's definition, its answers ("Goal set: ...", "Goal cleared: ...", "No goal set", its refusals), and the SDK's `active_goal` message (`sdk.d.ts`) | native: sends `/goal <text>` or `/goal clear` as the prompt (or into the running turn); the Claude driver reports Claude's answer as a `goal` line (docs/driver-protocol.md) |
-| Codex | 0.167.2 | yes: `thread/goal/set`, `thread/goal/get`, `thread/goal/clear` on its app-server, `thread/goal/updated` and `thread/goal/cleared` notifications, `/goal` in its TUI | the binary's method and type names | the text, until the rpc driver drives `thread/goal/*` from a recording (docs/roadmap.sexp t-v10-native-goals) |
-| Grok | 1.0.88 | yes: `/goal <objective>`, `/goal clear`, `/goal pause`, `/goal resume`, `/goal status` | the binary's strings (its `goal` session module and command help) | the text, as for Codex |
-| Muse | as the drivers file runs it | yes: `goal/set`, `goal/clear`, `goal/pause`, `goal/resume`, `session/goalChanged` | the binary's method names | the text, as for Codex |
+| Codex | 0.167.2 | yes | installed app-server over stdio, [recorded exchange](../drivers/rpc/fixtures/codex-0.167.2-goal.json) | the RPC driver reads the thread’s goal when attaching, sets or clears it through `thread/goal/set` and `thread/goal/clear`, and follows Codex’s own goal turns. A confirmed active objective appears in the bar. A cleared, paused, blocked, limited or completed goal removes it. |
+| Grok | 1.0.92 | yes: `/goal <objective>` is an ACP `session/prompt`. State is only `_x.ai/session_notification` `goal_updated` (`objective`, `status`, `phase`, `last_event`, `tokens_used`). `active` and `user_paused` hold the objective; `cleared` and `complete` clear it; `budget_limited` leaves it held. `/goal status` is text and sends no `goal_updated`. A pause typed while a goal runs waits until `session/cancel`, which reports `user_paused` | ACP recordings `drivers/rpc/fixtures/grok-1.0.92-goal.json` and `grok-1.0.92-goal-pause.json` | native: sends `/goal <text>` or `/goal clear` as the prompt; the rpc driver reports `active` and `user_paused` as a `goal` line `set` (the objective) and `cleared` or `complete` as `cleared`. The typed prompt alone does not set it |
+| Muse | as the drivers file runs it | yes: `goal/set`, `goal/clear`, `goal/pause`, `goal/resume`, `session/goalChanged` | the binary's method names | the text |
 | Antigravity | `agy` as installed | a `/goal` command in its changelog; no ACP method for it found | the binary's strings | the text |
 
-A native goal is shown only once the harness says it holds it, and stops showing only when the harness says it is
-cleared, by `/goal clear` or because the harness found it met. A harness that does not take the command (Claude
+A native goal appears once the harness confirms it is active. Clearing or completing the goal removes it. Codex
+also reports objectives that are paused, blocked or limited. Their bar stays hidden until Codex reports them active again. A harness that does not take the command (Claude
 refusing it, or ending the turn without running it) is said in the session in its own words: "The goal command was not
 taken by <AI>'s harness: <cause>", and no goal is shown. A text goal is shown only once its text reached the AI's driver:
 one refused on the way (no driver for the AI, the AI not in ais.json) is not set, and the session says "The goal was not
 set: it did not reach <AI>" under the refusal. The goal shown is always one the AI has (Glenn, 2026-12-02: "Advertising
 a goal feature and drawing it in big gold bar ... then it does nothding... is pretty lame").
+
+When upgrading a Codex session with an older text reminder, Nexus retires the reminder and shows its objective in a
+notice. The person can issue `/goal <objective>` to set it in Codex. When a thread already has an active native goal,
+the app-server supplies its objective on attachment. Codex chooses the settings for its autonomous turns. A new
+model or effort selection applies on the next turn Nexus starts. Codex 0.167.2 started a second goal turn after the
+first completed in a local Responses fixture. A person's message can enter that turn once, or start an ordinary
+turn when Codex is idle. Nexus sends it immediately in either case. A queued Codex goal waits its turn in FIFO
+order. Each command travels separately so adjacent text cannot change its objective.
+
+The window shows the person's own `/goal <text>` on the press, ahead of the server (Glenn, 2026-12-02: "everything
+driven by the user from input, must have immediate change (visuals, sounds...)"): the send blip, the sent bubble and
+the goal's overlay with its text, as any send shows. The overlay holds from the press until the server shows that goal
+(a text goal at once; a native one once its harness says it holds it); if the server refuses it (an answer in the
+session after the press) or the AI is left not at work without it, the press's overlay goes and the server's goal, or
+none, shows (`FrameHost::pressedGoals_`; `GoalClears` in `models/PressedLook.tla`, bound by `pressed_look_walk`; `window_functional_immediate_feedback` `goalShowsOnThePress`). `/goal` and
+`/goal clear` are commands: no blip and no bubble, and a clear still waits for the server.
 
 ## The goal on the server
 

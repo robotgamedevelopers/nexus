@@ -3154,6 +3154,65 @@ void refusesSteering(Supervisor s, const DriverMessage& m, const std::string& pa
 }
 
 void testSteering() {
+    // Same bytes, different intent: steer now, return untouched at done, and write each in the same order.
+    {
+        const std::string literal = "/goal clear";
+        Supervisor s = steered();
+        CHECK((written(s.steer(literal, kStart + 2)) == std::vector<ServerMessage>{driver::Steer{1, 1, literal}}));
+        CHECK((written(s.steer(literal, kStart + 3, true)) ==
+            std::vector<ServerMessage>{driver::Steer{1, 2, literal, true}}));
+        s.message(Settled{1, false}, kStart + 4);
+        CHECK(sends(s.message(doneOf(1), kStart + 5), 2, literal));
+        CHECK((s.state().waitingGoals == std::vector<std::uint64_t>{0}));
+        s.message(Settled{2, false}, kStart + 6);
+        CHECK((written(s.message(doneOf(2), kStart + 7)) ==
+            std::vector<ServerMessage>{Send{3, literal, false, true}}));
+        CHECK(s.state().waitingGoals.empty());
+    }
+    // A server restart with a native goal queued behind ordinary text, and a stopped first prompt.
+    {
+        Supervisor s = make();
+        s.prompt("/goal clear", kStart, true, true);
+        s.prompt("/goal clear", kStart + 1, false);
+        s.prompt("/goal clear", kStart + 2, true, true);
+        s.stop(kStart + 3);
+        auto resumed = make(s.state());
+        CHECK(sends(resumed.message(Hello{1, "h"}, kStart + 4), 1, "/goal clear"));
+        CHECK((written(resumed.message(doneOf(1), kStart + 5)) ==
+            std::vector<ServerMessage>{Send{2, "/goal clear", false, true}}));
+    }
+    // A native call has no model prompt. Retain the restart notice and summary for the next literal send.
+    {
+        auto c = config();
+        c.summarize = [](const std::string&) { return std::string("SUMMARY "); };
+        sync::DriverState old;
+        old.waiting = {"/goal clear", "next"};
+        old.waitingGoals = {0};
+        old.summary = true;
+        Output initial;
+        Supervisor s(c, old, kStart, &initial);
+        s.noteEndedJobs("worker 42");
+        auto native = written(s.message(Hello{1, "h"}, kStart + 1));
+        CHECK((native == std::vector<ServerMessage>{Send{1, "/goal clear", false, true}}));
+        auto literal = written(s.message(doneOf(1), kStart + 2));
+        CHECK(literal.size() == 1 && std::holds_alternative<Send>(literal.front()));
+        if (literal.size() == 1 && std::holds_alternative<Send>(literal.front())) {
+            const auto& next = std::get<Send>(literal.front());
+            CHECK(!next.goalCommand && contains(next.prompt, "worker 42") && next.prompt.ends_with("SUMMARY next"));
+        }
+        CHECK(!s.state().summary && s.endedJobs().empty());
+    }
+    // Wakes, bus prompts and server reminders cannot become native operations by copying the command.
+    {
+        Supervisor s = steered();
+        CHECK((written(s.bus("/goal clear", kStart + 2)) == std::vector<ServerMessage>{driver::Steer{1, 1, "/goal clear"}}));
+        s.message(driver::Queue{1, {1}, {}}, kStart + 3);
+        s.message(driver::Queue{1, {}, {}}, kStart + 4);
+        s.message(Settled{1, false}, kStart + 5);
+        s.message(doneOf(1), kStart + 6);
+        CHECK((written(s.message(Wake{"/goal clear"}, kStart + 7)) ==
+            std::vector<ServerMessage>{Send{2, "/goal clear", true}}));
+    }
     // Into the open turn, each kind once, with ids from 1; shown as the person's entries of the turn.
     {
         Supervisor s = steered();

@@ -68,9 +68,15 @@ void testDecisions() {
     CHECK(takesSwap({{std::string(kSwapFormatName), kSwapRecordVersion, kSwapRecordVersion}}));
     CHECK(takesSwap({{std::string(kSwapFormatName), kSwapRecordVersion + 1, kSwapRecordVersion + 1}}));
     CHECK(!takesSwap({{std::string(kSwapFormatName), 0, 0}}));
+    const builds::Formats legacy{{kSwapFormatName, 1, 1}};
+    CHECK(takesSwap(legacy, 1));
+    CHECK(!takesSwap(legacy, 2));
     builds::Formats mine;
     std::string why;
     CHECK(builds::readFormats(builds::thisBuildFormats(), &mine, &why));
+    const auto* format = builds::findFormat(mine, kSwapFormatName);
+    CHECK(format && format->writes == 2 && format->reader == 2);
+    CHECK(takesSwap(mine, 1));
     CHECK(takesSwap(mine));  // this build is swapped to by the next
     // One rule for the preflight and the decoder (swap_format.h readsSwapRecord): this build reads the versions from its
     // oldest to the one it writes, and a target is asked to adopt exactly when, by the same rule, it reads the record
@@ -196,6 +202,9 @@ void testTarget() {
     const std::string good = place(work, serverDir, "good", formats, true);
     const std::string untested = place(work, serverDir, "untested", formats + "# untested\n", false);
     const std::string older = place(work, serverDir, "older", without(formats, kSwapFormatName), true);
+    const std::string v1 = place(work, serverDir, "v1", without(formats, kSwapFormatName) +
+        "format server-swap 1 1\n", true);
+    CHECK(!v1.empty());
     CHECK(!good.empty() && !untested.empty() && !older.empty());
     CHECK(good != untested && good != older);
 
@@ -204,6 +213,11 @@ void testTarget() {
     CHECK(swapTarget(serverDir, "", good, &binary, &why));
     CHECK(binary == serverDir + "/builds/" + good + "/bin/nexus-server");
 
+    CHECK(swapTarget(serverDir, "", v1, &binary, &why, 1));
+    CHECK(swapTargetStill(serverDir, "", v1, binary, &why, 1));
+    // A marked command queued since the request makes the final check refuse this downgrade.
+    CHECK(!swapTargetStill(serverDir, "", v1, binary, &why, 2));
+    CHECK(contains(why, "version 2"));
     binary.clear();
     CHECK(!swapTarget(serverDir, "", "not-a-hash", &binary, &why));
     CHECK(contains(why, "is not a build's hash"));

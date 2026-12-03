@@ -100,6 +100,11 @@ struct AccountSurface {
     PromptStyle prompt;
     AccountMenuStyle accountMenu;   // the menu under an AI's tab (account_menu.h), from the policy's account_menu
     bool showTabs = true, reorderTabs = true, promptCommand = false;
+    // draft_commands_only: the answer reads the draft (ui.draft) only when its first character is "/" or whitespace;
+    // for any other draft it reads only that the draft is not empty. The window then asks again for a keystroke that
+    // changes such a draft only when the draft starts or stops being one (WindowApplication::update), so typing plain
+    // text never waits on the rules (Glenn, 2026-12-02: "every effect and sound should be triggered *immediately*").
+    bool draftCommandsOnly = false;
 };
 
 struct MessageCardStyle {
@@ -245,7 +250,11 @@ public:
     void update(policy::Host& host, const char* tab, const std::string& type, bool promptOpen, bool hasStatus,
                 std::size_t activeTab, std::size_t tabCount, const std::string& group = {}, SignInAccount account = {},
                 bool pickerOpen = false, LimitOffer offer = {}, const std::string& ui = "{}",
-                const char* platform = nullptr);   // the keyboard's platform; null: this build's (style.h)
+                const char* platform = nullptr,    // the keyboard's platform; null: this build's (style.h)
+                // The active prompt's draft, put into ui as ui.draft. Given here and not in ui, a draft the last answer
+                // said it does not read (draftCommandsOnly) changes nothing the window asks the rules for: typing a
+                // plain character re-runs no Starlark. Absent: ui is used as given.
+                const std::string* draft = nullptr);
     std::vector<Shortcut> shortcuts;
     std::vector<Panel> panels;
     std::map<std::string, TabType> types;
@@ -269,7 +278,8 @@ public:
     std::string refused;
 
 private:
-    std::string lastContext_;
+    std::string lastContext_;   // the context as the cache sees it: a draft the rules do not read is only its class
+    bool draftCommandsOnly_ = false;    // the last answer used said draft_commands_only
     uint64_t generation_ = 0;
     std::optional<uint64_t> appliedGeneration_;
 };

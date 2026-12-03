@@ -673,7 +673,7 @@ int Engine::rollback(const std::string& hash, const std::optional<Job>& now, Res
             cannot = "it runs outside " + now->name;
         } else if (!supervisorKeepsSwap(*now, &sw)) {
             cannot = now->name + "'s supervisor " + sw;
-        } else if (!buildStates(before_.build, kSwapFormatName, kSwapRecordVersion)) {
+        } else if (!buildStates(before_.build, kSwapFormatName, kSwapRecordOldest)) {
             cannot = "build " + before_.build + " takes no swap";
         }
     }

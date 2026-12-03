@@ -19,6 +19,7 @@ from pathlib import Path
 from .account_runtime import enrolled, home_for, process_env, remove_receipt_if_current
 from .backends import BACKENDS, IDLE, PROMPTS, Failure, own_work, turn_quota, usage_limit
 from .tool_link import RECONNECT, ToolLink
+from .codex_goal import goal_request
 
 LIMIT = 1 << 20
 # The longest line a harness's RPC stream may send (Rpc.read): a notification carries a whole turn's items, a command's
@@ -151,6 +152,7 @@ class Rpc:
         self.decisions = 0
         self.interrupt = None
         self.events = deque()
+        self.goal = None
         self.steered = None     # Turn.steer_answer, for the answers to the turn/steer commands
         self.link = None        # the AI's connection to its Nexus tools, for a harness that reconnects it (tool_link)
 
@@ -208,9 +210,26 @@ class Rpc:
                     and msg["id"].startswith(RECONNECT)):
                 await self.link.answered(msg)
                 continue
+            if msg.get("method") in ("thread/goal/updated", "thread/goal/cleared") and "id" not in msg:
+                # While opening a thread the subsequent goal/get supplies its state; stale events are never replayed.
+                if self.goal is None:
+                    continue
+                self.goal.notification(msg["method"], msg.get("params") or {})
+                continue
             if "method" not in msg and isinstance(msg.get("id"), str) and msg["id"].startswith(STEER):
                 if self.steered:
-                    self.steered(int(msg["id"][len(STEER):]), "error" not in msg)
+                    ident = int(msg["id"][len(STEER):])
+                    if self.goal is not None and self.goal.steer is not None and self.goal.steer[0] == ident:
+                        _, method, at_revision, push = self.goal.steer
+                        self.goal.steer = None
+                        if "error" in msg:
+                            self.goal.report("goal", state="refused", cause=refused(method, msg["error"]))
+                        else:
+                            self.goal.answer(method, msg["result"], at_revision)
+                        self.steered(ident, True)  # a refused goal was answered; never replay it as a new prompt
+                        await push()
+                    else:
+                        self.steered(ident, "error" not in msg)
                 if answered and answered():
                     return {}
                 continue
@@ -264,6 +283,12 @@ class Rpc:
                                                   "not logged in"}
                     ):
                         code = "no-credential"
+                    elif method == "turn/steer" and err.get("code") == -32600 and (
+                        detail == "no active turn to steer"
+                        or re.fullmatch(r"expected active turn id `" + re.escape(params["expectedTurnId"])
+                                        + r"` but found `[^`]+`", str(err.get("message", "")))
+                    ):
+                        code = "turn-ended"
                     elif quota_provider and turn_quota(quota_provider, err):
                         raise usage_limit()
                     else:
@@ -298,6 +323,9 @@ class Turn:
         self.resources = None
         self.parked = False     # the host is parked (PARKS): kept with nothing on it, neither busy nor counted
         self.tool_link = None   # the kept host's connection to the Nexus tools (tool_link.ToolLink)
+        self.goal_prompt = False
+        self.goal_steers = set()
+        self.codex_goal = None        # CodexGoal while a Codex host is attached
         self.wake = False       # this turn opened for the driver's own wake
         self.adopt = None       # the id of a turn the harness began itself, for this Nexus turn to take
         self.results = {}       # sub-agents' results the AI has not had, for the next turn (backends.codex_gather)
@@ -312,6 +340,8 @@ class Turn:
         """The next Nexus turn on the host this one kept, at the model and effort the server last set: the harness's
         prompt selects either one that changed (backends.PROMPTS)."""
         self.prompt, self.number, self.wake = prompt, number, wake
+        self.goal_prompt = False
+        self.goal_steers.clear()
         self.model = self.args.model or self.model
         self.effort = self.args.effort
         self.writing = self.abandoned = self.settled = False
@@ -334,7 +364,7 @@ class Turn:
                 await asyncio.wait([reader], timeout=IDLE_GRACE)
                 if reader.done():
                     return reader.result()
-                if self.children == 0:
+                if self.children == 0 and not (self.codex_goal and self.codex_goal.active):
                     break
         except (Failure, OSError, ValueError, TypeError, KeyError, AttributeError):
             pass
@@ -410,10 +440,18 @@ class Turn:
         if self.target is None or self.settled:
             return
         rpc, method, params = self.target
+        if self.codex_goal is not None and self.codex_goal.steer is not None:
+            return
         for ident, text in self.steers:
             if ident not in self.flight and ident not in self.refused:
                 self.flight.add(ident)
                 self.sent.append(ident)
+                request = goal_request(text, self.sid) if ident in self.goal_steers else None
+                if request is not None:
+                    goal_method, body = request
+                    self.codex_goal.steer = (ident, goal_method, self.codex_goal.revision, self.push_steers)
+                    await rpc.write({"id": f"{STEER}{ident}", "method": goal_method, "params": body})
+                    return  # ordered mutations: wait for its acknowledgement before sending another
                 await rpc.write({"id": f"{STEER}{ident}", "method": method, "params": params(text)})
 
     def steer_answer(self, ident, ok):
@@ -548,6 +586,13 @@ class Turn:
         """The harness process is ended, and every agent and program it ran with it: the count is zero."""
         self.programs.clear()
         self.child_agents(0)
+
+    def goal(self, state, text=""):
+        """What the harness said of its own goal (docs/goals.md): set with the text it holds, or cleared."""
+        if state == "set" and isinstance(text, str) and text:
+            emit("goal", state="set", text=text)
+        elif state == "cleared":
+            emit("goal", state="cleared")
 
     def delta(self, value):
         if not isinstance(value, str):
@@ -741,7 +786,7 @@ class Turn:
             # had, keeps the host for them: they go on, and their results wake the AI (Turn.idle, docs/driver-protocol.md
             # "Waking the AI"). Any other end reaps it. models/RpcWake.tla, TurnEndWith and Keeps("fixed").
             keep = (outcome == "ok" and not self.abandoned and self.harness in IDLE
-                    and (self.children > 0 or bool(self.results))
+                    and (self.children > 0 or bool(self.results) or (self.codex_goal is not None and self.codex_goal.active))
                     and proc is not None and proc.returncode is None)
             # One that ends well with nothing kept, on a harness that parks, parks: the host stays, nothing on it, so
             # the next turn runs in this process (PARKS; models/RpcChildAgents.tla EndWith). agy keeps its prompt open
@@ -761,6 +806,8 @@ class Turn:
                                interrupt=outcome == "stopped")
                 await resources.aclose()
             if not self.abandoned:
+                if self.goal_prompt:
+                    emit("goal", state="refused", cause="The Codex turn ended before it confirmed the goal command.")
                 # The harness process is reaped, and the child agents it ran with it, however the turn ended, or
                 # parked with none running. A driver that is exiting (abandoned) needs no zero: the server resets the
                 # count when it exits.
@@ -912,6 +959,12 @@ async def serve(args, reader=None):
                 raise ValueError("A protocol object must have a kind.")
             json.dumps(msg, ensure_ascii=False).encode()
             kind = msg["kind"]
+            goal_command = msg.get("goalCommand", False)
+            if (type(goal_command) is not bool or (goal_command and
+                (kind not in ("send", "steer") or args.harness != "codex" or msg.get("wake") or
+                 not isinstance(msg.get("prompt" if kind == "send" else "text"), str) or
+                 goal_request(msg["prompt" if kind == "send" else "text"], "") is None))):
+                raise ValueError("Invalid native goal command.")
             if kind == "send":
                 n = turn_number(msg)
                 if active or n <= last or not isinstance(msg.get("prompt"), str):
@@ -925,6 +978,7 @@ async def serve(args, reader=None):
                     turn.renew(msg["prompt"], n, msg.get("wake") is True)
                 else:
                     turn = Turn(args, msg["prompt"], n)
+                turn.goal_prompt = goal_command
                 active = asyncio.create_task(turn.run())
             elif kind == "stop":
                 if turn_number(msg) == last and active:
@@ -944,6 +998,8 @@ async def serve(args, reader=None):
                 last_steer = ident
                 # One for a turn already ended or settled crossed its end on the way: ignored, answered by nothing.
                 if active and turn and n == turn.number and not turn.settled:
+                    if goal_command:
+                        turn.goal_steers.add(ident)
                     turn.take_steer(ident, text)
                     await turn.push_steers()
             elif kind == "follow-up":

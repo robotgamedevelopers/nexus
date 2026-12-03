@@ -86,6 +86,7 @@ std::string Host::decide(const std::string& path, const char* event, const std::
         return {};
     }
     char* error = nullptr;
+    ++decisions_;
     auto answer = take(nexus_star_call_v1(host_, path.c_str(), event, context.c_str(), &error));
     why = take(error);
     return answer;

@@ -10,7 +10,7 @@
 
 namespace nexus::server {
 
-constexpr std::uint32_t kSwapRecordVersion = 1;
+constexpr std::uint32_t kSwapRecordVersion = 2;  // native goal provenance on waiting, open and steered prompts
 // The oldest swap record version this build's decoder reads. A build reads every version of a format from its oldest up
 // to the one it writes (build_manifest.h Format), so a build that writes a later version keeps a reader for each older
 // one; raising this is a format break, which takesSwap and the decoder then refuse alike.

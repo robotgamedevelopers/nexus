@@ -894,6 +894,11 @@ def handle(event, state, config):
         # A Nexus command (_COMMANDS) runs in every state, out of credits and signed out too: the account reminder's
         # Enter (client/accounts.star) and the window's sign-in leave it to the prompt, and it never goes to the AI.
         window["prompt_command"] = bool(words) and (words[0] == "/help" or words[0] in config.get("prompt_commands", _NEXUS_COMMANDS))
+        # This answer reads a draft whose first character is neither "/" nor whitespace only as "not empty" (every use
+        # of ui.draft below looks for a command at its start), so the window asks again for a keystroke into such a
+        # draft only when it starts or stops being one: typing never waits on these rules (Glenn, 2026-12-02: "every
+        # effect and sound should be triggered *immediately*"). A fork that reads more of the draft leaves it out.
+        window["draft_commands_only"] = all([c.startswith("/") for c in config.get("prompt_commands", _NEXUS_COMMANDS)])
         tabs = state.get("ui", {}).get("tabs", [])
         if config.get("centered_account_menu", False) or config.get("tab_labels"):
             window["tab_titles"] = [(t["label"][:1].upper() + t["label"][1:]) if t["kind"] == "ai" else config.get("tab_labels", {}).get(t["kind"], t["label"]) for t in tabs]
@@ -1087,12 +1092,14 @@ def handle(event, state, config):
             # The force full send (Glenn, 2026-12-02: "if i have no queued bubbles and i go cmd-shift-enter, that is
             # force full send"): while the AI works, the typed prompt (and any queued bubble) is sent and interrupts, one
             # press, with the nudge; idle, a send.
-            if state["key"] == "Command+Shift+Enter":
-                if state.get("busy", False) and (state.get("held", False) or state["text"].strip()):
+            # Both always play the nudge's sound and knight rider; the interrupt goes with them while the AI works, and
+            # with nothing to interrupt they are cosmetic (Glenn, 2026-12-02: "If there is NOTHING to interrupt the AI
+            # for. play the fucking sound and thing and make it cosmetic."; "i did a full send on a queue of 3 bubbles.
+            # no nudge. no interrupt sound."). There is no silent full send.
+            if state["key"] == "Command+Shift+Enter" or (state["key"] == "Command+Enter" and state.get("held", False)):
+                if state.get("busy", False):
                     return [{"op": "nudge"}, {"op": "interrupt"}, {"op": "release"}]
-                return [{"op": "release"}]
-            if state["key"] == "Command+Enter" and state.get("busy", False) and state.get("held", False):
-                return [{"op": "nudge"}, {"op": "interrupt"}, {"op": "release"}]
+                return [{"op": "nudge"}, {"op": "release"}]
             if state["key"] == "Command+Enter" or (state["key"] == "Enter" and not state["text"].strip()):
                 return [{"op": "release"}]
             if state["key"] == "Enter":

@@ -1585,18 +1585,22 @@ struct Builder {
         return {view.extent.x, std::max(0.0f, view.extent.y - view.headerHeight)};
     }
 
+    // The selection shows on the click or the key, whatever the tab (Glenn, 2026-12-02: every visual change driven by
+    // input happens on the input event; nothing blocks input). A dashboard tab is selected at once and its page
+    // prepares its latest local frame behind it: until that is ready the pane shows the last frame the page recorded,
+    // never a blank one (Board::show), and the preparation ends in build once the board has it.
     void select(std::size_t index) {
         if (index >= model.tab_count()) return;
         const auto& tab = model.tab(index);
         if (view.board && tab.kind == TabKind::Dashboard && model.active() != index) {
             if (view.pendingBoardId != tab.id) view.board->prepare(boardExtent());
             view.pendingBoardId = tab.id;
-            if (!view.board->prepared()) { prUiRequestFrame(ui); return; }
-        } else if (view.board && tab.kind == TabKind::Dashboard) {
-            view.board->home();
+            if (!view.board->prepared()) prUiRequestFrame(ui);
+        } else {
+            if (view.pendingBoardId && view.board) view.board->cancelPreparation();
+            view.pendingBoardId.reset();
+            if (view.board && tab.kind == TabKind::Dashboard) view.board->home();
         }
-        if (view.pendingBoardId && view.board) view.board->cancelPreparation();
-        view.pendingBoardId.reset();
         model.select_tab(index);
     }
 
@@ -4396,9 +4400,12 @@ struct Builder {
         policy::MessagePlan plan;
         std::string why;
         const std::string aiName(tab.displayName());
+        // Whether the AI works, for the keys, is the server's (View::serverCursor), never what a press shows ahead of it.
+        const auto& served = view.serverCursor ? view.serverCursor : view.cursor;
+        const CursorState now = served ? served(tab.id) : CursorState::None;
         policy::MessageState state{tab.draft, aiName, tab.model, tab.queue.size(),
-            view.cursor && (view.cursor(tab.id) == CursorState::Busy || view.cursor(tab.id) == CursorState::Working ||
-                view.cursor(tab.id) == CursorState::CreditsCheck), {}, {}, {}, !view.windowApp.signInAccount.name.empty()};
+            now == CursorState::Busy || now == CursorState::Working || now == CursorState::CreditsCheck,
+            {}, {}, {}, !view.windowApp.signInAccount.name.empty()};
         state.held = !tab.held.empty() || (view.attachments && view.attachments->readyIn(tab.id));
         if (!policy::messagePlan(*view.application, {}, true, key, state, plan, why) ||
                 (plan.text && plan.text->size() > kPromptBytes)) {
@@ -4518,14 +4525,16 @@ struct Builder {
             return;
         }
         if (plan.delivery == policy::Delivery::Release) {
-            // The send blip first, on the press itself, before any other work (Glenn, 2026-12-02: "it should
-            // immediately correspond (as with all sound effects) to the input event" / "play it *first*").
-            if (!plan.nudge &&      // a full send's one sound is the nudge, played above
-                    (!tab.held.empty() || !tab.draft.empty() || (view.attachments && view.attachments->readyIn(tab.id))))
-                view.chirp(view.windowApp.surface.sendChirp);
             model.hold_draft(active); // Command+Enter puts the current draft last.
             const auto draft = tab.draft;
-            if (!tab.held.empty() || (view.attachments && view.attachments->readyIn(tab.id))) {
+            const bool sending = !tab.held.empty() || (view.attachments && view.attachments->readyIn(tab.id));
+            // The send blip first, on the press itself, before the send's work (Glenn, 2026-12-02: "it should
+            // immediately correspond (as with all sound effects) to the input event" / "play it *first*"); only for a
+            // send that goes: a refusal here is local and instant, so it is decided before the sound (sendRefused).
+            if (!plan.nudge && sending &&      // a full send's one sound is the nudge, played above
+                    !(view.sendRefused && view.sendRefused(active, tab.held)))
+                view.chirp(view.windowApp.surface.sendChirp);
+            if (sending) {
                 model.set_draft(active, tab.held);
                 if (view.submit) view.submit(active, true);
                 else model.send(active);
@@ -4546,9 +4555,13 @@ struct Builder {
             const auto sent = tab.draft;
             const bool queue = plan.delivery == policy::Delivery::Queue;
             // The send blip first, on the press, never when the server shows the prompt (Glenn, 2026-12-02: "every
-            // effect and sound should be triggered *immediately* not after any action that is done...").
+            // effect and sound should be triggered *immediately* not after any action that is done..."). `/goal <text>`
+            // is a send like any other (its text goes to the AI), so it blips too; no other command does. A send this
+            // window refuses (sendRefused: local, instant) makes no sound: the refusal is decided first.
             if ((plan.delivery == policy::Delivery::Send || queue) && model.tab(active).kind == TabKind::AI &&
-                    ((!sent.empty() && sent.front() != '/') || (view.attachments && view.attachments->readyIn(tab.id))))
+                    ((!sent.empty() && (sent.front() != '/' || !View::goalSetText(sent).empty())) ||
+                     (view.attachments && view.attachments->readyIn(tab.id))) &&
+                    !(view.sendRefused && view.sendRefused(active, sent)))
                 view.chirp(view.windowApp.surface.sendChirp);
             if (view.submit)
                 view.submit(active, queue);
@@ -5257,7 +5270,9 @@ struct Builder {
                 const auto& keys = view.windowApp.surface.keys;
                 const bool copy = uiKey(box, keys.copy);
                 const bool cut = !copy && uiKey(box, keys.cut);
-                if ((copy || cut) && view.copy(shown.draftText(model.tab(active).draft, from, to)) && cut) {
+                const bool copied = (copy || cut) && view.copy(shown.draftText(model.tab(active).draft, from, to));
+                if (copied) view.chirp(view.windowApp.surface.copyChirp);     // once, on the press (copyFrom)
+                if (copied && cut) {
                     std::string left = shown.text;
                     left.erase(std::min(from, left.size()), to - from);
                     auto edited = editPrompt(model.tab(active).draft, shown, left, from);
@@ -5905,11 +5920,10 @@ struct Builder {
             lockScreen(parent);
             return;
         }
+        // A dashboard tab selected on its press (select) has its page's latest local frame prepared behind it: once
+        // the board has it the preparation ends. The selection never waits for it.
         if (view.pendingBoardId && view.board) {
             if (view.board->prepared()) {
-                for (std::size_t i = 0; i < model.tab_count(); ++i) {
-                    if (model.tab(i).id == *view.pendingBoardId) { model.select_tab(i); break; }
-                }
                 view.board->cancelPreparation();
                 view.pendingBoardId.reset();
             } else prUiRequestFrame(ui);
@@ -6123,7 +6137,7 @@ struct Builder {
         prJsonWriterBool(w, view.selection.hasAI());
         prJsonWriterKey(w, sv("find_open"));
         prJsonWriterBool(w, active && view.find.open && view.find.tab == active->id);
-        field("draft", active ? active->draft : std::string_view{});
+        // The draft goes to WindowApplication::update on its own (ui.draft there), so a plain keystroke re-runs no rules.
         prJsonWriterKey(w, sv("logout"));
         prJsonWriterBool(w, active && active->draft == "/logout");
         if (active && active->kind == TabKind::AI && view.sessionCapabilities) {
@@ -6193,7 +6207,8 @@ struct Builder {
                 !view.status.empty(), model.active(), model.tab_count(), active ? active->group : std::string(),
                 std::move(account),
                 view.accountPicker.has_value(),
-                active && active->kind == TabKind::AI && view.limitOffer ? view.limitOffer() : LimitOffer{}, policyUiState(active));
+                active && active->kind == TabKind::AI && view.limitOffer ? view.limitOffer() : LimitOffer{}, policyUiState(active),
+                nullptr, active ? &active->draft : nullptr);
         };
         describe();
         if (view.tabGroupGeneration != view.windowApp.layoutGeneration) {

@@ -796,7 +796,8 @@ bool readSurface(const PrJson* doc, AccountSurface& surface) {
             !readFlag(doc, box, {"bold", 4}, prompt.bold))) return false;
     if (!readFlag(doc, 0, {"prompt_command", 14}, surface.promptCommand) ||
             !readFlag(doc, 0, {"show_tabs", 9}, surface.showTabs) ||
-            !readFlag(doc, 0, {"reorder_tabs", 12}, surface.reorderTabs)) return false;
+            !readFlag(doc, 0, {"reorder_tabs", 12}, surface.reorderTabs) ||
+            !readFlag(doc, 0, {"draft_commands_only", 19}, surface.draftCommandsOnly)) return false;
     const auto titles = prJsonMember(doc, 0, {"tab_titles", 10});
     if (titles != kPrJsonMissing) {
         if (prJsonKind(doc, titles) != PrJsonKind_Array || prJsonCount(doc, titles) > 1024) return false;
@@ -1021,6 +1022,44 @@ struct StockClient {
     std::unique_ptr<policy::Host> host;
 };
 
+// Whether a draft is one a draft_commands_only answer reads only as "not empty": its first character is neither "/"
+// nor whitespace as Starlark's split() sees it (Unicode White_Space), so its first word is no command and it starts
+// with none. Control characters and malformed UTF-8 count as read, to be safe.
+bool plainDraft(std::string_view draft) {
+    if (draft.empty()) return false;
+    const auto c = static_cast<unsigned char>(draft[0]);
+    if (c < 0x80) return c > 0x20 && c < 0x7f && c != '/';
+    uint32_t code = 0;
+    std::size_t length = 0;
+    if ((c & 0xe0) == 0xc0) code = c & 0x1f, length = 2;
+    else if ((c & 0xf0) == 0xe0) code = c & 0x0f, length = 3;
+    else if ((c & 0xf8) == 0xf0) code = c & 0x07, length = 4;
+    else return false;
+    if (draft.size() < length) return false;
+    for (std::size_t i = 1; i < length; ++i) {
+        const auto next = static_cast<unsigned char>(draft[i]);
+        if ((next & 0xc0) != 0x80) return false;
+        code = (code << 6) | (next & 0x3f);
+    }
+    if (code < 0xa0) return false;   // C1 controls, U+0085 among them
+    return code != 0xa0 && code != 0x1680 && !(code >= 0x2000 && code <= 0x200a) && code != 0x2028 && code != 0x2029 &&
+        code != 0x202f && code != 0x205f && code != 0x3000;
+}
+
+// ui with the draft put in as its last member: the draft itself, or (keyed) only that it is a plain draft.
+std::string withDraft(const std::string& ui, const std::string* draft, bool keyed) {
+    if (!draft || ui.empty() || ui.back() != '}') return ui;
+    std::string out(ui, 0, ui.size() - 1);
+    if (out.find_last_not_of(" \t\r\n") != out.find_last_of('{')) out += ',';
+    if (keyed) return out + "\"draft_class\":\"plain\"}";
+    std::unique_ptr<PrJsonWriter, decltype(&prJsonWriterDestroy)> json(prJsonWriterCreate(), prJsonWriterDestroy);
+    prJsonWriterString(json.get(), {draft->data(), draft->size()});
+    const auto text = prJsonWriterText(json.get());
+    out += "\"draft\":";
+    out.append(text.data, text.size);
+    return out + '}';
+}
+
 // Never destroyed: a policy host closed during the process's exit panics in Rust's cleanup and aborts the process.
 StockClient& stockState() {
     static StockClient* stock = new StockClient;
@@ -1055,7 +1094,7 @@ policy::Host* stockClient() {
 
 void WindowApplication::update(policy::Host& host, const char* tab, const std::string& type, bool promptOpen,
     bool hasStatus, std::size_t activeTab, std::size_t tabCount, const std::string& group, SignInAccount account, bool pickerOpen, LimitOffer offer, const std::string& ui,
-    const char* platform) {
+    const char* platform, const std::string* draft) {
     std::string escapedGroup;
     for (const char c : group) {
         if (c == '\\' || c == '"') escapedGroup += '\\';
@@ -1069,12 +1108,26 @@ void WindowApplication::update(policy::Host& host, const char* tab, const std::s
         // editing keys mac mode maps (window.star _ui_keys).
         ",\"platform\":\"" + (platform ? platform : style::kKeyboardPlatform) + "\"}";
     context.pop_back();
-    context += ",\"ui\":" + ui + "}";
+    // What the cache compares: the context with a plain draft only as its class when the answer in use said it reads
+    // no more of it (draft_commands_only). A keystroke into a plain draft then changes nothing here, and the rules are
+    // not asked again: typing never waits on Starlark. Enter and its chords are decided by app.prompt_key on the
+    // press (view.cpp promptKey), not here.
+    const std::string base = context;
+    const auto keyFor = [&](bool commandsOnly) {
+        return base + ",\"ui\":" + withDraft(ui, draft, commandsOnly && draft && plainDraft(*draft)) + "}";
+    };
+    auto key = keyFor(draftCommandsOnly_);
     prepareStockClient();   // the fallback below, made off the frame from the first update on
-    const bool sameContext = context == lastContext_ && account == signInAccount && offer == limitOffer;
+    const bool sameContext = key == lastContext_ && account == signInAccount && offer == limitOffer;
     const auto generation = host.refresh();
     if (sameContext && generation == generation_) return;
-    lastContext_ = context;
+    // The key the next update compares against, once the answer asked for here says whether it reads the draft.
+    const auto keyFrom = [&](bool commandsOnly) {
+        draftCommandsOnly_ = commandsOnly;
+        lastContext_ = keyFor(commandsOnly);
+    };
+    lastContext_ = std::move(key);
+    context = base + ",\"ui\":" + withDraft(ui, draft, false) + "}";
     generation_ = generation;
     signInAccount = std::move(account);
     limitOffer = std::move(offer);
@@ -1169,6 +1222,7 @@ void WindowApplication::update(policy::Host& host, const char* tab, const std::s
         overlayOpacity = opacity;
         messageCard = card;
         transcriptStyle = transcript;
+        keyFrom(surface.draftCommandsOnly);
     } else {
         std::fprintf(stderr, "nexus: window application: %s. Check client/window.star and apply again.\n", why.c_str());
         if (sameContext)
@@ -1216,6 +1270,7 @@ void WindowApplication::update(policy::Host& host, const char* tab, const std::s
         overlayOpacity = opacity;
         messageCard = card;
         transcriptStyle = transcript;
+        keyFrom(false);
     }
 }
 

@@ -73,6 +73,14 @@ if(NEXUS_WINDOW_LOGIC)
         add_test(NAME model_effort_keys_unit COMMAND nexus_model_effort_keys_tests)
         set_tests_properties(model_effort_keys_unit PROPERTIES LABELS unit)
 
+        # Typing never waits on the client rules (keystroke_rules_test.cpp): a plain keystroke runs no Starlark, a
+        # command draft and Enter's chords are decided as before. Pure logic.
+        add_executable(nexus_keystroke_rules_tests keystroke_rules_test.cpp)
+        target_compile_options(nexus_keystroke_rules_tests PRIVATE ${NEXUS_WARNINGS})
+        target_link_libraries(nexus_keystroke_rules_tests PRIVATE nexus_view)
+        add_test(NAME keystroke_rules_unit COMMAND nexus_keystroke_rules_tests)
+        set_tests_properties(keystroke_rules_unit PROPERTIES LABELS unit)
+
         # The reading features' logic: quotes, bus lines, the find bar's matches (reading_test.cpp). Pure logic.
         add_executable(nexus_reading_tests reading_test.cpp)
         target_compile_options(nexus_reading_tests PRIVATE ${NEXUS_WARNINGS})
@@ -346,6 +354,14 @@ target_include_directories(nexus_scanner_glow_tests PRIVATE ${PROJECT_SOURCE_DIR
 add_test(NAME scanner_glow_unit COMMAND nexus_scanner_glow_tests)
 set_tests_properties(scanner_glow_unit PROPERTIES LABELS unit)
 
+# One Command-V's two clipboard reads (src/paste_read.h): forms and text asked together on the press, joined in either
+# order. Pure logic: no clipboard, no clock.
+add_executable(nexus_paste_read_tests test_paste_read.cpp)
+target_compile_options(nexus_paste_read_tests PRIVATE ${NEXUS_WARNINGS})
+target_include_directories(nexus_paste_read_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+add_test(NAME paste_read_unit COMMAND nexus_paste_read_tests)
+set_tests_properties(paste_read_unit PROPERTIES LABELS unit)
+
 # The tests that draw or set text: on when the window is built (NEXUS_WINDOW in CMakeLists.txt).
 if(NEXUS_WINDOW)
     # The sprint tab's page (src/board.h) headless over Prax's HTML stack: a fixture board served from memory on Prax's null
@@ -454,6 +470,11 @@ if(NEXUS_WINDOW)
         "-DROOT=${CMAKE_CURRENT_BINARY_DIR}/ui-config-test" "-DRULES=${PROJECT_SOURCE_DIR}/policy/rules"
         -P "${PROJECT_SOURCE_DIR}/tests/policy/ui_config.cmake")
     set_tests_properties(window_functional_ui_config PROPERTIES LABELS functional TIMEOUT 30)
+    # Input shows on the press (Glenn, 2026-12-02: "everything driven by the user from input, must have immediate
+    # change"): /goal's bubble, blip and overlay, one copy sound, no blip for a refused send, busy at once; and no grey
+    # ahead of the server on a stop (models/PressedLook.tla).
+    add_test(NAME window_functional_immediate_feedback COMMAND nexus_input_tests --immediate)
+    set_tests_properties(window_functional_immediate_feedback PROPERTIES LABELS functional TIMEOUT 30)
     add_test(NAME window_functional_goal COMMAND nexus_input_tests --goal)
     set_tests_properties(window_functional_goal PROPERTIES LABELS functional TIMEOUT 30)
     add_test(NAME window_functional_clean_notices COMMAND nexus_input_tests --clean-notices)
@@ -563,6 +584,19 @@ if(NEXUS_WINDOW)
             tlc_test(tlc_window_login_trace_seed_${seed} WindowLoginTrace WindowLoginTrace.cfg pass
                      SIMPLEWALK window_login_walk DATA WindowLoginTraceData SEED ${seed} STEPS 400)
         endforeach()
+        # What a press shows ahead of the server (models/PressedLook.tla): FrameHost's sent-prompt look and pressed goal
+        # walked over a fake server and link, each trace a behaviour of the spec; the walk of the first version of PR 721
+        # (a stop shown idle from the press: grey ahead of the server) rejected.
+        add_executable(pressed_look_walk pressed_look_walk.cpp)
+        target_compile_options(pressed_look_walk PRIVATE ${NEXUS_WARNINGS})
+        target_link_libraries(pressed_look_walk PRIVATE nexus_frame)
+        add_dependencies(model_checks pressed_look_walk)
+        foreach(seed 1 2 3 4)
+            tlc_test(tlc_pressed_look_trace_seed_${seed} PressedLookTrace PressedLookTrace.cfg pass
+                     SIMPLEWALK pressed_look_walk DATA PressedLookTraceData SEED ${seed} STEPS 300)
+        endforeach()
+        tlc_test(tlc_pressed_look_trace_faulty_stop_grey_rejected PressedLookTrace PressedLookTrace.cfg deadlock
+                 SIMPLEWALK pressed_look_walk DATA PressedLookTraceData SEED 1 STEPS 300 FAULTY stop-grey)
     endif()
 
     # The frame budget (test_frames.cpp): the window's real frame code (src/frame_host.h) driven against slow fakes, each
