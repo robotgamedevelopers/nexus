@@ -298,6 +298,20 @@ void schedule() {
     Settings off = s;
     off.enabled = false;
     check(!sch.due(start + 10 * s.everySeconds, {full}, off), "off: never");
+    // A test harness's server (NEXUS_HOUSEKEEPING=off): no run on the timer or for space, however low; the space is not
+    // even looked at, and the poll waits for the next look only. Any other value leaves it scheduled.
+    Settings harness = s;
+    harness.scheduled = scheduledFromEnvironment("off");
+    check(!harness.scheduled, "NEXUS_HOUSEKEEPING=off: not scheduled");
+    check(scheduledFromEnvironment(nullptr) && scheduledFromEnvironment("") && scheduledFromEnvironment("on") &&
+        scheduledFromEnvironment("OFF"), "unset or any other value: scheduled");
+    Schedule test(start);
+    check(!test.due(start + 1, {full}, harness), "a harness's server: no pressure run");
+    check(!test.due(start + 10 * s.everySeconds, {full}, harness), "a harness's server: no timer run");
+    check(!test.lookDue(start, harness), "a harness's server never looks at the space");
+    test.looked(start);   // as the server's pass marks it (Server::houseServe), so its poll never spins
+    check(test.waitSeconds(start, harness) == s.pressureCheckSeconds, "a harness's server waits for the next look",
+        std::to_string(test.waitSeconds(start, harness)));
     Schedule look(start);
     check(look.lookDue(start, s), "free space is looked at first thing");
     look.looked(start);

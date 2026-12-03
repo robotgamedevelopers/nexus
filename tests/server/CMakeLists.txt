@@ -1986,6 +1986,19 @@ foreach(group rules never recheck dry schedule args floor posix policy)
         WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/housekeeping-test")
     set_tests_properties(server_unit_housekeeping_${group} PROPERTIES LABELS unit TIMEOUT 30)
 endforeach()
+# No housekeeping run outlives what started it (Server::houseEnd, housekeeping_posix.cpp watchParent,
+# models/Housekeeping.tla NoRunWithoutServer): a run whose parent exits ends itself, and a run the server started is
+# reaped by the server's stop. Functional: real processes, a real server, the test build's hold seam.
+if(TARGET nexus-server-seams)
+    add_executable(house_run_bound house_run_bound.cpp)
+    target_compile_options(house_run_bound PRIVATE ${warnings})
+    add_dependencies(house_run_bound nexus-server-seams)
+    string(MD5 house_bound_hash "${CMAKE_BINARY_DIR}")
+    string(SUBSTRING "${house_bound_hash}" 0 10 house_bound_hash)
+    add_test(NAME house_run_bound_functional COMMAND house_run_bound $<TARGET_FILE:nexus-server-seams>
+        /tmp/nexus-house-bound-${house_bound_hash})
+    set_tests_properties(house_run_bound_functional PROPERTIES LABELS functional TIMEOUT 60 NEXUS_NEEDS nexus-server)
+endif()
 
 # Keeping each harness up to date (src/server/harness_update.h, docs/harness-updates.md, models/HarnessUpdate.tla):
 #   unit   harness_update_test (harness_update_unit_*): versions read and compared, the book (a check at most once an

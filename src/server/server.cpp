@@ -587,6 +587,7 @@ private:
     bool houseServe();
     bool houseRefresh(std::int64_t now);
     bool houseStart(const std::string& reason, bool dryRun, std::string* why);
+    void houseEnd();
     int houseWaitMs() const;
     std::string machine_, host_;
     bool healthServe(Millis now);
@@ -1830,13 +1831,16 @@ bool Server::houseRefresh(std::int64_t now) {
         houseProblem_ = problem;
         return false;
     }
+    // A test's server keeps no house on a timer or for space (housekeeping.h kScheduledVariable): the harness says so.
+    s.scheduled = housekeeping::scheduledFromEnvironment(std::getenv(housekeeping::kScheduledVariable));
     std::vector<std::string> dropped;
     s = housekeeping::floored(s, &dropped);
     if (!houseProblem_.empty() || !(s == houseSettings_)) {
         std::string roots;
         for (const auto& r : s.roots) roots += (roots.empty() ? "" : ", ") + r;
         std::fprintf(stderr, "nexus-server: housekeeping: %s, every %s and when a disk runs low; roots %s\n",
-            !s.enabled ? "off" : s.dryRun ? "on, dry runs only" : "on",
+            !s.enabled ? "off" : !s.scheduled ? "off here (NEXUS_HOUSEKEEPING=off), runs asked for only" :
+            s.dryRun ? "on, dry runs only" : "on",
             housekeeping::ageText(s.everySeconds).c_str(), roots.empty() ? "none" : roots.c_str());
         for (const auto& d : dropped)
             std::fprintf(stderr, "nexus-server: housekeeping leaves out %s: never the root, the home directory or above "
@@ -1910,7 +1914,8 @@ bool Server::houseServe() {
         houseSchedule_->ended();
     }
     if (houseSchedule_->waitSeconds(now, houseSettings_) > 0) return false;
-    if (!houseRefresh(now) || !houseSettings_.enabled) {
+    // Off, or a test harness's server (Settings::scheduled): nothing to look at; the next look is the poll's wait.
+    if (!houseRefresh(now) || !houseSettings_.enabled || !houseSettings_.scheduled) {
         houseSchedule_->looked(now);
         return false;
     }
@@ -1927,6 +1932,29 @@ bool Server::houseServe() {
     if (!houseStart(*due, houseSettings_.dryRun, &why))
         std::fprintf(stderr, "nexus-server: housekeeping: %s\n", why.c_str());
     return false;
+}
+
+// The run going now, ended with the server: its group asked to end, then made to after kHouseEndMs, and reaped. Its own
+// group keeps a stop of the server's group from reaching it unasked; but no run outlives its server, or each server a
+// test starts on a full disk leaves one scanning behind it (mini-m5, 2026-12-03: 491 at once). A removal cut here is
+// finished by the next run (housekeeping.h Kind::Leftover); the run also ends itself once its parent is gone
+// (housekeeping_posix.cpp watchParent), for a server that ends without this. models/Housekeeping.tla Stop,
+// NoRunWithoutServer.
+void Server::houseEnd() {
+    if (housePid_ <= 0) return;
+    constexpr int kHouseEndMs = 2000;
+    ::kill(-housePid_, SIGTERM);
+    int status = 0;
+    pid_t r = 0;
+    for (int waited = 0; waited < kHouseEndMs && (r = ::waitpid(housePid_, &status, WNOHANG)) == 0; waited += 20)
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    if (r == 0) {
+        ::kill(-housePid_, SIGKILL);
+        r = ::waitpid(housePid_, &status, 0);
+    }
+    std::fprintf(stderr, "nexus-server: housekeeping: the run (process %d) ended with the server\n",
+        static_cast<int>(housePid_));
+    housePid_ = -1;
 }
 
 int Server::houseWaitMs() const {
@@ -3069,6 +3097,8 @@ int Server::run() {
     // Every terminal's shell ends with the server: a window that links to the next run finds its terminals ended by
     // the restart (sync/terminal_state.h TerminalFate::Restarted).
     terminals_.reset();
+    // A housekeeping run ends with the server that started it (houseEnd).
+    houseEnd();
     // After the control socket closes, so no window sends a prompt to a driver being ended.
     if (!endDrivers() && status == 0) {
         std::fprintf(stderr, "nexus-server: the store failed while the drivers were ended; their turns are cut when "

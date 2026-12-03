@@ -52,6 +52,9 @@ inline constexpr std::string_view kKeepMark = ".nexus-keep";
 // these defaults; each is documented in docs/housekeeping.md.
 struct Settings {
     bool enabled = true;
+    // Whether the timer and pressure runs happen on this machine at all: false under a test harness
+    // (kScheduledVariable), whatever the policy says; a run asked for by name still runs. Not a policy key.
+    bool scheduled = true;
     bool dryRun = false;                        // every run only says what would go
     std::int64_t everySeconds = 6 * 3600;       // the timer
     std::int64_t firstSeconds = 10 * 60;        // the first run after the server starts
@@ -74,6 +77,11 @@ struct Settings {
     int maxDepth = 8;                           // how deep under a root the scan looks
     bool operator==(const Settings&) const = default;
 };
+// A test harness sets this to "off" for every test (cmake/test_env.cmake), so that no server a test starts runs
+// housekeeping on its timer or for low space: each would scan the machine's temporary directories, and a full disk made
+// every test server start one (mini-m5, 2026-12-03). Any other value, or none, leaves Settings::scheduled true.
+inline constexpr const char* kScheduledVariable = "NEXUS_HOUSEKEEPING";
+bool scheduledFromEnvironment(const char* value);
 bool removes(const Settings& settings, Kind kind);   // the class is removed (not only listed) by these settings
 
 // What no settings can make housekeeping touch: a path that is not absolute and plain, the root, `home` or above it,

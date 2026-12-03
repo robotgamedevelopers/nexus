@@ -10,6 +10,9 @@
 //                            tests/link/link_e2e.cpp's flush run and tests/server/bus_chat_functional.py.
 //   NEXUS_TEST_HELD_WAIT_MS  the start's wait for a store lock held by a writer that does not answer (server/
 //                            start_order.h kHeldWaitMs, 10 s): tests/link/server_lock.cpp.
+//   NEXUS_TEST_HOUSE_HOLD_MS a housekeeping run's hold before it looks at anything (server/housekeeping_posix.h
+//                            runMain), so a run is going while a test stops its server or its parent:
+//                            tests/server/house_run_bound.cpp.
 //   NEXUS_DRAIN_MS           a draining server's deadline (server/drain.h kDrainMs, 10 minutes): tests/link/link_e2e.cpp's
 //                            install runs (and the fake build of tests/server/handover_functional.cpp, its own).
 
@@ -34,5 +37,9 @@ std::uint64_t heldWaitMs(std::uint64_t shipped);
 // A draining server's deadline in milliseconds, when a test gave one (NEXUS_DRAIN_MS, a whole number, in the test
 // build); none in the shipped program, which keeps its own.
 std::optional<std::uint64_t> drainMs();
+
+// A housekeeping run's hold in milliseconds before it looks at anything: 0 in the shipped program; in the test build,
+// NEXUS_TEST_HOUSE_HOLD_MS when set.
+std::uint64_t houseHoldMs();
 
 } // namespace nexus::server::seams

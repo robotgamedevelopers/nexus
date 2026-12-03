@@ -18,6 +18,7 @@
 #endif
 
 #include <algorithm>
+#include <chrono>
 #include <cerrno>
 #include <climits>
 #include <cstdio>
@@ -26,6 +27,7 @@
 #include <ctime>
 #include <fstream>
 #include <sstream>
+#include <thread>
 
 extern char** environ;
 
@@ -325,7 +327,21 @@ std::vector<Space> spaces(const std::vector<std::string>& paths) {
     return out;
 }
 
-int runMain(const std::vector<std::string>& args, const std::string& dir) {
+// The run's watch on the process that started it: once that is gone (this process handed to another parent), the run
+// ends at once, whatever step it is in, so no run outlives a server that ended without ending it (Server::houseEnd).
+// A removal cut here is finished by the next run (Kind::Leftover).
+static void watchParent() {
+    const pid_t parent = ::getppid();
+    std::thread([parent] {
+        while (::getppid() == parent) std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        constexpr char kGone[] = "nexus-server housekeep-run: the server that started this run is gone; ending it\n";
+        (void)!::write(2, kGone, sizeof kGone - 1);
+        ::_exit(3);
+    }).detach();
+}
+
+int runMain(const std::vector<std::string>& args, const std::string& dir, std::uint64_t holdMs) {
+    watchParent();
     Settings settings;
     bool dryRun = false;
     std::string reason, why;
@@ -350,6 +366,7 @@ int runMain(const std::vector<std::string>& args, const std::string& dir) {
     settings.temps = temps;
     // A run is background work: it yields to everything else on the machine.
     ::setpriority(PRIO_PROCESS, 0, 10);
+    if (holdMs > 0) std::this_thread::sleep_for(std::chrono::milliseconds(holdMs));
     const auto fs = makePosixFs(busy);
     const std::int64_t started = static_cast<std::int64_t>(std::time(nullptr));
     Run run(*fs, settings, started, dryRun, reason);

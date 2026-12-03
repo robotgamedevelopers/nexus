@@ -37,8 +37,10 @@ inline constexpr const char* kLogName = "housekeeping.log";
 inline constexpr const char* kStatusName = "housekeeping.status";
 
 // `nexus-server housekeep-run <runArgs...> --dir DIR`: one run in this process, niced, writing DIR's two files. Exit 0
-// when nothing failed, 1 when a removal failed, 2 for wrong arguments.
-int runMain(const std::vector<std::string>& args, const std::string& dir);
+// when nothing failed, 1 when a removal failed, 2 for wrong arguments, 3 when its parent (the server that started it)
+// went away first: the run never outlives what started it. `holdMs` (a test's seam alone, server/test_seams.h
+// houseHoldMs; 0 in the shipped program) holds the run that long before it looks at anything.
+int runMain(const std::vector<std::string>& args, const std::string& dir, std::uint64_t holdMs = 0);
 // `nexus-server housekeeping`: prints DIR's status (what the last run did, and whether one runs now).
 int statusMain(const std::string& dir);
 

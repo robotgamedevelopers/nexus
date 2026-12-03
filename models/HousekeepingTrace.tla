@@ -10,7 +10,9 @@
 (* directory, a clone, a source tree, all under the managed roots, and a   *)
 (* build tree outside them), processes starting and stopping in them,      *)
 (* files written, a clock, commits nobody pushed, rebuilds and a disk      *)
-(* filling. It writes HousekeepingTraceData.tla beside this module: each   *)
+(* filling, and the server stopping (its run cut) and starting again under *)
+(* a test harness or not. It writes HousekeepingTraceData.tla beside this  *)
+(* module: each                                                            *)
 (* record is the step (op, its directory, reason, dry, the quiet ones      *)
 (* after time passed) and the state after it, the world's as the walk      *)
 (* knows it and the run's as the code reports it.                          *)
@@ -19,7 +21,7 @@ EXTENDS Integers, Sequences, FiniteSets, TLC, HousekeepingTraceData
 
 CONSTANTS Dirs, Kind, Managed, ClonesRemove
 
-VARIABLES gone, busy, quiet, dirty, phase, pending, dry, low, last, l
+VARIABLES gone, busy, quiet, dirty, phase, pending, dry, low, last, up, scheduled, why, stops, l
 
 A == INSTANCE Housekeeping
 
@@ -43,6 +45,8 @@ Matches(k) ==
     /\ dry = s.dry
     /\ low = s.low
     /\ last = [d |-> s.ld, what |-> s.lw]
+    /\ up = s.up
+    /\ scheduled = s.sc
 
 TraceMatches == Matches(l)
 
@@ -51,7 +55,8 @@ Step(s) ==
       [] s.op = "leave"  -> A!Leave(s.d)
       [] s.op = "touch"  -> A!Touch(s.d)
       [] s.op = "age"    -> A!Age(Set(s.q))
-      [] s.op = "tick"   -> UNCHANGED <<gone, busy, quiet, dirty, phase, pending, dry, low, last>>
+      [] s.op = "tick"   -> UNCHANGED <<gone, busy, quiet, dirty, phase, pending, dry, low, last, up, scheduled, why,
+                                       stops>>
       [] s.op = "dirty"  -> A!Dirty(s.d)
       [] s.op = "clean"  -> A!Clean(s.d)
       [] s.op = "remake" -> A!Remake(s.d)
@@ -60,11 +65,14 @@ Step(s) ==
       [] s.op = "scan"   -> A!Scan
       [] s.op = "claim"  -> A!Claim(s.d)
       [] s.op = "finish" -> A!Finish
+      [] s.op = "stop"   -> A!Stop
+      [] s.op = "up"     -> A!Up(s.sc)
       [] OTHER           -> FALSE
 
-traceVars == <<gone, busy, quiet, dirty, phase, pending, dry, low, last, l>>
+traceVars == <<gone, busy, quiet, dirty, phase, pending, dry, low, last, up, scheduled, why, stops, l>>
 
-TraceInit == l = 1 /\ A!Init
+\* The walk's first server is scheduled or not as the trace's first record says.
+TraceInit == l = 1 /\ A!Init /\ scheduled = Trace[1].sc
 
 TraceNext ==
     /\ l < Len(Trace)
@@ -82,5 +90,7 @@ NeverSource == A!NeverSource
 RemovesOnlySafe == A!RemovesOnlySafe
 DryRemovesNothing == A!DryRemovesNothing
 RemovalSaid == A!RemovalSaid
+NoRunWithoutServer == A!NoRunWithoutServer
+UnscheduledAsksOnly == A!UnscheduledAsksOnly
 
 =============================================================================
