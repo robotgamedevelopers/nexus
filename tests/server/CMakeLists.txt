@@ -1716,6 +1716,8 @@ endforeach()
 foreach(fault group quiet whole)
     tlc_test(tlc_driver_end_trace_faulty_${fault}_rejected DriverEndTrace DriverEndTrace.cfg deadlock
              SIMPLEWALK driver_end_walk DATA DriverEndTraceData SEED 1 STEPS 300 FAULTY ${fault})
+endforeach()
+
 # The credential choice (policy/rules/server/credentials.star through src/server/credentials.h): which GitHub login
 # and ssh key each AI's call runs on, from nexus-config/credentials.json, a default and a per-AI override, the grants,
 # loud refusals, show and the log line (unit: the packaged rules in this process, no files); the owner-only read of
