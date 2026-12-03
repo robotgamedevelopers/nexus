@@ -112,6 +112,8 @@ relay                pr       ^tlc_relay                                     -  
 # build), and its two-window instance, eleven reversed witnesses, five seeded code walks and five faulty
 # walks in loop-pass-rest.
 bus-delivery         pr       ^tlc_bus_delivery_                             -    -
+# A delivery's body staged as it arrives (models/BusBodyStaging.tla): spec, witnesses, the code's walks and the faulty one.
+bus-staging          pr       ^tlc_bus_staging_                              -    -
 loop-pass-spec       nightly  ^tlc_loop_pass_spec$                           -    -
 loop-pass-rest       pr       ^tlc_loop_pass_                                -    ^tlc_loop_pass_spec$
 # The client lock (models/ClientLock.tla): its spec and witnesses, and its code's walks (lock_walk) against
@@ -141,7 +143,7 @@ renewal              pr       ^tlc_renewal_                                  -  
 window-install       pr       ^tlc_install(_|$)                             -    -
 window-trace         pr       ^tlc_(trace|take|steer|queue)_                 -    -
 window-specs         pr       ^tlc_(attention_spec$|ai_readiness_two$|spec_no_board$|rpc_) -  -
-window               pr       -                                              -    ^tlc_(install|trace|take|steer|queue|supervisor|link|accounts|journal|store_lock|placement|handover|supervision|rollback|takeover|claude|witness|secrets|glide|overlay|watch|tailscale|strip_|spec_strip|spec_ais$|signin|reconnect|relay|loop_pass|bus_delivery|client_lock|session_life_|attention_spec$|ai_readiness_two$|spec_no_board$|rpc_|enroll_journal_|window_login_|renewal_|ssh_job_)
+window               pr       -                                              -    ^tlc_(install|trace|take|steer|queue|supervisor|link|accounts|journal|store_lock|placement|handover|supervision|rollback|takeover|claude|witness|secrets|glide|overlay|watch|tailscale|strip_|spec_strip|spec_ais$|signin|reconnect|relay|loop_pass|bus_delivery|bus_staging|client_lock|session_life_|attention_spec$|ai_readiness_two$|spec_no_board$|rpc_|enroll_journal_|window_login_|renewal_|ssh_job_)
 # Packs: shards whose tests are short share one job, which saves each its own job's setup (checkout, configure, the
 # programs' download). Sized from PR #350's measured test steps (runs 46517313880 and 46523969242; a pack's tests take
 # about the sum of its shards', as packed jobs showed: 85 s predicted, 81 s measured) to about 65 s of tests or less,

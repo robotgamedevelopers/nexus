@@ -3,18 +3,34 @@
 #pragma once
 
 #include <chrono>
+#include <cstdint>
 #include <functional>
 #include <map>
 #include <memory>
 #include <poll.h>
 #include <string>
 #include <sys/types.h>
+#include <unistd.h>
 #include <vector>
 
 namespace nexus::server {
 
+// A body staged to disk as it arrived (server/bus_frame.h): a private file already unlinked, so reached only through
+// this descriptor, closed by its last holder (the frame's message, a writer copying it into place).
+struct BusBodyFile {
+    BusBodyFile(int descriptor, std::uint64_t bytes) : fd(descriptor), size(bytes) {}
+    ~BusBodyFile() { if (fd >= 0) ::close(fd); }
+    BusBodyFile(const BusBodyFile&) = delete;
+    BusBodyFile& operator=(const BusBodyFile&) = delete;
+    int fd;
+    std::uint64_t size;
+};
+
 struct BusMessage {
     std::string id, from, replyTo, subject, body;
+    // A body longer than kBusInlineBytes is in this file, never in memory, and body is then empty.
+    std::shared_ptr<const BusBodyFile> bodyFile = {};
+    std::uint64_t bodySize() const { return bodyFile ? bodyFile->size : body.size(); }
 };
 
 enum class BusAccept { Retry, Wait, Admit };
@@ -29,6 +45,9 @@ public:
 
     // Set at server startup, before the first hook. Empty uses the installed nova-secrets and nova-bus.
     void setLauncher(const std::string& path) { launcher_ = path; }
+    // Set at server startup, before the first hook: the directory, borrowed, where a body past kBusInlineBytes is
+    // staged as it arrives (server/bus_frame.h): the server's own, so on its disk. Unset, each hook's private one.
+    void setStagingDir(int dirFd) { stagingDir_ = dirFd; }
     // Set at server startup, before the first hook: the server's bus-names (server/home.h). Prefixed, each inbox is
     // hooked as nexus/<name> with --nexus-server (sync/bus_peer.h outsideBusAs), and only while the server's mark is in
     // place (busNamesMarkProblem); a hook whose nova-bus does not take --nexus-server, or refuses it, is reported once
@@ -64,6 +83,7 @@ private:
     struct Hook;
     std::string home_, self_, launcher_;
     bool prefixed_ = false;
+    int stagingDir_ = -1;
     std::string markReported_;   // the mark's problem last reported, so that it is said once
     std::function<void(const std::string&)> report_;
     std::map<std::string, std::unique_ptr<Hook>> hooks_;

@@ -905,6 +905,23 @@ The AI is given each message under a header that names its sender, its id, the t
 sent it, and the time in the stream id (`1796003830024-0`) when it came over the message bus: a message that waited
 reads as old, whenever it arrives.
 
+No message is refused for its size. A body longer than 4096 bytes is staged as it arrives, in a private file the
+server makes in its own directory and unlinks at once, so no other process can open it and a stop or a crash leaves
+nothing behind; while it arrives the server holds at most 64 KiB of it in memory, whatever its size. From that file it is
+copied into place, a buffer at a time: as the `message.txt` above, or as the last field of a filtered message's envelope
+in `bus-filtered/`. The sprint's mail is the one exception: the server reads its body back to sort it line by line
+("Mail from the sprint", below). What the server refuses is an envelope that is not one: a malformed id, a sender
+whose name has characters a bus name does not, an unescaped carriage return, or a subject over 1 MiB (it goes to the
+AI on one driver line). The model is `models/BusBodyStaging.tla`.
+
+nova-bus gives each delivery 8 seconds (its `--exec` deadline). A delivery cut before the server took it (that deadline,
+a hook's end, a disk too full to stage the body) stays on the bus and comes again whole, and is never delivered twice.
+A body is not split to fit: one too large to cross from the bus and be put in place within those 8 seconds on that
+machine (hundreds of MiB, at the speed of nova-bus and the disk) is tried again and again and never delivered, and the
+server log says so, once for each run of cuts (`a delivery was not taken within nova-bus's 8 s --exec deadline`, or
+`a delivery ended before its whole message arrived`). The bus's Redis holds at most 512 MiB in one
+field unless it is configured otherwise.
+
 Messages that wait for an AI are given to it together, in one turn, oldest first, each with its own header and send
 time, under a line that says how many there are. nexus does not decide whether a later message replaces an earlier
 one: each stands as written, unless its own words say otherwise. A message arriving while the AI works waits behind
