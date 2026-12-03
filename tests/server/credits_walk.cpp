@@ -510,6 +510,15 @@ int main(int argc, char** argv) {
                     ++resets;
                     // --faulty-reset: the hub that never looked at the reset times.
                     if (!resetFault) hub->creditsTick();
+                    // The server's next pass, as its own step: a wake kept through the wait goes now.
+                    if (sup->wakeHeld() && !sup->creditsHeld() && free() && rng.below(2) == 0) {
+                        pass();
+                        trace.push_back(record());
+                        take(sup->tick(now), wasOut);
+                        ++keptTicks;
+                        if (sup->state().openTurn != 0) ++wakesDelivered;
+                        settle();
+                    }
                 }
                 break;
             case 9: case 10: case 11:
@@ -660,6 +669,15 @@ int main(int argc, char** argv) {
                          wasOut);
                     take(sup->message(Done{open, Outcome::Error, std::nullopt, std::nullopt}, now), wasOut);
                     ++throttles;
+                    // What comes during the wait, as its own step: the harness's wake, which the supervisor keeps.
+                    if (sup->throttleHeld() && !sup->outHeld() && sup->phase() == Phase::Idle && free() &&
+                        rng.below(2) == 0) {
+                        pass();
+                        trace.push_back(record());
+                        ++waitTries;
+                        take(sup->message(Wake{"agents finished"}, now), wasOut);
+                        wakesKept += sup->wakeHeld();
+                    }
                 }
                 break;
             case 19:
