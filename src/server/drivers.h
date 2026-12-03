@@ -192,6 +192,10 @@ public:
         // Where the wakes and the board are kept (server/note_store.h; the server's <dir>/notes): empty, or no wall
         // clock, and an AI's timed messages and board verbs are refused, saying so.
         std::string notesDir{};
+        // The same, as it is when the notes are first opened: the server's directory held by descriptor
+        // (Server::dirNow), so a server whose directory was moved keeps its notes in the moved one and makes nothing at
+        // the old name. Empty: notesDir as given.
+        std::function<std::string()> notesDirNow{};
         // Whether timed notes from other AIs wake `ai` (the friend-status notify filter's wake-from-others kind:
         // Hub::notifyOff(ai) & bit(NoteKind::WakeFromOthers) off). When not, one waits for a driver of its own already
         // running (its next turn's end), and never starts one. Empty: every AI is woken.
