@@ -178,7 +178,8 @@ int main() {
     press("Command+Shift+Enter", "now", 0, true, false, d, nudge, interrupt);
     CHECK(d == Delivery::Release && nudge && interrupt);
     press("Command+Shift+Enter", "now", 0, false, false, d, nudge, interrupt);
-    CHECK(d == Delivery::Release && !nudge && !interrupt);
+    // Idle: the force full send is cosmetic, the nudge with nothing to interrupt (AGENTS.md, LOCKED table; #724).
+    CHECK(d == Delivery::Release && nudge && !interrupt);
 
     if (failures != 0) {
         std::fprintf(stderr, "%d check(s) failed\n", failures);

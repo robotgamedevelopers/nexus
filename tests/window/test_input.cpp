@@ -4771,13 +4771,14 @@ void busyStartsOnThePress() {
     h.frame();
     CHECK(w.scannerBusy());
     // The keys read the server's state, never the look (AGENTS.md "Prompts and sending", LOCKED): Command-Enter on a
-    // bubble before the server has the send is the idle row's send, not a full send (no take, no nudge).
+    // bubble before the server has the send is the idle row's full send, the cosmetic one (nothing taken, nothing
+    // interrupted; the nudge sound and no send sound, #724), never the working row's take and interrupt.
     w.played.clear();
     h.type("more");
     h.enter();
     h.enter(style::kCommand);
     CHECK(w.sent() == 2 && w.link.sent.back().kind == sync::ActionKind::Queue);
-    CHECK((w.played == std::vector<std::string>{"hold", "send"}));
+    CHECK((w.played == std::vector<std::string>{"hold", "nudge"}));
     w.publish();                                            // a state from before the server applied it
     CHECK(w.cursor() == CursorState::Busy);
     h.frame();
