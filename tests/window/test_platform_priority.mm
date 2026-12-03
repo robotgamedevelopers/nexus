@@ -7,6 +7,7 @@
 #include <vector>
 #include <mach/mach.h>
 #include <mach/task_policy.h>
+#include <unistd.h>
 #import <AppKit/AppKit.h>
 #import <objc/runtime.h>
 
@@ -210,15 +211,31 @@ static task_role_t role() {
     return category.role;
 }
 
-int main() {
+// setActivationPolicy hands the process to the system, which writes its scheduling role a moment after the call
+// returns: on a desktop session TASK_NONUI_APPLICATION, then TASK_DEFAULT_APPLICATION about 1 ms later, over any role the
+// process set itself (over ssh, with no desktop session, it stays TASK_UNSPECIFIED). Read before that write, the role
+// the checks below compare against is overwritten under them; on a loaded runner the write landed between them (the
+// red of 2026-12-03, check 1 to 4 or 13 to 14 by timing). Waits for the write, at most 5 s.
+static task_role_t settledRole() {
+    for (int waited = 0; waited < 5000 && role() == TASK_NONUI_APPLICATION; ++waited) usleep(1000);
+    return role();
+}
+
+static int run() {
     @autoreleasepool {
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+        const auto before = settledRole();
         auto* window = [[PriorityTestWindow alloc] initWithContentRect:NSMakeRect(0, 0, 100, 100)
             styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:YES];
         window.releasedWhenClosed = NO;
         window.pretendForeground = YES;
-        const auto before = role();
+        // The role compared against is the settled one, the window made: nothing writes it under the test.
+        usleep(200000);
+        if (role() != before) {
+            std::fprintf(stderr, "the scheduling role changed under the test, from %d to %d\n", int(before), int(role()));
+            return 15;
+        }
         const auto boosted = before == TASK_FOREGROUND_APPLICATION || before == TASK_BACKGROUND_APPLICATION ||
             before == TASK_DEFAULT_APPLICATION ? TASK_FOREGROUND_APPLICATION : before;
         const PrSurface surface{.kind = PrSurfaceKind_NsView, .handle = (__bridge void*)window.contentView};
@@ -271,7 +288,7 @@ int main() {
         [NSWorkspace.sharedWorkspace.notificationCenter postNotificationName:NSWorkspaceSessionDidResignActiveNotification object:nil];
         window.pretendForeground = NO;
         nexus::protectOverlayFocus(surface, true, true);
-        if (window.focusRequests != 1) return 12;
+        if (window.focusRequests != 1) return 16;
         window.pretendVisible = NO;
         // Screen coordinates can be negative on a secondary display. The same notch must map correctly in both
         // AppKit view orientations, and disappear when the content is entirely below the camera housing.
@@ -325,4 +342,11 @@ int main() {
     std::puts("foreground scheduling, notch coordinate conversion, the focus hand-back, a listed launcher's hide and "
               "the overlay panel's "
               "animation passed");
+    return 0;
+}
+
+int main() {
+    const int failed = run();
+    if (failed) std::fprintf(stderr, "nexus_platform_priority_tests: check %d failed\n", failed);
+    return failed;
 }
