@@ -436,7 +436,7 @@
     "secret_requested_by": "asked by {asker}",
     "account_title": "Account",
     "sign_in_title": "Sign in",
-    "sign_out_title": "Sign out",
+    "sign_out_title": "Log out",
     "cancel": "Cancel",
     "logout_confirmation": "Sign {ai} out of {account}? This deletes its saved login.",
     "logout_failed": "Could not sign out. Your account is unchanged.",

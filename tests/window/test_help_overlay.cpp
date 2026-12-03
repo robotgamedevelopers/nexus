@@ -1026,7 +1026,7 @@ void shippedEssentialsAndNoReload() {
         {"Essentials", {"overlay", "escape", "help"}},
         {"AI", {"model", "effort", "stop", "hide_mode"}},
         {"Sound", {"/quiet", "/loud"}},
-        {"Prompt", {"hold", "send_now", "force_send", "newline", "clear_draft", "quote_click", "select_drag"}},
+        {"Prompt", {"hold", "send_now", "force_send", "newline", "clear_draft", "quote_click"}},
         {"Tabs", {"tab_select", "tab_step", "terminal_open", "tab_close", "tab_move"}},
         {"Conversation", {"/clear", "/compact", "/goal", "/goal", "/stop"}},
         {"Model and account", {"/select", "/model", "/effort", "/logout", "/usage", "/info"}},
@@ -1041,12 +1041,11 @@ void shippedEssentialsAndNoReload() {
         for (const auto& [title, ids] : drawn)
             for (const auto& id : ids) std::fprintf(stderr, "%s: %s\n", title.c_str(), id.c_str());
     const HelpRow* quote = rowOf(sheet, "quote_click");
-    const HelpRow* drag = rowOf(sheet, "select_drag");
     const HelpRow* chatter = rowOf(sheet, "hide_mode");
     CHECK(chatter && chatter->text == "Hide or show AI chatter");
     CHECK(quote && quote->keys == std::vector<std::string>{"double-click"} && quote->text == "Quote in prompt");
-    CHECK(drag && drag->keys == std::vector<std::string>{"click-drag"} && drag->text == "Select text");
-    for (const char* gone : {"select_message", "quote_selected", "copy_message"}) CHECK(rowOf(sheet, gone) == nullptr);
+    // Click-drag is off the sheet (Glenn, 2026-12-02: "Remove click drag from help. that's obvious.").
+    for (const char* gone : {"select_drag", "select_message", "quote_selected", "copy_message"}) CHECK(rowOf(sheet, gone) == nullptr);
     CHECK(std::find(sheet.unlisted.begin(), sheet.unlisted.end(), "Command+Shift+C") != sheet.unlisted.end());
     // Nothing closes or quits but the terminal's row (Glenn: "like closing session, quit window -- these are just ESC",
     // "there is no close tab!", "only the fucking terminal", "cmd-w"): no Window commands; ⌘W "Close terminal" sits

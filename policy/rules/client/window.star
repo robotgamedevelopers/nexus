@@ -74,7 +74,7 @@ _COMMAND_HELP = [
     (["/model <model> <effort>"], "/model", "Switch model"),
     (["/effort <level>"], "/effort", "Set effort"),
     (["/select <email>"], "/select", "Select account"),
-    (["/logout"], "/logout", "Sign out"),
+    (["/logout"], "/logout", "Log out"),
     (["/usage"], "/usage", "Show usage"),
     (["/info"], "/info", "Show info"),
     (["/help"], "/help", "Show help"),
@@ -316,7 +316,7 @@ _HELP_GROUPS = [
                "find_open", "find_next", "find_previous", "find_bar_step", "find_bar_close"]},
     {"title": "Sound", "items": ["/quiet", "/loud"]},
     {"title": "Prompt",
-     "items": ["hold", "send_now", "force_send", "newline", "clear_draft", "quote_click", "select_drag", "select_edge", "word_move",
+     "items": ["hold", "send_now", "force_send", "newline", "clear_draft", "quote_click", "select_edge", "word_move",
                "word_delete", "line_move", "clipboard", "remove_attachment", "select_message", "quote_selected",
                "copy_message"]},
     {"title": "Tabs",
@@ -510,8 +510,6 @@ def _help_key_rows(config, names, pc = False, platform = "macos"):
     row("scroll_bottom", scroll.get("bottom", []), "Go to newest")
     row("hide_mode", config.get("hide_mode_keys", _HIDE_MODE_KEYS), "Hide or show AI chatter")
     row("quote_click", [], "Quote in prompt", ["double-click"])
-    # A press and drag over the output selects its text, across paragraphs (chat_selection.cpp); the copy key copies it.
-    row("select_drag", [], "Select text", ["click-drag"])
     selection = _by_value(config.get("output_selection_keys", _OUTPUT_SELECTION_KEYS))
     row("select_message", selection.get("previous", []) + selection.get("next", []), "Select message")
     row("quote_selected", selection.get("quote", []) + selection.get("dismiss", []), "Quote or drop selection")
