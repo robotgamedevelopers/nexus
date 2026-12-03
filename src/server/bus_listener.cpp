@@ -165,6 +165,8 @@ struct BusListeners::Hook {
     // refused: this hook's current helper was told Retry, so its exit is expected. refusals: in a row, for the backoff.
     bool refused = false;
     int refusals = 0;
+    // Whether this inbox's claim of its name runs the rehook now or waits for a delivery it takes (BusClaimGate).
+    BusClaimGate gate;
     // With the prefixed names: the hook said its nova-bus does not know --nexus-server (tooOld), or refused it for want
     // of the server's mark (markRefused). parked: not started again until the file watched changes (park).
     bool tooOld = false, markRefused = false, parked = false;
@@ -474,6 +476,21 @@ void BusListeners::configure(const std::map<std::string, std::string>& addresses
     }
 }
 
+void BusListeners::claim(Hook& hook, const std::string& name) {
+    switch (hook.gate.claimed(hook.refusals > 0)) {
+    case BusClaimGate::Claim::Run:
+        if (claimed_) claimed_(name);
+        return;
+    case BusClaimGate::Claim::HoldSaid:
+        if (report_)
+            report_("message bus for " + name + ": its hook claims the name, but each delivery to it is refused (the "
+                    "reason is said above), so the hook ends and is started again; the sprint rehook waits until a "
+                    "delivery is taken, and runs then");
+        return;
+    case BusClaimGate::Claim::Hold: return;
+    }
+}
+
 void BusListeners::park(Hook& hook, const std::string& name) {
     hook.stop();
     hook.parked = true;
@@ -554,7 +571,7 @@ bool BusListeners::serve(const Accept& accept) {
     for (auto& [name, hook] : hooks_) {
         std::string failure;
         if (hook->pid > 0) {
-            if (hook->drainStatus(name, report_) && claimed_) claimed_(name);
+            if (hook->drainStatus(name, report_)) claim(*hook, name);
             // One look at the hook's process per pass. Two looks let the hook exit between them: a hook told Retry
             // exits by design, and its exit, seen by the second look but not the first, was reported as a failure
             // ("hook exited") and restarted on the failure's 2 s, not the refusal's backoff (CI, 2026-11-30: three
@@ -562,7 +579,7 @@ bool BusListeners::serve(const Accept& accept) {
             const bool running = runningCheck_ ? runningCheck_(hook->pid, hook->started()) : hook->started();
             // Gone: what it said before it exited is all in its pipe now, which the drain before the look may have
             // missed (an older nova-bus's refusal of --nexus-server is said, then it exits at once).
-            if (!running && hook->drainStatus(name, report_) && claimed_) claimed_(name);
+            if (!running && hook->drainStatus(name, report_)) claim(*hook, name);
             if (!running && hook->refused) {
                 hook->stop();
                 hook->refused = false;
@@ -596,6 +613,8 @@ bool BusListeners::serve(const Accept& accept) {
             hook->retryAt = Clock::now() + retry_;
         } else if (hook->pid > 0 && hook->receive(name, accept, report_, deliveryTimeout_)) {
             accepted = true;
+            // Taken, on a hook that stays: the claim held while the inbox refused runs now (BusClaimGate).
+            if (hook->gate.admitted() && claimed_) claimed_(name);
         }
     }
     return accepted;

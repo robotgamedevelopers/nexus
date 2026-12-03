@@ -322,9 +322,16 @@ void exercise(const fs::path& executable) {
     int first = 0, second = 0, third = 0, extra = 0;
     require((launches >> first >> second >> third) && !(launches >> extra) && first != second && second != third,
             "deferred delivery restarted the hook instead of retaining its socket");
-    // Each hook started claims the name once (its HOOK OK), and is said once: the AI's rehook runs on it (BusInbox,
-    // SprintDesk::rehook), as its new bus session leaves the sprint hook it made on the one before stale.
-    require(claims == std::vector<std::string>(3, "reader"), "a started hook's claim of its name was not said once per hook");
+    // Each hook started claims the name once (its HOOK OK): the AI's rehook runs on it (BusInbox, SprintDesk::rehook),
+    // as its new bus session leaves the sprint hook it made on the one before stale. A hook started again after its
+    // inbox refused a delivery holds its claim (BusClaimGate): it ends at its next refused delivery before a rehook
+    // could read it, and a rehook at each such restart was refused and logged twice a minute (Studio, 2026-12-03). So
+    // only the first hook's claim has run, and the hold is said once.
+    require(claims == std::vector<std::string>(1, "reader"), "a claim made while the inbox refuses ran the rehook");
+    require(std::count_if(reports.begin(), reports.end(), [](const std::string& r) {
+                return r.find("message bus for reader: its hook claims the name, but each delivery to it is refused") !=
+                       std::string::npos; }) == 1,
+            "the held claim was not said exactly once");
     // A refused message ends the hook by design: BusInbox reports why. The exit itself is not a fault to log.
     require(std::none_of(reports.begin(), reports.end(), [](const std::string& r) {
                 return r.find("hook exited") != std::string::npos; }),
@@ -335,6 +342,8 @@ void exercise(const fs::path& executable) {
     require(!fs::exists(home.root / "reader.acked"), "deferred delivery was acknowledged");
     ready = true;
     until(listeners, [&] { return admitted; }, accept, "listener did not admit the deferred message");
+    // Taken, on the hook that stays: the held claim's rehook runs now, once.
+    require(claims == std::vector<std::string>(2, "reader"), "the held claim did not run when a delivery was taken");
     const int admittedAt = offers;
     const auto holdUntil = std::chrono::steady_clock::now() + 100ms;
     until(listeners, [&] { return std::chrono::steady_clock::now() >= holdUntil; }, accept, "failed to hold delivery");

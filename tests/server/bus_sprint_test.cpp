@@ -8,7 +8,7 @@
 // test says (the spawn holds it). No process, socket, file or clock.
 //
 //   bus_sprint_test           runs every group
-//   bus_sprint_test <group>   runs one: admit sort takeref request taken desk rehook
+//   bus_sprint_test <group>   runs one: admit sort takeref request taken desk rehook claimgate
 
 #include <cstdio>
 #include <cstring>
@@ -412,6 +412,30 @@ void testRehook() {
     CHECK(busy.commands.empty() && busy.reports.size() == 1 && contains(busy.reports[0], "could not be started"));
 }
 
+// When a claim runs the rehook (BusClaimGate; models/SprintHook.tla Claim, Admit, RehookOnlyOnLiveHook): an inbox that
+// refuses each delivery (signed out, out of credits) ends its hook at each one and is started again; a rehook at each of
+// those claims found no hook and was refused, logged twice a minute (Studio, 2026-12-03, emma and aurora). The claim is
+// held, said once, and run when a delivery is next taken.
+void testClaimGate() {
+    using Claim = BusClaimGate::Claim;
+    BusClaimGate gate;
+    // A hook that has not been refused: every claim runs, and a delivery taken runs nothing more.
+    CHECK(gate.claimed(false) == Claim::Run);
+    CHECK(!gate.admitted() && !gate.held());
+    CHECK(gate.claimed(false) == Claim::Run);
+    // Refused: the hook started again holds its claim, said the first time only, however many restarts follow.
+    CHECK(gate.claimed(true) == Claim::HoldSaid && gate.held());
+    for (int restart = 0; restart < 100; ++restart) CHECK(gate.claimed(true) == Claim::Hold);
+    // A delivery taken: the held claim's rehook runs once.
+    CHECK(gate.admitted() && !gate.held());
+    CHECK(!gate.admitted());
+    // A new run of refusals is said again.
+    CHECK(gate.claimed(true) == Claim::HoldSaid);
+    // A hook started again without a refusal before it (a server restart, a hook's failure) runs its own claim, and the
+    // held one is let go with it: one rehook, never two.
+    CHECK(gate.claimed(false) == Claim::Run && !gate.held() && !gate.admitted());
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -421,7 +445,7 @@ int main(int argc, char** argv) {
     };
     const Group groups[] = {{"admit", testAdmit}, {"sort", testSort}, {"takeref", testTakeRef},
                             {"request", testRequest}, {"taken", testTaken}, {"desk", testDesk},
-                            {"rehook", testRehook}};
+                            {"rehook", testRehook}, {"claimgate", testClaimGate}};
     bool ran = false;
     for (const Group& g : groups) {
         if (argc > 1 && std::strcmp(argv[1], g.name) != 0) continue;
