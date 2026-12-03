@@ -3675,18 +3675,19 @@ void longInlineCommandWrapsInTheReply() {
     }
 }
 
-// A person's message, sent or held, is right aligned and wraps at two thirds of the conversation's width on a desktop
-// (ui_style.person_bubble_max_percent), whatever the window's width: no cap of half the window (Glenn, 2026-12-02: "The
-// human text bubble is limited to 50%", of a cap he never asked for). On an iPad and an iPhone (View::fullWidthMessages)
-// it takes the conversation's whole width (Glenn, 2026-12-02: "Both limits collapse when we are on smaller platforms like
-// ipad and phone.").
+// A person's message, sent, queued or held, is right aligned and at most half the conversation's width on a desktop
+// (ui_style.person_bubble_max_percent), whatever the window's width (Glenn, 2026-12-02: "The human text bubble is limited
+// to 50%"; 2026-12-03: "max for human bubble is 50% on desktop/laptop."); the AI's reply keeps two thirds
+// (desktopRepliesWrapAtTwoThirds). On an iPad and an iPhone (View::fullWidthMessages) it takes the conversation's whole
+// width (Glenn, 2026-12-02: "Both limits collapse when we are on smaller platforms like ipad and phone."). Red with the
+// two thirds of 2026-12-02 back.
 void personBubblesWrapFromTheRight() {
     for (const bool mobile : {false, true})
     for (const float viewport : {1000.0f, 1600.0f, 2560.0f}) {
         Harness h;
         h.extent = h.view.extent = {viewport, 1400};
         h.view.fullWidthMessages = mobile;
-        const float share = mobile ? 1.f : 2.f / 3.f;
+        const float share = mobile ? 1.f : 0.5f;
         std::string text;
         for (int i = 0; i < 30; ++i) text += "A message long enough to wrap across several lines. ";
         h.model.append(0, {EntryKind::Person, text});
@@ -3698,7 +3699,7 @@ void personBubblesWrapFromTheRight() {
         const auto bubble = h.bounds(prLayoutNodeFirstChild(h.tree, entries.front()));
         CHECK(near(bubble.right, row.right));
         CHECK(near(bubble.right - bubble.left, (row.right - row.left) * share));
-        CHECK(bubble.right - bubble.left > viewport * 0.6f);
+        CHECK(mobile ? bubble.right - bubble.left > viewport * 0.9f : bubble.right - bubble.left <= viewport * 0.5f);
         if (!near(bubble.right - bubble.left, (row.right - row.left) * share))
             std::fprintf(stderr, "person bubble %g of row %g in a %g window (mobile %d)\n", bubble.right - bubble.left,
                 row.right - row.left, viewport, int(mobile));
@@ -3975,6 +3976,210 @@ int balancedShot(const char* path) {
     return shot.write(path, false) ? 0 : 1;
 }
 
+// Glenn's bubble of 2026-12-03: a quote of one of Rowan's lines and his short reply under it, and the bubble above it.
+const std::string kQuoted = "I'm checking what the two lost agents (sparse prefill and the softmax restructure) pushed to "
+    "GitHub before they were stopped.";
+const std::string kQuoteReply = "agents should always push wip";
+const std::string kWideNow = "You have a new account, so you can go back to doing work yourself too. Please go wide now.";
+// A quote that fits one line with a long reply of several lines, and a quote of several lines, captured with the line
+// breaks of how its source wrapped on screen, with a one-word reply.
+const std::string kShortQuote = "Going wide.";
+const std::string kLongReply = "Good. Keep each agent on its own bench and have every one of them push its work in "
+    "progress to a branch early and often, so that a session that ends never takes unpushed work with it again. "
+    "Tell me when the first of them lands.";
+const std::string kWrappedQuote = "The softmax restructure is on hold for now. Its brief went with the old\n"
+    "session, and I'd rather rebuild it properly than guess. Sparse prompt reading has\n"
+    "been restarted, and the new brief tells the agent to push early and often. It still\n"
+    "includes the exactness test and the timing commands for Stella.";
+const std::string kOneWord = "good";
+// A paragraph of an AI's reply as a double-click captures it (selectedReplyParts): the paragraph as its bubble draws it,
+// each line break where its source happened to wrap a space.
+std::string asCaptured(std::string text) {
+    std::replace(text.begin(), text.end(), '\n', ' ');
+    return text;
+}
+
+// `nexus_input_tests --quote-shot FILE [WIDTH]`: Glenn's two bubbles of 2026-12-03 (the quote with its short reply
+// under it, and the one-liner above it), then a one-line quote with a long reply and a quote of four captured lines
+// with a one-word reply, at 2x as the window draws them (offscreen.h).
+int quoteShot(const char* path, float width) {
+    Harness h;
+    h.extent = h.view.extent = {width, 1500};
+    h.model.append(0, {EntryKind::AI, "I've noted all of this in my cairn."});
+    h.model.append(0, {EntryKind::Person, kWideNow});
+    h.model.append(0, {EntryKind::AI, "Going wide. I'm starting four more agents alongside sparse prefill, each on an "
+        "independent thread."});
+    h.model.append(0, {EntryKind::Person, quoteForPrompt(kQuoted, "") + kQuoteReply});
+    h.model.append(0, {EntryKind::Person, quoteForPrompt(kShortQuote, "") + kLongReply});
+    h.model.append(0, {EntryKind::Person, quoteForPrompt(asCaptured(kWrappedQuote), "") + kOneWord});
+    h.frame();
+    h.frame();
+    OffscreenFrame shot(h.view, h.fonts, h.extent, 2, false);
+    for (int i = 0; i < 4; ++i) shot.frame();
+    return shot.write(path, false) ? 0 : 1;
+}
+
+// The quote's lines take part in the bubble's one balanced width, as its other lines do (Glenn, 2026-12-03, of his
+// bubble whose quote wrapped to a full line and "stopped." alone: "I have no problem if you reformat a quote so it fits,
+// balances whatever."). His bubble, at the window width where the cap left that tail (2230) and at 1600: the quote
+// wraps to near-equal lines whose last is more than one word, the bubble no wider than its widest line and its padding,
+// and inside half the row (ui_style.person_bubble_max_percent). Red when a quote is left out of the balance (the bubble
+// kept the cap and the tail).
+void sentQuoteBalancesWithItsReply() {
+    for (const float viewport : {1600.f, 2230.f}) {
+        Harness h;
+        h.extent = h.view.extent = {viewport, 1400};
+        h.model.append(0, {EntryKind::Person, quoteForPrompt(kQuoted, "") + kQuoteReply});
+        h.frame(); h.frame();
+        const auto entries = h.entries();
+        CHECK(entries.size() == 1);
+        if (entries.size() != 1) continue;
+        const auto quote = textLines(h, entries[0], kQuoted);
+        const auto reply = textLines(h, entries[0], kQuoteReply);
+        const auto bubble = h.bounds(prLayoutNodeFirstChild(h.tree, entries[0]));
+        const auto row = h.bounds(entries[0]);
+        const float pad = h.look.ui.bubble_padding_x * h.look.ui.scale(h.look.textSteps);
+        std::printf("quote at %.0f: %zu lines, bubble %.1f of row %.1f\n", viewport, quote.size(),
+            bubble.right - bubble.left, row.right - row.left);
+        CHECK(reply.size() == 1);
+        CHECK(quote.size() >= 2 && quote.size() <= 3);
+        CHECK(evenLines(quote));
+        CHECK(bubble.right - bubble.left <= (row.right - row.left) / 2 + 1);
+        float widest = 0;
+        for (const auto& line : quote) widest = std::max(widest, line.right - line.left);
+        for (const auto& line : reply) widest = std::max(widest, line.right - line.left);
+        const auto bar = transcriptQuote(h, paragraphLeaves(h, entries[0], kQuoted).front()).bar;
+        const float barToText = bar ? quote[0].left - h.bounds(bar).left : 0;
+        CHECK(bubble.right - bubble.left <= widest + barToText + 2 * pad + 3);
+        // The last line is more than the one word the cap left alone.
+        CHECK(quote.back().right - quote.back().left > 0.5f * widest);
+    }
+}
+
+// A quote in a sent bubble stands on the bubble's one left edge and in the bubble's own padding (Glenn, 2026-11-30:
+// "align left with left edge of cursor", everything on one edge; 2026-12-01, of the space under a quote: "This is too
+// much vertical space"): its bar on the edge the reply's text starts on, a bubble padding (bubble_padding_x) in from the
+// bubble's left, the quoted text after the bar and its gap only (quoteLook indent); the reply one quote gap
+// (bubble_padding_y) under the quote; the same space above the quote as under the reply and between them (quoteMargins:
+// a quote at the bubble's edge takes the half leading its closer lines lack), and the balanced width leaving the
+// bubble's right padding past its widest line (within the measure's spare pixel). Red before 2026-12-03: the quote
+// stood 3.8 px tighter to the bubble's top than the reply to its bottom.
+void sentQuoteGeometry() {
+    struct Case { std::string text, quoted, reply; };
+    for (const auto& c : {Case{quoteForPrompt(kQuoted, "") + kQuoteReply, kQuoted, kQuoteReply},
+                          Case{quoteForPrompt(kShortQuote, "") + kLongReply, kShortQuote, kLongReply},
+                          Case{quoteForPrompt(asCaptured(kWrappedQuote), "") + kOneWord, asCaptured(kWrappedQuote), kOneWord}})
+    for (const float viewport : {1600.f, 2230.f}) {
+        Harness h;
+        h.extent = h.view.extent = {viewport, 1600};
+        h.model.append(0, {EntryKind::Person, c.text});
+        h.frame(); h.frame();
+        const auto entries = h.entries();
+        CHECK(entries.size() == 1);
+        if (entries.size() != 1) continue;
+        const float k = h.look.ui.scale(h.look.textSteps);
+        const float padX = h.look.ui.bubble_padding_x * k, padY = h.look.ui.bubble_padding_y * k;
+        const auto bubble = h.bounds(prLayoutNodeFirstChild(h.tree, entries[0]));
+        const auto quoteLeaves = paragraphLeaves(h, entries[0], c.quoted);
+        const auto quote = textLines(h, entries[0], c.quoted);
+        const auto reply = textLines(h, entries[0], c.reply);
+        CHECK(!quoteLeaves.empty() && !quote.empty() && !reply.empty());
+        if (quoteLeaves.empty() || quote.empty() || reply.empty()) continue;
+        const auto drawn = transcriptQuote(h, quoteLeaves.front());
+        CHECK(drawn.bar);
+        if (!drawn.bar) continue;
+        const auto bar = h.bounds(drawn.bar);
+        const auto row = h.bounds(drawn.row);
+        float right = 0;
+        for (const auto& line : quote) right = std::max(right, line.right);
+        for (const auto& line : reply) right = std::max(right, line.right);
+        std::printf("quote geometry at %.0f: left %.1f bar %.1f text %.1f reply %.1f | top %.1f bottom %.1f gap %.1f "
+            "right %.1f (pad %.1f, %.1f)\n", viewport, bar.left - bubble.left, quote[0].left - bar.left,
+            quote[0].left - bubble.left, reply[0].left - bubble.left, quote[0].top - bubble.top,
+            bubble.bottom - reply.back().bottom, reply[0].top - row.bottom, bubble.right - right, padX, padY);
+        // One left edge: the bar where the reply's text starts, a bubble padding in from the bubble's left.
+        CHECK(std::abs(bar.left - reply[0].left) <= 1);
+        CHECK(std::abs(bar.left - bubble.left - padX) <= 1);
+        for (const auto& line : quote) CHECK(std::abs(line.left - quote[0].left) <= 1);
+        CHECK(quote[0].left - bar.left > 0 && quote[0].left - bar.left <= padX);
+        // The bar is as tall as the quote's lines.
+        CHECK(bar.top <= quote.front().top + 1 && bar.bottom >= quote.back().bottom - 1);
+        // The same space above the quote, between the quote and the reply, and under the reply: the bubble's padding
+        // (bubble_padding_y) and one quote gap (the same length), each to a line's box and its half leading. Not a
+        // paragraph's blank line under the quote, and the quote not tighter to the bubble's top than the reply is to its
+        // bottom.
+        const float top = quote[0].top - bubble.top, gap = reply[0].top - row.bottom, bottom = bubble.bottom - reply.back().bottom;
+        CHECK(top >= padY - 1 && gap >= padY - 1 && bottom >= padY - 1);
+        CHECK(std::abs(top - bottom) <= 1.5f && std::abs(gap - bottom) <= 1.5f);
+        // A balanced bubble (narrower than its cap) is as wide as its widest line and its padding.
+        if (bubble.right - bubble.left < (h.bounds(entries[0]).right - h.bounds(entries[0]).left) / 2 - 1)
+            CHECK(bubble.right - right >= padX - 1 && bubble.right - right <= padX + 3);
+    }
+}
+
+// A quote that a double-click takes from an AI's paragraph is prose: the line breaks its Markdown source happened to wrap
+// at are not in it, as the AI's bubble never drew them (selectedReplyParts: the paragraph as drawn), so the quote reflows
+// at the width it is shown in and is balanced there (Glenn, 2026-12-03: "it's not actually fixed width pre-formatted.
+// it's just being shown that way."). The prompt holds it as one "> " line; sent, its lines are near equal.
+void capturedQuoteReflowsAndBalances() {
+    Harness h;
+    h.extent = h.view.extent = {2230, 1400};
+    h.model.append(0, {EntryKind::AI, kWrappedQuote});
+    h.frame(); h.frame();
+    FrameHost host;
+    host.ui = h.ui; host.view = &h.view; host.model = &h.model;
+    const auto leaf = h.findTextStarting(h.window(), "The softmax restructure");
+    CHECK(leaf);
+    if (!leaf) return;
+    const auto rect = h.bounds(leaf);
+    auto e = pointerEvent(PrAppEventKind_PointerDown, {rect.left + 40, rect.top + 4});
+    e.pointer.clicks = 2;
+    CHECK(host.event(e)); e.kind = PrAppEventKind_PointerUp; host.event(e); h.frame();
+    const std::string expected = quoteForPrompt(asCaptured(kWrappedQuote), "");
+    if (h.model.tab(0).draft != expected) std::fprintf(stderr, "captured %s\n", h.model.tab(0).draft.c_str());
+    CHECK(h.model.tab(0).draft == expected);
+    CHECK(std::count(expected.begin(), expected.end(), '>') == 1);
+    h.model.append(0, {EntryKind::Person, h.model.tab(0).draft + kOneWord});
+    h.model.set_draft(0, "");
+    h.frame(); h.frame();
+    const auto sent = entryWith(h, kOneWord);
+    CHECK(sent != kPrLayoutNodeNone);
+    if (sent == kPrLayoutNodeNone) return;
+    std::printf("captured quote:\n");
+    CHECK(balancedOverAllLines(h, sent, {asCaptured(kWrappedQuote), kOneWord}));
+    CHECK(textLines(h, sent, asCaptured(kWrappedQuote)).size() >= 2);
+}
+
+// The bubble draws the person's text and nothing else: Glenn's bubble of 2026-12-03 ended "Please go wide now. ||", and
+// the "||" is not nexus's. The same words typed key by key and sent by each way a prompt goes (a held message released
+// by the empty Enter; Command-Enter, the held message and the draft together) are the transcript's text byte for byte,
+// and the bubble's drawn text is that text exactly, with no bar, caret, marker or join of its own.
+void sentTextDrawsNothingOfItsOwn() {
+    for (const bool command : {false, true}) {
+        Harness h;
+        h.extent = h.view.extent = {1600, 1400};
+        h.type(kWideNow.c_str());
+        h.enter();                                  // held
+        h.frame();
+        if (command) h.enter(style::kCommand);      // the held message and the empty draft, at once
+        else h.enter();                             // the empty Enter releases what is held
+        h.frame(); h.frame();
+        CHECK(h.active().transcript.size() == 1);
+        if (h.active().transcript.size() != 1) continue;
+        CHECK(h.active().transcript.front().text == kWideNow);
+        const auto entry = entryWith(h, kWideNow);
+        CHECK(entry != kPrLayoutNodeNone);
+        if (entry == kPrLayoutNodeNone) continue;
+        std::vector<std::string> texts;
+        textsUnder(h, entry, texts);
+        std::string drawn;
+        for (const auto& t : texts) drawn += t;
+        if (drawn != kWideNow) std::fprintf(stderr, "drew \"%s\"\n", drawn.c_str());
+        CHECK(drawn == kWideNow);
+        CHECK(drawn.find('|') == std::string::npos);
+    }
+}
+
 // Line boxes of the first text under `entry`: one line per distinct top, its width the span of its boxes.
 struct BubbleWrap {
     int lines = 0;
@@ -4052,7 +4257,7 @@ void sentBubblesBalanceShortWraps() {
         if (entries.size() != 2) continue;
         const auto person = bubbleWrap(h, entries[0]);
         const auto ai = bubbleWrap(h, entries[1]);
-        const float cap = person.row * 2 / 3;
+        const float cap = person.row / 2;     // ui_style.person_bubble_max_percent (50)
         std::printf("n=%d person lines=%d bubble=%.1f cap=%.1f widest=%.1f last=%.1f ai lines=%d bubble=%.1f row=%.1f\n",
             n, person.lines, person.bubble, cap, person.widest, person.last, ai.lines, ai.bubble, ai.row);
         CHECK(near(person.bubbleRight, person.rowRight));
@@ -4077,7 +4282,7 @@ void sentBubblesBalanceShortWraps() {
     one.frame();
     one.frame();
     const auto hi = bubbleWrap(one, one.entries().front());
-    const float hiCap = hi.row * 2 / 3;
+    const float hiCap = hi.row / 2;
     std::printf("hi lines=%d bubble=%.1f cap=%.1f\n", hi.lines, hi.bubble, hiCap);
     CHECK(hi.lines == 1);
     CHECK(hi.bubble < hiCap - 24);
@@ -4092,7 +4297,7 @@ void sentBubblesBalanceShortWraps() {
     held.frame();
     held.frame();
     const auto waiting = bubbleWrap(held, held.entries().back());
-    const float heldCap = waiting.row * 2 / 3;
+    const float heldCap = waiting.row / 2;
     std::printf("held lines=%d bubble=%.1f cap=%.1f\n", waiting.lines, waiting.bubble, heldCap);
     CHECK(waiting.lines == 2);
     CHECK(waiting.bubble < heldCap - 24);
@@ -11913,7 +12118,10 @@ int main(int argc, char** argv) {
     if (argc == 2 && std::string(argv[1]) == "--reply-orphans") { replyOrphansInTheWindow(); replyOrphanBreakAddsNoLine(); if (failures) std::fprintf(stderr, "%d checks failed\n", failures); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--bubble-widths") { personBubblesWrapFromTheRight(); desktopRepliesWrapAtTwoThirds(); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--balanced-bubbles") { sentBubblesBalanceTheirLines(); return failures ? 1 : 0; }
+    if (argc == 2 && std::string(argv[1]) == "--quote-bubbles") { sentQuoteBalancesWithItsReply(); sentQuoteGeometry(); capturedQuoteReflowsAndBalances(); sentTextDrawsNothingOfItsOwn(); if (failures) std::fprintf(stderr, "%d checks failed\n", failures); return failures ? 1 : 0; }
     if (argc == 3 && std::string(argv[1]) == "--balanced-shot") return balancedShot(argv[2]);
+    if ((argc == 3 || argc == 4) && std::string(argv[1]) == "--quote-shot")
+        return quoteShot(argv[2], argc == 4 ? std::strtof(argv[3], nullptr) : 1600.f);
     if (argc == 2 && std::string(argv[1]) == "--reply-measure") { replyParagraphsAndBulletsShareTheMeasure(); replyMeasureLeavesCodeWholeAndTakesPlainReplies(); if (failures) std::fprintf(stderr, "%d checks failed\n", failures); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--balance") { sentBubblesBalanceShortWraps(); sentBalanceMeasuresOnce(); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--sent-image") { sentImageStandsInFromTheCorner(); return failures ? 1 : 0; }
@@ -12695,6 +12903,10 @@ int main(int argc, char** argv) {
     longInlineCommandWrapsInTheReply();
     personBubblesWrapFromTheRight();
     sentBubblesBalanceTheirLines();
+    sentQuoteBalancesWithItsReply();
+    sentQuoteGeometry();
+    capturedQuoteReflowsAndBalances();
+    sentTextDrawsNothingOfItsOwn();
     sentBubblesBalanceShortWraps();
     sentBalanceMeasuresOnce();
     workLinesClipAtReplyWidth();
