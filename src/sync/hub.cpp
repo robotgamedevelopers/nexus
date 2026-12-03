@@ -910,7 +910,7 @@ bool Hub::notesGivable(SessionId id) const {
 
 std::string Hub::notesBlock(const std::vector<std::string>& notes) {
     if (notes.empty()) return {};
-    std::string block = "\n\nnexus friend status (from nexus itself; no reply is needed):";
+    std::string block(kNotesHeading);
     for (const auto& note : notes) block += "\n\n" + note;
     return block;
 }
