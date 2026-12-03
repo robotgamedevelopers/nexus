@@ -165,7 +165,7 @@ struct Window {
     void frame(const Arrival& a, bool switching = false) {
         time += 1.0 / 120;
         rect = keyboardRect(a, switching);
-        const float room = roomAboveKeyboard(extent, safe, rect);
+        const float room = roomAboveKeyboard(extent, safe, rect, view.device.hardwareKeyboard);
         // The server's tabs are taken first, and the Dashboard chosen, as a tap on it before the frame would: before the
         // frame host starts the window's frame (beginWindowFrame), which reads the active tab.
         if (opensOnDashboard) {
@@ -452,6 +452,36 @@ void tapOutside(const Device& d) {
     CHECK(w.model.tab(rowan).draft == "half a thought");
 }
 
+// A hardware keyboard attached (DeviceFacts::hardwareKeyboard, on a tablet or a phone of any OS): it is the input. The
+// system's bar still reported as the keyboard (a shortcuts bar) takes none of the content's height, so the prompt stays
+// at the safe area's foot while it edits; and a tap in the transcript keeps the prompt editing, as on a desktop (owner,
+// 2026-12-03: "i'd want to actually have the real keyboard used preferentially for any tablet, or phone vs. text
+// input, got it?"). With none attached, the same bar would take its height and the tap would end editing. Plant: keep
+// keyboard room for the bar, or let the tap end editing, with a hardware keyboard.
+void hardwareKeyboardFirst(const Device& d) {
+    const Arrival bar{"a shortcut bar, with a hardware keyboard", 0, false, false, 55};
+    Window w(d);
+    w.view.device.hardwareKeyboard = true;
+    for (int i = 0; i < 10; ++i) w.frame(bar);
+    w.model.select_tab(w.tabOf("rowan"));
+    for (int i = 0; i < 30; ++i) w.frame(bar, i == 0);
+    w.type("typed on the keys");
+    for (int i = 0; i < 5; ++i) w.frame(bar);
+    CHECK(w.editing);
+    CHECK(w.rect.bottom > w.rect.top);                   // the system still reports its bar
+    const PrRect p = w.boundsOf(w.view.promptBox);
+    if (p.bottom < w.extent.y - w.safe.bottom - 40)
+        std::fprintf(stderr, "%s, hardware keyboard: the prompt's foot is at %g, the safe area's at %g\n", d.name,
+            p.bottom, w.extent.y - w.safe.bottom);
+    CHECK(p.bottom >= w.extent.y - w.safe.bottom - 40);  // at the foot: the bar took no room
+    CHECK(w.view.extent.y == w.extent.y - w.safe.top - w.safe.bottom);
+    w.tap(w.transcriptPoint(), false);
+    for (int i = 0; i < 5; ++i) w.frame(bar);
+    CHECK(w.editing);
+    CHECK(prUiFocus(w.ui) == w.view.prompt);
+    CHECK(w.model.tab(w.tabOf("rowan")).draft == "typed on the keys");
+}
+
 // A drag through the transcript, a scroll in it, a tap in the prompt's box and a tap on another tab end no editing.
 void notATapOutside(const Device& d) {
     {
@@ -536,6 +566,7 @@ int main() {
         keyboardDown(d);
         tapOutside(d);
         notATapOutside(d);
+        hardwareKeyboardFirst(d);
     }
     if (failures != 0) {
         std::fprintf(stderr, "%d check(s) failed\n", failures);
