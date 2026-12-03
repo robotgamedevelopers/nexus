@@ -6,7 +6,8 @@
 // Each AI's driver is the fake driver (src/driver/scripted.cpp) playing a script of its own over the driver
 // protocol (docs/driver-protocol.md): a block for each seeded prompt (`prompt <text>`), answered whenever that prompt
 // comes, and replies for any other prompt, taken in turn round and round (`option cycle`). No AI has an account, so
-// none needs a sign-in; the sign-in preset adds one AI whose account has no login, only to show that screen.
+// none needs a sign-in; the sign-in preset adds one AI whose account has no login, only to show that screen: its driver
+// refuses for want of a credential when it starts (signInScript).
 
 #pragma once
 
@@ -80,6 +81,11 @@ std::string interruptedReplyText();
 // The fake driver's script for the AI `name`: hello, its session id, a block for each seeded prompt, and the cycle of
 // replies to new prompts, streamed a word at a time at a reading pace unless `instant`.
 std::string scriptFor(const std::string& name, bool instant);
+
+// The sign-in preset's AI's script: hello, then the vendor's refusal (no-credential) and exit, whenever its driver
+// starts. An account is signed in unless its vendor refused it in this run (owner, 2026-11-30: "Stop false signing in
+// please"), so the refusal, not the missing login, is what shows the sign-in screen.
+std::string signInScript();
 
 // The server's drivers file (server/driver_table.h): one driver per AI, the fake at `fake` with the AI's script at
 // `<scripts>/<name>.script`, and the AI working in `<work>/<name>`; the sign-in AI's harness is `claude` (its account's

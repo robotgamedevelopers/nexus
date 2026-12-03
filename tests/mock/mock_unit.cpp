@@ -140,6 +140,11 @@ void scripts() {
     CHECK(even.back().reply.find("```cpp") != std::string::npos);
     CHECK(odd[odd.size() - 2].ends == mock::SeedTurn::Ends::Cut);
     CHECK(unquote(mock::jsonQuote("a \"b\"\\\n\t\x01 é")) == "a \"b\"\\\n\t\x01 é");
+    // The sign-in AI's driver refuses for want of a credential as it starts, and answers nothing.
+    const std::string signIn = mock::signInScript();
+    CHECK(signIn.find("\"code\":\"no-credential\"") != std::string::npos && signIn.find(mock::kSignInAccount) != std::string::npos);
+    CHECK(signIn.find("\nexit 0\n") != std::string::npos && signIn.find("\nsend") == std::string::npos &&
+        signIn.find("\nprompt ") == std::string::npos);
 }
 
 void drivers() {

@@ -4,8 +4,9 @@
 //   mock_e2e <nexus-mock> <dir>
 //
 // With five AIs and the sign-in preset, instant replies: the server's list is the five AIs in order then Ida; only Ida
-// has an account, and it needs a sign-in; each of the five has its seeded conversation, ending idle, with a tool line,
-// the stopped turn, the error and the turn its driver's exit cut short in the tail a client is sent; a prompt to Ada
+// has an account, signed in until a prompt to her starts her driver, which refuses it, and then it needs a sign-in;
+// each of the five has its seeded conversation, ending idle, with a tool line, the stopped turn, the error and the turn
+// its driver's exit cut short in the tail a client is sent; a prompt to Ada
 // gets the first scripted reply, exactly once, and nothing more comes after it. Then the state with no AIs: an empty
 // list. Then 30 AIs: all listed, the first 16 (the most sessions a server holds) seeded. Then `nexus-mock stop` stops
 // the server and removes the directory.
@@ -115,18 +116,43 @@ void fiveAndSignIn(const std::string& mock, const std::string& dir) {
         return;
     }
 
-    // The AIs, in order, and only Ida with an account, which needs a sign-in.
+    // The AIs, in order, and only Ida with an account. It is signed in until its vendor refuses it in this run (owner,
+    // 2026-11-30: "Stop false signing in please"): no session of Ida's has started its driver yet.
     const sync::Sessions& state = c.session->state();
     std::vector<std::string> listed;
     for (const sync::ServerAI& f : state.ais()) {
         listed.push_back(f.name);
         if (f.name == mock::kSignInName) {
-            CHECK(f.accounts.size() == 1 && f.accounts[0].name == mock::kSignInAccount && f.accounts[0].needsSignIn);
+            CHECK(f.accounts.size() == 1 && f.accounts[0].name == mock::kSignInAccount && !f.accounts[0].needsSignIn);
         } else {
             CHECK(f.accounts.empty());
         }
     }
     CHECK((listed == std::vector<std::string>{"Ada", "Grace", "Linus", "Margaret", "Alan", "Ida"}));
+    // A window showing Ida ensures her session, and a prompt to her starts her driver: it refuses for want of a
+    // credential (mock::signInScript), and then her account needs a sign-in, which is the screen the preset is for.
+    {
+        sync::Action a;
+        a.kind = sync::ActionKind::Ensure;
+        a.aiName = mock::kSignInName;
+        c.session->add(a);
+        CHECK(c.until([&] { return c.session->allAcknowledged() && c.session->state().first(mock::kSignInName); },
+            kStallSeconds, &why));
+        if (const sync::SessionView* ida = c.session->state().first(mock::kSignInName)) {
+            sync::Action prompt;
+            prompt.kind = sync::ActionKind::Send;
+            prompt.session = ida->id;
+            prompt.text = "Hello, Ida";
+            c.session->add(prompt);
+        }
+        const auto needsSignIn = [&] {
+            for (const sync::ServerAI& f : c.session->state().ais())
+                if (f.name == mock::kSignInName)
+                    return f.accounts.size() == 1 && f.accounts[0].needsSignIn;
+            return false;
+        };
+        CHECK(c.until(needsSignIn, kStallSeconds, &why));
+    }
 
     // Each AI's seeded conversation, as a client is sent it (the newest entries: sync::Tail): idle, ending with the last
     // seeded reply, each of its last four prompts in once, and the turns its order ends with.

@@ -35,7 +35,7 @@ the real link, and prints the command a client runs to reach it, which is also i
 |---|---|
 | `--ais N` | N AIs (default 5: Ada, Grace, Linus, Margaret, Alan). The presets are `1`, `5`, `12` and `30`, for menus and scrolling; `0` is the state with no AIs. A server holds at most 16 open sessions (`sync::Limits`; a closed session frees its place), so past 16 the AIs are listed, with tabs, and only the first 16 have sessions and seeded conversations, as with any server |
 | `--names A,B,...` | these AIs, in this order |
-| `--sign-in` | one more AI, Ida, whose account has no login, to show the sign-in screen. Off by default. A sign-in started there runs a FAKE `claude` (`tests/server/fake_claude.cpp`) that hands its made-up URL to nobody: it never reaches a real login, page or network |
+| `--sign-in` | one more AI, Ida, whose account has no login, to show the sign-in screen. Off by default. Her account is signed in until her vendor refuses it (an account is never taken for signed out on a missing login alone), so her driver refuses for want of a credential when it starts (`mock::signInScript`): the screen shows once she is sent a prompt. A sign-in started there runs a FAKE `claude` (`tests/server/fake_claude.cpp`) that hands its made-up URL to nobody: it never reaches a real login, page or network |
 | `--instant` | replies to new prompts written at once, for tests; without it they stream a word at a time at a reading pace, after a pause to think |
 
 ## Point a client at it
@@ -97,7 +97,8 @@ of `src/driver/scripted.cpp` (`prompt`, `stream`, `pause` and `option cycle` wer
 
 `mock_unit` checks what the mock writes; `mock_e2e` (functional) starts `nexus-mock` for real and connects through the
 link: the AIs and their seeded transcripts arrive, a prompt gets its scripted reply exactly once, only the sign-in
-preset's AI needs a sign-in, and the state with no AIs is an empty list. `driver_fake_stream` and
+preset's AI has an account, which needs a sign-in once her driver has refused it, and the state with no AIs is an empty
+list. `driver_fake_stream` and
 `driver_fake_prompts` check the fake driver's new steps. The mock adds no state machine: its turns are the fake
 driver's, which keeps the protocol's sequence rules (a stop mid-stream ends the turn as rule 7 says), and the server,
 store and link are the real ones with their own models.
