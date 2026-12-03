@@ -140,6 +140,7 @@ struct TranscriptStyle {
     // The outline of every card that takes all input, the whole window's or its tab's (View modalOutline): this wide
     // (modal_outline_width points before text scaling; 0 draws none), in the prompt caret's colour and pulse.
     float modalOutlineWidth = 3;
+    float modalPulseSlowdown = 5;   // the modal outline breathes this many times slower than the caret
     bool idleAnimations = true;
     float batteryAnimationIdleSeconds = 0;
     // The active goal over the output area (Builder::goalOverlay): only its text, bold, in goal_ink, inside an outline in
