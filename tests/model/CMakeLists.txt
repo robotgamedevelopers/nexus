@@ -1050,6 +1050,19 @@ tlc_test(tlc_window_account_picker_focus AccountPicker AccountPickerFocus.cfg pa
 # reopened sign-in that outlived its flow and switched later; a cut switch waited for), a settle that switches over
 # one in flight, a menu pick that does not check sign-in, a lost link that keeps the sign-in. Bound to FrameHost by
 # tests/window/window_login_walk.cpp (macOS: the nightly's model-window).
+# What a press shows ahead of the server (models/PressedLook.tla, src/frame_host.cpp cursorShown, settlePressed, submit):
+# grey only from the server's idle, a pressed send never grey and gone once the server holds it, a pressed goal cleared
+# on a refusal or an AI left idle without it. The spec per commit (four actions, two answers), and a reversed witness
+# per rule: the first version of PR 721 (a stop shown idle from the press), a goal kept past its refusal, a sent bubble
+# kept past the server's state. Bound to FrameHost by tests/window/pressed_look_walk.cpp.
+tlc_test(tlc_pressed_look_spec PressedLook PressedLook.cfg pass WORKERS 4)
+foreach(row "stop_grey;StopGrey;GreyFromServerIdle" "goal_sticky;GoalSticky;GoalClears"
+            "send_stays;SendStays;PressEndsWhenHeld")
+    list(GET row 0 name)
+    list(GET row 1 cfg)
+    list(GET row 2 property)
+    tlc_test(tlc_pressed_look_witness_${name} PressedLook witnesses/WPressed${cfg}.cfg invariant PROPERTY ${property})
+endforeach()
 tlc_test(tlc_window_login_spec WindowLogin WindowLogin.cfg pass WORKERS 4)
 tlc_test(tlc_window_login_spec_full WindowLogin WindowLoginFull.cfg pass WORKERS 8 SHARD)
 foreach(row "reopen;Reopen;FlowLive" "stuck_cut;StuckCut;SelectionSettles" "double;Double;OneSwitchInFlight"

@@ -499,6 +499,24 @@ private:
     std::set<sync::SessionId> takes_;
     // Queued prompts whose send blip already played on the press (submit): their prompt shows later, silently.
     std::map<sync::SessionId, int> blipped_;
+    // Input shows at once, on the press, never after the server's round trip (Glenn, 2026-12-02: "everything driven by
+    // the user from input, must have immediate change (visuals, sounds...)"), never grey ahead of the server (Glenn,
+    // 2026-11-30: grey means stopped; GreyCursor.tla). The model of both is models/PressedLook.tla. Until the server's
+    // state answers:
+    // A `/goal <text>` pressed (submit), by session: the goal it shows from the press (View::goal), its action's
+    // number and the session's transcript length at the press. It gives way to the server's goal once the server holds
+    // this one, and goes (the server's goal, or none, shows) once the server applied it and refused it (an answer in
+    // the transcript after the press) or left the AI not at work without it.
+    struct PressedGoal { std::string text; std::uint64_t action, total; };
+    std::map<sync::SessionId, PressedGoal> pressedGoals_;
+    void settlePressed();       // drops what the server's state has answered (pollLink)
+    // The cursor a tab shows: the server's (sync::cursorOf), save that a send pressed and not yet applied shows the AI at
+    // work over the server's idle (PressedLook.tla Shown). Nothing pressed ever shows idle (GreyFromServerIdle).
+    CursorState cursorShown(std::size_t tabId) const;
+    // Whether submit would refuse a send of `text` from tab `i` before anything reaches the link (View::sendRefused).
+    bool sendRefused(std::size_t i, const std::string& text) const;
+    // Whether an Enter in the active tab would go to sign-in rather than send (activateSignIn's answer, without acting).
+    bool signInTakesEnter() const;
     struct LimitSelection { uint64_t request, action; };
     std::map<sync::SessionId, LimitSelection> limitSelections_;
     LimitOffer currentLimit() const;

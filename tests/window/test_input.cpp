@@ -4523,6 +4523,290 @@ void sentWhileWorkingShowsQueuedThenTheSecondEnterNudges() {
     CHECK(link.sent.size() == 2);                         // nothing sent, nothing stopped
 }
 
+// Everything the person's input drives changes on the press, never after the server's round trip (Glenn, 2026-12-02:
+// "everything driven by the user from input, must have immediate change (visuals, sounds...)"). One AI, ada, through
+// the frame host and the link with the shipped keys, and a server whose state the test hands over when it chooses: no
+// real time, no socket. `next` is the server's next action not yet applied (Sessions::nextAction): left alone, nothing
+// the window sends has reached it.
+struct PressWindow {
+    Harness h{std::vector<AIInfo>{}};
+    test::FakeLink link;
+    FrameHost host;
+    std::vector<std::string> played;
+    std::vector<sync::EntryRef> entries;
+    sync::Activity activity = sync::Activity::Idle;
+    std::string goal;
+    sync::SessionId session = 7;      // 0: the server holds no session of ada's yet
+    std::uint64_t next = 1;
+    std::size_t tab = 0;
+
+    explicit PressWindow(sync::SessionId first = 7) : session(first) {
+        host.model = &h.model;
+        host.view = &h.view;
+        host.connect(&link, "test");
+        h.view.playChirp = [this](const Chirp& cue) {
+            const auto& s = h.view.windowApp.surface;
+            played.push_back(&cue == &s.nudgeChirp ? "nudge" : &cue == &s.sendChirp ? "send" :
+                &cue == &s.holdChirp ? "hold" : &cue == &s.copyChirp ? "copy" : "other");
+        };
+        publish();
+        h.frame();
+        h.frame();
+        CHECK(h.model.tab_count() == 1);
+        if (h.model.tab_count() == 1) tab = h.active().id;
+        applied();          // the window's own actions at the start (the ensure of ada's session), applied
+        base = link.sent.size();
+        played.clear();
+    }
+    std::size_t base = 0;   // the actions the window sent before the test's presses
+    std::size_t sent() const { return link.sent.size() - base; }
+    std::string sounds() const {
+        std::string out;
+        for (const auto& p : played) out += (out.empty() ? "" : " ") + p;
+        return "[" + out + "]";
+    }
+    void publish() {
+        std::vector<sync::SessionRef> sessions;
+        if (session != 0) {
+            auto s = std::make_shared<sync::SessionView>();
+            s->id = session;
+            s->info.aiName = "ada";
+            s->info.goal = goal;
+            s->activity = activity;
+            s->entries = entries;
+            sessions.push_back(s);
+        }
+        link.state.phase = sync::LinkPhase::Connected;
+        link.state.sessions = sync::Sessions(sessions);
+        link.state.sessions.setAIs({sync::ServerAI{"ada"}});
+        link.state.sessions.setNextAction(next);
+        link.changed = true;
+        host.pollLink();
+    }
+    void applied() { next = link.sent.size() + 1; publish(); }      // every action sent so far reached the server
+    void add(EntryKind kind, const std::string& text, bool answer = false) {
+        entries.push_back(std::make_shared<const sync::SessionEntry>(sync::SessionEntry{kind, text, true, 0, 0, answer}));
+    }
+    CursorState cursor() const { return h.view.cursor(tab); }
+    bool scannerBusy() { return h.view.scanners.count(tab) != 0 && h.view.scanners[tab].busy; }
+};
+
+// "/goal <text>" is a send: the sent bubble and the send blip on the press, and the gold goal overlay with them, before
+// any server state. The server taking it is silent and the overlay stays; a goal the server refuses goes. "/goal" alone
+// and "/goal clear" are commands: no bubble, no blip. Plant: drop the goal from the blip's test in view.cpp promptKey, or
+// pressedGoals_ from View::goal, and this fails.
+void goalShowsOnThePress() {
+    PressWindow w;
+    auto& h = w.h;
+    h.type("/goal ship the release");
+    h.enter();
+    CHECK((w.played == std::vector<std::string>{"send"}));
+    CHECK(!w.link.sent.empty() && w.link.sent.back().kind == sync::ActionKind::Send &&
+          w.link.sent.back().text == "/goal ship the release");
+    CHECK(h.active().draft.empty());
+    CHECK(h.view.goal(w.tab) == "ship the release");
+    h.frame();
+    CHECK(h.view.goalBox != kPrLayoutNodeNone);                     // the overlay, from the press
+    CHECK(h.hasText(h.window(), "/goal ship the release"));         // the sent bubble, from the press
+    CHECK(w.cursor() == CursorState::Busy);                         // and the AI at work
+    // The server takes it: its goal, the prompt in the transcript, the AI at work. Silent, and the overlay stays.
+    w.goal = "ship the release";
+    w.activity = sync::Activity::Busy;
+    w.add(EntryKind::Person, "ship the release");
+    w.applied();
+    h.frame();
+    CHECK((w.played == std::vector<std::string>{"send"}));
+    CHECK(h.view.goal(w.tab) == "ship the release" && h.view.goalBox != kPrLayoutNodeNone);
+    // Another goal the server refuses (an answer saying why, the AI left idle): it shows from the press, then goes, and
+    // the server's goal shows again.
+    w.activity = sync::Activity::Idle;
+    w.applied();
+    w.played.clear();
+    h.type("/goal another");
+    h.enter();
+    CHECK((w.played == std::vector<std::string>{"send"}));
+    CHECK(h.view.goal(w.tab) == "another");
+    w.add(EntryKind::Notice, "The goal was not set.", true);
+    w.applied();
+    CHECK(h.view.goal(w.tab) == "ship the release");
+    // A native goal: taken, the AI at work, and shown by the server only once its harness says so. The overlay holds
+    // from the press through the wait, with no gap.
+    w.goal.clear();
+    w.applied();
+    h.type("/goal native one");
+    h.enter();
+    w.activity = sync::Activity::Busy;
+    w.add(EntryKind::Person, "/goal native one");
+    w.applied();
+    CHECK(h.view.goal(w.tab) == "native one");
+    w.goal = "native one";
+    w.applied();
+    CHECK(h.view.goal(w.tab) == "native one");
+    w.goal.clear();
+    w.activity = sync::Activity::Idle;
+    w.applied();
+    CHECK(h.view.goal(w.tab).empty());
+    // The commands: no bubble, no blip.
+    for (const char* command : {"/goal", "/goal clear"}) {
+        w.played.clear();
+        const auto bubbles = h.view.outgoing.size();
+        h.type(command);
+        h.enter();
+        CHECK(w.played.empty());
+        CHECK(h.view.outgoing.size() == bubbles);
+        w.applied();
+    }
+}
+
+// A stop never shows grey ahead of the server (Glenn, 2026-11-30: "It's vitally important that I can trust the grey
+// prompt literally means 'This AI is stopped and waiting for input'"; models/PressedLook.tla GreyFromServerIdle): the
+// AI shows at work after Command-Escape and /stop until the server's state says it stopped. Plant: show the stop as
+// idle from the press (PressedLook's "stop-grey" fault), and this fails.
+void stopShowsNoGreyAheadOfTheServer() {
+    PressWindow w;
+    auto& h = w.h;
+    w.activity = sync::Activity::Working;
+    w.applied();
+    for (int i = 0; i < 10; ++i) h.frame();
+    CHECK(w.cursor() == CursorState::Working && w.scannerBusy());
+    h.key(PrAppKey_Escape, PrAppKeyCode_Escape, style::kCommand);
+    CHECK(!w.link.sent.empty() && w.link.sent.back().kind == sync::ActionKind::Stop);
+    h.frame();
+    CHECK(w.cursor() == CursorState::Working && w.scannerBusy());
+    w.activity = sync::Activity::Busy;                      // applied: the turn stopping
+    w.applied();
+    CHECK(w.cursor() == CursorState::Busy);
+    w.activity = sync::Activity::Idle;                      // the server says it stopped: grey, from the server
+    w.applied();
+    CHECK(w.cursor() == CursorState::Idle);
+    w.activity = sync::Activity::Working;
+    w.applied();
+    h.type("/stop");
+    h.enter();
+    CHECK(w.link.sent.back().kind == sync::ActionKind::Stop && w.cursor() == CursorState::Working);
+}
+
+// A copy sounds once, on the press, whichever path copied: a selection in the transcript (Command-C) and the last
+// reply (Command-Shift-C). View::copy writes the clipboard only (main.cpp played the sound there too: twice a copy).
+// Plant: drop the copy's sound from FrameHost::event, or add it back to View::copy, and this fails.
+void copySoundsOncePerPress() {
+    Harness h;
+    h.model.append(0, Entry{EntryKind::AI, "Copy this reply."});
+    h.frame();
+    h.frame();
+    std::string copied;
+    std::vector<std::string> played;
+    FrameHost host;
+    host.view = &h.view;
+    host.model = &h.model;
+    h.view.copy = [&](const std::string& s) { copied = s; return true; };
+    h.view.playChirp = [&](const Chirp& cue) {
+        played.push_back(&cue == &h.view.windowApp.surface.copyChirp ? "copy" : "other");
+    };
+    const auto leaf = h.findText(h.window(), "Copy this reply.");
+    CHECK(leaf);
+    if (!leaf) return;
+    const auto r = h.bounds(leaf);
+    CHECK(host.event(pointerEvent(PrAppEventKind_PointerDown, {r.left + 0.1f, (r.top + r.bottom) / 2})));
+    CHECK(host.event(pointerEvent(PrAppEventKind_PointerMove, {r.right - 0.1f, (r.top + r.bottom) / 2})));
+    CHECK(host.event(pointerEvent(PrAppEventKind_PointerUp, {r.right - 0.1f, (r.top + r.bottom) / 2})));
+    h.frame();
+    CHECK(host.event(keyEvent(PrAppEventKind_KeyDown, 'C', PrAppKeyCode_KeyC, style::kCommand)));
+    CHECK(copied == "Copy this reply.");
+    if (played.size() != 1) for (const auto& p : played) std::fprintf(stderr, "  Command-C played %s\n", p.c_str());
+    CHECK((played == std::vector<std::string>{"copy"}));
+    h.frame();
+    played.clear();
+    copied.clear();
+    h.key(PrAppKey('C'), PrAppKeyCode_KeyC, PrAppModifierFlags(style::kCommand | PrAppModifierFlag_Shift));
+    CHECK(copied == "Copy this reply.");
+    if (played.size() != 1) for (const auto& p : played) std::fprintf(stderr, "  Command-Shift-C played %s\n", p.c_str());
+    CHECK((played == std::vector<std::string>{"copy"}));
+}
+
+// A send this window refuses (no session of the AI's yet: the prompt is kept) makes no send blip: the refusal is local
+// and instant, so it is decided before the sound. A send that goes blips once. Plant: chirp before sendRefused in
+// view.cpp promptKey, and this fails.
+void refusedSendMakesNoBlip() {
+    PressWindow w(0);
+    auto& h = w.h;
+    h.type("hello");
+    h.enter();                                              // held
+    CHECK((w.played == std::vector<std::string>{"hold"}));
+    w.played.clear();
+    h.enter();                                              // the held bubble's send: refused here
+    if (!w.played.empty()) std::fprintf(stderr, "  refused send played %s\n", w.sounds().c_str());
+    CHECK(w.played.empty());
+    CHECK(w.sent() == 0);
+    h.type("/goal refused too");
+    h.enter();
+    CHECK(w.played.empty());
+    CHECK(w.sent() == 0);
+    h.model.set_draft(h.model.active(), "");
+    // The session arrives: the same held bubble now goes, with its blip.
+    w.session = 7;
+    w.publish();
+    w.played.clear();
+    CHECK(!h.active().held.empty());
+    h.enter();
+    CHECK((w.played == std::vector<std::string>{"send"}));
+    CHECK(w.sent() == 1 && w.link.sent.back().kind == sync::ActionKind::Queue);
+}
+
+// The AI's working look starts on the press of a send, not on the server's echo: the working cursor and the scanner
+// from the press, through the server's state that has not yet applied it, into the server's own. A send this window
+// refuses starts nothing; one the server applied with the AI still idle (refused there) shows idle. Plant: drop the
+// outgoing bubble's test from FrameHost::cursorShown, and this fails.
+void busyStartsOnThePress() {
+    PressWindow w;
+    auto& h = w.h;
+    for (int i = 0; i < 5; ++i) h.frame();
+    CHECK(w.cursor() == CursorState::Idle && !w.scannerBusy());
+    h.type("start working");
+    h.enter();                                              // held: nothing sent, nothing starts
+    CHECK(w.cursor() == CursorState::Idle);
+    h.enter();                                              // sent
+    CHECK(w.sent() == 1);
+    CHECK(w.cursor() == CursorState::Busy);
+    h.frame();
+    CHECK(w.scannerBusy());
+    // The keys read the server's state, never the look (AGENTS.md "Prompts and sending", LOCKED): Command-Enter on a
+    // bubble before the server has the send is the idle row's full send, the cosmetic one (nothing taken, nothing
+    // interrupted; the nudge sound and no send sound, #724), never the working row's take and interrupt.
+    w.played.clear();
+    h.type("more");
+    h.enter();
+    h.enter(style::kCommand);
+    CHECK(w.sent() == 2 && w.link.sent.back().kind == sync::ActionKind::Queue);
+    CHECK((w.played == std::vector<std::string>{"hold", "nudge"}));
+    w.publish();                                            // a state from before the server applied it
+    CHECK(w.cursor() == CursorState::Busy);
+    h.frame();
+    CHECK(w.scannerBusy());
+    w.activity = sync::Activity::Busy;                      // applied: the server's own
+    w.add(EntryKind::Person, "start working");
+    w.applied();
+    CHECK(w.cursor() == CursorState::Busy);
+    w.activity = sync::Activity::Idle;                      // the turn ends
+    w.applied();
+    CHECK(w.cursor() == CursorState::Idle);
+    // Applied and left idle (the server refused it): idle.
+    h.type("refused there");
+    h.enter();
+    h.enter();
+    CHECK(w.cursor() == CursorState::Busy);
+    w.add(EntryKind::Notice, "Not sent.", true);
+    w.applied();
+    CHECK(w.cursor() == CursorState::Idle);
+    // Refused here (no session of ada's yet): nothing starts, nothing is sent.
+    PressWindow none(0);
+    none.h.type("no session");
+    none.h.enter();
+    none.h.enter();
+    CHECK(none.sent() == 0 && none.h.view.outgoing.empty());
+    CHECK(none.cursor() != CursorState::Busy);
+}
+
 // An image an AI's reply names by its path shows in the transcript as the server sent it (docs/policy.md "Images in
 // replies"), through the frame host and the link, never read from this machine's disk; an image the server refuses,
 // or bytes that are no image, show the reason in its place; a person's own path stays words, and nothing is asked.
@@ -11073,6 +11357,15 @@ int main(int argc, char** argv) {
     if (argc == 3 && std::string(argv[1]) == "--nudge-shot") return nudgeShot(argv[2]);
     if ((argc == 3 || argc == 4) && std::string(argv[1]) == "--queue-shot") return queueShot(argv[2], argc == 4);
     if (argc == 2 && std::string(argv[1]) == "--nudge") { emptyEnterWhileWorkingTakesTheQueue(); emptyEnterNudgeFlashesTheScanner(); sentWhileWorkingShowsQueuedThenTheSecondEnterNudges(); if (failures) std::fprintf(stderr, "%d checks failed\n", failures); return failures ? 1 : 0; }
+    if (argc == 2 && std::string(argv[1]) == "--immediate") {
+        goalShowsOnThePress();
+        stopShowsNoGreyAheadOfTheServer();
+        copySoundsOncePerPress();
+        refusedSendMakesNoBlip();
+        busyStartsOnThePress();
+        if (failures) std::fprintf(stderr, "%d checks failed\n", failures);
+        return failures ? 1 : 0;
+    }
     if (argc == 3 && std::string(argv[1]) == "--scanner-blip-shot") return scannerBlipShot(argv[2]);
     if (argc == 2 && std::string(argv[1]) == "--glow") {
         scannerLampsGlowWithTheirLight();
@@ -11784,6 +12077,11 @@ int main(int argc, char** argv) {
     noAIsShowsTheNotice();
     primaryChatUsesTheOrdinaryComposer();
     sentWhileWorkingShowsQueuedThenTheSecondEnterNudges();
+    goalShowsOnThePress();
+    stopShowsNoGreyAheadOfTheServer();
+    copySoundsOncePerPress();
+    refusedSendMakesNoBlip();
+    busyStartsOnThePress();
     replyImagesShowThroughTheServer();
     longTranscriptDeclaresWhatIsInSight();
     promptCutKeepsWholeCharacters();

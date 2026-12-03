@@ -478,6 +478,8 @@ struct View {
     ChatSelection selection;
     bool promptPointerDown = false;
     std::optional<uint32_t> marginAnchor;
+    // Writes the text to the clipboard, true when it did. It plays nothing: the view sounds the copy once, on the
+    // press (copyFrom), whichever path copied.
     std::function<bool(const std::string&)> copy;
     std::function<void(const std::string&)> openLink;
     // With a server: whether entries older than the window holds are still being fetched for an AI's tab (Tab::id).
@@ -562,13 +564,27 @@ struct View {
     std::vector<std::pair<PrAppKey, PrAppModifierFlags>> forwardedChords;
     std::function<const std::string*(std::size_t id)> growing;
     // With a server: the state cursor of an AI's tab (by Tab::id), under its last text (cursor.h). Unset: none.
+    // It shows a send at once (FrameHost::cursorShown): a send pressed shows the AI at work until the server's state
+    // holds it; nothing pressed shows idle ahead of the server (models/PressedLook.tla).
     std::function<CursorState(std::size_t id)> cursor;
+    // The server's state cursor alone, as `cursor` is before any press shows (sync::cursorOf): what the keys read
+    // (whether the AI works, for the prompt's keys: AGENTS.md "Prompts and sending", unchanged by what a press shows).
+    // Unset: `cursor`.
+    std::function<CursorState(std::size_t id)> serverCursor;
     // With a server: whether the AI of a tab (by Tab::id) is out of credits, on which account and when they reset
     // (CreditsShown); nullopt when it is not. The tab shows one "Out of credits" bubble while it is (credits_bubble.h).
     // Unset: never.
     std::function<std::optional<CreditsShown>(std::size_t id)> outOfCredits;
+    // The goal a tab (by Tab::id) shows: the server's, or one the person just set with `/goal <text>`, from the press
+    // until the server takes it or refuses it (FrameHost::pressedGoals_; Glenn, 2026-12-02: "everything driven by the
+    // user from input, must have immediate change").
     std::function<std::string(std::size_t id)> goal;
     std::function<void()> cancelGoal;
+    // With a server: whether a send of `text` from the tab at this position would be refused here, before it reaches
+    // the link (FrameHost::sendRefused: no session yet, an upload in flight, a sign-in the Enter opens instead, a
+    // prompt over the limit, nothing to send). Asked before the send blip, so a send refused here makes no sound (the
+    // refusal is local and instant: it is decided first). Unset: never refused.
+    std::function<bool(std::size_t tab, const std::string& text)> sendRefused;
     std::function<unsigned(std::size_t)> activeAgents;
     // The notices whose technical detail shows (by Tab::id and transcript index): a click on a notice's
     // ui_text.show_details opens it, and on hide_details closes it. The window's own, visual only, like a scroll place.
@@ -618,6 +634,22 @@ struct View {
     // With a server (main.cpp --server): Enter and Command-Enter on an AI's tab call this with the tab's position
     // and whether it queues, in place of the model's send and queue; the server's state comes back into the model.
     std::function<void(std::size_t tab, bool queue)> submit;
+    // The goal `/goal <text>` sets (server/conversation.star _command): the text after the command, trimmed; empty for
+    // any other line, `/goal` alone (its status) and `/goal clear` (or the unlisted `off`) among them. Such a line is a
+    // prompt the person sends (the server sends its text to the AI): it blips and shows its bubble on the press.
+    static std::string goalSetText(std::string_view line) {
+        const auto space = [](char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\v' || c == '\f'; };
+        const auto trim = [&](std::string_view s) {
+            while (!s.empty() && space(s.front())) s.remove_prefix(1);
+            while (!s.empty() && space(s.back())) s.remove_suffix(1);
+            return s;
+        };
+        line = trim(line);
+        if (!line.starts_with("/goal") || (line.size() > 5 && !space(line[5]))) return {};
+        const auto text = trim(line.substr(5));
+        if (text == "clear" || text == "off") return {};
+        return std::string(text);
+    }
     std::function<void(std::size_t tabId)> clearOpen;
     std::function<bool()> signOut; // true when the selected account accepted the explicit composer command
     std::function<LimitOffer()> limitOffer;
