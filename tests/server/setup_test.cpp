@@ -59,18 +59,21 @@ void record() {
 void drivers() {
     Options o;
     const DriverPaths p{"/h/.nexus/server/venv/bin/python", "/opt/homebrew/bin/node",
-                        "/h/.nexus/server/current/drivers/claude/dist/src/main.js", ""};
+                        "/h/.nexus/server/current/drivers/claude/dist/src/main.js", "/h/.local/bin/claude"};
     const std::string text = driversText(o, "/h/NexusWorkspaces/claude", p);
-    // The server reads it: one primary conversation for claude on main, its driver through the launcher.
+    // The server reads it: one primary conversation for claude on main, its driver through the launcher, running the
+    // person's own claude (--claude), never one the driver would bring.
     const DriverTable t = parseDriverTable(text, "/h");
     CHECK(t.errors.empty());
     CHECK(t.primary && t.primary->harness == "claude" && t.primary->account == "main" &&
           t.primary->cwd == "/h/NexusWorkspaces/claude");
     CHECK(t.primaryDrivers.count("claude") == 1);
     const auto& cmd = t.primaryDrivers.at("claude");
-    CHECK(cmd.size() == 8 && cmd[0] == p.python && cmd[3] == "nexus_policy" && cmd[4] == "primary-driver" &&
-          cmd[6] == p.node && cmd[7] == p.claudeMain);
+    CHECK(cmd.size() == 10 && cmd[0] == p.python && cmd[3] == "nexus_policy" && cmd[4] == "primary-driver" &&
+          cmd[6] == p.node && cmd[7] == p.claudeMain && cmd[8] == "--claude" && cmd[9] == p.binary);
     CHECK(t.drivers.count("claude") == 1 && has(text, "--account main"));
+    const auto& line = t.drivers.at("claude");
+    CHECK(line.size() >= 4 && line[2] == "--claude" && line[3] == p.binary);
     CHECK(t.signins.empty());
 
     // Another harness: the RPC driver with its program, and its sign-in helper.
@@ -156,6 +159,27 @@ void name() {
     CHECK(command(ctx, {"--name", ".hidden"}, r) == kExitUsage);
     CHECK(command(ctx, {"--name"}, r) == kExitUsage);
     CHECK(has(help(), "--name NAME"));
+}
+
+// The Claude setup names in the drivers file: it must run and be no older than the version nexus measured its walls on
+// (the driver refuses an older one too: drivers/claude/src/claude.ts). Each refusal is one line with its fix.
+void claude() {
+    const std::string at = "/h/.local/bin/claude";
+    std::string version;
+    CHECK(claudeRefusal(Run{0, std::string(kMeasuredClaude) + " (Claude Code)\n"}, at, &version).empty());
+    CHECK(version == kMeasuredClaude);
+    CHECK(claudeRefusal(Run{0, "2.1.1000 (Claude Code)\n"}, at, &version).empty() && version == "2.1.1000");
+    CHECK(claudeRefusal(Run{0, "3.0.0 (Claude Code)\n"}, at, &version).empty() && version == "3.0.0");
+    version.clear();
+    const std::string old = claudeRefusal(Run{0, "2.1.289 (Claude Code)\n"}, at, &version);
+    CHECK(has(old, "Claude Code 2.1.322 or newer") && has(old, "is 2.1.289") && has(old, "`" + at + " update`"));
+    CHECK(version.empty());
+    CHECK(has(claudeRefusal(Run{0, "2.0.999\n"}, at, &version), "or newer"));
+    const std::string broken = claudeRefusal(Run{127, ""}, at, &version);
+    CHECK(has(broken, "exited 127") && has(broken, "claude.ai/install.sh"));
+    CHECK(has(claudeRefusal(Run{-1, ""}, at, &version), "did not run"));
+    for (const char* unreadable : {"", "Claude Code 2.1.322\n", "2.1\n", "2.1.322.4\n", "v2.1.322\n"})
+        CHECK(has(claudeRefusal(Run{0, unreadable}, at, &version), "printed no version"));
 }
 
 void ctest() {
@@ -520,6 +544,7 @@ int main(int argc, char** argv) {
     if (group == "record") record();
     else if (group == "drivers") drivers();
     else if (group == "ctest") ctest();
+    else if (group == "claude") claude();
     else if (group == "tree") tree();
     else if (group == "usage") usage();
     else if (group == "name") name();
@@ -527,7 +552,7 @@ int main(int argc, char** argv) {
     else if (group == "desktop") desktop();
     else if (group == "kde") kde();
     else {
-        std::fprintf(stderr, "usage: setup_test record|drivers|ctest|tree|usage|name|wsl1|desktop|kde\n");
+        std::fprintf(stderr, "usage: setup_test record|drivers|claude|ctest|tree|usage|name|wsl1|desktop|kde\n");
         return 2;
     }
     if (failures) std::fprintf(stderr, "%d failure(s)\n", failures);

@@ -192,7 +192,9 @@ std::string installHint(const std::string& program, bool macos) {
         return "Python 3.11 or newer for the drivers' launcher, with no root: `curl -LsSf https://astral.sh/uv/install.sh"
                " | sh` (uv; setup then makes its own Python)";
     if (program == "claude") return "Claude Code: `curl -fsSL https://claude.ai/install.sh | bash`";
-    if (program == "codex") return "Codex: `npm install -g @openai/codex` (or pass --binary PATH)";
+    if (program == "codex")
+        return "Codex: install it from its vendor, OpenAI, as its native program, not the npm package that runs on Node "
+               "(or pass --binary PATH)";
     if (program == "systemctl")
         return "a systemd user manager (`systemctl --user`); without one, run setup with --no-login-item";
     return program + " (or pass --binary PATH)";
@@ -206,6 +208,42 @@ int pythonVersion(Ports& ports, const std::string& python) {
 }
 
 } // namespace
+
+std::string claudeRefusal(const Run& r, const std::string& path, std::string* version) {
+    const std::string reinstall = "install Claude Code: `curl -fsSL https://claude.ai/install.sh | bash`";
+    if (r.code != 0)
+        return "a Claude Code that runs: `" + path + " --version` " +
+               (r.code < 0 ? std::string("did not run") : "exited " + std::to_string(r.code)) + "; " + reinstall;
+    // "2.1.322 (Claude Code)": major.minor.patch at the start of its output.
+    std::size_t at = r.out.find_first_not_of(" \t\r\n");
+    int parts[3] = {0, 0, 0};
+    for (int i = 0; i < 3; ++i) {
+        if (at == std::string::npos || at >= r.out.size() || !std::isdigit(static_cast<unsigned char>(r.out[at])))
+            return "a Claude Code setup can read: `" + path + " --version` printed no version; " + reinstall;
+        std::size_t end = at;
+        while (end < r.out.size() && std::isdigit(static_cast<unsigned char>(r.out[end])) && end - at < 9) ++end;
+        parts[i] = std::atoi(r.out.substr(at, end - at).c_str());
+        at = end;
+        if (i < 2) {
+            if (at >= r.out.size() || r.out[at] != '.')
+                return "a Claude Code setup can read: `" + path + " --version` printed no version; " + reinstall;
+            ++at;
+        }
+    }
+    if (at < r.out.size() && (r.out[at] == '.' || std::isdigit(static_cast<unsigned char>(r.out[at]))))
+        return "a Claude Code setup can read: `" + path + " --version` printed no version; " + reinstall;
+    const std::string found = std::to_string(parts[0]) + "." + std::to_string(parts[1]) + "." + std::to_string(parts[2]);
+    int want[3] = {0, 0, 0};
+    std::sscanf(kMeasuredClaude, "%d.%d.%d", &want[0], &want[1], &want[2]);
+    for (int i = 0; i < 3; ++i) {
+        if (parts[i] > want[i]) break;
+        if (parts[i] < want[i])
+            return std::string("Claude Code ") + kMeasuredClaude + " or newer, the version nexus measured its walls on (" +
+                   path + " is " + found + "): `" + path + " update`";
+    }
+    *version = found;
+    return "";
+}
 
 std::string recordText(const Record& r) {
     return "nexus-setup 1\nbuild " + r.build + "\nharness " + r.harness + "\naccount " + r.account + "\nworkspace " +
@@ -256,7 +294,7 @@ std::string driversText(const Options& o, const std::string& workspace, const Dr
     const std::vector<std::string> launcher = {p.python, "-I", "-m", "nexus_policy", "primary-driver", o.harness};
     std::vector<std::string> driver;
     if (o.harness == "claude") {
-        driver = {p.node, p.claudeMain};
+        driver = {p.node, p.claudeMain, "--claude", p.binary};
     } else {
         driver = {p.python, "-I", "-m", "nexus_rpc.driver", o.harness, "--binary", p.binary};
     }
@@ -847,6 +885,13 @@ int run(const Context& ctx, const Options& given, Ports& ports, Result& r) {
         if (binary.empty()) missing.push_back(installHint(harnessProgram(o.harness), ctx.macos));
     }
     if (!binary.empty() && binary.front() != '/') return s.fail(kExitUsage, "--binary must be an absolute path");
+    // The Claude driver runs this claude and no other (it installs none of its own): it must run, and be no older than
+    // the Claude Code nexus measured its walls on, or the AI could not start.
+    std::string claudeVersion;
+    if (o.harness == "claude" && !binary.empty()) {
+        const std::string refused = claudeRefusal(ports.run({binary, "--version"}, "/", true), binary, &claudeVersion);
+        if (!refused.empty()) missing.push_back(refused);
+    }
     if (serverItem && !ctx.macos && ports.which("systemctl").empty())
         missing.push_back(installHint("systemctl", ctx.macos));
     // window (WSL): the Windows build's nexus.exe, as WSL reaches it and as Windows names it.
@@ -952,9 +997,12 @@ int run(const Context& ctx, const Options& given, Ports& ports, Result& r) {
                              fs::copy_options::recursive | fs::copy_options::copy_symlinks, ec);
             }
             if (ec) return s.fail(kExitFailed, "staging the build in " + stage + " failed: " + ec.message());
-            const Run m = ports.run({npm, "ci", "--omit=dev", "--no-audit", "--no-fund"}, stage + "/drivers/claude", false);
+            // Production packages only, and not the Claude the Agent SDK bundles as an optional per-platform package (about
+            // 300 MB): the driver runs the person's own claude, named by --claude (drivers/claude/src/claude.ts).
+            const Run m = ports.run({npm, "ci", "--omit=dev", "--omit=optional", "--no-audit", "--no-fund"},
+                                    stage + "/drivers/claude", false);
             if (m.code != 0)
-                return s.fail(kExitFailed, "`npm ci --omit=dev` for the staged Claude driver exited " +
+                return s.fail(kExitFailed, "`npm ci --omit=dev --omit=optional` for the staged Claude driver exited " +
                                            std::to_string(m.code) + " (its output is above)");
             if (!writeFile(stage + "/formats", builds::thisBuildFormats(), 0644, &why)) return s.fail(kExitFailed, why);
             std::size_t sourceFiles = 0;
@@ -1039,14 +1087,25 @@ int run(const Context& ctx, const Options& given, Ports& ports, Result& r) {
         DriverPaths p{venvPython, node, dir + "/current/drivers/claude/dist/src/main.js", binary};
         const std::string text = driversText(o, workspace, p);
         std::string had;
+        // The Claude it runs, by its version (the check above read it): the person's own, the same in the config.
+        const std::string runs =
+            claudeVersion.empty() ? std::string() : ", running Claude Code " + claudeVersion + " at " + binary;
         if (!readFile(dir + "/drivers", &had)) {
             if (o.dryRun) s.did("write " + dir + "/drivers: " + o.harness + " on the account " + o.account + " in " +
-                                workspace);
+                                workspace + runs);
             else if (!writeFile(dir + "/drivers", text, 0600, &why)) return s.fail(kExitFailed, why);
-            else s.did("wrote " + dir + "/drivers: " + o.harness + " on the account " + o.account + " in " + workspace);
+            else s.did("wrote " + dir + "/drivers: " + o.harness + " on the account " + o.account + " in " + workspace +
+                       runs);
             s.note(tabLine(o));
         } else if (had != text) {
             s.note(dir + "/drivers is there and setup did not write it as it is now: left as it is");
+            // A drivers file from before setup named the person's own claude: its lines name none, and the driver then
+            // runs the configured one or the one it finds (drivers/claude/src/claude.ts claudeToRun).
+            if (o.harness == "claude" && had.find("--claude ") == std::string::npos &&
+                had.find("\"--claude\"") == std::string::npos)
+                s.note("its Claude driver lines name no claude, so the driver runs the configured claude or the one on its "
+                       "PATH; to name it, add --claude " + binary + " to each (in a primary-driver line, \"--claude\",\"" +
+                       binary + "\" after main.js)");
         }
         if (o.harness == "claude" && !exists(dir + "/config")) {
             if (o.dryRun) s.did("write " + dir + "/config: claude " + binary);

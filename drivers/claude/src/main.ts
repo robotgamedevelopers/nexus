@@ -1,10 +1,14 @@
 #!/usr/bin/env node
 // nexus-claude-driver: nexus-server's driver for Claude (docs/driver-protocol.md), on the Claude Agent SDK.
 //
-//   node dist/src/main.js --account <name> --cwd <dir> [--resume <session id>] [--limit cwd [--keep-out <dir>]...]
-//                         [--model <model>] [--effort <level>] [--setting-sources <user,project,local>] [--claude <path>]
-//
+//   node dist/src/main.js --account <name> --claude <path> --cwd <dir> [--resume <session id>] [--limit cwd [--keep-out <dir>]...]
+//                         [--model <model>] [--effort <level>] [--setting-sources <user,project,local>]
 //                         [--account-email <email> --verified-helper <path> --auth-claude <path>] [--check]
+//
+// --claude names the person's own Claude Code, the one Claude it runs (claude.ts); without it (a drivers file from before
+// setup named it) the driver runs the server's configured claude, else the one on the PATH or where its installers put
+// it. The driver installs none, and refuses to start with none, or with one that does not run or is older than the
+// version nexus measured its walls on.
 //
 // With --check the driver does what a start does that reaches no model, network service or shared file, writes
 // `ready` or the error naming the step that failed, and exits (check.ts): no proxy, no listener, no file, no query.
@@ -101,7 +105,7 @@ function aiTmp(): string {
 function startHarness(start: HarnessStart, account: Account): Harness {
     if (start.gitRemote) grant ??= gitGrant(start.gitRemote, env);
     const wall = start.noSandbox ? undefined : wallOptions(account, process.env['HOME'] ?? '', start.cwd, (data) => process.stderr.write(data),
-        egressPort, env, {hook: true}, start.limited, start.keepsOut, start.writeDirs, start.readDirs, start.memoryDir);
+        egressPort, env, {hook: true}, start.limited, start.keepsOut, start.writeDirs, start.readDirs, start.memoryDir, start.claudePath);
     if (grant && wall?.sandbox.network) {
         Object.assign(wall.sandbox.network, {allowUnixSockets: grant.sockets});
         wall.sandbox.filesystem?.allowRead?.push(join(kDriverDir, 'bin/git-remote-nexusgit'));

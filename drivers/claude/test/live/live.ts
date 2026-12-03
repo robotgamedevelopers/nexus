@@ -10,12 +10,13 @@
 // needs no reply (start, credential, key removal, resume) and exits 2 saying so.
 //
 // The account is named by NEXUS_LIVE_ACCOUNT: the driver's --account, a login at ~/.nexus/server/accounts/<name>/
-// under HOME, as for nexus-server (`NEXUS_LIVE_ACCOUNT=<name> npm run test:live`).
+// under HOME, as for nexus-server (`NEXUS_LIVE_ACCOUNT=<name> npm run test:live`). The Claude it runs is the person's own
+// (--claude): NEXUS_LIVE_CLAUDE, else `claude` on the PATH.
 
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { mkdtempSync } from 'node:fs';
+import { existsSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { isAbsolute, join } from 'node:path';
 import { createInterface } from 'node:readline';
 
 import type { DriverMessage } from '../../src/protocol.js';
@@ -25,6 +26,13 @@ const account = process.env['NEXUS_LIVE_ACCOUNT'] ?? '';
 if (account === '') {
     process.stderr.write('live: NEXUS_LIVE_ACCOUNT is not set; set it to the account under ~/.nexus/server/accounts/ to run on '
         + '(`NEXUS_LIVE_ACCOUNT=<name> npm run test:live`)\n');
+    process.exit(1);
+}
+// The person's own Claude, as nexus-server setup names it: NEXUS_LIVE_CLAUDE, else `claude` on the PATH.
+const claude = process.env['NEXUS_LIVE_CLAUDE'] ?? (process.env['PATH'] ?? '').split(':')
+    .map((dir) => join(dir, 'claude')).find((p) => isAbsolute(p) && existsSync(p)) ?? '';
+if (claude === '') {
+    process.stderr.write('live: no claude on the PATH; set NEXUS_LIVE_CLAUDE to the person\'s claude\n');
     process.exit(1);
 }
 const work = mkdtempSync(join(tmpdir(), 'nexus-claude-live-'));
@@ -47,7 +55,7 @@ class Driver {
 
     constructor(args: string[]) {
         const env = { ...process.env, ANTHROPIC_API_KEY: 'sk-ant-api03-planted-by-the-live-test-never-valid' };
-        this.child = spawn(process.execPath, [main, '--account', account, '--cwd', work, ...args], { env, stdio: ['pipe', 'pipe', 'pipe'] });
+        this.child = spawn(process.execPath, [main, '--account', account, '--claude', claude, '--cwd', work, ...args], { env, stdio: ['pipe', 'pipe', 'pipe'] });
         createInterface({ input: this.child.stdout }).on('line', (line) => {
             this.out.push(JSON.parse(line) as DriverMessage);
             this.poke();

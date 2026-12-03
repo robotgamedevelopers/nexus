@@ -153,6 +153,14 @@ void the_servers_reports_are_mapped() {
 }
 
 void the_ids_are_the_right_ones() {
+    // The person's own claude the Claude driver runs: none named, not runnable, or older than measured.
+    CHECK(driverMessageId("other", "no Claude executable is named: the driver runs only the one --claude names") ==
+          "claude_not_usable");
+    CHECK(driverMessageId("other", "the Claude executable /u/claude is Claude Code 2.1.289, older than 2.1.322") ==
+          "claude_not_usable");
+    CHECK(driverMessageId("other", "the Claude executable /u/claude could not be started (No such file)") ==
+          "claude_not_usable");
+    CHECK(driverMessageShown("claude_not_usable") == MessageShown::Broken);
     // The coordinator's two live cases, and the common ones.
     CHECK(driverMessageId("harness", "The harness failed to start or returned an invalid or late RPC response.") ==
           "harness_unresponsive");

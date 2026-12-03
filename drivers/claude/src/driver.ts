@@ -207,7 +207,7 @@ export const kFeatures = ['limit', 'native-bus', 'steer', 'settled', 'check'] as
 
 const kUsage = 'the arguments are --cwd <dir>, --resume <session id>, --limit cwd, --keep-out <dir> and --memory-dir <dir> or --no-memory, with --account-email <email>, --verified-helper <path> and --auth-claude <path> for verified accounts (from the server), and from the drivers file '
     + '--account <name> (required), --model <model>, --effort <' + kEffortLevels.join('|') + '>, --setting-sources <user,project,local> and '
-    + '--claude <path of a claude executable>; --check (from the server) checks that the driver can start, and exits';
+    + '--claude <path of the person\'s claude executable> (without it, the server\'s configured claude or the one on the PATH); --check (from the server) checks that the driver can start, and exits';
 
 export function parseArguments(argv: readonly string[]): Arguments | { error: string } {
     const a: Partial<Arguments> & { settingSources: SettingSource[]; keepsOut: string[] } = { settingSources: [], keepsOut: [] };

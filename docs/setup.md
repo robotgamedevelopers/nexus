@@ -52,7 +52,9 @@ brew --version
   If `brew install` stops at `Fetching downloads` and never finishes, you are probably running it over ssh. Homebrew 7
   hung there on a Mac reached by ssh. Run the `brew install` line in Terminal on the Mac itself, or ask the person to.
 
-Setup uses the harness you choose. Make its executable available on your PATH or pass its path with `--binary`. See the [driver and harness reference](../drivers/rpc/README.md) for the supported programs.
+Setup uses the harness you choose. Make its executable available on your PATH or pass its path with `--binary`. See the [driver and harness reference](../drivers/rpc/README.md) for the supported programs. nexus runs
+that one, never a copy of its own: for Claude, Claude Code 2.1.322 or newer (`claude --version`; `claude update`
+brings an older one up).
 
 ### 2. Build
 
@@ -101,7 +103,9 @@ build/nexus-server setup --name NAME
 That one command, from the checkout, does the rest (`build/nexus-server setup help` lists the steps):
 
 - runs the build's unit tests (`ctest -L unit`) and refuses a build whose tests do not all pass, or that ran none;
-- places the tested build under `~/.nexus/server` and builds the Claude driver into it;
+- places the tested build under `~/.nexus/server` and builds the Claude driver into it, with no Claude of its own: the
+  driver runs your `claude`, which setup finds on your PATH, names in the drivers file (`--claude`) and in the
+  server's config, and says the version of;
 - makes the drivers' Python environment in `~/.nexus/server/venv` (with uv);
 - configures you as the primary AI, using account `main` and workspace `~/NexusWorkspaces/<harness>` by default (for example, `~/NexusWorkspaces/codex`). Setup writes the drivers file. The server creates `accounts.json` and `ais.json` from it. Run `nexus-server check-ais` to see the primary conversation and any other configured AIs.
 - writes and loads the login items: the server's, and the window's, which starts nexus hidden now and at every login;
@@ -112,8 +116,8 @@ program is not on your PATH); `--workspace DIR` for the folder you should work i
 `--account NAME` for another account name. `--dry-run` says what it would do and changes nothing. To test nexus
 with no AI account, `--harness mock` ([below](#testing-without-an-ai-account)).
 
-If it stops with exit 4, it names each missing program and the command that installs it; install those and run it
-again. For exit 3, read the reason setup prints. If it reports the wrong desktop session, run it from the person’s graphical login. If it reports an existing installation, follow the [update procedure](builds.md#install).
+If it stops with exit 4, it names each missing program and the command that installs it (a `claude` older than 2.1.322
+counts as missing, with `claude update`); install those and run it again. For exit 3, read the reason setup prints. If it reports the wrong desktop session, run it from the person’s graphical login. If it reports an existing installation, follow the [update procedure](builds.md#install).
 
 ### 4. The person signs in
 
@@ -166,7 +170,7 @@ export PATH="$HOME/.local/go/bin:$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
 ```
 
 Put that `export` line in `~/.profile` too, so the next shell finds the same tools. Your own harness is already
-installed: `claude` (or `codex`) is on your PATH.
+installed: `claude` (or `codex`) is on your PATH, and nexus runs that one (Claude Code 2.1.322 or newer).
 
 ### 2. Build
 

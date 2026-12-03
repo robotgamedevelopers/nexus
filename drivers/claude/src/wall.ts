@@ -411,14 +411,24 @@ function listDir(dir: string): string[] {
 
 /**
  * What nexus runs outside the sandbox that lives where the AI could otherwise write: the node running the driver, the
- * driver's own directory (its code and the Claude executable under node_modules), the sandbox's bwrap and socat
- * (NEXUS_SANDBOX_BIN, tools.ts), and each directory on the PATH under `home` (a program there runs in the person's
- * shell, and in nexus-server's when it looks one up).
+ * driver's own directory (its code and packages), the Claude --claude names (`claude`: that path, and the folder its
+ * real file is in, where an updater puts the next version beside it, as ~/.local/share/claude/versions; that folder
+ * only when it is not HOME or above it), the sandbox's bwrap and socat (NEXUS_SANDBOX_BIN, tools.ts), and each
+ * directory on the PATH under `home` (a program there runs in the person's shell, and in nexus-server's when it looks
+ * one up).
  */
 export function programsOf(home: string, execPath: string, driverDir: string,
-    env: Readonly<Record<string, string | undefined>>): string[] {
+    env: Readonly<Record<string, string | undefined>>, claude?: string,
+    realpath: (p: string) => string = realpathSync): string[] {
     const under = (p: string): boolean => p === home || p.startsWith(`${home}/`);
     const out = [dirname(execPath), driverDir];
+    if (claude !== undefined && isAbsolute(claude)) {
+        out.push(claude);
+        const real = (() => { try { return realpath(claude); } catch { return claude; } })();
+        const folder = dirname(real);
+        if (real !== claude) out.push(real);
+        if (folder !== '/' && !within(home, folder)) out.push(folder);
+    }
     const sandboxBin = env[kSandboxBinVariable];
     if (sandboxBin !== undefined && sandboxBin !== '') {
         out.push(sandboxBin);
@@ -988,14 +998,14 @@ export function hasWildcard(path: string): boolean {
 export function wallOptions(account: Account, home: string, cwd: string, stderr: (data: string) => void,
     egressPort: number, env: Readonly<Record<string, string | undefined>>,
     layers: { hook: boolean } = { hook: true }, limited = false, keepsOut: readonly string[] = [], writeDirs: readonly string[] = [],
-    readDirs: readonly string[] = [], memoryDir?: string): WallOptions {
+    readDirs: readonly string[] = [], memoryDir?: string, claudePath?: string): WallOptions {
     // Claude's sandbox reads its paths as patterns: a wildcard character in one would grant or deny other places than it
     // names, so a home, directory or keep-out holding one refuses the start, as a configured directory does.
     const refuseWildcard = (path: string) => {
         if (hasWildcard(path)) throw new Error(`${path} holds a wildcard character (* ? [ ]) or a control character, which the sandbox would read as a pattern; use a directory without one`);
     };
     [home, cwd, ...keepsOut, ...(memoryDir === undefined ? [] : [memoryDir])].forEach(refuseWildcard);
-    const programs = programsOf(home, process.execPath, kDriverDir, env);
+    const programs = programsOf(home, process.execPath, kDriverDir, env, claudePath);
     const wall = wallOf(home, cwd, account.configDir, realpathSync, programs, env);
     const writable = [...new Set([home, cwd, tmpdir(), '/tmp', '/private/tmp', '/var/folders',
         ...(memoryDir === undefined ? [] : [memoryDir])])];
