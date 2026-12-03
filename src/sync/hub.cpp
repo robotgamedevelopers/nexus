@@ -869,9 +869,9 @@ std::vector<Hub::FriendStatus> Hub::friends() const {
                 // command lines and paths no friend reads.
                 const std::string& line = shown->entries.back()->text;
                 f.tool = cut(line.substr(0, line.find(": ")), 80);
-                if (const auto since = toolSince_.find(shown->id); since != toolSince_.end() &&
-                        since->second.first == shown->entries.back() && now >= since->second.second)
-                    f.toolMs = now - since->second.second;
+                if (const auto toolStart = toolSince_.find(shown->id); toolStart != toolSince_.end() &&
+                        toolStart->second.first == shown->entries.back() && now >= toolStart->second.second)
+                    f.toolMs = now - toolStart->second.second;
             }
         }
         if (f.offline.empty()) lastOnline_[f.name] = now;

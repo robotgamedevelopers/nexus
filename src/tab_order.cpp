@@ -1629,9 +1629,9 @@ ComposerStore StoreWriter::wrap(ComposerStore store) {
                         slot->waiting = false;
                     }
                     bool ok = true;
-                    for (auto& [server, entries] : pending) {
+                    for (auto& [server, serverEntries] : pending) {
                         ComposerChange made{server, {}};
-                        for (auto& [name, composer] : entries) made.set.emplace_back(name, std::move(composer));
+                        for (auto& [name, composer] : serverEntries) made.set.emplace_back(name, std::move(composer));
                         std::string why;
                         if (!update(made, &why)) {
                             ok = false;

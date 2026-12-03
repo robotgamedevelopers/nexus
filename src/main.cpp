@@ -2056,8 +2056,8 @@ int nexusClientMain(int argc, char** argv) {
         if (localServer && command.empty()) {
             options.bootstrap.local = true;
             options.ip = "127.0.0.1";
-            if (const char* home = std::getenv("HOME"); home != nullptr && *home == '/') {
-                const std::string placed = std::string(home) + "/.nexus/server/current/bin/nexus-server";
+            if (const char* homeVar = std::getenv("HOME"); homeVar != nullptr && *homeVar == '/') {
+                const std::string placed = std::string(homeVar) + "/.nexus/server/current/bin/nexus-server";
                 std::error_code ec;
                 if (std::filesystem::exists(placed, ec)) options.bootstrap.command = {placed, "new"};
             }
