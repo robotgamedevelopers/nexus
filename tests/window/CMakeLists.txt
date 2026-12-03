@@ -509,6 +509,8 @@ if(NEXUS_WINDOW)
     set_tests_properties(window_functional_no_ais PROPERTIES LABELS functional TIMEOUT 30)
     add_test(NAME window_functional_compact_header COMMAND nexus_input_tests --compact-header)
     set_tests_properties(window_functional_compact_header PROPERTIES LABELS functional TIMEOUT 30)
+    add_test(NAME window_functional_system_clock COMMAND nexus_input_tests --system-clock)
+    set_tests_properties(window_functional_system_clock PROPERTIES LABELS functional TIMEOUT 30)
     add_test(NAME window_functional_ui_config COMMAND ${CMAKE_COMMAND} "-DTOOL=${policy_tool}" "-DCHECK=$<TARGET_FILE:nexus_input_tests>"
         "-DROOT=${CMAKE_CURRENT_BINARY_DIR}/ui-config-test" "-DRULES=${PROJECT_SOURCE_DIR}/policy/rules"
         -P "${PROJECT_SOURCE_DIR}/tests/policy/ui_config.cmake")

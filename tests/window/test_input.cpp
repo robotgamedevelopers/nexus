@@ -12093,6 +12093,33 @@ void notchAwareHeader() {
     CHECK(h.bounds(h.view.tabNodes.front()).top < 38);
 }
 
+// The header's clock on a device whose system shows the time (DeviceFacts::systemShowsClock: iOS, iPadOS and Android,
+// phone and tablet alike): none, and the tabs keep the room; a desktop keeps its clock (owner, 2026-12-03, of the iPad:
+// "on ipad there is no reason to show the time/date, because ipad does that already"; and "OK please remove the time
+// from the android too"). Plant: draw the clock whatever the fact says.
+void noClockWhereTheSystemShowsIt() {
+    const std::string clockText = "Fri 27 Nov 10:45 AM";
+    // The desktop and the tablet draw the header strip, the clock in it unless the system shows one. The phone's form
+    // (its menu of AIs, an AI's page) has no clock of its own in either case.
+    for (const bool systemShows : {false, true}) {
+        for (const char* idiom : {"desktop", "pad", "phone"}) {
+            Harness h(aisNamed(3), true, true);
+            h.view.idiom = idiom;
+            h.view.device.systemShowsClock = systemShows;
+            h.view.calendar = {5, 27, 11, 2026, 10, 45, 0, true};
+            h.frame(); h.frame();
+            const bool strip = std::string_view(idiom) != "phone";
+            CHECK(h.hasText(h.window(), clockText) == (strip && !systemShows));
+        }
+    }
+    // This build's own fact: a desktop build shows the clock, an iOS or Android build does not.
+#if (defined(__APPLE__) && TARGET_OS_IPHONE) || defined(__ANDROID__)
+    CHECK(buildDeviceFacts().systemShowsClock);
+#else
+    CHECK(!buildDeviceFacts().systemShowsClock);
+#endif
+}
+
 // The compact header (t-compact-header): the strip is six points shorter than it was (3.1 u = 86.8 points, now 80.8),
 // the tabs' own pills keep their height, the clock stays centred on the tab labels, the notch is still avoided, and
 // nothing about the header changes from one still frame to the next. Plant: put the strip back to 3.1 u, or give the
@@ -13083,6 +13110,7 @@ int main(int argc, char** argv) {
         return failures ? 1 : 0;
     }
     if (argc == 2 && std::string(argv[1]) == "--compact-header") { compactHeader(); return failures ? 1 : 0; }
+    if (argc == 2 && std::string(argv[1]) == "--system-clock") { noClockWhereTheSystemShowsIt(); return failures ? 1 : 0; }
     if (argc == 4 && std::string(argv[1]) == "--ui-config") { idlePulseAndConfiguration(argv[2], argv[3]); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--list-select") { listItemSelectionLeavesOutTheMarker(); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--goal") { activeGoalOverlay(); return failures ? 1 : 0; }
