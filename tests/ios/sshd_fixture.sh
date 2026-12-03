@@ -6,31 +6,38 @@
 # a stand-in nexus-server (DIR/bin) printing a CONNECT line. So the test runs the in-app ssh end to end against a real
 # sshd and the real gate, and nothing else runs.
 #
-#   sh tests/ios/sshd_fixture.sh start DIR GATE     writes DIR/port and DIR/user, and starts sshd
-#   sh tests/ios/sshd_fixture.sh stop DIR           stops the sshd started in DIR (by its pid file), and removes DIR
+# Two sshds, the same but for their key exchange. DIR/port's allows only the post-quantum hybrids, as the fleet's
+# sshds do, and logs at DEBUG1, which names the exchange agreed (`kex: algorithm: ...`) in DIR/sshd.log.
+# DIR/classic/port's allows only classical exchanges, which the app must refuse (the reversed check).
+#
+#   sh tests/ios/sshd_fixture.sh start DIR GATE     writes DIR/port, DIR/classic/port and DIR/user, and starts both
+#   sh tests/ios/sshd_fixture.sh stop DIR           stops the sshds started in DIR (by their pid files), and removes DIR
 set -eu
 what=$1
 dir=$2
 
+stop_sshds() {
+    for pidfile in "$1/sshd.pid" "$1/classic/sshd.pid"; do
+        if [ -f "$pidfile" ]; then
+            kill "$(cat "$pidfile")" 2>/dev/null || true
+        fi
+    done
+}
 if [ "$what" = stop ]; then
-    if [ -f "$dir/sshd.pid" ]; then
-        kill "$(cat "$dir/sshd.pid")" 2>/dev/null || true
-    fi
+    stop_sshds "$dir"
     rm -rf "$dir"
     exit 0
 fi
 [ "$what" = start ] || { echo "usage: sshd_fixture.sh start DIR GATE | stop DIR" >&2; exit 2; }
 gate=$3
-if [ -f "$dir/sshd.pid" ]; then
-    kill "$(cat "$dir/sshd.pid")" 2>/dev/null || true
-fi
+stop_sshds "$dir"
 rm -rf "$dir"
-mkdir -p "$dir/client" "$dir/bin"
+mkdir -p "$dir/client" "$dir/bin" "$dir/classic"
 chmod 700 "$dir" "$dir/client"
 
 ssh-keygen -q -t ecdsa -b 256 -N '' -C fixture-host -f "$dir/host_key"
 # The client's key in the form the app keeps it: SEC1 PEM (`EC PRIVATE KEY`) naming its curve, mode 0600. ssh-keygen's
-# PEM spells the curve's parameters out, which the app's mbedTLS does not read, so openssl writes it again.
+# PEM spells the curve's parameters out, which is not the form the app makes, so openssl writes it again.
 ssh-keygen -q -t ecdsa -b 256 -m PEM -N '' -C nexus-ios -f "$dir/client/ssh-key"
 openssl ec -in "$dir/client/ssh-key" -param_enc named_curve -out "$dir/client/ssh-key.named" 2>/dev/null
 mv "$dir/client/ssh-key.named" "$dir/client/ssh-key"
@@ -54,15 +61,18 @@ printf 'restrict,command="env SHELL=%s %s" %s\n' "$dir/shell" "$gate" "$(cat "$d
     > "$dir/authorized_keys"
 chmod 600 "$dir/authorized_keys"
 
-# A port no one holds: tried in turn from one picked by the process id.
-port=$((20000 + $$ % 20000))
-tries=0
-while :; do
-    cat > "$dir/sshd_config" <<EOF
+# Starts an sshd with key exchanges KEX and log level LEVEL, its config, pid file and log in D, on a port no one holds
+# (tried in turn from one picked by the process id and OFFSET), and writes the port to D/port once it answers.
+start_sshd() {
+    d=$1 kex=$2 level=$3 offset=$4
+    port=$((20000 + ($$ + offset) % 20000))
+    tries=0
+    while :; do
+        cat > "$d/sshd_config" <<EOF
 Port $port
 ListenAddress 127.0.0.1
 HostKey $dir/host_key
-PidFile $dir/sshd.pid
+PidFile $d/sshd.pid
 AuthorizedKeysFile $dir/authorized_keys
 StrictModes no
 UsePAM no
@@ -70,22 +80,29 @@ PasswordAuthentication no
 KbdInteractiveAuthentication no
 PubkeyAuthentication yes
 AllowUsers $(id -un)
+KexAlgorithms $kex
+LogLevel $level
 EOF
-    /usr/sbin/sshd -f "$dir/sshd_config" -E "$dir/sshd.log" && break
-    tries=$((tries + 1))
-    [ $tries -lt 20 ] || { echo "sshd_fixture: sshd did not start" >&2; cat "$dir/sshd.log" >&2; exit 1; }
-    port=$((port + 1))
-done
-# Started once the pid file is there and the port answers.
-for i in 1 2 3 4 5 6 7 8 9 10; do
-    if [ -f "$dir/sshd.pid" ] && nc -z 127.0.0.1 "$port" 2>/dev/null; then
-        echo "$port" > "$dir/port"
-        id -un > "$dir/user"
-        echo "sshd_fixture: sshd on 127.0.0.1:$port"
-        exit 0
-    fi
-    sleep 0.2
-done
-echo "sshd_fixture: sshd did not answer on $port" >&2
-cat "$dir/sshd.log" >&2
-exit 1
+        /usr/sbin/sshd -f "$d/sshd_config" -E "$d/sshd.log" && break
+        tries=$((tries + 1))
+        [ $tries -lt 20 ] || { echo "sshd_fixture: sshd did not start" >&2; cat "$d/sshd.log" >&2; exit 1; }
+        port=$((port + 1))
+    done
+    # Started once the pid file is there and the port answers.
+    for i in 1 2 3 4 5 6 7 8 9 10; do
+        if [ -f "$d/sshd.pid" ] && nc -z 127.0.0.1 "$port" 2>/dev/null; then
+            echo "$port" > "$d/port"
+            echo "sshd_fixture: sshd on 127.0.0.1:$port ($kex)"
+            return 0
+        fi
+        sleep 0.2
+    done
+    echo "sshd_fixture: sshd did not answer on $port" >&2
+    cat "$d/sshd.log" >&2
+    exit 1
+}
+
+start_sshd "$dir" mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com DEBUG1 0
+start_sshd "$dir/classic" curve25519-sha256,curve25519-sha256@libssh.org,ecdh-sha2-nistp256,diffie-hellman-group14-sha256 \
+    INFO 7919
+id -un > "$dir/user"

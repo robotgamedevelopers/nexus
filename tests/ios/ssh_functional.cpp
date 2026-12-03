@@ -1,10 +1,12 @@
 // The in-app ssh (src/link/inapp_ssh.h) end to end, on a simulator device, against a real sshd on 127.0.0.1 and the
 // real tools/nexus-ios-gate (tests/ios/sshd_fixture.sh, started by ctest before this): the link's bootstrap reads the
-// CONNECT line a stand-in nexus-server prints; the server's host key is kept on first use and checked after; the gate
-// refuses what is not the link's; a host key that changed is refused; and a key the server does not hold is refused,
-// saying which line to add. A functional test: real sockets, on loopback only.
+// CONNECT line a stand-in nexus-server prints, over an sshd that allows only the post-quantum hybrids, and that sshd's
+// log names mlkem768x25519-sha256 as the exchange agreed; the server's host key is kept on first use and checked after;
+// the gate refuses what is not the link's; a host key that changed is refused; a key the server does not hold is
+// refused, saying which line to add; and, the reversed check, an sshd that allows only classical key exchange is
+// refused at the handshake, before any key is shown. A functional test: real sockets, on loopback only.
 //
-// Usage: ios_ssh_functional DIR      (the fixture's directory: DIR/port, DIR/user, DIR/client/ssh-key)
+// Usage: ios_ssh_functional DIR      (the fixture's directory: DIR/port, DIR/classic/port, DIR/user, DIR/client/ssh-key)
 
 #include <unistd.h>
 
@@ -75,6 +77,25 @@ int main(int argc, char** argv) {
         CHECK(connect.port == "60001" && connect.key == "AbCdEfGhIjKlMnOpQrSt+/");
         CHECK(connect.format == b.stateFormat);
     }
+    // The exchange the sshd agreed, in its own words (DEBUG1), and no other.
+    const std::string log = slurp(dir + "/sshd.log");
+    CHECK(log.find("kex: algorithm: mlkem768x25519-sha256") != std::string::npos);
+    CHECK(log.find("kex: algorithm: curve25519") == std::string::npos);
+
+    // The reversed check: an sshd allowing only classical exchanges is refused at the handshake, and no host key of
+    // it is kept.
+    {
+        InAppSshOptions classic = o;
+        classic.port = std::atoi(slurp(dir + "/classic/port").c_str());
+        CHECK(classic.port > 0);
+        Connect connect;
+        std::string why;
+        CHECK(!bootstrap(b, inAppSsh(classic), &connect, &why));
+        CHECK(why.find("the handshake failed") != std::string::npos);
+        CHECK(why.find("mlkem768x25519-sha256") != std::string::npos);
+        CHECK(slurp(o.dir + "/known_hosts").find(":" + std::to_string(classic.port) + " ") == std::string::npos);
+    }
+
     const std::string known = slurp(o.dir + "/known_hosts");
     CHECK(known.rfind("[127.0.0.1]:" + std::to_string(port) + " ecdsa-sha2-nistp256 AAAA", 0) == 0);
     CHECK(known.find('\n') == std::string::npos);   // one line: the second pass added none

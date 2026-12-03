@@ -16,8 +16,10 @@
 // `nexus-server new` (link/bootstrap.h serverCommandWords), as on the desktop: the mock's command (docs/mock.md). A
 // device key behind nexus-ios-gate runs only nexus-server new and history-page, so the gate refuses any other.
 //
+// --ssh-port N is the port of the server's sshd when it is not 22, such as a test's own sshd (a launch argument only).
+//
 // Usage (as the simulator or devicectl passes a launch's arguments):
-//   nexus [--server USER@HOST] [--server-command WORDS] | nexus --state FILE [--lost]
+//   nexus [--server USER@HOST] [--server-command WORDS] [--ssh-port N] | nexus --state FILE [--lost]
 
 #include <algorithm>
 #include <atomic>
@@ -366,6 +368,7 @@ int main(int argc, char** argv) {
     const char* state = nullptr;
     const char* server = nullptr;
     const char* serverCommand = nullptr;
+    int sshPort = 22;
     bool lost = false;
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--state") == 0 && i + 1 < argc) {
@@ -374,10 +377,17 @@ int main(int argc, char** argv) {
             server = argv[++i];
         } else if (std::strcmp(argv[i], "--server-command") == 0 && i + 1 < argc) {
             serverCommand = argv[++i];
+        } else if (std::strcmp(argv[i], "--ssh-port") == 0 && i + 1 < argc) {
+            sshPort = std::atoi(argv[++i]);
+            if (sshPort < 1 || sshPort > 65535) {
+                std::fprintf(stderr, "nexus: --ssh-port is a port from 1 to 65535, not `%s`\n", argv[i]);
+                return 2;
+            }
         } else if (std::strcmp(argv[i], "--lost") == 0) {
             lost = true;
         } else {
-            std::fprintf(stderr, "usage: nexus [--server USER@HOST] [--server-command WORDS] | --state FILE [--lost]\n");
+            std::fprintf(stderr, "usage: nexus [--server USER@HOST] [--server-command WORDS] [--ssh-port N] | "
+                "--state FILE [--lost]\n");
             return 2;
         }
     }
@@ -422,9 +432,10 @@ int main(int argc, char** argv) {
         std::string why;
         if (!clientHome(&home, &why) || !makeClientHome(home, &why))
             std::fprintf(stderr, "nexus: %s\n", why.c_str());
-        auto startLink = [&a, home, serverWords](const std::string& serverHost) {
+        auto startLink = [&a, home, serverWords, sshPort](const std::string& serverHost) {
             link::InAppSshOptions ssh;
             ssh.dir = home;
+            ssh.port = sshPort;
             if (const char* h = std::getenv("HOME"))
                 ssh.publicCopy = std::string(h) + "/Documents/nexus-ssh-key.pub";
             link::ClientLink::Options options;

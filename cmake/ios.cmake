@@ -77,7 +77,7 @@ if(NEXUS_IOS_SIMULATOR)
     set(CMAKE_CROSSCOMPILING_EMULATOR "${Python3_EXECUTABLE};${prax_SOURCE_DIR}/tools/build/simulator.py;--platform;ios")
 endif()
 
-# The link's libraries (mbedTLS, libssh2), then mosh's transport over them. Made here, not in
+# The link's libraries (OpenSSL's libcrypto, libssh2), then mosh's transport over them. Made here, not in
 # the deferred function below: they are subdirectories, which deferred code cannot add.
 include(${CMAKE_CURRENT_LIST_DIR}/ios_link.cmake)
 include(${CMAKE_CURRENT_LIST_DIR}/mosh.cmake)
@@ -95,7 +95,7 @@ function(nexus_ios_targets)
     # The window's logic that starts no process: its home and config (client_home.h) and the preferences it keeps
     # (tab_order.h). The same sources as the desktop's nexus_window_logic, less command.cpp, remote.cpp and sprint.cpp.
     add_library(nexus_ios_logic STATIC src/tab_order.cpp src/client_home.cpp src/server_choice.cpp src/frame_trace.cpp
-        src/transcript_find.cpp src/bus_line.cpp)
+        src/transcript_find.cpp src/bus_line.cpp src/peer_talk.cpp)
     target_include_directories(nexus_ios_logic PUBLIC src)
     target_compile_options(nexus_ios_logic PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_ios_logic PUBLIC nexus_config nexus_model nexus_accounts prax::json prax::core_cpp)
@@ -142,7 +142,7 @@ function(nexus_ios_targets)
     target_include_directories(nexus_ios_link PUBLIC src)
     target_compile_options(nexus_ios_link PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_ios_link PUBLIC nexus_sync mosh_transport Threads::Threads PRIVATE nexus_libssh2
-        mbedcrypto)
+        nexus_libcrypto)
 
     # The app: one window filling its scene, on iPhone and iPad (cmake/ios_info.plist.in), signed ad hoc as the
     # simulator requires. A device needs the developer's signature (NEXUS_IOS_TEAM below, docs/ios.md).

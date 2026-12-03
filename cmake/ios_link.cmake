@@ -1,59 +1,76 @@
 # The link's own libraries for iOS and iPadOS (included from cmake/ios.cmake): what the desktop build takes from the
-# machine (the system's ssh) the iOS build compiles itself, each a pinned release, checked by its SHA-256 and compiled
+# machine (the system's ssh) the iOS build compiles itself, each pinned exactly, checked by its SHA-256 and compiled
 # from its own sources unmodified. mosh's Instruction message is nexus's own code on every platform (cmake/mosh.cmake).
 #
-# - mbedTLS 3.6.8 (Apache-2.0), the crypto under libssh2.
-# - libssh2 1.11.1 (BSD-3-Clause) over mbedTLS, for the in-app ssh that runs `nexus-server new` (src/link/inapp_ssh.h):
-#   an iOS app cannot run /usr/bin/ssh.
+# - OpenSSL 3.5.10 (Apache-2.0, the 3.5 long-term-support line), libcrypto alone: the crypto under libssh2, and the
+#   device's key (src/link/inapp_ssh.cpp). The SHA-256 is the one OpenSSL publishes beside the release
+#   (openssl-3.5.10.tar.gz.sha256), whose signature (.asc) is by the OpenSSL release key named in the release's
+#   doc/fingerprints.txt (B146 647E 45A7 B339 47AB 226B 2A2C 87D1 6169 2D40).
+# - libssh2 (BSD-3-Clause) over OpenSSL, for the in-app ssh that runs `nexus-server new` (src/link/inapp_ssh.h): an iOS
+#   app cannot run /usr/bin/ssh. Pinned to the upstream commit below, not a release: no libssh2 release has a
+#   post-quantum key exchange (1.11.1, the last, has none), and the link offers nothing else
+#   (docs/ios.md, "Post-quantum key exchange"). Upstream added mlkem768x25519-sha256 for its OpenSSL backend (>= 3.5)
+#   in commit 3ba252e2a6fe; the pin is the tip of master after it, a GitHub-verified commit, whose archive is GitHub's
+#   `git archive` of that tree. Move it to the first release that has it.
 #
 # Each builds with its own flags and -w: they are not ours to change, and nexus's warnings-as-errors cover nexus's code.
 
+include(ExternalProject)
 include(FetchContent)
 
-FetchContent_Declare(nexus_mbedtls
-    URL https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-3.6.8/mbedtls-3.6.8.tar.bz2
-    URL_HASH SHA256=bc54b818e87f49c0b3281dd85d24adaede0e63b4e822e3fbd49c005a38b9595b
+# OpenSSL builds with its own Configure (Perl) and make, for the device or the simulator, at the app's oldest iOS.
+set(nexus_openssl_prefix ${CMAKE_BINARY_DIR}/_deps/nexus_openssl-install)
+if(NEXUS_IOS_SIMULATOR)
+    set(nexus_openssl_target iossimulator-arm64-xcrun)
+    set(nexus_openssl_min -mios-simulator-version-min=${CMAKE_OSX_DEPLOYMENT_TARGET})
+else()
+    set(nexus_openssl_target ios64-xcrun)
+    set(nexus_openssl_min -mios-version-min=${CMAKE_OSX_DEPLOYMENT_TARGET})
+endif()
+cmake_host_system_information(RESULT nexus_openssl_jobs QUERY NUMBER_OF_LOGICAL_CORES)
+ExternalProject_Add(nexus_openssl
+    URL https://github.com/openssl/openssl/releases/download/openssl-3.5.10/openssl-3.5.10.tar.gz
+    URL_HASH SHA256=809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03
     DOWNLOAD_EXTRACT_TIMESTAMP TRUE
-    EXCLUDE_FROM_ALL)
-set(ENABLE_PROGRAMS OFF CACHE BOOL "" FORCE)
-set(ENABLE_TESTING OFF CACHE BOOL "" FORCE)
-set(MBEDTLS_FATAL_WARNINGS OFF CACHE BOOL "" FORCE)
-set(USE_SHARED_MBEDTLS_LIBRARY OFF CACHE BOOL "" FORCE)
-set(USE_STATIC_MBEDTLS_LIBRARY ON CACHE BOOL "" FORCE)
-set(GEN_FILES OFF CACHE BOOL "" FORCE)
+    PREFIX ${CMAKE_BINARY_DIR}/_deps/nexus_openssl
+    INSTALL_DIR ${nexus_openssl_prefix}
+    BUILD_IN_SOURCE TRUE
+    CONFIGURE_COMMAND perl ./Configure ${nexus_openssl_target} ${nexus_openssl_min} no-shared no-apps no-tests
+        no-docs no-ui-console no-engine no-dso no-module no-legacy --prefix=<INSTALL_DIR> --libdir=lib
+    BUILD_COMMAND make -j${nexus_openssl_jobs} build_libs
+    INSTALL_COMMAND make install_dev
+    BUILD_BYPRODUCTS ${nexus_openssl_prefix}/lib/libcrypto.a
+    LOG_CONFIGURE TRUE LOG_BUILD TRUE LOG_INSTALL TRUE LOG_OUTPUT_ON_FAILURE TRUE)
+file(MAKE_DIRECTORY ${nexus_openssl_prefix}/include)
+add_library(nexus_libcrypto STATIC IMPORTED GLOBAL)
+set_target_properties(nexus_libcrypto PROPERTIES IMPORTED_LOCATION ${nexus_openssl_prefix}/lib/libcrypto.a)
+target_include_directories(nexus_libcrypto SYSTEM INTERFACE ${nexus_openssl_prefix}/include)
+add_dependencies(nexus_libcrypto nexus_openssl)
 
-# libssh2 is compiled from its sources here (its CMake looks for mbedTLS installed, not built beside it).
+# libssh2 is compiled from its sources here (its CMake looks for OpenSSL installed, not built beside it).
 FetchContent_Declare(nexus_libssh2
-    URL https://github.com/libssh2/libssh2/releases/download/libssh2-1.11.1/libssh2-1.11.1.tar.gz
-    URL_HASH SHA256=d9ec76cbe34db98eec3539fe2c899d26b0c837cb3eb466a56b0f109cabf658f7
+    URL https://github.com/libssh2/libssh2/archive/2310526e5b594cf933ebffbe8e012129b87d137f.tar.gz
+    URL_HASH SHA256=60daf2174560fedea1f3eb2e0f75d3272b4ad09ed4f5822b13c70769c572b595
     DOWNLOAD_EXTRACT_TIMESTAMP TRUE
     SOURCE_SUBDIR no-cmake-here)
-
-# Their own CMake is written for older CMake policies, which this CMake warns of; they are not ours to change.
-set(CMAKE_POLICY_VERSION_MINIMUM 3.10)
-FetchContent_MakeAvailable(nexus_mbedtls nexus_libssh2)
-unset(CMAKE_POLICY_VERSION_MINIMUM)
-
-foreach(lib mbedcrypto mbedx509 mbedtls)
-    target_compile_options(${lib} PRIVATE -w)
-endforeach()
+FetchContent_MakeAvailable(nexus_libssh2)
 
 set(nexus_libssh2_src "${nexus_libssh2_SOURCE_DIR}/src")
 add_library(nexus_libssh2 STATIC
-    ${nexus_libssh2_src}/agent.c ${nexus_libssh2_src}/bcrypt_pbkdf.c ${nexus_libssh2_src}/channel.c
-    ${nexus_libssh2_src}/comp.c ${nexus_libssh2_src}/chacha.c ${nexus_libssh2_src}/cipher-chachapoly.c
-    ${nexus_libssh2_src}/crypt.c ${nexus_libssh2_src}/crypto.c ${nexus_libssh2_src}/global.c
+    ${nexus_libssh2_src}/agent.c ${nexus_libssh2_src}/bcrypt_pbkdf.c ${nexus_libssh2_src}/blowfish.c
+    ${nexus_libssh2_src}/channel.c ${nexus_libssh2_src}/comp.c ${nexus_libssh2_src}/chacha.c
+    ${nexus_libssh2_src}/cipher-chachapoly.c ${nexus_libssh2_src}/crypt.c ${nexus_libssh2_src}/global.c
     ${nexus_libssh2_src}/hostkey.c ${nexus_libssh2_src}/keepalive.c ${nexus_libssh2_src}/kex.c
     ${nexus_libssh2_src}/knownhost.c ${nexus_libssh2_src}/mac.c ${nexus_libssh2_src}/misc.c
-    ${nexus_libssh2_src}/packet.c ${nexus_libssh2_src}/pem.c ${nexus_libssh2_src}/poly1305.c
-    ${nexus_libssh2_src}/publickey.c ${nexus_libssh2_src}/scp.c ${nexus_libssh2_src}/session.c
-    ${nexus_libssh2_src}/sftp.c ${nexus_libssh2_src}/transport.c ${nexus_libssh2_src}/userauth.c
-    ${nexus_libssh2_src}/userauth_kbd_packet.c ${nexus_libssh2_src}/version.c)
+    ${nexus_libssh2_src}/openssl.c ${nexus_libssh2_src}/packet.c ${nexus_libssh2_src}/pem.c
+    ${nexus_libssh2_src}/poly1305.c ${nexus_libssh2_src}/publickey.c ${nexus_libssh2_src}/scp.c
+    ${nexus_libssh2_src}/session.c ${nexus_libssh2_src}/sftp.c ${nexus_libssh2_src}/transport.c
+    ${nexus_libssh2_src}/userauth.c ${nexus_libssh2_src}/userauth_kbd_packet.c ${nexus_libssh2_src}/version.c)
 # What libssh2's own configure finds on iOS (its libssh2_config_cmake.h.in), stated rather than probed: the SDK has
 # each of these.
-target_compile_definitions(nexus_libssh2 PRIVATE LIBSSH2_MBEDTLS HAVE_UNISTD_H HAVE_INTTYPES_H HAVE_SYS_SELECT_H
+target_compile_definitions(nexus_libssh2 PRIVATE LIBSSH2_OPENSSL HAVE_UNISTD_H HAVE_INTTYPES_H HAVE_SYS_SELECT_H
     HAVE_SYS_UIO_H HAVE_SYS_SOCKET_H HAVE_SYS_IOCTL_H HAVE_SYS_TIME_H HAVE_SYS_UN_H HAVE_ARPA_INET_H HAVE_NETINET_IN_H
     HAVE_GETTIMEOFDAY HAVE_STRTOLL HAVE_SNPRINTF HAVE_MEMSET_S HAVE_POLL HAVE_SELECT HAVE_O_NONBLOCK)
 target_include_directories(nexus_libssh2 SYSTEM PUBLIC "${nexus_libssh2_SOURCE_DIR}/include")
 target_compile_options(nexus_libssh2 PRIVATE -w)
-target_link_libraries(nexus_libssh2 PUBLIC mbedcrypto)
+target_link_libraries(nexus_libssh2 PUBLIC nexus_libcrypto)

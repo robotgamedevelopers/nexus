@@ -16,11 +16,11 @@
 #include <sstream>
 
 #include <libssh2.h>
-#include <mbedtls/ctr_drbg.h>
-#include <mbedtls/ecp.h>
-#include <mbedtls/entropy.h>
-#include <mbedtls/error.h>
-#include <mbedtls/pk.h>
+#include <openssl/bio.h>
+#include <openssl/core_names.h>
+#include <openssl/err.h>
+#include <openssl/evp.h>
+#include <openssl/pem.h>
 
 namespace nexus::link {
 
@@ -79,64 +79,60 @@ bool writeFile(const std::string& path, const std::string& text, mode_t mode, st
     return true;
 }
 
-struct Random {
-    mbedtls_entropy_context entropy;
-    mbedtls_ctr_drbg_context drbg;
-    bool seeded = false;
-    Random() {
-        mbedtls_entropy_init(&entropy);
-        mbedtls_ctr_drbg_init(&drbg);
-        static const char personal[] = "nexus-ios ssh key";
-        seeded = mbedtls_ctr_drbg_seed(&drbg, mbedtls_entropy_func, &entropy,
-            reinterpret_cast<const unsigned char*>(personal), sizeof personal - 1) == 0;
-    }
-    ~Random() {
-        mbedtls_ctr_drbg_free(&drbg);
-        mbedtls_entropy_free(&entropy);
-    }
-};
+// OpenSSL's last error on this thread, as text, and the queue emptied.
+std::string opensslError() {
+    const unsigned long code = ERR_get_error();
+    char text[256] = "";
+    if (code != 0) ERR_error_string_n(code, text, sizeof text);
+    ERR_clear_error();
+    return text;
+}
+
+// No passphrase is ever asked for: the device's key has none, and OpenSSL's default would read a terminal.
+int noPassphrase(char*, int, int, void*) {
+    return 0;
+}
 
 // The public line of the key in `pem`. False, with why.
 bool publicLineOf(const std::string& pem, const std::string& comment, std::string* line, std::string* why) {
-    Random random;
-    mbedtls_pk_context pk;
-    mbedtls_pk_init(&pk);
+    BIO* in = BIO_new_mem_buf(pem.data(), int(pem.size()));
+    EVP_PKEY* pk = in != nullptr ? PEM_read_bio_PrivateKey(in, nullptr, noPassphrase, nullptr) : nullptr;
+    BIO_free(in);
+    char group[64] = "";
+    std::size_t groupLength = 0;
     std::vector<std::uint8_t> point(65);
     std::size_t length = 0;
-    int code = random.seeded ? 0 : -1;
-    if (code == 0)
-        code = mbedtls_pk_parse_key(&pk, reinterpret_cast<const unsigned char*>(pem.c_str()), pem.size() + 1,
-            nullptr, 0, mbedtls_ctr_drbg_random, &random.drbg);
-    const bool ec = code == 0 && mbedtls_pk_get_type(&pk) == MBEDTLS_PK_ECKEY;
-    if (ec)
-        code = mbedtls_ecp_write_public_key(mbedtls_pk_ec(pk), MBEDTLS_ECP_PF_UNCOMPRESSED, &length, point.data(),
-            point.size());
-    mbedtls_pk_free(&pk);
-    if (ec && code == 0 && length == 65) *line = ecdsaPublicLine(point, comment);
-    if (!ec || code != 0 || line->empty()) {
-        char text[200] = "";
-        if (code != 0) mbedtls_strerror(code, text, sizeof text);
-        *why = std::string("the device's ssh key does not read as an ECDSA P-256 key") + (text[0] ? ": " : "") + text;
+    const bool ok = pk != nullptr && EVP_PKEY_is_a(pk, "EC") == 1 &&
+        EVP_PKEY_get_utf8_string_param(pk, OSSL_PKEY_PARAM_GROUP_NAME, group, sizeof group, &groupLength) == 1 &&
+        std::string(group) == "prime256v1" &&
+        EVP_PKEY_get_octet_string_param(pk, OSSL_PKEY_PARAM_ENCODED_PUBLIC_KEY, point.data(), point.size(),
+            &length) == 1 && length == 65;
+    EVP_PKEY_free(pk);
+    if (ok) *line = ecdsaPublicLine(point, comment);
+    if (!ok || line->empty()) {
+        const std::string text = opensslError();
+        *why = std::string("the device's ssh key does not read as an ECDSA P-256 key") + (text.empty() ? "" : ": ") +
+            text;
         return false;
     }
     return true;
 }
 
+// A new P-256 key as SEC1 PEM (`EC PRIVATE KEY`, its curve named), the form the device's key has always been kept in.
 bool makeKey(std::string* pem, std::string* why) {
-    Random random;
-    mbedtls_pk_context pk;
-    mbedtls_pk_init(&pk);
-    std::vector<unsigned char> buffer(1024, 0);
-    const bool ok = random.seeded &&
-        mbedtls_pk_setup(&pk, mbedtls_pk_info_from_type(MBEDTLS_PK_ECKEY)) == 0 &&
-        mbedtls_ecp_gen_key(MBEDTLS_ECP_DP_SECP256R1, mbedtls_pk_ec(pk), mbedtls_ctr_drbg_random, &random.drbg) == 0 &&
-        mbedtls_pk_write_key_pem(&pk, buffer.data(), buffer.size()) == 0;
-    mbedtls_pk_free(&pk);
-    if (!ok) {
-        *why = "making the device's ssh key failed";
+    EVP_PKEY* pk = EVP_EC_gen("P-256");
+    BIO* out = BIO_new(BIO_s_mem());
+    char* data = nullptr;
+    const bool ok = pk != nullptr && out != nullptr &&
+        PEM_write_bio_PrivateKey_traditional(out, pk, nullptr, nullptr, 0, nullptr, nullptr) == 1;
+    const long size = ok ? BIO_get_mem_data(out, &data) : 0;
+    if (ok && size > 0) pem->assign(data, std::size_t(size));
+    BIO_free(out);
+    EVP_PKEY_free(pk);
+    if (!ok || size <= 0) {
+        *why = "making the device's ssh key failed: " + opensslError();
         return false;
     }
-    *pem = reinterpret_cast<const char*>(buffer.data());
     return true;
 }
 
@@ -161,6 +157,43 @@ std::string sshError(LIBSSH2_SESSION* session) {
     int length = 0;
     libssh2_session_last_error(session, &message, &length, 0);
     return message != nullptr ? std::string(message, std::size_t(length)) : std::string("unknown error");
+}
+
+void initLibssh2() {
+    static std::once_flag initialized;
+    std::call_once(initialized, [] { libssh2_init(0); });
+}
+
+// The session offers the post-quantum key exchange alone, and the host keys in the order the device has always asked
+// for them (inapp_ssh.h). False, with why, if libssh2 takes either list only in part or not at all.
+bool offerMethods(LIBSSH2_SESSION* session, std::string* why) {
+    if (libssh2_session_method_pref(session, LIBSSH2_METHOD_KEX, kInAppSshKex) != 0) {
+        *why = std::string("this build's ssh has no ") + kInAppSshKex + " key exchange: " + sshError(session);
+        return false;
+    }
+    if (libssh2_session_method_pref(session, LIBSSH2_METHOD_HOSTKEY, kInAppSshHostKeys) != 0) {
+        *why = "this build's ssh takes none of the host keys " + std::string(kInAppSshHostKeys) + ": " +
+            sshError(session);
+        return false;
+    }
+    // libssh2 keeps the names it has and drops the others without a word: each must be there, every one.
+    const char* const kinds[] = {kInAppSshKex, kInAppSshHostKeys};
+    const int methods[] = {LIBSSH2_METHOD_KEX, LIBSSH2_METHOD_HOSTKEY};
+    for (int i = 0; i < 2; ++i) {
+        const char** names = nullptr;
+        const int count = libssh2_session_supported_algs(session, methods[i], &names);
+        std::string supported = ",";
+        for (int n = 0; n < count; ++n) supported += std::string(names[n]) + ",";
+        if (count > 0) libssh2_free(session, names);
+        std::istringstream wanted(kinds[i]);
+        std::string name;
+        while (std::getline(wanted, name, ','))
+            if (supported.find("," + name + ",") == std::string::npos) {
+                *why = "this build's ssh has no " + name;
+                return false;
+            }
+    }
+    return true;
 }
 
 CommandResult failed(int code, std::string err) {
@@ -216,8 +249,7 @@ int dial(const std::string& host, int port, int timeoutMs, std::string* why) {
 }
 
 CommandResult runOver(const InAppSshOptions& o, const SshCall& call, int timeoutSeconds) {
-    static std::once_flag initialized;
-    std::call_once(initialized, [] { libssh2_init(0); });
+    initLibssh2();
     const std::string where = call.user + "@" + call.host;
     if (call.user.empty())
         return failed(255, "no user in `" + call.host + "`: the server is named `user@host` in the client config "
@@ -246,8 +278,11 @@ CommandResult runOver(const InAppSshOptions& o, const SshCall& call, int timeout
     };
     libssh2_session_set_blocking(session, 1);
     libssh2_session_set_timeout(session, long(timeoutSeconds) * 1000);
+    if (!offerMethods(session, &why)) return finish(failed(255, "ssh to " + where + ": " + why));
     if (libssh2_session_handshake(session, fd) != 0)
-        return finish(failed(255, "ssh to " + where + ": the handshake failed: " + sshError(session)));
+        return finish(failed(255, "ssh to " + where + ": the handshake failed: " + sshError(session) + ". This device "
+            "offers only post-quantum key exchange (" + kInAppSshKex + "), which the server's sshd must allow: "
+            "OpenSSH 9.9 or later does by default"));
 
     // The host key, trusted on first use.
     std::size_t keyLength = 0;
@@ -340,6 +375,22 @@ CommandResult runOver(const InAppSshOptions& o, const SshCall& call, int timeout
 }
 
 } // namespace
+
+const char kInAppSshKex[] = "mlkem768x25519-sha256";
+const char kInAppSshHostKeys[] =
+    "ecdsa-sha2-nistp256,ecdsa-sha2-nistp384,ecdsa-sha2-nistp521,rsa-sha2-512,rsa-sha2-256";
+
+bool inAppSshOffers(std::string* why) {
+    initLibssh2();
+    LIBSSH2_SESSION* session = libssh2_session_init();
+    if (session == nullptr) {
+        *why = "libssh2 made no session";
+        return false;
+    }
+    const bool ok = offerMethods(session, why);
+    libssh2_session_free(session);
+    return ok;
+}
 
 bool parseSshCall(const Command& c, SshCall* out, std::string* why) {
     const auto& a = c.arguments;

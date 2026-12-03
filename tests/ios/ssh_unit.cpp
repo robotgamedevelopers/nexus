@@ -1,7 +1,8 @@
 // Unit tests of the in-app ssh (src/link/inapp_ssh.h): reading the link's ssh commands, the device key's public line
-// (against one OpenSSH's ssh-keygen wrote), the known-hosts decision, the device key kept in a directory, and the
-// runner's answers that need no connection. No sockets and no network: the one address resolved is numeric, which
-// getaddrinfo answers without asking anyone. Run on a simulator device; its one argument is a directory of its own,
+// (against one OpenSSH's ssh-keygen wrote), the known-hosts decision, the device key kept in a directory, the key
+// exchange offered (post-quantum alone, and in this build's libssh2), and the runner's answers that need no
+// connection. No sockets and no network: the one address resolved is numeric, which getaddrinfo answers without asking
+// anyone. Run on a simulator device; its one argument is a directory of its own,
 // under the build tree, that the test empties and uses.
 //
 // Usage: ios_ssh_unit DIR
@@ -122,6 +123,18 @@ void device_key_is_made_once_and_kept(const std::string& dir) {
     unlink((dir + "/ssh-key").c_str());
 }
 
+// The runner offers the post-quantum hybrid alone, and this build's libssh2 has it (a session made, no connection).
+void offers_post_quantum_key_exchange_only() {
+    CHECK(std::string(kInAppSshKex) == "mlkem768x25519-sha256");
+    for (const char* classical : {"curve25519", "ecdh-sha2", "diffie-hellman"})
+        CHECK(std::string(kInAppSshKex).find(classical) == std::string::npos);
+    CHECK(std::string(kInAppSshHostKeys).rfind("ecdsa-sha2-nistp256,", 0) == 0);
+    std::string why;
+    const bool offered = inAppSshOffers(&why);
+    if (!offered) std::fprintf(stderr, "ios_ssh_unit: %s\n", why.c_str());
+    CHECK(offered);
+}
+
 void runner_answers_without_a_connection(const std::string& dir) {
     InAppSshOptions o;
     o.dir = dir;
@@ -159,6 +172,7 @@ int main(int argc, char** argv) {
     public_line_matches_openssh();
     known_hosts_trust_on_first_use();
     device_key_is_made_once_and_kept(dir);
+    offers_post_quantum_key_exchange_only();
     runner_answers_without_a_connection(dir);
     if (failures != 0) {
         std::fprintf(stderr, "ios_ssh_unit: %d check(s) failed\n", failures);
