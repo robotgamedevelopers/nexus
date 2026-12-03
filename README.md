@@ -4,6 +4,6 @@
 
 **Point your AI at this repo and ask them to “Set up nexus on this machine so I can talk with you there.”** 
 
-Your AI follows the [setup instructions](docs/setup.md) and does all the setup for you on macOS, Linux or Windows.
+Your AI follows the [setup instructions](docs/setup.md) and does everything for you on macOS, Linux or Windows.
 
 [Using nexus](docs/README.md) · [Customize your client](docs/policy.md) · [Supported harnesses](drivers/rpc/README.md) · [Windows](docs/windows.md)
