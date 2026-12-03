@@ -483,6 +483,8 @@
   (:id "window-features" :type :roadmap :title "Window features"
    :rows (
      ("picture-loads-device-move" "PictureLoads realize in the texture cache off the frame thread; a device lost and replaced (prTextureCacheSetDevice, which no other thread may ask during) waits for the loads running first (View::pictureLoads.finish) before the cache moves")
+     ("nexus-dashboard" "A real nexus dashboard: AIs and their work, health, accounts and credits, the build; hidden until it is ready" :later t)
+     ("live-banner" "The nexus banner drawn live from sines: the curves converge on one point in real time" :later t)
      ("screen-observation" "Let an AI see a display or window the human chooses with Screen Recording permission" :later t)
      ("desktop-input" "Let an AI click and type in other apps with separate Accessibility permission and a human stop control" :later t)
      ("session-isolation" "Audit session isolation across the client and server. Exercise two simultaneous sessions, including sessions on one account, and verify that messages, drafts, errors, prompts, actions and delayed replies stay with their originating session through tab switches and reconnects.")
@@ -511,6 +513,8 @@
    :columns (("done" "done"))
    :cells (
      ("picture-loads-device-move" "done" "t-picture-loads-device-move")
+     ("nexus-dashboard" "done" "t-nexus-dashboard")
+     ("live-banner" "done" "t-live-banner")
      ("screen-observation" "done" "t-screen-observation")
      ("desktop-input" "done" "t-desktop-input")
      ("terminal-tabs" "done" "t-terminal-tabs")
@@ -536,6 +540,8 @@
      ("prompt-block-markdown" "done" "t-prompt-block-markdown")
      ("v10-native-goals" "done" "t-v10-native-goals")
      ))
+  (:id "t-nexus-dashboard" :type :task :title "A real nexus dashboard, grown from the sprint page over time" :state :todo :note "Glenn, live, 2026-12-02: the dashboard should be hidden on a first install (\"it is not really ready yet, and sprint is optional for now...\"; today it is absent there only because no sprint service is configured) and \"we can evolve it into an actual real nexus dashboard over time btw.\" / \"Add this to the roadmap.\" What it would show, from what nexus already knows: each AI and what it has in flight, tool and message health and sub-agent capacity, accounts with credits and reset times, the running build and harness versions, what housekeeping removed. He added: \"The idea is that the sprint dashboard might be one of several dashboards\" / \"or just part of nexus, when a sprint is active.\" So the sprint's page is either one dashboard among several or a part of the nexus dashboard that shows only while a sprint is active; decide when it is built. And: \"I also want people to be able to customize their own dashboards for whatever they want.\" So a dashboard is something a person makes and shapes, by asking their AI (configuring nexus is talking with your AI), not only what nexus ships. Later; a piece at a time.")
+  (:id "t-live-banner" :type :task :title "The nexus banner drawn live from sines" :state :todo :note "Glenn, live, 2026-12-02: \"Stretch goal, but could we actually render this logo real-time using sines?\" / \"I think that would be much cooler than a static image right\" / \"Add to roadmap. We do that later.\" The banner is four sine curves under one envelope that shrinks their amplitude and raises their frequency toward a single bright point (the nexus), then fans out: a blue ribbon of about thirty phase-offset strands, a purple curve drawn as dots, a thin white chirp, a smooth orange curve. First step: an offscreen experiment and a clip beside the image; the glow depends on what Prax can blend. Animates only while shown, still under reduced motion, inside the frame budget, no flicker, colours and speed in policy, the still image as fallback.")
   (:id "configuration" :type :roadmap :title "Configuration through your AI"
    :rows (
      ("config-ownership-audit" "Audit remaining native appearance and input ownership; findings and completion gates in docs/configuration-audit.md")
