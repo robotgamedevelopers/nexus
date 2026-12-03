@@ -23,7 +23,7 @@ inputs:
     default: ""
 
   config:
-    description: mac-release, mac-debug, mac-asan, ios-device, ios-simulator, linux-release, linux-window or linux-asan
+    description: mac-release, mac-debug, mac-asan, ios-device, ios-simulator, android, linux-release, linux-window or linux-asan
     required: true
   targets:
     description: the targets to build (empty for all, unless `selection` is given)
@@ -36,7 +36,7 @@ inputs:
     default: ""
   lto:
     description: >-
-      NEXUS_LTO for the Release configurations (mac-release, linux-release, linux-window), ON or OFF: whole-program optimisation
+      NEXUS_LTO for the Release configurations (mac-release, linux-release, linux-window, android), ON or OFF: whole-program optimisation
       (CMakeLists.txt). ci.yml and cache-warm.yml give OFF for the pull requests' build directories; the nightly keeps
       the default.
     default: "ON"
@@ -129,6 +129,14 @@ runs:
               "-DCMAKE_OSX_SYSROOT=$sysroot" -DCMAKE_OSX_ARCHITECTURES=arm64 "${launch[@]}" \
               -DCMAKE_OBJC_COMPILER_LAUNCHER=ccache -DCMAKE_OBJCXX_COMPILER_LAUNCHER=ccache \
               -DCMAKE_C_FLAGS_DEBUG=-O0 -DCMAKE_CXX_FLAGS_DEBUG=-O0 -DCMAKE_OBJC_FLAGS_DEBUG=-O0 -DCMAKE_OBJCXX_FLAGS_DEBUG=-O0 ;;
+          android)
+            if [ -z "${NEXUS_ANDROID_NDK:-}" ] || [ ! -f "$NEXUS_ANDROID_NDK/build/cmake/android.toolchain.cmake" ]; then
+              echo "::error::nexus-build: android needs NEXUS_ANDROID_NDK, the NDK's directory (.github/android-ndk.sh)"
+              exit 1
+            fi
+            cmake -S . -B "$DIR" ${generator[@]+"${generator[@]}"} -DCMAKE_BUILD_TYPE=Release \
+              "-DCMAKE_TOOLCHAIN_FILE=$NEXUS_ANDROID_NDK/build/cmake/android.toolchain.cmake" \
+              -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-33 "${launch[@]}" "-DNEXUS_LTO=$LTO" ;;
           linux-release)
             CC=clang CXX=clang++ cmake -S . -B "$DIR" ${generator[@]+"${generator[@]}"} -DCMAKE_BUILD_TYPE=Release "${linux_server[@]}" "${launch[@]}" \
               -DCMAKE_LINKER_TYPE=LLD "-DCMAKE_EXE_LINKER_FLAGS=-Wl,--thinlto-cache-dir=$NEXUS_CACHES/lto" "-DNEXUS_LTO=$LTO" ;;

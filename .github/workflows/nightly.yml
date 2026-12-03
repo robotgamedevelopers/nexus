@@ -1272,6 +1272,40 @@ jobs:
       - name: Every iOS test (tier_pr and tier_nightly) on a simulator device
         run: bash .github/ctest.sh --test-dir build -L '^tier_(pr|nightly)$' -j "$TEST_JOBS" --output-on-failure
 
+  # Android (cmake/android.cmake), as ci.yml's android job builds it, on a fleet Linux runner: every test of the Android
+  # build, tier_pr and tier_nightly, through qemu's user mode. Fetches the NDK into the machine's nexus-ci cache if it is
+  # not there yet (.github/android-ndk.sh), as cache-warm.yml does.
+  android-nightly:
+    if: (!inputs.only || contains(format(' {0} ', inputs.only), ' android-nightly '))
+    runs-on: [self-hosted, nexus-nightly, Linux, X64]
+    timeout-minutes: 7200
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - name: Build directory and caches
+        uses: ./.github/actions/fleet-build
+        with:
+          name: android-nightly
+      - name: The NDK, Rust's Android target and qemu
+        run: |
+          set -euo pipefail
+          echo "NEXUS_ANDROID_NDK=$(bash .github/android-ndk.sh "$NEXUS_CACHES")" >> "$GITHUB_ENV"
+          rustup target add aarch64-linux-android --toolchain "$RUSTUP_TOOLCHAIN"
+          if ! command -v qemu-aarch64 >/dev/null 2>&1; then
+            echo "::error::$(hostname -s) lacks qemu-aarch64 (qemu-user): a fleet runner package (nova-fleet runner-packages)"
+            exit 1
+          fi
+      - name: Configure and build
+        uses: ./.github/actions/nexus-build
+        with:
+          config: android
+          dir: ${{ env.NEXUS_BUILD }}
+          tlc-uncapped: "ON"
+      - name: Every Android test (tier_pr and tier_nightly), through qemu
+        run: bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -L '^tier_(pr|nightly)$' -j "$TEST_JOBS" --output-on-failure
+
   # Windows, as windows.yml's windows job builds it, on a fleet Windows runner: the unit tests too slow for a pull request. The WSL2
   # terminal test needs a WSL2 distribution: wsl2-terminal runs it inside captain's.
   windows-nightly:

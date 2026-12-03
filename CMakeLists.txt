@@ -99,6 +99,13 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     set(PR_FONT_FONTCONFIG ${nexus_linux_desktop} CACHE BOOL "lib/font's fontconfig backend (follows NEXUS_WINDOW)" FORCE)
 endif()
 
+# Prax's TLS on Android is its OpenSSL backend, which needs OpenSSL's libssl as well as libcrypto, found installed at
+# configure. The Android build compiles OpenSSL itself, as iOS does (cmake/ios_link.cmake), so Prax's TLS, which only
+# the sprint tab's page uses, is off until that page is built for Android (cmake/android.cmake).
+if(CMAKE_SYSTEM_NAME STREQUAL "Android")
+    set(PR_TLS_OPENSSL OFF CACHE BOOL "lib/tls's OpenSSL backend (off on Android: cmake/android.cmake)" FORCE)
+endif()
+
 include(FetchContent)
 FetchContent_Declare(prax
     # Prax pull request 112's head (ccc5fbb7, its Linux backends) with two fixes that the Linux window needs, from the
@@ -160,6 +167,11 @@ file(WRITE "${CMAKE_BINARY_DIR}/prax-ipo.txt" "${nexus_prax_ipo_record}")
 set(NEXUS_IOS OFF)
 if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
     include(cmake/ios.cmake)
+endif()
+# Android builds the client alone (cmake/android.cmake), in the same way.
+set(NEXUS_ANDROID OFF)
+if(CMAKE_SYSTEM_NAME STREQUAL "Android")
+    include(cmake/android.cmake)
 endif()
 
 # A static library of ours compiles without waiting for the static libraries it links, which only its users' links
@@ -252,7 +264,7 @@ endif()
 # window and the server will share (nexus_wire, docs/formats.md), their unit tests and the WSL2 terminal test
 # (tests/window wsl2_terminal). The model checks' walks are left out there too: TLC runs them on
 # Linux and macOS (tests/model tlc_test).
-if(WIN32 OR NEXUS_IOS)
+if(WIN32 OR NEXUS_IOS OR NEXUS_ANDROID)
     set(NEXUS_SERVER_PARTS OFF)
 else()
     set(NEXUS_SERVER_PARTS ON)
@@ -1219,10 +1231,15 @@ if(TARGET nexus_policy AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
     add_test(NAME policy_unit_harness_updates COMMAND policy_harness_updates_test)
     set_tests_properties(policy_unit_harness_updates PROPERTIES LABELS unit TIMEOUT 30)
     # The crate's own unit tests, compiled with the archive (cmake/policy.cmake): the window's policy reader compiles
-    # an input once, a rejected one included, until the files change.
-    add_test(NAME policy_unit_native COMMAND ${CMAKE_COMMAND} -E env ${policy_cargo_env} "${NEXUS_CARGO}" test --release
-        --locked --lib --manifest-path "${policy_crate}/Cargo.toml" --target-dir "${policy_cargo_target}")
-    set_tests_properties(policy_unit_native PROPERTIES LABELS unit TIMEOUT 30)
+    # an input once, a rejected one included, until the files change. They run on the build machine, so a cross build
+    # (Android's, whose policy programs above run through qemu) leaves them to the desktop trees.
+    set(NEXUS_POLICY_NATIVE_TESTS OFF)
+    if(NOT CMAKE_CROSSCOMPILING)
+        set(NEXUS_POLICY_NATIVE_TESTS ON)
+        add_test(NAME policy_unit_native COMMAND ${CMAKE_COMMAND} -E env ${policy_cargo_env} "${NEXUS_CARGO}" test
+            --release --locked --lib --manifest-path "${policy_crate}/Cargo.toml" --target-dir "${policy_cargo_target}")
+        set_tests_properties(policy_unit_native PROPERTIES LABELS unit TIMEOUT 30)
+    endif()
 endif()
 # A preloaded library for functional tests of real files on Linux (tests/fs_fault_shim.c): what a directory sync did,
 # and a readdir that fails.
@@ -1253,8 +1270,8 @@ if(NEXUS_TAILSCALE)
     add_subdirectory(tests/tailscale)
 endif()
 # The watch's core, its tests and models, and on macOS with the link the phone's relay host (watch/CMakeLists.txt).
-# Not in the iOS tree: its models run on the build machine (watch/tests/tlc.cmake), which an iOS build cannot run.
-if(NOT WIN32 AND NOT NEXUS_IOS)
+# Not in the iOS or Android tree: its models run on the build machine (watch/tests/tlc.cmake), not the target's.
+if(NOT WIN32 AND NOT NEXUS_IOS AND NOT NEXUS_ANDROID)
     add_subdirectory(watch)
 endif()
 # Every program this configure makes is the one program, a test, or on the shrinking list (cmake/one_program.cmake).
