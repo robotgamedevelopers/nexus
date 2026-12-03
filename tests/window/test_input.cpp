@@ -3698,9 +3698,13 @@ void personBubblesWrapFromTheRight() {
         const auto row = h.bounds(entries.front());
         const auto bubble = h.bounds(prLayoutNodeFirstChild(h.tree, entries.front()));
         CHECK(near(bubble.right, row.right));
-        CHECK(near(bubble.right - bubble.left, (row.right - row.left) * share));
-        CHECK(mobile ? bubble.right - bubble.left > viewport * 0.9f : bubble.right - bubble.left <= viewport * 0.5f);
-        if (!near(bubble.right - bubble.left, (row.right - row.left) * share))
+        // At the cap, or a little inside it where the balance ends the long message's last line well (longRunsEndWell).
+        const auto capped = [&](float width, float rowWidth) {
+            return width <= rowWidth * share + 1 && width >= rowWidth * share * 0.85f;
+        };
+        CHECK(capped(bubble.right - bubble.left, row.right - row.left));
+        CHECK(mobile ? bubble.right - bubble.left > viewport * 0.8f : bubble.right - bubble.left <= viewport * 0.5f);
+        if (!capped(bubble.right - bubble.left, row.right - row.left))
             std::fprintf(stderr, "person bubble %g of row %g in a %g window (mobile %d)\n", bubble.right - bubble.left,
                 row.right - row.left, viewport, int(mobile));
         CHECK(bubble.bottom - bubble.top > h.look.ui.line_pitch * 2);
@@ -3710,7 +3714,7 @@ void personBubblesWrapFromTheRight() {
         const auto heldRow = h.bounds(h.entries().back());
         const auto held = h.bounds(prLayoutNodeFirstChild(h.tree, h.entries().back()));
         CHECK(near(held.right, heldRow.right));
-        CHECK(near(held.right - held.left, (heldRow.right - heldRow.left) * share));
+        CHECK(capped(held.right - held.left, heldRow.right - heldRow.left));
     }
 }
 
@@ -4056,6 +4060,74 @@ void sentQuoteBalancesWithItsReply() {
     }
 }
 
+// A bubble of any length is balanced, a quote's lines with the rest (Glenn, 2026-12-02: "you should wholistically balance
+// the whole thing.", "what width balances all paras best."): no paragraph or quote ends in a short last line where a
+// width inside the cap ends it well. Until 2026-12-03 a paragraph of five lines or more kept the cap, and the six-line
+// quote at 1600 ended in "Stella." alone (red with that limit back). A long run's last line is at least three fifths of
+// the bubble's widest line, at every length from about eight to sixteen lines, and the bubble stays inside the cap.
+// Every line of `text` in `entry`, one box per line as textLines gives them, for texts of up to 64 lines.
+std::vector<PrRect> manyLines(const Harness& h, PrLayoutNode entry, const std::string& text) {
+    std::vector<PrRect> out;
+    const auto leaves = paragraphLeaves(h, entry, text);
+    if (leaves.empty()) return out;
+    std::vector<PrLayoutRect> boxes(512);
+    const auto count = paragraphBoxes(h, leaves, boxes.data(), uint32_t(boxes.size()));
+    for (uint32_t i = 0; i < count; ++i) {
+        const auto box = prLayoutRectToPx(boxes[i]);
+        if (!out.empty() && near(box.top, out.back().top)) continue;     // a space hanging past the line
+        out.push_back(box);
+    }
+    return out;
+}
+
+void longRunsEndWell() {
+    {
+        Harness h;
+        h.extent = h.view.extent = {1600, 1600};
+        const std::string quote = asCaptured(kWrappedQuote);
+        h.model.append(0, {EntryKind::Person, quoteForPrompt(quote, "") + kOneWord});
+        h.frame(); h.frame();
+        const auto entries = h.entries();
+        CHECK(entries.size() == 1);
+        if (entries.size() == 1) {
+            const auto lines = manyLines(h, entries[0], quote);
+            float widest = 0;
+            for (const auto& line : lines) widest = std::max(widest, line.right - line.left);
+            std::printf("six-line quote: %zu lines, last %.1f of %.1f\n", lines.size(),
+                lines.empty() ? 0.f : lines.back().right - lines.back().left, widest);
+            CHECK(lines.size() >= 5);
+            CHECK(!lines.empty() && lines.back().right - lines.back().left >= 0.6f * widest);
+        }
+    }
+    const std::string words[] = {"the", "layout", "of", "a", "long", "message", "wraps", "across", "the", "bubble,", "and",
+        "every", "line", "of", "it", "should", "read", "as", "part", "of", "one", "even", "block", "with", "no", "word", "left",
+        "alone", "at", "its", "end."};
+    int most = 0;
+    for (int length = 90; length <= 200; length += 5) {
+        std::string text;
+        for (int i = 0; i < length; ++i) text += (i ? " " : "") + std::string(words[i % std::size(words)]);
+        Harness h;
+        h.extent = h.view.extent = {1600, 2400};
+        h.model.append(0, {EntryKind::Person, text});
+        h.frame(); h.frame();
+        const auto entries = h.entries();
+        CHECK(entries.size() == 1);
+        if (entries.size() != 1) continue;
+        const auto lines = manyLines(h, entries[0], text);
+        const auto bubble = h.bounds(prLayoutNodeFirstChild(h.tree, entries[0]));
+        const auto row = h.bounds(entries[0]);
+        float widest = 0;
+        for (const auto& line : lines) widest = std::max(widest, line.right - line.left);
+        most = std::max(most, int(lines.size()));
+        const float last = lines.empty() ? 0.f : lines.back().right - lines.back().left;
+        if (last < 0.6f * widest) std::printf("  %d words: %zu lines, last %.1f of %.1f\n", length, lines.size(), last, widest);
+        CHECK(lines.size() >= 2 && last >= 0.6f * widest);
+        CHECK(bubble.right - bubble.left <= (row.right - row.left) / 2 + 1);
+    }
+    std::printf("long runs: up to %d lines\n", most);
+    CHECK(most >= 12);
+}
+
 // A quote in a sent bubble stands on the bubble's one left edge and in the bubble's own padding (Glenn, 2026-11-30:
 // "align left with left edge of cursor", everything on one edge; 2026-12-01, of the space under a quote: "This is too
 // much vertical space"): its bar on the edge the reply's text starts on, a bubble padding (bubble_padding_x) in from the
@@ -4234,10 +4306,10 @@ BubbleWrap bubbleWrap(const Harness& h, PrLayoutNode entry) {
     return w;
 }
 
-// A sent bubble that wraps to up to 4 lines at the cap is balanced: the width whose lines are the most even, as many
-// lines as that takes, with no stub (its last line most of the widest) and inside the cap. One that wraps to five or
-// more at the cap keeps the cap. An AI reply of the same words stays at the reply width. Both kinds occur for n from 1
-// to 16 at 1200.
+// A sent bubble that wraps is balanced at any length: the width whose lines are the most even, as many lines as that
+// takes, with no stub (its last line most of the widest) and inside the cap. One that wraps to five lines or more and
+// ends well at the cap keeps the cap (longRunsEndWell). An AI reply of the same words stays at the reply width. Both
+// kinds occur for n from 1 to 16 at 1200.
 void sentBubblesBalanceShortWraps() {
     constexpr float viewport = 1200.f;
     bool seen[6]{};
@@ -4262,20 +4334,18 @@ void sentBubblesBalanceShortWraps() {
             n, person.lines, person.bubble, cap, person.widest, person.last, ai.lines, ai.bubble, ai.row);
         CHECK(near(person.bubbleRight, person.rowRight));
         CHECK(std::abs(ai.bubble - ai.row * 2.f / 3.f) < 1.f);
-        // Which n gives which count depends on the face, so the checks go by what is drawn: a bubble on the cap holds
-        // five lines or more (it was not balanced); any other that wraps is balanced (no stub: the last line most of
-        // the widest, the bubble inside the cap); one line is its own width.
-        if (person.lines >= 2 && near(person.bubble, cap)) {
-            seen[0] = true;
-            CHECK(person.lines >= 5);
-        } else if (person.lines >= 2) {
-            seen[1] = true;
+        // Which n gives which count depends on the face, so the checks go by what is drawn: every bubble that wraps
+        // ends with no stub (the last line most of the widest) inside the cap; one on the cap holds five lines or more
+        // (a shorter one at the cap would have been balanced); one line is its own width.
+        if (person.lines >= 2) {
+            seen[near(person.bubble, cap) ? 0 : 1] = true;
             CHECK(person.bubble <= cap + 1.f);
             CHECK(person.last >= person.widest * 0.6f);
+            if (near(person.bubble, cap)) CHECK(person.lines >= 5);
         }
         if (n == 1) CHECK(person.lines == 1 && person.bubble < cap - 24);
     }
-    CHECK(seen[0] && seen[1]);
+    CHECK(seen[1]);
     Harness one;
     one.extent = one.view.extent = {viewport, 800};
     one.model.append(0, {EntryKind::Person, "Hi"});
@@ -12118,7 +12188,7 @@ int main(int argc, char** argv) {
     if (argc == 2 && std::string(argv[1]) == "--reply-orphans") { replyOrphansInTheWindow(); replyOrphanBreakAddsNoLine(); if (failures) std::fprintf(stderr, "%d checks failed\n", failures); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--bubble-widths") { personBubblesWrapFromTheRight(); desktopRepliesWrapAtTwoThirds(); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--balanced-bubbles") { sentBubblesBalanceTheirLines(); return failures ? 1 : 0; }
-    if (argc == 2 && std::string(argv[1]) == "--quote-bubbles") { sentQuoteBalancesWithItsReply(); sentQuoteGeometry(); capturedQuoteReflowsAndBalances(); sentTextDrawsNothingOfItsOwn(); if (failures) std::fprintf(stderr, "%d checks failed\n", failures); return failures ? 1 : 0; }
+    if (argc == 2 && std::string(argv[1]) == "--quote-bubbles") { sentQuoteBalancesWithItsReply(); longRunsEndWell(); sentQuoteGeometry(); capturedQuoteReflowsAndBalances(); sentTextDrawsNothingOfItsOwn(); if (failures) std::fprintf(stderr, "%d checks failed\n", failures); return failures ? 1 : 0; }
     if (argc == 3 && std::string(argv[1]) == "--balanced-shot") return balancedShot(argv[2]);
     if ((argc == 3 || argc == 4) && std::string(argv[1]) == "--quote-shot")
         return quoteShot(argv[2], argc == 4 ? std::strtof(argv[3], nullptr) : 1600.f);
@@ -12904,6 +12974,7 @@ int main(int argc, char** argv) {
     personBubblesWrapFromTheRight();
     sentBubblesBalanceTheirLines();
     sentQuoteBalancesWithItsReply();
+    longRunsEndWell();
     sentQuoteGeometry();
     capturedQuoteReflowsAndBalances();
     sentTextDrawsNothingOfItsOwn();
