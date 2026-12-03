@@ -160,7 +160,7 @@ jobs:
   # full configure (macos-debug's: hosted-caches and nexus-build, which bring Ninja and the pinned Rust) on the
   # fleet Mac with Xcode (the macbook's nexus-nightly runner). Never the studio (Glenn's screen).
   # PARKED (Glenn, 2026-11-30: "Do not wait on visual studio. ... MacOS only for now."): every Windows, WSL2, iOS and watch
-  # job in this file (watch-speech, wsl2-*, windows-*, claude-driver-wall-wsl2, tailscale-windows, ios-nightly) runs by
+  # job in this file (watch-speech, wsl2-*, windows-*, claude-driver-wall-wsl2, tailscale-windows) runs by
   # hand only (workflow_dispatch) until Nexus is feature complete on macOS (docs/ci-tiers.md "Parked platforms").
   watch-speech:
     if: github.event_name == 'workflow_dispatch' && (!inputs.only || contains(format(' {0} ', inputs.only), ' watch-speech '))
@@ -1230,11 +1230,14 @@ jobs:
       - name: The agents soak
         run: bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -L '^soak$' --output-on-failure
 
-  # iOS, the simulator build whole (ios.yml's builds only what its tier_pr tests run), on the fleet Mac: the shots,
-  # their reversed witnesses and the in-app ssh end to end, on a simulator device.
+  # iOS, the simulator build whole (ios.yml's builds only what its tier_pr tests run), on the fleet Mac: every iOS test,
+  # the tier_pr unit tests and happy path as ios.yml runs them and the tier_nightly shots, their reversed witnesses and
+  # the in-app ssh end to end, on a simulator device. Back on the schedule (2026-12-03, docs/ci-tiers.md "Parked
+  # platforms"): ios.yml cannot gate pull requests until a Mac runner that is not the studio (no simulators there)
+  # carries it, so the iOS unit tier runs here, nightly, meanwhile.
   ios-nightly:
-    if: github.event_name == 'workflow_dispatch' && (!inputs.only || contains(format(' {0} ', inputs.only), ' ios-nightly '))
-    runs-on: [self-hosted, nexus-nightly, macOS, ARM64, xcode]
+    if: (!inputs.only || contains(format(' {0} ', inputs.only), ' ios-nightly '))
+    runs-on: [self-hosted, nexus-nightly, macOS, ARM64, xcode, simulator]
     timeout-minutes: 7200
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -1255,8 +1258,8 @@ jobs:
         with:
           config: ios-simulator
           tlc-uncapped: "ON"
-      - name: The tier_nightly tests on a simulator device
-        run: bash .github/ctest.sh --test-dir build -L '^tier_nightly$' -j "$TEST_JOBS" --output-on-failure
+      - name: Every iOS test (tier_pr and tier_nightly) on a simulator device
+        run: bash .github/ctest.sh --test-dir build -L '^tier_(pr|nightly)$' -j "$TEST_JOBS" --output-on-failure
 
   # Windows, as ci.yml's windows job builds it, on a fleet Windows runner: the unit tests too slow for a pull request. The WSL2
   # terminal test needs a WSL2 distribution: wsl2-terminal runs it inside captain's.
