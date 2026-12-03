@@ -617,11 +617,19 @@ if(NEXUS_LINK)
         src/server/bus_grants.cpp src/server/bus_inbox.cpp src/server/bus_sprint.cpp)
     target_compile_options(nexus_bus PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_bus PUBLIC nexus_link nexus_builds nexus_drivers)
-    add_library(nexus_server STATIC src/server/server.cpp src/server/flush_gate.cpp)
+    # The server's test seams (src/server/test_seams.h): inert in the shipped program, which links test_seams_off.cpp
+    # alone; read only by nexus-server-seams below, a test's alone. One file each, so that a program built with
+    # test_seams_on.cpp never takes test_seams_off.cpp from its archive.
+    add_library(nexus_test_seams_off STATIC src/server/test_seams_off.cpp)
+    target_include_directories(nexus_test_seams_off PUBLIC src)
+    target_compile_options(nexus_test_seams_off PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(nexus_test_seams_off PUBLIC nexus_store)
+    add_library(nexus_server STATIC src/server/server.cpp)
     target_compile_options(nexus_server PRIVATE ${NEXUS_WARNINGS})
     target_compile_definitions(nexus_server PRIVATE NEXUS_CLAUDE_AUTH_SHA256="${NEXUS_CLAUDE_AUTH_SHA256}")
     target_link_libraries(nexus_server PUBLIC nexus_bus nexus_policy nexus_link nexus_durable nexus_drivers nexus_config_repo nexus_builds
-        nexus_signin_runner nexus_handover nexus_supervision nexus_services nexus_install nexus_setup nexus_ai_health)
+        nexus_signin_runner nexus_handover nexus_supervision nexus_services nexus_install nexus_setup nexus_ai_health
+        nexus_test_seams_off)
     find_program(NEXUS_GO go HINTS "$ENV{HOME}/sdk/bin" REQUIRED)
     set(roadmap_src ${CMAKE_CURRENT_SOURCE_DIR}/tools/roadmap)
     add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/nexus-roadmap
@@ -694,18 +702,25 @@ if(NEXUS_LINK)
     # A test's alone, never shipped: nexus-server built to write each forwarded sign-in callback's query to its log, the
     # reversed witness that link_e2e_signin's search of server.log finds such a leak (link_e2e_signin_leaky). Built
     # only as link_e2e's dependency.
-    add_library(nexus_server_leaky STATIC EXCLUDE_FROM_ALL src/server/server.cpp src/server/flush_gate.cpp)
+    add_library(nexus_server_leaky STATIC EXCLUDE_FROM_ALL src/server/server.cpp)
     target_compile_options(nexus_server_leaky PRIVATE ${NEXUS_WARNINGS})
     target_compile_definitions(nexus_server_leaky PRIVATE NEXUS_LEAKY_SIGNIN_WITNESS=1
         NEXUS_CLAUDE_AUTH_SHA256="${NEXUS_CLAUDE_AUTH_SHA256}")
     target_link_libraries(nexus_server_leaky PUBLIC nexus_bus nexus_policy nexus_link nexus_durable nexus_drivers nexus_config_repo
-        nexus_builds nexus_signin_runner nexus_handover nexus_supervision nexus_services nexus_install nexus_setup nexus_ai_health)
+        nexus_builds nexus_signin_runner nexus_handover nexus_supervision nexus_services nexus_install nexus_setup nexus_ai_health
+        nexus_test_seams_off)
     add_library(nexus_server_main_leaky STATIC EXCLUDE_FROM_ALL src/server/main.cpp)
     target_compile_options(nexus_server_main_leaky PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_server_main_leaky PUBLIC nexus_server_leaky nexus_launch_mode nexus_mock_provider)
     add_executable(nexus-server-leaky EXCLUDE_FROM_ALL tests/link/server_leaky_main.cpp)
     target_compile_options(nexus-server-leaky PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus-server-leaky PRIVATE nexus_server_main_leaky)
+    # A test's alone, never shipped: the server mode of the one program with its test seams read from the environment
+    # (src/server/test_seams.h), for the functional tests that set them. Built only as their dependency.
+    add_executable(nexus-server-seams EXCLUDE_FROM_ALL tests/link/server_seams_main.cpp src/server/test_seams_on.cpp
+        src/server/flush_gate.cpp)
+    target_compile_options(nexus-server-seams PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(nexus-server-seams PRIVATE nexus_server_main)
 endif()
 
 # The one program, nexus (docs/builds.md "One program", src/nexus_main.cpp): the window by default, the server with
@@ -965,6 +980,17 @@ if(TARGET nexus AND NOT NEXUS_TEST_AUTHENTICATOR)
             -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/no_test_authenticator.cmake)
     set_tests_properties(nexus_no_test_authenticator_detects PROPERTIES LABELS unit TIMEOUT 30
         PASS_REGULAR_EXPRESSION "no_test_authenticator:FOUND")
+endif()
+# The shipped program reads none of the server's test seams (cmake/no_test_seams.cmake, src/server/test_seams.h).
+if(TARGET nexus AND NEXUS_LINK)
+    add_test(NAME nexus_no_test_seams
+        COMMAND ${CMAKE_COMMAND} -DBINARY=$<TARGET_FILE:nexus> -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/no_test_seams.cmake)
+    set_tests_properties(nexus_no_test_seams PROPERTIES LABELS unit TIMEOUT 30)
+    add_test(NAME nexus_no_test_seams_detects
+        COMMAND ${CMAKE_COMMAND} -DBINARY=${CMAKE_CURRENT_SOURCE_DIR}/cmake/no_test_seams.cmake
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/no_test_seams.cmake)
+    set_tests_properties(nexus_no_test_seams_detects PROPERTIES LABELS unit TIMEOUT 30
+        PASS_REGULAR_EXPRESSION "no_test_seams:FOUND")
 endif()
 # Which mode a start of the one program is, and the arguments it takes (src/launch_mode.h). Pure logic.
 add_executable(launch_mode_test tests/build/launch_mode_test.cpp)

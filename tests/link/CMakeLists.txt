@@ -31,7 +31,7 @@ add_executable(link_e2e link_e2e.cpp)
 target_link_libraries(link_e2e PRIVATE nexus_link nexus_builds nexus_install)
 target_include_directories(link_e2e PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../sync ${CMAKE_SOURCE_DIR}/tests)
 target_compile_options(link_e2e PRIVATE ${warnings})
-add_dependencies(link_e2e nexus-server nexus_fake_driver nexus_fake_claude nexus-server-leaky)
+add_dependencies(link_e2e nexus-server nexus_fake_driver nexus_fake_claude nexus-server-leaky nexus-server-seams)
 
 # Each test's server lives in a directory of its own under /tmp (a Unix socket's path must be short), named by a hash
 # of this build tree, so that two builds on one machine (two CI runners) never share one. The cleanup fixture stops
@@ -42,6 +42,9 @@ set(e2e_dir "/tmp/nexus-e2e-${build_hash}")
 # The one program under its compatibility name, nexus-server (a link to it the build makes: CMakeLists.txt), which
 # runs it in server mode.
 set(server ${NEXUS_SERVER_PROGRAM})
+# The test build of the server, which reads the test seams (src/server/test_seams.h), for the tests that set one: the
+# shipped program ignores them.
+set(seams $<TARGET_FILE:nexus-server-seams>)
 
 add_test(NAME link_e2e_loopback COMMAND link_e2e ${server} ${e2e_dir}-loopback roundtrip localhost $<TARGET_FILE:nexus_fake_driver>)
 add_test(NAME link_e2e_outage COMMAND link_e2e ${server} ${e2e_dir}-outage outage)
@@ -50,7 +53,7 @@ add_test(NAME link_e2e_silent_window COMMAND link_e2e ${server} ${e2e_dir}-silen
 add_test(NAME link_e2e_soak COMMAND link_e2e ${server} ${e2e_dir}-soak soak 6 300)
 add_test(NAME link_e2e_restart COMMAND link_e2e ${server} ${e2e_dir}-restart restart)
 add_test(NAME link_e2e_older_server COMMAND link_e2e ${server} ${e2e_dir}-older older_server)
-add_test(NAME link_e2e_flush COMMAND link_e2e ${server} ${e2e_dir}-flush flush $<TARGET_FILE:nexus_fake_driver>)
+add_test(NAME link_e2e_flush COMMAND link_e2e ${seams} ${e2e_dir}-flush flush $<TARGET_FILE:nexus_fake_driver>)
 add_test(NAME link_e2e_secret COMMAND link_e2e ${server} ${e2e_dir}-secret secret $<TARGET_FILE:nexus_fake_driver>)
 add_test(NAME link_e2e_ais COMMAND link_e2e ${server} ${e2e_dir}-ais ais $<TARGET_FILE:nexus_fake_driver>)
 # In-app sign-in through the real server with the FAKE claude (tests/server/fake_claude.cpp), and its reversed witness:
@@ -79,11 +82,11 @@ add_test(NAME link_e2e_install_swap_idle COMMAND link_e2e ${server} ${e2e_dir}-i
 # An install under a service manager's supervisor from before the swap (link_e2e.cpp installSwap, stale; the studio,
 # 2026-11-30): never swapped, so that supervisor never drains or kills the server; the turn outlasts the drain, the
 # install defers, and nothing ends.
-add_test(NAME link_e2e_install_stale_supervisor COMMAND link_e2e ${server} ${e2e_dir}-install-stale
+add_test(NAME link_e2e_install_stale_supervisor COMMAND link_e2e ${seams} ${e2e_dir}-install-stale
          install_stale_supervisor $<TARGET_FILE:nexus_fake_driver>)
 # An install --interrupt mid-turn (link_e2e.cpp installSwap, interrupt; the studio, 2026-11-30): never a swap; the turn
 # outlasts the drain and is stopped as the operator asked; the job starts the target, and the confirm passes.
-add_test(NAME link_e2e_install_interrupt COMMAND link_e2e ${server} ${e2e_dir}-install-interrupt
+add_test(NAME link_e2e_install_interrupt COMMAND link_e2e ${seams} ${e2e_dir}-install-interrupt
          install_interrupt $<TARGET_FILE:nexus_fake_driver>)
 # A rollback under a real supervisor of the build before (link_e2e.cpp installSwap, rollback; the studio, 2026-12-02):
 # the install's confirm refuses the target (the planted retired-lost), and the rollback swaps back in place: the same
@@ -167,8 +170,9 @@ set_tests_properties(server_home_functional PROPERTIES LABELS functional TIMEOUT
 add_executable(server_lock server_lock.cpp)
 target_link_libraries(server_lock PRIVATE nexus_store)
 target_compile_options(server_lock PRIVATE ${warnings})
-add_dependencies(server_lock nexus-server)
-add_test(NAME server_lock_functional COMMAND server_lock ${server} /tmp/nexus-lock-${build_hash})
+add_dependencies(server_lock nexus-server nexus-server-seams)
+# The test build of the server: the held-lock cases shorten its wait (NEXUS_TEST_HELD_WAIT_MS).
+add_test(NAME server_lock_functional COMMAND server_lock $<TARGET_FILE:nexus-server-seams> /tmp/nexus-lock-${build_hash})
 set_tests_properties(server_lock_functional PROPERTIES LABELS functional TIMEOUT 300)
 
 # The agents soak (agents_soak.cpp): the real nexus-server, five AIs on the soak driver (tests/driver/soak_driver.cpp)

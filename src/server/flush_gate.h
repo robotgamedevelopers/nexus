@@ -9,7 +9,8 @@
 //             again every 10 ms: removed, the flush goes on; "lose", as below;
 //   "lose"    a crash between the write and the flush: the file is cut back to what its last flush made durable (what
 //             a power cut takes) and the server ends by SIGKILL.
-// Without the variable (always, outside that test) the store's filesystem is the plain one.
+// Without the variable the store's filesystem is the plain one. Only the test build reads it (server/test_seams.h):
+// this file is not in the shipped program.
 
 #pragma once
 

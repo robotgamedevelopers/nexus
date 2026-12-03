@@ -40,7 +40,6 @@
 #include "server/driver_table.h"
 #include "server/drivers.h"
 #include "server/durable.h"
-#include "server/flush_gate.h"
 #include "server/home.h"
 #include "server/pass.h"
 #include "server/login_life.h"
@@ -55,6 +54,7 @@
 #include "server/swap.h"
 #include "server/install.h"
 #include "server/swap_record.h"
+#include "server/test_seams.h"
 #include "store/fs.h"
 #include "store/store.h"
 #include "sync/formats.h"
@@ -369,10 +369,6 @@ struct Link {
     std::string signIn;     // the claim token its window claims sign-ins by (sync/signin.h): its state carries their URLs
 };
 
-// A test seam, set only by tests/link/server_lock.cpp: the start's wait for a lock held by a writer that does not
-// answer (server/start_order.h kHeldWaitMs), in milliseconds, so that a test sees it run out without waiting 10 s.
-constexpr const char* kHeldWaitVariable = "NEXUS_TEST_HELD_WAIT_MS";
-
 class Server : private StartSteps, private PassSteps {
 public:
     explicit Server(const Paths& p) : paths_(p) {}
@@ -561,10 +557,8 @@ StartOrder::Outcome Server::open(bool unlocked, std::string* why) {
 StartOrder::Outcome Server::openStore(std::string* why) {
     if (!fs_) {
         fs_ = store::make_posix_fs();
-        // A test seam, set only by tests/link/link_e2e.cpp's flush run (server/flush_gate.h).
-        if (const char* gate = std::getenv(kFlushGateVariable)) {
-            fs_ = withFlushGate(std::move(fs_), gate);
-        }
+        // The test build alone puts the flush gate in front (server/test_seams.h); the shipped program, nothing.
+        fs_ = seams::storeFs(std::move(fs_));
     }
     // An image swapped to takes the lock back from the descriptor the record names, and never takes it anew: the lock
     // was never let go of across the exec (docs/builds.md, "The swap").
@@ -2269,10 +2263,7 @@ int Server::run() {
     // dispatch the trace walk runs too: the socket asked, the store's lock and its replay (waiting, a bounded time,
     // while a writer holds the lock and no server answers), the socket bound, and only then the drivers restored. No
     // window is served before the loop, so no session is made on a state not yet read.
-    std::uint64_t heldWait = kHeldWaitMs;
-    if (const char* wait = std::getenv(kHeldWaitVariable)) {
-        heldWait = std::strtoull(wait, nullptr, 10);
-    }
+    const std::uint64_t heldWait = seams::heldWaitMs(kHeldWaitMs);   // shorter only in the test build (test_seams.h)
     StartOrder start(StartOrder::Fault::None, heldWait);
     std::string heldWhy;     // what the lock's holder is, from the last open that found it held
     bool said = false;
@@ -2334,13 +2325,7 @@ int Server::run() {
             return kFailedExit;
         }
     }
-    if (const char* drainEnv = std::getenv(kDrainLimitVariable)) {
-        char* end = nullptr;
-        const unsigned long long ms = std::strtoull(drainEnv, &end, 10);
-        if (end != drainEnv && *end == 0) {
-            drain_ = Drain(static_cast<std::uint64_t>(ms));
-        }
-    }
+    if (const std::optional<std::uint64_t> ms = seams::drainMs()) drain_ = Drain(*ms);   // the test build alone
     std::fprintf(stderr, "nexus-server: serving on %s\n", paths_.socket.c_str());
     if (adopting_) {
         std::size_t drivers = 0;
