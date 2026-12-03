@@ -87,6 +87,18 @@ void returnOverlayFocus(const PrSurface& surface, bool giveBack);
 void watchOtherPrograms(const PrSurface& surface, std::function<void()> activated);
 #endif
 
+// Desktop overlay: `switched` is called, on the window's thread, when the person uses the OS's app switcher while the
+// overlay behind `surface` shows; main.cpp asks the rules (overlay.h OverlayRules::switchedAway), which hide it. Each
+// platform reports the keys it can see and overlay.h appSwitcherHeld decides. On macOS, while the overlay has the
+// keyboard and Command is held, Tab's key state is read each 8 ms (a local flagsChanged monitor starts and stops the
+// read; CGEventSourceKeyState asks no permission), so the overlay hides on the press, while the switcher is up. On
+// Windows, Alt or Win held as another program's window takes the front (the foreground hook of watchOtherPrograms,
+// which must be set up first). On Linux the signal is main.cpp's (overlay.h SwitchOnLoss, over Prax's modifiers), as a
+// Wayland client has no key state to read, so this is nothing there.
+#if NEXUS_MACOS || defined(_WIN32) || defined(__linux__)
+void watchAppSwitcher(const PrSurface& surface, std::function<void()> switched);
+#endif
+
 bool coverScreen(const PrSurface& surface);
 
 // System notifications, for the sessions that need the person (frame_host.h FrameHost::notify,

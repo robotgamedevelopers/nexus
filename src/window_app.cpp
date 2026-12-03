@@ -662,6 +662,9 @@ bool readSurface(const PrJson* doc, AccountSurface& surface) {
 #define NEXUS_UI_FLAGS(key, value) #key,
 #include "nexus_ui_defaults.inc"
 #undef NEXUS_UI_FLAGS
+            // Retired, and ignored where an older config or a person's layer still has it: the overlay always hides
+            // when the person switches to another app (Glenn, 2026-12-02: "i would settle for just hide").
+            "hide_on_blur",
         };
         for (auto i = prJsonFirst(doc, flags); i != kPrJsonMissing; i = prJsonAfter(doc, flags, i))
             if (!allowed.contains(stringAt(doc, i))) return false;

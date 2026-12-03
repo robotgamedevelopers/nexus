@@ -352,7 +352,6 @@ canonical, and `docs/policy.md` documents the existing style groups.
 | `notification_when_active` | `true` (macOS: a banner and sound while nexus is the active app too; off, only the list) |
 | `overlay_blur` | `false` |
 | `overlay_accessory` | `true` |
-| `hide_on_blur` | `true` |
 | `protect_overlay_focus` | `true` |
 | `dashboard_background_updates` | `true` |
 | `opaque_history_backdrop` | `true` |
@@ -733,11 +732,16 @@ bound diagnostic memory/disk usage. Set the flag to false to stop collecting; ex
 
 User messages, including held and sending messages, are right aligned and wrap at two-thirds of the conversation width. `ui_style.person_bubble_max_percent` controls this independently of tool and information bubbles. A user message whose paragraphs wrap is balanced over all its lines at once, as CSS's `text-wrap: balance`: its bubble takes the one width that balances all its lines best, however many lines that takes, so each paragraph that wraps comes out as near-equal lines rather than full lines and a short last one. This applies when some paragraph wraps and none wraps to more than four lines, and is worked out afresh for the text a bubble shows, so prompts merged by taking the queue are balanced as one; a message with a picture, a quote, or a word wider than the bubble keeps the width above. AI replies use `transcript_style.reply_width` (two thirds) from the left. On iPad and iPhone both limits collapse: the person's messages and the AI's replies take the conversation's whole width (`ui_flags.mobile_full_width_replies`).
 
+The overlay hides when you switch to another app. This is not a setting (Glenn, 2026-12-02: "i would settle for just
+hide"); an older config's `ui_flags.hide_on_blur` is ignored. The OS's app switcher hides it at once, on the switch:
+Command-Tab on macOS (on the press, while the switcher is up), Alt-Tab and Win-Tab on Windows, Alt-Tab and Super-Tab on
+Linux; the keyboard goes where the switcher sends it (`OverlayRules::switchedAway`, `models/Overlay.tla` `Switch`).
+
 `ui_flags.protect_overlay_focus` protects an open desktop overlay against unsolicited focus changes. macOS attempts
-keyboard recovery before hide-on-blur; observed Command–Tab, clicks outside the overlay, sleep/session switching and
-requested browser/sign-in handoffs yield normally. Recovery uses public AppKit APIs and the OS can refuse it. Windows
-uses `LockSetForegroundWindow` while foreground; explicit Alt switching and clicks retain the OS escape behavior.
-Protection never opens a hidden overlay. Turn it off to restore the previous immediate hide-on-blur behavior.
+keyboard recovery before the overlay would hide for the loss; the app switcher, clicks outside the overlay,
+sleep/session switching and requested browser/sign-in handoffs yield normally. Recovery uses public AppKit APIs and the
+OS can refuse it. Windows uses `LockSetForegroundWindow` while foreground; explicit Alt switching and clicks retain the
+OS escape behavior. Protection never opens a hidden overlay. Turn it off to hide at once on any loss of the keyboard.
 On macOS, dismissing the overlay while it has the keyboard (Escape, Command-Q, the hotkey) activates again the app
 that was frontmost when it showed, so its key window takes typing at once; a hide after Command-Tab or a click on
 another app, and a browser/sign-in handoff, leave the keyboard where it went. This is not a flag.

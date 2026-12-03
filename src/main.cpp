@@ -206,6 +206,10 @@ struct App {
 #if defined(_WIN32)
     bool otherProgramActive = false;    // another program came to the front while the overlay showed (platform.h)
 #endif
+    bool appSwitched = false;           // the person used the OS's app switcher (platform.h watchAppSwitcher)
+#if defined(__linux__)
+    SwitchOnLoss switchOnLoss;          // Linux's switcher signal: the keyboard lost with Alt or Super held (overlay.h)
+#endif
     bool failed = false;            // Prax closed the overlay's window before it opened (overlayCloseFailed)
     uint64_t hotkeyGeneration = 0;
     PrAppHotkey registeredHotkey{};
@@ -705,6 +709,16 @@ bool open(void* context, PrStudioWindow* window) {
             requestFrame(a);
         });
 #endif
+#if NEXUS_MACOS || defined(_WIN32) || defined(__linux__)
+    // The OS's app switcher (Command-Tab; Alt-Tab, Win-Tab; Alt-Tab, Super-Tab) hides the overlay at once, on the switch.
+    // Noted here; the next frame asks the rules (beginFrame).
+    PrSurface switchSurface{};
+    if (a.overlay && prAppWindowSurface(prStudioWindowAppWindow(window), &switchSurface) == PrStatus_Ok)
+        watchAppSwitcher(switchSurface, [&a] {
+            a.appSwitched = true;
+            requestFrame(a);
+        });
+#endif
 #if NEXUS_MACOS
     // AppKit never gives the view Command-Escape (key_forward.h): taken ahead of it, and pressed in the next round.
     PrSurface keySurface{};
@@ -900,6 +914,16 @@ void beginFrame(void* context, PrStudioWindow* window, const PrAppFrame* f) {
         a.lock->setWords(a.view.windowApp.surface.words);
         a.lock->tick(lockNow());
     }
+#if defined(__linux__)
+    // Linux's switcher signal: the compositor took the keyboard while Alt or Super was held (Alt-Tab, Super-Tab).
+    if (a.overlay && a.switchOnLoss.frame(overlayVisible(a), overlayActive(a), SwitcherOs::Linux)) a.appSwitched = true;
+#endif
+    if (a.appSwitched) {
+        a.appSwitched = false;
+        // The switch hides the overlay as the hotkey's hide does, and gives no keyboard back: the switcher gives it to
+        // the app the person picks (a hand-off, overlay.h overlayReturnsFocus).
+        if (a.overlay) carryOut(a, a.rules.switchedAway(overlayVisible(a)), true);
+    }
 #if defined(_WIN32)
     if (a.otherProgramActive) {
         a.otherProgramActive = false;
@@ -935,8 +959,9 @@ void beginFrame(void* context, PrStudioWindow* window, const PrAppFrame* f) {
         if (prAppWindowSurface(prStudioWindowAppWindow(window), &focusSurface) == PrStatus_Ok)
             protectOverlayFocus(focusSurface, a.view.windowApp.surface.flags.protect_overlay_focus, a.rules.keyed());
     }
-    // A change of the window's visibility or keyboard asks for a frame, so each one is seen here.
-    if (a.overlay && a.view.windowApp.surface.flags.hide_on_blur)
+    // A change of the window's visibility or keyboard asks for a frame, so each one is seen here. An overlay that loses
+    // the keyboard to another app hides; this is not a setting (Glenn, 2026-12-02: "i would settle for just hide").
+    if (a.overlay)
         carryOut(a, a.rules.observe(overlayVisible(a), overlayActive(a)));
 }
 
@@ -1158,6 +1183,23 @@ bool event(void* context, PrStudioWindow*, const PrAppEvent* e) {
     // The person's input starts the lock's idle time again while unlocked; input that comes after the timeout locks first,
     // and then reaches only the lock screen (FrameHost::event).
     if (a.lock) a.lock->input(*e, lockNow());
+#if defined(__linux__)
+    // The modifiers the compositor last sent, for the switcher signal at the loss of the keyboard (overlay.h
+    // SwitchOnLoss): Alt-Tab and Super-Tab, whose Tab the compositor keeps.
+    // A modifier's own press carries the modifiers from before it (the compositor sends the new ones after the key), so
+    // Alt's and Super's own presses and releases count by their key.
+    if (e->kind == PrAppEventKind_KeyDown || e->kind == PrAppEventKind_KeyUp || e->kind == PrAppEventKind_PointerDown ||
+            e->kind == PrAppEventKind_PointerUp || e->kind == PrAppEventKind_PointerMove) {
+        HeldKeys held;
+        held.alt = (e->modifiers & PrAppModifierFlag_Alt) != 0;
+        held.super = (e->modifiers & PrAppModifierFlag_Super) != 0;
+        const bool key = e->kind == PrAppEventKind_KeyDown || e->kind == PrAppEventKind_KeyUp;
+        const bool down = e->kind == PrAppEventKind_KeyDown;
+        if (key && e->keyboard.key == PrAppKey_Alt) held.alt = down;
+        if (key && e->keyboard.key == PrAppKey_Meta) held.super = down;
+        a.switchOnLoss.keys(held);
+    }
+#endif
     // Alt+F4 (Windows' close, WM_CLOSE) on the overlay hides it, as Command-Q does on macOS (platform_mac.mm): nexus keeps
     // running and the hotkey shows it again. Taken, so Prax does not close the window, which ended nexus. A normal
     // window's close is left to Prax, as macOS's Quit is.

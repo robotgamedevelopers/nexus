@@ -37,6 +37,28 @@ OverlayAct OverlayRules::keyCheck(bool visible, bool active) {
     return act(visible ? OverlayAct::Hide : OverlayAct::None);
 }
 
+OverlayAct OverlayRules::switchedAway(bool visible) {
+    return act(visible ? OverlayAct::Hide : OverlayAct::None);
+}
+
+bool appSwitcherHeld(SwitcherOs os, HeldKeys held) {
+    switch (os) {
+    case SwitcherOs::Mac: return held.command && held.tab;
+    case SwitcherOs::Windows:
+    case SwitcherOs::Linux: return held.alt || held.super;
+    }
+    return false;
+}
+
+bool SwitchOnLoss::frame(bool visible, bool active, SwitcherOs os) {
+    const bool switched = had_ && visible && !active && appSwitcherHeld(os, held_);
+    had_ = visible && active;
+    // Keys from before a loss are stale once it is seen: the compositor sends no release to a window without the
+    // keyboard, and sends the modifiers afresh when it gives the keyboard back.
+    if (!active) held_ = {};
+    return switched;
+}
+
 bool overlayMayRestoreFocus(bool enabled, bool visible, bool keyed, bool yielded) {
     return enabled && visible && keyed && !yielded;
 }

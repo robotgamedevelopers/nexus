@@ -542,7 +542,6 @@
   "ui_flags": {
     "overlay_blur": false,
     "overlay_accessory": true,
-    "hide_on_blur": true,
     "protect_overlay_focus": true,
     "dashboard_background_updates": true,
     "opaque_history_backdrop": false,

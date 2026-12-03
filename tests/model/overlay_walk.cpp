@@ -2,14 +2,16 @@
 // (OverlayTraceData.tla) for models/OverlayTrace.tla, under which TLC checks that the trace is a behaviour of
 // models/Overlay.tla.
 //
-//   overlay_walk <seed> <steps> [--faulty-hide-unkeyed | --faulty-hotkey-hides | --faulty-strand] <out.tla>
+//   overlay_walk <seed> <steps> [--faulty-hide-unkeyed | --faulty-hotkey-hides | --faulty-strand |
+//                                --faulty-switch-kept] <out.tla>
 //
 // The rules' answers are carried out on a stand-in for the window, as main.cpp's carryOut carries them out through
 // Prax: Show makes it visible, gives it the keyboard or not (the OS's answer, drawn from the seed) and arms the key
 // check; Hide makes it hidden, without the keyboard, cancels the check and gives the keyboard back to the app from
 // before the show when nexus::overlayReturnsFocus says so (main.cpp carryOut, platform.h returnOverlayFocus). Between
 // inputs the OS takes the keyboard away (Command-Tab, a click on another app, which may be the app from before) or
-// gives it back (a click on the overlay). Each record holds the input, the act the rules answered, and the state after
+// gives it back (a click on the overlay), and the person uses the OS's app switcher (OverlayRules::switchedAway, carried
+// out as main.cpp does: a hide that gives no keyboard back). Each record holds the input, the act the rules answered, and the state after
 // it: visible, active, the rules' keyed(), whether the key check is pending and whether the app from before has the
 // keyboard.
 //
@@ -19,6 +21,7 @@
 // --faulty-hide-unkeyed walks rules whose frame hides any shown overlay without the keyboard, so one is hidden before
 // the keyboard arrives. --faulty-hotkey-hides walks rules whose hotkey hides any shown overlay, with the keyboard or
 // not. --faulty-strand hides without giving the keyboard back, the bug of 2026-11-29 (Safari frontmost, no key window).
+// --faulty-switch-kept walks rules whose app switcher hides nothing, the bug of 2026-12-02 (Command-Tab left it up).
 // TLC must reject each one's traces; that is the negative check that shows the binding can fail.
 
 #include "overlay.h"
@@ -35,7 +38,7 @@ namespace {
 using nexus::OverlayAct;
 using nexus::OverlayRules;
 
-enum class Fault { None, HideUnkeyed, HotkeyHides, Strand };
+enum class Fault { None, HideUnkeyed, HotkeyHides, Strand, SwitchKept };
 
 // The rules under test, with a fault laid over the real answers when one is asked for.
 struct Rules {
@@ -52,6 +55,10 @@ struct Rules {
         return fault == Fault::HideUnkeyed && visible && !active ? OverlayAct::Hide : a;
     }
     OverlayAct keyCheck(bool visible, bool active) { return real.keyCheck(visible, active); }
+    OverlayAct switchedAway(bool visible) {
+        OverlayAct a = real.switchedAway(visible);
+        return fault == Fault::SwitchKept ? OverlayAct::None : a;
+    }
 };
 
 struct Rng {
@@ -73,7 +80,7 @@ struct Window {
     bool prior = true;      // the app from before the show has the keyboard
     bool strand = false;    // --faulty-strand
 
-    void carry(OverlayAct a, bool granted) {
+    void carry(OverlayAct a, bool granted, bool handOff = false) {
         if (a == OverlayAct::Show) {
             visible = true;
             active = granted;
@@ -84,7 +91,7 @@ struct Window {
             visible = false;
             active = false;
             armed = false;
-            prior = prior || (!strand && nexus::overlayReturnsFocus(hadKeyboard, false));
+            prior = prior || (!strand && nexus::overlayReturnsFocus(hadKeyboard, handOff));
         }
     }
 };
@@ -119,9 +126,10 @@ int walk(std::uint64_t seed, std::uint64_t steps, Fault fault, const char* path)
     while (records.size() <= steps) {
         const char* op = nullptr;
         OverlayAct a = OverlayAct::None;
+        bool handOff = false;
         // The OS answers a show with the keyboard three times in four.
         const bool granted = rng.below(4) != 0;
-        switch (rng.below(11)) {
+        switch (rng.below(12)) {
         case 0:
         case 1:
             op = "hotkey";
@@ -153,6 +161,12 @@ int walk(std::uint64_t seed, std::uint64_t steps, Fault fault, const char* path)
             // Command-Tab or a click may go back to the app from before, or to another.
             w.prior = rng.below(2) == 0;
             break;
+        case 11:
+            // The app switcher; the switcher gives the keyboard to the app picked, which a later "lose" walks.
+            op = "switch";
+            a = rules.switchedAway(w.visible);
+            handOff = true;
+            break;
         case 9:
             if (w.active || !nexus::overlayMayRestoreFocus(true, w.visible, rules.real.keyed(), false))
                 continue;
@@ -168,7 +182,7 @@ int walk(std::uint64_t seed, std::uint64_t steps, Fault fault, const char* path)
             w.prior = false;
             break;
         }
-        w.carry(a, granted);
+        w.carry(a, granted, handOff);
         shows += a == OverlayAct::Show;
         hides += a == OverlayAct::Hide;
         refused += a == OverlayAct::Show && !granted;
@@ -181,7 +195,8 @@ int walk(std::uint64_t seed, std::uint64_t steps, Fault fault, const char* path)
         return 1;
     }
     const char* faultName = fault == Fault::HideUnkeyed ? ", faulty: hide unkeyed" :
-        fault == Fault::HotkeyHides ? ", faulty: hotkey hides" : fault == Fault::Strand ? ", faulty: strand" : "";
+        fault == Fault::HotkeyHides ? ", faulty: hotkey hides" : fault == Fault::Strand ? ", faulty: strand" :
+        fault == Fault::SwitchKept ? ", faulty: switch kept" : "";
     out << "---- MODULE OverlayTraceData ----\n";
     out << "\\* Written by tests/model/overlay_walk: seed " << seed << ", " << steps << " steps" << faultName << ".\n";
     out << "Trace == <<\n";
@@ -221,6 +236,9 @@ int main(int argc, char** argv) {
         } else if (a == "--faulty-strand") {
             fault = Fault::Strand;
             ++faults;
+        } else if (a == "--faulty-switch-kept") {
+            fault = Fault::SwitchKept;
+            ++faults;
         } else {
             rest.push_back(a);
         }
@@ -228,7 +246,7 @@ int main(int argc, char** argv) {
     std::uint64_t seed = 0, steps = 0;
     if (rest.size() != 3 || !parse(rest[0].c_str(), seed) || !parse(rest[1].c_str(), steps) || faults > 1) {
         std::fprintf(stderr, "usage: overlay_walk <seed> <steps> [--faulty-hide-unkeyed | --faulty-hotkey-hides | "
-            "--faulty-strand] <out.tla>\n");
+            "--faulty-strand | --faulty-switch-kept] <out.tla>\n");
         return 2;
     }
     return walk(seed, steps, fault, rest[2].c_str());

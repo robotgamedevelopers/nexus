@@ -118,6 +118,17 @@ int main() {
     for (std::string line; std::getline(log, line);) lines += !line.empty();
     CHECK(lines == 4);
 
+    // A retired flag left in an older layer is ignored without error: the overlay always hides when the person switches
+    // to another app (Glenn, 2026-12-02: "i would settle for just hide"). The rest of the layer still applies.
+    {
+        std::ofstream old("ui-layer.json", std::ios::trunc);
+        old << R"({"version":1,"settings":{"ui_flags":{"hide_on_blur":false,"mac_mode":false}}})";
+    }
+    CHECK(window.surface.flags.mac_mode);
+    nextFrame(host, window);
+    CHECK(!window.surface.flags.mac_mode);
+    std::filesystem::remove("ui-layer.json");
+
     if (failures != 0) {
         std::fprintf(stderr, "%d check(s) failed\n", failures);
         return 1;
