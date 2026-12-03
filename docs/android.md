@@ -80,12 +80,14 @@ content 20 points from each side on one edge (`ui_style.tablet_edge`).
 prompt stays on screen beside the keyboard) hands each edit to `src/android_ime.h`: committed text types, a composition
 (an autocorrect's word in progress, a swipe) is Prax's composition events, and Return, Backspace and Delete are the
 keys they are, through Prax's key table, so the soft keyboard queues and deletes with the shared rules, as a hardware
-keyboard does. Prax's hook (`prAppAndroidSetTextInputFn`) says when the prompt starts and stops editing; the activity
-shows the soft keyboard then, and hides it after, only when no hardware keyboard is attached. The activity reads the
+keyboard does. The soft keyboard comes up only when the person taps the prompt, with no hardware keyboard attached:
+never for the prompt's focus alone, at launch, on resume or on a tab switch, though the prompt keeps the focus so that
+a hardware keyboard types into it at once (`src/soft_keyboard.h`: `softKeyboardMove` decides, and `PromptTap` finds the
+tap in the window's events). It goes down when the prompt stops editing (Prax's hook, `prAppAndroidSetTextInputFn`)
+or a hardware keyboard is attached. The activity reads the
 hardware keyboard from its `Configuration` (`KEYBOARD_QWERTY` and not hidden) at the start and at every change, and
 hands it to the window (`prAppAndroidSetHardwareKeyboard`): `DeviceFacts::hardwareKeyboard` takes it each frame, so the
-keyboard's room is not kept for one, and attaching or detaching a keyboard while the prompt is editing hides or shows
-the soft keyboard. A hardware key's character is read from the key event (`getUnicodeChar`, the layout's and Shift's)
+keyboard's room is not kept for one. A hardware key's character is read from the key event (`getUnicodeChar`, the layout's and Shift's)
 before the input method sees it, since Prax's Android backend reports keys by position only; a key held with Control,
 Alt (Command, `style.h`) or Meta types nothing.
 
@@ -156,7 +158,8 @@ the tablet's form and insets: the form factor from the window's smaller side, an
 own arithmetic (its Android backend's `androidFrameInsets`, compiled from the pinned source) to the box nexus lays out
 in, with the input method over the taskbar, a cutout on one side and a hardware keyboard's room. `android_keys_unit` runs
 the input method's edits (`src/android_ime.h`) and the key codes they press through Prax's own Android key table
-(`android_input.cpp`, compiled from the pinned source) to nexus's queue and editing keys. `android_touch_pan_unit` runs
+(`android_input.cpp`, compiled from the pinned source) to nexus's queue and editing keys. `android_soft_keyboard_unit` runs when the soft keyboard comes up: only for a tap on the prompt.
+`android_touch_pan_unit` runs
 a finger's taps, drags, flicks, coasts caught and cancels through `src/touch_pan.h`. The app
 itself is a shared library over Android's own loader, which qemu's user mode has not: it is built there and run on a
 device. ci.yml's `android` job runs the `tier_pr` tests on every pull request, inside its

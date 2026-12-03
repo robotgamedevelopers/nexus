@@ -15,9 +15,10 @@
 // - The soft keyboard: a view that shows nothing, focused, is the input method's target. Its input connection hands
 //   each edit to nexus (commitText, setComposingText, finishComposingText, deleteSurroundingText,
 //   performEditorAction, sendKeyEvent; src/android_ime.h says what each becomes). nexus says when its prompt edits
-//   text (pr/app_android.h prAppAndroidSetTextInputFn), and the keyboard comes up then, only while no hardware
-//   keyboard is attached, and goes down when the prompt stops editing. A hardware keyboard attached or detached while
-//   the prompt edits puts it down or brings it up to match.
+//   text (pr/app_android.h prAppAndroidSetTextInputFn), and the input connection starts over then. The keyboard
+//   comes up only when the person taps the prompt, with no hardware keyboard attached; never for the prompt's focus
+//   alone, at launch, on resume or on a tab switch (src/soft_keyboard.h). It goes down when the prompt stops editing
+//   or a hardware keyboard is attached; one detached leaves it down until the next tap.
 // - A hardware key's character: Prax's Android backend reports keys by position and meaning only (the NDK has no
 //   keyboard layouts), so the view reads each key's character from the key event before the input method sees it
 //   (onKeyPreIme, which runs once the native side has passed the key back for the input method) and hands it to nexus
@@ -52,6 +53,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
+import android.view.WindowManager;
 import android.view.inputmethod.BaseInputConnection;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
@@ -74,6 +76,9 @@ public class NexusActivity extends NativeActivity {
     private static native int[] nativeImeEdit(int edit, String text, int before, int after);
     // What a key typed, read from its key event (android_ime.h keyText), as text for the window.
     private static native boolean nativeKeyText(int unicode, boolean control, boolean alt, boolean meta);
+    // Whether the soft keyboard comes up, goes down or stays (src/soft_keyboard.h softKeyboardMove): only a tap on the
+    // prompt brings it, and only with no hardware keyboard.
+    private static native int nativeSoftKeyboardMove(int cause, boolean hardwareKeyboard);
 
     // nativeImeEdit's edits.
     private static final int EDIT_COMMIT = 0;
@@ -81,6 +86,16 @@ public class NexusActivity extends NativeActivity {
     private static final int EDIT_FINISH = 2;
     private static final int EDIT_DELETE = 3;
     private static final int EDIT_ACTION = 4;
+
+    // nativeSoftKeyboardMove's causes (SoftKeyboardCause) and moves (SoftKeyboardMove), in their order.
+    private static final int CAUSE_PROMPT_TAPPED = 0;
+    private static final int CAUSE_EDITING_STARTED = 1;
+    private static final int CAUSE_EDITING_STOPPED = 2;
+    private static final int CAUSE_KEYBOARD_ATTACHED = 3;
+    private static final int CAUSE_KEYBOARD_DETACHED = 4;
+    private static final int CAUSE_WINDOW_RESUMED = 5;
+    private static final int MOVE_SHOW = 1;
+    private static final int MOVE_HIDE = 2;
 
     // The activity that is open, which the window's thread reaches through textInput.
     private static volatile NexusActivity open;
@@ -93,6 +108,11 @@ public class NexusActivity extends NativeActivity {
     protected void onCreate(Bundle savedInstanceState) {
         launchExtras(getIntent());
         super.onCreate(savedInstanceState);
+        // NativeActivity leaves the soft keyboard's state unspecified, and on a large screen the system then brings it
+        // up for the focused input view whenever the window starts or comes back. It comes up only for a tap on the
+        // prompt (src/soft_keyboard.h), so the window keeps it hidden until asked.
+        getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN |
+            WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         ime = new ImeView(this);
         addContentView(ime, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.MATCH_PARENT));
@@ -119,6 +139,25 @@ public class NexusActivity extends NativeActivity {
         super.onDestroy();
     }
 
+    private boolean resumed;    // the activity came back, and its window has not had the focus since, on the UI thread
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        resumed = true;
+    }
+
+    // The window's focus after a resume: the system has put back the soft keyboard it last showed, which only a tap on
+    // the prompt brings (src/soft_keyboard.h), so it goes down again.
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus && resumed) {
+            resumed = false;
+            move(CAUSE_WINDOW_RESUMED);
+        }
+    }
+
     @Override
     public void onConfigurationChanged(Configuration configuration) {
         super.onConfigurationChanged(configuration);
@@ -139,11 +178,12 @@ public class NexusActivity extends NativeActivity {
         boolean changed = attached != hardwareKeyboard;
         hardwareKeyboard = attached;
         nativeHardwareKeyboard(attached);
-        if (changed && editing) softKeyboard(!attached);
+        if (changed && editing) move(attached ? CAUSE_KEYBOARD_ATTACHED : CAUSE_KEYBOARD_DETACHED);
     }
 
     // Called by libnexus.so on the window's thread when the prompt starts or stops editing text (pr/app_android.h
-    // PrAppAndroidTextInputFn): the soft keyboard comes up, unless a hardware keyboard is attached, or goes down.
+    // PrAppAndroidTextInputFn): the input connection starts over, and the soft keyboard goes down when it stops; it
+    // does not come up for the prompt's focus alone, only for a tap on the prompt (promptTapped).
     static void textInput(final boolean nowEditing) {
         final NexusActivity activity = open;
         if (activity == null) return;
@@ -164,7 +204,27 @@ public class NexusActivity extends NativeActivity {
             ime.text.clear();
             imm.restartInput(ime);
         }
-        softKeyboard(editing && !hardwareKeyboard);
+        move(editing ? CAUSE_EDITING_STARTED : CAUSE_EDITING_STOPPED);
+    }
+
+    // Called by libnexus.so on the window's thread when the person taps the prompt (soft_keyboard.h PromptTap): the one
+    // thing that brings the soft keyboard up.
+    static void promptTapped() {
+        final NexusActivity activity = open;
+        if (activity == null) return;
+        activity.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                activity.move(CAUSE_PROMPT_TAPPED);
+            }
+        });
+    }
+
+    // The soft keyboard moves as softKeyboardMove says for `cause`.
+    private void move(int cause) {
+        int m = nativeSoftKeyboardMove(cause, hardwareKeyboard);
+        if (m == MOVE_SHOW) softKeyboard(true);
+        else if (m == MOVE_HIDE) softKeyboard(false);
     }
 
     private void softKeyboard(boolean up) {
@@ -174,6 +234,10 @@ public class NexusActivity extends NativeActivity {
             imm.showSoftInput(ime, 0);
         } else {
             imm.hideSoftInputFromWindow(ime.getWindowToken(), 0);
+            // The window's own request too: the system restores the keyboard the window last asked for when it comes
+            // back, so the request goes down with the keyboard.
+            WindowInsetsController controller = getWindow().getInsetsController();
+            if (controller != null) controller.hide(WindowInsets.Type.ime());
         }
     }
 

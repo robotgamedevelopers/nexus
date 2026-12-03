@@ -95,3 +95,11 @@ target_compile_options(android_touch_pan_unit PRIVATE ${NEXUS_WARNINGS})
 target_link_libraries(android_touch_pan_unit PRIVATE nexus_touch_pan)
 add_test(NAME android_touch_pan_unit COMMAND android_touch_pan_unit)
 set_tests_properties(android_touch_pan_unit PROPERTIES LABELS "unit;android" TIMEOUT 30)
+
+# android_soft_keyboard_unit: when the soft keyboard comes up (src/soft_keyboard.h): only a tap on the prompt brings
+# it, with no hardware keyboard; never the app starting or coming back, nor a tab switch focusing the prompt.
+add_executable(android_soft_keyboard_unit ${PROJECT_SOURCE_DIR}/tests/android/soft_keyboard_unit.cpp)
+target_compile_options(android_soft_keyboard_unit PRIVATE ${NEXUS_WARNINGS})
+target_link_libraries(android_soft_keyboard_unit PRIVATE nexus_touch_pan)
+add_test(NAME android_soft_keyboard_unit COMMAND android_soft_keyboard_unit)
+set_tests_properties(android_soft_keyboard_unit PROPERTIES LABELS "unit;android" TIMEOUT 30)
