@@ -540,7 +540,7 @@ echo '{"ai":"reviewer","intent":"send","text":"hello","model":"","queued":0,"bus
 
 Server message command lists accept up to 16 operations; client lists accept up to 128. Each operation is a dictionary with an `op` field. A `notice`
 carries `text`. A client `draft` replaces the current draft. A final `send` or `queue` can supply replacement
-`text` or use the input. A final server `goal` with text starts or replaces a five-minute session goal and sends it immediately; empty text stops it, and omitted text reports its status (see `docs/goals.md`). A final server `native` names a registered service in `name` and can supply input
+`text` or use the input. A final server `goal` with text sets or replaces the session goal. Claude, Codex and Grok use their native goal commands. The text fallback repeats the objective every five minutes. Empty text clears the goal and omitted text reports its status. [Goals by harness](goals.md#per-harness) A final server `native` names a registered service in `name` and can supply input
 `text`. An empty list consumes the input. The server validates the entire plan before acting and commits its
 changes together with the request acknowledgement. The client accepts a single `sign_out` operation for Enter on
 the exact draft `/logout`. It targets the account the server confirmed for this conversation. The command stays in the
@@ -743,7 +743,7 @@ the person's next key, as every line under the transcript does. `/usage` and `/i
 | `/logout` | window | no | asks, naming the email | asks, naming the email |
 | `/model`, `/effort` | server (the picker: window) | no | lists, sets for the next turn | lists, sets |
 | `/goal`, `/goal clear` | server | no | answers, stops | answers, stops |
-| `/goal <text>` | server | no (its text is a prompt) | sets the goal; the text goes as the person's prompt | refused with the reason: sign in first |
+| `/goal <text>` | server | no (its text is a prompt) | requests the goal through the session’s harness | refused with the reason: sign in first |
 | `/compact` | server | no | marks the next turn | marks the next turn |
 | `/clear` | server | no | clears | clears the window's own copy |
 | `/quiet`, `/quiet off`, `/loud` | window | no | sets | sets |
@@ -760,8 +760,7 @@ nothing in the transcript (Glenn, 2026-11-30: "I don't want the model change stu
 in one line that lists the choices, and nothing changes.
 
 `/compact` asks the model for nothing: it releases the provider session and starts the next turn from nexus's own
-bounded transcript handoff. `/goal <text>` stores the goal (a setting) and sends its text as the person's prompt, so
-while out of credits that prompt is the check, as any prompt of the person's is. `/usage` while out of credits shows
+bounded transcript handoff. A person's `/goal <text>` reaches the harness through the [goal path for that harness](goals.md#per-harness). While out of credits, an explicit goal request counts as a person's prompt. `/usage` while out of credits shows
 what the server already knows of the account; nexus sends no usage request of its own to the provider for it (AGENTS.md,
 "nexus puts no load on a provider's paid account that no person asked for": a lookup only when the person asks, with
 `/usage` or by switching a session to the account, at most once per five minutes per account, and once more after the
@@ -1041,7 +1040,7 @@ The window policy can return a `sounds` object with `tab` and `confirm` cues. Ea
 
 The client profile's `clear_draft_keys` binds the `clear_composer` action, which clears the active AI's draft and all its locally staged bubbles in one press. The defaults cover Command with either the Mac Delete key (Backspace) or forward Delete.
 
-Set `hold_on_enter` for client-side message staging. Enter holds the current draft in memory for that tab. Each additional Enter appends a line to the same bubble. Empty Enter sends the combined message. Command-Enter appends the current draft and sends it. Messages reach the server only on release. Slash commands execute directly.
+Set `hold_on_enter` for client-side message staging. Enter holds the current draft in memory for that tab. Each additional Enter appends a line to the same bubble. Empty Enter sends the combined message. Command-Enter appends the current draft and sends the held message. With an empty composer and nothing held locally, Command-Enter gives the tab the nudge (its sound and the scanner's flash) and sends nothing. Even when the server has a queued message, this shortcut leaves it queued. Messages reach the server only on release. Slash commands execute directly.
 
 Pasting a file, clipboard image, or at least 4096 bytes of text into an AI prompt, or dropping files on the window lists each as an attachment in a strip above the prompt's text, loading at once while its bytes are read, converted and checked off the frame thread, then ready or failed; typing goes on below it meanwhile (`docs/ui-configuration.md`, the `attachment_*` words). The contents are held in client memory until send. Enter or Command-Enter sends the ready attachments with the text and leaves a loading or failed one above the prompt for the next message. Releasing the bubble uploads each attachment over SSH to the server helper `~/.local/bin/nexus-receive` (Python 3 and Git). The helper resolves the AI’s configured instance and stores the bytes under `incoming/<unique directory>/<original basename>` inside its working directory. The AI receives that relative path, one line per attachment ahead of the text, and an image sent shows in the person's message from the window's own copy, inset from the bubble's corner as its text is, one paragraph gap above the text, as wide as the bubble allows where its pixels do (never larger than it is). Clipboard images use `pasted-image.png` and text uses `pasted.txt`. The client accepts up to 32 MiB per attachment and 128 MiB staged across tabs. An interrupted upload keeps the bubble available to retry during the current run.
 

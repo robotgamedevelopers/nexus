@@ -9,11 +9,11 @@ How to read the tier of a check:
 
 - A TLC test (`tlc_*`) runs on every pull request when a `pr` row of `.github/model-shards.txt` selects it, and in the
   nightly alone when its `tlc_test` carries `NIGHTLY` (label `model_nightly`) or only a `nightly` row selects it.
-- The model jobs build with `-DNEXUS_WINDOW=OFF -DNEXUS_WINDOW_LOGIC=OFF` (`.github/workflows/models.yml:96`), so a walk
-  that drives `FrameHost` runs only in the nightly's macOS `model-window` job (`.github/workflows/nightly.yml:149-154`).
+- The model jobs build with `-DNEXUS_WINDOW=OFF -DNEXUS_WINDOW_LOGIC=OFF` in the [model workflow](../.github/workflows/models.yml), so a walk
+  that drives `FrameHost` runs only in the [nightly workflow’s macOS `model-window` job](../.github/workflows/nightly.yml).
 - Any other test: a unit test runs per pull request, a functional or e2e test in the nightly, unless a row of
   `tests/tiers.txt` moves it. `drivers/rpc` Python tests run per pull request (`.github/python-tests.py --tier pr`,
-  `.github/workflows/ci.yml:197`), except those listed in `.github/python-mac-tests.txt` (macOS, per pull request),
+  [CI workflow](../.github/workflows/ci.yml)), except those listed in `.github/python-mac-tests.txt` (macOS, per pull request),
   `.github/python-vendor-tests.txt` (nightly) and `.github/python-no-runner-tests.txt` (no CI job runs them).
 
 ## The machines

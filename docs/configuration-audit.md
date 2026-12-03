@@ -2,7 +2,9 @@
 
 2026-11-27. Baseline: `c05f3bf`, with the work-detail/table changes still in progress separately.
 
-The extraction is not complete. The shipped profile owns most appearance and keyboard bindings; several application decisions and defaults still reside in native code. This is a source audit, not a claim that every configurable field has been exercised on every platform.
+This is a snapshot of the baseline above. Use the [policy guide](policy.md) and [UI configuration reference](ui-configuration.md) to find the settings available in the current checkout.
+
+At the audited revision the extraction was incomplete. The shipped profile owns most appearance and keyboard bindings; several application decisions and defaults still reside in native code. This is a source audit, not a claim that every configurable field has been exercised on every platform.
 
 ## Evidence and scope
 

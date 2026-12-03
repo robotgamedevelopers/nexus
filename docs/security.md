@@ -20,7 +20,7 @@ Removing the client unlock does not sign an account out or delete its saved logi
 
 ## The server link
 
-The desktop window reaches `nexus-server` through SSH, using the person’s SSH keys and `known_hosts`. The bootstrap
+With the default local server, the desktop window runs the bootstrap on the same machine. On Windows that local server runs in WSL2. When the server is on another machine, SSH authenticates the remote host and login using the person’s SSH configuration. The bootstrap
 hands back a UDP port and session key; mosh then carries the link encrypted and authenticated with that key
 (AES-128-OCB). The session's UDP port is bound on the one address the window sends to (the server's address ssh
 resolves for it, which the bootstrap states as `NEXUS_UDP_ADDRESS`), not on every interface; an address that is not
@@ -66,8 +66,7 @@ log.
 A `nexus_ssh` run is a job on the machine (`models/SshJob.tla`): the command runs there detached from the ssh
 connection, in a session of its own under `nohup`, and writes its output and then its exit code into
 `~/.nexus-jobs/<job>/` in the remote login's home. The call waits up to its `timeoutSeconds` (default 150, at most 3600)
-and returns the exit code and the last 128 KiB of output, or the job id if the command still runs; `wait` with that id
-waits again. Nothing that ends a call (its own seconds, the harness's deadline, a dropped connection, the driver
+and returns the exit code and output when the command finishes in time, or a job ID if it is still running. Use `wait` with that ID to wait again and collect its exit status. The remote job reader takes the last 128 KiB of output. The driver then caps the text shown in a tool result at 64 KiB, including its truncation notice. For a long listing, narrow the command on the remote host or write its result to a file you can retrieve with `copy_from`. Nothing that ends a call (its own seconds, the harness's deadline, a dropped connection, the driver
 stopping) ends the command. A job is removed a day after its exit code was returned, when the next run starts on that
 machine; one whose exit was never returned stays.
 

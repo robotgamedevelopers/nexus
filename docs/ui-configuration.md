@@ -114,6 +114,22 @@ outline in the prompt caret's orange lamp (its pulse, glow and HDR headroom). It
 `goal_label`, `goal_gap`, `goal_max_height_percent` and `goal_min_height` are still read and no longer used.
 `/goal clear` stops it; Command–Delete also clears the composer. See [goals](goals.md).
 
+## Prompt controls
+
+In the shipped profile, ordinary text typed on an AI tab can be held on the client before it reaches the server. A queued message has already reached the server and is waiting for the AI. This distinction matters while the AI is working.
+
+| In the composer | Press | Result |
+|---|---|---|
+| Ordinary text | Enter | Hold the text locally. You can add another line before sending. |
+| Empty, with text held locally | Enter | Release the held message. |
+| A draft, with nothing held locally | Command-Enter | Send the draft normally. |
+| Text held locally, with or without a new draft | Command-Enter | Release the combined message. If the AI is working, interrupt for it. |
+| A draft for immediate attention | Command-Shift-Enter | Send the draft and any held text, interrupting if the AI is working. |
+| Empty, nothing held locally | Enter | If the AI is busy with unread messages in its server queue, interrupt and take the queue. Otherwise give the visual and sound nudge. |
+| Empty, nothing held locally | Command-Enter | Give the nudge only, even when messages are queued. |
+
+Use Shift-Enter for a newline. On a PC, see [Mac mode](#mac-mode) for the modifier mapping. Slash commands have their own handlers. Type `/help` in an AI tab for the active keyboard reference. [Client window policy](../policy/rules/client/window.star)
+
 ## Clock
 
 `clock.visible` controls the local date/time above the top-right divider. The default format is

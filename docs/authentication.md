@@ -1,6 +1,8 @@
 # Authentication owned by nexus
 
-The requested account-switching behavior applies to every harness and every client platform. Choosing another
+This page defines the intended sign-in lifecycle for every harness and client platform. For the steps you can take on an installed server, see [accounts and AIs](accounts.md). For differences across providers and clients, see [current implementation gaps](#current-implementation-gaps).
+
+The account-switching contract applies across harnesses. Choosing another
 account signs out the current nexus account before starting its replacement. nexus owns preparation, presentation,
 cancellation, verification and completion. No manual browser logout or extra confirmation is part of a switch.
 
@@ -47,8 +49,7 @@ This document specifies the target, not delivered support:
   An auth presenter needs those hooks to hand provider-required authentication to the system without guessing from
   page text or injecting scripts into credential pages. Keep Prax pinned and unmodified; use a documented native
   host capability where necessary and record the missing Prax API.
-- The repository builds native macOS and Windows desktop clients. Linux currently builds server and client logic,
-  with no native GUI/app backend. Linux GUI and authentication presentation require that platform work first.
+- Linux has a native Wayland window when built with `-DNEXUS_WINDOW=ON`. A headless Linux server can serve a window on another machine. Qualify each provider's sign-in flow on the actual client platform. [Linux setup](setup.md#linux)
 
 ## System authentication constraints
 
