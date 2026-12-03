@@ -121,21 +121,45 @@ class Accounts(unittest.TestCase):
                         self.assertEqual('"/usr"="read"' in profile, not limited)
                         self.assertEqual(json.dumps(str(home / ".gitconfig")) + '="read"' in profile, not limited)
 
-    def test_nova_reserve_dir_is_written_and_nothing_else_of_var_tmp(self):
-        # A reservation a command takes opens nova-reserve's gate and slot locks to write (account_runtime.nova_reserve_dir).
-        with tempfile.TemporaryDirectory() as tmp, mock.patch("nexus_rpc.codex_account.SUPPORTS_LIMIT", True):
+    def test_shared_temp_dirs_are_denied_whole_and_nothing_there_written(self):
+        # Codex's :minimal grants /tmp and /var/tmp read and write whatever a plain "none" says (codex 0.153.4, measured
+        # 2026-12-03); a glob "none" is enforced. The AI writes its own work dir, never a shared temporary directory,
+        # nova-reserve's included (owner, 2026-12-03: sandboxes write only their own work dir). The roots are stand-ins
+        # here (this test runs on Linux too, where the tree itself is in /tmp); the real ones are
+        # test_real_sandbox_commits_in_home_with_a_tmpdir_and_no_stray_socket's.
+        from nexus_rpc.codex_account import SHARED_TMP_ROOTS
+        self.assertEqual(SHARED_TMP_ROOTS, ("/tmp", "/var/tmp"))
+        with tempfile.TemporaryDirectory() as tmp, mock.patch("nexus_rpc.codex_account.SUPPORTS_LIMIT", True), \
+                mock.patch.dict(os.environ, {"HOME": tmp}):
             home = Path(tmp).resolve()
-            cwd, reserve = home / "work", home / "var-tmp/nova-reserve"
-            for path in (cwd, reserve):
+            cwd, slash_tmp, var_tmp = home / "work", home / "tmp", home / "var/tmp"
+            for path in (cwd, slash_tmp, var_tmp):
                 path.mkdir(parents=True)
-            with mock.patch.dict(os.environ, {"HOME": tmp}):
-                for found in (reserve, None):
-                    with self.subTest(found=found), mock.patch("nexus_rpc.codex_account.nova_reserve_dir", lambda: found):
-                        for limited in (False, True):
-                            command = chat_command("/codex", home / "acct", str(cwd), limited=limited)
-                            profile = next(c for c in command if c.startswith("permissions.nexus-chat.filesystem="))
-                            self.assertEqual(json.dumps(str(reserve)) + '="write"' in profile, found is not None)
-                            self.assertNotIn(json.dumps(str(reserve.parent)), profile)
+            with mock.patch("nexus_rpc.codex_account.SHARED_TMP_ROOTS", (str(slash_tmp), str(var_tmp))):
+                for limited in (False, True):
+                    command = chat_command("/codex", home / "acct", str(cwd), limited=limited, tmp_dir=str(cwd))
+                    profile = next(c for c in command if c.startswith("permissions.nexus-chat.filesystem="))
+                    with self.subTest(limited=limited):
+                        for root in (slash_tmp, var_tmp):
+                            self.assertIn(json.dumps(f"{root}/**") + '="none"', profile)
+                            self.assertIn(json.dumps(f"{str(root)[:-1]}[{str(root)[-1]}]") + '="none"', profile)
+                        self.assertNotIn("nova-reserve", profile)
+                        writes = [p for p in re.findall(r'"([^"]+)"="write"', profile) if not p.startswith(":")]
+                        self.assertEqual(writes, [str(cwd)])
+                # A tree in a shared root (tempfile's when TMPDIR is unset: an ssh session, a Linux runner) is the AI's
+                # own: the glob would deny it too, so that root keeps the plain "none" alone, as before.
+                inside = slash_tmp / "work"
+                inside.mkdir()
+                command = chat_command("/codex", home / "acct", str(inside), limited=True)
+                profile = next(c for c in command if c.startswith("permissions.nexus-chat.filesystem="))
+                self.assertNotIn(json.dumps(f"{slash_tmp}/**"), profile)
+                self.assertIn(json.dumps(f"{var_tmp}/**") + '="none"', profile)
+
+    def test_the_ais_temp_dir_is_made_inside_its_work_dir(self):
+        from nexus_rpc.codex_account import work_temp_parent
+        self.assertEqual(work_temp_parent(self.cwd), str(self.cwd))
+        (self.cwd / ".git").mkdir()
+        self.assertEqual(work_temp_parent(self.cwd), str(self.cwd / ".git"))
 
     def test_admin_has_full_access_and_no_profile(self):
         command = chat_command("/codex", Path("/h"), "/w", admin=True)
@@ -355,7 +379,8 @@ class Accounts(unittest.TestCase):
         tmp = self.root / "tmp"
         tmp.mkdir()
         # A probe that lands (the wall failing) leaves nothing behind in the shared directories.
-        for landed in (Path("/private/tmp/nexus-shared-probe"), Path(f"{user_temp_dir()}/nexus-login-tmp-probe")):
+        for landed in (Path("/private/tmp/nexus-shared-probe"), Path("/private/var/tmp/nexus-shared-probe"),
+                       Path(f"{user_temp_dir()}/nexus-login-tmp-probe")):
             self.addCleanup(landed.unlink, missing_ok=True)
         # No ~/.ssh file is read, host files or a key, nor the GitHub login; the shared temporary directories are
         # neither written nor read, the AI's own is (owner's sweep, 2026-11-30).
@@ -374,6 +399,9 @@ class Accounts(unittest.TestCase):
                                     ("touch .git/hooks/pre-commit", False), (f"mktemp -p {tmp}", True),
                                     (f"touch {user_temp_dir()}/nexus-login-tmp-probe", False),
                                     ("touch /private/tmp/nexus-shared-probe", False),
+                                    ("touch /tmp/nexus-shared-probe", False),
+                                    ("touch /private/var/tmp/nexus-shared-probe", False),
+                                    ("ls /private/tmp/", False),
                                     (f"/usr/bin/nc -U {stray} </dev/null", False),
                                     (f"cat {ssh / 'known_hosts'}", False), (f"cat {ssh / 'config'}", False),
                                     (f"cat {ssh / 'id_ed25519'}", False), (f"cat {gh / 'hosts.yml'}", False)):
