@@ -31,8 +31,9 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
+  # `simulator`: a fleet Mac that may run a simulator, which the studio, the owner's screen, never does.
   ios:
-    runs-on: [self-hosted, nexus-pr, macOS, ARM64, xcode]
+    runs-on: [self-hosted, nexus-pr, macOS, ARM64, xcode, simulator]
     name: ios-${{ matrix.target }}
     timeout-minutes: 2
     strategy:
