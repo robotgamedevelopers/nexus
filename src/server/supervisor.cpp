@@ -1382,6 +1382,17 @@ void Supervisor::startDriver(Millis now) {
                 argv[++i] = config_.account;
             }
         }
+        // No driver runs without the wall but one whose AI is configured admin in ais.json (owner, 2026-11-30: "The
+        // rest should be sandboxed"): a --no-sandbox the drivers file's line gives is taken off, and the admin's is
+        // added below from the flag alone, never from a name or a line.
+        const auto unwalled = std::remove(argv.begin() + 1, argv.end(), std::string("--no-sandbox"));
+        if (unwalled != argv.end()) {
+            effect(Effect::What::Notice, config_.name + "'s drivers line gives --no-sandbox, and only an AI configured "
+                "admin in ais.json runs without the wall, so " + config_.name + " starts inside it. Set \"admin\" for it "
+                "in ais.json, or take --no-sandbox off the line.");
+            problem("driver-line-no-sandbox", "a drivers line gave --no-sandbox to an AI not configured admin");
+            argv.erase(unwalled, argv.end());
+        }
         argv.insert(argv.end(), {"--cwd", config_.cwd});
         if (!state_.session.empty()) {
             argv.insert(argv.end(), {"--resume", state_.session});

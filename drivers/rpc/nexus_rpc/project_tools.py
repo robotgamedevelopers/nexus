@@ -12,9 +12,9 @@ import subprocess
 import sys
 import tempfile
 
-from . import broker_tools, bus_tool, secret_tool, config_tool, vault_tool, registry_tool, cairn_tool, nova_tool, reserve_tool, roadmap_tool, sprint_tool, toolkit
+from . import broker_tools, bus_tool, secret_tool, config_tool, vault_tool, registry_tool, cairn_tool, nova_tool, reserve_tool, roadmap_tool, roots, sprint_tool, toolkit
 from . import result_cap
-from .account_runtime import nova_reserve_dir, nova_stand_ins
+from .account_runtime import cache_env, nova_reserve_dir, nova_stand_ins
 from .tool_link import with_note
 from .antigravity_account import write_project_agents
 from .git_grant import SOCKET_ROOT
@@ -80,7 +80,11 @@ PROTECTED = (".nexus", ".ssh", ".config", ".codex", ".claude", ".gemini", ".grok
 # The PATH a shell gets when the person's own shell startup gives none.
 SYSTEM_PATH = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 # Directories the wall reads without a grant, so a PATH folder in one needs none.
-_SYSTEM = tuple(map(Path, ("/usr", "/bin", "/sbin", "/System", "/Library", "/Applications", "/opt/homebrew")))
+# An allow-list, the wall's own (tools/sandbox darwinRoots, models/MCProcessWall.tla): never /System, /Library or
+# /Applications whole.
+_SYSTEM = tuple(map(Path, ("/usr", "/bin", "/sbin", "/opt/homebrew", "/opt/local", "/System/Library", "/System/Cryptexes",
+                           "/System/Volumes/Preboot/Cryptexes", "/System/iOSSupport", "/System/DriverKit",
+                           "/Library/Developer", "/Library/Frameworks", "/Library/Apple", "/Library/Java")))
 # An install prefix the wall reads while refusing its parent's own metadata: a tool that resolves its links (Go
 # finding its GOROOT from /opt/homebrew/bin/go) then fails, so a PATH folder in one also gets the parent read.
 _PREFIX_PARENTS = {"darwin": (Path("/opt"),)}.get(sys.platform, ())
@@ -321,9 +325,10 @@ def shell_command(wall, root, scratch, command, setup=None):
         # ais.json's admin (--no-sandbox): no wall, the login's own HOME and environment.
         env = {**os.environ, "PATH": setup["path"], "TMPDIR": str(scratch), "TMPPREFIX": str(scratch) + "/zsh"}
         return ["/bin/sh", "-c", command], env
-    # zsh writes a here-document under TMPPREFIX, /tmp/zsh unless set: the scratch directory, which the wall writes.
-    env = {"PATH": setup["path"], "HOME": str(scratch), "TMPDIR": str(scratch), "TMPPREFIX": str(Path(scratch) / "zsh"),
-           "LANG": "en_US.UTF-8", **setup["env"]}
+    # TMPDIR, zsh's TMPPREFIX (a here-document, /tmp/zsh unless set) and the tools' caches (python3's bytecode, Go's,
+    # npm's, XDG_CACHE_HOME): the scratch directory, which the wall writes (account_runtime.cache_env).
+    caches = cache_env(scratch, setup["env"])
+    env = {"PATH": setup["path"], "HOME": str(scratch), **caches, "LANG": "en_US.UTF-8", **setup["env"]}
     argv = [str(wall)]
     for read in setup["reads"]:
         argv += ["--read", str(read)]
@@ -339,7 +344,7 @@ def shell_command(wall, root, scratch, command, setup=None):
     # and none of its unix sockets reached, since tmux's and the ssh agent's live there (nexus-sandbox --deny-sockets).
     tmp = str(Path("/tmp").resolve())
     argv += ["--write", tmp, "--deny-sockets", tmp]
-    for name in ["TMPDIR", "TMPPREFIX", *setup["env"]]:
+    for name in dict.fromkeys([*caches, *setup["env"]]):
         argv += ["--env", name]
     return [*argv, "--", "/bin/sh", "-c", command], env
 
@@ -347,6 +352,11 @@ def shell_command(wall, root, scratch, command, setup=None):
 async def shell(wall, root, scratch, command, setup=None, banner=None):
     if not isinstance(command, str) or not command.strip() or len(command.encode()) > 131072:
         raise ValueError("Supply a nonempty project command")
+    # The root rule (roots.py): a command that acts on /, ~, /Users, /Volumes, /Library, /System or a directory above
+    # the AI's own is refused before it runs, with the rule's words, for the admin with no wall too.
+    why = roots.refusal(command, str(root), str(root), os.environ.get("HOME") or pwd.getpwuid(os.getuid()).pw_dir)
+    if why is not None:
+        return {"content": [{"type": "text", "text": why}], "isError": True}
     argv, env = shell_command(wall, root, scratch, command, setup)
     proc = await asyncio.create_subprocess_exec(
         *argv, cwd=root, env=env, start_new_session=True,

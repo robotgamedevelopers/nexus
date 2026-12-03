@@ -846,7 +846,10 @@ export class Driver {
         let harness: Harness;
         try {
             const setupGuide = this.args.primarySession ? '' : readFileSync(new URL('ai-setup.txt', import.meta.url), 'utf8').trim();
-            start.startupContext = [this.args.startupContext, setupGuide].filter(Boolean).join('\n\n');
+            // The file-access rule (owner, 2026-11-30: "find / is explicitly forbidden"), for every session, the
+            // primary one too; the hook refuses such a command as well (roots.ts).
+            const fileRule = readFileSync(new URL('file-access-rule.txt', import.meta.url), 'utf8').trim();
+            start.startupContext = [this.args.startupContext, setupGuide, fileRule].filter(Boolean).join('\n\n');
             harness = this.host.startHarness(start);
         } catch (e) {
             this.fail(`the Claude harness did not start: ${message(e)}`);

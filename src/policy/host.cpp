@@ -568,21 +568,22 @@ ProcessWall processWall(Host& host, const std::string& path, const WallContext& 
 
 ProcessWall limitedWall(const ProcessWall& wall, const std::vector<std::string>& argv,
     const std::vector<std::string>& temp) {
-    bool limited = false;
+    // Every driver but the admin's, limited or not (owner, 2026-11-30: writes are "the AI's own work dir plus tmp,
+    // for every AI"): never every AI's directory, which only the server's own wall holds. The admin (--no-sandbox)
+    // keeps the whole wall, by design (owner, 2026-11-30: the admin "should be unlimited (by design, he is the admin)").
+    if (std::find(argv.begin(), argv.end(), "--no-sandbox") != argv.end()) return wall;
     std::string cwd;
     std::vector<std::string> writeDirs, readDirs, keepOuts;
     for (std::size_t i = 1; i + 1 < argv.size(); ++i) {
         const std::string& flag = argv[i];
         const std::string& value = argv[i + 1];
-        if (flag == "--limit") limited = value == "cwd";
-        else if (flag == "--cwd") cwd = value;
+        if (flag == "--cwd") cwd = value;
         else if (flag == "--write-dir") writeDirs.push_back(value);
         else if (flag == "--read-dir") readDirs.push_back(value);
         else if (flag == "--keep-out") keepOuts.push_back(value);
         else continue;
         ++i;
     }
-    if (!limited) return wall;
     auto grants = [](const std::vector<std::string>& roots, const std::string& path) {
         return plain(path) && std::any_of(roots.begin(), roots.end(), [&](const std::string& r) { return under(path, r); });
     };

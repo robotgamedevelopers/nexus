@@ -8,6 +8,7 @@
 ;; refused.
 ;;
 ;; A line holding only a marker is replaced:
+;;   @@SYSTEMROOTS@@ read on each of darwinRoots (profile.go): the system's read-only roots
 ;;   @@OPTROOTS@@   read on the active developer directory, when it is outside the roots
 ;;   @@ANCESTORS@@  stat only (file-read-metadata) on every proper ancestor of every
 ;;                  granted path: without it mkdir and stat by absolute path die at
@@ -58,18 +59,18 @@
 (allow file-read* (literal "/") (literal "/etc") (literal "/tmp") (literal "/var"))
 (allow file-read* (literal "/var/db/xcode_select_link") (literal "/private/var/db/xcode_select_link"))
 
-(allow file-read* (subpath "/System"))
-(allow file-read* (subpath "/usr"))
-(allow file-read* (subpath "/bin"))
-(allow file-read* (subpath "/sbin"))
-(allow file-read* (subpath "/opt/homebrew"))
-(allow file-read* (subpath "/opt/local"))
-(allow file-read* (subpath "/Library"))
-(allow file-read* (subpath "/private/etc"))
-(allow file-read* (subpath "/private/var/select"))
-;; the zoneinfo database: without it every program runs in UTC.
-(allow file-read* (subpath "/private/var/db/timezone"))
-(allow file-read* (subpath "/dev"))
+;; Reads are an allow-list, never a deny-list (owner, 2026-11-30: "file access only by whitelist, not
+;; blacklist"). The system roots are the parts of /System and /Library a program needs, never the whole: /System
+;; holds /System/Volumes/Data, the data volume with every home directory under it (/System/Volumes/Data/Users is
+;; /Users by firmlink), and /Library holds the machine's TCC database, Bluetooth and Spotlight state. A walk from /
+;; (find /, ls -R /) lists / and stops at the first directory below it: /Users, /Volumes, /Library and /System are
+;; denied by this profile before macOS's privacy check (TCC) is ever asked, so it never puts up a prompt
+;; (2026-11-30: an AI's find / put up "access your Apple Music" on the owner's screen). The stat-only literals let a
+;; path through them be resolved without listing them. models/ProcessWall.tla is the model, darwinRoots in
+;; profile.go the same list (profile_test.go holds the two together).
+@@SYSTEMROOTS@@
+(allow file-read-metadata (literal "/System") (literal "/System/Volumes") (literal "/System/Volumes/Preboot")
+  (literal "/Library") (literal "/opt") (literal "/private") (literal "/private/var") (literal "/private/var/db"))
 @@OPTROOTS@@
 
 @@ANCESTORS@@

@@ -1060,6 +1060,10 @@ if(TARGET nexus_policy AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
     target_compile_options(policy_wall_test PRIVATE ${NEXUS_WARNINGS})
     add_test(NAME policy_unit_wall COMMAND policy_wall_test)
     set_tests_properties(policy_unit_wall PROPERTIES LABELS unit TIMEOUT 30)
+    # No privacy permission asked and no guarded folder reached by nexus's own code (tests/wall/privacy_scan.cmake).
+    add_test(NAME privacy_unit_scan COMMAND ${CMAKE_COMMAND} "-DROOT=${PROJECT_SOURCE_DIR}"
+        -P "${PROJECT_SOURCE_DIR}/tests/wall/privacy_scan.cmake")
+    set_tests_properties(privacy_unit_scan PROPERTIES LABELS unit TIMEOUT 30)
     add_executable(policy_quit_test tests/policy/quit_command.cpp)
     target_link_libraries(policy_quit_test PRIVATE nexus_policy)
     target_compile_options(policy_quit_test PRIVATE ${NEXUS_WARNINGS})

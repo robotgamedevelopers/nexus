@@ -1213,6 +1213,13 @@ endforeach()
 # and the walk of the broken book that takes stale verdicts rejected.
 tlc_test(tlc_ai_readiness_spec MCAIReadiness MCAIReadiness.cfg pass NODEADLOCK NIGHTLY)
 tlc_test(tlc_ai_readiness_two MCAIReadiness MCAIReadinessTwo.cfg pass NODEADLOCK WORKERS 4 NIGHTLY)
+# The process wall's reads, an allow-list (ProcessWall.tla; docs/policy.md "The process wall"): every walk from /, ~ and
+# above the AI's directory stays on the list, and its reversed witnesses: the home directory granted, the 2026-11-30 wall
+# (/System and /Library whole, reached through the data volume's firmlink) and the work root above the AI granted.
+tlc_test(tlc_process_wall MCProcessWall MCProcessWall.cfg pass)
+tlc_test(tlc_process_wall_witness_home MCProcessWall witnesses/WProcessWallHome.cfg invariant PROPERTY NoPrivateReached)
+tlc_test(tlc_process_wall_witness_whole_system MCProcessWall witnesses/WProcessWallWholeSystem.cfg invariant PROPERTY NoPrivateReached)
+tlc_test(tlc_process_wall_witness_above MCProcessWall witnesses/WProcessWallAbove.cfg invariant PROPERTY NoWalkAbove)
 # A check that reaches the provider (Muse: a real session) runs once per event that could change its answer, never on
 # the clock (ContactsOnEvents), and its reversed witness: every recheck reaches it, as the code before 2026-11-30.
 tlc_test(tlc_ai_readiness_provider MCAIReadiness MCAIReadinessProvider.cfg pass NODEADLOCK NIGHTLY)

@@ -60,7 +60,10 @@ bad = (home / "signed-out").exists()
 
 def check_context(instructions):
     if (home / "primary-instructions").exists():
-        assert instructions.rstrip("\n") == (home / "primary-instructions").read_text()
+        # The primary context, then the file-access rule every session carries (nexus_rpc/file-access-rule.txt).
+        primary, rule = instructions.rstrip("\n").split("\n\n", 1)
+        assert primary == (home / "primary-instructions").read_text()
+        assert rule.startswith("File access (nexus, a standing rule):") and "\n\n" not in rule
         return
     assert instructions.startswith("Standing instructions from a synthetic home.\n\n")
     assert "If they choose Nova Seed" in instructions

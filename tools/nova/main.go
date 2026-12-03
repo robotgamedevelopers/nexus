@@ -196,6 +196,11 @@ func mcpCall(ctx context.Context, tool string, context []string, raw []byte, sel
 		// The command runs in the first directory it is granted, writable first: the driver's own working directory is the
 		// server's (~/.nexus/server for a service), which no grant may name, so nova-sandbox would refuse every run there.
 		cmd.Dir = grantedDir(cmd.Args)
+		// The root rule (roots.go): a command that acts on /, ~, /Users, /Volumes, /Library, /System or a directory
+		// above the one it runs in is refused before it runs.
+		if why := argvRefusal(runArgv(cmd.Args), runDir(cmd.Dir), runDir(cmd.Dir), homeOf(env), diskRealpath); why != "" {
+			return refuse(errors.New(why))
+		}
 	} else if tool == "fleet" {
 		if err := fleetAllowed(cmd, context); err != nil {
 			return refuse(err)

@@ -14,17 +14,30 @@ runs. The server drops any path that is the root, the home directory or above it
 returns (src/policy/host.cpp wallFloor).
 """
 
-# Read-only system roots a program needs to run.
+# Read-only system roots a program needs to run: an allow-list, never /System, /Library or /Applications whole
+# (/System/Volumes/Data is every home directory by firmlink; /Library holds the TCC database; an owner's report,
+# 2026-11-30: an AI's find / put up macOS's Apple Music prompt). The same list as tools/sandbox darwinRoots, the Claude
+# driver's kSystemReads and MCSystemRoots in models/MCProcessWall.tla (tests/policy/wall.cpp).
 SYSTEM_READS = [
     "/usr",
     "/bin",
     "/sbin",
-    "/System",
-    "/Library",
-    "/Applications",
     "/opt/homebrew",
     "/opt/local",
+    "/System/Library",
+    "/System/Cryptexes",
+    "/System/Volumes/Preboot/Cryptexes",
+    "/System/iOSSupport",
+    "/System/DriverKit",
+    "/Library/Developer",
+    "/Library/Frameworks",
+    "/Library/Apple",
+    "/Library/Java",
+    "/Library/Preferences/com.apple.dt.Xcode.plist",
     "/private/etc",
+    "/private/var/select",
+    "/private/var/db/timezone",
+    "/dev",
 ]
 
 def _expand(path, home):

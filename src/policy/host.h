@@ -115,10 +115,12 @@ ProcessWall processWall(Host& host, const std::string& path, const WallContext& 
 // caller is nexus-server). Each dropped path goes to `dropped`.
 std::vector<std::string> wallFloor(const std::vector<std::string>& paths, const std::string& home,
     std::vector<std::string>* dropped = nullptr);
-// The wall of a driver started limited to its directory (`--limit cwd` in `argv`): writable, its own directory (`--cwd`),
-// its `--write-dir`s and the temporary directories (`temp`); readable, those, its `--read-dir`s and the read-only part
-// of `wall`; each only as far as `wall` already grants it; denied, its `--keep-out`s, even inside those. Never another AI's directory or the AIs' work root, which
-// `wall` grants every driver. Any other driver's wall is `wall` itself.
+// The wall of every driver but an AI configured admin (`--no-sandbox`, which keeps `wall`), limited or not (an
+// allow-list; owner, 2026-11-30): writable, its own
+// directory (`--cwd`), its `--write-dir`s (each an extra directory named in ais.json for that AI) and the temporary
+// directories (`temp`); readable, those, its `--read-dir`s and the read-only part of `wall`; each only as far as
+// `wall` already grants it; denied, its `--keep-out`s, even inside those. Never another AI's directory or the AIs'
+// work root, which `wall`, the server's own, holds.
 ProcessWall limitedWall(const ProcessWall& wall, const std::vector<std::string>& argv,
     const std::vector<std::string>& temp);
 // The wall of a driver that is not the admin's (no `--no-sandbox` in `argv`) never writes the admin AI's directories
@@ -132,8 +134,7 @@ ProcessWall adminKeptOut(const ProcessWall& wall, const std::vector<std::string>
 // Why a driver that is not the admin's (no `--no-sandbox` in `argv`) may not start, or empty when it may: its `--cwd`
 // is `home` or a folder that holds it (compared as the file system resolves them). Its wall would then hold the
 // rest of the home directory beside its own files, so every AI but the admin works in a directory of its own.
-std::string workDirRefusal(const std::vector<std::string>& argv, const std::string& home);
-// The variables a started process finds its wall in: each list colon-joined (tools/nova reads them).
+std::string workDirRefusal(const std::vector<std::string>& argv, const std::string& home);// The variables a started process finds its wall in: each list colon-joined (tools/nova reads them).
 inline constexpr const char* kWallReadVariable = "NEXUS_WALL_READ";
 inline constexpr const char* kWallWriteVariable = "NEXUS_WALL_WRITE";
 inline constexpr const char* kWallDenyVariable = "NEXUS_WALL_DENY";
