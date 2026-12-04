@@ -48,6 +48,10 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+          # Core builds alone: core/ and the scripts are all it reads (the whole tree took 65 s of a Windows job).
+          sparse-checkout: |
+            core
+            .github
       - name: Build core alone, with its checks
         run: bash .github/core-build.sh "${{ matrix.target }}" "$RUNNER_TEMP/core-${{ matrix.target }}"
       - name: Core's tests
@@ -66,6 +70,10 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+          # Core builds alone: core/ and the scripts are all it reads (the whole tree took 65 s of a Windows job).
+          sparse-checkout: |
+            core
+            .github
       - name: Build core alone, with its checks
         run: bash .github/core-build.sh "${{ matrix.target }}" "$RUNNER_TEMP/core-${{ matrix.target }}"
       - name: Core's tests
@@ -87,6 +95,10 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+          # Core builds alone: core/ and the scripts are all it reads (the whole tree took 65 s of a Windows job).
+          sparse-checkout: |
+            core
+            .github
       - name: Build core alone, with its checks
         env:
           COMPILER: ${{ matrix.compiler }}
@@ -116,6 +128,10 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+          # Core builds alone: core/ and the scripts are all it reads (the whole tree took 65 s of a Windows job).
+          sparse-checkout: |
+            core
+            .github
       - name: Java and the pinned TLC jar from the runner's machine
         run: |
           set -euo pipefail

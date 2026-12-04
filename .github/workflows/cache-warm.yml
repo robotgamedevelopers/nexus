@@ -222,7 +222,7 @@ jobs:
       fail-fast: false
       matrix:
         runner: [amd-1-1, amd-1-2, amd-2-1, amd-2-2, amd-3-1, amd-3-2, vision-1, vision-2, vision-3, vision-4, vision-5, vision-6, vision-7, vision-8,
-                 intel-1, intel-2, captain-1, captain-2, captain-3]
+                 intel-1, intel-2, captain-1, captain-2, captain-3, hetzner2-1, hetzner2-2, hetzner2-3, hetzner2-4]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
