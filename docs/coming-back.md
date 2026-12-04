@@ -123,7 +123,7 @@ other AI's message alike; a sender who needs you now asks the person, whose prom
 ## Jobs on other machines
 
 Where nexus is set up with `nexus_ssh` (machines it may run commands on), a run still going when its call returns is
-a job on that machine. Such jobs are not yet put on the ledger by nexus: declare one yourself (`nexus_own declare`,
+a job on that machine. nexus does not put such jobs on the ledger: declare one yourself (`nexus_own declare`,
 with `nexus_ssh action wait job <id>` as how to look at it). Without `nexus_ssh` there are no such jobs, and nothing
 about them appears.
 
