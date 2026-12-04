@@ -356,3 +356,48 @@ func TestDenyBesideAGrant(t *testing.T) {
 	assert.Equal(t, 2, report(io.Discard, "", []refusal{refuse("bad_deny", "x")}), "a malformed --deny is a usage error")
 	assert.Equal(t, 125, report(io.Discard, "", []refusal{refuse("deny_inside", "x")}), "a deny Linux cannot hold refuses the start")
 }
+
+// TestLinuxOnlyFlags: --exec, --net-tcp and --dial-fd parse, check and refuse as they say, and are refused on macOS.
+func TestLinuxOnlyFlags(t *testing.T) {
+	t.Parallel()
+	a, _ := dirs(t)
+	prog := filepath.Join(a, "prog")
+	require.NoError(t, os.WriteFile(prog, []byte("#!/bin/sh\n"), 0o755))
+	s, bad := parseArgs([]string{"--exec", prog, "--net-tcp", "443", "--net-tcp", "ephemeral", "--dial-fd", "5", "--", prog})
+	require.Empty(t, bad)
+	assert.Equal(t, []string{prog}, s.execs)
+	assert.Equal(t, []string{"443", "ephemeral"}, s.netTCP)
+	assert.Equal(t, "5", s.dialFd)
+	w, bad := build(s, "linux")
+	require.Empty(t, bad)
+	assert.Equal(t, []string{prog}, w.execs, "a script names no ELF interpreter")
+	assert.Equal(t, []uint16{443}, w.netTCP)
+	assert.True(t, w.netEphemeral)
+	assert.Equal(t, 5, w.dialFd)
+	assert.Equal(t, "WALL grants=none net=tcp:443,ephemeral exec="+prog+" dial=3", wallLine(w))
+	_, bad = build(s, "darwin")
+	assert.Equal(t, []string{"bad_exec", "bad_net", "bad_dial", "bad_read"}, reasons(bad), "each is Linux only")
+
+	for _, c := range []struct {
+		args []string
+		want []string
+	}{
+		{[]string{"--exec", "rel", "--", prog}, []string{"bad_exec", "bad_read"}},
+		{[]string{"--exec", a, "--", prog}, []string{"bad_exec", "bad_read"}},
+		{[]string{"--exec", prog, "--", "/bin/sh"}, []string{"bad_exec"}},
+		{[]string{"--read", a, "--net-tcp", "0", "--", prog}, []string{"bad_net"}},
+		{[]string{"--read", a, "--net-tcp", "70000", "--", prog}, []string{"bad_net"}},
+		{[]string{"--read", a, "--net-tcp", "443", "--net-deny", "--", prog}, []string{"bad_net"}},
+		{[]string{"--read", a, "--dial-fd", "2", "--", prog}, []string{"bad_dial"}},
+		{[]string{"--read", a, "--dial-fd", "x", "--", prog}, []string{"bad_dial"}},
+	} {
+		s, bad := parseArgs(c.args)
+		require.Empty(t, bad, c.args)
+		_, bad = build(s, "linux")
+		assert.Equal(t, c.want, reasons(bad), c.args)
+	}
+	_, bad = parseArgs([]string{"--dial-fd", "4", "--dial-fd", "5", "--", prog})
+	assert.Equal(t, []string{"bad_dial"}, reasons(bad))
+	assert.Equal(t, []string{"--read", "/r", "--dial-fd", "3", "--", "x", "--dial-fd", "9"},
+		withDialFd([]string{"--read", "/r", "--dial-fd", "9", "--", "x", "--dial-fd", "9"}, 3), "the command's own words are kept")
+}
