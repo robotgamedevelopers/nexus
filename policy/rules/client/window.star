@@ -852,15 +852,16 @@ def handle(event, state, config):
         account_button = ""
         model_button = ""
         offer = state.get("limit_offer")
-        if state["tab"] == "ai" and offer:
+        # A choice made (waiting: the server has not applied it yet) closes the card at once and gives the prompt back
+        # (Glenn, 2026-12-03: "There should not be things where we sit and wait for a RTT before closing a dialog on
+        # some input."): what is sent meanwhile goes once the choice lands (FrameHost afterChoice_).
+        if state["tab"] == "ai" and offer and not offer["waiting"]:
             panels = ["transcript", "limit_choice"]
             account = offer["account"]
             model = offer["model"]
             model_name = "Opus" if model == "opus" else model
             if not offer["connected"]:
                 caption = "Reconnecting to resume the Fable choice…"
-            elif offer["waiting"]:
-                caption = "Waiting for the server to resume the conversation…"
             else:
                 if account and model:
                     caption = "Out of Fable. Switch to another account or drop to " + model_name + "?"

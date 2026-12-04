@@ -347,8 +347,10 @@ settings of `config.json`.
 
 With `fable_fallback_auto` set false in server policy, nexus pauses the turn instead. If both alternatives are
 available, the AI tab asks **“Out of Fable. Switch to another account or drop to Opus?”** Choose the account option to
-keep the model or the model option to keep the account. Each button shows its keyboard shortcut. The server checks the
-choice again and continues the unfinished work. A `/model` to another model is that choice too: the pause ends and the
+keep the model or the model option to keep the account. Each button shows its keyboard shortcut. The choice closes the
+card and gives the prompt back at once, never waiting on the server; what is sent meanwhile is held in the window and goes
+once the server has taken the choice (or, if it refuses it, goes back to the held bubble, and the card comes back). The
+server checks the choice again and continues the unfinished work. A `/model` to another model is that choice too: the pause ends and the
 work goes on on that model, and the transcript says the switch; `/effort` alone leaves the pause. Both named and
 automatic selections get this choice. Forks can set `fable_fallback_model` and `fable_fallback_auto` in server policy
 and `limit_choice_keys` in client policy.
@@ -414,7 +416,8 @@ the identity for that slot. The upgrade preserves the old credential file and co
 
 Up and Down never switch the account (Glenn, 2026-12-02: "I want to remove the fast up/down switching. It's too easy for a casual user to accidentally do it, unintended."). In the prompt they are the text's: they move the caret a displayed line, and on the first or last line to the start or end of the text; on an empty prompt they do nothing. Switching is a deliberate act: `/select <email>` and the picker. Inside the picker, or the sign-in card, Up and Down move the highlight and Enter chooses. A person who wants keys for the previous and next account can bind their own (`account_switch_keys`, docs/ui-configuration.md "Keys for the previous and next account").
 
-Use `/select email` to choose a configured slot for the AI in this conversation, or `/select` to open the keyboard-accessible list. `/switch` is the same command by another name (`/switch email`, `/switch`); both stay, and both work while the conversation is out of credits: the switch clears the old account's "Out of credits" state and its queued prompts go on the new account, and the new account's own credits are checked ("Credits at a switch"). An email that is not one of the AI's accounts sends nothing, and the prompt says so, naming the accounts that are. A saved login switches immediately. Choosing a signed-out slot opens sign-in and switches this conversation after verification. Other conversations keep their own account selection.
+Use `/select email` to choose a configured slot for the AI in this conversation, or `/select` to open the keyboard-accessible list. `/switch` is the same command by another name (`/switch email`, `/switch`); both stay, and both work while the conversation is out of credits: the switch clears the old account's "Out of credits" state and its queued prompts go on the new account, and the new account's own credits are checked ("Credits at a switch"). An email that is not one of the AI's accounts sends nothing, and the prompt says so, naming the accounts that are. A saved login switches immediately: the card goes on the choice, the prompt is the person's again at once, and what is
+sent goes after the switch, in order; a switch the server refuses says why in the tab. A relative switch (an account command such as `next`) names no account ahead of the server, which may yet ask for a sign-in: until it answers, Enter keeps the draft and says so. Choosing a signed-out slot opens sign-in and switches this conversation after verification. Other conversations keep their own account selection.
 
 
 Each configured account has a credential slot. The AI's roster determines which slots its sessions can use.
