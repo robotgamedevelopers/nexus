@@ -55,7 +55,7 @@ jobs:
       fail-fast: false
       matrix:
         runner: [amd-1-1, amd-1-2, amd-2-1, amd-2-2, amd-3-1, amd-3-2, vision-1, vision-2, vision-3, vision-4, vision-5, vision-6, vision-7, vision-8,
-                 intel-1, intel-2, captain-1, captain-2, captain-3]
+                 intel-1, intel-2, hetzner2-1, hetzner2-2, hetzner2-3, hetzner2-4, captain-1, captain-2, captain-3]
     env:
       CC: clang
       CXX: clang++
@@ -128,21 +128,36 @@ jobs:
 
   # Android (cmake/android.cmake): the NDK and Rust's aarch64-linux-android standard library into the machine's nexus-ci
   # cache (.github/android-ndk.sh fetches and checks the NDK; ci.yml's android job only looks for both), then the
-  # runner's android build directory, warm.
+  # runner's android build directory, warm: every Linux nexus-pr runner by its name, as linux above. Fourteen slots on
+  # the nexus-pr label landed where the queue put them: after Prax's pin moved (#844, 2026-12-04), run 47414735118 warmed
+  # intel-1 three times and amd-2-2 three times and of the eight vision runners reached only vision-2 and vision-7, and a pull request's android
+  # job on a cold vision runner rebuilt all 732 steps (106 and 109 s of Configure and build) and was cut off
+  # at 2 minutes (#935 run 47402037484 on vision-8; #962 run 47412989981 on vision-5). A warm runner's job took 12 and
+  # 13 s (#935, runs 47368045396 and 47357759901).
   android:
     if: inputs.only == '' || inputs.only == 'android'
-    name: android (${{ matrix.slot }})
-    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    name: android (${{ matrix.runner }})
+    # By its name alone: a runner joining the pool is warmed before it carries nexus-pr and takes pull requests.
+    runs-on: [self-hosted, Linux, X64, "${{ matrix.runner }}"]
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        slot: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
+        runner: [amd-1-1, amd-1-2, amd-2-1, amd-2-2, amd-3-1, amd-3-2, vision-1, vision-2, vision-3, vision-4, vision-5, vision-6, vision-7, vision-8,
+                 intel-1, intel-2, hetzner2-1, hetzner2-2, hetzner2-3, hetzner2-4]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
           submodules: recursive
+      - name: The runner this entry names
+        env:
+          WANTED: ${{ matrix.runner }}
+        run: |
+          if [ "$RUNNER_NAME" != "$WANTED" ]; then
+            echo "::error::this entry warms $WANTED, but ran on $RUNNER_NAME: a runner carries another's name label"
+            exit 1
+          fi
       - name: Build directory and caches
         uses: ./.github/actions/fleet-build
         with:
