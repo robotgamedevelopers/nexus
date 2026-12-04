@@ -86,6 +86,9 @@ struct ServerSeen {
     pid_t pid = 0;          // its process (`status`' third line), the same across a swap; 0 from a server before
                             // the swap, which takes none
     std::string swapping;   // the build it has been asked to swap to and has not yet (empty: none)
+    bool held = false;      // not serving as far as this probe knows: it connected, and nothing answered `status`
+                            // within the socket's timeout. A server whose loop is held (busy) holds its socket; one
+                            // exec'ing or gone has none. Only a handover's probe sets it (handover.cpp).
 };
 
 // The second line of `status` on the control socket: `build <hash|none>`, with ` draining` appended while draining.

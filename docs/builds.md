@@ -577,7 +577,13 @@ handover **swaps** instead (`docs/roadmap.sexp`, `t-takeover-no-interrupt`; `Srv
   the control socket is gone during the exec it waits on that pid rather than concluding the server is down. A `swap`
   with no answer (the server busy past the socket's 4 s) may have been taken, so the handover waits on that pid the
   same way and starts nothing beside it (the studio, 2026-12-02: the gap read as a server gone, and a start was asked
-  mid-swap).
+  mid-swap). A probe that connects and gets no answer within the socket's 4 s is a server whose loop is held: it holds
+  its socket, so it is neither exec'ing nor gone. The handover waits for it under the drain's own deadline, never the
+  exec's 30 s (that limit runs only while no socket answers at all), starts nothing beside it, and past the drain's
+  deadline fails saying the loop is held. It succeeds only when `status` reports the target build serving, not
+  draining (`NoFailMidSwap` in `models/handover/Handover.tla`, witness `HHeldIsGap`; the studio, 2026-12-04: a loop
+  held some 30 s took the `swap` late and swapped to the target, while install had timed the silence as the exec's
+  gap and exited 1).
 - **The supervisor.** The launch agent's or systemd's supervisor sees its child go on serving. It judges a child stale
   by the build the child reports on `status`, never by the build it spawned, and looks again just before it drains
   (a swap may have finished between its look and the handover's lock coming free), so it never drains a swapped child

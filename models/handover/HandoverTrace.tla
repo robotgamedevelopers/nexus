@@ -139,5 +139,6 @@ NothingAsPerson == S!NothingAsPerson
 NoOrphanDriver == S!NoOrphanDriver
 SwapKeepsWork == S!SwapKeepsWork
 InterruptNeverSwaps == S!InterruptNeverSwaps
+NoFailMidSwap == S!NoFailMidSwap
 
 =============================================================================

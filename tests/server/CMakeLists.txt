@@ -1097,6 +1097,8 @@ if(NOT WIN32)
                       PROPERTY NoOrphanDriver)
     handover_tlc_test(tlc_handover_witness_swap_keeps_drain witnesses/HSwapKeepsDrain.cfg Handover invariant
                       PROPERTY SwapNotDraining)
+    handover_tlc_test(tlc_handover_witness_held_is_gap witnesses/HHeldIsGap.cfg Handover action
+                      PROPERTY NoFailMidSwap)
     handover_tlc_test(tlc_handover_witness_interrupt_swaps witnesses/HInterruptSwaps.cfg Handover action
                       PROPERTY InterruptNeverSwaps)
     handover_tlc_test(tlc_handover_witness_swap_present_first witnesses/HSwapPresentFirst.cfg Handover invariant
