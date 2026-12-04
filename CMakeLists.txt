@@ -664,6 +664,16 @@ add_library(nexus_scroll STATIC src/scroll_glide.cpp src/finger_scroll.cpp)
 target_include_directories(nexus_scroll PUBLIC src "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_compile_options(nexus_scroll PRIVATE ${NEXUS_WARNINGS})
 
+# A finger's drag as a pan where Prax makes none (src/touch_pan.h, Android's window): the events a window takes in place
+# of a finger's. Prax's event headers only, no Prax library, no OS, no time: the model job builds its trace walk
+# (tests/model/touch_pan_walk.cpp, models/TouchPan.tla) alone.
+add_library(nexus_touch_pan STATIC src/touch_pan.cpp)
+target_include_directories(nexus_touch_pan PUBLIC src)
+target_include_directories(nexus_touch_pan SYSTEM PUBLIC $<TARGET_PROPERTY:pr_app,INTERFACE_INCLUDE_DIRECTORIES>
+    $<TARGET_PROPERTY:pr_core,INTERFACE_INCLUDE_DIRECTORIES>)
+target_compile_options(nexus_touch_pan PRIVATE ${NEXUS_WARNINGS})
+target_link_libraries(nexus_touch_pan PUBLIC nexus_scroll)
+
 # nexus's settings files (src/config.h), the window's ~/.nexus/client/config and nexus-server's
 # ~/.nexus/server/config: the parsing only. No OS, no time.
 add_library(nexus_config STATIC src/config.cpp)

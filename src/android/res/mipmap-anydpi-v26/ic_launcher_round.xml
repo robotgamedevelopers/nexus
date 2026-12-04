@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The launcher's adaptive icon (tools/android-icon.py): nexus's iOS icon on black, the launcher's mask clipping it to
+     its own shape; its centre 72 dp, which every mask shows, holds the whole icon. -->
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@android:color/black" />
+    <foreground android:drawable="@mipmap/ic_launcher_foreground" />
+</adaptive-icon>
