@@ -1727,6 +1727,56 @@ void test_native_bus_outside() {
     CHECK(hub.busRelayNoted(1, nonce));   // a later server never sends it again
 }
 
+// One name each (Johnny, 2026-12-01; docs/accounts.md "One name each"): bo in nexus is bo, and bo's own session
+// outside nexus is bo-code, an AI of the fleet of its own. who says whose session bo-code is, a send to bo stays in
+// nexus and a send to bo-code goes on the bus to bo-code; a name that ends -code and is no nexus AI's session is said
+// as any outside AI. Red before: who said "bo-code\toutside nexus" alone, so a friend could not tell it was bo.
+void test_native_bus_outside_session() {
+    class Driver final : public Responder {
+    public:
+        SessionInfo defaults(const std::string& name) const override { return {name, "driver", {}, {}, {}}; }
+        std::vector<SessionChange> prepareBus(SessionId, const std::string&, std::string&) override { return {}; }
+        std::vector<SessionChange> send(SessionId, const std::string&) override { return {}; }
+        std::vector<SessionChange> queue(SessionId, const std::string&) override { return {}; }
+        std::vector<SessionChange> stop(SessionId) override { return {}; }
+        void sent(SessionId, bool) override {}
+        void configured(SessionId, const SessionInfo&) override {}
+    } driver;
+    store::MemFs fs;
+    accounts::Registry registry;
+    for (const auto* name : {"ada", "bo"}) registry.ais.push_back({name, {}, {}, {}});
+    std::string why;
+    const auto has = [](const std::string& s, const std::string& part) { return s.find(part) != std::string::npos; };
+    server::DurableStore ds;
+    CHECK(openOn(fs, ds));
+    Hub hub(ds, Limits{}, &driver);
+    hub.useAccounts(registry, nullptr);
+    CHECK(hub.apply(ensure(1, "ada"), &why, "w"));
+    hub.setBusSenders({{"ada", {"bo", "bo-code", "zed-code", "-code"}}});
+
+    CHECK(outsideSessionName("bo") == "bo-code");
+    const auto who = hub.busStatus(1, "who");
+    CHECK(has(who, "bo-code\toutside nexus\tbo's own session outside nexus\n") ||
+          who.ends_with("bo-code\toutside nexus\tbo's own session outside nexus"));
+    CHECK(has(who, "zed-code\toutside nexus") && !has(who, "zed's own"));
+    CHECK(!has(who, "-code\toutside nexus\t's own"));
+    CHECK(!has(who, "bo\toutside nexus"));   // bo is a nexus AI: never listed as outside
+    CHECK(has(hub.busStatus(1, "who bo-code"),
+              "bo-code\toutside nexus; nexus holds no status for it\tbo's own session outside nexus"));
+
+    BusRelayAsk relay;
+    CHECK(hub.sendBus(1, std::string(32, 'a'), "bo-code", "Hi", "You outside.", {}, why, &relay).empty() && why.empty());
+    CHECK(relay.ai == "ada" && relay.to == "bo-code");
+    relay = {};
+    CHECK(hub.sendBus(1, std::string(32, 'b'), "bo", "Hi", "You inside.", {}, why, &relay) == "nx-1-" + std::string(32, 'b'));
+    CHECK(why.empty() && relay.to.empty());
+
+    // What the server says when its own hook finds the inbox held: with the bare names, the name the outside session
+    // takes; with the prefixed names (nexus/bo), nothing of it, since bo outside nexus cannot hold nexus/bo.
+    CHECK(has(busInboxHeldLine("bo", false), "a session of bo outside nexus goes by bo-code, never bo"));
+    CHECK(busInboxHeldLine("bo", true) == "another hook holds this inbox; waiting for it to release");
+}
+
 // What the recipient's driver is given of a native message (sync/bus_envelope.h, docs/accounts.md "What an AI is given
 // of a message", audit BUS-1): the header, then its subject and text between two lines that hold a mark drawn for the
 // message, which the message does not hold, so that a line in it that reads as a header, a mark or the person's stays
@@ -1919,7 +1969,8 @@ const Group kGroups[] = {{"restart", test_restart}, {"resend", test_resend}, {"c
                          {"answer_reconnect", test_answer_reconnect}, {"peer_reconnect", test_peer_reconnect},
                          {"compaction_reconnect", test_compaction_reconnect},
                          {"bus_reconnect", test_bus_reconnect}, {"bus_history", test_bus_history}, {"native_bus", test_native_bus}, {"bus_sent_time", test_bus_sent_time}, {"native_bus_held", test_native_bus_held}, {"ledger", test_ledger}, {"ledger_text", test_ledger_text},
-                         {"native_bus_outside", test_native_bus_outside}, {"friend_status", test_friend_status},
+                         {"native_bus_outside", test_native_bus_outside},
+                         {"native_bus_outside_session", test_native_bus_outside_session}, {"friend_status", test_friend_status},
                          {"friend_notes", test_friend_notes}, {"friend_notes_hub", test_friend_notes_hub},
                          {"native_bus_envelope", test_native_bus_envelope},
                          {"close", test_close}, {"close_batch", test_close_batch}};

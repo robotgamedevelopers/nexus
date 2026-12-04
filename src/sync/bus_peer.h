@@ -40,6 +40,34 @@ inline std::string outsideBusName(std::string_view ai, bool prefixed) {
     return prefixed ? std::string(kNativeBusPrefix) + std::string(ai) : std::string(ai);
 }
 
+// One name each (Johnny, 2026-12-01: "rowan-code is the Claude Code session outside nexus"): an AI's own name on the
+// bus is its nexus inbox's, and a session of the same AI that runs outside nexus (Claude Code in a terminal) goes by
+// its name and "-code", rowan-code, a nova-config AI of its own, so the two never contend for one inbox and a friend
+// can tell which one wrote. This is the one place that name is made (docs/accounts.md, "One name each").
+inline constexpr std::string_view kOutsideSessionSuffix = "-code";
+inline std::string outsideSessionName(std::string_view ai) {
+    return std::string(ai) + std::string(kOutsideSessionSuffix);
+}
+
+// The nexus AI whose session outside nexus `name` is (rowan for rowan-code), when isOurs says the rest of the name is
+// one; else empty.
+template <typename IsOurs>
+std::string outsideSessionOf(std::string_view name, IsOurs isOurs) {
+    if (name.size() <= kOutsideSessionSuffix.size() || !name.ends_with(kOutsideSessionSuffix)) return {};
+    const std::string ai(name.substr(0, name.size() - kOutsideSessionSuffix.size()));
+    return isOurs(ai) ? ai : std::string{};
+}
+
+// What the server says when a hook of its own finds an AI's inbox held by another hook. With the bare names, the
+// usual holder is the AI's own session outside nexus hooked as the AI's name, so the line names the name it takes.
+inline std::string busInboxHeldLine(std::string_view ai, bool prefixed) {
+    std::string line = "another hook holds this inbox; waiting for it to release";
+    if (!prefixed)
+        line += " (a session of " + std::string(ai) + " outside nexus goes by " + outsideSessionName(ai) +
+                ", never " + std::string(ai) + ": docs/accounts.md, \"One name each\")";
+    return line;
+}
+
 // nova-bus acts as a prefixed name only for the Nexus server, which says so with this flag; nova-bus takes it only
 // where the server's mark file is (server/bus_listener.h busNamesMark).
 inline constexpr std::string_view kNexusServerFlag = "--nexus-server";
