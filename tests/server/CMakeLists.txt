@@ -250,7 +250,7 @@ if(NOT WIN32)
     add_dependencies(signin_functional nexus_fake_claude nexus-signin-open)
     foreach(case same_machine printed_url forwarded declined api_key stopped unguarded gate_in_use gate_v6_in_use late crashed
                  forwarded_v6 quick_exit group enrollment enrollment_failure account_spelling gate_cancel
-                 claude_paste_page claude_no_paste_page)
+                 claude_paste_page claude_no_paste_page device_page)
         file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/signin-${case})
         add_test(NAME signin_functional_${case}
                  COMMAND signin_functional $<TARGET_FILE:nexus_fake_claude> ${NEXUS_SIGNIN_OPEN_PROGRAM} ${case}

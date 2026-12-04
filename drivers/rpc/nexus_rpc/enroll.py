@@ -25,7 +25,7 @@ from contextlib import contextmanager, nullcontext
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from typing import NamedTuple
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, parse_qsl, urlencode, urlsplit, urlunsplit
 
 from .account_runtime import (
     EnrollmentRefused,
@@ -57,6 +57,22 @@ MAX_FORM = 8192
 PASTE_CODE = {"antigravity"}
 MAX_CODE = 2048
 CODE_ASK = "?code"
+# These vendors run a device flow: their CLI prints the vendor's page and a code to enter there, and finishes by
+# itself once the person approves. Beside the private page (for a window on the server's machine), the runner is given
+# the vendor's page with the code as its user_code, which a window on another machine opens instead (an iPhone, an
+# Android tablet, a window over the tailnet: src/sync/signin.h devicePage, models/SignInPaste.tla Device).
+DEVICE_PAGE = {"grok", "muse"}
+PAGE_SAY = "?page "
+
+
+def device_page(url, code):
+    """The vendor's page `url` with `code` as its user_code (src/sync/signin.h devicePage); "" without both."""
+    if not url or not code:
+        return ""
+    parts = urlsplit(url)
+    query = [(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True) if k != "user_code"]
+    query.append(("user_code", code))
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query), ""))
 
 
 def notify_runner(url):
@@ -838,9 +854,15 @@ def run(login):
         notify_runner("http://" + portal.authority + portal.route)
         portal.timeout = 0.1
         deadline = time.monotonic() + 600
+        page_sent = login.provider not in DEVICE_PAGE
         while time.monotonic() < deadline:
             portal.handle_request()
             login.poll()
+            if not page_sent:
+                page = device_page(login.url, login.code)
+                if page:
+                    notify_runner(PAGE_SAY + page)
+                    page_sent = True
             if login.finished is not None and (
                 login.last_seen or time.monotonic() - login.finished > 3
             ):

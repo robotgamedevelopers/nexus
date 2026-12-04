@@ -4,12 +4,17 @@
 // (models/SignInPasteTrace.tla). No real files, no clock, no sockets, no processes: the time is the walk's counter,
 // and the enrollment process, the vendor's page, the person and the windows are the walk's.
 //
-//   signin_paste_walk <seed> <steps> [--claude] [--faulty-code | --faulty-answer] <out.tla>
+//   signin_paste_walk <seed> <steps> [--claude | --device] [--faulty-code | --faulty-answer | --faulty-device] <out.tla>
 //
 // --claude walks a Claude account (models/SignInPaste.tla with Listens): the process hands over a URL whose redirect
 // goes to its listener, then prints its paste page (SignInDesk::pastePage, the model's Ask); the window on the server's
 // machine (c1) may also send its browser's redirect up as a callback (SignInDesk::callback, the model's Redirect), and
 // strays may be callbacks too. One answer, a code or the replayed redirect, may reach the process.
+//
+// --device walks a Grok account (models/SignInPaste.tla with Device): the process hands over its private page and the
+// vendor's device page with the code to enter there (SignInDesk::url, then SignInDesk::pastePage: the model's Url), and
+// once a window opened the page the person approves there (the model's Approve) and the CLI enrolls. It never asks for
+// a code, and no code from any window reaches it.
 //
 // The desk is the real one, called as nexus-server calls it (src/server/server.cpp, through src/sync/hub.cpp): a
 // window's claim, opened and code actions by its claim token, the process's URL and "code asked" by account and id,
@@ -29,6 +34,8 @@
 //                   (SignInDesk::injectCodeFault): TLC must reject the trace by CodeCodeOnlyFromHolder
 //   --faulty-answer (with --claude) the desk replays a redirect after a code went, and takes a code after a redirect
 //                   (SignInDesk::injectAnswerFault): TLC must reject the trace by CodeOneAnswerPerFlow
+//   --faulty-device (with --device) the desk takes a code from the holder of a device flow, which asked for none
+//                   (SignInDesk::injectDeviceFault): TLC must reject the trace by CodeNoCodeToDevice
 
 #include <algorithm>
 #include <cstdint>
@@ -56,6 +63,7 @@ using namespace nexus::sync;
 const std::string kAccount = "g1";
 std::string kProvider = "antigravity";
 bool claudeWalk = false;
+bool deviceWalk = false;
 const std::vector<std::string> kClients{"c1", "c2"};
 // Each window's claim token (isClaimToken: letters and digits).
 const std::map<std::string, std::string> kTokens{{"c1", "walkTokenOneQx7Lm2"}, {"c2", "walkTokenTwoWp4Hn8"}};
@@ -69,6 +77,9 @@ const std::string kUrl = "https://accounts.google.com/o/oauth2/v2/auth?client_id
 const std::string kClaudeUrl = "https://claude.com/cai/oauth/authorize?code=true&client_id=walkClientId&response_type=code"
                                "&redirect_uri=http%3A%2F%2Flocalhost%3A54545%2Fcallback&state=fakeWalkStQzXv";
 const std::string kClaudePastePage = "https://claude.ai/oauth/authorize?z-fakeWalkPasteQzXv";
+// Grok's: the private page on the server's loopback, and the vendor's device page with its code (devicePage).
+const std::string kPortal = "http://127.0.0.1:5000/nexus-signin/" + std::string(64, 'a');
+const std::string kDevicePage = "https://accounts.x.ai/device?user_code=FKWK-0001";
 const std::string kRedirectQuery = "code=fakeWalkRedirectCodeQz&state=fakeWalkStQzXv";
 constexpr std::uint64_t kMaxFlows = 12;
 constexpr std::uint64_t kMaxStrays = 16;
@@ -87,7 +98,7 @@ std::size_t pick(std::size_t n) { return static_cast<std::size_t>(rnd() % n); }
 std::string q(const std::string& s) { return "\"" + s + "\""; }
 std::string b(bool x) { return x ? "TRUE" : "FALSE"; }
 // A code is a model value (k1, k2); "none" and "redirect" are strings, as in the model.
-std::string val(const std::string& v) { return v == kNone || v == "redirect" ? q(v) : v; }
+std::string val(const std::string& v) { return v == kNone || v == "redirect" || v == "approved" ? q(v) : v; }
 
 [[noreturn]] void fail(const std::string& what) {
     std::fprintf(stderr, "signin_paste_walk: %s\n", what.c_str());
@@ -104,7 +115,9 @@ void clean(const std::string& text) {
     if (text.find("FAKEwalk") != std::string::npos || text.find("fakeWalk") != std::string::npos ||
             text.find("walkClientId") != std::string::npos || text.find("accounts.google.com") != std::string::npos ||
             text.find("walkToken") != std::string::npos || text.find("claude.ai") != std::string::npos ||
-            text.find("claude.com") != std::string::npos || text.find("localhost") != std::string::npos) {
+            text.find("claude.com") != std::string::npos || text.find("localhost") != std::string::npos ||
+            text.find("x.ai") != std::string::npos || text.find("FKWK") != std::string::npos ||
+            text.find("nexus-signin") != std::string::npos) {
         fail("a log line or notice gives a value away: " + text);
     }
 }
@@ -180,6 +193,8 @@ struct Walk {
         if (faulty) {
             if (claudeWalk) {
                 desk->injectAnswerFault();
+            } else if (deviceWalk) {
+                desk->injectDeviceFault();
             } else {
                 desk->injectCodeFault();
             }
@@ -348,8 +363,11 @@ int main(int argc, char** argv) {
     bool faulty = false;
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
-        if (a == "--faulty-code" || a == "--faulty-answer") {
+        if (a == "--faulty-code" || a == "--faulty-answer" || a == "--faulty-device") {
             faulty = true;
+        } else if (a == "--device") {
+            deviceWalk = true;
+            kProvider = "grok";
         } else if (a == "--claude") {
             claudeWalk = true;
             kProvider = "claude";
@@ -358,8 +376,8 @@ int main(int argc, char** argv) {
         }
     }
     if (args.size() != 3) {
-        std::fprintf(stderr, "usage: signin_paste_walk <seed> <steps> [--claude] [--faulty-code | --faulty-answer] "
-                     "<out.tla>\n");
+        std::fprintf(stderr, "usage: signin_paste_walk <seed> <steps> [--claude | --device] [--faulty-code | "
+                     "--faulty-answer | --faulty-device] <out.tla>\n");
         return 2;
     }
     rngState = std::strtoull(args[0].c_str(), nullptr, 10) * 0x9E3779B97F4A7C15ULL + 1;
@@ -430,6 +448,9 @@ int main(int argc, char** argv) {
                         if (claudeWalk && w.answers[m.id] > 1) {
                             ++w.faults;
                         }
+                        if (deviceWalk) {
+                            ++w.faults;
+                        }
                         if (holder != m.c) {
                             w.badfrom.insert(m.id);
                             ++w.faults;
@@ -448,12 +469,28 @@ int main(int argc, char** argv) {
         }
         if (w.proc.st == "running" && w.flow.at(w.proc.id).st == "started") {
             choices.push_back({16, [&] {
-                w.take(w.desk->url(kAccount, w.proc.id, SecretValue(claudeWalk ? kClaudeUrl : kUrl)));
+                if (deviceWalk) {
+                    // The helper's two messages, one step: its private page, then the vendor's device page.
+                    w.take(w.desk->url(kAccount, w.proc.id, SecretValue(kPortal)));
+                    w.take(w.desk->pastePage(kAccount, w.proc.id, SecretValue(kDevicePage)));
+                } else {
+                    w.take(w.desk->url(kAccount, w.proc.id, SecretValue(claudeWalk ? kClaudeUrl : kUrl)));
+                }
                 w.proc.st = "url";
                 return std::string();
             }, "url"});
         }
-        if (w.proc.st == "url" && w.running(w.proc.id)) {
+        if (deviceWalk && w.proc.st == "url" && w.flow.at(w.proc.id).st == "waiting" &&
+                std::any_of(kClients.begin(), kClients.end(),
+                            [&](const std::string& c) { return w.opened[c].count(w.proc.id) != 0; })) {
+            choices.push_back({8, [&] {
+                // The person approves on the vendor's page; the CLI's poll finds it. Nothing reaches the desk.
+                w.proc.st = "got-code";
+                w.proc.code = "approved";
+                return std::string();
+            }, "approve"});
+        }
+        if (!deviceWalk && w.proc.st == "url" && w.running(w.proc.id)) {
             choices.push_back({16, [&] {
                 w.take(claudeWalk ? w.desk->pastePage(kAccount, w.proc.id, SecretValue(kClaudePastePage))
                                   : w.desk->codeWanted(kAccount, w.proc.id));
@@ -566,8 +603,10 @@ int main(int argc, char** argv) {
                                                                        : 1 + pick(kMaxFlows);
                     const std::string v = kCodes[pick(kCodes.size())];
                     // The faulty run aims its strays where the fault shows: a flow asking for a code that another window holds.
-                    const bool aimed = w.next > 1 && i == std::min<std::uint64_t>(w.next - 1, kMaxFlows) &&
-                                       w.flow.at(i).asked && w.flow.at(i).opener != c && w.flow.at(i).opener != kNone;
+                    const bool live = w.next > 1 && i == std::min<std::uint64_t>(w.next - 1, kMaxFlows);
+                    const bool aimed = deviceWalk
+                        ? live && w.running(i) && w.flow.at(i).opener == c
+                        : live && w.flow.at(i).asked && w.flow.at(i).opener != c && w.flow.at(i).opener != kNone;
                     choices.push_back({faulty && !claudeWalk ? (aimed ? 200u : 2u) : 4u, [&, c, i, v] {
                         ++w.strays;
                         w.up.insert({"code", i, c, v});
@@ -616,7 +655,7 @@ int main(int argc, char** argv) {
     std::ofstream out(args[2]);
     out << "---- MODULE SignInPasteTraceData ----\n"
            "\\* Written by tests/sync/signin_paste_walk: seed " << args[0] << ", " << steps << " steps"
-        << (claudeWalk ? ", claude" : "") << (faulty ? ", faulty" : "") << ".\n"
+        << (claudeWalk ? ", claude" : "") << (deviceWalk ? ", device" : "") << (faulty ? ", faulty" : "") << ".\n"
         << "EXTENDS TLC\n"
         << "CONSTANTS k1, k2\n"
         << "TraceClients == {\"c1\", \"c2\"}\n"
@@ -626,6 +665,7 @@ int main(int argc, char** argv) {
         << "TraceMaxStrays == " << kMaxStrays << "\n"
         << "TraceMaxRestarts == " << kMaxRestarts << "\n"
         << "TraceListens == " << b(claudeWalk) << "\n"
+        << "TraceDevice == " << b(deviceWalk) << "\n"
         << "Trace == <<\n";
     for (std::size_t i = 0; i < records.size(); ++i) {
         out << "  " << records[i] << (i + 1 < records.size() ? ",\n" : "\n");
@@ -645,7 +685,11 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "signin_paste_walk: the faulty walk never hit its fault; try more steps\n");
         return 1;
     }
-    if (!faulty && counts["enroll"] == 0 && counts["paste"] == 0) {
+    if (!faulty && deviceWalk && counts["approve"] == 0) {
+        std::fprintf(stderr, "signin_paste_walk: the device walk never approved a page; try more steps or another seed\n");
+        return 1;
+    }
+    if (!faulty && !deviceWalk && counts["enroll"] == 0 && counts["paste"] == 0) {
         std::fprintf(stderr, "signin_paste_walk: the walk never pasted a code; try more steps or another seed\n");
         return 1;
     }

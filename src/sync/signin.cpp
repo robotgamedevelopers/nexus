@@ -284,7 +284,43 @@ bool claudePastePage(std::string_view url) {
     return redirect.empty() || signInHostAllowed("claude", urlHost(redirect));
 }
 
+bool signsInOnDevicePage(std::string_view provider) {
+    return provider == "grok" || provider == "muse";
+}
+
+std::string deviceCode(std::string_view url) {
+    const std::size_t q = url.find('?');
+    if (q == std::string_view::npos) {
+        return {};
+    }
+    std::string code = queryValue(url.substr(q + 1), "user_code");
+    const auto alnum = [](char ch) { return (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9'); };
+    if (code.size() < 4 || code.size() > 32 || !alnum(code.front()) || !alnum(code.back()) ||
+            !std::all_of(code.begin(), code.end(), [&](char ch) { return alnum(ch) || ch == '-'; })) {
+        return {};
+    }
+    return code;
+}
+
+bool devicePage(std::string_view provider, std::string_view url) {
+    if (!signsInOnDevicePage(provider) || url.size() > kSignInUrlBytes || !isQueryBytes(url) ||
+            url.find('\\') != std::string_view::npos || url.find('#') != std::string_view::npos) {
+        return false;
+    }
+    const std::string_view host = urlHost(url);
+    const std::string_view vendor = provider == "grok" ? "accounts.x.ai" : "auth.meta.com";
+    if (host != vendor) {
+        return false;
+    }
+    const std::string_view rest = url.substr(8 + host.size());
+    return !rest.empty() && rest.front() == '/' && !deviceCode(url).empty();
+}
+
 bool parseOfferedSignInUrl(std::string_view provider, std::string_view url, SignInTarget* out) {
+    if (devicePage(provider, url)) {
+        *out = {};
+        return true;
+    }
     if (provider == "claude" && claudePastePage(url)) {
         *out = {};
         return true;
@@ -664,10 +700,23 @@ bool SignInDesk::pastes(const Flow& f) {
 SignInEffects SignInDesk::pastePage(const std::string& account, std::uint64_t id, const SecretValue& url) {
     SignInEffects out;
     const auto it = flows_.find(account);
-    if (it == flows_.end() || it->second.id != id || it->second.provider != "claude" ||
+    const bool device = it != flows_.end() && signsInOnDevicePage(it->second.provider);
+    if (it == flows_.end() || it->second.id != id || (it->second.provider != "claude" && !device) ||
             (it->second.state != SignInState::UrlSent && it->second.state != SignInState::Waiting) ||
             !it->second.pasteUrl.empty() || it->second.asked || it->second.sent) {
         out.log.push_back("sign-in " + std::to_string(id) + ": " + account + ": a paste page, late");
+        return out;
+    }
+    if (device) {
+        // The vendor's device page: the person enters its code there and the CLI finishes by itself. Nothing is asked
+        // of any window (models/SignInPaste.tla Device: no code reaches the process).
+        if (!devicePage(it->second.provider, url.bytes())) {
+            out.log.push_back(line(id, account, "the process's device page did not match its vendor's: dropped"));
+            return out;
+        }
+        it->second.pasteUrl = url;
+        out.log.push_back(line(id, account, "device page"));
+        out.changed = true;
         return out;
     }
     if (!claudePastePage(url.bytes())) {
@@ -687,7 +736,9 @@ SignInEffects SignInDesk::code(std::uint64_t id, const std::string& opener, cons
     Flow* f = byId(id);
     std::string why;
     // models/SignInPaste.tla TakesCorrect: running, asked, none sent, from its holder. Each refusal says what to do.
-    if (f == nullptr || !signInRunning(f->state) || !pastes(*f) ||
+    // injectDeviceFault: a device flow takes a code as if it asked for one (the trace walk's fault alone).
+    const bool deviceFault = f != nullptr && deviceFault_ && signsInOnDevicePage(f->provider);
+    if (f == nullptr || !signInRunning(f->state) || (!pastes(*f) && !deviceFault) ||
             (f->state == SignInState::CallbackForwarded && !answerFault_)) {
         // A claude flow whose redirect was replayed is finishing on its own: one answer reaches the program.
         why = "No sign-in is waiting for a code. Start the sign-in again from the account's tab.";
@@ -695,7 +746,7 @@ SignInEffects SignInDesk::code(std::uint64_t id, const std::string& opener, cons
         why = "This sign-in was started in another nexus window. Paste the code there, or start again here.";
     } else if (f->sent) {
         why = "A code was already sent for this sign-in. Wait for it to finish, or start again when it ends.";
-    } else if (!f->asked) {
+    } else if (!f->asked && !deviceFault) {
         why = "This sign-in is not waiting for a code yet. Open the sign-in page and finish it first.";
     } else if (!isSignInCode(code)) {
         // Not consumed: the person may paste the right thing.
@@ -873,7 +924,8 @@ std::uint64_t SignInDesk::dueAt(const Flow& f) {
 // SignInOpener
 
 bool SignInOpener::opensPastePage(const SignInOffer& offer, bool same) {
-    return signsInByPastedCode(offer.provider) || (offer.provider == "claude" && !same && !offer.pasteUrl.empty());
+    return signsInByPastedCode(offer.provider) ||
+        ((offer.provider == "claude" || signsInOnDevicePage(offer.provider)) && !same && !offer.pasteUrl.empty());
 }
 
 void SignInOpener::received(const std::vector<SignInOffer>& offers) {
@@ -954,7 +1006,8 @@ SignInOpener::Step SignInOpener::next(bool (*same)(const SignInOffer&, const voi
         step.codexCallback = o.provider == "codex";
         step.privatePage = usesLocalSignInPage(o.provider) && step.target.port != 0;
         step.paste = paste;
-        if (paste) {
+        step.devicePage = paste && signsInOnDevicePage(o.provider);
+        if (paste && !step.devicePage) {
             pasting_.insert(o.id);
         }
         step.url = page;
@@ -969,7 +1022,8 @@ SignInOpener::Step SignInOpener::next(bool (*same)(const SignInOffer&, const voi
     for (const SignInOffer& o : view_) {
         if (o.opener.empty() && claimed_.count(o.id) == 0 &&
             (wantedAccount_.empty() ? !enrollsByHelper(o.provider) : wantedAccount_ == o.account) &&
-            (!usesLocalSignInPage(o.provider) || (same != nullptr && same(o, context)))) {
+            (!usesLocalSignInPage(o.provider) || signsInOnDevicePage(o.provider) ||
+             (same != nullptr && same(o, context)))) {
             claimed_.insert(o.id);
             armed_ = false;
             step.kind = Step::Kind::Claim;
@@ -1000,6 +1054,13 @@ CodeHandoff::Said CodeHandoff::heard(std::string_view payload, bool pastedCode) 
         if (urlSent_ && !asked_ && !taken_ && pastedCode) {
             asked_ = true;
             return Said::CodeWanted;
+        }
+        return Said::None;
+    }
+    if (payload.starts_with("?page ")) {
+        if (urlSent_ && !pageSent_ && !taken_) {
+            pageSent_ = true;
+            return Said::Page;
         }
         return Said::None;
     }
@@ -1063,7 +1124,7 @@ void CodeHandoff::wipe() {
 }
 
 CodeHandoff::CodeHandoff(CodeHandoff&& o) noexcept
-    : urlSent_(o.urlSent_), asked_(o.asked_), taken_(o.taken_), out_(std::move(o.out_)) {
+    : urlSent_(o.urlSent_), pageSent_(o.pageSent_), asked_(o.asked_), taken_(o.taken_), out_(std::move(o.out_)) {
     wipeBytes(o.out_);
 }
 

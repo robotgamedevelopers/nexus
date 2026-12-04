@@ -25,6 +25,7 @@ from nexus_rpc.account_runtime import (
 )
 from nexus_rpc.enroll import (
     CODE_ASK,
+    DEVICE_PAGE,
     PASTE_CODE,
     Login,
     Portal,
@@ -34,9 +35,90 @@ from nexus_rpc.enroll import (
     run,
     quiet_input,
     run_paste,
+    device_page,
 )
 
 GOOGLE = "https://accounts.google.com/o/oauth2/auth?test=one&scope=two"
+
+
+class DevicePageFromAnotherMachine(unittest.TestCase):
+    """A device flow's vendor page, with its code, handed to the runner beside the private page (src/sync/signin.h
+    devicePage): no socket, no process, no time."""
+
+    def test_the_page_carries_the_code_as_its_user_code(self):
+        self.assertEqual(DEVICE_PAGE, {"grok", "muse"})
+        self.assertEqual(
+            device_page("https://accounts.x.ai/device", "FXTR-0001"),
+            "https://accounts.x.ai/device?user_code=FXTR-0001",
+        )
+        self.assertEqual(
+            device_page("https://auth.meta.com/oauth/device/?a=b", "WXYZ-7890"),
+            "https://auth.meta.com/oauth/device/?a=b&user_code=WXYZ-7890",
+        )
+        self.assertEqual(
+            device_page("https://accounts.x.ai/device?user_code=OLD1-0000", "NEW1-0001"),
+            "https://accounts.x.ai/device?user_code=NEW1-0001",
+        )
+        self.assertEqual(device_page("https://accounts.x.ai/device", ""), "")
+        self.assertEqual(device_page("", "FXTR-0001"), "")
+
+    def run_once(self, provider, url, code):
+        said = []
+
+        class FakeLogin:
+            def __init__(self):
+                self.provider = provider
+                self.url = ""
+                self.code = ""
+                self.finished = None
+                self.last_seen = True
+                self.result = 0
+                self.polls = 0
+
+            def poll(self):
+                self.polls += 1
+                if self.polls == 2:
+                    self.url, self.code = url, code
+                if self.polls == 4:
+                    self.finished = 1.0
+
+        class FakePortal:
+            authority = "127.0.0.1:1"
+            route = "/nexus-signin/" + "a" * 64
+            timeout = None
+
+            def __init__(self, login):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def handle_request(self):
+                pass
+
+        with (
+            patch("nexus_rpc.enroll.Portal", FakePortal),
+            patch("nexus_rpc.enroll.notify_runner", said.append),
+        ):
+            self.assertEqual(run(FakeLogin()), 0)
+        return said
+
+    def test_grok_and_muse_hand_over_the_vendor_page_once(self):
+        for provider, url in [
+            ("grok", "https://accounts.x.ai/device"),
+            ("muse", "https://auth.meta.com/oauth/device/"),
+        ]:
+            with self.subTest(provider=provider):
+                said = self.run_once(provider, url, "FXTR-0001")
+                self.assertEqual(said[0], "http://127.0.0.1:1/nexus-signin/" + "a" * 64)
+                self.assertEqual(said[1:], ["?page " + url + "?user_code=FXTR-0001"])
+
+    def test_other_providers_hand_over_the_private_page_alone(self):
+        said = self.run_once("codex", "https://auth.openai.com/oauth/authorize?x=1", "FXTR-0001")
+        self.assertEqual(said, ["http://127.0.0.1:1/nexus-signin/" + "a" * 64])
 
 
 class BrowserFlow(unittest.TestCase):

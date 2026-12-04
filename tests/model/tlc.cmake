@@ -439,15 +439,20 @@ elseif(DEFINED SIGNWALK AND NOT "${SIGNWALK}" STREQUAL "")
     endif()
 elseif(DEFINED PASTEWALK AND NOT "${PASTEWALK}" STREQUAL "")
     set(walk_args "${SEED}" "${STEPS}")
-    # FAULTY here also names the walk: claude (a Claude account, with no fault) and claude-answer (with its fault).
+    # FAULTY here also names the walk: claude (a Claude account, with no fault) and claude-answer (with its fault),
+    # device (a Grok account on its vendor's device page) and device-code (with its fault).
     if(FAULTY STREQUAL "code")
         list(APPEND walk_args "--faulty-code")
     elseif(FAULTY STREQUAL "claude")
         list(APPEND walk_args "--claude")
     elseif(FAULTY STREQUAL "claude-answer")
         list(APPEND walk_args "--claude" "--faulty-answer")
+    elseif(FAULTY STREQUAL "device")
+        list(APPEND walk_args "--device")
+    elseif(FAULTY STREQUAL "device-code")
+        list(APPEND walk_args "--device" "--faulty-device")
     elseif(DEFINED FAULTY AND NOT FAULTY STREQUAL "")
-        message(FATAL_ERROR "tlc.cmake: FAULTY is ${FAULTY}, not code, claude or claude-answer")
+        message(FATAL_ERROR "tlc.cmake: FAULTY is ${FAULTY}, not code, claude, claude-answer, device or device-code")
     endif()
     execute_process(COMMAND "${PASTEWALK}" ${walk_args} "${WORK}/SignInPasteTraceData.tla"
         RESULT_VARIABLE walk_rc OUTPUT_VARIABLE walk_out ERROR_VARIABLE walk_out TIMEOUT 30)

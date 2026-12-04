@@ -1105,6 +1105,16 @@ tlc_test(tlc_signin_paste_claude_witness_gate_only WSignInPasteClaudeGateOnly wi
          pass)
 tlc_test(tlc_signin_paste_claude_witness_both WSignInPasteClaudeBoth witnesses/WSignInPasteClaudeBoth.cfg invariant
          PROPERTY OneAnswerPerFlow)
+# Grok's and Muse's sign-in from any window (SignInPaste.tla with Device; docs/secrets.md "Sign-in from another
+# machine"): MCSignInPasteDevice.cfg, a window on the server's machine and one on another, a stray code, every property
+# and no code ever reaching a device flow (nightly); MCSignInPasteDeviceRemote.cfg, reachability: the remote window
+# approves on the vendor's page and signs the account in (NeverSignedIn violated), where the reversed witness
+# WSignInPasteDeviceLocalOnly (only a window on the server's machine may claim, the old design) never does.
+tlc_test(tlc_signin_paste_device_spec SignInPaste MCSignInPasteDevice.cfg pass WORKERS 4 NIGHTLY)
+tlc_test(tlc_signin_paste_device_remote_signs_in SignInPaste MCSignInPasteDeviceRemote.cfg invariant
+         PROPERTY NeverSignedIn)
+tlc_test(tlc_signin_paste_device_witness_local_only WSignInPasteLocalOnly witnesses/WSignInPasteDeviceLocalOnly.cfg
+         pass)
 tlc_test(tlc_signin_paste_witness_any_window WSignInPasteAnyWindow witnesses/WSignInPasteAnyWindow.cfg invariant
          PROPERTY CodeOnlyFromHolder)
 tlc_test(tlc_signin_paste_witness_twice WSignInPasteTwice witnesses/WSignInPasteTwice.cfg invariant

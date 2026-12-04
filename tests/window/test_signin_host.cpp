@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <memory>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include "frame_host.h"
@@ -106,6 +107,40 @@ void claudePasteFromAnotherMachine() {
         } else {
             CHECK(!f.opened.empty() && f.opened.front() == kUrl && secrets.showing() == nullptr);
         }
+    }
+}
+
+// Grok and Muse from a window on another machine than the server (an iPhone, an Android tablet, a window over the
+// tailnet): the offer carries the vendor's device page beside the private page on the server's loopback; the window
+// opens the vendor's page with no gate and no forward, says the code to enter there, and asks for nothing.
+void devicePageFromAnotherMachine() {
+    for (const auto& [provider, page, code, name] :
+         std::vector<std::tuple<std::string, std::string, std::string, std::string>>{
+             {"grok", "https://accounts.x.ai/device?user_code=FXHO-0001", "FXHO-0001", "Grok"},
+             {"muse", "https://auth.meta.com/oauth/device/?user_code=WXHO-7890", "WXHO-7890", "Muse"}}) {
+        Fixture f("studio.local", "iphone");
+        std::pair<sync::SessionId, std::string> tab{9, provider + "-main"};
+        f.signIn.activeTab = [&] { return tab; };
+        f.signIn.claimSessions[tab.second] = tab.first;
+        LinkSecrets secrets;
+        secrets.port = &f.port;
+        secrets.signIn = &f.signIn;
+        const std::string portal = "http://127.0.0.1:5000/nexus-signin/" + std::string(64, 'b');
+        sync::Sessions state = offering("tokWindowA1", portal, "studio", provider);
+        auto offers = state.offers();
+        offers.front().pasteUrl = sync::SecretValue(page);
+        state.setOffers(offers);
+        f.signIn.choose(provider + "-main");
+        f.signIn.received(state);
+        f.signIn.step();
+        CHECK(f.opened.size() == 1 && f.opened.front() == page && f.gates.empty());
+        CHECK(f.port.sent.size() == 1 && f.port.sent.back().kind == sync::ActionKind::SignInOpened);
+        CHECK(secrets.showing() == nullptr);
+        CHECK(f.signIn.problem.find(code) != std::string::npos && f.signIn.problem.find(name) != std::string::npos);
+        // Clicking the account again opens the same page, never the private page.
+        f.signIn.problem.clear();
+        const std::string said = f.signIn.reopen(f.signIn.opener.view().front());
+        CHECK(f.opened.size() == 2 && f.opened.back() == page && said.find(code) != std::string::npos);
     }
 }
 
@@ -387,14 +422,23 @@ void privateSignInPages() {
         CHECK(f.port.sent.back().text == "tokWindowA1" && f.port.sent.back().secret.empty());
 
         // Even an already-claimed offer bearing the window's own hostname cannot open a page on another machine.
+        // Grok and Muse claim from anywhere (their vendor's device page, devicePageFromAnotherMachine); with only the
+        // private page offered they wait for that page, unopened, and say so once.
+        const bool device = sync::signsInOnDevicePage(provider);
         Fixture remote("localhost", "studio");   // an SSH alias whose actual endpoint is remote
         remote.signIn.opener.showAccount(std::string(provider) + "-main");
         remote.signIn.received(offering("", "", "studio", provider));
         remote.signIn.step();
-        CHECK(remote.signIn.opener.armed());
+        CHECK(remote.signIn.opener.armed() == !device);
+        CHECK(remote.port.sent.size() == (device ? 1u : 0u));
+        remote.port.sent.clear();
         remote.signIn.received(offering("tokWindowA1", url, "studio", provider));
         remote.signIn.step();
         CHECK(remote.port.sent.empty() && remote.opened.empty() && remote.gates.empty());
+        CHECK(device == (remote.signIn.problem.find("Waiting for the ") == 0));
+        remote.signIn.problem.clear();
+        remote.signIn.step();
+        CHECK(remote.signIn.problem.empty() && remote.opened.empty());
 
         if (std::string_view(provider) == "codex" || std::string_view(provider) == "antigravity") {
             struct Forward : SignInForward {
@@ -494,6 +538,7 @@ int main() {
     refusesALookalike();
     pastedCodeAnywhere();
     claudePasteFromAnotherMachine();
+    devicePageFromAnotherMachine();
     unrelatedSessionCannotCancelEnrollment();
     privateSignInPages();
     deliberateSwitchOnly();

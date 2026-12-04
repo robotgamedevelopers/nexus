@@ -38,6 +38,15 @@
 (* went (ReplayCorrect, TakesCorrect; OneAnswerPerFlow). With Listens      *)
 (* FALSE (Antigravity) no callback is ever taken.                          *)
 (*                                                                         *)
+(* Device: the vendor's CLI runs a device flow (Grok's and Muse's login): *)
+(* its page shows a code the person enters on the vendor's own page, and  *)
+(* the CLI finishes by itself once the person approves there (Approve).   *)
+(* The process hands over that page (url-sent), which any holding window  *)
+(* opens wherever it runs; the process never asks for a code, and no code *)
+(* from any window ever reaches it (NoCodeToDevice). The witness           *)
+(* WSignInPasteDeviceLocalOnly (the private page on the server's loopback,*)
+(* as before) never signs a remote window's account in.                   *)
+(*                                                                         *)
 (* Remote windows act exactly as local ones: the reachability check        *)
 (* MCSignInPasteRemote.cfg (one window, on another machine) must find the  *)
 (* account signed in (NeverSignedIn violated), and the reversed witness    *)
@@ -53,9 +62,11 @@ CONSTANTS
     MaxFlows,    \* flow ids 1..MaxFlows
     MaxStrays,   \* how many hostile or stale codes the windows send in a behaviour
     MaxRestarts, \* how many times the server restarts
-    Listens      \* the vendor's program also takes its listener's redirect (Claude Code)
+    Listens,     \* the vendor's program also takes its listener's redirect (Claude Code)
+    Device       \* the vendor's CLI runs a device flow: approved on the vendor's page, no code back (Grok, Muse)
 
-ASSUME Remote \subseteq Clients /\ MaxFlows >= 1 /\ MaxStrays >= 0 /\ MaxRestarts >= 0 /\ Listens \in BOOLEAN
+ASSUME Remote \subseteq Clients /\ MaxFlows >= 1 /\ MaxStrays >= 0 /\ MaxRestarts >= 0 /\ Listens \in BOOLEAN /\
+       Device \in BOOLEAN /\ ~(Device /\ Listens)
 
 VARIABLES
     next,       \* the next flow id: durable
@@ -90,6 +101,8 @@ Running == {"started", "url-sent", "waiting"}
 ProcStates == {"none", "running", "url", "asking", "got-code"}
 \* What the listener got, in proc.code, when a redirect was replayed to it.
 Redirected == "redirect"
+\* What a device flow's process got once the person approved on the vendor's page.
+Approved == "approved"
 NoProc == [st |-> "none", id |-> 0, code |-> None]
 \* replayed: a redirect of the flow went to the program's listener (the code's callback-forwarded).
 NoFlow == [st |-> "unused", opener |-> None, asked |-> FALSE, sent |-> FALSE, replayed |-> FALSE]
@@ -155,7 +168,7 @@ OpenedCorrect(m) ==
 \* that sent it holds the flow (src/sync/signin.cpp SignInDesk::code).
 TakesCorrect(m) ==
     LET i == m.id IN
-    flow[i].st \in Running /\ flow[i].asked /\ ~flow[i].sent /\ ~flow[i].replayed /\ flow[i].opener = m.c
+    ~Device /\ flow[i].st \in Running /\ flow[i].asked /\ ~flow[i].sent /\ ~flow[i].replayed /\ flow[i].opener = m.c
 
 \* Whether the server replays callback message m to the program's listener (SignInDesk::callback): the program
 \* listens, the flow waits (its URL opened), the window that sent it holds the flow, and no answer went yet.
@@ -215,11 +228,20 @@ Url ==
 
 \* The vendor's CLI asks for the code; the process says so (SignInDesk::codeWanted).
 Ask ==
-    /\ proc.st = "url" /\ flow[proc.id].st \in Running
+    /\ ~Device /\ proc.st = "url" /\ flow[proc.id].st \in Running
     /\ proc' = [proc EXCEPT !.st = "asking"]
     /\ flow' = [flow EXCEPT ![proc.id].asked = TRUE]
     /\ log' = {[id |-> proc.id, event |-> "code asked"]}
     /\ UNCHANGED <<next, up, strays, signedin, restarts>> /\ UNCHANGED win /\ UNCHANGED Ghosts
+
+\* A device flow: the person approves on the vendor's page a window opened (its code shown beside it), and the CLI's
+\* poll finds the approval. No window sends anything: the page is the vendor's, wherever the window runs.
+Approve ==
+    /\ Device /\ proc.st = "url" /\ flow[proc.id].st = "waiting"
+    /\ \E c \in Clients : proc.id \in opened[c]
+    /\ proc' = [proc EXCEPT !.st = "got-code", !.code = Approved]
+    /\ log' = {[id |-> proc.id, event |-> "approved"]}
+    /\ UNCHANGED <<next, flow, up, strays, signedin, restarts>> /\ UNCHANGED win /\ UNCHANGED Ghosts
 
 \* The vendor took the code: the enrollment is saved and the account signed in.
 Enroll ==
@@ -343,7 +365,7 @@ Connect(c) ==
 ----------------------------------------------------------------------------
 
 ServerNextWith2(T(_), R(_)) ==
-    \/ Need \/ Url \/ Ask \/ Enroll \/ Exit \/ Restart
+    \/ Need \/ Url \/ Ask \/ Approve \/ Enroll \/ Exit \/ Restart
     \/ \E m \in up : ReceiveWith2(T, R, m)
     \/ \E i \in Ids : Timeout(i)
 
@@ -371,7 +393,7 @@ TypeOK ==
     /\ next \in 1 .. MaxFlows + 1
     /\ \A i \in Ids : flow[i].st \in States /\ flow[i].opener \in Clients \cup {None} /\
                       flow[i].asked \in BOOLEAN /\ flow[i].sent \in BOOLEAN /\ flow[i].replayed \in BOOLEAN
-    /\ proc.st \in ProcStates /\ proc.id \in 0 .. MaxFlows /\ proc.code \in Codes \cup {None, Redirected}
+    /\ proc.st \in ProcStates /\ proc.id \in 0 .. MaxFlows /\ proc.code \in Codes \cup {None, Redirected, Approved}
     /\ \A i \in Ids : answers[i] \in Nat
     /\ \A c \in Clients : claimed[c] \subseteq Ids /\ opened[c] \subseteq Ids /\ pasted[c] \subseteq Ids
     /\ strays \in 0 .. MaxStrays
@@ -386,6 +408,8 @@ ProcessHasItsFlow == proc.st # "none" => flow[proc.id].st \in Running
 OneCodePerFlow == \A i \in Ids : sent[i] <= 1
 \* One answer, at most, reaches a flow's process: a code, or its listener's redirect, never both (Listens).
 OneAnswerPerFlow == \A i \in Ids : answers[i] <= 1
+\* No code from any window ever reaches a device flow's process: it asks for none (Grok, Muse).
+NoCodeToDevice == Device => \A i \in Ids : sent[i] = 0
 \* No redirect is ever replayed for a program that does not listen (Antigravity).
 NoRedirectUnlessListens == ~Listens => \A i \in Ids : ~flow[i].replayed
 \* A code reaches a flow's process only from the window holding that flow: never from another window.
