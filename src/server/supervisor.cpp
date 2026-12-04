@@ -194,7 +194,7 @@ Supervisor::Snapshot Supervisor::snapshot() const {
         lastCause_, lastFix_, limitRefusal_, driverEmail_, driverAccount_, driverCwd_, driverLimited_, driverKeepsOut_,
         driverModel_, driverEffort_, driverAdmin_, retiring_, driverSteers_, driverFollowsUp_, driverSettles_,
         nextWritten_, written_, reported_, everReported_, settled_, credits_.shown(), credits_.reported(), credits_.reportedAccount(), turnErrorRecovers_, recoveries_, forgetAt_,
-        owed_, owedWork_, recoverAt_, continuing_};
+        owed_, owedWork_, recoverAt_, continuing_, signInHeld_, signInAccount_};
 }
 
 Supervisor Supervisor::adopt(Config config, Snapshot s) {
@@ -252,6 +252,8 @@ Supervisor Supervisor::adopt(Config config, Snapshot s) {
     sup.owedWork_ = s.owedWork;
     sup.recoverAt_ = s.recoverAt;
     sup.continuing_ = s.continuing;
+    sup.signInHeld_ = s.signInHeld;
+    sup.signInAccount_ = std::move(s.signInAccount);
     return sup;
 }
 
@@ -295,6 +297,7 @@ Output Supervisor::retireStale(Millis now) {
         return finish();
     }
     retiring_ = true;
+    ending_ = "retired at idle for a new build";
     out_.staleRetired = true;
     endQuietly(now);
     advance(now);
@@ -339,6 +342,7 @@ Output Supervisor::setPresent(bool present, Millis now) {
         stopOpen(now);
     } else if (!present && phase_ == Phase::Starting) {
         retiring_ = true;
+        ending_ = "its AI was taken out of ais.json";
         endQuietly(now);
     }
     advance(now);
@@ -479,6 +483,7 @@ Output Supervisor::resetContext(bool compact, Millis now) {
     openPrompt_.clear();
     if (phase_ != Phase::None && phase_ != Phase::Ending) {
         retiring_ = true;
+        ending_ = compact ? "ended to compact its conversation" : "ended to clear its conversation";
         endQuietly(now);
     }
     out_.durable = true;
@@ -497,6 +502,7 @@ Output Supervisor::setAdmin(bool admin, Millis now) {
 Output Supervisor::retireIdleLogin(Millis now) {
     if (phase_ == Phase::Idle) {
         retiring_ = true;
+        ending_ = "retired at idle to renew its account's login";
         endQuietly(now);
     }
     return finish();
@@ -518,6 +524,7 @@ Output Supervisor::setAccount(std::string account, Millis now, bool automatic,
         if (credits_.out()) {
             if (held_ && !noCredential_) {
                 held_ = false;
+                signInHeld_ = false;
                 failed_ = 0;
             }
             if (turnErrored_ && !turnErrorRecovers_) turnErrored_ = false;
@@ -650,6 +657,7 @@ Output Supervisor::prompt(const std::string& text, Millis now, bool person, bool
         out_.durable = true;
         if (held_) {
             held_ = false;
+            signInHeld_ = false;
             failed_ = 0;
         }
         advance(now);
@@ -665,6 +673,7 @@ Output Supervisor::queued(const std::string& text, Millis now, bool goalCommand)
     queue_.push_back(text);
     if (held_) {
         held_ = false;
+        signInHeld_ = false;
         failed_ = 0;
     }
     advance(now);
@@ -674,9 +683,56 @@ Output Supervisor::queued(const std::string& text, Millis now, bool goalCommand)
 Output Supervisor::signedIn(Millis now) {
     if (held_) {
         held_ = false;
+        signInHeld_ = false;
         failed_ = 0;
         advance(now);
     }
+    return finish();
+}
+
+std::string Supervisor::downWhy() const {
+    if (shownActivity() != sync::Activity::Down) return {};
+    if (!config_.present) return "its AI is not in ais.json";
+    if (config_.command.empty()) return "no driver is configured for it (" + config_.configured + ")";
+    if (!config_.here) return "its place is on another machine";
+    if (signInHeld_) {
+        const std::string& account = signInAccount_.empty() ? config_.account : signInAccount_;
+        return (account.empty() ? std::string("its harness") : "its account " + account) + " needs a sign-in, which "
+               "only the person can give";
+    }
+    if (state_.modelLimitPending) return "it waits for the person's choice after a model limit";
+    const auto said = [](const std::string& text) {
+        std::string line = text.substr(0, cutAt(text, 300));
+        for (auto& c : line) if (c == '\n' || c == '\r' || c == '\t') c = ' ';
+        while (!line.empty() && (line.back() == '.' || line.back() == ' ')) line.pop_back();
+        return line;
+    };
+    if (held_ && noCredential_) return "its harness has no login it can use";
+    if (held_)
+        return "nexus stopped starting its driver after " + std::to_string(failed_) + " failed starts; the last: " +
+               said(lastCause_.empty() ? lastFailure_ : lastCause_);
+    if (crashed_) return "its driver failed: " + said(lastFailure_);
+    if (turnErrored_) return "its last turn ended in an error: " + said(lastCause_);
+    return "its driver is down";
+}
+
+bool Supervisor::adminStartable() const {
+    // Out of credits, never: a start would send the account work at its limit (OutOfCredits.tla holds that), and the
+    // window shows no break for it (shownActivity). Otherwise activity() is what shows.
+    return !credits_.out() && activity() == sync::Activity::Down && !signInHeld_ && !noCredential_ && !down_ &&
+        config_.here && config_.present && !config_.command.empty() && !state_.modelLimitPending;
+}
+
+// models/Supervisor.tla AdminStart: the hold lifts as a sign-in lifts it, the failure shown is cleared as a recovery
+// clears it, and what follows every step goes on. A recovery owed stays owed, and runs at its time.
+Output Supervisor::adminStart(Millis now) {
+    if (!adminStartable()) return finish();
+    held_ = false;
+    failed_ = 0;
+    crashed_ = false;
+    turnErrored_ = false;
+    limitErrored_ = false;
+    advance(now);
     return finish();
 }
 
@@ -870,6 +926,13 @@ void Supervisor::receive(const DriverMessage& message, Millis now) {
                 "ended. Sign the harness in with a subscription, then send a prompt to " + config_.name +
                 " again.", now);
             held_ = true;
+            if (c->billing == Billing::ApiKey) {
+                ending_ = "its harness was using an API key, and nexus uses subscription logins only";
+            } else {
+                ending_ = "its harness had no login it can use";
+                signInHeld_ = true;
+                signInAccount_ = driverAccount_.empty() ? config_.account : driverAccount_;
+            }
         }
     } else if (const Session* s = std::get_if<Session>(&message)) {
         if (state_.session != s->id || state_.sessionDir != driverCwd_ || state_.sessionAccount != driverAccount_) {
@@ -930,6 +993,7 @@ void Supervisor::receive(const DriverMessage& message, Millis now) {
             openPrompt_.clear();
             out_.durable = true;
             retiring_ = true;
+            ending_ = "ended at its account's limit, to hand its work on";
             endQuietly(now);    // no further done or output from this provider can dispatch the waiting work
         }
         if (accountLimit && current && phase_ != Phase::Stopping) {
@@ -950,6 +1014,9 @@ void Supervisor::receive(const DriverMessage& message, Millis now) {
             // driver is started again until the person's next prompt.
             held_ = true;
             noCredential_ = true;
+            signInHeld_ = true;
+            signInAccount_ = driverAccount_.empty() ? config_.account : driverAccount_;
+            ending_ = "its harness had no login it can use";
             if (phase_ == Phase::Idle) {
                 endQuietly(now);
             }
@@ -1284,6 +1351,10 @@ Output Supervisor::exited(const std::string& how, Millis now) {
     if (phase_ == Phase::None) {
         return finish();
     }
+    // How it ended, for whoever asks why the AI is down (nexus_bus_status who): set before abandon, which is the
+    // server's word on a driver that ended with nobody ending it.
+    lastEnd_ = Ended{how, phase_ != Phase::Ending ? std::string("it ended by itself, with nobody ending it")
+                                                  : ending_.empty() ? std::string("ended by nexus") : ending_};
     if (phase_ != Phase::Ending) {
         abandon(limitRefusal_.empty() ? config_.name + "'s driver " + how + "." : std::exchange(limitRefusal_, {}), now);
     }
@@ -1382,6 +1453,7 @@ Output Supervisor::shutdown(Millis now) {
         return finish();
     }
     down_ = true;
+    ending_ = "nexus-server stopped";
     dropOwed();     // the next server starts with none owed; a turn this cuts is told to go on by its start
     if (phase_ == Phase::None || phase_ == Phase::Ending) {
         return finish();
@@ -1459,6 +1531,7 @@ void Supervisor::abandon(const std::string& why, Millis now, const std::string& 
     effect(Effect::What::Notice, why);
     problem(code.empty() ? std::string("server") : code, code.empty() ? why : cause);
     lastFailure_ = why;
+    ending_ = why;
     crashed_ = true;
     owe(phase_ == Phase::Working, now);
     if (state_.openTurn != 0) {
@@ -1510,6 +1583,7 @@ void Supervisor::startDriver(Millis now) {
     childAgents_ = 0;
     childLabels_.clear();
     harnessBusy_ = false;
+    ending_.clear();
     // A harness resume ID belongs to the account that reported it. A legacy ID with no recorded owner
     // cannot be attributed after an earlier account switch. Seed a fresh session from the Nexus transcript.
     const bool accountChanged = state_.sessionAccount != config_.account;
@@ -1686,6 +1760,8 @@ void Supervisor::writeNext() {
             std::exchange(endedJobs_, std::string()) + "). Start again any background work you still need.]\n\n" +
             prefix;
     }
+    // Who started its driver again, and why it was down (noteStartedBy): told once, first of all.
+    if (!state_.goalTurn && !startedBy_.empty()) prefix = "[nexus: " + std::exchange(startedBy_, std::string()) + "]\n\n" + prefix;
     driver::Send send = sendOf(turn, prefix + openPrompt_);
     send.wake = wake && prefix.empty() && !state_.goalTurn;
     send.goalCommand = state_.goalTurn;
@@ -1827,6 +1903,7 @@ void Supervisor::retire(Millis now) {
                                   (driverLimited_ && (driverKeepsOut_ != config_.keepsOut || driverReads_ != config_.reads)) || !config_.present ||
                                   cleared)) {
         retiring_ = true;
+        ending_ = "retired at idle: its account, place, sandbox, login or settings changed";
         endQuietly(now);
     }
 }
@@ -1905,6 +1982,7 @@ void Supervisor::recover(Millis now) {
         }
         if (phase_ == Phase::Idle) {
             retiring_ = true;
+            ending_ = "ended at idle to recover the session";
             endQuietly(now);
         }
     }

@@ -975,6 +975,16 @@ void test_friend_status() {
     now += 2'000;
     who = hub.busStatus(bo, "who");
     CHECK(has(who, "\nada\toffline\tdriver down since " + downAt + "\tlast online " + downAt + "\n"));
+    // And why, with how its last driver ended in full (rough edge re-8ef092a8, 2026-12-04: "driver down since" with no
+    // cause, and no AI could do anything).
+    CHECK(has(hub.busStatus(bo, "who ada"), "\nada\tlast driver end\tnone since this server started\n"));
+    hub.setDriverEnd(ada, "its account ada-main needs a sign-in, which only the person can give",
+                     "exited with status 0: its harness had no login it can use");
+    who = hub.busStatus(bo, "who");
+    CHECK(has(who, "\nada\toffline\tdriver down since " + downAt + ": its account ada-main needs a sign-in, which only "
+              "the person can give\tlast online " + downAt + "\n"));
+    CHECK(has(hub.busStatus(bo, "who ada"),
+              "\nada\tlast driver end\texited with status 0: its harness had no login it can use\n"));
     CHECK(who.find("\nbo\tidle") < who.find("\nada\toffline") && who.find("\nada\toffline") < who.find("\ncy\toffline"));
     const auto live = hub.busStatus(bo, "who live");
     CHECK(has(live, "\nbo\tidle") && live.find("\nada\t") == std::string::npos && live.find("\ncy\t") == std::string::npos);
@@ -985,6 +995,7 @@ void test_friend_status() {
     CHECK(has(hub.busStatus(bo, "who"), "\nbo\toffline\tout of credits, back "));
     CHECK(has(hub.busStatus(bo, "who live"), "No nexus AI is online."));
     CHECK(hub.setCredits(bo, Credits{}));
+    hub.setDriverEnd(ada, "", "exited with status 0: its harness had no login it can use");
     CHECK(hub.setActivity(ada, Activity::Idle, 0));
     CHECK(has(hub.busStatus(bo, "who"), "\nada\tidle\tpips 0\tfor 0s\n"));
     // The one place a friend's state is read: friends() says what who says.

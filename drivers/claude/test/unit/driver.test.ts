@@ -1738,6 +1738,22 @@ void test('nexus_bus_status who takes a friend\'s name, and status sets what fri
     assert.ok(status.description.includes('pips'));
 });
 
+void test('nexus_bus_status start takes the name of the AI to start again (rough edge re-8ef092a8)', async () => {
+    const asked: string[] = [];
+    const status = nativeBusStatus(q => {
+        asked.push(q.action);
+        return Promise.resolve({receipt: 'ok', error: ''});
+    });
+    const none = {id: undefined, name: undefined, text: undefined, taking: undefined, on: undefined, off: undefined, to: undefined, attach: undefined};
+    assert.ok(!(await status.handler({...none, action: 'start', name: 'stella'}, {})).isError);
+    assert.deepEqual(asked, ['start stella']);
+    for (const bad of [{...none, action: 'start'}, {...none, action: 'start', name: 'a b'},
+        {...none, action: 'start', name: 'stella', text: 'x'}, {...none, action: 'start', id: 'nx-3-' + 'a'.repeat(32)}] as const)
+        assert.ok((await status.handler(bad, {})).isError, JSON.stringify(bad));
+    assert.equal(asked.length, 1);
+    assert.ok(status.description.includes('Action start'));
+});
+
 void test('nexus_bus_status notify shows the kinds friends push, and turns them on or off', async () => {
     const asked: string[] = [];
     const status = nativeBusStatus(q => {

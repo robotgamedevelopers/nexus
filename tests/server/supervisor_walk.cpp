@@ -308,6 +308,12 @@ public:
         if (r < 400 && s.held() && switches_ < kMaxSwitches) {
             return signin();
         }
+        // While it shows down for a reason a start mends, an AI with fleet admin may start it again (nexus_bus_status
+        // start; Supervisor.tla AdminStart): never past a hold for a sign-in (adminStartable). Not in the walks with
+        // swaps, whose seeds are chosen for the stale drivers they retire.
+        if (r < 460 && !swaps_ && s.adminStartable() && switches_ < kMaxSwitches) {
+            return admin();
+        }
         if (alive) {
             return message(rng);
         }
@@ -426,6 +432,12 @@ private:
     bool signin() {
         ++switches_;
         return take("signin", "", 0, "", sup_->signedIn(now_));
+    }
+
+    // An AI with fleet admin asks nexus to start the driver again (Drivers::adminStart).
+    bool admin() {
+        ++switches_;
+        return take("admin", "", 0, "", sup_->adminStart(now_));
     }
 
     bool place(Rng& rng) {
@@ -890,6 +902,7 @@ private:
           << ", lim |-> " << (s.limited() ? "TRUE" : "FALSE") << ", dlim |-> " << (s.driverLimited() ? "TRUE" : "FALSE")
           << ", errored |-> " << (s.turnErrored() ? "TRUE" : "FALSE") << ", owe |-> " << (s.owed() ? "TRUE" : "FALSE")
           << ", owework |-> " << (s.owedWork() ? "TRUE" : "FALSE") << ", rec |-> " << s.recoveries()
+          << ", sh |-> " << (s.signInHeld() ? "TRUE" : "FALSE")
           << ", switches |-> " << switches_;
         const Supervisor::Snapshot snap = s.snapshot();
         o << ", agents |-> " << (snap.childAgents != 0 ? "TRUE" : "FALSE") << ", busy |-> "

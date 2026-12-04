@@ -1768,6 +1768,14 @@ class DeliveryQuery(unittest.TestCase):
                     {"action": "delivery", "id": sent + " who"}, {"action": "who", "id": sent}, {"action": "tell"}, []):
             self.assertIsNone(status_action(bad), bad)
 
+    def test_start_takes_the_name_of_the_ai_to_start(self):
+        # An admin AI asks nexus to start a friend's driver again (rough edge re-8ef092a8); the server decides the rest.
+        from nexus_rpc.bus_tool import status_action
+        self.assertEqual(status_action({"action": "start", "name": "stella"}), "start stella")
+        for bad in ({"action": "start"}, {"action": "start", "name": "a b"}, {"action": "start", "id": "nx-3-" + "a" * 32},
+                    {"action": "start", "name": "stella", "text": "x"}, {"action": "pending", "name": "stella"}):
+            self.assertIsNone(status_action(bad), bad)
+
     def test_who_takes_a_name_and_status_sets_what_friends_read(self):
         from nexus_rpc.bus_tool import status_action
         self.assertEqual(status_action({"action": "who", "name": "ada"}), "who ada")

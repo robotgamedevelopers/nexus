@@ -43,9 +43,10 @@ function statusLine(a: StatusArgs): {line: string; problem: string} {
         return refuse('A status text is one line of at most 200 characters.');
     if ((action === 'delivery') !== (id !== undefined) || (id !== undefined && !nativeId.test(id)))
         return refuse('Give an id with the delivery action, and only with it.');
-    if (name !== undefined && (action !== 'who' || !whoName.test(name)))
-        return refuse('Give a name with the who action, and only with it.');
-    return {problem: '', line: id !== undefined ? `delivery ${id}` : name !== undefined ? `who ${name}`
+    if (action === 'start' && name === undefined) return refuse('Give the start action the name of the AI to start.');
+    if (name !== undefined && ((action !== 'who' && action !== 'start') || !whoName.test(name)))
+        return refuse('Give a name with the who or start action, and only with it.');
+    return {problem: '', line: id !== undefined ? `delivery ${id}` : name !== undefined ? `${action} ${name}`
         : text !== undefined ? `status text ${text}` : taking !== undefined ? `status ${taking}`
         : on !== undefined ? `notify on ${on}` : off !== undefined ? `notify off ${off}` : action};
 }
