@@ -1,16 +1,17 @@
-// The account menu that drops from an AI's tab, and the rows of the /account, /select and /logout dialogs (docs/accounts.md,
-// "Switching accounts"). Pure logic: the rows from the server's roster, the menu's place under the tab's highlight, and
-// the one gesture that opens it and chooses from it. No Prax, no clock, no window: the view draws what this lays out,
-// and the frame host feeds it the pointer (frame_host.cpp routeAccountMenu). models/AccountMenu.tla is the gesture's
-// model; tests/window/account_menu_walk.cpp binds this code to it by its traces.
+// The menu of an AI's live sessions that drops from its tab, and the rows of the /account, /select and /logout dialogs
+// (docs/accounts.md, "Switching accounts"). Pure logic: the dialogs' rows from the server's roster, the menu's place under
+// the tab's highlight, and the one gesture that opens it and chooses from it. No Prax, no clock, no window: the view
+// draws what this lays out, and the frame host feeds it the pointer and the keys (view.cpp routeSessionMenu).
+// models/SessionMenu.tla is the gesture's model; tests/model/session_menu_walk.cpp binds this code to it by its traces.
 //
-// The second press of a double tap on the active AI's tab opens the menu at once, directly under the tab's
-// highlight; the finger slides down onto an account and lifts to choose it. Lifting anywhere that is not a row closes
-// the menu and changes nothing: no menu is left open for a tap. A movement from the press that is mostly sideways, past
-// the tab-move threshold, closes the menu and becomes the tab's move, as a drag of a tab always was. The first movement
-// past the threshold decides: once it went down onto the menu, the press is the menu's until the lift, and a slide across
-// a wide row never moves the tab. A press on another tab never opens it. Nothing here changes how the tab or its label
-// is drawn.
+// A click on the AI's tab when that tab is already selected opens the menu directly under the tab's highlight (Glenn,
+// 2026-12-04: "it should be the click when the tab is already selected"); a press on a tab that is not selected, or
+// the second press of a double-click, only selects. The menu lists that AI's live sessions, newest first, and stays
+// open after the click: a click on a row, or the arrows and Enter, picks a session; Escape, a click anywhere off the
+// rows, or a click on the tab again closes it and changes nothing. A press may also slide down onto a row and lift
+// there to pick it. A movement from the press that is mostly sideways, past the tab-move threshold, closes the menu and
+// becomes the tab's move, as a drag of a tab always was; the first movement past the threshold decides, and once it
+// went down onto the menu the press is the menu's until the lift. Nothing here changes how the tab is drawn.
 
 #pragma once
 
@@ -129,7 +130,7 @@ struct AccountMenuStyle {
 inline constexpr float kMinRowHeight = 44;
 
 // The menu laid out under a tab's highlight.
-struct AccountMenuLayout {
+struct SessionMenuLayout {
     MenuBox menu;
     std::vector<MenuBox> rows;
     float textMax = 0;      // the widest a row's text may be before it is cut with "…"
@@ -142,14 +143,14 @@ struct AccountMenuLayout {
     }
 };
 
-// The menu under `highlight` (the active tab's highlight shape): its top just below the highlight by the style's gap,
+// The menu under `highlight` (the selected tab's highlight shape): its top just below the highlight by the style's gap,
 // its left edge on the highlight's left edge, one row per row of `count`, each style.rowHeight (at least 44) tall. Its
 // width is the widest row's text (`widest`, in points, the mark's column included) with the padding, at least the
 // highlight's, at most `em` x maxWidthEm and never past the window's right edge less the same gap; a row's text wider
 // than that is cut (ellipsize).
-inline AccountMenuLayout layoutAccountMenu(const MenuBox& highlight, std::size_t count, float widest, float em,
+inline SessionMenuLayout layoutSessionMenu(const MenuBox& highlight, std::size_t count, float widest, float em,
                                            float windowWidth, const AccountMenuStyle& style) {
-    AccountMenuLayout out;
+    SessionMenuLayout out;
     const float rowHeight = std::max(style.rowHeight, kMinRowHeight);
     const float top = highlight.bottom + std::max(style.gap, 0.0f);
     const float left = highlight.left;
@@ -190,45 +191,55 @@ inline std::string ellipsize(const std::string& text, float room, const std::fun
     return out;
 }
 
-// The one gesture of the menu: closed; open while the finger that opened it is down (the menu shows, the row under the
-// finger lit); or the finger's movement became the tab's move. Each input says what the host does with the event.
-class AccountMenuGesture {
+// The one gesture of the menu: closed; held, while the press that opened it (or a press on one of its rows) is down,
+// the row under the finger lit; open, after a click on the tab left it standing, the row under the pointer or the
+// arrows' row lit; or the press became the tab's move. Each input says what the host does with the event.
+class SessionMenuGesture {
 public:
-    enum class Phase : std::uint8_t { Closed, Open, TabMove };
+    enum class Phase : std::uint8_t { Closed, Held, Open, TabMove };
+    enum class Key : std::uint8_t { Up, Down, Enter, Escape };
 
     struct Step {
-        bool consumed = false;          // the event is the menu's: the tab strip never sees it
+        bool consumed = false;          // the event is the menu's: nothing under it sees it
         bool opened = false;            // the menu opened with this event
         bool closed = false;            // the menu closed with this event
         bool startTabMove = false;      // the strip is to get the press at the origin and this movement, as a drag
-        std::optional<std::size_t> chosen;  // the row lifted on: choose it
+        std::optional<std::size_t> chosen;  // the row picked: show that session
         bool operator==(const Step&) const = default;
     };
 
-    explicit AccountMenuGesture(float threshold = 12) : threshold_(threshold) {}
+    explicit SessionMenuGesture(float threshold = 12) : threshold_(threshold) {}
 
     Phase phase() const { return phase_; }
-    bool open() const { return phase_ == Phase::Open; }
+    // Whether the menu shows: held or open.
+    bool open() const { return phase_ == Phase::Held || phase_ == Phase::Open; }
     std::optional<std::size_t> hovered() const { return hovered_; }
     float originX() const { return ox_; }
     float originY() const { return oy_; }
     void setThreshold(float t) { threshold_ = t; }
 
-    // A press. `onActiveAnchor`: it lands on the active AI's tab (or the iPhone's name at the top of an AI's page), and
-    // that AI has accounts to show. Only that press opens the menu, and it is the menu's alone.
-    Step down(float x, float y, bool onActiveAnchor) {
+    // A press. `onActiveAnchor`: one click (not the second of a double-click) on the selected AI's tab, and that AI has
+    // sessions to show; only that press opens the menu. While the menu is open, a press on a row is held for the lift
+    // that picks it; any other press closes it and is the menu's alone. A press while held (a second finger) closes it.
+    Step down(float x, float y, bool onActiveAnchor, const SessionMenuLayout& layout) {
         Step s;
-        decided_ = false;
-        if (phase_ == Phase::Open) {        // a second finger, or a press the host missed the release of: closes
-            phase_ = Phase::Closed;
-            hovered_.reset();
-            s.closed = true;
-            s.consumed = true;
-            return s;
+        if (phase_ == Phase::Open) {
+            if (const auto row = layout.rowAt(x, y)) {
+                phase_ = Phase::Held;
+                decided_ = true;            // a press in the menu is the menu's: it never moves the tab
+                hovered_ = row;
+                ox_ = x;
+                oy_ = y;
+                s.consumed = true;
+                return s;
+            }
+            return close(s);
         }
+        if (phase_ == Phase::Held) return close(s);
+        decided_ = false;
         phase_ = Phase::Closed;
         if (!onActiveAnchor) return s;
-        phase_ = Phase::Open;
+        phase_ = Phase::Held;
         ox_ = x;
         oy_ = y;
         hovered_.reset();
@@ -236,12 +247,17 @@ public:
         return s;
     }
 
-    // The finger moved. Open and not yet decided: mostly sideways past the threshold, the menu closes and the press
-    // becomes the tab's move; mostly down past it, the press is the menu's from then on (decided). Either way, while
-    // open, the row under the finger is lit.
-    Step move(float x, float y, const AccountMenuLayout& layout) {
+    // The pointer moved. Held and not yet decided: mostly sideways past the threshold, the menu closes and the press
+    // becomes the tab's move; mostly down past it, the press is the menu's from then on (decided). Held or open, the row
+    // under the pointer is lit.
+    Step move(float x, float y, const SessionMenuLayout& layout) {
         Step s;
-        if (phase_ != Phase::Open) return s;
+        if (phase_ == Phase::Open) {
+            hovered_ = layout.rowAt(x, y);
+            s.consumed = layout.menu.contains(x, y);
+            return s;
+        }
+        if (phase_ != Phase::Held) return s;
         const float dx = std::fabs(x - ox_), dy = std::fabs(y - oy_);
         if (!decided_ && dx > threshold_ && dx > dy) {
             phase_ = Phase::TabMove;
@@ -259,31 +275,72 @@ public:
     // Whether the first movement past the threshold went down onto the menu: the press is the menu's until the lift.
     bool decided() const { return decided_; }
 
-    // The finger lifted. Open: on a row, that row is chosen; anywhere else nothing changes. Either way the menu closes.
-    Step up(float x, float y, const AccountMenuLayout& layout) {
+    // The finger lifted. Held: on a row, that row is picked and the menu closes; off the rows, a click that never went
+    // down onto the menu leaves it open, and a press that did closes it with nothing picked.
+    Step up(float x, float y, const SessionMenuLayout& layout) {
         Step s;
         if (phase_ == Phase::TabMove) {
             phase_ = Phase::Closed;
             return s;
         }
+        if (phase_ != Phase::Held) return s;
+        s.consumed = true;
+        if (const auto row = layout.rowAt(x, y)) {
+            s.chosen = row;
+            return close(s);
+        }
+        if (decided_) return close(s);
+        phase_ = Phase::Open;
+        hovered_.reset();
+        return s;
+    }
+
+    // A key while the menu is open (never while held): Up and Down light the row above or below, the top one when none
+    // is lit, and stop at the ends; Enter picks the lit row, if any, and closes; Escape closes.
+    Step key(Key k, std::size_t count) {
+        Step s;
         if (phase_ != Phase::Open) return s;
+        s.consumed = true;
+        switch (k) {
+            case Key::Up:
+                if (count) hovered_ = !hovered_ ? 0 : (*hovered_ > 0 ? *hovered_ - 1 : 0);
+                return s;
+            case Key::Down:
+                if (count) hovered_ = !hovered_ ? 0 : std::min(*hovered_ + 1, count - 1);
+                return s;
+            case Key::Enter:
+                s.chosen = hovered_;
+                return close(s);
+            case Key::Escape:
+                return close(s);
+        }
+        return s;
+    }
+
+    // The system took the pointer: a held menu closes with no choice. An open one stays, as the pointer left it.
+    Step cancel() {
+        Step s;
+        if (phase_ == Phase::Held) return close(s);
+        if (phase_ == Phase::TabMove) phase_ = Phase::Closed;
+        return s;
+    }
+
+    // The menu goes with nothing picked (the tab went, another key, a modal): no event of its own.
+    void dismiss() {
         phase_ = Phase::Closed;
         hovered_.reset();
-        s.chosen = layout.rowAt(x, y);
+        decided_ = false;
+    }
+
+private:
+    Step close(Step s) {
+        phase_ = Phase::Closed;
+        hovered_.reset();
+        decided_ = false;
         s.closed = s.consumed = true;
         return s;
     }
 
-    // The system took the pointer: the menu closes with no choice.
-    Step cancel() {
-        Step s;
-        if (phase_ == Phase::Open) s.closed = s.consumed = true;
-        phase_ = Phase::Closed;
-        hovered_.reset();
-        return s;
-    }
-
-private:
     Phase phase_ = Phase::Closed;
     float ox_ = 0, oy_ = 0;
     float threshold_;

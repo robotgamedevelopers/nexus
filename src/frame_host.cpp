@@ -1476,6 +1476,49 @@ LimitOffer FrameHost::currentLimit() const {
 }
 
 void FrameHost::wire() {
+    // The menu of the live sessions of the AI in front (view.cpp sessionDropMenu): from the newest state, each row's
+    // light as the tab's cursor would show it, the shown one's as the cursor shows it now (a prompt just pressed).
+    view->sessionList = [this] {
+        std::vector<SessionMenuRow> rows;
+        if (!model->tab_count()) return rows;
+        const Tab& tab = model->tab(model->active());
+        if (tab.kind != TabKind::AI) return rows;
+        for (const auto& row : sync::sessionRows(accountState_, tab.name, mirror.session(tab.id))) {
+            const auto* session = accountState_.find(row.id);
+            const CursorState state = row.shown ? cursorShown(tab.id)
+                : sync::withCredits(sync::cursorFrom(phase, heardMsAgo, &row.activity),
+                                    session ? session->credits : sync::Credits{});
+            rows.push_back({row.id, row.label, state, row.shown});
+        }
+        return rows;
+    };
+    // After an AI tab's name, the session it shows, when its AI has two live sessions or more (view.cpp tab strip).
+    view->sessionTitle = [this](std::size_t tabId) -> std::string {
+        for (std::size_t i = 0; i < model->tab_count(); ++i) {
+            const Tab& tab = model->tab(i);
+            if (tab.id != tabId) continue;
+            if (tab.kind != TabKind::AI) return {};
+            const auto rows = sync::sessionRows(accountState_, tab.name, mirror.session(tab.id));
+            if (rows.size() < 2) return {};
+            for (const auto& row : rows)
+                if (row.shown) return row.label;
+            return {};
+        }
+        return {};
+    };
+    // A row picked in the menu: the tab in front shows that session, from its start, its own draft back (Mirror::show).
+    view->showSession = [this](std::uint64_t id) {
+        if (!model->tab_count()) return;
+        if (mirror.show(*model, model->active(), id, accountState_)) {
+            mirror.apply(*model, accountState_);
+            attentionChanged_ = true;
+            // Its entries before the state's tail, as for a tab new to a session (pollLink).
+            const auto tabId = model->tab(model->active()).id;
+            const auto* session = accountState_.find(id);
+            if (session && session->first && mirror.missingHistory(tabId) && link)
+                link->requestHistory(session->id, session->info.contextEpoch, session->first);
+        }
+    };
     view->limitOffer = [this] { return currentLimit(); };
     view->resolveLimit = [this](const LimitOffer& shown, const std::string& choice) {
         if (!link || !shown.connected || !shown.request || shown.waiting || shown != currentLimit()) return;
@@ -2492,6 +2535,9 @@ bool FrameHost::route(const PrAppEvent& e) {
     // While locked (View::lockScreen) no input reaches anything but the lock screen: no key reaches a terminal's shell,
     // the Dashboard's page or the prompt, and nothing is pasted or dropped. What is not input (a resize, a timer) passes.
     if (view->lockScreen && isInputEvent(e)) return !lockScreenTakes(e);
+    // The open session menu (routeSessionMenu) takes its keys first: the arrows, Enter and Escape are its own while it
+    // shows, and any other key closes it and goes on.
+    if ((e.kind == PrAppEventKind_KeyDown || e.kind == PrAppEventKind_KeyUp) && routeSessionMenu(*view, ui, e)) return true;
     // Escape out of any modal (view.h kModalKinds) goes one way, dismissModal: its sound on this key event, then the
     // modal closes (Glenn, 2026-12-03: "Feels like we should have a consistent sound when you esc backout of a modal
     // popup"). The key's lift goes with it. An input method composing in a dialog's field keeps its own Escape.
@@ -2602,8 +2648,8 @@ bool FrameHost::route(const PrAppEvent& e) {
     } else if (pressedControl_ != kPrLayoutNodeNone && e.kind == PrAppEventKind_PointerMove) {
         return true;
     }
-    // The account menu under the active AI's tab takes its press, and every pointer event of that gesture.
-    if (routeAccountMenu(*view, ui, e)) return true;
+    // The session menu under the selected AI's tab takes its press, and every pointer event of that gesture.
+    if (routeSessionMenu(*view, ui, e)) return true;
     if (!view->accountPicker && view->choiceKind.empty() &&
             (!view->windowApp.surface.items || view->windowApp.surface.items->empty())) {
         // A copy of the selection sounds once, on the press (View::copy writes the clipboard only).

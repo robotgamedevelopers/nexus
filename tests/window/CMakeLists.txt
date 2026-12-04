@@ -605,9 +605,9 @@ if(NEXUS_WINDOW)
     add_test(NAME terminal_frames_unit COMMAND nexus_terminal_frames_tests)
     set_tests_properties(terminal_frames_unit PROPERTIES LABELS unit TIMEOUT 30)
 
-    # Switching an AI's account (src/account_menu.h): the menu a press on the active AI's tab opens under its highlight,
-    # its gesture, layout and still frames, and the /account, /select and /logout commands, over the real frame code, a
-    # kit with no window and a fake link. The system's fonts, made-up time.
+    # Switching an AI's account (src/account_menu.h): the /account, /select and /logout commands, and no account menu
+    # from a double-click on the AI's tab, over the real frame code, a kit with no window and a fake link. The system's
+    # fonts, made-up time.
     add_executable(nexus_account_menu_tests test_account_menu.cpp)
     target_compile_options(nexus_account_menu_tests PRIVATE ${NEXUS_WARNINGS})
     target_include_directories(nexus_account_menu_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
@@ -624,6 +624,14 @@ if(NEXUS_WINDOW)
     target_link_libraries(nexus_disconnected_tests PRIVATE nexus_frame)
     add_test(NAME disconnected_unit COMMAND nexus_disconnected_tests)
     set_tests_properties(disconnected_unit PROPERTIES LABELS unit TIMEOUT 30)
+    # The menu of an AI's live sessions under its tab (view.cpp sessionDropMenu, routeSessionMenu; sync/tab_sessions.h),
+    # the session's name on the tab, and Command-N.
+    add_executable(nexus_session_menu_tests test_session_menu.cpp)
+    target_compile_options(nexus_session_menu_tests PRIVATE ${NEXUS_WARNINGS})
+    target_include_directories(nexus_session_menu_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+    target_link_libraries(nexus_session_menu_tests PRIVATE nexus_frame)
+    add_test(NAME session_menu_unit COMMAND nexus_session_menu_tests)
+    set_tests_properties(session_menu_unit PROPERTIES LABELS unit TIMEOUT 30)
 
     # The help sheet (/help; src/help_sheet.h, drawn by view.cpp, its input taken by FrameHost through helpInput):
     # opened and closed by its keys with the draft untouched, modal, still across open, held and close, scrolled by
@@ -782,6 +790,18 @@ if(NEXUS_WINDOW)
             -DSTATE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/busy.state -DWORK=${CMAKE_CURRENT_BINARY_DIR}/ask_screenshot
             "-DEXTRA=--ask-code;--size;1600x1000" -P ${CMAKE_CURRENT_SOURCE_DIR}/state_screenshot.cmake)
         set_tests_properties(window_ask_screenshot PROPERTIES LABELS functional TIMEOUT 60)
+        # An AI with four live sessions (fixtures/sessions.state: busy.state's session and three more of its AI, at
+        # work, stopped and down): its tab names the session it shows; with --session-menu, one click on the tab has
+        # opened the menu of them under it, newest first, each with its light.
+        add_test(NAME window_sessions_screenshot COMMAND ${CMAKE_COMMAND} -DNEXUS=$<TARGET_FILE:nexus>
+            -DSTATE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/sessions.state -DWORK=${CMAKE_CURRENT_BINARY_DIR}/sessions_screenshot
+            "-DEXTRA=--size;1600x1000" -P ${CMAKE_CURRENT_SOURCE_DIR}/state_screenshot.cmake)
+        set_tests_properties(window_sessions_screenshot PROPERTIES LABELS functional TIMEOUT 60)
+        add_test(NAME window_session_menu_screenshot COMMAND ${CMAKE_COMMAND} -DNEXUS=$<TARGET_FILE:nexus>
+            -DSTATE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/sessions.state
+            -DWORK=${CMAKE_CURRENT_BINARY_DIR}/session_menu_screenshot
+            "-DEXTRA=--size;1600x1000;--session-menu" -P ${CMAKE_CURRENT_SOURCE_DIR}/state_screenshot.cmake)
+        set_tests_properties(window_session_menu_screenshot PROPERTIES LABELS functional TIMEOUT 60)
         # A person's message holding a pasted image followed by text (--demo-image, fixtures/benchmarks.png, 1600 x 900):
         # the image its own rounded bubble, one footer_padding above the text's bubble.
         add_test(NAME window_image_bubble_screenshot COMMAND ${CMAKE_COMMAND} -DNEXUS=$<TARGET_FILE:nexus>

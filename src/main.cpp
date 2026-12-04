@@ -217,6 +217,7 @@ struct App {
     bool demoTerminal = false;      // --demo-terminal: the screenshot shows a terminal tab after a command
     std::unique_ptr<PromptAttachments> demoPending;     // --demo-pending: the attachments shown above the prompt
     bool backdrop = false;          // --backdrop: the screenshot is see-through over stripes
+    bool sessionMenuShot = false;   // --session-menu: the screenshot shows the session menu open (routeSessionMenu)
     std::unique_ptr<PraxTerminals> terminals;   // over the window's kit, from open() to close()
     std::vector<Machine> machines;  // the fleet's machines, which name a terminal tab in ssh to one (remote.h)
     std::unique_ptr<PraxBoard> board;           // the sprint tab's page, over the window's kit, from open() to close()
@@ -1372,7 +1373,33 @@ int screenshot(App& a, const char* path, PrVec2 extent, float ratio) {
     // Enough frames for every query to read a layout: the first round routes nothing, and scrolling reads the last one.
     for (int i = 0; i < 4; ++i)
         frame();
-    const int code = off.write(path, a.backdrop) ? 0 : 1;
+    // --session-menu: one click on the selected AI's tab, as the window feeds it the pointer: the menu of its sessions
+    // open under it.
+    bool menuFailed = false;
+    PrLayoutTree* shotTree = prUiTree(off.ui());
+    if (a.sessionMenuShot && (a.view.menuAnchor == kPrLayoutNodeNone ||
+            !prLayoutNodeIsValid(shotTree, a.view.menuAnchor))) {
+        std::fprintf(stderr, "nexus: --session-menu needs an AI's tab in front\n");
+        menuFailed = true;
+    } else if (a.sessionMenuShot) {
+        PrLayoutTree* tree = shotTree;
+        const PrRect tab = prLayoutRectToPx(prLayoutNodeBounds(tree, a.view.menuAnchor, PrLayoutCoordinates_Viewport));
+        PrAppEvent click{};
+        click.pointer.position = PrVec2{(tab.left + tab.right) / 2, (tab.top + tab.bottom) / 2};
+        click.pointer.clicks = 1;
+        click.pointer.primary = true;
+        for (const auto kind : {PrAppEventKind_PointerDown, PrAppEventKind_PointerUp}) {
+            click.kind = kind;
+            routeSessionMenu(a.view, off.ui(), click);
+        }
+        if (!a.view.sessionMenu.gesture.open()) {
+            std::fprintf(stderr, "nexus: --session-menu: the AI in front has fewer than two live sessions\n");
+            menuFailed = true;
+        }
+        for (int i = 0; i < 4; ++i)
+            frame();
+    }
+    const int code = menuFailed ? 2 : off.write(path, a.backdrop) ? 0 : 1;
     a.view.board = nullptr;
     board.reset();
     a.view.terminals = nullptr;
@@ -1443,6 +1470,7 @@ int nexusClientMain(int argc, char** argv) {
     bool lockedShot = false;
     bool helpShot = false;          // --help-sheet: the screenshot shows the help sheet open (help_sheet.h)
     bool askShot = false;           // --ask-code: the screenshot shows the sign-in code's ask card (view.cpp askCard)
+    bool sessionMenuShot = false;   // --session-menu: the screenshot shows the menu of the AI's sessions open
     float helpScroll = 0;           // --help-scroll PX: scrolled that far down
     float shotWidth = 0, shotHeight = 0;    // --size WxH: the screenshot's size in points
     bool usage = false;
@@ -1474,6 +1502,8 @@ int nexusClientMain(int argc, char** argv) {
             lockedShot = true;
         } else if (std::strcmp(argv[i], "--ask-code") == 0) {
             askShot = true;
+        } else if (std::strcmp(argv[i], "--session-menu") == 0) {
+            sessionMenuShot = true;
         } else if (std::strcmp(argv[i], "--help-sheet") == 0) {
             helpShot = true;
         } else if (std::strcmp(argv[i], "--help-scroll") == 0 && i + 1 < argc) {
@@ -1549,7 +1579,7 @@ int nexusClientMain(int argc, char** argv) {
     if (usage) {
         std::fprintf(stderr, "usage: nexus [--windowed] [--tab N] [--demo] [--demo-terminal] [--demo-image FILE.png] [--demo-image-alone FILE.png] "
             "[--demo-pending FILE] [--demo-held TEXT] [--screenshot PATH.png "
-            "[--backdrop] [--locked] [--size WxH] [--state FILE [--lost] [--hide-mode] [--help-sheet [--help-scroll PX]] [--ask-code]]] [--bench FRAMES] [--print-window-config] [--server HOST]\n"
+            "[--backdrop] [--locked] [--size WxH] [--state FILE [--lost] [--hide-mode] [--help-sheet [--help-scroll PX]] [--ask-code] [--session-menu]]] [--bench FRAMES] [--print-window-config] [--server HOST]\n"
             "             [--server-command WORDS]\n");
         return 2;
     }
@@ -2214,6 +2244,7 @@ int nexusClientMain(int argc, char** argv) {
     a.bench = bench;
     a.machines = std::move(machines.machines);
     a.demoTerminal = demoTerminal;
+    a.sessionMenuShot = sessionMenuShot && fromState;
     a.backdrop = backdrop && shot != nullptr;
     if (a.backdrop)
         a.look.overlay = true;

@@ -1,6 +1,6 @@
-// Unit tests of switching an AI's account (src/account_menu.h, docs/accounts.md "Switching accounts"): the menu that a
-// press on the active AI's tab opens under the tab's highlight, its one gesture (press, slide, lift), its layout, and the
-// /account, /select and /logout commands. The window's real frame code (frame_host.h) over a kit with no window, the
+// Unit tests of switching an AI's account (src/account_menu.h, docs/accounts.md "Switching accounts"): the /account,
+// /select and /logout commands, and no account menu from a double-click on the AI's tab (Glenn, 2026-12-04: "remove the
+// account selection double click on tab for AIs"). The window's real frame code (frame_host.h) over a kit with no window, the
 // server's AIs and accounts through a fake link, the pointer and keys as the window gets them. Each test names the
 // plant that turns it red.
 //
@@ -261,247 +261,32 @@ struct Window {
         }
         return out;
     }
-    bool menuShows() const { return view.accounts.node != kPrLayoutNodeNone; }
-    // The point on row i straight below the press, from: a finger slides down from the tab onto a row.
-    PrVec2 below(PrVec2 from, std::size_t i) const {
-        return PrVec2{from.x, centre(view.accounts.rowNodes[i]).y};
-    }
+    // A menu under the tab: the session menu, the only one there is (rowan has one session, so never).
+    bool menuShows() const { return view.sessionMenu.node != kPrLayoutNodeNone; }
 };
 
-// The first tap selects the tab. Its second press opens the menu in that frame. Plant: open on the lift instead.
-void pressOnTheActiveTabOpensTheMenu() {
-    Window w;
-    CHECK(!w.menuShows());
-    w.press(w.centre(w.tabNode("rowan")));
-    CHECK(!w.menuShows());
-    w.lift(w.centre(w.tabNode("rowan")));
-    w.doublePress(w.centre(w.tabNode("rowan")));
-    CHECK(w.menuShows());
-    CHECK(w.view.accounts.rowNodes.size() == 3);    // a1, a2, Log in to a new account…
-    w.lift(w.centre(w.tabNode("rowan")));
-}
-
-// Press, slide down to the second row and lift there: rowan's session switches to the second account, a2. Plant: choose
-// the row under the press rather than under the lift.
-void pressSlideAndLiftSwitches() {
-    Window w;
-    const PrVec2 at = w.centre(w.tabNode("rowan"));
-    w.doublePress(at);
-    CHECK(w.view.accounts.rowNodes.size() == 3);
-    if (w.view.accounts.rowNodes.size() != 3) return;
-    const PrVec2 row2 = w.below(at, 1);
-    w.slide(PrVec2{row2.x, row2.y - 10});
-    w.slide(row2);
-    CHECK(w.view.accounts.gesture.hovered() == std::optional<std::size_t>(1));
-    w.lift(row2);
-    CHECK(!w.menuShows());
-    CHECK((w.switches() == std::vector<std::string>{"set:7:a2"}));
-    CHECK(w.model.tab(w.model.active()).name == "rowan");
-}
-
-// Press and lift without moving: the menu closes and nothing changes. Plant: leave the menu open after a lift off a row.
-void pressAndLiftClosesAndChangesNothing() {
-    Window w;
-    const PrVec2 at = w.centre(w.tabNode("rowan"));
-    w.doublePress(at);
-    CHECK(w.menuShows());
-    w.lift(at);
-    CHECK(!w.menuShows());
-    CHECK(!w.view.accounts.gesture.open());
-    CHECK(w.switches().empty());
-    CHECK(w.model.tab(w.model.active()).name == "rowan");
-    // Lifting below the menu's last row, off every row, changes nothing either.
-    w.doublePress(at);
-    const auto menu = w.bounds(w.view.accounts.node);
-    w.slide(PrVec2{at.x, menu.bottom + 40});
-    w.lift(PrVec2{at.x, menu.bottom + 40});
-    CHECK(!w.menuShows() && w.switches().empty());
-}
-
-// Press, slide down onto the menu, then across the wide row to its far end: the press went down first, so it stays the
-// menu's, the row stays lit, and the lift chooses it; the tab never moves. Plant: let a sideways move close the menu
-// after the press went down (no deciding, AccountMenuGesture::move).
-void downThenAcrossStaysTheMenu() {
-    Window w;
-    const PrVec2 at = w.centre(w.tabNode("rowan"));
-    const auto order = w.tabOf("rowan");
-    w.doublePress(at);
-    if (w.view.accounts.rowNodes.size() != 3) {
-        CHECK(w.view.accounts.rowNodes.size() == 3);
-        return;
-    }
-    const PrVec2 down = w.below(at, 1);
-    w.slide(down);
-    const PrRect row = w.bounds(w.view.accounts.rowNodes[1]);
-    const PrVec2 across{row.right - 4, down.y};
-    w.slide(across);
-    CHECK(w.menuShows());
-    CHECK(w.view.accounts.gesture.hovered() == std::optional<std::size_t>(1));
-    w.lift(across);
-    CHECK((w.switches() == std::vector<std::string>{"set:7:a2"}));
-    CHECK(w.tabOf("rowan") == order);
-}
-
-// Press, then a drag mostly sideways past the threshold: the menu closes and the tab moves, as a tab's drag always did.
-// Plant: keep the menu (and the press) when the movement is sideways.
-void pressThenSidewaysDragMovesTheTab() {
-    Window w;
-    const auto before = w.model.tab(w.tabOf("rowan")).id;
-    CHECK(w.tabOf("rowan") + 1 == w.tabOf("stella"));
-    const PrVec2 start = w.centre(w.tabNode("rowan"));
-    const PrRect stella = w.bounds(w.tabNode("stella"));
-    w.doublePress(start);
-    CHECK(w.menuShows());
-    w.slide(PrVec2{start.x + 20, start.y + 2});
-    CHECK(!w.menuShows());
-    w.slide(PrVec2{stella.right - 2, start.y});
-    w.lift(PrVec2{stella.right - 2, start.y});
-    CHECK(w.tabOf("stella") + 1 == w.tabOf("rowan"));
-    CHECK(w.model.tab(w.model.active()).id == before);
-    CHECK(w.switches().empty());
-}
-
-// A press on another AI's tab never opens the menu: it selects that tab, as ever. Plant: open on any AI tab.
-void pressOnAnotherTabNeverOpens() {
-    Window w;
-    const PrVec2 at = w.centre(w.tabNode("stella"));
-    w.press(at);
-    CHECK(!w.menuShows());
-    w.lift(at);
-    CHECK(!w.menuShows());
-    CHECK(w.model.tab(w.model.active()).name == "stella");
-}
-
-// The current account is marked, and only it. Plant: mark every row.
-void theCurrentAccountIsMarked() {
-    Window w;
-    w.doublePress(w.centre(w.tabNode("rowan")));
-    const auto& rows = w.view.accounts.rows;
-    CHECK(rows.size() == 3);
-    if (rows.size() != 3) return;
-    CHECK(rows[0].account == "a1" && rows[0].current);
-    CHECK(rows[1].account == "a2" && !rows[1].current);
-    CHECK(rows[2].signIn && !rows[2].current && rows[2].text == std::string(kSignInAnotherRow));
-    // The mark is drawn in the current row alone: its row holds its text and the mark.
-    const auto children = [&](PrLayoutNode n) {
-        int count = 0;
-        for (PrLayoutNode c = prLayoutNodeFirstChild(w.tree, n); c != kPrLayoutNodeNone; c = prLayoutNodeNextSibling(w.tree, c))
-            ++count;
-        return count;
-    };
-    CHECK(children(w.view.accounts.rowNodes[0]) == 2);
-    CHECK(children(w.view.accounts.rowNodes[1]) == 1);
-    CHECK(children(w.view.accounts.rowNodes[2]) == 1);
-    w.lift(w.centre(w.tabNode("rowan")));
-}
-
-// The menu's layout: its top just below the tab's highlight and its left edge on the highlight's; no part of it over the
-// highlight or the label; each row at least 44 points; each row's text no bigger than the tab label's and starting
-// where the label's text starts; a long email cut with "…" on one line. Plants: the menu over the tab (top at the
-// highlight's top), rows of 30 points, the rows' text a role bigger than the tab label's, no cut.
-void theMenuSitsUnderTheHighlight(PrVec2 size, const char* device) {
-    Window w(size);
-    const PrLayoutNode tab = w.tabNode("rowan");
-    const PrRect highlight = w.bounds(tab);
-    const Looks label = w.looks(tab);
-    w.doublePress(w.centre(tab));
-    const PrRect menu = w.bounds(w.view.accounts.node);
-    const bool ok = menu.top >= highlight.bottom && std::fabs(menu.left - highlight.left) <= 0.5f &&
-                    menu.top - highlight.bottom <= 8;
-    if (!ok) std::fprintf(stderr, "%s: highlight %g..%g x %g..%g, menu %g..%g x %g..%g\n", device, highlight.left,
-                          highlight.right, highlight.top, highlight.bottom, menu.left, menu.right, menu.top, menu.bottom);
-    CHECK(ok);
-    const MenuBox m{menu.left, menu.top, menu.right, menu.bottom};
-    CHECK(!m.overlaps(MenuBox{highlight.left, highlight.top, highlight.right, highlight.bottom}));
-    CHECK(!m.overlaps(MenuBox{label.frame.left, label.frame.top, label.frame.right, label.frame.bottom}));
-    CHECK(menu.right <= size.x);
-    for (std::size_t i = 0; i < w.view.accounts.rowNodes.size(); ++i) {
-        const PrRect row = w.bounds(w.view.accounts.rowNodes[i]);
-        CHECK(row.bottom - row.top >= 44 - 0.01f);
-        const Looks text = w.looks(w.view.accounts.rowTexts[i]);
-        CHECK(text.size > 0 && text.size <= label.size);
-        CHECK(text.weight <= label.weight);
-        CHECK(std::fabs(text.frame.left - label.frame.left) <= 1);
-        CHECK(text.frame.bottom - text.frame.top < 2 * (label.frame.bottom - label.frame.top));     // one line
-        CHECK(text.frame.right <= menu.right);
-    }
-    const Looks cut = w.looks(w.view.accounts.rowTexts[1]);
-    CHECK(cut.text != kLong && cut.text.size() > 3 && cut.text.ends_with("\xE2\x80\xA6"));
-    CHECK(kLong.starts_with(cut.text.substr(0, cut.text.size() - 3)));
-    w.lift(w.centre(tab));
-}
-
-// The tab's label looks the same at every moment: before the press, pressed, with the menu open, mid-slide, after the
-// lift that chooses, and after a tab move (its size and look; the move puts it elsewhere). Plant: the label bold, or
-// another colour, while the menu is open.
-void theLabelNeverChanges() {
+// A double-click on the selected AI's tab, held, opens no account menu: no menu, no dialog, no switch, in any frame,
+// and the label never changes. The account picker is reached by /select, /account and the account keys. Plant: the
+// old double-tap menu (open the account rows on clicks == 2).
+void aDoubleClickOnTheTabOpensNoAccountMenu() {
     Window w;
     const PrLayoutNode tab = w.tabNode("rowan");
     const Looks before = w.looks(tab);
-    CHECK(before.text == "Rowan" && before.size > 0);
     const PrVec2 at = w.centre(tab);
+    int shown = 0;
     w.doublePress(at);
-    CHECK(w.looks(tab) == before);
-    w.frame();
-    CHECK(w.looks(tab) == before);
-    const PrVec2 row = w.below(at, 0);
-    w.slide(PrVec2{at.x, (at.y + row.y) / 2});
-    CHECK(w.looks(tab) == before);
-    w.slide(row);
-    CHECK(w.looks(tab) == before);
-    w.lift(row);
-    CHECK(w.looks(tab) == before);
-    for (int i = 0; i < 10; ++i) w.frame();
-    CHECK(w.looks(tab) == before);
-    // A tab move: the label goes with its tab and looks the same.
-    const PrRect stella = w.bounds(w.tabNode("stella"));
-    w.doublePress(at);
-    w.slide(PrVec2{at.x + 20, at.y});
-    w.slide(PrVec2{stella.right - 2, at.y});
-    w.lift(PrVec2{stella.right - 2, at.y});
-    for (int i = 0; i < 4; ++i) w.frame();
-    const Looks moved = w.looks(w.tabNode("rowan"));
-    CHECK(moved.text == before.text && moved.font == before.font && moved.size == before.size &&
-          moved.weight == before.weight && moved.color == before.color);
-    CHECK(std::fabs((moved.frame.right - moved.frame.left) - (before.frame.right - before.frame.left)) <= 0.5f);
-}
-
-// Still frames: with the finger down and the menu open, 300 frames with no input change nothing: not the focus, not the
-// keyboard, not the menu; and once the strip has settled none asks for another (the strip's own motion after a press runs
-// about 8 frames, the same as a press on any tab: the first 30 frames are not counted). The same after it closes. Plant:
-// focus a row each frame (prUiSetFocus in accountDropMenu).
-void stillFramesWhileTheMenuIsOpen() {
-    Window w;
-    w.frame();
-    const PrLayoutNode focusBefore = prUiFocus(w.ui);
-    const bool editingBefore = w.editing;
-    const PrVec2 at = w.centre(w.tabNode("rowan"));
-    w.doublePress(at);
-    CHECK(w.menuShows());
-    CHECK(prUiFocus(w.ui) == focusBefore && w.editing == editingBefore);
-    const PrLayoutNode menu = w.view.accounts.node;
-    int refocused = 0, toggled = 0, asked = 0, moved = 0;
-    for (int i = 0; i < 300; ++i) {
+    shown += w.menuShows();
+    w.slide(PrVec2{at.x, at.y + 60});
+    shown += w.menuShows();
+    w.lift(PrVec2{at.x, at.y + 60});
+    for (int i = 0; i < 10; ++i) {
         w.frame();
-        refocused += prUiFocus(w.ui) != focusBefore;
-        toggled += w.editing != editingBefore;
-        asked += i >= 30 && w.wantsFrame;
-        moved += w.view.accounts.node != menu || !w.menuShows();
+        shown += w.menuShows();
     }
-    if (refocused || toggled || asked || moved)
-        std::fprintf(stderr, "menu open, 300 still frames: focus %d, keyboard %d, asked %d, menu %d\n", refocused, toggled,
-                     asked, moved);
-    CHECK(refocused == 0 && toggled == 0 && asked == 0 && moved == 0);
-    w.lift(at);
-    CHECK(!w.menuShows());
-    refocused = toggled = asked = 0;
-    for (int i = 0; i < 300; ++i) {
-        w.frame();
-        refocused += prUiFocus(w.ui) != focusBefore;
-        toggled += w.editing != editingBefore;
-        asked += i >= 2 && w.wantsFrame;
-    }
-    CHECK(refocused == 0 && toggled == 0 && asked == 0);
+    CHECK(shown == 0);
+    CHECK(w.switches().empty());
+    CHECK(w.view.accounts.dialog == AccountMenuView::Dialog::None);
+    CHECK(w.looks(tab) == before);
 }
 
 // /account opens the dialog of rowan's signed-in accounts, the current one checked, then "Log in to a new account…";
@@ -531,14 +316,11 @@ void accountCommandOpensTheSelector() {
     CHECK(w.switches().empty());
 }
 
-// The menu's last row opens the /select card: it lists all linked accounts, signed in or not, the current one marked.
-// Plant: filter saved logins out.
+// The /select card lists all linked accounts, signed in or not, the current one marked. Plant: filter saved logins out.
 void signInRowRunsLogin() {
     Window w;
-    w.doublePress(w.centre(w.tabNode("rowan")));
-    const PrVec2 last = w.below(w.centre(w.tabNode("rowan")), 2);
-    w.slide(last);
-    w.lift(last);
+    CHECK(openAccountDialog(w.view, AccountMenuView::Dialog::Select));
+    w.frame();
     CHECK(w.view.accounts.dialog == AccountMenuView::Dialog::Select);
     const auto& rows = w.view.accounts.dialogRows;
     CHECK(rows.size() == 3 && rows[0].account == "a1" && rows[0].current && rows[1].account == "a2" &&
@@ -1136,17 +918,7 @@ void helpOpensOverTheSignInCard() {
 int main() {
     helpOpensOverTheSignInCard();
     rowsFromTheRoster();
-    pressOnTheActiveTabOpensTheMenu();
-    pressSlideAndLiftSwitches();
-    pressAndLiftClosesAndChangesNothing();
-    downThenAcrossStaysTheMenu();
-    pressThenSidewaysDragMovesTheTab();
-    pressOnAnotherTabNeverOpens();
-    theCurrentAccountIsMarked();
-    theMenuSitsUnderTheHighlight(PrVec2{1376, 1032}, "iPad 13-inch");
-    theMenuSitsUnderTheHighlight(PrVec2{402, 874}, "iPhone 17 Pro");
-    theLabelNeverChanges();
-    stillFramesWhileTheMenuIsOpen();
+    aDoubleClickOnTheTabOpensNoAccountMenu();
     accountCommandOpensTheSelector();
     signInRowRunsLogin();
     loginCardUsesTheOriginalLayout();

@@ -5,15 +5,15 @@
 // With --compare, the shot is then compared with a golden image (matches below), and the exit says whether it matched.
 //
 //   nexus_ios_shot STATE OUT.png WIDTH HEIGHT RATIO [--lost] [--tab N] [--status TEXT] [--text-steps N]
-//                  [--ask-server TEXT] [--accounts menu|dialog] [--compare GOLDEN.png]
+//                  [--ask-server TEXT] [--accounts dialog] [--compare GOLDEN.png]
 //
 // STATE `-` is none: the window before the server has sent anything, with no tab. --status sets the link's line (what
 // FrameHost::pollLink writes, sync::linkStatus). The text scale is the one an iOS window starts at
 // (style.h kDefaultTextSteps), or --text-steps. --ask-server shows the server dialog (server_choice.h) as at first
 // launch, with TEXT typed in its field and, when TEXT is not an address, the reason under it. --accounts gives every AI
-// of the state three accounts (two signed in, the first current, and one that needs signing in) and shows the account
-// menu (docs/accounts.md, "Switching accounts"): menu, a finger pressed on the active AI's tab and slid straight down
-// onto the second account (routeAccountMenu, as the window feeds it the pointer); dialog, the /account dialog.
+// of the state three accounts (two signed in, the first current, and one that needs signing in) and shows the /account
+// dialog (docs/accounts.md, "Switching accounts"). The menu that dropped from the AI's tab on a double tap is gone (Glenn,
+// 2026-12-04: "remove the account selection double click on tab for AIs").
 
 #include <algorithm>
 #include <cstdio>
@@ -68,16 +68,6 @@ nexus::sync::Sessions withAccounts(const nexus::sync::Sessions& held) {
     }
     out.setAIs(std::move(ais));
     return out;
-}
-
-PrAppEvent pointer(PrAppEventKind kind, PrVec2 at, int clicks = 1) {
-    PrAppEvent e{};
-    e.kind = kind;
-    e.pointer.position = at;
-    e.pointer.clicks = clicks;
-    e.pointer.primary = true;
-    e.pointer.type = PrAppPointerType_Touch;
-    return e;
 }
 
 // The RGBA8 pixels of the PNG at `path`, as the shot writes them (4 channels of 8 bits). False, with why, if not.
@@ -159,7 +149,7 @@ struct FirstLaunch : nexus::ServerChoice {
 int main(int argc, char** argv) {
     if (argc < 6) {
         std::fprintf(stderr, "usage: nexus_ios_shot STATE|- OUT.png WIDTH HEIGHT RATIO [--lost] [--tab N] [--status TEXT] "
-            "[--text-steps N] [--ask-server TEXT] [--accounts menu|dialog] [--compare GOLDEN.png]\n");
+            "[--text-steps N] [--ask-server TEXT] [--accounts dialog] [--compare GOLDEN.png]\n");
         return 2;
     }
     const std::string state = argv[1];
@@ -186,8 +176,7 @@ int main(int argc, char** argv) {
             textSteps = std::atoi(argv[++i]);
         } else if (std::strcmp(argv[i], "--ask-server") == 0 && i + 1 < argc) {
             askServer = argv[++i];
-        } else if (std::strcmp(argv[i], "--accounts") == 0 && i + 1 < argc &&
-                   (std::strcmp(argv[i + 1], "menu") == 0 || std::strcmp(argv[i + 1], "dialog") == 0)) {
+        } else if (std::strcmp(argv[i], "--accounts") == 0 && i + 1 < argc && std::strcmp(argv[i + 1], "dialog") == 0) {
             accounts = argv[++i];
         } else if (std::strcmp(argv[i], "--compare") == 0 && i + 1 < argc) {
             golden = argv[++i];
@@ -252,28 +241,8 @@ int main(int argc, char** argv) {
         // Enough frames for every query to read a layout, as the desktop's screenshot draws.
         for (int i = 0; i < 4; ++i)
             off.frame();
-        if (accounts != nullptr && std::strcmp(accounts, "dialog") == 0) {
-            if (!nexus::openAccountDialog(view, nexus::AccountMenuView::Dialog::Account))
-                std::fprintf(stderr, "nexus_ios_shot: the /account dialog did not open\n");
-        } else if (accounts != nullptr) {
-            PrLayoutTree* tree = prUiTree(off.ui());
-            if (view.menuAnchor == kPrLayoutNodeNone || !prLayoutNodeIsValid(tree, view.menuAnchor)) {
-                std::fprintf(stderr, "nexus_ios_shot: the active tab is not an AI's\n");
-                return 1;
-            }
-            const PrRect tab = prLayoutRectToPx(prLayoutNodeBounds(tree, view.menuAnchor, PrLayoutCoordinates_Viewport));
-            const PrVec2 press{(tab.left + tab.right) / 2, (tab.top + tab.bottom) / 2};
-            // The menu opens on a double tap and hold on the tab (routeAccountMenu: clicks == 2; docs/accounts.md).
-            nexus::routeAccountMenu(view, off.ui(), pointer(PrAppEventKind_PointerDown, press, 2));
-            off.frame();
-            const auto& rows = view.accounts.layout.rows;
-            if (rows.size() < 2) {
-                std::fprintf(stderr, "nexus_ios_shot: the account menu did not open\n");
-                return 1;
-            }
-            nexus::routeAccountMenu(view, off.ui(),
-                                    pointer(PrAppEventKind_PointerMove, PrVec2{press.x, (rows[1].top + rows[1].bottom) / 2}));
-        }
+        if (accounts != nullptr && !nexus::openAccountDialog(view, nexus::AccountMenuView::Dialog::Account))
+            std::fprintf(stderr, "nexus_ios_shot: the /account dialog did not open\n");
         for (int i = 0; accounts != nullptr && i < 4; ++i)
             off.frame();
         code = off.write(out, false) ? 0 : 1;

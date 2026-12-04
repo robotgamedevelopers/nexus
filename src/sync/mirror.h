@@ -64,7 +64,8 @@ public:
     bool compacting(std::size_t id) const;
 
     // The person chose session `id` for the AI tab at index `i` (sync/tab_sessions.h): from now on the tab shows it,
-    // from its start, as a new tab does; the draft and the held message stay. The next apply brings its entries. Any new
+    // from its start, as a new tab does. Each session keeps its own draft: the tab's draft is kept for the session it
+    // left, and the draft it had for `id` comes back (empty for none). The next apply brings its entries. Any new
     // session the tab awaited is no longer awaited: the person's choice wins. False, and the transcript as it was,
     // unless `id` is a session of the tab's AI in `state` other than the one it shows (one that is not the AI's
     // changes nothing at all).
@@ -108,12 +109,16 @@ private:
     static bool reconcileBus(Model& model, std::size_t tab, Shown& seen, const SessionView& view);
     // The tab at index i shows `view` from its start: the transcript only goes, what the person holds to send stays.
     void restart(Model& model, std::size_t i, const SessionView& view);
+    // The tab at index i goes to session `to` by the person's choice (show, Command-N): its draft is kept for the
+    // session it leaves, and `to`'s comes back.
+    void swapDraft(Model& model, std::size_t i, SessionId to);
     std::map<std::size_t, SessionId> session_;   // tab id -> the session it shows: the window's own, never sent
     struct Awaited {
         SessionId above = 0;        // the tab awaits the AI's first session above this id (Command-N)
         std::uint64_t action = 0;   // the create's action number; 0 when not known
     };
     std::map<std::size_t, Awaited> awaiting_;  // tab id -> the new session it awaits
+    std::map<SessionId, std::string> drafts_;  // the drafts of sessions no tab shows now, kept for their return
     std::map<std::size_t, Shown> seen_;
 };
 

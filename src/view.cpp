@@ -169,6 +169,10 @@ std::string compactToolLabel(std::string_view format, std::string_view detail) {
 constexpr PrKitTextRole kSelectedTabRole = PrKitTextRole_MonoStrong;
 constexpr PrKitTextRole kTabRole = PrKitTextRole_MonoNum;
 constexpr PrKitTextRole kAccountRole = PrKitTextRole_Caption;
+// The session an AI's tab shows, after its name when the AI has two live sessions or more: at most this many of the tab
+// label's em, cut with "…", after the separator.
+constexpr float kSessionTitleEm = 12;
+constexpr const char* kSessionTitleSeparator = " \xC2\xB7 ";
 // The text of a menu item in the kit's dialogs (the /account and /select rows), and the room kept either side of a dialog
 // whose rows are cut to fit (accountDialog).
 constexpr PrKitTextRole kDialogRowRole = PrKitTextRole_Body;
@@ -2036,8 +2040,16 @@ struct Builder {
             // A tablet's first tab starts on the content's edge (tabletEdge), as the transcript and the composer do.
             tabPlace.margin.left = i == 0 && tabletEdge(view) > 0 ? tabletEdge(view) :
                 (i == 0 ? look.tabs.leading : look.tabs.gap) * k();
-            const auto titleText = i < view.windowApp.surface.tabTitles.size() ?
+            auto titleText = i < view.windowApp.surface.tabTitles.size() ?
                 view.windowApp.surface.tabTitles[i] : label(model.tab(i));
+            // An AI with two live sessions or more: the session the tab shows after the AI's name, cut with "…" to fit
+            // (Glenn, 2026-12-04: the tab shows the current session's name next to the AI name).
+            if (const auto session = view.sessionTitle ? view.sessionTitle(model.tab(i).id) : std::string();
+                    !session.empty()) {
+                const float room = kSessionTitleEm * kit->theme.types[kTabRole].size;
+                titleText += kSessionTitleSeparator;
+                titleText += ellipsize(session, room, [&](std::string_view t) { return menuTextWidth(t); });
+            }
             if (current.empty() && look.tabs.reserveWidth) {
                 const auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, tab));
                 const auto box = prLayoutBoxStyleRecord(tree, record.groups[PrLayoutGroup_Box]);
@@ -2059,7 +2071,7 @@ struct Builder {
             prLayoutTreeFrameSetStyle(tree, text, prLayoutStyleIntern(tree, &titleStyle));
             if (!current.empty()) accountDropdown(title, current);
             if (active && model.tab(i).kind == TabKind::AI) {
-                view.menuAnchor = tab;          // a press here opens the account menu (routeAccountMenu)
+                view.menuAnchor = tab;          // one click here opens the session menu (routeSessionMenu)
                 view.menuAnchorText = text;
             }
             view.tabNodes[i] = tab;
@@ -7197,44 +7209,95 @@ struct Builder {
         prLayoutTreeFrameSetStyle(tree, node, prLayoutStyleIntern(tree, &record));
     }
 
-    // The account menu under the active AI's tab (account_menu.h), while the finger that opened it is down: one row per
-    // signed-in account, the current one marked, then look.words.sign_in_another. Its top is just below the tab's
-    // highlight and its left edge on the highlight's; each row's text starts where the tab label's text starts, in the
-    // tab label's size and the unselected weight, cut with "…" and never wrapped. Nothing about the tab changes.
-    void accountDropMenu(PrLayoutNode window) {
-        auto& menu = view.accounts;
+    // The menu of the selected AI's live sessions under its tab (account_menu.h), while it shows: newest first, each row
+    // a light for what that session's AI is doing (grey stopped, the state cursor's blue at work and red down) and its
+    // label, the session the tab shows marked. Its top is just below the tab's highlight and its left edge on the
+    // highlight's; each row's text starts where the tab label's text starts, in the tab label's size and the unselected
+    // weight, cut with "…" and never wrapped. The row under the pointer, or the arrows' row, is lit.
+    void sessionDropMenu(PrLayoutNode window) {
+        auto& menu = view.sessionMenu;
         menu.node = kPrLayoutNodeNone;
         menu.rowNodes.clear();
         menu.rowTexts.clear();
-        if (!menu.gesture.open() || !model.tab_count() || model.tab(model.active()).id != menu.tab || menu.rows.empty())
-            return;
+        if (menu.gesture.open() && (!model.tab_count() || model.tab(model.active()).id != menu.tab || menu.rows.empty() ||
+                asking != nullptr || view.help.open)) {
+            menu.gesture.dismiss();     // the tab it drops from went, or a card came over it: it goes, nothing picked
+            menu.tab = ~std::size_t(0);
+            menu.rows.clear();
+        }
+        if (!menu.gesture.open()) return;
         const auto& s = view.windowApp.surface.accountMenu;
-        float widest = 0;
+        const float em = kit->theme.types[kTabRole].size;
+        const float light = std::round(0.5f * em);
+        const float lightColumn = light + std::round(0.5f * em);
         const float markWidth = menuTextWidth(s.mark) + menuTextWidth(" ");
-        for (const auto& row : menu.rows) widest = std::max(widest, menuTextWidth(row.signIn ? look.words.sign_in_another : row.text) + (row.current ? markWidth : 0));
+        float widest = 0;
+        for (const auto& row : menu.rows)
+            widest = std::max(widest, lightColumn + menuTextWidth(row.label) + (row.shown ? markWidth : 0));
         const float inset = menu.textInset >= 0 ? menu.textInset : s.paddingX;
         AccountMenuStyle placed = s;
         placed.paddingX = std::max(inset, 0.0f);
-        menu.layout = layoutAccountMenu(menu.anchor, menu.rows.size(), widest, kit->theme.types[kTabRole].size,
-                                        view.extent.x, placed);
+        menu.layout = layoutSessionMenu(menu.anchor, menu.rows.size(), widest, em, view.extent.x, placed);
         const auto layer = element(window, Part::SelectorLayer);
         placeFixed(layer, menu.layout.menu, s.fill, 1, s.radius);
         menu.node = layer;
         const auto hovered = menu.gesture.hovered();
         for (std::size_t i = 0; i < menu.rows.size(); ++i) {
             const auto& row = menu.rows[i];
-            const auto node = prUiElement(ui, layer, prHashString(sv(row.signIn ? std::string("+sign-in") : row.account), 0),
+            const auto node = prUiElement(ui, layer, prHashString(sv("session-menu-row"), row.id),
                                           style(ui, look, Part::SelectorLayer), 0);
             const bool lit = hovered && *hovered == i;
             placeRow(node, menu.layout.rows[i].height(), placed.paddingX, s.paddingX,
                      lit ? std::optional<unsigned>(s.hoverFill) : std::nullopt, s.hoverOpacity);
-            const float room = menu.layout.textMax - (row.current ? markWidth : 0);
-            const auto shown = ellipsize(row.signIn ? look.words.sign_in_another : row.text, room, [&](std::string_view t) { return menuTextWidth(t); });
+            {
+                // The light, then the label from the left; the mark at the right end.
+                auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, node));
+                auto& flexGroup = record.groups[PrLayoutGroup_Flex];
+                auto flex = prLayoutFlexStyleRecord(tree, flexGroup);
+                flex.justifyContent = PrLayoutAlignment_FlexStart;
+                flexGroup = prLayoutFlexStyleIntern(tree, &flex);
+                prLayoutTreeFrameSetStyle(tree, node, prLayoutStyleIntern(tree, &record));
+            }
+            const auto dot = prUiElement(ui, node, prHashString(sv("session-menu-light"), row.id),
+                                         style(ui, look, Part::SelectorLayer), 0);
+            {
+                auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, dot));
+                auto& boxGroup = record.groups[PrLayoutGroup_Box];
+                auto box = prLayoutBoxStyleRecord(tree, boxGroup);
+                box.position = PrLayoutPosition_Static;
+                for (auto& edge : box.inset) edge = prLayoutLengthAuto();
+                box.width = box.minWidth = box.height = box.minHeight = px(light);
+                box.margin[PrRectSide_Right] = px(lightColumn - light);
+                boxGroup = prLayoutBoxStyleIntern(tree, &box);
+                auto& decorationGroup = record.groups[PrLayoutGroup_Decoration];
+                auto decoration = prLayoutDecorationStyleRecord(tree, decorationGroup);
+                // Grey while stopped (the strip's grey ink); the state cursor's blue at work, its red when down.
+                decoration.background = prColor16FromColor(row.state == CursorState::Idle || row.state == CursorState::None
+                    ? rgb(look.tabs.ink) : cursorFill(look, row.state, kBreathLevels - 1));
+                radius(decoration, light / 2);
+                decorationGroup = prLayoutDecorationStyleIntern(tree, &decoration);
+                auto& flexGroup = record.groups[PrLayoutGroup_Flex];
+                auto flex = prLayoutFlexStyleRecord(tree, flexGroup);
+                flex.grow = flex.shrink = 0;
+                flex.basis = prLayoutLengthAuto();
+                flexGroup = prLayoutFlexStyleIntern(tree, &flex);
+                prLayoutTreeFrameSetStyle(tree, dot, prLayoutStyleIntern(tree, &record));
+            }
+            const float room = menu.layout.textMax - lightColumn - (row.shown ? markWidth : 0);
+            const auto shown = ellipsize(row.label, room, [&](std::string_view t) { return menuTextWidth(t); });
             auto appearance = textStyle(kTabRole, PrKitTone_Primary);
             appearance.wrap = PrKitWrap_Clip;
             const auto text = label(node, shown, appearance);
             ink(text, s.ink);
-            if (row.current) {
+            {
+                auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, text));
+                auto& flexGroup = record.groups[PrLayoutGroup_Flex];
+                auto flex = prLayoutFlexStyleRecord(tree, flexGroup);
+                flex.grow = 1;
+                flexGroup = prLayoutFlexStyleIntern(tree, &flex);
+                prLayoutTreeFrameSetStyle(tree, text, prLayoutStyleIntern(tree, &record));
+            }
+            if (row.shown) {
                 const auto mark = label(node, s.mark, appearance);
                 ink(mark, s.markInk);
             }
@@ -7425,7 +7488,7 @@ struct Builder {
             view.cutComing = false;
         }
         page(window, composing);
-        accountDropMenu(window);
+        sessionDropMenu(window);
         accountDialog(window);
         const bool dialog = view.accountMenu != kPrLayoutNodeNone || asking != nullptr;
         if (dialog && !view.dialogVisible) view.chirp(view.windowApp.surface.dialogChirp);
@@ -9109,7 +9172,8 @@ bool openAccountDialog(View& view, AccountMenuView::Dialog dialog) {
     }
     const Tab& tab = view.model->tab(view.model->active());
     const std::string name(tab.displayName());
-    menu.gesture.cancel();
+    view.sessionMenu.gesture.dismiss();
+    view.sessionMenu.rows.clear();
     menu.dialogRows.clear();
     if (dialog == Dialog::Account || dialog == Dialog::Select) {
         const auto rows = view.accountMenuRows ? view.accountMenuRows() : std::nullopt;
@@ -9138,26 +9202,74 @@ bool openAccountDialog(View& view, AccountMenuView::Dialog dialog) {
     return true;
 }
 
-bool routeAccountMenu(View& view, PrUi* ui, const PrAppEvent& event) {
-    auto& menu = view.accounts;
+bool routeSessionMenu(View& view, PrUi* ui, const PrAppEvent& event) {
+    auto& menu = view.sessionMenu;
     auto& gesture = menu.gesture;
     gesture.setThreshold(view.windowApp.surface.accountMenu.tabMoveThreshold);
     const PrVec2 p = event.pointer.position;
-    AccountMenuGesture::Step step;
+    SessionMenuGesture::Step step;
+    const auto pick = [&](const std::vector<SessionMenuRow>& rows, std::optional<std::size_t> chosen) {
+        if (!chosen || *chosen >= rows.size() || !view.model || !view.model->tab_count() ||
+                view.model->tab(view.model->active()).id != menu.tab)
+            return;
+        const auto& row = rows[*chosen];
+        if (row.shown || !view.showSession) return;
+        if (view.playChirp) view.playChirp(view.windowApp.surface.confirmChirp);
+        view.showSession(row.id);
+    };
     switch (event.kind) {
+        case PrAppEventKind_KeyDown:
+        case PrAppEventKind_KeyUp: {
+            if (gesture.phase() != SessionMenuGesture::Phase::Open) return false;
+            const auto key = event.keyboard.key;
+            const bool plain = (event.modifiers & ~PrAppModifierFlag_CapsLock) == 0;
+            std::optional<SessionMenuGesture::Key> k;
+            if (plain && key == PrAppKey_Up) k = SessionMenuGesture::Key::Up;
+            else if (plain && key == PrAppKey_Down) k = SessionMenuGesture::Key::Down;
+            else if (plain && key == PrAppKey_Enter) k = SessionMenuGesture::Key::Enter;
+            else if (plain && key == PrAppKey_Escape) k = SessionMenuGesture::Key::Escape;
+            if (!k) {
+                // Any other key closes the menu, nothing picked, and goes on as it would have (Command-N, Command-Up).
+                const bool modifier = key == PrAppKey_Shift || key == PrAppKey_Control || key == PrAppKey_Alt ||
+                    key == PrAppKey_Meta || key == PrAppKey_CapsLock || key == PrAppKey_Fn;
+                if (event.kind == PrAppEventKind_KeyDown && !modifier) {
+                    gesture.dismiss();
+                    menu.tab = ~std::size_t(0);
+                    menu.rows.clear();
+                    if (ui) prUiRequestFrame(ui);
+                }
+                return false;
+            }
+            // The menu's keys are its own, the lift too; they act on the press only, as every binding.
+            if (event.kind == PrAppEventKind_KeyUp || event.keyboard.repeat) return true;
+            const auto rows = menu.rows;
+            step = gesture.key(*k, rows.size());
+            pick(rows, step.chosen);
+            if (*k == SessionMenuGesture::Key::Up || *k == SessionMenuGesture::Key::Down) {
+                if (view.playChirp) view.playChirp(view.windowApp.surface.stepChirp);
+            } else if (*k == SessionMenuGesture::Key::Escape) {
+                view.chirp(view.windowApp.surface.cancelChirp);    // the sound of backing out of a modal
+            }
+            break;
+        }
         case PrAppEventKind_PointerDown: {
+            // Only one click on the selected AI's tab opens the menu (Glenn, 2026-12-04: "it should be the click when the
+            // tab is already selected"): a press on a tab not selected only selects it, and the second press of a
+            // double-click is not one click, so a double-click on a tab selects it and opens nothing.
             bool onAnchor = false;
-            std::optional<std::vector<AccountMenuRow>> rows;
-            const bool free = menu.dialog == AccountMenuView::Dialog::None &&
+            std::vector<SessionMenuRow> rows;
+            const bool free = view.accounts.dialog == AccountMenuView::Dialog::None &&
                 (view.secrets == nullptr || view.secrets->showing() == nullptr) && !view.accountPicker &&
-                view.choiceKind.empty();
-            if (ui && free && event.pointer.button == 0 && event.pointer.clicks == 2 && view.model && view.model->tab_count() &&
-                    view.model->tab(view.model->active()).kind == TabKind::AI && view.accountMenuRows) {
+                view.choiceKind.empty() && !view.help.open;
+            if (ui && free && !gesture.open() && event.pointer.button == 0 && event.pointer.clicks == 1 && view.model &&
+                    view.model->tab_count() && view.model->tab(view.model->active()).kind == TabKind::AI &&
+                    view.sessionList) {
                 auto* tree = prUiTree(ui);
                 if (view.menuAnchor != kPrLayoutNodeNone && prLayoutNodeIsValid(tree, view.menuAnchor)) {
                     const auto r = prLayoutRectToPx(prLayoutNodeBounds(tree, view.menuAnchor, PrLayoutCoordinates_Viewport));
                     const MenuBox box{r.left, r.top, r.right, r.bottom};
-                    if (box.contains(p.x, p.y) && (rows = view.accountMenuRows()) && !rows->empty()) {
+                    // A menu to pick from: two live sessions or more (one has nothing else to show).
+                    if (box.contains(p.x, p.y) && (rows = view.sessionList()).size() >= 2) {
                         onAnchor = true;
                         menu.anchor = box;
                         menu.textInset = -1;
@@ -9169,10 +9281,11 @@ bool routeAccountMenu(View& view, PrUi* ui, const PrAppEvent& event) {
                     }
                 }
             }
-            step = gesture.down(p.x, p.y, onAnchor);
+            if (!gesture.open() && event.pointer.button != 0) return false;
+            step = gesture.down(p.x, p.y, onAnchor, menu.layout);
             if (step.opened) {
                 menu.tab = view.model->tab(view.model->active()).id;
-                menu.rows = std::move(*rows);
+                menu.rows = std::move(rows);
                 menu.layout = {};
                 if (view.playChirp) view.playChirp(view.windowApp.surface.openChirp);
             }
@@ -9187,28 +9300,24 @@ bool routeAccountMenu(View& view, PrUi* ui, const PrAppEvent& event) {
                 PrAppEvent press = event;
                 press.kind = PrAppEventKind_PointerDown;
                 press.pointer.position = PrVec2{gesture.originX(), gesture.originY()};
+                press.pointer.clicks = 1;
                 prUiPushEvent(ui, kPrUiViewportMain, &press);
                 prUiPushEvent(ui, kPrUiViewportMain, &event);
                 prUiRequestFrame(ui);
+                menu.tab = ~std::size_t(0);
+                menu.rows.clear();
                 return true;
             }
-            if (gesture.hovered() != before && gesture.hovered() && view.playChirp)
-                view.playChirp(view.windowApp.surface.stepChirp);
+            if (gesture.hovered() != before) {
+                if (gesture.hovered() && view.playChirp) view.playChirp(view.windowApp.surface.stepChirp);
+                if (ui) prUiRequestFrame(ui);
+            }
             break;
         }
         case PrAppEventKind_PointerUp: {
             const auto rows = menu.rows;
             step = gesture.up(p.x, p.y, menu.layout);
-            if (step.chosen && *step.chosen < rows.size() && view.model && view.model->tab_count() &&
-                    view.model->tab(view.model->active()).id == menu.tab) {
-                const auto& row = rows[*step.chosen];
-                if (row.signIn) {
-                    openAccountDialog(view, AccountMenuView::Dialog::Select);
-                } else if (!row.current && view.switchAccount) {
-                    if (view.playChirp) view.playChirp(view.windowApp.surface.confirmChirp);
-                    view.switchAccount(row.account);
-                }
-            }
+            pick(rows, step.chosen);
             break;
         }
         case PrAppEventKind_PointerCancel:

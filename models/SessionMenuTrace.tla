@@ -1,26 +1,27 @@
---------------------------- MODULE AccountMenuTrace ---------------------------
+--------------------------- MODULE SessionMenuTrace ---------------------------
 (***************************************************************************)
 (* Trace validation: TLC checks that one trace of the real                 *)
-(* nexus::AccountMenuGesture (src/account_menu.h) is a behaviour of        *)
-(* AccountMenu.tla.                                                        *)
+(* nexus::SessionMenuGesture (src/account_menu.h) is a behaviour of        *)
+(* SessionMenu.tla.                                                        *)
 (*                                                                         *)
-(* tests/window/account_menu_walk.cpp drives the gesture over a fixed      *)
-(* layout (the active tab, another tab, two rows under the first, and the  *)
-(* rest of the window) with a seeded random walk of presses, moves, lifts  *)
-(* and cancels, and writes AccountMenuTraceData.tla beside this module:    *)
-(* Trace, one record per step, the event (where it is, and for a move      *)
-(* how far it went from the press: still, down or sideways) and the       *)
-(* gesture after it (its phase, the row lit, the row chosen, decided).     *)
+(* tests/model/session_menu_walk.cpp drives the gesture over a fixed       *)
+(* layout (the selected tab, another tab, three rows under the first, and  *)
+(* the rest of the window) with a seeded random walk of presses, moves,    *)
+(* lifts, keys and cancels, and writes SessionMenuTraceData.tla beside     *)
+(* this module: Trace, one record per step, the event (where it is, and    *)
+(* for a move how far it went from the press: still, down or sideways)    *)
+(* and the gesture after it (its phase, the row lit, the row picked,       *)
+(* decided).                                                               *)
 (*                                                                         *)
 (* Each step pins the spec's next state to the record and takes the        *)
 (* action the record names. A step the spec cannot take to that state has  *)
 (* no successor, which TLC reports as a deadlock.                          *)
 (***************************************************************************)
-EXTENDS Naturals, Sequences, AccountMenuTraceData
+EXTENDS Naturals, Sequences, SessionMenuTraceData
 
 VARIABLES phase, hovered, chosen, moving, decided, last, l
 
-M == INSTANCE AccountMenu WITH Rows <- {"r1", "r2"}, None <- "none"
+M == INSTANCE SessionMenu WITH Order <- <<"r1", "r2", "r3">>, None <- "none"
 
 ASSUME Len(Trace) >= 1 /\ Trace[1].op = "init"
 
@@ -32,6 +33,7 @@ Step(s) ==
     CASE s.op = "press"  -> M!PressAt(s.at)
       [] s.op = "move"   -> M!MoveTo(s.at, s.way)
       [] s.op = "lift"   -> M!LiftAt(s.at)
+      [] s.op = "key"    -> M!KeyPress(s.key)
       [] s.op = "cancel" -> M!Cancel
       [] OTHER           -> FALSE
 
@@ -50,10 +52,14 @@ TraceSpec == TraceInit /\ [][TraceNext \/ Done]_traceVars
 
 TypeOK == M!TypeOK
 OpensOnlyOnTheActiveTab == M!OpensOnlyOnTheActiveTab
-ChoiceOnlyByLiftOnARow == M!ChoiceOnlyByLiftOnARow
-LiftCloses == M!LiftCloses
+PickOnlyFromTheMenu == M!PickOnlyFromTheMenu
+AClickLeavesItOpen == M!AClickLeavesItOpen
+LiftNeverHolds == M!LiftNeverHolds
+PressOffTheRowsCloses == M!PressOffTheRowsCloses
+EscapeCloses == M!EscapeCloses
+ArrowsStepOneRow == M!ArrowsStepOneRow
 TabMoveNeverChooses == M!TabMoveNeverChooses
 SidewaysIsTheTabsMove == M!SidewaysIsTheTabsMove
 DecidedStaysTheMenu == M!DecidedStaysTheMenu
-LitOnlyWhileOpen == M!LitOnlyWhileOpen
+LitOnlyWhileShown == M!LitOnlyWhileShown
 =============================================================================
