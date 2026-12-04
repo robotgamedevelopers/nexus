@@ -1,3 +1,7 @@
+# Since 2026-12-03 these shards are the nightly's (nightly.yml, model) and a run by hand's; a pull request runs ci.yml's
+# models jobs, packed by measured time (.github/model-bins.py, .github/model-times.txt), and the pr and nightly tiers
+# below say only which of the nightly's jobs a by-hand run with prime false picks.
+#
 # The model shards: every test labelled `model` (TLA+ specs, reversed witnesses and the code's trace checks), split so
 # each job fits 2 minutes (.github/workflows/models.yml runs one job per row, or per pack of rows, each in its
 # slices: the pack and slices lines at the end, .github/model-jobs.sh). The largest instances (label model_nightly)
