@@ -141,7 +141,7 @@ Each config in `witnesses/` enables one break; TLC must reject it with the prope
 | `HSwapRefusedEnds` | an image swapped to that cannot replay the store closes the lock descriptor it was handed; the build gone back to cannot take the record and ends with every driver and the turn they hold | `NeverCutsWork` | 141 |
 | `HStarterUnread` | the code before 2026-11-30: a handover to a build the launch agent's running supervisor cannot read goes on; it stops the old server and hands the start to that supervisor, which halts on the target, and nothing serves | `ServingOrRestarting` | 47 |
 | `HSwapAdoptsWork` | reachability, not a bug: in `HandoverSwapWorks`' world a handover from 1 to 2 swaps and the target adopts the open turn (`SwapNeverAdoptsWork` must be violated) | `SwapNeverAdoptsWork` | 416 |
-| `HAwaitSupersededFails` | the code before 2026-11-30: a command whose start the launch agent's supervisor finished, superseded by another handover before it looked, reports a failure (`HandoverAgentSwapWide`'s instance, nightly) | `StartServes` | 261,197 |
+| `HAwaitSupersededFails` | the code before 2026-11-30: a command whose start the launch agent's supervisor finished, superseded by another handover before it looked, reports a failure (two actors, three builds, the launch agent, nothing else; with `Bug` "none" it passes, 4,613 distinct states) | `StartServes` | 4,649 |
 | `HHoldLockStartSwap` | the 2026-11-28 deadlock on the swap's failure path: the swap to broken 2 crashes, and the start of 2 through the launch agent is awaited holding the lock | `StartServes` | 67 |
 
 ## The code bound to the model
