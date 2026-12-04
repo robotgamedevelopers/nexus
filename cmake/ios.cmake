@@ -190,7 +190,7 @@ function(nexus_ios_targets)
         nexus_sound_choices nexus_ui_audio_session nexus_ui_audio_cue
         prax::studio_app
         prax::app_select prax::gpu_select prax::draw_select prax::image_select prax::compress_select "-framework UIKit"
-        "-framework LocalAuthentication" "-framework AudioToolbox" "-framework AVFoundation")
+        "-framework LocalAuthentication" "-framework AudioToolbox" "-framework AVFoundation" "-framework UserNotifications")
     # The app icon (docs/icon/ios, Stella's, made from docs/icon/nexus-1024.png without alpha), at the bundle's top level
     # where cmake/ios_info.plist.in's CFBundleIcons names it.
     file(GLOB nexus_ios_icons "${PROJECT_SOURCE_DIR}/docs/icon/ios/AppIcon*@*.png")
