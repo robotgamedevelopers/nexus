@@ -210,9 +210,11 @@ bool sendAll(int fd, const std::string& text) {
 
 struct LineReader {
     std::string buf;
+    bool timedOut = false;  // the last readLine ended at its timeout, the peer connected and silent
 
     bool readLine(int fd, std::string* out, int timeoutMs) {
         out->clear();
+        timedOut = false;
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
         for (;;) {
             const std::size_t nl = buf.find('\n');
@@ -230,6 +232,7 @@ struct LineReader {
             const auto rem = std::chrono::duration_cast<std::chrono::milliseconds>(
                 deadline - std::chrono::steady_clock::now());
             if (rem.count() <= 0) {
+                timedOut = true;
                 return false;
             }
             pollfd pfd{fd, POLLIN, 0};
@@ -241,6 +244,7 @@ struct LineReader {
                 return false;
             }
             if (pr == 0) {
+                timedOut = true;
                 return false;
             }
             char chunk[512];
@@ -330,7 +334,11 @@ public:
         const bool hasThird = hasSecond && reader.readLine(fd, &third, kSocketTimeoutMs);
         ::close(fd);
         if (!ok) {
-            // A server closing its socket (stopping or ended) drops queued connections unanswered.
+            // A server closing its socket (stopping or ended) drops queued connections unanswered: closed, not held.
+            // Connected and silent past the timeout is a server whose loop is held (busy): it still holds its socket,
+            // and is neither exec'ing nor gone (the studio, 2026-12-04: a loop held some 30 s took the `swap`, and the
+            // handover had read its silence as the exec's gap).
+            out->held = reader.timedOut && first.empty();
             return Status::ok();
         }
         if (first != "SERVING") {
@@ -1095,6 +1103,7 @@ struct Handover::Run {
                 const std::uint64_t drainBegan = now();
                 bool asked = false;
                 pid_t swapPid = 0;          // the process swapping (asked, or seen saying `swapping`), 0 for none
+                pid_t lastPid = 0;          // the process last seen serving, 0 for none or a server before the swap
                 std::uint64_t gapBegan = 0; // when its socket went away
                 bool inGap = false;
                 for (;;) {
@@ -1103,6 +1112,28 @@ struct Handover::Run {
                     const Status ps = h.server_.probe(&seen);
                     if (!ps.is_ok()) {
                         outcome = ps;
+                        next = Step::Unlock;
+                        break;
+                    }
+                    // Held: connected, and its loop has not answered (busy: the studio, 2026-12-04, a loop held some
+                    // 30 s took the `swap` late, swapped at its swap point 12 s on and served the target, while this
+                    // read its silence as the exec's gap and failed the install). The server is there, holding its
+                    // socket: neither exec'ing nor gone, so nothing is started beside it and the exec's limit does not
+                    // run. It is waited for under the drain's own deadline; past it the handover fails, saying so.
+                    if (!seen.serving && seen.held) {
+                        inGap = false;
+                        if (now() - drainBegan < h.options_.drain_wait_ms) {
+                            pause(h.options_.poll_ms);
+                            continue;
+                        }
+                        const pid_t held = swapPid > 0 ? swapPid : lastPid;
+                        outcome = Status::failed(
+                            "the server" + (held > 0 ? " (process " + std::to_string(held) + ")" : std::string()) +
+                            (swapPid > 0 ? " asked to swap to " + rtgt : std::string(" asked to drain")) +
+                            " takes connections on its socket but has not answered `status` for the drain's " +
+                            std::to_string(h.options_.drain_wait_ms / 1000) +
+                            " s: its loop is held. Nothing was started beside it and nothing was stopped; " +
+                            rtgt + " is not serving. See its log, server.log");
                         next = Step::Unlock;
                         break;
                     }
@@ -1117,7 +1148,7 @@ struct Handover::Run {
                         }
                         outcome = Status::failed(
                             "the server (process " + std::to_string(swapPid) + ") swapping to " + rtgt +
-                            " has not answered on its socket for " + std::to_string(h.options_.start_wait_ms / 1000) +
+                            " has had no socket that answers for " + std::to_string(h.options_.start_wait_ms / 1000) +
                             " s; it still runs, so nothing was started beside it. See its log, server.log");
                         next = Step::Unlock;
                         break;
@@ -1127,6 +1158,7 @@ struct Handover::Run {
                         break;
                     }
                     inGap = false;
+                    lastPid = seen.pid;
                     // A swap it took and has not carried out (asked by this command or one before it that ended) is
                     // waited for (Handover.tla DrainStep, DrainWait: srv.to # 0). A server that took one says so on every
                     // `status` until it execs, so serving without saying it, the swap is over: carried out, given up
