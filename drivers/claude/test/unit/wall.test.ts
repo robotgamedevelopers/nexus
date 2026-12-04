@@ -764,7 +764,9 @@ void test('a walled AI writes nothing in ~/.nexus, even working in HOME', async 
     if (kSystemReads[process.platform] === undefined) {
         assert.deepEqual(denied.slice(-1), [realpathSync(home)]);
     } else if (process.platform === 'darwin') {
-        assert.deepEqual(denied, ['/']);
+        // The logins come first (wallSandbox: the secrets, then the limit's), and the limit denies / and nothing else.
+        const secrets = (free.sandbox.credentials?.files ?? []).map((f) => f.path);
+        assert.deepEqual(denied, [...secrets, '/']);
     } else {
         assert.ok(denied.includes('/'));
         assert.deepEqual(denied.slice(-1), [realpathSync(home)]);
