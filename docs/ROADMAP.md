@@ -277,8 +277,8 @@ From the paper "Freehand: The Bitter Lesson Comes to Agent Harnesses" (arXiv 261
 | feature | done |
 |---|:---:|
 | iPhone header: the tab strip shrinks and scrolls beside the clock, the selection revealed, so the clock never draws over a tab and the frame is never wider than the window (audit 2026-12-03: the clock over Linus and Margaret; a sideways scroll bar) | ❌ |
-| No header clock or date on iPad or iPhone, where the system shows both; the room goes to the tabs (owner's ruling for iPad, 2026-12-03; iPhone by the same rule). macOS, Linux and Windows keep theirs | ❌ |
-| iPad content uses the screen's width with iPadOS's 20 pt margin inside the safe area, and the header, transcript, composer and the screen's foot share one left and one right edge (today 81 pt a side: the desktop prompt width times regular_width_column 0.9) | ❌ |
+| No header clock or date on iPad or iPhone, where the system shows both; the room goes to the tabs (owner's ruling for iPad, 2026-12-03; iPhone by the same rule). macOS, Linux and Windows keep theirs | ✅ |
+| iPad content uses the screen's width with iPadOS's 20 pt margin inside the safe area, and the header, transcript, composer and the screen's foot share one left and one right edge (today 81 pt a side: the desktop prompt width times regular_width_column 0.9) | ✅ |
 | The Dashboard on iPad and iPhone is only the dashboard, as a page in Safari: no text input held, so no system keyboard bar and no keyboard room at the foot, the page filling the screen to the bottom safe area; and nothing cut by the band above the keyboard bar under AI tabs | ❌ |
 | Every modal that Escape closes can be closed by touch on iPhone and iPad (a tap outside the card), so /help is never a trap without a hardware keyboard | ❌ |
 | The window's sound cues on iOS: hold, send, nudge and cancel fire on the press, as the locked prompts-and-sending rules say; ui_audio linked into the app with an audio session that respects the silent switch | ✅ |
@@ -291,7 +291,7 @@ From the paper "Freehand: The Bitter Lesson Comes to Agent Harnesses" (arXiv 261
 | The "needs you" notification on iPhone and iPad, through the system's notification centre | ❌ |
 | The iOS link's failure line is one short plain line, and names the post-quantum exchange only when that step failed | ❌ |
 | A long email stays inside the account dialog's box on iPad and iPhone | ❌ |
-| complete | 6% |
+| complete | 20% |
 
 [Source data](roadmap.sexp)
 
