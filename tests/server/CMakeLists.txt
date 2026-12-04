@@ -985,6 +985,14 @@ if(NOT WIN32)
     add_executable(nexus_fake_build_server fake_build_server.cpp)
     target_link_libraries(nexus_fake_build_server PRIVATE nexus_supervision nexus_handover nexus_builds nexus_store)
     target_compile_options(nexus_fake_build_server PRIVATE ${warnings})
+    # Linked without what it never runs or reads (unreferenced code, symbols): every case places it as a build, which
+    # copies and hashes it several times (stage, place, current, each server's hold), and starts it once per server.
+    # At -O0 it was 31 MB on Linux, 25 MB on macOS (2026-12-04).
+    if(APPLE)
+        target_link_options(nexus_fake_build_server PRIVATE -Wl,-dead_strip -Wl,-x -Wl,-S)
+    else()
+        target_link_options(nexus_fake_build_server PRIVATE -Wl,--gc-sections -s)
+    endif()
 
     add_executable(nexus_fake_launchd fake_launchd.cpp)
     target_compile_options(nexus_fake_launchd PRIVATE ${warnings})
