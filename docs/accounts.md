@@ -427,7 +427,8 @@ sent goes after the switch, in order; a switch the server refuses says why in th
 
 Each configured account has a credential slot. The AI's roster determines which slots its sessions can use.
 
-- **The menu under the tab.** Double-tap the AI’s tab and hold the second press (on iPhone, use the AI’s name). The
+- **The menu under the tab, on a touch screen.** On a tablet or a phone, double-tap the AI’s tab and hold the second
+  press (on iPhone, use the AI’s name). The
   menu opens at once, just below the tab's highlight, its left edge on the highlight's. It lists the AI's
   signed-in accounts, the current one marked, then **Log in to a new account…**, then the touch forms of three keys
   (docs/policy.md "Touch forms of the keys"): **Hide mode**, checked while it is on (Command-H), **Model: …**, which
@@ -437,6 +438,11 @@ Each configured account has a credential slot. The AI's roster determines which 
   no menu stays open for a tap. Slide mostly sideways instead and the menu closes and the tab moves, as a drag of
   a tab always did. A press on another tab is unchanged: a tap switches to it, a drag moves it. The tab and its
   label look exactly the same throughout.
+- **No account menu on a desktop.** There a double-click on the AI's tab only selects it (Glenn, 2026-12-04: "remove
+  the account selection double click on tab for AIs"); one click on the tab when it is already selected opens the menu
+  of that AI's sessions instead (AGENTS.md "Sessions"). The accounts are reached by `/select`, `/account`, `/logout`
+  and the account keys a person binds. The touch menu stays until the session menu has a touch form and the touch keys
+  have another home (docs/roadmap.sexp).
 - **`/account`** opens the same list as a dialog. Its last row opens the `/select` card.
 - **`/select`** opens the centered card listing every account linked to this AI, signed in or not, the current one
   marked. Choose a signed-in one and the conversation switches to it; choose a signed-out one and its sign-in opens in
@@ -449,7 +455,8 @@ Each configured account has a credential slot. The AI's roster determines which 
   same thing exactly"): typed, it is never sent, and one line says "Use /select <email>.", as `/switch` does.
 - **`/logout`** asks first, naming the email, then deletes that account's saved login. The conversation keeps its binding and offers sign-in for the same account. Use `/select` to change slots.
 
-The server checks slot membership and verified login status. The menu gesture is modelled in `models/AccountMenu.tla`.
+The server checks slot membership and verified login status. The touch menu's gesture is modelled in `models/AccountMenu.tla`, the
+session menu's in `models/SessionMenu.tla`.
 
 ## ais.json
 

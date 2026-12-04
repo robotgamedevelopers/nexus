@@ -1,0 +1,486 @@
+// Window tests of the menu of an AI's live sessions under its tab (view.cpp sessionDropMenu, routeSessionMenu;
+// session_menu.h SessionMenuGesture; sync/tab_sessions.h; AGENTS.md "Sessions"), over a fake link and the real FrameHost,
+// View and layout, as test_disconnected.cpp drives them:
+//
+//   - no column or list on the page at any size: the conversation has the window's width (Glenn, 2026-12-04: "I don't
+//     want a sidebar for session selection");
+//   - one session: a click on the selected tab opens nothing, and the tab shows the AI's name alone;
+//   - two or more: the tab shows the shown session's name after the AI's, cut with "…" to fit; one click on the tab
+//     when it is already selected opens the menu under it, newest first by creation, the shown one marked, a light per
+//     row; it stays open, still, until a row is picked (a click, or the arrows and Enter), Escape, or a click off it;
+//   - a press on a tab not selected only selects it, and a double-click on one selects it and opens nothing, in no
+//     frame (Glenn, 2026-12-04: "remove the account selection double click on tab for AIs");
+//   - a sideways drag from the tab is the tab's move, as ever;
+//   - Command-N sends one create, and the new session, once the server holds it, is at the top and shown.
+//
+// No clock (the frames' time is made up), no process, no socket, no network.
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "pr/font_set.h"
+#include "pr/kit.h"
+#include "pr/kit_panel.h"
+#include "pr/layout_query.h"
+#include "pr/layout_style.h"
+#include "pr/layout_tree.h"
+#include "pr/text.h"
+#include "pr/text_font.h"
+#include "pr/ui.h"
+
+#include "frame_host.h"
+#include "ui_compositor.h"
+#include "model.h"
+#include "style.h"
+#include "test_link_port.h"
+#include "view.h"
+
+namespace {
+
+using namespace nexus;
+
+int failures = 0;
+
+#define CHECK(cond)                                                                       \
+    do {                                                                                  \
+        if (!(cond)) {                                                                    \
+            std::fprintf(stderr, "%s:%d: CHECK failed: %s\n", __FILE__, __LINE__, #cond); \
+            ++failures;                                                                   \
+        }                                                                                 \
+    } while (0)
+
+constexpr double kFrame = 1.0 / 120;
+constexpr sync::SessionId kStella = 100;
+
+struct Window {
+    PrFontSystem* system = prFontSystemCreate(PrFontSystemBackend_Default);
+    PrFontSet* fonts = prFontSetCreate(nullptr);
+    PrTextShaper* shaper = prTextShaperCreate(PrTextShaperBackend_Default);
+    PrLayoutTree* tree = nullptr;
+    PrUi* ui = nullptr;
+    PrKit* kit = nullptr;
+    Look look;
+    Model model{std::vector<AIInfo>{}};
+    View view;
+    FrameHost host;
+    test::FakeLink link;
+    double time = 1000;
+    PrVec2 extent;
+    // The server's sessions with rowan: id, the person's prompt in it; and stella's one session (kStella).
+    std::vector<std::pair<sync::SessionId, std::string>> open;
+
+    explicit Window(std::vector<std::pair<sync::SessionId, std::string>> sessions, PrVec2 size = {1600, 1000},
+                    const char* idiom = "desktop")
+        : extent(size), open(std::move(sessions)) {
+        prFontSetSetSystem(fonts, system);
+        prFontSetSetDefaultFamily(fonts, prFontFamilyGeneric(PrFontGeneric_SystemUi));
+        PrLayoutTreeDesc desc{.shaper = shaper, .targetPixelRatio = 2};
+        tree = prLayoutTreeCreate(&desc);
+        ui = createUi(tree);
+        PrKitTheme theme = windowTheme(fonts, false);
+        kit = prKitCreate(ui, &theme);
+        view.model = &model;
+        view.look = &look;
+        view.extent = extent;
+        view.idiom = idiom;
+        host.model = &model;
+        host.view = &view;
+        host.ui = ui;
+        host.connect(&link, "server.test");
+        publish();
+        for (int i = 0; i < 3; ++i) frame();
+        model.select_tab(tabOf("rowan"));
+        for (int i = 0; i < 3; ++i) frame();
+    }
+
+    ~Window() {
+        prKitDestroy(kit);
+        destroyUi(ui);
+        prLayoutTreeDestroy(tree);
+        prTextShaperDestroy(shaper);
+        prFontSetDestroy(fonts);
+        prFontSystemDestroy(system);
+    }
+
+    void publish() {
+        std::vector<sync::SessionRef> views;
+        for (const auto& [id, prompt] : open) {
+            auto v = std::make_shared<sync::SessionView>();
+            v->id = id;
+            v->info = {"rowan", "claude", "", "", ""};
+            v->entries.push_back(std::make_shared<const sync::SessionEntry>(
+                sync::SessionEntry{EntryKind::Person, prompt, true}));
+            views.push_back(v);
+        }
+        auto stella = std::make_shared<sync::SessionView>();
+        stella->id = kStella;
+        stella->info = {"stella", "claude", "", "", ""};
+        views.push_back(stella);
+        link.state.phase = sync::LinkPhase::Connected;
+        link.state.heardMsAgo = 0;
+        link.state.sessions = sync::Sessions(views);
+        link.state.sessions.setAIs({{"rowan", {}}, {"stella", {}}});
+        link.state.sessions.setNextAction(link.sent.size() + 1);
+        link.changed = true;
+    }
+
+    void frame() {
+        time += kFrame;
+        host.beginFrame(kit, fonts, time, prAppDisplayDefault());
+        PrUiFrameDesc desc{.time = time, .delta = kFrame, .extent = extent, .maxRounds = 4,
+            .display = prAppDisplayDefault(), .preferences = {}};
+        prUiFrame(ui, &desc, [](void* context, PrUi*, const PrUiRound*) {
+            Window& w = *static_cast<Window*>(context);
+            const PrLayoutNode root = prKitPanel(w.kit, kPrLayoutNodeNone, {}, PrKitPanelStyle{
+                .box = {.overflow = PrKitOverflow_Clip, .place = {.width = prKitPercent(100),
+                    .height = prKitPercent(100)}},
+                .background = PrKitBackground(PrKitBackground_App)});
+            w.host.build(w.kit, root);
+        }, this);
+    }
+    void frames(int n) {
+        for (int i = 0; i < n; ++i) frame();
+    }
+
+    PrRect bounds(PrLayoutNode node) const {
+        if (node == kPrLayoutNodeNone || !prLayoutNodeIsValid(tree, node)) return {};
+        return prLayoutRectToPx(prLayoutNodeBounds(tree, node, PrLayoutCoordinates_Viewport));
+    }
+    std::string textOf(PrLayoutNode node) const {
+        if (node == kPrLayoutNodeNone) return {};
+        if (prLayoutNodeKind(tree, node) == PrLayoutNodeKind_Text) {
+            const auto t = prLayoutNodeText(tree, node);
+            return std::string(t.data, t.size);
+        }
+        std::string out;
+        for (PrLayoutNode n = prLayoutNodeFirstChild(tree, node); n != kPrLayoutNodeNone; n = prLayoutNodeNextSibling(tree, n))
+            out += textOf(n);
+        return out;
+    }
+    // The menu's rows as drawn, top to bottom.
+    std::vector<std::string> rows() const {
+        std::vector<std::string> out;
+        for (const auto node : view.sessionMenu.rowTexts) out.push_back(textOf(node));
+        return out;
+    }
+    bool menuShows() const { return view.sessionMenu.node != kPrLayoutNodeNone; }
+    std::size_t tabOf(const std::string& name) const {
+        for (std::size_t i = 0; i < model.tab_count(); ++i)
+            if (model.tab(i).kind == TabKind::AI && model.tab(i).name == name) return i;
+        return model.tab_count();
+    }
+    PrLayoutNode tabNode(const std::string& name) const {
+        const auto i = tabOf(name);
+        return i < view.tabNodes.size() ? view.tabNodes[i] : kPrLayoutNodeNone;
+    }
+    std::string tabText(const std::string& name) const { return textOf(tabNode(name)); }
+    PrVec2 centre(PrLayoutNode node) const {
+        const PrRect b = bounds(node);
+        return PrVec2{(b.left + b.right) / 2, (b.top + b.bottom) / 2};
+    }
+    bool input(PrAppEvent e) {
+        e.time = time;
+        const bool taken = host.event(e);
+        if (!taken) prUiPushEvent(ui, kPrUiViewportMain, &e);
+        return taken;
+    }
+    PrAppEvent pointer(PrAppEventKind kind, PrVec2 at, int clicks = 1) const {
+        PrAppEvent e{};
+        e.kind = kind;
+        e.pointer.position = at;
+        e.pointer.primary = true;
+        e.pointer.clicks = clicks;
+        return e;
+    }
+    void press(PrVec2 at, int clicks = 1) { input(pointer(PrAppEventKind_PointerDown, at, clicks)); frame(); }
+    void slide(PrVec2 at) { input(pointer(PrAppEventKind_PointerMove, at)); frame(); }
+    void lift(PrVec2 at, int clicks = 1) { input(pointer(PrAppEventKind_PointerUp, at, clicks)); frame(); }
+    void click(PrVec2 at, int clicks = 1) {
+        press(at, clicks);
+        lift(at, clicks);
+    }
+    void click(PrLayoutNode node) { click(centre(node)); }
+    void key(PrAppKey k, PrAppKeyCode code, PrAppModifierFlags modifiers = 0) {
+        PrAppEvent e{};
+        e.kind = PrAppEventKind_KeyDown;
+        e.modifiers = modifiers;
+        e.keyboard.key = k;
+        e.keyboard.code = code;
+        input(e);
+        e.kind = PrAppEventKind_KeyUp;
+        input(e);
+        frame();
+    }
+    void commandN() {
+        PrAppEvent e{};
+        e.kind = PrAppEventKind_KeyDown;
+        e.modifiers = style::kCommand;
+        e.keyboard.key = PrAppKey('N');
+        e.keyboard.code = PrAppKeyCode_KeyN;
+        input(e);
+        e.kind = PrAppEventKind_KeyUp;
+        input(e);
+        frame();
+    }
+    const Tab& ai() const { return model.tab(tabOf("rowan")); }
+    bool transcriptHas(const std::string& text) const {
+        for (const auto& e : ai().transcript)
+            if (e.kind == EntryKind::Person && e.text == text) return true;
+        return false;
+    }
+};
+
+// No column or list on the page at any size, one session or four: the conversation stands where it stands with one
+// session. Plant: draw the old list at the page's left; the transcript moves right.
+void noSidebarAtAnySize() {
+    for (const PrVec2 size : {PrVec2{1600, 1000}, PrVec2{700, 900}}) {
+        Window one({{1, "only"}}, size);
+        Window four({{1, "first"}, {2, "second"}, {3, "third"}, {4, "fourth"}}, size);
+        const PrRect a = one.bounds(one.view.transcript), b = four.bounds(four.view.transcript);
+        CHECK(a.right > a.left && std::fabs(a.left - b.left) < 0.5f && std::fabs(a.right - b.right) < 0.5f);
+        CHECK(!four.menuShows());
+    }
+}
+
+// One session: a click on the selected tab opens nothing, and the tab shows the AI's name alone. Plant: open the menu
+// for one row; the first check fails.
+void oneSessionNoMenuNoName() {
+    Window w({{1, "the only one"}});
+    w.click(w.tabNode("rowan"));
+    CHECK(!w.menuShows() && !w.view.sessionMenu.gesture.open());
+    CHECK(w.tabText("rowan") == "Rowan");
+    CHECK(w.transcriptHas("the only one"));
+}
+
+// Two sessions or more: the tab shows the shown session's name after the AI's; a long one is cut with "…". Plant: drop
+// the suffix (view.cpp tab strip); the first check fails.
+void theTabShowsTheSessionsName() {
+    Window w({{1, "first"}, {4, "fourth"}});
+    CHECK(w.tabText("rowan") == "Rowan \xC2\xB7 first");
+    CHECK(w.tabText("stella") == "Stella");
+    Window cut({{1, "a long first line that the person wrote to start this session off"}, {2, "second"}});
+    const auto text = cut.tabText("rowan");
+    CHECK(text.starts_with("Rowan \xC2\xB7 a long") && text.ends_with("\xE2\x80\xA6"));
+    CHECK(text.size() < std::string("Rowan \xC2\xB7 a long first line that the person wrote to start this session").size());
+}
+
+// One click on the selected tab opens the menu under it: newest first by creation, the shown one marked, and it stays
+// open, still, after the lift. Plants: open on the lift only when on a row (the old press-and-hold menu); sort the rows
+// ascending.
+void clickOnTheSelectedTabOpensTheMenu() {
+    Window w({{1, "first"}, {4, "fourth"}, {6, "sixth"}});
+    const PrRect tab = w.bounds(w.tabNode("rowan"));
+    w.click(w.tabNode("rowan"));
+    CHECK(w.menuShows());
+    CHECK((w.rows() == std::vector<std::string>{"sixth", "fourth", "first"}));
+    const auto& rows = w.view.sessionMenu.rows;
+    CHECK(rows.size() == 3 && !rows[0].shown && !rows[1].shown && rows[2].shown);
+    const PrRect menu = w.bounds(w.view.sessionMenu.node);
+    CHECK(menu.top >= tab.bottom && menu.top - tab.bottom <= 8 && std::fabs(menu.left - tab.left) <= 0.5f);
+    // Each row: its light, its label, and the mark on the shown one alone.
+    const auto children = [&](PrLayoutNode n) {
+        int count = 0;
+        for (PrLayoutNode c = prLayoutNodeFirstChild(w.tree, n); c != kPrLayoutNodeNone; c = prLayoutNodeNextSibling(w.tree, c))
+            ++count;
+        return count;
+    };
+    if (w.view.sessionMenu.rowNodes.size() == 3) {
+        CHECK(children(w.view.sessionMenu.rowNodes[0]) == 2 && children(w.view.sessionMenu.rowNodes[2]) == 3);
+        for (const auto text : w.view.sessionMenu.rowTexts)
+            CHECK(std::fabs(w.bounds(text).left - w.bounds(w.view.sessionMenu.rowTexts[0]).left) < 0.5f);
+    }
+    // Still: 120 frames with no input change nothing.
+    const PrRect before = menu;
+    for (int i = 0; i < 120; ++i) {
+        w.frame();
+        const PrRect now = w.bounds(w.view.sessionMenu.node);
+        CHECK(w.menuShows() && std::memcmp(&before, &now, sizeof(PrRect)) == 0);
+        if (failures) break;
+    }
+    CHECK(w.transcriptHas("first"));
+}
+
+// A click on a row shows that session, its transcript and its own draft; the menu closes; nothing is sent but the
+// window's view of it. Plant: show the row under the press, not the lift (or drop swapDraft from Mirror::show).
+void clickOnARowShowsIt() {
+    Window w({{1, "first"}, {4, "fourth"}});
+    w.model.set_draft(w.model.active(), "for the first");
+    const auto sent = w.link.sent.size();
+    w.click(w.tabNode("rowan"));
+    CHECK(w.view.sessionMenu.rowNodes.size() == 2);
+    if (w.view.sessionMenu.rowNodes.size() != 2) return;
+    w.click(w.view.sessionMenu.rowNodes[0]);    // "fourth", the newest
+    w.frames(2);
+    CHECK(!w.menuShows());
+    CHECK(w.transcriptHas("fourth") && !w.transcriptHas("first"));
+    CHECK(w.ai().draft.empty());
+    CHECK(w.tabText("rowan") == "Rowan \xC2\xB7 fourth");
+    for (std::size_t i = sent; i < w.link.sent.size(); ++i)
+        CHECK(w.link.sent[i].kind == sync::ActionKind::View && w.link.sent[i].session == 4);
+    w.click(w.tabNode("rowan"));
+    if (w.view.sessionMenu.rowNodes.size() != 2) return;
+    w.click(w.view.sessionMenu.rowNodes[1]);    // back to "first"
+    w.frames(2);
+    CHECK(w.transcriptHas("first") && w.ai().draft == "for the first");
+}
+
+// The keys of the open menu: Down lights the top row, then the next, stopping at the end; Up goes back; Enter shows the
+// lit row; Escape closes and changes nothing; the keys reach nothing else (the draft is untouched). Plants: wrap the
+// arrows; let Escape pass the open menu.
+void keysPickAndEscapeCloses() {
+    Window w({{1, "first"}, {2, "second"}, {3, "third"}});
+    w.model.set_draft(w.model.active(), "draft");
+    w.click(w.tabNode("rowan"));
+    CHECK(w.menuShows() && !w.view.sessionMenu.gesture.hovered());
+    w.key(PrAppKey_Down, PrAppKeyCode_ArrowDown);
+    CHECK(w.view.sessionMenu.gesture.hovered() == std::optional<std::size_t>(0));
+    for (int i = 0; i < 3; ++i) w.key(PrAppKey_Down, PrAppKeyCode_ArrowDown);
+    CHECK(w.view.sessionMenu.gesture.hovered() == std::optional<std::size_t>(2));
+    w.key(PrAppKey_Up, PrAppKeyCode_ArrowUp);
+    CHECK(w.view.sessionMenu.gesture.hovered() == std::optional<std::size_t>(1));
+    CHECK(w.ai().draft == "draft");
+    w.key(PrAppKey_Enter, PrAppKeyCode_Enter);
+    w.frames(2);
+    CHECK(!w.menuShows() && w.transcriptHas("second"));
+    w.click(w.tabNode("rowan"));
+    CHECK(w.menuShows());
+    w.key(PrAppKey_Escape, PrAppKeyCode_Escape);
+    CHECK(!w.menuShows() && w.transcriptHas("second"));
+}
+
+// A click off the open menu closes it and changes nothing; so does a second click on the tab. Plant: keep the menu on a
+// press off its rows.
+void aClickOffTheMenuCloses() {
+    Window w({{1, "first"}, {2, "second"}});
+    w.click(w.tabNode("rowan"));
+    CHECK(w.menuShows());
+    w.click(PrVec2{w.extent.x / 2, w.extent.y / 2});
+    CHECK(!w.menuShows() && w.transcriptHas("first"));
+    w.click(w.tabNode("rowan"));
+    CHECK(w.menuShows());
+    w.click(w.tabNode("rowan"));
+    CHECK(!w.menuShows() && w.transcriptHas("first"));
+}
+
+// A press on a tab not selected only selects it; a double-click on one selects it and opens nothing, in no frame; a
+// double-click on the selected tab opens no account menu either. Plants: open on any AI's tab; open on the second
+// press of a double-click (clicks == 2).
+void aDoubleClickOnATabOnlySelects() {
+    Window w({{1, "first"}, {2, "second"}});
+    w.model.select_tab(w.tabOf("stella"));
+    w.frames(3);
+    const PrVec2 at = w.centre(w.tabNode("rowan"));
+    int shown = 0;
+    w.press(at, 1);
+    shown += w.menuShows();
+    w.lift(at, 1);
+    shown += w.menuShows();
+    w.press(at, 2);
+    shown += w.menuShows();
+    w.lift(at, 2);
+    shown += w.menuShows();
+    for (int i = 0; i < 10; ++i) {
+        w.frame();
+        shown += w.menuShows();
+    }
+    CHECK(shown == 0);
+    CHECK(w.model.active() == w.tabOf("rowan"));
+    CHECK(w.view.accounts.dialog == AccountMenuView::Dialog::None);
+}
+
+// A press on the selected tab then a drag mostly sideways past the threshold: the menu closes and the tab moves, as a
+// tab's drag always did. Plant: keep the menu (and the press) when the movement is sideways.
+void aSidewaysDragMovesTheTab() {
+    Window w({{1, "first"}, {2, "second"}});
+    CHECK(w.tabOf("rowan") + 1 == w.tabOf("stella"));
+    const PrVec2 start = w.centre(w.tabNode("rowan"));
+    const PrRect stella = w.bounds(w.tabNode("stella"));
+    w.press(start);
+    CHECK(w.menuShows());
+    w.slide(PrVec2{start.x + 20, start.y + 2});
+    CHECK(!w.menuShows());
+    w.slide(PrVec2{stella.right - 2, start.y});
+    w.lift(PrVec2{stella.right - 2, start.y});
+    w.frames(4);
+    CHECK(w.tabOf("stella") + 1 == w.tabOf("rowan"));
+    CHECK(!w.menuShows());
+}
+
+// A narrow window: the menu fits inside it. Plant: lay the menu out without the window's right edge.
+void theMenuFitsANarrowWindow() {
+    Window w({{1, "a long first line that the person wrote to start this session off"}, {2, "second"}}, {420, 800});
+    w.click(w.tabNode("rowan"));
+    CHECK(w.menuShows());
+    const PrRect menu = w.bounds(w.view.sessionMenu.node);
+    CHECK(menu.right <= 420 && menu.left >= 0);
+}
+
+// Command-N: one create copying the shown session; a second press before the new session comes sends nothing; once
+// the server holds it, it is at the top of the menu and shown, its prompt empty and the caret in it. Plant: drop
+// awaitNew from FrameHost's newSession; the tab stays on "first".
+void commandNMakesAndShows() {
+    Window w({{1, "first"}, {2, "second"}});
+    w.model.set_draft(w.model.active(), "half written");
+    const auto sent = w.link.sent.size();
+    w.commandN();
+    CHECK(w.link.sent.size() == sent + 1);
+    if (w.link.sent.size() != sent + 1) return;
+    CHECK(w.link.sent.back().kind == sync::ActionKind::Create && w.link.sent.back().aiName == "rowan" &&
+          w.link.sent.back().session == 1);
+    w.commandN();
+    CHECK(w.link.sent.size() == sent + 1);      // the second press: nothing more
+    w.open.push_back({3, "made"});
+    w.publish();
+    w.frames(3);
+    CHECK(w.transcriptHas("made"));
+    CHECK(w.ai().draft.empty());
+    const auto rows = w.view.sessionList();
+    CHECK(rows.size() == 3 && rows.front().label == "made" && rows.front().shown);
+    CHECK(w.view.prompt != kPrLayoutNodeNone && prUiFocus(w.ui) == w.view.prompt);
+}
+
+// A closed session leaves the menu; with one left, the tab shows the AI's name alone and the tab opens nothing.
+// Plant: keep a closed session's row.
+void closedLeaves() {
+    Window w({{1, "first"}, {2, "second"}, {3, "third"}});
+    w.open.erase(w.open.begin() + 1);
+    w.publish();
+    w.frames(2);
+    w.click(w.tabNode("rowan"));
+    CHECK((w.rows() == std::vector<std::string>{"third", "first"}));
+    w.key(PrAppKey_Escape, PrAppKeyCode_Escape);
+    w.open.erase(w.open.begin() + 1);
+    w.publish();
+    w.frames(2);
+    w.click(w.tabNode("rowan"));
+    CHECK(!w.menuShows() && w.tabText("rowan") == "Rowan");
+}
+
+} // namespace
+
+int main() {
+    noSidebarAtAnySize();
+    oneSessionNoMenuNoName();
+    theTabShowsTheSessionsName();
+    clickOnTheSelectedTabOpensTheMenu();
+    clickOnARowShowsIt();
+    keysPickAndEscapeCloses();
+    aClickOffTheMenuCloses();
+    aDoubleClickOnATabOnlySelects();
+    aSidewaysDragMovesTheTab();
+    theMenuFitsANarrowWindow();
+    commandNMakesAndShows();
+    closedLeaves();
+    if (failures) {
+        std::fprintf(stderr, "session menu window tests: %d failure(s)\n", failures);
+        return 1;
+    }
+    std::printf("session menu window tests: all passed\n");
+    return 0;
+}

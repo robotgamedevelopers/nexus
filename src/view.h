@@ -35,6 +35,7 @@
 #include "pr/ui.h"
 
 #include "account_menu.h"
+#include "session_menu.h"
 #include "attachments.h"
 #include "account_picker.h"
 #include "chat_markdown.h"
@@ -302,9 +303,32 @@ struct HideAnchor {
     float into = 0;
 };
 
-// The account menu that drops from the active AI's tab, and the /account, /select and /logout dialogs (account_menu.h,
-// docs/accounts.md "Switching accounts"). The menu's gesture is fed the pointer by routeAccountMenu before the tab strip
-// sees it; the menu draws below the tab's highlight and changes nothing about the tab.
+// The menu of the selected AI's live sessions, under its tab (session_menu.h, docs/accounts.md "Sessions"): one click on
+// the tab when it is already selected opens it. Its gesture is fed the pointer and the keys by routeSessionMenu before
+// the tab strip and the prompt see them; the menu draws below the tab's highlight.
+struct SessionMenuRow {
+    std::uint64_t id = 0;
+    std::string label;
+    CursorState state = CursorState::Idle;     // the row's light: grey stopped, blue at work, red down
+    bool shown = false;                         // the session the tab shows: marked
+};
+
+struct SessionMenuView {
+    SessionMenuGesture gesture;
+    std::size_t tab = ~std::size_t(0);          // the Tab::id the menu drops from, while it shows
+    std::vector<SessionMenuRow> rows;           // the rows it opened with, newest first
+    SessionMenuLayout layout;                   // as the last round laid it out, for the pointer and the keys
+    MenuBox anchor;                             // the highlight it drops from, as the press found it
+    float textInset = -1;                       // the tab label's left from the highlight's left; -1: unknown
+    PrLayoutNode node = kPrLayoutNodeNone;      // the menu, as the last round built it
+    std::vector<PrLayoutNode> rowNodes;         // its rows
+    std::vector<PrLayoutNode> rowTexts;         // each row's text
+};
+
+// The account menu that drops from the active AI's tab on a touch screen, and the /account, /select and /logout dialogs
+// (account_menu.h, docs/accounts.md "Switching accounts"). The menu's gesture is fed the pointer by routeAccountMenu
+// before the tab strip sees it; the menu draws below the tab's highlight and changes nothing about the tab. On a desktop
+// the pointer's menu under the tab is the session menu (SessionMenuView) and a double-click opens no account menu.
 struct AccountMenuView {
     enum class Dialog : std::uint8_t { None, Account, Select, Logout };
     AccountMenuGesture gesture;
@@ -465,6 +489,7 @@ struct View {
         if (!lockScreen && playChirp) playChirp(cue);
     }
     AccountMenuView accounts;
+    SessionMenuView sessionMenu;
     // What the menu shows, decided from the server's state (frame_host.cpp). Unset, there is no menu and the commands
     // say why.
     // The active AI's menu rows (its signed-in accounts and the sign-in row); none while it has no accounts, the link is
@@ -695,6 +720,14 @@ struct View {
     std::function<void()> newSession;           // Command-N on an AI's tab: a create of a session with its AI, which
                                                 // the tab shows once the server makes it (sync/tab_sessions.h); unset,
                                                 // none
+    // The live sessions of the AI whose tab is in front, newest first (sync/tab_sessions.h sessionRows): the session
+    // menu's rows (routeSessionMenu). Unset: no menu.
+    std::function<std::vector<SessionMenuRow>()> sessionList;
+    // The name a tab shows after its AI's name: the label of the session it shows when its AI has two live sessions or
+    // more (Glenn, 2026-12-04: the tab shows the current session's name), else empty. By Tab::id. Unset: none.
+    std::function<std::string(std::size_t tab)> sessionTitle;
+    std::function<void(std::uint64_t)> showSession;  // a row picked: the tab in front shows that session
+                                                     // (sync/mirror.h Mirror::show); unset, nothing
     std::function<void()> closeSession;         // /close confirmed on an AI's tab: a close of the session it shows,
                                                 // for the server to decide (sync/client.h closeActions); unset, none
     // With a server: the AI's text still growing in the session an AI's tab (by Tab::id) shows, the open entry
@@ -875,6 +908,10 @@ struct View {
     // The phone's form (docs/voice.md): the device's idiom ("desktop", "pad" or "phone"), which the client policy reads
     // as ui.idiom to choose its panels, and whether the phone shows its menu of tabs (ui.menu) rather than one tab.
     std::string idiom = "desktop";
+    // A touch screen's window (iOS, Android): the menu under an AI's tab is the double-tap account menu with the touch
+    // forms of the keys (routeAccountMenu); elsewhere it is the pointer's session menu (routeSessionMenu) and a
+    // double-click on the tab opens no account menu (Glenn, 2026-12-04).
+    bool touchScreen = false;
     bool phoneMenu = true;
     VoicePanel* voice = nullptr;
     // The phone's list of AIs: its scroll under the finger, and its viewport and content from the last layout (their
@@ -1051,9 +1088,15 @@ void quoteIntoPrompt(View& view, PrUi* ui, std::string_view text, bool atCaret);
 // The active tab's draft as the prompt shows it (prompt_quotes.h), made again when the draft changed.
 const PromptShown& promptShownOf(View& view, const std::string& draft);
 bool routePromptPointer(View& view, PrUi* ui, const PrAppEvent& event);
-// The account menu's gesture (account_menu.h), ahead of the tree: true when the event is the menu's. A double tap held on the
-// active AI's tab opens the menu; a sideways drag past the threshold becomes the tab's move, given to the tree as a press
-// at the origin and the movement; a lift on a row chooses it.
+// The session menu's gesture (session_menu.h), ahead of the tree: true when the event is the menu's. One click on the
+// selected AI's tab opens the menu; a sideways drag past the threshold becomes the tab's move, given to the tree as a
+// press at the origin and the movement; a click on a row, or Enter on the lit row, shows that session; Up and Down
+// light a row; Escape, or a click off the rows, closes it.
+bool routeSessionMenu(View& view, PrUi* ui, const PrAppEvent& event);
+// The account menu's gesture (account_menu.h), ahead of the tree, on a touch screen only (View::touchScreen):
+// true when the event is the menu's. A double tap held on the active AI's tab (the phone's AI name) opens the menu; a
+// sideways drag past the threshold becomes the tab's move, given to the tree as a press at the origin and the movement;
+// a lift on a row chooses it.
 bool routeAccountMenu(View& view, PrUi* ui, const PrAppEvent& event);
 // Opens a dialog on the active AI's tab: Account (/account), Select (/select) or Logout (/logout). False, with
 // view.problem saying why, when there is nothing to show.

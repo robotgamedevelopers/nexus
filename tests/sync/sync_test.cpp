@@ -2908,15 +2908,19 @@ void mirror_shows_a_chosen_session() {
     CHECK(mirror.session(ada) == 1 && m.tab(0).transcript.size() == 1);
     CHECK(mirror.show(m, 0, 4, state));
     CHECK(mirror.session(ada) == 4 && m.tab(0).transcript.empty());
-    CHECK(m.tab(0).draft == "more" && m.tab(0).held == "typed");
+    // Each session has its own draft: session 4 has none yet; 1's is kept for it. The held message stays the tab's.
+    CHECK(m.tab(0).draft.empty() && m.tab(0).held == "typed");
     mirror.apply(m, state);
     CHECK(m.tab(0).transcript.size() == 1 && m.tab(0).transcript[0].text == "four");
     CHECK(!mirror.apply(m, state) && mirror.session(ada) == 4);    // the choice stays
     CHECK(!mirror.show(m, 1, 1, state));             // bo's tab cannot show ada's session
-    // The shown one closed: the AI's first, from its start.
+    m.set_draft(0, "for four");
+    CHECK(mirror.show(m, 0, 1, state) && m.tab(0).draft == "more");
+    CHECK(mirror.show(m, 0, 4, state) && m.tab(0).draft == "for four");
+    // The shown one closed: the AI's first, from its start, the draft written for the closed one kept to send there.
     CHECK(mirror.apply(m, Sessions({view(1, "ada", "one"), view(2, "bo", "b")})));
     CHECK(mirror.session(ada) == 1 && m.tab(0).transcript.size() == 1 && m.tab(0).transcript[0].text == "one");
-    CHECK(m.tab(0).draft == "more" && m.tab(0).held == "typed");
+    CHECK(m.tab(0).draft == "for four" && m.tab(0).held == "typed");
 }
 
 // Command-N: the create copies the session the tab shows, and the tab shows the AI's first session above the mark as
@@ -2956,8 +2960,12 @@ void mirror_awaits_a_new_session() {
     CHECK(!mirror.apply(m, two) && mirror.session(ada) == 1);
     const Sessions made({view(1, "ada", "one"), view(2, "bo", "b"), view(3, "ada", "three"), view(4, "bo", "four"),
                          view(5, "ada", "")});
+    m.set_draft(0, "half written");
     CHECK(mirror.apply(m, made));
     CHECK(mirror.session(ada) == 5 && mirror.awaiting(ada) == 0);
+    CHECK(m.tab(0).draft.empty());                   // a new session's prompt starts empty; 1's draft is kept
+    CHECK(mirror.show(m, 0, 1, made) && m.tab(0).draft == "half written");
+    CHECK(mirror.show(m, 0, 5, made) && m.tab(0).draft.empty());
     // The person's pick before the new one comes ends the wait.
     mirror.awaitNew(ada, 5, 8);
     CHECK(mirror.show(m, 0, 3, made) && mirror.awaiting(ada) == 0);
@@ -2977,6 +2985,33 @@ void mirror_awaits_a_new_session() {
     const Sessions later({view(1, "ada", "one"), view(3, "ada", "three"), view(6, "ada", "six"), view(7, "ada", "")});
     mirror.apply(m, later);
     CHECK(mirror.session(ada) == 3);
+}
+
+// The list of an AI tab's live sessions: the AI's only, newest first, the shown one marked, labelled by the newest
+// prompt's first line (cut at kSessionLabelChars characters, between UTF-8 sequences) or "new session".
+void session_rows_newest_first() {
+    auto view = [](SessionId id, const std::string& name, std::vector<EntryRef> entries, Activity a = Activity::Idle) {
+        SessionView v = tailOf(id, infoOf(name), std::move(entries), {}, Tail{});
+        v.activity = a;
+        return std::make_shared<const SessionView>(std::move(v));
+    };
+    const std::string longLine(60, 'x');
+    const std::string accents = std::string(47, 'a') + "\xC3\xA9\xC3\xA9";
+    const Sessions state({view(1, "ada", {entry(EntryKind::Person, "first"), entry(EntryKind::AI, "ok"),
+                                          entry(EntryKind::Person, "\n  fix the build  \nthen more")}),
+                          view(2, "bo", {entry(EntryKind::Person, "bo's")}),
+                          view(3, "ada", {}, Activity::Busy),
+                          view(5, "ada", {entry(EntryKind::Person, longLine)}, Activity::Down),
+                          view(6, "ada", {entry(EntryKind::Person, accents)})});
+    const auto rows = sessionRows(state, "ada", 3);
+    CHECK(rows.size() == 4);
+    CHECK(rows[0].id == 6 && rows[1].id == 5 && rows[2].id == 3 && rows[3].id == 1);
+    CHECK(rows[2].shown && !rows[0].shown && !rows[1].shown && !rows[3].shown);
+    CHECK(rows[3].label == "fix the build" && rows[2].label == "new session");
+    CHECK(rows[1].label == std::string(48, 'x') + "…" && rows[1].activity == Activity::Down);
+    CHECK(rows[0].label == std::string(47, 'a') + "\xC3\xA9…");
+    CHECK(rows[2].activity == Activity::Busy);
+    CHECK(sessionRows(state, kPrimaryChat, 1).empty() && sessionRows(state, "cy", 0).empty());
 }
 
 // ---- the window's rules ----
@@ -3782,6 +3817,7 @@ const Case kCases[] = {
     {"mirror_shows_first_session", mirror_shows_first_session},
     {"mirror_shows_a_chosen_session", mirror_shows_a_chosen_session},
     {"mirror_awaits_a_new_session", mirror_awaits_a_new_session},
+    {"session_rows_newest_first", session_rows_newest_first},
     {"link_status_lines", link_status_lines},
     {"take_prompt_rules", take_prompt_rules},
     {"actions_stop_kind", actions_stop_kind},

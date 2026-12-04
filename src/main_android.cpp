@@ -625,6 +625,7 @@ void beginFrame(void* context, PrStudioWindow* window, const PrAppFrame* f) {
     // stands ui_style.tablet_edge from its sides (promptWidthFor), and on both the AI's replies and the person's messages
     // take the column's whole width (View::fullWidthMessages).
     a.view.idiom = idiomForWindow(f->extent.x, f->extent.y);
+    a.view.touchScreen = true;  // the double-tap account menu under the tab, not the pointer's session menu
     a.view.fullWidthMessages = a.view.windowApp.surface.flags.mobile_full_width_replies;
     a.view.dialogsAtTop = a.view.windowApp.surface.flags.mobile_top_dialogs;
     a.view.tapEndsEditing = a.view.windowApp.surface.flags.mobile_tap_ends_editing;

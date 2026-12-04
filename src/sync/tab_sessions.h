@@ -10,7 +10,9 @@
 
 #pragma once
 
+#include <string>
 #include <string_view>
+#include <vector>
 
 #include "sync/actions.h"
 #include "sync/sessions.h"
@@ -26,5 +28,27 @@ namespace nexus::sync {
 // (Limits::sessions), a create it would refuse.
 bool newSession(const Sessions& state, std::string_view ai, SessionId shown, SessionId awaiting, Action* create,
                 SessionId* mark, std::string* why);
+
+// One row of the menu of an AI's live sessions under its tab (view.cpp sessionDropMenu): the session, its label, what
+// its AI is doing, and whether the tab shows it.
+struct SessionRow {
+    SessionId id = 0;
+    std::string label;
+    Activity activity = Activity::Idle;
+    bool shown = false;
+};
+
+// The rows of AI `ai`'s live sessions in `state`, newest first (the highest id: a new session goes to the top), the one
+// the tab shows (`shown`) marked. The order is creation's alone, never what a session last did (Glenn, 2026-12-04:
+// "sessions are strictly in the order of creation, newest at top"): ids only grow, so a session reopened later stands
+// where it was made. Only live sessions: a closed one is not in the state. Empty for the primary
+// conversation's tab, which is one session.
+std::vector<SessionRow> sessionRows(const Sessions& state, std::string_view ai, SessionId shown);
+
+// A session's label until it has a name (the harness's, or the person's /name): the first line of the newest prompt
+// the person wrote in it that the state holds, at most kSessionLabelChars characters, cut with "…"; "new session" for
+// one with none.
+inline constexpr std::size_t kSessionLabelChars = 48;
+std::string sessionLabel(const SessionView& view);
 
 } // namespace nexus::sync

@@ -108,7 +108,9 @@ struct Window {
     std::vector<sync::EntryRef> notices;
     sync::Credits credits;      // rowan's session: out of credits while `credits.out`
 
-    explicit Window(PrVec2 size = PrVec2{1376, 1032}) : extent(size) {
+    // A touch screen by default: the double-tap account menu is a touch screen's (view.cpp routeAccountMenu); on a desktop a
+    // pointer's click on the selected tab opens the session menu instead (test_session_menu.cpp).
+    explicit Window(PrVec2 size = PrVec2{1376, 1032}, bool touch = true) : extent(size) {
         prFontSetSetSystem(fonts, system);
         prFontSetSetDefaultFamily(fonts, prFontFamilyGeneric(PrFontGeneric_SystemUi));
         PrLayoutTreeDesc desc{.shaper = shaper, .targetPixelRatio = 2};
@@ -119,6 +121,7 @@ struct Window {
         view.model = &model;
         view.look = &look;
         view.extent = extent;
+        view.touchScreen = touch;
         host.model = &model;
         host.view = &view;
         host.ui = ui;
@@ -264,6 +267,8 @@ struct Window {
         return out;
     }
     bool menuShows() const { return view.accounts.node != kPrLayoutNodeNone; }
+    // Either menu under the tab: the account menu or the session menu.
+    bool accountMenuShows() const { return menuShows() || view.sessionMenu.node != kPrLayoutNodeNone; }
     // The point on row i straight below the press, from: a finger slides down from the tab onto a row.
     PrVec2 below(PrVec2 from, std::size_t i) const {
         return PrVec2{from.x, centre(view.accounts.rowNodes[i]).y};
@@ -490,6 +495,30 @@ void theMenuSitsUnderTheHighlight(PrVec2 size, const char* device) {
     CHECK(cut.text != kLong && cut.text.size() > 3 && cut.text.ends_with("\xE2\x80\xA6"));
     CHECK(kLong.starts_with(cut.text.substr(0, cut.text.size() - 3)));
     w.lift(w.centre(tab));
+}
+
+// On a desktop a double-click on the selected AI's tab, held, opens no account menu: no menu, no dialog, no switch, in
+// any frame, and the label never changes. The account picker is reached by /select, /account and the account keys. Plant: the
+// old double-tap menu (open the account rows on clicks == 2).
+void aDoubleClickOnTheTabOpensNoAccountMenu() {
+    Window w(PrVec2{1600, 1000}, false);
+    const PrLayoutNode tab = w.tabNode("rowan");
+    const Looks before = w.looks(tab);
+    const PrVec2 at = w.centre(tab);
+    int shown = 0;
+    w.doublePress(at);
+    shown += w.accountMenuShows();
+    w.slide(PrVec2{at.x, at.y + 60});
+    shown += w.accountMenuShows();
+    w.lift(PrVec2{at.x, at.y + 60});
+    for (int i = 0; i < 10; ++i) {
+        w.frame();
+        shown += w.accountMenuShows();
+    }
+    CHECK(shown == 0);
+    CHECK(w.switches().empty());
+    CHECK(w.view.accounts.dialog == AccountMenuView::Dialog::None);
+    CHECK(w.looks(tab) == before);
 }
 
 // The tab's label looks the same at every moment: before the press, pressed, with the menu open, mid-slide, after the
@@ -1207,6 +1236,7 @@ int main() {
     keyRowsDoWhatTheirKeysDo();
     theMenuSitsUnderTheHighlight(PrVec2{1376, 1032}, "iPad 13-inch");
     theMenuSitsUnderTheHighlight(PrVec2{402, 874}, "iPhone 17 Pro");
+    aDoubleClickOnTheTabOpensNoAccountMenu();
     theLabelNeverChanges();
     stillFramesWhileTheMenuIsOpen();
     accountCommandOpensTheSelector();

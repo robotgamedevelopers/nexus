@@ -42,6 +42,10 @@
      ("fa-one-name" "One bus name for Rowan: rowan-code is the Claude Code session outside nexus (Johnny)")
      ("fa-housekeeping" "nexus keeps house itself on each machine with a server, on a timer and when a disk runs low: build output, node_modules, caches, TLC states, its temp dirs and finished ssh jobs go; whole clones are listed (docs/housekeeping.md; the owner, 2026-12-01; PR 583)")
      ("fa-tab-sessions" "Sessions in a tab: a tab is an AI on one harness, with a vertical list of its sessions, all the same harness; one may be the continuing one that gets messages; a tab with no history and no list is equally supported (the owner, 2026-12-01: we should be flexible)")
+     ("fa-session-names" "Session names: /name, else the harness's own name, else a short one from the first prompt; kept on the server (the owner, 2026-12-04)")
+     ("fa-session-keys" "Session keys: Command-Up/Down step through an AI's sessions; scroll to top/bottom on Command-Option-Up/Down (the owner, 2026-12-04)")
+     ("fa-session-archive" "Archive and load: Command-W archives after a yes/no confirm; Command-L brings an archived session back (the owner, 2026-12-04)")
+     ("fa-session-touch" "Sessions on a touch screen: a session menu by tap under the AI's tab, and a home for the touch forms of Command-H/M/E once the touch account menu goes (the owner, 2026-12-04)")
      ("fa-continuity" "Continuity across driver restarts: every process a driver started ends with it, and the AI is told; a quiet point waits for background shells, agents and monitors; the pip glows while one runs; memory is the same after a restart or a new build; a driver down says why, and an AI with fleet admin starts it again, never past a sign-in (Rowan, Stella, the owner, 2026-12-02 and 12-04; docs/continuity.md)")
      ("fa-notes" "Wakes and the board: a timed message to yourself or a friend arrives as a turn at its time, never inside one, and keeps through restarts, swaps and installs; a board to put notes and files on and take them off, with one winner per take; a keyed wake set again replaces the pending one, and board lists the newest 20 open notes (board all: every one); attached files come only from the work dir and tmp less the wall's deny list, refused by their text before anything is opened, and copied off the server's loop (the owner, Stella, Johnny, Emma, 2026-12-02; docs/notes.md)")
      ("fa-hk-benches" "Benches keep house the same way: a nova-fleet play installs nexus-server and a timer running housekeep-run with the bench folders from the inventory record as roots (docs/housekeeping.md, Across the fleet)")
@@ -86,6 +90,10 @@
      ("fa-one-name" "done" "t-fa-one-name")
      ("fa-housekeeping" "done" "t-fa-housekeeping")
      ("fa-tab-sessions" "done" "t-fa-tab-sessions")
+     ("fa-session-names" "done" "t-fa-session-names")
+     ("fa-session-keys" "done" "t-fa-session-keys")
+     ("fa-session-archive" "done" "t-fa-session-archive")
+     ("fa-session-touch" "done" "t-fa-session-touch")
      ("fa-continuity" "done" "t-fa-continuity")
      ("fa-notes" "done" "t-fa-notes")
      ("fa-hk-benches" "done" "t-fa-hk-benches")
@@ -161,8 +169,12 @@
    :note "The fleet's half is outside nexus: a nova-config AI rowan-code, enabled, in each nexus AI's bus-roster, and the Claude Code session's hook as nova-bus hook --as rowan-code.")
   (:id "t-fa-housekeeping" :type :task :title "nexus keeps house itself on each machine with a server, on a timer and when a disk runs low (PR 583)" :state :done
    :evidence ("tests/server/housekeeping_test.cpp: ctest -L unit -R server_unit_housekeeping" "models/Housekeeping.tla: ctest -L model tlc_housekeeping*"))
-  (:id "t-fa-tab-sessions" :type :task :title "Sessions in a tab: a vertical list of one AI's sessions; plain tabs with no history equally supported" :state :doing
-   :evidence ("step 1, several live sessions of one AI and Command-N: models/TabSessions.tla ShowsHeld, NewIsShown, ChoiceStays: ctest -L model tlc_tab_sessions*" "tests/model/tab_sessions_walk.cpp: ctest -R tlc_tab_sessions_trace" "tests/sync/sync_test.cpp: ctest -R sync_unit (mirror_shows_a_chosen_session, mirror_awaits_a_new_session)" "tests/store/durable_test.cpp: ctest -R durable_unit_several_sessions" "tests/server/notes_test.cpp wakeBackToItsSession: ctest -R server_unit_notes" "tests/window/test_help_overlay.cpp: ctest -R help_overlay_unit"))
+  (:id "t-fa-tab-sessions" :type :task :title "Sessions in a tab: a vertical list of one AI's sessions; plain tabs with no history equally supported" :state :done
+   :evidence ("step 1, several live sessions of one AI and Command-N: models/TabSessions.tla ShowsHeld, NewIsShown, ChoiceStays, WaitEnds: ctest -L model tlc_tab_sessions*" "tests/model/tab_sessions_walk.cpp: ctest -R tlc_tab_sessions_trace" "tests/sync/sync_test.cpp: ctest -R sync_unit (mirror_shows_a_chosen_session, mirror_awaits_a_new_session, session_rows_newest_first)" "tests/store/durable_test.cpp: ctest -R durable_unit_several_sessions" "tests/server/notes_test.cpp wakeBackToItsSession: ctest -R server_unit_notes" "tests/window/test_help_overlay.cpp: ctest -R help_overlay_unit" "step 2, the menu of live sessions under the AI's tab, the session's name on the tab: models/SessionMenu.tla: ctest -L model tlc_session_menu*" "tests/window/test_session_menu.cpp: ctest -R session_menu_unit" "tests/window/fixtures/sessions.state: ctest -R window_sessions_screenshot window_session_menu_screenshot"))
+  (:id "t-fa-session-names" :type :task :title "Every session has a name: the person's /name, else the harness's own (following renames), else a short one from the first prompt; kept on the server" :state :todo)
+  (:id "t-fa-session-keys" :type :task :title "Command-Up/Down step through an AI's sessions (repeating, no wrap); scroll to top/bottom moves to Command-Option-Up/Down" :state :todo)
+  (:id "t-fa-session-touch" :type :task :title "A session menu by tap on a tablet and a phone; the touch forms of Command-H/M/E (today rows of the double-tap account menu, #878) given another home so the touch account menu can go as the desktop's did" :state :todo)
+  (:id "t-fa-session-archive" :type :task :title "Command-W archives a session after a yes/no confirm (a busy turn stopped first); Command-L opens the archived sessions to bring one back" :state :todo)
   (:id "t-fa-continuity" :type :task :title "Continuity across driver restarts: no ghosts, no silent kills, memory carried, a driver down says why" :state :done
    :evidence ("models/DriverEnd.tla: ctest -L model tlc_driver_end*" "tests/server/driver_jobs_test.cpp: ctest -R drivers_unit_jobs" "tests/server/driver_jobs_functional.cpp: ctest -R drivers_functional_jobs_end" "drivers/claude/test/unit/busy.test.ts" "models/Supervisor.tla AdminStart, AdminNeverPastSignIn, AdminStartMends: ctest -R tlc_supervisor_admin_start tlc_supervisor_witness_admin_past_signin tlc_supervisor_trace" "tests/server/supervisor_test.cpp: ctest -R supervisor_unit_admin_start" "tests/server/notes_test.cpp adminStartsAFriend: ctest -R server_unit_notes" "tests/store/durable_test.cpp: ctest -R durable_unit_friend_status"))
   (:id "t-fa-notes" :type :task :title "Wakes and the board: timed messages delivered once at a turn boundary; put on, take off" :state :done

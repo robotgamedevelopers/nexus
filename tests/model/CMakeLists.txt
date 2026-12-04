@@ -137,6 +137,11 @@ if(NEXUS_SERVER_PARTS)
     target_link_libraries(account_menu_walk PRIVATE nexus_sync)
     target_compile_options(account_menu_walk PRIVATE ${warnings})
 
+    # The session menu's gesture (src/session_menu.h), for SessionMenuTrace.tla.
+    add_executable(session_menu_walk session_menu_walk.cpp)
+    target_link_libraries(session_menu_walk PRIVATE nexus_sync)
+    target_compile_options(session_menu_walk PRIVATE ${warnings})
+
     add_executable(watch_walk watch_walk.cpp)
     target_link_libraries(watch_walk PRIVATE nexus_terminal_watch)
     target_compile_options(watch_walk PRIVATE ${warnings})
@@ -164,7 +169,7 @@ if(NEXUS_SERVER_PARTS)
     target_compile_options(readiness_walk PRIVATE ${warnings})
 
     add_dependencies(model_checks trace_walk glide_walk overlay_walk lock_walk ios_lock_walk strip_walk watch_walk
-        account_menu_walk)
+        account_menu_walk session_menu_walk)
     add_dependencies(model_checks reply_images_walk find_walk readiness_walk touch_pan_walk)
 
     # The prompt's pending attachments (src/attachments.h), for PromptAttachmentsTrace.tla.
@@ -294,7 +299,7 @@ function(tlc_test name module cfg expect)
     if(NOT NEXUS_SERVER_PARTS)
         return()
     endif()
-    set(options GOALTRACE ENROLLCANCELTRACE LOGINPREPTRACE SERVICETRACE PICKERTRACE PLUGINTRACE BOARDCHURN CHURN REPORTS SWAPS COMPACTIONS NIGHTLY LINKWALK LABEL OVERLAY LOCKWALK IOSLOCKWALK WATCHWALK GLIDEWALK PANWALK MENUWALK SUPWALK PASSWALK ACCWALK
+    set(options GOALTRACE ENROLLCANCELTRACE LOGINPREPTRACE SERVICETRACE PICKERTRACE PLUGINTRACE BOARDCHURN CHURN REPORTS SWAPS COMPACTIONS NIGHTLY LINKWALK LABEL OVERLAY LOCKWALK IOSLOCKWALK WATCHWALK GLIDEWALK PANWALK MENUWALK SESSIONMENUWALK SUPWALK PASSWALK ACCWALK
         SECWALK SIGNWALK PASTEWALK RECONNECTWALK RELAYWALK DRIVERWALK DRIVERTESTS AGENTSWALK STRIPWALK SHARD TSWALK SPRINTWALK CONFIGWALK NODEADLOCK BUSDELIVERYTRACE BUSPEERTRACE
         IMAGEWALK ATTACHWALK ATTENTIONWALK PYWALK READYWALK)
     cmake_parse_arguments(T "${options}"
@@ -447,6 +452,8 @@ function(tlc_test name module cfg expect)
         list(APPEND defs -DPASSWALK=$<TARGET_FILE:pass_walk> -DSEED=${T_SEED} -DSTEPS=${T_STEPS})
     elseif(T_MENUWALK)
         list(APPEND defs -DMENUWALK=$<TARGET_FILE:account_menu_walk> -DSEED=${T_SEED} -DSTEPS=${T_STEPS})
+    elseif(T_SESSIONMENUWALK)
+        list(APPEND defs -DSESSIONMENUWALK=$<TARGET_FILE:session_menu_walk> -DSEED=${T_SEED} -DSTEPS=${T_STEPS})
     elseif(T_GLIDEWALK)
         list(APPEND defs -DGLIDEWALK=$<TARGET_FILE:glide_walk> -DSEED=${T_SEED} -DSTEPS=${T_STEPS})
     elseif(T_PANWALK)
@@ -810,6 +817,32 @@ foreach(seed 1 2 3 4 5)
 endforeach()
 tlc_test(tlc_account_menu_trace_faulty_sideways_rejected AccountMenuTrace AccountMenuTrace.cfg deadlock SEED 1
          STEPS 1000 MENUWALK FAULTY sideways)
+
+# The session menu's one gesture (src/session_menu.h): SessionMenu.tla on three rows, every property.
+tlc_test(tlc_session_menu_spec SessionMenu SessionMenu.cfg pass)
+# Its reversed witnesses: a click that leaves no menu open (the press-and-hold menu it replaced), a press on any tab
+# that opens it, a sideways move that keeps it, a slide across a row after the press went down that moves the tab, an
+# Escape that keeps it, arrows that wrap, a press off the rows that keeps it.
+foreach(w "click_closes;ClickCloses;AClickLeavesItOpen" "any_tab_opens;AnyTabOpens;OpensOnlyOnTheActiveTab"
+        "sideways_keeps;SidewaysKeeps;SidewaysIsTheTabsMove" "decided_moves;DecidedMoves;DecidedStaysTheMenu"
+        "escape_keeps;EscapeKeeps;EscapeCloses" "arrows_wrap;ArrowsWrap;ArrowsStepOneRow"
+        "outside_keeps;OutsideKeeps;PressOffTheRowsCloses")
+    list(GET w 0 name)
+    list(GET w 1 module)
+    list(GET w 2 property)
+    tlc_test(tlc_session_menu_witness_${name} WSessionMenu${module} WSessionMenu${module}.cfg invariant
+             PROPERTY ${property})
+endforeach()
+# Its code traces, each a behaviour of SessionMenu.tla; and a gesture that keeps the menu on a sideways move, and one
+# whose click leaves no menu open, rejected (no step of the spec reaches its next state: a deadlock).
+foreach(seed 1 2 3 4 5)
+    tlc_test(tlc_session_menu_trace_seed_${seed} SessionMenuTrace SessionMenuTrace.cfg pass SEED ${seed} STEPS 1000
+             SESSIONMENUWALK)
+endforeach()
+foreach(fault sideways click)
+    tlc_test(tlc_session_menu_trace_faulty_${fault}_rejected SessionMenuTrace SessionMenuTrace.cfg deadlock SEED 1
+             STEPS 1000 SESSIONMENUWALK FAULTY ${fault})
+endforeach()
 
 # The overlay (Overlay.tla): the whole state space, a witness per property, code traces, and faulty traces rejected.
 tlc_test(tlc_window_plugin_groups_trace PluginTabTrace PluginTabTrace.cfg pass PLUGINTRACE)
