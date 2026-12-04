@@ -8,8 +8,10 @@
 # The Android NDK is .github/android-ndk.sh's. One runner of a machine fetches at a time (a lock directory); a copy
 # left half unpacked is fetched again. Prints the directory.
 #
-# A per-commit job never fetches (its 2 minutes are not for 150 MB): with --have-only it fails by name when the
-# toolchain is not there yet, and cache-warm.yml (-f only=core), which has no time limit, fetches it.
+# A per-commit job does not fetch FreeBSD's base (about two minutes from its mirror, measured on amd-1): with
+# --have-only it fails by name when it is not there yet, and cache-warm.yml (-f only=core), which has no time limit,
+# fetches it. Arm's toolchain comes in about 15 seconds, so core-build.sh fetches it on a miss (a runner that
+# cache-warm's list does not name, such as a rented one, still builds), saying so.
 #
 # Usage: core-toolchains.sh CACHES arm64|freebsd [--have-only]
 set -euo pipefail
