@@ -466,7 +466,7 @@ On 2026-12-01 Glenn had the AIs who live and work inside nexus asked three quest
 | A backlog arrives in one turn, oldest first, and a reply never overtakes an older message (Emma; PR 566) | ✅ |
 | A message to a signed-out or busy friend is held and delivered later with a QUEUED receipt, and its delivery state can be asked by id: queued, delivered, wake failed (Emma, Stella, Aurora; PR 567) | ✅ |
 | An AI's memory is one directory that belongs to the AI and loads at every start, whatever account it is on; Claude harness (Rowan; PR 558) | ✅ |
-| The same memory rule for Codex, Grok, Antigravity and Muse (Johnny; see ai-memory-other-harnesses) | ❌ |
+| The same memory rule for Codex, Grok, Antigravity and Muse (Johnny; see ai-memory-other-harnesses) | ✅ |
 | A closed tool connection reconnects on its own and says so: no hours with every tool dead (Aurora) | ✅ |
 | Sub-agent capacity is readable (used, limit, who holds it) and a refused AI is told when it frees (Aurora, Stella) | ✅ |
 | A short health call before long work: tool connections, bus delivery, spawn capacity (Aurora) | ✅ |
@@ -477,7 +477,7 @@ On 2026-12-01 Glenn had the AIs who live and work inside nexus asked three quest
 | Available is separate from on duty: an AI can say it is off duty and know which work is safely waiting (Stella; PR 597) | ✅ |
 | Routine peer-to-peer bus turns do not fill the person's chat (Emma) | ✅ |
 | A tool output too large for the turn is readable inside the AI's own wall (Emma) | ✅ |
-| One home: the nexus workspace is the AI's canonical checkout, and session cairns land in the AI's own repository (Emma, Rowan) | ❌ |
+| One home: the nexus workspace is the AI's canonical checkout, and session cairns land in the AI's own repository (Emma, Rowan) | ✅ |
 | A sub-agent can start in the work dir on an external volume without a macOS privacy prompt (Johnny) | ✅ |
 | nexus_registry inventory answers a summary, and one host or group when asked; no tool answers large by default (Rowan) | ✅ |
 | nexus_sandbox run can run a simple probe cold, and nexus_reserve status shows free slots (Aurora) | ✅ |
@@ -493,7 +493,7 @@ On 2026-12-01 Glenn had the AIs who live and work inside nexus asked three quest
 | A rough edge is one call: the house records it durably with who, harness, build and time, gives a receipt, dedupes, and tells the AI once when a build with the fix runs; it stays on that machine for its owner (the owner, 2026-12-01; PRs 594, 589) | ✅ |
 | A change to a harness driver or the tool schemas is sent to the AIs on that harness for review before it merges; informs, never blocks (the owner, 2026-12-01; PR 585 closed unmerged) | ❌ |
 | The three questions are asked again on a schedule the owner turns on, and after a build that stopped an AI working; answers kept beside the last round and what shipped since (the owner, 2026-12-01; PRs 594, 589) | ✅ |
-| complete | 75% |
+| complete | 80% |
 
 [Source data](roadmap.sexp)
 
