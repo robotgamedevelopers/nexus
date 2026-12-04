@@ -77,6 +77,9 @@ def muse_choice(params, session, tools):
 # The login's private state: never the workspace, and never opened to the shell as a toolchain.
 PROTECTED = (".nexus", ".ssh", ".config", ".codex", ".claude", ".gemini", ".grok", ".local/share", "Library")
 # The PATH a shell gets when the person's own shell startup gives none.
+# The machine's /tmp, which every walled command writes (shell_command). A name so the process wall's functional test can
+# put it beside its stand-in home: a checkout under /tmp would otherwise have the home inside it.
+MACHINE_TMP = Path("/tmp")
 SYSTEM_PATH = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 # Directories the wall reads without a grant, so a PATH folder in one needs none.
 # An allow-list, the wall's own (tools/sandbox darwinRoots, models/MCProcessWall.tla): never /System, /Library or
@@ -378,7 +381,7 @@ def shell_command(wall, root, scratch, command, setup=None):
         argv += ["--write", str(write)]
     # The machine's /tmp, as it resolves (/private/tmp on macOS): written, as AGENTS.md has it (the work dir and tmp),
     # and none of its unix sockets reached, since tmux's and the ssh agent's live there (nexus-sandbox --deny-sockets).
-    tmp = str(Path("/tmp").resolve())
+    tmp = str(MACHINE_TMP.resolve())
     argv += ["--write", tmp, "--deny-sockets", tmp]
     for name in dict.fromkeys([*caches, *setup["env"]]):
         argv += ["--env", name]

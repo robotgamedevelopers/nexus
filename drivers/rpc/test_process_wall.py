@@ -28,15 +28,10 @@ def go():
 class ProcessWall(unittest.IsolatedAsyncioTestCase):
     @classmethod
     def setUpClass(cls):
-        # Everything inside the working directory: the stand-in home is not under TMPDIR, which the wall writes. Nor
-        # under the machine's /tmp, which the wall writes too (project_tools.shell): a checkout there would put the
-        # stand-in home inside the wall, and the test would report the wall open when it is not (a checkout under
-        # /private/tmp on the Studio, 2026-12-03). Said as that, never as a hole in the wall.
+        # Everything inside the working directory, wherever the checkout is: the stand-in home is not under TMPDIR or
+        # the machine's /tmp, which the wall writes; each command is given a TMPDIR and a machine /tmp of its own below
+        # the root instead (a checkout under /private/tmp on the Studio, 2026-12-03, put the home inside the wall).
         cwd = Path(os.getcwd()).resolve()
-        for opened in {Path("/tmp").resolve(), Path(tempfile.gettempdir()).resolve()}:
-            if cwd == opened or opened in cwd.parents:
-                raise AssertionError(f"the process wall's test needs its working directory outside {opened}, which the "
-                                     f"wall lets every AI write: run it from a checkout elsewhere (it is in {cwd})")
         cls.root = Path(tempfile.mkdtemp(prefix=".process-wall-", dir=cwd)).resolve()
         cls.bin = cls.root / "bin"
         env = {**os.environ, "CGO_ENABLED": "0", "GOTOOLCHAIN": "local", "GOFLAGS": "-buildvcs=false"}
@@ -44,7 +39,8 @@ class ProcessWall(unittest.IsolatedAsyncioTestCase):
             subprocess.run([go(), "build", "-trimpath", "-o", str(cls.bin / name), "."], cwd=REPO / "tools" / tool,
                            env=env, check=True, timeout=300)
         cls.home, cls.work, cls.tmp = cls.root / "home", cls.root / "home/NexusWorkspaces/ai", cls.root / "tmp"
-        for folder in (cls.work, cls.tmp, cls.home / "Music", cls.home / "Documents"):
+        cls.machine_tmp = cls.root / "machine-tmp"
+        for folder in (cls.work, cls.tmp, cls.machine_tmp, cls.home / "Music", cls.home / "Documents"):
             folder.mkdir(parents=True)
         (cls.home / "Music/song.m4a").write_text("music\n")
         (cls.home / "Documents/letter.txt").write_text("letter\n")
@@ -130,8 +126,12 @@ class ProcessWall(unittest.IsolatedAsyncioTestCase):
 
     async def test_project_shell_reads_and_writes_work_and_tmp_only(self):
         from unittest import mock
-        from nexus_rpc import roots
+        from nexus_rpc import project_tools, roots
         from nexus_rpc.project_tools import shell
+        # The machine's /tmp the wall writes: the root's own, so the stand-in home is outside it wherever the checkout is.
+        patcher = mock.patch.object(project_tools, "MACHINE_TMP", self.machine_tmp)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         # The probe lists the directory above the work directory, which the root rule refuses before it runs (roots.py).
         refused = await asyncio.wait_for(shell(self.bin / "nexus-sandbox", self.work, self.tmp, self.probe()), 60)
         self.assertTrue(refused["isError"])
