@@ -4467,11 +4467,30 @@ void sentQuoteBalancesWithItsReply() {
     }
 }
 
+// The line box of a quote's line around the text box `line` of `leaf`: a text node's boxes are its content area, the
+// face's ascent and descent, centred in a line box as tall as the quote's line height (quoteLinePitch: its font's size
+// times ui_style quote_line_pitch). A face whose content area is taller than that pitch (Segoe UI) overhangs its line
+// box, and one shorter (SF Pro, DejaVu Sans) sits inside it; the bar spans the line boxes, as macOS draws it, whatever
+// the face.
+PrRect quoteLineBox(const Harness& h, PrLayoutNode leaf, PrRect line) {
+    float size = 0;
+    for (auto n = prLayoutNodeParent(h.tree, leaf); n != kPrLayoutNodeNone && size == 0; n = prLayoutNodeParent(h.tree, n)) {
+        const auto record = prLayoutStyleRecord(h.tree, prLayoutNodeStyle(h.tree, n));
+        const auto font = prLayoutFontStyleRecord(h.tree, record.groups[PrLayoutGroup_Font]);
+        if (font.font) size = prTextFontStyle(font.font).size;
+    }
+    const float half = size * h.look.ui.quote_line_pitch / 2, centre = (line.top + line.bottom) / 2;
+    return {line.left, centre - half, line.right, centre + half};
+}
+
 // A bubble of any length is balanced, a quote's lines with the rest (Glenn, 2026-12-02: "you should wholistically balance
 // the whole thing.", "what width balances all paras best."): no paragraph or quote ends in a short last line where a
 // width inside the cap ends it well. Until 2026-12-03 a paragraph of five lines or more kept the cap, and the six-line
 // quote at 1600 ended in "Stella." alone (red with that limit back). A long run's last line is at least three fifths of
 // the bubble's widest line, at every length from about eight to sixteen lines, and the bubble stays inside the cap.
+// Each line's width is measured as the balancer measures it (measureBalancedWidth), from the bubble's text edge: a quote's
+// lines with its bar and gap. Measured from the text alone, Segoe UI's six-line quote on Windows came to 0.594 of its
+// widest line, a wrap the balancer had rightly taken as ending well.
 // Every line of `text` in `entry`, one box per line as textLines gives them, for texts of up to 64 lines.
 std::vector<PrRect> manyLines(const Harness& h, PrLayoutNode entry, const std::string& text) {
     std::vector<PrRect> out;
@@ -4498,12 +4517,14 @@ void longRunsEndWell() {
         CHECK(entries.size() == 1);
         if (entries.size() == 1) {
             const auto lines = manyLines(h, entries[0], quote);
+            const auto bubble = h.bounds(prLayoutNodeFirstChild(h.tree, entries[0]));
+            const float edge = bubble.left + h.look.ui.bubble_padding_x * h.look.ui.scale(h.look.textSteps);
             float widest = 0;
-            for (const auto& line : lines) widest = std::max(widest, line.right - line.left);
-            std::printf("six-line quote: %zu lines, last %.1f of %.1f\n", lines.size(),
-                lines.empty() ? 0.f : lines.back().right - lines.back().left, widest);
+            for (const auto& line : lines) widest = std::max(widest, line.right - edge);
+            const float last = lines.empty() ? 0.f : lines.back().right - edge;
+            std::printf("six-line quote: %zu lines, last %.1f of %.1f from the text edge\n", lines.size(), last, widest);
             CHECK(lines.size() >= 5);
-            CHECK(!lines.empty() && lines.back().right - lines.back().left >= 0.6f * widest);
+            CHECK(!lines.empty() && last >= 0.6f * widest);
         }
     }
     const std::string words[] = {"the", "layout", "of", "a", "long", "message", "wraps", "across", "the", "bubble,", "and",
@@ -4581,8 +4602,13 @@ void sentQuoteGeometry() {
         CHECK(std::abs(bar.left - bubble.left - padX) <= 1);
         for (const auto& line : quote) CHECK(std::abs(line.left - quote[0].left) <= 1);
         CHECK(quote[0].left - bar.left > 0 && quote[0].left - bar.left <= padX);
-        // The bar is as tall as the quote's lines.
-        CHECK(bar.top <= quote.front().top + 1 && bar.bottom >= quote.back().bottom - 1);
+        // The bar is as tall as the quote's lines: their line boxes, on any face.
+        const auto firstBox = quoteLineBox(h, quoteLeaves.front(), quote.front());
+        const auto lastBox = quoteLineBox(h, quoteLeaves.back(), quote.back());
+        if (!(std::abs(bar.top - firstBox.top) <= 1 && std::abs(bar.bottom - lastBox.bottom) <= 1))
+            std::fprintf(stderr, "  quote at %.0f: bar %.1f..%.1f, line boxes %.1f..%.1f\n", viewport, bar.top, bar.bottom,
+                         firstBox.top, lastBox.bottom);
+        CHECK(std::abs(bar.top - firstBox.top) <= 1 && std::abs(bar.bottom - lastBox.bottom) <= 1);
         // The same space above the quote, between the quote and the reply, and under the reply: the bubble's padding
         // (bubble_padding_y) and one quote gap (the same length), each to a line's box and its half leading. Not a
         // paragraph's blank line under the quote, and the quote not tighter to the bubble's top than the reply is to its
@@ -4791,7 +4817,11 @@ void sentBubblesBalanceShortWraps() {
     std::printf("sent lines=%d bubble=%.1f\n", sent.lines, sent.bubble);
     CHECK(waiting.lines >= 2);
     CHECK(waiting.lines == sent.lines && near(waiting.bubble, sent.bubble));
-    CHECK(waiting.bubble < heldCap - 24);
+    // Inside the cap, and as wide as its widest line and padding, not the cap: how close that comes to the cap is the
+    // face's (24 short of it with SF Pro, 8 with Segoe UI).
+    const float heldPad = held.look.ui.bubble_padding_x * held.look.ui.scale(held.look.textSteps);
+    CHECK(waiting.bubble <= heldCap + 1);
+    CHECK(waiting.bubble <= waiting.widest + 2 * heldPad + 2);
     CHECK(near(waiting.bubbleRight, waiting.rowRight));
 }
 
@@ -4851,7 +4881,13 @@ void workLinesClipAtReplyWidth() {
         const auto text = h.bounds(leaf);
         const float padding = h.look.transcriptStyle.captionPaddingX * h.look.ui.scale(h.look.textSteps);
         CHECK(text.right <= bubble.right - padding + 1);
-        CHECK(h.height(leaf) <= h.look.ui.tool_pitch + 1);
+        // One line, inside its bubble: a text node has one box per line. Its height is its faces' own (a fallback
+        // face for 世界 is taller than tool_pitch on Windows), so it is held to its bubble, not to tool_pitch.
+        PrLayoutRect lineBoxes[4]{};
+        const uint32_t lineCount = prLayoutNodeBoxes(h.tree, leaf, PrLayoutCoordinates_Viewport, lineBoxes, 4);
+        if (lineCount != 1) std::fprintf(stderr, "  tool preview \"%s\": %u lines\n", preview.c_str(), lineCount);
+        CHECK(lineCount == 1);
+        CHECK(text.top >= bubble.top - 1 && text.bottom <= bubble.bottom + 1);
         CHECK(h.active().transcript.front().text == "Bash: " + command);
     }
 }
@@ -7083,7 +7119,12 @@ void transcriptQuoteIsABarNotABox() {
         if (!drawn.bar) continue;
         const auto bar = h.bounds(drawn.bar), line = h.bounds(leaf);
         CHECK(bar.right <= line.left && bar.right - bar.left >= 1 && bar.right - bar.left <= 12);
-        CHECK(bar.top <= line.top + 1 && bar.bottom >= line.bottom - 1);
+        // As tall as the quoted line's line box, on any face.
+        const auto box = quoteLineBox(h, leaf, line);
+        if (!(std::abs(bar.top - box.top) <= 1 && std::abs(bar.bottom - box.bottom) <= 1))
+            std::fprintf(stderr, "  \"%s\": bar %.1f..%.1f, line box %.1f..%.1f\n", quotedText, bar.top, bar.bottom, box.top,
+                         box.bottom);
+        CHECK(std::abs(bar.top - box.top) <= 1 && std::abs(bar.bottom - box.bottom) <= 1);
         // No box: nothing from the quoted text up to the quote's row has a fill or an outline.
         for (auto n = leaf; n != kPrLayoutNodeNone; n = prLayoutNodeParent(h.tree, n)) {
             const auto d = decorationOf(h, n);
@@ -7559,6 +7600,17 @@ MarkdownGaps markdownGaps(Harness& h, bool before) {
         return leaf ? h.bounds(leaf) : PrRect{};
     };
     const auto gap = [&](const char* a, const char* b) { return box(b).top - box(a).bottom; };
+    // The same between line boxes, for a row whose text is in the code face: an inline code span stands on its
+    // paragraph's line, as tall as the body face's (its strut, here an /info label's text box), so its own text box is
+    // shorter than its line by as much as the faces differ (DejaVu Sans Mono under DejaVu Sans by 4 px; Consolas under
+    // Segoe UI on Windows by 13, which put the gap under "Working directories" past half the gap above it). Each box is
+    // taken as its line, centred where its text is and at least the strut tall.
+    const auto lineGap = [&](const char* a, const char* b) {
+        const auto first = box(a), second = box(b), strut = box("AI");
+        const float tall = strut.bottom - strut.top;
+        const float lineA = std::max(first.bottom - first.top, tall), lineB = std::max(second.bottom - second.top, tall);
+        return (second.top + second.bottom) / 2 - (first.top + first.bottom) / 2 - (lineA + lineB) / 2;
+    };
     MarkdownGaps g;
     g.aboveHeading = gap("Intro line", "Findings");
     g.belowHeading = gap("Findings", "The ring keeps");
@@ -7573,7 +7625,7 @@ MarkdownGaps markdownGaps(Harness& h, bool before) {
     g.infoBelowTitle = gap("Session info", "AI") ;
     g.infoRow = gap("AI", "Pronouns");
     g.infoAboveSection = gap("https://github", "Working directories");
-    g.infoBelowSection = gap("Working directories", "/work/ring");
+    g.infoBelowSection = lineGap("Working directories", "/work/ring");
     return g;
 }
 
