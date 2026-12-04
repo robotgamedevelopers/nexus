@@ -14,6 +14,12 @@ struct DeviceFacts {
     // The system shows the time on screen at all times (the status bar of iOS, iPadOS and Android), so the window's
     // header draws no clock of its own and its room goes to the tabs. Desktops (macOS, Windows, Linux) keep theirs.
     bool systemShowsClock = false;
+    // A hardware keyboard is attached to a device that also has an on-screen one (a tablet's or a phone's, any OS; Prax's
+    // PrAppFrame::hardwareKeyboard, set each frame by the platform's window code). It is the input, preferred to the
+    // on-screen keyboard: no keyboard room is kept and the content keeps its whole height (roomAboveKeyboard), and the
+    // keys follow the desktop's rules, so a tap outside the prompt does not end editing (FrameHost::watchTap). With
+    // none, a tap on the prompt brings up the on-screen keyboard. Never set by the build: false until a frame says so.
+    bool hardwareKeyboard = false;
 };
 
 // This build's facts.
