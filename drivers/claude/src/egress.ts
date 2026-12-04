@@ -1,7 +1,9 @@
 // The way out of the sandbox for the AI's commands: a proxy the driver runs, which Claude's sandbox uses in place of
 // its own (sandbox.network.httpProxyPort and socksProxyPort, wall.ts). It connects anywhere but to link-local addresses
 // (a cloud machine's metadata service, isMetadata) and this machine's own addresses
-// (best effort: another machine that can reach this one is reachable too; docs/secrets.md, what stays open).
+// (best effort: another machine that can reach this one is reachable too; docs/secrets.md, what stays open), and never
+// to port 22 on any host (n2-ai-no-ssh; Glenn, 2026-12-04: "I would like us to remove shell access to ssh for AIs
+// inside nexus"): an AI's ssh goes through the nexus_ssh tool, which the server runs, never out of its sandbox.
 //
 // Why: the sandbox lets a command's connections leave only through the proxy, so the proxy decides what a command can
 // reach. Claude's own proxy refuses a name that resolves to one of this host's addresses, but connects to such an
@@ -9,7 +11,7 @@
 // machine's sshd, log in as the person, and read the token outside the sandbox (measured: docs/secrets.md). This one
 // resolves every name itself, refuses when any address it gets is this machine's (loopback, unspecified, or an address
 // of one of its interfaces, IPv4-mapped forms included), and connects to the address it checked, so no later lookup
-// can change the answer. Everything else is let through: ssh to the fleet (git over ssh too), http and https. A client
+// can change the answer. Everything else but port 22 is let through: http, https and any other port. A client
 // that has not finished its handshake kHandshakeMs after it connected is dropped. The handshakes are parsed by pure
 // functions (socksGreeting, socksRequest, httpRequest), and a client is a seam (Client), so the unit tests drive them
 // with no socket.
@@ -125,7 +127,17 @@ export function isMetadata(address: string): boolean {
 }
 
 /** Why a refusal names a place the ruleset never allows (SOCKS answers it 2, "not allowed by the ruleset"). */
-const kNotAllowed = /this machine|metadata/;
+const kNotAllowed = /this machine|metadata|nexus_ssh/;
+
+/** ssh's port, which no command of the AI's reaches on any host (n2-ai-no-ssh). */
+export const kSshPort = 22;
+
+/** Why a connection to `port` is refused before any lookup, or undefined: port 22 on every host, whatever the name. */
+export function portRefusal(port: number): string | undefined {
+    return port === kSshPort
+        ? 'port 22 is ssh, which the AI\'s commands never reach directly: use the nexus_ssh tool, which the nexus server runs'
+        : undefined;
+}
 
 export type Resolve = (host: string) => Promise<string[]>;
 
@@ -371,6 +383,10 @@ export class Egress {
     private async open(host: string, port: number): Promise<Socket | string> {
         if (!Number.isInteger(port) || port < 1 || port > 65535) {
             return `bad port ${String(port)}`;
+        }
+        const ssh = portRefusal(port);
+        if (ssh !== undefined) {
+            return ssh;
         }
         const d = await decide(host, this.resolve, this.own);
         if ('refused' in d) {

@@ -9,7 +9,7 @@ import { Duplex } from 'node:stream';
 import { test } from 'node:test';
 
 import {
-    canonical, decide, Egress, httpRequest, isMetadata, isThisMachine, kMaxHead, reachedThisMachine, socksGreeting, socksRequest, type After,
+    canonical, decide, Egress, httpRequest, isMetadata, isThisMachine, kMaxHead, portRefusal, reachedThisMachine, socksGreeting, socksRequest, type After,
     type Client, type Resolve,
 } from '../../src/egress.js';
 
@@ -149,7 +149,7 @@ void test('a refused request is answered and closed with no connection made, and
     const egress = new Egress(() => Promise.resolve(['127.0.0.1']), () => kOwn, t.after);
     const c = fakeClient();
     egress.accept(c.client);
-    c.send('CONNECT localhost:22 HTTP/1.1\r\n\r\n');
+    c.send('CONNECT localhost:2222 HTTP/1.1\r\n\r\n');
     await settle();
     await settle();
     assert.match(Buffer.concat(c.written).toString(), /^HTTP\/1\.1 403 Forbidden[\s\S]*localhost is this machine/);
@@ -157,11 +157,57 @@ void test('a refused request is answered and closed with no connection made, and
     const s = fakeClient();
     const socks = new Egress(() => Promise.resolve(['127.0.0.1']), () => kOwn, fakeAfter().after);
     socks.accept(s.client);
-    s.send(Buffer.from([5, 1, 0, 5, 1, 0, 1, 127, 0, 0, 1, 0, 22]));
+    s.send(Buffer.from([5, 1, 0, 5, 1, 0, 1, 127, 0, 0, 1, 0x08, 0xae]));
     await settle();
     await settle();
     // The greeting's answer, then "not allowed by the ruleset".
     assert.deepEqual([...Buffer.concat(s.written)].slice(0, 4), [5, 0, 5, 2]);
+});
+
+// No direct ssh (n2-ai-no-ssh): port 22 is refused on every host, another machine (the fleet, GitHub) as much as this
+// one, by name or number, over HTTP CONNECT and SOCKS5, before any lookup and with no connection made; the same host
+// on another port is let through.
+void test('port 22 is refused on every host, by HTTP CONNECT and SOCKS, with nothing looked up or connected', async () => {
+    assert.match(portRefusal(22) ?? '', /port 22 is ssh[\s\S]*nexus_ssh/);
+    assert.equal(portRefusal(2222), undefined);
+    assert.equal(portRefusal(443), undefined);
+    for (const [host, address] of [['github.com', '140.82.112.3'], ['amd-1', '100.64.0.10'], ['10.0.0.9', '10.0.0.9'],
+        ['[2606:4700::1]', '2606:4700::1'], ['localhost', '127.0.0.1']] as const) {
+        let looked = 0;
+        let connected = 0;
+        const resolve: Resolve = () => { looked += 1; return Promise.resolve([address]); };
+        const connect = (): Socket => { connected += 1; return new Duplex() as unknown as Socket; };
+        const c = fakeClient();
+        new Egress(resolve, () => kOwn, fakeAfter().after, 5000, connect).accept(c.client);
+        c.send(`CONNECT ${host}:22 HTTP/1.1\r\n\r\n`);
+        await settle();
+        await settle();
+        assert.match(Buffer.concat(c.written).toString(), /^HTTP\/1\.1 403 Forbidden[\s\S]*port 22 is ssh/, host);
+        const s = fakeClient();
+        new Egress(resolve, () => kOwn, fakeAfter().after, 5000, connect).accept(s.client);
+        const name = Buffer.from(host.replace(/^\[|\]$/g, ''));
+        s.send(Buffer.concat([Buffer.from([5, 1, 0, 5, 1, 0, 3, name.length]), name, Buffer.from([0, 22])]));
+        await settle();
+        await settle();
+        assert.deepEqual([...Buffer.concat(s.written)].slice(0, 4), [5, 0, 5, 2], `${host}: not allowed by the ruleset`);
+        assert.deepEqual([looked, connected], [0, 0], `${host}: nothing looked up or connected`);
+    }
+    // The same host on another port is connected.
+    let connectedTo = 0;
+    const upstream = Object.assign(new Duplex({ read() { /* nothing */ }, write(_c, _e, done) { done(); } }),
+        { localAddress: '10.0.0.1', remoteAddress: '140.82.112.3' });
+    const c = fakeClient();
+    new Egress(() => Promise.resolve(['140.82.112.3']), () => kOwn, fakeAfter().after, 5000, (_a, port) => {
+        connectedTo = port;
+        return upstream as unknown as Socket;
+    }).accept(c.client);
+    c.send('CONNECT github.com:443 HTTP/1.1\r\n\r\n');
+    await settle();
+    await settle();
+    upstream.emit('connect');
+    await settle();
+    assert.equal(connectedTo, 443);
+    assert.match(Buffer.concat(c.written).toString(), /^HTTP\/1\.1 200 Connection established/);
 });
 
 // An address of this machine on an interface the list leaves out (a bridge with no carrier, docker0 or virbr0, is not

@@ -1,0 +1,10 @@
+#!/bin/sh
+# sftp for the commands the Claude driver's AI runs (drivers/claude/src/main.ts puts this directory first on Claude's
+# PATH, for a walled AI only: the admin has no sandbox and the system's sftp). No direct ssh for an AI that is not the
+# admin (n2-ai-no-ssh): its sandbox holds no ssh key and no agent, and the driver's proxy, its only way out, refuses
+# port 22 on every host (src/egress.ts). ssh goes through the nexus_ssh tool, which the nexus server runs.
+echo "sftp: there is no ssh in your sandbox, by design: no ssh keys, no ssh agent, and port 22 is closed. Use the \
+nexus_ssh tool, which the nexus server runs: action copy_from (host, remote, path) to fetch a file, action copy_to to send one. For a long build, run waits up to timeoutSeconds and returns a job \
+id to wait on; the command is never stopped. git pull and git push to GitHub work here as they are \
+(git@github.com:owner/repo, https://github.com/owner/repo)." >&2
+exit 255

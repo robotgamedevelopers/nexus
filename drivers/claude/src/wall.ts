@@ -458,11 +458,12 @@ export function programsOf(home: string, execPath: string, driverDir: string,
 /**
  * The person's credential stores under HOME that no AI but the admin reads (docs/secrets.md, "Lockdown", step 1):
  * the macOS keychains, the GitHub CLI's login, git's and curl's credential files, and nova-secrets' store, keys and
- * pins, and nova-bus's settings (its mark that the caller is nexus-server). GitHub and the fleet's secrets reach an AI only through the server's tools. ~/.ssh joins them once ssh and git
- * go through the server's tools too.
+ * pins, and nova-bus's settings (its mark that the caller is nexus-server), and ~/.ssh (n2-ai-no-ssh: an AI's ssh goes
+ * through the nexus_ssh tool and its git through the GitHub grant, so no walled command reads a key, a config or a
+ * known host there). GitHub, ssh and the fleet's secrets reach an AI only through the server's tools.
  */
 export const kCredentialStores = ['Library/Keychains', '.config/gh', '.git-credentials', '.netrc', '_netrc',
-    '.config/git/credentials', '.config/nova-secrets', '.config/nova-bus'] as const;
+    '.config/git/credentials', '.config/nova-secrets', '.config/nova-bus', '.ssh'] as const;
 
 /** nova-secrets' own variables naming a store, key or pins elsewhere: kept out as well, wherever they point. */
 export const kSecretsVariables = ['NOVA_SECRETS_STORE', 'NOVA_SECRETS_KEY', 'NOVA_SECRETS_PINS'] as const;

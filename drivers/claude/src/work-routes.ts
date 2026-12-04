@@ -6,20 +6,18 @@ import {homedir} from 'node:os';
 import {join} from 'node:path';
 import {gitGrant, kSocketRoot} from './git-grant.js';
 
-interface Routes { repository: string; githubAlias: string; ghConfig: string; bench: string; benchUser: string; benchKey: string }
+// bench, benchUser and benchKey are no longer used: an AI's ssh to a bench goes through the nexus_ssh tool, never a
+// route of its own (n2-ai-no-ssh). An entry that still names them is accepted and they are ignored.
+interface Routes { repository: string; githubAlias: string; ghConfig: string; bench?: string; benchUser?: string; benchKey?: string }
 
-export function routeCommand(routes: Routes, args: string[], endpoint?: string) {
+export function routeCommand(routes: Routes, args: string[], endpoint?: string): {program: string; args: string[]; env: Record<string, string>} {
     const [command, ...rest] = args;
     const home = homedir();
     const env: Record<string, string> = {HOME: home, PATH: '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin', GH_PROMPT_DISABLED: '1'};
     if (command === 'nova-bus' && rest.length === 1 && rest[0] === 'who' && endpoint)
         return {program: join(home, '.local/bin/nova-secrets'), args: ['exec', '--only', 'NOVA_BUS_PASSWORD', '--',
             join(home, '.local/bin/nova-bus'), 'who'], env: {...env, NOVA_BUS_REDIS: endpoint, NOVA_BUS_USER: 'bus'}};
-    if (command === 'ssh' && rest[0] === routes.bench && rest.length >= 2)
-        return {program: '/usr/bin/ssh', args: ['-T', '-oBatchMode=yes', '-oClearAllForwardings=yes',
-            '-oForwardAgent=no', '-oForwardX11=no', '-oControlMaster=no', '-oControlPath=none',
-            '-oStrictHostKeyChecking=yes', '-oIdentitiesOnly=yes', '-i', routes.benchKey, '-l', routes.benchUser, '--', routes.bench, ...rest.slice(1)], env};
-    if (command !== 'gh' || rest.shift() !== 'api') throw Error('Use gh api, ssh to the configured bench, or nova-bus who.');
+    if (command !== 'gh' || rest.shift() !== 'api') throw Error('Use gh api or nova-bus who; for ssh use the nexus_ssh tool.');
     const path = rest.shift() ?? '';
     const root = 'repos/' + routes.repository;
     if ((path !== 'user' && path !== root && !path.startsWith(root + '/')) ||
@@ -44,8 +42,7 @@ export function routeCommand(routes: Routes, args: string[], endpoint?: string) 
 export function workRoutes(configuration: string, env: Record<string,string>, sender: string | undefined, driver: string) {
     const routes = JSON.parse(configuration) as Routes;
     if (!/^[\w-]+\/[\w.-]+$/.test(routes.repository) || routes.repository.includes('..') ||
-        !/^[a-z0-9][a-z0-9-]*$/.test(routes.githubAlias) || !/^[a-z0-9][a-z0-9.-]*$/.test(routes.bench) ||
-        !/^[a-z_][a-z0-9_-]*$/.test(routes.benchUser) || !routes.benchKey.startsWith('/') || !routes.ghConfig.startsWith('/')) throw Error('Invalid work routes in the server profile.');
+        !/^[a-z0-9][a-z0-9-]*$/.test(routes.githubAlias) || !routes.ghConfig.startsWith('/')) throw Error('Invalid work routes in the server profile.');
     const git = gitGrant('git@' + routes.githubAlias + ':' + routes.repository + '.git', env,
         'git@github.com:' + routes.repository + '.git', true);
     const directory = mkdtempSync(kSocketRoot + '/nexus-work-');
