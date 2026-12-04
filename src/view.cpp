@@ -7499,6 +7499,7 @@ struct Builder {
             view.lastHighlightedAccount.clear();
         secretDialog(window);
         serverDialog(window);
+        archiveDialog(window);
         view.help.bannerNode = kPrLayoutNodeNone;
         if (view.help.open) helpSheet(window);
         else {
@@ -7512,6 +7513,57 @@ struct Builder {
     // what to type, one field with the kept server or what is typed, and the reason the last Enter was not taken.
     // Enter checks it: a good address is kept and used; a bad one stays, with its reason under the field. Closing it
     // keeps the server there was; with none kept it opens again, as the window has nothing to connect to.
+    static constexpr const char* kArchiveQuestion = "Do you really want to archive this session?";
+
+    // Command-W's question (AGENTS.md "Sessions"): a modal of Prax's over the dimmed window, "Do you really want to
+    // archive this session?", with "yes" and "no". Enter or a click on yes archives (view.archiveSession); Escape or a
+    // click on no leaves the session as it was. Nothing under it takes input while it asks.
+    void archiveDialog(PrLayoutNode window) {
+        if (view.archiveAsk == 0 || asking != nullptr) {
+            if (view.archiveShown) prKitSetOpen(kit, window, false);
+            view.archiveShown = false;
+            view.archiveYes = view.archiveNo = kPrLayoutNodeNone;
+            if (asking != nullptr) view.archiveAsk = 0;
+            return;
+        }
+        const bool fresh = !view.archiveShown;
+        if (fresh) {
+            prKitSetOpen(kit, window, true);
+            view.archiveShown = true;
+        }
+        PrKitDialog dialog{};
+        dialog.key = prHashString(sv("archive-session"), 0);
+        dialog.title = sv(std::string_view(kArchiveQuestion));
+        const PrLayoutNode body = prKitDialog(kit, window, dialog, typedDialogStyle());
+        dimDialogBackdrop(body);
+        if (body == kPrLayoutNodeNone) {
+            // Escape, or Prax's own dismissal: no.
+            view.archiveAsk = 0;
+            view.archiveShown = false;
+            view.archiveYes = view.archiveNo = kPrLayoutNodeNone;
+            return;
+        }
+        popupShown("archive", prLayoutNodeParent(tree, body));
+        modalOutline(prLayoutNodeParent(tree, body));
+        const bool enter = uiKey(body, view.windowApp.surface.keys.confirm);
+        PrKitBoxStyle buttons{};
+        buttons.direction = PrKitDirection_Row;
+        const auto row = prKitStack(kit, body, {.key = prHashString(sv("archive-buttons"), 0)}, buttons);
+        const auto yes = prKitButton(kit, row, {.key = prHashString(sv("archive-yes"), 0), .text = sv("yes")},
+                                     {.variant = PrKitButtonVariant_Primary, .size = PrKitControlSize_Sm});
+        const auto no = prKitButton(kit, row, {.key = prHashString(sv("archive-no"), 0), .text = sv("no")},
+                                    {.variant = PrKitButtonVariant_Ghost, .size = PrKitControlSize_Sm});
+        view.archiveYes = yes;
+        view.archiveNo = no;
+        const std::uint64_t id = view.archiveAsk;
+        if (enter || prKitActivated(kit, yes)) {
+            view.archiveAsk = 0;
+            if (view.archiveSession) view.archiveSession(id);
+        } else if (prKitActivated(kit, no)) {
+            view.archiveAsk = 0;
+        }
+    }
+
     void serverDialog(PrLayoutNode window) {
         ServerChoice* choice = view.serverChoice;
         if (choice == nullptr || !choice->asking() || asking != nullptr) {
@@ -7975,6 +8027,14 @@ struct Builder {
                 // Command-N: a new session of the AI whose tab is in front, in that tab; the prompt keeps the caret.
                 if (model.tab_count() && model.tab(model.active()).kind == TabKind::AI && view.newSession)
                     view.newSession();
+                break;
+            case WindowCommand::ArchiveSession:
+                // Command-W on an AI's tab: ask first, always (archiveDialog); the primary conversation is never archived.
+                if (model.tab_count() && model.tab(model.active()).kind == TabKind::AI) {
+                    const std::uint64_t id = view.shownSession ? view.shownSession() : 0;
+                    if (id != 0) view.archiveAsk = id;
+                    else view.problem = "This tab shows no session that can be archived.";
+                }
                 break;
             case WindowCommand::StepSession:
                 // Command-Up/Down: the session above or below the shown one in the tab's list; none past either end.
@@ -9265,7 +9325,7 @@ bool routeSessionMenu(View& view, PrUi* ui, const PrAppEvent& event) {
             std::vector<SessionMenuRow> rows;
             const bool free = view.accounts.dialog == AccountMenuView::Dialog::None &&
                 (view.secrets == nullptr || view.secrets->showing() == nullptr) && !view.accountPicker &&
-                view.choiceKind.empty() && !view.help.open;
+                view.choiceKind.empty() && !view.help.open && view.archiveAsk == 0;
             if (ui && free && !gesture.open() && event.pointer.button == 0 && event.pointer.clicks == 1 && view.model &&
                     view.model->tab_count() && view.model->tab(view.model->active()).kind == TabKind::AI &&
                     view.sessionList) {
@@ -9403,6 +9463,7 @@ std::string_view askValue(std::string_view text) {
 const char* openModal(const View& view) {
     using Dialog = AccountMenuView::Dialog;
     if (view.help.open) return "help";
+    if (view.archiveAsk != 0) return "archive";
     if (view.secrets && view.secrets->showing()) return "secret";
     if (view.serverChoice && view.serverChoice->asking()) return "server";
     if (view.accounts.dialog != Dialog::None) return view.accounts.slotPicker() ? "account_modal" : "account_dialog";
@@ -9418,6 +9479,8 @@ bool dismissModal(View& view, PrUi* ui) {
     const std::string_view k = kind;
     if (k == "help") {
         closeHelp(view);
+    } else if (k == "archive") {
+        view.archiveAsk = 0;                        // no: the session stays as it was
     } else if (k == "secret") {
         view.secrets->cancel();                     // the request is cancelled, as Prax's close did
     } else if (k == "server") {

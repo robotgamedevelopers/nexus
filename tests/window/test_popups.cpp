@@ -587,7 +587,8 @@ void lines() {
 void everyKindWalked() {
     const std::set<std::string> walked = {"disconnected", "refusal", "account_selector", "sign_in",
         "account_dialog", "account_modal", "secret", "server", "lock", "dashboard_failed", "connecting",
-        "terminal_problem", "no_tabs", "help"};
+        "terminal_problem", "no_tabs", "help",
+        "archive"};   // walked in tests/window/test_session_list.cpp archiveAsksFirst
     std::set<std::string> named;
     for (const char* kind : kPopupKinds) named.insert(kind);
     CHECK(walked == named);

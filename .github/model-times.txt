@@ -1588,6 +1588,7 @@ tlc_tab_sessions_trace_seed_2 0.5
 tlc_tab_sessions_trace_seed_3 0.5
 tlc_tab_sessions_witness_first 0.4
 tlc_tab_sessions_witness_lost 0.4
+tlc_tab_sessions_witness_oldest 0.4
 tlc_tab_sessions_witness_stuck 0.4
 tlc_tailscale_order_authkey 0.8
 tlc_tailscale_order_cert 0.8

@@ -341,7 +341,7 @@ struct AccountMenuView {
 // in kModalKinds too (below), and every other is a popup with no cancel.
 inline constexpr const char* kPopupKinds[] = {"disconnected", "refusal", "account_selector", "sign_in",
     "account_dialog", "account_modal", "secret", "server", "lock", "dashboard_failed", "connecting",
-    "terminal_problem", "no_tabs", "help"};
+    "terminal_problem", "no_tabs", "help", "archive"};
 
 // The pictures the window draws from an image's bytes: a pasted image's stamp, a sent image in the person's bubble,
 // an image an AI's reply names. Each is loaded off the frame thread, once for its bytes: the texture source opened and,
@@ -713,6 +713,15 @@ struct View {
     std::function<std::string(std::size_t tab)> sessionTitle;
     std::function<void(std::uint64_t)> showSession;  // a row picked: the tab in front shows that session
     std::function<void(int)> stepSession;            // Command-Up (-1) or Down (1): the session above or below in the menu
+    // Command-W on an AI's tab: the session it asks about ("Do you really want to archive this session?", view.cpp
+    // archiveDialog), 0 while it asks nothing; yes (Enter or a click) calls archiveSession with it, no (Escape or a
+    // click) forgets it. shownSession names the session the tab in front shows (0 for none, or the primary's).
+    std::uint64_t archiveAsk = 0;
+    bool archiveShown = false;
+    PrLayoutNode archiveYes = kPrLayoutNodeNone;
+    PrLayoutNode archiveNo = kPrLayoutNodeNone;
+    std::function<std::uint64_t()> shownSession;
+    std::function<void(std::uint64_t)> archiveSession;
                                                      // (sync/mirror.h Mirror::show); unset, nothing
     std::function<void()> closeSession;         // /close confirmed on an AI's tab: a close of the session it shows,
                                                 // for the server to decide (sync/client.h closeActions); unset, none
@@ -1014,7 +1023,7 @@ bool helpInput(View& view, PrUi* ui, const PrAppEvent& e);
 // them, as ever. The Escape test (tests/window/test_modal_escape.cpp) walks every kind and holds both lists together; a
 // new modal names its kind in both.
 inline constexpr const char* kModalKinds[] = {"help", "secret", "server", "account_dialog", "account_modal",
-    "account_selector"};
+    "account_selector", "archive"};
 // The topmost modal that shows (a kModalKinds entry), or null when none does.
 const char* openModal(const View& view);
 // Escape out of a modal: the one path every modal's Escape goes through (Glenn, 2026-12-03: "Feels like we should have

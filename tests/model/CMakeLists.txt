@@ -956,11 +956,12 @@ tlc_test(tlc_watch_trace_faulty_exec_rejected TerminalWatchTrace TerminalWatchTr
 
 # Several sessions of one AI (src/sync/tab_sessions.h, Mirror::show and awaitNew): TabSessions.tla on four session ids,
 # a witness per property (a receive that shows the AI's first session again, whatever was chosen; one that forgets the
-# new session Command-N asked for), code traces, and two faulty walks rejected (a deadlock each).
+# new session Command-N asked for; a closed session that gives way to the AI's first, not its neighbour), code traces, and two faulty walks rejected (a deadlock each).
 tlc_test(tlc_tab_sessions_spec TabSessions TabSessions.cfg pass)
 tlc_test(tlc_tab_sessions_witness_first TabSessions witnesses/WTabSessionsFirst.cfg action PROPERTY ChoiceStays)
 tlc_test(tlc_tab_sessions_witness_lost TabSessions witnesses/WTabSessionsLost.cfg action PROPERTY NewIsShown)
 tlc_test(tlc_tab_sessions_witness_stuck TabSessions witnesses/WTabSessionsStuck.cfg action PROPERTY WaitEnds)
+tlc_test(tlc_tab_sessions_witness_oldest TabSessions witnesses/WTabSessionsOldest.cfg action PROPERTY NeighbourShown)
 foreach(seed 1 2 3)
     tlc_test(tlc_tab_sessions_trace_seed_${seed} TabSessionsTrace TabSessionsTrace.cfg pass
              SIMPLEWALK tab_sessions_walk DATA TabSessionsTraceData SEED ${seed} STEPS 400)

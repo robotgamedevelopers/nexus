@@ -461,7 +461,11 @@ bool Hub::createSession(const Action& action, std::string* why, const std::strin
 // what it holds now: a session the AI works in, or with prompts waiting, is not closed, and says why.
 bool Hub::closeSession(const Action& action, std::string* why, const std::string& client) {
     const SessionId id = action.session;
-    if (!action.text.empty())
+    // An archive (Command-W, confirmed in the window): the same close, carried out while the AI works in the session
+    // too; closing ends its driver (Responder::closed), and with it the turn, as the stop key would. The transcript,
+    // queue and driver state are kept as they are.
+    const bool archive = action.text == kArchiveClose;
+    if (!action.text.empty() && !archive)
         return counted(action, "a close carries no text", why, client);
     if (store_.closed(id))
         return counted(action, "session " + std::to_string(id) + " is closed already", why, client);
@@ -490,8 +494,8 @@ bool Hub::closeSession(const Action& action, std::string* why, const std::string
         if (why != nullptr) *why = refused;
         return false;
     }
-    if (working || driver.openTurn != 0 || !driver.waiting.empty() || !driver.continuationPrompt.empty() ||
-            driver.modelLimitPending || !session->queue.empty()) {
+    if (!archive && (working || driver.openTurn != 0 || !driver.waiting.empty() || !driver.continuationPrompt.empty() ||
+            driver.modelLimitPending || !session->queue.empty())) {
         // Named by its command, not a key: the server does not know the keyboard the line is read on (a Mac's ⌘ esc is
         // Alt+Esc on a PC).
         const std::string refused = "This session was not closed: " + session->info.aiName +
@@ -507,8 +511,10 @@ bool Hub::closeSession(const Action& action, std::string* why, const std::string
         return false;
     }
     std::string failed;
-    if (!store_.commit(id, {{entry(EntryKind::Notice, "Session " + std::to_string(id) + " was closed. Its "
-            "transcript is kept on the server; its place is free for a new session."), {}}, closeChange()},
+    const std::string said = archive ? "This session was archived. The server keeps it, its transcript included." :
+        "Session " + std::to_string(id) + " was closed. Its transcript is kept on the server; its place is free for a "
+        "new session.";
+    if (!store_.commit(id, {{entry(EntryKind::Notice, said), {}}, closeChange()},
             client, action.num, &failed)) {
         if (why != nullptr) *why = "session " + std::to_string(id) + " not closed: " + failed;
         return false;

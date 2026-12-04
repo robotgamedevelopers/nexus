@@ -12,7 +12,8 @@
 //     frame (Glenn, 2026-12-04: "remove the account selection double click on tab for AIs");
 //   - a sideways drag from the tab is the tab's move, as ever;
 //   - Command-N sends one create, and the new session, once the server holds it, is at the top and shown;
-//   - Command-Up/Down step through the sessions in the menu's order, no wrap, repeating while held, and open no menu.
+//   - Command-Up/Down step through the sessions in the menu's order, no wrap, repeating while held, and open no menu;
+//   - Command-W asks before it archives, and the neighbour shows after.
 //
 // No clock (the frames' time is made up), no process, no socket, no network.
 
@@ -247,6 +248,20 @@ struct Window {
         e.kind = PrAppEventKind_KeyUp;
         input(e);
         frame();
+    }
+    void commandW() { key(PrAppKey('W'), PrAppKeyCode_KeyW, style::kCommand); frame(); }
+    std::size_t closesOf(std::size_t from, sync::SessionId id) const {
+        std::size_t n = 0;
+        for (std::size_t i = from; i < link.sent.size(); ++i)
+            n += link.sent[i].kind == sync::ActionKind::Close && link.sent[i].session == id &&
+                 link.sent[i].text == sync::kArchiveClose;
+        return n;
+    }
+    // The menu opened by one click on rowan's tab, then a click on row i.
+    void pick(std::size_t i) {
+        click(tabNode("rowan"));
+        if (i < view.sessionMenu.rowNodes.size()) click(view.sessionMenu.rowNodes[i]);
+        frames(2);
     }
     const Tab& ai() const { return model.tab(tabOf("rowan")); }
     bool transcriptHas(const std::string& text) const {
@@ -489,6 +504,48 @@ void commandArrowsStep() {
     CHECK(w.tabText("rowan") == "Rowan \xC2\xB7 third");
 }
 
+// Command-W always asks "Do you really want to archive this session?" with yes and no, and sends nothing while it
+// asks: Escape and no leave the session; Enter and yes archive it (a close that says "archive", and an ensure of the AI).
+// Once the server holds it no more, the tab shows its neighbour, the next older session. Plants: send the close on the
+// press of Command-W (the first "nothing sent" check fails); show the AI's first session after a close (the neighbour
+// check fails).
+void archiveAsksFirst() {
+    Window w({{1, "first"}, {2, "second"}, {3, "third"}});
+    w.pick(0);                                    // "third"
+    CHECK(w.transcriptHas("third"));
+    auto sent = w.link.sent.size();
+    w.commandW();
+    CHECK(w.view.archiveAsk == 3 && openModal(w.view) != nullptr && std::string(openModal(w.view)) == "archive");
+    CHECK(w.view.archiveYes != kPrLayoutNodeNone && w.view.archiveNo != kPrLayoutNodeNone);
+    CHECK(w.link.sent.size() == sent);            // nothing sent while it asks
+    w.key(PrAppKey_Escape, PrAppKeyCode_Escape);
+    w.frames(2);
+    CHECK(w.view.archiveAsk == 0 && w.link.sent.size() == sent && w.view.archiveYes == kPrLayoutNodeNone);
+    w.commandW();
+    w.click(w.view.archiveNo);
+    w.frames(2);
+    CHECK(w.view.archiveAsk == 0 && w.link.sent.size() == sent);
+    w.commandW();
+    w.click(w.view.archiveYes);
+    w.frames(2);
+    CHECK(w.view.archiveAsk == 0 && w.closesOf(sent, 3) == 1);
+    sent = w.link.sent.size();
+    w.commandW();
+    w.key(PrAppKey_Enter, PrAppKeyCode_Enter);
+    w.frames(2);
+    CHECK(w.closesOf(sent, 3) == 1);
+    bool ensured = false;
+    for (std::size_t i = sent; i < w.link.sent.size(); ++i)
+        ensured |= w.link.sent[i].kind == sync::ActionKind::Ensure && w.link.sent[i].aiName == "rowan";
+    CHECK(ensured);
+    CHECK(w.ai().draft.empty());                  // Enter answered the question; nothing was sent as a prompt
+    // The server archives it: the tab shows the neighbour below it, "second", not the AI's first.
+    w.open.erase(w.open.begin() + 2);
+    w.publish();
+    w.frames(3);
+    CHECK(w.transcriptHas("second") && !w.transcriptHas("first"));
+}
+
 // A closed session leaves the menu; with one left, the tab shows the AI's name alone and the tab opens nothing.
 // Plant: keep a closed session's row.
 void closedLeaves() {
@@ -521,6 +578,7 @@ int main() {
     theMenuFitsANarrowWindow();
     commandNMakesAndShows();
     commandArrowsStep();
+    archiveAsksFirst();
     closedLeaves();
     if (failures) {
         std::fprintf(stderr, "session menu window tests: %d failure(s)\n", failures);

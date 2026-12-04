@@ -1519,6 +1519,25 @@ void FrameHost::wire() {
                 link->requestHistory(session->id, session->info.contextEpoch, session->first);
         }
     };
+    // The session the tab in front shows, for Command-W's question; 0 for none or the primary conversation's.
+    view->shownSession = [this]() -> std::uint64_t {
+        if (!model->tab_count()) return 0;
+        const Tab& tab = model->tab(model->active());
+        if (tab.kind != TabKind::AI || tab.primaryChat()) return 0;
+        return mirror.session(tab.id);
+    };
+    // Command-W, answered yes: the session archived (a close that says so, carried out while its AI works too) and an
+    // ensure of its AI, so that archiving its last session leaves a new, empty one. The tab shows the neighbour.
+    view->archiveSession = [this](std::uint64_t id) {
+        if (!model->tab_count() || !link) return;
+        if (mirror.session(model->tab(model->active()).id) != id) return;   // the tab moved on while it asked
+        const auto actions = sync::closeActions(*model, model->active(), mirror, true);
+        if (actions.empty()) {
+            view->problem = "This tab shows no session that can be archived.";
+            return;
+        }
+        for (auto action : actions) link->send(std::move(action));
+    };
     // Command-Up/Down: the session above or below the shown one in the list (sync::stepSession), shown as a click would.
     view->stepSession = [this](int step) {
         if (!model->tab_count()) return;
@@ -2564,6 +2583,19 @@ bool FrameHost::route(const PrAppEvent& e) {
     // close it, the scrolling keys and the wheel scroll it, and nothing reaches the prompt, the transcript, the
     // dashboard, a terminal or the strip.
     if (view->help.open && isInputEvent(e)) return helpInput(*view, ui, e);
+    // While Command-W asks "Do you really want to archive this session?" (view.cpp archiveDialog): Enter is yes, Escape
+    // (above, dismissModal) is no, a press reaches its buttons through Prax, and no other key reaches anything.
+    if (view->archiveAsk != 0 && isInputEvent(e)) {
+        if (e.kind == PrAppEventKind_PointerDown || e.kind == PrAppEventKind_PointerUp ||
+                e.kind == PrAppEventKind_PointerMove)
+            return false;
+        if (e.kind == PrAppEventKind_KeyDown && !e.keyboard.repeat && e.keyboard.key == PrAppKey_Enter &&
+                (e.modifiers & ~PrAppModifierFlag_CapsLock) == 0) {
+            const std::uint64_t id = std::exchange(view->archiveAsk, 0);
+            if (view->archiveSession) view->archiveSession(id);
+        }
+        return true;
+    }
     // While the "Disconnected" card holds the tab that shows (view.h disconnectedHolds), only the strip and the keys
     // that leave the tab or hide the overlay pass; the rest is taken here and goes nowhere: no key, text or paste
     // reaches the prompt, and no press, double-click or scroll the transcript or the dashboard.
