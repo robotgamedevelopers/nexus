@@ -78,6 +78,19 @@ jobs:
       # A build directory sees the shared checkout's sources with the times it last saw them (fleet-build).
       - name: Source times, as planted
         run: bash .github/source-times.sh --selftest
+      # The self-tests below need no nexus build, so they run here rather than in the linux job, whose 2 minutes go to
+      # the build and the tier_pr tests (8 s of it, serially, in run 47249788595).
+      # The ctest wrapper every CI ctest call goes through fails a skipped or disabled test and a selection of none:
+      # its planted cases (tests/ci/ctest-skips) say so.
+      - name: The ctest wrapper refuses a skipped test and an empty selection
+        run: bash .github/ctest-selftest.sh
+      # The tailscale jobs' cache prune, eight at once over planted stale directories, as two jobs on one machine run it.
+      - name: The tailscale cache prune holds under concurrent jobs
+        run: bash .github/tailscale-cache.sh --selftest
+      # Each test gets exactly one tier, and a row of tests/tiers.txt that names no test fails the configure: the
+      # planted cases (tests/ci/tiers) say so.
+      - name: The tiers, as planted
+        run: bash .github/tiers-selftest.sh
 
   # macOS Debug with the link (no LTO: Prax turns ThinLTO on for Release only; asserts on), built in the runner's own
   # build directory on the fleet Mac (Xcode, with its Metal toolchain for Prax's shaders), then the tier_pr tests. The
@@ -408,14 +421,34 @@ jobs:
         uses: ./.github/actions/fleet-build
         with:
           name: linux-release
+      # A plain configure (the step "Configure with the defaults" checks it) runs beside the build: it needs nothing the
+      # build makes, and serially it took 8 s of the job's 2 minutes (run 47249788595).
+      - name: Configure with the defaults, started
+        shell: bash
+        run: |
+          set -euo pipefail
+          plain="$RUNNER_WORKSPACE/fleet-build/linux-plain"
+          rm -rf "$plain"
+          # Its own output and status go to files (the step's pipes are closed to it, or the step would wait on it), and
+          # the status file is written whole once the configure ends. Prax's download cache is safe to share: each file
+          # lands under a name of its own and is renamed into place (pr_dependency.cmake).
+          rm -f "$RUNNER_TEMP/configure-plain.rc"
+          ( rc=0; cmake -S . -B "$plain" > "$RUNNER_TEMP/configure-plain.log" 2>&1 || rc=$?
+            echo "$rc" > "$RUNNER_TEMP/configure-plain.rc.part" && mv "$RUNNER_TEMP/configure-plain.rc.part" "$RUNNER_TEMP/configure-plain.rc"
+          ) < /dev/null > /dev/null 2>&1 &
+          echo $! > "$RUNNER_TEMP/configure-plain.pid"
+      # nexus's own code at -O0 (linux-pr: NDEBUG kept, as in Release; Prax at -O3): the optimised build with LTO is the
+      # nightly's (nexus-build says why).
       - name: Configure and build
         uses: ./.github/actions/nexus-build
         with:
-          config: linux-release
+          config: linux-pr
           dir: ${{ env.NEXUS_BUILD }}
           targets: tier_pr_build
           # Whole-program optimisation is for shipping (CMakeLists.txt NEXUS_LTO); off for a pull request.
           lto: "OFF"
+          # All of its cores, whatever the machine's load: a 2-minute job (nexus-build says why).
+          load-limit: "false"
       # nexus-server (the one program, which nexus-link-relay also runs) names only the libraries decided in
       # .github/system-libraries.sh (the C and C++ runtimes, zlib, OpenSSL's libcrypto): a new one fails here by name.
       - name: Only the decided system libraries
@@ -429,8 +462,16 @@ jobs:
         run: |
           set -euo pipefail
           plain="$RUNNER_WORKSPACE/fleet-build/linux-plain"
-          rm -rf "$plain"
-          cmake -S . -B "$plain" > "$RUNNER_TEMP/configure-plain.log" || { cat "$RUNNER_TEMP/configure-plain.log"; exit 1; }
+          # Started before the build (above): its result, waited for.
+          until [ -f "$RUNNER_TEMP/configure-plain.rc" ]; do
+            if ! kill -0 "$(cat "$RUNNER_TEMP/configure-plain.pid")" 2>/dev/null && [ ! -f "$RUNNER_TEMP/configure-plain.rc" ]; then
+              echo "::error::the plain configure started before the build ended without a status"
+              cat "$RUNNER_TEMP/configure-plain.log"
+              exit 1
+            fi
+            sleep 0.2
+          done
+          if [ "$(cat "$RUNNER_TEMP/configure-plain.rc")" != 0 ]; then cat "$RUNNER_TEMP/configure-plain.log"; exit 1; fi
           for expect in NEXUS_WINDOW=OFF NEXUS_WINDOW_LOGIC=ON NEXUS_LINK=ON NEXUS_SANDBOX_TOOLS=ON; do
             option=${expect%%=*}
             value=$(sed -n "s/^$option:BOOL=//p" "$plain/CMakeCache.txt")
@@ -445,17 +486,6 @@ jobs:
       # reach it through NEXUS_E2E_SSH (.github/ssh-localhost.sh says how); nothing outside the job's directory changes.
       - name: ssh localhost, through this job's own sshd
         run: bash .github/ssh-localhost.sh "$RUNNER_TEMP/ssh-localhost"
-      # The ctest wrapper every CI ctest call goes through fails a skipped or disabled test and a selection of none:
-      # its planted cases (tests/ci/ctest-skips) say so.
-      - name: The ctest wrapper refuses a skipped test and an empty selection
-        run: bash .github/ctest-selftest.sh
-      # The tailscale jobs' cache prune, eight at once over planted stale directories, as two jobs on one machine run it.
-      - name: The tailscale cache prune holds under concurrent jobs
-        run: bash .github/tailscale-cache.sh --selftest
-      # Each test gets exactly one tier, and a row of tests/tiers.txt that names no test fails the configure: the
-      # planted cases (tests/ci/tiers) say so.
-      - name: The tiers, as planted
-        run: bash .github/tiers-selftest.sh
       # The fast unit tests and each feature's happy path that builds here (tests/tiers.txt), the link's too
       # (link_e2e_loopback, link_e2e_signin).
       - name: The tier_pr tests

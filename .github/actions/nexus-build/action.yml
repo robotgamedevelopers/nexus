@@ -11,6 +11,12 @@
 #   linux-release  the same on Linux with clang and lld: no window (CMakeLists.txt), but its logic, the link and
 #                  nexus-server; named ON so a build directory configured without them turns them on; no sandbox tools
 #                  (claude-driver-wall-linux builds those)
+#   linux-pr       linux-release with nexus's own code at -O0 (CMakeLists.txt NEXUS_OWN_OPTIMIZATION; Prax keeps -O3,
+#                  NDEBUG stays: asserts off, as in Release), for ci.yml's linux job and its build directory
+#                  (cache-warm.yml): a pull request that edits a widely included header recompiles ~90 translation
+#                  units, in half the CPU time at -O0 (PR #885's: 230 s to 114 s on hetzner1, 2026-12-04; server.cpp
+#                  10.0 s to 4.2 s). The optimised build (-O3, with LTO) is the nightly's linux-release, as macOS's is
+#                  (mac-debug per pull request, mac-release nightly)
 #   linux-window   linux-release with the window (NEXUS_WINDOW=ON: Prax's Wayland and fontconfig backends, never X11),
 #                  for ci.yml's linux-window job; the packages it needs come from nova-fleet runner-packages
 #   linux-asan     Debug with the sanitizers on Linux, with clang and lld, without the window, its logic and the link
@@ -23,7 +29,7 @@ inputs:
     default: ""
 
   config:
-    description: mac-release, mac-debug, mac-asan, ios-device, ios-simulator, android, linux-release, linux-window or linux-asan
+    description: mac-release, mac-debug, mac-asan, ios-device, ios-simulator, android, linux-release, linux-pr, linux-window or linux-asan
     required: true
   targets:
     description: the targets to build (empty for all, unless `selection` is given)
@@ -40,6 +46,14 @@ inputs:
       (CMakeLists.txt). ci.yml and cache-warm.yml give OFF for the pull requests' build directories; the nightly keeps
       the default.
     default: "ON"
+  load-limit:
+    description: >-
+      "true" or "false": on a fleet runner, whether Ninja starts no new compile while the machine's load is above its
+      core count (-l). True leaves a busy machine's cores to the other jobs on it, which suits a build with no time
+      limit (cache-warm.yml, the nightly). ci.yml's linux job gives false: with -l a machine loaded past its cores ran
+      that job's compiles one at a time (1 to 2 per 10 s where an idle one finishes 54, run 47232622035), and it was
+      cut at its 2 minutes; without -l it takes its share of the cores like every other process there.
+    default: "true"
   tlc-uncapped:
     description: >-
       NEXUS_TLC_UNCAPPED, ON or OFF: no time cap on the TLC model checks and no ctest TIMEOUT on them (CMakeLists.txt).
@@ -140,6 +154,10 @@ runs:
           linux-release)
             CC=clang CXX=clang++ cmake -S . -B "$DIR" ${generator[@]+"${generator[@]}"} -DCMAKE_BUILD_TYPE=Release "${linux_server[@]}" "${launch[@]}" \
               -DCMAKE_LINKER_TYPE=LLD "-DCMAKE_EXE_LINKER_FLAGS=-Wl,--thinlto-cache-dir=$NEXUS_CACHES/lto" "-DNEXUS_LTO=$LTO" ;;
+          linux-pr)
+            CC=clang CXX=clang++ cmake -S . -B "$DIR" ${generator[@]+"${generator[@]}"} -DCMAKE_BUILD_TYPE=Release "${linux_server[@]}" "${launch[@]}" \
+              -DNEXUS_OWN_OPTIMIZATION=-O0 \
+              -DCMAKE_LINKER_TYPE=LLD "-DCMAKE_EXE_LINKER_FLAGS=-Wl,--thinlto-cache-dir=$NEXUS_CACHES/lto" "-DNEXUS_LTO=$LTO" ;;
           linux-window)
             CC=clang CXX=clang++ cmake -S . -B "$DIR" ${generator[@]+"${generator[@]}"} -DCMAKE_BUILD_TYPE=Release "${linux_window[@]}" "${launch[@]}" \
               -DCMAKE_LINKER_TYPE=LLD "-DCMAKE_EXE_LINKER_FLAGS=-Wl,--thinlto-cache-dir=$NEXUS_CACHES/lto" "-DNEXUS_LTO=$LTO" ;;
@@ -153,6 +171,7 @@ runs:
       env:
         TARGETS: ${{ inputs.targets }}
         SELECTION: ${{ inputs.selection }}
+        LOAD_LIMIT: ${{ inputs.load-limit }}
         DIR: ${{ inputs.dir || 'build' }}
       run: |
         set -euo pipefail
@@ -169,9 +188,11 @@ runs:
         targets=()
         for t in $TARGETS; do targets+=(--target "$t"); done
         # On a fleet machine other runners' jobs share the cores: Ninja starts no new compile while the load is above
-        # the core count (-l), so a full rebuild takes every idle core and leaves the rest to them.
+        # the core count (-l), so a full rebuild takes every idle core and leaves the rest to them (unless the job
+        # gives load-limit false: the input says why).
+        case "$LOAD_LIMIT" in true|false) ;; *) echo "::error::nexus-build: load-limit is '$LOAD_LIMIT', not true or false"; exit 1 ;; esac
         load=()
-        if [ "$RUNNER_ENVIRONMENT" = self-hosted ] && grep -q '^CMAKE_GENERATOR:INTERNAL=Ninja$' "$DIR/CMakeCache.txt"; then
+        if [ "$LOAD_LIMIT" = true ] && [ "$RUNNER_ENVIRONMENT" = self-hosted ] && grep -q '^CMAKE_GENERATOR:INTERNAL=Ninja$' "$DIR/CMakeCache.txt"; then
           load=(-- -l "$JOBS")
         fi
         cmake --build "$DIR" --parallel "$JOBS" ${targets[@]+"${targets[@]}"} ${load[@]+"${load[@]}"}

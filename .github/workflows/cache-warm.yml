@@ -79,9 +79,9 @@ jobs:
       - name: Configure and build
         uses: ./.github/actions/nexus-build
         with:
-          config: linux-release
+          config: linux-pr
           dir: ${{ env.NEXUS_BUILD }}
-          # As ci.yml builds this directory (NEXUS_LTO off), so it stays warm for the pull requests.
+          # As ci.yml builds this directory (linux-pr, NEXUS_LTO off), so it stays warm for the pull requests.
           lto: "OFF"
 
   # ci.yml's linux-window build directory: the window's tier_pr targets alone (tier_pr_build_window and
