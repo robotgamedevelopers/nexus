@@ -11944,29 +11944,37 @@ void aFailedLinkShowsOnTheDashboard() {
     CHECK(h.hasText(root, h.board.problem) && !h.hasText(root, failed));
 }
 
-// An iPad's regular width (View::columnScale, style.h kRegularWidthColumn): the prompt box and the transcript's column
-// stand 10% narrower than the policy's width, centred where they stood, and their left and right edges still line up.
-void regularWidthNarrowsThePromptAndTheColumn() {
-    Harness h;
-    h.frame();
-    h.frame();
-    const PrRect box = h.bounds(h.view.promptBox);
-    const PrRect column = h.bounds(h.view.items[h.active().id].column);
+// A tablet (View::idiom "pad", any OS): the prompt box, the transcript's column and the header's first tab share one
+// left edge, ui_style.tablet_edge (20 pt) from the window's side, and the box and the column one right edge as far from
+// the other side, at any width (owner, 2026-12-03: "check the padding on left/right below"; "it seems excessive on the
+// ipad. wasting a lot of space on a smaller screen"). A desktop keeps the policy's width. Plant: the old 0.9 share of
+// the policy's width (81 pt a side at 1376 points), or the first tab at the strip's own leading.
+void tabletSharesOneEdge() {
     const auto near = [](float a, float b) { return std::fabs(a - b) <= 1.f; };
-    CHECK(box.right - box.left > 100);
-    CHECK(near(column.left, box.left) && near(column.right, box.right));
-    h.view.columnScale = style::kRegularWidthColumn;
-    h.frame();
-    h.frame();
-    const PrRect narrow = h.bounds(h.view.promptBox);
-    const PrRect narrowColumn = h.bounds(h.view.items[h.active().id].column);
-    CHECK(near(narrow.right - narrow.left, (box.right - box.left) * style::kRegularWidthColumn));
-    CHECK(near(narrow.left + narrow.right, box.left + box.right));
-    CHECK(near(narrowColumn.left, narrow.left) && near(narrowColumn.right, narrow.right));
-    if (!near(narrow.right - narrow.left, (box.right - box.left) * style::kRegularWidthColumn) ||
-        !near(narrowColumn.left, narrow.left) || !near(narrowColumn.right, narrow.right))
-        std::fprintf(stderr, "prompt %g..%g -> %g..%g, column %g..%g -> %g..%g\n", box.left, box.right, narrow.left,
-            narrow.right, column.left, column.right, narrowColumn.left, narrowColumn.right);
+    for (const PrVec2 extent : {PrVec2{1376, 1032}, PrVec2{1032, 1376}, PrVec2{744, 1133}}) {
+        Harness h(aisNamed(3), true);
+        h.extent = h.view.extent = extent;
+        h.view.idiom = "pad";
+        h.frame(); h.frame(); h.frame();
+        const float edge = h.look.ui.tablet_edge;
+        CHECK(edge == 20);
+        const PrRect box = h.bounds(h.view.promptBox);
+        const PrRect column = h.bounds(h.view.items[h.active().id].column);
+        const PrRect tab = h.bounds(h.view.tabNodes.front());
+        CHECK(near(box.left, edge) && near(box.right, extent.x - edge));
+        CHECK(near(column.left, edge) && near(column.right, extent.x - edge));
+        CHECK(near(tab.left, edge));
+        if (!near(box.left, edge) || !near(box.right, extent.x - edge) || !near(column.left, edge) ||
+            !near(column.right, extent.x - edge) || !near(tab.left, edge))
+            std::fprintf(stderr, "tablet %gx%g: prompt %g..%g, column %g..%g, first tab at %g\n", extent.x, extent.y,
+                box.left, box.right, column.left, column.right, tab.left);
+    }
+    // A desktop at the same width keeps the policy's prompt width, centred.
+    Harness h(aisNamed(3), true);
+    h.extent = h.view.extent = {1376, 1032};
+    h.frame(); h.frame(); h.frame();
+    const PrRect box = h.bounds(h.view.promptBox);
+    CHECK(near(box.right - box.left, 1376 * h.view.windowApp.surface.prompt.width / 100));
 }
 
 // An AI reply's paragraphs and its bullets wrap at transcript_style.reply_measure (default 160 characters, so that on
@@ -13184,7 +13192,7 @@ const InputCase kInputCases[] = {
     {"connectingUsesWhiteCursorPulse", [] { connectingUsesWhiteCursorPulse(); }},
     {"textKeysZoomTheBoard", [] { textKeysZoomTheBoard(); }},
     {"dashboardKeepsRosterDiagnosticsOffscreen", [] { dashboardKeepsRosterDiagnosticsOffscreen(); }},
-    {"regularWidthNarrowsThePromptAndTheColumn", [] { regularWidthNarrowsThePromptAndTheColumn(); }},
+    {"tabletSharesOneEdge", [] { tabletSharesOneEdge(); }},
     {"compactWidthRepliesTakeTheWholeColumn", [] { compactWidthRepliesTakeTheWholeColumn(); }},
     {"desktopRepliesWrapAtTwoThirds", [] { desktopRepliesWrapAtTwoThirds(); }},
     {"aFailedLinkShowsOnTheDashboard", [] { aFailedLinkShowsOnTheDashboard(); }},

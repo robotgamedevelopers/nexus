@@ -35,13 +35,6 @@ void mixSoundsWithOthers() {
             "what another app plays\n", error.localizedDescription.UTF8String);
 }
 
-bool regularWidth(const PrSurface& surface) {
-    if (surface.kind != PrSurfaceKind_UiView || surface.handle == nullptr)
-        return false;
-    UIView* view = (__bridge UIView*)surface.handle;
-    return view.traitCollection.horizontalSizeClass == UIUserInterfaceSizeClassRegular;
-}
-
 void releaseFirstResponder(const PrSurface& surface) {
     if (surface.kind != PrSurfaceKind_UiView || surface.handle == nullptr)
         return;
