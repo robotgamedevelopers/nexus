@@ -55,6 +55,10 @@ if(DEFINED WALK AND NOT "${WALK}" STREQUAL "")
     if(NOT walk_rc EQUAL 0)
         message(FATAL_ERROR "${WALK} failed (${walk_rc}): ${walk_out}")
     endif()
+    if(NOT STOP_AFTER_WALK)
+        set(compact_files "${WORK}/${WALK_OUT}")
+        include("${CMAKE_CURRENT_LIST_DIR}/../model/tla-compact.cmake")
+    endif()
 endif()
 
 # STOP_AFTER_WALK (tests/store/tlc_unsealed.cmake): the walk step alone, with no TLC run.

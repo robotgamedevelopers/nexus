@@ -275,6 +275,12 @@ if(NEXUS_SERVER_PARTS)
     add_test(NAME tlc_server_unit COMMAND ${NEXUS_PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/tlc_server.py --selftest)
     set_tests_properties(tlc_server_unit PROPERTIES LABELS unit TIMEOUT 30)
 endif()
+# The trace data compaction's planted cases (tla_compact.py, run by tlc.cmake on every walk's module above 100 kB).
+# Where the trace checks run (NEXUS_SERVER_PARTS, as tlc_test below); a missing python3 fails the test by name.
+if(NEXUS_SERVER_PARTS)
+    add_test(NAME tla_compact_unit COMMAND ${NEXUS_PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/tla_compact.py --selftest)
+    set_tests_properties(tla_compact_unit PROPERTIES LABELS unit TIMEOUT 30)
+endif()
 find_program(NEXUS_NODE node)
 find_program(NEXUS_GO_LOCAL go HINTS "$ENV{HOME}/sdk/bin")
 function(tlc_test name module cfg expect)
