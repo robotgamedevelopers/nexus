@@ -713,11 +713,11 @@ int mockRun(const std::string& program, const std::string& root, bool browse) {
     const std::string primary = "@primary";
     CHECK(c.until([&] { return c.session->state().aisKnown() && sessionOf(c, primary) != nullptr; }, 30, &why));
     mark("connected");
-    // The primary Mock AI: no card (its driver has its login), a prompt, its reply naming it and the prompt.
+    // The primary Mock AI: no card (its driver has its login), a prompt, its reply naming it and the prompt. A Mock
+    // reply streams for about 3 s (mockScript: a word every 20 ms), so the second AI is added, signed in and prompted
+    // while it streams, and the two replies are waited for together (until 2026-12-04 one after the other: 6 s).
     CHECK(!needsSignIn(c, primary, "mock"));
     prompt(c, primary, "hello mock");
-    CHECK(c.until([&] { return replied(c, primary, "**Mock** (Mock) heard: hello mock\n\n"); }, 30, &why));
-    mark("the primary answered");
 
     // A second Mock account and a second Mock AI on it: its own sign-in, its own session, its own reply.
     const auto act = [&](sync::ActionKind kind, const std::string& ai, const std::string& text, const std::string& account) {
@@ -744,6 +744,8 @@ int mockRun(const std::string& program, const std::string& root, bool browse) {
     signIn(c, "Ada", "mock2", home + "/.nexus/server/harness/mock/mock2/.nexus-enrolled", browse);
     mark("Ada signed in");
     prompt(c, "Ada", "hello Ada");
+    CHECK(c.until([&] { return replied(c, primary, "**Mock** (Mock) heard: hello mock\n\n"); }, 30, &why));
+    mark("the primary answered");
     CHECK(c.until([&] { return replied(c, "Ada", "**Ada** (Mock) heard: hello Ada\n\n"); }, 30, &why));
     mark("Ada answered");
     // Each reply in its own session alone.
