@@ -50,11 +50,11 @@ product a person knows its harness by (owner, 2026-12-01: "Claude", "ChatGPT", "
 | `antigravity` | Gemini |
 | `grok` | Grok |
 | `muse` | Muse |
-| `mock` | Mock (the Mock provider, for testing with no AI account: [setup.md](setup.md#testing-without-an-ai-account)) |
+| `mock` | Mock (the Mock provider, for testing nexus itself, never for a person: served only where the server's config says `mock-provider on`, [mock.md](mock.md#the-mock-provider)) |
 
 The table is `kProducts` in `src/accounts/product_names.h`, the one place nexus keeps it; a sixth harness is one line
-there. The sign-in card uses it too: "Please sign in to ChatGPT", not "codex" (your own word for a provider in
-nova-config's directory still wins).
+there. The sign-in card does not name a provider: it is the `/select` picker, titled "Account", with each account by
+its email ([policy.md](policy.md)).
 
 - **A fresh install's tab.** The one tab setup makes, the primary conversation, is called the name its AI gave setup
   (`--name`, [setup](setup.md)), else its harness's product: "Claude" on a Claude install, "ChatGPT" on Codex. It was
@@ -393,6 +393,13 @@ that identity. A sign-in whose identity is already another Claude account's emai
 a browser still signed in to one account (a personal session, say) cannot quietly become another account's login. The
 conversation is told why, and stays where it was. Without nexus-claude-auth beside the server, an account with no email
 signs in by the older `claude setup-token`, which proves no identity.
+
+Until then, the window's account rows show it by the email of the server machine's own Claude Code login when that
+login can only be this account's: the `oauthAccount.emailAddress` in Claude Code's global config (`~/.claude.json`, or
+`$CLAUDE_CONFIG_DIR/.claude.json`, read at the server's start and at each `config reload`), on the one Claude account
+with no `email`, and only while no account has that email. So a fresh install, whose one account is the installing
+AI's, shows one row: that email. It is display alone: `accounts.json` is not changed, and the sign-in records whoever
+signs in, as above.
 
 To clear an existing nexus login, open the AI tab, type `/logout`
 in the AI's prompt, press **Enter**, and confirm. Finish or stop active work using that login and finish
@@ -857,7 +864,7 @@ Adding a required Claude email to a legacy login requires a browser sign-in to e
 | `codex` | ChatGPT browser grant in the account’s private Codex home | managed by the Codex CLI | Codex | nexus enrolls the named account through the normal ChatGPT browser flow and verifies its subscription on every turn | [Codex adapter](../drivers/rpc/README.md) |
 | `antigravity` | Google browser grant in the named account’s private harness home | managed by the vendor CLI | Antigravity's `agy` | From any window on any machine: nexus opens Google's page, takes the code Google shows in that tab's masked field and hands it once to the waiting `agy`; verifies the account’s receipt on restart and checks subscription access before sending a prompt | [Harness drivers](../drivers/rpc/README.md), [Sign-in](secrets.md#browser-sign-in-for-codex-antigravity-grok-and-muse) |
 | `grok`, `muse` | browser grant in the named account’s private harness home | managed by the vendor CLI | the corresponding CLI | nexus opens a private enrollment page from a window on the server's machine, verifies the account’s receipt on restart and checks subscription access before sending a prompt | [Harness drivers](../drivers/rpc/README.md) |
-| `mock` | only a receipt, `harness/mock/<account>/.nexus-enrolled`: no credential exists | until signed out | nothing | signs in on its own loopback page, and its driver answers from a script ([setup.md](setup.md#testing-without-an-ai-account)) | `src/server/mock_signin.h`, `src/driver/scripted.h` |
+| `mock` | only a receipt, `harness/mock/<account>/.nexus-enrolled`: no credential exists | until signed out | nothing | signs in on its own loopback page, and its driver answers from a script ([mock.md](mock.md#the-mock-provider)) | `src/server/mock_signin.h`, `src/driver/scripted.h` |
 | gemini (Google sign-in) | `oauth_creds.json`: access and refresh tokens | access tokens about an hour | google-auth-library refreshes them from the refresh token, unattended | roadmap (`login-life-gemini`): no gemini driver yet | geminicli.com/docs/get-started/authentication; google-gemini/gemini-cli `packages/core/src/code_assist/oauth2.ts` |
 | an API key (Anthropic Console, OpenAI, Gemini, xAI) | the key | until it is revoked; an xAI key may carry an optional expiry chosen when it is made | nothing needed | roadmap (`login-life-api-keys`): no provider of nexus stores a key yet | each provider's key docs (docs.x.ai for the optional expiry) |
 

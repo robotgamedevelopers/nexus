@@ -312,7 +312,6 @@ public:
     uint64_t layoutGeneration = 0;
     std::string label;
     std::string autoAccountLabel = "auto";
-    std::string signInHeading = "Please sign in";
     bool centeredAccounts = false;
     bool signInOnSelect = false;
     AccountSurface surface;

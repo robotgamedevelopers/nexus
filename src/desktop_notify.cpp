@@ -88,16 +88,24 @@ void BodyWriter::strings(const std::vector<std::string>& values) {
 }
 
 void BodyWriter::stringVariants(const std::vector<std::pair<std::string, std::string>>& entries) {
+    std::vector<Variant> all;
+    for (const auto& [key, value] : entries) all.push_back({key, value});
+    variants(all);
+}
+
+void BodyWriter::variants(const std::vector<Variant>& entries) {
     u32(0);
     const std::size_t lengthAt = out_.size() - 4;
     // Dict entries align to 8, and the padding to the first is not counted in the length, even for an empty array.
     align(8);
     const std::size_t start = out_.size();
-    for (const auto& [key, value] : entries) {
+    for (const Variant& entry : entries) {
         align(8);
-        string(key);
-        signature("s");
-        string(value);
+        string(entry.key);
+        signature(entry.isByte ? "y" : entry.boolean ? "b" : "s");
+        if (entry.isByte) byte(entry.byte);
+        else if (entry.boolean) u32(entry.flag ? 1 : 0);
+        else string(entry.text);
     }
     const std::uint32_t length = static_cast<std::uint32_t>(out_.size() - start);
     for (int i = 0; i < 4; ++i) out_[lengthAt + i] = static_cast<char>((length >> (8 * i)) & 0xff);
@@ -112,6 +120,37 @@ bool BodyReader::strings(std::vector<std::string>& values) {
         std::string value;
         if (!string(value)) return false;
         values.push_back(std::move(value));
+    }
+    if (at_ != end) return failed_ = true, false;
+    return true;
+}
+
+bool BodyReader::variants(std::vector<BodyWriter::Variant>& values) {
+    std::uint32_t length = 0;
+    if (!u32(length) || !align(8) || body_.size() - at_ < length) return failed_ = true, false;
+    const std::size_t end = at_ + length;
+    values.clear();
+    while (at_ < end) {
+        BodyWriter::Variant entry;
+        if (!align(8) || !string(entry.key) || body_.size() - at_ < 3) return failed_ = true, false;
+        // The value's signature: one type, its length byte, the type, the nul.
+        const std::string_view type = body_.substr(at_, 3);
+        at_ += 3;
+        if (type == std::string_view("\001s\000", 3)) {
+            if (!string(entry.text)) return false;
+        } else if (type == std::string_view("\001b\000", 3)) {
+            std::uint32_t flag = 0;
+            if (!u32(flag) || flag > 1) return failed_ = true, false;
+            entry.boolean = true;
+            entry.flag = flag == 1;
+        } else if (type == std::string_view("\001y\000", 3)) {
+            if (failed_ || at_ >= body_.size()) return failed_ = true, false;
+            entry.isByte = true;
+            entry.byte = static_cast<std::uint8_t>(body_[at_++]);
+        } else {
+            return failed_ = true, false;
+        }
+        values.push_back(std::move(entry));
     }
     if (at_ != end) return failed_ = true, false;
     return true;
@@ -359,7 +398,7 @@ void DesktopNotices::connected() {
     send_(dbus::encodeMessage(match));
 }
 
-void DesktopNotices::post(std::uint64_t session, const std::string& title, const std::string& body) {
+void DesktopNotices::post(std::uint64_t session, const std::string& title, const std::string& body, NoticeLook look) {
     const auto shown = ids_.find(session);
     dbus::BodyWriter w;
     w.string("nexus");                                           // app_name
@@ -369,7 +408,12 @@ void DesktopNotices::post(std::uint64_t session, const std::string& title, const
     w.string(body);                                              // body
     // The default action is the click on the notice's body; its label is for servers that draw actions as buttons.
     w.strings(session != 0 ? std::vector<std::string>{"default", "Show"} : std::vector<std::string>{});
-    w.stringVariants({});                                        // hints
+    // hints: the sound, or none (the class header says why both are said), and low urgency for no banner.
+    std::vector<dbus::BodyWriter::Variant> hints;
+    if (look.sound) hints.push_back({"sound-name", "message-new-instant"});
+    else hints.push_back({"suppress-sound", "", true, true});
+    if (!look.banner) hints.push_back({"urgency", "", false, false, true, 0});
+    w.variants(hints);
     w.i32(-1);                                                   // expire_timeout: the server's own
     const std::uint32_t serial = call("Notify", "susssasa{sv}i", w.bytes());
     pending_[serial] = session;
@@ -651,10 +695,10 @@ SessionBusNotices::~SessionBusNotices() {
     if (state_->fd >= 0) ::shutdown(state_->fd, SHUT_RDWR);
 }
 
-void SessionBusNotices::post(std::uint64_t session, const std::string& title, const std::string& body) {
+void SessionBusNotices::post(std::uint64_t session, const std::string& title, const std::string& body, NoticeLook look) {
     std::lock_guard<std::mutex> hold(state_->mutex);
     ensureConnected(state_);
-    state_->notices->post(session, title, body);
+    state_->notices->post(session, title, body, look);
 }
 
 void SessionBusNotices::withdraw(std::uint64_t session) {

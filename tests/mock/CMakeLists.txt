@@ -33,7 +33,7 @@ target_compile_options(mock_unit PRIVATE ${warnings})
 add_test(NAME mock_unit COMMAND mock_unit)
 set_tests_properties(mock_unit PROPERTIES LABELS unit TIMEOUT 30)
 
-# The mock's directory lives under /tmp (a Unix socket's path must be short), named by a hash of this build tree so that
+# The mock's directory lives under NEXUS_SOCKET_TEMP (/tmp, or a CI runner's own TMPDIR: cmake/socket_temp.cmake; a Unix socket's path must be short), named by a hash of this build tree so that
 # two builds on one machine never share one; the test removes it at its end, and a run removes what an earlier one left.
 add_executable(mock_e2e mock_e2e.cpp)
 target_link_libraries(mock_e2e PRIVATE nexus_mock_link)
@@ -41,5 +41,5 @@ target_compile_options(mock_e2e PRIVATE ${warnings})
 add_dependencies(mock_e2e nexus_mock)
 string(MD5 mock_hash "${CMAKE_BINARY_DIR}")
 string(SUBSTRING "${mock_hash}" 0 10 mock_hash)
-add_test(NAME mock_e2e COMMAND mock_e2e $<TARGET_FILE:nexus_mock> /tmp/nexus-mock-e2e-${mock_hash})
+add_test(NAME mock_e2e COMMAND mock_e2e $<TARGET_FILE:nexus_mock> ${NEXUS_SOCKET_TEMP}/nexus-mock-e2e-${mock_hash})
 set_tests_properties(mock_e2e PROPERTIES LABELS functional TIMEOUT 300)

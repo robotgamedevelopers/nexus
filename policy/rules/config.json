@@ -80,7 +80,8 @@
     "model_unavailable": "{AI}'s {harness} doesn't offer that model, so it keeps the one it had. /model lists the choices.",
     "effort_unavailable": "{AI}'s {harness} doesn't offer that effort level, so it keeps the one it had. /effort lists the choices.",
     "setting_refused": "{harness} didn't recognise that setting, so {AI} keeps the one it had.",
-    "image_not_seen": "{AI} couldn't see the pasted image as a picture and got its file path instead. Paste a smaller image to have it seen."
+    "image_not_seen": "{AI} couldn't see the pasted image as a picture and got its file path instead. Paste a smaller image to have it seen.",
+    "extra_usage": "{AI}'s {harness} account is now using paid extra usage. {AI} carries on."
   },
   "centered_account_menu": true,
   "hold_on_enter": true,

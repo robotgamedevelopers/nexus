@@ -96,7 +96,7 @@ void drivers() {
     CHECK(sp.primaryDrivers.at("claude")[0] == spaced.python);
     CHECK(sp.drivers.empty());
 
-    // The Mock provider (docs/setup.md, "Testing without an AI account"): its driver and its sign-in are verbs of the
+    // The Mock provider (docs/mock.md, "The Mock provider"): its driver and its sign-in are verbs of the
     // placed program, with no launcher; the primary's replies name it Mock (or its --name), an added AI's its own.
     o.harness = "mock";
     o.account = "mock";
@@ -217,7 +217,9 @@ void usage() {
     CHECK(has(help(), "--dry-run") && has(help(), "--no-login-item"));
     // --auto-sign-in is the Mock's alone: refused for a real provider before any step.
     CHECK(command(ctx, {"--auto-sign-in"}, r) == kExitUsage && has(joined(r.err), "--harness mock"));
-    CHECK(has(help(), "--harness mock") && has(help(), "--auto-sign-in"));
+    // The Mock provider is for testing nexus itself: the help an installing AI reads never offers it (Glenn, 2026-12-03:
+    // "A new user you should NEVER see that"; docs/mock.md).
+    CHECK(!has(help(), "mock") && !has(help(), "Mock") && !has(help(), "--auto-sign-in"));
 
     // A directory whose socket path does not fit is refused before any step runs (no port is called).
     Context deep = ctx;

@@ -20,7 +20,7 @@ On a [Linux desktop](setup.md#linux), build the Wayland window. On [Windows](win
 | Operate a server or update an installation | [The server](#the-server) · [Install an update](builds.md#install) · [Service migration](service-migration.md) · [Continuity across restarts](continuity.md) |
 | Understand access and authentication | [Desktop and server security](security.md) · [Authentication contracts](authentication.md) · [Account state machines](account-layer.md) |
 | Work on nexus itself | [Source map](the-code-that-runs-you.md) · [Driver protocol](driver-protocol.md) · [Wire and store formats](formats.md) · [CI tiers](ci-tiers.md) · [Formal models](../models/README.md) |
-| Try a client without a provider subscription | [Mock provider setup](setup.md#testing-without-an-ai-account) · [Scripted development server](mock.md) |
+| Try a client without a provider subscription | [Mock provider (testing nexus only)](mock.md#the-mock-provider) · [Scripted development server](mock.md) |
 
 ## The window today
 
@@ -191,8 +191,10 @@ stream were measured on. Installed for the server, its packages are the producti
 per-platform Claude (`npm ci --omit=dev --omit=optional`): 61 MiB on macOS arm64, where with the bundled copy it was
 379 MiB (measured 2026-12-01 with `du`).
 It runs only on a subscription: it removes every API-key variable from Claude's environment, loads no Claude settings
-files unless told to, and refuses any session that would bill an API key, another provider or paid extra usage, with
-a `no-credential` error saying why and what to do. Its login is the account its `--account <name>` names, and
+files unless told to, and refuses any session that would bill an API key or another provider, with a `no-credential`
+error saying why and what to do. Paid extra usage an account has turned on is the account owner's choice: the turn
+goes on, and the person is told once per driver process ("<account> is now using paid extra usage"). nexus never
+buys usage, changes a plan or turns extra usage on. Its login is the account its `--account <name>` names, and
 nothing else: the token in `~/.nexus/server/accounts/<name>/oauth-token` reaches Claude on a descriptor, never in an
 environment, and Claude keeps its own state in `~/.nexus/server/harness/claude/<name>` as `CLAUDE_CONFIG_DIR`. Any
 `CLAUDE_CONFIG_DIR` or `CLAUDE_CODE_OAUTH_TOKEN` the server's environment carries is removed; the Keychain's login and

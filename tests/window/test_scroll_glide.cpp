@@ -332,6 +332,116 @@ void theEndsBounceAndSpringBack() {
     }
 }
 
+// A finger's pan, as UIKit's recognizer gives it on an iPad: the page follows the finger, rubber-banded past an end and
+// springing back when let go there; let go inside, UIKit's coast moves it until an end, where the spring carries it
+// out at the coast's speed and back and the rest of the coast is let go. A finger catches a spring where it shows.
+void aFingerPansAsSafariDoes() {
+    // Inside the range: the page follows the finger, then the coast, and the pan ends with the coast.
+    {
+        Rig r;
+        r.page.y = 500;
+        r.s.pan(r.page, r.now, PanPhase::Begin, 0);
+        CHECK(r.s.panning() == Pan::Drag);
+        r.s.pan(r.page, r.now, PanPhase::Drag, 100);
+        CHECK(r.page.y == 600 && r.s.overscroll() == 0);
+        r.s.pan(r.page, r.now, PanPhase::End, 0);
+        CHECK(r.s.panning() == Pan::Coast && !r.s.busy());
+        r.s.pan(r.page, r.now + kFrame, PanPhase::Coast, 30);
+        CHECK(r.page.y == 630);
+        r.s.pan(r.page, r.now + 2 * kFrame, PanPhase::End, 0);
+        CHECK(r.s.panning() == Pan::None && !r.s.busy());
+        r.s.pan(r.page, r.now + 3 * kFrame, PanPhase::Coast, 30);
+        CHECK(r.page.y == 630);
+    }
+    // Past the top: rubber-banded, Apple's curve of how far the finger went; let go, it springs back, never inside
+    // out, and the coast UIKit sends after is let go.
+    {
+        Rig r;
+        r.s.pan(r.page, r.now, PanPhase::Begin, 0);
+        r.s.pan(r.page, r.now, PanPhase::Drag, -100);
+        r.s.pan(r.page, r.now, PanPhase::Drag, -200);
+        CHECK(r.page.y == 0 && near(r.s.overscroll(), -rubberBand(300, r.page.view), 1e-9));
+        CHECK(near(r.s.overscroll(), -136.8, 0.1));
+        const double let = r.s.overscroll();
+        r.s.pan(r.page, r.now, PanPhase::End, 0);
+        CHECK(r.s.panning() == Pan::None && r.s.glide().kind == GlideKind::Spring);
+        r.s.pan(r.page, r.now, PanPhase::Coast, -50);
+        CHECK(r.s.overscroll() == let);
+        double last = let;
+        for (int i = 0; i < 240 && r.s.busy(); ++i) {
+            r.frame();
+            CHECK(r.page.y == 0 && r.s.overscroll() <= 0 && r.s.overscroll() >= last);
+            last = r.s.overscroll();
+        }
+        CHECK(!r.s.busy() && r.s.overscroll() == 0 && r.page.y == 0);
+    }
+    // The coast reaches the bottom: out past it at the coast's speed and back, the rest of the coast let go.
+    {
+        Rig r;
+        r.page.y = r.page.range - 50;
+        r.s.pan(r.page, r.now, PanPhase::Begin, 0);
+        r.s.pan(r.page, r.now, PanPhase::Drag, 10);
+        r.s.pan(r.page, r.now, PanPhase::End, 0);
+        for (int i = 1; i <= 2; ++i)
+            r.s.pan(r.page, r.now + i * kFrame, PanPhase::Coast, 20);
+        CHECK(r.page.y == r.page.range && r.s.panning() == Pan::Coast);
+        r.s.pan(r.page, r.now + 3 * kFrame, PanPhase::Coast, 20);
+        CHECK(r.page.y == r.page.range && r.s.panning() == Pan::None);
+        CHECK(r.s.glide().kind == GlideKind::Spring && near(r.s.glide().speed, 20 / kFrame, 1e-6));
+        r.now += 3 * kFrame;
+        double peak = 0;
+        for (int i = 0; i < 240 && r.s.busy(); ++i) {
+            r.frame();
+            r.s.pan(r.page, r.now, PanPhase::Coast, 20);
+            CHECK(r.page.y == r.page.range && r.s.overscroll() >= 0);
+            peak = std::max(peak, r.s.overscroll());
+        }
+        CHECK(peak > 20 && peak < r.page.view);
+        CHECK(!r.s.busy() && r.s.overscroll() == 0);
+    }
+    // A finger catches the spring where it shows, and drags on from there.
+    {
+        Rig r;
+        r.s.pan(r.page, r.now, PanPhase::Begin, 0);
+        r.s.pan(r.page, r.now, PanPhase::Drag, -300);
+        r.s.pan(r.page, r.now, PanPhase::End, 0);
+        r.frames(0.05);
+        const double shown = r.s.overscroll();
+        CHECK(shown < 0 && shown > -136.8);
+        r.s.pan(r.page, r.now, PanPhase::Begin, 0);
+        CHECK(r.s.panning() == Pan::Drag && !r.s.busy() && near(r.s.overscroll(), shown, 1e-9));
+        r.frames(0.5);
+        CHECK(near(r.s.overscroll(), shown, 1e-9));
+        r.s.pan(r.page, r.now, PanPhase::Drag, 400);
+        CHECK(r.s.overscroll() == 0 && r.page.y > 0 && r.page.y < 400);
+    }
+    // A key, or the page scrolling itself, ends the pan: what follows of it is let go.
+    {
+        Rig r;
+        r.page.y = 500;
+        r.s.pan(r.page, r.now, PanPhase::Begin, 0);
+        r.s.pan(r.page, r.now, PanPhase::Drag, 50);
+        r.key(760);
+        CHECK(r.s.panning() == Pan::None);
+        const double at = r.page.y;
+        r.s.pan(r.page, r.now, PanPhase::Drag, 50);
+        CHECK(r.page.y == at);
+        r.settle();
+        // A key during a drag past an end: the band goes with the pan.
+        r.page.y = r.page.range;
+        r.s.pan(r.page, r.now, PanPhase::Begin, 0);
+        r.s.pan(r.page, r.now, PanPhase::Drag, 200);
+        CHECK(r.s.overscroll() > 0);
+        r.key(760);
+        CHECK(r.s.overscroll() == 0 && r.page.y == r.page.range && r.s.panning() == Pan::None);
+        r.settle();
+        r.s.pan(r.page, r.now, PanPhase::Begin, 0);
+        r.page.y = 100;
+        r.s.pan(r.page, r.now, PanPhase::Drag, 50);
+        CHECK(r.page.y == 100 && r.s.panning() == Pan::None);
+    }
+}
+
 void profileTuningKeepsTheSameLandingRules() {
     Rig slow, fast;
     slow.s.tuning.hold_pixels_per_second = 500;
@@ -391,6 +501,7 @@ int main() {
     focusLossOtherKeysAndPressesEndAHold();
     keysAndTheWheelCoastAndAddUp();
     theEndsBounceAndSpringBack();
+    aFingerPansAsSafariDoes();
     aPageThatScrollsItselfKeepsItsPlace();
     leavingTheScreenEndsWhereItWasGoing();
     if (failures != 0) {

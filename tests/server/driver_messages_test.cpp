@@ -180,6 +180,10 @@ void the_ids_are_the_right_ones() {
           "home_unreadable");
     CHECK(driverMessageId("server", "ada's driver exited with status 1.") == "driver_crashed");
     CHECK(driverMessageId("other", "something nobody wrote yet") == kUnrecognized);
+    // Paid extra usage is the person's choice (Glenn, 2026-12-03): one plain notice, never a failure or a sign-in.
+    CHECK(driverMessageId("other", "claude-main is now using paid extra usage") == "extra_usage");
+    CHECK(driverMessageShown("extra_usage") == MessageShown::Shown);
+    CHECK(driverMessageId("no-credential", "claude-main is now using paid extra usage") == "sign_in_needed");
     CHECK(causeInWords("nexus driver policy: cy's home folder") == "Cy's home folder");
     CHECK(harnessName("codex") == "Codex" && harnessName("") == "harness" && harnessName("ollama") == "Ollama");
 }
@@ -210,7 +214,7 @@ void the_policy_words_every_shown_id() {
     for (const auto id : driverMessageIds()) {
         if (driverMessageShown(id) == MessageShown::Shown) shown.push_back(id);
     }
-    CHECK(shown.size() == 5);
+    CHECK(shown.size() == 6);
     for (const auto id : shown) {
         if (words.find("\"" + std::string(id) + "\":") == std::string::npos) {
             std::fprintf(stderr, "policy/rules/config.json driver_messages words no %.*s\n", int(id.size()), id.data());
@@ -224,6 +228,7 @@ void the_policy_words_every_shown_id() {
         return hub.policyNotice("driver_error", {{"id", std::string(id)}, {"ai", ai}, {"harness", harnessName(harness)},
                                                  {"harness_id", harness}, {"cause", causeInWords(cause)}});
     };
+    CHECK(said("extra_usage", "rowan", "claude") == "Rowan's Claude account is now using paid extra usage. Rowan carries on.");
     CHECK(said("model_unavailable", "ada", "codex") ==
           "Ada's Codex doesn't offer that model, so it keeps the one it had. /model lists the choices.");
     for (const auto id : shown) {

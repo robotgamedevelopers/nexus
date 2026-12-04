@@ -20,6 +20,16 @@
 
 namespace nexus {
 
+// The balloon's dwInfoFlags (NOTIFYICONDATAW): nexus's own icon, large, and with `sound` false NIIF_NOSOUND, so that
+// ui_flags.notification_sound off keeps Windows' notification sound quiet as it does macOS's. The values are
+// shellapi.h's, here so that the unit test reads them without Windows (platform_win.cpp checks that they match).
+inline constexpr std::uint32_t kBalloonUser = 0x4;        // NIIF_USER
+inline constexpr std::uint32_t kBalloonNoSound = 0x10;    // NIIF_NOSOUND
+inline constexpr std::uint32_t kBalloonLargeIcon = 0x20;  // NIIF_LARGE_ICON
+constexpr std::uint32_t balloonFlags(bool sound) {
+    return kBalloonUser | kBalloonLargeIcon | (sound ? 0u : kBalloonNoSound);
+}
+
 class NoticeTray {
 public:
     // What the caller does to the shell, in this order: add the icon, show the balloon of `session` (replacing any),
@@ -59,5 +69,17 @@ private:
     std::uint64_t balloon_ = 0;
     bool icon_ = false;     // what the shell holds, as the Changes told it
 };
+
+// A post's change with no balloon when the notice shows no banner (notice_look.h: nexus active and
+// ui_flags.notification_when_active off): the icon still stands and its click still shows the session, and a balloon
+// another session left up is taken down rather than left saying something else. The caller then tells the tray the
+// balloon is gone (balloonGone), as the shell's timeout would.
+inline NoticeTray::Change withoutBalloon(NoticeTray::Change change, bool banner) {
+    if (!banner && change.showBalloon) {
+        change.showBalloon = false;
+        change.clearBalloon = true;
+    }
+    return change;
+}
 
 } // namespace nexus

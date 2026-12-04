@@ -962,7 +962,7 @@ namespace {
 
 bool readWindow(const std::string& answer, std::string_view tab, bool promptOpen, MessageCardStyle& card,
     TranscriptStyle& transcript, std::vector<Shortcut>& keys, std::vector<Panel>& panels, std::map<std::string, TabType>& types,
-    std::vector<TabGroup>& groups, std::optional<bool>& closable, std::string& label, std::string& autoLabel, std::string& heading, AccountSurface& surface, std::string& accountLabel, std::string& modelLabel, float& overlayOpacity, bool& centered, bool& signInOnSelect, std::string& why) {
+    std::vector<TabGroup>& groups, std::optional<bool>& closable, std::string& label, std::string& autoLabel, AccountSurface& surface, std::string& accountLabel, std::string& modelLabel, float& overlayOpacity, bool& centered, bool& signInOnSelect, std::string& why) {
     std::unique_ptr<PrJson, decltype(&prJsonDestroy)> doc(prJsonCreate(), prJsonDestroy);
     auto* d = doc.get();
     if (!prJsonParse(d, {answer.data(), answer.size()}, nullptr))
@@ -973,8 +973,6 @@ bool readWindow(const std::string& answer, std::string_view tab, bool promptOpen
         why = "account_auto_label must be a nonempty display name of up to 64 bytes";
         return false;
     }
-    const auto title = stringAt(d, prJsonMember(d, 0, {"sign_in_heading", 15}));
-    heading = title.empty() ? "Please sign in" : title;
     if (const auto box = prJsonMember(d, 0, {"prompt_style", 12}); box != kPrJsonMissing &&
             prJsonKind(d, box) == PrJsonKind_Object) {
         if (Motion motion{}; !readMotion(d, box, {"caret_motion", 12}, motion)) {
@@ -1303,9 +1301,6 @@ void WindowApplication::update(policy::Host& host, const char* tab, const std::s
         field({"email", 5}, signInAccount.email);
         field({"provider", 8}, signInAccount.provider);
         field({"ai", 2}, signInAccount.aiName);
-        // The product a person knows the harness by (accounts/product_names.h), for the card's "Please sign in to
-        // Claude" (docs/accounts.md, "An AI's name").
-        field({"product", 7}, std::string(accounts::productName(signInAccount.provider)));
         prJsonWriterEndObject(json.get());
         const auto text = prJsonWriterText(json.get());
         context.append(text.data, text.size);
@@ -1319,14 +1314,14 @@ void WindowApplication::update(policy::Host& host, const char* tab, const std::s
     std::map<std::string, TabType> registrations;
     std::vector<TabGroup> layout;
     std::optional<bool> mayClose;
-    std::string caption, autoLabel, heading, accountLabel, modelLabel;
+    std::string caption, autoLabel, accountLabel, modelLabel;
     AccountSurface uiSurface;
     bool centered = false, autoSignIn = false;
     float opacity = style::kOverlayOpacity;
     const auto read = [&] {
         const auto answer = host.decide({}, "app.window", context, why);
         return why.empty() && readWindow(answer, tab, promptOpen, card, transcript, keys, parts, registrations, layout,
-            mayClose, caption, autoLabel, heading, uiSurface, accountLabel, modelLabel, opacity, centered, autoSignIn, why);
+            mayClose, caption, autoLabel, uiSurface, accountLabel, modelLabel, opacity, centered, autoSignIn, why);
     };
     bool good = read();
     if (good && generation != appliedGeneration_)
@@ -1353,7 +1348,6 @@ void WindowApplication::update(policy::Host& host, const char* tab, const std::s
         closable = mayClose;
         label = std::move(caption);
         autoAccountLabel = std::move(autoLabel);
-        signInHeading = std::move(heading);
         surface = std::move(uiSurface);
         limitAccountLabel = std::move(accountLabel);
         limitModelLabel = std::move(modelLabel);
@@ -1381,7 +1375,7 @@ void WindowApplication::update(policy::Host& host, const char* tab, const std::s
             return;
         }
         const auto fallback = stock->decide({}, "app.window", context, why);
-        if (!readWindow(fallback, tab, promptOpen, card, transcript, keys, parts, registrations, layout, mayClose, caption, autoLabel, heading, uiSurface, accountLabel, modelLabel, opacity, centered, autoSignIn, why)) {
+        if (!readWindow(fallback, tab, promptOpen, card, transcript, keys, parts, registrations, layout, mayClose, caption, autoLabel, uiSurface, accountLabel, modelLabel, opacity, centered, autoSignIn, why)) {
             keys.clear();
             parts.clear();
             registrations.clear();
@@ -1401,7 +1395,6 @@ void WindowApplication::update(policy::Host& host, const char* tab, const std::s
         }
         label = std::move(caption);
         autoAccountLabel = std::move(autoLabel);
-        signInHeading = std::move(heading);
         surface = std::move(uiSurface);
         limitAccountLabel = std::move(accountLabel);
         limitModelLabel = std::move(modelLabel);
@@ -1431,14 +1424,14 @@ std::string windowPolicyProblem(policy::Host& host) {
         std::map<std::string, TabType> registrations;
         std::vector<TabGroup> layout;
         std::optional<bool> mayClose;
-        std::string caption, autoLabel, heading, accountLabel, modelLabel;
+        std::string caption, autoLabel, accountLabel, modelLabel;
         AccountSurface surface;
         bool centered = false, autoSignIn = false;
         float opacity = style::kOverlayOpacity;
         const auto answer = host.decide({}, "app.window", context, why);
         if (!why.empty()) return why;
         if (!readWindow(answer, tab, promptOpen, card, transcript, keys, parts, registrations, layout, mayClose, caption,
-                autoLabel, heading, surface, accountLabel, modelLabel, opacity, centered, autoSignIn, why))
+                autoLabel, surface, accountLabel, modelLabel, opacity, centered, autoSignIn, why))
             return why.empty() ? std::string("the window's answer is not valid (docs/policy.md)") : why;
     }
     return {};

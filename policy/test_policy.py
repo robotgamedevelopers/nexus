@@ -22,6 +22,12 @@ class PersonalPolicy(unittest.TestCase):
         before = os.environ.get("TMPDIR")
         os.environ["TMPDIR"] = str(self.tmp)
         self.addCleanup(lambda: os.environ.pop("TMPDIR") if before is None else os.environ.update(TMPDIR=before))
+        # HOME in the test's own directory too: a driver publishes ai-info under HOME, and a runner's own HOME is read-only
+        self.own_home = Path(tmp.name) / "login-home"
+        self.own_home.mkdir()
+        was = os.environ.get("HOME")
+        os.environ["HOME"] = str(self.own_home)
+        self.addCleanup(lambda: os.environ.pop("HOME") if was is None else os.environ.update(HOME=was))
 
     def check(self, *extra):
         return subprocess.run([*self.command, "check", str(self.profile), "review", *extra],
@@ -214,8 +220,8 @@ class PersonalPolicy(unittest.TestCase):
                 registry.chmod(0o700)
                 run = subprocess.run([*self.command, "ai-driver", str(self.profile), "review", harness,
                                       sys.executable, str(capture), "--cwd", str(root)],
-                                     env={**os.environ, "NEXUS_WORK_ROUTES": "inherited"}, text=True,
-                                     capture_output=True)
+                                     env={**os.environ, "HOME": str(root), "NEXUS_WORK_ROUTES": "inherited"}, text=True,
+                                     capture_output=True)  # HOME in the test's own dir: ai-driver publishes ai-info under it, never the login's
                 self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
                 got = json.loads(run.stdout.splitlines()[-1])
                 self.assertEqual(json.loads(got) if got else got, expected)
@@ -737,6 +743,24 @@ class PersonalPolicy(unittest.TestCase):
         config.rename(saved)
         config.symlink_to(saved)
         self.assertNotEqual(self.check().returncode, 0)
+
+
+
+class PrivateFolders(unittest.TestCase):
+    def test_ai_info_folders_are_owner_only_under_umask_002(self):
+        # hetzner2's login umask: Path.mkdir(parents=True) left ~/.nexus and ~/.nexus/server 0775, and the RPC driver
+        # then refused every account below them ("Unsafe ownership or permissions on the named account path").
+        import nexus_policy
+        old = os.umask(0o002)
+        try:
+            with tempfile.TemporaryDirectory() as root:
+                target = Path(root) / ".nexus/server/ai-info"
+                nexus_policy.private_dirs(target)
+                nexus_policy.private_dirs(target)   # again: nothing to make, nothing refused
+                for folder in (".nexus", ".nexus/server", ".nexus/server/ai-info"):
+                    self.assertEqual((Path(root) / folder).stat().st_mode & 0o777, 0o700, folder)
+        finally:
+            os.umask(old)
 
 
 if __name__ == "__main__":

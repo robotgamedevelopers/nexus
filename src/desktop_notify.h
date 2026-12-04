@@ -20,6 +20,7 @@
 
 #pragma once
 
+#include "notice_look.h"
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -67,6 +68,16 @@ public:
     void strings(const std::vector<std::string>& values);  // as
     // a{sv}, each value a string variant.
     void stringVariants(const std::vector<std::pair<std::string, std::string>>& entries);
+    // a{sv}, each value a string (s), a boolean (b) or a byte (y) variant.
+    struct Variant {
+        std::string key;
+        std::string text;       // the value of an s
+        bool boolean = false;   // a b, whose value is `flag`
+        bool flag = false;
+        bool isByte = false;    // a y, whose value is `byte`
+        std::uint8_t byte = 0;
+    };
+    void variants(const std::vector<Variant>& entries);
     const std::string& bytes() const { return out_; }
 
 private:
@@ -81,6 +92,9 @@ public:
     bool u32(std::uint32_t& value);
     bool string(std::string& value);   // s and o
     bool strings(std::vector<std::string>& values);  // as
+    // a{sv} whose values are strings (s), booleans (b) or bytes (y), as BodyWriter::variants writes them; any other type
+    // fails.
+    bool variants(std::vector<BodyWriter::Variant>& values);
     // To the next multiple of `n` (an empty array's padding to its element's alignment, which a read of the length
     // alone does not skip).
     bool align(std::size_t n);
@@ -113,8 +127,12 @@ public:
     // A new connection: Hello and the match for the service's signals, sent first; what was known of the old one forgotten.
     void connected();
     // Shows a notice for `session`, replacing that session's earlier one. A launch error is session 0, which has no
-    // click.
-    void post(std::uint64_t session, const std::string& title, const std::string& body);
+    // click. `look` (notice_look.h): with its sound the notice asks the server for the desktop's new-message sound
+    // (hint sound-name, "message-new-instant" of the freedesktop sound naming), and without it asks for none
+    // (suppress-sound), so a server that sounds every notice by default keeps quiet when the person said so; without
+    // its banner (nexus active and ui_flags.notification_when_active off) it goes at low urgency (hint urgency 0),
+    // which GNOME and KDE Plasma keep in their history without a popup.
+    void post(std::uint64_t session, const std::string& title, const std::string& body, NoticeLook look = {});
     // Takes the session's notice away (its mark was read on some window). Nothing when it has none.
     void withdraw(std::uint64_t session);
     // A message from the bus. True when it is a click on a session's notice, which takeClicks then gives.
@@ -150,7 +168,7 @@ public:
     // `address` and `runtimeDir` as sessionBusPath takes them (main: the environment's; a test: its private bus).
     SessionBusNotices(std::string address, std::string runtimeDir, std::function<void()> wake);
     ~SessionBusNotices();
-    void post(std::uint64_t session, const std::string& title, const std::string& body);
+    void post(std::uint64_t session, const std::string& title, const std::string& body, NoticeLook look = {});
     void withdraw(std::uint64_t session);
     std::vector<std::uint64_t> takeClicks();
 

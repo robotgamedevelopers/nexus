@@ -548,6 +548,14 @@ public:
     //    puts its AI back settles it, then tells the responder, and what waits goes on.
     // Returns the lines that say what settling did (empty: nothing).
     std::vector<std::string> useAccounts(accounts::Registry registry, AccountsKeeper* keeper);
+    // Whether this server serves the Mock provider, the scripted AI for testing nexus itself: only when its config says
+    // `mock-provider on` (docs/mock.md, "The Mock provider"), which `nexus server setup --harness mock` writes. Off, as
+    // on every person's server (Glenn, 2026-12-03: "A new user you should NEVER see that"), useAccounts() and
+    // applyAccounts() take every account of the Mock provider and every AI on it alone out of the registry
+    // (accounts::withoutMock), committed with why, so a Mock tab saved by an older build goes at the next start; and an
+    // account of the Mock provider added from a window is refused. Set before useAccounts().
+    void serveMock(bool on) { mockServed_ = on; }
+    bool servesMock() const { return mockServed_; }
     // Where an AI added in a window works (AddAI): one instance on `machine` (this server's), in
     // `home`/NexusWorkspaces/<name>, on the internal disk, which the server makes (server/ai_health.h defaultHome), so
     // that an AI added with every default works as added (docs/accounts.md, "Adding an AI"). Unset (a test, or a
@@ -713,6 +721,14 @@ public:
     // Who a Claude sign-in with no email set signed in as: the email Claude reported for that login (empty: none). The
     // hub records it as the account's email, or refuses the login when another account has it (signInEnrolled).
     void identityWith(std::function<std::string(const accounts::Account&)> identity) { identity_ = std::move(identity); }
+    // The email of this machine's own Claude Code login (server/login_life.h claudeOwnEmail; empty: none), shown on the
+    // window's row of the one Claude account that has no email of its own yet (shownEmail). Display only: the account's
+    // sign-in, its verification and accounts.json are as they were. Set by the server at start and at each config load.
+    void ownClaudeEmail(std::string email);
+    // The email a window shows for `account` (its roster row, ServerAI and AccountChoice's email): its own when
+    // accounts.json gives one; else, for a Claude account that is the only Claude account with no email, this machine's
+    // own Claude login's (ownClaudeEmail) unless another account already has that email; else empty. Pure.
+    std::string shownEmail(const accounts::Account& account) const;
 
     // Pure request handlers. The server commits the returned text with the request's acknowledgement.
     using NativeService = std::function<std::string(const std::string&)>;
@@ -934,6 +950,7 @@ private:
     std::optional<SessionId> primary_;
     std::string primaryName_;
     std::optional<accounts::Registry> accounts_;
+    bool mockServed_ = false;   // serveMock(): the config's mock-provider on; off on every person's server
     AccountsKeeper* keeper_ = nullptr;
     std::map<std::string, NativeService> services_;
     mutable policy::Host application_{"server"};
@@ -957,6 +974,7 @@ private:
     std::function<bool(const accounts::Account&)> probe_;
     std::function<bool(const accounts::Account&)> checkLogin_;
     std::function<std::string(const accounts::Account&)> identity_;
+    std::string ownClaudeEmail_;            // ownClaudeEmail
     std::function<std::string(const accounts::Account&)> signOut_;
     // A login switch (/login to another linked account): each account being signed in, and the sessions that move
     // to it once it is. A session stays on its account until then; a sign-in that fails, is declined or expires moves

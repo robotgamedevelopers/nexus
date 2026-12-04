@@ -1,7 +1,7 @@
 // A driver that speaks the protocol (src/driver/protocol.h) from a script instead of a harness. Two programs run it
 // (scripted.h): the stand-in the server's functional tests start as an AI's driver (tests/driver nexus-fake-driver,
-// with --script), and the Mock provider's driver, `nexus server mock-driver` (docs/setup.md, "Testing without an AI
-// account"), which plays only its built-in script (mockScript) and takes no --script: none of the steps below that
+// with --script), and the Mock provider's driver, `nexus server mock-driver` (docs/mock.md, "The Mock
+// provider"), which plays only its built-in script (mockScript) and takes no --script: none of the steps below that
 // read or write files is reachable from it, and it reads no login, starts nothing and reaches no network.
 //
 // The Mock's driver also takes --ai <name>, the AI it speaks as; in its script's stream steps {ai} is that name and

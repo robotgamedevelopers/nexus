@@ -206,8 +206,9 @@ struct Counter {
 };
 
 int functional(const std::string& daemon) {
-    char dirTemplate[] = "/tmp/nexus-portal-XXXXXX";
-    const char* dir = ::mkdtemp(dirTemplate);
+    const char* root = std::getenv("TMPDIR"); // a runner's own job temp; /tmp is unwritable in its sandbox
+    std::string dirTemplate = std::string(root != nullptr && root[0] == '/' ? root : "/tmp") + "/nexus-portal-XXXXXX";
+    const char* dir = ::mkdtemp(dirTemplate.data());
     if (!dir) return std::fprintf(stderr, "mkdtemp failed\n"), 1;
     const pid_t bus = startBus(daemon, dir);
     CHECK(bus > 0);

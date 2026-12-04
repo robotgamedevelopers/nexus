@@ -48,20 +48,28 @@ option(NEXUS_ANDROID_WINDOW "Build the Android app's window, libnexus.so (src/ma
 # the toolchain that builds it (rustup target add aarch64-linux-android). rustup's cargo is chosen where rustup is, as
 # for iOS (cmake/ios.cmake). The crates' C code (blake3's) is compiled by the NDK's clang for the same API.
 set(NEXUS_RUST_TARGET aarch64-linux-android)
+set(nexus_rustup_said "")
 if(NOT NEXUS_CARGO)
-    find_program(nexus_rustup rustup HINTS "$ENV{HOME}/.cargo/bin")
+    # Where cmake/policy.cmake looks for Cargo too: the fleet's ~/sdk/bin (nova-fleet sdk-toolchain), then rustup's own.
+    find_program(nexus_rustup rustup HINTS "$ENV{HOME}/sdk/bin" "$ENV{HOME}/.cargo/bin")
     if(nexus_rustup)
         execute_process(COMMAND "${nexus_rustup}" which cargo OUTPUT_VARIABLE nexus_rustup_cargo
-            OUTPUT_STRIP_TRAILING_WHITESPACE RESULT_VARIABLE nexus_rustup_result ERROR_QUIET)
+            OUTPUT_STRIP_TRAILING_WHITESPACE RESULT_VARIABLE nexus_rustup_result
+            ERROR_VARIABLE nexus_rustup_error ERROR_STRIP_TRAILING_WHITESPACE)
         if(nexus_rustup_result EQUAL 0 AND EXISTS "${nexus_rustup_cargo}")
             set(NEXUS_CARGO "${nexus_rustup_cargo}" CACHE FILEPATH "Cargo, whose toolchain has the Android target")
+        else()
+            set(nexus_rustup_said " (${nexus_rustup} which cargo: exit ${nexus_rustup_result}, \"${nexus_rustup_cargo}\" "
+                "\"${nexus_rustup_error}\")")
         endif()
+    else()
+        set(nexus_rustup_said " (no rustup on the PATH, in ~/sdk/bin or in ~/.cargo/bin)")
     endif()
 endif()
 if(NOT NEXUS_CARGO)
-    message(FATAL_ERROR "nexus: no Cargo for the Android build. Install rustup (https://rustup.rs), then "
-        "`rustup target add aarch64-linux-android`; or pass -DNEXUS_CARGO=<cargo> of a toolchain that has "
-        "${NEXUS_RUST_TARGET}")
+    message(FATAL_ERROR "nexus: no Cargo for the Android build${nexus_rustup_said}. Install rustup "
+        "(https://rustup.rs), then `rustup target add aarch64-linux-android`; or pass -DNEXUS_CARGO=<cargo> of a "
+        "toolchain that has ${NEXUS_RUST_TARGET}")
 endif()
 cmake_path(GET NEXUS_CARGO PARENT_PATH nexus_cargo_bin)
 find_program(NEXUS_RUSTC rustc HINTS "${nexus_cargo_bin}" NO_DEFAULT_PATH)

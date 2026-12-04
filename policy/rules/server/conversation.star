@@ -36,8 +36,15 @@ def _family_model(name, choices, resolved):
             latest = version
     return best
 
+# A harness's own commands that buy usage, change a plan or turn paid extra usage on. nexus uses the extra usage or
+# credits an account already has, and never buys them (Glenn, 2026-12-03: "Just don't allow *buying it* from inside nexus
+# OK"): typed, one is answered here with a notice and never handed to the AI or its harness.
+_PURCHASE_COMMANDS = ["/upgrade", "/extra-usage", "/buy", "/billing", "/subscribe", "/purchase", "/top-up", "/topup"]
+
 def _command(state):
     words = state["text"].split()
+    if words and words[0].lower() in _PURCHASE_COMMANDS:
+        return [{"op": "notice", "text": "nexus never buys usage, changes a plan or turns extra usage on. Do that in the provider's own settings, outside nexus."}]
     # The server's rows of the command table (client/window.star _COMMANDS, docs/policy.md "The command table"): each
     # is answered here in every state, out of credits, signed out and mid-turn, and never handed to the AI.
     if not words or words[0] not in ["/clear", "/compact", "/model", "/effort", "/info", "/goal", "/usage"]:

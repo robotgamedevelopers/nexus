@@ -38,6 +38,7 @@ import type {
 } from '@anthropic-ai/claude-agent-sdk';
 
 import { accountsDir, type Account } from './account.js';
+import { claudeTmpOf } from './env.js';
 import { decide, type Resolve } from './egress.js';
 import { rootToolRefusal } from './roots.js';
 import { kSandboxBinVariable } from './tools.js';
@@ -55,8 +56,9 @@ export const kDataRoots: Readonly<Record<string, readonly string[]>> = {
 /**
  * The system's read-only roots a walled AI's shell reads, by platform: an allow-list, never the whole of /System or
  * /Library (/System/Volumes/Data is every home directory by firmlink; /Library holds the TCC database). The same list
- * as tools/sandbox darwinRoots and wall.star SYSTEM_READS, and SystemRoots in models/ProcessWall.cfg. A platform
- * without a row (Linux: bubblewrap cannot deny / and grant inside it) keeps the data roots' deny (kDataRoots).
+ * as tools/sandbox darwinRoots and wall.star SYSTEM_READS, and SystemRoots in models/ProcessWall.cfg (macOS). On Linux
+ * bubblewrap shows a denied folder empty or absent rather than refusing it; a platform without a row keeps the data
+ * roots' deny (kDataRoots).
  */
 export const kSystemReads: Readonly<Record<string, readonly string[]>> = {
     darwin: [
@@ -66,6 +68,13 @@ export const kSystemReads: Readonly<Record<string, readonly string[]>> = {
         '/Library/Preferences/com.apple.dt.Xcode.plist',
         '/private/etc', '/private/var/select', '/private/var/db/timezone', '/dev',
         '/etc', '/var', '/var/db/xcode_select_link', '/private/var/db/xcode_select_link',
+    ],
+    // Linux (owner's ask, 2026-12-03: the same shape as macOS): the programs' own roots and what they read at run time.
+    // /run is its resolver only (the rest is other users' sockets and credentials); /home, /root, /mnt, /media and /srv
+    // are not here, so a walk from / or ~ finds them empty at the sandbox, hook or no hook.
+    linux: [
+        '/usr', '/bin', '/sbin', '/lib', '/lib64', '/lib32', '/libx32', '/etc', '/opt', '/var', '/snap', '/nix',
+        '/proc', '/sys', '/dev', '/run/systemd/resolve',
     ],
 };
 
@@ -166,8 +175,10 @@ export function limitOf(home: string, cwd: string, configDir: string, programs: 
     const both = (ps: readonly string[]): string[] => [...new Set(ps.flatMap((p) => bothForms(p, realpath)))];
     // Its own temporary directory only (the server's per-AI TMPDIR, policy::aiTemp): never /tmp, /private/tmp or the
     // login's whole temporary directory, where other AIs' and the person's files are (owner's sweep, 2026-11-30).
-    const tmps = both([env['TMPDIR'] ?? tmpdir()].filter((t) => t !== ''));
-    // On macOS reads are an allow-list (owner, 2026-11-30: "file access only by whitelist, not blacklist"): the shell
+    // And Claude's own, short one (env.ts claudeTmpOf): the sandbox's TMPDIR and each command's output and directory files.
+    const own = env['TMPDIR'] ?? tmpdir();
+    const tmps = both([own, ...(own === '' ? [] : [claudeTmpOf(own)])].filter((t) => t !== ''));
+    // On macOS and Linux reads are an allow-list (owner, 2026-11-30: "file access only by whitelist, not blacklist"): the shell
     // reads nothing under / but what allowRead names, which takes precedence over the deny. So a walk from / or ~
     // (find /, ls -R ~) is denied by the sandbox at /Users, /Volumes, /Library and /System, before macOS's privacy
     // check is asked, and never puts up a prompt. Every PATH folder is read as that folder only.
@@ -178,8 +189,11 @@ export function limitOf(home: string, cwd: string, configDir: string, programs: 
         }
     }
     const xcode = allowList === undefined ? [] : developerDirOf(realpath);
+    // On Linux bubblewrap mounts the deeper path last, so HOME and the data roots stay denied even where an allowed
+    // system root holds them (a HOME under /var, a --keep-out root under /opt), and the allowed folders inside them
+    // (its directory, its programs) are mounted back over the deny.
     return {
-        denyRead: allowList === undefined ? both(roots) : ['/'],
+        denyRead: allowList === undefined ? both(roots) : platform === 'darwin' ? ['/'] : ['/', ...both(roots)],
         allowRead: [cwd, ...both([...tools.filter(safe), ...kLimitedReadsUnderHome.map((f) => `${home}/${f}`)]).filter(safe)]
             .concat(both(state), allowList === undefined ? [] : [...allowList, ...xcode, ...tmps]),
         // The session's temporary directory (TMPDIR, Claude's own and its commands') and /tmp, but never one that holds

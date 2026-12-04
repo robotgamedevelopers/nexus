@@ -11,6 +11,7 @@
 #include <unistd.h>
 
 #include <array>
+#include <string>
 #include <atomic>
 #include <chrono>
 #include <filesystem>
@@ -39,7 +40,9 @@ void writePeerTrace(std::ostream& out, sync::Hub& hub, const server::DurableStor
     constexpr auto address = "127.0.0.1:6379";
     const auto idOf = [](int number) { return std::to_string(number) + "-0"; };
     // The server's directory, where filtered envelopes are retained (bus-filtered/).
-    char pattern[] = "/tmp/nexus-bus-peer-XXXXXX";
+    const char* tmpRoot = std::getenv("TMPDIR"); // a runner's own short job temp; /tmp is unwritable in its sandbox
+    std::string patternText = std::string(tmpRoot != nullptr && tmpRoot[0] == '/' ? tmpRoot : "/tmp") + "/nexus-bus-peer-XXXXXX";
+    char* pattern = patternText.data();
     if (::mkdtemp(pattern) == nullptr) throw std::runtime_error("cannot make the server directory");
     struct Dir {
         std::string path;

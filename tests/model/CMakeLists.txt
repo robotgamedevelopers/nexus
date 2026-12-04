@@ -727,13 +727,17 @@ tlc_test(tlc_glide_witness_pad_keeps     WGlidePadKeeps      WGlidePadKeeps.cfg 
 tlc_test(tlc_glide_witness_lost_key_up   WGlideLostKeyUp     WGlideLostKeyUp.cfg     liveness)
 tlc_test(tlc_glide_witness_spring_inside WGlideSpringInside  WGlideSpringInside.cfg  invariant PROPERTY SpringAtEnd)
 tlc_test(tlc_glide_witness_spring_forever WGlideSpringForever WGlideSpringForever.cfg liveness)
-# Its code traces, each a behaviour of Glide.tla; and a scroller that loses the arrow's release, rejected (no step of
-# the spec reaches its next state: a deadlock).
+tlc_test(tlc_glide_witness_no_spring     WGlideNoSpring      WGlideNoSpring.cfg      action    PROPERTY LetGoSprings)
+tlc_test(tlc_glide_witness_stray_band    WGlideStrayBand     WGlideStrayBand.cfg     invariant PROPERTY NoStrayBand)
+# Its code traces, each a behaviour of Glide.tla; and a scroller that loses the arrow's release, and one that leaves a
+# finger's band standing past an end, each rejected (no step of the spec reaches its next state: a deadlock).
 foreach(seed 1 2 3 4 5)
     tlc_test(tlc_glide_trace_seed_${seed} GlideTrace GlideTrace.cfg pass SEED ${seed} STEPS 1000 GLIDEWALK)
 endforeach()
 tlc_test(tlc_glide_trace_faulty_keyup_rejected GlideTrace GlideTrace.cfg deadlock SEED 1 STEPS 1000 GLIDEWALK
          FAULTY keyup)
+tlc_test(tlc_glide_trace_faulty_pan_end_rejected GlideTrace GlideTrace.cfg deadlock SEED 1 STEPS 1000 GLIDEWALK
+         FAULTY pan-end)
 
 # The account menu's one gesture (src/account_menu.h): AccountMenu.tla on two rows, every property.
 tlc_test(tlc_account_menu_spec AccountMenu AccountMenu.cfg pass)
@@ -983,14 +987,16 @@ tlc_test(tlc_reserve_witness_one_slot Reserve witnesses/WReserveOneSlot.cfg inva
 tlc_test(tlc_reserve_witness_count_holders Reserve witnesses/WReserveCountHolders.cfg invariant PROPERTY SaidTrue)
 
 # nexus_sprint never acts as an AI without the AI asking, and keeps the hook the AI made across a new bus hook
-# (tools/sprint/main.go call and rehook.go, models/SprintHook.tla): the spec; the three reversed witnesses, the helper
+# (tools/sprint/main.go call and rehook.go, models/SprintHook.tla): the spec; the four reversed witnesses, the helper
 # before 2026-12-01 that hooked the AI in on "hook in first" (OnlyTheAIHooks, and UnhookStays: it hooked an AI in again
 # after its own unhook) and the server before 2026-12-01 that lost the AI's hook with every new bus hook
-# (HookSurvivesRestart); the code's walk checked against the spec over several seeds; and both faulty walks rejected.
+# (HookSurvivesRestart), and the server before 2026-12-03 that ran the rehook at each claim of a refused inbox
+# (RehookOnlyOnLiveHook); the code's walk checked against the spec over several seeds; and both faulty walks rejected.
 tlc_test(tlc_sprint_hook_spec SprintHook SprintHook.cfg pass)
 tlc_test(tlc_sprint_hook_witness_auto SprintHook witnesses/WSprintHookAuto.cfg action PROPERTY OnlyTheAIHooks)
 tlc_test(tlc_sprint_hook_witness_unhook SprintHook witnesses/WSprintHookUnhook.cfg action PROPERTY UnhookStays)
 tlc_test(tlc_sprint_hook_witness_norehook SprintHook witnesses/WSprintHookNoRehook.cfg invariant PROPERTY HookSurvivesRestart)
+tlc_test(tlc_sprint_hook_witness_loop SprintHook witnesses/WSprintHookLoop.cfg action PROPERTY RehookOnlyOnLiveHook)
 foreach(seed 1 2 3)
     tlc_test(tlc_sprint_hook_trace_seed_${seed} SprintHookTrace SprintHookTrace.cfg pass SEED ${seed} STEPS 600 SPRINTWALK)
 endforeach()

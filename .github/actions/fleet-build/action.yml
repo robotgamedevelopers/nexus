@@ -97,7 +97,9 @@ runs:
             sleep 1; waited=$((waited + 1))
           done
           trap 'rm -f "$lock"' EXIT
-          if ! rustup run "$toolchain" cargo --version >/dev/null 2>&1; then
+          # rustup which names the toolchain's own cargo, or fails: rustup run alone also succeeds when the toolchain has no
+          # cargo but the PATH has one (intel, 2026-12-03: its toolchain had rustc alone, and the Android configure failed).
+          if ! rustup which --toolchain "$toolchain" cargo >/dev/null 2>&1 || ! rustup run "$toolchain" cargo --version >/dev/null 2>&1; then
             rustup toolchain uninstall "$toolchain" >/dev/null 2>&1 || true
             rustup toolchain install "$toolchain" --profile minimal --no-self-update
           fi

@@ -1,5 +1,5 @@
 # Voice (src/voice): which AI a spoken prompt is for, and one voice turn of a client, with three labels:
-#   unit   name_match_unit, voice_turn_unit and voice_host_unit (over a fake Speech): pure logic, no OS, no audio, no clock (the time is an argument)
+#   unit   name_match_unit, voice_turn_unit, voice_host_unit (over a fake Speech) and voice_audio_session_unit: pure logic, no OS, no audio, no clock (the time is an argument)
 #   model  TLC: VoiceTurn.tla on two AIs: every reversed witness rejected, the code's random walks checked against the spec over several seeds, and
 #          a faulty trace rejected. Needs TLA2TOOLS_JAR and java.
 # The OS's speech (src/voice/speech.h) is tested on the iOS simulator, with recorded audio (tests/ios/tests.cmake).
@@ -21,6 +21,14 @@ target_link_libraries(voice_host_test PRIVATE nexus_voice)
 target_compile_options(voice_host_test PRIVATE ${NEXUS_WARNINGS})
 add_test(NAME voice_host_unit COMMAND voice_host_test)
 set_tests_properties(voice_host_unit PROPERTIES LABELS unit TIMEOUT 30)
+
+# The voice's audio session (src/voice/audio_session.h): back to the window's mixing session whenever the voice stops.
+add_executable(audio_session_test test_audio_session.cpp)
+target_include_directories(audio_session_test PRIVATE ${PROJECT_SOURCE_DIR}/src)
+target_compile_definitions(audio_session_test PRIVATE NEXUS_SRC_ROOT="${PROJECT_SOURCE_DIR}")
+target_compile_options(audio_session_test PRIVATE ${NEXUS_WARNINGS})
+add_test(NAME voice_audio_session_unit COMMAND audio_session_test)
+set_tests_properties(voice_audio_session_unit PROPERTIES LABELS unit TIMEOUT 30)
 
 if(NEXUS_SERVER_PARTS)
     # The walk whose traces VoiceTurnTrace.tla checks.
