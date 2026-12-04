@@ -746,6 +746,75 @@ void signInCardHighlightsTheAccountBeingSignedIn() {
     CHECK(highlighted() == "third");
 }
 
+// A Codex conversation on a signed-out account, its sign-in card up, is taken back to a signed-in account of the same
+// AI from the card: its row, its Enter (the picker's confirm, with the shipped centered card and sign-in on select), and
+// the /select card's row (2026-12-04: stella on codex-main, signed out, with codex-space signed in; "via /select i
+// couldn't get her back"). Each sends the switch, from the account the conversation is on. A signed-out other account
+// is signed in first and switched to once signed in. Plant: FrameHost::accountAction's "sign_in:" and chooseAccount
+// call startLogin(target) with no select, as before the fix: a signed-in row ends the sign-in notice and sends nothing.
+void signInCardSwitchesToASignedInAccount() {
+    const auto start = [](Window& w) {
+        auto stella = std::make_shared<sync::SessionView>();
+        stella->id = 2;
+        stella->info = {"stella", "codex", "codex-main", "", ""};
+        w.link.state.phase = sync::LinkPhase::Connected;
+        w.link.state.loopback = true;   // the window on the server's machine, as on the Studio: it opens the page
+        w.link.state.sessions = sync::Sessions({stella});
+        w.link.state.sessions.setAIs({{"stella", {{"codex-main", "", true, "glenn@mas-bandwidth.test"},
+                                                  {"codex-space", "", false, "glenn@spacegame.test"},
+                                                  {"codex-third", "", true, "third@spacegame.test"}}}});
+        w.link.state.sessions.setNextAction(w.link.sent.size() + 1);
+        w.link.changed = true;
+        w.host.pollLink();
+        CHECK(w.view.signInAccount().name == "codex-main");     // the card is up, on the signed-out account
+        w.link.sent.clear();
+    };
+    const auto switched = [](const Window& w) {
+        return w.link.sent.size() == 1 && w.link.sent.back().kind == sync::ActionKind::SetAccount &&
+               w.link.sent.back().session == 2 && w.link.sent.back().text == "codex-space" &&
+               w.link.sent.back().account == "codex-main";
+    };
+    {   // A click on the card's row, or its Enter: both are "sign_in:<account>" (client/accounts.star).
+        Window w("stella");
+        start(w);
+        w.view.accountAction("sign_in:codex-space");
+        CHECK(switched(w));
+    }
+    {   // The picker's Enter on the centered card that signs in on select (the shipped config).
+        Window w("stella");
+        w.view.windowApp.centeredAccounts = true;
+        w.view.windowApp.signInOnSelect = true;
+        start(w);
+        w.view.pickerCommand("open");
+        w.view.pickerCommand("next");
+        CHECK(w.view.accountPicker && w.view.accountPicker->options.at(w.view.accountPicker->highlighted).name ==
+                                          "codex-space");
+        w.view.pickerCommand("confirm");
+        CHECK(switched(w));
+    }
+    {   // The /select card's row, and /select <account>: the same.
+        Window w("stella");
+        start(w);
+        w.view.selectAccount("codex-space");
+        CHECK(switched(w));
+    }
+    {   // A signed-out other account: signed in first, and the conversation moves once it is.
+        Window w("stella");
+        start(w);
+        w.view.accountAction("sign_in:codex-third");
+        CHECK(w.link.sent.size() == 1 && w.link.sent.back().kind == sync::ActionKind::SignInClaim &&
+              w.link.sent.back().account == "codex-third");
+        CHECK(w.host.signingIn(2) == "codex-third");
+    }
+    {   // The conversation's own signed-out account: its sign-in alone, no switch.
+        Window w("stella");
+        start(w);
+        w.view.accountAction("sign_in:codex-main");
+        CHECK(w.link.sent.size() == 1 && w.link.sent.back().kind == sync::ActionKind::SignInClaim &&
+              w.link.sent.back().account == "codex-main");
+    }
+}
+
 // A fresh install is the primary conversation and no AIs (setup makes it alone; the server says "1 account and 0 AIs"):
 // its tab still has the sign-in card, which lists the account its session is on, and Enter on the card signs in to it.
 // On a cold Ubuntu and a cold Windows machine the window came up after setup with an empty tab and no card: the card's
@@ -1504,6 +1573,7 @@ int main() {
     signInProgressEndsWithItsFlow();
     pickingAnotherAccountReplacesThePendingSignIn();
     signInCardHighlightsTheAccountBeingSignedIn();
+    signInCardSwitchesToASignedInAccount();
     aFreshPrimaryConversationHasItsSignInCard();
     reopenedSignInEndsWithItsFlow();
     cutSwitchIsNotWaitedFor();

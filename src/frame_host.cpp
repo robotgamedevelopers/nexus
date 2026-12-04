@@ -1140,7 +1140,7 @@ void FrameHost::chooseAccount(std::string account) {
     const auto selected = picker->choice(account);
     picker.reset();
     if (view->windowApp.centeredAccounts && view->windowApp.signInOnSelect) {
-        if (current || selected) startLogin(account);
+        if (current || selected) startLogin(account, !current);   // as the card's row (accountAction "sign_in:")
         return;
     }
     if (selected && !accountSelections_.contains(session)) {
@@ -1457,7 +1457,12 @@ void FrameHost::wire() {
         } else if (op == "select" || op == "sign_in") {
             view->chirp(view->windowApp.surface.confirmChirp);
             view->accountPicker.reset();
-            if (op == "sign_in") startLogin(target);
+            // A row of the card is /select of that account (docs/accounts.md "Switching accounts"): a signed-in one
+            // switches the conversation at once, a signed-out one signs in and then switches; only the conversation's
+            // own account is a sign-in alone. Before 2026-12-04 every row was a sign-in alone, so a signed-in row did
+            // nothing at all: stella on a signed-out codex-main could not be taken back to the signed-in codex-space
+            // from the card (models/WindowLogin.tla Choose, witness WLoginCardLogin).
+            if (op == "sign_in") startLogin(target, target != picker->current);
             else if (target != picker->current) setAccount(picker->session, target);
         }
     };
