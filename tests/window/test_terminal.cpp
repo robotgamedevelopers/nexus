@@ -6,6 +6,7 @@
 // first on the PATH that connects nowhere: the tab names the fleet machine while it runs, whatever title it sets, and
 // has its usual label back after it exits. Real processes, files and time (bounded waits): a functional test.
 
+#include <cctype>
 #include <chrono>
 #include <cstdlib>
 #include <cstdio>
@@ -145,6 +146,32 @@ struct Harness {
     }
 };
 
+// The shell each case drives: the one a terminal tab runs on this platform. On macOS and Linux that is a POSIX shell on
+// this machine, named here as /bin/sh; on Windows it is the window's own, bash in the default WSL2 distribution
+// (terminal_launch.h kShellHost Wsl2, the empty program), never a /bin/sh that Windows does not have. Until 2026-12-03
+// the cases named /bin/sh on Windows too, which could not start, and every one timed out there.
+#if defined(_WIN32)
+const char* const kShell = "";
+#else
+const char* const kShell = "/bin/sh";
+#endif
+
+// A directory of this machine as the shell names it: as it is on macOS and Linux; on Windows the same directory seen
+// from WSL2, /mnt/<drive>/<path> (D:\a\b is /mnt/d/a/b), which is what a WSL2 shell starts in and reports.
+std::string shellPath(const std::filesystem::path& path) {
+#if defined(_WIN32)
+    const std::string full = std::filesystem::absolute(path).string();
+    if (full.size() < 2 || full[1] != ':') return full;
+    std::string out = "/mnt/";
+    out += char(std::tolower(static_cast<unsigned char>(full[0])));
+    for (std::size_t i = 2; i < full.size(); ++i) out += full[i] == '\\' ? '/' : full[i];
+    while (out.size() > 5 && out.back() == '/') out.pop_back();
+    return out;
+#else
+    return path.string();
+#endif
+}
+
 // The lines of a shell's screen that start with its prompt (a first word ending in '$': "$" for sh, "sh-3.2$" for
 // macOS's), and in `idle` whether the last line with text is a prompt alone, the shell waiting for a command.
 std::size_t promptLines(const std::string& screen, bool* idle) {
@@ -171,12 +198,32 @@ std::size_t promptLines(const std::string& screen, bool* idle) {
     return count;
 }
 
+// Waits for the shell of tab `id` (the active tab) to print its first prompt, whatever that prompt is, then gives it the
+// test's own, `$ `, and waits for that: the cases read the screen by its prompts, and a person's shell keeps the prompt
+// of their own profile (a bash in WSL2 started with --login reads it; captain's reads "captain [wsl2] <dir> # "). Until
+// 2026-12-03 the cases waited for a `$` from the person's prompt itself.
+bool ownPrompt(Harness& h, std::size_t id) {
+    const bool started = h.until([&] { return h.terminals->text(id).find_first_not_of(" \n") != std::string::npos; });
+    if (!started) {
+        std::fprintf(stderr, "  no prompt; screen:\n%s\n", h.terminals->text(id).c_str());
+        return false;
+    }
+    h.typeLine("PS1='$ '; echo own-prompt-$((40+2))");
+    const bool own = h.until([&] {
+        const std::string screen = h.terminals->text(id);
+        const std::size_t at = screen.rfind("own-prompt-42");
+        return at != std::string::npos && screen.find("\n$", at) != std::string::npos;
+    });
+    if (!own) std::fprintf(stderr, "  the test's prompt not set; screen:\n%s\n", h.terminals->text(id).c_str());
+    return own;
+}
+
 void aShellRunsAndItsTabClosesWhenItExits() {
     const std::filesystem::path dir = std::filesystem::absolute("terminal-run");
     std::filesystem::create_directories(dir);
     Harness h;
-    h.terminals->program = "/bin/sh";
-    h.terminals->directory = dir.string();
+    h.terminals->program = kShell;
+    h.terminals->directory = shellPath(dir);
     h.key(PrAppKey('T'), PrAppKeyCode_KeyT, style::kCommand);
     CHECK(h.model.tab_count() == 2 && h.model.active() == 1);
     if (h.model.tab_count() != 2)
@@ -184,7 +231,7 @@ void aShellRunsAndItsTabClosesWhenItExits() {
     const std::size_t id = h.model.tab(1).id;
     CHECK(h.model.tab(1).kind == TabKind::Terminal);
     // The shell's first prompt, then a command whose output differs from its echo.
-    CHECK(h.until([&] { return h.terminals->text(id).find('$') != std::string::npos; }));
+    CHECK(ownPrompt(h, id));
     h.typeLine("echo mark-$((40+2))-$(basename \"$(pwd)\")");
     const bool printed = h.until([&] { return h.terminals->text(id).find("mark-42-terminal-run") != std::string::npos; });
     if (!printed)
@@ -273,18 +320,22 @@ void aTerminalComesBackInItsDirectory() {
     std::filesystem::remove(file);
     {
         Harness h;
-        h.terminals->program = "/bin/sh";
+        h.terminals->program = kShell;
         const std::size_t id = h.model.add_terminal();
-        CHECK(h.terminals->openIn(id, dir.string()));
-        CHECK(h.until([&] { return h.terminals->text(id).find('$') != std::string::npos; }));
+        CHECK(h.terminals->openIn(id, shellPath(dir)));
+        CHECK(ownPrompt(h, id));
         h.typeLine("cd sub && echo moved-$((40+2))");
         const bool moved = h.until([&] { return h.terminals->text(id).find("moved-42") != std::string::npos; });
         if (!moved) std::fprintf(stderr, "  screen after cd: %s\n", h.terminals->text(id).c_str());
         CHECK(moved);
-        const std::string sub = std::filesystem::canonical(dir / "sub").string();
+        const std::string sub = shellPath(std::filesystem::canonical(dir / "sub"));
         const bool there = h.until([&] {
             const std::string now = h.terminals->workingDirectory(id);
+#if defined(_WIN32)
+            return now == sub;      // WSL2's path, read inside WSL2
+#else
             return !now.empty() && std::filesystem::exists(now) && std::filesystem::canonical(now).string() == sub;
+#endif
         });
         if (!there)
             std::fprintf(stderr, "  working directory: %s\n", h.terminals->workingDirectory(id).c_str());
@@ -298,36 +349,54 @@ void aTerminalComesBackInItsDirectory() {
     CHECK(saved.size() == 1 && warning.empty());
     if (saved.size() != 1)
         return;
-    saved.push_back((dir / "gone").string());
+    saved.push_back(shellPath(dir / "gone"));
     Harness h;
-    h.terminals->program = "/bin/sh";
+    h.terminals->program = kShell;
     const std::size_t first = h.model.add_terminal();
     const std::size_t second = h.model.add_terminal();
     CHECK(h.terminals->openIn(first, saved[0]) && h.terminals->openIn(second, saved[1]));
-    CHECK(h.model.select_tab(0));
-    CHECK(h.until([&] {
-        return !h.terminals->title(first).empty() && !h.terminals->title(second).empty() &&
-            h.terminals->text(first).find('$') != std::string::npos &&
-            h.terminals->text(second).find('$') != std::string::npos;
-    }));
-    CHECK(h.model.select_tab(2));
-    PrRawString home = prFileUserDirectory(PrFileUserDirectory_Home);
-    PrStringView hv = prRawStringView(&home);
-    const std::string homeName = std::filesystem::path(std::string(hv.data, hv.size)).filename().string();
-    prRawStringReset(&home);
-    h.typeLine("echo at-$(basename \"$(pwd)\")");
-    const bool inHome = h.until([&] { return h.terminals->text(second).find("at-" + homeName) != std::string::npos; });
+    CHECK(h.model.select_tab(1) && ownPrompt(h, first));
+    CHECK(h.model.select_tab(2) && ownPrompt(h, second));
+    CHECK(h.until([&] { return !h.terminals->title(first).empty() && !h.terminals->title(second).empty(); }));
+    // In the shell's own home directory, whichever machine's that is (WSL2's on Windows).
+    h.typeLine("[ \"$(pwd)\" = \"$HOME\" ] && echo at-home-$((40+2))");
+    const bool inHome = h.until([&] { return h.terminals->text(second).find("at-home-42") != std::string::npos; });
     if (!inHome)
         std::fprintf(stderr, "  screen:\n%s\n", h.terminals->text(second).c_str());
     CHECK(inHome);
     CHECK(h.model.select_tab(1) && h.model.tab(1).id == first);
-    CHECK(h.until([&] { return h.terminals->text(first).find('$') != std::string::npos; }));
     h.typeLine("echo at-$(basename \"$(pwd)\")");
     const bool inSub = h.until([&] { return h.terminals->text(first).find("at-sub") != std::string::npos; });
     if (!inSub)
         std::fprintf(stderr, "  screen:\n%s\n", h.terminals->text(first).c_str());
     CHECK(inSub);
 }
+
+#if defined(_WIN32)
+// The stand-in ssh for a WSL2 shell. fake_ssh.cpp is a Windows program, which WSL2 runs through /init, so its arguments
+// there read "/init <path> ..." and name no machine. So inside WSL2 the stand-in is bash: a script named ssh, in a
+// directory of the test's own, runs it as `ssh -c <stand-in> <ssh's arguments>`. Those arguments read as ssh's, as the
+// window reads them inside WSL2 (wsl_foreground.h): -c takes a value in ssh as in bash, so the machine is the first
+// argument after it. The stand-in does what fake_ssh.cpp does. Returns the directory, as WSL2 names it.
+std::string wslStandInSsh() {
+    const auto dir = std::filesystem::absolute("wsl-ssh");
+    std::filesystem::create_directories(dir);
+    std::ofstream(dir / "stand-in.sh", std::ios::binary) << R"STANDIN(
+printf '\033]0;nova@remote: ~\007fake-ssh-connected'
+for a in "$0" "$@"; do printf ' %s' "$a"; done
+printf '\n\033]2;nova@remote: ~ (osc 2)\033\\remote$ '
+while IFS= read -r line; do
+    line=${line%$'\r'}
+    [ "$line" = exit ] && break
+    printf '\033]2;%s\007ran-%s\nremote$ ' "$line" "$line"
+done
+printf '\033]0;nova@remote: left behind\007Connection to remote closed.\n'
+)STANDIN";
+    std::ofstream(dir / "ssh", std::ios::binary) << "#!/bin/bash\nexec -a ssh /bin/bash -c \"$(cat '"
+        << shellPath(dir / "stand-in.sh") << "')\" \"$@\"\n";
+    return shellPath(dir);
+}
+#endif
 
 // Shows the tab's label and the screen when a wait for the label failed.
 void showLabel(Harness& h, std::size_t id) {
@@ -339,14 +408,19 @@ void showLabel(Harness& h, std::size_t id) {
 // titles of its own (OSC 0 and 2); after exit it has its usual label back, though the remote's last title is still set.
 void aTabInSshNamesTheMachine() {
     Harness h;
-    h.terminals->program = "/bin/sh";
+    h.terminals->program = kShell;
     h.terminals->machines = {Machine{"space", "100.64.0.9"}, Machine{"host-a", ""}};
     h.key(PrAppKey('T'), PrAppKeyCode_KeyT, style::kCommand);
     CHECK(h.model.tab_count() == 2);
     if (h.model.tab_count() != 2)
         return;
     const std::size_t id = h.model.tab(1).id;
-    CHECK(h.until([&] { return h.terminals->text(id).find('$') != std::string::npos; }));
+    CHECK(ownPrompt(h, id));
+#if defined(_WIN32)
+    // The stand-in ssh inside WSL2: the shell is Linux's, so the stand-in is a Linux process too, first on its PATH.
+    h.typeLine("PATH=" + wslStandInSsh() + ":$PATH; echo path-$((40+2))");
+    CHECK(h.until([&] { return h.terminals->text(id).find("path-42") != std::string::npos; }));
+#endif
     const std::string usual = h.terminals->title(id);
     CHECK(!usual.empty() && usual != "space");
     h.typeLine("ssh space");
