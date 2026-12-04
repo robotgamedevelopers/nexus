@@ -17,7 +17,7 @@ scripting layer (Starlark, live). The core's internal layers were settled with G
 | Core crypto, vendored (Glenn): mosh's OCB over BearSSL's constant-time aes_ct64 at a pinned release, no OpenSSL, nettle or CommonCrypto; unit tests with every RFC 7253 test vector and the FIPS-197 AES-128 vectors | ❌ |
 | core-everywhere: C++17, no compiler extensions, warnings as errors; core alone builds per PR on macOS (clang), iOS, Linux x86-64 and arm64 (gcc, clang), FreeBSD, Android, Windows (MSVC, clang-cl), cross-compiled where no runner exists, inside the 2-minute budget | ❌ |
 | Core size (proposed): 12,000 lines of core's own code (vendored and generated code excluded), a CI check fails past it, raised only by Glenn's word; every responsibility in core justified by recovery, the rest moves to the application layer | ❌ |
-| Core layer 1 (settled with Glenn, 2026-12-04): platform: durable file writes, a lock, process spawn and reap, sockets, descriptor passing; with layer 8 the only platform code; no Prax | ❌ |
+| Core layer 1 (settled with Glenn, 2026-12-04): platform: durable file writes, a lock, process spawn and reap, sockets, descriptor passing, the rescue CLI's one fixed sandbox profile per OS (proposed); with layer 8 the only platform code; no Prax | ❌ |
 | Core layer 2: boot and fallback core: the launcher outside any build, current and fallback, the first-start-good mark, booting back | ❌ |
 | Core layer 3: core record over schema: last good, shun, probation, the held-process table, the handover bytes (the store and secrets move to the application layer, proposed) | ❌ |
 | Core layer 4: connection: ssh bootstrap, mosh's transport with roaming, Instruction over schema, vendored AES-OCB, named channels; resumes by itself across an OS Tailscale update or restart with no nexus restart or window reload (functional test plus a fleet check on the Studio) | ❌ |
@@ -25,7 +25,7 @@ scripting layer (Starlark, live). The core's internal layers were settled with G
 | Core layer 6: the versioned core/application interface over schema: surface, frame tick, input, handover, channels, processes, health; an old core refuses an application it does not understand | ❌ |
 | Core layer 7: application supervisor: place, start beside, check, switch at a frame boundary, probation, roll back, last good, shun | ❌ |
 | Core layer 8: window core: OS window, input, surface presenter (the application renders into a shared GPU surface it owns), frame-boundary switch, rescue chord | ❌ |
-| Core layer 9: rescue view with its own renderer (built-in bitmap font, plain VT parser, a pixel buffer layer 8 presents): a bare terminal and the vendor's AI CLI in a terminal | ❌ |
+| Core layer 9: rescue view with its own renderer (built-in bitmap font, plain VT parser, a pixel buffer layer 8 presents): a bare terminal, the vendor's AI CLI in a terminal with its own login in its own config directory (core holds no credential), and four recovery verbs: status, logs, rollback, last-good (proposed) | ❌ |
 | Application layer: C++ on Prax (AI tabs, dashboard, terminal, sprint, new apps and tab types, Glenn's and Patrick's customizations, and the store, secrets, sync and services), in its own processes, swapped from inside nexus without dropping the connection or reloading the window; worst case is a roll back | ❌ |
 | Application dependencies (Glenn): C++, Prax and what Prax carries, schema, starlark-rust; the vendor CLIs only as external programs; embedded Tailscale an optional module; build_unit_app_inputs lists the allowed link inputs and programs and fails on anything else; the list only shrinks | ❌ |
 | Hard rule (Glenn): nexus 2 ships no Node, TypeScript or Python in the application layer; build_unit_app_inputs refuses any .js, .ts or .py runtime file and any node or python invocation from the start of the application work; on the release gate. Vendor CLIs are external programs and do not count | ❌ |
@@ -45,6 +45,18 @@ scripting layer (Starlark, live). The core's internal layers were settled with G
 | Fold: nexus-cairn (Go, tools/cairn) into a verb | ❌ |
 | Fold: nexus-reserve (Go, tools/reserve) into a verb | ❌ |
 | Vendor CLIs kept up to date (Glenn; details proposed): checked on the official channel on a schedule, fetched from the vendor only and verified by signature or published checksum, placed beside the current one in harness-binaries, canaried with each AI's --check, switched at a turn boundary, rolled back automatically on a failed canary or first turns, one line to the person and the AIs, a pin per harness; nexus's own copies fetched into its folder only for harnesses in use, never a global install or system runtime; builds on docs/harness-updates.md and models/HarnessUpdate.tla | ❌ |
+| nova-bus into the application layer: C++, extending nexus's bus; messages in the application store; no Redis | ❌ |
+| nova-bus hooks dropped as replaced: an AI in nexus is woken by its driver | ❌ |
+| nova-cairn into the application layer: a C++ verb and MCP tool over the same files | ❌ |
+| nova-config into the application layer: C++, rows with history in the application store; no PostgreSQL | ❌ |
+| nova-fleet into the application layer: C++ orchestration and records; Ansible needs Glenn's decision (recommended: an external program with its own pinned runtime, never linked) | ❌ |
+| nova-reserve into the application layer: a C++ verb | ❌ |
+| nova-sandbox into the application layer: C++, merged into nexus's process wall | ❌ |
+| nova-secrets into the application layer: the C++ vault, no sops or age | ❌ |
+| nova-roadmap into the application layer: a C++ verb | ❌ |
+| nova-worker into the application layer: C++ in the application server of the bench's own headless nexus | ❌ |
+| nova-sprint into the application layer: C++ card machine and run service, policy in Starlark on starlark-rust, the dashboard as a nexus tab, cards in the application store (needs transactions over several records); no PostgreSQL or Redis | ❌ |
+| nova services into the application layer: the run service, dashboard and workers as the application server's own services; PostgreSQL and Redis dropped; GitHub runners stay external | ❌ |
 | Scripting layer: Starlark customization and config inside the application hosts, edited live without reloading client or server, under 100 ms from save to screen with a test that fails if slower; a failing edit keeps the last good version and says what is wrong | ❌ |
 | complete | 0% |
 

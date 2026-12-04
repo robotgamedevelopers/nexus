@@ -159,6 +159,17 @@ inside core's line budget.
 nexus driver. That is the smallest dependency: a program already on the machine, run as any terminal program; no
 driver protocol, no Node or Python code of ours. If it is missing, the bare terminal remains.
 
+**What core adds for the rescue, and nothing more** (**proposed**; Glenn: "And the least we need to extend nexus
+core, the better."):
+
+| addition | what | lines |
+|---|---|---|
+| the rescue CLI's own login | core holds no credential at all. The rescue `claude` keeps its own login in its own config directory (the vendor's own file, signed in once from home); core only passes that directory to it, and never reads or writes a secret. The binary is the path in core's config, by default the newest verified copy in `harness-binaries`; core never updates it | 30 (layer 9) |
+| one fixed OS sandbox profile per platform | for the rescue CLI only, not a general sandbox: read-write its work directory and its config directory, read-only the rest it needs, outbound TCP 443 only, no listening. Seatbelt (macOS), Landlock and namespaces (Linux), AppContainer (Windows). The OS profiles restrict by port, not by host, so "the vendor only" is 443 outbound; a host allow-list would need a proxy, which core does not carry | 350 (layer 1, platform code) |
+| four recovery verbs in the rescue terminal | `status`, `logs`, `rollback`, `last-good`; no others | 200 (layer 9) |
+
+Any further extension of core needs Glenn's word.
+
 ## Core dependencies
 
 Glenn: "nexus core should be minimal dependencies." / "nexus core may of course depend on mosh, schema" / "Yes we
@@ -289,7 +300,7 @@ nexus recoverable without it, it moves up.**
 
 **Line budget (proposed): 12,000 lines**, counted as non-blank, non-comment lines of C, C++ and Objective-C++ in
 core's own tree; tests, TLA+ models, the font table, vendored code (mosh, AES) and schema's generated code excluded.
-How: the estimate per layer below (11,200), plus 800 of margin. For scale, today's core-like code is about 33k lines
+How: the estimate per layer below (11,780, the rescue additions included), plus 220 of margin. For scale, today's core-like code is about 33k lines
 (sync 12.2k, builds, handover, install and supervision 8.9k, Tailscale 5.4k, store 3.0k, link 2.2k, policy 1.1k). A
 CI check (`build_unit_core_size`) fails when core grows past it; the number lives in one file, raised only in a
 commit citing Glenn's word.
@@ -303,7 +314,7 @@ run from core's first commit. The line estimates are proposed.
 
 | # | layer | owns | lines |
 |---|---|---|---|
-| 1 | Platform | durable file writes, a lock, process spawn and reap, sockets, descriptor passing (POSIX and Win32), no Prax | 1,500 |
+| 1 | Platform | durable file writes, a lock, process spawn and reap, sockets, descriptor passing (POSIX and Win32), the rescue CLI's fixed sandbox profile per OS, no Prax | 1,850 |
 | 2 | Boot and fallback core | the launcher, `current` and `fallback`, the first-start-good mark, booting back, the two service files | 400 |
 | 3 | Core record | last good, shun, probation, the held-process table, the handover bytes; schema, versioned | 250 |
 | 4 | Connection | ssh bootstrap, mosh's transport with roaming, Instruction over schema, the vendored AES under OCB, named channels; resumes by itself across a Tailscale update or restart, with no nexus restart | 1,500 |
@@ -311,7 +322,7 @@ run from core's first commit. The line estimates are proposed.
 | 6 | Core/application interface | the versioned protocol over schema, its refusals, handover, health | 650 |
 | 7 | Application supervisor | place, start beside, check, switch, probation, roll back, last good, shun; server and window sides | 2,000 |
 | 8 | Window core | OS window, input, surface presenter, frame-boundary switch, rescue chord (macOS, Wayland, Windows) | 2,700 |
-| 9 | Rescue view | its own renderer (bitmap font, VT parser, grid), the bare terminal and the vendor CLI's terminal | 1,600 |
+| 9 | Rescue view | its own renderer (bitmap font, VT parser, grid), the bare terminal, the vendor CLI's terminal with its own config directory, the four recovery verbs | 1,830 |
 
 The acceptance test for core: from inside nexus, over the connection, install each of a set of broken application
 builds (crashes at start, hangs at start, fails its check, wrong interface version, crashes after one minute, hangs
@@ -408,6 +419,43 @@ inside nexus's folder, as today. What each vendor ships today (read from docs/ha
 | Antigravity (`agy`) | one binary | none |
 | Muse (`muse`) | one binary; no update channel known | none; its source and channel to be found before it is fetched |
 
+## nova-tools and nova-sprint in the application layer
+
+Glenn: "for v2, consider all the things we need to do in nova-tools and nova-sprint as well, will move into the
+application layer." / "Preferentially, the more we can do in application layer for nova-tools/sprint the better."
+Everything goes to the application layer; core gains nothing from them beyond the rescue additions above. Read from
+mas-bandwidth/nova-tools (v2.0.107; Go 1.26, pgx, go-redis, hujson, yaml) and mas-bandwidth/nova-sprint (Go, pgx,
+go.starlark.net, nova-tools) on 2026-12-04. Where each lands is **proposed**:
+
+| tool | does | depends on today | in nexus 2 |
+|---|---|---|---|
+| nova-bus | short messages between named inboxes; `send`, `hook`, `who` | Go, Redis 6.2+ (streams) | C++, extending nexus's own bus (`src/server/bus_*`); messages in the application store |
+| hooks | `nova-bus hook` per harness, waking a Claude, Codex, Grok or Antigravity session on a message | Go, each harness's hook mechanism | dropped as replaced: an AI in nexus is woken by its driver |
+| nova-cairn | notes kept and searched across sessions | Go, local files | C++ verb and MCP tool; the files stay |
+| nova-config | machines, services, AI friends and models as rows with history; Ansible inventory | Go, PostgreSQL | C++; rows in the application store with history; inventory written for the plays |
+| nova-fleet | the fleet's plays: machines, services, runners, secrets deployed | Go, Ansible (`ansible-playbook`, Python), Tailscale API, PostgreSQL, Redis, ssh | C++ orchestration and records; the plays are the open question below |
+| nova-reserve | a limit on jobs sharing a machine | Go, file locks | C++ verb |
+| nova-sandbox | files and network a command may reach | Go, Landlock or macOS sandbox | C++, merged into nexus's process wall |
+| nova-secrets | a command gets only the secrets it needs | Go, sops, age, git | C++ vault (row `n2-fold-sops-age`) |
+| nova-roadmap | roadmap data and its rendered tables | Go, local files | C++ verb |
+| nova-worker | runs a dealt card on a bench: git, the forge, the command, finish or failure (`modules/edge/worker`) | Go, git, GitHub | C++ in the application server of the bench's own nexus, which runs headless |
+| nova-sprint | cards, deals, reviews, landing, rows, the dashboard | Go, PostgreSQL, Redis (the bus), Starlark (go.starlark.net) | C++ card machine and run service; policy stays Starlark, on starlark-rust; the dashboard is a nexus dashboard tab |
+| services | the units the fleet installs: the run service, the dashboard, worker units, bus hooks, PostgreSQL, Redis, runners | launchd, systemd | the application server's own services; PostgreSQL and Redis dropped; GitHub runners stay external programs the plays install |
+
+**PostgreSQL and Redis are replaced by the application store** (**proposed**): nova-config's rows, the sprint's cards
+and the bus's messages are versioned records in the journal of one home server's application store (the Studio),
+reached by the fleet's nexus servers over the link. Open: the sprint relies on PostgreSQL transactions today, so the
+application store needs a transaction over several records before the sprint moves (row `n2-nova-sprint`).
+
+**Ansible: needs Glenn's decision.** nova-fleet runs `ansible-playbook`, which is Python, and Glenn's standing rule is
+"fleet = Ansible, always" (a fleet change is a record change plus a play run). The two ways:
+
+- *Recommended*: Ansible stays an external program nexus runs, as a vendor CLI is: fetched with its own pinned
+  runtime into nexus's folder, never linked, outside the application's own code. The rule holds, the plays stay, and
+  no Python is in the application layer.
+- Re-express the plays in Starlark over a C++ ssh executor: no Python anywhere, but every play rewritten and the
+  standing rule changed.
+
 ## The scripting layer
 
 Starlark carries customization and config, in both application hosts, from the `nexus-config` repository.
@@ -471,3 +519,6 @@ exists. No v2 work lands on main.
    OpenSSH client to bootstrap, DirectComposition to present); until then the relay in WSL2 carries it, as today.
 8. **Compression.** *Recommend*: core without zlib, measured on a terminal workload before layer 4 is secured; zlib
    back, vendored and pinned, only if the bytes say so.
+9. **Ansible** (needs Glenn's decision; see nova-tools and nova-sprint). *Recommend*: Ansible stays an external
+   program nexus runs, with its own pinned runtime in nexus's folder, never linked; the plays and "fleet = Ansible,
+   always" stay.
