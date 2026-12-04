@@ -1,10 +1,10 @@
 # The model checks: the tests labelled `model` (the TLA+ specs, their reversed witnesses and the code's trace checks),
 # one job per shard of .github/model-shards.txt or per pack of shards, each in its slices (.github/model-jobs.sh; a
-# pull request runs the pr rows: every witness and trace check), each job on its runner's share of cores, on
+# run by hand with prime false runs the pr rows), each job on its runner's share of cores, on
 # the fleet's Linux nexus-pr runners (where Java and the pinned jar are the machine's; the nightly's own runner group
 # admits nightly.yml alone). nightly.yml calls it with prime true (no time limit: 7200 minutes, NEXUS_TLC_UNCAPPED=ON);
-# prime false (2 minutes a job) is for a run by hand. A pull request's model checks are ci.yml's models jobs, packed by
-# measured time (.github/model-bins.py), not these shards. The largest instances (label model_nightly) and the
+# prime false (2 minutes a job) is for a run by hand. No pull request starts TLC (Glenn, 2026-12-04: "We run them
+# nightly only."): every model check runs here, from the nightly. The largest instances (label model_nightly) and the
 # macOS-only label traces run in the nightly too (nightly.yml model-large, model-window).
 #
 # By hand, one or more shards alone: gh workflow run models.yml --ref <branch> -f prime=true -f shards='window signin-rest'
