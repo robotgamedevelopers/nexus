@@ -1,8 +1,7 @@
 # nexus 2: core, application, scripting
 
 Status: design, on branch `v2` (from main at bb73e4f9, 2026-12-04). No code yet. Everything marked **proposed** goes
-beyond Glenn's words and is his to overrule. The core's internal layer list is **proposed, to be settled with Glenn**
-before any building starts.
+beyond Glenn's words and is his to overrule. The core's internal layer list is settled with Glenn, 2026-12-04.
 
 ## The brief, in Glenn's words (2026-12-04, in order)
 
@@ -25,7 +24,8 @@ before any building starts.
   inside nexus. you might brick it."
 - "OK I'd like us to do this new, in a new branch, and it will become the next major release."
 - On core: "so i think we can say, the nexus core should not include prax. must not." / "that's application layer." /
-  "nexus core should be minimal dependencies." / "as small as possible."
+  "nexus core should be minimal dependencies." / "as small as possible." / "Make sure the nexus core is a minimal,
+  maximally portable, minimally dependent externally layer. It should compile EVERYWHERE"
 
 
 The test of the design: a change made from inside nexus, remotely, can never leave nexus unable to come back.
@@ -151,8 +151,9 @@ says which build failed and why.
 **Its renderer (proposed)**: one built-in monospace bitmap font (8x16 cells, ASCII, Latin-1, box drawing and block
 elements, about 400 glyphs and 7 KB of data; anything else shows as a box; doubled on high-density displays), a
 plain VT parser (CSI cursor and erase, SGR with 256 and true colour mapped down, alternate screen, bracketed paste,
-UTF-8), a cell grid with bounded scrollback, blitted with the platform's simplest 2D path (a CGBitmapContext into a
-CALayer, a `wl_shm` buffer, a GDI DIB section). Budget: 1,600 lines, inside core's line budget.
+UTF-8), a cell grid with bounded scrollback, drawn into a pixel buffer that layer 8 presents with the platform's
+simplest 2D path (a CGBitmapContext into a CALayer, a `wl_shm` buffer, a GDI DIB section). Budget: 1,600 lines,
+inside core's line budget.
 
 **Its AI session (proposed)**: core spawns the vendor's CLI (`claude`) directly in a second rescue terminal, with no
 nexus driver. That is the smallest dependency: a program already on the machine, run as any terminal program; no
@@ -160,35 +161,114 @@ driver protocol, no Node or Python code of ours. If it is missing, the bare term
 
 ## Core dependencies
 
-Allowed, each because core cannot work without it:
+Glenn: "nexus core should be minimal dependencies." / "nexus core may of course depend on mosh, schema" / "Yes we
+should replace protobuf" / "Yes we should be vendored for crypto" / "I agree regarding tailscale". The allowed list,
+each because core cannot work without it:
 
-| dependency | why |
-|---|---|
-| the OS and its system frameworks: libSystem, AppKit, QuartzCore, IOSurface, CoreGraphics (macOS); the kernel and libc, `libwayland-client` and `libxkbcommon` on a Linux desktop; kernel32, user32, gdi32, ws2_32, dxgi, dcomp (Windows) | the window, input, presenting a surface, processes, sockets and files exist only through them |
-| the C and C++ standard library | the language |
-| the OS's `ssh` and `sshd`, run as programs (**proposed**) | the connection's encryption and login without a crypto library in core (see The connection, below) |
+| dependency | why | status |
+|---|---|---|
+| the OS and its system frameworks: libSystem, AppKit, QuartzCore, IOSurface, CoreGraphics (macOS); the kernel and libc, `libwayland-client` and `libxkbcommon` on a Linux desktop; kernel32, user32, gdi32, ws2_32, dxgi, dcomp (Windows) | the window, input, presenting a surface, processes, sockets and files exist only through them | decided |
+| the C and C++ standard library | the language | decided |
+| mosh's transport (mosh 1.4.0: `network.cc`, `transportfragment.cc`, `compressor.cc`, `crypto.cc`, `base64.cc`, `ocb_internal.cc`, `timestamp.cc`) | the connection: SSP over UDP with roaming, heartbeats, pacing, fragmentation | decided (Glenn) |
+| schema (mas-bandwidth/schema), its generated C++ checked in | every wire format core has: its record, the core/application interface, the handover bytes, and mosh's Instruction message in place of protobuf | decided (Glenn) |
+| a vendored AES block cipher under mosh's OCB | mosh's AES-128-OCB, with no OpenSSL, nettle or CommonCrypto | decided (Glenn) |
+| zlib, pinned and vendored | mosh's compressor, only if compression stays | **proposed**: drop it (below) |
+| the OS's `ssh` and Tailscale, as external programs | `ssh` only to bootstrap the link, as today; Tailscale is the route home | `ssh` as today; Tailscale decided (Glenn) |
 
-Nothing else. What core-like code uses today that must go:
+Build and check time only, never shipped: the test framework, TLC, and the schema compiler (Go).
+
+**What today's link pulls in** (`cmake/mosh.cmake`, verified on main): mosh's seven transport files above, compiled
+unmodified; no protobuf at all (the one message, Instruction, is nexus's own hand-written protobuf wire format in
+`src/link/instruction`); AES from CommonCrypto on Apple and OpenSSL 3 libcrypto elsewhere (Android builds its own);
+zlib for `compressor.cc`. mosh never builds on Windows today; the window there reaches WSL2 through the relay.
+
+What core takes, each at the minimum mosh needs:
+
+- **Instruction over schema** (decided): the message is defined in core's schema file and encoded by schema's
+  generated code behind the header name mosh's sources include, so mosh still compiles unmodified. Both ends are
+  core, so leaving protobuf's wire costs nothing.
+- **AES-OCB, vendored** (decided): OCB stays mosh's own `ocb_internal.cc` (Ted Krovetz's reference OCB; Krovetz is an
+  author of RFC 7253). The AES-128 block under it is **BearSSL's `aes_ct64`** (MIT; constant-time, portable C, no
+  tables, no CPU features required; compiles with any C compiler), vendored at a pinned release. `ocb_internal.cc`
+  picks its AES at compile time from OpenSSL, CommonCrypto or nettle (verified in mosh 1.4.0); core builds it with
+  the nettle choice over a small header of its own under nettle's names that calls BearSSL, as Instruction is done
+  today, so mosh compiles unmodified. Unit tests: every RFC 7253 Appendix A test vector for AEAD_AES_128_OCB_TAGLEN128,
+  and the FIPS-197 AES-128 vectors for the block alone. Nothing else of BearSSL is vendored.
+- **zlib** (**proposed**: dropped): `compressor.cc` is replaced, under its own header, by a pass-through, so core
+  carries no zlib. The cost is more bytes for large screens; measure the link's bytes on a terminal workload, and
+  bring zlib back (pinned, vendored, deflate and inflate only) if the measure says it is needed.
+- **ssh**: the OS's program bootstraps the link (starts the server's core and passes the key), as today.
+- **Tailscale** (decided): the OS's own Tailscale system service, outside nexus, so a nexus failure never cuts the
+  route home. The embedded tsnet shim is an application-layer option only.
+
+Vendored and generated code does not count toward core's line budget; it is pinned, listed with its licence, and
+built with core's compilers on every platform below.
+
+What core-like code uses today that goes:
 
 | today | goes to |
 |---|---|
-| Prax (`pr/json.h` in 13 files of `src/server` and `src/policy`, `pr/vterm.h` in the terminal host, the window, fonts, text, drawing) | the application layer; core gets its own line-based record format and binary framing (no JSON) and the rescue view's own VT parser |
+| Prax (`pr/json.h` in 13 files of `src/server` and `src/policy`, `pr/vterm.h` in the terminal host, the window, fonts, text, drawing) | the application layer; core uses schema for its formats and has the rescue view's own VT parser |
 | starlark-rust and the Starlark host (`src/policy`) | the application layer; core's config is plain data, `key value` lines |
-| mosh's transport, protobuf, OpenSSL, zlib, libssh2 (`src/link`) | the application layer, or dropped (**proposed**; open question 1) |
-| the Tailscale shim (Go, tsnet) | the application layer; core uses the network the OS has (the system's Tailscale, the LAN) |
+| OpenSSL, CommonCrypto (for mosh's AES), zlib, libssh2 | the vendored AES; zlib dropped (proposed); libssh2 to the application layer (open question 2) |
+| the Tailscale shim (Go, tsnet) | the application layer, as an option; the route home is the OS's Tailscale |
 | the Claude driver (Node), the rpc driver (Python), Go helpers, services | the application layer, run as held processes; the rescue AI is the vendor CLI in a terminal |
 | parsing launchd plists and systemd units | core writes its two service files and never parses them |
 
-**The build check (proposed: `build_unit_core_inputs`)** lists core's allowed link inputs per platform, reads the
-link closure of the core target and the libraries the built executable loads (`otool -L`, `ldd`, `dumpbin
-/dependents`), and fails the build on anything else, Prax first.
+**The build check (`build_unit_core_inputs`)** lists core's allowed link inputs per platform, reads the link closure
+of the core target and the libraries the built executable loads (`otool -L`, `ldd`, `dumpbin /dependents`), and fails
+the build on anything else, Prax first.
 
 ### The connection
 
-**Proposed**: core's connection is one OS `ssh` session per window, running `Nexus core attach` on the server,
-carrying core's framed channels; core redials it with backoff when it breaks, and the server's core keeps everything
-across the break. This needs no crypto, protobuf or compression in core. The cost: a roam or a long drop takes a
-redial of a few seconds instead of mosh-style resumption. On iOS, which has no `ssh` program, see open question 2.
+Core's connection is today's link, moved into core: ssh bootstraps it, then mosh's SSP over UDP carries it, with
+roaming, so a change of network or a long drop resumes the same session with nothing redialled. Core multiplexes its
+named channels over it. An application swap never touches it.
+
+**Tailscale updates without nexus** (Glenn: "I want to be able to update tailscale without having to update and
+restart nexus."): core never links or bundles Tailscale. When the OS's Tailscale is updated or restarted (the tunnel
+down for seconds, its addresses kept), core and the application keep running, and the mosh link resumes by itself
+when the tunnel is back: no nexus restart, no window reload. Tests: a functional test that takes the path between
+window and server down and up (simulated, as the link tests do) and checks the session resumes; and a fleet check on
+the Studio that restarts `tailscaled` with a window attached over the tailnet. Updating Tailscale remotely is fleet
+work, done by the play, outside nexus.
+
+## Portability
+
+Glenn: "Make sure the nexus core is a minimal, maximally portable, minimally dependent externally layer. It should
+compile EVERYWHERE".
+
+- **C++17**, not 20: every compiler below supports it fully, including the older ones FreeBSD's base system and the
+  Android NDK ship; core needs nothing of C++20 (no coroutines, modules or ranges), and schema's generated code
+  compiles as C++17 with warnings as errors (checked on main's `schema/gen`, clang, 2026-12-04). The vendored AES
+  is C99.
+- **No compiler extensions**: `-std=c++17`, not `gnu++17`; `/permissive-` on MSVC; no `__builtin_*`, attributes or
+  intrinsics outside the platform layer.
+- **Warnings as errors on every compiler**: `-Wall -Wextra -Wpedantic -Werror` (gcc, clang), `/W4 /WX` (MSVC,
+  clang-cl). Vendored code builds with its own flags and is not ours to change.
+- **Platform code only in layer 1 (platform) and layer 8 (window)**; every other layer is plain C++ over their
+  interfaces. The rescue view draws into a pixel buffer and layer 8 presents it.
+
+**Targets**, each building core alone:
+
+| target | compilers | where in CI |
+|---|---|---|
+| macOS, arm64 and x86-64 | clang | the `nexus-pr` macOS ARM64 runner, native |
+| iOS, arm64 | clang | the same runner, the iOS SDK, compile only |
+| Linux, x86-64 | gcc, clang | the `nexus-pr` Linux X64 runner, native |
+| Linux, arm64 | gcc, clang | cross-compiled on the Linux X64 runner (no arm64 runner) |
+| FreeBSD 14, x86-64 | clang | cross-compiled on the Linux X64 runner against a pinned FreeBSD base sysroot (no FreeBSD runner) |
+| Android, arm64 | clang (NDK) | cross-compiled on the Linux X64 runner |
+| Windows, x86-64 | MSVC, clang-cl | the `nexus-pr` Windows X64 runner, native |
+
+On iOS and Android core compiles even where it runs as one app with the application (open question 2). mosh's
+transport is POSIX; on Windows core builds it through a small Winsock shim under the POSIX names it uses (open
+question 7).
+
+**The check (`core-everywhere`)** runs these ten builds per PR, as parallel jobs. Core is about 11k lines of its own
+plus the vendored transport, AES and generated schema code: expected under 30 seconds of compile per job and about a
+minute per job with configure, well inside the 2-minute per-PR budget. A job that compiles nothing, or is skipped,
+fails the check.
 
 ## Core size
 
@@ -199,36 +279,39 @@ nexus recoverable without it, it moves up.**
 |---|---|---|
 | store (journal, snapshot, records, accounts, notes, AI memory, `nexus-config`) | **no** (**proposed**) | recovery needs none of it; core keeps only its own record. Rollback across a record change is held by the additive-only rule (open question 3) |
 | secrets | **no** (**proposed**) | the rescue AI uses the vendor CLI's own login; nothing in recovery needs a secret of ours |
-| sync, wire schema, formats | **no** | what crosses a channel is the application's |
-| the full link (UDP transport, Tailscale) | **no**; only one connection that survives a swap | "without losing the core connection" needs one connection held by core, not its speed |
+| sync, the application's wire schema, formats | **no** | what crosses a channel is the application's |
+| the link (mosh, roaming) | **yes** | "without losing the core connection"; Glenn named mosh as core's |
+| embedded Tailscale | **no** (decided) | the route home is the OS's Tailscale |
 | control socket | only place, swap, roll back, status | everything else is the application's |
 | held processes | **yes** | the AI that runs a swap is one of them; it must survive the swap it runs |
 | OS window, input, surface presenter | **yes** | "without ... reloading the window at all" |
 | supervisor, boot, fallback core, rescue view | **yes** | they are the recovery |
 
 **Line budget (proposed): 12,000 lines**, counted as non-blank, non-comment lines of C, C++ and Objective-C++ in
-core's tree, tests, TLA+ models and the font table excluded. How: an estimate per layer below (11,100), plus 900 of
-margin. For scale, today's core-like code is about 33k lines (sync 12.2k, builds, handover, install and supervision
-8.9k, Tailscale 5.4k, store 3.0k, link 2.2k, policy 1.1k). A CI check (`build_unit_core_size`) fails when core grows
-past it; the number lives in one file, raised only in a commit citing Glenn's word.
+core's own tree; tests, TLA+ models, the font table, vendored code (mosh, AES) and schema's generated code excluded.
+How: the estimate per layer below (11,200), plus 800 of margin. For scale, today's core-like code is about 33k lines
+(sync 12.2k, builds, handover, install and supervision 8.9k, Tailscale 5.4k, store 3.0k, link 2.2k, policy 1.1k). A
+CI check (`build_unit_core_size`) fails when core grows past it; the number lives in one file, raised only in a
+commit citing Glenn's word.
 
-## nexus core's internal layers (proposed, to be settled with Glenn)
+## nexus core's internal layers (settled with Glenn, 2026-12-04)
 
-Bottom up. Each is secured before the next starts: a TLA+ model with reversed witnesses, a code-bound trace check in
-CI, a layout model where it does index arithmetic, tests on a real directory including every refusal, a second
-reader's probes, then locked with Glenn. The dependency and size checks run from core's first commit.
+Glenn: "OK sounds good." Bottom up. Each is secured before the next starts: a TLA+ model with reversed witnesses, a
+code-bound trace check in CI, a layout model where it does index arithmetic, tests on a real directory including
+every refusal, a second reader's probes, then locked with Glenn. The dependency, size and `core-everywhere` checks
+run from core's first commit. The line estimates are proposed.
 
 | # | layer | owns | lines |
 |---|---|---|---|
 | 1 | Platform | durable file writes, a lock, process spawn and reap, sockets, descriptor passing (POSIX and Win32), no Prax | 1,500 |
 | 2 | Boot and fallback core | the launcher, `current` and `fallback`, the first-start-good mark, booting back, the two service files | 400 |
-| 3 | Core record | last good, shun, probation, the held-process table, the handover bytes; line-based, versioned | 300 |
-| 4 | Connection | one OS `ssh` session per window, core's framing, named channels, redial | 1,200 |
+| 3 | Core record | last good, shun, probation, the held-process table, the handover bytes; schema, versioned | 250 |
+| 4 | Connection | ssh bootstrap, mosh's transport with roaming, Instruction over schema, the vendored AES under OCB, named channels; resumes by itself across a Tailscale update or restart, with no nexus restart | 1,500 |
 | 5 | Held processes | spawn, hold, lend and reap children that outlive an application swap | 600 |
-| 6 | Core/application interface | the versioned protocol, its refusals, handover, health | 800 |
+| 6 | Core/application interface | the versioned protocol over schema, its refusals, handover, health | 650 |
 | 7 | Application supervisor | place, start beside, check, switch, probation, roll back, last good, shun; server and window sides | 2,000 |
 | 8 | Window core | OS window, input, surface presenter, frame-boundary switch, rescue chord (macOS, Wayland, Windows) | 2,700 |
-| 9 | Rescue view | its own renderer (bitmap font, VT parser, grid, blit), the bare terminal and the vendor CLI's terminal | 1,600 |
+| 9 | Rescue view | its own renderer (bitmap font, VT parser, grid), the bare terminal and the vendor CLI's terminal | 1,600 |
 
 The acceptance test for core: from inside nexus, over the connection, install each of a set of broken application
 builds (crashes at start, hangs at start, fails its check, wrong interface version, crashes after one minute, hangs
@@ -238,7 +321,7 @@ and the window never reloaded.
 ## The application layer
 
 What moves into it: everything that is not core. The tabs and their views, the tab strip and groups, Prax, the store,
-secrets, sync, the UDP link and Tailscale (if kept), drivers' logic, sessions, sprint, bus, services, MCP tools,
+secrets, sync, embedded Tailscale (as an option), drivers' logic, sessions, sprint, bus, services, MCP tools,
 housekeeping, the Starlark hosts, and every customization of Glenn's and Patrick's.
 
 Built from inside nexus: an AI edits the application source, builds on the server host or a bench, and asks core to
@@ -272,8 +355,8 @@ processes or secret bytes; every call bounded in steps and time (as `src/policy/
 
 | step | what | done when |
 |---|---|---|
-| 0 | This document, the core layer list, the dependency list and the line budget agreed with Glenn | his word |
-| 1 | Core's tree, new, with the dependency and size checks from its first commit; core is written bottom up, not carved out of today's code | layers 1 and 2 secured; launchd and systemd point at the launcher: the biggest gap closed |
+| 0 | This document agreed with Glenn (the core layer list is, 2026-12-04) | his word |
+| 1 | Core's tree, new, with the dependency, size and `core-everywhere` checks from its first commit; core is written bottom up, not carved out of today's code | layers 1 and 2 secured; launchd and systemd point at the launcher: the biggest gap closed |
 | 2 | Server side: core record, connection, held processes, interface, supervisor; today's server becomes the application server | layers 3 to 7 secured |
 | 3 | Window side: the application window renders into its surface; core presents it | layer 8 secured; frame budget met |
 | 4 | Rescue view | layer 9 secured; core acceptance test green |
@@ -289,14 +372,13 @@ exists. No v2 work lands on main.
 
 ## Open questions, each with a recommendation
 
-1. **The connection, and surface latency at the swap.** Core's connection over the OS's `ssh` (no added dependency,
-   a redial on a roam) or mosh-style UDP (mosh's transport, protobuf, OpenSSL and zlib in core)? *Recommend `ssh`*,
-   with the UDP link kept as an application-layer fast path over its own socket if the redial is felt. Surface
-   presentation adds one process hop per frame: measure it against docs/frame-budget.md, and measure that the swap's
-   frame boundary shows no blank or torn frame, before layer 8 is called secured.
+1. **Surface latency and the swap's frame boundary.** Presenting another process's surface adds one process hop per
+   frame. *Recommend*: measure it against docs/frame-budget.md, and measure that the switch at the frame boundary
+   shows no blank or torn frame, before layer 8 is called secured; a remote CALayer (CAContext) on macOS only if
+   IOSurface misses the budget.
 2. **iOS and Android** allow no child processes, no loaded code and no `ssh` program. *Recommend*: there, core and
-   the application window are one app updated by store builds, with the in-app ssh (libssh2) as that app's
-   connection; the remote safety the brief asks for is the server's core at home, which is where bricking would
+   the application window are one app updated by store builds, with the application's in-app ssh (libssh2) to
+   bootstrap the link there; the remote safety the brief asks for is the server's core at home, which is where bricking would
    strand Glenn.
 3. **Store record changes and rollback.** A new build may write a record the last-good build cannot read.
    *Recommend*: application record changes are additive only, and the manifest states the record versions a build
@@ -307,4 +389,8 @@ exists. No v2 work lands on main.
    core's config; a crash after probation restarts the last-good build.
 6. **Version numbers.** *Recommend*: core has its own version line and the interface its major.minor; "nexus 2.x"
    names the release of a core and an application build together.
-7. **Windows.** *Recommend*: core window native (DirectComposition, the OS's OpenSSH client), core server in WSL2.
+7. **Windows.** mosh's transport is POSIX and has never built on Windows. *Recommend*: a small Winsock shim under
+   the POSIX names it uses, so mosh compiles unmodified and the core window on Windows holds its own link (the OS's
+   OpenSSH client to bootstrap, DirectComposition to present); until then the relay in WSL2 carries it, as today.
+8. **Compression.** *Recommend*: core without zlib, measured on a terminal workload before layer 4 is secured; zlib
+   back, vendored and pinned, only if the bytes say so.
