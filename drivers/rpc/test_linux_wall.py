@@ -218,5 +218,36 @@ class DialRelay(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.seen, [])
 
 
+class RealDial(unittest.IsolatedAsyncioTestCase):
+    """The packaged wall's own dial (NEXUS_TEST_SANDBOX, built from tools/sandbox as ci.yml builds it) reaching the
+    project socket through the driver's end: on Linux, a line sent into a walled `nexus-sandbox dial` comes back from
+    the socket's server; on macOS --dial-fd is refused, the profile saying the same (a unix socket is reachable)."""
+
+    async def test_a_dial_inside_the_wall_reaches_the_project_socket(self):
+        from test_project_tools import built
+        wall = built("NEXUS_TEST_SANDBOX", "nexus-sandbox", "tools/sandbox")
+        root = self.enterContext(tempfile.TemporaryDirectory(dir=os.environ.get("NEXUS_SOCKET_ROOT")))
+        path = os.path.join(root, "s")
+
+        async def echo(reader, writer):
+            while line := await reader.readline():
+                writer.write(b"re:" + line)
+                await writer.drain()
+            writer.close()
+
+        server = await asyncio.start_unix_server(echo, path)
+        async with server, dial.dial_link(path) as fd:
+            proc = await asyncio.create_subprocess_exec(
+                wall, "--read", root, "--exec", wall, "--dial-fd", str(fd), "--", wall, "dial", cwd=root,
+                stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+                pass_fds=(fd,))
+            out, err = await asyncio.wait_for(proc.communicate(b"hello\n"), 20)
+        if sys.platform.startswith("linux"):
+            self.assertEqual((proc.returncode, out), (0, b"re:hello\n"), err.decode())
+        else:
+            self.assertEqual(proc.returncode, 2, err.decode())
+            self.assertIn(b"--dial-fd is Linux only", err)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -266,14 +266,15 @@ jobs:
           runtime=$(mktemp -d "$RUNNER_TEMP/nexus-rpc.XXXXXX")
           trap 'rm -rf "$runtime"' EXIT
           go=$(command -v go || echo "$HOME/sdk/bin/go")
-          for helper in roadmap cairn reserve; do
+          # The sandbox too: Grok's and Antigravity's wall on Linux, whose dial the driver's end is tested against.
+          for helper in roadmap cairn reserve sandbox; do
             (cd "tools/$helper" && CGO_ENABLED=0 GOTOOLCHAIN=local "$go" build -trimpath -buildvcs=false -o "$runtime/nexus-$helper" .) &
           done
           python3 -m venv "$runtime/venv"
           "$runtime/venv/bin/python" -I -m pip --disable-pip-version-check install ./policy ./drivers/rpc
           for build in $(jobs -p); do wait "$build"; done
           export NEXUS_TEST_ROADMAP="$runtime/nexus-roadmap" NEXUS_TEST_CAIRN="$runtime/nexus-cairn"
-          export NEXUS_TEST_RESERVE="$runtime/nexus-reserve"
+          export NEXUS_TEST_RESERVE="$runtime/nexus-reserve" NEXUS_TEST_SANDBOX="$runtime/nexus-sandbox"
           # A fleet runner closes /tmp and /var/tmp to its jobs (they write only their own directory) and gives them a
           # short TMPDIR. The drivers' sockets then go to a short directory of the job's own beside its TMPDIR, never in
           # it (git_grant.socket_root): every sandbox writes TMPDIR.
