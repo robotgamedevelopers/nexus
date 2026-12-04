@@ -745,10 +745,13 @@ int docs(const std::string& program, const std::string& page, const std::string&
             const int exit = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
             // setup's dry run may find a prerequisite missing on this machine (4), or this machine's own server
             // loaded under the login item's name (3, "another server's"), or (macOS) a run outside a desktop session
-            // (3, "desktop session"); never a usage error or another refusal.
+            // (3, "desktop session"), or (in WSL, a runner of the linux job) the page's Windows build not built on
+            // this machine (2, the --window line's "no such file (the Windows build's"); never another usage error or
+            // another refusal.
             const bool ok = setupVerb ? (exit == kExitOk || exit == kExitMissing ||
                                          (exit == kExitRefused && (has(said, "another server's") ||
-                                                                   has(said, "desktop session"))))
+                                                                   has(said, "desktop session"))) ||
+                                         (exit == kExitUsage && has(said, ": no such file (the Windows build's")))
                                       : exit == 0 || exit == 1;   // a verb that ran (1: no server in that directory)
             if (!ok) std::fprintf(stderr, "%s", said.c_str());
             if (!ok) std::fprintf(stderr, "docs/setup.md: `%s` exited %d\n", line.c_str(), exit);
