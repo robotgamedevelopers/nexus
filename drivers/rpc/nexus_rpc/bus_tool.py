@@ -67,7 +67,7 @@ def native_args(args):
 STATUS = "nexus_bus_status"
 NOTES_ACTIONS = ["scheduled", "cancel", "board", "board all", "board post", "board read", "board save", "board take"]
 ACTIONS = ["who", "pending", "show agents", "show codex-agents", "show codex-wake", "delivery", "status",
-           "notify"] + NOTES_ACTIONS
+           "notify", "start"] + NOTES_ACTIONS
 KINDS = r"[a-z-]+(?:,[a-z-]+)*"
 NATIVE_ID = r"nx-[1-9][0-9]*-[a-f0-9]{32}"
 NOTES_ID = r"n[wb]-(?:[0-9a-f]{16}-)?[1-9][0-9]{0,18}"
@@ -76,7 +76,8 @@ STATUS_TOOL = served.tool("nexus_bus_status")
 
 
 STATUS_REFUSAL = ("Invalid status query: action is one of " + ", ".join(ACTIONS) + "; delivery also takes id, the "
-                  "nx-... id its send receipt gave; who may take a name; status takes text or taking; notify may take "
+                  "nx-... id its send receipt gave; who may take a name; start takes the name of the AI to start; status takes "
+                  "text or taking; notify may take "
                   "on or off; cancel, board read, board save and board take take the id scheduled or board lists; board "
                   "post takes text, and to and attach if given; board save also a name if given; the others take "
                   "nothing else.")
@@ -84,7 +85,7 @@ STATUS_REFUSAL = ("Invalid status query: action is one of " + ", ".join(ACTIONS)
 
 def status_line(args):
     """The query line of an action other than the notes verbs, or None for an invalid one: delivery takes the id of a
-    sent message, who may take the name of one AI, status its text or taking, and notify on or off."""
+    sent message, who may take the name of one AI, start takes it, status its text or taking, and notify on or off."""
     if args["action"] == "delivery":
         if set(args) != {"action", "id"} or not isinstance(args["id"], str) or not re.fullmatch(NATIVE_ID, args["id"]):
             return None
@@ -99,8 +100,11 @@ def status_line(args):
         (key, value), = ((k, v) for k, v in args.items() if k != "action")
         ok = key in ("on", "off") and isinstance(value, str) and len(value) <= 256 and re.fullmatch(KINDS, value)
         return f"notify {key} {value}" if ok else None
-    if args["action"] == "who" and set(args) == {"action", "name"}:
-        return "who " + args["name"] if isinstance(args["name"], str) and re.fullmatch(NAME, args["name"]) else None
+    if args["action"] in ("who", "start") and set(args) == {"action", "name"}:
+        ok = isinstance(args["name"], str) and re.fullmatch(NAME, args["name"])
+        return args["action"] + " " + args["name"] if ok else None
+    if args["action"] == "start":
+        return None
     return args["action"] if set(args) == {"action"} else None
 
 

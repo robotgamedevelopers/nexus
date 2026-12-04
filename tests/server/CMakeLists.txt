@@ -166,7 +166,7 @@ add_dependencies(model_checks resume_walk)
 foreach(group start turns waiting waiting_unbounded bus_backlog coming_back protocol deadlines text failed_starts credential stop stop_hammered ai_removed
               hub_ai_removed queue take_queue take_queue_keeps_agents steer_place peer_talk shutdown restart continuation settings account place limit activity
               holds_work wake busy interrupted recover recover_limits recover_restart recover_ending_restart throttle_not_recovered throttle_held system_prompts server_stops signin steering out_of_credits credits_held fable_only_limit
-              credits_kept credits_switch credits_cursor stale_build stale_kept compaction)
+              credits_kept credits_switch credits_cursor stale_build stale_kept compaction admin_start)
     add_test(NAME supervisor_unit_${group} COMMAND supervisor_test ${group})
     set_tests_properties(supervisor_unit_${group} PROPERTIES LABELS unit TIMEOUT 30)
 endforeach()
@@ -384,6 +384,13 @@ tlc_test(tlc_supervisor_place MCSupervisor MCSupervisorPlace.cfg pass WORKERS 8 
     SPLIT Settles=SettlesOdd+SettlesEven TEMPORALCFG SupervisorSettles.cfg)
 tlc_test(tlc_supervisor_signin MCSupervisor MCSupervisorSignIn.cfg pass WORKERS 8 NIGHTLY
     SPLIT Settles=SettlesOdd+SettlesEven)
+# An AI with fleet admin starting another AI's driver again (Supervisor.tla AdminStart; rough edge re-8ef092a8): its
+# safety properties per commit, in the supervisor-rest shard (52,059 distinct states, 10 s on two workers), and its
+# reversed witness: a start that passes a hold for a sign-in, and so would bring a sign-in card nobody but the person
+# may bring.
+tlc_test(tlc_supervisor_admin_start MCSupervisor MCSupervisorAdminStart.cfg pass)
+tlc_test(tlc_supervisor_witness_admin_past_signin MCSupervisor witnesses/WSupAdminPastSignIn.cfg action
+         PROPERTY AdminNeverPastSignIn)
 # The limit's per-commit instance runs in the supervisor-rest shard on two workers, like the witnesses beside it:
 # 4,497 states, 4 s on an idle machine, so the 60 s cap leaves fifteen times that for a loaded runner. Its two-prompt
 # instance (69 s on two workers) and the wide one run nightly.

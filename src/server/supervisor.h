@@ -570,6 +570,8 @@ public:
         bool owedWork = false;
         Millis recoverAt = 0;
         bool continuing = false;
+        bool signInHeld = false;
+        std::string signInAccount;
         bool operator==(const Snapshot&) const = default;
     };
     Snapshot snapshot() const;
@@ -621,6 +623,40 @@ public:
     void noteEndedJobs(std::string what) { endedJobs_ = std::move(what); }
     const std::string& endedJobs() const { return endedJobs_; }
 
+    // ---- Why a driver is down, and an admin's start (docs/continuity.md, "Why a driver is down") ----
+    // How the last driver ended: its exit as the host said it ("exited with status 0", "killed by signal 9"), and the
+    // server's reason in a few words ("its harness had no usable login", "retired at idle for a new build", "it ended
+    // by itself"). Empty before any driver ended. In this server's memory only: a swap or a restart starts with none.
+    struct Ended {
+        std::string exit;
+        std::string why;
+        bool operator==(const Ended&) const = default;
+    };
+    const Ended& lastEnd() const { return lastEnd_; }
+    // Starting is held for a sign-in: the driver said its harness has no login it can use (an error no-credential, or a
+    // credential with none), and nothing has lifted the hold since. Only the person gives a login, so an admin's start
+    // never lifts it (Supervisor.tla sh, AdminNeverPastSignIn). `signInAccount` is the account it was held on.
+    bool signInHeld() const { return signInHeld_; }
+    const std::string& signInAccount() const { return signInAccount_; }
+    // Why the AI shows down now (shownActivity() is Down), in a few words a friend can act on, or empty when it does
+    // not show down: held for a sign-in (naming the account), starts held after failed starts (with the last cause), a
+    // failed driver, a turn that ended in an error, a model limit waiting for the person's choice, no driver
+    // configured, its place on another machine, or its AI not in ais.json.
+    std::string downWhy() const;
+    // Whether an admin's start could mend the AI now (adminStart would change it): it shows down for a reason a start
+    // mends (failed starts, a failed driver, a turn that ended in an error), with a driver configured, its place here,
+    // its AI in ais.json, the server not stopping, no model limit waiting for the person, and not held for a sign-in.
+    bool adminStartable() const;
+    // An AI with fleet admin asked nexus to start this AI's driver again (nexus_bus_status start; Drivers): only when
+    // adminStartable(), else nothing. The hold lifts as a sign-in lifts it, and the failure shown is cleared as a
+    // recovery clears it; what waits goes on (a driver starts for it), a recovery owed runs at its time, and with
+    // nothing waiting the AI shows idle and its next prompt or message starts its driver. Never a login asked: a hold
+    // for a sign-in is never lifted (Supervisor.tla AdminStart, AdminNeverPastSignIn, AdminStartMends).
+    Output adminStart(Millis now);
+    // Said to the AI at the front of its next send, once, as noteEndedJobs is: who started its driver again, and why it
+    // was down (Drivers, after adminStart). In this server's memory only.
+    void noteStartedBy(std::string what) { startedBy_ = std::move(what); }
+
 private:
     // A wake could open the next turn now: a driver at rest, nothing open or waiting, nothing that keeps it from
     // starting (the credits' holds are the caller's).
@@ -669,7 +705,8 @@ private:
     Output finish();
     std::string brokeProtocol(const std::string& what) const;
 
-    // Every field below but config_, out_, the stale* marks and compacting_ is in Snapshot: one added here goes there too, and into
+    // Every field below but config_, out_, the stale* marks, compacting_, startedBy_, lastEnd_ and ending_ (what is
+    // told of an end, in memory only) is in Snapshot: one added here goes there too, and into
     // snapshot(), adopt() and the swap record (server/swap_record.cpp), or a swap loses it. The stale* marks are not
     // carried: every swap sets them again for the driver alive (adoptedFromSwap), whatever the image before held.
     Config config_;
@@ -684,6 +721,11 @@ private:
     std::uint32_t childAgents_ = 0;
     std::vector<std::string> childLabels_;
     std::string endedJobs_;             // noteEndedJobs, until the next send carries it
+    std::string startedBy_;             // noteStartedBy, until the next send carries it
+    Ended lastEnd_;                     // how the last driver ended (lastEnd), not carried by a swap
+    std::string ending_;                // why the server is ending the driver alive, for lastEnd_ at its exit
+    bool signInHeld_ = false;           // starting is held for a sign-in (signInHeld)
+    std::string signInAccount_;         // the account it is held on
     // The driver's last busy line (driver::Busy): its harness does work of its own with no turn open, or will wake the
     // AI. Reset, with the count, when the driver exits. models/RpcWake.tla sBusy, GreyMeansStopped.
     bool harnessBusy_ = false;

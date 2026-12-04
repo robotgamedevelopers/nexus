@@ -389,6 +389,13 @@ public:
     // What session `id`'s child agents are working on (Supervisor::childLabels; in memory only): `count` children,
     // the first of them labelled by `labels`.
     void setChildren(SessionId id, std::uint32_t count, const std::vector<std::string>& labels);
+    // Why session `id`'s AI shows down now (Supervisor::downWhy; "" when it does not), and how its last driver ended
+    // ("exited with status 0: its harness had no login it can use"; "" when none has): what nexus_bus_status who says of
+    // a driver down (docs/continuity.md, "Why a driver is down"). In memory only.
+    void setDriverEnd(SessionId id, std::string downWhy, std::string lastEnd);
+    // The account is signed out as an AI's hold reads it (friends(), holdReason): refused in this run, or a verified
+    // login not there. An admin's start of an AI on it starts nothing and asks for no login (Drivers::adminStart).
+    bool signedOutOf(const std::string& account) const;
     // What each AI is told of its friends without asking (sync/friend_notes.h, models/FriendPush.tla). The server calls
     // it each pass; it reads the AIs only when a friend's state changed since (friendsChanged), at most once every
     // kFriendsEveryMs, and once every kFriendsHeartbeatMs for the changes time makes. True when it gave a note.
@@ -921,6 +928,7 @@ private:
     std::uint64_t startedMs_ = 0;                              // when this hub first took its AIs (useAccounts)
     std::map<SessionId, std::pair<EntryRef, std::uint64_t>> toolSince_;
     std::map<SessionId, std::vector<std::string>> children_; // each session's child agents' labels ("": none)
+    std::map<SessionId, std::pair<std::string, std::string>> driverEnds_;  // setDriverEnd: why down, how it last ended
     std::map<std::string, std::pair<std::string, std::string>> notes_; // by AI: its status text, and open or busy
     FriendNotes friendNotes_;
     std::map<std::string, std::uint64_t> typed_;          // by AI: when a person last typed a prompt to it

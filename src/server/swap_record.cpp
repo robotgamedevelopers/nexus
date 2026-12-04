@@ -376,6 +376,11 @@ void putSup(Writer& w, const Supervisor::Snapshot& s, std::uint32_t version) {
     // Written only when set, so that a record with none reads in a build from before it (version 1 all the same): one
     // that has it is refused there, and the swap goes back (docs/builds.md, "A swap refused").
     if (s.continuing) w.flag("continuing", true);
+    // The same: starting held for a sign-in (Supervisor::signInHeld), and the account it is held on.
+    if (s.signInHeld) {
+        w.flag("sign-in-held", true);
+        w.put("sign-in-account", s.signInAccount);
+    }
 }
 
 bool getPhase(Reader& r, Phase* p) {
@@ -450,7 +455,9 @@ bool getSup(Reader& r, Supervisor::Snapshot* s, std::uint32_t version) {
            r.num("credits-reset-at", &s->creditsShown.resetAt) && r.num("credits-reported", &s->creditsReported) &&
            r.flag("turn-error-recovers", &s->turnErrorRecovers) && r.small("recoveries", &s->recoveries, 0x7fffffff) &&
            r.num("forget-at", &s->forgetAt) && r.flag("owed", &s->owed) && r.flag("owed-work", &s->owedWork) &&
-           r.num("recover-at", &s->recoverAt) && r.flagIfThere("continuing", &s->continuing);
+           r.num("recover-at", &s->recoverAt) && r.flagIfThere("continuing", &s->continuing) &&
+           r.flagIfThere("sign-in-held", &s->signInHeld) &&
+           (!s->signInHeld || r.str("sign-in-account", &s->signInAccount));
 }
 
 void putProcess(Writer& w, const SwapProcess& p) {
