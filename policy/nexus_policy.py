@@ -153,10 +153,13 @@ def publish_ai_info(identity, cwd, model, effort):
 
 def read_profile_file(directory, name):
     fd = os.open(name, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW, dir_fd=directory)
+    # Checked before os.fdopen, whose own refusal of a folder names the descriptor's number, which says nothing to
+    # the person and differs between the launchers (docs/launcher.md).
+    info = os.fstat(fd)
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        os.close(fd)
+        raise ValueError(f"{name} must be a regular file with one link")
     with os.fdopen(fd, "rb") as stream:
-        info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-            raise ValueError(f"{name} must be a regular file with one link")
         data = stream.read(MAX_SOURCE + 1)
     if len(data) > MAX_SOURCE:
         raise ValueError(f"{name} exceeds {MAX_SOURCE} bytes")

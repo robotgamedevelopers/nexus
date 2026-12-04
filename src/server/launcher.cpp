@@ -554,12 +554,6 @@ Problem readProfileFile(int directory, const std::string& name, std::string& tex
     if (file.fd < 0) return osErrorAt(errno, name);
     struct stat info{};
     if (::fstat(file.fd, &info) != 0) return osError(errno);
-    if (S_ISDIR(info.st_mode)) {
-        // os.fdopen's own refusal of a directory names the descriptor.
-        Failure f = osError(EISDIR);
-        f.text += ": " + std::to_string(file.fd);
-        return f;
-    }
     if (!S_ISREG(info.st_mode) || info.st_nlink != 1) return valueError(name + " must be a regular file with one link");
     std::string data;
     char buf[16384];
@@ -1436,8 +1430,17 @@ Problem pushGuard() {
     const std::string place = home + (home == "/" ? "" : "/") + ".nexus/server/push-guard";
     char* resolved = ::realpath(place.c_str(), nullptr);
     if (resolved == nullptr) {
-        if (errno == ENOENT) return std::nullopt;
-        return osErrorAt(errno, place);
+        const int err = errno;
+        if (err == ENOENT) return std::nullopt;
+        // Path.resolve(strict=True) names the first part of the path it could not look at (a file where a folder
+        // should be: ~/.nexus/server when ~/.nexus is a file), not the whole path.
+        for (size_t slash = place.find('/', 1); ; slash = place.find('/', slash + 1)) {
+            const std::string part = place.substr(0, slash);
+            struct stat info{};
+            if (::lstat(part.c_str(), &info) != 0) return osErrorAt(errno, part);
+            if (slash == std::string::npos) break;
+        }
+        return osErrorAt(err, place);
     }
     const std::string root(resolved);
     std::free(resolved);
@@ -1729,14 +1732,21 @@ Problem decision(const std::string& profile, const Json& context, Json& answer) 
         return valueError("policy evaluator exited " + std::to_string(status) +
                           (sig == SIGKILL || sig == SIGXCPU ? " (stopped at its 2 s CPU limit, or by the system)" : ""));
     }
+    // The evaluator's stderr is its old-name notices, passed on to the server's log as they came (four at most), and
+    // when it failed, its error after them: the reference's order (policy/nexus_policy.py decision).
+    std::string said;
+    size_t notices = 0;
+    for (const std::string& line : launcher::splitLines(err)) {
+        if (line.rfind(kNotice, 0) == 0) {
+            if (notices++ < 4) printLine(STDERR_FILENO, launcher::prefix(line, 500));
+        } else if (!line.empty()) {
+            said += (said.empty() ? "" : " ") + line;
+        }
+    }
     if (status != 0) {
-        const std::string said = launcher::prefix(launcher::strip(err), 500);
+        said = launcher::prefix(launcher::strip(said), 500);
         return valueError(!said.empty() ? said : "policy evaluator exited " + std::to_string(status) + " without an answer");
     }
-    // The evaluator's only other stderr is its old-name notices: passed on to the server's log.
-    std::vector<std::string> lines = launcher::splitLines(err);
-    for (size_t i = 0; i < lines.size() && i < 4; ++i)
-        if (lines[i].rfind(kNotice, 0) == 0) printLine(STDERR_FILENO, launcher::prefix(lines[i], 500));
     if (!launcher::parseJson(out, answer)) return valueError("policy evaluator answered no JSON");
     TRY(settings(answer));
     return std::nullopt;
