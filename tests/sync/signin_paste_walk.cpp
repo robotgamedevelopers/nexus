@@ -4,7 +4,12 @@
 // (models/SignInPasteTrace.tla). No real files, no clock, no sockets, no processes: the time is the walk's counter,
 // and the enrollment process, the vendor's page, the person and the windows are the walk's.
 //
-//   signin_paste_walk <seed> <steps> [--faulty-code] <out.tla>
+//   signin_paste_walk <seed> <steps> [--claude] [--faulty-code | --faulty-answer] <out.tla>
+//
+// --claude walks a Claude account (models/SignInPaste.tla with Listens): the process hands over a URL whose redirect
+// goes to its listener, then prints its paste page (SignInDesk::pastePage, the model's Ask); the window on the server's
+// machine (c1) may also send its browser's redirect up as a callback (SignInDesk::callback, the model's Redirect), and
+// strays may be callbacks too. One answer, a code or the replayed redirect, may reach the process.
 //
 // The desk is the real one, called as nexus-server calls it (src/server/server.cpp, through src/sync/hub.cpp): a
 // window's claim, opened and code actions by its claim token, the process's URL and "code asked" by account and id,
@@ -22,6 +27,8 @@
 // The fault shows the binding can fail:
 //   --faulty-code   the desk takes a pasted code from any window, not only the one holding the flow
 //                   (SignInDesk::injectCodeFault): TLC must reject the trace by CodeCodeOnlyFromHolder
+//   --faulty-answer (with --claude) the desk replays a redirect after a code went, and takes a code after a redirect
+//                   (SignInDesk::injectAnswerFault): TLC must reject the trace by CodeOneAnswerPerFlow
 
 #include <algorithm>
 #include <cstdint>
@@ -47,7 +54,8 @@ using namespace nexus;
 using namespace nexus::sync;
 
 const std::string kAccount = "g1";
-const std::string kProvider = "antigravity";
+std::string kProvider = "antigravity";
+bool claudeWalk = false;
 const std::vector<std::string> kClients{"c1", "c2"};
 // Each window's claim token (isClaimToken: letters and digits).
 const std::map<std::string, std::string> kTokens{{"c1", "walkTokenOneQx7Lm2"}, {"c2", "walkTokenTwoWp4Hn8"}};
@@ -56,6 +64,12 @@ const std::vector<std::string> kCodes{"k1", "k2"};
 const std::map<std::string, std::string> kCodeBytes{{"k1", "4/0FAKEwalkCodeOneQx7Lm2Vb9Nc4Zr8Tw3"},
                                                     {"k2", "4/0FAKEwalkCodeTwoWp4Hn8Rk2Bv6Mx9Cq3"}};
 const std::string kUrl = "https://accounts.google.com/o/oauth2/v2/auth?client_id=walkClientId&state=fakeWalkStQzXv";
+// Claude's: the URL whose redirect goes to the program's listener, its paste page (claudePastePage), and the
+// redirect's query the browser brings back.
+const std::string kClaudeUrl = "https://claude.com/cai/oauth/authorize?code=true&client_id=walkClientId&response_type=code"
+                               "&redirect_uri=http%3A%2F%2Flocalhost%3A54545%2Fcallback&state=fakeWalkStQzXv";
+const std::string kClaudePastePage = "https://claude.ai/oauth/authorize?z-fakeWalkPasteQzXv";
+const std::string kRedirectQuery = "code=fakeWalkRedirectCodeQz&state=fakeWalkStQzXv";
 constexpr std::uint64_t kMaxFlows = 12;
 constexpr std::uint64_t kMaxStrays = 16;
 constexpr std::uint64_t kMaxRestarts = 2;
@@ -72,8 +86,8 @@ std::size_t pick(std::size_t n) { return static_cast<std::size_t>(rnd() % n); }
 
 std::string q(const std::string& s) { return "\"" + s + "\""; }
 std::string b(bool x) { return x ? "TRUE" : "FALSE"; }
-// A code is a model value (k1, k2); "none" is a string, as in the model.
-std::string val(const std::string& v) { return v == kNone ? q(v) : v; }
+// A code is a model value (k1, k2); "none" and "redirect" are strings, as in the model.
+std::string val(const std::string& v) { return v == kNone || v == "redirect" ? q(v) : v; }
 
 [[noreturn]] void fail(const std::string& what) {
     std::fprintf(stderr, "signin_paste_walk: %s\n", what.c_str());
@@ -89,7 +103,8 @@ void clean(const std::string& text) {
     }
     if (text.find("FAKEwalk") != std::string::npos || text.find("fakeWalk") != std::string::npos ||
             text.find("walkClientId") != std::string::npos || text.find("accounts.google.com") != std::string::npos ||
-            text.find("walkToken") != std::string::npos) {
+            text.find("walkToken") != std::string::npos || text.find("claude.ai") != std::string::npos ||
+            text.find("claude.com") != std::string::npos || text.find("localhost") != std::string::npos) {
         fail("a log line or notice gives a value away: " + text);
     }
 }
@@ -123,6 +138,7 @@ struct FlowRec {
     std::string opener = kNone;
     bool asked = false;
     bool sent = false;
+    bool replayed = false;      // its redirect went to the listener: the code's callback-forwarded, ever
 };
 
 struct Proc {
@@ -154,7 +170,7 @@ struct Walk {
     std::uint64_t strays = 0;
     bool signedin = false;
     std::uint64_t restarts = 0;
-    std::map<std::uint64_t, std::uint64_t> sent;
+    std::map<std::uint64_t, std::uint64_t> sent, answers;
     std::set<std::uint64_t> badfrom, unasked;
     std::uint64_t clock = 1000;
     std::uint64_t faults = 0;
@@ -162,7 +178,11 @@ struct Walk {
     void fresh() {
         desk = std::make_unique<SignInDesk>();
         if (faulty) {
-            desk->injectCodeFault();
+            if (claudeWalk) {
+                desk->injectAnswerFault();
+            } else {
+                desk->injectCodeFault();
+            }
         }
     }
 
@@ -171,6 +191,7 @@ struct Walk {
         for (std::uint64_t i = 1; i <= kMaxFlows; ++i) {
             flow[i] = FlowRec{};
             sent[i] = 0;
+            answers[i] = 0;
         }
         for (const std::string& c : kClients) {
             conn[c] = true;
@@ -218,6 +239,11 @@ struct Walk {
             }
             FlowRec& f = flow[i];
             f.st = signInStateName(*st);
+            if (*st == SignInState::CallbackForwarded) {
+                // The model has no state of its own for it: a waiting flow whose redirect was replayed.
+                f.st = "waiting";
+                f.replayed = true;
+            }
             const auto cs = desk->codeStateOf(i);
             if (cs) {
                 f.opener = holder.count(std::to_string(i)) != 0 ? holder[std::to_string(i)] : std::string(kNone);
@@ -267,7 +293,7 @@ struct Walk {
         for (std::uint64_t i = 1; i <= kMaxFlows; ++i) {
             const FlowRec& f = flow.at(i);
             r << (i > 1 ? ", " : "") << "[st |-> " << q(f.st) << ", opener |-> " << q(f.opener) << ", asked |-> "
-              << b(f.asked) << ", sent |-> " << b(f.sent) << "]";
+              << b(f.asked) << ", sent |-> " << b(f.sent) << ", replayed |-> " << b(f.replayed) << "]";
         }
         r << ">>, proc |-> [st |-> " << q(proc.st) << ", id |-> " << proc.id << ", code |-> " << val(proc.code) << "]";
         auto perClient = [&](const char* name, const std::function<std::string(const std::string&)>& f) {
@@ -306,7 +332,11 @@ struct Walk {
         for (std::uint64_t i = 1; i <= kMaxFlows; ++i) {
             r << (i > 1 ? ", " : "") << sent.at(i);
         }
-        r << ">>, badfrom |-> " << ids(badfrom) << ", unasked |-> " << ids(unasked) << "]";
+        r << ">>, badfrom |-> " << ids(badfrom) << ", unasked |-> " << ids(unasked) << ", answers |-> <<";
+        for (std::uint64_t i = 1; i <= kMaxFlows; ++i) {
+            r << (i > 1 ? ", " : "") << answers.at(i);
+        }
+        r << ">>]";
         return r.str();
     }
 };
@@ -318,14 +348,18 @@ int main(int argc, char** argv) {
     bool faulty = false;
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
-        if (a == "--faulty-code") {
+        if (a == "--faulty-code" || a == "--faulty-answer") {
             faulty = true;
+        } else if (a == "--claude") {
+            claudeWalk = true;
+            kProvider = "claude";
         } else {
             args.push_back(a);
         }
     }
     if (args.size() != 3) {
-        std::fprintf(stderr, "usage: signin_paste_walk <seed> <steps> [--faulty-code] <out.tla>\n");
+        std::fprintf(stderr, "usage: signin_paste_walk <seed> <steps> [--claude] [--faulty-code | --faulty-answer] "
+                     "<out.tla>\n");
         return 2;
     }
     rngState = std::strtoull(args[0].c_str(), nullptr, 10) * 0x9E3779B97F4A7C15ULL + 1;
@@ -359,6 +393,23 @@ int main(int argc, char** argv) {
                     w.take(w.desk->claim(m.id, token, w.clock));
                 } else if (m.kind == "opened") {
                     w.take(w.desk->opened(m.id, token));
+                } else if (m.kind == "callback") {
+                    const bool listening = w.proc.id == m.id && (w.proc.st == "url" || w.proc.st == "asking");
+                    const SignInEffects e = w.desk->callback(m.id, token, SecretValue(kRedirectQuery));
+                    w.take(e);
+                    for (const auto& r : e.replays) {
+                        if (r.id != m.id || r.account != kAccount || r.query.bytes() != kRedirectQuery) {
+                            fail("a callback went to the wrong flow, or changed on the way");
+                        }
+                        ++w.answers[m.id];
+                        if (w.answers[m.id] > 1) {
+                            ++w.faults;
+                        }
+                        if (listening) {
+                            w.proc.st = "got-code";
+                            w.proc.code = "redirect";
+                        }
+                    }
                 } else {
                     // The ghosts, from what held before the step: who held the flow, whether its process asked.
                     const std::string holder = m.id <= kMaxFlows ? w.flow.at(m.id).opener : std::string(kNone);
@@ -375,6 +426,10 @@ int main(int argc, char** argv) {
                             fail("a code went to the wrong flow, or changed on the way");
                         }
                         ++w.sent[m.id];
+                        ++w.answers[m.id];
+                        if (claudeWalk && w.answers[m.id] > 1) {
+                            ++w.faults;
+                        }
                         if (holder != m.c) {
                             w.badfrom.insert(m.id);
                             ++w.faults;
@@ -393,14 +448,15 @@ int main(int argc, char** argv) {
         }
         if (w.proc.st == "running" && w.flow.at(w.proc.id).st == "started") {
             choices.push_back({16, [&] {
-                w.take(w.desk->url(kAccount, w.proc.id, SecretValue(kUrl)));
+                w.take(w.desk->url(kAccount, w.proc.id, SecretValue(claudeWalk ? kClaudeUrl : kUrl)));
                 w.proc.st = "url";
                 return std::string();
             }, "url"});
         }
         if (w.proc.st == "url" && w.running(w.proc.id)) {
             choices.push_back({16, [&] {
-                w.take(w.desk->codeWanted(kAccount, w.proc.id));
+                w.take(claudeWalk ? w.desk->pastePage(kAccount, w.proc.id, SecretValue(kClaudePastePage))
+                                  : w.desk->codeWanted(kAccount, w.proc.id));
                 w.proc.st = "asking";
                 return std::string();
             }, "ask"});
@@ -458,7 +514,10 @@ int main(int argc, char** argv) {
             if (w.conn[c]) {
                 for (const Offer& o : w.view[c]) {
                     if (o.opener == kNone && w.claimed[c].count(o.id) == 0) {
-                        choices.push_back({16, [&, c, o] {
+                        // The faulty Claude walk lets the window on the server's machine hold the flows: its fault
+                        // needs a holder whose code went and whose browser's redirect comes back too.
+                        const std::uint64_t weight = faulty && claudeWalk ? (c == "c1" ? 64u : 1u) : 16u;
+                        choices.push_back({weight, [&, c, o] {
                             w.up.insert({"claim", o.id, c, kNone});
                             w.claimed[c].insert(o.id);
                             return ", c |-> " + q(c) + ", i |-> " + std::to_string(o.id);
@@ -480,6 +539,27 @@ int main(int argc, char** argv) {
                         }, "paste"});
                     }
                 }
+                // The browser of the window on the server's machine brings the redirect back (Claude's listener).
+                for (const Offer& o : w.view[c]) {
+                    const Msg cb{"callback", o.id, c, kNone};
+                    if (claudeWalk && c == "c1" && o.opener == c && o.url && w.opened[c].count(o.id) != 0 &&
+                            w.up.count(cb) == 0) {
+                        // The faulty run aims where its fault shows: after this window's code went.
+                        const bool aimed = w.pasted[c].count(o.id) != 0;
+                        choices.push_back({faulty ? (aimed ? 200u : 2u) : 12u, [&, c, o, cb] {
+                            w.up.insert(cb);
+                            return ", c |-> " + q(c) + ", i |-> " + std::to_string(o.id);
+                        }, "redirect"});
+                    }
+                }
+                if (claudeWalk && w.strays < kMaxStrays) {
+                    const std::uint64_t i = w.next > 1 ? std::min<std::uint64_t>(w.next - 1, kMaxFlows) : 1;
+                    choices.push_back({2, [&, c, i] {
+                        ++w.strays;
+                        w.up.insert({"callback", i, c, kNone});
+                        return ", c |-> " + q(c) + ", i |-> " + std::to_string(i);
+                    }, "straycb"});
+                }
                 if (w.strays < kMaxStrays) {
                     // Mostly for the flow now, sometimes for any.
                     const std::uint64_t i = pick(3) != 0 && w.next > 1 ? std::min<std::uint64_t>(w.next - 1, kMaxFlows)
@@ -488,7 +568,7 @@ int main(int argc, char** argv) {
                     // The faulty run aims its strays where the fault shows: a flow asking for a code that another window holds.
                     const bool aimed = w.next > 1 && i == std::min<std::uint64_t>(w.next - 1, kMaxFlows) &&
                                        w.flow.at(i).asked && w.flow.at(i).opener != c && w.flow.at(i).opener != kNone;
-                    choices.push_back({faulty ? (aimed ? 200u : 2u) : 4u, [&, c, i, v] {
+                    choices.push_back({faulty && !claudeWalk ? (aimed ? 200u : 2u) : 4u, [&, c, i, v] {
                         ++w.strays;
                         w.up.insert({"code", i, c, v});
                         return ", c |-> " + q(c) + ", i |-> " + std::to_string(i) + ", v |-> " + v;
@@ -536,7 +616,7 @@ int main(int argc, char** argv) {
     std::ofstream out(args[2]);
     out << "---- MODULE SignInPasteTraceData ----\n"
            "\\* Written by tests/sync/signin_paste_walk: seed " << args[0] << ", " << steps << " steps"
-        << (faulty ? ", faulty code" : "") << ".\n"
+        << (claudeWalk ? ", claude" : "") << (faulty ? ", faulty" : "") << ".\n"
         << "EXTENDS TLC\n"
         << "CONSTANTS k1, k2\n"
         << "TraceClients == {\"c1\", \"c2\"}\n"
@@ -545,6 +625,7 @@ int main(int argc, char** argv) {
         << "TraceMaxFlows == " << kMaxFlows << "\n"
         << "TraceMaxStrays == " << kMaxStrays << "\n"
         << "TraceMaxRestarts == " << kMaxRestarts << "\n"
+        << "TraceListens == " << b(claudeWalk) << "\n"
         << "Trace == <<\n";
     for (std::size_t i = 0; i < records.size(); ++i) {
         out << "  " << records[i] << (i + 1 < records.size() ? ",\n" : "\n");

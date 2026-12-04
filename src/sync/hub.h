@@ -791,6 +791,8 @@ public:
     void signInUrl(const std::string& account, std::uint64_t id, const SecretValue& url);
     // Flow `id`'s process waits for the vendor's code (models/SignInPaste.tla Ask).
     void signInCodeWanted(const std::string& account, std::uint64_t id);
+    // `claude auth login` of flow `id` printed its paste page (SignInDesk::pastePage).
+    void signInPastePage(const std::string& account, std::uint64_t id, const SecretValue& url);
     void signInPrinted(const std::string& account, const SecretValue& token);
     void signInEnrolled(const std::string& account, const std::string& provider, std::uint64_t id);
     // The flow (id), started for asked, ended with a login that is actual's and is kept under actual: actual is

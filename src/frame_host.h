@@ -195,6 +195,13 @@ public:
     void dismissCode();
     void askCodeAgain(std::uint64_t id);
     bool codeSent(std::uint64_t id) const { return codeSent_.contains(id); }
+    // The provider of the flow a code was sent for from here; empty for none.
+    std::string codeProvider(std::uint64_t id) const {
+        const auto it = codeProvider_.find(id);
+        return it == codeProvider_.end() ? std::string() : it->second;
+    }
+    // The harness's name as the window says it ("Claude", "Antigravity"; else the provider as it is).
+    static std::string providerName(const std::string& provider);
 
 private:
     void pollGate();
@@ -204,6 +211,7 @@ private:
     std::map<std::uint64_t, std::uint64_t> codeSent_;   // flow -> the action that sent its code; asked again only
                                                         // after the server refused it (received)
     std::set<std::uint64_t> codePutAway_;
+    std::map<std::uint64_t, std::string> codeProvider_;
     void pollForward();
     struct ForwardedPage {
         std::unique_ptr<SignInForward> connection;

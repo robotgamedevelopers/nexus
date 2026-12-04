@@ -245,6 +245,7 @@ std::string writeTables(const SessionsChange& change) {
         putText(b.main, x->opener, o.opener, scratch);
         putText(b.main, x->host, o.host, scratch);
         putBytes(b.main, x->url, o.url.bytes());
+        putBytes(b.main, x->paste_url, o.pasteUrl.bytes());
     }
     d->terminals_served = change.terminalsServed;
     d->terminal_epoch = change.terminalEpoch;
@@ -416,6 +417,7 @@ SessionsChange readTables(const std::string& diff, int* unknown) {
         o.opener = textOf(x.opener);
         o.host = textOf(x.host);
         o.url = bytesOf(x.url);
+        o.pasteUrl = bytesOf(x.paste_url);
         out.offers.push_back(std::move(o));
     }
     out.terminalsServed = d->terminals_served;

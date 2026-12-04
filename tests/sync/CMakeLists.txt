@@ -382,6 +382,16 @@ foreach(seed 1 2 4)
 endforeach()
 tlc_test(tlc_signin_paste_trace_faulty_code_rejected SignInPasteTrace SignInPasteTrace.cfg invariant
          PROPERTY CodeCodeOnlyFromHolder PASTEWALK SEED 1 STEPS 600 FAULTY code)
+# The same binding for a Claude account (SignInPaste.tla with Listens: `claude auth login`'s paste page, or the
+# redirect its listener takes): the walk's window on the server's machine also sends its browser's redirect up. Its
+# faulty walk (a code taken after the redirect was replayed, a redirect replayed after the code) must be rejected by
+# CodeOneAnswerPerFlow.
+foreach(seed 1 2)
+    tlc_test(tlc_signin_paste_trace_claude_seed_${seed} SignInPasteTrace SignInPasteTrace.cfg pass PASTEWALK
+             SEED ${seed} STEPS 600 FAULTY claude)
+endforeach()
+tlc_test(tlc_signin_paste_trace_claude_faulty_answer_rejected SignInPasteTrace SignInPasteTrace.cfg invariant
+         PROPERTY CodeOneAnswerPerFlow PASTEWALK SEED 1 STEPS 600 FAULTY claude-answer)
 
 # GreyCursor.tla (models/GreyCursor.tla): grey means stopped. One session's state cursor, the server's activity to the
 # window's look, every property, and its reversed witnesses: work held behind a model limit shown idle after a restart

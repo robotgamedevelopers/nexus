@@ -152,6 +152,8 @@ struct Run {
     std::string enrolledAsAccount;  // the account the sign-in was started for
     std::string enrolledAsActual;   // the account the login was kept under
     sync::SecretValue url;
+    int pastePageCount = 0;
+    sync::SecretValue pastePage;
     bool gotToken = false;
     sync::SecretValue token;
     bool exited = false;
@@ -187,6 +189,10 @@ void setUp(Run& r, const std::string& mode) {
         r.urlAccount = account;
         r.urlId = id;
         r.url = url;
+    };
+    e.pastePage = [&r](const std::string&, std::uint64_t, const sync::SecretValue& page) {
+        ++r.pastePageCount;
+        r.pastePage = page;
     };
     e.enrolled = [&r](const std::string& account, const std::string& provider, std::uint64_t id) {
         ++r.enrollmentCount;
@@ -858,6 +864,63 @@ void caseGateCancel() {
     }
 }
 
+// `claude auth login` on the server, its window on another machine: the program hands its localhost URL to $BROWSER,
+// then prints its paste page (an OSC 8 link) and "Paste code here if prompted > ". The runner holds the URL until the
+// page is printed, hands on both once, takes the pasted `code#state` and writes it to the program's terminal with echo
+// off, so that the code is never written back; the program then signs in.
+void caseClaudePastePage() {
+    Run r;
+    setUp(r, "silent");
+    const std::string redirect = "https://claude.com/cai/oauth/authorize?code=true&client_id=FAKE-client&response_type="
+        "code&redirect_uri=http%3A%2F%2Flocalhost%3A" + std::to_string(freePort()) + "%2Fcallback&scope=user%3Ainference"
+        "&code_challenge=FAKEchallenge&code_challenge_method=S256&state=" + fake_claude::kState;
+    const std::string page = "https://claude.ai/oauth/authorize?code=true&client_id=FAKE-client&response_type=code"
+        "&redirect_uri=https%3A%2F%2Fplatform.claude.com%2Foauth%2Fcode%2Fcallback&scope=user%3Ainference"
+        "&code_challenge=FAKEchallenge&code_challenge_method=S256&state=" + std::string(fake_claude::kState);
+    const std::string pasted = std::string(fake_claude::kCode) + "#" + fake_claude::kState;
+    // As the real program: the browser first, then the page a moment later, then the prompt; the line it reads must be
+    // the code, and its terminal must not echo by then (exit 9 and 10 otherwise).
+    const std::string script =
+        "\"$BROWSER\" \"$1\"; sleep 0.2; "
+        "printf '\\033]8;;%s\\033\\\\\\033[2m%s\\033[0m\\033]8;;\\033\\\\\\r\\n\\r\\n' \"$2\" \"$2\"; "
+        "printf 'Paste code here if prompted > '; IFS= read -r line; [ \"$line\" = \"$3\" ] || exit 9; "
+        "stty -a | grep -qw -- -echo || exit 10; exit 0";
+    const std::uint64_t id = 31;
+    r.runner->start(id, "personal", "claude", {"/bin/sh", "-c", script, "sh", redirect, page, pasted});
+    // Held: the URL comes only with its page (printed 0.2 s after the browser was given it), in the same serve.
+    CHECK(pump(r, [&] { return r.gotUrl || r.exited; }));
+    CHECK(r.gotUrl && r.urlId == id && r.url.bytes() == redirect);
+    CHECK(r.pastePageCount == 1 && r.pastePage.bytes() == page);
+    r.runner->code(id, "personal", sync::SecretValue(pasted));
+    CHECK(pump(r, [&] { return !r.runner->running("personal"); }));
+    CHECK(!r.exited && r.enrollmentCount == 1 && r.enrolledId == id && r.enrolledProvider == "claude");
+    CHECK(r.pastePageCount == 1);
+    checkClean(r);
+}
+
+// The paste page never comes (a program that prints none): the URL is handed on after the hold all the same, and no
+// code is taken, since nothing asked for one.
+void caseClaudeNoPastePage() {
+    Run r;
+    setUp(r, "silent");
+    const std::string redirect = "https://claude.com/cai/oauth/authorize?code=true&client_id=FAKE-client&response_type="
+        "code&redirect_uri=http%3A%2F%2Flocalhost%3A" + std::to_string(freePort()) + "%2Fcallback&state=" +
+        fake_claude::kState;
+    const std::string script = "\"$BROWSER\" \"$1\"; IFS= read -r line; exit 9";
+    r.runner->start(32, "personal", "claude", {"/bin/sh", "-c", script, "sh", redirect});
+    CHECK(pump(r, [&] { return r.gotUrl || r.exited; }));
+    CHECK(r.gotUrl && r.url.bytes() == redirect && r.pastePageCount == 0);
+    r.runner->code(32, "personal", sync::SecretValue(std::string(fake_claude::kCode) + "#" + fake_claude::kState));
+    bool dropped = false;
+    for (const std::string& line : r.log) {
+        dropped = dropped || line.find("a pasted code, dropped") != std::string::npos;
+    }
+    CHECK(dropped);
+    r.runner->stop("personal");
+    CHECK(pump(r, [&] { return !r.runner->running("personal"); }));
+    checkClean(r);
+}
+
 struct Case {
     const char* name;
     void (*run)();
@@ -870,6 +933,7 @@ const Case kCases[] = {
     {"gate_v6_in_use", caseGateV6InUse}, {"crashed", caseCrashed}, {"forwarded_v6", caseForwardedV6},
     {"account_spelling", caseAccountSpelling}, {"enrollment", caseEnrollment},    {"enrollment_failure", caseEnrollmentFailure},
     {"quick_exit", caseQuickExit},     {"group", caseGroup}, {"gate_cancel", caseGateCancel},
+    {"claude_paste_page", caseClaudePastePage}, {"claude_no_paste_page", caseClaudeNoPastePage},
 };
 
 } // namespace

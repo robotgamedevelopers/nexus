@@ -280,6 +280,28 @@ by a denial. Choosing the same account again reopens its waiting page, including
 Merely changing tabs or hiding the overlay does not cancel sign-in. `SignIn.tla`'s `Cancel` action and the
 implementation trace cover the handoff; `frame_host_unit` covers switching accounts and reopening the browser.
 
+### Sign-in from another machine
+
+A window that is not on its server's machine (an iPhone, an iPad, an Android tablet, or a Linux, Windows or Mac window
+reaching the server over the tailnet) signs a Claude account in through Claude Code's own flow for a browser that
+cannot reach its listener. `claude auth login` hands its URL (whose redirect goes to its listener on the server's
+loopback) to nexus's helper, and also prints a second page under "If the browser didn't open, visit:", then waits at
+"Paste code here if prompted >" while its listener waits too. The server's runner takes that page from the program's
+terminal (`sync::UrlScanner` with `sync::claudePastePage`: https on Claude's hosts, `/oauth/authorize`, no redirect to
+a listener), holds the URL until the page is there (3 s at most) so that both reach the windows in one state, and
+offers the page to the window holding the flow alone (`SignInOffer.paste_url`), with `code_wanted`.
+
+Tapping the account in the Account card claims the flow; the window then opens one page in the device's browser
+(macOS Launch Services, UIKit's openURL on iOS, the activity's ACTION_VIEW intent on Android, ShellExecute on Windows,
+xdg-open on Linux). On the server's machine it is the URL, and the listener takes the redirect. Anywhere else it is
+the paste page: Claude's page ends by showing a code, which the person pastes into the same code ask Antigravity uses
+(`LinkSignIn::codeAsk`), and which goes up once (`SignInCode`) and is written to the program's terminal, echo off, as
+one line. The program exchanges it for the login, and the helper verifies and stores it as below. Nothing binds a port
+on the device, so a phone's browser, a backgrounded app and a port already in use no longer matter. One answer reaches
+the program: the server refuses a code once a redirect was replayed, and a redirect once a code went
+(`models/SignInPaste.tla` with `Listens`, `OneAnswerPerFlow`; bound by `signin_paste_walk --claude`). A server from
+before this sends no page, and a remote window binds its gate as before.
+
 ### Verified Claude sign-in
 
 When a Claude account has an `email`, the server starts its trusted `nexus-claude-auth` helper for that account.

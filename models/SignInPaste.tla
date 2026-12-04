@@ -27,6 +27,17 @@
 (* starts again). A deadline ends any running flow. A window whose link    *)
 (* ends lets go of what it held; a server restart drops every flow.        *)
 (*                                                                         *)
+(* Listens: the vendor's program also takes its own listener's redirect   *)
+(* (Claude Code's `claude auth login`, which prints a page for a browser   *)
+(* that cannot reach its listener and waits for that page's code beside    *)
+(* the redirect). A window on the server's machine opens the URL and the   *)
+(* browser's redirect reaches the listener, which the server replays from  *)
+(* the holder's callback (Redirect); a window on another machine opens the *)
+(* paste page and sends the code. One answer reaches the program: a code   *)
+(* is refused once a redirect was replayed, and a redirect once a code     *)
+(* went (ReplayCorrect, TakesCorrect; OneAnswerPerFlow). With Listens      *)
+(* FALSE (Antigravity) no callback is ever taken.                          *)
+(*                                                                         *)
 (* Remote windows act exactly as local ones: the reachability check        *)
 (* MCSignInPasteRemote.cfg (one window, on another machine) must find the  *)
 (* account signed in (NeverSignedIn violated), and the reversed witness    *)
@@ -41,9 +52,10 @@ CONSTANTS
     Codes,       \* the codes a vendor page may show: opaque
     MaxFlows,    \* flow ids 1..MaxFlows
     MaxStrays,   \* how many hostile or stale codes the windows send in a behaviour
-    MaxRestarts  \* how many times the server restarts
+    MaxRestarts, \* how many times the server restarts
+    Listens      \* the vendor's program also takes its listener's redirect (Claude Code)
 
-ASSUME Remote \subseteq Clients /\ MaxFlows >= 1 /\ MaxStrays >= 0 /\ MaxRestarts >= 0
+ASSUME Remote \subseteq Clients /\ MaxFlows >= 1 /\ MaxStrays >= 0 /\ MaxRestarts >= 0 /\ Listens \in BOOLEAN
 
 VARIABLES
     next,       \* the next flow id: durable
@@ -61,10 +73,11 @@ VARIABLES
     sent,       \* ghost: how many codes reached each flow's process
     badfrom,    \* ghost: the flows a code reached from a window that did not hold the flow
     unasked,    \* ghost: the flows a code reached while their process was not asking
+    answers,    \* ghost: how many answers (a code, a replayed redirect) reached each flow's process
     log         \* the lines the last step wrote to server.log
 
 vars == <<next, flow, proc, conn, view, claimed, opened, pasted, up, strays, signedin, restarts, sent, badfrom, unasked,
-          log>>
+          answers, log>>
 win == <<conn, view, claimed, opened, pasted>>
 
 None == "none"
@@ -75,8 +88,11 @@ Live == {"needed", "started", "url-sent", "waiting"}
 Running == {"started", "url-sent", "waiting"}
 \* running: started, no URL yet; url: URL handed over; asking: the vendor's CLI waits for the code; got-code: it has one.
 ProcStates == {"none", "running", "url", "asking", "got-code"}
+\* What the listener got, in proc.code, when a redirect was replayed to it.
+Redirected == "redirect"
 NoProc == [st |-> "none", id |-> 0, code |-> None]
-NoFlow == [st |-> "unused", opener |-> None, asked |-> FALSE, sent |-> FALSE]
+\* replayed: a redirect of the flow went to the program's listener (the code's callback-forwarded).
+NoFlow == [st |-> "unused", opener |-> None, asked |-> FALSE, sent |-> FALSE, replayed |-> FALSE]
 
 \* What window c receives: each live flow, its holder (c, or held by a window it cannot name), whether its URL is there
 \* and whether a code is wanted, both for the holder alone. Never a code.
@@ -102,10 +118,11 @@ Init ==
     /\ sent = [i \in Ids |-> 0]
     /\ badfrom = {}
     /\ unasked = {}
+    /\ answers = [i \in Ids |-> 0]
     /\ log = {}
 
 LiveIds == {i \in Ids : flow[i].st \in Live}
-Ghosts == <<sent, badfrom, unasked>>
+Ghosts == <<sent, badfrom, unasked, answers>>
 
 ----------------------------------------------------------------------------
 \* The server.
@@ -138,7 +155,13 @@ OpenedCorrect(m) ==
 \* that sent it holds the flow (src/sync/signin.cpp SignInDesk::code).
 TakesCorrect(m) ==
     LET i == m.id IN
-    flow[i].st \in Running /\ flow[i].asked /\ ~flow[i].sent /\ flow[i].opener = m.c
+    flow[i].st \in Running /\ flow[i].asked /\ ~flow[i].sent /\ ~flow[i].replayed /\ flow[i].opener = m.c
+
+\* Whether the server replays callback message m to the program's listener (SignInDesk::callback): the program
+\* listens, the flow waits (its URL opened), the window that sent it holds the flow, and no answer went yet.
+ReplayCorrect(m) ==
+    LET i == m.id IN
+    Listens /\ flow[i].st = "waiting" /\ flow[i].opener = m.c /\ ~flow[i].sent /\ ~flow[i].replayed
 
 \* A code message: passed to the waiting process once, or refused (a plain line to the window, in no effect the code).
 \* T(m) is whether the server takes it; the ghosts record what a taken code broke, whatever T says.
@@ -150,17 +173,35 @@ CodeWith(T(_), m) ==
          /\ sent' = [sent EXCEPT ![i] = @ + 1]
          /\ badfrom' = IF flow[i].opener # m.c THEN badfrom \cup {i} ELSE badfrom
          /\ unasked' = IF ~(proc.id = i /\ proc.st = "asking") THEN unasked \cup {i} ELSE unasked
+         /\ answers' = [answers EXCEPT ![i] = @ + 1]
          /\ log' = {[id |-> i, event |-> "code sent"]}
     ELSE /\ log' = {[id |-> i, event |-> "code refused"]}
-         /\ UNCHANGED <<flow, proc, sent, badfrom, unasked>>
+         /\ UNCHANGED <<flow, proc, sent, badfrom, unasked, answers>>
 
-ReceiveWith(T(_), m) ==
+\* A callback message: replayed to the listener once, or dropped. The listener takes what it is given, as the
+\* program's paste prompt does: an answer to a process still running its sign-in.
+CallbackWith(R(_), m) ==
+    LET i == m.id IN
+    IF R(m)
+    THEN /\ flow' = [flow EXCEPT ![i].replayed = TRUE, ![i].asked = FALSE]
+         /\ proc' = IF proc.id = i /\ proc.st \in {"url", "asking"} THEN [proc EXCEPT !.st = "got-code", !.code = Redirected]
+                    ELSE proc
+         /\ answers' = [answers EXCEPT ![i] = @ + 1]
+         /\ log' = {[id |-> i, event |-> "forwarded"]}
+         /\ UNCHANGED <<sent, badfrom, unasked>>
+    ELSE /\ log' = {[id |-> i, event |-> "callback dropped"]}
+         /\ UNCHANGED <<flow, proc, sent, badfrom, unasked, answers>>
+
+ReceiveWith2(T(_), R(_), m) ==
     /\ m \in up
     /\ up' = up \ {m}
-    /\ CASE m.kind = "claim"  -> ClaimCorrect(m) /\ UNCHANGED Ghosts
-         [] m.kind = "opened" -> OpenedCorrect(m) /\ UNCHANGED <<proc>> /\ UNCHANGED Ghosts
-         [] m.kind = "code"   -> CodeWith(T, m)
+    /\ CASE m.kind = "claim"    -> ClaimCorrect(m) /\ UNCHANGED Ghosts
+         [] m.kind = "opened"   -> OpenedCorrect(m) /\ UNCHANGED <<proc>> /\ UNCHANGED Ghosts
+         [] m.kind = "code"     -> CodeWith(T, m)
+         [] m.kind = "callback" -> CallbackWith(R, m)
     /\ UNCHANGED <<next, strays, signedin, restarts>> /\ UNCHANGED win
+
+ReceiveWith(T(_), m) == ReceiveWith2(T, ReplayCorrect, m)
 
 Receive(m) == ReceiveWith(TakesCorrect, m)
 
@@ -267,6 +308,26 @@ Stray(c, i, v) ==
     /\ UNCHANGED <<conn, view, claimed, opened, pasted>> /\ UNCHANGED <<next, flow, proc, signedin, restarts>>
     /\ UNCHANGED Ghosts /\ Quiet
 
+\* The browser of a window on the server's machine came back to the program's listener with the redirect, which the
+\* holding window's own sign-in sends up as its callback (the walk's stand-in for the listener taking it directly).
+\* A window on another machine never does: its browser cannot reach the server's loopback.
+Redirect(c) ==
+    /\ Listens /\ conn[c] /\ c \notin Remote
+    /\ \E o \in view[c] :
+        /\ o.opener = c /\ o.url /\ o.id \in opened[c]
+        /\ [kind |-> "callback", id |-> o.id, c |-> c, v |-> None] \notin up
+        /\ up' = up \cup {[kind |-> "callback", id |-> o.id, c |-> c, v |-> None]}
+    /\ UNCHANGED <<conn, view, claimed, opened, pasted, strays>> /\ UNCHANGED <<next, flow, proc, signedin, restarts>>
+    /\ UNCHANGED Ghosts /\ Quiet
+
+\* A callback from any window for any flow (a hostile peer, a stale view).
+StrayCallback(c, i) ==
+    /\ Listens /\ conn[c] /\ strays < MaxStrays
+    /\ strays' = strays + 1
+    /\ up' = up \cup {[kind |-> "callback", id |-> i, c |-> c, v |-> None]}
+    /\ UNCHANGED <<conn, view, claimed, opened, pasted>> /\ UNCHANGED <<next, flow, proc, signedin, restarts>>
+    /\ UNCHANGED Ghosts /\ Quiet
+
 \* A window's link ends: the server lets go of the flows it held.
 Disconnect(c) ==
     /\ conn[c]
@@ -281,15 +342,18 @@ Connect(c) ==
 
 ----------------------------------------------------------------------------
 
-ServerNextWith(T(_)) ==
+ServerNextWith2(T(_), R(_)) ==
     \/ Need \/ Url \/ Ask \/ Enroll \/ Exit \/ Restart
-    \/ \E m \in up : ReceiveWith(T, m)
+    \/ \E m \in up : ReceiveWith2(T, R, m)
     \/ \E i \in Ids : Timeout(i)
 
+ServerNextWith(T(_)) == ServerNextWith2(T, ReplayCorrect)
+
 WindowNextWith(W(_)) ==
-    \/ \E c \in Clients : Sync(c) \/ ClaimWith(W, c) \/ Open(c) \/ Disconnect(c) \/ Connect(c)
+    \/ \E c \in Clients : Sync(c) \/ ClaimWith(W, c) \/ Open(c) \/ Disconnect(c) \/ Connect(c) \/ Redirect(c)
     \/ \E c \in Clients, v \in Codes : Paste(c, v)
     \/ \E c \in Clients, i \in Ids, v \in Codes : Stray(c, i, v)
+    \/ \E c \in Clients, i \in Ids : StrayCallback(c, i)
 
 Next == ServerNextWith(TakesCorrect) \/ WindowNextWith(LAMBDA c : TRUE)
 
@@ -306,8 +370,9 @@ Spec == Init /\ [][Next]_vars /\ Fairness
 TypeOK ==
     /\ next \in 1 .. MaxFlows + 1
     /\ \A i \in Ids : flow[i].st \in States /\ flow[i].opener \in Clients \cup {None} /\
-                      flow[i].asked \in BOOLEAN /\ flow[i].sent \in BOOLEAN
-    /\ proc.st \in ProcStates /\ proc.id \in 0 .. MaxFlows /\ proc.code \in Codes \cup {None}
+                      flow[i].asked \in BOOLEAN /\ flow[i].sent \in BOOLEAN /\ flow[i].replayed \in BOOLEAN
+    /\ proc.st \in ProcStates /\ proc.id \in 0 .. MaxFlows /\ proc.code \in Codes \cup {None, Redirected}
+    /\ \A i \in Ids : answers[i] \in Nat
     /\ \A c \in Clients : claimed[c] \subseteq Ids /\ opened[c] \subseteq Ids /\ pasted[c] \subseteq Ids
     /\ strays \in 0 .. MaxStrays
     /\ signedin \in BOOLEAN
@@ -319,6 +384,10 @@ OneFlow == Cardinality(LiveIds) <= 1
 ProcessHasItsFlow == proc.st # "none" => flow[proc.id].st \in Running
 \* One code, at most, ever reaches a flow's process: a second is refused.
 OneCodePerFlow == \A i \in Ids : sent[i] <= 1
+\* One answer, at most, reaches a flow's process: a code, or its listener's redirect, never both (Listens).
+OneAnswerPerFlow == \A i \in Ids : answers[i] <= 1
+\* No redirect is ever replayed for a program that does not listen (Antigravity).
+NoRedirectUnlessListens == ~Listens => \A i \in Ids : ~flow[i].replayed
 \* A code reaches a flow's process only from the window holding that flow: never from another window.
 CodeOnlyFromHolder == badfrom = {}
 \* A code reaches a flow's process only while that process waits for one: never with no flow waiting.
