@@ -903,9 +903,10 @@ endif()
 
 # Foreground-group synchronization between the background poll thread and the frame thread (src/terminal_watch.h,
 # TerminalWatch.tla): the whole bounded state space with temporal liveness, a witness per property, code traces, and
-# faulty ABA / stale-poll traces rejected.
+# faulty ABA / stale-poll / exec-race traces rejected.
 tlc_test(tlc_watch_spec TerminalWatch TerminalWatch.cfg pass)
 tlc_test(tlc_watch_witness_aba               WWatchAba             WWatchAba.cfg             liveness)
+tlc_test(tlc_watch_witness_exec_race         WWatchExecRace        WWatchExecRace.cfg        liveness)
 tlc_test(tlc_watch_witness_one_way_seq       WWatchOneWaySeq       WWatchOneWaySeq.cfg       invariant
          PROPERTY SeqOrdered)
 tlc_test(tlc_watch_witness_stale_remote      WWatchStaleRemote     WWatchStaleRemote.cfg     invariant
@@ -926,6 +927,8 @@ tlc_test(tlc_watch_trace_faulty_aba_rejected TerminalWatchTrace TerminalWatchTra
          WATCHWALK SEED 1 STEPS 1000 FAULTY aba)
 tlc_test(tlc_watch_trace_faulty_stale_rejected TerminalWatchTrace TerminalWatchTrace.cfg invariant PROPERTY TraceMatches
          WATCHWALK SEED 1 STEPS 1000 FAULTY stale)
+tlc_test(tlc_watch_trace_faulty_exec_rejected TerminalWatchTrace TerminalWatchTrace.cfg invariant PROPERTY TraceMatches
+         WATCHWALK SEED 1 STEPS 1000 FAULTY exec)
 
 # The helper that reads a Windows terminal tab's foreground process inside WSL2 (src/wsl_foreground.h,
 # WslForeground.tla): the spec on three requests across three launches, a witness per property (a helper kept past its

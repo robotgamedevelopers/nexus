@@ -6,7 +6,7 @@
 (***************************************************************************)
 EXTENDS Integers, Sequences, TLC, TerminalWatchTraceData
 
-VARIABLES osGroup, shared, seen, recheck, poll, frame, changes, titles, last, l
+VARIABLES osGroup, execd, shared, seen, recheck, poll, frame, changes, titles, last, l
 
 W == INSTANCE TerminalWatch WITH
     Groups <- TraceGroups,
@@ -14,11 +14,12 @@ W == INSTANCE TerminalWatch WITH
     MaxChanges <- Len(Trace),
     MaxTitles <- Len(Trace)
 
-traceVars == <<osGroup, shared, seen, recheck, poll, frame, changes, titles, last, l>>
+traceVars == <<osGroup, execd, shared, seen, recheck, poll, frame, changes, titles, last, l>>
 
 Matches(k) ==
     LET s == Trace[k] IN
     /\ osGroup = s.osGroup
+    /\ execd = s.execd
     /\ shared = s.shared
     /\ seen = s.seen
     /\ recheck = s.recheck
@@ -38,6 +39,7 @@ TraceNext ==
     /\ l' = l + 1
     /\ LET s == Trace[l + 1] IN
        CASE s.op = "env"          -> W!EnvChange /\ osGroup' = s.osGroup
+         [] s.op = "exec"         -> W!Exec
          [] s.op = "frame-take"   -> W!FrameTake
          [] s.op = "frame-start"  -> W!FrameStart
          [] s.op = "frame-commit" -> W!FrameCommit

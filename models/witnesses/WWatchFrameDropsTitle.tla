@@ -6,7 +6,7 @@ EXTENDS TerminalWatch
 BrokenFrameCommit ==
     /\ frame.active
     /\ frame' = IdleFrame
-    /\ UNCHANGED <<osGroup, shared, seen, recheck, poll, changes, titles>>
+    /\ UNCHANGED <<osGroup, execd, shared, seen, recheck, poll, changes, titles>>
     /\ last' = [op |-> "frame-commit", changed |-> FALSE, recheck |-> FALSE]
 
 BrokenSpec == Init /\ [][NextWith(FrameStart, BrokenFrameCommit, PollCommit)]_vars

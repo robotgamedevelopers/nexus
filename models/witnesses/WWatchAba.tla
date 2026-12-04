@@ -7,7 +7,7 @@ BrokenFrameCommit ==
     /\ frame.active
     /\ seen' = [seq |-> seen.seq + 1, group |-> frame.group, remote |-> frame.remote]
     /\ frame' = IdleFrame
-    /\ UNCHANGED <<osGroup, shared, recheck, poll, changes, titles>>
+    /\ UNCHANGED <<osGroup, execd, shared, recheck, poll, changes, titles>>
     /\ last' = [op |-> "frame-commit", changed |-> TRUE, recheck |-> FALSE]
 
 BrokenNext == NextWith(FrameStart, BrokenFrameCommit, PollCommit)
@@ -15,6 +15,7 @@ BrokenNext == NextWith(FrameStart, BrokenFrameCommit, PollCommit)
 BrokenSpec ==
     /\ Init
     /\ [][BrokenNext]_vars
+    /\ WF_vars(Exec)
     /\ WF_vars(BrokenFrameCommit)
     /\ WF_vars(PollStart)
     /\ WF_vars(PollCommit)
