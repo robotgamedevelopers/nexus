@@ -60,3 +60,18 @@ set_tests_properties(android_sshd_stop PROPERTIES LABELS "functional;android" TI
     FIXTURES_CLEANUP android_sshd)
 set_tests_properties(android_ssh_functional PROPERTIES LABELS "functional;android" TIMEOUT 60
     FIXTURES_REQUIRED android_sshd)
+
+# android_form_unit: the tablet's form and its insets, with no device (tests/android/form_unit.cpp): the form factor from
+# the window's smaller side (idiom.h), and the window's insets from the activity's pixels (NexusActivity.java) through
+# Prax's own arithmetic (its Android backend's androidFrameInsets, compiled here from the pinned source, as Prax's test
+# compiles it) to the box nexus lays out in (keyboard_room.h). Prax's file is built apart, without nexus's warnings.
+add_library(nexus_android_prax_input OBJECT ${prax_SOURCE_DIR}/lib/app/backends/android/src/android_input.cpp)
+target_include_directories(nexus_android_prax_input PUBLIC ${prax_SOURCE_DIR}
+    $<TARGET_PROPERTY:pr_app,INTERFACE_INCLUDE_DIRECTORIES>)
+target_link_libraries(nexus_android_prax_input PUBLIC prax::core prax::core_cpp prax::color prax::geom prax::surface)
+add_executable(android_form_unit ${PROJECT_SOURCE_DIR}/tests/android/form_unit.cpp)
+target_compile_options(android_form_unit PRIVATE ${NEXUS_WARNINGS})
+target_include_directories(android_form_unit PRIVATE ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(android_form_unit PRIVATE nexus_android_prax_input)
+add_test(NAME android_form_unit COMMAND android_form_unit)
+set_tests_properties(android_form_unit PROPERTIES LABELS "unit;android" TIMEOUT 30)
