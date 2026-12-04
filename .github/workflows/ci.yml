@@ -447,6 +447,8 @@ jobs:
           targets: tier_pr_build
           # Whole-program optimisation is for shipping (CMakeLists.txt NEXUS_LTO); off for a pull request.
           lto: "OFF"
+          # All of its cores, whatever the machine's load: a 2-minute job (nexus-build says why).
+          load-limit: "false"
       # nexus-server (the one program, which nexus-link-relay also runs) names only the libraries decided in
       # .github/system-libraries.sh (the C and C++ runtimes, zlib, OpenSSL's libcrypto): a new one fails here by name.
       - name: Only the decided system libraries
