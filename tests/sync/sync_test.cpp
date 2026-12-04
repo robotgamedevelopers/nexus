@@ -2023,11 +2023,12 @@ void format4_read_caps() {
     CHECK(refusedAsBadDiff([&] { small.apply_string(crafted); }, past));
     CHECK(small == kept);
 
-    // The sign-in's field under the same caps. A flow that is an id alone is 12 bytes and loads into 56
-    // (with code_wanted and cancel_supported; measured: 300,000 of them, 3,600,036 bytes, load into 16,800,104), so near
-    // kMaxDiffBytes the flows pass kMaxReadBytes: 280,000 read, as any diff under both caps does; 300,000, under the
-    // link's cap, are past what one read allocates and are refused; 350,000 (4,200,036 bytes) are longer than the link
-    // carries: refused before they are measured. The window keeps its state either way.
+    // The sign-in's field under the same caps. A flow that is an id alone is 12 bytes and loads into 64
+    // (with code_wanted, cancel_supported and paste_url; measured: 280,000 of them, 3,360,036 bytes, load into
+    // 17,920,160), so near kMaxDiffBytes the flows pass kMaxReadBytes: 250,000 (16,000,160) read, as any diff under both
+    // caps does; 300,000, under the link's cap, are past what one read allocates and are refused; 350,000 (4,200,036
+    // bytes) are longer than the link carries: refused before they are measured. The window keeps its state either way.
+    // A field added to a flow moves these numbers: 280,000 read until paste_url (#859) took them past kMaxReadBytes.
     const auto flowsOf = [](std::size_t count) {
         codec::SessionsChange flows;
         flows.offers.resize(count);
@@ -2036,9 +2037,9 @@ void format4_read_caps() {
         }
         return codec::writeTables(flows);
     };
-    const std::string within = flowsOf(280000);
+    const std::string within = flowsOf(250000);
     CHECK(within.size() <= codec::kMaxDiffBytes);
-    CHECK(codec::readTables(within, &unknown).offers.size() == 280000);
+    CHECK(codec::readTables(within, &unknown).offers.size() == 250000);
     const std::string pastFlows = flowsOf(300000);
     CHECK(pastFlows.size() <= codec::kMaxDiffBytes);
     CHECK(refusedAsBadDiff([&] { (void)codec::readTables(pastFlows, &unknown); }, past));
