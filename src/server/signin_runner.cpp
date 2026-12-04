@@ -863,6 +863,13 @@ void SignInRunner::readHelper(Helper& h) {
                         events_.codeWanted(account, p.id);
                     }
                     break;
+                case sync::CodeHandoff::Said::Page:
+                    // A device flow's vendor page (grok, muse), beside its private page: the desk checks it
+                    // (sync::devicePage) and offers it to the holding window alone.
+                    if (events_.pastePage && sync::signsInOnDevicePage(p.provider) && !p.setupToken) {
+                        events_.pastePage(account, p.id, sync::SecretValue(payload.substr(6)));
+                    }
+                    break;
                 case sync::CodeHandoff::Said::None:
                     break;
             }

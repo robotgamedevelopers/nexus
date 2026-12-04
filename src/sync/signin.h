@@ -106,7 +106,19 @@ bool vendorCodePage(std::string_view provider, std::string_view url);
 // carries one, is https on Claude's own hosts. A window on another machine than the server opens it (in place of the
 // URL whose redirect goes to the server's loopback) and takes the code (models/SignInPaste.tla, Listens).
 bool claudePastePage(std::string_view url);
-// parseSignInUrl, also accepting vendorCodePage and claudePastePage with an empty target.
+// Whether `provider`'s login is a device flow whose vendor page a window anywhere can open (Grok, Muse): the CLI prints
+// the vendor's page and a code to enter there, and finishes by itself once the person approves (models/SignInPaste.tla,
+// Device). Its private page on the server's loopback stays the way in for a window on the server's machine; a window
+// on another machine opens the vendor's page instead (devicePage), with the code shown beside it.
+bool signsInOnDevicePage(std::string_view provider);
+// The vendor's device page for `provider`, as the enrollment helper hands it over beside its private page: https, on
+// the vendor's own host (Grok: accounts.x.ai; Muse: auth.meta.com), a path, a query of request-line bytes with no
+// backslash and no '#', and the code to enter there as its user_code (deviceCode).
+bool devicePage(std::string_view provider, std::string_view url);
+// The code a device page carries for the person to enter (its user_code): 4 to 32 capital letters, digits and '-',
+// starting and ending with a letter or digit. Empty for any other value.
+std::string deviceCode(std::string_view url);
+// parseSignInUrl, also accepting vendorCodePage, claudePastePage and devicePage with an empty target.
 bool parseOfferedSignInUrl(std::string_view provider, std::string_view url, SignInTarget* out);
 // Whether `a` and `b` hold the same bytes, in a time that depends on their lengths alone: for a state and a nonce.
 bool sameBytes(std::string_view a, std::string_view b);
@@ -287,6 +299,9 @@ public:
     // tests/sync/signin_paste_walk's faulty run alone: a claude flow takes a pasted code after its redirect was replayed,
     // and a redirect after its code (both reach the program).
     void injectAnswerFault() { answerFault_ = true; }
+    // tests/sync/signin_paste_walk's faulty device run alone: a device flow (grok, muse), which asks for no code, takes
+    // one from its holder as if it had.
+    void injectDeviceFault() { deviceFault_ = true; }
 
 private:
     struct Flow {
@@ -301,7 +316,7 @@ private:
         bool denied = false;    // the callback replayed carried the person's refusal
         bool asked = false;     // its process waits for a pasted code (codeWanted)
         bool sent = false;      // a pasted code went to its process: no other is taken, nor a redirect
-        SecretValue pasteUrl;   // claude: the program's page that ends in a code (pastePage)
+        SecretValue pasteUrl;   // claude: the program's page that ends in a code; grok, muse: the vendor's device page
     };
     // Whether flow `f` takes a pasted code: its provider signs in by one, or it is claude's and printed its paste page.
     static bool pastes(const Flow& f);
@@ -316,6 +331,7 @@ private:
     bool callbackFault_ = false;
     bool codeFault_ = false;
     bool answerFault_ = false;
+    bool deviceFault_ = false;
 };
 
 // The window's side: which offer it claims and which URL it opens. A show of the overlay (the person, there) arms one
@@ -347,6 +363,7 @@ public:
         bool privatePage = false;   // with Open: a provider enrollment page on the server loopback
         bool gate = false;          // with Open: bind the gate first (the server is on another machine)
         bool paste = false;         // with Open: the page ends in a code the person pastes into this window
+        bool devicePage = false;    // with Open: the vendor's device page; its code (deviceCode) is shown, nothing pasted
         SignInTarget target;        // with gate: where the gate listens and what it takes
     };
     // The next thing to do, one at a time: claim (an action up), or open (the gate, then the browser, then an
@@ -390,10 +407,11 @@ bool parseHelperMessage(std::string_view bytes, std::string_view* word, std::str
 // CodeWith's process side; the server's side is SignInDesk::code. Never logs; the code's bytes are wiped as they go.
 class CodeHandoff {
 public:
-    enum class Said : std::uint8_t { None, Url, CodeWanted };
+    enum class Said : std::uint8_t { None, Url, CodeWanted, Page };
     // The payload of one helper message for this process (its word already matched). `pastedCode`: the process signs
     // in by a pasted code (and is no `claude setup-token`). Url: the payload is its URL, the first time; CodeWanted:
-    // "?code", once, after the URL, for a pastedCode process; None: anything else, dropped.
+    // "?code", once, after the URL, for a pastedCode process; Page: "?page <url>", once, after the URL (a device flow's
+    // vendor page, devicePage; the caller takes what follows "?page "); None: anything else, dropped.
     Said heard(std::string_view payload, bool pastedCode);
     // A pasted code for flow `id`, this process's flow `flow`: taken (to write) only when it is this flow's, the process
     // is not ending, its helper asked, no code was taken before, and it is a code (isSignInCode). False: dropped.
@@ -422,6 +440,7 @@ public:
 
 private:
     bool urlSent_ = false;
+    bool pageSent_ = false;
     bool asked_ = false;
     bool taken_ = false;
     std::string out_;       // what of the code's line is still to write

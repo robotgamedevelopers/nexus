@@ -392,6 +392,15 @@ foreach(seed 1 2)
 endforeach()
 tlc_test(tlc_signin_paste_trace_claude_faulty_answer_rejected SignInPasteTrace SignInPasteTrace.cfg invariant
          PROPERTY CodeOneAnswerPerFlow PASTEWALK SEED 1 STEPS 600 FAULTY claude-answer)
+# The same binding for a Grok account (SignInPaste.tla with Device: the vendor's device page, opened by whichever
+# window holds the flow, approved there). Its faulty walk (a code taken from the holder of a device flow, which asked
+# for none) must be rejected by CodeNoCodeToDevice.
+foreach(seed 1 2)
+    tlc_test(tlc_signin_paste_trace_device_seed_${seed} SignInPasteTrace SignInPasteTrace.cfg pass PASTEWALK
+             SEED ${seed} STEPS 600 FAULTY device)
+endforeach()
+tlc_test(tlc_signin_paste_trace_device_faulty_rejected SignInPasteTrace SignInPasteTrace.cfg invariant
+         PROPERTY CodeNoCodeToDevice PASTEWALK SEED 1 STEPS 600 FAULTY device-code)
 
 # GreyCursor.tla (models/GreyCursor.tla): grey means stopped. One session's state cursor, the server's activity to the
 # window's look, every property, and its reversed witnesses: work held behind a model limit shown idle after a restart

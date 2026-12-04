@@ -7,7 +7,8 @@
 (*                                                                         *)
 (* tests/sync/signin_paste_walk.cpp drives the desk with a seeded random   *)
 (* walk (Antigravity's, or with --claude Claude Code's, which listens too: *)
-(* pastePage as Ask, callback as the redirect's replay),                  *)
+(* pastePage as Ask, callback as the redirect's replay; or with --device  *)
+(* Grok's device flow: pastePage as the vendor's page, approve as Approve),*)
 (* walk, playing the enrollment process, the windows (two, one of them on  *)
 (* another machine), the person and stray or hostile windows, and writes   *)
 (* SignInPasteTraceData.tla beside this module: the instance and Trace,    *)
@@ -27,7 +28,7 @@ VARIABLES next, flow, proc, conn, view, claimed, opened, pasted, up, strays, sig
 
 S == INSTANCE SignInPaste WITH Clients <- TraceClients, Remote <- TraceRemote, Codes <- TraceCodes,
                                MaxFlows <- TraceMaxFlows, MaxStrays <- TraceMaxStrays, MaxRestarts <- TraceMaxRestarts,
-                               Listens <- TraceListens
+                               Listens <- TraceListens, Device <- TraceDevice
 
 ASSUME Len(Trace) >= 1 /\ Trace[1].op = "init"
 
@@ -46,6 +47,7 @@ Step(r) ==
       [] r.op = "receive"    -> S!Receive(r.m)
       [] r.op = "url"        -> S!Url
       [] r.op = "ask"        -> S!Ask
+      [] r.op = "approve"    -> S!Approve
       [] r.op = "enroll"     -> S!Enroll
       [] r.op = "exit"       -> S!Exit
       [] r.op = "timeout"    -> S!Timeout(r.i)
@@ -78,7 +80,7 @@ TraceSpec == TraceInit /\ [][TraceNext \/ Done]_traceVars
 \* The rules on the code's own record.
 C == INSTANCE SignInPaste WITH Clients <- TraceClients, Remote <- TraceRemote, Codes <- TraceCodes,
                                MaxFlows <- TraceMaxFlows, MaxStrays <- TraceMaxStrays, MaxRestarts <- TraceMaxRestarts,
-                               Listens <- TraceListens, answers <- Trace[l].answers, flow <- Trace[l].flow, proc <- Trace[l].proc, view <- Trace[l].view,
+                               Listens <- TraceListens, Device <- TraceDevice, answers <- Trace[l].answers, flow <- Trace[l].flow, proc <- Trace[l].proc, view <- Trace[l].view,
                                sent <- Trace[l].sent, badfrom <- Trace[l].badfrom, unasked <- Trace[l].unasked
 CodeOneCodePerFlow == C!OneCodePerFlow
 CodeOneAnswerPerFlow == C!OneAnswerPerFlow
@@ -87,6 +89,7 @@ CodeCodeOnlyWhenAsked == C!CodeOnlyWhenAsked
 CodeNoCodeToWindows == C!NoCodeToWindows
 CodeAskOnlyToHolder == C!AskOnlyToHolder
 CodeProcessHasItsFlow == C!ProcessHasItsFlow
+CodeNoCodeToDevice == C!NoCodeToDevice
 
 \* SignInPaste's properties, checked on the trace.
 TypeOK == S!TypeOK
@@ -95,6 +98,7 @@ ProcessHasItsFlow == S!ProcessHasItsFlow
 OneCodePerFlow == S!OneCodePerFlow
 OneAnswerPerFlow == S!OneAnswerPerFlow
 NoRedirectUnlessListens == S!NoRedirectUnlessListens
+NoCodeToDevice == S!NoCodeToDevice
 CodeOnlyFromHolder == S!CodeOnlyFromHolder
 CodeOnlyWhenAsked == S!CodeOnlyWhenAsked
 NoCodeToWindows == S!NoCodeToWindows

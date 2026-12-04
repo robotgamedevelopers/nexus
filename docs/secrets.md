@@ -302,6 +302,17 @@ the program: the server refuses a code once a redirect was replayed, and a redir
 (`models/SignInPaste.tla` with `Listens`, `OneAnswerPerFlow`; bound by `signin_paste_walk --claude`). A server from
 before this sends no page, and a remote window binds its gate as before.
 
+Grok and Muse sign in on their vendor's device page. Their CLIs print the vendor's page and a one-time code; nexus's
+helper (`enroll.py`) keeps serving its private page on the server's loopback, and also hands the runner one message,
+`?page <url>`, with the code put on the page as `user_code`. The runner offers that page to the holding window alone
+(`SignInDesk::pastePage`, which takes only https on the provider's own host, `accounts.x.ai` for Grok and
+`auth.meta.com` for Muse, with a code of letters, digits and dashes: `sync::devicePage`). A window not on the server's
+machine opens the vendor's page and says "Enter the code ... on the Grok page that opened, and approve it there"; there
+is no code to paste back, so no ask card appears, and the CLI finishes by itself when its poll sees the approval. A
+window on the server's machine opens the private page as before. No code from any window reaches a device flow
+(`models/SignInPaste.tla` with `Device`, `NoCodeToDevice`; bound by `signin_paste_walk --device`). A helper from before
+this sends no page, and a remote window is refused as before.
+
 ### Verified Claude sign-in
 
 When a Claude account has an `email`, the server starts its trusted `nexus-claude-auth` helper for that account.

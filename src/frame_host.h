@@ -202,6 +202,8 @@ public:
     }
     // The harness's name as the window says it ("Claude", "Antigravity"; else the provider as it is).
     static std::string providerName(const std::string& provider);
+    // What a window off the server's machine says once it opened a device flow's vendor page: the code to enter there.
+    static std::string deviceNotice(const std::string& provider, const sync::SecretValue& page);
 
 private:
     void pollGate();
@@ -219,6 +221,9 @@ private:
         bool acknowledged = false;
     };
     std::map<std::uint64_t, ForwardedPage> forwards_;
+    // Device flows (grok, muse) this window holds from another machine and has said it waits for their vendor's page
+    // on: said once per flow, since the problem line is cleared when shown.
+    std::set<std::uint64_t> deviceWaitSaid_;
     std::unique_ptr<SignInGate> gate_;
     std::uint64_t gateFlow_ = 0;
 };

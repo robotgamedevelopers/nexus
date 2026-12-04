@@ -254,9 +254,17 @@ void LinkSignIn::typeCode(std::string_view text) {
     typedFor_ = ask->id;
 }
 
+std::string LinkSignIn::deviceNotice(const std::string& provider, const sync::SecretValue& page) {
+    return "Enter the code " + sync::deviceCode(page.bytes()) + " on the " + providerName(provider) +
+        " page that opened, and approve it there. nexus finishes signing in by itself.";
+}
+
 std::string LinkSignIn::providerName(const std::string& provider) {
     if (provider == "claude") return "Claude";
     if (provider == "antigravity") return "Antigravity";
+    if (provider == "grok") return "Grok";
+    if (provider == "muse") return "Muse";
+    if (provider == "codex") return "Codex";
     return provider;
 }
 
@@ -426,6 +434,11 @@ std::string LinkSignIn::reopen(const sync::SignInOffer& offer) {
     sync::SignInTarget target;
     if (!sync::parseOfferedSignInUrl(offer.provider, offer.url.bytes(), &target))
         return say.sign_in_bad_address;
+    // Opened on the vendor's device page (grok, muse from another machine): the same page again, its code shown again.
+    if (sync::signsInOnDevicePage(offer.provider) && !offer.pasteUrl.empty() && !canOpenPage(offer.provider)) {
+        if (openUrl) openUrl(browserUrl(offer.provider, offer.account, offer.pasteUrl.bytes()));
+        return deviceNotice(offer.provider, offer.pasteUrl);
+    }
     if (sync::usesLocalSignInPage(offer.provider) && target.port && !loopback) {
         if (!canOpenPage(offer.provider)) return say.sign_in_server_machine;
         problem.clear();
@@ -522,12 +535,34 @@ void LinkSignIn::step() {
             openUrl(browserUrl(offered == opener.view().end() ? std::string() : offered->provider, next.account,
                                next.url.bytes()));
         }
+        if (next.devicePage) {
+            // The person enters the page's code there; the vendor's CLI on the server finishes once they approve.
+            problemAccount = next.account;
+            const auto device = std::find_if(opener.view().begin(), opener.view().end(),
+                                             [&](const auto& o) { return o.id == next.id; });
+            problem = deviceNotice(device == opener.view().end() ? std::string() : device->provider, next.url);
+        }
         next.url.clear();
         sync::Action action;
         action.kind = sync::ActionKind::SignInOpened;
         action.request = next.id;
         action.text = opener.token();
         port->send(std::move(action));
+    } else {
+        // A device flow held here, not on the server's machine, whose private page came without the vendor's page
+        // yet: it waits for that page, unopened, and says so once. A server from before device pages never sends
+        // one, so the line also says the way that still works. Never silent.
+        for (const sync::SignInOffer& o : opener.view()) {
+            if (o.opener != opener.token() || !sync::signsInOnDevicePage(o.provider) || o.url.empty() ||
+                    !o.pasteUrl.empty() || canOpenPage(o.provider) || browserCanReachPage(o, this) ||
+                    !deviceWaitSaid_.insert(o.id).second) {
+                continue;
+            }
+            problemAccount = o.account;
+            problem = "Waiting for the " + providerName(o.provider) + " sign-in page from the server. If none opens, " +
+                "open nexus on the server machine to sign in.";
+            break;
+        }
     }
 }
 
@@ -1056,7 +1091,8 @@ bool FrameHost::activateSignIn() {
     const auto session = mirror.session(model->tab(model->active()).id);
     const auto* current = accountState_.find(session);
     if (!current) return false;
-    if (sync::usesLocalSignInPage(current->info.harness) && !signIn.canOpenPage(current->info.harness)) {
+    if (sync::usesLocalSignInPage(current->info.harness) && !sync::signsInOnDevicePage(current->info.harness) &&
+            !signIn.canOpenPage(current->info.harness)) {
         signInFeedback_.outcome(selectedSession(), "Open nexus on the server machine to sign in to " + choice->name + ". Your draft is kept.");
         return true;
     }
@@ -1251,7 +1287,8 @@ void FrameHost::startLogin(const std::string& account, bool select) {
         }
         pendingLogins_.erase(pending);
     }
-    if (sync::usesLocalSignInPage(current->info.harness) && !signIn.canOpenPage(current->info.harness)) {
+    if (sync::usesLocalSignInPage(current->info.harness) && !sync::signsInOnDevicePage(current->info.harness) &&
+            !signIn.canOpenPage(current->info.harness)) {
         signInFeedback_.outcome(selectedSession(), "Open nexus on the server machine to sign in to " + accountShownAs(*it) + ".");
         return;
     }

@@ -2341,11 +2341,120 @@ void claude_paste_runner() {
     CHECK(h.take(1, 1, false, secret(kPasted)) && !h.askedByTerminal());
 }
 
+// Grok's and Muse's device flows from another machine (models/SignInPaste.tla Device): the vendor's own page, its code
+// shown, opened by a window anywhere; nothing pasted back.
+const std::string kPortal = "http://127.0.0.1:5000/nexus-signin/" + std::string(64, 'a');
+const std::string kGrokPage = "https://accounts.x.ai/device?user_code=FXTR-0001";
+const std::string kMusePage = "https://auth.meta.com/oauth/device/?user_code=WXYZ-7890";
+
+void device_urls() {
+    CHECK(sync::signsInOnDevicePage("grok") && sync::signsInOnDevicePage("muse") && !sync::signsInOnDevicePage("codex") &&
+          !sync::signsInOnDevicePage("claude") && !sync::signsInOnDevicePage("antigravity"));
+    CHECK(sync::devicePage("grok", kGrokPage) && sync::devicePage("muse", kMusePage));
+    CHECK(sync::deviceCode(kGrokPage) == "FXTR-0001" && sync::deviceCode(kMusePage) == "WXYZ-7890");
+    // Another vendor's host, another provider, no code, a bad code, a fragment, plain http: refused.
+    CHECK(!sync::devicePage("grok", kMusePage) && !sync::devicePage("muse", kGrokPage) &&
+          !sync::devicePage("codex", kGrokPage) && !sync::devicePage("claude", kGrokPage));
+    CHECK(!sync::devicePage("grok", "https://accounts.x.ai/device") &&
+          !sync::devicePage("grok", "https://accounts.x.ai/device?user_code=fx") &&
+          !sync::devicePage("grok", "https://accounts.x.ai/device?user_code=FXTR-0001#x") &&
+          !sync::devicePage("grok", "http://accounts.x.ai/device?user_code=FXTR-0001") &&
+          !sync::devicePage("grok", "https://accounts.x.ai.evil.test/device?user_code=FXTR-0001") &&
+          !sync::devicePage("grok", "https://accounts.x.ai?user_code=FXTR-0001"));
+    CHECK(sync::deviceCode("https://accounts.x.ai/device?user_code=-FXTR").empty() &&
+          sync::deviceCode("https://accounts.x.ai/device?user_code=FX%20TR-1").empty());
+    sync::SignInTarget t;
+    CHECK(sync::parseOfferedSignInUrl("grok", kGrokPage, &t) && t.port == 0 &&
+          !sync::parseOfferedSignInUrl("grok", kMusePage, &t));
+}
+
+void device_desk() {
+    sync::SignInDesk d;
+    std::string why;
+    d.need(1, "g1", "grok");
+    d.claim(1, "w1", 0);
+    CHECK(!d.pastePage("g1", 1, secret(kGrokPage)).changed);     // before the private page: late
+    d.url("g1", 1, secret(kPortal));
+    // Not its vendor's page: dropped.
+    CHECK(!d.pastePage("g1", 1, secret(kMusePage)).changed && !d.pastePage("g1", 1, secret(kClaudePaste)).changed);
+    const sync::SignInEffects e = d.pastePage("g1", 1, secret(kGrokPage));
+    CHECK(e.changed);
+    for (const std::string& l : e.log) {
+        CHECK(!holds(l, "FXTR") && !holds(l, "x.ai"));
+    }
+    // The holder alone sees the page; nothing is asked of any window, and no code reaches the process.
+    CHECK(d.offersFor("w1")[0].pasteUrl.bytes() == kGrokPage && !d.offersFor("w1")[0].codeWanted &&
+          d.offersFor("w1")[0].url.bytes() == kPortal && d.offersFor("w2")[0].pasteUrl.empty());
+    CHECK(!d.pastePage("g1", 1, secret(kGrokPage)).changed);
+    CHECK(d.code(1, "w1", secret(kPasted), &why).codes.empty() && !why.empty());
+    CHECK(d.codeWanted("g1", 1).log.size() == 1 && !d.offersFor("w1")[0].codeWanted);
+    // Muse's, the same.
+    sync::SignInDesk m;
+    m.need(2, "m1", "muse");
+    m.claim(2, "w1", 0);
+    m.url("m1", 2, secret(kPortal));
+    CHECK(m.pastePage("m1", 2, secret(kMusePage)).changed && m.offersFor("w1")[0].pasteUrl.bytes() == kMusePage &&
+          !m.offersFor("w1")[0].codeWanted);
+    // Codex has no device page here.
+    sync::SignInDesk c;
+    c.need(3, "c1", "codex");
+    c.claim(3, "w1", 0);
+    c.url("c1", 3, secret(kPortal));
+    CHECK(!c.pastePage("c1", 3, secret(kGrokPage)).changed && c.offersFor("w1")[0].pasteUrl.empty());
+}
+
+void device_opener() {
+    const std::string account = "g1";
+    sync::SignInOffer o{1, "g1", "grok", "", "studio", {}, false, true, {}};
+    // On another machine: the flow is claimed for the person's account, its private page waits unopened, then the
+    // vendor's page opens with no gate, and nothing is pasted.
+    sync::SignInOpener remote("w1");
+    remote.received({o});
+    remote.showAccount("g1");
+    sync::SignInOpener::Step s = remote.next(sameNever, nullptr, nullptr);
+    CHECK(s.kind == sync::SignInOpener::Step::Kind::Claim && s.id == 1);
+    o.opener = "w1";
+    o.url = secret(kPortal);
+    remote.received({o});
+    s = remote.next(sameNever, nullptr, &account);
+    CHECK(s.kind == sync::SignInOpener::Step::Kind::None);
+    o.pasteUrl = secret(kGrokPage);
+    remote.received({o});
+    s = remote.next(sameNever, nullptr, &account);
+    CHECK(s.kind == sync::SignInOpener::Step::Kind::Open && !s.gate && s.paste && s.devicePage &&
+          s.url.bytes() == kGrokPage && !s.privatePage && !remote.pasting().contains(1));
+    // On the server's machine: its private page, as before.
+    sync::SignInOpener local("w1");
+    local.received({o});
+    s = local.next(sameAlways, nullptr, &account);
+    CHECK(s.kind == sync::SignInOpener::Step::Kind::Open && !s.gate && !s.devicePage && s.url.bytes() == kPortal &&
+          s.privatePage);
+    // A device page that is not the vendor's: refused, nothing opened.
+    o.pasteUrl = secret(kMusePage);
+    sync::SignInOpener wrong("w1");
+    wrong.received({o});
+    s = wrong.next(sameNever, nullptr, &account);
+    CHECK(s.kind == sync::SignInOpener::Step::Kind::Refused);
+}
+
+void device_runner() {
+    sync::CodeHandoff h;
+    CHECK(h.heard("?page " + kGrokPage, false) == sync::CodeHandoff::Said::None);     // before the URL
+    CHECK(h.heard(kPortal, false) == sync::CodeHandoff::Said::Url);
+    CHECK(h.heard("?page " + kGrokPage, false) == sync::CodeHandoff::Said::Page);
+    CHECK(h.heard("?page " + kGrokPage, false) == sync::CodeHandoff::Said::None);     // once
+    CHECK(h.heard("?code", false) == sync::CodeHandoff::Said::None && !h.asked());
+}
+
 void paste() {
     claude_paste_urls();
     claude_paste_desk();
     claude_paste_opener();
     claude_paste_runner();
+    device_urls();
+    device_desk();
+    device_opener();
+    device_runner();
     paste_urls();
     paste_desk();
     paste_opener();
