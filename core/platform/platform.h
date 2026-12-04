@@ -140,6 +140,10 @@ struct SpawnOptions {
 // A child process in a group of its own (POSIX: a process group it leads; Windows: a job object that kills the
 // group when closed). The object owns the child: destroying an unreaped Process kills its group and reaps it, so no
 // zombie and no orphaned group outlives it.
+//
+// POSIX precondition: nothing else in the process reaps children (no waitpid(-1, ...), no SIGCHLD set to SIG_IGN, no
+// SA_NOCLDWAIT): a child reaped behind this object's back frees its id for a stranger while the object still calls it
+// ours (CoreReap). spawn refuses when SIGCHLD's disposition says so; a waitpid(-1) elsewhere it cannot see.
 class Process {
 public:
     Process() = default;
@@ -150,7 +154,8 @@ public:
     ~Process();
 
     // Refusals: invalid (empty argv, a relative program path, a NUL, a Windows handle number past 2, a negative
-    // number or the same number twice), not_found (no such program), os (the OS refused the program or the fork).
+    // number or the same number twice; POSIX: SIGCHLD ignored or SA_NOCLDWAIT set), not_found (no such program), os
+    // (the OS refused the program or the fork). The child starts with every signal at its default and none blocked.
     static Status spawn(const SpawnOptions& options, Process& out);
 
     std::int64_t pid() const { return pid_; }
@@ -161,8 +166,8 @@ public:
     Status poll(bool& ended, ExitStatus& status);
     // Blocks until the child ends, reaps it and sets `status`. Refusals: closed, os.
     Status wait(ExitStatus& status);
-    // Kills every process in the child's group. Only before the child is reaped: after that its process id may name
-    // another process, so this refuses with closed.
+    // Kills every process in the child's group, and the child itself even if it left the group. Only before the
+    // child is reaped: after that its process id may name another process, so this refuses with closed.
     Status kill_group();
 
 private:
@@ -194,7 +199,8 @@ public:
 
     // Refusals: invalid, too_long (past the OS's socket path limit), busy (a live listener has the name), exists (a
     // file that is not a socket is at the path), not_found (no such directory), os. A socket left at the path by a
-    // listener that died is replaced.
+    // listener that died is replaced. POSIX: the listener holds a Lock on `<name>.lock` beside the socket while it
+    // listens (that file stays, as every Lock's does); a socket at the path is replaced only by the lock's holder.
     static Status listen(const std::string& name, Listener& out);
     // Blocks until a client connects. Refusals: closed (not listening), os.
     Status accept(Handle& out);
@@ -203,12 +209,17 @@ public:
 private:
     Handle handle_;
     Handle spare_;  // Windows: a second pipe instance, so a client never finds the name with none listening
+    Lock lock_;     // POSIX: `<name>.lock`, held while listening, so only a dead listener's socket is ever replaced
     std::string name_;
 };
 
-// Connects to a Listener. Refusals: invalid, too_long, not_found (nobody listens there), os.
+// Connects to a Listener. Refusals: invalid, too_long, not_found (nobody listens there), exists (Windows: the pipe's
+// server runs as another user; the pipe namespace is the machine's, so a name can be taken first by anyone), os.
 Status connect_local(const std::string& name, Handle& out);
-// A connected pair, each end a full-duplex byte stream. Refusals: os.
+// A connected pair, each end a full-duplex byte stream. `a` is the caller's end; `b` is the end to give a child as its
+// standard input or output: on Windows `b` is a synchronous handle, as a child's C runtime needs, so there one thread
+// blocked reading `b` holds up another writing it (every other connection end core makes is overlapped, and is not
+// held up so). Refusals: os.
 Status local_pair(Handle& a, Handle& b);
 
 // Writes all `size` bytes. Refusals: closed (the other end is gone), os.
@@ -223,7 +234,10 @@ Status read_some(const Handle& connection, void* data, std::size_t capacity, std
 Status send_handle(const Handle& connection, native_handle handle);
 // Receives one handle sent by send_handle; it is the receiver's to close, and never inherited by a child. Refusals:
 // closed (the other end closed first), invalid (the message carried no handle or more than one: every handle it
-// carried is closed), os.
+// carried is closed), os. The stream must be in step: on Windows the handle travels as 'H' and its 8-byte value, so a
+// recv_handle where ordinary bytes beginning with 'H' arrive would adopt whatever handle that value names in the
+// receiver. Windows: the sender duplicates into the process named as the other end, and checks after opening it
+// that the other end is still connected: a peer still alive keeps its id, so the id was not reused for a stranger.
 Status recv_handle(const Handle& connection, Handle& out);
 
 }  // namespace nexus::core::platform

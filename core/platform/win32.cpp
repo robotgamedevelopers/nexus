@@ -94,19 +94,29 @@ bool is_directory(const std::wstring& path) {
     return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
 }
 
+// The user a process runs as (its token's TokenUser, which holds the SID), into `out`. False when the OS refuses.
+bool token_user(HANDLE process, std::vector<unsigned char>& out) {
+    HANDLE token = nullptr;
+    if (!OpenProcessToken(process, TOKEN_QUERY, &token)) return false;
+    DWORD size = 0;
+    GetTokenInformation(token, TokenUser, nullptr, 0, &size);
+    out.resize(size);
+    BOOL got = size > 0 && GetTokenInformation(token, TokenUser, out.data(), size, &size);
+    DWORD err = GetLastError();
+    CloseHandle(token);
+    SetLastError(err);
+    return got != FALSE;
+}
+
+PSID user_sid(std::vector<unsigned char>& user) { return reinterpret_cast<TOKEN_USER*>(user.data())->User.Sid; }
+
 // Security attributes that let only the current user open what they guard (the local endpoints), never inherited.
+// get() is nullptr when they could not be made, and every caller refuses then: never the default security instead.
 class OwnerOnly {
 public:
     OwnerOnly() {
-        HANDLE token = nullptr;
-        if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) return;
-        DWORD size = 0;
-        GetTokenInformation(token, TokenUser, nullptr, 0, &size);
-        user_.resize(size);
-        BOOL got = size > 0 && GetTokenInformation(token, TokenUser, user_.data(), size, &size);
-        CloseHandle(token);
-        if (!got) return;
-        PSID sid = reinterpret_cast<TOKEN_USER*>(user_.data())->User.Sid;
+        if (!token_user(GetCurrentProcess(), user_)) return;
+        PSID sid = user_sid(user_);
         acl_.resize(sizeof(ACL) + sizeof(ACCESS_ALLOWED_ACE) + GetLengthSid(sid));
         PACL acl = reinterpret_cast<PACL>(acl_.data());
         if (!InitializeAcl(acl, static_cast<DWORD>(acl_.size()), ACL_REVISION) ||
@@ -141,9 +151,19 @@ void Handle::reset(native_handle h) {
 
 namespace internal {
 
-// FlushFileBuffers puts the temporary's bytes on stable storage; MoveFileExW with MOVEFILE_WRITE_THROUGH returns only
-// once the rename itself is on disk, so there is no directory to flush (sync_dir does nothing here).
-Status durable_replace_until(const std::string& path, const void* data, std::size_t size, int stop_after) {
+// The directory a path is in, for flushing: what precedes the last separator, or "." for a bare name.
+std::wstring parent_of(const std::wstring& path) {
+    std::size_t cut = path.find_last_of(L"\\/");
+    if (cut == std::wstring::npos) return L".";
+    if (cut == 0 || (cut == 2 && path[1] == L':')) return path.substr(0, cut + 1);  // a root: "\\x" or "C:\\x"
+    return path.substr(0, cut);
+}
+
+// FlushFileBuffers puts the temporary's bytes on stable storage. MoveFileExW's MOVEFILE_WRITE_THROUGH is documented
+// only for a move that copies, so the rename is made durable as on POSIX: the directory is opened (backup semantics)
+// and flushed, which commits NTFS's log, the rename in it.
+Status durable_replace_until(const std::string& path, const void* data, std::size_t size, int stop_after,
+                             StepSeen seen, void* context) {
     const std::string call = "durable_replace " + path;
     std::wstring wpath, wtemp;
     Status s = file_path(call, path, wpath);
@@ -151,11 +171,16 @@ Status durable_replace_until(const std::string& path, const void* data, std::siz
     if (is_directory(wpath)) return refuse(Code::invalid, 0, call + ": a directory");
     const std::string temp = temp_path(path);
     widen(temp, wtemp);
+    // Each step, once done, is told to `seen` (the model walk's record of what the code did), then stopped after if asked.
+    auto reached = [&](int step) {
+        if (seen != nullptr) seen(step, context);
+        return stop_after == step;
+    };
     auto stopped = [&](int step) { return refuse(Code::os, 0, call + ": stopped after step " + std::to_string(step)); };
 
     Handle file(as_native(CreateFileW(wtemp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr)));
     if (!file.valid()) return from_last(call + ": open " + temp);
-    if (stop_after == open_temp) return stopped(open_temp);
+    if (reached(open_temp)) return stopped(open_temp);
     auto give_up = [&](const std::string& step) {
         Status r = from_last(call + ": " + step);
         file.reset();
@@ -170,22 +195,28 @@ Status durable_replace_until(const std::string& path, const void* data, std::siz
         if (!WriteFile(as_handle(file.get()), bytes + done, chunk, &wrote, nullptr)) return give_up("write " + temp);
         done += wrote;
     }
-    if (stop_after == write_temp) return stopped(write_temp);
+    if (reached(write_temp)) return stopped(write_temp);
     if (!FlushFileBuffers(as_handle(file.get()))) return give_up("flush " + temp);
-    if (stop_after == sync_temp) return stopped(sync_temp);
+    if (reached(sync_temp)) return stopped(sync_temp);
     if (!CloseHandle(as_handle(file.release()))) {
         Status r = from_last(call + ": close " + temp);
         DeleteFileW(wtemp.c_str());
         return r;
     }
-    if (stop_after == close_temp) return stopped(close_temp);
+    if (reached(close_temp)) return stopped(close_temp);
     if (!MoveFileExW(wtemp.c_str(), wpath.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
         Status r = from_last(call + ": rename " + temp);
         DeleteFileW(wtemp.c_str());
         return r;
     }
-    if (stop_after == rename_temp) return stopped(rename_temp);
-    if (stop_after == sync_dir) return stopped(sync_dir);
+    if (reached(rename_temp)) return stopped(rename_temp);
+    const std::wstring wdir = parent_of(wpath);
+    Handle dir(as_native(CreateFileW(wdir.c_str(), GENERIC_READ | GENERIC_WRITE,
+                                     FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+                                     FILE_FLAG_BACKUP_SEMANTICS, nullptr)));
+    if (!dir.valid()) return from_last(call + ": open the directory to flush it");
+    if (!FlushFileBuffers(as_handle(dir.get()))) return from_last(call + ": flush the directory");
+    if (reached(sync_dir)) return stopped(sync_dir);
     return Status{};
 }
 
@@ -233,9 +264,10 @@ Status Lock::try_acquire(const std::string& path, Lock& out) {
     Status s = file_path(call, path, wpath);
     if (!s.ok()) return s;
     if (is_directory(wpath)) return refuse(Code::invalid, 0, call + ": a directory");
-    Handle file(as_native(CreateFileW(wpath.c_str(), GENERIC_READ | GENERIC_WRITE,
-                                      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_ALWAYS,
-                                      FILE_ATTRIBUTE_NORMAL, nullptr)));
+    // No FILE_SHARE_DELETE: while anyone has it open the file cannot be deleted or renamed away, so a second process
+    // can never lock a new file at the same path (the "unlink" witness).
+    Handle file(as_native(CreateFileW(wpath.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                      nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr)));
     if (!file.valid()) return from_last(call);
     OVERLAPPED range = lock_range();
     if (!LockFileEx(as_handle(file.get()), LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &range)) {
@@ -494,8 +526,10 @@ Status Process::wait(ExitStatus& status) {
 
 Status Process::kill_group() {
     if (!running()) return refuse(Code::closed, 0, "kill group " + std::to_string(pid_) + ": not ours (reaped or never spawned)");
+    // Ended by this kill only if it had not ended already: one that exited first keeps its own exit code as its status.
+    bool was_running = WaitForSingleObject(as_handle(process_.get()), 0) == WAIT_TIMEOUT;
     if (!TerminateJobObject(as_handle(job_.get()), 1)) return from_last("kill group " + std::to_string(pid_));
-    killed_ = true;
+    if (was_running) killed_ = true;
     return Status{};
 }
 
@@ -515,6 +549,13 @@ Status self_path(std::string& out) {
 
 // ---- Local connections: named pipes ----
 
+// Every pipe end core keeps is overlapped (FILE_FLAG_OVERLAPPED): Windows serializes the I/O of a synchronous handle,
+// so on one a thread blocked in read_some would hold up another's write_all, and the connection would not be the
+// full-duplex stream platform.h promises. Reads, writes and connects pass an OVERLAPPED and wait for its result
+// (no clock: until the OS answers). The same calls work on a synchronous handle, which completes at once.
+// local_pair's `b` is the exception: synchronous, because it is the end given to a child as its standard input or
+// output, and a child's C runtime and plain ReadFile/WriteFile need a synchronous handle.
+
 namespace {
 
 constexpr DWORD pipe_buffer = 65536;
@@ -529,17 +570,49 @@ Status pipe_name(const std::string& call, const std::string& name, std::wstring&
     return Status{};
 }
 
+// One pipe instance, owner only, overlapped. INVALID_HANDLE_VALUE and the last error set when it cannot be made, and
+// when the owner-only security cannot be made (never the default security instead).
 HANDLE make_instance(const std::wstring& full, bool first) {
     OwnerOnly owner;
-    DWORD open = PIPE_ACCESS_DUPLEX | (first ? FILE_FLAG_FIRST_PIPE_INSTANCE : 0);
+    if (owner.get() == nullptr) {
+        if (GetLastError() == ERROR_SUCCESS) SetLastError(ERROR_INVALID_SECURITY_DESCR);
+        return INVALID_HANDLE_VALUE;
+    }
+    DWORD open = PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | (first ? FILE_FLAG_FIRST_PIPE_INSTANCE : 0);
     return CreateNamedPipeW(full.c_str(), open, PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
                             PIPE_UNLIMITED_INSTANCES, pipe_buffer, pipe_buffer, 0, owner.get());
 }
 
-Status open_client(const std::string& call, const std::wstring& full, Handle& out) {
+// One overlapped operation, waited for. `start` issues it with the OVERLAPPED; `done` gets the bytes moved.
+template <typename Start>
+bool overlapped(HANDLE h, Start start, DWORD& done) {
+    done = 0;
+    HANDLE event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (event == nullptr) return false;
+    OVERLAPPED o = {};
+    o.hEvent = event;
+    bool ok = start(&o) || GetLastError() == ERROR_IO_PENDING;
+    if (ok) ok = GetOverlappedResult(h, &o, &done, TRUE) != FALSE;
+    DWORD err = GetLastError();
+    CloseHandle(event);
+    SetLastError(err);
+    return ok;
+}
+
+// Waits for a client on an instance. A client that connected (ERROR_PIPE_CONNECTED), and one that connected and
+// already closed (ERROR_NO_DATA: its first read is the end), are both a connection.
+bool connect_instance(HANDLE h) {
+    DWORD ignored = 0;
+    if (overlapped(h, [&](OVERLAPPED* o) { return ConnectNamedPipe(h, o) != FALSE; }, ignored)) return true;
+    DWORD err = GetLastError();
+    return err == ERROR_PIPE_CONNECTED || err == ERROR_NO_DATA;
+}
+
+Status open_client(const std::string& call, const std::wstring& full, bool overlapped_end, Handle& out) {
     for (;;) {
         HANDLE h = CreateFileW(full.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING,
-                               SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, nullptr);
+                               (overlapped_end ? FILE_FLAG_OVERLAPPED : 0) | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION,
+                               nullptr);
         if (h != INVALID_HANDLE_VALUE) {
             out = Handle(as_native(h));
             return Status{};
@@ -559,7 +632,7 @@ Status open_client(const std::string& call, const std::wstring& full, Handle& ou
 }  // namespace
 
 // Two instances are kept: the one accept waits on, and a spare, so a client that arrives while accept hands one out
-// finds the other.
+// finds the other. An instance that could not be made is made again by the next accept.
 Status Listener::listen(const std::string& name, Listener& out) {
     const std::string call = "listen " + name;
     std::wstring full;
@@ -582,37 +655,68 @@ Status Listener::listen(const std::string& name, Listener& out) {
 }
 
 Status Listener::accept(Handle& out) {
-    if (!handle_.valid()) return refuse(Code::closed, 0, "accept: not listening");
-    if (!ConnectNamedPipe(as_handle(handle_.get()), nullptr) && GetLastError() != ERROR_PIPE_CONNECTED) {
-        return from_last("accept " + name_);
-    }
-    Handle connected = std::move(handle_);
-    handle_ = std::move(spare_);
+    if (name_.empty()) return refuse(Code::closed, 0, "accept: not listening");
     std::wstring full;
-    pipe_name("accept", name_, full);
-    HANDLE next = make_instance(full, false);
-    if (next == INVALID_HANDLE_VALUE) return from_last("accept " + name_ + ": next instance");
-    spare_ = Handle(as_native(next));
-    out = std::move(connected);
+    Status s = pipe_name("accept", name_, full);
+    if (!s.ok()) return s;
+    if (!handle_.valid()) {
+        handle_ = std::move(spare_);
+        if (!handle_.valid()) {
+            HANDLE h = make_instance(full, false);
+            if (h == INVALID_HANDLE_VALUE) return from_last("accept " + name_ + ": an instance to wait on");
+            handle_ = Handle(as_native(h));
+        }
+    }
+    if (!spare_.valid()) {
+        HANDLE h = make_instance(full, false);
+        if (h != INVALID_HANDLE_VALUE) spare_ = Handle(as_native(h));  // else made again by the next accept
+    }
+    if (!connect_instance(as_handle(handle_.get()))) {
+        // The instance is unusable now; drop it, and the next accept waits on another.
+        Status r = from_last("accept " + name_);
+        handle_.reset();
+        return r;
+    }
+    out = std::move(handle_);
+    handle_ = std::move(spare_);
     return Status{};
 }
 
 void Listener::close() {
     handle_.reset();
     spare_.reset();
+    lock_.release();
     name_.clear();
 }
 
+// The pipe namespace is the machine's: anyone can create a name first. So the server at the other end must run as the
+// same user, or the connection is refused (exists: something not ours is in the way).
 Status connect_local(const std::string& name, Handle& out) {
     const std::string call = "connect " + name;
     std::wstring full;
     Status s = pipe_name(call, name, full);
     if (!s.ok()) return s;
-    return open_client(call, full, out);
+    Handle client;
+    s = open_client(call, full, true, client);
+    if (!s.ok()) return s;
+    ULONG server = 0;
+    if (!GetNamedPipeServerProcessId(as_handle(client.get()), &server)) return from_last(call + ": the server's process");
+    Handle process(as_native(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, server)));
+    std::vector<unsigned char> theirs, ours;
+    if (!process.valid() || !token_user(as_handle(process.get()), theirs)) {
+        DWORD err = GetLastError();
+        if (err == ERROR_ACCESS_DENIED) return refuse(Code::exists, err, call + ": the server runs as another user");
+        return refuse(code_for(err), err, call + ": the server's user");
+    }
+    if (!token_user(GetCurrentProcess(), ours)) return from_last(call + ": our user");
+    if (!EqualSid(user_sid(theirs), user_sid(ours))) return refuse(Code::exists, 0, call + ": the server runs as another user");
+    out = std::move(client);
+    return Status{};
 }
 
 // A pipe of a name no one else has (FILE_FLAG_FIRST_PIPE_INSTANCE refuses a name already taken: then the next one),
-// its one instance connected to a client end at once.
+// its one instance connected to a client end at once. `a`, the server end, is overlapped; `b` is synchronous, the end
+// to give a child.
 Status local_pair(Handle& a, Handle& b) {
     static std::atomic<unsigned> counter{0};
     for (int attempt = 0; attempt < 64; ++attempt) {
@@ -625,9 +729,9 @@ Status local_pair(Handle& a, Handle& b) {
         }
         Handle first(as_native(server));
         Handle second;
-        Status s = open_client("local_pair", full, second);
+        Status s = open_client("local_pair", full, false, second);
         if (!s.ok()) return s;
-        if (!ConnectNamedPipe(server, nullptr) && GetLastError() != ERROR_PIPE_CONNECTED) return from_last("local_pair: connect");
+        if (!connect_instance(server)) return from_last("local_pair: connect");
         a = std::move(first);
         b = std::move(second);
         return Status{};
@@ -637,11 +741,14 @@ Status local_pair(Handle& a, Handle& b) {
 
 Status write_all(const Handle& connection, const void* data, std::size_t size) {
     const char* bytes = static_cast<const char*>(data);
+    HANDLE h = as_handle(connection.get());
     std::size_t done = 0;
     while (done < size) {
         DWORD chunk = static_cast<DWORD>(std::min<std::size_t>(size - done, 1u << 30));
         DWORD wrote = 0;
-        if (!WriteFile(as_handle(connection.get()), bytes + done, chunk, &wrote, nullptr)) return from_last("write");
+        if (!overlapped(h, [&](OVERLAPPED* o) { return WriteFile(h, bytes + done, chunk, nullptr, o) != FALSE; }, wrote)) {
+            return from_last("write");
+        }
         done += wrote;
     }
     return Status{};
@@ -649,11 +756,12 @@ Status write_all(const Handle& connection, const void* data, std::size_t size) {
 
 Status read_some(const Handle& connection, void* data, std::size_t capacity, std::size_t& got) {
     got = 0;
+    HANDLE h = as_handle(connection.get());
     DWORD n = 0;
     DWORD chunk = static_cast<DWORD>(std::min<std::size_t>(capacity, 1u << 30));
-    if (!ReadFile(as_handle(connection.get()), data, chunk, &n, nullptr)) {
+    if (!overlapped(h, [&](OVERLAPPED* o) { return ReadFile(h, data, chunk, nullptr, o) != FALSE; }, n)) {
         DWORD err = GetLastError();
-        if (err == ERROR_BROKEN_PIPE || err == ERROR_PIPE_NOT_CONNECTED) return Status{};  // the other end closed
+        if (err == ERROR_BROKEN_PIPE || err == ERROR_PIPE_NOT_CONNECTED || err == ERROR_NO_DATA) return Status{};  // closed
         return refuse(code_for(err), err, "read");
     }
     got = n;
@@ -661,7 +769,9 @@ Status read_some(const Handle& connection, void* data, std::size_t capacity, std
 }
 
 // The handle is duplicated into the process at the other end of the pipe, and its value there sent as 'H' and eight
-// bytes. If the value cannot be sent, the copy in the other process is closed again.
+// bytes. The other end is checked still connected once its process is open: a peer still alive keeps its id, so the
+// process opened is the peer and not a stranger given a reused id. If the value cannot be sent, the copy in the other
+// process is closed again.
 Status send_handle(const Handle& connection, native_handle handle) {
     DWORD info = 0;
     if (handle == invalid_handle || handle == 0 || !GetHandleInformation(as_handle(handle), &info)) {
@@ -675,6 +785,7 @@ Status send_handle(const Handle& connection, native_handle handle) {
     }
     Handle target(as_native(OpenProcess(PROCESS_DUP_HANDLE, FALSE, peer)));
     if (!target.valid()) return from_last("send_handle: open process " + std::to_string(peer));
+    if (!PeekNamedPipe(pipe, nullptr, 0, nullptr, nullptr, nullptr)) return from_last("send_handle: the other end");
     HANDLE copy = nullptr;
     if (!DuplicateHandle(GetCurrentProcess(), as_handle(handle), as_handle(target.get()), &copy, 0, FALSE,
                          DUPLICATE_SAME_ACCESS)) {

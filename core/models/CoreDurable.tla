@@ -118,7 +118,7 @@ Rename ==
     /\ pc' = "syncdir"
     /\ UNCHANGED <<dirDisk, dataMem, dataDisk, made, fd, want, durable, crashes, returned>>
 
-\* fsync of the directory (on Windows the rename is written through): the directory is on disk, and durable_replace
+\* fsync of the directory (FlushFileBuffers on it on Windows): the directory is on disk, and durable_replace
 \* returns. Mode "nodirsync" returns without it.
 SyncDir ==
     /\ pc = "syncdir"

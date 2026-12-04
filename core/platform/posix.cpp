@@ -22,6 +22,7 @@
 #if defined(__APPLE__)
 #include <Availability.h>
 #include <TargetConditionals.h>
+#include <crt_externs.h>
 #include <mach-o/dyld.h>
 #include <spawn.h>
 // posix_spawn_file_actions_addchdir from macOS 26, the _np name before it (deprecated from 26); neither on iOS.
@@ -38,10 +39,21 @@
 #include <sys/sysctl.h>
 #endif
 
+#if !defined(__APPLE__)
 extern char** environ;
+#endif
 
 namespace nexus::core::platform {
 namespace {
+
+// The process's environment. On Apple through _NSGetEnviron: a dylib or framework cannot link the `environ` symbol.
+char** process_environment() {
+#if defined(__APPLE__)
+    return *_NSGetEnviron();
+#else
+    return environ;
+#endif
+}
 
 Code code_for(int err) {
     if (err == EAGAIN || err == EWOULDBLOCK) return Code::busy;
@@ -100,18 +112,24 @@ void Handle::reset(native_handle h) {
 
 namespace internal {
 
-Status durable_replace_until(const std::string& path, const void* data, std::size_t size, int stop_after) {
+Status durable_replace_until(const std::string& path, const void* data, std::size_t size, int stop_after,
+                             StepSeen seen, void* context) {
     const std::string call = "durable_replace " + path;
     if (path.empty() || has_nul(path) || path.back() == '/') return refuse(Code::invalid, 0, call + ": not a file path");
     struct stat st;
     if (::stat(path.c_str(), &st) == 0 && S_ISDIR(st.st_mode)) return refuse(Code::invalid, 0, call + ": a directory");
+    // Each step, once done, is told to `seen` (the model walk's record of what the code did), then stopped after if asked.
+    auto reached = [&](int step) {
+        if (seen != nullptr) seen(step, context);
+        return stop_after == step;
+    };
     auto stopped = [&](int step) { return refuse(Code::os, 0, call + ": stopped after step " + std::to_string(step)); };
     const std::string temp = temp_path(path);
 
     int fd = ::open(temp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
     if (fd < 0) return from_errno(call + ": open " + temp);
     Handle file(fd);
-    if (stop_after == open_temp) return stopped(open_temp);
+    if (reached(open_temp)) return stopped(open_temp);
     auto give_up = [&](const std::string& step) {
         Status s = from_errno(call + ": " + step);
         file.reset();
@@ -129,28 +147,28 @@ Status durable_replace_until(const std::string& path, const void* data, std::siz
         }
         done += static_cast<std::size_t>(n);
     }
-    if (stop_after == write_temp) return stopped(write_temp);
+    if (reached(write_temp)) return stopped(write_temp);
     if (sync_fd(fd) != 0) return give_up("fsync " + temp);
-    if (stop_after == sync_temp) return stopped(sync_temp);
+    if (reached(sync_temp)) return stopped(sync_temp);
     if (::close(static_cast<int>(file.release())) != 0 && errno != EINTR) {
         Status s = from_errno(call + ": close " + temp);
         ::unlink(temp.c_str());
         return s;
     }
-    if (stop_after == close_temp) return stopped(close_temp);
+    if (reached(close_temp)) return stopped(close_temp);
     if (::rename(temp.c_str(), path.c_str()) != 0) {
         Status s = from_errno(call + ": rename " + temp);
         ::unlink(temp.c_str());
         return s;
     }
-    if (stop_after == rename_temp) return stopped(rename_temp);
+    if (reached(rename_temp)) return stopped(rename_temp);
     // The rename is in the directory; until the directory is flushed a power loss can undo it.
     const std::string dir = directory_of(path);
     int dfd = ::open(dir.c_str(), O_RDONLY | O_CLOEXEC);
     if (dfd < 0) return from_errno(call + ": open directory " + dir);
     Handle directory(dfd);
     if (sync_fd(dfd) != 0) return from_errno(call + ": fsync directory " + dir);
-    if (stop_after == sync_dir) return stopped(sync_dir);
+    if (reached(sync_dir)) return stopped(sync_dir);
     return Status{};
 }
 
@@ -272,6 +290,13 @@ Status Process::spawn(const SpawnOptions& options, Process& out) {
     for (const auto& e : options.environment)
         if (has_nul(e) || e.find('=') == std::string::npos) return refuse(Code::invalid, 0, call + ": an environment entry is not NAME=value");
     if (has_nul(options.directory)) return refuse(Code::invalid, 0, call + ": a NUL in the directory");
+    // With SIGCHLD ignored or SA_NOCLDWAIT the OS reaps the child behind our back, and its id could name a stranger
+    // while this Process still thinks it ours (CoreReap's precondition): refused.
+    struct sigaction chld;
+    if (::sigaction(SIGCHLD, nullptr, &chld) != 0) return from_errno(call + ": read SIGCHLD's disposition");
+    if (chld.sa_handler == SIG_IGN || (chld.sa_flags & SA_NOCLDWAIT) != 0) {
+        return refuse(Code::invalid, 0, call + ": SIGCHLD is ignored or SA_NOCLDWAIT is set, so the OS would reap the child for us");
+    }
     int max_target = 2;
     for (std::size_t i = 0; i < options.handles.size(); ++i) {
         int target = options.handles[i].first;
@@ -294,7 +319,7 @@ Status Process::spawn(const SpawnOptions& options, Process& out) {
         for (const auto& e : options.environment) envp.push_back(const_cast<char*>(e.c_str()));
         envp.push_back(nullptr);
     }
-    char** env = options.inherit_environment ? environ : envp.data();
+    char** env = options.inherit_environment ? process_environment() : envp.data();
     std::vector<Handle> sources;
     for (const auto& h : options.handles) {
         int copy = ::fcntl(static_cast<int>(h.second), F_DUPFD_CLOEXEC, max_target + 1);
@@ -356,8 +381,18 @@ Status Process::spawn(const SpawnOptions& options, Process& out) {
     }
     const char* directory = options.directory.empty() ? nullptr : options.directory.c_str();
 
+    // Every signal is blocked across fork, so none runs the parent's handler in the child before exec; the child sets
+    // every disposition to its default (as the Apple path's POSIX_SPAWN_SETSIGDEF does) and only then unblocks.
+    sigset_t all, before;
+    sigfillset(&all);
+    int mask_err = ::pthread_sigmask(SIG_SETMASK, &all, &before);
+    if (mask_err != 0) return refuse(Code::os, mask_err, call + ": block signals");
     pid_t pid = ::fork();
-    if (pid < 0) return from_errno(call + ": fork");
+    if (pid < 0) {
+        int fork_err = errno;
+        ::pthread_sigmask(SIG_SETMASK, &before, nullptr);
+        return refuse(code_for(fork_err), fork_err, call + ": fork");
+    }
     if (pid == 0) {
         ::setpgid(0, 0);
         for (std::size_t i = 0; i < targets.size(); ++i) {
@@ -371,13 +406,18 @@ Status Process::spawn(const SpawnOptions& options, Process& out) {
         close_span(max_target + 1, report_fd - 1, open_max);
         close_span(report_fd + 1, INT_MAX, open_max);
         if (directory != nullptr && ::chdir(directory) != 0) child_fail(report_fd, errno);
+        struct sigaction defaults;
+        std::memset(&defaults, 0, sizeof defaults);
+        defaults.sa_handler = SIG_DFL;
+        sigemptyset(&defaults.sa_mask);
+        for (int sig = 1; sig < NSIG; ++sig) ::sigaction(sig, &defaults, nullptr);  // SIGKILL and SIGSTOP refuse: theirs
         sigset_t none;
         sigemptyset(&none);
         ::sigprocmask(SIG_SETMASK, &none, nullptr);
-        ::signal(SIGPIPE, SIG_DFL);
         ::execve(argv[0], argv.data(), env);
         child_fail(report_fd, errno);
     }
+    ::pthread_sigmask(SIG_SETMASK, &before, nullptr);
     ::setpgid(pid, pid);  // also from the parent, so the group exists before spawn returns
     report_write.reset();
     int child_err = 0;
@@ -449,9 +489,14 @@ Status Process::wait(ExitStatus& status) {
 
 Status Process::kill_group() {
     if (!running()) return refuse(Code::closed, 0, "kill group " + std::to_string(pid_) + ": not ours (reaped or never spawned)");
-    // Unreaped, the child's id is still its own (a zombie keeps it), so the group it leads is still ours.
+    // Unreaped, the child's id is still its own (a zombie keeps it), so the group it leads is still ours. The child
+    // itself is killed by its id too: one that left the group (setsid, setpgid) is not in it, and a wait for it would
+    // never end.
     if (::kill(-static_cast<pid_t>(pid_), SIGKILL) != 0 && errno != ESRCH) {
         return from_errno("kill group " + std::to_string(pid_));
+    }
+    if (::kill(static_cast<pid_t>(pid_), SIGKILL) != 0 && errno != ESRCH) {
+        return from_errno("kill process " + std::to_string(pid_));
     }
     return Status{};
 }
@@ -523,27 +568,31 @@ Status address(const std::string& call, const std::string& name, sockaddr_un& ou
 
 }  // namespace
 
+// The listener holds a Lock on `<name>.lock` for as long as it listens (the file stays, as every Lock's does). Holding
+// it, any socket at the path was left by a listener that died, and is replaced; without it, two listeners deciding at
+// once whether a socket is dead could each unlink the other's.
 Status Listener::listen(const std::string& name, Listener& out) {
     const std::string call = "listen " + name;
     sockaddr_un addr;
     Status s = address(call, name, addr);
     if (!s.ok()) return s;
+    Lock lock;
+    s = Lock::try_acquire(name + ".lock", lock);
+    if (s.code == Code::busy) return refuse(Code::busy, 0, call + ": a live listener has it (" + s.what + ")");
+    if (!s.ok()) {
+        s.what = call + ": " + s.what;
+        return s;
+    }
     Handle socket(make_socket(SOCK_STREAM));
     if (!socket.valid()) return from_errno(call + ": socket");
     int fd = static_cast<int>(socket.get());
     if (::bind(fd, reinterpret_cast<const sockaddr*>(&addr), sizeof addr) != 0) {
         if (errno != EADDRINUSE) return from_errno(call + ": bind");
-        // Something is at the path: a live listener (busy), a socket whose listener died (replaced), or a file that is
-        // not a socket (refused: not ours to remove).
+        // Something is at the path: with the lock ours, a socket there is a dead listener's (replaced); a file that is
+        // not a socket is refused (not ours to remove).
         struct stat st;
         if (::lstat(name.c_str(), &st) != 0) return from_errno(call + ": lstat");
         if (!S_ISSOCK(st.st_mode)) return refuse(Code::exists, 0, call + ": a file that is not a socket is there");
-        Handle probe(make_socket(SOCK_STREAM));
-        if (!probe.valid()) return from_errno(call + ": socket");
-        if (::connect(static_cast<int>(probe.get()), reinterpret_cast<const sockaddr*>(&addr), sizeof addr) == 0) {
-            return refuse(Code::busy, 0, call + ": a live listener has it");
-        }
-        if (errno != ECONNREFUSED) return from_errno(call + ": connect to the socket there");
         if (::unlink(name.c_str()) != 0) return from_errno(call + ": unlink the dead listener's socket");
         if (::bind(fd, reinterpret_cast<const sockaddr*>(&addr), sizeof addr) != 0) return from_errno(call + ": bind");
     }
@@ -555,6 +604,7 @@ Status Listener::listen(const std::string& name, Listener& out) {
     out.close();
     out.handle_ = std::move(socket);
     out.name_ = name;
+    out.lock_ = std::move(lock);
     return Status{};
 }
 
@@ -582,8 +632,9 @@ Status Listener::accept(Handle& out) {
 void Listener::close() {
     if (handle_.valid()) {
         handle_.reset();
-        ::unlink(name_.c_str());
+        ::unlink(name_.c_str());  // under the lock still: released after
     }
+    lock_.release();
     name_.clear();
 }
 

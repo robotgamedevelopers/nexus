@@ -62,6 +62,15 @@ inline int run(int argc, char** argv) {
         return std::atoi(arg.c_str());
     }
     if (mode == "sleep") sleep_forever();
+    if (mode == "leave") {
+        // Leaves the group it was spawned to lead (POSIX: a session of its own, as a daemon does), then never ends.
+        // Windows: a job cannot be left (core's job gives no breakaway right), so it only says so and sleeps.
+#if !defined(_WIN32)
+        if (::setsid() < 0) return 11;
+#endif
+        say("left");
+        sleep_forever();
+    }
     if (mode == "env") {
         const char* value = std::getenv(arg.c_str());
         say(value != nullptr ? value : "<unset>");

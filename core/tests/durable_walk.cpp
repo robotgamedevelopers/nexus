@@ -1,8 +1,8 @@
 // durable_replace's walk for CoreDurableTrace.tla: version after version of one file, each written through
 // internal::durable_replace_until and stopped at a random step (as a process that died there; then the same version
-// is written again) or run whole. A record per step the code took; after each call, what a reader finds (the
-// target's version, -1 for not whole; whether the temporary is there), which Matches checks on the call's last
-// record. --faulty-inplace walks a writer that truncates the target where it is and dies, which the check must reject.
+// is written again) or run whole. A record per step the code reports it completed (durable_replace_until's `seen`,
+// so a step the code skips is missing from the trace); after each call, what a reader finds (the target's version, -1
+// for not whole; whether the temporary is there), which Matches checks on the call's last record. --faulty-inplace walks a writer that truncates the target where it is and dies, which the check must reject.
 #include <filesystem>
 #include <fstream>
 
@@ -51,14 +51,23 @@ int main(int argc, char** argv) {
         int stop = static_cast<int>(random.below(9));  // 1..5: die after that step; else run whole
         if (stop > internal::rename_temp) stop = 0;
         const std::string bytes = content(version);
-        Status s = internal::durable_replace_until("target", bytes.data(), bytes.size(), stop);
+        std::vector<int> taken;  // the steps the code itself reports, as it completes each
+        Status s = internal::durable_replace_until("target", bytes.data(), bytes.size(), stop,
+                                                   [](int step, void* into) { static_cast<std::vector<int>*>(into)->push_back(step); },
+                                                   &taken);
         if (stop == 0 && !s.ok()) {
             std::fprintf(stderr, "durable_replace: %s\n", s.what.c_str());
             return 1;
         }
         ++opens;
-        int last = stop == 0 ? internal::sync_dir : stop;
-        for (int step = internal::open_temp; step <= last; ++step) emit(steps[step], stop == 0 && step == last);
+        for (std::size_t i = 0; i < taken.size(); ++i) {
+            int step = taken[i];
+            if (step < internal::open_temp || step > internal::sync_dir) {
+                std::fprintf(stderr, "durable_replace reported step %d\n", step);
+                return 1;
+            }
+            emit(steps[step], stop == 0 && i + 1 == taken.size());
+        }
         if (stop != 0) {
             emit("die", true);
             ++deaths;

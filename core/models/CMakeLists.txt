@@ -58,6 +58,7 @@ core_tlc(core_tlc_durable_trace_faulty CoreDurableTrace CoreDurableTrace.cfg inv
 core_tlc(core_tlc_reap CoreReap CoreReap.cfg pass NODEADLOCK)
 core_tlc(core_tlc_reap_killreaped CoreReap witnesses/WReapKillreaped.cfg invariant PROPERTY NoStrangerKilled NODEADLOCK)
 core_tlc(core_tlc_reap_nowait CoreReap witnesses/WReapNowait.cfg invariant PROPERTY NoZombie NODEADLOCK)
+core_tlc(core_tlc_reap_grouponly CoreReap witnesses/WReapGrouponly.cfg invariant PROPERTY NoHang NODEADLOCK)
 foreach(seed 1 2 3)
     core_tlc(core_tlc_reap_trace_${seed} CoreReapTrace CoreReapTrace.cfg pass
              WALK core_reap_walk DATA CoreReapTraceData SEED ${seed} STEPS 300)

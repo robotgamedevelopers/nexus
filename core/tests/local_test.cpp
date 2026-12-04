@@ -3,6 +3,7 @@
 // descriptor. Real sockets (Unix domain) and named pipes, so not a unit test; nothing touches the network.
 #include <filesystem>
 #include <fstream>
+#include <thread>
 
 #include "check.h"
 #include "children.h"
@@ -90,6 +91,52 @@ void listen_accept_connect() {
     CHECK_REFUSED(connect_local(name, h), Code::not_found);
     // The name is free again once closed.
     CHECK_OK(Listener::listen(name, second));
+
+    // A client that connects and closes before the accept: still a connection, its first read the end, and the
+    // listener goes on accepting (a Windows pipe instance once refused every accept after it).
+    for (int i = 0; i < 3; ++i) {
+        Handle gone_client;
+        CHECK_OK(connect_local(name, gone_client));
+        gone_client.reset();
+    }
+    for (int i = 0; i < 3; ++i) {
+        Handle server;
+        CHECK_OK(second.accept(server));
+        char c;
+        std::size_t got = 99;
+        CHECK_OK(read_some(server, &c, 1, got));
+        CHECK(got == 0);
+    }
+    Handle client, server;
+    CHECK_OK(connect_local(name, client));
+    CHECK_OK(second.accept(server));
+    CHECK_OK(write_all(client, "ok", 2));
+    CHECK(receive(server, 2) == "ok");
+}
+
+// Full duplex on one handle: a thread blocked reading it does not hold up a write on it from another thread.
+void duplex(const Handle& near, const Handle& far) {
+    std::string got;
+    std::thread reader([&] { got = receive(near, 5); });
+    CHECK_OK(write_all(near, "out", 3));   // while the reader is (very likely) blocked on `near`
+    CHECK(receive(far, 3) == "out");
+    CHECK_OK(write_all(far, "back!", 5));  // unblocks the reader
+    reader.join();
+    CHECK(got == "back!");
+}
+
+void full_duplex() {
+    Handle a, b;
+    CHECK_OK(local_pair(a, b));
+    duplex(a, b);
+    const std::string name = endpoint("duplex");
+    Listener listener;
+    CHECK_OK(Listener::listen(name, listener));
+    Handle client, server;
+    CHECK_OK(connect_local(name, client));
+    CHECK_OK(listener.accept(server));
+    duplex(server, client);
+    duplex(client, server);
 }
 
 void refusals() {
@@ -124,6 +171,13 @@ void refusals() {
     Handle client, server;
     CHECK_OK(connect_local("work/dead.socket", client));
     CHECK_OK(l.accept(server));
+    // The live listener holds `<name>.lock`: a second listen is busy, and never replaces the live one's socket.
+    CHECK(fs::exists("work/dead.socket.lock"));
+    Listener rival;
+    CHECK_REFUSED(Listener::listen("work/dead.socket", rival), Code::busy);
+    Handle client2, server2;
+    CHECK_OK(connect_local("work/dead.socket", client2));
+    CHECK_OK(l.accept(server2));
     // The OS's own refusal: a directory the process may not write in (not as root).
     CHECK(::geteuid() != 0);
     fs::create_directories("work/read-only");
@@ -233,6 +287,8 @@ int main(int argc, char** argv) {
     pair();
     phase("listen_accept_connect");
     listen_accept_connect();
+    phase("full_duplex");
+    full_duplex();
     phase("refusals");
     refusals();
     phase("pass_within");

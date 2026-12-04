@@ -4,6 +4,8 @@
 // grandchild to be gone), so not a unit test.
 #include <cerrno>
 #include <chrono>
+#include <csignal>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <thread>
@@ -12,6 +14,7 @@
 #include "children.h"
 
 #if !defined(_WIN32)
+#include <signal.h>
 #include <sys/wait.h>
 #endif
 
@@ -135,6 +138,26 @@ void kill_group() {
     CHECK_OK(g.process.wait(status));
     CHECK(status.signaled);
     CHECK(gone(grandchild));
+}
+
+// A child that left its group (setsid) is still killed by kill_group, and a drop of it ends (it once waited forever:
+// the group's kill missed the child, CoreReap's "grouponly" witness).
+void left_group() {
+    ExitStatus status;
+    Child c;
+    CHECK_OK(start({"leave"}, c));
+    CHECK(read_line(c.output) == "left");
+    CHECK_OK(c.process.kill_group());
+    CHECK_OK(c.process.wait(status));
+    CHECK(status.signaled);
+
+    Child d;
+    CHECK_OK(start({"leave"}, d));
+    CHECK(read_line(d.output) == "left");
+    std::int64_t pid = d.process.pid();
+    d.process = Process();  // kill and reap: returns
+    CHECK(!d.process.running());
+    CHECK(gone(pid));
 }
 
 // Dropped unreaped: killed and reaped, no zombie left.
@@ -303,6 +326,24 @@ void refusals() {
     o.argv = {fs::absolute("work/a-directory").string()};
     CHECK_REFUSED(Process::spawn(o, p), Code::os);
     CHECK(!p.running());
+#if !defined(_WIN32)
+    // SIGCHLD ignored, or SA_NOCLDWAIT: the OS would reap the child behind the Process's back.
+    o.argv = {self, "child", "exit", "0"};
+    struct sigaction before, ignore;
+    std::memset(&ignore, 0, sizeof ignore);
+    ignore.sa_handler = SIG_IGN;
+    sigemptyset(&ignore.sa_mask);
+    CHECK(::sigaction(SIGCHLD, &ignore, &before) == 0);
+    CHECK_REFUSED(Process::spawn(o, p), Code::invalid);
+    struct sigaction nowait = before;
+    nowait.sa_flags |= SA_NOCLDWAIT;
+    CHECK(::sigaction(SIGCHLD, &nowait, nullptr) == 0);
+    CHECK_REFUSED(Process::spawn(o, p), Code::invalid);
+    CHECK(::sigaction(SIGCHLD, &before, nullptr) == 0);
+    CHECK_OK(Process::spawn(o, p));
+    ExitStatus status_after_restore;
+    CHECK_OK(p.wait(status_after_restore));
+#endif
     // Never spawned: nothing to poll, wait on or kill.
     ExitStatus status;
     bool ended = false;
@@ -326,6 +367,8 @@ int main(int argc, char** argv) {
     poll_and_end();
     phase("kill_group");
     kill_group();
+    phase("left_group");
+    left_group();
     phase("drop_reaps");
     drop_reaps();
     phase("environment_and_directory");

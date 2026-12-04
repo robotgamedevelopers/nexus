@@ -34,6 +34,7 @@ Listener& Listener::operator=(Listener&& other) noexcept {
         close();
         handle_ = std::move(other.handle_);
         spare_ = std::move(other.spare_);
+        lock_ = std::move(other.lock_);
         name_ = std::move(other.name_);
     }
     return *this;

@@ -24,6 +24,10 @@ core_test(core_durable_test durable_test.cpp unit)
 core_test(core_lock_test lock_test.cpp unit)
 core_test(core_process_test process_test.cpp functional)
 core_test(core_local_test local_test.cpp functional)
+# The full-duplex test reads on one thread and writes on another.
+set(THREADS_PREFER_PTHREAD_FLAG ON)
+find_package(Threads REQUIRED)
+target_link_libraries(core_local_test PRIVATE Threads::Threads)
 
 # The model walks (core/models runs them).
 foreach(walk lock_walk durable_walk reap_walk)
