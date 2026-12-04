@@ -329,7 +329,8 @@ _HELP_GROUPS = [
                "word_delete", "line_move", "clipboard", "remove_attachment", "select_message", "quote_selected",
                "copy_message"]},
     {"title": "Tabs",
-     "items": ["tab_select", "tab_step", "session_new", "session_step", "terminal_open", "tab_close", "tab_move", "dashboard_reload", "tab_type"]},
+     "items": ["tab_select", "tab_step", "session_new", "session_archive", "session_step", "terminal_open", "tab_close",
+               "tab_move", "dashboard_reload", "tab_type"]},
     {"title": "Conversation", "items": ["/clear", "/compact", "/goal", "/name", "/stop"]},
     # The account command first: "It's the first thing you should know about." (Glenn, 2026-12-02, of it as /select)
     {"title": "Model and account", "items": ["/account", "/model", "/effort", "/logout", "/usage", "/info"]},
@@ -509,6 +510,7 @@ def _help_key_rows(config, names, pc = False, platform = "macos"):
     # the sprint's (their groups are not closable, _BUILTINS). Glenn, 2026-12-02: "there is no close tab!", "only the
     # fucking terminal", "cmd-w".
     row("tab_close", window_keys.get("close_tab", []), "Close terminal")
+    row("session_archive", window_keys.get("close_tab", []), "Archive session")
     move = _by_value(config.get("tab_reorder", {"Command+Shift+PageUp": -1, "Command+Shift+PageDown": 1}))
     row("tab_move", move.get("-1", []) + move.get("1", []), "Move tab left or right")
     row("dashboard_reload", config.get("reload_dashboard_keys", _RELOAD_DASHBOARD_KEYS), "Reload dashboard")
@@ -1029,6 +1031,13 @@ def handle(event, state, config):
                     else:
                         continue
                     window["shortcuts"] = _bind(window["shortcuts"], "Tab", ["replace_draft", command + next_value])
+        # On an AI's tab the close key (Command-W) archives the session it shows, after the window asks "Do you really
+        # want to archive this session?" (src/view.cpp archiveDialog; AGENTS.md "Sessions"). With the AI's last live
+        # session the window does what close_tab did there before, unchanged (view.cpp ArchiveSession).
+        if state["tab"] == "ai":
+            for chord, action in config.get("window_keys", _WINDOW_KEYS).items():
+                if action == "close_tab":
+                    window["shortcuts"] = _bind(window["shortcuts"], chord, ["archive_session"])
         if state["tab"] == "ai" and state["prompt_open"]:
             for chord, direction in config.get("transcript_scroll_keys", {
                     "Command+Option+ArrowUp": "top", "Command+Option+ArrowDown": "bottom",

@@ -1058,8 +1058,9 @@ void everyBindingRunsOncePerPress() {
         Harness h;
         table = h.view.windowApp.shortcuts;
         // The keys Glenn named are press-only: Command-W, Command-T, Command-Escape, Command-H, and stepping through an
-        // AI's sessions (Command-Up/Down); tab switching alone repeats.
-        for (const auto command : {WindowCommand::CloseTab, WindowCommand::OpenTerminal, WindowCommand::Stop,
+        // AI's sessions (Command-Up/Down); tab switching alone repeats. On an AI's tab, as here, Command-W asks to archive
+        // the session (ArchiveSession) rather than closing a tab.
+        for (const auto command : {WindowCommand::ArchiveSession, WindowCommand::OpenTerminal, WindowCommand::Stop,
                  WindowCommand::HideMode, WindowCommand::Help, WindowCommand::Zoom, WindowCommand::StepSession}) {
             const Shortcut* s = bindingOf(h, command);
             CHECK(s != nullptr && !s->repeats);

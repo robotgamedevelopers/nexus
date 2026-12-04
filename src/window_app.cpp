@@ -80,6 +80,7 @@ bool plainCommand(std::string_view op, WindowCommand& out) {
     else if (op == "reload_dashboard") out = WindowCommand::ReloadDashboard;
     else if (op == "help") out = WindowCommand::Help;
     else if (op == "new_session") out = WindowCommand::NewSession;
+    else if (op == "archive_session") out = WindowCommand::ArchiveSession;
     else return false;
     return true;
 }

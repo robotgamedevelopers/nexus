@@ -1514,6 +1514,25 @@ void FrameHost::wire() {
         const auto to = sync::stepSession(sync::sessionRows(accountState_, tab.name, mirror.session(tab.id)), step);
         if (to && view->showSession) view->showSession(to);
     };
+    // The session the tab in front shows, for Command-W's question; 0 for none or the primary conversation's.
+    view->shownSession = [this]() -> std::uint64_t {
+        if (!model->tab_count()) return 0;
+        const Tab& tab = model->tab(model->active());
+        if (tab.kind != TabKind::AI || tab.primaryChat()) return 0;
+        return mirror.session(tab.id);
+    };
+    // Command-W, answered yes: a stop of the session's turn, then the session archived (a close that says so, carried
+    // out while its AI works too) and an ensure of its AI (sync::closeActions). The tab shows the neighbour.
+    view->archiveSession = [this](std::uint64_t id) {
+        if (!model->tab_count() || !link) return;
+        if (mirror.session(model->tab(model->active()).id) != id) return;   // the tab moved on while it asked
+        const auto actions = sync::closeActions(*model, model->active(), mirror, true);
+        if (actions.empty()) {
+            view->problem = "This tab shows no session that can be archived.";
+            return;
+        }
+        for (auto action : actions) link->send(std::move(action));
+    };
     view->limitOffer = [this] { return currentLimit(); };
     view->resolveLimit = [this](const LimitOffer& shown, const std::string& choice) {
         if (!link || !shown.connected || !shown.request || shown.waiting || shown != currentLimit()) return;
@@ -2389,6 +2408,7 @@ bool FrameHost::disconnectedPasses(const PrAppEvent& e) {
             case WindowCommand::OpenTerminal:       // Command-T
             case WindowCommand::CloseTerminal:      // Command-W
             case WindowCommand::CloseTab:
+            case WindowCommand::ArchiveSession:     // Command-W on an AI's tab (it asks first)
             case WindowCommand::Stop:               // Command-Escape: a stop always goes (AGENTS.md, locked)
                 return true;
             default:
@@ -2553,6 +2573,28 @@ bool FrameHost::route(const PrAppEvent& e) {
     // close it, the scrolling keys and the wheel scroll it, and nothing reaches the prompt, the transcript, the
     // dashboard, a terminal or the strip.
     if (view->help.open && isInputEvent(e)) return helpInput(*view, ui, e);
+    // While Command-W asks "Do you really want to archive this session?" (view.cpp archiveDialog): Enter or Y is yes,
+    // N (and Escape, above, dismissModal) is no, each on its press and gone in the frame it is pressed in; a press reaches
+    // its buttons through Prax, and no other key reaches anything.
+    if (view->archiveAsk != 0 && isInputEvent(e)) {
+        if (e.kind == PrAppEventKind_PointerDown || e.kind == PrAppEventKind_PointerUp ||
+                e.kind == PrAppEventKind_PointerMove)
+            return false;
+        if (e.kind == PrAppEventKind_KeyDown && !e.keyboard.repeat &&
+                (e.modifiers & ~(PrAppModifierFlag_CapsLock | PrAppModifierFlag_Shift)) == 0) {
+            const PrAppKey k = e.keyboard.key;
+            const bool shifted = (e.modifiers & PrAppModifierFlag_Shift) != 0;
+            const bool yes = (k == PrAppKey_Enter && !shifted) || k == PrAppKey('Y') || k == PrAppKey('y');
+            const bool no = k == PrAppKey('N') || k == PrAppKey('n');
+            if (yes) {
+                const std::uint64_t id = std::exchange(view->archiveAsk, 0);
+                if (view->archiveSession) view->archiveSession(id);
+            } else if (no) {
+                view->archiveAsk = 0;   // no: the session stays as it was
+            }
+        }
+        return true;
+    }
     // While the "Disconnected" card holds the tab that shows (view.h disconnectedHolds), only the strip and the keys
     // that leave the tab or hide the overlay pass; the rest is taken here and goes nowhere: no key, text or paste
     // reaches the prompt, and no press, double-click or scroll the transcript or the dashboard.

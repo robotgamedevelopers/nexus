@@ -157,6 +157,17 @@ bool Mirror::reconcileBus(Model& model, std::size_t tab, Shown& seen, const Sess
     return true;
 }
 
+namespace {
+// The AI's session that takes the place of `gone`, which `state` no longer holds: the next older (the row below it in
+// the list), else the AI's first (models/TabSessions.tla Neighbour).
+const SessionView* neighbour(const Sessions& state, const std::string& ai, SessionId gone) {
+    const SessionView* older = nullptr;
+    for (const auto& s : state.sessions())
+        if (s->info.aiName == ai && s->id < gone && (!older || s->id > older->id)) older = s.get();
+    return older ? older : state.first(ai);
+}
+} // namespace
+
 bool Mirror::apply(Model& model, const Sessions& state) {
     bool changed = false;
     for (std::size_t i = 0; i < model.tab_count(); ++i) {
@@ -188,9 +199,10 @@ bool Mirror::apply(Model& model, const Sessions& state) {
         auto shows = session_.find(tab.id);
         if (shows != session_.end()) {
             view = state.find(shows->second);
-            if (view == nullptr && !tab.primaryChat() && (view = state.first(tab.name)) != nullptr) {
-                // The session it showed was closed (the server holds it no more): the tab shows the AI's first
-                // session now, from its start, as a new tab does. The draft and held messages stay.
+            if (view == nullptr && !tab.primaryChat() && (view = neighbour(state, tab.name, shows->second)) != nullptr) {
+                // The session it showed was closed (archived, Command-W; the server holds it no more): the tab shows
+                // its neighbour in the list now (models/TabSessions.tla Neighbour: the next older, else the AI's
+                // first), from its start, as a new tab does. The draft and held messages stay.
                 restart(model, i, *view);
                 changed = true;
             }
