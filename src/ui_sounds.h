@@ -1,5 +1,5 @@
-// The window's sounds, one path for every client: the desktop window (main.cpp: macOS, Windows, Linux) and the iOS and
-// iPadOS app (main_ios.cpp), and any client after them. It owns the UI voice (src/ui_audio.h, over the platform's output,
+// The window's sounds, one path for every client: the desktop window (main.cpp: macOS, Windows, Linux), the iOS and
+// iPadOS app (main_ios.cpp) and the Android app (main_android.cpp), and any client after them. It owns the UI voice (src/ui_audio.h, over the platform's output,
 // src/ui_audio_output.h) and the person's quiet choices (src/sound_choices.h), and wires a View to them: View::playChirp,
 // which every `sounds` cue goes through (View::chirp mutes it while locked), and View::setQuiet, the /quiet and /loud
 // of the selected conversation.
