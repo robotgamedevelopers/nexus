@@ -84,6 +84,19 @@ void test('nexus_fleet tells the helper the admin mark and the AI\'s grants from
     assert.deepEqual(novaArgv({helper: kHelper}, 'nexus_fleet'), [kHelper, 'mcp-call', 'fleet']);
 });
 
+// t-fa-sandbox-probe (Aurora): nexus_sandbox's helper is given the AI's work directory after the sandbox, so a run that
+// names no directory runs there, read only (tools/nova main.go), never in the server's directory, which it refused.
+void test('nexus_sandbox tells the helper the AI\'s work directory from the driver\'s --cwd', async () => {
+    const {host, driver} = await started();
+    driver.feed(line({kind: 'server', features: [], nova: kHelper, sandbox: kWall}));
+    const context = host.harness.start.nova?.() ?? {helper: ''};
+    assert.deepEqual(context, {helper: kHelper, sandbox: kWall, workDir: '/work'});
+    assert.deepEqual(novaArgv(context, 'nexus_sandbox'), [kHelper, 'mcp-call', 'sandbox', kWall, '/work']);
+    assert.deepEqual(novaArgv(context, 'nexus_fleet'), [kHelper, 'mcp-call', 'fleet']);
+    // With no packaged sandbox there is no sandbox context at all, the work directory included.
+    assert.deepEqual(novaArgv({helper: kHelper, workDir: '/work'}, 'nexus_sandbox'), [kHelper, 'mcp-call', 'sandbox']);
+});
+
 /** A child process in memory: what runNovaOn reads from it is what the test emits on its streams. */
 function fakeChild() {
     const child = Object.assign(new EventEmitter(), {

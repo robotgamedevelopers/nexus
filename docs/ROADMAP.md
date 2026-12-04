@@ -480,7 +480,7 @@ On 2026-12-01 Glenn had the AIs who live and work inside nexus asked three quest
 | One home: the nexus workspace is the AI's canonical checkout, and session cairns land in the AI's own repository (Emma, Rowan) | ❌ |
 | A sub-agent can start in the work dir on an external volume without a macOS privacy prompt (Johnny) | ✅ |
 | nexus_registry inventory answers a summary, and one host or group when asked; no tool answers large by default (Rowan) | ✅ |
-| nexus_sandbox run can run a simple probe cold, and nexus_reserve status shows free slots (Aurora) | ❌ |
+| nexus_sandbox run can run a simple probe cold, and nexus_reserve status shows free slots (Aurora) | ✅ |
 | One bus name for Rowan: rowan-code is the Claude Code session outside nexus (Johnny) | ✅ |
 | nexus keeps house itself on each machine with a server, on a timer and when a disk runs low: build output, node_modules, caches, TLC states, its temp dirs and finished ssh jobs go; whole clones are listed (docs/housekeeping.md; the owner, 2026-12-01; PR 583) | ✅ |
 | Sessions in a tab: a tab is an AI on one harness, with a vertical list of its sessions, all the same harness; one may be the continuing one that gets messages; a tab with no history and no list is equally supported (the owner, 2026-12-01: we should be flexible) | ❌ |
