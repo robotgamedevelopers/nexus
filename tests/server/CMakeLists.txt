@@ -1595,8 +1595,9 @@ set_tests_properties(drivers_unit_input_bound PROPERTIES LABELS unit TIMEOUT 30)
 #          another build kept to start the target (it halts), the canary left out and the canary asking the
 #          drivers the server adopted through a swap (a target that stops an AI stays installed), and the confirm
 #          reading a driver the target retired at idle as lost (a good build rolled back); and install_walk's
-#          traces of the real engine checked against InstallTrace.tla on every start of the world (seeds 1 to 56), and
-#          on every start again with the job's supervisor of another build, with --interrupt, and both (every third
+#          traces of the real engine checked against InstallTrace.tla (InstallTraceSet.tla, one TLC run a group of
+#          seeds) on every start of the world (seeds 1 to 56), and on every start again with the job's supervisor
+#          of another build, with --interrupt, and both (every third
 #          seed of 57 to 224), with a target whose drivers stop an AI (225 to 280) and that with --force (every fourth
 #          of 449 to 504), with ten faulty engines' walks rejected.
 add_executable(install_test install_test.cpp)
@@ -1623,22 +1624,33 @@ foreach(witness Fork:NeverForks EarlyStop:NeverCutsWork SwapOutside:HealthyInsta
 endforeach()
 tlc_test(tlc_install_witness_interruptswaps Install witnesses/WInstallInterruptSwaps.cfg action
          PROPERTY InterruptNeverSwaps)
+# The 182 walks run as four checks, each one TLC run over its group's traces (InstallTraceSet.tla; tlc.cmake SEEDS):
+# one JVM a group, not one a seed. Each trace is checked as InstallTrace.tla checks one, and a wrong one is named by
+# its seed. tlc_install_traces_planted runs twenty good walks and no-confirm's walk of seed 2 among them: it must fail,
+# and name that trace.
+set(install_seeds_start "")
 foreach(seed RANGE 1 56)
-    tlc_test(tlc_install_trace_seed_${seed} InstallTrace InstallTrace.cfg pass
-             SIMPLEWALK install_walk DATA InstallTraceData SEED ${seed} STEPS 200)
+    list(APPEND install_seeds_start ${seed})
 endforeach()
+set(install_seeds_other "")
 foreach(seed RANGE 57 224 3)
-    tlc_test(tlc_install_trace_seed_${seed} InstallTrace InstallTrace.cfg pass
-             SIMPLEWALK install_walk DATA InstallTraceData SEED ${seed} STEPS 200)
+    list(APPEND install_seeds_other ${seed})
 endforeach()
+set(install_seeds_stop "")
 foreach(seed RANGE 225 280)
-    tlc_test(tlc_install_trace_seed_${seed} InstallTrace InstallTrace.cfg pass
-             SIMPLEWALK install_walk DATA InstallTraceData SEED ${seed} STEPS 200)
+    list(APPEND install_seeds_stop ${seed})
 endforeach()
+set(install_seeds_force "")
 foreach(seed RANGE 449 504 4)
-    tlc_test(tlc_install_trace_seed_${seed} InstallTrace InstallTrace.cfg pass
-             SIMPLEWALK install_walk DATA InstallTraceData SEED ${seed} STEPS 200)
+    list(APPEND install_seeds_force ${seed})
 endforeach()
+foreach(group start other stop force)
+    tlc_test(tlc_install_traces_${group} InstallTraceSet InstallTraceSet.cfg pass
+             SIMPLEWALK install_walk DATA InstallTraceSetData SEEDS ${install_seeds_${group}} STEPS 200)
+endforeach()
+tlc_test(tlc_install_traces_planted InstallTraceSet InstallTraceSet.cfg deadlock
+         SIMPLEWALK install_walk DATA InstallTraceSetData SEEDS 1 2 3 4 5 6 7 8 9 10 2:no-confirm 11 12 13 14 15 16 17
+         18 19 20 STEPS 200 PLANTED 2:no-confirm)
 # Seed 5 starts outside the job under a supervisor of its own with no work; seed 2 under the job with a target that
 # fails the confirm; seed 15 under the job's supervisor from before the swap (seeds 15 to 28); seed 30 under the job
 # with a build before that takes no swap and a target that fails the confirm, work running (seeds 29 to 42); seed 61
