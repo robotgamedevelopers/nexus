@@ -93,13 +93,14 @@ void listen_accept_connect() {
     CHECK_OK(Listener::listen(name, second));
 
     // A client that connects and closes before the accept: still a connection, its first read the end, and the
-    // listener goes on accepting (a Windows pipe instance once refused every accept after it).
-    for (int i = 0; i < 3; ++i) {
+    // listener goes on accepting (a Windows pipe instance once refused every accept after it). Two at once: a Windows
+    // listener keeps two instances waiting, and a third client would wait for an accept to free one.
+    for (int i = 0; i < 2; ++i) {
         Handle gone_client;
         CHECK_OK(connect_local(name, gone_client));
         gone_client.reset();
     }
-    for (int i = 0; i < 3; ++i) {
+    for (int i = 0; i < 2; ++i) {
         Handle server;
         CHECK_OK(second.accept(server));
         char c;
@@ -115,12 +116,13 @@ void listen_accept_connect() {
 }
 
 // Full duplex on one handle: a thread blocked reading it does not hold up a write on it from another thread.
-void duplex(const Handle& near, const Handle& far) {
+// (Not `near` and `far`: windows.h defines both as macros.)
+void duplex(const Handle& here, const Handle& there) {
     std::string got;
-    std::thread reader([&] { got = receive(near, 5); });
-    CHECK_OK(write_all(near, "out", 3));   // while the reader is (very likely) blocked on `near`
-    CHECK(receive(far, 3) == "out");
-    CHECK_OK(write_all(far, "back!", 5));  // unblocks the reader
+    std::thread reader([&] { got = receive(here, 5); });
+    CHECK_OK(write_all(here, "out", 3));   // while the reader is (very likely) blocked on `here`
+    CHECK(receive(there, 3) == "out");
+    CHECK_OK(write_all(there, "back!", 5));  // unblocks the reader
     reader.join();
     CHECK(got == "back!");
 }
