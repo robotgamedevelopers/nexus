@@ -28,7 +28,6 @@
 | Writer thread: the store's write and flush run off the server loop's thread, and the loop keeps sending state to the windows while a flush runs, holding back only the acknowledgement until it is durable. mosh cannot hold that back: unmodified, it sends as ack_num the newest remote state it has received, on any tick, so the acknowledgement is bound to received state, and modifying mosh is out (AGENTS.md). So the acknowledgement moves up into nexus: the server's state carries each window's durable applied counter (the number the store has flushed), and the window trims its held actions by that counter, not by mosh's ack, and sends them again after a reconnect as it does now; the state shown is the durable state, or marks what is not yet durable. Changes the Link model (the window's held list, ExactlyOnce across a crash), the Applier, the window's trimming, and their trace binding | ❌ |
 | Server loop bound to a model: a spec of one pass of nexus-server's loop (the batch applied with the drivers held, its one flush, the drivers released, the state set, the links' ticks at the next pass, and a crash anywhere in it), and the real loop's trace (hold, flush, release, tick, with the fs seam's crashes) checked against it in CI, with reversed witnesses for a release, a state or a tick before the flush | ✅ |
 | Login switch bound to its model: the hub's sign-in-then-switch (SignInClaim naming a session and another account, switchTo, switchSignedIn, dropSwitches, the learned email) driven by a random walk of sign-ins that succeed, fail, are declined or are refused as another account's identity, and logouts, its trace checked by TLC as a behaviour of models/LoginSwitch.tla in CI beside its witnesses | ❌ |
-| Install through AI, proven: a cold run on a clean Mac of docs/setup.md, the guide a person's own AI follows on their own subscription to build nexus from source, install nexus-server as a login item and set up one AI with its own harness and account. No sprint, no fleet (later) | ❌ |
 | Real isolation, for people who need it: everything on the fleet (AIs, fleet workers on API billing, and CI workers) runs inside a sandboxed VM or container, so nothing it runs can reach the machine's own files, logins or services. The token wall today is best effort (docs/secrets.md). Candidates to try, none chosen, by host, in docs/secrets.md "Real isolation: candidates": on Mac hosts Tart (a separate program only: source-available, never taken in), Apple's containerization and container tool, Lima, lume, vfkit, Podman's VM mode; on Linux and WSL2 libkrun through BoxLite or microsandbox, Firecracker with Fireactions for CI runners, Cloud Hypervisor, gVisor, Kata Containers, Podman, Incus; on any host Kubernetes (agent-sandbox, a runner controller) or VMs on GCP or AWS; bubblewrap and nsjail as the process-level baseline. Day-to-day AIs on a Mac stay on the process sandbox (GPU and Xcode natively). (later) | ❌ |
 | Sanitizers over every test program, ThreadSanitizer and fuzzing: the nightly's AddressSanitizer and UndefinedBehaviorSanitizer jobs build and run every unit test program and trace walk, from the test list the build already records (cmake/test_targets.cmake) rather than the nineteen programs nightly.yml names today (swap_record_test, swap_test, drivers_swap_test, reply_images_test and accounts_test are among those left out); a ThreadSanitizer job over the programs that run threads (the store's writer thread, the server loop, the network threads); and fuzz targets with a seed corpus for the hand-written parsers (the driver protocol, the store's records, the sexp and JSON readers), run nightly with no time limit, each crash kept as a unit test | ❌ |
 | Low findings of the 2026-11-30 code audit (tools, walls, drivers, server core) left for later: each needs a design, a model change or another repository, not a small fix; the list is the task's note | ❌ |
@@ -36,6 +35,7 @@
 | Client and Tailscale depth: the low findings of the 2026-11-30 audit that were verified and not fixed, the iOS and Windows ones among them (one task each) (later) | ❌ |
 | Journal: tell damage to the log's last record from a torn tail. Today open cuts the log where its run of whole records ends and keeps any whole record past that point in a side file (log.cut.<n>), but when the damage hits the very last record nothing whole follows it, and the checksum cannot tell a synced record a disk damaged from bytes a crash tore before their sync. A trailer written after each batch and synced with it (its last record number and length) would make damage before the last trailer a disk fault rather than a tail. This is a change to the log's on-disk format, so it follows docs/builds.md's formats rule (the build before must still read the store and roll back), with Journal.tla and its trace walk extended beside it (later) | ❌ |
 | Store growth: how the store grows over a long life. Transcripts are kept whole, and each compaction rewrites the whole history into one snapshot, so the snapshot and the cost of every compaction grow with everything ever said. A design decision first: what is kept, what may be summarised or moved out of the snapshot (for example older transcript entries in files of their own, read on demand), and what the window needs at once; then the format, under docs/builds.md's formats rule, and the journal's model (later) | ❌ |
+| An automated first run on macOS, Windows and Linux, nightly, on the Mock provider: a fresh user, setup by docs/setup.md (`--harness mock --auto-sign-in`), first launch, sign-in, a prompt sent, its reply, quit, with the screenshots kept | ❌ |
 | complete | 32% |
 
 [Source data](roadmap.sexp)
@@ -55,43 +55,38 @@
 | 5. The store's format against rollback: a store a newer build wrote stays readable by the build rolled back to, and a rollback that could not read it is refused. (The one-time move of the layout from before ~/.nexus/server was cut on 2026-12-01: that layout is now refused, naming the paths and what to do.) | ✅ |
 | 6. The model bound to the real steps: the takeover's TLA+ model checked against traces of the real placement, handover, supervision and store rollback in CI | ✅ |
 | 7. Nothing a server handover or restart does appears in the conversation as an act of the person, such as a model switch the person did not make | ❌ |
-| complete | 85% |
+| 8. Handover through the service manager: when launchd or systemd runs the server, a handover starts the target through it without deadlocking (the supervisor the agent starts serves the handover's target while the handover waits), with a reversed witness of the 2026-11-28 deadlock | ✅ |
+| 9. The deploy verb: `nexus-server install <build>` places a build on a server: checks test evidence, places, hands over through the supervisor, confirms SERVING with drivers up in the login session (keychain readable), and rolls back otherwise; safe from ssh or an AI's room because it never forks the server; finds and repairs a supervisor running outside the service manager (docs/builds.md) | ✅ |
+| 10. Builds come from CI: the deploy verb takes a tested, signed build from CI by its content hash, never a hand merge on the host | ❌ |
+| 11. The deploy verb tested for real: a CI job places a build, a failing build and its rollback against a real launchd setup in a test login on every run | ❌ |
+| 12. The deploy verb's confirm takes a driver the target retired at idle as carried through the swap: an idle AI never rolls a good build back | ✅ |
+| 13. A rollback by swap never restarts the server: the studio's rolled-back deploy of 2026-12-02 ended the job's supervisor and kickstarted the job after the swap back, cutting three turns | ✅ |
+| 14. On Linux the deploy verb reads the job's supervisor's build: the server and the supervisor are not dumpable (src/no_core.h), so /proc/<pid>/exe is unreadable to it, the supervisor is taken as one that runs a file it cannot read, and every deploy on Linux drains rather than swaps | ❌ |
+| complete | 71% |
 
 [Source data](roadmap.sexp)
 
 <!-- nova-work:takeover:end -->
 
-## Install
+## Linux
 
-One robust way to put a new server and client in place, built on the takeover layers above.
+The window and the server on Linux desktops.
 
-<!-- nova-work:install:start -->
+<!-- nova-work:linux:start -->
 
 | feature | done |
 |---|:---:|
-| 7. Handover through the service manager: when launchd or systemd runs the server, a handover starts the target through it without deadlocking (the supervisor the agent starts serves the handover's target while the handover waits), with a reversed witness of the 2026-11-28 deadlock | ✅ |
-| 8. One install command: `nexus-server install <build>` checks test evidence, places, hands over through the supervisor, confirms SERVING with drivers up in the login session (keychain readable), and rolls back otherwise; safe from ssh or an AI's room because it never forks the server; finds and repairs a supervisor running outside the service manager | ✅ |
-| 9. Builds come from CI: install takes a tested, signed build from CI by its content hash, never a hand merge on the host | ❌ |
-| 10. Client updates: the server offers the client app that matches its build; the client checks the signature, places the new app beside the old one and relaunches at an idle moment without losing its state | ❌ |
-| 11. The whole install tested for real: a CI job runs install, a failing build and its rollback against a real launchd setup in a test login on every run | ❌ |
-| 23. Harnesses kept up to date: the server checks each harness an AI uses for a newer version at most once a day (and once a version when a start is refused as too old), installs it only when no AI on it works, holds new starts to the version before while it runs, checks every AI after and goes back if one stopped; on by default, a policy interval and per-harness pins | ✅ |
-| No package manager's library at run time: mosh's one protobuf message (Instruction) written by nexus, byte for byte protobuf's wire format, so protobuf and abseil leave the build on every platform; Nexus.app loaded 80 Homebrew dylibs, so a brew upgrade could stop an installed nexus; CI refuses a build that loads a library outside the system's | ✅ |
-| 12. Linux cold proof: a clean Ubuntu 24.04 desktop, the docs' packages only, `nexus-server setup`, the hotkey and the sign-in card | ✅ |
-| 13. A per-PR Linux window CI job (Wayland, fontconfig, libdecor on the runners by a nova-fleet play), within 2 minutes, never a skip | ❌ |
-| 14. sway and other wlroots desktops: the overlay survives its first show (libdecor 0.2.2's 0x0 geometry), and a layer-shell overlay covers bars and panels as on GNOME | ❌ |
-| 15. The hotkey on every Linux desktop: bound by setup on GNOME and KDE Plasma (KWin's walk through an application's windows gives up Alt-` and Alt-~, with the one undo line printed), the one line printed for sway, Hyprland, river and labwc; the GlobalShortcuts portal on Hyprland | ❌ |
-| 16. A Linux desktop with no default browser: setup says so with the fixing line; xdg-open's failure is seen, and nothing prints the sign-in URL | ✅ |
-| 17. Linux first ten minutes: libdecor plugins, nova-config noise in the log, ssh host as a terminal's title, stacked sign-in notices, x86 frame budget, a real GPU | ❌ |
-| 18. An automated new-user run on macOS, Windows and Linux, nightly, on the Mock provider: a fresh user, setup from the docs (`--harness mock --auto-sign-in`), first launch, sign-in, a prompt sent, its reply, quit, with the screenshots kept | ❌ |
-| 19. An install's confirm takes a driver the target retired at idle as carried through the swap: an idle AI never rolls a good build back | ✅ |
-| 20. A rollback by swap never restarts the server: the studio's rolled-back install of 2026-12-02 ended the job's supervisor and kickstarted the job after the swap back, cutting three turns | ✅ |
-| 21. On Linux install reads the job's supervisor's build: the server and the supervisor are not dumpable (src/no_core.h), so /proc/<pid>/exe is unreadable to install, the supervisor is taken as one that runs a file it cannot read, and every install on Linux drains rather than swaps | ❌ |
-| 22. The Claude driver runs the person's own claude; no bundled copy: setup names it (--claude, the same path as the config's), installs the driver without the Agent SDK's optional per-platform Claude (318 of the 379 MiB), and the driver refuses a start without it or on one older than the version its walls were measured on; a drivers file without --claude runs the claude found on the PATH or in its standard places | ✅ |
-| complete | 50% |
+| docs/setup.md followed cold on a clean Ubuntu 24.04 desktop: the docs' packages only, `nexus-server setup`, the hotkey and the sign-in card | ✅ |
+| A per-PR Linux window CI job (Wayland, fontconfig, libdecor on the runners by a nova-fleet play), within 2 minutes, never a skip | ❌ |
+| sway and other wlroots desktops: the overlay survives its first show (libdecor 0.2.2's 0x0 geometry), and a layer-shell overlay covers bars and panels as on GNOME | ❌ |
+| The hotkey on every Linux desktop: bound by setup on GNOME and KDE Plasma (KWin's walk through an application's windows gives up Alt-` and Alt-~, with the one undo line printed), the one line printed for sway, Hyprland, river and labwc; the GlobalShortcuts portal on Hyprland | ❌ |
+| A Linux desktop with no default browser: setup says so with the fixing line; xdg-open's failure is seen, and nothing prints the sign-in URL | ✅ |
+| First ten minutes on a Linux desktop: libdecor plugins, nova-config noise in the log, ssh host as a terminal's title, stacked sign-in notices, x86 frame budget, a real GPU | ❌ |
+| complete | 33% |
 
 [Source data](roadmap.sexp)
 
-<!-- nova-work:install:end -->
+<!-- nova-work:linux:end -->
 
 ## Window features
 
@@ -319,7 +314,9 @@ Every harness the same under nexus, proven by one conformance suite; then nova-s
 | 27. One home: each AI lives in ~/nexus/<name> (its work, its checkout, its memory and its cairns), reads its old homes until it says it has moved, and can turn memory off; a plain AI needs no seed, no name of its own and no config (docs/one-home.md) | ❌ |
 | 28. Seed an AI in nexus: one step creates a nova-seeded AI in its own home | ❌ |
 | 29. Antigravity's own memory off when an AI's memory is off (docs/accounts.md, "Memory off") | ❌ |
-| complete | 13% |
+| Harnesses kept up to date: the server checks each harness an AI uses for a newer version at most once a day (and once a version when a start is refused as too old), installs it only when no AI on it works, holds new starts to the version before while it runs, checks every AI after and goes back if one stopped; on by default, a policy interval and per-harness pins | ✅ |
+| The Claude driver runs the person's own claude; no bundled copy: setup names it (--claude, the same path as the config's), installs the driver without the Agent SDK's optional per-platform Claude (318 of the 379 MiB), and the driver refuses a start without it or on one older than the version its walls were measured on; a drivers file without --claude runs the claude found on the PATH or in its standard places | ✅ |
+| complete | 19% |
 
 [Source data](roadmap.sexp)
 
@@ -420,7 +417,8 @@ Glenn, 2026-11-30: "Ideally we make Nexus.app as small as possible, with everyth
 | 20. The client UI behaviour still in C++ sized and moved | ❌ |
 | 21. Linux and Windows ship the same single binary, and server hosts get only it | ❌ |
 | 22. Dead code removal and clean-up passes, area by area, after each move lands | ❌ |
-| complete | 0% |
+| No package manager's library at run time: mosh's one protobuf message (Instruction) written by nexus, byte for byte protobuf's wire format, so protobuf and abseil leave the build on every platform; Nexus.app loaded 80 Homebrew dylibs, so a brew upgrade could stop a running nexus; CI refuses a build that loads a library outside the system's | ✅ |
+| complete | 4% |
 
 [Source data](roadmap.sexp)
 
@@ -499,9 +497,9 @@ What the 2026-11-30 audit left of the swap's low findings, each checked on main.
 
 <!-- nova-work:swap-lows:end -->
 
-## Parked: Windows, iOS, iPad and Apple Watch
+## Platforms: Windows parked; iOS, iPad and Android resumed
 
-Parked until nexus is feature complete on macOS (Glenn, 2026-11-30). The client is macOS only for now; the server runs on macOS and Linux. The Apple Watch talks to your AIs by voice and relays through the iPhone (docs/watch.md); the iPhone and iPad app is one universal app (docs/ios.md); the Windows window reaches nexus-server inside WSL2.
+Windows is parked until nexus is feature complete on macOS (Glenn, 2026-11-30). iOS, iPad and Android are worked again (Glenn, 2026-12-03: "continue now on other platforms catching up"). The server runs on macOS and Linux; the clients are macOS, Linux, iOS, iPad and Android. The Apple Watch talks to your AIs by voice and relays through the iPhone (docs/watch.md); the iPhone and iPad app is one universal app (docs/ios.md); the Windows window reaches nexus-server inside WSL2.
 
 <!-- nova-work:parked:start -->
 
