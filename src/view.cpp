@@ -7058,8 +7058,10 @@ struct Builder {
             if (view.secrets && view.secrets->showing()) continue;
             // Captured on every event of the key, its repeats too, so that a held chord reaches nothing under it; run
             // on its press only (uiKey above): a held Command-H toggled hide mode at the key's repeat rate, a flicker
-            // (Glenn, 2026-12-04: "holding cmd-H toggles rapidly between hide and not hide").
-            const bool captured = prUiKeyCaptured(ui, keys, binding.key, binding.modifiers) && !prUiKeyRepeated(ui);
+            // (Glenn, 2026-12-04: "holding cmd-H toggles rapidly between hide and not hide"). The policy's
+            // repeating_keys (the tab-switching chords: "for tab switching, it's OK to let them race") run at each repeat.
+            const bool captured = prUiKeyCaptured(ui, keys, binding.key, binding.modifiers) &&
+                (binding.repeats || !prUiKeyRepeated(ui));
             const bool handed = std::find(forwarded.begin(), forwarded.end(),
                 std::pair{binding.key, binding.modifiers}) != forwarded.end();
             if (captured || handed)

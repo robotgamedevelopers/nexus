@@ -25,6 +25,9 @@ struct Shortcut {
     WindowCommand command;
     int argument;
     std::string type{};
+    // Whether a held key's repeats run it again (the window answer's repeating_keys: by default the tab-switching
+    // chords). Otherwise it runs once for each press, and its repeats run nothing.
+    bool repeats = false;
 };
 // Menu and Back are the phone's form (docs/voice.md): the list of AIs with its microphone, and the way back to it from
 // a tab.
