@@ -45,6 +45,9 @@ possible in Starlark.
 | (c) The MCP ssh tool logs in as the calling AI with its own key, and onward hops go as the same AI (A7) | ❌ |
 | (c) Git by access domain: nexus honours one git server per org (robotgamedevelopers, mas-bandwidth; tailnet only), each its own domain; the one cross edge is mas reading robot, never robot reading mas; a new org gets no access until granted (servers are fleet work, sovereign git plays) | ❌ |
 | (c) The MCP ssh tool's keys by owner (supersedes keys by domain): each AI has an owner, glenn or patrick, recorded on the server and never chosen by the AI; glenn's AIs hold and forward ID_<NAME> and ID_<NAME>_MAS, patrick's AIs only ID_<NAME>; every call logs the AI, owner and keys used (A7) | ❌ |
+| (c) Built-in nexus_bsky tool: each AI has its own Bluesky account and works it from inside nexus, with the server holding the credential | ❌ |
+| (c) Built-in nexus email tool: each AI has its own mailbox on Mox and works it from inside nexus, with the server holding the credential | ❌ |
+| (c) The server refuses secrets.exec for every non-admin AI; per-AI credentials only ever reach a process the server spawns itself | ❌ |
 | (c) Machines serving both orgs (hetzner1, hetzner2): the wall on a shared machine is a glenn-side user and a patrick-side user, nexus running each job as the owner's user (A4, A12; the fleet side is owned by the Email setup session, sovereign git/) | ❌ |
 | (c) Git caches by domain: nexus workers clone through one shared cache in the home lab, one per fleet machine outside it, and S3 bundles (--bundle-uri) on AWS spot, each under its domain's cache user (A12; the caches are fleet work, sovereign git) | ❌ |
 | Decision, needs Glenn: settle the application and scripting layer lists in docs/design/nexus-2-layers.md (A1 to A13, S1 to S9, proposed) | ❌ |
