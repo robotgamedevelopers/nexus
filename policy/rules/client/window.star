@@ -760,9 +760,14 @@ def _phone(window, state, config):
     window["tab_titles"] = window.get("tab_titles") or _titles(ui.get("tabs", []), config)
     window["voice_names"] = phone.get("voice_names", {})
     window["menu_tabs"] = _menu_tabs(ui.get("tabs", []), phone)
-    # The list's last row opens a terminal on the server (docs/terminals.md) while the window can (ui.terminals).
+    # The list's rows after the tabs: a New terminal row opens a terminal on the server (docs/terminals.md) while the
+    # window can (ui.terminals); then Hide mode, Command-H's touch form, checked while it is on (the phone has no
+    # account menu under a tab to hold it; docs/policy.md "Touch forms of the keys").
+    rows = []
     if ui.get("terminals", False):
-        window["menu_rows"] = [{"title": "New terminal", "command": "open_terminal"}]
+        rows.append({"title": "New terminal", "command": "open_terminal"})
+    rows.append({"title": "Hide mode", "command": "hide_mode"})
+    window["menu_rows"] = rows
     if menu:
         window["panels"] = ["menu"]
         return window

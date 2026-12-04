@@ -46,6 +46,7 @@
 #include "scanner_glow.h"
 #include "style.h"
 #include "reply_orphan.h"
+#include "touch_keys.h"
 
 namespace nexus {
 
@@ -1042,8 +1043,11 @@ struct Builder {
                 view.phoneMenu = false;
             }
         }
-        // The policy's own rows after the tabs (menu_rows): each runs its window command as its shortcut would.
+        // The policy's own rows after the tabs (menu_rows): each runs its window command as its shortcut would. Hide
+        // mode's row is a setting, checked while it is on (the account menu's mark), and the list stays; any other
+        // row leaves the list for what it opened.
         for (const auto& extra : view.windowApp.surface.menuRows) {
+            const bool setting = extra.command.command == WindowCommand::HideMode;
             const auto row = prKitButton(kit, list, {.key = prHashString(sv("menu-row/" + extra.title), 0)},
                                          {.variant = PrKitButtonVariant_Ghost, .size = PrKitControlSize_Lg});
             PrKitPlace place{};
@@ -1051,8 +1055,13 @@ struct Builder {
             place.flex = PrKitFlex_Fixed;
             prKitPlace(kit, row, place);
             label(row, extra.title, textStyle(PrKitTextRole_Title, kChatTone));
+            if (setting && view.hideMode) {
+                const auto mark = label(row, " " + view.windowApp.surface.accountMenu.mark,
+                                        textStyle(PrKitTextRole_Title, kChatTone));
+                ink(mark, view.windowApp.surface.accountMenu.markInk);
+            }
             if (!asking && prKitActivated(kit, row) && !view.menuScroll.dragging()) {
-                view.phoneMenu = false;
+                if (!setting) view.phoneMenu = false;
                 shortcut(extra.command);
             }
         }
@@ -1134,6 +1143,10 @@ struct Builder {
             PrKitPlace whole{};
             whole.flex = PrKitFlex_Fixed;  // never squeezed: a title wider than its room is shortened, above
             prKitPlace(kit, view.phoneTitle, whole);
+            // The phone has no tab strip: an AI's name at the top of its page is where the account menu drops from, as
+            // from the active tab elsewhere (routeAccountMenu), with the touch forms of Command-H, Command-M and
+            // Command-E after its accounts (touch_keys.h).
+            if (tab.kind == TabKind::AI) view.menuAnchor = view.menuAnchorText = view.phoneTitle;
         }
         PrKitBoxStyle over{};
         over.direction = PrKitDirection_Row;
@@ -7223,7 +7236,8 @@ struct Builder {
         const auto hovered = menu.gesture.hovered();
         for (std::size_t i = 0; i < menu.rows.size(); ++i) {
             const auto& row = menu.rows[i];
-            const auto node = prUiElement(ui, layer, prHashString(sv(row.signIn ? std::string("+sign-in") : row.account), 0),
+            const auto node = prUiElement(ui, layer, prHashString(sv(row.signIn ? std::string("+sign-in") :
+                                              !row.action.empty() ? "+" + row.action : row.account), 0),
                                           style(ui, look, Part::SelectorLayer), 0);
             const bool lit = hovered && *hovered == i;
             placeRow(node, menu.layout.rows[i].height(), placed.paddingX, s.paddingX,
@@ -7379,6 +7393,13 @@ struct Builder {
         updateApplication();
         pickerInput = view.selectorVisible() || view.accountPicker.has_value() || !view.choiceKind.empty();
         captureShortcuts(keys);
+        // A key's row of the account menu, chosen since the last round (routeAccountMenu): its key's binding, run as
+        // the key's own press runs it.
+        // One tap is one press (#912): the binding runs once, whatever its repeats.
+        for (const auto& touched : std::exchange(view.touchShortcuts, {})) {
+            ++view.bindingsRun;
+            shortcut(touched);
+        }
         pickerInput = pickerInput || view.selectorVisible() || view.accountPicker.has_value() || !view.choiceKind.empty();
         serviceTerminals();
         // On a terminal tab Escape is not claimed: the terminal claims it for its shell. Command-Escape does nothing
@@ -9133,6 +9154,28 @@ bool openAccountDialog(View& view, AccountMenuView::Dialog dialog) {
     return true;
 }
 
+// The account menu's rows after the accounts and the sign-in row: the touch forms of Command-H, Command-M and Command-E
+// (touch_keys.h), each while the policy binds its key. Hide mode is checked while it is on; the model's and the effort's
+// rows name the session's model and effort, and lifting on one opens its picker as its key does.
+static void addKeyRows(View& view, std::vector<AccountMenuRow>& rows) {
+    std::string modelName, effort, catalog;
+    if (view.sessionCapabilities) view.sessionCapabilities(modelName, effort, catalog);
+    const auto& words = view.look->words;
+    for (const auto& key : kTouchMenuKeys) {
+        if (!touchShortcut(view.windowApp.shortcuts, key.action)) continue;
+        AccountMenuRow row{{}, {}, false, false, std::string(key.action)};
+        if (key.command == WindowCommand::HideMode) {
+            row.text = words.hide_mode_item;
+            row.current = view.hideMode;
+        } else if (key.type == "picker:model") {
+            row.text = modelName.empty() ? words.model_item_unknown : uiFormat(words.model_item, {{"model", modelName}});
+        } else {
+            row.text = effort.empty() ? words.effort_item_unknown : uiFormat(words.effort_item, {{"effort", effort}});
+        }
+        rows.push_back(std::move(row));
+    }
+}
+
 bool routeAccountMenu(View& view, PrUi* ui, const PrAppEvent& event) {
     auto& menu = view.accounts;
     auto& gesture = menu.gesture;
@@ -9153,6 +9196,7 @@ bool routeAccountMenu(View& view, PrUi* ui, const PrAppEvent& event) {
                     const auto r = prLayoutRectToPx(prLayoutNodeBounds(tree, view.menuAnchor, PrLayoutCoordinates_Viewport));
                     const MenuBox box{r.left, r.top, r.right, r.bottom};
                     if (box.contains(p.x, p.y) && (rows = view.accountMenuRows()) && !rows->empty()) {
+                        addKeyRows(view, *rows);
                         onAnchor = true;
                         menu.anchor = box;
                         menu.textInset = -1;
@@ -9197,7 +9241,11 @@ bool routeAccountMenu(View& view, PrUi* ui, const PrAppEvent& event) {
             if (step.chosen && *step.chosen < rows.size() && view.model && view.model->tab_count() &&
                     view.model->tab(view.model->active()).id == menu.tab) {
                 const auto& row = rows[*step.chosen];
-                if (row.signIn) {
+                if (!row.action.empty()) {
+                    // A key's row: its key's binding, run by the next round as the key's press is (View::touchShortcuts).
+                    if (const auto key = touchShortcut(view.windowApp.shortcuts, row.action))
+                        view.touchShortcuts.push_back(*key);
+                } else if (row.signIn) {
                     openAccountDialog(view, AccountMenuView::Dialog::Select);
                 } else if (!row.current && view.switchAccount) {
                     if (view.playChirp) view.playChirp(view.windowApp.surface.confirmChirp);
