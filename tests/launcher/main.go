@@ -36,13 +36,20 @@ import (
 // Every launcher starts with standard input, output and error and nothing else, as the server starts it, whatever
 // this program inherited (ctest on Linux leaves a descriptor open): each above 2 is closed at every exec.
 func closeStrayDescriptors() {
-	entries, err := os.ReadDir("/dev/fd")
+	// Names alone: os.ReadDir also looks at each entry where the system gives no type (macOS), and the descriptor
+	// the listing itself reads through is closed by then ("fstatat /dev/fd: bad file descriptor").
+	dir, err := os.Open("/dev/fd")
+	var names []string
+	if err == nil {
+		names, err = dir.Readdirnames(-1)
+		dir.Close()
+	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "launcher-corpus: cannot list /dev/fd:", err)
 		os.Exit(1)
 	}
-	for _, e := range entries {
-		if fd, err := strconv.Atoi(e.Name()); err == nil && fd > 2 {
+	for _, name := range names {
+		if fd, err := strconv.Atoi(name); err == nil && fd > 2 {
 			syscall.CloseOnExec(fd)
 		}
 	}
