@@ -112,6 +112,7 @@ struct SystemUi {
     jclass activityClass = nullptr; // a global reference to NexusActivity
     jmethodID textInput = nullptr;  // NexusActivity.textInput(boolean)
     jmethodID promptTapped = nullptr; // NexusActivity.promptTapped()
+    jmethodID openUrl = nullptr;    // NexusActivity.openUrl(String)
 };
 
 SystemUi& systemUi() {
@@ -235,6 +236,46 @@ void promptTapped() {
     }
     env->CallStaticVoidMethod(ui.activityClass, ui.promptTapped);
     if (env->ExceptionCheck()) env->ExceptionClear();
+}
+
+// A link for the device's browser (url_opener.h handedBrowser), on the link opener's thread: NexusActivity.openUrl. The
+// thread is attached to Java for its life and detached as it ends (ART aborts on a thread that ends attached). True
+// when the system took the link.
+bool openUrl(const std::string& url) {
+    JavaVM* vm = nullptr;
+    jclass activityClass = nullptr;
+    jmethodID method = nullptr;
+    {
+        SystemUi& ui = systemUi();
+        std::lock_guard<std::mutex> hold(ui.lock);
+        vm = ui.vm;
+        activityClass = ui.activityClass;
+        method = ui.openUrl;
+    }
+    if (vm == nullptr || activityClass == nullptr || method == nullptr) return false;
+    struct Attached {
+        JavaVM* vm = nullptr;
+        ~Attached() {
+            if (vm != nullptr) vm->DetachCurrentThread();
+        }
+    };
+    thread_local Attached attached;
+    JNIEnv* env = nullptr;
+    if (vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) == JNI_EDETACHED) {
+        if (vm->AttachCurrentThread(&env, nullptr) != JNI_OK) return false;
+        attached.vm = vm;
+    }
+    if (env->PushLocalFrame(4) != JNI_OK) {
+        env->ExceptionClear();
+        return false;
+    }
+    // A web link is ASCII (UrlOpener drops every other scheme, and a URL's other bytes are percent-encoded), so its
+    // bytes are modified UTF-8 as they are.
+    jstring link = env->NewStringUTF(url.c_str());
+    const jboolean took = link != nullptr ? env->CallStaticBooleanMethod(activityClass, method, link) : JNI_FALSE;
+    if (env->ExceptionCheck()) env->ExceptionClear();
+    env->PopLocalFrame(nullptr);
+    return took == JNI_TRUE;
 }
 
 // NexusActivity.nativeInsets: the decor view's insets changed.
@@ -492,7 +533,7 @@ bool open(void* context, PrStudioWindow* window) {
     systemUiWindow(prStudioWindowApp(window));
     PrKitTheme theme = windowTheme(a.fonts, false);
     prKitSetTheme(prStudioWindowKit(window), &theme);
-    a.urls = std::make_unique<UrlOpener>(systemBrowser(prStudioWindowApp(window)));
+    a.urls = std::make_unique<UrlOpener>(handedBrowser(openUrl));
     a.view.openLink = a.urls->handle();
     a.host.signIn.openUrl = a.urls->handle();
     a.host.signIn.shown();
@@ -935,6 +976,11 @@ extern "C" JNIEXPORT jint JNI_OnLoad(JavaVM* vm, void*) {
         if (ui.promptTapped == nullptr) {
             env->ExceptionClear();
             __android_log_write(ANDROID_LOG_ERROR, kLogTag, "NexusActivity has no promptTapped(): no soft keyboard");
+        }
+        ui.openUrl = env->GetStaticMethodID(activity, "openUrl", "(Ljava/lang/String;)Z");
+        if (ui.openUrl == nullptr) {
+            env->ExceptionClear();
+            __android_log_write(ANDROID_LOG_ERROR, kLogTag, "NexusActivity has no openUrl(String): no link opens");
         }
     }
     env->DeleteLocalRef(activity);
