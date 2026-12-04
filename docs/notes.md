@@ -18,6 +18,10 @@ turn. If the recipient is working, the wake waits for the turn to end. It also w
 message now: its account is signed out, the person has queued prompts, it is out of credits, or older messages are held
 for it.
 
+An AI may have several sessions at once. A wake it sets for itself comes back to the session it was set in, while that
+session is open; otherwise, and for a wake set by another AI, it goes to the AI's continuing session, the one its
+messages go to (`Hub::wakeSession`).
+
 The turn's prompt says plainly that it is a note, so it is never read as a new person, and its author's words stand
 between the marks of a bus envelope (`sync/bus_envelope.h`), as any message from an AI does: nothing in a note reads as
 the person's or as nexus's, and its subject is one line.

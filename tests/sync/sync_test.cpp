@@ -30,6 +30,7 @@
 #include "sync/hub.h"
 #include "sync/mirror.h"
 #include "sync/sessions.h"
+#include "sync/tab_sessions.h"
 #include "sync/wire.h"
 #include "crafted_tables.h"
 
@@ -2884,6 +2885,77 @@ void mirror_shows_first_session() {
     CHECK(sessionOf(m, 9, mirror) == 0);
 }
 
+// Several sessions of one AI in its tab (AGENTS.md "Sessions"; models/TabSessions.tla): the person picks one of the
+// AI's sessions (Mirror::show), and the tab shows it from its start, its draft and held message kept; a state that
+// still holds it keeps it there; a session of another AI, or one the window does not hold, changes nothing.
+void mirror_shows_a_chosen_session() {
+    Model m(ais2());
+    Mirror mirror;
+    const std::size_t ada = m.tab(0).id;
+    auto view = [](SessionId id, const std::string& name, const std::string& text) {
+        return std::make_shared<const SessionView>(tailOf(id, infoOf(name), {entry(EntryKind::Person, text)}, {},
+                                                          Tail{}));
+    };
+    const Sessions state({view(1, "ada", "one"), view(2, "bo", "b"), view(4, "ada", "four")});
+    CHECK(mirror.apply(m, state));
+    CHECK(mirror.session(ada) == 1 && m.tab(0).transcript.size() == 1 && m.tab(0).transcript[0].text == "one");
+    m.set_draft(0, "typed");
+    m.hold_draft(0);
+    m.set_draft(0, "more");
+    CHECK(!mirror.show(m, 0, 2, state));            // bo's
+    CHECK(!mirror.show(m, 0, 9, state));            // not held
+    CHECK(!mirror.show(m, 0, 1, state));            // the one it shows
+    CHECK(mirror.session(ada) == 1 && m.tab(0).transcript.size() == 1);
+    CHECK(mirror.show(m, 0, 4, state));
+    CHECK(mirror.session(ada) == 4 && m.tab(0).transcript.empty());
+    CHECK(m.tab(0).draft == "more" && m.tab(0).held == "typed");
+    mirror.apply(m, state);
+    CHECK(m.tab(0).transcript.size() == 1 && m.tab(0).transcript[0].text == "four");
+    CHECK(!mirror.apply(m, state) && mirror.session(ada) == 4);    // the choice stays
+    CHECK(!mirror.show(m, 1, 1, state));             // bo's tab cannot show ada's session
+    // The shown one closed: the AI's first, from its start.
+    CHECK(mirror.apply(m, Sessions({view(1, "ada", "one"), view(2, "bo", "b")})));
+    CHECK(mirror.session(ada) == 1 && m.tab(0).transcript.size() == 1 && m.tab(0).transcript[0].text == "one");
+    CHECK(m.tab(0).draft == "more" && m.tab(0).held == "typed");
+}
+
+// Command-N: the create copies the session the tab shows, and the tab shows the AI's first session above the mark as
+// soon as a state holds it; a later choice of the person's ends the wait. A tab with no session yet, or the primary
+// conversation's, makes none.
+void mirror_awaits_a_new_session() {
+    Model m(ais2());
+    Mirror mirror;
+    const std::size_t ada = m.tab(0).id;
+    auto view = [](SessionId id, const std::string& name, const std::string& text) {
+        return std::make_shared<const SessionView>(tailOf(id, infoOf(name), {entry(EntryKind::Person, text)}, {},
+                                                          Tail{}));
+    };
+    Action create;
+    SessionId mark = 0;
+    CHECK(!newSession(Sessions(), "ada", 0, &create, &mark));
+    CHECK(!newSession(Sessions(), kPrimaryChat, 3, &create, &mark));
+    const Sessions one({view(1, "ada", "one"), view(2, "bo", "b"), view(3, "ada", "three")});
+    mirror.apply(m, one);
+    CHECK(newSession(one, "ada", mirror.session(ada), &create, &mark));
+    CHECK(create.kind == ActionKind::Create && create.aiName == "ada" && create.session == 1 && mark == 3);
+    mirror.awaitNew(ada, mark);
+    CHECK(mirror.awaiting(ada) == 3);
+    CHECK(!mirror.apply(m, one) && mirror.session(ada) == 1);      // not made yet
+    // Another AI's newer session is not it.
+    const Sessions two({view(1, "ada", "one"), view(2, "bo", "b"), view(3, "ada", "three"), view(4, "bo", "four")});
+    CHECK(!mirror.apply(m, two) && mirror.session(ada) == 1);
+    const Sessions made({view(1, "ada", "one"), view(2, "bo", "b"), view(3, "ada", "three"), view(4, "bo", "four"),
+                         view(5, "ada", "")});
+    CHECK(mirror.apply(m, made));
+    CHECK(mirror.session(ada) == 5 && mirror.awaiting(ada) == 0);
+    // The person's pick before the new one comes ends the wait.
+    mirror.awaitNew(ada, 5);
+    CHECK(mirror.show(m, 0, 3, made) && mirror.awaiting(ada) == 0);
+    const Sessions more({view(1, "ada", "one"), view(3, "ada", "three"), view(6, "ada", "six")});
+    mirror.apply(m, more);
+    CHECK(mirror.session(ada) == 3);
+}
+
 // ---- the window's rules ----
 
 void link_status_lines() {
@@ -3685,6 +3757,8 @@ const Case kCases[] = {
     {"mirror_queue_keeps_draft", mirror_queue_keeps_draft},
     {"mirror_ignores_other_sessions", mirror_ignores_other_tabs},
     {"mirror_shows_first_session", mirror_shows_first_session},
+    {"mirror_shows_a_chosen_session", mirror_shows_a_chosen_session},
+    {"mirror_awaits_a_new_session", mirror_awaits_a_new_session},
     {"link_status_lines", link_status_lines},
     {"take_prompt_rules", take_prompt_rules},
     {"actions_stop_kind", actions_stop_kind},

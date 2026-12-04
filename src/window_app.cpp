@@ -76,6 +76,7 @@ bool plainCommand(std::string_view op, WindowCommand& out) {
     else if (op == "hide_mode") out = WindowCommand::HideMode;
     else if (op == "reload_dashboard") out = WindowCommand::ReloadDashboard;
     else if (op == "help") out = WindowCommand::Help;
+    else if (op == "new_session") out = WindowCommand::NewSession;
     else return false;
     return true;
 }

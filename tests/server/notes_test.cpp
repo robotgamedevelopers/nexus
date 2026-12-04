@@ -232,6 +232,16 @@ void stored() {
     CHECK(sync::postWake(e, "ada", "ada", "s", "b", kT0 + kMin, kT0, false, &why) == "nw-0123456789abcdef-1");
     CHECK(sync::postNote(e, "ada", "", "t", {}, kT0, false, &why) == "nb-0123456789abcdef-2");
     CHECK(sync::decodeNotes(sync::encodeNotes(e)) == e);
+    // A wake set for oneself keeps the session it was set in (a "wake-session" record after it); one for another AI
+    // keeps none; a wake-session with no wake before it is not read.
+    sync::Notes s;
+    sync::postWake(s, "ada", "ada", "s", "b", kT0 + kMin, kT0, false, &why, {}, nullptr, 7);
+    sync::postWake(s, "ada", "bo", "s", "b", kT0 + kMin, kT0, true, &why, {}, nullptr, 7);
+    CHECK(s.wakes.size() == 2 && s.wakes[0].session == 7 && s.wakes[1].session == 0);
+    const std::string withSession = sync::encodeNotes(s);
+    CHECK(has(withSession, "wake-session"));
+    CHECK(sync::decodeNotes(withSession) == s);
+    CHECK(!has(text, "wake-session"));
 }
 
 // Refused at posting, never at delivery (cold review 2026-12-02): text that is not UTF-8; and a stored note with more
@@ -1078,6 +1088,59 @@ void adminStartsAFriend() {
     CHECK(logged);
 }
 
+// Several sessions of one AI: a wake ada sets for itself in its second session comes back to that session, not to
+// its first (where messages from others go), and only that session waits on it (where it goes once that session is
+// closed: durable_unit_several_sessions).
+void wakeBackToItsSession() {
+    const fs::path root = fs::current_path() / "wake-its-session";
+    fs::remove_all(root);
+    store::MemFs shared;
+    std::uint64_t num = 1;
+    {
+        Rig g(shared, root, num);
+        const sync::SessionId first = g.ids["ada"];
+        g.prompt("ada", "in the first");
+        g.done("ada");
+        std::string why;
+        sync::Action create;
+        create.num = num++;
+        create.kind = sync::ActionKind::Create;
+        create.aiName = "ada";
+        create.session = first;
+        CHECK(g.hub->apply(create, &why, "window"));
+        g.serve();
+        sync::SessionId second = 0;
+        for (const auto& s : g.hub->state().sessions())
+            if (s->info.aiName == "ada" && s->id != first) second = s->id;
+        CHECK(second != 0 && g.hub->noteSession("ada") == first);
+        g.ids["ada"] = second;
+        g.prompt("ada", "in the second");
+        CHECK(has(g.sendTimed("ada", "ada", "", "1m", "Mine", "back to the second"), "Scheduled"));
+        CHECK(has(g.sendTimed("ada", "ada", "", "3m", "Later", "the later wake"), "Scheduled"));
+        g.done("ada");
+        g.wall = kT0 + 2 * kMin;
+        g.serve();
+        g.opened("ada");
+        CHECK(count(g.toDriver("ada"), "back to the second") == 1);
+        g.done("ada");
+        g.ids["ada"] = first;
+        CHECK(count(g.toDriver("ada"), "back to the second") == 0);
+        // Only the session a wake comes back to waits on it: the second (its "Later" wake pending) shows working, and
+        // the first is not held by it.
+        CHECK(g.hub->state().find(second)->activity == sync::Activity::Working);
+        CHECK(g.hub->state().find(first)->activity != sync::Activity::Working);
+        // Its time come, it comes back to the second too.
+        g.ids["ada"] = second;
+        g.wall = kT0 + 4 * kMin;
+        g.serve();
+        g.opened("ada");
+        CHECK(count(g.toDriver("ada"), "the later wake") == 1);
+        g.done("ada");
+        CHECK(g.hub->state().find(second)->activity != sync::Activity::Working);
+    }
+    fs::remove_all(root);
+}
+
 int main() {
     times();
     wakes();
@@ -1093,6 +1156,7 @@ int main() {
     wakeForOneself();
     wakeSurvivesRestartAndGoesToAFriend();
     idsNeverReused();
+    wakeBackToItsSession();
     wakeFromOthersFiltered();
     keyThroughTheServer();
     theBoard();

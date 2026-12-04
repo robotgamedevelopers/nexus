@@ -191,7 +191,7 @@ bool wakeKey(const std::string& key) {
 
 std::string postWake(Notes& notes, const std::string& author, const std::string& to, const std::string& subject,
                      const std::string& body, std::uint64_t due, std::uint64_t now, bool toIsAI, std::string* why,
-                     const std::string& key, std::string* replaced) {
+                     const std::string& key, std::string* replaced, std::uint64_t session) {
     const auto refuse = [&](const std::string& w) {
         if (why) *why = w;
         return std::string();
@@ -212,7 +212,7 @@ std::string postWake(Notes& notes, const std::string& author, const std::string&
     if (static_cast<std::size_t>(open) >= kMaxOpenPerAuthor)
         return refuse("You have " + std::to_string(kMaxOpenPerAuthor) + " timed messages pending, the most one AI may "
                       "have; cancel one (nexus_bus_status scheduled lists them) or wait for one to be delivered.");
-    Wake w{numbered(notes, "nw-"), author, to, now, due, subject, body, key};
+    Wake w{numbered(notes, "nw-"), author, to, now, due, subject, body, key, to == author ? session : 0};
     if (same != notes.wakes.end()) {
         if (replaced) *replaced = same->id;
         notes.wakes.erase(same);
@@ -402,6 +402,11 @@ std::string encodeNotes(const Notes& notes) {
         field(out, w.subject);
         field(out, w.body);
         field(out, w.key);
+        if (w.session != 0) {
+            field(out, "wake-session");
+            field(out, w.id);
+            field(out, w.session);
+        }
     }
     for (const BoardNote& n : notes.board) {
         field(out, "note");
@@ -440,6 +445,11 @@ std::optional<Notes> decodeNotes(const std::string& text) {
             w.body = f.str();
             w.key = f.str();
             notes.wakes.push_back(std::move(w));
+        } else if (kind == "wake-session") {
+            const std::string id = f.str();
+            const std::uint64_t session = f.num();
+            if (notes.wakes.empty() || notes.wakes.back().id != id) return std::nullopt;   // follows its wake
+            notes.wakes.back().session = session;
         } else if (kind == "note") {
             BoardNote n;
             n.id = f.str();
