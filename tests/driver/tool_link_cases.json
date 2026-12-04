@@ -1,0 +1,87 @@
+{
+ "about": "How an AI's nexus tools come back after their connection drops, and the one line the AI is told, the same on every harness (roadmap fa-reconnect; Aurora, 2026-12-01: no hours with every tool dead). Defined once, here. ways: each harness's ways back, in the order tried: reconnected (inside the same harness process: Muse by mcpServer/reconnect, Claude by reconnectMcpServer), else new-host (a new harness process, with a new connection: this turn's start for Claude, the next turn's start for the rest). Every case is answered by its harness's driver, which brings the tools back from the cause and must say line: drivers/rpc/test_tool_link_cases.py for Codex, Grok, Antigravity and Muse (nexus_rpc.tool_link.ToolLink, through project_tools.serve_connection), drivers/claude/test/unit/tool-link-cases.test.ts for Claude (tool-link.ts, through Driver.begin). A harness with no case, a way no case shows, or a case no driver answers, fails both tests.",
+ "ways": {
+  "antigravity": [
+   "new-host"
+  ],
+  "claude": [
+   "reconnected",
+   "new-host"
+  ],
+  "codex": [
+   "new-host"
+  ],
+  "grok": [
+   "new-host"
+  ],
+  "muse": [
+   "reconnected",
+   "new-host"
+  ]
+ },
+ "cases": [
+  {
+   "name": "muse, its connection ended with no notice: told to reconnect, and it did",
+   "harness": "muse",
+   "outcome": "reconnected",
+   "cause": "the connection ended: the harness closed its end of it",
+   "line": "nexus: your connection to the nexus tools dropped (the connection ended: the harness closed its end of it) and nexus reconnected it; a call that was running when it dropped got no answer, so run it again if you still need it."
+  },
+  {
+   "name": "muse, forfeited past its per-call deadline: told to reconnect, and it did",
+   "harness": "muse",
+   "outcome": "reconnected",
+   "cause": "the harness ended the connection: a tool call passed the harness's deadline for one call (operationTimeout)",
+   "line": "nexus: your connection to the nexus tools dropped (the harness ended the connection: a tool call passed the harness's deadline for one call (operationTimeout)) and nexus reconnected it; a call that was running when it dropped got no answer, so run it again if you still need it."
+  },
+  {
+   "name": "muse, three reconnects refused: a new host at the next turn",
+   "harness": "muse",
+   "outcome": "new-host",
+   "cause": "the harness ended the connection: a tool call passed the harness's deadline for one call (operationTimeout)",
+   "line": "nexus: your connection to the nexus tools dropped (the harness ended the connection: a tool call passed the harness's deadline for one call (operationTimeout)) and your harness could not reconnect it inside its process, so nexus started this turn in a new one with the tools back; a call that was running when it dropped got no answer, and what ran in the old process (its sub-agents among them) ended, so run again what you still need."
+  },
+  {
+   "name": "codex, its connection ended: a new host at the next turn",
+   "harness": "codex",
+   "outcome": "new-host",
+   "cause": "the connection ended: the harness closed its end of it",
+   "line": "nexus: your connection to the nexus tools dropped (the connection ended: the harness closed its end of it) and your harness could not reconnect it inside its process, so nexus started this turn in a new one with the tools back; a call that was running when it dropped got no answer, and what ran in the old process (its sub-agents among them) ended, so run again what you still need."
+  },
+  {
+   "name": "grok, its connection ended: a new host at the next turn",
+   "harness": "grok",
+   "outcome": "new-host",
+   "cause": "the connection ended: the harness closed its end of it",
+   "line": "nexus: your connection to the nexus tools dropped (the connection ended: the harness closed its end of it) and your harness could not reconnect it inside its process, so nexus started this turn in a new one with the tools back; a call that was running when it dropped got no answer, and what ran in the old process (its sub-agents among them) ended, so run again what you still need."
+  },
+  {
+   "name": "antigravity, its connection ended on a parked host: a new host at the next turn",
+   "harness": "antigravity",
+   "outcome": "new-host",
+   "cause": "the connection ended: the harness closed its end of it",
+   "line": "nexus: your connection to the nexus tools dropped (the connection ended: the harness closed its end of it) and your harness could not reconnect it inside its process, so nexus started this turn in a new one with the tools back; a call that was running when it dropped got no answer, and what ran in the old process (its sub-agents among them) ended, so run again what you still need."
+  },
+  {
+   "name": "antigravity, the nexus side failed: a new host at the next turn",
+   "harness": "antigravity",
+   "outcome": "new-host",
+   "cause": "the nexus side of the connection failed: RuntimeError: the reader broke",
+   "line": "nexus: your connection to the nexus tools dropped (the nexus side of the connection failed: RuntimeError: the reader broke) and your harness could not reconnect it inside its process, so nexus started this turn in a new one with the tools back; a call that was running when it dropped got no answer, and what ran in the old process (its sub-agents among them) ended, so run again what you still need."
+  },
+  {
+   "name": "claude, its server marked failed: reconnected at the turn's start",
+   "harness": "claude",
+   "outcome": "reconnected",
+   "cause": "the connection ended: Claude marked the nexus tools failed: Connection closed",
+   "line": "nexus: your connection to the nexus tools dropped (the connection ended: Claude marked the nexus tools failed: Connection closed) and nexus reconnected it; a call that was running when it dropped got no answer, so run it again if you still need it."
+  },
+  {
+   "name": "claude, its server marked failed and not reconnected: a new Claude process this turn",
+   "harness": "claude",
+   "outcome": "new-host",
+   "cause": "the connection ended: Claude marked the nexus tools failed: Connection closed",
+   "line": "nexus: your connection to the nexus tools dropped (the connection ended: Claude marked the nexus tools failed: Connection closed) and your harness could not reconnect it inside its process, so nexus started this turn in a new one with the tools back; a call that was running when it dropped got no answer, and what ran in the old process (its sub-agents among them) ended, so run again what you still need."
+  }
+ ]
+}

@@ -1116,6 +1116,53 @@ class OneConnection(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(messages), 3)
 
 
+class LinesKept(unittest.IsolatedAsyncioTestCase):
+    """A line nexus cannot take is answered with an error, and the connection stays up for the next call. Before
+    2026-12-03 one request past the reader's limit (a large file written in one project_shell call), or one line
+    that was not JSON, ended the connection and every nexus tool of the AI and its sub-agents with it."""
+
+    async def test_a_line_too_long_or_not_json_is_answered_and_the_next_call_still_is(self):
+        import asyncio
+        import json
+        from nexus_rpc.project_tools import answer_each
+
+        lines = []
+        writer = type("W", (), {"write": lambda self, d: lines.append(json.loads(d)),
+                                "drain": lambda self: asyncio.sleep(0)})()
+
+        async def respond(msg, send):
+            return {"jsonrpc": "2.0", "id": msg["id"], "result": {"name": msg["params"]["name"]}}
+
+        reader = asyncio.StreamReader(limit=128)
+        long = json.dumps({"jsonrpc": "2.0", "id": 7, "method": "tools/call",
+                           "params": {"name": "project_shell", "arguments": {"command": "x" * 500}}})
+        reader.feed_data(long.encode() + b"\n" + b"{not json\n" + b"[1, 2]\n" +
+                         json.dumps({"jsonrpc": "2.0", "id": 8, "method": "tools/call",
+                                     "params": {"name": "nexus_health"}}).encode() + b"\n")
+        reader.feed_eof()
+        await asyncio.wait_for(answer_each(reader, writer, respond), 5)
+        self.assertEqual(lines[0]["id"], 7)
+        self.assertEqual(lines[0]["error"]["code"], -32600)
+        self.assertIn("longer than the 128 bytes", lines[0]["error"]["message"])
+        self.assertEqual((lines[1]["id"], lines[1]["error"]["code"]), (None, -32700))
+        self.assertEqual((lines[2]["id"], lines[2]["error"]["code"]), (None, -32600))
+        self.assertEqual(lines[3], {"jsonrpc": "2.0", "id": 8, "result": {"name": "nexus_health"}})
+
+    async def test_a_long_last_line_with_no_end_is_answered_too(self):
+        import asyncio
+        import json
+        from nexus_rpc.project_tools import answer_each
+
+        lines = []
+        writer = type("W", (), {"write": lambda self, d: lines.append(json.loads(d)),
+                                "drain": lambda self: asyncio.sleep(0)})()
+        reader = asyncio.StreamReader(limit=64)
+        reader.feed_data(b'{"jsonrpc": "2.0", "id": "a-1", "method": "tools/call", "params": ' + b"9" * 300)
+        reader.feed_eof()
+        await asyncio.wait_for(answer_each(reader, writer, lambda msg, send: None), 5)
+        self.assertEqual([(m["id"], m["error"]["code"]) for m in lines], [("a-1", -32600)])
+
+
 class ShellResult(unittest.IsolatedAsyncioTestCase):
     """What project_shell hands back. Johnny, 2026-12-02: "Every project_shell result starts with the WALL read line,
     and a long show is cut near 19.5KB, so the middle of the file I asked for is gone." The result starts with the

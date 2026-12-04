@@ -129,6 +129,9 @@ def patterns_of(schema):
                     yield from patterns_of(sub)
 
 
+HELD = []
+
+
 def toolbox():
     """The harness's toolbox, built as a session opens, as each harness does: the driver's MCP server (the socket the
     driver gave the harness, recorded in mcp-socket by test_driver.run_fixture) asked initialize and tools/list, and
@@ -139,21 +142,25 @@ def toolbox():
         return None
     import re
     import socket as sockets
-    with sockets.socket(sockets.AF_UNIX) as s:
-        s.connect(named.read_text())
-        stream = s.makefile("rw")
+    # Held open for the life of the process, as a harness holds its MCP server's connection: one that ends while the
+    # harness runs on is a drop the driver brings back (tool_link.ToolLink.closed).
+    s = sockets.socket(sockets.AF_UNIX)
+    HELD.append(s)
+    s.connect(named.read_text())
+    stream = s.makefile("rw")
+    HELD.append(stream)
 
-        def call(n, method, params):
-            stream.write(json.dumps({"jsonrpc": "2.0", "id": n, "method": method, "params": params}) + "\n")
-            stream.flush()
-            answer = json.loads(stream.readline())
-            assert answer.get("id") == n and "result" in answer, answer
-            return answer["result"]
-        call(1, "initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
-                               "clientInfo": {"name": mode, "version": "1"}})
-        stream.write(json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n")
+    def call(n, method, params):
+        stream.write(json.dumps({"jsonrpc": "2.0", "id": n, "method": method, "params": params}) + "\n")
         stream.flush()
-        tools = call(2, "tools/list", {})["tools"]
+        answer = json.loads(stream.readline())
+        assert answer.get("id") == n and "result" in answer, answer
+        return answer["result"]
+    call(1, "initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
+                           "clientInfo": {"name": mode, "version": "1"}})
+    stream.write(json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n")
+    stream.flush()
+    tools = call(2, "tools/list", {})["tools"]
     (home / "toolbox.json").write_text(json.dumps([t["name"] for t in tools]))
     for tool in tools:
         schema = tool.get("inputSchema")

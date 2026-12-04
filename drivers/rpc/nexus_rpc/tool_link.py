@@ -12,13 +12,25 @@ forfeits a stdio MCP server whose request passes its deadline: it ends the conne
 notice, so nothing told Muse to reconnect, and the host, kept between turns while sub-agents ran on it
 (driver.Turn.idle), carried the closed connection into every later turn.
 
+Every harness's connection can also end with no notice: the harness's MCP client or its `nc` goes away while the
+harness runs on (Codex, Grok and Antigravity say nothing when it does, and have no request that restarts one MCP server
+inside a running process; Muse may forfeit without a notice reaching the driver). Before 2026-12-03 the driver passed
+such an end over in silence (project_tools.serve: `except ConnectionError: pass`), and a host kept or parked between
+turns (Antigravity parks after every turn) carried the dead connection into every later turn.
+
 What this module does:
+- every connection the harness opens is counted (opened, closed): when the last one ends while the host runs on and
+  the driver is not ending it (end), the AI's tools are gone; that is logged with its cause, and the link brings them
+  back the one way its harness has: Muse is told to reconnect at once; any other harness's host is ended at the next
+  turn's start and a new one started, with a new connection (replace);
 - a forfeit is read (Rpc.read), logged with its cause, and answered with `mcpServer/reconnect` at once;
 - a connection the driver's own side ends with an error (project_tools.serve) is logged with its cause, and the
   harness is told to reconnect the same way (Muse answers `reconnected: false` when the server is already up);
 - a reconnect Muse refuses is asked again, up to RETRIES times; then the link is down, and the next turn on the host
   ends that host and starts a new one, with a new connection (driver.Turn.run), so no turn is left on dead tools;
-- the AI is told: the first tool result after the link came back carries one line saying what dropped and why.
+- the AI is told: the first tool result after the link came back carries one line saying what dropped and why, and
+  how it came back (note); the words are defined once, in tests/driver/tool_link_cases.json, and said the same by the
+  Claude driver (drivers/claude/src/tool-link.ts).
 
 Nothing here reads a clock or does I/O but through the `write` it is given (Rpc.write) and `log` (the server's log).
 """
@@ -41,6 +53,20 @@ REASONS = {
 }
 
 
+def note(outcome, cause):
+    """The one line the AI is given with its first tool result after its tools came back (tests/driver/
+    tool_link_cases.json): "reconnected", inside the same harness process; "new-host", in a new process, this turn."""
+    if outcome == "reconnected":
+        return (f"nexus: your connection to the nexus tools dropped ({cause}) and nexus reconnected it; a call that "
+                "was running when it dropped got no answer, so run it again if you still need it.")
+    if outcome == "new-host":
+        return (f"nexus: your connection to the nexus tools dropped ({cause}) and your harness could not reconnect it "
+                "inside its process, so nexus started this turn in a new one with the tools back; a call that was "
+                "running when it dropped got no answer, and what ran in the old process (its sub-agents among "
+                "them) ended, so run again what you still need.")
+    raise ValueError(outcome)
+
+
 def stderr(line):
     print(line, file=sys.stderr, flush=True)
 
@@ -61,6 +87,8 @@ class ToolLink:
         self.drops = []         # (cause, outcome) of each drop on this host, oldest first, for nexus_health
         self.unsaid = None      # the line the AI has not been given yet
         self.pending = None     # (session, server) of the reconnect asked last
+        self.open = 0           # the harness's connections to the tools open now (project_tools.serve)
+        self.ending = False     # the driver ends the host: a connection that ends now is no drop (end)
 
     def attach(self, write, session=None):
         self.write = write
@@ -70,9 +98,12 @@ class ToolLink:
     async def ask(self, session, server):
         self.state = "reconnecting"
         self.asked += 1
-        await self.write({"id": f"{RECONNECT}{self.asked}", "method": "mcpServer/reconnect",
-                          "params": {"sessionId": session, "server": server}})
         self.pending = (session, server)
+        try:
+            await self.write({"id": f"{RECONNECT}{self.asked}", "method": "mcpServer/reconnect",
+                              "params": {"sessionId": session, "server": server}})
+        except (OSError, RuntimeError) as error:   # the harness's stdin is gone: so is the harness
+            self.give_up(f"the harness could not be asked to reconnect ({type(error).__name__})")
 
     def give_up(self, why):
         self.state = "down"
@@ -92,6 +123,34 @@ class ToolLink:
             self.give_up("the notice named no session or server to reconnect")
             return
         await self.ask(session, server)
+
+    def opened(self):
+        """The harness opened a connection to the tools (project_tools.serve)."""
+        self.open += 1
+
+    def left(self):
+        """A connection ended on the driver's own side (dropped follows)."""
+        self.open = max(0, self.open - 1)
+
+    def end(self):
+        """The driver ends the host (driver.Turn.run, release): its connections end with it, and that is no drop."""
+        self.ending = True
+
+    async def closed(self, cause):
+        """The harness's end of a connection went away with no notice (project_tools.serve). While the host runs on
+        and no other connection is open, the AI's tools are gone: logged, and brought back the way its harness has."""
+        self.left()
+        if self.ending or self.open > 0 or self.state == "down":
+            return
+        # A reconnect in flight is asked again: its answer may speak of the connection that just ended (ToolLink.tla
+        # Hear). Its cause, a forfeit's, is kept.
+        if self.state == "up":
+            self.cause = f"the connection ended: {cause}"
+        if self.write is None or self.session is None:
+            self.give_up(f"{self.harness} has no request that reconnects it inside its process")
+            return
+        self.log(f"nexus-rpc-driver: {self.harness}: {self.cause}; reconnecting")
+        await self.ask(self.session, MUSE_SERVER)
 
     async def dropped(self, cause):
         """The driver's own side of the connection ended with an error (project_tools.serve)."""
@@ -115,9 +174,7 @@ class ToolLink:
             if self.state == "reconnecting":
                 self.state, self.tries = "up", 0
                 self.drops.append((self.cause, "reconnected"))
-                self.unsaid = (f"nexus: your connection to the nexus tools dropped ({self.cause}) and nexus "
-                               "reconnected it; a call that was running when it dropped got no answer, so run it "
-                               "again if you still need it.")
+                self.unsaid = note("reconnected", self.cause)
                 self.log(f"nexus-rpc-driver: {self.harness}: the AI's nexus tools are up again "
                          f"({'restarted' if restarted else 'already up'})")
             return
@@ -140,6 +197,13 @@ class ToolLink:
         self.log(f"nexus-rpc-driver: {self.harness}: starting a new host for this turn: the last one's nexus tools "
                  f"were down ({self.cause})")
         return True
+
+    def carry(self, old):
+        """A new host's link, after `old` was replaced (driver.Turn.run): the AI is told with its first tool result
+        what dropped and that its tools are back in a new process."""
+        if old is not None and old.state == "down":
+            self.unsaid = note("new-host", old.cause)
+        return self
 
 
 def with_note(result, link):

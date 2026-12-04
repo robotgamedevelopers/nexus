@@ -57,6 +57,7 @@ import { capped, type Spill, spillFor } from './result-cap.js';
 import { sprintTool, type SprintContext } from './sprint.js';
 import { houseTools, offerHouse, type HouseBinding, type HouseFields, type HouseServer } from './house.js';
 import { healthText, healthTool, type HealthBus } from './health.js';
+import { toolLinkNote, toolsBack } from './tool-link.js';
 import { runningReadout } from './slots.js';
 import { nativeBusStatus, type BusStatus, busSendTool, ledgerTools, type LedgerArgs, type LedgerAsk, nativeBusTool, type NativeSend, type PeerMessage } from './bus-sender.js';
 
@@ -82,7 +83,7 @@ import {
 
 /** What the driver uses of the SDK's Query. */
 export type Harness = Pick<Query, 'interrupt' | 'setModel' | 'applyFlagSettings' | 'accountInfo' | 'close'> &
-    Partial<Pick<Query, 'usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET' | 'stopTask'>> & AsyncIterable<SDKMessage> & {catalogReady?: Promise<unknown>};
+    Partial<Pick<Query, 'usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET' | 'stopTask' | 'mcpServerStatus' | 'reconnectMcpServer'>> & AsyncIterable<SDKMessage> & {catalogReady?: Promise<unknown>};
 
 /** How a harness is started: a new session (`sessionId`) or a resumed one (`resume`). */
 export interface HarnessStart {
@@ -627,6 +628,8 @@ export class Driver {
     private secrets = false;                     // the server line named "secrets"
     private asks = 0;                            // the last ask-secret number minted
     private asking: { ask: number; resolve: (answer: string) => void } | undefined;
+    private toolNote: string | undefined;        // the AI's tools dropped and are back: said with the next prompt
+    private toolDrops: [string, string][] = [];  // each time they dropped and came back in this process (nexus_health)
 
     constructor(host: Host, args: Arguments) {
         this.host = host;
@@ -769,8 +772,8 @@ export class Driver {
     }
 
     /**
-     * nexus_health's answer (health.ts; docs/driver-protocol.md): the tools are up (the call came over them, and they
-     * run in this process, so they never drop), the bus asked once for pending, at most kHealthWaitMs, when the server
+     * nexus_health's answer (health.ts; docs/driver-protocol.md): the tools are up (the call came over them), with each
+     * time Claude Code marked their server failed and a reconnect brought it back in this process (tool-link.ts), the bus asked once for pending, at most kHealthWaitMs, when the server
      * answers bus queries, else named by the kind of bus this AI has, and the sub-agents running, by the label Claude
      * gave each, with the background programs counted (slots.ts runningReadout).
      */
@@ -782,7 +785,7 @@ export class Driver {
         } else bus = this.nativeBus ? {kind: 'native'} : this.args.busSender ? {kind: 'sender'} : {kind: 'none'};
         const ids = [...this.children.keys()];
         const agents = ids.filter((id) => !this.described.get(id)?.startsWith('c')).map((id) => this.labels.get(id) ?? '');
-        return healthText([], bus, runningReadout('claude', agents, ids.length - agents.length));
+        return healthText(this.toolDrops, bus, runningReadout('claude', agents, ids.length - agents.length));
     }
 
     /** Writes `msg` and waits for the server's bus-result with its nonce, at most waitMs (30 seconds unless given). */
@@ -1396,25 +1399,22 @@ export class Driver {
             if (!waiting() || !this.ready) return;
             const changed = await this.refreshCredential();
             if (!waiting()) return;
-            if (changed) {
-                // A background command outlives Claude's process (recorded): stop each first, so that none runs on
-                // unseen once the new harness counts nothing.
-                const old = this.harness;
-                const commands = [...this.children.keys()].filter((id) => this.described.get(id)?.startsWith('c'));
-                const stopTask = old?.stopTask?.bind(old);
-                // Said in the server's log: a new Claude process is a restart the AI notices, and was unexplained
-                // there (2026-12-02, 13:30Z: the login renewed, the next turn's start replaced the harness).
-                this.host.log(`nexus-claude-driver: the login was renewed: a new Claude process takes over at turn ${String(t.turn)}`
-                    + (commands.length > 0 ? `, after stopping ${String(commands.length)} background command${commands.length === 1 ? '' : 's'}` : ''));
-                if (stopTask !== undefined && commands.length > 0) {
-                    await Promise.allSettled(commands.map((id) => stopTask(id)));
-                    if (!waiting()) return;
-                }
-                this.prompts.close();
-                this.harness?.close();
-                this.replace();
-                this.args.resume = this.session;
-                this.launch(this.session);
+            if (changed && !await this.newProcess(t, 'the login was renewed', waiting)) return;
+        }
+        // The AI's nexus tools, by Claude Code's own status of their server: one marked failed is reconnected, else
+        // brought back in a new process, before this turn's prompt, and the AI is told with it (tool-link.ts).
+        const status = this.harness;
+        if (status?.mcpServerStatus !== undefined) {
+            await this.started();
+            if (!waiting() || !this.ready || this.harness !== status) return;
+            const back = await toolsBack({mcpServerStatus: status.mcpServerStatus.bind(status),
+                ...(status.reconnectMcpServer === undefined ? {} : {reconnectMcpServer: status.reconnectMcpServer.bind(status)})},
+            (line) => { this.host.log(line); });
+            if (!waiting()) return;
+            if (back !== undefined) {
+                this.toolNote = toolLinkNote(back.outcome, back.cause);
+                if (back.outcome === 'reconnected') this.toolDrops.push([back.cause, 'reconnected']);
+                if (back.outcome === 'new-host' && !await this.newProcess(t, 'the nexus tools were down', waiting)) return;
             }
         }
         for (;;) {
@@ -1447,12 +1447,41 @@ export class Driver {
             const images = promptImages(t.prompt, this.args.cwd, this.host.files);
             for (const why of images.refused)
                 this.error(`a pasted image was not given to Claude as an image: ${why}`, 'the AI was told its path; paste a smaller image to have it seen as one', 'other');
-            t.message = this.prompts.push(promptText(t.prompt, images), images.blocks);
+            // The line that says the AI's tools dropped and are back goes with the first prompt after (tool-link.ts).
+            const said = promptText(t.prompt, images);
+            t.message = this.prompts.push(this.toolNote === undefined ? said : `${this.toolNote}\n\n${said}`, images.blocks);
+            this.toolNote = undefined;
             t.pushed = true;
             this.record('push');
             this.pushSteers(t);
             return;
         }
+    }
+
+    /**
+     * A new Claude process takes over at turn `t`'s start, on the same conversation (`why`: said in the server's log).
+     * A background command outlives Claude's process (recorded): each is stopped first, so that none runs on unseen
+     * once the new harness counts nothing. Answers whether the start goes on (a stop or the end can come meanwhile).
+     */
+    private async newProcess(t: Turn, why: string, waiting: () => boolean): Promise<boolean> {
+        const old = this.harness;
+        const commands = [...this.children.keys()].filter((id) => this.described.get(id)?.startsWith('c'));
+        const stopTask = old?.stopTask?.bind(old);
+        // Said in the server's log: a new Claude process is a restart the AI notices, and was unexplained there
+        // (2026-12-02, 13:30Z: the login renewed, the next turn's start replaced the harness).
+        this.host.log(`nexus-claude-driver: ${why}: a new Claude process takes over at turn ${String(t.turn)}`
+            + (commands.length > 0 ? `, after stopping ${String(commands.length)} background command${commands.length === 1 ? '' : 's'}` : ''));
+        if (stopTask !== undefined && commands.length > 0) {
+            await Promise.allSettled(commands.map((id) => stopTask(id)));
+            if (!waiting()) return false;
+        }
+        this.prompts.close();
+        this.harness?.close();
+        this.replace();
+        this.toolDrops = [];
+        this.args.resume = this.session;
+        this.launch(this.session);
+        return true;
     }
 
     /** The model in use goes back to `model` (absent: the start's). */
