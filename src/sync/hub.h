@@ -363,6 +363,10 @@ public:
     // makes a native goal active or stops it, so the goal shown is the one the harness holds. True when it changed
     // what a window gets.
     bool goalReported(SessionId id, const std::string& state, const std::string& text, const std::string& cause);
+    // The harness's own name for session `id` (driver::SessionName: Claude Code's title, Codex's thread name; empty:
+    // it holds none now), kept as its harnessName, cut as a label is (shortName); the label shows it unless the person
+    // named the session (sessionLabel). True when it changed what a window gets.
+    bool harnessNamed(SessionId id, const std::string& name);
     // An action applied outside the hub (a terminal's, server/terminal_host.h): only `client`'s counter moves to its
     // number, in the store's step, so that it is applied once across a reconnect. False, with why, when the store did
     // not take it.

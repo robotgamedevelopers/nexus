@@ -22,6 +22,7 @@
 #include "store/fs.h"
 #include "sync/actions.h"
 #include "sync/hub.h"
+#include "sync/tab_sessions.h"
 
 namespace {
 
@@ -173,14 +174,96 @@ void aDriverThatStopsReadingIsTakenAsBroken() {
     CHECK(!host.inOpen);
 }
 
+// The harness's own name for the session (docs/driver-protocol.md `name`; Hub::harnessNamed; models/HarnessName.tla):
+// a driver's name line, in a turn or with none open, becomes the session's harness name, cut as a label is, and its
+// label while the person has not named it; a later one follows the harness's rename, an empty one clears it. Plant: drop
+// Drivers' call of harnessNamed and the first check fails.
+void aDriversNameIsTheSessions() {
+    store::MemFs fs;
+    FakeHost host;
+    std::string why;
+    DurableStore store;
+    CHECK(store.open(fs, "/store", &why));
+    Drivers::Options o;
+    o.table = "/drivers";
+    o.home = "/home";
+    o.timing = Timing{kFar, kFar, kFar, kFar};
+    o.clock = [] { return kNow; };
+    o.machine = "box";
+    o.host = &host;
+    o.readTable = [](std::string* text, std::string*) {
+        *text = "driver claude /fake/driver\nai ada claude /work\n";
+        return true;
+    };
+    o.quiet = true;
+    Drivers drivers(store, std::move(o));
+    sync::Hub hub(store, sync::Limits{}, &drivers);
+    drivers.attach(hub);
+    accounts::Registry reg;
+    reg.ais.push_back(accounts::AI{"ada", {}, std::string()});
+    hub.useAccounts(reg, nullptr);
+    CHECK(drivers.start(kNow));
+    bool changed = false;
+    sync::Action ensure;
+    ensure.num = 1;
+    ensure.kind = sync::ActionKind::Ensure;
+    ensure.aiName = "ada";
+    CHECK(hub.apply(ensure, &why, "window"));
+    CHECK(drivers.serve(kNow, &changed));
+    const std::vector<sync::SessionId> ids = store.ids();
+    CHECK(ids.size() == 1);
+    if (ids.empty()) return;
+    sync::Action send;
+    send.num = 2;
+    send.kind = sync::ActionKind::Send;
+    send.session = ids[0];
+    send.text = "/info";
+    CHECK(hub.apply(send, &why, "window"));
+    CHECK(drivers.serve(kNow, &changed));
+    send.num = 3;
+    send.text = "Profile the physics step";
+    CHECK(hub.apply(send, &why, "window"));
+    CHECK(drivers.serve(kNow, &changed));
+    CHECK(drivers.pid(ids[0]) > 0);
+    host.out += driver::encode(driver::Hello{1, "claude", {"limit"}}).line;
+    host.out += driver::encode(driver::Credential{driver::Billing::Subscription, "max"}).line;
+    host.out += driver::encode(driver::Session{"abc-123"}).line;
+    CHECK(drivers.serve(kNow, &changed));
+    const auto info = [&] { return store.find(ids[0])->info; };
+    const auto label = [&] { return sync::sessionLabel(*hub.state().find(ids[0])); };
+    CHECK(info().harnessName.empty() && label() == "Profile the physics step");
+    // In the turn: Claude's own title.
+    changed = false;
+    host.out += driver::encode(driver::SessionName{"Physics step profiling"}).line;
+    CHECK(drivers.serve(kNow, &changed));
+    CHECK(changed && info().harnessName == "Physics step profiling" && label() == "Physics step profiling");
+    // The turn ends; then, with none open, a /rename: the name follows it, cut as a label is.
+    const std::uint64_t turn = drivers.supervisor(ids[0])->state().openTurn;
+    host.out += driver::encode(driver::Done{turn, driver::Outcome::Ok, std::nullopt, std::nullopt}).line;
+    host.out += driver::encode(driver::SessionName{"  " + std::string(60, 'p') + "  "}).line;
+    CHECK(drivers.serve(kNow, &changed));
+    CHECK(info().harnessName == std::string(48, 'p') + "\u2026");
+    // The same name again changes nothing; an empty one clears it, and the first prompt's name shows again.
+    changed = false;
+    host.out += driver::encode(driver::SessionName{"  " + std::string(60, 'p') + "  "}).line;
+    CHECK(drivers.serve(kNow, &changed));
+    CHECK(!changed);
+    host.out += driver::encode(driver::SessionName{""}).line;
+    CHECK(drivers.serve(kNow, &changed));
+    CHECK(info().harnessName.empty() && label() == "Profile the physics step");
+    CHECK(info().promptName == "Profile the physics step");
+}
+
 }  // namespace
 
 int main() {
     aDriverThatStopsReadingIsTakenAsBroken();
+    aDriversNameIsTheSessions();
     if (failures != 0) {
         std::fprintf(stderr, "drivers_input_test: %d check(s) failed\n", failures);
         return 1;
     }
-    std::printf("drivers_input_test: a driver that stops reading its input is taken as broken past the bound\n");
+    std::printf("drivers_input_test: a driver that stops reading its input is taken as broken past the bound; a "
+                "driver's name line is the session's harness name\n");
     return 0;
 }

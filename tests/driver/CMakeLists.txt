@@ -476,11 +476,38 @@ foreach(fault all-tasks any-run no-clear no-busy no-shells)
              invariant PROPERTY TraceMatches AGENTSWALK SEED 1 STEPS 600 FAULTY ${fault})
 endforeach()
 
+# A harness's own name for the session, as the Claude driver reads it from Claude Code's transcript and the server keeps
+# it (models/HarnessName.tla; drivers/claude/src/session-title.ts): the spec per commit (two names, two title lines a
+# session, two sessions, a restart: 19,880 states, 2 s) and nightly with three title lines (401,564 states, 15 s on two
+# workers); a reversed witness per property, each a planted bug TLC must reject; and the reader's walk
+# (drivers/claude/test/title-walk.ts), each seed's trace a behaviour of the spec, with each fault planted in the walk's
+# reader rejected (TraceMatches).
+tlc_test(tlc_harness_name HarnessName HarnessName.cfg pass)
+tlc_test(tlc_harness_name_wide HarnessName HarnessNameWide.cfg pass NIGHTLY)
+foreach(witness AiWins:invariant:Follows Partial:invariant:WholeLines Keep:invariant:HeldIsRead
+                Repeat:action:OnlyChanges)
+    string(REPLACE ":" ";" parts "${witness}")
+    list(GET parts 0 fault)
+    list(GET parts 1 expect)
+    list(GET parts 2 property)
+    string(TOLOWER "${fault}" lower)
+    tlc_test(tlc_harness_name_witness_${lower} WHarnessName${fault} witnesses/WHarnessName${fault}.cfg ${expect}
+             PROPERTY ${property})
+endforeach()
+foreach(seed 1 2 3 4)
+    tlc_test(tlc_claude_title_trace_seed_${seed} HarnessNameTrace HarnessNameTrace.cfg pass
+             NODEWALK title-walk.js DATA HarnessNameTraceData SEED ${seed} STEPS 400)
+endforeach()
+foreach(fault ai-wins partial keep repeat)
+    tlc_test(tlc_claude_title_trace_faulty_${fault}_rejected HarnessNameTrace HarnessNameTrace.cfg invariant
+             PROPERTY TraceMatches NODEWALK title-walk.js DATA HarnessNameTraceData SEED 1 STEPS 400 FAULTY ${fault})
+endforeach()
+
 # The unit test runs under the sanitizers with the model's programs (cmake --build <dir> --target model_checks).
 add_dependencies(model_checks driver_protocol_test)
 
 foreach(group roundtrip encode_refusals property chunking refusals strings numbers forward secrets house limit steering
-              steering_driver compaction)
+              steering_driver compaction session_name)
     add_test(NAME driver_unit_${group} COMMAND driver_protocol_test ${group})
     set_tests_properties(driver_unit_${group} PROPERTIES LABELS unit TIMEOUT 60)
 endforeach()

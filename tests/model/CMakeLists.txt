@@ -273,7 +273,8 @@ add_dependencies(model_checks reply_images_test)
 # FAULTY one of its faults (settings, refusal, latch, secret, bus); with DRIVERTESTS, the traces are those of the
 # driver's unit tests (test/unit/driver.test.ts). With AGENTSWALK, it is the driver's child-agent walk
 # (drivers/claude/test/agents-walk.ts), and FAULTY one of its faults (all-tasks, any-run, no-clear, no-busy,
-# no-shells). Each needs
+# no-shells). With NODEWALK <script> DATA <module>, it is another walk of the Claude driver's, by its name under its
+# dist/test (title-walk.js: the session's name, FAULTY one of ai-wins, partial, keep, repeat). Each needs
 # `npm ci && npm run build` in drivers/claude first. Called from tests/driver.
 # With SIMPLEWALK <target> DATA <module>, the walk is that target, run as `<target> SEED STEPS <DATA>.tla
 # [--faulty-<FAULTY>]` (find_walk).
@@ -303,7 +304,7 @@ function(tlc_test name module cfg expect)
         SECWALK SIGNWALK PASTEWALK RECONNECTWALK RELAYWALK DRIVERWALK DRIVERTESTS AGENTSWALK STRIPWALK SHARD TSWALK SPRINTWALK CONFIGWALK NODEADLOCK BUSDELIVERYTRACE BUSPEERTRACE
         IMAGEWALK ATTACHWALK ATTENTIONWALK PYWALK READYWALK)
     set(one_value CREDITMODE PROPERTY SEED STEPS AIS BOARDS WINDOWS FAULTY WORKERS CAP SPLIT SPLITMODE TEMPORALCFG
-        SIMPLEWALK DATA PYSCRIPT PLANTED)
+        SIMPLEWALK DATA PYSCRIPT PLANTED NODEWALK)
     cmake_parse_arguments(T "${options}" "${one_value}" "SEEDS" ${ARGN})
     # SPLIT P=A+B: <name>_rest checks every property of the cfg but P, and <name>_temporal_1, _2 check A and B in its
     # place, each with every invariant (tlc.cmake, SPLIT); the spec defines A /\ B as P, so between them every property
@@ -341,7 +342,7 @@ function(tlc_test name module cfg expect)
             endif()
         endforeach()
         if(NOT expect STREQUAL "pass" OR walk OR DEFINED T_SEED OR DEFINED T_FAULTY OR DEFINED T_SIMPLEWALK
-           OR DEFINED T_DATA)
+           OR DEFINED T_DATA OR DEFINED T_NODEWALK)
             set(T_WORKERS 1)
         endif()
     endif()
@@ -430,6 +431,9 @@ function(tlc_test name module cfg expect)
         endif()
     elseif(T_AGENTSWALK)
         list(APPEND defs -DNODE=${NEXUS_NODE} -DAGENTSWALK=${driver_dist}/agents-walk.js -DSEED=${T_SEED} -DSTEPS=${T_STEPS})
+    elseif(T_NODEWALK)
+        list(APPEND defs -DNODE=${NEXUS_NODE} -DNODEWALK=${driver_dist}/${T_NODEWALK} -DDATA=${T_DATA} -DSEED=${T_SEED}
+             -DSTEPS=${T_STEPS})
     elseif(T_CONFIGWALK)
         list(APPEND defs -DCONFIGWALK=${PROJECT_SOURCE_DIR}/tools/config -DGO=${NEXUS_GO_LOCAL} -DSEED=${T_SEED}
              -DSTEPS=${T_STEPS})

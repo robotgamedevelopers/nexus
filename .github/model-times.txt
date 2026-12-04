@@ -202,6 +202,14 @@ tlc_claude_driver_witness_stop_latched 0.8
 tlc_claude_driver_witness_stopped_lost_hangs 2.3
 tlc_claude_driver_witness_two_asks_open 0.7
 tlc_claude_driver_witness_wake_in_turn 0.6
+tlc_claude_title_trace_faulty_ai-wins_rejected 0.5
+tlc_claude_title_trace_faulty_keep_rejected 0.6
+tlc_claude_title_trace_faulty_partial_rejected 0.4
+tlc_claude_title_trace_faulty_repeat_rejected 0.4
+tlc_claude_title_trace_seed_1 0.4
+tlc_claude_title_trace_seed_2 0.4
+tlc_claude_title_trace_seed_3 0.4
+tlc_claude_title_trace_seed_4 0.4
 tlc_client_lock_spec 1.1
 tlc_client_lock_trace_faulty_draw_rejected 0.5
 tlc_client_lock_trace_faulty_idle_rejected 0.7
@@ -426,6 +434,12 @@ tlc_handover_witness_swap_refused_ends 1.1
 tlc_handover_witness_swap_resends 1.0
 tlc_handover_witness_swap_to_older 1.2
 tlc_handover_witness_untested_target 1.1
+tlc_harness_name 1.5
+tlc_harness_name_wide 15.5
+tlc_harness_name_witness_aiwins 0.3
+tlc_harness_name_witness_keep 0.4
+tlc_harness_name_witness_partial 0.3
+tlc_harness_name_witness_repeat 0.4
 tlc_harness_update_spec_harnessupdate 2.0
 tlc_harness_update_spec_harnessupdateceiling 1.2
 tlc_harness_update_spec_harnessupdatelatest 1.3

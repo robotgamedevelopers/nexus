@@ -2068,6 +2068,15 @@ bool Hub::set(const Action& action, std::string* why, const std::string& client,
     return true;
 }
 
+bool Hub::harnessNamed(SessionId id, const std::string& name) {
+    const auto* session = store_.find(id);
+    if (session == nullptr) return false;
+    auto info = session->info;
+    info.harnessName = shortName(name);
+    if (info == session->info) return false;
+    return commit(id, {infoChange(std::move(info))}, nullptr);
+}
+
 void Hub::nameFromPrompt(SessionId id, const std::string& prompt) {
     const auto* session = store_.find(id);
     if (!session || !session->info.promptName.empty()) return;

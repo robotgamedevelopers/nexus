@@ -97,6 +97,7 @@ void append(Output& into, Output from) {
     }
     if (from.answeredOn) into.answeredOn = from.answeredOn;
     for (auto& g : from.goals) into.goals.push_back(std::move(g));
+    if (from.harnessName) into.harnessName = std::move(from.harnessName);
     into.staleRetired = into.staleRetired || from.staleRetired;
     for (std::string& note : from.notes) {
         into.notes.push_back(std::move(note));
@@ -2439,6 +2440,8 @@ bool Drivers::serve(Millis now, bool* changed) {
                 if (hub_->goalReported(id, g.state, g.text, g.cause) && changed != nullptr) *changed = true;
         }
         out.goals.clear();
+        if (hub_ && out.harnessName && hub_->harnessNamed(id, *out.harnessName) && changed != nullptr) *changed = true;
+        out.harnessName.reset();
         if (t.sup.awaitingRotation()) {
             out.account = t.sup.account();
             out.usageLimit = true;

@@ -360,8 +360,17 @@ struct Compaction {
     bool operator==(const Compaction&) const = default;
 };
 
+// The harness's own name for its session, when it changes (docs/driver-protocol.md `name`; AGENTS.md "Sessions";
+// models/HarnessName.tla): Claude Code's session title, Codex's thread name, Muse's session name, an ACP harness's
+// session title. Empty: the harness holds no name for it now. Any time, in a turn or not; it names no turn. The server
+// keeps it as the session's harness name (Hub::harnessNamed), which the window's label shows after the person's own.
+struct SessionName {
+    std::string text;
+    bool operator==(const SessionName&) const = default;
+};
+
 using DriverMessage = std::variant<Hello, Credential, Session, Text, TextEnd, Tool, ChildAgents, Quota, Done, Error, AskSecret,
-    Queue, Settled, BusSend, BusQuery, House, LedgerQuery, Wake, Busy, GoalReport, Compaction, Unknown>;
+    Queue, Settled, BusSend, BusQuery, House, LedgerQuery, Wake, Busy, GoalReport, Compaction, SessionName, Unknown>;
 
 // ---- Encoding and decoding ----
 

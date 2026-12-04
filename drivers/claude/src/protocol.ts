@@ -136,6 +136,8 @@ export type DriverMessage =
     // Claude Code compacts the AI's context: start, then end (ok false: it failed). An older server skips it.
     | { kind: 'compaction'; phase: 'start' }
     | { kind: 'compaction'; phase: 'end'; ok: boolean }
+    // Claude Code's own name for the session, when it changes (session-title.ts; an older server skips it).
+    | { kind: 'name'; text: string }
     | { kind: 'text-end'; turn: number }
     | { kind: 'tool'; turn: number; name: string; summary: string }
     | { kind: 'queue'; turn: number; steer: number[]; follow_up: number[] }

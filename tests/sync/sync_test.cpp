@@ -3019,8 +3019,8 @@ void session_rows_newest_first() {
 
 // A session's name: the person's (/name) over the harness's over the first prompt's, kept on the server. The first
 // prompt names it once (a slash command names nothing, a later prompt changes nothing); /name <words> names it and /name
-// alone clears it, and nothing goes to the AI; a new session copies no name. Plant: drop nameFromPrompt's call in
-// Hub::applyMessage; the first check fails.
+// alone clears it, and nothing goes to the AI; the harness's name (Hub::harnessNamed) shows unless the person named it;
+// a new session copies no name. Plant: drop nameFromPrompt's call in Hub::applyMessage; the first check fails.
 void session_names() {
     RecordingResponder responder;
     MemoryStore store;
@@ -3041,13 +3041,14 @@ void session_names() {
     hub.apply(act(ActionKind::Queue, 1, "/name"));
     CHECK(store.find(1)->info.name.empty() && label() == "Profile the physics step");
     CHECK(responder.sentTo.size() == sent && store.find(1)->queue.empty());
-    // The harness's name stands between them.
-    auto info = store.find(1)->info;
-    info.harnessName = "physics-step";
-    CHECK(hub.commit(1, {infoChange(info)}));
-    CHECK(label() == "physics-step");
+    // The harness's name stands between them (Hub::harnessNamed, from its driver's name line), cut as a label is.
+    CHECK(hub.harnessNamed(1, "  physics-step  \nmore"));
+    CHECK(store.find(1)->info.harnessName == "physics-step" && label() == "physics-step");
+    CHECK(!hub.harnessNamed(1, "physics-step") && !hub.harnessNamed(99, "physics-step"));
     hub.apply(act(ActionKind::Send, 1, "/name Physics"));
     CHECK(label() == "Physics");
+    // A rename in the harness follows it underneath, and the person's name still shows.
+    CHECK(hub.harnessNamed(1, "step timing") && store.find(1)->info.harnessName == "step timing" && label() == "Physics");
     // A new session copying this one has no name.
     CHECK(hub.apply(create(0, "ada", 1)));
     const auto rows = sessionRows(hub.state(), "ada", 1);

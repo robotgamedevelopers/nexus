@@ -972,7 +972,22 @@ void compaction() {
     CHECK(extra.message && *extra.message == start);
 }
 
+// session_name (docs/driver-protocol.md `name`; models/HarnessName.tla): the harness's own name for its session, with
+// no turn; empty when it holds none. A server from before it reads the kind as Unknown and skips it (forward).
+void sessionName() {
+    CHECK(encode(DriverMessage{SessionName{"Pong reply request"}}).line ==
+        "{\"kind\":\"name\",\"text\":\"Pong reply request\"}\n");
+    CHECK(encode(DriverMessage{SessionName{""}}).line == "{\"kind\":\"name\",\"text\":\"\"}\n");
+    CHECK(roundTrips(DriverMessage{SessionName{"caf\u00e9 \u2014 \U0001F600"}}) && roundTrips(DriverMessage{SessionName{""}}));
+    CHECK(contains(driverError("{\"kind\":\"name\"}"), "no \"text\""));
+    CHECK(!driverError("{\"kind\":\"name\",\"text\":7}").empty());
+    const Decoded<DriverMessage> extra = decodeDriverMessage("{\"kind\":\"name\",\"text\":\"x\",\"origin\":\"user\"}");
+    const DriverMessage x{SessionName{"x"}};
+    CHECK(extra.error.empty() && extra.message && *extra.message == x);
+}
+
 const Group kGroups[] = {
+    {"session_name", sessionName},
     {"compaction", compaction},
     {"roundtrip", roundtrip},
     {"encode_refusals", encode_refusals},
