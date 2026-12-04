@@ -4,25 +4,28 @@
 
 ## nexus 2: core, application, scripting
 
-The next major release, on branch `v2`: nexus core (never breaks), the application layer (C++ on Prax, swapped and
-rolled back from inside nexus), the scripting layer (Starlark, live). The core's internal layers are proposed and are
-settled with Glenn before any building. The design: [docs/design/nexus-2.md](design/nexus-2.md).
+The next major release, on branch `v2`: nexus core (never breaks; as small as possible, minimal dependencies, no
+Prax), the application layer (C++ on Prax, swapped and rolled back from inside nexus), the scripting layer (Starlark,
+live). The core's internal layers, dependencies and line budget are proposed and are settled with Glenn before any
+building. The design: [docs/design/nexus-2.md](design/nexus-2.md).
 
 <!-- nova-work:nexus-2:start -->
 
 | feature | done |
 |---|:---:|
-| nexus core: the kernel that never breaks; OS window and input, the link, store and secrets, the supervisor of application processes with automatic rollback to the last good build, the rescue view; its own build and version, changed only from outside nexus with physical access (docs/design/nexus-2.md) | ❌ |
-| Core layer 1 (proposed, to be settled with Glenn): platform and files: durable writes, locks, process spawn and reap | ❌ |
-| Core layer 2 (proposed): store and secrets: journal, snapshot, versioned records, namespaces, secrets by handle | ❌ |
-| Core layer 3 (proposed): boot and fallback core: the launcher outside any build, current and fallback, the first-start-good mark, booting back | ❌ |
-| Core layer 4 (proposed): link: ssh bootstrap, UDP link, reconnect, named channels for the application layer | ❌ |
-| Core layer 5 (proposed): held processes: children that outlive an application swap (drivers, ptys), lent to the application server | ❌ |
-| Core layer 6 (proposed): the versioned core/application interface: drawing, input, state handover, store, secrets, link, processes, health; an old core refuses an application it does not understand | ❌ |
+| nexus core: the kernel that never breaks, as small as possible, linking no Prax: the OS window and input, one connection an application swap never drops, held processes, the supervisor of application processes with automatic rollback to the last good build, the rescue view; its own build and version, changed only from outside nexus with physical access (docs/design/nexus-2.md) | ❌ |
+| Core dependencies (proposed): the OS and its system frameworks, the C and C++ standard library, the OS's ssh run as a program, nothing else; a build check lists core's allowed link inputs and fails on anything else, Prax first | ❌ |
+| Core size (proposed): 12,000 lines, a CI check fails past it, raised only by Glenn's word; every responsibility in core justified by recovery, the rest moves to the application layer | ❌ |
+| Core layer 1 (proposed, to be settled with Glenn): platform: durable file writes, a lock, process spawn and reap, sockets, descriptor passing; no Prax | ❌ |
+| Core layer 2 (proposed): boot and fallback core: the launcher outside any build, current and fallback, the first-start-good mark, booting back | ❌ |
+| Core layer 3 (proposed): core record: last good, shun, probation, the held-process table, the handover bytes (the store and secrets move to the application layer) | ❌ |
+| Core layer 4 (proposed): connection: one OS ssh session per window, core's framing, named channels, redial; never dropped by an application swap | ❌ |
+| Core layer 5 (proposed): held processes: children that outlive an application swap (the AI sessions, ptys), lent to the application server | ❌ |
+| Core layer 6 (proposed): the versioned core/application interface: surface, frame tick, input, handover, channels, processes, health; an old core refuses an application it does not understand | ❌ |
 | Core layer 7 (proposed): application supervisor: place, start beside, check, switch at a frame boundary, probation, roll back, last good, shun | ❌ |
-| Core layer 8 (proposed): window core: OS window, input, the presenter of draw lists, the frame-boundary switch, the rescue chord | ❌ |
-| Core layer 9 (proposed): rescue view: a bare terminal and one AI session, reachable in every failure of the layers above | ❌ |
-| Application layer: C++ on Prax (AI tabs, dashboard, terminal, sprint, new apps and tab types, Glenn's and Patrick's customizations), in its own processes, swapped from inside nexus without dropping the link or reloading the window; worst case is a roll back | ❌ |
+| Core layer 8 (proposed): window core: OS window, input, surface presenter (the application renders into a shared GPU surface it owns), frame-boundary switch, rescue chord | ❌ |
+| Core layer 9 (proposed): rescue view with its own renderer (built-in bitmap font, plain VT parser, platform 2D blit): a bare terminal and the vendor's AI CLI in a terminal | ❌ |
+| Application layer: C++ on Prax (AI tabs, dashboard, terminal, sprint, new apps and tab types, Glenn's and Patrick's customizations, and the store, secrets, sync and services), in its own processes, swapped from inside nexus without dropping the connection or reloading the window; worst case is a roll back | ❌ |
 | Scripting layer: Starlark customization and config inside the application hosts, edited live without reloading client or server, under 100 ms from save to screen with a test that fails if slower; a failing edit keeps the last good version and says what is wrong | ❌ |
 | complete | 0% |
 
