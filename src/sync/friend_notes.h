@@ -14,6 +14,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -57,6 +58,10 @@ inline constexpr std::uint64_t kCoalesceMs = 30'000;
 // this often for the changes time makes (a person's quiet spell ending, a message going stuck).
 inline constexpr std::uint64_t kFriendsEveryMs = 1000;
 inline constexpr std::uint64_t kFriendsHeartbeatMs = 60'000;
+
+// What starts the notes that ride after a prompt's own text on its way to the driver (Hub::notesBlock): a scripted
+// driver answers the prompt before it (src/driver/scripted.cpp).
+inline constexpr std::string_view kNotesHeading = "\n\nnexus friend status (from nexus itself; no reply is needed):";
 
 // A message another AI sent that has not reached the recipient's turn in this long is told to its sender.
 inline constexpr std::uint64_t kStuckMs = 10 * 60'000;
