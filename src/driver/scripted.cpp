@@ -14,7 +14,8 @@
 // or `prompt` run at start (they write the hello, so a script can also write a wrong one). Each `send` line starts the
 // block that answers the next send the driver accepts, in order. A `prompt <text>` line starts a block that answers
 // every send whose prompt is exactly <text>, as often as it comes, ahead of the send blocks and without using one up
-// (the mock's seeded conversations: tests/mock/mock.cpp). The steps:
+// (the mock's seeded conversations: tests/mock/mock.cpp); friend notes riding after <text> (sync::kNotesHeading) do not
+// change which block answers. The steps:
 //
 //   emit <json>          write this message, given as one JSON object. Inside a send block, an object with no "turn"
 //                        member gets the send's turn. It must decode as a driver message; use raw for one that
@@ -111,6 +112,7 @@
 #include "driver/scripted.h"
 #include "driver/protocol.h"
 #include "driver/steering.h"
+#include "sync/friend_notes.h"
 #include "pr/json.h"
 
 // The process's environment, for record-env (POSIX declares it; not every header does).
@@ -444,7 +446,10 @@ private:
         lastTurn_ = send.turn;
         lastPrompt_ = send.prompt;
         steering_.send(send);       // its checks are the fake's own above (accept-bad-input answers past them)
-        if (const auto keyed = script_.prompts.find(send.prompt); keyed != script_.prompts.end()) {
+        // A prompt block answers its prompt with friend notes riding after it too (Hub::notesBlock): the notes are the
+        // server's, and when they ride depends on what the other AIs did, so the person's prompt is what is keyed.
+        const std::string_view asked = std::string_view(send.prompt).substr(0, send.prompt.find(nexus::sync::kNotesHeading));
+        if (const auto keyed = script_.prompts.find(std::string(asked)); keyed != script_.prompts.end()) {
             play(keyed->second, send.turn);
             return;
         }

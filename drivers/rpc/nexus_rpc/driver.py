@@ -24,6 +24,7 @@ from . import backends
 from .backends import (BACKENDS, IDLE, PROMPTS, RESET_QUERIES, Failure, own_work, quota_reset, rate_limit, turn_quota,
                        quota_notice, turn_throttle, usage_limit)
 from .tool_link import RECONNECT, ToolLink
+from .codex_account import work_temp_parent
 from .codex_goal import goal_request
 
 LIMIT = 1 << 20
@@ -784,10 +785,11 @@ class Turn:
                 if getattr(self, "read_dir", []):
                     options["read_dirs"] = self.read_dir
                 if not options.get("admin"):
-                    # The AI's own TMPDIR (a shell here-document and mktemp need one), and its GitHub repository
-                    # through the driver (git_grant): its key never enters the sandbox.
-                    options["tmp_dir"] = resources.enter_context(
-                        tempfile.TemporaryDirectory(prefix="nexus-codex-tmp-"))
+                    # The AI's own TMPDIR (a shell here-document and mktemp need one), inside its work dir: the
+                    # shared temporary directories are never written (codex_account.SHARED_TMP_ROOTS). Its GitHub
+                    # repository is reached through the driver (git_grant): its key never enters the sandbox.
+                    options["tmp_dir"] = resources.enter_context(tempfile.TemporaryDirectory(
+                        prefix="nexus-codex-tmp-", dir=work_temp_parent(self.cwd)))
                     if getattr(self, "memory_dir", None):
                         options["memory_dir"] = self.memory_dir
             admin = getattr(self, "no_sandbox", False)

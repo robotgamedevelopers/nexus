@@ -10,7 +10,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from . import served
-from .account_runtime import EnrollmentRefused, cache_env, nova_reserve_dir, nova_stand_ins
+from .account_runtime import EnrollmentRefused, cache_env, nova_stand_ins
 from .git_grant import push_guard, with_push_guard
 
 PERSONAL_PAID_PLANS = frozenset({"go", "plus", "pro", "prolite", "promax"})
@@ -50,6 +50,24 @@ def user_temp_dir():
 # The person's credential stores under HOME no AI but the admin reads: the Claude driver's kCredentialStores
 # (drivers/claude/src/wall.ts) less Library/Keychains, which this profile names already.
 CREDENTIAL_STORES = (".config/gh", ".git-credentials", ".netrc", "_netrc", ".config/git/credentials", ".config/nova-secrets")
+
+
+# The shared temporary directories Codex's :minimal grants (permission_settings): denied whole by a glob.
+SHARED_TMP_ROOTS = ("/tmp", "/var/tmp")
+
+
+def shared_glob(root):
+    """A glob that matches `root` alone (its last character as a class), which Codex enforces where it does not a plain
+    path: /private/tm[p]."""
+    text = str(root)
+    return f"{text[:-1]}[{text[-1]}]"
+
+
+def work_temp_parent(cwd):
+    """Where the AI's own temporary directory is made: inside its work dir, in its .git when that is a directory (git
+    never shows it, and the profile writes it already), else the work dir itself."""
+    git = Path(cwd) / ".git"
+    return str(git) if git.is_dir() and not git.is_symlink() else str(cwd)
 
 
 # The macOS perl runtime /usr/bin/perl links (CORE/libperl.dylib) and its modules (permission_settings).
@@ -195,11 +213,6 @@ def permission_settings(home, cwd, *, keep_out=(), limited=False, write_dirs=(),
     # those are named "none" below, the more specific rule; the AI's tmp_dir, more specific still, stays writable.
     shared_tmp = [Path(p).resolve() for p in ("/tmp", "/private/tmp")]
     user_tmp = user_temp_dir()
-    # nova-reserve's machine directory, and nothing else of /var/tmp: a reservation a command takes opens its gate and
-    # slot locks there to write (account_runtime.nova_reserve_dir).
-    reserve = nova_reserve_dir()
-    if reserve and not any(reserve.is_relative_to(p) or p.is_relative_to(reserve) for p in resolved):
-        access[str(reserve)] = "write"
     if user_tmp:
         shared_tmp += [user_tmp, user_tmp.parent] if user_tmp.name == "T" else [user_tmp]
     # The AI commits in its own checkout: Codex keeps a workspace root's .git read-only unless the profile names it, so
@@ -226,12 +239,26 @@ def permission_settings(home, cwd, *, keep_out=(), limited=False, write_dirs=(),
     hooks = push_guard(os.environ if environ is None else environ)
     if hooks:
         access[str(Path(hooks).parent)] = "read"
-    # The shared temporary directories, none: the AI's own tmp_dir inside one is more specific and stays writable.
-    # No ~/.ssh file either (its host aliases and host keys): an AI not configured admin reads its own directory and
-    # its tmp, and the GitHub grant reaches GitHub without them (owner, 2026-11-30: "The rest should be sandboxed").
+    # The shared temporary directories, none. No ~/.ssh file either (its host aliases and host keys): an AI not
+    # configured admin reads its own directory and its tmp, and the GitHub grant reaches GitHub without them (owner,
+    # 2026-11-30: "The rest should be sandboxed").
     for path in shared_tmp:
         if str(path) not in access:
             access[str(path)] = "none"
+    # Codex's :minimal grants /tmp, /private/tmp, /var/tmp and /private/var/tmp, read and write, whatever the profile
+    # names them (its macOS platform defaults, codex 0.153.4: a plain "none" there is not enforced; measured on mini-m5
+    # and the studio, 2026-12-03). A glob "none" is: Seatbelt denies what it matches, read and write, after every
+    # grant; "<root>/**" for everything under the root and shared_glob for the root itself (its listing). So the AI writes its own directory and what ais.json names, never the shared temporary directories (owner,
+    # 2026-12-03: sandboxes write only their own work dir); its TMPDIR is inside its work dir (work_temp_parent). A
+    # directory the AI is given inside one of them (a test's tree when TMPDIR is unset) keeps the plain "none" instead,
+    # since the glob would deny that grant too.
+    granted = [Path(path) for path, mode in access.items() if mode == "write" and not path.startswith(":")]
+    for root in SHARED_TMP_ROOTS:
+        real = Path(root).resolve()
+        if not any(path.is_relative_to(real) for path in [workspace, *granted]):
+            access.setdefault(str(real), "none")
+            access[shared_glob(real)] = "none"
+            access[f"{real}/**"] = "none"
     filesystem = ", ".join(
         f"{json.dumps(path, ensure_ascii=False)}={json.dumps(mode)}" for path, mode in access.items()
     )

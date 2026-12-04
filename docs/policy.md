@@ -308,7 +308,7 @@ no setting: spoken on the menu, text in an AI's page. `menu_kinds`, a list of ta
 
 When the provider reports a Fable-specific limit, the AI tab keeps the transcript visible and holds its draft while you choose how to continue. Press Command-Shift-A to switch to the offered account or Command-Shift-O to use the offered model on the current account. Each button also responds to a click. The server supplies the available choices and validates the choice against the interrupted turn.
 
-In the client's `window` event, `limit_offer` is present for an interrupted turn. It contains the proposed `account` and `model` (empty when unavailable), plus `connected` and `waiting`. The stock policy renders the `limit_choice` panel using `label` for the question and `limit_account_label` and `limit_model_label` for the buttons. Change the wording in the fork's `client/window.star`. Set `limit_choice_keys` in the client configuration to customize the bindings, for example:
+In the client's `window` event, `limit_offer` is present for an interrupted turn. It contains the proposed `account` and `model` (empty when unavailable), plus `connected` and `waiting` (a choice made and not yet applied by the server: the stock policy then shows no card, and the prompt is back). The stock policy renders the `limit_choice` panel using `label` for the question and `limit_account_label` and `limit_model_label` for the buttons. Change the wording in the fork's `client/window.star`. Set `limit_choice_keys` in the client configuration to customize the bindings, for example:
 
 ```json
 {"limit_choice_keys": {"account": "Command+Shift+A", "model": "Command+Shift+O"}}
@@ -380,9 +380,10 @@ or the rest of `~/.nexus`; Codex's profile writes it too.
 The one other place in `/var/tmp` an AI's command writes is nova-reserve's machine directory, `/var/tmp/nova-reserve`
 (by its real path, `/private/var/tmp/nova-reserve` on macOS, and only when it is a directory, never a link): a
 reservation taken inside the wall opens its `gate`, `all` and slot locks there to write. The RPC drivers' project shell
-and Codex's profile grant it (`drivers/rpc/nexus_rpc/account_runtime.py` `nova_reserve_dir`), and Claude's sandbox
+grants it (`drivers/rpc/nexus_rpc/account_runtime.py` `nova_reserve_dir`), and Claude's sandbox
 (`drivers/claude/src/wall.ts` `novaReserveDir`); a machine without one gets nothing more, since making it would need
-`/var/tmp` itself. The nova-reserve stand-in steers only `set` to nexus_reserve (`policy/nova_steer.py`): `run` and
+`/var/tmp` itself. Codex's profile does not grant it (2026-12-03): a Codex AI's own commands write its work dir and
+nothing of `/var/tmp`, and it reserves through its project shell. The nova-reserve stand-in steers only `set` to nexus_reserve (`policy/nova_steer.py`): `run` and
 `status`, from the AI or from a test or a Makefile it runs, reach the real nova-reserve, so a build inside nexus takes a
 slot in the host's one ledger, counted with every other build on the machine, and runs inside the same wall.
 
@@ -409,10 +410,16 @@ slot in the host's one ledger, counted with every other build on the machine, an
   0700 by the driver and given as `CLAUDE_CODE_TMPDIR` (`env.ts` `claudeTmpOf`). Claude keeps each command's
   directory file and output there, and with none it falls back to `/tmp/claude-<uid>`, shared by every AI of the
   login; a path through the `/tmp` link is refused by the allow-list even where its folder is granted, so every
-  command of a walled AI on macOS exited 1 (nightly 47096329650). The Codex driver sets `/tmp`, `/private/tmp` and the login's temporary directory (and its
-  parent) to `none` in the permission profile, which Codex's own seatbelt would otherwise grant, the AI's own
-  temporary directory staying `write` as the more specific rule, and reads no file of `~/.ssh`. The admin keeps the
-  server's temporary directories.
+  command of a walled AI on macOS exited 1 (nightly 47096329650). The Codex driver makes the AI's temporary directory
+  inside its work dir (in its `.git` when that is a directory, so git never shows it:
+  `codex_account.work_temp_parent`), and its profile writes the work dir and nothing of the shared temporary
+  directories (owner, 2026-12-03: sandboxes write only their own work dir). Codex's `:minimal` grants `/tmp`,
+  `/private/tmp`, `/var/tmp` and `/private/var/tmp` read and write whatever a plain `none` says (codex 0.153.4,
+  measured on mini-m5 and the studio), so each real root is denied by two globs Codex does enforce, `/private/tm[p]`
+  for the directory and `/private/tmp/**` for what is in it (`codex_account.SHARED_TMP_ROOTS`, `shared_glob`); a root
+  that holds a directory the AI is given (a test's tree when TMPDIR is unset) keeps the plain `none` instead. The
+  login's temporary directory and its parent are `none`, and no file of `~/.ssh` is read. The admin keeps the server's
+  temporary directories.
 - Every walled AI's temporary files and caches are in its own temporary directory: `TMPDIR`, `TMPPREFIX`,
   `PYTHONPYCACHEPREFIX`, `XDG_CACHE_HOME`, and `GOCACHE` and `npm_config_cache` where none is set (`env.ts`
   `cacheEnv`, `account_runtime.cache_env`), so no tool reaches for a cache outside the list (Apple's `python3` writes
