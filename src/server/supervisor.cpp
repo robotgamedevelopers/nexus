@@ -508,10 +508,10 @@ Output Supervisor::setAdmin(bool admin, Millis now) {
     return finish();
 }
 
-Output Supervisor::retireIdleLogin(Millis now) {
+Output Supervisor::retireIdleLogin(Millis now, const char* why) {
     if (phase_ == Phase::Idle) {
         retiring_ = true;
-        ending_ = "retired at idle to renew its account's login";
+        ending_ = why;
         endQuietly(now);
     }
     return finish();

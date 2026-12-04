@@ -136,6 +136,12 @@ if(NEXUS_SERVER_PARTS)
     target_link_libraries(watch_walk PRIVATE nexus_terminal_watch)
     target_compile_options(watch_walk PRIVATE ${warnings})
 
+    # Several sessions of one AI in its tab (src/sync/tab_sessions.h, src/sync/mirror.h), for TabSessionsTrace.tla.
+    add_executable(tab_sessions_walk tab_sessions_walk.cpp)
+    target_link_libraries(tab_sessions_walk PRIVATE nexus_sync)
+    target_compile_options(tab_sessions_walk PRIVATE ${warnings})
+    add_dependencies(model_checks tab_sessions_walk)
+
     # The WSL2 foreground helper's life (src/wsl_foreground.h), for WslForegroundTrace.tla.
     add_executable(wsl_foreground_walk wsl_foreground_walk.cpp)
     target_link_libraries(wsl_foreground_walk PRIVATE nexus_foreground)
@@ -943,6 +949,22 @@ tlc_test(tlc_watch_trace_faulty_stale_rejected TerminalWatchTrace TerminalWatchT
 tlc_test(tlc_watch_trace_faulty_exec_rejected TerminalWatchTrace TerminalWatchTrace.cfg invariant PROPERTY TraceMatches
          WATCHWALK SEED 1 STEPS 1000 FAULTY exec)
 
+# Several sessions of one AI (src/sync/tab_sessions.h, Mirror::show and awaitNew): TabSessions.tla on four session ids,
+# a witness per property (a receive that shows the AI's first session again, whatever was chosen; one that forgets the
+# new session Command-N asked for), code traces, and two faulty walks rejected (a deadlock each).
+tlc_test(tlc_tab_sessions_spec TabSessions TabSessions.cfg pass)
+tlc_test(tlc_tab_sessions_witness_first TabSessions witnesses/WTabSessionsFirst.cfg action PROPERTY ChoiceStays)
+tlc_test(tlc_tab_sessions_witness_lost TabSessions witnesses/WTabSessionsLost.cfg action PROPERTY NewIsShown)
+tlc_test(tlc_tab_sessions_witness_stuck TabSessions witnesses/WTabSessionsStuck.cfg action PROPERTY WaitEnds)
+foreach(seed 1 2 3)
+    tlc_test(tlc_tab_sessions_trace_seed_${seed} TabSessionsTrace TabSessionsTrace.cfg pass
+             SIMPLEWALK tab_sessions_walk DATA TabSessionsTraceData SEED ${seed} STEPS 400)
+endforeach()
+foreach(fault new first)
+    tlc_test(tlc_tab_sessions_trace_faulty_${fault}_rejected TabSessionsTrace TabSessionsTrace.cfg deadlock
+             SIMPLEWALK tab_sessions_walk DATA TabSessionsTraceData SEED 1 STEPS 400 FAULTY ${fault})
+endforeach()
+
 # The helper that reads a Windows terminal tab's foreground process inside WSL2 (src/wsl_foreground.h,
 # WslForeground.tla): the spec on three requests across three launches, a witness per property (a helper kept past its
 # deadline, whose late answer is taken for the next request; a request before "ready"), code traces, and a walk that
@@ -1443,6 +1465,32 @@ foreach(fault keep-read memory)
     string(REPLACE "-" "_" name "${fault}")
     tlc_test(tlc_one_home_trace_faulty_${name}_rejected OneHomeTrace OneHomeTrace.cfg deadlock
              SIMPLEWALK one_home_walk DATA OneHomeTraceData SEED 1 STEPS 400 FAULTY ${fault})
+endforeach()
+# An AI run as its own Unix user (models/AIUser.tla, docs/ai-users.md): the switch-over never takes the AI's folders
+# from the person or from a turn that runs, and a launch never spends a login token; its reversed witnesses, the owner
+# changed before the person's ACL, back taking the folders before the driver is retired, a switch begun under a turn,
+# and a launch writing the server's copy over a renewal a cut launch left.
+tlc_test(tlc_ai_user_spec AIUser AIUser.cfg pass)
+tlc_test(tlc_ai_user_chown_first_rejected AIUser witnesses/WAIUserChownFirst.cfg invariant PROPERTY PersonKeeps)
+tlc_test(tlc_ai_user_back_chown_first_rejected AIUser witnesses/WAIUserBackChownFirst.cfg invariant PROPERTY TurnCanWrite)
+tlc_test(tlc_ai_user_no_busy_check_rejected AIUser witnesses/WAIUserNoBusyCheck.cfg action PROPERTY SwitchOnlyQuiet)
+tlc_test(tlc_ai_user_always_take_rejected AIUser witnesses/WAIUserAlwaysTake.cfg invariant PROPERTY NeverSpent)
+# Bound to the code: ai_user_walk (planSwitch and planBack, their stages in order, seedDecision, takeAway), each a
+# behaviour of the spec; the owner first, and the server's copy always taken, rejected.
+if(NEXUS_SERVER_PARTS)
+    add_executable(ai_user_walk ai_user_walk.cpp)
+    target_link_libraries(ai_user_walk PRIVATE nexus_ai_user)
+    target_compile_options(ai_user_walk PRIVATE ${warnings})
+    add_dependencies(model_checks ai_user_walk)
+endif()
+foreach(seed 1 2 3)
+    tlc_test(tlc_ai_user_trace_seed_${seed} AIUserTrace AIUserTrace.cfg pass
+             SIMPLEWALK ai_user_walk DATA AIUserTraceData SEED ${seed} STEPS 400)
+endforeach()
+foreach(fault chown-first always-take)
+    string(REPLACE "-" "_" name "${fault}")
+    tlc_test(tlc_ai_user_trace_faulty_${name}_rejected AIUserTrace AIUserTrace.cfg deadlock
+             SIMPLEWALK ai_user_walk DATA AIUserTraceData SEED 1 STEPS 400 FAULTY ${fault})
 endforeach()
 # nexus keeps house (src/server/housekeeping.h, models/Housekeeping.tla): the spec with whole clones on and with clones
 # listed only (the default), its reversed witnesses (a listed directory removed without judging it again, so one in use

@@ -93,6 +93,11 @@ struct AI {
     // a limited AI may read, never write, while it moves its own things across (docs/one-home.md). The list only
     // shrinks as the AI says it is done with each (nexus-server home moved). In the file's order.
     std::vector<std::string> oldHomes{};
+    // The Unix user the AI's harness runs as on this server's machine (docs/ai-users.md): ais.json's "unix_user".
+    // Empty unless the file says: the harness runs as the person who runs nexus-server, as before. Given, the server
+    // starts the AI's driver as that user through the one sudo rule nexus's setup installs (server/ai_user.h), and the
+    // AI's folders are that user's. Never with "admin": true (the admin runs as the person).
+    std::string unixUser{};
     bool operator==(const AI&) const = default;
 
     const Instance* instance(std::string_view instanceName) const;
@@ -127,6 +132,9 @@ struct Registry {
 // An account's or an AI's name: 1 to 64 letters, digits, '-', '_' or '.', not starting with '.' or '-' (the Claude
 // driver's rule for an account, drivers/claude/src/account.ts). A provider's: 1 to 32 lowercase letters, digits or '-'.
 bool isName(std::string_view name);
+// A Unix user name nexus starts an AI as (ais.json "unix_user"): 1 to 31 lowercase letters, digits, '_' or '-',
+// starting with a letter or '_', and never root.
+bool isUnixUser(std::string_view name);
 // The name an AI added with none gets (docs/accounts.md, "An AI's name"): the product a person knows its harness by
 // (product_names.h productName: Claude, ChatGPT, Gemini, Grok, Muse; "AI" for another), and when an AI of that name is
 // there, "<Product>-2", "-3" ... the first one free. Always a name isName takes. A name is there when an AI's name is

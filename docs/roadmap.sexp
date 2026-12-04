@@ -55,6 +55,17 @@
      ("n2-nova-sprint" "nova-sprint into the application layer: C++ card machine and run service, policy in Starlark on starlark-rust, the dashboard as a nexus tab, cards in the application store (needs transactions over several records); no PostgreSQL or Redis")
      ("n2-nova-services" "nova services into the application layer: the run service, dashboard and workers as the application server's own services; PostgreSQL and Redis dropped; GitHub runners stay external")
      ("n2-scripting" "Scripting layer: Starlark customization and config inside the application hosts, edited live without reloading client or server, under 100 ms from save to screen with a test that fails if slower; a failing edit keeps the last good version and says what is wrong")
+     ("n2-ai-launch" "Each AI after the admin as its own Unix user (Glenn, 2026-12-04; docs/ai-users.md): the server, staying the person, starts its driver and harness as that user through one fixed sudo argv, the launch on descriptor 4, an allow-listed environment, the wall kept, nothing of the server's open passed on, the driver's tree ended when sudo goes")
+     ("n2-ai-login" "An AI user's login reaches its harness over the launch channel and lives only in the user's own harness home while launches hold it; a renewal comes back to the server's store; never spent twice; an account serves the AIs of one user only")
+     ("n2-ai-runtime" "The programs a driver runs published to a runtime root the AI users read and only the person writes; only program directories nexus knows and profiles, never a login, key or account file")
+     ("n2-ai-switch" "nexus-server ai-user switch and back move one AI over and back: refused while a sign-in waits or the AI works, the person never loses its folders, nothing for others, hard links never touched, the user's processes ended before back takes the folders; check-ais shows whom each AI runs as")
+     ("n2-ai-sudoers" "The sudo rule, one fixed command per AI user and nothing else: nexus-server ai-user sudoers, and the fleet's template tools/fleet/nexus-ai.sudoers.j2 held to it")
+     ("n2-ai-bench" "The bench test through real sudo as a real AI user (mini-m5: stella): runs as the user, environment allow-listed, login seeded and renewed back, nothing left after a SIGKILL")
+     ("n2-ai-default" "A new setup: the first AI added is the admin and runs as the person; every later AI gets a hidden Unix user of its own, made by nexus itself (dscl, useradd) with the person's admin rights once, and the sudo rule installed the same way")
+     ("n2-ai-no-ssh" "No direct ssh for an AI that is not the admin (Glenn, 2026-12-04: \"I would like us to remove shell access to ssh for AIs inside nexus\"): its sandbox has no ssh, scp or sftp on PATH, cannot read ~/.ssh or an ID_* key, has no SSH_AUTH_SOCK, and is denied outbound port 22 to every host, loopback and the machine's own addresses included; a reversed witness for each on a real sandbox")
+     ("n2-ai-ssh-tool" "ssh through the server only, automatic (Glenn: \"They can use MCP to ssh around, using their own keys.\", \"this should be automatic.\"): nexus_ssh takes a host and a command, the server authenticates as the calling AI with its ID_<NAME> from the seat nexus-server to that AI's own login on the host, onward hops from any fleet host with the AI's own key forwarded (never any other key), every call logged with the AI's name")
+     ("n2-ai-claude" "Claude AIs as their own users: the server hands its own Claude login over at launch, as the file logins are")
+     ("n2-ai-linux-bench" "The bench test on a Linux bench with AI users (setfacl, the /var/lib runtime root)")
      )
    :columns (("done" "done"))
    :cells (
@@ -104,7 +115,35 @@
      ("n2-nova-sprint" "done" "t-n2-nova-sprint")
      ("n2-nova-services" "done" "t-n2-nova-services")
      ("n2-scripting" "done" "t-n2-scripting")
+     ("n2-ai-launch" "done" "t-n2-ai-launch")
+     ("n2-ai-login" "done" "t-n2-ai-login")
+     ("n2-ai-runtime" "done" "t-n2-ai-runtime")
+     ("n2-ai-switch" "done" "t-n2-ai-switch")
+     ("n2-ai-sudoers" "done" "t-n2-ai-sudoers")
+     ("n2-ai-bench" "done" "t-n2-ai-bench")
+     ("n2-ai-default" "done" "t-n2-ai-default")
+     ("n2-ai-no-ssh" "done" "t-n2-ai-no-ssh")
+     ("n2-ai-ssh-tool" "done" "t-n2-ai-ssh-tool")
+     ("n2-ai-claude" "done" "t-n2-ai-claude")
+     ("n2-ai-linux-bench" "done" "t-n2-ai-linux-bench")
      ))
+  (:id "t-n2-ai-launch" :type :task :title "Each AI after the admin as its own Unix user (Glenn, 2026-12-04; docs/ai-users.md): the server, stay" :state :done
+   :evidence ("src/server/ai_launch.cpp launchMain, spawnAsUser" "tests/server/ai_user_test.cpp: ctest -R server_unit_ai_user" "tests/server/ai_user_bench.cpp: server_bench_ai_user on mini-m5 (-DNEXUS_AI_USER_BENCH=stella)"))
+  (:id "t-n2-ai-login" :type :task :title "An AI user's login reaches its harness over the launch channel and lives only in the user's own harn" :state :done
+   :evidence ("models/AIUser.tla NeverSpent LiveKept, witness WAIUserAlwaysTake: tlc_ai_user_spec tlc_ai_user_always_take_rejected" "tests/model/ai_user_walk.cpp: tlc_ai_user_trace_seed_* tlc_ai_user_trace_faulty_always_take_rejected" "tests/server/ai_user_bench.cpp: the renewal back in the store, the file taken away"))
+  (:id "t-n2-ai-runtime" :type :task :title "The programs a driver runs published to a runtime root the AI users read and only the person writes;" :state :done
+   :evidence ("src/server/ai_user.h rewriteArgv unitRefusal; src/server/ai_launch.cpp publish" "tests/server/ai_user_test.cpp testRewrite"))
+  (:id "t-n2-ai-switch" :type :task :title "nexus-server ai-user switch and back move one AI over and back: refused while a sign-in waits or the" :state :done
+   :evidence ("src/server/ai_user_command.cpp" "models/AIUser.tla PersonKeeps TurnCanWrite SwitchOnlyQuiet, witnesses WAIUserChownFirst WAIUserBackChownFirst WAIUserNoBusyCheck" "tests/server/ai_user_test.cpp testSwitch testBack"))
+  (:id "t-n2-ai-sudoers" :type :task :title "The sudo rule, one fixed command per AI user and nothing else: nexus-server ai-user sudoers, and the" :state :done
+   :evidence ("src/server/ai_user.cpp sudoersText; tools/fleet/nexus-ai.sudoers.j2" "tests/server/ai_user_test.cpp testSudoers testSudoersTemplate" "visudo -cf on mini-m5, 2026-12-04: parsed OK"))
+  (:id "t-n2-ai-bench" :type :task :title "The bench test through real sudo as a real AI user (mini-m5: stella): runs as the user, environment " :state :done
+   :evidence ("tests/server/ai_user_bench.cpp: ai_user_bench ok on mini-m5 as stella, 2026-12-04"))
+  (:id "t-n2-ai-default" :type :task :title "A new setup: the first AI added is the admin and runs as the person; every later AI gets a hidden Un" :state :todo :doc ("docs/ai-users.md"))
+  (:id "t-n2-ai-no-ssh" :type :task :title "No direct ssh for an AI that is not the admin (Glenn, 2026-12-04: \"I would like us to remove shell a" :state :todo :doc ("docs/ai-users.md"))
+  (:id "t-n2-ai-ssh-tool" :type :task :title "ssh through the server only, automatic (Glenn: \"They can use MCP to ssh around, using their own keys" :state :todo :doc ("docs/ai-users.md"))
+  (:id "t-n2-ai-claude" :type :task :title "Claude AIs as their own users: the server hands its own Claude login over at launch, as the file log" :state :todo :doc ("docs/ai-users.md"))
+  (:id "t-n2-ai-linux-bench" :type :task :title "The bench test on a Linux bench with AI users (setfacl, the /var/lib runtime root)" :state :todo :doc ("docs/ai-users.md"))
   (:id "t-n2-core" :type :task :title "nexus 2: nexus core" :state :todo :doc ("docs/design/nexus-2.md"))
   (:id "t-n2-core-deps" :type :task :title "nexus 2: Core dependency check" :state :todo :doc ("docs/design/nexus-2.md"))
   (:id "t-n2-core-aes-ocb" :type :task :title "nexus 2: Core vendored AES-OCB" :state :todo :doc ("docs/design/nexus-2.md"))
@@ -244,8 +283,8 @@
      ))
   (:id "t-fa-no-acting" :type :task :title "nexus never acts as an AI without its asking: nexus_sprint runs only the verb asked and never" :state :done
    :evidence ("tools/sprint/main_test.go: go test -run TestHookInFirstIsTheAIsToMake (nexus_sprint runs only the verb asked, never a hook)" "models/SprintHook.tla WSprintHookAuto witness; tools/sprint/walk_test.go TestTraceWalk"))
-  (:id "t-fa-hook-kept" :type :task :title "An AI hooked in to the sprint stays hooked, in its own role, across a server restart or a new bus hook" :state :doing
-   :evidence ("tools/sprint/rehook.go: nexus-sprint rehook, run by the server at each HOOK OK (src/server/bus_listener.h setClaimed, bus_sprint.h SprintDesk::rehook)" "models/SprintHook.tla HookSurvivesRestart: ctest -L model tlc_sprint_hook_spec tlc_sprint_hook_witness_norehook tlc_sprint_hook_trace_seed_* tlc_sprint_hook_trace_faulty_norehook_rejected" "tools/sprint: go test (rehook_test.go, walk_test.go)" "tests/server: bus_sprint_unit_rehook, bus_listener_functional"))
+  (:id "t-fa-hook-kept" :type :task :title "An AI hooked in to the sprint stays hooked, in its own role, across a server restart or a new bus hook" :state :done
+   :evidence ("tools/sprint/rehook.go: nexus-sprint rehook, run by the server at each HOOK OK (src/server/bus_listener.h setClaimed, bus_sprint.h SprintDesk::rehook)" "models/SprintHook.tla HookSurvivesRestart: ctest -L model tlc_sprint_hook_spec tlc_sprint_hook_witness_norehook tlc_sprint_hook_trace_seed_* tlc_sprint_hook_trace_faulty_norehook_rejected" "tools/sprint: go test (rehook_test.go, walk_test.go)" "tests/server: bus_sprint_unit_rehook, bus_listener_functional" "tests/server/bus_chat_functional.py sprint-rehook (ctest -R bus_chat_functional): a real nexus-server stopped and started again, and a bus hook that ends mid-run, with the real nexus-sprint: the coordinator is hooked in again in its role on every new bus session, the AI that unhooked stays unhooked" "tools/sprint/functional_test.go TestFunctionalRehookKeepsEachAIsOwnHook (go test -tags functional, on a bench): a real nova-sprint store and real nova-bus hooks started again; a worker and a coordinator hooked in again each in its role, the one that unhooked left unhooked"))
   (:id "t-fa-nag" :type :task :title "No warning an AI cannot act on: the UNSEEN line names what an AI in nexus can do (Rowan; PR 553)" :state :done
    :evidence ("tools/sprint/unseen_test.go: go test -run TestUnseenNamesTheNexusFix TestUnseenThroughCall"))
   (:id "t-fa-long-ssh" :type :task :title "A long nexus_ssh command comes home: it runs as a job on the host, the call takes timeoutSeconds," :state :done
@@ -292,16 +331,20 @@
   (:id "t-fa-spill" :type :task :title "A tool output too large for the turn is readable inside the AI's own wall (Emma)" :state :done
    :evidence ("drivers/rpc/test_result_cap.py: python3 -m unittest test_result_cap" "drivers/claude/test/unit/result-cap.test.ts: npm test" "drivers/claude/test/unit/tool-helper.test.ts: npm test" "tests/server/housekeeping_test.cpp: ctest -R server_unit_housekeeping_rules" "tests/server/server_limits_test.cpp: ctest -R policy_unit_server_limits" "tools/sprint/main_test.go: go test ./tools/sprint"))
   (:id "t-fa-one-home" :type :task :title "One home: the nexus workspace is the AI's canonical checkout, and session cairns land in the AI's" :state :todo)
-  (:id "t-fa-subagent-cwd" :type :task :title "A sub-agent can start in the work dir on an external volume without a macOS privacy prompt (Johnny)" :state :todo)
+  (:id "t-fa-subagent-cwd" :type :task :title "A sub-agent can start in the work dir on an external volume without a macOS privacy prompt (Johnny)" :state :done
+   :note "Cause: macOS judges each access by the responsible process, and in nexus that is the supervisor for every driver, shell and sub-agent (measured on the Studio 2026-12-04 for a Grok AI on /Volumes). A prompt comes up at the first access when nothing is recorded for that process yet (a new install, a new identity, an ad hoc build), and the server's own check of the directory was such an access. The server now asks macOS without a prompt (TCC preflight) before it opens an AI's directory or old home in a guarded place, and until granted the AI is not ready with the grant to make; granted, every sub-agent is covered by the one grant. Measured on mini-m5 with a disk image: not ready, no prompt in tccd's log."
+   :evidence ("tests/server/ai_health_test.cpp privacyAskedFirst: ctest -R ais_unit_health" "docs/builds.md The privacy grant: the mini-m5 disk-image measurement and the Studio responsibility measurement"))
   (:id "t-fa-registry-filter" :type :task :title "nexus_registry inventory answers a summary, and one host or group when asked; no tool answers large by default (Rowan)" :state :done
    :evidence ("tools/secrets/registry_inventory_test.go: go test ./tools/secrets" "tools/toolkit/answer_test.go: go test ./tools/toolkit" "tests/driver/tool_cases.json: the nexus_tools full cases"))
-  (:id "t-fa-sandbox-probe" :type :task :title "nexus_sandbox run can run a simple probe cold, and nexus_reserve status shows free slots (Aurora)" :state :todo)
+  (:id "t-fa-sandbox-probe" :type :task :title "nexus_sandbox run can run a simple probe cold, and nexus_reserve status shows free slots (Aurora)" :state :done
+   :evidence ("tools/nova/main_test.go TestSandboxRunsColdInTheWorkDirectory, TestSandboxRunsInItsFirstGrantedDirectory: go test ./tools/nova" "drivers/claude/test/unit/nova.test.ts: the work directory after the sandbox" "drivers/rpc/test_nova_tools.py test_nexus_sandbox_tells_the_helper_the_work_directory" "tools/reserve/main_test.go TestLedgerKeepsTheModel (status says the free slots: available)" "models/Reserve.tla SaidTrue: ctest -L model tlc_reserve*"))
   (:id "t-fa-one-name" :type :task :title "One bus name for Rowan: rowan-code is the Claude Code session outside nexus (Johnny)" :state :done
    :evidence ("src/sync/bus_peer.h outsideSessionName, outsideSessionOf, busInboxHeldLine: the one place <name>-code is made" "src/sync/hub.cpp busStatus who: rowan-code is listed as rowan's own session outside nexus; a send to rowan stays in nexus, to rowan-code goes on the bus" "src/server/bus_listener.cpp drainStatus: a hook of the server's that finds an AI's inbox held names the name its session outside nexus takes (bare names)" "tests/store/durable_test.cpp test_native_bus_outside_session: ctest -R durable_unit_native_bus_outside_session" "docs/accounts.md, One name each")
    :note "The fleet's half is outside nexus: a nova-config AI rowan-code, enabled, in each nexus AI's bus-roster, and the Claude Code session's hook as nova-bus hook --as rowan-code.")
   (:id "t-fa-housekeeping" :type :task :title "nexus keeps house itself on each machine with a server, on a timer and when a disk runs low (PR 583)" :state :done
    :evidence ("tests/server/housekeeping_test.cpp: ctest -L unit -R server_unit_housekeeping" "models/Housekeeping.tla: ctest -L model tlc_housekeeping*"))
-  (:id "t-fa-tab-sessions" :type :task :title "Sessions in a tab: a vertical list of one AI's sessions; plain tabs with no history equally supported" :state :todo)
+  (:id "t-fa-tab-sessions" :type :task :title "Sessions in a tab: a vertical list of one AI's sessions; plain tabs with no history equally supported" :state :doing
+   :evidence ("step 1, several live sessions of one AI and Command-N: models/TabSessions.tla ShowsHeld, NewIsShown, ChoiceStays: ctest -L model tlc_tab_sessions*" "tests/model/tab_sessions_walk.cpp: ctest -R tlc_tab_sessions_trace" "tests/sync/sync_test.cpp: ctest -R sync_unit (mirror_shows_a_chosen_session, mirror_awaits_a_new_session)" "tests/store/durable_test.cpp: ctest -R durable_unit_several_sessions" "tests/server/notes_test.cpp wakeBackToItsSession: ctest -R server_unit_notes" "tests/window/test_help_overlay.cpp: ctest -R help_overlay_unit"))
   (:id "t-fa-continuity" :type :task :title "Continuity across driver restarts: no ghosts, no silent kills, memory carried, a driver down says why" :state :done
    :evidence ("models/DriverEnd.tla: ctest -L model tlc_driver_end*" "tests/server/driver_jobs_test.cpp: ctest -R drivers_unit_jobs" "tests/server/driver_jobs_functional.cpp: ctest -R drivers_functional_jobs_end" "drivers/claude/test/unit/busy.test.ts" "models/Supervisor.tla AdminStart, AdminNeverPastSignIn, AdminStartMends: ctest -R tlc_supervisor_admin_start tlc_supervisor_witness_admin_past_signin tlc_supervisor_trace" "tests/server/supervisor_test.cpp: ctest -R supervisor_unit_admin_start" "tests/server/notes_test.cpp adminStartsAFriend: ctest -R server_unit_notes" "tests/store/durable_test.cpp: ctest -R durable_unit_friend_status"))
   (:id "t-fa-notes" :type :task :title "Wakes and the board: timed messages delivered once at a turn boundary; put on, take off" :state :done

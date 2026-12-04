@@ -49,6 +49,7 @@
 #include "sync/ai_strip.h"
 #include "sync/hub.h"
 #include "sync/mirror.h"
+#include "sync/tab_sessions.h"
 #include "signin_gate.h"
 #include "sync/sessions.h"
 #include "sync/signin.h"

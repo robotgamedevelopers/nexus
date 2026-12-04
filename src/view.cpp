@@ -7908,6 +7908,11 @@ struct Builder {
                 if (model.tab_count() && model.tab(model.active()).kind == TabKind::AI && view.stop)
                     view.stop();
                 break;
+            case WindowCommand::NewSession:
+                // Command-N: a new session of the AI whose tab is in front, in that tab; the prompt keeps the caret.
+                if (model.tab_count() && model.tab(model.active()).kind == TabKind::AI && view.newSession)
+                    view.newSession();
+                break;
         }
     }
 

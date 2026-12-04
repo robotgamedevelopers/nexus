@@ -536,13 +536,149 @@ esac
                     server.wait()
 
 
+def sprint_rehook(home, binary, driver):
+    # An AI's own sprint hook kept across a real server restart and a new bus hook (models/SprintHook.tla
+    # HookSurvivesRestart; tools/sprint/rehook.go; server/bus_sprint.h SprintDesk::rehook). nova-sprint binds a row's
+    # hook to the bus session it was made on, so each bus hook started (this server's, the next server's, or one started
+    # again after it ended) leaves the hook stale until the server's rehook, run by the real nexus-sprint at the hook's
+    # HOOK OK, hooks the AI in again in the role its row holds. bob hooked in as coordinator before this server ran and
+    # stays hooked, as coordinator, on every new bus session; dave unhooked (role kept, no session) and stays unhooked.
+    state, tools, work = home / ".nexus/server", home / ".local/bin", home / "work"
+    for directory in (state, tools, work):
+        directory.mkdir(mode=0o700, parents=True)
+    (state / "config").write_text("machine testbench\n")
+    (home / "fake-driver").symlink_to(driver)
+    (home / "driver-script").write_text('emit {"kind":"hello","protocol":1,"harness":"codex","features":["limit"]}\n'
+                                        'emit {"kind":"credential","billing":"subscription","plan":"fixture"}\n')
+    (state / "drivers").write_text(
+        f"driver codex {home}/policy -I -m nexus_policy ai-driver {home}/profile "
+        f"{{ai}} {{harness}} {home}/fake-driver --script {home}/driver-script\n"
+        f"ai bob codex {work}\nai dave codex {work}\n")
+    executable(home / "policy", """\
+[ "$1" = -I ] && [ "$2" = -m ] && [ "$3" = nexus_policy ]
+case "$4" in
+    bus-roster) printf 'nexus-bus-roster-v1\\nbob\\tcodex\\t127.0.0.1:6379\\ndave\\tcodex\\t127.0.0.1:6379\\n' ;;
+    ai-driver) shift 7; exec "$@" ;;
+    *) exit 2 ;;
+esac
+""")
+    executable(tools / "nova-secrets", """\
+[ "$1" = exec ] && [ "$2" = --only ] && [ "$3" = NOVA_BUS_PASSWORD ] && [ "$4" = -- ]
+shift 4
+export NOVA_BUS_PASSWORD=fixture
+exec "$@"
+""")
+    # nova-bus hook: each hook started is a new bus session (its pid), written where nova-sprint reads it, then claims
+    # the name. One asked to end (end-<name>) exits, as a hook that lost its connection does, and the server starts it
+    # again.
+    executable(tools / "nova-bus", """\
+[ "$1" = hook ] || exit 2
+shift
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --as) inbox=$2 ;;
+        --exec) ;;
+        *) exit 2 ;;
+    esac
+    shift 2
+done
+trap 'exit 0' TERM
+printf 's-%s\\n' "$$" > "$HOME/session-$inbox.next"
+mv "$HOME/session-$inbox.next" "$HOME/session-$inbox"
+printf 'HOOK OK name=%s\\n' "$inbox" >&2
+while :; do
+    if [ -f "$HOME/end-$inbox" ]; then rm -f "$HOME/end-$inbox"; exit 1; fi
+    sleep 0.05
+done
+""")
+    # nova-sprint's store as it binds a hook: a row's role and the bus session it was hooked on (row-<name>: "role
+    # session", the session "-" once unhooked). show prints the row as JSON; hook, only as the AI with the server's bus
+    # hook, records the AI's current bus session in the role asked, and refuses one already current.
+    executable(home / "nova-sprint", """\
+case "$1" in
+    run) trap 'exit 0' TERM; while :; do sleep 0.05; done ;;
+    show)
+        [ "$3" = --as ] && [ "$4" = "$2" ] && [ "${NOVA_SPRINT_AS-}" = "$2" ] || exit 2
+        read -r role session < "$HOME/row-$2"
+        [ "$session" = - ] && session=
+        printf '{\\n  "name": "%s",\\n  "state": "idle",\\n  "session": "%s",\\n  "role": "%s"\\n}\\n' "$2" "$session" "$role"
+        printf 'next: nova-sprint next --as %s\\n' "$2"
+        ;;
+    hook)
+        [ "$2" = --role ] && [ "$4" = --as ] && [ "${NOVA_SPRINT_AS-}" = "$5" ] &&
+            [ "${NOVA_SPRINT_BUS_OWNER-}" = nexus-server ] || exit 2
+        read -r role session < "$HOME/row-$5"
+        current=$(cat "$HOME/session-$5")
+        if [ "$session" = "$current" ]; then echo "SPRINT REFUSED hook: $5 is hooked in on this bus session"; exit 1; fi
+        printf '%s %s\\n' "$3" "$current" > "$HOME/row-$5.next"
+        mv "$HOME/row-$5.next" "$HOME/row-$5"
+        printf '%s %s %s\\n' "$5" "$3" "$current" >> "$HOME/hooked"
+        printf 'HOOKED %s role=%s\\n' "$5" "$3"
+        ;;
+    *) exit 2 ;;
+esac
+""")
+    (state / "services.json").write_text(json.dumps({"version": 1, "services": [{
+        "name": "sprint-run", "owner": "nexus-server", "enabled": True, "argv": [str(home / "nova-sprint"), "run"],
+        "cwd": str(home), "env": {"HOME": str(home), "PATH": "/usr/bin:/bin", "NOVA_BUS_REDIS": "127.0.0.1:6379"},
+        "log": str(home / "sprint.log"), "every": 0}]}))
+    (state / "services.json").chmod(0o600)
+    (home / "row-bob").write_text("coordinator s-before\n")   # hooked on a bus session of an earlier server
+    (home / "row-dave").write_text("worker -\n")              # unhooked: its role kept, no session
+    env = {"HOME": str(home), "PATH": os.defpath, "LC_ALL": "C", "GIT_CONFIG_NOSYSTEM": "1"}
+
+    def session(name):
+        return read(home / f"session-{name}").strip()
+
+    def hooked_now(name, role):
+        # The row holds the role, on the bus session the AI's hook has now.
+        return read(home / f"row-{name}").split() == [role, session(name)] and session(name) != ""
+
+    hooks_seen = []
+    for run in (1, 2):
+        log_start = len(read(home / "server-output"))
+        with (home / "server-output").open("ab") as log:
+            server = subprocess.Popen([binary, "serve"], env=env, stdout=log, stderr=log)
+            try:
+                until(server, lambda: (home / "session-bob").exists() and session("bob") not in hooks_seen
+                      and session("dave") not in ("", *hooks_seen), "a new bus hook for each AI")
+                until(server, lambda: hooked_now("bob", "coordinator"), "bob hooked in again on the new bus hook")
+                hooks_seen += [session("bob"), session("dave")]
+                until(server, lambda: "REHOOK NONE dave: unhooked" in read(home / "server-output")[log_start:],
+                      "dave's rehook to leave it unhooked")
+                assert read(home / "row-dave").split() == ["worker", "-"], read(home / "row-dave")
+                if run == 1:
+                    # bob's bus hook ends and the server starts it again: a new session, and bob is hooked in again.
+                    before = session("bob")
+                    (home / "end-bob").touch()
+                    until(server, lambda: session("bob") not in ("", before), "bob's bus hook started again")
+                    until(server, lambda: hooked_now("bob", "coordinator"), "bob hooked in again on its next bus hook")
+                    hooks_seen.append(session("bob"))
+                assert "REHOOKED bob role=coordinator" in read(home / "server-output")[log_start:]
+                subprocess.run([binary, "stop"], env=env, stdout=subprocess.DEVNULL, timeout=6, check=True)
+                assert server.wait(timeout=12) == 0
+            finally:
+                if server.poll() is None:
+                    server.terminate()
+                    try:
+                        server.wait(timeout=4)
+                    except subprocess.TimeoutExpired:
+                        server.kill()
+                        server.wait()
+    # Every hook was bob's own, as coordinator, once per bus session: two in the first run, one after the restart.
+    hooked = read(home / "hooked").splitlines()
+    assert [line.split()[:2] for line in hooked] == [["bob", "coordinator"]] * 3, hooked
+    assert len({line.split()[2] for line in hooked}) == 3, hooked
+    assert read(home / "row-dave").split() == ["worker", "-"]
+
+
 if __name__ == "__main__":
     # The server's socket is under each scenario's home (.nexus/server/server.sock), so the home lives under
     # NEXUS_SOCKET_TEMP (cmake/socket_temp.cmake: /tmp, or a CI runner's own short TMPDIR), never a long TMPDIR: on
     # macOS TMPDIR is /var/folders/.., and sprint-prefixed's socket went past the 104 bytes an address holds.
     binary, driver, probe = (Path(arg).absolute() for arg in sys.argv[1:4])
     socket_temp = sys.argv[4]
-    for scenario in ("chat", "sprint-prefixed", "sprint-bare", "sprint-mail"):
+    for scenario in ("chat", "sprint-prefixed", "sprint-bare", "sprint-mail", "sprint-rehook"):
         with tempfile.TemporaryDirectory(prefix=f"nexus-{scenario}-", dir=socket_temp) as directory:
             root = Path(directory).resolve()
             try:
@@ -550,6 +686,8 @@ if __name__ == "__main__":
                     exercise(root, binary, driver, probe)
                 elif scenario == "sprint-mail":
                     sprint_mail(root, binary, driver)
+                elif scenario == "sprint-rehook":
+                    sprint_rehook(root, binary, driver)
                 else:
                     sprint_presence(root, binary, driver, scenario == "sprint-prefixed")
             except Exception:

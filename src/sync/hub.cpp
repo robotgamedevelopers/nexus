@@ -469,6 +469,22 @@ bool Hub::closeSession(const Action& action, std::string* why, const std::string
     const bool working = activity != activity_.end() &&
         (activity->second.first == Activity::Busy || activity->second.first == Activity::Working);
     const auto& driver = session->driver;
+    // Messages held for it (its AI off duty, signed out, out of credits: holdReason) would have no session to go to
+    // once it is closed: a session with several of its AI's open (AGENTS.md "Sessions") is closed once they went.
+    readHeld();
+    const bool holding = std::any_of(held_.begin(), held_.end(), [&](const HeldMail& h) { return h.session == id; });
+    if (holding) {
+        const std::string refused = "This session was not closed: messages to " + session->info.aiName +
+            " are held for it until it can take them. Close it once they arrive.";
+        std::string failed;
+        if (!store_.commit(id, {{entry(EntryKind::Notice, refused), {}}}, client, action.num, &failed)) {
+            if (why != nullptr) *why = "session " + std::to_string(id) + " not closed: " + failed;
+            return false;
+        }
+        refresh(id);
+        if (why != nullptr) *why = refused;
+        return false;
+    }
     if (working || driver.openTurn != 0 || !driver.waiting.empty() || !driver.continuationPrompt.empty() ||
             driver.modelLimitPending || !session->queue.empty()) {
         // Named by its command, not a key: the server does not know the keyboard the line is read on (a Mac's ⌘ esc is
@@ -607,12 +623,21 @@ std::string Hub::busStatus(SessionId from, const std::string& action,
                            const std::vector<std::pair<std::string, std::optional<std::uint64_t>>>& held) {
     const auto* source = store_.find(from);
     if (!source || !accounts_ || !accounts_->aiNamed(source->info.aiName)) return {};
-    if (action == "show agents" || action == "show codex-agents")
+    if (action == "show agents" || action == "show codex-agents") {
+        // With several sessions of the AI open, peer messages go to one of them, its first (deliverBus): another one
+        // is told where they go, and that its own wakes come back to it.
+        const SessionId continuing = noteSession(source->info.aiName);
+        if (continuing != 0 && continuing != from)
+            return "nexus delivers incoming peer messages to " + source->info.aiName + "'s session " +
+                   std::to_string(continuing) + ", not to this one; a wake you set here for yourself comes back to "
+                   "this session. Send with nexus_bus_send, to another nexus AI or to an AI outside nexus in your "
+                   "message bus roster. Set reply_to to the received message ID when replying.";
         return "nexus delivers incoming peer messages to this conversation. Send with nexus_bus_send, to another "
                "nexus AI or to an AI outside nexus in your message bus roster. Set reply_to to the received message ID "
                "when replying. A turn another AI's message opens is peer talk: the person does not see it at "
                "all, so answer that AI with nexus_bus_send, and you may end the turn with no text at all. To "
                "ask the person something from it, end the turn with the question.";
+    }
     if (action.starts_with("status ")) {
         auto& [note, taking] = notes_[source->info.aiName];
         const std::string what = action.substr(7);
@@ -1192,6 +1217,16 @@ bool Hub::deliverBus(const std::string& recipient, const std::string& key, const
     return true;
 }
 
+SessionId Hub::wakeSession(const std::string& to, SessionId set) const {
+    // A wake an AI set for itself comes back to the session it was set in while that is open; else, and for a wake from
+    // another AI, it goes where its messages go.
+    if (set != 0 && !store_.closed(set)) {
+        const SessionView* view = state_.find(set);
+        if (view != nullptr && view->info.aiName == to) return set;
+    }
+    return noteSession(to);
+}
+
 SessionId Hub::noteSession(const std::string& ai) const {
     const auto* fr = accounts_ ? accounts_->aiNamed(ai) : nullptr;
     if (!fr) return 0;
@@ -1201,12 +1236,13 @@ SessionId Hub::noteSession(const std::string& ai) const {
 }
 
 Hub::NoteDelivery Hub::deliverNote(const std::string& recipient, const std::string& id, const std::string& author,
-                                   const std::string& display, const std::string& prompt, std::string* why) {
+                                   const std::string& display, const std::string& prompt, std::string* why,
+                                   SessionId set) {
     if (!accounts_ || !accounts_->aiNamed(recipient)) {
         if (why) *why = recipient + " is no longer an AI of this nexus.";
         return NoteDelivery::Refused;
     }
-    const SessionId session = noteSession(recipient);
+    const SessionId session = wakeSession(recipient, author == recipient ? set : 0);
     bool busy = false, delivered = false;
     if (session != 0) {
         delivered = store_.applied(mailKey(session, id)) != 0;

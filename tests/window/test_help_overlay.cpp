@@ -1061,7 +1061,7 @@ void shippedEssentialsAndNoReload() {
         {"AI", {"model", "effort", "stop", "hide_mode"}},
         {"Sound", {"/quiet", "/loud"}},
         {"Prompt", {"hold", "send_now", "force_send", "newline", "clear_draft", "quote_click"}},
-        {"Tabs", {"tab_select", "tab_step", "terminal_open", "tab_close", "tab_move"}},
+        {"Tabs", {"tab_select", "tab_step", "session_new", "terminal_open", "tab_close", "tab_move"}},
         {"Conversation", {"/clear", "/compact", "/goal", "/goal", "/stop"}},
         {"Model and account", {"/select", "/model", "/effort", "/logout", "/usage", "/info"}},
     };
@@ -1091,6 +1091,10 @@ void shippedEssentialsAndNoReload() {
     const HelpRow* closeTerminal = rowOf(sheet, "tab_close");
     CHECK(closeTerminal && closeTerminal->text == "Close terminal" &&
           closeTerminal->chords == std::vector<std::string>{"Command+W"});
+    // Command-N makes a new session of the AI in front (AGENTS.md "Sessions"). Plant: the row unbound.
+    const HelpRow* newSession = rowOf(sheet, "session_new");
+    CHECK(newSession && newSession->text == "New session with this AI" &&
+          newSession->chords == std::vector<std::string>{"Command+N"});
     const HelpSheet bound = sheetWith(R"({"reload_dashboard_keys":["Command+R"]})");
     CHECK(rowOf(bound, "dashboard_reload") != nullptr);
 }

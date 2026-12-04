@@ -18,13 +18,16 @@ export const kNovaLinesQueued = 1024;
 
 /** fleet: nexus_fleet's context for the helper, from the server and never the AI: '--admin' for ais.json's admin, then the
  * server's fleet-config directory and the AI's name, whose tool-grants may hold fleet.run (tools/nova fleetAllowed). */
-export interface NovaContext {helper: string; sandbox?: string; fleet?: string[]}
+export interface NovaContext {helper: string; sandbox?: string; fleet?: string[]; workDir?: string}
 export type NovaName = 'nexus_fleet' | 'nexus_sandbox' | 'nexus_go_cache_clean';
 const kTool: Record<NovaName, string> = {nexus_fleet: 'fleet', nexus_sandbox: 'sandbox', nexus_go_cache_clean: 'go-cache-clean'};
 
 export function novaArgv(context: NovaContext, name: NovaName): string[] {
     const t = kTool[name];
-    return [context.helper, 'mcp-call', t, ...(t === 'sandbox' && context.sandbox ? [context.sandbox] : []), ...(t === 'fleet' ? context.fleet ?? [] : [])];
+    // nexus_sandbox: the packaged sandbox, then the AI's work directory, where a run that names no directory runs read
+    // only (tools/nova main.go; t-fa-sandbox-probe).
+    const sandbox = t === 'sandbox' && context.sandbox ? [context.sandbox, ...(context.workDir ? [context.workDir] : [])] : [];
+    return [context.helper, 'mcp-call', t, ...sandbox, ...(t === 'fleet' ? context.fleet ?? [] : [])];
 }
 
 /** Runs nexus-nova: each output line to `line` as it comes. Resolves to the exit and the output kept. */
