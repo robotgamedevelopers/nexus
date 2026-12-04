@@ -1330,6 +1330,13 @@ tlc_sprint_hook_witness_auto 0.7
 tlc_sprint_hook_witness_loop 0.4
 tlc_sprint_hook_witness_norehook 0.6
 tlc_sprint_hook_witness_unhook 0.6
+tlc_ssh_call_early_end_rejected 1.4
+tlc_ssh_call_spec 3.7
+tlc_ssh_call_trace_faulty_no_remove_rejected 2.5
+tlc_ssh_call_trace_faulty_skip_stop_rejected 2.2
+tlc_ssh_call_trace_seed_1 1.9
+tlc_ssh_call_trace_seed_2 1.9
+tlc_ssh_call_trace_seed_3 1.5
 tlc_ssh_job_spec 1.6
 tlc_ssh_job_trace_faulty_attached_rejected 1.1
 tlc_ssh_job_trace_faulty_prune-exited_rejected 4.3
