@@ -193,7 +193,7 @@ struct Command {
 // error the driver reported for the turn; the turn stopped; the turn cut short; any other notice. `turn` is the turn it
 // belongs to (0 for none).
 // Compacted: the harness compacted the AI's context (driver::Compaction, its end with ok), a Notice entry the server
-// marks as a compaction (sync::SessionEntry::compaction), which the window draws as the green bubble.
+// marks as a compaction (sync::SessionEntry::compaction), which the window draws as the light blue bubble.
 struct Effect {
     enum class What { Prompt, Reply, Tool, Error, Stopped, Cut, Notice, Compacted };
     What what = What::Notice;

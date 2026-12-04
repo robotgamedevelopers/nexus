@@ -5812,7 +5812,7 @@ void hideModeClassificationIsPolicy() {
 
 // The compaction bubble (Glenn, 2026-12-01: "Can we have compacting as a green bubble?", "bold white text", "a new
 // color -- not used yet."; docs/compaction.md): while the AI's harness compacts its context, one bubble at the foot of
-// its transcript, green with bold white words, "Compacting…"; when it ends, the same bubble, where it stood, reads
+// its transcript, light blue with bold white words, "Compacting…"; when it ends, the same bubble, where it stood, reads
 // "Compacted" (the compaction's entry). In hide mode as with it off; one bubble however many frames. Plant: the foot
 // bubble left out of the view, hideModeKeeps without its compaction exception, or the words not swapped, and this fails.
 void compactionBubble() {
@@ -5846,11 +5846,11 @@ void compactionBubble() {
         CHECK(count(h, "Compacting…") == 1 && count(h, "Compacted") == 0);
         const auto running = h.findText(h.window(), "Compacting…");
         const PrRect at = h.bounds(running);
-        // Bold white on the green: oklch(0.50 0.13 150), #137738, a hue nothing else in the window uses.
-        checkTextPaint(h, "Compacting…", 0xffffff, 0x137738);
+        // Bold white on the switch bubble's light blue, #1479b0 (Glenn, 2026-12-04).
+        checkTextPaint(h, "Compacting…", 0xffffff, 0x1479b0);
         CHECK(prTextFontStyle(prLayoutFontStyleRecord(h.tree, prLayoutStyleRecord(h.tree,
             prLayoutNodeStyle(h.tree, prLayoutNodeParent(h.tree, running))).groups[PrLayoutGroup_Font]).font).weight >= 600);
-        CHECK(h.look.transcriptStyle.compaction.fill == 0x137738 && h.look.transcriptStyle.compaction.outline == 0x53be70);
+        CHECK(h.look.transcriptStyle.compaction.fill == 0x1479b0 && h.look.transcriptStyle.compaction.outline == 0x5cb4ef);
         // It ends: the server's entry, and the bubble reads "Compacted" in the same place.
         Entry done{EntryKind::Notice, "Context compacted."};
         done.compaction = true;
@@ -5861,13 +5861,13 @@ void compactionBubble() {
         CHECK(!h.hasText(h.window(), "Context compacted."));
         const PrRect after = h.bounds(h.findText(h.window(), "Compacted"));
         CHECK(near(after.left, at.left) && near(after.top, at.top));
-        checkTextPaint(h, "Compacted", 0xffffff, 0x137738);
+        checkTextPaint(h, "Compacted", 0xffffff, 0x1479b0);
         // The person and the AI go on: the compaction stays in the history, as one bubble.
         h.model.append(0, Entry{EntryKind::Person, "go on"});
         h.model.append(0, Entry{EntryKind::AI, "Going on."});
         frames();
         CHECK(count(h, "Compacted") == 1 && count(h, "Compacting…") == 0);
-        // Nexus's own /compact answer: the same green bubble.
+        // Nexus's own /compact answer: the same light blue bubble.
         Entry own{EntryKind::Notice, "Context compacted for the next turn."};
         own.answer = true;
         own.compaction = true;
@@ -5925,7 +5925,7 @@ void compactionStyleIsPolicy() {
     TranscriptStyle style;
     std::string why;
     CHECK(readTranscriptStyleJson(R"({"compaction": {"fill": "#102030", "running": "Squeezing…"}})", style, why));
-    CHECK(style.compaction.fill == 0x102030 && style.compaction.outline == 0x53be70);
+    CHECK(style.compaction.fill == 0x102030 && style.compaction.outline == 0x5cb4ef);
     CHECK(style.compaction.running == "Squeezing…" && style.compaction.done == "Compacted");
     CHECK(readTranscriptStyleJson(R"j({"compaction": {"outline": "oklch(0.72 0.15 150)"}})j", style, why));
     CHECK(style.compaction.outline == 0x53be70);

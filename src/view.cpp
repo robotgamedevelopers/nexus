@@ -235,7 +235,7 @@ enum class Part : unsigned char {
     ContinuedReply,     // a ReplyRow that continues the AI's reply above it, a paragraph's gap below it (hide mode)
     CreditsBubble,      // "Out of credits": a CaptionBubble's place and shape, dark red with a thin red outline
     SwitchBubble,       // "Switched to <email>": the same place and shape, light blue with a thin lighter blue outline
-    CompactionBubble,   // "Compacting…" / "Compacted": the same place and shape, green with a thin lighter green outline
+    CompactionBubble,   // "Compacting…" / "Compacted": the same place and shape, light blue with a lighter blue outline (the switch bubble's colours)
 };
 
 // The window's own scroll containers (the transcript, the help sheet) show no scrollbars, as before Prax
@@ -591,7 +591,7 @@ struct DecorationRecipe {
                 break;
             }
             case Part::CompactionBubble: {
-                // The compaction bubble: the same shape in green, outlined in a lighter green, both the policy's
+                // The compaction bubble: the same shape in light blue, outlined in a lighter blue, both the policy's
                 // (transcript_style.compaction; docs/compaction.md).
                 d.background = prColor16FromColor(rgb(look.transcriptStyle.compaction.fill));
                 radius(d, look.transcriptStyle.radius * k);
@@ -4951,7 +4951,7 @@ struct Builder {
                     element(entry, compaction ? Part::CompactionBubble :
                         switched.empty() ? Part::CaptionBubble : Part::SwitchBubble);
                 if (compaction) {
-                    // A compaction: one line, bold white in the green bubble (Glenn, 2026-12-01: "Can we have compacting
+                    // A compaction: one line, bold white in the light blue bubble (Glenn, 2026-12-01: "Can we have compacting
                     // as a green bubble?", "bold white text"). The last one shown, while the harness compacts again
                     // with nothing after it, reads "Compacting…" in its place: two in a row are one bubble whose words
                     // change, never two stacked (compactionAtFoot; docs/compaction.md).
@@ -5345,7 +5345,7 @@ struct Builder {
                 view.selection.reveal.reset();
             }
         }
-        // The harness compacts the AI's context: one green bubble, "Compacting…", under what the transcript shows, in
+        // The harness compacts the AI's context: one light blue bubble, "Compacting…", under what the transcript shows, in
         // hide mode too; its end stores the entry that stands in this place as "Compacted". With a compaction already
         // the last item shown and nothing after it, that bubble says "Compacting…" instead (declareItem), so two in a
         // row never stack (docs/compaction.md; models/Compaction.tla OneBubble).

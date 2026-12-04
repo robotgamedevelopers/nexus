@@ -237,9 +237,9 @@
     "command_ink": "#86c5ff",
     "compaction": {
       "done": "Compacted",
-      "fill": "oklch(0.50 0.13 150)",
+      "fill": "#1479b0",
       "ink": "oklch(1 0 0)",
-      "outline": "oklch(0.72 0.15 150)",
+      "outline": "#5cb4ef",
       "running": "Compacting…"
     },
     "fill": "#252525",

@@ -2603,7 +2603,7 @@ void compaction_reaches_the_window() {
     CHECK(!m.tab(0).transcript.front().compaction);
     CHECK(hub.setCompacting(ada, false));
     CHECK(!hub.state().find(ada)->compacting);
-    // Nexus's own /compact, idle: its answer is marked as a compaction, so it is the same green bubble.
+    // Nexus's own /compact, idle: its answer is marked as a compaction, so it is the same light blue bubble.
     {
         RecordingResponder responder;
         MemoryStore s2;
