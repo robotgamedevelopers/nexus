@@ -54,6 +54,14 @@ struct ServerLimits {
     std::uint64_t endGraceMs = 2000;
     std::uint64_t termGraceMs = 2000;
     std::uint64_t limitRefusalGraceMs = 1000;
+    // A nexus_* tool's answer (every harness's driver; drivers/claude/src/result-cap.ts, drivers/rpc/nexus_rpc/
+    // result_cap.py): one larger than toolAnswerBytes is given as its first toolHeadBytes, the path of a file in the
+    // AI's work dir holding the whole of it (its first toolSpillFileBytes), and how to read it; a driver keeps its
+    // newest toolSpillKeep such files, and housekeeping removes the rest once quiet (docs/housekeeping.md).
+    std::uint64_t toolAnswerBytes = 65536;
+    std::uint64_t toolHeadBytes = 8192;
+    std::uint64_t toolSpillFileBytes = 64ull << 20;
+    std::uint64_t toolSpillKeep = 32;
 
     bool operator==(const ServerLimits&) const = default;
 };
@@ -74,6 +82,11 @@ inline constexpr std::uint64_t kBackoffMaxMs = 3600000;
 // and its range, for an unknown key, a value that is not a whole number or is out of its range, or text that is not an
 // object; `out` is then untouched.
 bool parseServerLimits(const std::string& json, ServerLimits& out, std::string& why);
+
+// The environment variable each driver reads its tool-answer limits from, and its value for `limits`:
+// "answer=<bytes>,head=<bytes>,file=<bytes>,keep=<count>", the head never more than the answer.
+inline constexpr const char* kToolAnswerVariable = "NEXUS_TOOL_ANSWER";
+std::string toolAnswerEnv(const ServerLimits& limits);
 
 // What the policy answers now (a function that gives the server policy's answer to "server_limits", or why it failed).
 using LimitsRead = std::function<std::string(std::string& why)>;

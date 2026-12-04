@@ -49,6 +49,11 @@ const std::vector<LimitKey>& limitKeys() {
         {"end_grace_ms", &ServerLimits::endGraceMs, 0, 60000},
         {"term_grace_ms", &ServerLimits::termGraceMs, 0, 60000},
         {"limit_refusal_grace_ms", &ServerLimits::limitRefusalGraceMs, 0, 60000},
+        // Under Claude Code's own MCP limit (25,000 tokens), so no harness puts a nexus answer where the wall hides it.
+        {"tool_answer_bytes", &ServerLimits::toolAnswerBytes, 4096, 98304},
+        {"tool_head_bytes", &ServerLimits::toolHeadBytes, 512, 98304},
+        {"tool_spill_file_bytes", &ServerLimits::toolSpillFileBytes, 65536, 1ull << 30},
+        {"tool_spill_keep", &ServerLimits::toolSpillKeep, 1, 1000},
     };
     return keys;
 }
@@ -105,8 +110,19 @@ bool parseServerLimits(const std::string& json, ServerLimits& out, std::string& 
             next.recoveryBackoffMs.push_back(n);
         }
     }
+    if (next.toolHeadBytes > next.toolAnswerBytes) {
+        why = "server_limits \"tool_head_bytes\" is " + std::to_string(next.toolHeadBytes) + ", more than " +
+            "\"tool_answer_bytes\" (" + std::to_string(next.toolAnswerBytes) + "): the head of a large answer must fit "
+            "in one answer; it is refused, not clamped";
+        return false;
+    }
     out = std::move(next);
     return true;
+}
+
+std::string toolAnswerEnv(const ServerLimits& l) {
+    return "answer=" + std::to_string(l.toolAnswerBytes) + ",head=" + std::to_string(l.toolHeadBytes) +
+        ",file=" + std::to_string(l.toolSpillFileBytes) + ",keep=" + std::to_string(l.toolSpillKeep);
 }
 
 bool LimitsSource::reload(std::string& why, bool& changed) {

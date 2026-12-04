@@ -308,6 +308,12 @@ public:
         if (r < 400 && s.held() && switches_ < kMaxSwitches) {
             return signin();
         }
+        // While it shows down for a reason a start mends, an AI with fleet admin may start it again (nexus_bus_status
+        // start; Supervisor.tla AdminStart): never past a hold for a sign-in (adminStartable). Not in the walks with
+        // swaps, whose seeds are chosen for the stale drivers they retire.
+        if (r < 460 && !swaps_ && s.adminStartable() && switches_ < kMaxSwitches) {
+            return admin();
+        }
         if (alive) {
             return message(rng);
         }
@@ -426,6 +432,12 @@ private:
     bool signin() {
         ++switches_;
         return take("signin", "", 0, "", sup_->signedIn(now_));
+    }
+
+    // An AI with fleet admin asks nexus to start the driver again (Drivers::adminStart).
+    bool admin() {
+        ++switches_;
+        return take("admin", "", 0, "", sup_->adminStart(now_));
     }
 
     bool place(Rng& rng) {
@@ -777,7 +789,11 @@ private:
             fail("the supervisor's queue is not the store's");
         }
         for (const Effect& e : out.effects) {
-            ++counts_[static_cast<int>(e.what)];
+            const auto what = static_cast<std::size_t>(e.what);
+            if (what >= kEffectKinds) {
+                fail("an effect of a kind the walk does not count: add it to kEffectKinds");
+            }
+            ++counts_[what];
         }
         for (const Command& c : out.commands) {
             if (c.kind == Command::Kind::Start) {
@@ -890,6 +906,7 @@ private:
           << ", lim |-> " << (s.limited() ? "TRUE" : "FALSE") << ", dlim |-> " << (s.driverLimited() ? "TRUE" : "FALSE")
           << ", errored |-> " << (s.turnErrored() ? "TRUE" : "FALSE") << ", owe |-> " << (s.owed() ? "TRUE" : "FALSE")
           << ", owework |-> " << (s.owedWork() ? "TRUE" : "FALSE") << ", rec |-> " << s.recoveries()
+          << ", sh |-> " << (s.signInHeld() ? "TRUE" : "FALSE")
           << ", switches |-> " << switches_;
         const Supervisor::Snapshot snap = s.snapshot();
         o << ", agents |-> " << (snap.childAgents != 0 ? "TRUE" : "FALSE") << ", busy |-> "
@@ -963,7 +980,10 @@ private:
     std::string resumed_;
     std::string toldModel_;     // what the driver alive was told, from the settings lines written to it
     std::string toldEffort_;
-    std::size_t counts_[7] = {};
+    // One count per Effect::What, Compacted the last: a kind past the array wrote into records_ beside it and broke the
+    // heap (the compactions walks, from when Compacted was added).
+    static constexpr std::size_t kEffectKinds = static_cast<std::size_t>(Effect::What::Compacted) + 1;
+    std::size_t counts_[kEffectKinds] = {};
     std::vector<std::string> records_;
 };
 

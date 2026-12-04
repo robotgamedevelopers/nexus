@@ -46,6 +46,15 @@ deadline, Muse ends the connection (`mcpServer/forfeited`) and reconnects only w
 that host and starts a new one. Each drop is logged in the server's log with its cause, and the AI's next tool
 result says the connection dropped and came back (`nexus_rpc/tool_link.py`, `models/ToolLink.tla`).
 
+Every harness holds that one connection for the life of its host, and any of them may end it with no notice (its MCP
+client or its `nc` goes away while the harness runs on). The driver counts the harness's connections: when the last
+one ends on a host that runs on, the drop is logged, Muse is told to reconnect at once, and any other harness (Codex,
+Grok, Antigravity, which have no request that restarts one MCP server inside a running process) has its host ended at
+the next turn's start and a new one started, the AI told in the same one line with its first tool result. A line the
+driver cannot take (longer than its 1 MiB reader limit, or not JSON) is answered with an error and the connection kept.
+The words the AI is given are defined once, in `tests/driver/tool_link_cases.json`, and the Claude driver says the
+same (`drivers/claude/src/tool-link.ts`).
+
 The AI and all of its sub-agents share one connection to these tools. Each call is answered as soon
 as it is ready, so a long call (a build over `nexus_ssh`) never holds a short one behind it.
 

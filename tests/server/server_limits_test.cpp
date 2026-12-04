@@ -70,6 +70,18 @@ int main() {
     CHECK(parseServerLimits("{\"probe_ms\": 5000, \"recovery_backoff_ms\": [1, 2]}", edited, why));
     CHECK(edited.probeMs == 5000 && edited.maxRecoveries == 3 && edited.recoveryBackoffMs == std::vector<std::uint64_t>({1, 2}));
 
+    // A nexus_* tool's answer (docs/policy.md "A tool answer too large for one turn"): the drivers' defaults, each
+    // bounded, the head never more than the answer, and the line each driver is started with.
+    CHECK(shipped.toolAnswerBytes == 65536 && shipped.toolHeadBytes == 8192 && shipped.toolSpillFileBytes == 64ull << 20 &&
+          shipped.toolSpillKeep == 32);
+    CHECK(nexus::policy::toolAnswerEnv(shipped) == "answer=65536,head=8192,file=67108864,keep=32");
+    CHECK(refused("{\"tool_answer_bytes\": 98305}", "tool_answer_bytes"));
+    CHECK(refused("{\"tool_spill_keep\": 0}", "tool_spill_keep"));
+    CHECK(refused("{\"tool_answer_bytes\": 8192, \"tool_head_bytes\": 8193}", "tool_head_bytes"));
+    ServerLimits spill;
+    CHECK(parseServerLimits("{\"tool_head_bytes\": 1024, \"tool_spill_keep\": 4}", spill, why));
+    CHECK(nexus::policy::toolAnswerEnv(spill) == "answer=65536,head=1024,file=67108864,keep=4");
+
     // A change through the policy, read again on an injected clock: the old values until the clock reaches the next read.
     std::string policyText = "{}";
     std::vector<std::string> said;

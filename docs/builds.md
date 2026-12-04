@@ -519,8 +519,10 @@ handover **swaps** instead (`docs/roadmap.sexp`, `t-takeover-no-interrupt`; `Srv
   written into it, the queue it reported, its hello's features, its model and effort as started); and for each service,
   its name, its helper's pid and lifetime socket and its schedule.
   A line written only when set reads in every build of version 1 that knows it, and is absent otherwise: `continuing`
-  (the AI's text gathered goes on a block a message taken into the turn cut, `Supervisor::continuing`). A build from
-  before it refuses a record that has it, and the swap goes back, as below; one without it reads everywhere.
+  (the AI's text gathered goes on a block a message taken into the turn cut, `Supervisor::continuing`), and
+  `sign-in-held` with the `sign-in-account` line after it (starting is held for a sign-in, `Supervisor::signInHeld`,
+  so an admin's start after the swap still never asks for a login). A build from before one refuses a record that has
+  it, and the swap goes back, as below; one without them reads everywhere.
 - **The new image.** Before anything else it reads the record and checks it (its version, every descriptor open and of
   the kind named). It takes the store lock from the inherited descriptor and never opens the store again, replays the
   store, listens, and adopts each driver and service as they were: no driver is started, no prompt is written again

@@ -36,7 +36,7 @@ To update a running macOS client from a local build, run the following in the ch
 tools/nexus-update-client build/Nexus.app ~/Applications/Nexus.app
 ~~~
 
-The installer verifies the staged application signature and atomically swaps the installed bundle.
+The update script verifies the staged application signature and atomically swaps the installed bundle.
 The open window watches that directory and takes a compatible native renderer on its next frame.
 Its session, selected tab and unsent draft stay in the running host. Updates that change the host,
 its C++ interfaces or its build configuration take effect on the next launch. Installing the first

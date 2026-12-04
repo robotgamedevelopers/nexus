@@ -430,6 +430,8 @@ class Turn:
         proc, _ = self.host
         self.host = None
         self.parked = False
+        if self.tool_link is not None:
+            self.tool_link.end()    # its connections end with the host: no drop (tool_link)
         await reap(proc, None, stopped=True)
         if self.resources is not None:
             await self.resources.aclose()
@@ -747,8 +749,11 @@ class Turn:
             # Signed out while parked: the host goes, and the turn starts as any does (and fails no-credential).
             await self.release()
         kept = self.host
+        replaced = None
         if kept and self.tool_link is not None and self.tool_link.replace():
-            # Its tools could not be reconnected: this turn runs on a new host, with a new connection (tool_link).
+            # Its tools could not be reconnected: this turn runs on a new host, with a new connection (tool_link), and
+            # the AI is told so with its first tool result (ToolLink.carry).
+            replaced = self.tool_link
             await self.release()
             kept = self.host
         resources = self.resources if kept else AsyncExitStack()
@@ -837,7 +842,7 @@ class Turn:
             if (project or native or roadmap or fleet_config or vault or cairn or reserve or toolkit or broker or sprint
                     or nova or asker or source or house):
                 from .project_tools import project_tools
-                self.tool_link = ToolLink(self.harness)
+                self.tool_link = ToolLink(self.harness).carry(replaced)
                 room, socket = await resources.enter_async_context(project_tools(
                     home, self.cwd if project else None, self.keep_out, getattr(self, "bus_sender", None),
                     native_send=self.send_mail if native else None, health=self.health, query_bus=self.query_bus if getattr(self, "bus_status", False) else None,
@@ -975,6 +980,8 @@ class Turn:
             elif not keep:
                 self.host = None
                 self.resources = None
+                if self.tool_link is not None:
+                    self.tool_link.end()    # its connections end with the host: no drop (tool_link)
                 if proc is not None:
                     await reap(proc, rpc, stopped=outcome == "stopped" or self.abandoned,
                                interrupt=outcome == "stopped")

@@ -125,6 +125,19 @@ void watchLaunchers(const PrSurface& surface, std::function<std::vector<std::str
                     std::function<void()> opened);
 // Tests only: where the on-screen windows are read from (CGWindowListCopyWindowInfo when unset).
 void setScreenWindowSource(std::function<std::vector<ScreenWindow>()> source);
+// What the person holds at the overlay's loss of the keyboard: Command and Tab (the app switcher) or a mouse button
+// pressed at a point (screen coordinates) outside the overlay, either of which makes the loss a yield the focus
+// protection never takes back.
+struct HeldInput {
+    bool command = false;
+    bool tab = false;
+    bool mouseButton = false;
+    double mouseX = 0;
+    double mouseY = 0;
+};
+// Tests only: where the held input is read from (the login session's own keyboard and mouse when unset). A test that
+// reads the session's input decides by whatever the person at that machine holds (a CI runner on a desktop in use).
+void setHeldInputSource(std::function<HeldInput()> source);
 #endif
 
 bool coverScreen(const PrSurface& surface);

@@ -25,7 +25,7 @@ When the driver ends (`Drivers::endTree`), the server:
    first look's verdict kept for good, and shows the shell running on after the driver). Nothing
    else in the tree is signalled.
 3. Never signals nexus's own program (`nexus`, `nexus`, `nexus-server`) or anything below it. An AI that runs
-   `nexus install --interrupt` or a stop from its shell is ending its own driver, and its installer must outlive it. A
+   `nexus install --interrupt` or a stop from its shell is ending its own driver, and that command must outlive it. A
    job group that holds one is ended member by member around it.
 4. Never signals a program that left its job's group (`setsid`): a daemon, an ssh ControlMaster, a build server that
    other AIs may share. A `nohup` program stays in its job's group and ends with it.
@@ -35,7 +35,7 @@ When the driver ends (`Drivers::endTree`), the server:
    (SIGTERM, then SIGKILL after N ms)`, or `no background job it started was still running`.
 
 The model's `Spared` invariant states rules 3 and 4; the witness `WDriverEndWholeTree.cfg` puts back the end of the
-whole tree and shows the installer killed.
+whole tree and shows that command killed.
 
 If any of those processes were background jobs, the window gets a notice. The AI's next prompt also begins with one
 line saying what was ended, so it can start again whatever it still needs.
@@ -86,3 +86,46 @@ polls. nexus tracks nothing remote.
 An AI's memory directory is named to every driver by `--memory-dir` (`src/server/home.cpp`, `aiMemoryDir`). It is the
 same directory after a driver restart and under a new build's server over the same store, both for nexus's own place
 and for one set in ais.json. `tests/server/driver_jobs_test.cpp` (`memoryIsTheSameAcrossRestarts`) holds this.
+
+## Why a driver is down, and starting it again
+
+An AI whose driver is down says why, to every friend that asks (`nexus_bus_status who`; rough edge re-8ef092a8,
+2026-12-04: Stella showed `driver down since 2026-12-04T00:27:40Z` and nothing more, and no AI could act on it). The
+offline line is `driver down since <UTC>: <reason>`, the supervisor's reason now (`Supervisor::downWhy`):
+
+- its account needs a sign-in, naming it, which only the person can give (the driver said its harness had no login);
+- nexus stopped starting its driver after N failed starts, with the last cause;
+- its driver failed, with the cause (it ended by itself, broke the protocol or missed a deadline, and its recoveries
+  are spent);
+- its last turn ended in an error, with the cause;
+- it waits for the person's choice after a model limit; no driver is configured; its place is on another machine; its
+  AI is not in ais.json.
+
+Out of credits is not down: the line is `out of credits, back <time>`. `who <name>` adds `last driver end`: the last
+driver's exit as the host said it (`exited with status 0`, `killed by signal 9`) and the server's reason for it
+(`its harness had no login it can use`, `retired at idle for a new build`, `retired at idle to renew its account's
+login`, `ended at idle to recover the session`, `nexus-server stopped`, `it ended by itself, with nobody ending it`, or
+the failure that made nexus end it). Both are in the server's memory: a restart or a swap starts with none, and the
+log keeps every end (`driver P exited with status S`).
+
+An AI with fleet admin (ais.json `"admin": true`, not limited) can ask nexus to start another AI's driver again:
+`nexus_bus_status` with `action` `start` and `name` (`Drivers::adminStart`). No new program: the server does it, and
+logs each ask. For each session of that AI on this server:
+
+- held for a sign-in, or on an account nexus knows is signed out: nothing is started and no login is asked. The answer
+  says only the person can sign in, and how (the sign-in card in the AI's tab, or `nexus-server config sign-in
+  <account>`). A start never brings a sign-in card (`AdminNeverPastSignIn`; the hold for a sign-in is
+  `Supervisor::signInHeld`, carried across a swap).
+- down for a reason a start mends (failed starts, a failed driver, a turn that ended in an error): the hold lifts as a
+  sign-in lifts it and the failure clears as a recovery clears it. What waits goes on, so a driver starts for it; with
+  nothing waiting the AI shows idle, and its next prompt or message starts its driver (`AdminStartMends`). Its next
+  send begins with one line saying who started it and why it was down.
+- down for another reason: the answer says what mends it (ais.json or the drivers file, its place, or the person's
+  choice of a model).
+- not down: nothing to start. Out of credits, nothing is sent to its account before the reset.
+
+The model is `models/Supervisor.tla` (`AdminStart`, `sh`, `AdminNeverPastSignIn`, `AdminStartMends`,
+`SignInHeldIsHeld`), checked on `MCSupervisorAdminStart.cfg`, with the reversed witness `WSupAdminPastSignIn.cfg` (a
+start that lifts a hold for a sign-in, and so starts a driver that asks for a login), and bound to the code by the
+supervisor's trace walk, whose admin starts are its `admin` steps.
+

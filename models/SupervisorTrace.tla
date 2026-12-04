@@ -46,6 +46,8 @@ VARIABLES s, sent, restarts, switches, l
 \* The walk adopts drivers of both kinds of harness and flips the hold (SupervisorTrace.cfg puts these in for
 \* Supervisor's HarnessKinds and HoldChoices, so that its Next takes the steps the trace records).
 TraceKinds == BOOLEAN
+\* The walk's admin starts (SupervisorTrace.cfg puts this in for Supervisor's AdminStarts).
+TraceAdmin == TRUE
 
 L == INSTANCE Supervisor WITH Prompts <- TracePrompts, MaxWaiting <- TraceMaxWaiting,
                               MaxFailedStarts <- TraceMaxFailedStarts, MaxRestarts <- TraceMaxRestarts,
@@ -60,7 +62,8 @@ ASSUME Len(Trace) >= 1 /\ Trace[1].op = "init"
 Fields == {"phase", "stage", "open", "prompt", "next", "waiting", "queue", "session", "gathered", "finished",
            "failed", "blocked", "nocred", "down", "procs", "written", "stops", "fx", "resumed", "setting", "told",
            "account", "drv", "retiring", "crashed", "unconf", "dir", "here", "ddir", "sdir", "owner", "summary", "lim", "dlim",
-           "absent", "refusing", "errored", "owe", "owework", "rec", "agents", "busy", "astop", "cont", "pend", "exh", "stale", "reports", "hold"}
+           "absent", "refusing", "errored", "owe", "owework", "rec", "agents", "busy", "astop", "cont", "pend", "exh", "stale", "reports", "hold",
+           "sh"}
 
 Matches(k) ==
     LET r == Trace[k] IN
@@ -100,6 +103,7 @@ Step(r) ==
       [] r.op = "adopt"    -> L!AdoptWith({r.reports}, {r.hold})
       [] r.op = "hold"     -> L!SetHoldWith(TRUE)
       [] r.op = "retire-stale" -> L!RetireStale
+      [] r.op = "admin"    -> L!AdminStart
       [] OTHER             -> FALSE
 
 traceVars == <<s, sent, restarts, switches, l>>
@@ -168,5 +172,8 @@ RecoveryOnlyForWork == L!RecoveryOnlyForWork
 NoRecoveryForThrottle == L!NoRecoveryForThrottle
 NoSystemPromptAsPerson == L!NoSystemPromptAsPerson
 StaleRetireNeverCutsWork == L!StaleRetireNeverCutsWork
+SignInHeldIsHeld == L!SignInHeldIsHeld
+AdminNeverPastSignIn == L!AdminNeverPastSignIn
+AdminStartMends == L!AdminStartMends
 
 =============================================================================

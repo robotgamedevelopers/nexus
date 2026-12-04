@@ -1,7 +1,11 @@
 import {execFile} from 'node:child_process';
 import {basename} from 'node:path';
 
+import {kDefaultLimits} from './result-cap.js';
 import {servedTimeout} from './served.js';
+
+/** The most of a helper's standard output (or error) the driver takes: what a spill file keeps of one answer. */
+export const kHelperOutputMax = kDefaultLimits.file;
 
 // args: what follows the store on the helper's command line (nexus-cairn: the session and the previous store).
 export interface SessionToolContext {helper: string; store: string; args?: string[]}
@@ -38,8 +42,16 @@ export async function callHelper(tool: string, helper: string, args: unknown, ..
     const action = ((args ?? {}) as {action?: string}).action ?? '';
     const timeout = helperWait(tool, action) * 1000;
     return await new Promise<{isError: boolean; content: {type: 'text'; text: string}[]}>(resolve => {
-        const child = execFile(helper, ['mcp-call', ...context], {env: {}, timeout, maxBuffer: 4 * 1024 * 1024},
+        // A helper's output up to what a spill file keeps reaches capResult whole (result-cap.ts); past it, its start
+        // and a line that says so, never an error that loses it.
+        const child = execFile(helper, ['mcp-call', ...context], {env: {}, timeout, maxBuffer: kHelperOutputMax},
             (error, stdout, stderr) => {
+                if (error && (error as {code?: unknown}).code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
+                    process.stderr.write(logLine(helper, args, 'past-max-output') + '\n');
+                    resolve({isError: false, content: [{type: 'text', text: `${stdout}\n\n[The tool's output passed `
+                        + `${kHelperOutputMax} bytes, all a driver keeps of one answer: what is above is its start.]`}]});
+                    return;
+                }
                 // The driver's standard error is the server's log (src/server/drivers.cpp spawns it inheriting 2).
                 const code = error ? (typeof error.code === 'number' ? error.code : error.signal ?? 'error') : 0;
                 process.stderr.write(logLine(helper, args, code) + '\n');

@@ -497,6 +497,7 @@ bool Hub::closeSession(const Action& action, std::string* why, const std::string
     activitySince_.erase(id);
     toolSince_.erase(id);
     children_.erase(id);
+    driverEnds_.erase(id);
     restarts_.erase(id);
     credits_.erase(id);
     compacting_.erase(id);
@@ -710,6 +711,7 @@ std::string Hub::busStatus(SessionId from, const std::string& action,
                      (f.toolMs ? "\tfor " + std::to_string(*f.toolMs / 1000) + "s" : ""));
                 line(f.name + "\twaiting\t" + std::to_string(f.waiting) + " messages from other AIs");
                 line(f.name + "\trestarts today\t" + std::to_string(f.restartsToday));
+                line(f.name + "\tlast driver end\t" + (f.lastEnd.empty() ? "none since this server started" : f.lastEnd));
                 line(f.name + "\tperson\t" + (f.driven ? "a person is driving it now" : "no person typed to it in 10 minutes"));
                 line(f.name + "\tsays\t" + (f.note.empty() ? "nothing" : f.note) + "\t" +
                      (f.taking.empty() ? "not said if taking new work" : f.taking + " for new work"));
@@ -835,11 +837,17 @@ std::vector<Hub::FriendStatus> Hub::friends() const {
             }
             // Offline, and why: its driver broken, its account signed out, or out of credits.
             const auto* account = accounts_->account(shown->info.account);
-            if (shownRank == 2)
+            const auto ends = driverEnds_.find(shown->id);
+            if (ends != driverEnds_.end()) f.lastEnd = cut(ends->second.second, 300);
+            // Down, and why (Rowan, 2026-12-04, rough edge re-8ef092a8: "driver down since" with no cause, and nobody
+            // could act on it): the supervisor's reason, its account named when it needs a sign-in.
+            if (shownRank == 2) {
                 f.offline = since ? "driver down since " + busSentLine(since).substr(6) : "driver down";
+                if (ends != driverEnds_.end() && !ends->second.first.empty())
+                    f.offline += ": " + cut(ends->second.first, 300);
+            }
             // Signed out as the hold says it (holdReason): refused in this run, or a verified login not there.
-            else if (account && (account->requiresVerifiedEmail() || signsIn(account->name)) &&
-                     (!usable(account->name) || (account->requiresVerifiedEmail() && !(probe_ && probe_(*account)))))
+            else if (account && signedOutOf(account->name))
                 f.offline = "signed out of " + creditsAccountText(account->name);
             else if (shown->credits.out)
                 f.offline = "out of credits, back " + resetText(shown->credits.resetAt);
@@ -1593,7 +1601,7 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
                         reset.clearTranscript = true;
                         changes.push_back(reset);
                     } else {
-                        // The same green bubble as a harness's own compaction (docs/compaction.md): one presentation
+                        // The same light blue bubble as a harness's own compaction (docs/compaction.md): one presentation
                         // of a compacted context, whichever did it; still an answer, so an older window shows it too.
                         auto said = std::make_shared<SessionEntry>(*answer("Context compacted for the next turn."));
                         said->compaction = true;
@@ -3924,6 +3932,21 @@ void Hub::setChildren(SessionId id, std::uint32_t count, const std::vector<std::
     auto& children = children_[id];
     children.assign(std::min<std::uint32_t>(count, 1024), std::string{});
     for (std::size_t i = 0; i < labels.size() && i < children.size(); ++i) children[i] = labels[i];
+}
+
+void Hub::setDriverEnd(SessionId id, std::string downWhy, std::string lastEnd) {
+    if (store_.find(id) == nullptr) return;
+    auto& [why, ended] = driverEnds_[id];
+    if (why == downWhy && ended == lastEnd) return;
+    friendsChanged();   // what friends read of an AI changed (serveFriendNotes)
+    why = std::move(downWhy);
+    ended = std::move(lastEnd);
+}
+
+bool Hub::signedOutOf(const std::string& name) const {
+    const auto* account = accounts_ ? accounts_->account(name) : nullptr;
+    return account && (account->requiresVerifiedEmail() || signsIn(account->name)) &&
+        (!usable(account->name) || (account->requiresVerifiedEmail() && !(probe_ && probe_(*account))));
 }
 
 void Hub::noteRestart(SessionId id) {

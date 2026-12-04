@@ -487,6 +487,114 @@ bool hasArgs(const Output& o, const std::vector<std::string>& args) {
 // A session held for want of a credential starts its driver for the prompt waiting the moment the login arrives,
 // without a restart or another prompt; so does one held by failed starts, from a count of 0. One not held is left as
 // it is.
+// Why a driver is down, and an admin's start (rough edge re-8ef092a8, 2026-12-04: Stella shown "driver down since
+// 00:27:40Z" with no cause, and no AI could do anything; Supervisor.tla AdminStart, AdminNeverPastSignIn).
+void testAdminStart() {
+    {
+        // No login: the reason names the account and says only the person can sign in; the last driver's end says how
+        // and why it ended; an admin's start does nothing at all, and asks for no login.
+        Supervisor s = working();
+        s.prompt("waits", kStart + 2);
+        s.message(Error{"not signed in", "sign in", 1, ErrorCode::NoCredential}, kStart + 3);
+        s.message(Done{1, Outcome::Error, std::nullopt, std::nullopt}, kStart + 3);
+        s.exited("exited with status 0", kStart + 4);
+        CHECK(s.signInHeld() && s.shownActivity() == sync::Activity::Down);
+        CHECK(s.downWhy().find("needs a sign-in") != std::string::npos);
+        CHECK(s.downWhy().find("only the person") != std::string::npos);
+        CHECK(s.lastEnd().exit == "exited with status 0");
+        CHECK(s.lastEnd().why == "its harness had no login it can use");
+        CHECK(!s.adminStartable());
+        Output o = s.adminStart(kStart + 5);
+        CHECK(o.commands.empty() && o.effects.empty() && s.held() && s.signInHeld() && s.phase() == Phase::None);
+        // The person's sign-in lifts it, and the hold for a sign-in with it.
+        o = s.signedIn(kStart + 6);
+        CHECK(!s.held() && !s.signInHeld() && kinds(o) == std::vector<Kind>{Kind::Start});
+    }
+    for (Billing b : {Billing::ApiKey, Billing::None}) {
+        // A credential with none is a sign-in's hold; an API key is not (signing in cannot take it away), and an admin's
+        // start may lift it as the person's next prompt would.
+        Supervisor s = working();
+        s.message(Credential{b, ""}, kStart + 2);
+        s.exited("exited with status 0", kStart + 3);
+        CHECK(s.held() && s.signInHeld() == (b == Billing::None));
+        CHECK(s.adminStartable() == (b == Billing::ApiKey));
+        CHECK(s.lastEnd().why.find(b == Billing::ApiKey ? "API key" : "no login") != std::string::npos);
+    }
+    {
+        // Failed starts held back: the reason says so with the last cause; an admin's start lifts the hold, and the
+        // prompt that waits goes on, as the person's next prompt would make it.
+        Supervisor s = make();
+        s.prompt("x", kStart);
+        for (int i = 0; i < 3; ++i) s.exited("could not be started: no such file", kStart + 1);
+        CHECK(s.held() && !s.signInHeld() && s.shownActivity() == sync::Activity::Down);
+        CHECK(s.downWhy().find("stopped starting its driver after 3 failed starts") != std::string::npos);
+        CHECK(s.downWhy().find("no such file") != std::string::npos);
+        CHECK(s.adminStartable());
+        Output o = s.adminStart(kStart + 2);
+        CHECK(!s.held() && s.failedStarts() == 0 && kinds(o) == std::vector<Kind>{Kind::Start});
+        CHECK(s.shownActivity() != sync::Activity::Down && s.downWhy().empty());
+    }
+    {
+        // A driver that ended by itself, with the recoveries spent: red, with the cause. An admin's start clears it and,
+        // with nothing waiting, starts nothing: the AI shows idle, and its next prompt starts its driver.
+        Config c = config();
+        c.maxRecoveries = 0;
+        Output o;
+        Supervisor s(c, {}, kStart, &o);
+        s.prompt("go", kStart);
+        s.message(Hello{1, "h"}, kStart + 1);
+        s.exited("killed by signal 9", kStart + 2);
+        CHECK(s.crashed() && s.shownActivity() == sync::Activity::Down);
+        CHECK(s.lastEnd().exit == "killed by signal 9" && s.lastEnd().why.find("by itself") != std::string::npos);
+        CHECK(s.downWhy().find("its driver failed") != std::string::npos);
+        o = s.adminStart(kStart + 3);
+        CHECK(o.commands.empty() && !s.crashed() && s.activity() == sync::Activity::Idle && s.downWhy().empty());
+        // Told once, first of its next send, who started it and why it was down.
+        s.noteStartedBy("rowan asked nexus to start your driver again. It was down: its driver failed.");
+        o = s.prompt("next", kStart + 4);
+        o = s.message(Hello{1, "h"}, kStart + 5);
+        bool told = false;
+        for (const Command& cmd : o.commands)
+            told = told || (cmd.kind == Kind::Write && cmd.line.find("[nexus: rowan asked nexus to start your driver "
+                                                                     "again.") != std::string::npos);
+        CHECK(told);
+    }
+    {
+        // A turn that ended in an error: down with its cause; not startable while the server stops, nor with no
+        // driver configured; a retirement at idle is no down at all, and its end says why.
+        Config c = config();
+        c.maxRecoveries = 0;
+        Output o;
+        Supervisor s(c, {}, kStart, &o);
+        s.prompt("go", kStart);
+        s.message(Hello{1, "h"}, kStart + 1);
+        s.message(Error{"The harness failed", "", 1, ErrorCode::Harness}, kStart + 2);
+        s.message(Done{1, Outcome::Error, std::nullopt, std::nullopt}, kStart + 2);
+        CHECK(s.turnErrored() && s.downWhy().find("its last turn ended in an error") != std::string::npos);
+        CHECK(s.adminStartable());
+        s.setAccount("other", kStart + 3);   // the driver under the old account is retired at idle
+        s.exited("exited with status 0", kStart + 4);
+        CHECK(s.lastEnd().why.find("retired at idle") != std::string::npos);
+        s.shutdown(kStart + 5);
+        CHECK(!s.adminStartable() && s.adminStart(kStart + 6).commands.empty() && s.turnErrored());
+    }
+    {
+        // Idle is not down: nothing to start, no reason.
+        Supervisor s = working();
+        s.message(Done{1, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 2);
+        CHECK(s.shownActivity() == sync::Activity::Idle && s.downWhy().empty() && !s.adminStartable());
+    }
+    {
+        // The hold for a sign-in survives a swap (Snapshot, the swap record): an admin's start after it still does
+        // nothing.
+        Supervisor s = working();
+        s.message(Credential{Billing::None, ""}, kStart + 2);
+        s.exited("exited with status 0", kStart + 3);
+        Supervisor a = Supervisor::adopt(config(), s.snapshot());
+        CHECK(a.signInHeld() && !a.adminStartable());
+    }
+}
+
 void testSignIn() {
     for (Billing b : {Billing::ApiKey, Billing::None}) {
         Supervisor s = working();
@@ -4073,6 +4181,7 @@ const Group kGroups[] = {
     {"stale_build", testStaleBuild},
     {"stale_kept", testStaleKept},
     {"signin", testSignIn},
+    {"admin_start", testAdminStart},
     {"steering", testSteering},
     {"bus_backlog", testBusBacklog},
     {"coming_back", testComingBack},

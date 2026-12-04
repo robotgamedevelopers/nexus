@@ -15,6 +15,7 @@ nexus removes a directory only when it can be made again, or when nexus made it 
 | `node_modules` | a `node_modules` with a lock file beside it (npm, yarn, pnpm or bun) | removed |
 | cache | a Go build cache, or any directory with `CACHEDIR.TAG`, once it is larger than `cache_max_gib` | removed |
 | TLC states | a timestamped run folder under `states/` | removed |
+| tool output spill | a `.nexus-spill-*` folder in an AI's work dir: a driver's whole copies of tool answers too large for one turn (`docs/policy.md`, "A tool answer too large for one turn") | removed |
 | nexus temporary directory | in a temp dir, named `nx-work-`, `nexus-bus-`, `nexus-discovery-` or `nexus-module.` | removed |
 | ssh job | a folder in `~/.nexus-jobs` whose exit code reached the caller more than `job_keep_hours` ago | removed |
 | leftover | a `.nexus-housekeeping-aside-*` folder from a run that stopped part way | removed |

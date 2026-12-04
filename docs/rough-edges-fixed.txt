@@ -4,3 +4,4 @@
 # build. Lines are kept, never removed: a build without the line has no fix to tell of.
 #
 # re-1a2b3c4d  what changed, in a few words
+re-8ef092a8  who says why a driver is down (exit status and reason, the account a sign-in needs); an admin AI starts it again with nexus_bus_status start, never past a sign-in

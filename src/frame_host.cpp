@@ -2481,6 +2481,10 @@ bool FrameHost::route(const PrAppEvent& e) {
     if ((e.kind == PrAppEventKind_KeyDown || e.kind == PrAppEventKind_KeyUp) && isDismissKey(e)) {
         if (e.kind == PrAppEventKind_KeyUp) {
             if (std::exchange(dismissLift_, false)) return true;
+        } else if (e.keyboard.repeat) {
+            // A binding fires on the press only: the repeats of a held Escape that closed a modal go with it, and close
+            // nothing under it (Glenn, 2026-12-04: "it really should be keyed only on PRESS").
+            if (dismissLift_) return true;
         } else if (!composingInField() && dismissModal(*view, ui)) {
             dismissLift_ = true;
             return true;
@@ -2508,7 +2512,7 @@ bool FrameHost::route(const PrAppEvent& e) {
         const auto& keys = view->windowApp.surface.keys;
         const bool previous = matches(keys.previous);
         if (previous || matches(keys.next)) {
-            if (e.kind == PrAppEventKind_KeyDown) {
+            if (e.kind == PrAppEventKind_KeyDown && !e.keyboard.repeat) {     // on the press only, as every binding
                 const auto count = menu.dialogRows.size();
                 menu.loginHighlighted = (menu.loginHighlighted + (previous ? count - 1 : 1)) % count;
                 if (ui) prUiRequestFrame(ui);
@@ -2522,7 +2526,8 @@ bool FrameHost::route(const PrAppEvent& e) {
     if (selected && !view->selectorVisible() && (!view->secrets || !view->secrets->showing()) &&
             e.kind == PrAppEventKind_KeyDown && e.keyboard.key == PrAppKey('C') &&
             outputCopyModifiers(style::kKeyboardPlatform, view->windowApp.surface.flags.mac_mode, e.modifiers)) {
-        // The copy's sound, once, on the press (View::copy writes the clipboard only).
+        // The copy's sound, once, on the press (View::copy writes the clipboard only); a held key's repeats do nothing.
+        if (e.keyboard.repeat) return true;
         if (view->copy && view->copy(view->selection.aiText([&](size_t i) { return selectedReplyParts(*view, i); })))
             view->chirp(view->windowApp.surface.copyChirp);
         return true;

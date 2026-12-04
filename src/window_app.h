@@ -25,6 +25,9 @@ struct Shortcut {
     WindowCommand command;
     int argument;
     std::string type{};
+    // Whether a held key's repeats run it again (the window answer's repeating_keys: by default the tab-switching
+    // chords). Otherwise it runs once for each press, and its repeats run nothing.
+    bool repeats = false;
 };
 // Menu and Back are the phone's form (docs/voice.md): the list of AIs with its microphone, and the way back to it from
 // a tab.
@@ -246,11 +249,11 @@ struct TranscriptStyle {
     // The compaction bubble (transcript_style.compaction; docs/compaction.md; Glenn, 2026-12-01: "Can we have compacting
     // as a green bubble?", "bold white text" and "a new color -- not used yet."): its fill and its thin outline, as
     // 0xRRGGBB (the policy gives "oklch(L C H)" or "#rrggbb"), the ink of its one bold line (white, oklch(1 0 0)), and
-    // its words while the harness compacts (`running`) and once it has (`done`). The defaults are the shipped profile's: oklch(0.50 0.13 150), sRGB #137738,
-    // white on it 5.6:1 (WCAG AA); outline oklch(0.72 0.15 150), #53be70. Green is no hue the client used before.
+    // its words while the harness compacts (`running`) and once it has (`done`). The defaults are the switch bubble's, the AI's light blue (Glenn, 2026-12-04: "it's \"the ai\""): fill #1479b0,
+    // white on it 4.8:1 (WCAG AA); outline #5cb4ef.
     struct Compaction {
-        unsigned fill = 0x137738;
-        unsigned outline = 0x53be70;
+        unsigned fill = 0x1479b0;
+        unsigned outline = 0x5cb4ef;
         unsigned ink = 0xffffff;
         std::string running = "Compacting…";
         std::string done = "Compacted";

@@ -235,7 +235,7 @@ enum class Part : unsigned char {
     ContinuedReply,     // a ReplyRow that continues the AI's reply above it, a paragraph's gap below it (hide mode)
     CreditsBubble,      // "Out of credits": a CaptionBubble's place and shape, dark red with a thin red outline
     SwitchBubble,       // "Switched to <email>": the same place and shape, light blue with a thin lighter blue outline
-    CompactionBubble,   // "Compacting…" / "Compacted": the same place and shape, green with a thin lighter green outline
+    CompactionBubble,   // "Compacting…" / "Compacted": the same place and shape, light blue with a lighter blue outline (the switch bubble's colours)
 };
 
 // The window's own scroll containers (the transcript, the help sheet) show no scrollbars, as before Prax
@@ -591,7 +591,7 @@ struct DecorationRecipe {
                 break;
             }
             case Part::CompactionBubble: {
-                // The compaction bubble: the same shape in green, outlined in a lighter green, both the policy's
+                // The compaction bubble: the same shape in light blue, outlined in a lighter blue, both the policy's
                 // (transcript_style.compaction; docs/compaction.md).
                 d.background = prColor16FromColor(rgb(look.transcriptStyle.compaction.fill));
                 radius(d, look.transcriptStyle.radius * k);
@@ -1210,11 +1210,16 @@ struct Builder {
         option("model", app.limitOffer.model, app.limitModelLabel);
     }
 
+    // A key binding fires on the physical press only (Glenn, 2026-12-04: "it really should be keyed only on PRESS"): a
+    // held key's repeats (pr/ui.h prUiKeyRepeated, the platform's own flag: NSEvent isARepeat and the rest) are still
+    // claimed by the node, so they reach nothing else, and do nothing. Typing and editing in a text field are the
+    // field's, not a binding's, and repeat as ever.
     bool uiKey(PrLayoutNode node, std::string_view chord, bool capture = true) {
         PrAppKey key{};
         PrAppModifierFlags modifiers{};
         if (!uiChord(chord, key, modifiers)) return false;
-        return capture ? prUiKeyCaptured(ui, node, key, modifiers) : prUiKeyPressed(ui, node, key, modifiers);
+        const bool keyed = capture ? prUiKeyCaptured(ui, node, key, modifiers) : prUiKeyPressed(ui, node, key, modifiers);
+        return keyed && !prUiKeyRepeated(ui);
     }
 
     // Off macOS Command is Alt (style.h), and Prax's text area reads the Mac's Command as Super (pr/text_edit_command.h,
@@ -4761,7 +4766,9 @@ struct Builder {
                     auto runStyle = textStyle(static_cast<PrKitTextRole>(role), tone);
                     // Keep Markdown in the paragraph's line flow. The kit's default monospace role is nonwrapping.
                     // A code line's indent is kept whole on its line (codeLines): no break after it.
-                    runStyle.wrap = kept ? PrKitWrap_Nowrap : PrKitWrap_Wrap;
+                    // The cast: a conditional of two of the kit's enumerators is the enum's underlying type, which
+                    // MSVC's /W4 reports as a narrowing (C4244) and /WX fails (nightly windows-from-source).
+                    runStyle.wrap = static_cast<PrKitWrap>(kept ? PrKitWrap_Nowrap : PrKitWrap_Wrap);
                     const auto span = prKitText(kit, text, {}, runStyle);
                     const auto ordinary = run.inlineCode ? style.codeInk.value_or(plain) : plain;
                     const auto color = speaker == EntryKind::Bus ? style.busInk :
@@ -4944,7 +4951,7 @@ struct Builder {
                     element(entry, compaction ? Part::CompactionBubble :
                         switched.empty() ? Part::CaptionBubble : Part::SwitchBubble);
                 if (compaction) {
-                    // A compaction: one line, bold white in the green bubble (Glenn, 2026-12-01: "Can we have compacting
+                    // A compaction: one line, bold white in the light blue bubble (Glenn, 2026-12-01: "Can we have compacting
                     // as a green bubble?", "bold white text"). The last one shown, while the harness compacts again
                     // with nothing after it, reads "Compacting…" in its place: two in a row are one bubble whose words
                     // change, never two stacked (compactionAtFoot; docs/compaction.md).
@@ -5338,7 +5345,7 @@ struct Builder {
                 view.selection.reveal.reset();
             }
         }
-        // The harness compacts the AI's context: one green bubble, "Compacting…", under what the transcript shows, in
+        // The harness compacts the AI's context: one light blue bubble, "Compacting…", under what the transcript shows, in
         // hide mode too; its end stores the entry that stands in this place as "Compacted". With a compaction already
         // the last item shown and nothing after it, that bubble says "Compacting…" instead (declareItem), so two in a
         // row never stack (docs/compaction.md; models/Compaction.tla OneBubble).
@@ -6603,9 +6610,9 @@ struct Builder {
         }
         // Each is one press: a held key's repeats are captured and dropped, so holding Enter sends, takes the queue or
         // nudges once (Glenn, 2026-12-02: "it should correspond to a press, not a hold of enter").
-        bool send = !pickerInput && uiKey(box, view.windowApp.surface.keys.submit) && !prUiKeyRepeated(ui);
-        bool queue = !pickerInput && uiKey(box, view.windowApp.surface.keys.queue) && !prUiKeyRepeated(ui);
-        const bool forceSend = !pickerInput && uiKey(box, view.windowApp.surface.keys.force_send) && !prUiKeyRepeated(ui);
+        bool send = !pickerInput && uiKey(box, view.windowApp.surface.keys.submit);
+        bool queue = !pickerInput && uiKey(box, view.windowApp.surface.keys.queue);
+        const bool forceSend = !pickerInput && uiKey(box, view.windowApp.surface.keys.force_send);
         // Command-V reads the clipboard through the host, which cuts the text to the room left before the area sees it,
         // and hands it on in one event.
         if (!pickerInput && view.paste && uiKey(box, view.windowApp.surface.keys.paste)) {
@@ -7051,7 +7058,12 @@ struct Builder {
                     binding.command != WindowCommand::AccountMenu && binding.command != WindowCommand::Help)
                 continue;
             if (view.secrets && view.secrets->showing()) continue;
-            const bool captured = prUiKeyCaptured(ui, keys, binding.key, binding.modifiers);
+            // Captured on every event of the key, its repeats too, so that a held chord reaches nothing under it; run
+            // on its press only (uiKey above): a held Command-H toggled hide mode at the key's repeat rate, a flicker
+            // (Glenn, 2026-12-04: "holding cmd-H toggles rapidly between hide and not hide"). The policy's
+            // repeating_keys (the tab-switching chords: "for tab switching, it's OK to let them race") run at each repeat.
+            const bool captured = prUiKeyCaptured(ui, keys, binding.key, binding.modifiers) &&
+                (binding.repeats || !prUiKeyRepeated(ui));
             const bool handed = std::find(forwarded.begin(), forwarded.end(),
                 std::pair{binding.key, binding.modifiers}) != forwarded.end();
             if (captured || handed)
@@ -7064,7 +7076,10 @@ struct Builder {
             const auto active = std::find_if(bindings.begin(), bindings.end(), [&](const Shortcut& key) {
                 return key.key == pressed[i].key && key.modifiers == pressed[i].modifiers;
             });
-            if (active != bindings.end()) shortcut(*active);
+            if (active != bindings.end()) {
+                ++view.bindingsRun;
+                shortcut(*active);
+            }
         }
     }
 

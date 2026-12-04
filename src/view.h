@@ -688,6 +688,8 @@ struct View {
     // (key_forward.h: macOS never gives the view a keyDown for Command-Escape). Matched against the shortcuts like a
     // captured key, under the same modal rules, and cleared each round.
     std::vector<std::pair<PrAppKey, PrAppModifierFlags>> forwardedChords;
+    // The key bindings run so far (captureShortcuts), one for each press of a bound chord: a held key's repeats add none.
+    std::uint64_t bindingsRun = 0;
     std::function<const std::string*(std::size_t id)> growing;
     // Whether that growing text goes on the AI's text block of the AI entry before it (sync::SessionEntry::continues):
     // then the transcript draws it as one text with that entry's item (TranscriptItems). Unset: it does not.

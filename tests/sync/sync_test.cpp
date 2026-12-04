@@ -17,6 +17,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "credits_bubble.h"
@@ -1971,6 +1972,62 @@ bool refusedAsBadDiff(const std::function<void()>& f, const std::string& saying)
     return false;
 }
 
+// The bytes of a diff and the bytes a read allocates for it.
+long long wireBytes(const std::string& bytes) {
+    return static_cast<long long>(bytes.size());
+}
+
+// The most like items whose diff, `of(count)`, measures at most `cap` by `size` (its bytes, or what a read allocates for
+// it), with that diff and the one of one item more, which measures past it. Measured on this build, never typed in: an
+// estimate from two small counts (a part per item and a fixed part), then stepped to the boundary, since a length's
+// varint grows by a byte or two between the small counts and the large one.
+struct AtTheCap {
+    std::size_t count = 0;
+    std::string within;   // of(count): measures at most cap
+    std::string past;     // of(count + 1): measures past it
+    bool found = false;
+};
+
+// The count of like items at which `of(count)` reaches `cap` by `size`, estimated from two small counts (a part per item
+// and a fixed part); 0 when they do not measure.
+std::size_t estimatedAt(const std::function<std::string(std::size_t)>& of, long long (*size)(const std::string&),
+    long long cap) {
+    const long long a = size(of(1000));
+    const long long b = size(of(2000));
+    const long long per = (b - a) / 1000;
+    if (a <= 0 || per <= 0) {
+        return 0;
+    }
+    return static_cast<std::size_t>((cap - (b - 2000 * per)) / per);
+}
+
+AtTheCap atTheCap(const std::function<std::string(std::size_t)>& of, long long (*size)(const std::string&),
+    long long cap) {
+    AtTheCap out;
+    std::size_t n = estimatedAt(of, size, cap);
+    if (n == 0) {
+        return out;
+    }
+    std::string at = of(n);
+    std::string next = of(n + 1);
+    for (int steps = 0; steps < 16; ++steps) {
+        if (size(at) > cap) {
+            next = std::move(at);
+            at = of(--n);
+        } else if (size(next) <= cap) {
+            at = std::move(next);
+            next = of(++n + 1);
+        } else {
+            out.count = n;
+            out.within = std::move(at);
+            out.past = std::move(next);
+            out.found = true;
+            return out;
+        }
+    }
+    return out;
+}
+
 // The caps on a format 4 read (sync/codec.h): a diff of up to kMaxDiffBytes reads, one byte more is refused before it
 // is measured; a region of up to kMaxReadBytes is allocated, one byte more is refused before it is; and bytes crafted to
 // load into far more than they are (many tiny elements) are refused whole, the state left as it was.
@@ -2007,15 +2064,24 @@ void format4_read_caps() {
     CHECK(got == before);
     CHECK(refusedAsBadDiff([&] { (void)Actions::parse(std::string(codec::kMaxDiffBytes + 1, 'a')); }, longer));
 
-    // Crafted: 300,000 sessions the window is told it holds unchanged, each an id alone: 3,600,036 bytes, under
-    // kMaxDiffBytes, that would load into 38,400,048 (128 bytes for each 12). Refused, and the window keeps its state.
-    codec::SessionsChange many;
-    many.sessions.resize(300000);
-    for (std::size_t i = 0; i < many.sessions.size(); ++i) {
-        many.sessions[i].id = i + 1;
-    }
-    const std::string crafted = codec::writeTables(many);
+    // Crafted: sessions the window is told it holds unchanged, each an id alone, which loads into a whole session: one
+    // more than load within kMaxReadBytes, in a diff far under kMaxDiffBytes. Refused, and the window keeps its state.
+    // The counts here and below come from the sizes measured on this build, never typed in, so a field added to a table
+    // moves them with it (paste_url moved a sign-in flow from 56 bytes loaded to 64, #859).
+    const auto sessionsOf = [](std::size_t count) {
+        codec::SessionsChange many;
+        many.sessions.resize(count);
+        for (std::size_t i = 0; i < count; ++i) {
+            many.sessions[i].id = i + 1;
+        }
+        return codec::writeTables(many);
+    };
+    const AtTheCap sessionsRead = atTheCap(sessionsOf, synctest::sessionsLoadBytes,
+        static_cast<long long>(codec::kMaxReadBytes));
+    CHECK(sessionsRead.found);
+    const std::string& crafted = sessionsRead.past;
     CHECK(crafted.size() <= codec::kMaxDiffBytes);
+    CHECK(synctest::sessionsLoadBytes(crafted) > static_cast<long long>(codec::kMaxReadBytes));
     int unknown = 0;
     CHECK(refusedAsBadDiff([&] { (void)codec::readTables(crafted, &unknown); }, past));
     Sessions small = withText(10);
@@ -2023,11 +2089,11 @@ void format4_read_caps() {
     CHECK(refusedAsBadDiff([&] { small.apply_string(crafted); }, past));
     CHECK(small == kept);
 
-    // The sign-in's field under the same caps. A flow that is an id alone is 12 bytes and loads into 56
-    // (with code_wanted and cancel_supported; measured: 300,000 of them, 3,600,036 bytes, load into 16,800,104), so near
-    // kMaxDiffBytes the flows pass kMaxReadBytes: 280,000 read, as any diff under both caps does; 300,000, under the
-    // link's cap, are past what one read allocates and are refused; 350,000 (4,200,036 bytes) are longer than the link
-    // carries: refused before they are measured. The window keeps its state either way.
+    // The sign-in's field under the same caps. A flow that is an id alone loads into several times its bytes, more than
+    // the four times kMaxReadBytes allows a diff of kMaxDiffBytes, so near kMaxDiffBytes the flows pass kMaxReadBytes:
+    // the most flows that load within it read, as any diff under both caps does; one flow more, still under the link's
+    // cap, is past what one read allocates and is refused; one flow more than the link carries is refused before it is
+    // measured. The window keeps its state either way.
     const auto flowsOf = [](std::size_t count) {
         codec::SessionsChange flows;
         flows.offers.resize(count);
@@ -2036,15 +2102,23 @@ void format4_read_caps() {
         }
         return codec::writeTables(flows);
     };
-    const std::string within = flowsOf(280000);
+    const AtTheCap flowsRead = atTheCap(flowsOf, synctest::sessionsLoadBytes,
+        static_cast<long long>(codec::kMaxReadBytes));
+    CHECK(flowsRead.found);
+    const std::string& within = flowsRead.within;
     CHECK(within.size() <= codec::kMaxDiffBytes);
-    CHECK(codec::readTables(within, &unknown).offers.size() == 280000);
-    const std::string pastFlows = flowsOf(300000);
+    CHECK(synctest::sessionsLoadBytes(within) <= static_cast<long long>(codec::kMaxReadBytes));
+    CHECK(codec::readTables(within, &unknown).offers.size() == flowsRead.count);
+    const std::string& pastFlows = flowsRead.past;
     CHECK(pastFlows.size() <= codec::kMaxDiffBytes);
+    CHECK(synctest::sessionsLoadBytes(pastFlows) > static_cast<long long>(codec::kMaxReadBytes));
     CHECK(refusedAsBadDiff([&] { (void)codec::readTables(pastFlows, &unknown); }, past));
     CHECK(refusedAsBadDiff([&] { small.apply_string(pastFlows); }, past));
     CHECK(small == kept);
-    const std::string longerFlows = flowsOf(350000);
+    // Past the link's cap by a few flows, so a length's varint a byte longer than the estimate's cannot hold it under.
+    const std::size_t linkCarries = estimatedAt(flowsOf, wireBytes, static_cast<long long>(codec::kMaxDiffBytes));
+    CHECK(flowsRead.count < linkCarries);   // else no count is under the link's cap and past the read's
+    const std::string longerFlows = flowsOf(linkCarries + 4);
     CHECK(longerFlows.size() > codec::kMaxDiffBytes);
     CHECK(refusedAsBadDiff([&] { (void)codec::readTables(longerFlows, &unknown); }, longer));
     CHECK(refusedAsBadDiff([&] { small.apply_string(longerFlows); }, longer));
@@ -2529,7 +2603,7 @@ void compaction_reaches_the_window() {
     CHECK(!m.tab(0).transcript.front().compaction);
     CHECK(hub.setCompacting(ada, false));
     CHECK(!hub.state().find(ada)->compacting);
-    // Nexus's own /compact, idle: its answer is marked as a compaction, so it is the same green bubble.
+    // Nexus's own /compact, idle: its answer is marked as a compaction, so it is the same light blue bubble.
     {
         RecordingResponder responder;
         MemoryStore s2;
@@ -3569,9 +3643,13 @@ void actions_close_refuses_new_diffs() {
     CHECK(next == before);
 }
 
+// heavy: a case too slow for the per-pull-request tier (a second or more in a Debug build), run by `sync_test --heavy`
+// (sync_unit_heavy, in the nightly); every other case runs in one of the shards, `sync_test --shard=K/N` (sync_unit_shard_K,
+// on every pull request; tests/sync/CMakeLists.txt).
 struct Case {
     const char* name;
     void (*fn)();
+    bool heavy = false;
 };
 
 const Case kCases[] = {
@@ -3667,7 +3745,7 @@ const Case kCases[] = {
     {"sessions_text_not_utf8", sessions_text_not_utf8},
     {"sessions_growth_across_a_split_character", sessions_growth_across_a_split_character},
     {"format4_read_caps", format4_read_caps},
-    {"format4_read_fuzz", format4_read_fuzz},
+    {"format4_read_fuzz", format4_read_fuzz, true},
     {"state_files", state_files},
     {"cursor_from_the_servers_state", cursor_from_the_servers_state},
     {"out_of_credits_reaches_the_window", out_of_credits_reaches_the_window},
@@ -3677,9 +3755,11 @@ const Case kCases[] = {
 
 } // namespace
 
+// sync_test: every case. sync_test <case>: that case. sync_test --shard=K/N: the cases that are not heavy whose index in
+// kCases is K modulo N. sync_test --heavy: the heavy cases. sync_test --list: the cases' names.
 int main(int argc, char** argv) {
     if (argc > 2) {
-        std::fprintf(stderr, "usage: sync_test [case]\n");
+        std::fprintf(stderr, "usage: sync_test [case | --shard=K/N | --heavy | --list]\n");
         return 2;
     }
     if (argc == 2 && std::strcmp(argv[1], "--list") == 0) {
@@ -3687,10 +3767,34 @@ int main(int argc, char** argv) {
             std::printf("%s\n", c.name);
         return 0;
     }
+    bool sharded = false;
+    unsigned shard = 0;
+    unsigned shards = 1;
+    const bool heavyOnly = argc == 2 && std::strcmp(argv[1], "--heavy") == 0;
+    if (argc == 2 && std::strncmp(argv[1], "--shard", 7) == 0) {
+        if (std::sscanf(argv[1], "--shard=%u/%u", &shard, &shards) != 2) {
+            std::fprintf(stderr, "sync_test: %s is not --shard=K/N\n", argv[1]);
+            return 2;
+        }
+        if (shards == 0 || shard >= shards) {
+            std::fprintf(stderr, "sync_test: shard %u of %u does not exist\n", shard, shards);
+            return 2;
+        }
+        sharded = true;
+    }
     std::size_t ran = 0;
+    std::size_t index = 0;
     for (const Case& c : kCases) {
-        if (argc == 2 && std::strcmp(argv[1], c.name) != 0)
+        const std::size_t at = index++;
+        if (sharded) {
+            if (c.heavy || at % shards != shard)
+                continue;
+        } else if (heavyOnly) {
+            if (!c.heavy)
+                continue;
+        } else if (argc == 2 && std::strcmp(argv[1], c.name) != 0) {
             continue;
+        }
         const int before = failures;
         try {
             c.fn();
@@ -3702,7 +3806,8 @@ int main(int argc, char** argv) {
         ++ran;
     }
     if (ran == 0) {
-        std::fprintf(stderr, "sync_test: no case named %s (--list lists them)\n", argc == 2 ? argv[1] : "");
+        // A shard or the heavy set with no case in it is as loud as a name that matches none: nothing ran.
+        std::fprintf(stderr, "sync_test: no case for %s (--list lists them)\n", argc == 2 ? argv[1] : "");
         return 2;
     }
     return failures == 0 ? 0 : 1;

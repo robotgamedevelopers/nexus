@@ -537,10 +537,14 @@ esac
 
 
 if __name__ == "__main__":
+    # The server's socket is under each scenario's home (.nexus/server/server.sock), so the home lives under
+    # NEXUS_SOCKET_TEMP (cmake/socket_temp.cmake: /tmp, or a CI runner's own short TMPDIR), never a long TMPDIR: on
+    # macOS TMPDIR is /var/folders/.., and sprint-prefixed's socket went past the 104 bytes an address holds.
+    binary, driver, probe = (Path(arg).absolute() for arg in sys.argv[1:4])
+    socket_temp = sys.argv[4]
     for scenario in ("chat", "sprint-prefixed", "sprint-bare", "sprint-mail"):
-        with tempfile.TemporaryDirectory(prefix=f"nexus-{scenario}-", dir=tempfile.gettempdir()) as directory:
+        with tempfile.TemporaryDirectory(prefix=f"nexus-{scenario}-", dir=socket_temp) as directory:
             root = Path(directory).resolve()
-            binary, driver, probe = (Path(arg).absolute() for arg in sys.argv[1:])
             try:
                 if scenario == "chat":
                     exercise(root, binary, driver, probe)

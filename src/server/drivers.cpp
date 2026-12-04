@@ -758,6 +758,10 @@ std::vector<std::string> Drivers::wallEnv(const std::vector<std::string>& argv) 
             std::string(policy::kWallWriteVariable) + "=" + policy::joinWall(wall.write),
             std::string(policy::kWallDenyVariable) + "=" + policy::joinWall(wall.deny)};
     env.insert(env.end(), extra.begin(), extra.end());
+    // A nexus_* answer too large for one turn: a head, and the whole of it in a file the AI's wall reads (its work
+    // dir), which housekeeping removes (docs/housekeeping.md, "tool output"). Every harness's driver, admin or not.
+    env.push_back(std::string(policy::kToolAnswerVariable) + "=" +
+        (options_.toolAnswer.empty() ? policy::toolAnswerEnv(policy::ServerLimits{}) : options_.toolAnswer));
     return env;
 }
 
@@ -946,6 +950,7 @@ void Drivers::setLimits(const policy::ServerLimits& l) {
     options_.maxRecoveries = static_cast<int>(l.maxRecoveries);
     options_.recoveryWindow = l.recoveryWindowMs;
     options_.recoveryBackoff.assign(l.recoveryBackoffMs.begin(), l.recoveryBackoffMs.end());
+    options_.toolAnswer = policy::toolAnswerEnv(l);
     for (auto& [id, slot] : slots_) {
         slot.sup.adopt(options_.timing, options_.maxFailedStarts, options_.maxRecoveries, options_.recoveryWindow,
                        options_.recoveryBackoff);
@@ -1654,7 +1659,7 @@ std::vector<sync::SessionChange> Drivers::changes(const Output& out, const Super
             continue;
         }
         if (e.what == Effect::What::Compacted) {
-            // The harness compacted the AI's context: the one entry of that compaction, drawn as the green bubble.
+            // The harness compacted the AI's context: the one entry of that compaction, drawn as the light blue bubble.
             auto compacted = std::make_shared<sync::SessionEntry>(sync::SessionEntry{EntryKind::Notice, e.text, true});
             compacted->compaction = true;
             changes.push_back(sync::SessionChange{std::move(compacted), {}});
@@ -1729,6 +1734,9 @@ bool Drivers::showOpen(sync::SessionId id, const Slot& t) {
     const bool activity = hub_->setActivity(id, shown, t.sup.activeAgents());
     // What friends see of it (nexus_bus_status who): its children's labels, and each recovery that ran.
     hub_->setChildren(id, t.sup.activeAgents() - (t.sup.state().openTurn != 0), t.sup.childLabels());
+    // Why it is down, if it is, and how its last driver ended (nexus_bus_status who; docs/continuity.md).
+    const Supervisor::Ended& ended = t.sup.lastEnd();
+    hub_->setDriverEnd(id, t.sup.downWhy(), ended.exit.empty() ? std::string() : ended.exit + ": " + ended.why);
     for (; t.recoveries < t.sup.recoveries(); ++t.recoveries) hub_->noteRestart(id);
     t.recoveries = t.sup.recoveries();
     const bool credits = hub_->setCredits(id, t.sup.credits());
@@ -1992,6 +2000,8 @@ void Drivers::readSome(sync::SessionId id, Slot& t, Output& out, Millis now, std
                 if (auto notes = notesQuery(id, *query, &error, &later)) {
                     if (later) continue;   // its files are being copied; answered when they are (serveFileJobs)
                     result = *notes;
+                } else if (query->action.starts_with("start ")) {
+                    result = adminStart(id, query->action.substr(6));
                 } else {
                     // With what the driver holds of the open turn, so pending counts mail held behind running
                     // sub-agents too.
@@ -2144,6 +2154,71 @@ void Drivers::readSome(sync::SessionId id, Slot& t, Output& out, Millis now, std
     }
 }
 
+std::string Drivers::adminStart(sync::SessionId from, const std::string& name) {
+    const sync::StoredSession* asker = store_.find(from);
+    if (asker == nullptr || hub_ == nullptr || hub_->accounts() == nullptr) return {};
+    const std::string& who = asker->info.aiName;
+    if (!adminOf(asker->info))
+        return "Only an AI with fleet admin (\"admin\": true in ais.json, and not limited) can start another AI's driver. "
+               "Ask the person, or an AI that has it (nexus_bus_status who shows each AI's seat).";
+    if (!hub_->accounts()->aiNamed(name))
+        return "No AI named " + name + " is in this nexus. nexus_bus_status who lists them.";
+    std::string answer;
+    const auto say = [&](sync::SessionId sid, const std::string& line) {
+        answer += (answer.empty() ? "" : "\n") + std::string("session ") + std::to_string(sid) + ": " + line;
+    };
+    bool any = false;
+    for (auto& [sid, slot] : slots_) {
+        const sync::StoredSession* s = store_.find(sid);
+        if (s == nullptr || s->info.aiName != name || store_.closed(sid)) continue;
+        any = true;
+        Supervisor& sup = slot.sup;
+        if (sup.shownActivity() != sync::Activity::Down) {
+            const sync::Credits& credits = sup.credits();
+            say(sid, credits.out
+                ? name + " is out of credits" + (credits.resetAt != 0 ? ", back at " + sync::utcMinute(credits.resetAt * 1000) : "") +
+                  ", not down: nothing to start, and nexus sends nothing to its account before then"
+                : name + " is not down (" + (sup.shownActivity() == sync::Activity::Idle ? "idle" : "busy") +
+                  "): nothing to start. Its next prompt or message starts its driver when it has none");
+            continue;
+        }
+        const std::string why = sup.downWhy();
+        // A login is the person's alone (AGENTS.md, rule 5): a start never lifts a hold for one, never starts a driver on
+        // an account signed out, and so never makes a sign-in card.
+        const bool signIn = sup.signInHeld() || sup.noCredential();
+        const std::string& account = sup.signInHeld() && !sup.signInAccount().empty() ? sup.signInAccount() : s->info.account;
+        if (signIn || (!account.empty() && hub_->signedOutOf(account))) {
+            const std::string whose = account.empty() ? name + "'s harness" : name + "'s account " + account;
+            say(sid, whose + " needs a sign-in, which only the person can give: ask them to open " + name +
+                "'s tab and press Enter on the sign-in card" +
+                (account.empty() ? std::string() : ", or to run `nexus-server config sign-in " + account + "`") +
+                ". nexus started nothing and asked for no login.");
+            log(sid, who + " asked nexus to start " + name + "'s driver again: not started, " + whose + " needs a sign-in");
+            continue;
+        }
+        if (!sup.adminStartable()) {
+            say(sid, name + " is down: " + why + ". A start does not mend that: " +
+                (sup.unconfigured() || !sup.present() ? "the person or an AI fixes ais.json or the drivers file, and nexus "
+                                                        "reloads it"
+                 : !sup.here() ? std::string("its session runs on the machine its place names")
+                 : sup.state().modelLimitPending ? "the person chooses a model or an account in " + name + "'s tab"
+                 : sup.credits().out ? std::string("it is out of credits, and nexus sends nothing to its account before "
+                                                   "the reset")
+                 : std::string("nexus-server is stopping")) + ".");
+            continue;
+        }
+        slot.startAskedBy = who;
+        log(sid, who + " asked nexus to start " + name + "'s driver again; it was down: " + why);
+        say(sid, name + " was down (" + why + "). nexus lifted the hold and cleared the failure: " +
+            (sup.state().waiting.empty() && sup.queue().empty()
+                 ? "it shows idle, and its next prompt or message starts its driver."
+                 : "its driver starts now for what waits.") +
+            " It is told who started it and why it was down.");
+    }
+    if (!any) return name + " has no session on this server: nothing to start. Its first prompt or message starts one.";
+    return answer;
+}
+
 // The driver's exit, if it has exited: what it wrote before, then the exit.
 void Drivers::collect(sync::SessionId id, Slot& t, Output& out, Millis now) {
     Process& p = *t.proc;
@@ -2271,6 +2346,11 @@ bool Drivers::serve(Millis now, bool* changed) {
         }
         append(out, t.sup.presenceSeen(now));
         append(out, t.sup.tick(now));
+        // An admin AI's start (adminStart), asked since the last serve: told to the AI first of its next send.
+        if (const std::string by = std::exchange(t.startAskedBy, {}); !by.empty() && t.sup.adminStartable()) {
+            t.sup.noteStartedBy(by + " asked nexus to start your driver again. It was down: " + t.sup.downWhy() + ".");
+            append(out, t.sup.adminStart(now));
+        }
         retireStale(id, t.sup, out, now);
         // A committed checkpoint also requests rotation after a server restart between the quota report and move.
         if (hub_ && out.usageLimit) {

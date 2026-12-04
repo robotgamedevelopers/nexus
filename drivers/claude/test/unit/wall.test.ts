@@ -764,7 +764,13 @@ void test('a walled AI writes nothing in ~/.nexus, even working in HOME', async 
     if (kSystemReads[process.platform] === undefined) {
         assert.deepEqual(denied.slice(-1), [realpathSync(home)]);
     } else if (process.platform === 'darwin') {
-        assert.deepEqual(denied, ['/']);
+        // Everything under / but what allowRead names, and the secrets by name before it (wallSandbox: allowRead never
+        // takes precedence over them). Before 2026-12-04 this read ['/'] alone, which no macOS run gives (CI runs this
+        // suite on Linux only, so it never ran there).
+        const servers = [join(home, '.nexus/server'), join(realpathSync(home), '.nexus/server')];
+        assert.deepEqual(denied.slice(-1), ['/']);
+        for (const p of denied.slice(0, -1)) assert.ok(servers.some((d) => p.startsWith(d + '/')), `${p}: a secret`);
+        assert.ok(denied.some((p) => p.endsWith('/.nexus/server/accounts')), 'the accounts denied by name');
     } else {
         assert.ok(denied.includes('/'));
         assert.deepEqual(denied.slice(-1), [realpathSync(home)]);

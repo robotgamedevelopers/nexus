@@ -203,6 +203,10 @@ public:
         // Runs a board file copy (in or out) off the loop. Empty: a thread of its own (std::async), joined before
         // Drivers goes. A test's: held, and run when the test chooses (no thread, no time).
         std::function<void(std::function<void()>)> runFiles{};
+        // How a nexus_* tool's answer too large for one turn is given (policy server_limits tool_answer_bytes and the
+        // rest, docs/policy.md): the NEXUS_TOOL_ANSWER value each driver is started with (toolAnswerEnv). Empty: the
+        // defaults' value (policy::ServerLimits{}).
+        std::string toolAnswer{};
     };
 
     // Over the sessions in `store`; attach() the hub that commits to it before anything else.
@@ -385,6 +389,8 @@ private:
         Supervisor sup;
         std::unique_ptr<Process> proc;
         mutable int recoveries = 0;   // the supervisor's recoveries the hub was told of (showOpen, Hub::noteRestart)
+        // An admin AI asked to start this session's driver again (adminStart): who, run at the slot's next serve.
+        std::string startAskedBy;
     };
 
     std::string aiOf(sync::SessionId id) const;
@@ -505,6 +511,13 @@ private:
     // that copies files (a post with attachments, a save, a take of a note with files) copies them off the loop: it
     // sets *later, and its answer goes to the driver when the copy is done (serveFileJobs).
     std::optional<std::string> notesQuery(sync::SessionId id, const driver::BusQuery& q, std::string* why, bool* later);
+    // nexus_bus_status start <name>, from session `from` (docs/continuity.md, "Why a driver is down"): an AI with fleet
+    // admin (ais.json "admin": true, not limited) asks nexus to start AI `name`'s driver again. Each of its sessions here
+    // that shows down is answered for, one line each: held for a sign-in (or on an account signed out), nothing is
+    // done and no login is asked (only the person signs in); down for a reason a start mends (Supervisor::adminStartable)
+    // the start is asked of its slot (startAskedBy, run at its next serve: Supervisor::adminStart) and logged; down for
+    // another reason, what mends it. Refused, in one line, for an AI without admin.
+    std::string adminStart(sync::SessionId from, const std::string& name);
     // A board file copy running off the loop, and what the loop does when it is done: the answer, or empty with why.
     struct FileJob {
         sync::SessionId id = 0;

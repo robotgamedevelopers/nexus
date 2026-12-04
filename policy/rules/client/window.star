@@ -1069,6 +1069,11 @@ def handle(event, state, config):
                 window["shortcuts"] = _bind(window["shortcuts"], chord, ["clear_composer"])
         if state.get("ui", {}).get("idiom") == "phone":
             window = _phone(window, state, config)
+        # A binding runs once for each press of its key: a held key's repeats run nothing (Glenn, 2026-12-04: "it really
+        # should be keyed only on PRESS"; a held Command-H flickered hide mode). Tab switching is the one exception ("for
+        # tab switching, it's OK to let them race"): the chords listed here run again at each repeat of a held key. A
+        # fork replaces the list with repeating_keys in its config; by default it is every chord that selects a tab.
+        window["repeating_keys"] = config.get("repeating_keys", [b[0] for b in window["shortcuts"] if b[1] == "select_tab"])
         return window
     if event == "prompt_key":
         # Words after a window command do the obvious thing where there is one (/help anything opens help, /stop

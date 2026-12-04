@@ -29,7 +29,7 @@ void test('the driver answers every Claude case through its own nexus_health', a
     const mine = kCorpus.cases.filter((c) => c.harness === 'claude');
     assert.ok(mine.length > 0, 'no claude case in tests/driver/health_cases.json');
     for (const c of mine) {
-        assert.deepEqual(c.drops, [], `${c.name}: Claude's nexus tools run in the driver's process and never drop`);
+        assert.deepEqual(c.drops, [], `${c.name}: a Claude case starts with tools that never dropped (tool-link-cases.test.ts drops them)`);
         const { host, driver } = await started(c.bus.kind === 'sender' ? { busSender: 'ada@127.0.0.1:6379' } : {});
         const features = c.bus.kind === 'query' ? ['native-bus', 'bus-status'] : c.bus.kind === 'native' ? ['native-bus'] : [];
         driver.feed(line({ kind: 'server', features }));

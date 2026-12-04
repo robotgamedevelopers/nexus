@@ -230,7 +230,8 @@ Init ==
             mark |-> FALSE, errored |-> FALSE, owe |-> FALSE, owework |-> FALSE, rec |-> 0, rcs |-> 0,
             agents |-> FALSE, busy |-> FALSE, astop |-> 0, cont |-> 0, pend |-> FALSE, exh |-> {},
             lerr |-> FALSE, thr |-> FALSE, lc |-> 0, lims |-> [p \in (1 .. Prompts) \cup ServerPrompts |-> 0],
-            stale |-> FALSE, ad |-> 0, sr |-> FALSE, reports |-> TRUE, hold |-> FALSE, hidden |-> FALSE]
+            stale |-> FALSE, ad |-> 0, sr |-> FALSE, reports |-> TRUE, hold |-> FALSE, hidden |-> FALSE,
+            sh |-> FALSE, adm |-> FALSE]
 
 ----------------------------------------------------------------------------
 \* The parts of a step, each from one supervisor record to the next.
@@ -392,7 +393,8 @@ AdvanceWith(Tk(_), x) == AdvanceAll(Tk, Retire, WriteNext, x)
 Advance(x) == AdvanceWith(Take, x)
 
 \* Every step starts with no effects, and is not a stop, a sign-in or a removal until it says so.
-Fresh == ClearAstop([s EXCEPT !.fx = <<>>, !.asked = FALSE, !.signin = FALSE, !.removing = FALSE, !.sr = FALSE])
+Fresh == ClearAstop([s EXCEPT !.fx = <<>>, !.asked = FALSE, !.signin = FALSE, !.removing = FALSE, !.sr = FALSE,
+                                !.adm = FALSE])
 
 \* The driver is gone: a failed start is one that finished no turn (and was not ended for an account change).
 ExitedWith(x) ==
@@ -405,10 +407,11 @@ ExitedWith(x) ==
     IN IF count /\ f >= MaxFailedStarts THEN [Fx(z, E("N", 0, 0)) EXCEPT !.blocked = TRUE] ELSE z
 
 \* An error of code no-credential (v): the driver ends the open turn, if any, and exits (protocol rule 11). No
-\* driver is started until the person's next prompt, and this one is ended once no turn is open.
+\* driver is started until the person's next prompt, and this one is ended once no turn is open. The hold is for a
+\* sign-in (sh), which only the person gives (AdminStart never lifts it).
 NoCredential(m, x) ==
     IF m.v # "no-credential" THEN x
-    ELSE LET y == [x EXCEPT !.blocked = TRUE, !.nocred = TRUE] IN
+    ELSE LET y == [x EXCEPT !.blocked = TRUE, !.nocred = TRUE, !.sh = TRUE] IN
          IF y.phase = "idle" THEN QuietEnd(y) ELSE y
 
 \* A usage or model limit (m.v), for the open turn or for none (m.t = 0: the open turn's all the same). It is shown
@@ -447,7 +450,8 @@ ReceiveWith(x, m, Txt(_, _)) ==
                                  THEN [x EXCEPT !.refusing = TRUE]
                                  ELSE End(x)
       [] m.kind = "hello"      -> End(x)
-      [] m.kind = "credential" -> IF m.v = "subscription" THEN x ELSE [End(x) EXCEPT !.blocked = TRUE]
+      [] m.kind = "credential" -> IF m.v = "subscription" THEN x
+                                  ELSE [End(x) EXCEPT !.blocked = TRUE, !.sh = @ \/ m.v = "none"]
       [] m.kind = "session"    -> [x EXCEPT !.session = m.v, !.sdir = x.ddir, !.owner = x.drv]
       [] m.kind = "error"      -> NoCredential(m, IF m.t = 0 THEN Fx(x, E("N", 0, 0))
                                                  ELSE IF m.t = x.open THEN (IF m.v = "rate-limit" THEN ThrottleErred(Fx(x, E("E", m.t, 0)))
@@ -511,7 +515,8 @@ PromptWith(Adv(_)) ==
     /\ LET p == sent + 1
            x == Fresh
        IN s' = Adv([Fx(x, E("P", 0, p)) EXCEPT !.waiting = Append(@, p), !.fate[p] = "waiting",
-                                                !.blocked = FALSE, !.failed = IF x.blocked THEN 0 ELSE @])
+                                                !.blocked = FALSE, !.sh = FALSE,
+                                                !.failed = IF x.blocked THEN 0 ELSE @])
 Prompt == PromptWith(Advance)
 
 \* The person queues prompt p for later, however many are queued (the hub refuses none for that; MaxWaiting only
@@ -524,7 +529,7 @@ QueuePromptWith(Adv(_)) ==
     /\ UNCHANGED <<restarts, switches>>
     /\ LET p == sent + 1
            x == Fresh
-       IN s' = Adv([x EXCEPT !.queue = Append(@, p), !.fate[p] = "queued", !.blocked = FALSE,
+       IN s' = Adv([x EXCEPT !.queue = Append(@, p), !.fate[p] = "queued", !.blocked = FALSE, !.sh = FALSE,
                              !.failed = IF x.blocked THEN 0 ELSE @])
 QueuePrompt == QueuePromptWith(Advance)
 
@@ -645,7 +650,8 @@ Tells(x) == LET y == Settled(x) IN Interrupted(x) /\ y.cont = 0 /\ ~FirstIsServe
 Restarted(x) ==
     LET y == Resumed(Settled(x), Interrupted(x), ResumeOf(restarts + 1)) IN
     ClearThr(ClearLerr(ClearAgents([y EXCEPT !.mark = FALSE, !.phase = "none", !.stage = "none", !.gathered = FALSE,
-              !.finished = FALSE, !.failed = 0, !.blocked = FALSE, !.nocred = FALSE, !.down = FALSE, !.procs = 0, !.drv = "",
+              !.finished = FALSE, !.failed = 0, !.blocked = FALSE, !.sh = FALSE, !.nocred = FALSE, !.down = FALSE,
+              !.procs = 0, !.drv = "",
               !.told = Default, !.retiring = FALSE, !.crashed = FALSE, !.ddir = "", !.dlim = FALSE, !.refusing = FALSE,
               !.errored = FALSE, !.owe = FALSE, !.owework = FALSE, !.rec = 0, !.stale = FALSE, !.hidden = FALSE,
               !.reports = TRUE, !.hold = FALSE])))
@@ -722,7 +728,48 @@ SignIn ==
     /\ switches < MaxSwitches
     /\ switches' = switches + 1
     /\ UNCHANGED <<sent, restarts>>
-    /\ s' = Advance([Fresh EXCEPT !.blocked = FALSE, !.failed = 0, !.signin = TRUE])
+    /\ s' = Advance([Fresh EXCEPT !.blocked = FALSE, !.sh = FALSE, !.failed = 0, !.signin = TRUE])
+
+\* What the AI is doing, as the window's state cursor shows it (Supervisor::activity; sync/sessions.h Activity):
+\* "down" while starting is held back; else "busy" while a turn is open or about to begin (a prompt waits with the
+\* instance here and the AI in ais.json, or a driver starts); else "down" when no driver is configured, or the
+\* instance is on another machine, or the AI is out of ais.json, or when the last driver failed and none has
+\* said hello since, unless the server is stopping; else "idle". The trace
+\* binds the code's to this one at every step (SupervisorTrace.tla).
+\* Child agents show working; the harness's own work, or a continuation owed and not waiting for the person, busy; a
+\* model limit waiting for the person's choice, down.
+ActivityOf(x) ==
+    IF x.blocked THEN "down"
+    ELSE IF x.agents THEN "working"
+    ELSE IF x.open # 0 \/ x.busy \/ ((x.waiting # <<>> \/ x.cont # 0) /\ ~x.pend /\ x.here /\ ~x.absent) \/
+            x.phase = "starting" \/ (x.owe /\ x.here /\ ~x.absent /\ ~x.unconf) THEN "busy"
+    ELSE IF x.pend THEN "down"
+    ELSE IF x.unconf \/ ~x.here \/ x.absent \/ (x.crashed /\ ~x.down) \/ x.errored THEN "down"
+    ELSE "idle"
+
+\* An AI with fleet admin asks nexus to start this AI's driver again (nexus_bus_status start; Drivers::adminStart,
+\* Supervisor::adminStart; rough edge re-8ef092a8, 2026-12-04: an AI shown "driver down" that no AI could mend). Only
+\* while the AI shows down, with a driver configured, its place here, the AI in ais.json, the server running and no
+\* model limit waiting for the person; and never while starting is held for a sign-in (sh), which only the person
+\* gives: that answer starts nothing and asks for no login. The hold lifts as a sign-in lifts it, and the failure shown
+\* is cleared as a recovery clears it (crashed, errored); what follows every step goes on, so what waits gets a driver,
+\* and a recovery owed runs at its time. It counts as a change (switches). AdminStarts says whether an instance takes
+\* it: FALSE here, so that the instances before it keep their state spaces; MCSupervisorAdminStart.cfg and the code's
+\* trace (SupervisorTrace.cfg) turn it on. AdminMends is the guard on the hold; the witness WSupAdminPastSignIn puts
+\* in one that passes a hold for a sign-in.
+AdminStarts == FALSE
+AdminMends(x) == ~x.sh
+AdminStartWith(Ok(_)) ==
+    /\ AdminStarts
+    /\ ActivityOf(s) = "down"
+    /\ Ok(s)
+    /\ ~s.nocred /\ ~s.down /\ s.here /\ ~s.absent /\ ~s.unconf /\ ~s.pend
+    /\ switches < MaxSwitches
+    /\ switches' = switches + 1
+    /\ UNCHANGED <<sent, restarts>>
+    /\ s' = Advance(ClearThr(ClearLerr([Fresh EXCEPT !.blocked = FALSE, !.sh = FALSE, !.failed = 0, !.crashed = FALSE,
+                                                     !.errored = FALSE, !.adm = TRUE])))
+AdminStart == AdminStartWith(AdminMends)
 
 \* The session's limit changed (lim: its AI is limited to its directory, from the files; Supervisor::setLimited).
 \* Tightened while a turn runs on a driver started without the limit (dlim, the ghost of `--limit cwd`), that turn is
@@ -896,6 +943,7 @@ NextAI(P, Q, St, M(_), Ex, T, R, Se(_), Ac(_), Pl(_, _), Rf, Ab) ==
     \/ RetireStale
     \/ HiddenWork
     \/ SetHold
+    \/ AdminStart
 
 \* Every step but the change of limit, for the limit's witnesses to give their own.
 NextCore(P, Q, St, M(_), Ex, T, R, Se(_), Ac(_), Pl(_, _)) ==
@@ -990,6 +1038,20 @@ TypeOK ==
     /\ s.stale => s.procs = 1
     /\ s.reports \in BOOLEAN /\ s.hold \in BOOLEAN /\ s.hidden \in BOOLEAN
     /\ s.hidden => s.procs = 1 /\ ~s.reports
+    /\ s.sh \in BOOLEAN /\ s.adm \in BOOLEAN
+
+\* Starting is held for a sign-in only while it is held (sh: Supervisor::signInHeld).
+SignInHeldIsHeld == s.sh => s.blocked
+
+\* An admin's start never passes a hold for a sign-in, which is the person's alone (AGENTS.md rule 5); and no driver
+\* starts while one holds but by the person's own act (a prompt, a queued prompt, a sign-in) or the server's restart:
+\* so nothing but the person brings a sign-in card for it (rough edge re-8ef092a8).
+AdminNeverPastSignIn ==
+    [][/\ s'.adm => ~s.sh
+       /\ s.sh /\ s'.procs > s.procs => sent' > sent \/ s'.signin \/ restarts' > restarts]_vars
+
+\* An admin's start mends what it may: the AI no longer shows down.
+AdminStartMends == [][s'.adm => ActivityOf(s') # "down"]_vars
 
 \* At most one driver process alive.
 OneDriver == s.procs <= 1 /\ (s.procs = 1) = (s.phase # "none")
@@ -1167,23 +1229,6 @@ SummaryCarried ==
          s'.written[Len(s'.written)].sum = (s.summary \/ s.cont # 0) /\ ~s'.summary]_vars
 
 ----------------------------------------------------------------------------
-\* What the AI is doing, as the window's state cursor shows it (Supervisor::activity; sync/sessions.h Activity):
-\* "down" while starting is held back; else "busy" while a turn is open or about to begin (a prompt waits with the
-\* instance here and the AI in ais.json, or a driver starts); else "down" when no driver is configured, or the
-\* instance is on another machine, or the AI is out of ais.json, or when the last driver failed and none has
-\* said hello since, unless the server is stopping; else "idle". The trace
-\* binds the code's to this one at every step (SupervisorTrace.tla).
-\* Child agents show working; the harness's own work, or a continuation owed and not waiting for the person, busy; a
-\* model limit waiting for the person's choice, down.
-ActivityOf(x) ==
-    IF x.blocked THEN "down"
-    ELSE IF x.agents THEN "working"
-    ELSE IF x.open # 0 \/ x.busy \/ ((x.waiting # <<>> \/ x.cont # 0) /\ ~x.pend /\ x.here /\ ~x.absent) \/
-            x.phase = "starting" \/ (x.owe /\ x.here /\ ~x.absent /\ ~x.unconf) THEN "busy"
-    ELSE IF x.pend THEN "down"
-    ELSE IF x.unconf \/ ~x.here \/ x.absent \/ (x.crashed /\ ~x.down) \/ x.errored THEN "down"
-    ELSE "idle"
-
 \* Idle (steady dark blue) is "waiting for the person": nothing runs, nothing waits, and nothing queued will be taken
 \* without them (or the server is stopping, and takes nothing).
 IdleWaitsForPersonWith(A(_)) ==
@@ -1210,11 +1255,13 @@ CrashShowsDown == [][CrashShowsDownStep(ActivityOf)]_vars
 
 \* Down (red) never quietly turns into idle: it leaves only for busy (the person's prompt, a queued one, a start), when
 \* a driver says hello, when the AI's driver is configured again, when its instance is on this machine again, when
-\* its account signs in, when its AI is back in ais.json, or by a restart or the server stopping.
+\* its account signs in, when its AI is back in ais.json, when an AI with fleet admin starts it again (AdminStart), or
+\* by a restart or the server stopping.
 DownLeavesByWorkStep(A(_)) ==
     A(s) = "down" /\ A(s') = "idle" =>
         \/ s.phase = "starting" /\ s'.phase = "idle"
         \/ s'.signin
+        \/ s'.adm
         \/ s.unconf /\ ~s'.unconf
         \/ ~s.here /\ s'.here
         \/ s.absent /\ ~s'.absent

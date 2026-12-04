@@ -1,9 +1,11 @@
 // The server log's line for a helper call (src/tool-helper.ts): the helper and its action, never an argument's value.
 
 import assert from 'node:assert/strict';
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { test } from 'node:test';
 
-import { helperWait, logLine } from '../../src/tool-helper.js';
+import { callHelper, helperWait, kHelperOutputMax, logLine } from '../../src/tool-helper.js';
 import { served } from '../../src/served.js';
 
 const kVaultDescription = served('nexus_secrets')[1];
@@ -32,4 +34,26 @@ void test('the registry tool says it is nova-config and records writes under the
     assert.match(kRegistryDescription, /^nova-config: /u);
     assert.match(kRegistryDescription, /recorded under your name/u);
     assert.match(kRegistryDescription, /needs the admin mark or the registry\.<kind>\.<op> capability/u);
+});
+
+// A helper's large output reaches the driver's answer (result-cap.ts spills it), never an error that loses it: 5 MiB
+// whole (past the 4 MiB the driver once took), and past what a spill file keeps, its start and a line saying so.
+void test('a helper\'s large output arrives whole, and one past the most a driver keeps says so', async () => {
+    const dir = mkdtempSync(join(process.cwd(), '.tool-helper-test-'));
+    try {
+        const helper = join(dir, 'nexus-big');
+        writeFileSync(helper, '#!/bin/sh\ncat >/dev/null\nhead -c "$2" /dev/zero | tr "\\000" x\n');
+        chmodSync(helper, 0o700);
+        const five = await callHelper('nexus_cairn', helper, { action: 'show' }, String(5 << 20));
+        assert.equal(five.isError, false);
+        assert.equal(five.content[0]?.text, 'x'.repeat(5 << 20));
+        const over = await callHelper('nexus_cairn', helper, { action: 'show' }, String(kHelperOutputMax + 1));
+        const got = over.content[0]?.text ?? '';
+        assert.equal(over.isError, false);
+        assert.ok(got.startsWith('x'.repeat(1000)));
+        assert.ok(got.endsWith(`[The tool's output passed ${kHelperOutputMax} bytes, all a driver keeps of one answer: `
+            + 'what is above is its start.]'), got.slice(-200));
+    } finally {
+        rmSync(dir, { recursive: true, force: true });
+    }
 });

@@ -135,8 +135,19 @@ if(NEXUS_SERVER_PARTS)
         problem_lines_walk hello_walk queue_frames_walk secrets_ended_walk)
 endif()
 
-add_test(NAME sync_unit COMMAND sync_test)
-set_tests_properties(sync_unit PROPERTIES LABELS unit TIMEOUT 30)
+# sync_test's cases in shards, by their index in kCases (`sync_test --shard=K/N`), so that each runs side by side with
+# the others on every pull request (tier_pr), and the heavy ones (a second or more in a Debug build: the read path's
+# fuzz) in one test of their own, in the nightly (tests/tiers.txt). Every case runs in exactly one of them; a shard
+# with no case fails. The whole was one test in the nightly (12.7 s macOS Debug), so a case broken by a merge was found
+# only by the deploy's `ctest -L unit` (format4_read_caps after #859, 2026-12-03).
+set(sync_unit_shards 12)
+math(EXPR sync_unit_last "${sync_unit_shards} - 1")
+foreach(shard RANGE ${sync_unit_last})
+    add_test(NAME sync_unit_shard_${shard} COMMAND sync_test --shard=${shard}/${sync_unit_shards})
+    set_tests_properties(sync_unit_shard_${shard} PROPERTIES LABELS unit TIMEOUT 30)
+endforeach()
+add_test(NAME sync_unit_heavy COMMAND sync_test --heavy)
+set_tests_properties(sync_unit_heavy PROPERTIES LABELS unit TIMEOUT 30)
 add_test(NAME sync_unit_redial COMMAND redial_test)
 set_tests_properties(sync_unit_redial PROPERTIES LABELS unit TIMEOUT 30)
 add_test(NAME sync_unit_attention COMMAND attention_test)

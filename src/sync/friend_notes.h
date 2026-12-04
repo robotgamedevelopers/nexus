@@ -44,8 +44,11 @@ struct FriendStatus {
     bool driven = false;                   // a person typed a prompt to it within kDrivenMs
     unsigned contextResets = 0;            // its compactions and clears since the server started
     // Online, or offline and why (Glenn, 2026-12-02: "who is online, who is offline"): "" online; else "never started",
-    // "driver down since <UTC>", "signed out of <account>", "out of credits, back <time>".
+    // "driver down since <UTC>: <why>", "signed out of <account>", "out of credits, back <time>".
     std::string offline;
+    // How its last driver ended, its exit and the server's reason ("exited with status 0: retired at idle for a new
+    // build"), "" when none has in this server's run (who <name>, docs/continuity.md).
+    std::string lastEnd;
     std::optional<std::uint64_t> lastOnlineMs;   // when this server last saw it online (in memory: since its start)
     bool operator==(const FriendStatus&) const = default;
 };

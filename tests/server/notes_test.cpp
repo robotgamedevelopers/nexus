@@ -868,7 +868,6 @@ void theBoard() {
     std::uint64_t num = 1;
     std::string b1, b2;
     writeFile(root / "work-ada" / "build.log", "red at step 4");
-    writeFile(root / "outside" / "x.txt", "no");
     fs::create_directories(root / "work-bo");
     fs::create_directories(root / "work-cy");
     {
@@ -881,7 +880,11 @@ void theBoard() {
         b1 = idAfter(posted, "Posted");
         CHECK(storeId(b1, "nb-", "1") && has(posted, "Posted " + b1 + " on the shared board, with 1 file(s)"));
         driver::BusQuery away = post;
-        away.attach = {(root / "outside" / "x.txt").string()};
+        // A path outside the work directory and the temporary directory, wherever the checkout is: a folder beside
+        // the work directory is inside /tmp when the checkout is (macOS /tmp is /private/tmp), and attach takes /tmp.
+        // It is refused by its text alone, never opened (storeOutsideUnopened), so it need not exist.
+        const fs::path outside = "/nexus-notes-test-outside/x.txt";
+        away.attach = {outside.string()};
         CHECK(has(g.query("ada", away), "outside your work directory"));
         driver::BusQuery priv{0, {}, "board post"};
         priv.to = "ada";
@@ -1000,6 +1003,81 @@ void boardCopiesOffTheLoop() {
 
 }  // namespace
 
+// An AI with fleet admin asks nexus to start a friend's driver again (nexus_bus_status start; Drivers::adminStart;
+// rough edge re-8ef092a8, 2026-12-04: "stella offline, driver down since ..." with no cause, and no AI could do
+// anything). Who says why it is down; a hold for a sign-in is the person's, so nothing starts and no login is asked;
+// failed starts are lifted and what waits goes on, the AI told who started it. No real time: the clock is kNow.
+void adminStartsAFriend() {
+    const fs::path root = fs::current_path() / "admin-start";
+    fs::remove_all(root);
+    store::MemFs shared;
+    std::uint64_t num = 1;
+    Rig g(shared, root, num, [](accounts::Registry& reg) {
+        reg.ais[0].admin = true;    // ada
+        reg.ais[0].limit = false;
+    });
+    std::string why;
+    const auto send = [&](const std::string& ai, const std::string& text) {
+        sync::Action a;
+        a.num = num++;
+        a.kind = sync::ActionKind::Send;
+        a.session = g.ids[ai];
+        a.text = text;
+        CHECK(g.hub->apply(a, &why, "window"));
+        g.serve();
+    };
+    // cy's harness has no login: its driver ends, held for a sign-in.
+    send("cy", "build it");
+    g.says("cy", driver::Hello{1, "claude", {"limit", "native-bus"}});
+    g.says("cy", driver::Credential{driver::Billing::None, ""});
+    g.serve();
+    CHECK(g.proc("cy") == nullptr || !g.proc("cy")->alive);
+    CHECK(g.shown("cy") == sync::Activity::Down);
+    g.prompt("ada", "get cy back");
+    g.prompt("bo", "and you");
+    // who says why: the account, and that only the person signs in; in full, how its last driver ended.
+    const std::string who = g.query("ada", driver::BusQuery{0, {}, "who"});
+    CHECK(has(who, "cy\\toffline\\tdriver down"));
+    if (!has(who, "cy\\toffline\\tdriver down")) std::fprintf(stderr, "who: %s\n", who.c_str());
+    CHECK(has(who, "needs a sign-in, which only the person can give"));
+    CHECK(has(g.query("ada", driver::BusQuery{0, {}, "who cy"}),
+              "cy\\tlast driver end\\texited 0: its harness had no login it can use"));
+    // bo has no fleet admin: refused.
+    CHECK(has(g.query("bo", driver::BusQuery{0, {}, "start cy"}), "Only an AI with fleet admin"));
+    // ada has: a sign-in's hold is the person's, so nothing starts and no login is asked.
+    const pid_t spawned = g.host.next;
+    const std::string held = g.query("ada", driver::BusQuery{0, {}, "start cy"});
+    CHECK(has(held, "needs a sign-in, which only the person can give"));
+    CHECK(has(held, "nexus started nothing and asked for no login"));
+    g.serve();
+    CHECK(g.host.next == spawned && g.shown("cy") == sync::Activity::Down);
+    // The person's prompt lifts the hold; then three starts fail before their hello: held, with the last cause.
+    send("cy", "try again");
+    for (int i = 0; i < 3; ++i) {
+        if (Host::Proc* p = g.proc("cy")) p->alive = false;
+        g.serve();
+    }
+    CHECK(g.shown("cy") == sync::Activity::Down);
+    CHECK(has(g.query("ada", driver::BusQuery{0, {}, "who"}), "nexus stopped starting its driver after 3 failed starts"));
+    // ada starts it: the hold lifts, the prompt that waits goes on, and cy is told who started it and why it was down.
+    const pid_t before = g.host.next;
+    const std::string started = g.query("ada", driver::BusQuery{0, {}, "start cy"});
+    CHECK(has(started, "cy was down (nexus stopped starting its driver after 3 failed starts"));
+    CHECK(has(started, "its driver starts now for what waits"));
+    g.serve();
+    CHECK(g.host.next == before + 1 && g.proc("cy") != nullptr);
+    g.opened("cy");
+    CHECK(has(g.toDriver("cy"), "[nexus: ada asked nexus to start your driver again. It was down: nexus stopped "
+                                "starting its driver after 3 failed starts"));
+    CHECK(g.shown("cy") != sync::Activity::Down);
+    // Not down: nothing to start. An AI that is not here: said so.
+    CHECK(has(g.query("ada", driver::BusQuery{0, {}, "start bo"}), "bo is not down"));
+    CHECK(has(g.query("ada", driver::BusQuery{0, {}, "start zed"}), "No AI named zed"));
+    bool logged = false;
+    for (const std::string& line : g.logged) logged = logged || has(line, "ada asked nexus to start cy's driver again");
+    CHECK(logged);
+}
+
 int main() {
     times();
     wakes();
@@ -1020,6 +1098,7 @@ int main() {
     theBoard();
     boardAttachScope();
     boardCopiesOffTheLoop();
+    adminStartsAFriend();
     if (failures != 0) {
         for (const std::string& l : lastLog) std::fprintf(stderr, "log: %s\n", l.c_str());
         std::fprintf(stderr, "notes_test: %d check(s) failed\n", failures);

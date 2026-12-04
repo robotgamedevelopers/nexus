@@ -30,13 +30,13 @@ class ToolLinkWalk(unittest.TestCase):
             for seed in (1, 2, 3, 4):
                 for step, n in self.walk(folder, f"{seed}.tla", seed)[1]["steps"].items():
                     seen[step] = seen.get(step, 0) + n
-            for step in ("forfeit", "drop", "take", "read", "turn"):
+            for step in ("forfeit", "close", "hear", "drop", "take", "read", "turn"):
                 self.assertGreater(seen.get(step, 0), 0, (step, seen))
 
     def test_a_fault_changes_the_trace(self):
         with tempfile.TemporaryDirectory(dir=HERE) as folder:
             good, _ = self.walk(folder, "a.tla", 1)
-            for fault in ("deaf", "stale"):
+            for fault in ("deaf", "stale", "silent"):
                 bad, _ = self.walk(folder, f"{fault}.tla", 1, f"--faulty-{fault}")
                 self.assertNotEqual(good, bad, fault)
 
