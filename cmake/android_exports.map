@@ -1,8 +1,9 @@
 /* What libnexus.so exports (cmake/android.cmake): the entry android.app.NativeActivity calls, native_app_glue's, and
-   nothing else. */
+   JNI_OnLoad, which registers NexusActivity's natives (src/main_android.cpp); nothing else. */
 {
   global:
     ANativeActivity_onCreate;
+    JNI_OnLoad;
   local:
     *;
 };

@@ -50,13 +50,30 @@ only classical exchanges, which the link must refuse, as it must a changed host 
 
 ## The app
 
-The app is `libnexus.so`, the shared library of the platform's own `android.app.NativeActivity` (no Java of nexus's
-own yet), built from `src/main_android.cpp` over Prax's Android backend: the iOS app's view, frame host, board and link
-(`cmake/android.cmake`, `NEXUS_ANDROID_WINDOW`, on by default). `tools/android-apk.sh` packs it into an APK with no
-Gradle: the manifest (`cmake/android_manifest.xml.in`: package `com.robotgamedevelopers.nexus`, minSdk 33, targetSdk 35,
-`INTERNET`, backups off, every configuration change taken by the activity) linked by `aapt2` against
-`platforms/android-35/android.jar`, the library stripped into `lib/arm64-v8a/` uncompressed, `zipalign` (16 KiB pages),
-then `apksigner`. It needs the SDK's `build-tools;37.0.0` and `platforms;android-35`, and Java for `apksigner`.
+The app is `libnexus.so`, built from `src/main_android.cpp` over Prax's Android backend: the iOS app's view, frame
+host, board and link (`cmake/android.cmake`, `NEXUS_ANDROID_WINDOW`, on by default). Its activity is
+`NexusActivity` (`src/android/com/robotgamedevelopers/nexus/NexusActivity.java`), the platform's own
+`android.app.NativeActivity` with what only Java can report to the window: nexus's only Java, one class. `tools/android-apk.sh`
+packs them into an APK with no Gradle: the manifest (`cmake/android_manifest.xml.in`: package
+`com.robotgamedevelopers.nexus`, minSdk 33, targetSdk 35, `INTERNET`, backups off, every configuration change taken by
+the activity) linked by `aapt2` against `platforms/android-35/android.jar`, the class compiled by `javac` against the
+same jar and dex'd by `d8`, the library stripped into `lib/arm64-v8a/` uncompressed, `zipalign` (16 KiB pages), then
+`apksigner`. It needs the SDK's `build-tools;37.0.0` and `platforms;android-35`, and Java 21 (`javac`, and `java` for
+`d8` and `apksigner`) on the PATH.
+
+**The activity.** Under the edge-to-edge layout that targetSdk 35 enforces, the window fills the screen, under the
+status bar, the taskbar (a tablet's navigation bar) and the camera's cutout, and only `WindowInsets` says where they
+are. `NexusActivity` hands the decor view's insets to the window at the start and at every change:
+`systemBars() | displayCutout()` on each side, and `ime()`'s bottom, in pixels (`prAppAndroidSetInsets`). Prax makes them
+the frame's safe area and keyboard in logical pixels, as UIKit's are on iOS, and nexus lays out inside them
+(`src/keyboard_room.h`): the header starts below the status bar and the prompt ends above the taskbar. The natives are
+registered by `JNI_OnLoad` when the class loads the library; NativeActivity then opens the same library for its window.
+
+**The form factor.** A window whose smaller side is 600 logical pixels or more (Android's own line, sw600dp) is a
+tablet's, else a phone's (`src/idiom.h` `idiomForWindow`), and `View::idiom` takes it each frame. Every phone and tablet
+rule follows from it in shared code, as on iPad and iPhone (AGENTS.md, "Phones and tablets"): the SM-X940 takes the
+iPad's form, with no header clock (the system's status bar shows the time, `DeviceFacts::systemShowsClock`) and its
+content 20 points from each side on one edge (`ui_style.tablet_edge`).
 
 ```sh
 cmake --build build-android --target nexus_android
@@ -72,15 +89,19 @@ the build directory as `libnexus.so`, for reading a crash's stack; the APK carri
 release layer's.
 
 **Launching.** The arguments are the launch intent's extras, each key an option of the iOS app's
-(`src/android_launch.h`): `state`, `lost` (a boolean), `server`, `server-command`, `ssh-port`. An extra nexus does not
-take is refused in the log and the activity finishes. `am start -S` stops a running copy first, so the extras are read:
+(`src/android_launch.h`): `state`, `lost` (a boolean), `server`, `server-command`, `ssh-port`. Two more are the
+activity's own, for looking at the window without changing a setting of the device: `orientation` (`portrait` or
+`landscape`, which the activity asks for with `setRequestedOrientation` whatever the tablet's rotation) and `hide-bars`
+(`navigation` hides the taskbar, `all` the status bar too, through the window's `WindowInsetsController`; a swipe from
+the edge shows them for a moment). An extra nexus does not take, or a value it does not know, is refused in the log and
+the activity finishes. `am start -S` stops a running copy first, so the extras are read:
 
 ```sh
 adb push tests/window/fixtures/busy.state /data/local/tmp/busy.state
 adb shell run-as com.robotgamedevelopers.nexus cp /data/local/tmp/busy.state files/busy.state
-adb shell am start -S -n com.robotgamedevelopers.nexus/android.app.NativeActivity \
+adb shell am start -S -n com.robotgamedevelopers.nexus/.NexusActivity \
   --es state /data/user/0/com.robotgamedevelopers.nexus/files/busy.state
-adb shell am start -S -n com.robotgamedevelopers.nexus/android.app.NativeActivity --es server me@studio
+adb shell am start -S -n com.robotgamedevelopers.nexus/.NexusActivity --es server me@studio
 adb exec-out screencap -p > shot.png
 ```
 
@@ -94,18 +115,14 @@ anything reads it); the device's key and `known_hosts` are in `no_backup`; the k
 `adb logcat -s nexus:* prax:* AndroidRuntime:* DEBUG:*`. The window says when it opens (the display's size, refresh
 rate and ratio), its first frame (size and safe area), and whenever it cannot draw, with why.
 
-**What the tablet showed** (Samsung SM-X940, Mali-G1-Ultra, Android 16, 2026-12-03). Three gaps are Prax's, each sent
-to its author rather than worked around here:
+**What the tablet showed** (Samsung SM-X940, Mali-G1-Ultra, Android 16, 2026-12-03), and where each gap closed:
 
-- Prax's Vulkan backend requires `vertexPipelineStoresAndAtomics`, which this Mali lacks, so the device falls to the
-  memory backend and the window cannot draw (the log's "cannot draw (status 4)", NotSupported). With that feature
-  optional (`lib/gpu/backends/vulkan/src/gpu_vulkan.cpp` `require`), the window draws.
-- After the app goes to the background and back, the window stays black: Studio's window keeps its swap chain over
-  the native window that was destroyed (`lib/studio/app/src/studio_window.cpp` `openTarget` makes it again only for a
-  new device or a change of transparency, never for a new surface).
-- The safe area is empty under the edge-to-edge layout that targetSdk 35 enforces, so the tab strip draws under the
-  status bar and the prompt under the taskbar: NativeActivity's content rect is the whole window there, and the system
-  bars' insets come only from `WindowInsets`.
+- Prax's Vulkan backend required `vertexPipelineStoresAndAtomics`, which this Mali lacks, so the window could not draw:
+  the fork's `vulkan-vertex-stores-optional`, in the pin.
+- After the app went to the background and back, the window stayed black (Studio kept its swap chain over the destroyed
+  native window): the fork's `studio-surface-change`, in the pin.
+- The safe area was empty under the edge-to-edge layout, so the tab strip drew under the status bar and the prompt
+  under the taskbar: the activity's insets (above).
 
 ## Sounds
 
@@ -127,7 +144,10 @@ every link, fail a `libnexus.so` that holds no voice over AAudio (`cmake/ui_audi
 Every test of an Android build runs on the build machine through `qemu-aarch64`, as a static program (bionic's
 `libc.a`; a dynamic Android program needs Android's own loader). No device and no emulator: the shared libraries'
 unit tests run as the desktop runs them, with `android_unit_build_parts` (the build holds no processes and is Android
-arm64's) and its reversed witness, and `android_launch_unit` (the launch's extras, arguments and directories). The app
+arm64's) and its reversed witness, and `android_launch_unit` (the launch's extras, arguments and directories). `android_form_unit` runs
+the tablet's form and insets: the form factor from the window's smaller side, and the activity's pixels through Prax's
+own arithmetic (its Android backend's `androidFrameInsets`, compiled from the pinned source) to the box nexus lays out
+in, with the input method over the taskbar and a cutout on one side. The app
 itself is a shared library over Android's own loader, which qemu's user mode has not: it is built there and run on a
 device. ci.yml's `android` job runs the `tier_pr` tests on every pull request, inside its
 2 minutes, from a build directory and an NDK that `cache-warm.yml` keeps warm on each Linux runner. The tests too slow through qemu for a pull request (`tests/tiers.txt`) run in nightly.yml's `android-nightly`, with every other test of the build.

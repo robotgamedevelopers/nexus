@@ -1125,6 +1125,22 @@ it only where its registry row asks for it.
 
 One function makes the name a nexus AI goes by outside nexus: `outsideBusName` in `src/sync/bus_peer.h`.
 
+### One name each
+
+Each AI has one name on the message bus, and it belongs to its nexus inbox: inside nexus Rowan is `rowan` (with the
+`prefixed` names, `nexus/rowan` on the bus), whoever writes to it. A session of the same AI that runs outside nexus,
+such as Claude Code in a terminal, is another reader of the bus, so it goes by a name of its own: the AI's name and
+`-code`, `rowan-code` (Johnny, 2026-12-01). It is never the AI's own name: two hooks cannot hold one inbox, and with
+the bare names a session outside nexus hooked as `rowan` would take Rowan's mail from nexus, or wait on it forever.
+
+For `rowan-code` to be on the bus it is an AI of the fleet's nova-config of its own, enabled, and its hook runs
+`nova-bus hook --as rowan-code`. To reach it from nexus, it is in the sending AI's `bus-roster`, like any AI outside
+nexus. `nexus_bus_status who` then lists it as `outside nexus` and `rowan's own session outside nexus`, a send to `rowan`
+stays in nexus, a send to `rowan-code` goes on the bus, and its mail reads `Message from rowan-code`, never
+as Rowan's. When the server's own hook finds an AI's inbox held by another hook, its log says which name the session
+outside nexus takes. The name is made in one place: `outsideSessionName` in `src/sync/bus_peer.h`
+(`durable_unit_native_bus_outside_session`).
+
 ### Mail from the sprint
 
 The sprint, nova-sprint's run, is on the message bus as `sprint`, and no roster lists it. Its mail to an AI of this

@@ -8,8 +8,10 @@ namespace nexus::android {
 
 namespace {
 
-// The options the extras may name, in the order the arguments are given.
-constexpr std::array<std::string_view, 5> kOptions{"state", "lost", "server", "server-command", "ssh-port"};
+// The options the extras may name, in the order the arguments are given; then the activity's own (NexusActivity.java),
+// which give none.
+constexpr std::array<std::string_view, 7> kOptions{"state", "lost", "server", "server-command", "ssh-port",
+    "orientation", "hide-bars"};
 
 std::string_view withoutDashes(std::string_view key) {
     if (key.size() > 2 && key.substr(0, 2) == "--") key.remove_prefix(2);
@@ -26,7 +28,7 @@ bool argsFromExtras(const std::vector<Extra>& extras, std::vector<std::string>* 
         while (i < kOptions.size() && kOptions[i] != name) ++i;
         if (i == kOptions.size()) {
             *why = "the launch's extra `" + extra.key + "` is not one nexus takes: state, lost, server, "
-                "server-command, ssh-port";
+                "server-command, ssh-port, orientation, hide-bars";
             return false;
         }
         if (given[i] != nullptr) {
@@ -39,6 +41,18 @@ bool argsFromExtras(const std::vector<Extra>& extras, std::vector<std::string>* 
     for (std::size_t i = 0; i < kOptions.size(); ++i) {
         if (given[i] == nullptr) continue;
         const std::string option = "--" + std::string(kOptions[i]);
+        if (kOptions[i] == "orientation" || kOptions[i] == "hide-bars") {
+            const bool known = kOptions[i] == "orientation"
+                ? given[i]->value == "portrait" || given[i]->value == "landscape"
+                : given[i]->value == "navigation" || given[i]->value == "all";
+            if (!known) {
+                *why = "the launch's extra `" + std::string(kOptions[i]) + "` is " +
+                    (kOptions[i] == "orientation" ? "portrait or landscape" : "navigation or all") + ", not `" +
+                    given[i]->value + "`";
+                return false;
+            }
+            continue;
+        }
         if (kOptions[i] == "lost") {
             if (given[i]->value == "true") {
                 args->push_back(option);
@@ -136,10 +150,6 @@ bool appDirs(const char* internalDataPath, const char* externalDataPath, AppDirs
     }
     *out = dirs;
     return true;
-}
-
-bool regularWidthAt(float width) {
-    return width >= kRegularWidthDp;
 }
 
 } // namespace nexus::android
