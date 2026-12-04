@@ -2583,8 +2583,18 @@ struct ThisProcessJob final : server::install::Manager {
     std::string serves;   // the server directory a start serves, or empty: a start is refused
     std::atomic<pid_t> started{0};
     std::atomic<int> resumed{-1};   // the resume's exit
+    // NEXUS_E2E_PLANT=slow-resume: the resume returns late, after the target serves. install confirms the target
+    // serving under the job, which can come before the job's own resume has returned (it polls the same `status`), so
+    // a check of the resume's outcome reads it only once the resume has ended (awaitResume). Before 2026-12-04 the
+    // check read `started` and `resumed` at once and failed whenever install's confirm won that race (CI under load:
+    // amd-1, amd-2, vision; started 0, resumed -1).
+    bool slowResume = false;
     std::thread supervisor;
     ~ThisProcessJob() {
+        if (supervisor.joinable()) supervisor.join();
+    }
+    // Waits for the job's resume to end: the thread a start began ends when the resume returns (or gives up).
+    void awaitResume() {
         if (supervisor.joinable()) supervisor.join();
     }
     std::optional<server::install::Job> find(std::string*) override {
@@ -2611,6 +2621,7 @@ struct ThisProcessJob final : server::install::Manager {
                 server::handover::Result hr;
                 const int rc = server::handover::command(serves, {"resume"}, hOpts, hr);
                 for (const std::string& line : hr.err) std::fprintf(stderr, "supervisor's resume: %s\n", line.c_str());
+                if (slowResume && rc != server::handover::kExitBusy) std::this_thread::sleep_for(std::chrono::milliseconds(1500));
                 if (pid > 0) started = pid;
                 if (rc != server::handover::kExitBusy) {
                     resumed = rc;
@@ -2887,6 +2898,9 @@ int installSwap(const std::string& binary, const std::string& dir, const std::st
     job.keepsSwap = !stale;
     job.supervisorPid = supervisor;
     if (interrupt) job.serves = dir;
+    if (const char* plant = std::getenv("NEXUS_E2E_PLANT"); plant != nullptr && std::string(plant) == "slow-resume") {
+        job.slowResume = true;
+    }
     // The server before is this process's child: reaped when it ends, with its status.
     std::atomic<int> beforeExit{-1};
     std::thread reaper([&] {
@@ -2949,6 +2963,9 @@ int installSwap(const std::string& binary, const std::string& dir, const std::st
         watching = false;
         staleSupervisor.join();
         CHECK(rc == server::install::kExitOk);
+        // install's confirm can see the target serving before the job's resume returns: the resume's outcome is read
+        // once it has ended (with NEXUS_E2E_PLANT=slow-resume, a read without this wait is red every run).
+        job.awaitResume();
         CHECK(job.starts == 1 && job.resumed == 0 && job.started > 0 && job.started != pid);
         bool saidInterrupt = false;
         for (const std::string& line : result.out) saidInterrupt = saidInterrupt || line.find("--interrupt: no swap") == 0;
