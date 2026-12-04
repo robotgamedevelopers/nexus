@@ -209,7 +209,9 @@ jobs:
           # (server_functional_launcher_corpus, server_functional_launcher_faults).
           (cd tests/launcher && CGO_ENABLED=1 GOTOOLCHAIN=local "$go" vet ./... &&
             CGO_ENABLED=1 GOTOOLCHAIN=local "$go" build -trimpath -buildvcs=false -o "$runtime/launcher-corpus" .)
-          # On 3.12, as setup makes the server's environment: uv venv --python 3.12, then uv pip install.
+          # On 3.12, as setup makes the server's environment: uv venv --python 3.12, then uv pip install. uv's cache and
+          # the Python it fetches go in the job's own directory: a fleet runner's job writes nothing of its home.
+          export UV_CACHE_DIR="$runtime/uv-cache" UV_PYTHON_INSTALL_DIR="$runtime/uv-python"
           uv venv -q --python 3.12 "$runtime/venv312"
           uv pip install -q --python "$runtime/venv312/bin/python" ./policy ./drivers/rpc
           "$runtime/venv312/bin/python" -c 'import sys; assert sys.version_info[:2] == (3, 12), sys.version'
@@ -284,7 +286,9 @@ jobs:
           # The AI launcher's shared corpus on a Mac (docs/launcher.md "The corpus"): the reference answers every case,
           # the Mac's own among them, as the one program's launcher does in the macOS build job's ctest.
           (cd tests/launcher && CGO_ENABLED=1 GOTOOLCHAIN=local "$go" build -trimpath -buildvcs=false -o "$runtime/launcher-corpus" .)
-          # On 3.12, as setup makes the server's environment: uv venv --python 3.12, then uv pip install.
+          # On 3.12, as setup makes the server's environment: uv venv --python 3.12, then uv pip install. uv's cache and
+          # the Python it fetches go in the job's own directory: a fleet runner's job writes nothing of its home.
+          export UV_CACHE_DIR="$runtime/uv-cache" UV_PYTHON_INSTALL_DIR="$runtime/uv-python"
           uv venv -q --python 3.12 "$runtime/venv312"
           uv pip install -q --python "$runtime/venv312/bin/python" ./policy ./drivers/rpc
           "$runtime/venv312/bin/python" -c 'import sys; assert sys.version_info[:2] == (3, 12), sys.version'
