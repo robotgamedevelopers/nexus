@@ -13,11 +13,11 @@ scripting layer (Starlark, live). The core's internal layers were settled with G
 | feature | done |
 |---|:---:|
 | nexus core: the kernel that never breaks, as small as possible, minimal external dependencies, compiles everywhere, links no Prax: the OS window and input, the mosh link an application swap never drops, held processes, the supervisor of application processes with automatic rollback to the last good build, the rescue view; its own build and version, changed only from outside nexus with physical access (docs/design/nexus-2.md) | ❌ |
-| Core dependencies: the OS and its system frameworks, the C and C++ standard library, mosh's transport, schema (every core wire format, mosh's Instruction in place of protobuf), a vendored AES under mosh's OCB, zlib only if compression stays (proposed: dropped), the OS's ssh and Tailscale as external programs; a build check lists core's allowed link inputs and fails on anything else, Prax first | ❌ |
+| Core dependencies: the OS and its system frameworks, the C and C++ standard library, mosh's transport, schema (every core wire format, mosh's Instruction in place of protobuf), a vendored AES under mosh's OCB, zlib only if compression stays (proposed: dropped), the OS's ssh and Tailscale as external programs; a build check lists core's allowed link inputs and fails on anything else, Prax first | ✅ |
 | Core crypto, vendored (Glenn): mosh's OCB over BearSSL's constant-time aes_ct64 at a pinned release, no OpenSSL, nettle or CommonCrypto; unit tests with every RFC 7253 test vector and the FIPS-197 AES-128 vectors | ❌ |
-| core-everywhere: C++17, no compiler extensions, warnings as errors; core alone builds per PR on macOS (clang), iOS, Linux x86-64 and arm64 (gcc, clang), FreeBSD, Android, Windows (MSVC, clang-cl), cross-compiled where no runner exists, inside the 2-minute budget | ❌ |
-| Core size (proposed): 12,000 lines of core's own code (vendored and generated code excluded), a CI check fails past it, raised only by Glenn's word; every responsibility in core justified by recovery, the rest moves to the application layer | ❌ |
-| Core layer 1 (settled with Glenn, 2026-12-04): platform: durable file writes, a lock, process spawn and reap, sockets, descriptor passing, the rescue CLI's one fixed sandbox profile per OS (proposed); with layer 8 the only platform code; no Prax | ❌ |
+| core-everywhere: C++17, no compiler extensions, warnings as errors; core alone builds per PR on macOS (clang), iOS, Linux x86-64 and arm64 (gcc, clang), FreeBSD, Android, Windows (MSVC, clang-cl), cross-compiled where no runner exists, inside the 2-minute budget | ✅ |
+| Core size (proposed): 12,000 lines of core's own code (vendored and generated code excluded), a CI check fails past it, raised only by Glenn's word; every responsibility in core justified by recovery, the rest moves to the application layer | ✅ |
+| Core layer 1 (settled with Glenn, 2026-12-04): platform: durable file writes, a lock, process spawn and reap, sockets, descriptor passing, the rescue CLI's one fixed sandbox profile per OS (proposed); with layer 8 the only platform code; no Prax | ✅ |
 | Core layer 2: boot and fallback core: the launcher outside any build, current and fallback, the first-start-good mark, booting back | ❌ |
 | Core layer 3: core record over schema: last good, shun, probation, the held-process table, the handover bytes (the store and secrets move to the application layer, proposed) | ❌ |
 | Core layer 4: connection: ssh bootstrap, mosh's transport with roaming, Instruction over schema, vendored AES-OCB, named channels; resumes by itself across an OS Tailscale update or restart with no nexus restart or window reload (functional test plus a fleet check on the Studio) | ❌ |
@@ -58,7 +58,7 @@ scripting layer (Starlark, live). The core's internal layers were settled with G
 | nova-sprint into the application layer: C++ card machine and run service, policy in Starlark on starlark-rust, the dashboard as a nexus tab, cards in the application store (needs transactions over several records); no PostgreSQL or Redis | ❌ |
 | nova services into the application layer: the run service, dashboard and workers as the application server's own services; PostgreSQL and Redis dropped; GitHub runners stay external | ❌ |
 | Scripting layer: Starlark customization and config inside the application hosts, edited live without reloading client or server, under 100 ms from save to screen with a test that fails if slower; a failing edit keeps the last good version and says what is wrong | ❌ |
-| complete | 0% |
+| complete | 8% |
 
 [Source data](roadmap.sexp)
 
