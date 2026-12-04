@@ -775,8 +775,8 @@ jobs:
           f=tools/toolkit/assets/fleet/github-runners.yml
           cp "$f" "$RUNNER_TEMP/fleet-pin-saved.yml" || exit 1
           printf '\n' >> "$f"
-          python3 -I tools/fleet/check_pin.py --source "$RUNNER_TEMP/nova-tools"
-          rc=$?
+          rc=0
+          python3 -I tools/fleet/check_pin.py --source "$RUNNER_TEMP/nova-tools" || rc=$?
           cp "$RUNNER_TEMP/fleet-pin-saved.yml" "$f" || exit 1
           if [ "$rc" != 1 ]; then
             echo "::error::check_pin exited $rc on a planted difference, not 1"
