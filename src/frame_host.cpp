@@ -1878,10 +1878,13 @@ void FrameHost::connect(LinkPort* port, const std::string& serverHost) {
     view->newSession = [this] {
         if (!model->tab_count()) return;
         const Tab& tab = model->tab(model->active());
+        if (tab.kind != TabKind::AI) return;
         sync::Action create;
         sync::SessionId mark = 0;
-        if (tab.kind != TabKind::AI || !sync::newSession(accountState_, tab.name, mirror.session(tab.id), &create, &mark)) {
-            view->problem = "This tab shows no session to make another of yet.";
+        std::string why;
+        if (!sync::newSession(accountState_, tab.name, mirror.session(tab.id), mirror.awaiting(tab.id), &create, &mark,
+                              &why)) {
+            view->problem = why;
             return;
         }
         mirror.awaitNew(tab.id, mark);

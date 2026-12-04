@@ -17,10 +17,14 @@
 
 namespace nexus::sync {
 
-// Command-N on the tab of AI `ai` that shows session `shown`: the create to send, a new session with the AI copying
-// `shown`'s account, model and effort (the server decides: Hub::apply), and through `mark` the id above which the tab
-// awaits it (Mirror::awaitNew): the highest of the AI's ids in `state`, or `shown`. False, nothing to send, for a tab
-// that shows no session yet and for the primary conversation's.
-bool newSession(const Sessions& state, std::string_view ai, SessionId shown, Action* create, SessionId* mark);
+// Command-N on the tab of AI `ai` that shows session `shown` and awaits a new session above `awaiting` (0 for none;
+// Mirror::awaiting): the create to send, a new session with the AI copying `shown`'s account, model and effort (the
+// server decides: Hub::apply), and through `mark` the id above which the tab awaits it (Mirror::awaitNew): the highest
+// of the AI's ids in `state`, or `shown`. False, nothing to send, and `why` for the person: for a tab that shows no
+// session yet, for the primary conversation's, while the tab still awaits the session its last Command-N made (a
+// second press makes no second session), and when `state` holds as many sessions as the server keeps open
+// (Limits::sessions), a create it would refuse.
+bool newSession(const Sessions& state, std::string_view ai, SessionId shown, SessionId awaiting, Action* create,
+                SessionId* mark, std::string* why);
 
 } // namespace nexus::sync

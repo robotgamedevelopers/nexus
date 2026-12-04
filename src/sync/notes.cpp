@@ -204,15 +204,18 @@ std::string postWake(Notes& notes, const std::string& author, const std::string&
     if (due <= now || due > now + kMaxWakeAheadMs) return refuse("A wake is due after now and within 30 days.");
     if (!key.empty() && !wakeKey(key))
         return refuse("A wake's key is a slug: a-z, 0-9 and -, at most 64 characters, not starting with -.");
+    // A key names one wake of its author's; of a wake an AI sets for itself, one per session it comes back to, so that
+    // two sessions of one AI keep their timers apart (AGENTS.md "Sessions").
+    const std::uint64_t comesTo = to == author ? session : 0;
     const auto same = std::find_if(notes.wakes.begin(), notes.wakes.end(), [&](const Wake& w) {
-        return !key.empty() && w.author == author && w.key == key;
+        return !key.empty() && w.author == author && w.key == key && w.session == comesTo;
     });
     const auto open = std::count_if(notes.wakes.begin(), notes.wakes.end(),
                                     [&](const Wake& w) { return w.author == author; }) - (same != notes.wakes.end());
     if (static_cast<std::size_t>(open) >= kMaxOpenPerAuthor)
         return refuse("You have " + std::to_string(kMaxOpenPerAuthor) + " timed messages pending, the most one AI may "
                       "have; cancel one (nexus_bus_status scheduled lists them) or wait for one to be delivered.");
-    Wake w{numbered(notes, "nw-"), author, to, now, due, subject, body, key, to == author ? session : 0};
+    Wake w{numbered(notes, "nw-"), author, to, now, due, subject, body, key, comesTo};
     if (same != notes.wakes.end()) {
         if (replaced) *replaced = same->id;
         notes.wakes.erase(same);

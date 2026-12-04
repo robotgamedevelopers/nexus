@@ -107,8 +107,8 @@ private:
     static bool reconcileBus(Model& model, std::size_t tab, Shown& seen, const SessionView& view);
     // The tab at index i shows `view` from its start: the transcript only goes, what the person holds to send stays.
     void restart(Model& model, std::size_t i, const SessionView& view);
-    std::map<std::size_t, SessionId> session_;
-    std::map<std::size_t, SessionId> awaiting_; // tab id -> the id above which it awaits a new session (Command-N)  // tab id -> the session it shows: the window's own, never sent
+    std::map<std::size_t, SessionId> session_;   // tab id -> the session it shows: the window's own, never sent
+    std::map<std::size_t, SessionId> awaiting_;  // tab id -> the id above which it awaits a new session (Command-N)
     std::map<std::size_t, Shown> seen_;
 };
 

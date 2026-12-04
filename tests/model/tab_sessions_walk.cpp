@@ -9,8 +9,9 @@
 // ids the window holds, the session the tab shows, and the new session it awaits. A choice the code refuses is recorded
 // as such (nopick, nonew), and the spec must have no such step there either. After every step the tab's transcript must be the shown session's.
 //
-//   --faulty-new    Command-N sends the create and forgets to await it: the tab stays where it was when the new
-//                   session comes. No step of the spec reaches that state (a deadlock).
+//   --faulty-new    Command-N sends the create and forgets to await it, so the tab would stay where it was when the
+//                   new session comes: the wait the code records is not the spec's, and no step of the spec reaches
+//                   that state (a deadlock).
 //   --faulty-first  after every state the window shows the AI's first session again, whatever the person chose.
 //                   No step of the spec reaches that state (a deadlock).
 
@@ -26,6 +27,7 @@
 #include <vector>
 
 #include "model.h"
+#include "sync/hub.h"
 #include "sync/mirror.h"
 #include "sync/sessions.h"
 #include "sync/tab_sessions.h"
@@ -37,7 +39,8 @@ using nexus::EntryKind;
 using nexus::Model;
 using namespace nexus::sync;
 
-constexpr SessionId kMaxId = 24;
+// Enough ids that the sessions open reach the server's limit (Limits::sessions), where Command-N is refused.
+constexpr SessionId kMaxId = 40;
 const std::string kAI = "ada";
 
 class Walk {
@@ -53,6 +56,7 @@ public:
     void step() {
         switch (below(10)) {
         case 0:
+        case 3:
             if (next_ > kMaxId) return receive();
             open_.insert(next_++);
             record("make", 0);
@@ -67,7 +71,6 @@ public:
             return;
         }
         case 2:
-        case 3:
             return receive();
         case 4:
         case 5:
@@ -90,7 +93,9 @@ public:
         default: {
             Action create;
             SessionId mark = 0;
-            if (!newSession(state_, kAI, mirror_.session(tab_), &create, &mark)) return record("nonew", 0);
+            std::string why;
+            if (!newSession(state_, kAI, mirror_.session(tab_), mirror_.awaiting(tab_), &create, &mark, &why))
+                return record("nonew", 0);
             if (create.kind != ActionKind::Create || create.aiName != kAI || create.session != mirror_.session(tab_))
                 fail("Command-N's create does not copy the session the tab shows");
             if (fault_ == "new") fired_ = true;
@@ -100,13 +105,16 @@ public:
         }
     }
 
+    bool reachedLimit() const { return full_; }
+
     void write(const char* path, std::uint64_t seed) const {
         std::FILE* out = std::fopen(path, "w");
         if (!out) fail("cannot write the trace");
         std::fprintf(out, "---- MODULE TabSessionsTraceData ----\n\\* Written by tests/model/tab_sessions_walk.cpp, seed %llu%s.\n"
-                          "EXTENDS Integers, Sequences\nTraceMaxId == %llu\nTrace == <<\n",
+                          "EXTENDS Integers, Sequences\nTraceMaxId == %llu\nTraceMaxOpen == %llu\nTrace == <<\n",
                      static_cast<unsigned long long>(seed), fault_.empty() ? "" : (", --faulty-" + fault_).c_str(),
-                     static_cast<unsigned long long>(kMaxId));
+                     static_cast<unsigned long long>(kMaxId),
+                     static_cast<unsigned long long>(Limits{}.sessions));
         for (std::size_t i = 0; i < trace_.size(); ++i)
             std::fprintf(out, "%s%s\n", trace_[i].c_str(), i + 1 < trace_.size() ? "," : "");
         std::fprintf(out, ">>\n====\n");
@@ -145,6 +153,7 @@ private:
     void record(const char* op, int arg) {
         std::set<SessionId> held;
         for (const auto& s : state_.sessions()) held.insert(s->id);
+        full_ |= held.size() >= Limits{}.sessions;
         const SessionId shown = mirror_.session(tab_);
         // The tab's transcript is the shown session's, and nothing else.
         for (const auto& e : model_.tab(0).transcript)
@@ -164,6 +173,7 @@ private:
     std::mt19937_64 rng_;
     std::string fault_;
     bool fired_ = false;
+    bool full_ = false;
     Model model_;
     std::size_t tab_ = 0;
     Mirror mirror_;
@@ -189,6 +199,12 @@ int main(int argc, char** argv) {
     for (std::size_t i = 0; i < steps; ++i) walk.step();
     if (!fault.empty() && !walk.faultFired()) {
         std::fprintf(stderr, "tab_sessions_walk: the fault never fired in %zu steps\n", steps);
+        return 1;
+    }
+    // A walk that never held as many sessions as the server keeps open would not check Command-N's refusal there.
+    if (fault.empty() && !walk.reachedLimit()) {
+        std::fprintf(stderr, "tab_sessions_walk: the walk never held %zu sessions in %zu steps\n",
+                     Limits{}.sessions, steps);
         return 1;
     }
     walk.write(argv[3], seed);

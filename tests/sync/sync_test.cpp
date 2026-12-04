@@ -2920,8 +2920,8 @@ void mirror_shows_a_chosen_session() {
 }
 
 // Command-N: the create copies the session the tab shows, and the tab shows the AI's first session above the mark as
-// soon as a state holds it; a later choice of the person's ends the wait. A tab with no session yet, or the primary
-// conversation's, makes none.
+// soon as a state holds it; a later choice of the person's ends the wait. A tab with no session yet, the primary
+// conversation's, a second press while the first's session has not come, and a full server make none.
 void mirror_awaits_a_new_session() {
     Model m(ais2());
     Mirror mirror;
@@ -2932,14 +2932,24 @@ void mirror_awaits_a_new_session() {
     };
     Action create;
     SessionId mark = 0;
-    CHECK(!newSession(Sessions(), "ada", 0, &create, &mark));
-    CHECK(!newSession(Sessions(), kPrimaryChat, 3, &create, &mark));
+    std::string why;
+    CHECK(!newSession(Sessions(), "ada", 0, 0, &create, &mark, &why) && why.find("no session") != std::string::npos);
+    CHECK(!newSession(Sessions(), kPrimaryChat, 3, 0, &create, &mark, &why) && why.find("primary") != std::string::npos);
     const Sessions one({view(1, "ada", "one"), view(2, "bo", "b"), view(3, "ada", "three")});
     mirror.apply(m, one);
-    CHECK(newSession(one, "ada", mirror.session(ada), &create, &mark));
+    CHECK(newSession(one, "ada", mirror.session(ada), mirror.awaiting(ada), &create, &mark, &why));
     CHECK(create.kind == ActionKind::Create && create.aiName == "ada" && create.session == 1 && mark == 3);
     mirror.awaitNew(ada, mark);
     CHECK(mirror.awaiting(ada) == 3);
+    // A second press before the new session comes makes no second one.
+    CHECK(!newSession(one, "ada", mirror.session(ada), mirror.awaiting(ada), &create, &mark, &why) &&
+          why == "A new session with ada is being made.");
+    // As many sessions as the server keeps open: none more is asked for (the server would refuse it).
+    std::vector<SessionRef> full;
+    for (SessionId id = 1; id <= Limits{}.sessions; ++id) full.push_back(view(id, "ada", "s"));
+    CHECK(!newSession(Sessions(full), "ada", 1, 0, &create, &mark, &why) && why.find("at most 16") != std::string::npos);
+    full.pop_back();
+    CHECK(newSession(Sessions(full), "ada", 1, 0, &create, &mark, &why) && mark == Limits{}.sessions - 1);
     CHECK(!mirror.apply(m, one) && mirror.session(ada) == 1);      // not made yet
     // Another AI's newer session is not it.
     const Sessions two({view(1, "ada", "one"), view(2, "bo", "b"), view(3, "ada", "three"), view(4, "bo", "four")});

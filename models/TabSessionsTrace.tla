@@ -15,7 +15,7 @@ EXTENDS Integers, Sequences, TLC, TabSessionsTraceData
 
 VARIABLES open, nextId, held, shown, want, ev, l
 
-S == INSTANCE TabSessions WITH MaxId <- TraceMaxId, Bug <- "none"
+S == INSTANCE TabSessions WITH MaxId <- TraceMaxId, MaxOpen <- TraceMaxOpen, Bug <- "none"
 
 ASSUME Len(Trace) >= 1
 
@@ -51,6 +51,7 @@ TraceSpec == TraceInit /\ [][TraceNext \/ Done]_traceVars
 
 TypeOK == S!TypeOK
 ShowsHeld == S!ShowsHeld
+NoStaleWait == S!NoStaleWait
 NewIsShown == S!NewIsShown
 ChoiceStays == S!ChoiceStays
 =============================================================================

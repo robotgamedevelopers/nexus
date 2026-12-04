@@ -242,6 +242,15 @@ void stored() {
     CHECK(has(withSession, "wake-session"));
     CHECK(sync::decodeNotes(withSession) == s);
     CHECK(!has(text, "wake-session"));
+    // A key names one wake per session it comes back to: ada's "ci" timer in session 7 and in session 8 are two; set
+    // again in 7, it replaces 7's only.
+    sync::Notes k;
+    std::string replaced;
+    const std::string in7 = sync::postWake(k, "ada", "ada", "s", "b", kT0 + kMin, kT0, false, &why, "ci", &replaced, 7);
+    const std::string in8 = sync::postWake(k, "ada", "ada", "s", "b", kT0 + kMin, kT0, false, &why, "ci", &replaced, 8);
+    CHECK(!in7.empty() && !in8.empty() && replaced.empty() && k.wakes.size() == 2);
+    CHECK(!sync::postWake(k, "ada", "ada", "s", "b2", kT0 + kMin, kT0, false, &why, "ci", &replaced, 7).empty());
+    CHECK(replaced == in7 && k.wakes.size() == 2 && k.wakes[0].id == in8);
 }
 
 // Refused at posting, never at delivery (cold review 2026-12-02): text that is not UTF-8; and a stored note with more
