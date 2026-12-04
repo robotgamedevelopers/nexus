@@ -741,7 +741,8 @@ name (Glenn, 2026-11-29: "I don't like the dot near an AIs name when they have s
 window, which withdraws its notification.
 
 On macOS, Windows and Linux a "needs you" mark also posts a system notification when the window is hidden, lacks the
-keyboard, or shows another tab; clicking it shows nexus on that AI's tab, and reading the tab anywhere withdraws it. On Windows it
+keyboard, or shows another tab; clicking it shows nexus on that AI's tab, showing the session the notice is about (an
+AI with several sessions: its tab switches to that one), and reading that session anywhere withdraws it. On Windows it
 is a balloon on a nexus icon in the notification area, which Windows shows as a toast: a build from source has no
 installer to register the AppUserModelID a WinRT toast needs. The balloon shows the latest notice; the icon stands while
 any AI's notice is outstanding, and clicking it shows the newest one's tab (`src/notice_tray.h`,
