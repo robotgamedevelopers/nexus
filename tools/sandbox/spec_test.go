@@ -178,7 +178,7 @@ func TestExitCodes(t *testing.T) {
 	assert.Contains(t, oneLine("nova-sandbox help", "help", "nope"), "nope")
 	errs = oneLine("nova-sandbox", "no-such-verb")
 	assert.Contains(t, errs, "unknown verb no-such-verb")
-	assert.Contains(t, errs, "check probe help (see nova-sandbox help)")
+	assert.Contains(t, errs, "check probe dial help (see nova-sandbox help)")
 	code, out, errs = exit()
 	assert.Equal(t, 0, code, "a bare nova-sandbox prints the help")
 	assert.Contains(t, out, "nova-sandbox check")
