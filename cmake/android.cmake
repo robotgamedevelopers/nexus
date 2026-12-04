@@ -134,6 +134,14 @@ function(nexus_android_targets)
     target_include_directories(nexus_android_launch PUBLIC src)
     target_compile_options(nexus_android_launch PRIVATE ${NEXUS_WARNINGS})
 
+    # The soft keyboard's edits as the window's events (src/android_ime.h), apart from the activity's input connection.
+    # Pure, for its unit test.
+    add_library(nexus_android_ime STATIC src/android_ime.cpp)
+    target_include_directories(nexus_android_ime PUBLIC src)
+    target_compile_options(nexus_android_ime PRIVATE ${NEXUS_WARNINGS})
+
+    # A finger's drag as the pan iOS makes of it (src/touch_pan.h), for a system that gives a finger only as pointer
+    # events: shared code, over finger_scroll.h's constants and Prax's event types alone (headers; nothing linked).
     if(NEXUS_ANDROID_WINDOW)
         nexus_android_window()
     endif()
@@ -187,9 +195,9 @@ function(nexus_android_window)
     add_library(nexus_android SHARED src/main_android.cpp src/ui_sounds.cpp src/ui_audio.cpp src/ui_audio_android.cpp)
     target_compile_options(nexus_android PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_android PRIVATE nexus_android_frame nexus_android_view nexus_android_link
-        nexus_android_launch nexus_sound_choices nexus_ui_audio_session nexus_ui_audio_cue nexus_ui_audio_aaudio
-        prax::studio_app prax::app_select prax::gpu_select prax::draw_select prax::image_select prax::compress_select
-        android aaudio log)
+        nexus_android_launch nexus_android_ime nexus_touch_pan nexus_sound_choices nexus_ui_audio_session
+        nexus_ui_audio_cue nexus_ui_audio_aaudio prax::studio_app prax::app_select prax::gpu_select prax::draw_select
+        prax::image_select prax::compress_select android aaudio log)
     set_target_properties(nexus_android PROPERTIES OUTPUT_NAME nexus)
     # The activity's entry is the library's only export (cmake/android_exports.map): everything else stays inside it,
     # and what nothing reaches is left out.

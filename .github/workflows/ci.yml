@@ -714,9 +714,12 @@ jobs:
   # always what the pin makes of the schema files, and schema/tables.baseline has refused any edit that changes what
   # stored data means. Go comes from the runner's machine (the fleet's sdk/bin); the compiler is built once per pin and
   # runner, and kept outside the workspace under ~/.cache/nexus-ci/<runner>/schema.
-  # The roadmap (docs/roadmap.sexp) parses and docs/ROADMAP.md's tables are what it renders: the repository's own
-  # roadmap tool (tools/roadmap, nexus-roadmap: nova-roadmap's verbs), built here with the fleet's Go. First a copy of
-  # the roadmap with its last parenthesis cut, which the check must refuse.
+  # The roadmap (docs/roadmap.sexp) parses and renders into docs/ROADMAP.md's marker pairs: the repository's own roadmap
+  # tool (tools/roadmap, nexus-roadmap: nova-roadmap's verbs), built here with the fleet's Go. The page is committed with
+  # its marker pairs empty (.github/roadmap-page-empty.sh), so a pull request that edits the roadmap never changes the
+  # page and parallel roadmap edits do not force each other to rebase and re-render; roadmap-publish (below) renders the
+  # tables from each push to main onto the branch roadmap. Each guard is first shown to refuse a planted failure: a
+  # roadmap with its last parenthesis cut, and a page with a table committed.
   roadmap:
     runs-on: [self-hosted, nexus-pr, Linux, X64]
     timeout-minutes: 2
@@ -730,7 +733,7 @@ jobs:
           set -euo pipefail
           go=$(command -v go || echo "$HOME/sdk/bin/go")
           (cd tools/roadmap && CGO_ENABLED=0 GOTOOLCHAIN=local "$go" build -trimpath -buildvcs=false -o "$RUNNER_TEMP/nexus-roadmap" .)
-      - name: The check refuses a roadmap that does not parse, as planted
+      - name: The render refuses a roadmap that does not parse, as planted
         shell: bash
         run: |
           set -uo pipefail
@@ -741,16 +744,68 @@ jobs:
             exit 1
           fi
           set +e
-          "$RUNNER_TEMP/nexus-roadmap" check --file "$planted" --out docs/ROADMAP.md
+          "$RUNNER_TEMP/nexus-roadmap" render --dry-run --file "$planted" --out docs/ROADMAP.md
           rc=$?
-          # 2 is refused: the data does not parse (1 would be drift, 0 up to date).
+          # 2 is refused: the data does not parse.
           if [ "$rc" != 2 ]; then
-            echo "::error::the roadmap check exited $rc on a roadmap with its last parenthesis cut, not 2 (refused)"
+            echo "::error::the roadmap render exited $rc on a roadmap with its last parenthesis cut, not 2 (refused)"
             exit 1
           fi
-          echo "the check refused the planted roadmap (exit 2), as it should"
-      - name: The roadmap parses and ROADMAP.md matches it
-        run: '"$RUNNER_TEMP/nexus-roadmap" check --file docs/roadmap.sexp --out docs/ROADMAP.md'
+          echo "the render refused the planted roadmap (exit 2), as it should"
+      - name: The roadmap parses and renders into ROADMAP.md's markers
+        run: '"$RUNNER_TEMP/nexus-roadmap" render --dry-run --file docs/roadmap.sexp --out docs/ROADMAP.md'
+      - name: The page guard refuses a committed table, as planted
+        shell: bash
+        run: |
+          set -uo pipefail
+          planted="$RUNNER_TEMP/ROADMAP-planted.md"
+          awk '{ print } /<!-- nova-work:[^:]+:start -->/ && !done { print "| planted | row |"; done = 1 }' docs/ROADMAP.md > "$planted"
+          if cmp -s docs/ROADMAP.md "$planted"; then
+            echo "::error::could not plant: docs/ROADMAP.md has no nova-work start marker"
+            exit 1
+          fi
+          if bash .github/roadmap-page-empty.sh "$planted"; then
+            echo "::error::the page guard passed a page with a table planted in it"
+            exit 1
+          fi
+          echo "the page guard refused the planted table, as it should"
+      - name: ROADMAP.md is committed with its marker pairs empty
+        run: bash .github/roadmap-page-empty.sh docs/ROADMAP.md
+
+  # On a push to main, the page with its tables rendered is committed on top of that main commit and force-pushed to the
+  # branch roadmap, where it is read (docs/ROADMAP.md links it); relative links work there because the branch holds the
+  # whole tree. Nothing runs on that branch: ci.yml runs on pushes to main only, and a push made with the job's token
+  # starts no workflow. When main has moved on by the time it pushes, it leaves the branch to the newer commit's run.
+  roadmap-publish:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: roadmap
+    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    timeout-minutes: 2
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Build the roadmap tool
+        shell: bash
+        run: |
+          set -euo pipefail
+          go=$(command -v go || echo "$HOME/sdk/bin/go")
+          (cd tools/roadmap && CGO_ENABLED=0 GOTOOLCHAIN=local "$go" build -trimpath -buildvcs=false -o "$RUNNER_TEMP/nexus-roadmap" .)
+      - name: Render the tables and publish the page on the branch roadmap
+        shell: bash
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/nexus-roadmap" render --file docs/roadmap.sexp --out docs/ROADMAP.md
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            commit -q -m "roadmap: docs/ROADMAP.md rendered from main at $GITHUB_SHA" -- docs/ROADMAP.md
+          git fetch -q origin main
+          head=$(git rev-parse FETCH_HEAD)
+          if [ "$head" != "$GITHUB_SHA" ]; then
+            echo "::notice::main is at $head now, past $GITHUB_SHA: that commit's run publishes the roadmap"
+            exit 0
+          fi
+          git push -q --force origin HEAD:refs/heads/roadmap
+          echo "published the roadmap rendered from $GITHUB_SHA on the branch roadmap"
 
   schema-generated:
     runs-on: [self-hosted, nexus-pr, Linux, X64]

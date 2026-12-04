@@ -32,9 +32,10 @@ strip=$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip
 manifest=$build/android/AndroidManifest.xml
 library=$build/libnexus.so
 java=$(cd "$(dirname "$0")/.." && pwd)/src/android
+res=$java/res
 
 for need in "$tools/aapt2" "$tools/d8" "$tools/zipalign" "$tools/apksigner" "$platform" "$strip" "$manifest" "$library" \
-    "$keystore" "$java"; do
+    "$keystore" "$java" "$res"; do
     if [ ! -e "$need" ]; then
         echo "tools/android-apk.sh: $need is missing (docs/android.md, \"The app\", says what each needs)" >&2
         exit 1
@@ -55,9 +56,11 @@ find "$java" -name '*.java' > "$stage/sources.txt"
 javac -source 8 -target 8 -Xlint:-options -Werror -bootclasspath "$platform" -d "$stage/classes" @"$stage/sources.txt"
 find "$stage/classes" -name '*.class' > "$stage/class-files.txt"
 "$tools/d8" --release --min-api 33 --lib "$platform" --output "$stage/dex" @"$stage/class-files.txt"
-# The manifest alone, against the platform's resources (the theme it names); --debug-mode makes it debuggable, so that
+# The manifest and the launcher's icon (src/android/res: a PNG for each density and the adaptive icon), against the
+# platform's resources (the theme and the colour they name); --debug-mode makes it debuggable, so that
 # `adb shell run-as` reaches the app's files.
-"$tools/aapt2" link --debug-mode -I "$platform" --manifest "$manifest" -o "$stage/unaligned.apk"
+"$tools/aapt2" compile --dir "$res" -o "$stage/res.zip"
+"$tools/aapt2" link --debug-mode -I "$platform" --manifest "$manifest" -o "$stage/unaligned.apk" "$stage/res.zip"
 "$strip" --strip-unneeded -o "$stage/lib/arm64-v8a/libnexus.so" "$library"
 # The library stored, not deflated: the manifest's extractNativeLibs false has the system map it from the APK.
 (cd "$stage" && python3 -I -c '

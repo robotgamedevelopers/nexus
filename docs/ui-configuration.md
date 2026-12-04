@@ -472,6 +472,11 @@ checks every row of this table with the setting on and off for Linux and Windows
 | `no_linked_accounts` | `"No accounts are linked to this AI."` |
 | `no_signed_in_account` | `"{ai} has no signed-in account."` |
 | `sign_in_another` | `"Sign in to another account…"` |
+| `hide_mode_item` | `"Hide mode"`: the account menu's row that toggles hide mode, as Command-H does, checked while it is on |
+| `model_item` | `"Model: {model}"`: the account menu's row that opens the model picker, as Command-M does |
+| `model_item_unknown` | `"Model"`: that row while the session's model is not known |
+| `effort_item` | `"Effort: {effort}"`: the account menu's row that opens the effort picker, as Command-E does |
+| `effort_item_unknown` | `"Effort"`: that row while the session's effort is not known |
 | `server_title` | `"Server"` |
 | `server_description` | `"Your login on the machine that runs nexus-server, then @ and its name: on a tailnet, its Tailscale name."` |
 | `server_placeholder` | `"you@your-mac.your-tailnet.ts.net"` |

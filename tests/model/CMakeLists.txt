@@ -79,6 +79,11 @@ if(NEXUS_SERVER_PARTS)
     target_link_libraries(glide_walk PRIVATE nexus_scroll)
     target_compile_options(glide_walk PRIVATE ${warnings})
 
+    # Android's finger pan (src/touch_pan.h), for TouchPanTrace.tla.
+    add_executable(touch_pan_walk touch_pan_walk.cpp)
+    target_link_libraries(touch_pan_walk PRIVATE nexus_touch_pan)
+    target_compile_options(touch_pan_walk PRIVATE ${warnings})
+
     add_executable(overlay_walk overlay_walk.cpp)
     target_link_libraries(overlay_walk PRIVATE nexus_model)
     target_compile_options(overlay_walk PRIVATE ${warnings})
@@ -160,7 +165,7 @@ if(NEXUS_SERVER_PARTS)
 
     add_dependencies(model_checks trace_walk glide_walk overlay_walk lock_walk ios_lock_walk strip_walk watch_walk
         account_menu_walk)
-    add_dependencies(model_checks reply_images_walk find_walk readiness_walk)
+    add_dependencies(model_checks reply_images_walk find_walk readiness_walk touch_pan_walk)
 
     # The prompt's pending attachments (src/attachments.h), for PromptAttachmentsTrace.tla.
     # When the window tries an installed client module (src/client_reload_attempts.h), for ReloadRetryTrace.tla.
@@ -248,6 +253,7 @@ add_dependencies(model_checks reply_images_test)
 # With SEED and LABEL, the walk is label_walk (a terminal tab's label, AIS remotes).
 # With SEED and OVERLAY, the walk is overlay_walk (the overlay's rules, STEPS steps), and FAULTY names one of its faults
 # (hide-unkeyed, hotkey-hides, strand, switch-kept). With GLIDEWALK, it is glide_walk (the board's scroller), and FAULTY keyup its one fault.
+# With PANWALK, it is touch_pan_walk (Android's finger pan), and FAULTY one of its faults (cancel, caught).
 # With STRIPWALK, it is strip_walk (the AI strip, AIS ais), and FAULTY one of its faults (forget, wait).
 # With SUPWALK, it is tests/server's supervisor_walk (an AI tab's driver supervisor), and FAULTY one of its faults
 # (turn, resume, queue, ...); REPORTS has it send the driver's reports of child agents, busy and limits; SWAPS has
@@ -288,7 +294,7 @@ function(tlc_test name module cfg expect)
     if(NOT NEXUS_SERVER_PARTS)
         return()
     endif()
-    set(options GOALTRACE ENROLLCANCELTRACE LOGINPREPTRACE SERVICETRACE PICKERTRACE PLUGINTRACE BOARDCHURN CHURN REPORTS SWAPS COMPACTIONS NIGHTLY LINKWALK LABEL OVERLAY LOCKWALK IOSLOCKWALK WATCHWALK GLIDEWALK MENUWALK SUPWALK PASSWALK ACCWALK
+    set(options GOALTRACE ENROLLCANCELTRACE LOGINPREPTRACE SERVICETRACE PICKERTRACE PLUGINTRACE BOARDCHURN CHURN REPORTS SWAPS COMPACTIONS NIGHTLY LINKWALK LABEL OVERLAY LOCKWALK IOSLOCKWALK WATCHWALK GLIDEWALK PANWALK MENUWALK SUPWALK PASSWALK ACCWALK
         SECWALK SIGNWALK PASTEWALK RECONNECTWALK RELAYWALK DRIVERWALK DRIVERTESTS AGENTSWALK STRIPWALK SHARD TSWALK SPRINTWALK CONFIGWALK NODEADLOCK BUSDELIVERYTRACE BUSPEERTRACE
         IMAGEWALK ATTACHWALK ATTENTIONWALK PYWALK READYWALK)
     cmake_parse_arguments(T "${options}"
@@ -443,6 +449,8 @@ function(tlc_test name module cfg expect)
         list(APPEND defs -DMENUWALK=$<TARGET_FILE:account_menu_walk> -DSEED=${T_SEED} -DSTEPS=${T_STEPS})
     elseif(T_GLIDEWALK)
         list(APPEND defs -DGLIDEWALK=$<TARGET_FILE:glide_walk> -DSEED=${T_SEED} -DSTEPS=${T_STEPS})
+    elseif(T_PANWALK)
+        list(APPEND defs -DPANWALK=$<TARGET_FILE:touch_pan_walk> -DSEED=${T_SEED} -DSTEPS=${T_STEPS})
     elseif(T_LINKWALK)
         list(APPEND defs -DLINKWALK=$<TARGET_FILE:link_walk> -DSEED=${T_SEED} -DSTEPS=${T_STEPS} -DWINDOWS=${T_WINDOWS})
     elseif(DEFINED T_SEED AND T_OVERLAY)
@@ -763,6 +771,24 @@ tlc_test(tlc_glide_trace_faulty_keyup_rejected GlideTrace GlideTrace.cfg deadloc
          FAULTY keyup)
 tlc_test(tlc_glide_trace_faulty_pan_end_rejected GlideTrace GlideTrace.cfg deadlock SEED 1 STEPS 1000 GLIDEWALK
          FAULTY pan-end)
+
+# Android's finger pan (src/touch_pan.h): TouchPan.tla with two fingers and a mouse, every property; its reversed
+# witnesses, a drag that pans without cancelling its press, a caught finger's lift passed on (a tap where a coast was
+# stopped), and a coast that need never end; its code traces, each a behaviour of TouchPan.tla; and a pan that forgets
+# the cancel and one that passes the caught lift, each rejected (a deadlock).
+tlc_test(tlc_touch_pan_spec MCTouchPan MCTouchPan.cfg pass)
+tlc_test(tlc_touch_pan_witness_no_cancel     WTouchPanNoCancel     WTouchPanNoCancel.cfg     invariant
+         PROPERTY CancelBeforeBegin)
+tlc_test(tlc_touch_pan_witness_caught_leaks  WTouchPanCaughtLeaks  WTouchPanCaughtLeaks.cfg  invariant
+         PROPERTY CaughtTakesItsFinger)
+tlc_test(tlc_touch_pan_witness_coast_forever WTouchPanCoastForever WTouchPanCoastForever.cfg liveness)
+foreach(seed 1 2 3)
+    tlc_test(tlc_touch_pan_trace_seed_${seed} TouchPanTrace TouchPanTrace.cfg pass SEED ${seed} STEPS 1000 PANWALK)
+endforeach()
+tlc_test(tlc_touch_pan_trace_faulty_cancel_rejected TouchPanTrace TouchPanTrace.cfg deadlock SEED 1 STEPS 1000 PANWALK
+         FAULTY cancel)
+tlc_test(tlc_touch_pan_trace_faulty_caught_rejected TouchPanTrace TouchPanTrace.cfg deadlock SEED 1 STEPS 1000 PANWALK
+         FAULTY caught)
 
 # The account menu's one gesture (src/account_menu.h): AccountMenu.tla on two rows, every property.
 tlc_test(tlc_account_menu_spec AccountMenu AccountMenu.cfg pass)
