@@ -769,6 +769,7 @@
      ("server-terminal-scrollback" "Scrollback for a server terminal: the server keeps a bounded scrollback and a window asks for what it scrolls to, as a transcript's history is asked for (today a window shows the screen alone)" :later t)
      ("server-terminal-pointer" "Mouse reports from a window to a server terminal's program (today the pointer selects and scrolls in the window's copy; keys, text and pastes go to the program)" :later t)
      ("server-terminal-key-option" "A per-key option in the server's authorized keys that refuses terminals to that key's links, for a device that should talk to the AIs and never get a shell (docs/terminals.md, threats)" :later t)
+     ("tab-dlls" "Tabs as plugin DLLs, one per tab group and type (tab_groups), each hot reloaded on its own while nexus stays up: terminal first, then the AI window and the dashboard; later apps (mail, git) are more tab DLLs on the same interface")
      ("desktop-server-terminals" "The Mac and Windows windows' terminal tabs on server terminals too, so that one terminal shows in every window: Command-T asks the server, the tab draws through remote_terminals.h, and a terminal the window started locally stays for a machine with no server (docs/terminals.md, the desktop)" :later t)
      )
    :columns (("done" "done"))
@@ -785,6 +786,7 @@
      ("server-terminal-pointer" "done" "t-server-terminal-pointer")
      ("server-terminal-key-option" "done" "t-server-terminal-key-option")
      ("desktop-server-terminals" "done" "t-desktop-server-terminals")
+     ("tab-dlls" "done" "t-tab-dlls")
      ))
   (:id "tailscale" :type :roadmap :title "Tailscale built in"
    :rows (
@@ -1346,4 +1348,8 @@
   (:id "t-mn-22" :type :task :title "Dead code removal and clean-up passes, area by area, after each move lands" :state :todo
    :note "Glenn, 2026-11-30: \"Also, do dead code removal and clean up passes.\" After each move above lands (a table to Starlark, a helper folded, a driver ported), the code it replaced is deleted in the same area, and a clean-up pass follows: unused files, tests, flags, dependencies and docs. Goes with the dependency removal Glenn asked for on 2026-11-29: \"Let's aggressively reduce our dependencies, where we can.\"")
   (:id "t-mh-freeze-nova" :type :task :title "nova-sprint and nova-tools frozen and archived once parity is proven inside nexus" :state :todo
-   :note "Glenn, 2026-11-29: \"I don't want to maintain nova-sprint or nova-tools after we complete the merge into nexus. I think nexus is the only way I want to work now.\" Parity is proven by the schema benchmark running entirely inside nexus (nova-sprint's width benchmark) at no worse a score than standalone. Then: no further maintenance, each README points to nexus, the repositories set read-only. Archiving is Glenn's org-level action, his step. Before nova-tools is archived, the public Nova seed docs that reference it get an honest pointer to nexus (nova-tools' roadmap, t-nexus-seed-pointer). Matching entries: nova-sprint's and nova-tools' roadmaps.")))
+   :note "Glenn, 2026-11-29: \"I don't want to maintain nova-sprint or nova-tools after we complete the merge into nexus. I think nexus is the only way I want to work now.\" Parity is proven by the schema benchmark running entirely inside nexus (nova-sprint's width benchmark) at no worse a score than standalone. Then: no further maintenance, each README points to nexus, the repositories set read-only. Archiving is Glenn's org-level action, his step. Before nova-tools is archived, the public Nova seed docs that reference it get an honest pointer to nexus (nova-tools' roadmap, t-nexus-seed-pointer). Matching entries: nova-sprint's and nova-tools' roadmaps.")
+  (:id "t-tab-dlls" :type :task :title "Tabs as plugin DLLs, each hot reloaded while nexus stays up" :state :todo
+   :said "maybe tabs become plugin dlls / we need the hot reload / taking nexus down and bakc up = super bad mojo / i would suggest, we should consider terminal as a dll / ai window support as a dll / dashboard as a dll / corresponding to tab groups / types"
+   :note "Glenn, 2026-12-04, while scoping nexus so it is finished ('it's just that i want to scope nexus so we don't work on it FOREVER'); a plugin is a whole app like the terminal tab ('a whole email app, like our current terminal app'), native first ('that's more native than anything else'), the layering of replicant on schema. Hot reload and nexus staying up are firm; the rest is a leaning ('yep. again. maybe.'). Today the window already hot reloads its whole client as one signed module through dyld (src/client_reload.mm, t-client-module-load); this splits that one module into a module per tab group and type, as tab_groups already names them (dashboards, AIs, terminals; later editor, files, chat, mail, social), behind one stable C interface, the terminal first because it already works. Open: how a tab that crashes is kept from taking nexus with it, and how a tab's state crosses a reload (the space game's module pattern)."
+   :doc ("docs/plugins.md" "src/client_reload.mm"))))
