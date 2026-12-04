@@ -715,10 +715,71 @@ async def ssh_checked(arguments, home, cwd, registry, tmp=()):
     return await asyncio.to_thread(ssh_argv, arguments, home, cwd, machines=machines, local=this_machine, tmp=tmp)
 
 
-async def call(name, arguments, *, ai, home, registry=None, tmp=(), runner=run, ssh=ssh_checked, job=new_job):
+# nexus_ssh through the server (docs/ai-users.md "ssh"): for every AI but the admin, nexus-server runs the call as the
+# AI itself, with its own key, to its own login on the host; the driver sends the request on its `ssh` line and reads
+# the answer. The receipt is `<exit|timeout> <truncated 0|1>` and a newline, then the output (src/server/ssh_run.h
+# sshReceipt). What a run is (a job on the host, JOB_SCRIPT) and how its reply reads stay here, so both paths answer the
+# AI alike; a copy reads from and lands in the AI's work directory only, where the server reaches through descriptors.
+SERVER_SLACK = 60
+
+
+def server_reply(answer):
+    """(exit code or None for a timeout, output bytes, truncated) from the server's answer, or ValueError: the server's
+    refusal, or a receipt that does not read."""
+    if not isinstance(answer, dict) or not isinstance(answer.get("receipt"), str):
+        raise ValueError("nexus answered the ssh call with nothing that reads.")
+    if answer.get("error"):
+        raise ValueError(answer["error"])
+    head, _, body = answer["receipt"].partition("\n")
+    words = head.split(" ")
+    if len(words) != 2 or words[1] not in ("0", "1") or not (words[0] == "timeout" or words[0].lstrip("-").isdigit()):
+        raise ValueError("nexus answered the ssh call with a receipt that does not read.")
+    return (None if words[0] == "timeout" else int(words[0])), body.encode(), words[1] == "1"
+
+
+async def ssh_through_server(arguments, server, mkdir=True):
+    """One nexus_ssh call run by the server: the AI's result. `server(request, wait)` is the driver's ssh_call."""
+    action, host = arguments.get("action"), arguments.get("host")
+    if not isinstance(host, str) or not HOST.fullmatch(host):
+        raise ValueError("Name a fleet machine by its ssh name.")
+
+    async def ask(request, seconds):
+        return server_reply(await server(request, seconds + SERVER_SLACK))
+
+    if action in ("run", "wait"):
+        verb, job_id, seconds, command = job_call(arguments)
+        code, output, truncated = await ask({"action": "run", "host": host,
+                                             "command": job_command(verb, job_id, seconds, command),
+                                             "timeout_seconds": seconds + JOB_SLACK}, seconds + JOB_SLACK)
+        return job_reply(host, job_id, seconds, code, output, truncated)
+    remote, path = arguments.get("remote"), arguments.get("path")
+    if not isinstance(remote, str) or not remote or remote.startswith("-") or "\n" in remote:
+        raise ValueError("Give remote, the path on the machine (and path, the file in your work directory).")
+    if action not in ("copy_to", "copy_from"):
+        raise ValueError("The action is run, wait, copy_to or copy_from.")
+    if not isinstance(path, str) or not path:
+        raise ValueError("Name a file in your work directory.")
+    request = {"action": action, "host": host, "path": path, "remote": remote}
+    code, output, truncated = await ask(request, 600)
+    folder = remote_folder(remote) if action == "copy_to" else None
+    if mkdir and code and folder and no_folder(output):
+        # The remote folder is not there yet: make it, then copy once more.
+        made, said, _ = await ask({"action": "run", "host": host, "command": f"mkdir -p -- {shlex.quote(folder)}"}, 600)
+        if made:
+            return refused(f"The folder for {remote} does not exist on {host} and could not be made: "
+                           f"{said.decode(errors='replace').strip() or 'mkdir -p failed'}"), "refused"
+        code, output, truncated = await ask(request, 600)
+    if code is None:
+        return refused(f"{action} was stopped after 600 s"), "failed: timeout"
+    return text(code, output, truncated), f"exit {code}"
+
+
+async def call(name, arguments, *, ai, home, registry=None, tmp=(), runner=run, ssh=ssh_checked, job=new_job,
+               server=None):
     """One tool call: the result for the AI, and one line in the server log. `registry` is the vault binding the
     fleet's machine list is read through (registry_tool); `tmp` the AI's temporary directories, which a copy may read
-    from or land in besides its home. `job` names a new run's job (tests give a fixed one)."""
+    from or land in besides its home. `job` names a new run's job (tests give a fixed one). `server`: nexus_ssh runs in
+    the server as this AI (ssh_through_server; every AI but the admin), which logs the call itself."""
     arguments = arguments if isinstance(arguments, dict) else {}
     unknown = sorted(set(arguments) - set(SCHEMAS[name]["properties"]))
     if unknown:
@@ -728,6 +789,18 @@ async def call(name, arguments, *, ai, home, registry=None, tmp=(), runner=run, 
         return refused(f"{name} takes {', '.join(SCHEMAS[name]['properties'])}; not {', '.join(unknown)}.")
     if name == SSH and arguments.get("action") == "run":
         arguments = {**arguments, "job": job()}
+    if name == SSH and server is not None:
+        try:
+            result, said = await ssh_through_server(arguments, server)
+        except ValueError as error:
+            log(ai, name, "-", "-", "refused")
+            return refused(str(error))
+        except OSError as error:
+            log(ai, name, arguments.get("host", "-"), arguments.get("action", "-"), f"failed: {type(error).__name__}")
+            return refused(f"The call did not finish: {error}")
+        # The server's log has the call's own line, with the AI's name and its login; this says it went there.
+        log(ai, name, arguments["host"], arguments["action"], f"through the server: {said}")
+        return result
     with tempfile.TemporaryDirectory(prefix="nexus-broker-") as cwd:
         try:
             finish = None
@@ -777,13 +850,29 @@ async def call(name, arguments, *, ai, home, registry=None, tmp=(), runner=run, 
 
 # The Claude driver's way in (drivers/claude/src/broker.ts): one call, as a JSON object on standard input
 # ({"name", "arguments", "ai", "home", "registry": [helper, store, project] or null}), its result as a JSON object on
-# standard output, and the call's one line for the server log on standard error, which the driver passes on.
+# standard output, and the call's one line for the server log on standard error, which the driver passes on. With
+# "server": true (nexus_ssh run by the server as the AI, docs/ai-users.md "ssh") the request is one line and the
+# driver keeps standard input open: each request for the server is a line {"ssh": fields, "wait": seconds} on standard
+# output, answered by one line on standard input (the server's bus-result), and the result is the last line.
 CALL_LIMIT = 1024 * 1024
+
+
+def line_server(stdin, stdout):
+    """The server, through the Claude driver: one request line out, one answer line in."""
+    async def server(request, wait):
+        stdout.write(json.dumps({"ssh": request, "wait": wait}) + "\n")
+        stdout.flush()
+        line = await asyncio.to_thread(stdin.readline, CALL_LIMIT + 1)
+        try:
+            return json.loads(line)
+        except ValueError:
+            raise ValueError("The driver gave no answer from the server.") from None
+    return server
 
 
 def mcp_call(stdin=None, stdout=None, *, call_tool=None):
     stdin, stdout = stdin or sys.stdin.buffer, stdout or sys.stdout
-    data = stdin.read(CALL_LIMIT + 1)
+    data = stdin.readline(CALL_LIMIT + 1)
     try:
         if len(data) > CALL_LIMIT:
             raise ValueError("The tool request exceeds 1 MiB.")
@@ -799,9 +888,11 @@ def mcp_call(stdin=None, stdout=None, *, call_tool=None):
     except ValueError as error:
         result = refused(str(error))
     else:
+        extra = {"server": line_server(stdin, stdout)} if request.get("server") is True else {}
         result = asyncio.run((call_tool or call)(request["name"], request.get("arguments"), ai=ai, home=home or None,
-                                                 registry=tuple(registry) if registry else None))
+                                                 registry=tuple(registry) if registry else None, **extra))
     json.dump(result, stdout)
+    stdout.write("\n")
     stdout.flush()
     return 0
 

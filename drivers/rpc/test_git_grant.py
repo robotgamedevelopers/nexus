@@ -1061,3 +1061,136 @@ class SshJobs(unittest.TestCase):
             result, seen, _ = self.call(bad, (0, b"", False))
             self.assertTrue(result["isError"], bad)
             self.assertEqual(seen, [], bad)
+
+
+class SshThroughServer(unittest.TestCase):
+    """nexus_ssh for every AI but the admin runs in nexus-server, as the AI itself with its own key (docs/ai-users.md
+    "ssh"): the driver sends the request on its `ssh` line and reads the server's receipt; nothing runs here. A fake
+    server answers as nexus-server's bus-result does (src/server/ssh_run.h sshReceipt)."""
+
+    def test_mcp_call_serves_the_claude_driver_line_by_line(self):
+        # broker.ts serve mode: the request is one line, each server request a line out, each answer a line in, and
+        # the result the last line. No process: the call is a fake that asks the server once.
+        import io
+        out = io.StringIO()
+        answer = json.dumps({"receipt": "0 0\nok", "error": ""}).encode() + b"\n"
+        stdin = io.BytesIO(json.dumps({"name": "nexus_ssh", "arguments": {"action": "run", "host": "h", "command": "c"},
+                                       "ai": "stella", "home": "/w", "registry": None, "server": True}).encode()
+                           + b"\n" + answer)
+        got = []
+
+        async def fake(name, arguments, server=None, **binding):
+            got.append(await server({"action": "run", "host": "h"}, 70))
+            return broker_tools.text(0, b"ok")
+
+        self.assertEqual(broker_tools.mcp_call(stdin, out, call_tool=fake), 0)
+        lines = out.getvalue().splitlines()
+        self.assertEqual(json.loads(lines[0]), {"ssh": {"action": "run", "host": "h"}, "wait": 70})
+        self.assertEqual(got, [{"receipt": "0 0\nok", "error": ""}])
+        self.assertEqual(json.loads(lines[-1])["isError"], False)
+        self.assertEqual(len(lines), 2)
+        # Without "server": no server is passed, and a server request never reaches standard output.
+        seen = []
+
+        async def plain(name, arguments, **binding):
+            seen.append(sorted(binding))
+            return broker_tools.text(0, b"ok")
+
+        out = io.StringIO()
+        stdin = io.BytesIO(json.dumps({"name": "nexus_ssh", "arguments": {}, "ai": "a", "home": "/w"}).encode())
+        self.assertEqual(broker_tools.mcp_call(stdin, out, call_tool=plain), 0)
+        self.assertEqual(seen, [["ai", "home", "registry"]])
+        self.assertEqual(len(out.getvalue().splitlines()), 1)
+
+    def call(self, arguments, answers):
+        asked = []
+        answers = list(answers)
+
+        async def server(request, wait):
+            asked.append((request, wait))
+            return answers.pop(0)
+
+        async def runner(argv, cwd, timeout=None):
+            raise AssertionError("nothing runs in the driver for a call the server takes")
+
+        async def ssh(arguments, home, cwd, registry, tmp=()):
+            raise AssertionError("the driver reads no fleet and builds no ssh for a call the server takes")
+
+        with mock.patch("sys.stderr") as stderr:
+            result = asyncio.run(broker_tools.call("nexus_ssh", arguments, ai="stella", home="/nowhere", runner=runner,
+                                                   ssh=ssh, job=lambda: JOB, server=server))
+        log = "".join(c.args[0] for c in stderr.write.call_args_list)
+        return result, asked, log
+
+    def test_a_run_is_the_same_job_sent_to_the_server(self):
+        done = f"0 0\nnexus-job-started {JOB}\nnexus-job-exit {JOB} 0 3\nok\n"
+        result, asked, log = self.call({"action": "run", "host": "amd-1", "command": "make", "timeoutSeconds": 30},
+                                       [{"receipt": done, "error": ""}])
+        self.assertEqual(result, {"content": [{"type": "text", "text": "Exit 0\nok\n"}], "isError": False})
+        request, wait = asked[0]
+        self.assertEqual(request, {"action": "run", "host": "amd-1",
+                                   "command": broker_tools.job_command("run", JOB, 30, "make"),
+                                   "timeout_seconds": 30 + broker_tools.JOB_SLACK})
+        self.assertEqual(wait, 30 + broker_tools.JOB_SLACK + broker_tools.SERVER_SLACK)
+        # Only the host and the command go: no login, no key, no user, no ssh option is the driver's to give.
+        self.assertEqual(set(request), {"action", "host", "command", "timeout_seconds"})
+        self.assertIn("ai=stella tool=nexus_ssh target=amd-1 command=run result=through the server: exit 0", log)
+        result, asked, _ = self.call({"action": "wait", "host": "amd-1", "job": JOB, "timeoutSeconds": 0},
+                                     [{"receipt": f"0 0\nnexus-job-running {JOB} 4\nhalf", "error": ""}])
+        self.assertEqual(asked[0][0]["command"], broker_tools.job_command("wait", JOB, 0))
+        self.assertIn("Its output so far ends:\nhalf", result["content"][0]["text"])
+
+    def test_the_servers_refusal_and_its_timeout_reach_the_ai(self):
+        result, _, log = self.call({"action": "run", "host": "glenn-box", "command": "id"},
+                                   [{"receipt": "", "error": "glenn-box is not a fleet machine. Known machines: amd-1."}])
+        self.assertEqual(result, broker_tools.refused("glenn-box is not a fleet machine. Known machines: amd-1."))
+        self.assertIn("result=refused", log)
+        result, _, _ = self.call({"action": "run", "host": "amd-1", "command": "x"}, [{"receipt": "timeout 0\n",
+                                                                                         "error": ""}])
+        self.assertTrue(result["isError"])
+        self.assertIn(f"job {JOB}, timeoutSeconds 0", result["content"][0]["text"])
+        for bad in ("", "x 0\n", "0 2\n", "0\n"):
+            result, _, _ = self.call({"action": "run", "host": "amd-1", "command": "x"}, [{"receipt": bad,
+                                                                                             "error": ""}])
+            self.assertEqual(result, broker_tools.refused("nexus answered the ssh call with a receipt that does not "
+                                                          "read."), bad)
+
+    def test_copies_name_the_file_and_the_server_makes_a_missing_folder(self):
+        missing = "1 0\nscp: dest open \"/srv/out/a.txt\": No such file or directory\n"
+        result, asked, _ = self.call({"action": "copy_to", "host": "amd-1", "path": "a.txt", "remote": "/srv/out/"},
+                                     [{"receipt": missing, "error": ""}, {"receipt": "0 0\n", "error": ""},
+                                      {"receipt": "0 0\n", "error": ""}])
+        self.assertFalse(result["isError"], result)
+        self.assertEqual([a[0] for a in asked], [
+            {"action": "copy_to", "host": "amd-1", "path": "a.txt", "remote": "/srv/out/"},
+            {"action": "run", "host": "amd-1", "command": "mkdir -p -- /srv/out"},
+            {"action": "copy_to", "host": "amd-1", "path": "a.txt", "remote": "/srv/out/"}])
+        result, asked, _ = self.call({"action": "copy_from", "host": "amd-1", "path": "got/", "remote": "/srv/r"},
+                                     [{"receipt": "0 0\n", "error": ""}])
+        self.assertEqual(result, {"content": [{"type": "text", "text": "Exit 0\n"}], "isError": False})
+        self.assertEqual(asked[0][0], {"action": "copy_from", "host": "amd-1", "path": "got/", "remote": "/srv/r"})
+        for bad in ({"action": "copy_to", "host": "amd-1", "path": "", "remote": "/x"},
+                    {"action": "copy_to", "host": "amd-1", "path": "a", "remote": "-oProxyCommand=x"},
+                    {"action": "copy_to", "host": "-oProxyCommand=x", "path": "a", "remote": "/x"},
+                    {"action": "delete", "host": "amd-1", "path": "a", "remote": "/x"}):
+            result, asked, _ = self.call(bad, [])
+            self.assertTrue(result["isError"], bad)
+            self.assertEqual(asked, [], bad)
+
+    def test_the_driver_writes_one_ssh_line_and_takes_its_bus_result(self):
+        from nexus_rpc import driver
+        turn = mock.Mock(number=7, mail={})
+        lines = []
+
+        def emit(kind, **fields):
+            lines.append({"kind": kind, **fields})
+            turn.mail[fields["nonce"]].set_result({"receipt": "0 0\nhi", "error": ""})
+
+        with mock.patch.object(driver, "emit", emit):
+            answer = asyncio.run(driver.Turn.ssh_call(turn, {"action": "run", "host": "amd-1", "command": "x"}, 5))
+        self.assertEqual(answer, {"receipt": "0 0\nhi", "error": ""})
+        self.assertEqual(len(lines), 1)
+        self.assertEqual({k: v for k, v in lines[0].items() if k != "nonce"},
+                         {"kind": "ssh", "turn": 7, "action": "run", "host": "amd-1", "command": "x"})
+        self.assertRegex(lines[0]["nonce"], r"^[0-9a-f]{32}$")
+        self.assertEqual(turn.mail, {})

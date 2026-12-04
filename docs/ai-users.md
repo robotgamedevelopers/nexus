@@ -157,6 +157,49 @@ fleet's play installs the same rule from `tools/fleet/nexus-ai.sudoers.j2` (vari
 runtime's `bin/nexus` is writable only by the person, who could already run anything as themselves: the rule gives the
 person the AI users, which is the point, and gives the AI users nothing.
 
+## ssh
+
+An AI that is not the admin has no ssh of its own (no ssh on PATH, no `~/.ssh`, no agent, port 22 denied). It uses
+nexus_ssh, and the server runs the call as that AI (Glenn, 2026-12-04: "They can use MCP to ssh around, using their own
+keys.", "this should be automatic."). Nothing has to be turned on: the server names `"ssh"` in its `server` line to
+every driver but the admin's, and the drivers send each nexus_ssh call to it as an `ssh` line
+(docs/driver-protocol.md). The admin's nexus_ssh is unchanged: its driver's broker runs it on the person's own ssh.
+
+The code: `src/server/ssh_call.h` (pure: the caller, the key's name, the login's refusal, the plan's argv and
+environments), `src/server/ssh_run.h` (the call's life, the server's world of real processes, the answer and the log
+line), `Drivers::sshAsk` (the line, off the server's main loop), `policy/rules/server/fleet.star` (`ssh_target`). The
+model: `models/SshCall.tla`.
+
+- **Who it logs in as.** The AI's own login on the host: its ais.json `"unix_user"`, else its name. Never `glenn`,
+  `nova` or `root`, and never the person's own login: such a call is refused before anything runs. The host must be a
+  fleet machine in the inventory (`nova-config machine list`, read through the session's vault binding); this machine
+  is a fleet machine like any other on this path, so the "this machine" refusal of the admin's path does not apply.
+- **Which key.** `ID_<NAME>` (the AI's name in capitals, `-` as `_`; `ID_STELLA`) from the seat `nexus-server`, opened
+  with the person's key file `~/.config/nova-secrets/nexus-server.key`. `nova-secrets exec --only ID_<NAME>` pipes it
+  straight into the call's own agent (`ssh-add -t <the call's timeout and a minute> -`): the key's value is never on an
+  argv, in a file, in a log, in the server or seen by the AI.
+- **The call's agent and forwarding.** Each call has its own folder (`<dir>/ssh/<16 hex>`, 0700) with its own
+  `ssh-agent -D` holding that one key. ssh reads it through `IdentityAgent` and the key's public half
+  (`IdentitiesOnly`, `-F /dev/null`), and `ForwardAgent=<that agent's socket>`: an onward ssh from the host
+  authenticates with the AI's own key and nothing else. No step's environment holds `SSH_AUTH_SOCK`, so the person's
+  agent is never reached and never forwarded. On every path the agent is stopped and the folder removed (`CleanEnd`).
+- **Host keys.** Checked against the person's `~/.ssh/known_hosts`, copied into the call's folder (StrictHostKeyChecking
+  yes); a host the person has never reached is refused.
+- **Copies.** The local file is in the AI's work directory (never its tmp, which the person cannot read). `copy_to`
+  stages it through a descriptor checked where it is open (a regular file with one link, inside the directory and
+  outside any `.git`); `copy_from` delivers after an scp that exited 0, through the folder's descriptor, never through
+  a link. A new file belongs to the person, mode 0660, in the folder's group, the AI user's own (on Linux, where it
+  would take the person's group, it is given the folder's group, else read and write for all, which reaches only the
+  AI: its folders are closed to others, above, "The switch-over").
+- **The log.** One line per call in the server log, refused or run, never a command, path or output:
+  `nexus ssh: ai=stella login=stella host=amd-1 action=run result=exit 0` (result `exit N`, `timeout`, `stopped`,
+  `refused` or `failed at <step>`).
+- **Bounds.** A run takes `timeout_seconds` (1 to 3660; 600 without), its output cut at the plan's limit; a server that
+  stops ends its calls within a fifth of a second.
+
+A host is reachable this way once the AI's public key is in its login's `authorized_keys` and `ID_<NAME>` is in the
+seat; until then the call fails at its key or its transfer and says so.
+
 ## Tests
 
 - `server_unit_ai_user` (`tests/server/ai_user_test.cpp`, unit): the argv, the allow-list, the spec and its
@@ -171,3 +214,16 @@ person the AI users, which is the point, and gives the AI users nothing.
   user's running. No CI runner may make users, so it is in no CI tier: it runs on a bench where the users exist
   (mini-m5: `cmake -DNEXUS_AI_USER_BENCH=stella`, then `ctest -L bench -R ai_user`). It writes only under its own
   directory in `/private/tmp` and never touches the user itself. A missing user or sudo fails it.
+- `ssh_call_unit_ai_call` and `ssh_call_unit_run_call` (`tests/server/ssh_call_test.cpp`, unit): every argv of an AI's
+  plan (the key's name, the seat and key file, the login, `ForwardAgent` naming the call's own socket and nothing
+  else, no `SSH_*` in any environment), the refused logins, the call's order through a fake world with a failure at
+  each step, the receipts and the log line. `ssh_call_unit_policy_ssh_target`: the login path of `fleet.star`.
+- `models/SshCall.tla` with the reversed witness `WSshCallEarlyEnd` (a call that ends without stopping its agent) and
+  the trace check of `ssh_call_walk`, which runs `runSshCall` over a seeded walk (`tlc_ssh_call_*`), with its faulty
+  walks (agent not stopped, folder left behind) rejected.
+- `drivers/rpc/test_git_grant.py` `SshThroughServer` and `drivers/claude/test/unit/broker.test.ts`: both drivers send
+  the call as one `ssh` line and read the receipt; only an AI the server named `"ssh"` to.
+- `server_bench_ai_ssh` (`tests/server/ai_ssh_bench.cpp`, label `bench`): the real call on a real host
+  (`cmake -DNEXUS_AI_SSH_BENCH=<ai>:<host>`, then `ctest -L bench -R ai_ssh`): logged in as the AI, the forwarded agent
+  holding one key, a copy there and back, a refused login. It needs the seat's `ID_<NAME>` and the login's
+  `authorized_keys`, so it is in no CI tier; a missing one fails it.

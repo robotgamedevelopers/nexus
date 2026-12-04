@@ -766,7 +766,8 @@ bool Server::restoreAll(std::string* why) {
         ssh.key.keyFile = paths_.home + "/" + kAiKeyFile;
         ssh.key.seat = kAiKeySeat;
         ssh.key.environment = {"HOME=" + paths_.home, "PATH=" + searchPath};
-        if (const char* store = std::getenv("NOVA_SECRETS_STORE")) ssh.key.environment.push_back(std::string("NOVA_SECRETS_STORE=") + store);
+        if (const char* store = std::getenv("NOVA_SECRETS_STORE"))
+            ssh.key.environment.push_back(std::string("NOVA_SECRETS_STORE=") + store);
         ssh.callsDir = paths_.dir + "/ssh";
         ssh.bundle = paths_.dir + "/policy.bundle.json";
         const std::string vault = paths_.bin.empty() ? std::string() : paths_.bin + "/nexus-secrets";

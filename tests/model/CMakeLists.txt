@@ -1492,6 +1492,27 @@ foreach(fault chown-first always-take)
     tlc_test(tlc_ai_user_trace_faulty_${name}_rejected AIUserTrace AIUserTrace.cfg deadlock
              SIMPLEWALK ai_user_walk DATA AIUserTraceData SEED 1 STEPS 400 FAULTY ${fault})
 endforeach()
+# An AI's nexus_ssh run in the server as the AI itself (models/SshCall.tla, src/server/ssh_run.h, docs/ai-users.md
+# "ssh"): the call's folder and per-call agent end clean on every path; its reversed witness, a failed step that ends
+# the call with nothing undone. Bound to the code: ssh_call_walk (runSshCall through a world that fails where the walk
+# picks), each trace a behaviour of the spec; the agent never stopped, and the folder never removed, rejected.
+tlc_test(tlc_ssh_call_spec SshCall SshCall.cfg pass)
+tlc_test(tlc_ssh_call_early_end_rejected SshCall witnesses/WSshCallEarlyEnd.cfg invariant PROPERTY CleanEnd)
+if(NEXUS_SERVER_PARTS)
+    add_executable(ssh_call_walk ssh_call_walk.cpp)
+    target_link_libraries(ssh_call_walk PRIVATE nexus_ssh_call)
+    target_compile_options(ssh_call_walk PRIVATE ${warnings})
+    add_dependencies(model_checks ssh_call_walk)
+endif()
+foreach(seed 1 2 3)
+    tlc_test(tlc_ssh_call_trace_seed_${seed} SshCallTrace SshCallTrace.cfg pass
+             SIMPLEWALK ssh_call_walk DATA SshCallTraceData SEED ${seed} STEPS 400)
+endforeach()
+foreach(fault skip-stop no-remove)
+    string(REPLACE "-" "_" name "${fault}")
+    tlc_test(tlc_ssh_call_trace_faulty_${name}_rejected SshCallTrace SshCallTrace.cfg deadlock
+             SIMPLEWALK ssh_call_walk DATA SshCallTraceData SEED 1 STEPS 400 FAULTY ${fault})
+endforeach()
 # nexus keeps house (src/server/housekeeping.h, models/Housekeeping.tla): the spec with whole clones on and with clones
 # listed only (the default), its reversed witnesses (a listed directory removed without judging it again, so one in use
 # goes; a clone's unpushed work removed; a directory outside the managed roots removed; a dry run that removes; a low

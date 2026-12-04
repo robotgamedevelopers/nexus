@@ -621,6 +621,23 @@ class Turn:
             return result(str(why), True)
         return await self.mail_request("house", {"action": action, **fields}, result)
 
+    async def ssh_call(self, request, wait):
+        """nexus_ssh through the server, for an AI that is not the admin (docs/ai-users.md "ssh"): one `ssh` line, run
+        by nexus-server as this AI with its own key, answered by the server's bus-result ({"receipt", "error"}).
+        broker_tools.ssh_through_server reads the answer. ValueError when there is none."""
+        nonce = uuid.uuid4().hex
+        msg = {"turn": self.number, "nonce": nonce, **request}
+        if len(json.dumps({"kind": "ssh", **msg}, ensure_ascii=False).encode()) >= LIMIT:
+            raise ValueError("The request exceeds the nexus driver line limit.")
+        reply = self.mail[nonce] = asyncio.get_running_loop().create_future()
+        try:
+            emit("ssh", **msg)
+            return await asyncio.wait_for(reply, wait)
+        except TimeoutError:
+            raise ValueError("nexus did not answer the ssh call before its time was up.") from None
+        finally:
+            self.mail.pop(nonce, None)
+
     async def mail_request(self, kind, args, result, wait=30):
         nonce = uuid.uuid4().hex
         msg = {"turn": self.number, "nonce": nonce, **args}
@@ -842,6 +859,9 @@ class Turn:
             toolkit = getattr(self, "toolkit", None)
             # GitHub and ssh as tools on the person's logins (broker_tools), for every AI with tools of its own.
             broker = broker_binding(self.harness, project, ai_name(self), self.cwd, vault)
+            if broker is not None and getattr(self, "ssh_server", False):
+                # Not the admin: nexus_ssh runs in the server, as this AI with its own key (docs/ai-users.md "ssh").
+                broker["server"] = self.ssh_call
             sprint = getattr(self, "sprint", None)
             nova = getattr(self, "nova", None)
             # nexus_ask_secret for every harness (secret_tool), as the Claude driver's AI has it, on a server that
@@ -1317,6 +1337,8 @@ async def serve(args, reader=None):
                 from .house_tool import server_source
                 args.source = server_source(msg)
                 args.house = "house" in msg["features"]
+                # nexus_ssh through the server (every AI but the admin, docs/ai-users.md "ssh").
+                args.ssh_server = "ssh" in msg["features"]
             line = asyncio.create_task(reader.readline())
     except (ValueError, RecursionError):
         error("protocol", "The server sent an invalid driver message.", **invalid_turn)

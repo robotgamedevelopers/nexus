@@ -480,11 +480,18 @@ public:
         if (!ok) why = "The file must be in your work directory (" + home + "), outside any .git.";
         int out = -1;
         if (ok) {
-            // 0660: on macOS the file takes the folder's group, the AI user's own, so the AI can write it again.
+            // 0660: on macOS a new file takes the folder's group, the AI user's own, so the AI can write it again.
             out = ::openat(folder, name.c_str(), O_WRONLY | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0660);
-            struct stat os {};
+            struct stat os {}, fs {};
             ok = out >= 0 && ::fstat(out, &os) == 0 && S_ISREG(os.st_mode) && os.st_nlink == 1;
             if (!ok) why = "The destination is a link or not a file: name the file itself.";
+            // On Linux a new file takes the person's group instead: given the folder's group where the person may, else
+            // read and write for all, which reaches only the AI, as its folders are closed to others (o-rwx, "The
+            // switch-over" in docs/ai-users.md).
+            if (ok && os.st_uid == ::geteuid() && ::fstat(folder, &fs) == 0 && os.st_gid != fs.st_gid &&
+                ::fchown(out, static_cast<uid_t>(-1), fs.st_gid) != 0)
+                ok = ::fchmod(out, 0666) == 0;
+            if (!ok && why.empty()) why = "The file could not be given to you in your work directory.";
         }
         if (ok) {
             const int in = ::open(from.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);

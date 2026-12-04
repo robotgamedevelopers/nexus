@@ -79,6 +79,7 @@ import {
     type ErrorCode,
     type SecretAnswer,
     type Settings,
+    type SshFields,
     type Usage,
 } from './protocol.js';
 
@@ -625,6 +626,8 @@ export class Driver {
     private sawServer = false;                   // a server line arrived
     // What the server line named for the house (docs/house.md), and the MCP server to tell when it arrives.
     private house: HouseServer = {house: false};
+    // The server named "ssh": nexus_ssh runs there, as this AI (docs/ai-users.md "ssh").
+    private sshServer = false;
     private houseChanged: (() => void) | undefined;
     private secrets = false;                     // the server line named "secrets"
     private asks = 0;                            // the last ask-secret number minted
@@ -825,6 +828,17 @@ export class Driver {
         return this.request({kind: 'house', turn: this.lastTurn, nonce: randomUUID().replaceAll('-', ''), ...fields});
     }
 
+    /** nexus_ssh run by the server as this AI (docs/ai-users.md "ssh"): one `ssh` line naming the last turn, as a house
+     * line does, answered by its bus-result within `waitMs`. Refused as houseSend refuses. */
+    private async sshSend(generation: number, fields: SshFields, waitMs: number) {
+        if (this.ended || generation !== this.generation)
+            return {receipt: '', error: 'Use this from a live nexus session; this one has ended.'};
+        if (!this.sshServer) return {receipt: '', error: 'This nexus server does not run nexus_ssh for this AI.'};
+        if (!this.ready || this.lastTurn === 0 || this.open?.stopping === true)
+            return {receipt: '', error: 'Use this from a live nexus session, after its first prompt and not while it is being stopped.'};
+        return this.request({kind: 'ssh', turn: this.lastTurn, nonce: randomUUID().replaceAll('-', ''), ...fields}, undefined, waitMs);
+    }
+
     /** Sends still waiting for their bus-result are answered `why`: the driver ended, or the harness was replaced. A
      * turn's end leaves them waiting, as the server answers every bus-send it reads. */
     private cancelMail(why: string): void {
@@ -985,7 +999,9 @@ export class Driver {
         // GitHub and ssh on the person's logins for every walled AI, as the RPC drivers give theirs (broker.ts); the
         // admin, unwalled, has gh and ssh themselves. Logged as the AI's bus name, else the server's tool principal.
         else start.broker = () => ({ai: busName(this.args.busSender) ?? this.toolPrincipal ?? '', home: this.args.cwd,
-            ...(this.vault ? {registry: [this.vault.helper, this.vault.store, ...(this.vault.project ? [this.vault.project] : [])]} : {})});
+            ...(this.vault ? {registry: [this.vault.helper, this.vault.store, ...(this.vault.project ? [this.vault.project] : [])]} : {}),
+            // Not the admin, on a server that runs nexus_ssh as the AI itself (docs/ai-users.md "ssh").
+            ...(this.sshServer ? {server: (fields: SshFields, waitMs: number) => this.sshSend(generation, fields, waitMs)} : {})});
         if (this.args.busSender) start.busSender = this.args.busSender;
         if (this.args.busListener) start.busListener = this.args.busListener;
         if (this.args.gitRemote) start.gitRemote = this.args.gitRemote;
@@ -1293,6 +1309,7 @@ export class Driver {
                     this.busStatus = m.features.includes('bus-status');
                     this.ledger = m.features.includes('ledger');
                     this.secrets = m.features.includes('secrets');
+                    this.sshServer = m.features.includes('ssh');
                     this.house = {house: m.features.includes('house'), ...(m.source !== undefined ? {source: m.source} : {}),
                         ...(m.build !== undefined ? {build: m.build} : {}), ...(m.version !== undefined ? {version: m.version} : {})};
                     this.houseChanged?.();

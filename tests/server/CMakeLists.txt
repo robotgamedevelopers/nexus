@@ -1925,7 +1925,8 @@ if(NOT WIN32)
     add_executable(ssh_call_test ssh_call_test.cpp)
     target_compile_options(ssh_call_test PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(ssh_call_test PRIVATE nexus_ssh_call)
-    foreach(group request target plan never_login_ssh ssh_here_text git fleet_parse policy_ssh_target policy_fleet)
+    foreach(group request target plan never_login_ssh ssh_here_text git fleet_parse policy_ssh_target policy_fleet ai_call
+            run_call)
         add_test(NAME ssh_call_unit_${group} COMMAND ssh_call_test ${group})
         set_tests_properties(ssh_call_unit_${group} PROPERTIES LABELS unit TIMEOUT 30)
     endforeach()
@@ -1933,6 +1934,18 @@ if(NOT WIN32)
     add_test(NAME ssh_call_functional_ssh_here_shell COMMAND ssh_call_test ssh_here_shell
              WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/ssh_here_shell)
     set_tests_properties(ssh_call_functional_ssh_here_shell PROPERTIES LABELS functional TIMEOUT 30)
+endif()
+# The bench test of nexus_ssh run by the server as an AI (docs/ai-users.md "ssh"): real agent, nova-secrets, ssh and
+# scp, the AI's own key and login on a real fleet machine. Configured only with -DNEXUS_AI_SSH_BENCH=<ai>:<host>;
+# labelled bench, never in a CI tier (it needs the seat key and the login's authorized_keys), and a run where either is
+# missing fails, never skips.
+if(NEXUS_AI_SSH_BENCH AND NOT WIN32)
+    string(REPLACE ":" ";" ai_ssh_bench_args "${NEXUS_AI_SSH_BENCH}")
+    add_executable(ai_ssh_bench ai_ssh_bench.cpp)
+    target_link_libraries(ai_ssh_bench PRIVATE nexus_ssh_call)
+    target_compile_options(ai_ssh_bench PRIVATE ${warnings})
+    add_test(NAME server_bench_ai_ssh COMMAND ai_ssh_bench ${ai_ssh_bench_args} ${CMAKE_CURRENT_BINARY_DIR}/ai_ssh_bench)
+    set_tests_properties(server_bench_ai_ssh PROPERTIES LABELS bench TIMEOUT 300)
 endif()
 # nexus_github in the server (src/server/github_call.h over policy/rules/server/github.star): every allow and refuse
 # case of the rpc broker's tests, the repository and write flag each call reaches, the release tool, git operations,
