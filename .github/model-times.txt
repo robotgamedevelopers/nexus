@@ -1576,6 +1576,15 @@ tlc_swap_point_witness_held 0.7
 tlc_swap_point_witness_inline 0.4
 tlc_swap_point_witness_stop 0.8
 tlc_swap_point_witness_unchecked 0.4
+tlc_tab_sessions_spec 0.9
+tlc_tab_sessions_trace_faulty_first_rejected 0.5
+tlc_tab_sessions_trace_faulty_new_rejected 0.4
+tlc_tab_sessions_trace_seed_1 0.5
+tlc_tab_sessions_trace_seed_2 0.5
+tlc_tab_sessions_trace_seed_3 0.5
+tlc_tab_sessions_witness_first 0.4
+tlc_tab_sessions_witness_lost 0.4
+tlc_tab_sessions_witness_stuck 0.4
 tlc_tailscale_order_authkey 0.8
 tlc_tailscale_order_cert 0.8
 tlc_tailscale_order_restart 0.7

@@ -1873,6 +1873,23 @@ void FrameHost::connect(LinkPort* port, const std::string& serverHost) {
             link->send(std::move(action));
         }
     };
+    // Command-N: a create of a session with the AI of the tab in front, copying the session it shows; the tab shows the
+    // new one as soon as a state holds it (Mirror::awaitNew). The server decides (its limit on sessions, the AI).
+    view->newSession = [this] {
+        if (!model->tab_count()) return;
+        const Tab& tab = model->tab(model->active());
+        if (tab.kind != TabKind::AI) return;
+        sync::Action create;
+        sync::SessionId mark = 0;
+        std::string why;
+        if (!sync::newSession(accountState_, tab.name, mirror.session(tab.id), mirror.awaiting(tab.id), &create, &mark,
+                              &why)) {
+            view->problem = why;
+            return;
+        }
+        const std::uint64_t number = link->send(std::move(create));
+        mirror.awaitNew(tab.id, mark, number);
+    };
     // A confirmed /close: a close of the session the tab shows, and an ensure of its AI, for the server to decide.
     view->closeSession = [this] {
         const auto actions = sync::closeActions(*model, model->active(), mirror);
