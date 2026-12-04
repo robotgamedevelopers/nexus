@@ -157,6 +157,47 @@ fleet's play installs the same rule from `tools/fleet/nexus-ai.sudoers.j2` (vari
 runtime's `bin/nexus` is writable only by the person, who could already run anything as themselves: the rule gives the
 person the AI users, which is the point, and gives the AI users nothing.
 
+## No direct ssh
+
+Glenn, 2026-12-04: "I would like us to remove shell access to ssh for AIs inside nexus" (roadmap row n2-ai-no-ssh).
+Every AI but the admin (ais.json's `"admin": true`, which runs with no sandbox) reaches ssh only through the
+`nexus_ssh` tool, which the server runs outside every sandbox. Inside a sandbox, on every harness nexus drives:
+
+- **No ssh client to run.** `ssh`, `scp`, `sftp` and `slogin` first on the AI's `PATH` are stand-ins that say to use
+  `nexus_ssh` and exit 255 (`account_runtime.ssh_stand_ins`; the Claude driver's `drivers/claude/bin`). Where the wall
+  can deny a program by name (macOS Seatbelt: nexus-sandbox, Grok, Antigravity) `/usr/bin/ssh`, `scp`, `sftp`,
+  `slogin`, `ssh-add`, `ssh-agent` and `ssh-keyscan` neither run nor read.
+- **No key.** `~/.ssh` and `~/.config/nova-secrets` are never read. On macOS Seatbelt a key file named `ID_*` (any case,
+  no dot after it: `id_ed25519`, `ID_FLEET`; never `id_map.go` or `id_rsa.pub`) is not read, wherever it is.
+- **No agent.** `SSH_AUTH_SOCK` is not in the harness's environment: the rpc drivers pass an allow-list
+  (`account_runtime.process_env`), the Claude driver drops it on every path, and `nexus-sandbox --no-ssh` refuses
+  `--env SSH_AUTH_SOCK`.
+- **No port 22.** An outbound TCP connection to port 22 is refused to every host, `127.0.0.1`, `::1` and the machine's
+  own addresses among them, as EPERM or EACCES from the sandbox, never ECONNREFUSED from the network.
+
+Per harness and system:
+
+| Harness | macOS | Linux |
+|---|---|---|
+| Project shell (Grok, Muse, Antigravity, Claude's own shell tool) | `nexus-sandbox --no-ssh`: Seatbelt denies `*:22`, the clients and `ID_*`, last; `--deny` of `~/.ssh` and nova-secrets even inside a grant | `nexus-sandbox --no-ssh`: Landlock's TCP connect rule grants every port but 22 (ABI 4 or newer, else the start is refused, `ssh_unenforceable`); seccomp refuses TCP Fast Open sends and MPTCP sockets, which Landlock does not see; the stand-ins and the key denies |
+| Claude | its sandbox sends all traffic through the driver's egress proxy, which refuses port 22 to every host before a lookup (`egress.ts` `portRefusal`); `bin/ssh` and its kin are stand-ins; `~/.ssh` is a credential store (`wall.ts`) | the same |
+| Codex | Codex's own Seatbelt profile (macOS only). It has no port rule and cannot be nested in another profile (`sandbox_apply: Operation not permitted`), so its network proxy forwards upstream (`network.allow_upstream_proxy`, SOCKS5 off) to the driver's own proxy (`drivers/rpc/nexus_rpc/egress.py`), which refuses port 22; `~/.ssh` and nova-secrets are `none`; the stand-ins first on `PATH` | Codex runs only in the macOS sandbox |
+| Grok | its profile reaches only `*:443`; the no-ssh rules last | Grok runs only in the macOS sandbox |
+| Antigravity | its profile's `localhost:*` would reach sshd: the no-ssh rules last | Antigravity runs only in the macOS sandbox |
+| Muse | no shell of its own (`--disable-shell`): its commands run in the project shell | the same |
+
+What a harness cannot do: Codex's profile has no exec rule, and a glob `none` on `/usr/bin/ssh` is not enforced, so
+the system's ssh starts there and reaches no port 22 with no key. Codex does not name `ID_*` files either: its glob
+`none` matches without regard to case and denies writing too, so it would take `id_map.go` from the AI's own checkout.
+Codex tells a command its tunnel is open before the driver refuses it, so the command sees the connection close with
+nothing from port 22. Landlock grants and never denies by name, so on Linux the clients and `ID_*` files are not
+named; the stand-ins, the key directories' denies and port 22 hold there.
+
+Tests, each with its control and a reversed witness (the block removed turns it red):
+`tools/sandbox/functional_nossh_test.go` and its `_darwin` and `_linux` files (go-functional, go-functional-macos);
+`drivers/claude/test/unit/egress.test.ts`; `drivers/rpc/test_no_ssh.py` (unit in the pr tier; `InARealSandbox` in
+`.github/python-mac-tests.txt`, the Codex one, which needs its CLI, in `.github/python-vendor-tests.txt`).
+
 ## Tests
 
 - `server_unit_ai_user` (`tests/server/ai_user_test.cpp`, unit): the argv, the allow-list, the spec and its

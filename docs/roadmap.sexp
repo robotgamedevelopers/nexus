@@ -140,7 +140,8 @@
   (:id "t-n2-ai-bench" :type :task :title "The bench test through real sudo as a real AI user (mini-m5: stella): runs as the user, environment " :state :done
    :evidence ("tests/server/ai_user_bench.cpp: ai_user_bench ok on mini-m5 as stella, 2026-12-04"))
   (:id "t-n2-ai-default" :type :task :title "A new setup: the first AI added is the admin and runs as the person; every later AI gets a hidden Un" :state :todo :doc ("docs/ai-users.md"))
-  (:id "t-n2-ai-no-ssh" :type :task :title "No direct ssh for an AI that is not the admin (Glenn, 2026-12-04: \"I would like us to remove shell a" :state :todo :doc ("docs/ai-users.md"))
+  (:id "t-n2-ai-no-ssh" :type :task :title "No direct ssh for an AI that is not the admin (Glenn, 2026-12-04: \"I would like us to remove shell a" :state :done :doc ("docs/ai-users.md")
+   :evidence ("tools/sandbox --no-ssh (spec.go, profile.go, rules.go, bpf.go), implied by an outer wall: functional_nossh_test.go and its _darwin and _linux files, go-functional and go-functional-macos" "drivers/claude/src/egress.ts portRefusal, bin/ssh stand-ins: test/unit/egress.test.ts" "drivers/rpc/nexus_rpc/egress.py (Codex's proxy upstream), account_runtime.py NO_SSH_RULES and ssh_stand_ins, project_tools.py --no-ssh: test_no_ssh.py, python-mac-tests.txt and python-vendor-tests.txt" "a reversed witness per block, red then green, on mini-m5 and amd-1"))
   (:id "t-n2-ai-ssh-tool" :type :task :title "ssh through the server only, automatic (Glenn: \"They can use MCP to ssh around, using their own keys" :state :todo :doc ("docs/ai-users.md"))
   (:id "t-n2-ai-claude" :type :task :title "Claude AIs as their own users: the server hands its own Claude login over at launch, as the file log" :state :todo :doc ("docs/ai-users.md"))
   (:id "t-n2-ai-linux-bench" :type :task :title "The bench test on a Linux bench with AI users (setfacl, the /var/lib runtime root)" :state :todo :doc ("docs/ai-users.md"))

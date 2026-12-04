@@ -681,9 +681,11 @@ marked *denied by rule, not tested* is what the wall's configuration says and no
    reached this machine whatever its interfaces listed (an interface with no carrier, such as an idle bridge, is not
    listed) and is dropped. A client that does not finish its handshake in 10 s is dropped. Claude's own proxy refuses a name that resolves to this machine but connected to `127.0.0.1`, the LAN
    address and the tailnet address given as numbers: a sandboxed `ssh 127.0.0.1` logged in as the person, outside the
-   sandbox (measured below). Every other machine is reachable: ssh (the driver's `bin/ssh`, first on Claude's PATH,
-   gives plain `ssh` the proxy command Claude gives git), git over ssh, http and https. So is this machine, by way of
-   another one (below, what stays open). When the proxy cannot listen, the driver refuses to start in one line.
+   sandbox (measured below). Every other machine is reachable on every port but 22: the proxy refuses port 22 to every
+   host before any lookup (`portRefusal`; n2-ai-no-ssh, `docs/ai-users.md` "No direct ssh"), and `bin/ssh`, `scp`,
+   `sftp` and `slogin`, first on Claude's PATH, are stand-ins that name the `nexus_ssh` tool. git reaches GitHub through
+   the driver's grant; http and https go through the proxy. So is this machine reachable, by way of another one (below,
+   what stays open), on any port but 22. When the proxy cannot listen, the driver refuses to start in one line.
 4. *Deny rules for the file tools* (the wall for the files, against Claude's own tools, which run in Claude's process,
    not in the sandbox). `Read` and `Edit` rules on the accounts' directory, which hold in bypassPermissions mode, and
    which Claude also checks through symbolic links. Edit rules cover Write and NotebookEdit; NotebookEdit into the
@@ -772,9 +774,8 @@ is (measured on captain).
 On Linux and WSL2 the sandbox also needs `~/.bashrc` and `~/.gitconfig` to exist: Claude's sandbox keeps commands from
 writing them, and one that is missing makes every bash or git command fail ("Permission denied"). The driver makes
 each one that is missing, empty, before Claude starts (`tools.ts` `sandboxHomeFiles`); bash and git read an empty one as
-none. One it cannot make refuses the start in one line naming it. And plain `ssh` in the sandbox goes through
-`bin/ssh-proxy`, which hands socat an IPv6 address in brackets, so that `ssh ::1` reaches the driver's proxy and is
-refused there, as every other spelling of this machine tried is.
+none. One it cannot make refuses the start in one line naming it. Plain `ssh` in the sandbox is the stand-in, and
+port 22 is refused by the proxy on every spelling of every host.
 
 **What it costs the AI's shell.**
 - *git init and clone stay refused.* Claude's sandbox never lets a command write a `.git/config` or `.git/hooks`, so

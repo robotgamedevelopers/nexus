@@ -65,11 +65,11 @@ scripting layer (Starlark, live). The core's internal layers were settled with G
 | The sudo rule, one fixed command per AI user and nothing else: nexus-server ai-user sudoers, and the fleet's template tools/fleet/nexus-ai.sudoers.j2 held to it | ✅ |
 | The bench test through real sudo as a real AI user (mini-m5: stella): runs as the user, environment allow-listed, login seeded and renewed back, nothing left after a SIGKILL | ✅ |
 | A new setup: the first AI added is the admin and runs as the person; every later AI gets a hidden Unix user of its own, made by nexus itself (dscl, useradd) with the person's admin rights once, and the sudo rule installed the same way | ❌ |
-| No direct ssh for an AI that is not the admin (Glenn, 2026-12-04: "I would like us to remove shell access to ssh for AIs inside nexus"): its sandbox has no ssh, scp or sftp on PATH, cannot read ~/.ssh or an ID_* key, has no SSH_AUTH_SOCK, and is denied outbound port 22 to every host, loopback and the machine's own addresses included; a reversed witness for each on a real sandbox | ❌ |
+| No direct ssh for an AI that is not the admin (Glenn, 2026-12-04: "I would like us to remove shell access to ssh for AIs inside nexus"): its sandbox has no ssh, scp or sftp on PATH, cannot read ~/.ssh or an ID_* key, has no SSH_AUTH_SOCK, and is denied outbound port 22 to every host, loopback and the machine's own addresses included; a reversed witness for each on a real sandbox | ✅ |
 | ssh through the server only, automatic (Glenn: "They can use MCP to ssh around, using their own keys.", "this should be automatic."): nexus_ssh takes a host and a command, the server authenticates as the calling AI with its ID_<NAME> from the seat nexus-server to that AI's own login on the host, onward hops from any fleet host with the AI's own key forwarded (never any other key), every call logged with the AI's name | ❌ |
 | Claude AIs as their own users: the server hands its own Claude login over at launch, as the file logins are | ❌ |
 | The bench test on a Linux bench with AI users (setfacl, the /var/lib runtime root) | ❌ |
-| complete | 10% |
+| complete | 12% |
 
 [Source data](roadmap.sexp)
 

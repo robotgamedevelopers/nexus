@@ -1176,20 +1176,18 @@ to an AI hooked as `nexus/<name>`; the server keeps any that still come out of t
 
 ### Project tools in a Claude session on macOS
 
-The server profile can grant an AI a second Git repository, GitHub REST access, a bench login
-and bus presence. Put the entry in `work-routes.json` beside `identities.json` in the server-owned
+The server profile can grant an AI a second Git repository, GitHub REST access and bus presence. Put the entry in `work-routes.json` beside `identities.json` in the server-owned
 profile. The key is the registered AI's name. For example:
 
 ```json
-{"example":{"repository":"org/project","githubAlias":"github-example","ghConfig":"/absolute/gh-example","bench":"build-host","benchUser":"nexus-example","benchKey":"/absolute/bench-key"}}
+{"example":{"repository":"org/project","githubAlias":"github-example","ghConfig":"/absolute/gh-example"}}
 ```
 
-Use the AI's own authenticated GitHub CLI config, trusted GitHub SSH alias and dedicated bench
-account. Verify the GitHub login and the bench identity before enabling the entry. At the next driver
-launch, Git automatically routes the repository's ordinary GitHub SSH origin. The AI can use
-`gh api user`, repository REST endpoints (including pull requests and CI), `ssh build-host hostname`
-and noninteractive bench commands. The API accepts a method, literal string fields and simple field
-selection. For a server-owned bus sender, `nova-bus who` also works for CLI callers such as Sprint.
+Use the AI's own authenticated GitHub CLI config and trusted GitHub SSH alias. Verify the GitHub login before
+enabling the entry. At the next driver launch, Git automatically routes the repository's ordinary GitHub SSH origin.
+The AI can use `gh api user` and repository REST endpoints (including pull requests and CI). The API accepts a method,
+literal string fields and simple field selection. There is no bench route: ssh goes only through the `nexus_ssh` tool
+(`docs/ai-users.md`, "No direct ssh"), and an entry's old `bench`, `benchUser` and `benchKey` are ignored. For a server-owned bus sender, `nova-bus who` also works for CLI callers such as Sprint.
 Remove the entry and relaunch the driver to revoke the routes.
 
 ### The project shell in an Antigravity session on Studio

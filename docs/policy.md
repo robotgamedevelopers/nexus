@@ -376,7 +376,10 @@ The server computes the wall each time it starts a driver and puts it in the dri
   directory, a write before a read: the driver's own working directory is the server's, which no grant may name.
   Its command reaches no unix socket, even inside a `write` (on macOS as on Linux): another session's sockets, the ssh
   agent's and tmux's are in the temporary directories it may write. It never gets the login's `SSH_AUTH_SOCK` or the
-  fleet's `NOVA_*` settings to pass on. The network outside stays open unless `netDeny` closes it.
+  fleet's `NOVA_*` settings to pass on. The network outside stays open unless `netDeny` closes it, but for port 22:
+  an outer wall implies nexus-sandbox's `--no-ssh` (no outbound TCP port 22 to any host, loopback and the machine's
+  own addresses too; on macOS no system ssh client and no key file named `ID_*`), and its `WALL` line says
+  `ssh=denied` (`docs/ai-users.md`, "No direct ssh").
 
 The drivers keep their own sockets (the GitHub grant's, the work routes', the bus listener's and the project tools'
 MCP socket) in `/var/tmp`, never in `/tmp` or TMPDIR, which every sandbox may write: no AI's command can remove another
@@ -384,7 +387,8 @@ session's socket or reach it through a grant, and each sandbox is allowed its ow
 The RPC drivers' project shell writes the project, its private scratch (its TMPDIR) and the machine's `/tmp` as it
 resolves (`/private/tmp` on macOS), where scripts and tools write by name; `/tmp` comes with nexus-sandbox's
 `--deny-sockets` on the same directory, so its files are written and none of its unix sockets (tmux's, the ssh
-agent's, another session's) is reached (`drivers/rpc/nexus_rpc/project_tools.py` `shell_command`). It also writes the
+agent's, another session's) is reached (`drivers/rpc/nexus_rpc/project_tools.py` `shell_command`). It runs with
+`--no-ssh` and `--deny` of `~/.ssh` and nova-secrets' store, so no grant reaches a key or port 22. It also writes the
 AI's own memory directory (`docs/accounts.md`, "Where an AI's memory lives"), that one directory and never another AI's
 or the rest of `~/.nexus`; Codex's profile writes it too.
 The one other place in `/var/tmp` an AI's command writes is nova-reserve's machine directory, `/var/tmp/nova-reserve`
