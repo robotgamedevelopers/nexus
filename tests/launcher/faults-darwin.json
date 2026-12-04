@@ -19,7 +19,7 @@
       "fault": "home-eperm",
       "expect": {
         "status": 1,
-        "stdout": "{\"kind\": \"hello\", \"protocol\": 1, \"harness\": \"grok\", \"features\": [\"limit\"]}\n{\"kind\": \"error\", \"code\": \"other\", \"cause\": \"Nexus driver policy: review's home folder ({root}/ai-home) can't be read: macOS hasn't given nexus-server access to that drive or folder. Grant Full Disk Access to nexus-server in System Settings, Privacy & Security, or move review's home to a folder nexus-server can read. (Operation not permitted)\", \"fix\": \"Check the server profile with the launcher's check command and retry.\"}\n",
+        "stdout": "{\"kind\": \"hello\", \"protocol\": 1, \"harness\": \"grok\", \"features\": [\"limit\"]}\n{\"kind\": \"error\", \"code\": \"other\", \"cause\": \"nexus driver policy: review's home folder ({root}/ai-home) can't be read: macOS hasn't given nexus-server access to that drive or folder. Grant Full Disk Access to nexus-server in System Settings, Privacy & Security, or move review's home to a folder nexus-server can read. (Operation not permitted)\", \"fix\": \"Check the server profile with the launcher's check command and retry.\"}\n",
         "stderr": "",
         "driver": null,
         "registry_calls": [
@@ -44,7 +44,7 @@
       ],
       "expect": {
         "status": 1,
-        "stdout": "{\"kind\": \"hello\", \"protocol\": 1, \"harness\": \"grok\", \"features\": [\"limit\", \"check\"]}\n{\"kind\": \"error\", \"code\": \"other\", \"cause\": \"Nexus driver policy: review's home folder ({root}/ai-home) can't be read: macOS hasn't given nexus-server access to that drive or folder. Grant Full Disk Access to nexus-server in System Settings, Privacy & Security, or move review's home to a folder nexus-server can read. (Operation not permitted)\", \"fix\": \"Allow nexus-server to read this folder in macOS privacy settings.\", \"check\": \"home\", \"path\": \"{root}/ai-home\", \"errno\": \"EPERM\"}\n",
+        "stdout": "{\"kind\": \"hello\", \"protocol\": 1, \"harness\": \"grok\", \"features\": [\"limit\", \"check\"]}\n{\"kind\": \"error\", \"code\": \"other\", \"cause\": \"nexus driver policy: review's home folder ({root}/ai-home) can't be read: macOS hasn't given nexus-server access to that drive or folder. Grant Full Disk Access to nexus-server in System Settings, Privacy & Security, or move review's home to a folder nexus-server can read. (Operation not permitted)\", \"fix\": \"Allow nexus-server to read this folder in macOS privacy settings.\", \"check\": \"home\", \"path\": \"{root}/ai-home\", \"errno\": \"EPERM\"}\n",
         "stderr": "",
         "driver": null,
         "registry_calls": [
