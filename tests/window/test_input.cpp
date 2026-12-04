@@ -4475,7 +4475,7 @@ void sentQuoteBalancesWithItsReply() {
 PrRect quoteLineBox(const Harness& h, PrLayoutNode leaf, PrRect line) {
     float size = 0;
     for (auto n = prLayoutNodeParent(h.tree, leaf); n != kPrLayoutNodeNone && size == 0; n = prLayoutNodeParent(h.tree, n)) {
-        const auto record = prLayoutStyleRecord(h.tree, prLayoutTreeFrameStyle(h.tree, n));
+        const auto record = prLayoutStyleRecord(h.tree, prLayoutNodeStyle(h.tree, n));
         const auto font = prLayoutFontStyleRecord(h.tree, record.groups[PrLayoutGroup_Font]);
         if (font.font) size = prTextFontStyle(font.font).size;
     }
