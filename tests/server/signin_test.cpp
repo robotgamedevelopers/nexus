@@ -1286,6 +1286,39 @@ void hub_restart_no_card() {
     CHECK(!s.hub->state().ais().front().accounts.front().needsSignIn);
 }
 
+// A session's account choice asks for no sign-in (2026-12-04: stella's session 2 was moved to codex-main, which had
+// never been refused; the choice itself logged "sign-in 118: codex-main: needed" and put the card up). An account its
+// vendor has not refused in this run counts as signed in, chosen or not; only a refused turn asks (models/SignIn.tla
+// Select, NeedOnlyAfterRefusal). The selection stands, and the session stays on what the person chose.
+void hub_select_no_card() {
+    store::MemFs fs;
+    Keeper k;
+    Server s(fs, k, {}, false);   // nothing refused: a1's login unknown, a2's found by the probe
+    CHECK(s.store.find(1) && s.store.find(1)->info.account == "a1");
+    std::string why;
+    sync::Action select;
+    select.kind = sync::ActionKind::SetAccount;
+    select.session = 1;
+    select.text = "a2";
+    select.num = ++s.num;
+    CHECK(s.hub->apply(select, &why, "c1"));
+    select.text = "a1";             // back to the account nothing has heard from: still no card
+    select.num = ++s.num;
+    CHECK(s.hub->apply(select, &why, "c1"));
+    CHECK(s.store.find(1)->info.account == "a1");
+    CHECK(s.hub->state().offers().empty() && !s.hub->signIns().live("a1") && s.runner.started.empty());
+    CHECK(!s.hub->state().ais().front().accounts.front().needsSignIn);
+    CHECK(!holds(s.transcript(1), "needs signing in"));
+    // Its vendor refuses a turn on a1: now the card is up, and the session is still on a1.
+    s.hub->reportSignedIn("a1", false);
+    CHECK(s.hub->state().offers().size() == 1 && s.store.find(1)->info.account == "a1");
+    // A choice away from it (a2, signed in) mints nothing more: a1's one flow stays.
+    select.text = "a2";
+    select.num = ++s.num;
+    CHECK(s.hub->apply(select, &why, "c1"));
+    CHECK(s.store.find(1)->info.account == "a2" && s.hub->state().offers().size() == 1);
+}
+
 // A provider confirms an account through its own durable receipt. A returned process or another account's
 // completed enrollment cannot sign it in. Choosing an on-use account starts the first flow.
 void hub_slot_enrollment() {
@@ -2193,7 +2226,7 @@ struct Group {
 
 const Group kGroups[] = {
     {"urls", urls}, {"desk", desk}, {"opener", opener}, {"gate", gate}, {"scanner", scanner},
-    {"codecs", codecs}, {"hub", [] { hub(); hub_slot_enrollment(); hub_enrolled(); signOut(); }}, {"hub_switch", [] { hubSwitch(); hubEnrolledAs(); }}, {"hub_late", hub_late}, {"hub_check_login", hub_check_login}, {"hub_older", hub_older}, {"hub_notice_once", hub_notice_once}, {"hub_own_email", hub_own_email}, {"hub_restart_no_card", hub_restart_no_card}, {"leak", leak}, {"leak_scan", leak_scan},
+    {"codecs", codecs}, {"hub", [] { hub(); hub_slot_enrollment(); hub_enrolled(); signOut(); }}, {"hub_switch", [] { hubSwitch(); hubEnrolledAs(); }}, {"hub_late", hub_late}, {"hub_check_login", hub_check_login}, {"hub_older", hub_older}, {"hub_notice_once", hub_notice_once}, {"hub_own_email", hub_own_email}, {"hub_restart_no_card", hub_restart_no_card}, {"hub_select_no_card", hub_select_no_card}, {"leak", leak}, {"leak_scan", leak_scan},
     {"paste", paste},
 };
 

@@ -243,7 +243,7 @@ the AI: they hold no secret.
 | `billing` | each account | no (`subscription`) | `"subscription"` (the provider's subscription plan) or `"api"` (billed at API rate, per token); an AI on an `api` account is always limited (ais.json's `limit`) |
 | `label` | each account | no | Short display text for the account picker. Up to 254 UTF-8 bytes without ASCII control characters. An omitted or empty label displays the stable account name. |
 | `email` | each account | no | Address shown to connected windows for this linked account. For Claude it also selects the identity the browser must authenticate. Changing the email requires a matching verified login before this account can be used. Up to 254 UTF-8 bytes without ASCII control characters. |
-| `sign_in_on_use` | each account | no (`false`) | `true` defers sign-in until the account is selected or needs its driver. Opening the overlay leaves unused accounts alone. |
+| `sign_in_on_use` | each account | no (`false`) | `true` defers sign-in until the account's driver needs it: its provider refuses a turn on it for auth. Choosing the account for a conversation asks for nothing; opening the overlay leaves unused accounts alone. |
 
 The name is also the directory of its login, `~/.nexus/server/accounts/<name>/`.
 
@@ -255,7 +255,7 @@ you want to cycle them. Run `nexus-server config check` and
 `nexus-server config reload`. The same provider driver handles both logins. Each has its own
 sign-in and private account directory. Keep an enrolled account's name when adding another login.
 
-With output focused or the draft empty, press **Up** or **Down** to cycle through this AI’s signed-in accounts. Other sessions keep their selections. In a populated prompt these arrows move the caret. **⌘↑** and **⌘↓** scroll the transcript.
+Choose between them with `/select` or the picker ("Switching accounts", below); Up and Down never switch the account. Other sessions keep their selections. **⌘↑** and **⌘↓** scroll the transcript.
 
 When the selected account needs a login, press **Enter** in the prompt or click **Sign in to**
 above it. The card shows the selected account’s label (or name) and its configured email on a separate line when available. This opens the selected account’s browser flow. An empty prompt works. Any draft
@@ -889,9 +889,10 @@ has no refresh grant. nexus applies these checks to that login format.
   the link) instead.
 - When the file is not one token (two words, empty), asks for a new one, saying so.
 
-A start, a swap or a reconnect asks for nothing: an account the server has not yet heard from counts as signed in, and
-a sign-in card appears only once its provider refuses a turn for auth in this run of the server (or the person signs
-out in Nexus).
+A start, a swap, a reconnect or a person's choice of the account asks for nothing: an account the server has not yet
+heard from counts as signed in, and a sign-in card appears only once its provider refuses a turn for auth in this run of
+the server (or the person signs out in nexus, or asks for the sign-in with `/select`). Choosing an account the server has
+not heard from moves the conversation to it and puts no card up (`signin_unit_hub_select_no_card`).
 
 ## Known limits
 

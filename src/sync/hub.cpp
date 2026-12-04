@@ -1975,7 +1975,13 @@ bool Hub::set(const Action& action, std::string* why, const std::string& client,
         const bool idle = !turnOpen && (busy == activity_.end() || busy->second.first == Activity::Down);
         checks_.switched(action.session, info.account, idle, lookable(info.account), creditsNow());
     }
-    if (action.kind == ActionKind::SetAccount && signsIn(info.account)) {
+    // A selection asks for no sign-in: the account the person chose counts as signed in until its vendor refuses a
+    // turn on it (Hub::refused_; owner, 2026-11-30: "Stop false signing in please. That's the bug."). Only an account
+    // already refused in this run has its card offered again here (models/SignIn.tla Select, then Need). Asking at the
+    // choice put a sign-in card on stella's codex-main and left her session dead when nothing had refused it
+    // (2026-12-04, server.log "sign-in 118: codex-main: needed").
+    if (action.kind == ActionKind::SetAccount && signsIn(info.account) &&
+            (refused_.contains(info.account) || selectFault_)) {
         needSignIn(info.account);
     }
     if (announce && responder_ != nullptr && action.kind != ActionKind::SetAccount)

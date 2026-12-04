@@ -87,6 +87,7 @@ Step(r) ==
     CASE r.op = "need"       -> S!Need(r.a)
       [] r.op = "lose"       -> S!Lose(r.a)
       [] r.op = "refuse"     -> S!Refuse(r.a)
+      [] r.op = "select"     -> S!Select(r.a)
       [] r.op = "receive"    -> S!Receive(r.m)
       [] r.op = "url"        -> S!Url(r.a)
       [] r.op = "print"      -> S!Print(r.a, r.v)
