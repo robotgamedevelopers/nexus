@@ -8,7 +8,10 @@
 (* Command-N; several run side by side, each with its own transcript.      *)
 (* Command-N is refused while the tab awaits its last new session (a       *)
 (* second press makes no second one) and when the window holds MaxOpen     *)
-(* sessions, the most the server keeps open.                               *)
+(* sessions, the most the server keeps open. The server answers the        *)
+(* create by making the session or refusing it; a state that shows it      *)
+(* answered (Sessions::nextAction past the create) and holds no new        *)
+(* session ends the wait.                                                  *)
 (*                                                                         *)
 (* The server's side is the environment: it makes a session with the AI    *)
 (* (a create, the window's Command-N or anyone's) with the next id, and    *)
@@ -25,13 +28,14 @@
 (*                                                                         *)
 (* Bug, for the reversed witnesses: "none"; "first", a receive shows the   *)
 (* AI's first session whatever was chosen; "lost", a receive forgets the   *)
-(* awaited new session.                                                    *)
+(* awaited new session; "stuck", a receive keeps a wait the server        *)
+(* answered.                                                               *)
 (***************************************************************************)
 EXTENDS Integers, FiniteSets
 
 CONSTANTS MaxId, MaxOpen, Bug
 
-ASSUME MaxId >= 2 /\ MaxOpen >= 1 /\ Bug \in {"none", "first", "lost"}
+ASSUME MaxId >= 2 /\ MaxOpen >= 1 /\ Bug \in {"none", "first", "lost", "stuck"}
 
 VARIABLES
     open,       \* the ids of the sessions the server holds with the AI
@@ -39,9 +43,11 @@ VARIABLES
     held,       \* the ids of the AI's sessions in the state the window holds
     shown,      \* the session the tab shows, 0 before any
     want,       \* Command-N's mark: the tab awaits the AI's first session above it; 0 for none
-    ev          \* the last step's name (a ghost, for ChoiceStays)
+    asked,      \* the window's create is with the server, not answered yet
+    answered,   \* the server answered the window's last create (made the session or refused it)
+    ev          \* the last step's name (a ghost, for the action properties)
 
-vars == <<open, nextId, held, shown, want, ev>>
+vars == <<open, nextId, held, shown, want, asked, answered, ev>>
 
 Ids == 1 .. MaxId
 Min(S) == CHOOSE i \in S : \A k \in S : i <= k
@@ -57,6 +63,8 @@ Init ==
     /\ held = {}
     /\ shown = 0
     /\ want = 0
+    /\ asked = FALSE
+    /\ answered = FALSE
     /\ ev = "init"
 
 \* The server makes a session with the AI.
@@ -65,14 +73,26 @@ Make ==
     /\ open' = open \cup {nextId}
     /\ nextId' = nextId + 1
     /\ ev' = "make"
-    /\ UNCHANGED <<held, shown, want>>
+    /\ UNCHANGED <<held, shown, want, asked, answered>>
 
 \* The server closes one (the person's /close, here or in another window).
 Close(i) ==
     /\ i \in open
     /\ open' = open \ {i}
     /\ ev' = "close"
-    /\ UNCHANGED <<nextId, held, shown, want>>
+    /\ UNCHANGED <<nextId, held, shown, want, asked, answered>>
+
+\* The server answers the window's create: it makes the session with the next id, or refuses (its limit on sessions,
+\* the AI gone).
+Serve(made) ==
+    /\ asked
+    /\ made => nextId <= MaxId
+    /\ open' = IF made THEN open \cup {nextId} ELSE open
+    /\ nextId' = IF made THEN nextId + 1 ELSE nextId
+    /\ asked' = FALSE
+    /\ answered' = TRUE
+    /\ ev' = "serve"
+    /\ UNCHANGED <<held, shown, want>>
 
 \* What the tab shows in a state holding h: the awaited new session once there is one; else the one it shows while
 \* the state holds it; else the AI's first; with none, what it showed.
@@ -88,9 +108,9 @@ Shows(h) ==
 Receive ==
     /\ held' = open
     /\ shown' = Shows(open)
-    /\ want' = IF Fresh(open, want) # {} THEN 0 ELSE want
+    /\ want' = IF Fresh(open, want) # {} \/ (answered /\ Bug # "stuck") THEN 0 ELSE want
     /\ ev' = "receive"
-    /\ UNCHANGED <<open, nextId>>
+    /\ UNCHANGED <<open, nextId, asked, answered>>
 
 \* Command-N: the window sends a create (the server's Make is the environment's) and awaits the session above the
 \* highest id it knows; not while it awaits one, and not when it holds as many as the server keeps open.
@@ -99,6 +119,8 @@ New ==
     /\ want = 0
     /\ Cardinality(held) < MaxOpen
     /\ want' = Max(held \cup {shown})
+    /\ asked' = TRUE
+    /\ answered' = FALSE
     /\ ev' = "new"
     /\ UNCHANGED <<open, nextId, held, shown>>
 
@@ -108,11 +130,12 @@ Pick(i) ==
     /\ shown' = i
     /\ want' = 0
     /\ ev' = "pick"
-    /\ UNCHANGED <<open, nextId, held>>
+    /\ UNCHANGED <<open, nextId, held, asked, answered>>
 
 Next ==
     \/ Make
     \/ \E i \in Ids : Close(i)
+    \/ \E made \in BOOLEAN : Serve(made)
     \/ Receive
     \/ New
     \/ \E i \in Ids : Pick(i)
@@ -126,6 +149,7 @@ TypeOK ==
     /\ open \subseteq Ids /\ held \subseteq Ids
     /\ nextId \in 2 .. (MaxId + 1)
     /\ shown \in 0 .. MaxId /\ want \in 0 .. MaxId
+    /\ asked \in BOOLEAN /\ answered \in BOOLEAN
 
 \* The tab shows one of its AI's sessions in the state it holds, whenever that state holds any.
 ShowsHeld == held # {} => shown \in held
@@ -136,6 +160,10 @@ NoStaleWait == want # 0 => \A i \in held : i <= want
 \* A new session asked for in the tab is the one it shows as soon as the window holds it.
 NewIsShown ==
     [][ev' = "receive" /\ Fresh(held', want) # {} => shown' = Min(Fresh(held', want))]_vars
+
+\* No wait outlives the server's answer: a state that shows the create answered ends it, whether the session came, was
+\* refused, or was closed before the window saw it.
+WaitEnds == [][ev' = "receive" /\ answered => want' = 0]_vars
 
 \* The tab's choice stays: what it shows changes only by the person's pick, or at a state that no longer holds it, or
 \* that holds the new session asked for, or that gives a tab with none its first.

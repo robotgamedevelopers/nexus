@@ -13,7 +13,7 @@
 (***************************************************************************)
 EXTENDS Integers, Sequences, TLC, TabSessionsTraceData
 
-VARIABLES open, nextId, held, shown, want, ev, l
+VARIABLES open, nextId, held, shown, want, asked, answered, ev, l
 
 S == INSTANCE TabSessions WITH MaxId <- TraceMaxId, MaxOpen <- TraceMaxOpen, Bug <- "none"
 
@@ -22,23 +22,26 @@ ASSUME Len(Trace) >= 1
 Step(r) ==
     CASE r.op = "make"     -> S!Make
       [] r.op = "close"    -> S!Close(r.arg)
+      [] r.op = "serve"    -> S!Serve(r.arg = 1)
       [] r.op = "receive"  -> S!Receive
       [] r.op = "new"      -> S!New
       [] r.op = "pick"     -> S!Pick(r.arg)
-      [] r.op = "nopick"   -> ~ENABLED S!Pick(r.arg) /\ UNCHANGED <<open, nextId, held, shown, want, ev>>
-      [] r.op = "nonew"    -> ~ENABLED S!New /\ UNCHANGED <<open, nextId, held, shown, want, ev>>
+      [] r.op = "nopick"   -> ~ENABLED S!Pick(r.arg) /\ UNCHANGED <<open, nextId, held, shown, want, asked, answered, ev>>
+      [] r.op = "nonew"    -> ~ENABLED S!New /\ UNCHANGED <<open, nextId, held, shown, want, asked, answered, ev>>
       [] OTHER             -> FALSE
 
 \* The state is the code's in record r.
 Is(r) ==
     /\ open = r.open /\ nextId = r.nextId /\ held = r.held /\ shown = r.shown /\ want = r.want
+    /\ asked = r.asked /\ answered = r.answered
 
 IsNext(r) ==
     /\ open' = r.open /\ nextId' = r.nextId /\ held' = r.held /\ shown' = r.shown /\ want' = r.want
+    /\ asked' = r.asked /\ answered' = r.answered
 
 TraceMatches == Is(Trace[l])
 
-traceVars == <<open, nextId, held, shown, want, ev, l>>
+traceVars == <<open, nextId, held, shown, want, asked, answered, ev, l>>
 
 TraceInit == S!Init /\ l = 1
 
@@ -54,4 +57,5 @@ ShowsHeld == S!ShowsHeld
 NoStaleWait == S!NoStaleWait
 NewIsShown == S!NewIsShown
 ChoiceStays == S!ChoiceStays
+WaitEnds == S!WaitEnds
 =============================================================================

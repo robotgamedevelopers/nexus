@@ -955,6 +955,7 @@ tlc_test(tlc_watch_trace_faulty_exec_rejected TerminalWatchTrace TerminalWatchTr
 tlc_test(tlc_tab_sessions_spec TabSessions TabSessions.cfg pass)
 tlc_test(tlc_tab_sessions_witness_first TabSessions witnesses/WTabSessionsFirst.cfg action PROPERTY ChoiceStays)
 tlc_test(tlc_tab_sessions_witness_lost TabSessions witnesses/WTabSessionsLost.cfg action PROPERTY NewIsShown)
+tlc_test(tlc_tab_sessions_witness_stuck TabSessions witnesses/WTabSessionsStuck.cfg action PROPERTY WaitEnds)
 foreach(seed 1 2 3)
     tlc_test(tlc_tab_sessions_trace_seed_${seed} TabSessionsTrace TabSessionsTrace.cfg pass
              SIMPLEWALK tab_sessions_walk DATA TabSessionsTraceData SEED ${seed} STEPS 400)

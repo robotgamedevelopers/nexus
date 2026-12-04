@@ -69,10 +69,11 @@ public:
     // unless `id` is a session of the tab's AI in `state` other than the one it shows (one that is not the AI's
     // changes nothing at all).
     bool show(Model& model, std::size_t i, SessionId id, const Sessions& state);
-    // Command-N on the AI tab `tabId`: the window sent a create of a session with its AI. The tab shows the AI's first
-    // session with an id above `above` (the highest id of the AI's the window holds, or the one it shows) once a state
-    // holds it, as show would.
-    void awaitNew(std::size_t tabId, SessionId above);
+    // Command-N on the AI tab `tabId`: the window sent a create of a session with its AI, as action number `action`.
+    // The tab shows the AI's first session with an id above `above` (the highest id of the AI's the window holds, or
+    // the one it shows) once a state holds it, as show would; a state past `action` (Sessions::nextAction) that holds
+    // none ends the wait: the create was refused, or its session closed already.
+    void awaitNew(std::size_t tabId, SessionId above, std::uint64_t action);
     // The id above which the tab (by Tab::id) awaits a new session; 0 when it awaits none.
     SessionId awaiting(std::size_t tabId) const;
 
@@ -108,7 +109,11 @@ private:
     // The tab at index i shows `view` from its start: the transcript only goes, what the person holds to send stays.
     void restart(Model& model, std::size_t i, const SessionView& view);
     std::map<std::size_t, SessionId> session_;   // tab id -> the session it shows: the window's own, never sent
-    std::map<std::size_t, SessionId> awaiting_;  // tab id -> the id above which it awaits a new session (Command-N)
+    struct Awaited {
+        SessionId above = 0;        // the tab awaits the AI's first session above this id (Command-N)
+        std::uint64_t action = 0;   // the create's action number; 0 when not known
+    };
+    std::map<std::size_t, Awaited> awaiting_;  // tab id -> the new session it awaits
     std::map<std::size_t, Shown> seen_;
 };
 

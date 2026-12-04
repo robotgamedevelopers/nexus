@@ -1887,8 +1887,8 @@ void FrameHost::connect(LinkPort* port, const std::string& serverHost) {
             view->problem = why;
             return;
         }
-        mirror.awaitNew(tab.id, mark);
-        link->send(std::move(create));
+        const std::uint64_t number = link->send(std::move(create));
+        mirror.awaitNew(tab.id, mark, number);
     };
     // A confirmed /close: a close of the session the tab shows, and an ensure of its AI, for the server to decide.
     view->closeSession = [this] {

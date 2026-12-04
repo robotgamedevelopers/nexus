@@ -3,7 +3,8 @@
 //
 //   tab_sessions_walk <seed> <steps> <out.tla> [--faulty-new | --faulty-first]
 //
-// The walk plays the server (it makes sessions with the AI, with the next id, and closes them) and the person (a pick
+// The walk plays the server (it makes sessions with the AI, with the next id, closes them, and answers the window's
+// create by making its session or refusing it, moving Sessions::nextAction past it) and the person (a pick
 // of a session by id, Command-N), and drives the real Mirror over a real Model and the real newSession, as the window's
 // frame does (frame_host.cpp). Each record names the step and the code's state after it: the server's sessions, the
 // ids the window holds, the session the tab shows, and the new session it awaits. A choice the code refuses is recorded
@@ -71,11 +72,22 @@ public:
             return;
         }
         case 2:
-            return receive();
+            // The server answers the window's create: makes its session, or refuses it.
+            if (asked_ == 0) return receive();
+            {
+                const bool made = next_ <= kMaxId && below(3) != 0;
+                if (made) open_.insert(next_++);
+                served_ = asked_ + 1;
+                asked_ = 0;
+                answered_ = true;
+                return record("serve", made ? 1 : 0);
+            }
         case 4:
         case 5:
         case 6: {
-            // The person picks a session of the AI by id, one the window holds or not (Mirror::show).
+            // The person picks a session of the AI by id, one the window holds or not (Mirror::show). Not while a create
+            // is with the server: the walk keeps one create outstanding at a time.
+            if (asked_ != 0) return receive();
             const SessionId id = SessionId(1 + below(next_));
             const bool held = state_.find(id) != nullptr;
             const SessionId before = mirror_.session(tab_);
@@ -91,6 +103,7 @@ public:
         case 7:
             return receive();
         default: {
+            if (asked_ != 0) return receive();
             Action create;
             SessionId mark = 0;
             std::string why;
@@ -98,8 +111,10 @@ public:
                 return record("nonew", 0);
             if (create.kind != ActionKind::Create || create.aiName != kAI || create.session != mirror_.session(tab_))
                 fail("Command-N's create does not copy the session the tab shows");
+            asked_ = action_++;
+            answered_ = false;
             if (fault_ == "new") fired_ = true;
-            else mirror_.awaitNew(tab_, mark);
+            else mirror_.awaitNew(tab_, mark, asked_);
             return record("new", 0);
         }
         }
@@ -136,6 +151,7 @@ private:
             sessions.push_back(std::make_shared<const SessionView>(tailOf(id, info, transcript, {}, Tail{})));
         }
         state_ = Sessions(std::move(sessions));
+        state_.setNextAction(served_);
         mirror_.apply(model_, state_);
         if (fault_ == "first" && !open_.empty() && mirror_.session(tab_) != *open_.begin()) {
             fired_ |= mirror_.show(model_, 0, *open_.begin(), state_);
@@ -161,7 +177,9 @@ private:
                 fail("the tab shows " + e.text + " while it shows session " + std::to_string(shown));
         std::ostringstream r;
         r << "[op |-> \"" << op << "\", arg |-> " << arg << ", open |-> " << set(open_) << ", nextId |-> " << next_
-          << ", held |-> " << set(held) << ", shown |-> " << shown << ", want |-> " << mirror_.awaiting(tab_) << "]";
+          << ", held |-> " << set(held) << ", shown |-> " << shown << ", want |-> " << mirror_.awaiting(tab_)
+          << ", asked |-> " << (asked_ != 0 ? "TRUE" : "FALSE") << ", answered |-> " << (answered_ ? "TRUE" : "FALSE")
+          << "]";
         trace_.push_back(r.str());
     }
 
@@ -180,6 +198,13 @@ private:
     Sessions state_;
     std::set<SessionId> open_;
     SessionId next_ = 2;
+    // The server's side of the window's creates: the action number of the one outstanding (0 for none), the next
+    // action number the window sends, the one the server takes next (Sessions::nextAction), and whether it answered the
+    // last.
+    std::uint64_t asked_ = 0;
+    std::uint64_t action_ = 1;
+    std::uint64_t served_ = 1;
+    bool answered_ = false;
     std::vector<std::string> trace_;
 };
 

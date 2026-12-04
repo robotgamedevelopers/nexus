@@ -103,13 +103,13 @@ bool Mirror::show(Model& model, std::size_t i, SessionId id, const Sessions& sta
     return true;
 }
 
-void Mirror::awaitNew(std::size_t tabId, SessionId above) {
-    if (above != 0) awaiting_[tabId] = above;
+void Mirror::awaitNew(std::size_t tabId, SessionId above, std::uint64_t action) {
+    if (above != 0) awaiting_[tabId] = Awaited{above, action};
 }
 
 SessionId Mirror::awaiting(std::size_t tabId) const {
     const auto it = awaiting_.find(tabId);
-    return it == awaiting_.end() ? 0 : it->second;
+    return it == awaiting_.end() ? 0 : it->second.above;
 }
 
 bool Mirror::reconcileBus(Model& model, std::size_t tab, Shown& seen, const SessionView& view) {
@@ -157,10 +157,14 @@ bool Mirror::apply(Model& model, const Sessions& state) {
         const SessionView* view = nullptr;
         // A new session the person made in this tab (Command-N, awaitNew): the AI's first above the mark, once the
         // state holds it, from its start, the draft and held messages kept.
+        // A state that shows the create answered (its action number passed) and holds no such session ends the wait:
+        // the server refused it, or it was closed before this window saw it (models/TabSessions.tla WaitEnds).
         if (const auto wanted = awaiting_.find(tab.id); wanted != awaiting_.end()) {
+            const Awaited awaited = wanted->second;
+            bool came = false;
             for (const auto& s : state.sessions()) {
-                if (s->id > wanted->second && s->info.aiName == tab.name) {
-                    awaiting_.erase(wanted);
+                if (s->id > awaited.above && s->info.aiName == tab.name) {
+                    came = true;
                     if (session(tab.id) != s->id) {
                         restart(model, i, *s);
                         changed = true;
@@ -168,6 +172,7 @@ bool Mirror::apply(Model& model, const Sessions& state) {
                     break;
                 }
             }
+            if (came || (awaited.action != 0 && state.nextAction() > awaited.action)) awaiting_.erase(wanted);
         }
         auto shows = session_.find(tab.id);
         if (shows != session_.end()) {

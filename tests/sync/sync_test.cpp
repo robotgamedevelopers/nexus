@@ -2939,7 +2939,7 @@ void mirror_awaits_a_new_session() {
     mirror.apply(m, one);
     CHECK(newSession(one, "ada", mirror.session(ada), mirror.awaiting(ada), &create, &mark, &why));
     CHECK(create.kind == ActionKind::Create && create.aiName == "ada" && create.session == 1 && mark == 3);
-    mirror.awaitNew(ada, mark);
+    mirror.awaitNew(ada, mark, 7);
     CHECK(mirror.awaiting(ada) == 3);
     // A second press before the new session comes makes no second one.
     CHECK(!newSession(one, "ada", mirror.session(ada), mirror.awaiting(ada), &create, &mark, &why) &&
@@ -2959,10 +2959,23 @@ void mirror_awaits_a_new_session() {
     CHECK(mirror.apply(m, made));
     CHECK(mirror.session(ada) == 5 && mirror.awaiting(ada) == 0);
     // The person's pick before the new one comes ends the wait.
-    mirror.awaitNew(ada, 5);
+    mirror.awaitNew(ada, 5, 8);
     CHECK(mirror.show(m, 0, 3, made) && mirror.awaiting(ada) == 0);
     const Sessions more({view(1, "ada", "one"), view(3, "ada", "three"), view(6, "ada", "six")});
     mirror.apply(m, more);
+    CHECK(mirror.session(ada) == 3);
+    // A create the server answered with no session (refused, or closed before this window saw it) ends the wait: a
+    // session made later elsewhere does not take the tab.
+    mirror.awaitNew(ada, 6, 9);
+    Sessions answered({view(1, "ada", "one"), view(3, "ada", "three"), view(6, "ada", "six")});
+    answered.setNextAction(9);
+    mirror.apply(m, answered);
+    CHECK(mirror.awaiting(ada) == 6);       // not answered yet: action 9 is the next the server takes
+    answered.setNextAction(10);
+    mirror.apply(m, answered);
+    CHECK(mirror.awaiting(ada) == 0 && mirror.session(ada) == 3);
+    const Sessions later({view(1, "ada", "one"), view(3, "ada", "three"), view(6, "ada", "six"), view(7, "ada", "")});
+    mirror.apply(m, later);
     CHECK(mirror.session(ada) == 3);
 }
 
