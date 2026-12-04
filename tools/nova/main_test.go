@@ -506,13 +506,18 @@ func TestTheCommandsPathHasNoStandIns(t *testing.T) {
 }
 
 func TestResolveSkipsTheStandInsAndPrefersThePinnedBuild(t *testing.T) {
-	standIns, real, pinned := bin(t, "nova-fleet"), bin(t, "nova-fleet"), bin(t, "nova-fleet")
+	standIns, real, pinned := bin(t, "nova-fleet"), bin(t, "nova-fleet"), bin(t, "nova-fleet", "nova-go-cache-clean")
 	env := []string{"PATH=" + standIns + ":" + real, "NEXUS_NOVA_STAND_INS=" + standIns, "HOME=/nonexistent"}
 	if p, err := resolve("nova-fleet", "", env); err != nil || p != filepath.Join(real, "nova-fleet") {
 		t.Errorf("resolved %q %v, not the real one past the stand-ins", p, err)
 	}
-	if p, err := resolve("nova-fleet", filepath.Join(pinned, "nexus-nova"), env); err != nil || p != filepath.Join(pinned, "nova-fleet") {
+	if p, err := resolve("nova-go-cache-clean", filepath.Join(pinned, "nexus-nova"), env); err != nil || p != filepath.Join(pinned, "nova-go-cache-clean") {
 		t.Errorf("resolved %q %v, not the pinned build beside nexus-nova", p, err)
+	}
+	// nova-fleet is the fleet's installed one, never a copy beside nexus-nova: a pinned build there lagged main and
+	// would have taken the runner sandbox off every runner (2026-12-04).
+	if p, err := resolve("nova-fleet", filepath.Join(pinned, "nexus-nova"), env); err != nil || p != filepath.Join(real, "nova-fleet") {
+		t.Errorf("resolved %q %v, not the installed nova-fleet past a copy beside nexus-nova", p, err)
 	}
 	home := t.TempDir()
 	os.MkdirAll(filepath.Join(home, ".local/bin"), 0o755)

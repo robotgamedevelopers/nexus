@@ -69,7 +69,10 @@ func sandboxEnv(env []string) []string {
 
 // Where a nova-* command is found: a pinned build staged beside this helper (docs/builds.md), else the login's
 // installed nova-tools (~/.local/bin, where nova-fleet install puts them), else the PATH, never the Nexus stand-ins
-// (policy/nova_steer.py), which only name the tool that called here.
+// (policy/nova_steer.py), which only name the tool that called here. nova-fleet is never a copy beside this helper:
+// its plays change the fleet, so it is the one the fleet installed (~/.local/bin, else the PATH), the same plays every
+// other caller of nova-fleet runs. A pinned build there lagged nova-tools main and a run would have taken the runner
+// sandbox off every runner unit (2026-12-04, hetzner1 and intel).
 func resolve(program string, self string, env []string) (string, error) {
 	get := func(name string) string {
 		for _, kv := range env {
@@ -84,7 +87,7 @@ func resolve(program string, self string, env []string) (string, error) {
 		return err == nil && info.Mode().IsRegular() && info.Mode()&0o111 != 0
 	}
 	var dirs []string
-	if self != "" {
+	if self != "" && program != "nova-fleet" {
 		dirs = append(dirs, filepath.Dir(self))
 	}
 	if home := get("HOME"); filepath.IsAbs(home) {
