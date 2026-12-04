@@ -36,6 +36,7 @@ from .account_runtime import (
     process_env,
     read_pending,
     store_receipt,
+    walled,
     without_browser,
 )
 
@@ -934,6 +935,8 @@ def main():
             for binary in ("open", "xdg-open", "sensible-browser", "wslview"):
                 (Path(directory) / binary).symlink_to("/usr/bin/false")
             env.update(PATH=directory + ":" + os.defpath, BROWSER="/usr/bin/false")
+            # A login walled by nexus-sandbox on Linux (Grok, Antigravity) gets this env by name (--env).
+            command = walled(command, env)
             login = Login(
                 args.provider,
                 args.account,

@@ -25,8 +25,10 @@ should not lock down so that every AI added by default is completely broken").
   Settings path (Privacy & Security > Full Disk Access, or Files & Folders > Removable Volumes or Network Volumes) and
   the alternative of a home in `~/NexusWorkspaces`. A limited AI never works in the home directory itself.
 - **It is limited, and the limit is one nexus can keep there.** `"limit": true` is the default. Every driver keeps it
-  on macOS; on Linux the Claude and Muse drivers keep it, and Codex, Antigravity and Grok, which run only inside
-  macOS's sandbox, cannot run there at all, which the check says. nexus never turns a limit off for you. Only when the
+  on macOS; on Linux the Claude, Muse, Antigravity and Grok drivers keep it (Antigravity and Grok inside
+  nexus-sandbox, which needs Landlock ABI 6, Linux 6.12; on WSL2 `wsl --update` brings it), and Codex, which runs only
+  inside macOS's sandbox, cannot run there at all. The check says which, and on Linux nexus-sandbox's own reason when
+  the kernel cannot hold the wall. nexus never turns a limit off for you. Only when the
   limit itself is what stops an AI does the check offer `"limit": false`, and it says the cost: unlimited, the AI reads
   and writes everywhere your user can.
 - **It can commit in its own home.** An AI's checkout's `.git` is writable to it (Codex keeps it read-only unless

@@ -434,8 +434,16 @@ slot in the host's one ledger, counted with every other build on the machine, an
   `PYTHONPYCACHEPREFIX`, `XDG_CACHE_HOME`, and `GOCACHE` and `npm_config_cache` where none is set (`env.ts`
   `cacheEnv`, `account_runtime.cache_env`), so no tool reaches for a cache outside the list (Apple's `python3` writes
   its bytecode under HOME's `Library/Caches` otherwise).
-- Grok and Antigravity run whole inside their own sandbox-exec profiles (their account and room only); Muse has its
-  shell, writes and file reads off. Each RPC driver's login-shell probe for PATH (`project_tools.login_path`) starts
+- Grok and Antigravity run whole inside their own walls (their account and room only): sandbox-exec profiles on
+  macOS, and on Linux nexus-sandbox with the same grants as Linux can say them (`grok_account._command`,
+  `antigravity_account._command`): only the harness runs (`--exec`), it reads its account and writes its own data and
+  temporary directory, and it connects by TCP to port 443 only (`--net-tcp`); Antigravity's language server also
+  listens on an ephemeral port of its own, which it connects to. Its project tools are reached through
+  `nexus-sandbox dial` over a descriptor the driver passes in (`--dial-fd`, `dial.py`), since no unix socket is
+  reachable in the wall. Where Linux says less than macOS: Landlock filters TCP by port, not host, so port 443 (and
+  for Antigravity the ephemeral range) is reachable on any host, where macOS allows the ephemeral ports on localhost
+  only; DNS goes over UDP, which stays open, where macOS allows the system resolver only; and a fork is not refused
+  (macOS refuses Grok's fork without project tools). Muse has its shell, writes and file reads off. Each RPC driver's login-shell probe for PATH (`project_tools.login_path`) starts
   in `/`, not the home directory.
 - `ais.json` `admin` (`--no-sandbox`) is the one exception: that AI runs with no sandbox, as the person. So no other
   AI's wall writes the admin's directories on this machine (`policy::adminKeptOut`): what another AI left there would
