@@ -331,6 +331,40 @@ are C++ in the application build. This replaces the per-tab plugin DLL row (#920
 The window stays up because it is core's: core presents the old pair's surface until the switch, then the new one's
 from the next frame.
 
+## Application dependencies
+
+Glenn: "yes, i think C++, prax, and it can depend on schema too if we need." / "OK in the transition to the
+core/application layers, I want application layer also to have minimal dependencies."
+
+| allowed | why |
+|---|---|
+| C++ and its standard library | the language |
+| Prax, and what Prax itself carries (QuickJS, TLS, audio and the rest) | the UI and the application's platform; what Prax depends on is Prax's own business |
+| schema | the application's wire formats and records (`schema/Nexus.schema` today) |
+| starlark-rust | the scripting engine |
+| the vendor CLIs (`claude`, `codex`, `agy`, `grok`, `muse`) | only as external programs the drivers run, never linked |
+| embedded Tailscale (Go, tsnet) | an optional application module only; the route home is the OS's Tailscale |
+
+Everything else goes during the transition, folded into C++ as verbs of the one program (continuing `t-one-app`,
+`t-mh-tools-verbs` and `t-mh-claude-no-node`):
+
+| today | becomes |
+|---|---|
+| the Claude driver, Node and TypeScript (`drivers/claude`) | a C++ driver in the application server, running `claude` |
+| the rpc driver, Python (`drivers/rpc`, `nexus_rpc`): Codex, Antigravity, Grok, Muse | C++ drivers, each running its vendor CLI |
+| the old Python policy (`policy/nexus_policy.py`, `nova_steer.py`, `ai_identity.py`) | C++ and Starlark |
+| `nexus-claude-auth` (Python) | a verb |
+| `nexus-policy` (the Rust CLI over the Starlark engine) | a verb; the engine stays |
+| the Go helpers: `nexus-sprint`, `nexus-secrets`, `nexus-nova`, `nexus-tools`, `nexus-sandbox`, `nexus-config`, `nexus-roadmap`, `nexus-cairn`, `nexus-reserve` | verbs, one fold each |
+| `nexus-sops` and `nexus-age-keygen` (Go, third-party) | **proposed**: the vault in C++, reading today's vaults, its crypto vendored as core's is |
+
+Build and check time only, never shipped: test frameworks, TLC, the schema compiler, Cargo, and the Python and Go
+scripts under `tools/` and `.github/` that build, stage and check.
+
+**The build check (`build_unit_app_inputs`)**, like core's, lists the application library's allowed link inputs and
+the programs it may run (the vendor CLIs; **proposed**: the OS's `ssh` and `git`, which it runs today), and fails the build on anything else. A fold not
+yet done is on the list by name with its roadmap row, and the list only shrinks.
+
 ## The scripting layer
 
 Starlark carries customization and config, in both application hosts, from the `nexus-config` repository.

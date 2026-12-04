@@ -27,6 +27,22 @@ scripting layer (Starlark, live). The core's internal layers were settled with G
 | Core layer 8: window core: OS window, input, surface presenter (the application renders into a shared GPU surface it owns), frame-boundary switch, rescue chord | ❌ |
 | Core layer 9: rescue view with its own renderer (built-in bitmap font, plain VT parser, a pixel buffer layer 8 presents): a bare terminal and the vendor's AI CLI in a terminal | ❌ |
 | Application layer: C++ on Prax (AI tabs, dashboard, terminal, sprint, new apps and tab types, Glenn's and Patrick's customizations, and the store, secrets, sync and services), in its own processes, swapped from inside nexus without dropping the connection or reloading the window; worst case is a roll back | ❌ |
+| Application dependencies (Glenn): C++, Prax and what Prax carries, schema, starlark-rust; the vendor CLIs only as external programs; embedded Tailscale an optional module; build_unit_app_inputs lists the allowed link inputs and programs and fails on anything else; the list only shrinks | ❌ |
+| Fold: the Node and TypeScript Claude driver (drivers/claude) into a C++ driver in the application server (continues t-mh-claude-no-node) | ❌ |
+| Fold: the Python rpc driver (drivers/rpc: Codex, Antigravity, Grok, Muse) into C++ drivers | ❌ |
+| Fold: the old Python policy (policy/nexus_policy.py, nova_steer.py, ai_identity.py) into C++ and Starlark | ❌ |
+| Fold: nexus-claude-auth (Python) into a verb of the one program | ❌ |
+| Fold: nexus-policy (the Rust CLI over the Starlark engine) into a verb; the engine stays | ❌ |
+| Fold: nexus-sprint (Go, tools/sprint) into a verb | ❌ |
+| Fold: nexus-secrets (Go, tools/secrets) into a verb | ❌ |
+| Fold (proposed): nexus-sops and nexus-age-keygen (Go, third-party) replaced by the vault in C++, reading today's vaults, its crypto vendored | ❌ |
+| Fold: nexus-nova (Go, tools/nova) into a verb | ❌ |
+| Fold: nexus-tools (Go, tools/toolkit) into a verb | ❌ |
+| Fold: nexus-sandbox (Go, tools/sandbox) into a verb | ❌ |
+| Fold: nexus-config (Go, tools/config) into a verb | ❌ |
+| Fold: nexus-roadmap (Go, tools/roadmap) into a verb | ❌ |
+| Fold: nexus-cairn (Go, tools/cairn) into a verb | ❌ |
+| Fold: nexus-reserve (Go, tools/reserve) into a verb | ❌ |
 | Scripting layer: Starlark customization and config inside the application hosts, edited live without reloading client or server, under 100 ms from save to screen with a test that fails if slower; a failing edit keeps the last good version and says what is wrong | ❌ |
 | complete | 0% |
 
