@@ -106,6 +106,12 @@ private:
 // refusal (no program for the link) or a URL it was never given.
 UrlOpener::Browser systemBrowser(PrApp* app, std::function<void()> unopened = {});
 
+// A browser that hands each link to `open`, which says whether the system took it: Android's, where only Java can
+// start the device's browser (main_android.cpp hands NexusActivity.openUrl, an ACTION_VIEW intent). `open` is called
+// on the opener's thread, outside any borrow; a link it refuses (false, or `open` empty) is said on stderr by its
+// length alone, and `unopened` (when given) is called inside a borrow. Portable, so that it is tested anywhere.
+UrlOpener::Browser handedBrowser(std::function<bool(const std::string& url)> open, std::function<void()> unopened = {});
+
 #if defined(_WIN32)
 // systemBrowser's Windows browser over `shellOpen` (ShellExecuteW there; a test gives a stub): the URL converted to
 // UTF-16, handed over, and wiped. A URL it does not hand over (too long, not UTF-8) or that `shellOpen` says it did not

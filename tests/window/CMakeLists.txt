@@ -750,7 +750,7 @@ if(NEXUS_WINDOW)
     target_link_libraries(nexus_url_opener_tests PRIVATE nexus_frame)
     # Its end over a test clock and stub handlers (no real time, no process): joined when done, a stuck call left after
     # the bound with nothing of the window's to borrow, a stuck handler left, and closing during a handler's wait.
-    set(url_opener_unit_cases done running borrow)
+    set(url_opener_unit_cases done running borrow handed)
     if(UNIX AND NOT APPLE)
         list(APPEND url_opener_unit_cases handler stuckchild closing)
     endif()
