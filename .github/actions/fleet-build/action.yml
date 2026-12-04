@@ -125,4 +125,6 @@ runs:
           echo "CARGO_BUILD_JOBS=$cores"
           echo "TEST_JOBS=$tests"
         } >> "$GITHUB_ENV"
-        echo "$(hostname -s) ($RUNNER_NAME): $cores cores; build directory $build ($(du -sh "$build" | cut -f1))"
+        # No du of the build directory here: on a runner's 7.5 GB directory it took 3.6 to 5 s of every job
+        # (2026-12-04).
+        echo "$(hostname -s) ($RUNNER_NAME): $cores cores; build directory $build"

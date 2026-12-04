@@ -848,7 +848,7 @@ jobs:
         bin: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
               21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40,
               41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60,
-              61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80]
+              61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73]
     env:
       CC: clang
       CXX: clang++
@@ -939,6 +939,28 @@ jobs:
           start=$(date +%s)
           bash .github/build-tests.sh "$NEXUS_BUILD" -R "$MODEL_TESTS"
           echo "built in $(( $(date +%s) - start )) s"
+      # A class-data archive of TLC's classes (tests/model/tlc-workers.cmake, NEXUS_TLC_CDS), made by one small witness
+      # run on this job's java and jar, so each of this bin's JVMs maps TLC's classes instead of loading them from the
+      # jar. A JVM told -Xshare:on fails when it cannot map the archive, so one that does not work fails here.
+      - name: TLC's class archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          cds="$RUNNER_TEMP/tlc.jsa"
+          rm -f "$cds"
+          if ! NEXUS_TLC_CDS_DUMP="$cds" bash .github/ctest.sh --test-dir "$NEXUS_BUILD" \
+              -R '^tlc_hello_witness_no_floor$' --output-on-failure > "$RUNNER_TEMP/tlc-cds.log" 2>&1; then
+            cat "$RUNNER_TEMP/tlc-cds.log"
+            echo "::error::the witness run that makes TLC's class archive failed"
+            exit 1
+          fi
+          if [ ! -s "$cds" ]; then
+            cat "$RUNNER_TEMP/tlc-cds.log"
+            echo "::error::the witness run with NEXUS_TLC_CDS_DUMP wrote no archive at $cds"
+            exit 1
+          fi
+          java -XX:SharedArchiveFile="$cds" -Xshare:on -cp "$TLA2TOOLS_JAR" -version
+          echo "NEXUS_TLC_CDS=$cds" >> "$GITHUB_ENV"
       - name: Models, reversed witnesses and trace checks
         shell: bash
         run: bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -R "$MODEL_TESTS" -j "$TEST_JOBS" --output-on-failure

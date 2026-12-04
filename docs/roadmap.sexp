@@ -243,7 +243,9 @@
      ("fn-schema-re2" "A tool-schema check against Go's RE2, so a pattern a harness refuses is caught before it ships")
      ("fn-toolbox-loud" "A harness toolbox failure is shown loudly, never a hang")
      ("fn-no-privacy-prompt" "Never a macOS privacy prompt, Local Network included: the local server is reached over loopback only and the embedded Tailscale never touches the LAN")
-     ("fn-supervisor-reexec" "A supervisor that re-execs itself in place"))
+     ("fn-supervisor-reexec" "A supervisor that re-execs itself in place")
+     ("fn-ci-install-traces" "Per-PR models: the 182 install_walk traces checked in four TLC runs, not 182 (PR 956)")
+     ("fn-ci-supervisor-rest" "Per-PR models: tlc_supervisor_rest killed at 31 s on a models job; find why"))
    :columns (("done" "done"))
    :cells (
      ("fn-l0" "done" "t-fn-l0") ("fn-l1" "done" "t-fn-l1") ("fn-l2" "done" "t-fn-l2") ("fn-l3" "done" "t-fn-l3")
@@ -258,7 +260,8 @@
      ("fn-parity-layout" "done" "t-fn-parity-layout") ("fn-parity-catalog" "done" "t-fn-parity-catalog")
      ("fn-no-interrupt" "done" "t-fn-no-interrupt") ("fn-cmd-never-eaten" "done" "t-fn-cmd-never-eaten")
      ("fn-schema-re2" "done" "t-fn-schema-re2") ("fn-toolbox-loud" "done" "t-fn-toolbox-loud")
-     ("fn-no-privacy-prompt" "done" "t-fn-no-privacy-prompt") ("fn-supervisor-reexec" "done" "t-fn-supervisor-reexec")))
+     ("fn-no-privacy-prompt" "done" "t-fn-no-privacy-prompt") ("fn-supervisor-reexec" "done" "t-fn-supervisor-reexec")
+     ("fn-ci-install-traces" "done" "t-fn-ci-install-traces") ("fn-ci-supervisor-rest" "done" "t-fn-ci-supervisor-rest")))
   (:id "minimal-nexus" :type :roadmap :title "Nexus.app as small as possible: one binary, everything in Starlark and data"
    :note "Glenn, live 2026-11-30: \"Ideally we make Nexus.app as small as possible, with everything in starlark and data\", \"Nexus.app by default runs a client\", \"And with args, runs the server\", \"ONE BINARY\", \"(MacOS you get it... but same idea everywhere)\", \"The data driven win.\" Earlier: \"if we can do work in starlark vs. C++, it's better, faster, easier to change.\" The rule: one executable per platform (Nexus.app on macOS, nexus on Linux, nexus.exe on Windows) runs the client by default and the server or a tool when given arguments. The binary holds only primitives: window, render and input; processes and sandbox enforcement; files, sockets, TLS and the ssh/mosh link; store and journal; secrets and crypto; timers and logging; wire validation; and the Starlark engine with hot reload. Every behaviour, table, text, threshold and per-AI choice lives in Starlark or data. Vendor harnesses (claude, codex, agy, grok, muse) stay outside and are driven over their protocols. File:line references are on origin/main fd007082, 2026-11-30. Items 14 to 17 refine and do not replace t-fn-one-exe and t-mh-tools-verbs; item 18 is the same goal as t-mh-claude-no-node; item 20 continues t-look-settings-sweep; item 6 coordinates with t-fn-ssh-gh-mcp and t-fn-l2."
    :rows (
@@ -346,6 +349,10 @@
    :note "Glenn, 2026-11-30: \"Please add all these to roadmap\" (a standing rule: never a macOS privacy prompt). The local server is reached over loopback only, and the embedded Tailscale never touches the LAN, so macOS never asks for Local Network. Safe by construction, with a test that no code path opens a LAN socket.")
   (:id "t-fn-supervisor-reexec" :type :task :title "A supervisor that re-execs itself in place" :state :todo
    :note "Glenn, 2026-11-30: \"Please add all these to roadmap\". Checked 2026-11-30: #468 (install: a swap never ends in a cold start) fixes the handover and install around the server's exec and does not make the supervisor re-exec itself, so this stays open. The supervisor swaps to a new build by exec in the same process, keeping its children, with its TLA+ model.")
+  (:id "t-fn-ci-install-traces" :type :task :title "The 182 install_walk traces checked in four TLC runs, not 182 (PR 956)" :state :doing
+   :note "PR 956 (stacked on PR 953): models/InstallTraceSet.tla and tlc.cmake SEEDS; tlc_install_traces_planted must name its planted faulty trace; a passing check with no initial state is refused. hetzner2: 112 to 131 s for the 182 seed tests, 4.7 to 4.9 s for the five that replace them. Not landed 2026-12-04: it waits for PR 953 and a green run of its own.")
+  (:id "t-fn-ci-supervisor-rest" :type :task :title "tlc_supervisor_rest killed at 31 s on a per-PR models job" :state :todo
+   :note "PR 605's run 47384426606, models (5/80) on amd-1-2: tlc_supervisor_rest (labelled nightly, MCSupervisor.cfg SPLIT rest:Settles, 8 workers cut to 2, CAP 300) ended 'Subprocess killed' at 31.6 s, far below its cap, so not a time limit: a signal from outside TLC (the OOM killer is the first suspect: its JVM had a 6.9 GB default heap beside the job's other JVMs). .github/model-bins.py picks it per PR because model-times.txt measures it at 28.9 s, under SPEC_LIMIT 30. Find the cause on the runner (dmesg on amd-1 at 18:38 UTC), then fix it or move it to the nightly with its measured time.")
   ; What the 2026-11-30 audit left of the swap's low findings once SWAP-13, -16, -20, -22 and -23 were fixed: each
   ; checked on main, each real or not yet settled, none small.
   (:id "swap-lows" :type :roadmap :title "Swap, handover and supervision: low findings the audit left"

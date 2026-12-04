@@ -1,8 +1,8 @@
 # Runs one TLC check and judges its outcome. Invoked by ctest as `cmake -D... -P tlc.cmake`.
 #
-#   WORK        a directory of its own for this run (emptied first); TLC runs on a copy of the models there,
-#               so the checkout never gains the files TLC writes beside a spec
-#   MODELS      the models/ directory of the checkout (its *.tla and witnesses/*.tla are copied)
+#   WORK        a directory of its own for this run (emptied first); TLC runs there on a copy of the module it
+#               checks, so the checkout never gains the files TLC writes beside a spec
+#   MODELS      the models/ directory of the checkout (MODULE and CFG are copied; TLC reads the rest in place)
 #   MODULE      the module TLC checks (e.g. MCWindow)
 #   CFG         the configuration file, relative to MODELS (e.g. MCWindow.cfg or witnesses/WSendToActive.cfg)
 #   EXPECT      pass | invariant | action | liveness | deadlock
@@ -142,8 +142,25 @@ endif()
 
 file(REMOVE_RECURSE "${WORK}")
 file(MAKE_DIRECTORY "${WORK}/tmp")
-file(GLOB specs "${MODELS}/*.tla" "${MODELS}/*.cfg" "${MODELS}/witnesses/*.tla" "${MODELS}/witnesses/*.cfg")
-file(COPY ${specs} DESTINATION "${WORK}")
+# WORK holds the module TLC checks and its cfg, copied there, and what a walk writes; every other module the check
+# EXTENDS or INSTANCEs TLC reads in place from MODELS/witnesses, then MODELS (its TLA-Library path, below), as it found
+# them in the copy of all of them this made before: a witness's module first, where both had one name. TLC writes only
+# beside the module it checks and under -metadir, both in WORK, so the checkout still gains nothing. Copying all of
+# models/ (1,500 files, 8 MB) cost every check about 0.11 s of its 0.9 (hetzner2, 2026-12-04).
+foreach(dir "${MODELS}/witnesses" "${MODELS}")
+    if(EXISTS "${dir}/${MODULE}.tla")
+        file(COPY "${dir}/${MODULE}.tla" DESTINATION "${WORK}")
+        break()
+    endif()
+endforeach()
+if(EXISTS "${MODELS}/${CFG}")
+    file(COPY "${MODELS}/${CFG}" DESTINATION "${WORK}")
+endif()
+if(CMAKE_HOST_WIN32)
+    set(tla_library "${MODELS}/witnesses;${MODELS}")
+else()
+    set(tla_library "${MODELS}/witnesses:${MODELS}")
+endif()
 get_filename_component(cfg_name "${CFG}" NAME)
 
 # SPLIT rest:<name>: check the instance with every property of its cfg but <name>. SPLIT as:<name>=<part>: check it with
@@ -803,7 +820,7 @@ if(CAP GREATER 0)
     set(cap_arg TIMEOUT ${CAP})
 endif()
 include("${CMAKE_CURRENT_LIST_DIR}/tlc-workers.cmake")
-set(jvm ${tlc_jvm})
+set(jvm ${tlc_jvm} "-DTLA-Library=${tla_library}")
 set(flags -workers ${tlc_workers} -metadir "${WORK}/meta" -config "${cfg_name}")
 if(NOCHECK_DEADLOCK)
     list(APPEND flags -deadlock)
