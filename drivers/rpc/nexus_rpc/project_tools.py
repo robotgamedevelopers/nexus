@@ -581,6 +581,50 @@ def progress_to(send, params):
     return progress
 
 
+# How much of a line too long to read is kept, to find its request's id.
+HEAD = 256
+
+
+def reader_limit(reader):
+    return getattr(reader, "_limit", 2**16)
+
+
+def request_id(head):
+    """The JSON-RPC id at the head of a request nexus could not read whole, when it is there (harnesses write "id"
+    near the start); else None, which JSON-RPC allows for a request whose id could not be read."""
+    found = re.search(rb'"id"\s*:\s*(-?\d{1,18}|"(?:[^"\\]|\\.){0,128}")', head)
+    if not found:
+        return None
+    try:
+        return json.loads(found.group(1))
+    except ValueError:
+        return None
+
+
+async def next_line(reader):
+    """The next line of the connection: (line, None); (None, head) for a line longer than the reader's limit, which
+    is read to its end and passed over, head being its first HEAD bytes; (None, None) at the end of the stream."""
+    head = None
+    while True:
+        try:
+            chunk = await reader.readuntil(b"\n")
+        except asyncio.IncompleteReadError as end:
+            if head is not None:
+                return None, head
+            return (end.partial or None), None
+        except asyncio.LimitOverrunError as over:
+            try:
+                chunk = await reader.readexactly(over.consumed)
+            except asyncio.IncompleteReadError as end:
+                chunk = end.partial
+            if head is None:
+                head = chunk[:HEAD]
+            continue
+        if head is not None:
+            return None, head
+        return chunk, None
+
+
 async def answer_each(reader, writer, respond):
     """Serve one harness connection: read its JSON-RPC lines and answer each request (respond(msg, send) -> the
     reply) on `writer`, one line each, whole. `send` writes one message; a notification (no id) is not answered.
@@ -612,9 +656,34 @@ async def answer_each(reader, writer, respond):
         except ConnectionError:
             pass
 
+    async def refuse(ident, code, why):
+        # A line nexus cannot take is answered and passed over: the connection stays up (tool_link). Before
+        # 2026-12-03 one such line (a request past the reader's limit, or one that is not JSON) ended the connection,
+        # and with it every tool of the AI and its sub-agents.
+        print(f"nexus_project: a request was refused and the connection kept: {why}", file=sys.stderr, flush=True)
+        try:
+            await send({"jsonrpc": "2.0", "id": ident, "error": {"code": code, "message": why}})
+        except ConnectionError:
+            pass
+
     try:
-        while line := await reader.readline():
-            msg = json.loads(line)
+        while True:
+            line, head = await next_line(reader)
+            if line is None and head is None:
+                break
+            if head is not None:
+                await refuse(request_id(head), -32600, f"The request is longer than the {reader_limit(reader)} bytes "
+                             "nexus reads in one line, so it was not run; send a smaller one (write a large file in "
+                             "parts, or from a file in your work directory).")
+                continue
+            try:
+                msg = json.loads(line)
+            except ValueError as error:
+                await refuse(request_id(line[:HEAD]), -32700, f"The request is not JSON ({error}), so it was not run.")
+                continue
+            if not isinstance(msg, dict):
+                await refuse(None, -32600, "The request is not one JSON-RPC object, so it was not run.")
+                continue
             if "id" not in msg:
                 continue
             task = asyncio.create_task(answer(msg))
@@ -625,6 +694,31 @@ async def answer_each(reader, writer, respond):
         for task in list(running):
             task.cancel()
         await asyncio.gather(*running, return_exceptions=True)
+
+
+async def serve_connection(reader, writer, respond, link):
+    """One harness connection to the tools, answered to its end (answer_each), and its end said to the link
+    (tool_link.ToolLink): the harness's end going away is `closed`, which on a host that runs on, with no other
+    connection open, brings the tools back; a failure on the Nexus side is `dropped`. Never silent."""
+    if link is not None:
+        link.opened()
+    lost = None
+    try:
+        await answer_each(reader, writer, respond)
+        lost = "the harness closed its end of it"
+    except ConnectionError as error:
+        lost = f"the harness's end of it failed: {type(error).__name__}"
+    except Exception as error:  # the Nexus side ends the connection: never silently (tool_link)
+        if link is not None:
+            link.left()
+            await link.dropped(f"{type(error).__name__}: {str(error)[:200]}")
+        else:
+            print(f"nexus_project: the tool connection ended: {type(error).__name__}: {str(error)[:200]}",
+                  file=sys.stderr, flush=True)
+    finally:
+        writer.close()
+    if lost is not None and link is not None:
+        await link.closed(lost)
 
 
 def _room_link(base, sid):
@@ -789,18 +883,9 @@ async def project_tools(home, cwd, keep_out, sender=None, *, health=None, native
             task = asyncio.current_task()
             clients.add(task)
             try:
-                await answer_each(reader, writer, respond)
-            except ConnectionError:
-                pass    # the harness's end went away; a forfeit says so itself (tool_link)
-            except Exception as error:  # the Nexus side ends the connection: never silently (tool_link)
-                if link is not None:
-                    await link.dropped(f"{type(error).__name__}: {str(error)[:200]}")
-                else:
-                    print(f"nexus_project: the tool connection ended: {type(error).__name__}: {str(error)[:200]}",
-                          file=sys.stderr, flush=True)
+                await serve_connection(reader, writer, respond, link)
             finally:
                 clients.discard(task)
-                writer.close()
 
         server = await asyncio.start_unix_server(serve, str(socket), limit=2**20)
         async with server:

@@ -34,7 +34,8 @@ export function busLine(bus: HealthBus): string {
 }
 
 /** The whole answer: drops are the [cause, outcome] of each time the tools dropped and came back on this host, oldest
- * first (none for Claude, whose nexus tools run in the driver's own process); capacity is the slots' readout. */
+ * first (for Claude, each time Claude Code marked its in-process nexus server failed and a reconnect brought it back:
+ * tool-link.ts); capacity is the slots' readout. */
 export function healthText(drops: readonly (readonly [string, string])[], bus: HealthBus, capacity: string): string {
     let tools = 'Tools: up (this call came over them).';
     const last = drops.at(-1);

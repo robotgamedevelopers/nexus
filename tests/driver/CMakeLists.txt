@@ -322,24 +322,32 @@ foreach(fault flight stale native fallback)
              SEED 1 STEPS 120 FAULTY ${fault})
 endforeach()
 
-# The AI's connection to its Nexus tools across a harness's forfeit (models/ToolLink.tla; drivers/rpc/nexus_rpc/
-# tool_link.py, driver.Rpc.read, driver.Turn.run, project_tools.serve): Muse forfeits the tools when a call passes its
-# deadline and reconnects only when told; the driver tells it, asks again after a refusal, and replaces a host whose
-# tools stay down at the next turn. The spec per commit; a reversed witness for the driver before it, which read past
-# every forfeit (Known: a Muse AI's tools were closed for hours on 2026-12-01), and for one that takes any answer as the
-# latest's; and the binding, the driver's own walk (drivers/rpc/tool_link_walk.py), each fault shown rejected.
+# The AI's connection to its Nexus tools across a harness's forfeit or a connection ended with no notice
+# (models/ToolLink.tla; drivers/rpc/nexus_rpc/tool_link.py, driver.Rpc.read, driver.Turn.run,
+# project_tools.serve_connection): Muse forfeits the tools when a call passes its deadline and reconnects only when
+# told; the driver tells it, asks again after a refusal, and replaces a host whose tools stay down at the next turn. Any
+# harness may end its connection and say nothing: with none left open the driver tells Muse to reconnect, and replaces
+# any other harness's host at the next turn. The spec per commit, for Muse (Tell) and for a harness it cannot tell; a
+# reversed witness for the driver before it, which read past every forfeit (Known: a Muse AI's tools were closed for
+# hours on 2026-12-01), for one that takes any answer as the latest's, and for the driver before 2026-12-03, which
+# passed over a connection ended with no notice; and the binding, the driver's own walk (drivers/rpc/tool_link_walk.py:
+# odd seeds Muse, even seeds Grok), each fault shown rejected.
 tlc_test(tlc_rpc_tool_link ToolLink ToolLink.cfg pass)
+tlc_test(tlc_rpc_tool_link_no_tell ToolLink ToolLinkNoTell.cfg pass)
 tlc_test(tlc_rpc_tool_link_witness_deaf WToolLinkDeaf WToolLinkDeaf.cfg invariant PROPERTY Known)
 tlc_test(tlc_rpc_tool_link_witness_stale WToolLinkStale WToolLinkStale.cfg invariant PROPERTY Known)
+tlc_test(tlc_rpc_tool_link_witness_silent WToolLinkSilent WToolLinkSilent.cfg invariant PROPERTY Known)
 foreach(seed 1 2 3 4)
     tlc_test(tlc_rpc_tool_link_trace_seed_${seed} ToolLinkTrace ToolLinkTrace.cfg pass PYWALK
              PYSCRIPT tool_link_walk.py DATA ToolLinkTraceData SEED ${seed} STEPS 150)
 endforeach()
-foreach(fault deaf stale)
+foreach(fault deaf stale silent)
     tlc_test(tlc_rpc_tool_link_trace_faulty_${fault}_rejected ToolLinkTrace ToolLinkTrace.cfg invariant
              PROPERTY TraceMatches PYWALK PYSCRIPT tool_link_walk.py DATA ToolLinkTraceData SEED 1 STEPS 150
              FAULTY ${fault})
 endforeach()
+tlc_test(tlc_rpc_tool_link_trace_faulty_silent_no_tell_rejected ToolLinkTrace ToolLinkTrace.cfg invariant
+         PROPERTY TraceMatches PYWALK PYSCRIPT tool_link_walk.py DATA ToolLinkTraceData SEED 2 STEPS 150 FAULTY silent)
 # The enrollment helper's journal (models/EnrollJournal.tla; drivers/rpc/nexus_rpc/enroll.py prepare, recover,
 # sweep_stages, Login.commit): a sign-in the person never finishes, cancels, or that a kill cuts anywhere leaves the
 # account's login as it was, no stage behind, and a later sign-in that works. The spec per commit; a reversed witness
