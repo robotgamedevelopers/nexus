@@ -37,7 +37,7 @@ const metalGrants = `
 // parameters it names. Caller paths enter as parameters, except the ancestor and
 // link literals, written as is, which is why badPath refuses profile metacharacters.
 func darwinProfile(w *wall) (text string, params []string, err error) {
-	var sysRoots, optRoots, anc, reads, writes, netLines, denies []string
+	var sysRoots, optRoots, anc, reads, writes, netLines, denies, noSSH []string
 	for _, r := range darwinRoots {
 		sysRoots = append(sysRoots, fmt.Sprintf("(allow file-read* (subpath \"%s\"))", r))
 	}
@@ -85,10 +85,22 @@ func darwinProfile(w *wall) (text string, params []string, err error) {
 		denies = append(denies, fmt.Sprintf(`(deny network-outbound (subpath (param "NOSOCK%d")))`, i))
 		params = append(params, fmt.Sprintf("NOSOCK%d=%s", i, p))
 	}
+	// After everything, so no grant above reopens it (an AI's grants: n2-ai-no-ssh). "*:22" is every host's port 22:
+	// measured on mini-m5 (2026-12-04), it refuses 127.0.0.1, ::1 and the machine's own LAN address with EPERM. The
+	// regex matches without regard to case (so id_ed25519 too) and stops at a dot: id_map.go and id_rsa.pub are no keys.
+	if w.noSSH {
+		noSSH = append(noSSH, `(deny network-outbound (remote ip "*:22"))`)
+		var clients []string
+		for _, c := range sshClients {
+			clients = append(clients, fmt.Sprintf("(literal \"%s\")", c))
+		}
+		noSSH = append(noSSH, "(deny file-read-data process-exec* "+strings.Join(clients, " ")+")",
+			`(deny file-read-data (regex #"/ID_[^/.]*$"))`)
+	}
 	fill := map[string]string{
 		"@@SYSTEMROOTS@@": strings.Join(sysRoots, "\n"), "@@OPTROOTS@@": strings.Join(optRoots, "\n"), "@@ANCESTORS@@": strings.Join(anc, "\n"),
 		"@@READS@@": strings.Join(reads, "\n"), "@@WRITES@@": strings.Join(writes, "\n"),
-		"@@NET@@": strings.Join(netLines, "\n"), "@@DENIES@@": strings.Join(denies, "\n"),
+		"@@NET@@": strings.Join(netLines, "\n"), "@@DENIES@@": strings.Join(denies, "\n"), "@@NOSSH@@": strings.Join(noSSH, "\n"),
 	}
 	var out strings.Builder
 	used := 0

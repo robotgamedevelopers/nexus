@@ -46,6 +46,7 @@ const (
 	sockStream   = 1
 	sockTypeMsk  = 0xf // SOCK_TYPE_MASK: drops SOCK_NONBLOCK and SOCK_CLOEXEC
 	ipprotoTCP   = 6
+	ipprotoMPTCP = 262
 )
 
 // archNums is one architecture's AUDIT_ARCH and the syscall numbers the filter names.
@@ -80,6 +81,9 @@ const (
 // filterOpts is what the wall asks of the filter.
 type filterOpts struct {
 	net netRule
+	// noSSH: --no-ssh on an open network, where Landlock's connect rule refuses port 22: a TCP Fast Open send (a
+	// connect inside sendto, sendmsg or sendmmsg) and an MPTCP socket, neither of which that rule sees, are refused.
+	noSSH bool
 }
 
 func filterOptsOf(w *wall) filterOpts {
@@ -90,6 +94,7 @@ func filterOptsOf(w *wall) filterOpts {
 	case w.netDeny:
 		o.net = netClosed
 	}
+	o.noSSH = w.noSSH && !w.netDeny
 	return o
 }
 
@@ -158,6 +163,13 @@ func buildFilter(arch archNums, o filterOpts) ([]sockFilter, []string) {
 		p = append(p, insn{code: bpfJeqK, k: nr, jt: "eperm"})
 	}
 	names = append(names, "eperm: ptrace", "eperm: io_uring_setup, io_uring_enter, io_uring_register")
+	if o.net == netOpen && o.noSSH {
+		p = append(p,
+			insn{code: bpfJeqK, k: arch.sendto, jt: "flags3"},
+			insn{code: bpfJeqK, k: arch.sendmmsg, jt: "flags3"},
+			insn{code: bpfJeqK, k: arch.sendmsg, jt: "flags2"})
+		names = append(names, "eperm: sendto, sendmsg, sendmmsg with MSG_FASTOPEN (a connect to port 22 Landlock does not see)")
+	}
 	if o.net == netTCPOnly {
 		// TCP Fast Open connects inside sendto/sendmsg/sendmmsg, where Landlock's connect
 		// hook never looks, and listen() without bind() auto-binds a port its bind hook
@@ -173,7 +185,7 @@ func buildFilter(arch archNums, o filterOpts) ([]sockFilter, []string) {
 			"eperm: listen, accept, accept4 on every socket, unix ones included (listen auto-binds a port Landlock does not see)")
 	}
 	p = append(p, insn{code: bpfJmpJA, jt: "allow"})
-	if o.net == netTCPOnly {
+	if o.net == netTCPOnly || o.noSSH {
 		p = append(p,
 			insn{label: "flags3", code: bpfLdWAbs, k: offArg3},
 			insn{code: bpfJmpJA, jt: "fastopen"},
@@ -185,15 +197,22 @@ func buildFilter(arch archNums, o filterOpts) ([]sockFilter, []string) {
 	p = append(p,
 		insn{label: "socket", code: bpfLdWAbs, k: offArg0},
 		insn{code: bpfJeqK, k: afUnix, jt: "eperm"})
-	switch o.net {
-	case netOpen:
+	switch {
+	case o.net == netOpen && o.noSSH:
+		p = append(p,
+			insn{code: bpfJeqK, k: afInet, jt: "mptcp"},
+			insn{code: bpfJeqK, k: afInet6, jt: "mptcp", jf: "allow"},
+			insn{label: "mptcp", code: bpfLdWAbs, k: offArg2},
+			insn{code: bpfJeqK, k: ipprotoMPTCP, jt: "eperm", jf: "allow"})
+		names = append(names, "eperm: socket(AF_INET or AF_INET6, IPPROTO_MPTCP) (a connect to port 22 Landlock does not see)")
+	case o.net == netOpen:
 		p = append(p, insn{code: bpfJmpJA, jt: "allow"})
-	case netClosed:
+	case o.net == netClosed:
 		p = append(p,
 			insn{code: bpfJeqK, k: afNetlink, jt: "netlink"},
 			insn{code: bpfJmpJA, jt: "eperm"})
 		names = append(names, "eperm: socket of every family but AF_UNIX and AF_NETLINK (no TCP, UDP, raw or packet socket)")
-	case netTCPOnly:
+	case o.net == netTCPOnly:
 		p = append(p,
 			insn{code: bpfJeqK, k: afNetlink, jt: "netlink"},
 			insn{code: bpfJeqK, k: afInet, jt: "inet"},

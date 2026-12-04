@@ -65,13 +65,12 @@ const (
 	ipprotoICMP   = 1
 	ipprotoUDP    = 17
 	ipprotoSCTP   = 132
-	ipprotoMPTCP  = 262
 	sysGetpid     = 39 // amd64; on arm64 172. Only "not a filtered number" matters.
 )
 
 var (
-	allOpts   = []filterOpts{{}, {net: netClosed}, {net: netTCPOnly}}
-	optsNames = []string{"default", "--net-deny", "--net-allow"}
+	allOpts   = []filterOpts{{}, {net: netClosed}, {net: netTCPOnly}, {noSSH: true}}
+	optsNames = []string{"default", "--net-deny", "--net-allow", "--no-ssh"}
 )
 
 const (
@@ -82,7 +81,7 @@ const (
 
 // TestSeccompFilter runs every rule through the interpreter, for each architecture's
 // numbers and each set of flags. The want column is, in allOpts order: default,
-// --net-deny, --net-allow.
+// --net-deny, --net-allow, --no-ssh.
 func TestSeccompFilter(t *testing.T) {
 	t.Parallel()
 	for goarch, arch := range archTable {
@@ -97,53 +96,54 @@ func TestSeccompFilter(t *testing.T) {
 		for _, c := range []struct {
 			name string
 			d    data
-			want [3]uint32
+			want [4]uint32
 		}{
-			{"wrong arch", data{arch: arch.audit ^ 1, nr: sysGetpid}, [3]uint32{K, K, K}},
-			{"x32 nr", data{arch: arch.audit, nr: x32Bit | arch.socket, arg0: afInet}, [3]uint32{K, K, K}},
-			{"getpid", data{arch: arch.audit, nr: sysGetpid}, [3]uint32{A, A, A}},
-			{"ptrace", data{arch: arch.audit, nr: arch.ptrace}, [3]uint32{E, E, E}},
-			{"io_uring_setup", data{arch: arch.audit, nr: arch.uringSetup}, [3]uint32{E, E, E}},
-			{"io_uring_enter", data{arch: arch.audit, nr: arch.uringEnter}, [3]uint32{E, E, E}},
-			{"io_uring_register", data{arch: arch.audit, nr: arch.uringRegister}, [3]uint32{E, E, E}},
+			{"wrong arch", data{arch: arch.audit ^ 1, nr: sysGetpid}, [4]uint32{K, K, K, K}},
+			{"x32 nr", data{arch: arch.audit, nr: x32Bit | arch.socket, arg0: afInet}, [4]uint32{K, K, K, K}},
+			{"getpid", data{arch: arch.audit, nr: sysGetpid}, [4]uint32{A, A, A, A}},
+			{"ptrace", data{arch: arch.audit, nr: arch.ptrace}, [4]uint32{E, E, E, E}},
+			{"io_uring_setup", data{arch: arch.audit, nr: arch.uringSetup}, [4]uint32{E, E, E, E}},
+			{"io_uring_enter", data{arch: arch.audit, nr: arch.uringEnter}, [4]uint32{E, E, E, E}},
+			{"io_uring_register", data{arch: arch.audit, nr: arch.uringRegister}, [4]uint32{E, E, E, E}},
 
-			{"socket unix stream", sock(afUnix, sockStream, 0), [3]uint32{E, E, E}},
-			{"socket unix dgram", sock(afUnix, sockDgram, 0), [3]uint32{E, E, E}},
-			{"socket netlink", sock(afNetlink, sockRaw|sockCloexec, 0), [3]uint32{A, A, A}},
+			{"socket unix stream", sock(afUnix, sockStream, 0), [4]uint32{E, E, E, E}},
+			{"socket unix dgram", sock(afUnix, sockDgram, 0), [4]uint32{E, E, E, E}},
+			{"socket netlink", sock(afNetlink, sockRaw|sockCloexec, 0), [4]uint32{A, A, A, A}},
 
-			{"socket inet tcp", sock(afInet, sockStream, 0), [3]uint32{A, E, A}},
-			{"socket inet tcp explicit", sock(afInet, sockStream|sockNonblock|sockCloexec, ipprotoTCP), [3]uint32{A, E, A}},
-			{"socket inet6 tcp", sock(afInet6, sockStream|sockCloexec, 0), [3]uint32{A, E, A}},
-			{"socket inet udp", sock(afInet, sockDgram, 0), [3]uint32{A, E, E}},
-			{"socket inet6 udp", sock(afInet6, sockDgram|sockNonblock, ipprotoUDP), [3]uint32{A, E, E}},
-			{"socket inet icmp ping", sock(afInet, sockDgram, ipprotoICMP), [3]uint32{A, E, E}},
-			{"socket inet raw", sock(afInet, sockRaw, ipprotoUDP), [3]uint32{A, E, E}},
-			{"socket inet sctp stream", sock(afInet, sockStream, ipprotoSCTP), [3]uint32{A, E, E}},
-			{"socket inet sctp seqpacket", sock(afInet6, sockSeqpacket, ipprotoSCTP), [3]uint32{A, E, E}},
-			{"socket inet mptcp", sock(afInet, sockStream, ipprotoMPTCP), [3]uint32{A, E, E}},
-			{"socket packet", sock(afPacket, sockRaw, 0x0300), [3]uint32{A, E, E}},
-			{"socket smc", sock(afSMC, sockStream, 0), [3]uint32{A, E, E}},
-			{"socket vsock", sock(afVsock, sockStream, 0), [3]uint32{A, E, E}},
-			{"socket alg", sock(afAlg, 5, 0), [3]uint32{A, E, E}},
+			{"socket inet tcp", sock(afInet, sockStream, 0), [4]uint32{A, E, A, A}},
+			{"socket inet tcp explicit", sock(afInet, sockStream|sockNonblock|sockCloexec, ipprotoTCP), [4]uint32{A, E, A, A}},
+			{"socket inet6 tcp", sock(afInet6, sockStream|sockCloexec, 0), [4]uint32{A, E, A, A}},
+			{"socket inet udp", sock(afInet, sockDgram, 0), [4]uint32{A, E, E, A}},
+			{"socket inet6 udp", sock(afInet6, sockDgram|sockNonblock, ipprotoUDP), [4]uint32{A, E, E, A}},
+			{"socket inet icmp ping", sock(afInet, sockDgram, ipprotoICMP), [4]uint32{A, E, E, A}},
+			{"socket inet raw", sock(afInet, sockRaw, ipprotoUDP), [4]uint32{A, E, E, A}},
+			{"socket inet sctp stream", sock(afInet, sockStream, ipprotoSCTP), [4]uint32{A, E, E, A}},
+			{"socket inet sctp seqpacket", sock(afInet6, sockSeqpacket, ipprotoSCTP), [4]uint32{A, E, E, A}},
+			{"socket inet mptcp", sock(afInet, sockStream, ipprotoMPTCP), [4]uint32{A, E, E, E}},
+			{"socket inet6 mptcp", sock(afInet6, sockStream|sockCloexec, ipprotoMPTCP), [4]uint32{A, E, E, E}},
+			{"socket packet", sock(afPacket, sockRaw, 0x0300), [4]uint32{A, E, E, A}},
+			{"socket smc", sock(afSMC, sockStream, 0), [4]uint32{A, E, E, A}},
+			{"socket vsock", sock(afVsock, sockStream, 0), [4]uint32{A, E, E, A}},
+			{"socket alg", sock(afAlg, 5, 0), [4]uint32{A, E, E, A}},
 
-			{"socket netlink sock_diag", sock(afNetlink, sockRaw, 4), [3]uint32{A, E, E}},
-			{"socket netlink uevent", sock(afNetlink, sockDgram, 15), [3]uint32{A, E, E}},
+			{"socket netlink sock_diag", sock(afNetlink, sockRaw, 4), [4]uint32{A, E, E, A}},
+			{"socket netlink uevent", sock(afNetlink, sockDgram, 15), [4]uint32{A, E, E, A}},
 
-			{"sendto", data{arch: arch.audit, nr: arch.sendto, arg3: 0x40}, [3]uint32{A, A, A}},
-			{"sendto fastopen", data{arch: arch.audit, nr: arch.sendto, arg3: msgFastopen | 0x40}, [3]uint32{A, A, E}},
-			{"sendto fastopen in arg2 only", data{arch: arch.audit, nr: arch.sendto, arg2: msgFastopen}, [3]uint32{A, A, A}},
-			{"sendmsg", data{arch: arch.audit, nr: arch.sendmsg, arg2: 0x4000}, [3]uint32{A, A, A}},
-			{"sendmsg fastopen", data{arch: arch.audit, nr: arch.sendmsg, arg2: msgFastopen}, [3]uint32{A, A, E}},
-			{"sendmmsg fastopen", data{arch: arch.audit, nr: arch.sendmmsg, arg3: msgFastopen}, [3]uint32{A, A, E}},
-			{"sendmmsg", data{arch: arch.audit, nr: arch.sendmmsg, arg2: msgFastopen}, [3]uint32{A, A, A}},
-			{"listen", data{arch: arch.audit, nr: arch.listen}, [3]uint32{A, A, E}},
-			{"accept", data{arch: arch.audit, nr: arch.accept}, [3]uint32{A, A, E}},
-			{"accept4", data{arch: arch.audit, nr: arch.accept4}, [3]uint32{A, A, E}},
+			{"sendto", data{arch: arch.audit, nr: arch.sendto, arg3: 0x40}, [4]uint32{A, A, A, A}},
+			{"sendto fastopen", data{arch: arch.audit, nr: arch.sendto, arg3: msgFastopen | 0x40}, [4]uint32{A, A, E, E}},
+			{"sendto fastopen in arg2 only", data{arch: arch.audit, nr: arch.sendto, arg2: msgFastopen}, [4]uint32{A, A, A, A}},
+			{"sendmsg", data{arch: arch.audit, nr: arch.sendmsg, arg2: 0x4000}, [4]uint32{A, A, A, A}},
+			{"sendmsg fastopen", data{arch: arch.audit, nr: arch.sendmsg, arg2: msgFastopen}, [4]uint32{A, A, E, E}},
+			{"sendmmsg fastopen", data{arch: arch.audit, nr: arch.sendmmsg, arg3: msgFastopen}, [4]uint32{A, A, E, E}},
+			{"sendmmsg", data{arch: arch.audit, nr: arch.sendmmsg, arg2: msgFastopen}, [4]uint32{A, A, A, A}},
+			{"listen", data{arch: arch.audit, nr: arch.listen}, [4]uint32{A, A, E, A}},
+			{"accept", data{arch: arch.audit, nr: arch.accept}, [4]uint32{A, A, E, A}},
+			{"accept4", data{arch: arch.audit, nr: arch.accept4}, [4]uint32{A, A, E, A}},
 
-			{"pair unix stream", pair(afUnix, sockStream|sockCloexec), [3]uint32{A, A, A}},
-			{"pair unix seqpacket", pair(afUnix, sockSeqpacket|sockNonblock), [3]uint32{E, E, E}},
-			{"pair unix dgram", pair(afUnix, sockDgram), [3]uint32{E, E, E}},
-			{"pair inet", pair(afInet, sockStream), [3]uint32{A, E, E}},
+			{"pair unix stream", pair(afUnix, sockStream|sockCloexec), [4]uint32{A, A, A, A}},
+			{"pair unix seqpacket", pair(afUnix, sockSeqpacket|sockNonblock), [4]uint32{E, E, E, E}},
+			{"pair unix dgram", pair(afUnix, sockDgram), [4]uint32{E, E, E, E}},
+			{"pair inet", pair(afInet, sockStream), [4]uint32{A, E, E, A}},
 		} {
 			for i := range allOpts {
 				assert.Equal(t, c.want[i], verdict(t, progs[i], c.d), "%s %s under %s", goarch, c.name, optsNames[i])
@@ -166,6 +166,9 @@ func TestFilterNames(t *testing.T) {
 	assert.Contains(t, closed, "eperm: socketpair(AF_UNIX) unless SOCK_STREAM")
 	_, tcp := buildFilter(archTable["arm64"], filterOpts{net: netTCPOnly})
 	assert.Contains(t, tcp, "eperm: socket(AF_INET or AF_INET6) unless SOCK_STREAM with protocol 0 or IPPROTO_TCP (no UDP, raw, ICMP, SCTP or MPTCP)")
+	_, noSSH := buildFilter(archTable["amd64"], filterOpts{noSSH: true})
+	assert.Contains(t, noSSH, "eperm: sendto, sendmsg, sendmmsg with MSG_FASTOPEN (a connect to port 22 Landlock does not see)")
+	assert.Contains(t, noSSH, "eperm: socket(AF_INET or AF_INET6, IPPROTO_MPTCP) (a connect to port 22 Landlock does not see)")
 }
 
 func TestFilterOptsOf(t *testing.T) {
@@ -173,6 +176,8 @@ func TestFilterOptsOf(t *testing.T) {
 	assert.Equal(t, filterOpts{}, filterOptsOf(&wall{}))
 	assert.Equal(t, filterOpts{net: netClosed}, filterOptsOf(&wall{netDeny: true}))
 	assert.Equal(t, filterOpts{net: netTCPOnly}, filterOptsOf(&wall{netDeny: true, netPorts: []uint16{8080}}))
+	assert.Equal(t, filterOpts{noSSH: true}, filterOptsOf(&wall{noSSH: true}), "--no-ssh on an open network")
+	assert.Equal(t, filterOpts{net: netClosed}, filterOptsOf(&wall{noSSH: true, netDeny: true}), "--net-deny closes port 22 already")
 }
 
 func TestAssembleRefusesABadJump(t *testing.T) {

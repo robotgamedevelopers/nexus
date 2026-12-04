@@ -28,9 +28,18 @@ type spec struct {
 	denies                           []string // --deny: never reachable, even inside a grant
 	denySockets                      []string // --deny-sockets: no unix socket in it reachable, even inside a --write
 	netDeny, gpu                     bool
+	noSSH                            bool // --no-ssh: no outbound TCP port 22, no ssh client, no key named ID_*
 	argv                             []string
 	outer                            *outerWall // the caller's outer wall (outer.go), or nil
 }
+
+// sshPort is the one port --no-ssh closes to every host: ssh's.
+const sshPort = 22
+
+// sshClients are the system's ssh programs --no-ssh keeps from running and from being read (copied out to run under
+// another name), where the wall can deny one path inside a grant (macOS). Linux's Landlock only grants, so there they
+// stay on disk and the caller's PATH puts its stand-ins first; port 22, the keys and the agent are closed either way.
+var sshClients = []string{"/usr/bin/ssh", "/usr/bin/scp", "/usr/bin/sftp", "/usr/bin/slogin", "/usr/bin/ssh-add", "/usr/bin/ssh-agent", "/usr/bin/ssh-keyscan"}
 
 // wall is a checked spec: every path absolute, existing and symlink-free.
 type wall struct {
@@ -40,6 +49,7 @@ type wall struct {
 	denySockets   []string // --deny-sockets, as given (cleaned) and as it resolves: no unix socket reachable there
 	optRoots      []string // darwin: the active developer directory the /usr/bin shims read
 	netDeny, gpu  bool
+	noSSH         bool     // --no-ssh, or implied by an outer wall: an AI's grants never reach ssh (noSSHRefusals)
 	noUnix        bool     // no unix socket even inside a --write: the caller named an outer wall (outer.go)
 	netPorts      []uint16 // --net-allow, loopback only
 	passEnv       []string // --env names, beyond PATH, HOME, LANG and TERM
@@ -51,7 +61,8 @@ type wall struct {
 // nothing.
 func build(s spec, goos string) (*wall, []refusal) {
 	var bad []refusal
-	w := &wall{netDeny: s.netDeny, gpu: s.gpu, noUnix: s.outer != nil}
+	// An outer wall is an AI's grants (outer.go): its command never reaches ssh, whether the caller said --no-ssh or not.
+	w := &wall{netDeny: s.netDeny, gpu: s.gpu, noUnix: s.outer != nil, noSSH: s.noSSH || s.outer != nil}
 	if s.gpu && goos != "darwin" {
 		bad = append(bad, refuse("bad_gpu", "--gpu is macOS only; on Linux grant the device directory itself, e.g. --write /dev/dri"))
 	}
@@ -67,6 +78,8 @@ func build(s spec, goos string) (*wall, []refusal) {
 			bad = append(bad, refuse("bad_net", "--net-allow wants host:port and got %s", hp))
 		case !strings.EqualFold(host, "localhost") && (ip == nil || !ip.IsLoopback()):
 			bad = append(bad, refuse("bad_net", "--net-allow %s is not loopback; the kernel filters by port only, so a remote host cannot be named honestly", hp))
+		case w.noSSH && n == sshPort:
+			bad = append(bad, refuse("bad_net", "--net-allow %s reopens port 22, which --no-ssh closes: ssh goes through the nexus_ssh tool", hp))
 		default:
 			w.netPorts = append(w.netPorts, uint16(n))
 		}
@@ -166,6 +179,8 @@ func build(s spec, goos string) (*wall, []refusal) {
 	for _, n := range s.passEnv {
 		if !envNameOK(n) {
 			bad = append(bad, refuse("bad_env", "--env wants a name of letters, digits and underscores, got %q", n))
+		} else if w.noSSH && n == "SSH_AUTH_SOCK" {
+			bad = append(bad, refuse("bad_env", "--env SSH_AUTH_SOCK passes the ssh agent, which --no-ssh closes: ssh goes through the nexus_ssh tool"))
 		} else if !slices.Contains(w.passEnv, n) {
 			w.passEnv = append(w.passEnv, n)
 		}
@@ -262,7 +277,7 @@ func wallLine(w *wall) string {
 		net = "denied"
 	}
 	if len(w.reads)+len(w.writes) == 0 {
-		return "WALL grants=none net=" + net
+		return "WALL grants=none net=" + net + sshWord(w)
 	}
 	s := "WALL"
 	if len(w.reads) > 0 {
@@ -271,7 +286,15 @@ func wallLine(w *wall) string {
 	if len(w.writes) > 0 {
 		s += " write=" + strings.Join(w.writes, ",")
 	}
-	return s + " net=" + net
+	return s + " net=" + net + sshWord(w)
+}
+
+// sshWord is the WALL line's account of --no-ssh: " ssh=denied", or nothing.
+func sshWord(w *wall) string {
+	if w.noSSH {
+		return " ssh=denied"
+	}
+	return ""
 }
 
 // outsideCwd reports a working directory outside the system roots and every grant.

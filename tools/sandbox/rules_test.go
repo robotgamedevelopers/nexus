@@ -130,3 +130,33 @@ func TestRulesetNetAllowPorts(t *testing.T) {
 	assert.Equal(t, []uint16{11434}, buildRuleset(w, 6, "").connectPorts)
 	assert.Empty(t, buildRuleset(w, 3, "").connectPorts)
 }
+
+// TestRulesetNoSSH: on an open network --no-ssh handles connect alone and grants back every port but 22; bind stays
+// unhandled. Under --net-deny nothing changes (port 22 is closed with the rest), and planLinux refuses an abi with
+// no net rules rather than run with port 22 open.
+func TestRulesetNoSSH(t *testing.T) {
+	t.Parallel()
+	w := testWall()
+	w.noSSH = true
+	rs := buildRuleset(w, 6, "")
+	assert.EqualValues(t, netConnectTCP, rs.net, "connect handled, bind not")
+	assert.Len(t, rs.connectPorts, 65534)
+	assert.NotContains(t, rs.connectPorts, uint16(22))
+	assert.NotContains(t, rs.connectPorts, uint16(0))
+	assert.Contains(t, rs.connectPorts, uint16(21))
+	assert.Contains(t, rs.connectPorts, uint16(23))
+	assert.Contains(t, rs.connectPorts, uint16(65535))
+	w.netDeny = true
+	rs = buildRuleset(w, 6, "")
+	assert.EqualValues(t, netBindTCP|netConnectTCP, rs.net)
+	assert.Empty(t, rs.connectPorts)
+	w.netDeny = false
+	_, bad := planLinux(w, linuxHost{landlock: true, abi: 3, seccomp: true})
+	assert.Contains(t, reasons(bad), "ssh_unenforceable")
+	_, bad = planLinux(w, linuxHost{landlock: true, abi: 6, seccomp: false})
+	assert.Contains(t, reasons(bad), "ssh_unenforceable")
+	p, bad := planLinux(w, linuxHost{landlock: true, abi: 6, seccomp: true})
+	require.Empty(t, bad)
+	assert.Equal(t, filterOpts{noSSH: true}, p.filter)
+}
+

@@ -23,6 +23,10 @@
 ;;   @@DENIES@@     each --deny, last so it wins over every grant above: no read,
 ;;                  write, exec or socket there, even inside a --read or --write;
 ;;                  then each --deny-sockets: no unix socket there, its files as granted
+;;   @@NOSSH@@      --no-ssh, last of all so no grant reopens it: no outbound TCP or UDP
+;;                  to port 22 on any host ("*" is every address, loopback and this
+;;                  machine's own included); the system's ssh programs neither run nor
+;;                  read (sshClients); no file named ID_* read
 
 (version 1)
 ;; The default deny does not report: with a reporting deny a large walled binary was
@@ -84,3 +88,5 @@
 @@NET@@
 
 @@DENIES@@
+
+@@NOSSH@@
