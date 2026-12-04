@@ -11032,7 +11032,7 @@
       "expect": {
         "status": 1,
         "stdout": "",
-        "stderr": "nexus driver policy: [Errno 21] Is a directory: 5\n",
+        "stderr": "nexus driver policy: policy.star must be a regular file with one link\n",
         "driver": null
       }
     },
