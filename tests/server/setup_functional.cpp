@@ -146,7 +146,20 @@ std::string makeTree(const std::string& program, const std::string& root) {
         fs::copy(app, build + "/Nexus.app", fs::copy_options::recursive | fs::copy_options::copy_symlinks);
         return build + tail;
     }
-    fs::copy_file(real, build + "/nexus");
+    // The program without its symbols (`strip -o`): the same code, under half the bytes, and setup reads it whole several
+    // times (its stage's copy and hash, `builds place`'s copy and hash, the checks of `builds current`): at -O0 the
+    // program is 43 MB, half of it symbols (link_e2e's stageBuild does the same, #919).
+    const pid_t pid = ::fork();
+    if (pid == 0) {
+        ::execl("/usr/bin/strip", "strip", "-o", (build + "/nexus").c_str(), real.c_str(), static_cast<char*>(nullptr));
+        _exit(127);
+    }
+    int status = 0;
+    if (pid < 0 || ::waitpid(pid, &status, 0) != pid || !WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+        std::fprintf(stderr, "setup_functional: strip -o %s/nexus %s failed\n", build.c_str(), real.c_str());
+        CHECK(false);
+        fs::copy_file(real, build + "/nexus");
+    }
     return build + "/nexus";
 }
 
