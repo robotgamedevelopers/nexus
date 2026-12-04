@@ -617,6 +617,7 @@ private:
     std::string swapTarget_;
     std::string swapBinary_;
     std::uint64_t swapDeadline_ = 0;  // when a swap asked is given up with no swap point (the drain's limit)
+    SwapCheck swapCheck_;             // the target's read-back, off the loop (server/swap.h)
     std::optional<SwapRecord> adopting_;
     std::string adoptingText_;
     SwapPoint swapPoint() const;
@@ -1009,12 +1010,14 @@ SwapPoint Server::swapPoint() const {
     p.pushRunning = config_ && config_->pushRunning();
     p.harnessStepRunning = updateRun_.has_value();
     p.stopping = stopping_ || gStop;
+    p.targetChecking = !swapTarget_.empty() && swapCheck_.state() != SwapCheck::State::Whole;
     return p;
 }
 
 void Server::swapNow() {
     const std::string target = std::exchange(swapTarget_, std::string());
     const std::string binary = std::exchange(swapBinary_, std::string());
+    swapCheck_.clear();
     auto sessions = drivers_->swapSessions();
     // The target checked again now, as it was when the swap was asked (placed, whole, tested, taking a swap): a prune
     // or a damaged file since then is found here, with nothing closed yet, and the swap given up as an exec that fails
@@ -1423,8 +1426,12 @@ void Server::control(int fd) {
         const std::string hash = request.substr(5);
         std::string binary;
         std::string why;
-        if (!swapTarget(paths_.dir, paths_.build, hash, &binary, &why, swapRecordVersion(drivers_->swapSessions()))) {
+        // Answered from the target's manifest at once; its read-back runs off the loop (SwapCheck), and the swap point
+        // waits for it whole.
+        if (!swapTargetAsked(paths_.dir, paths_.build, hash, &binary, &why,
+                             swapRecordVersion(drivers_->swapSessions()))) {
             const std::string before = swapTarget_;
+            swapCheck_.clear();
             if (askSwap(&swapTarget_, &swapBinary_, hash, std::string())) {
                 std::fprintf(stderr, "nexus-server: the swap to build %s asked before is given up\n", before.c_str());
             }
@@ -1434,6 +1441,7 @@ void Server::control(int fd) {
             return;
         }
         askSwap(&swapTarget_, &swapBinary_, hash, binary);
+        swapCheck_.start(hash, [dir = paths_.dir, hash] { return swapReadBack(dir, hash); });
         swapDeadline_ = static_cast<std::uint64_t>(nowMs()) + drain_.limit();
         // A drain asked before (by a supervisor, or a handover before this one) is set aside: the swap replaces it, and
         // a swap given up at its deadline drains again (drain_.renew below).
@@ -2559,6 +2567,8 @@ PassOrder::Outcome Server::wait(std::string* why) {
     // A usage lookup in flight is looked at again soon, so its answer reaches the window when it lands.
     if (!usageLookups_.empty() || pendingRenew_.valid()) waitMs = std::min(waitMs, kUsagePollMs);
     if (updateRun_) waitMs = std::min(waitMs, kUsagePollMs);   // a harness step ending is seen soon
+    // A swap target's read-back ending is seen soon, so the swap point it held back comes at once.
+    if (swapCheck_.state() == SwapCheck::State::Running) waitMs = std::min(waitMs, kUsagePollMs);
     waitMs = std::min(waitMs, services_->waitMs(nowMs()));
     if (const std::optional<std::uint64_t> due = drain_.untilDeadline(static_cast<std::uint64_t>(nowMs()))) {
         waitMs = std::min(waitMs, static_cast<int>(std::min<std::uint64_t>(*due, static_cast<std::uint64_t>(kMaxWaitMs))));
@@ -2998,6 +3008,18 @@ int Server::run() {
             }
         }
         // The swap, at the end of the round (server/swap.h): exec'd at a swap point, or given up with a withdrawn drain.
+        if (!swapTarget_.empty()) swapCheck_.look();
+        if (!swapTarget_.empty() && swapCheck_.state() == SwapCheck::State::Damaged) {
+            // Its read-back, off the loop, found the target not whole: given up, as a target that fails its check at
+            // the swap point is, and this server drains (models/SwapPoint.tla ReadBackEnds, ExecOnlyWhole).
+            std::fprintf(stderr, "nexus-server: the swap to build %s is given up: it did not read back whole (%s); "
+                "this server serves on and drains, and nothing it runs has ended\n", swapTarget_.c_str(),
+                swapCheck_.why().c_str());
+            swapTarget_.clear();
+            swapBinary_.clear();
+            swapCheck_.clear();
+            drain_.renew(static_cast<std::uint64_t>(nowMs()));
+        }
         if (!swapTarget_.empty()) {
             const std::string notYet = swapPointRefusal(swapPoint());
             const std::uint64_t now = static_cast<std::uint64_t>(nowMs());
@@ -3010,6 +3032,7 @@ int Server::run() {
                         "deadline (%s); this server drains instead\n", swapTarget_.c_str(), notYet.c_str());
                     swapTarget_.clear();
                     swapBinary_.clear();
+                    swapCheck_.clear();
                     drain_.renew(now);
                     break;
                 case SwapVerdict::Wait:

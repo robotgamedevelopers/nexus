@@ -1766,6 +1766,70 @@ Status checkBuild(const std::string& buildsDir, const std::string& hash, Manifes
                        fault != Fault::NoSync);
 }
 
+Status readBuildManifest(const std::string& buildsDir, const std::string& hash, Manifest* manifest) {
+    Fd d(::open(buildsDir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
+    if (d.get() < 0) {
+        return osError("open", buildsDir);
+    }
+    if (!exists(d.get(), hash)) {
+        return Status::not_found("build " + hash + " is not placed in " + buildsDir);
+    }
+    const std::string path = buildsDir + "/" + hash;
+    Fd root(::openat(d.get(), hash.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
+    if (root.get() < 0) {
+        return osError("open", path);
+    }
+    std::string text;
+    Status s = readFileAt(root.get(), kManifest, path + "/" + kManifest, &text);
+    if (!s.is_ok()) {
+        return Status::failed("build " + path + " is damaged: " + s.message());
+    }
+    std::string why;
+    if (!readManifest(text, manifest, &why)) {
+        return Status::failed("build " + path + " is damaged: " + why);
+    }
+    if (isHash(hash) && manifest->tree != hash) {
+        return Status::failed("build " + path + " is damaged: its manifest names tree " + manifest->tree);
+    }
+    return Status::ok();
+}
+
+Status statBuild(const std::string& buildsDir, const std::string& hash, const Manifest& manifest) {
+    const std::string path = buildsDir + "/" + hash;
+    Fd root(::open(path.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
+    if (root.get() < 0) {
+        return osError("open", path);
+    }
+    for (const Entry& e : manifest.entries) {
+        struct stat st;
+        if (::fstatat(root.get(), e.path.c_str(), &st, AT_SYMLINK_NOFOLLOW) != 0) {
+            return Status::failed("build " + path + " is damaged: " + e.path + " cannot be read (" +
+                                  std::strerror(errno) + ")");
+        }
+        bool same = false;
+        switch (e.kind) {
+        case EntryKind::Dir:
+            same = S_ISDIR(st.st_mode) && (st.st_mode & 07777) == 0555;
+            break;
+        case EntryKind::File:
+            same = S_ISREG(st.st_mode) && std::uint64_t(st.st_size) == e.size &&
+                   (st.st_mode & 07777) == (e.exec ? 0555 : 0444);
+            break;
+        case EntryKind::Link: {
+            std::string target;
+            same = S_ISLNK(st.st_mode) && readLinkAt(root.get(), e.path, path + "/" + e.path, &target).is_ok() &&
+                   target == e.target;
+            break;
+        }
+        }
+        if (!same) {
+            return Status::failed("build " + path + " is damaged: " + e.path + " is not what its manifest lists "
+                                  "(changed since it was read back)");
+        }
+    }
+    return Status::ok();
+}
+
 std::string thisBuildFormats() {
     Formats f{
         {"store-record", store::kRecordFormat, store::kRecordReader},

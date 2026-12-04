@@ -1501,15 +1501,16 @@ endforeach()
 add_executable(swap_test swap_test.cpp)
 target_link_libraries(swap_test PRIVATE nexus_handover)
 target_compile_options(swap_test PRIVATE ${warnings})
-foreach(group decisions target descriptors file)
+foreach(group decisions target check descriptors file)
     add_test(NAME swap_unit_${group} COMMAND swap_test ${group})
     set_tests_properties(swap_unit_${group} PROPERTIES LABELS unit TIMEOUT 30)
 endforeach()
 
 # The swap point (models/SwapPoint.tla): an exec never drops what the server holds and the record does not carry (a
 # pasted value held for its file, a sign-in being cancelled, a config push), and never overrides a stop taken in its
-# round. Two reversed witnesses, and swap_point_walk's traces of the server's own decision checked against
-# SwapPointTrace.tla, with the two faulty fillings of the swap point rejected (a deadlock).
+# round. Four reversed witnesses, and swap_point_walk's traces of the server's own decision checked against
+# SwapPointTrace.tla, with the faulty fillings of the swap point and the read-back inside the request rejected (a
+# deadlock).
 add_executable(swap_point_walk swap_point_walk.cpp)
 target_link_libraries(swap_point_walk PRIVATE nexus_handover)
 target_compile_options(swap_point_walk PRIVATE ${warnings})
@@ -1517,12 +1518,17 @@ add_dependencies(model_checks swap_point_walk)
 tlc_test(tlc_swap_point SwapPoint SwapPoint.cfg pass)
 tlc_test(tlc_swap_point_witness_held SwapPoint witnesses/WSwapPointHeld.cfg invariant PROPERTY ExecDropsNothing)
 tlc_test(tlc_swap_point_witness_stop SwapPoint witnesses/WSwapPointStop.cfg invariant PROPERTY StopWins)
+# The target's read-back off the loop (SwapCheck; the studio, 2026-12-04): read inside the request, a control request
+# waits behind it (ControlAnswered); a swap point that does not wait for it execs a target not read back (ExecOnlyWhole).
+tlc_test(tlc_swap_point_witness_inline SwapPoint witnesses/WSwapPointInline.cfg invariant PROPERTY ControlAnswered)
+tlc_test(tlc_swap_point_witness_unchecked SwapPoint witnesses/WSwapPointUnchecked.cfg invariant PROPERTY ExecOnlyWhole)
 foreach(seed 1 2 3 4 5 6)
     tlc_test(tlc_swap_point_trace_seed_${seed} SwapPointTrace SwapPointTrace.cfg pass
              SIMPLEWALK swap_point_walk DATA SwapPointTraceData SEED ${seed} STEPS 400)
 endforeach()
-# Seed 2 is the first whose walk execs over something held; seed 5 the first that execs in a round a stop was taken.
-foreach(faulty held:2 stop:5)
+# Seed 3 is the first whose walk execs over something held; seed 5 the first that execs in a round a stop was taken;
+# seed 1 asks a swap, and with the read-back inside the request a control request waits behind it.
+foreach(faulty held:3 stop:5 inline:1)
     string(REPLACE ":" ";" parts "${faulty}")
     list(GET parts 0 fault)
     list(GET parts 1 seed)

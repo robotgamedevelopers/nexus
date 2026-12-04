@@ -149,6 +149,16 @@ store::Status hashTree(const std::string& dir, std::string* hash, Fault fault = 
 store::Status checkBuild(const std::string& buildsDir, const std::string& hash, Manifest* manifest,
                          Fault fault = Fault::None);
 
+// The build `hash` under `buildsDir`, its manifest read without reading back its files: placed (NotFound otherwise),
+// its manifest read whole, and its tree its name. What the server's loop may do while a request waits (a `swap`):
+// checkBuild hashes every byte, seconds for a build of a gigabyte (server/swap.h SwapCheck runs it off the loop).
+store::Status readBuildManifest(const std::string& buildsDir, const std::string& hash, Manifest* manifest);
+
+// The build's entries as `manifest` lists them, looked at without reading their bytes: each there and of its kind, a
+// directory 0555, a file of its size and mode, a link to its target. Ok, or Failed naming the first that differs: a
+// build pruned or changed since checkBuild read it back (the swap's last look before its exec, server/swap.h).
+store::Status statBuild(const std::string& buildsDir, const std::string& hash, const Manifest& manifest);
+
 // The formats file of this build (`nexus-server builds formats`, which the tree's assembly writes to <tree>/formats):
 // the store's record and snapshot formats (store/store.h), the config files' version (accounts/registry.h), the link's
 // state format and oldest peer (sync/formats.h), and the driver protocol (driver/protocol.h).
