@@ -844,7 +844,7 @@ async def project_tools(home, cwd, keep_out, sender=None, *, health=None, native
                 elif (method == "tools/call" and nova and params.get("name") in nova_tool.TOOLS
                       and (params["name"] != "nexus_sandbox" or sandbox)):
                     result = await nova_tool.call(nova, sandbox, params["name"], params.get("arguments", {}),
-                                                  progress_to(send, params), fleet=nova_fleet)
+                                                  progress_to(send, params), fleet=nova_fleet, work_dir=root)
                 elif method == "tools/call" and root and params.get("name") == COMMAND:
                     result = await shell(wall, root, scratch, params["arguments"]["command"],
                                          conversation_setup(setup, home, None if admin else conversation), banner)
