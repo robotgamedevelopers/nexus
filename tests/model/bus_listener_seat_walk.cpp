@@ -91,7 +91,10 @@ public:
             break;
         }
         default: {
-            const SessionId s = pick([&](SessionId id) { return open_.contains(id) && !busy_[id]; });
+            // Half the closes are of the continuing session, when it is idle: the close the listener follows.
+            const SessionId first = continuing();
+            const SessionId s = first != 0 && !busy_[first] && below(2) == 0 ? first :
+                pick([&](SessionId id) { return open_.contains(id) && !busy_[id]; });
             if (s == 0) return;
             open_.erase(s);
             drv_[s] = None;
