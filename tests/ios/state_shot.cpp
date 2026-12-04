@@ -232,6 +232,7 @@ int main(int argc, char** argv) {
     // A frame as wide as an iPad's is a tablet's: its prompt and column stand ui_style.tablet_edge from the sides, and
     // its first tab starts there too (View::idiom "pad", promptWidthFor).
     if (width >= kRegularFromPoints) view.idiom = "pad";
+    view.touchScreen = true;    // an iPad's or an iPhone's: the double-tap account menu under the tab
     // On an iPad and an iPhone alike the replies and the person's messages take the column's whole width
     // (View::fullWidthMessages), as the app gives them with the shipped ui_flags.mobile_full_width_replies.
     view.fullWidthMessages = true;

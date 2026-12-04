@@ -91,6 +91,15 @@ void Mirror::restart(Model& model, std::size_t i, const SessionView& view) {
     seen_[id].epoch = view.info.contextEpoch;
 }
 
+void Mirror::swapDraft(Model& model, std::size_t i, SessionId to) {
+    const std::size_t tabId = model.tab(i).id;
+    if (const SessionId from = session(tabId); from != 0 && !model.tab(i).draft.empty())
+        drafts_[from] = model.tab(i).draft;
+    const auto kept = drafts_.find(to);
+    model.set_draft(i, kept == drafts_.end() ? std::string() : kept->second);
+    if (kept != drafts_.end()) drafts_.erase(kept);
+}
+
 bool Mirror::show(Model& model, std::size_t i, SessionId id, const Sessions& state) {
     if (i >= model.tab_count()) return false;
     const Tab& tab = model.tab(i);
@@ -99,6 +108,7 @@ bool Mirror::show(Model& model, std::size_t i, SessionId id, const Sessions& sta
     if (view == nullptr || view->info.aiName != tab.name) return false;
     awaiting_.erase(tab.id);
     if (session(tab.id) == id) return false;
+    swapDraft(model, i, id);
     restart(model, i, *view);
     return true;
 }
@@ -166,6 +176,7 @@ bool Mirror::apply(Model& model, const Sessions& state) {
                 if (s->id > awaited.above && s->info.aiName == tab.name) {
                     came = true;
                     if (session(tab.id) != s->id) {
+                        swapDraft(model, i, s->id);
                         restart(model, i, *s);
                         changed = true;
                     }

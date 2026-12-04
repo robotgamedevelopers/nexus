@@ -31,4 +31,40 @@ bool newSession(const Sessions& state, std::string_view ai, SessionId shown, Ses
     return true;
 }
 
+std::string sessionLabel(const SessionView& view) {
+    for (auto it = view.entries.rbegin(); it != view.entries.rend(); ++it) {
+        if ((*it)->kind != EntryKind::Person) continue;
+        std::string_view text = (*it)->text;
+        // Its first line that has anything on it, without the spaces around it.
+        while (!text.empty()) {
+            const auto end = text.find('\n');
+            std::string_view line = text.substr(0, end);
+            const auto from = line.find_first_not_of(" \t\r");
+            if (from != std::string_view::npos) {
+                line = line.substr(from, line.find_last_not_of(" \t\r") - from + 1);
+                // At most kSessionLabelChars characters, cut between UTF-8 sequences.
+                std::size_t at = 0, chars = 0;
+                while (at < line.size() && chars < kSessionLabelChars) {
+                    ++at;
+                    while (at < line.size() && (static_cast<unsigned char>(line[at]) & 0xC0) == 0x80) ++at;
+                    ++chars;
+                }
+                return at < line.size() ? std::string(line.substr(0, at)) + "…" : std::string(line);
+            }
+            if (end == std::string_view::npos) break;
+            text.remove_prefix(end + 1);
+        }
+    }
+    return "new session";
+}
+
+std::vector<SessionRow> sessionRows(const Sessions& state, std::string_view ai, SessionId shown) {
+    std::vector<SessionRow> rows;
+    if (ai.empty() || ai == kPrimaryChat) return rows;
+    for (const auto& s : state.sessions())
+        if (s->info.aiName == ai) rows.push_back(SessionRow{s->id, sessionLabel(*s), s->activity, s->id == shown});
+    std::sort(rows.begin(), rows.end(), [](const SessionRow& a, const SessionRow& b) { return a.id > b.id; });
+    return rows;
+}
+
 } // namespace nexus::sync

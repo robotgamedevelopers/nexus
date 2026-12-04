@@ -758,6 +758,7 @@ int main(int argc, char** argv) {
     a.host.view = &a.view;
     a.host.hitch = &a.hitch;
     a.view.idiom = idiom != nullptr ? idiom : deviceIdiom();
+    a.view.touchScreen = true;  // the double-tap account menu under the tab, not the pointer's session menu
     // Every `sounds` cue through the voice, as on the desktop (ui_sounds.h); quiet while locked (View::chirp).
     mixSoundsWithOthers();
     a.sounds.attach(a.view, [&a] { return a.host.soundScope(); });
