@@ -1022,6 +1022,7 @@ the person's next key, as every line under the transcript does. `/usage` and `/i
 | `/model`, `/effort` | server (the picker: window) | no | lists, sets for the next turn | lists, sets |
 | `/goal`, `/goal clear` | server | no | answers, stops | answers, stops |
 | `/goal <text>` | server | no (its text is a prompt) | requests the goal through the session’s harness | refused with the reason: sign in first |
+| `/name <words>`, `/name` | server | no | names the session, or clears its name | names the session, or clears its name |
 | `/compact` | server | no | marks the next turn | marks the next turn |
 | `/clear` | server | no | clears | clears the window's own copy |
 | `/quiet`, `/quiet off`, `/loud` | window | no | sets | sets |

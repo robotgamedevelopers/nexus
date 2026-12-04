@@ -35,11 +35,18 @@ sync::SessionInfo toInfo(const store::Info& i) {
     sync::SessionInfo out{i.ai_name, i.harness, i.account, i.model, i.effort, i.instance, i.auto_account};
     out.goal = i.goal;
     out.goalNextMs = i.goal_next_ms;
+    out.name = i.name;
+    out.harnessName = i.harness_name;
+    out.promptName = i.prompt_name;
     return out;
 }
 
 store::Info toStored(const sync::SessionInfo& i) {
-    return store::Info{i.aiName, i.harness, i.account, i.model, i.effort, i.instance, i.autoAccount, i.goal, i.goalNextMs};
+    store::Info out{i.aiName, i.harness, i.account, i.model, i.effort, i.instance, i.autoAccount, i.goal, i.goalNextMs};
+    out.name = i.name;
+    out.harness_name = i.harnessName;
+    out.prompt_name = i.promptName;
+    return out;
 }
 
 } // namespace

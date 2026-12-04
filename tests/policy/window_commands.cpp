@@ -129,7 +129,7 @@ int main() {
     // /close and /quit still work, and are left off: Glenn, 2026-12-02, "like closing session, quit window -- these are
     // just ESC").
     auto all = commands(host);
-    const std::vector<std::string> listed{"/quiet", "/loud", "/clear", "/compact", "/goal", "/stop", "/select",
+    const std::vector<std::string> listed{"/quiet", "/loud", "/clear", "/compact", "/goal", "/name", "/stop", "/select",
                                           "/model", "/effort", "/logout", "/usage", "/info"};   // Sound: column one
     CHECK(all == listed);
     if (all != listed)

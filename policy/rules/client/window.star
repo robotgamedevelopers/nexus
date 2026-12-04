@@ -68,6 +68,8 @@ _COMMAND_HELP = [
     (["/goal <text>"], "/goal", "Set goal"),   # Glenn, 2026-12-02: "Remove (repeated every 5m)"
     (["/goal"], "/goal", "Show goal"),
     (["/goal clear"], "/goal", "Clear goal"),
+    (["/name <words>"], "/name", "Name session"),
+    (["/name"], "/name", "Clear name"),
     (["/stop"], "/stop", "Stop AI"),
     # The effort is optional (/model fable works); shown because it is the common path (Glenn, 2026-12-02: "make sure
     # to document /model <model> <effort>", "since that will be common path", "for example: /model fable high").
@@ -180,6 +182,9 @@ _COMMANDS = {
     "/model": ("server", False),
     "/effort": ("server", False),
     "/goal": ("server", False),
+    # /name <words> names the session in its AI's list; /name alone clears the name (the server keeps it: SessionInfo
+    # name).
+    "/name": ("server", False),
     "/compact": ("server", False),
     "/clear": ("server", False),
     "/quiet": ("window", False),
@@ -321,7 +326,7 @@ _HELP_GROUPS = [
                "copy_message"]},
     {"title": "Tabs",
      "items": ["tab_select", "tab_step", "session_new", "session_step", "terminal_open", "tab_close", "tab_move", "dashboard_reload", "tab_type"]},
-    {"title": "Conversation", "items": ["/clear", "/compact", "/goal", "/stop"]},
+    {"title": "Conversation", "items": ["/clear", "/compact", "/goal", "/name", "/stop"]},
     # /select first: "It's the first thing you should know about." (Glenn, 2026-12-02)
     {"title": "Model and account", "items": ["/select", "/model", "/effort", "/logout", "/usage", "/info"]},
 ]

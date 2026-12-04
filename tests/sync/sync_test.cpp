@@ -702,7 +702,10 @@ void hub_send_and_queue() {
     CHECK(t->entries[0]->kind == EntryKind::Person && t->entries[0]->text == "hello" && t->entries[0]->closed);
     CHECK(t->entries[1]->kind == EntryKind::AI && t->entries[1]->text == kReceived);
     CHECK(t->queue == std::vector<std::string>{"later"});
-    CHECK(t->info == infoOf("ada"));
+    // The first prompt names the session (SessionInfo promptName); nothing else of its info moves.
+    auto named = infoOf("ada");
+    named.promptName = "hello";
+    CHECK(t->info == named);
     CHECK(hub.state().find(sid("bo")) == nullptr);
     const auto epoch = t->info.contextEpoch;
     for (unsigned i = 0; i < 300; ++i)
@@ -1094,7 +1097,7 @@ void every_command_answered_out_of_credits_and_signed_out() {
         }
     };
     const std::vector<std::string> commands{"/info", "/usage", "/model", "/model m1", "/model m1 high", "/effort",
-        "/effort high", "/goal", "/goal clear", "/goal off", "/compact", "/clear"};
+        "/effort high", "/goal", "/goal clear", "/goal off", "/name Physics", "/name", "/compact", "/clear"};
     enum class State { OutOfCredits, SignedOut, MidTurn };
     for (const State state : {State::OutOfCredits, State::SignedOut, State::MidTurn}) {
         const char* named = state == State::OutOfCredits ? "out of credits" : state == State::SignedOut ? "signed out" : "mid-turn";
@@ -3007,11 +3010,49 @@ void session_rows_newest_first() {
     CHECK(rows.size() == 4);
     CHECK(rows[0].id == 6 && rows[1].id == 5 && rows[2].id == 3 && rows[3].id == 1);
     CHECK(rows[2].shown && !rows[0].shown && !rows[1].shown && !rows[3].shown);
-    CHECK(rows[3].label == "fix the build" && rows[2].label == "new session");
+    CHECK(rows[3].label == "first" && rows[2].label == "new session");
     CHECK(rows[1].label == std::string(48, 'x') + "…" && rows[1].activity == Activity::Down);
     CHECK(rows[0].label == std::string(47, 'a') + "\xC3\xA9…");
     CHECK(rows[2].activity == Activity::Busy);
     CHECK(sessionRows(state, kPrimaryChat, 1).empty() && sessionRows(state, "cy", 0).empty());
+}
+
+// A session's name: the person's (/name) over the harness's over the first prompt's, kept on the server. The first
+// prompt names it once (a slash command names nothing, a later prompt changes nothing); /name <words> names it and /name
+// alone clears it, and nothing goes to the AI; a new session copies no name. Plant: drop nameFromPrompt's call in
+// Hub::applyMessage; the first check fails.
+void session_names() {
+    RecordingResponder responder;
+    MemoryStore store;
+    Hub hub(store, Limits{}, &responder, [] { return std::string(); });
+    withSessions(hub, {"ada"});
+    hub.apply(act(ActionKind::Send, 1, "/info"));
+    CHECK(store.find(1)->info.promptName.empty());
+    hub.apply(act(ActionKind::Send, 1, "  \n  Profile the physics step  \nand more"));
+    CHECK(store.find(1)->info.promptName == "Profile the physics step");
+    hub.apply(act(ActionKind::Send, 1, "something else"));
+    CHECK(store.find(1)->info.promptName == "Profile the physics step");
+    auto label = [&] { return sessionRows(hub.state(), "ada", 1).at(0).label; };
+    CHECK(label() == "Profile the physics step");
+    const auto sent = responder.sentTo.size();
+    hub.apply(act(ActionKind::Send, 1, "/name Physics"));
+    CHECK(store.find(1)->info.name == "Physics" && label() == "Physics");
+    CHECK(store.find(1)->transcript.back()->answer);
+    hub.apply(act(ActionKind::Queue, 1, "/name"));
+    CHECK(store.find(1)->info.name.empty() && label() == "Profile the physics step");
+    CHECK(responder.sentTo.size() == sent && store.find(1)->queue.empty());
+    // The harness's name stands between them.
+    auto info = store.find(1)->info;
+    info.harnessName = "physics-step";
+    CHECK(hub.commit(1, {infoChange(info)}));
+    CHECK(label() == "physics-step");
+    hub.apply(act(ActionKind::Send, 1, "/name Physics"));
+    CHECK(label() == "Physics");
+    // A new session copying this one has no name.
+    CHECK(hub.apply(create(0, "ada", 1)));
+    const auto rows = sessionRows(hub.state(), "ada", 1);
+    CHECK(rows.size() == 2 && rows[0].label == "new session");
+    CHECK(shortName(std::string(60, 'x')) == std::string(48, 'x') + "\u2026" && shortName(" \n\t ").empty());
 }
 
 // Command-Up/Down: the session above or below the shown one in the list, none past either end (no wrap).
@@ -3832,6 +3873,7 @@ const Case kCases[] = {
     {"mirror_awaits_a_new_session", mirror_awaits_a_new_session},
     {"session_rows_newest_first", session_rows_newest_first},
     {"session_step_no_wrap", session_step_no_wrap},
+    {"session_names", session_names},
     {"link_status_lines", link_status_lines},
     {"take_prompt_rules", take_prompt_rules},
     {"actions_stop_kind", actions_stop_kind},
