@@ -4,6 +4,7 @@
 #include "sync/bus_envelope.h"
 #include "sync/notes.h"
 #include "sync/bus_peer.h"
+#include "sync/tab_sessions.h"
 #include "policy/session.h"
 
 #include <algorithm>
@@ -428,6 +429,10 @@ bool Hub::createSession(const Action& action, std::string* why, const std::strin
         return counted(action, "New session application: " + error, why, client);
     info.goal.clear();
     info.goalNextMs = 0;
+    // A new session has no name of its own yet: none is copied from the session it copies (sessionName).
+    info.name.clear();
+    info.harnessName.clear();
+    info.promptName.clear();
     if (requireDefault && !onDefaultInstance(info.instance, f))
         return counted(action, "The new session policy must select the recipient's default instance for bus delivery.", why, client);
     if (info.autoAccount) {
@@ -1586,6 +1591,19 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
                 notices.emplace_back(answer(notice), std::string());
             if (plan.text)
                 text = &*plan.text;
+            // /name: the session's own name, or none (sync/tab_sessions.h sessionName), kept on the server; never a prompt.
+            if (plan.delivery == policy::Delivery::Name) {
+                auto info = session.info;
+                info.name = shortName(plan.text ? *plan.text : std::string());
+                const std::string said = info.name.empty() ? "This session has no name of its own now." :
+                    "This session is named \u201c" + info.name + "\u201d.";
+                std::vector<SessionChange> changes;
+                if (info != session.info) changes.push_back(infoChange(std::move(info)));
+                changes.push_back({answer(said), {}});
+                const bool ok = commit(changes);
+                if (ok) refresh(action.session);
+                return ok;
+            }
             // Per harness (docs/goals.md, Glenn, 2026-12-02: "Per-harness. Goals are supposed to use the native goal
             // support, and only do it via text, if the harness doesn't have goal"): a harness with its own goal gets
             // its own command, and the goal shows only once the harness says it holds it (goalReported); Nexus sends
@@ -1773,6 +1791,10 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
         changes = responder_->stop(action.session);
     }
     changes.insert(changes.begin(), notices.begin(), notices.end());
+    // The person's first prompt in the session names it until it has a name of its own or the harness's (sessionLabel):
+    // taken once, kept on the server, in the prompt's own record; a slash command names nothing.
+    if (!goalReminder && (kind == ActionKind::Send || kind == ActionKind::Queue))
+        nameFromPrompt(session, action.text, changes);
     const bool committed = commit(changes);
     if (responder_ != nullptr) {
         responder_->sent(action.session, committed);
@@ -2049,6 +2071,19 @@ bool Hub::set(const Action& action, std::string* why, const std::string& client,
         if (switched) responder_->accountSwitched(action.session);
     }
     return true;
+}
+
+void Hub::nameFromPrompt(const StoredSession& session, const std::string& prompt, std::vector<SessionChange>& changes) {
+    // The info as this step leaves it: a change earlier in the step (a goal set, say) is built on, never undone.
+    const SessionInfo* now = &session.info;
+    for (const auto& c : changes)
+        if (c.info) now = &*c.info;
+    if (!now->promptName.empty()) return;
+    const auto start = prompt.find_first_not_of(" \t\r\n");
+    if (start == std::string::npos || prompt[start] == '/') return;
+    auto info = *now;
+    info.promptName = shortName(prompt);
+    if (!info.promptName.empty()) changes.push_back(infoChange(std::move(info)));
 }
 
 bool Hub::commit(SessionId id, const std::vector<SessionChange>& changes, std::string* why) {
