@@ -306,7 +306,7 @@ func engineOverride(c *Case, got *Observation) (*Override, error) {
 		}
 		return nil, nil
 	}
-	const prefix = "Nexus driver policy: "
+	const prefix = "nexus driver policy: "
 	o := &Override{}
 	for _, stream := range []string{"stdout", "stderr"} {
 		w, g := want.Stdout, got.Stdout

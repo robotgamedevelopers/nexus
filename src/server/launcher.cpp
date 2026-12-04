@@ -54,8 +54,14 @@ constexpr size_t kMaxContext = 256 * 1024;
 const std::vector<std::string> kEfforts = {"low", "medium", "high", "xhigh", "max"};
 const std::string kNotice = "nexus_policy: old name read for one release, rename it: ";
 const std::string kPrimaryContext =
-    "You are chatting with the user in Nexus. Help with the requests they make in this conversation.";
-const std::string kPrefix = "Nexus driver policy: ";
+    "You are chatting with the user in nexus. Help with the requests they make in this conversation.";
+const std::string kPrefix = "nexus driver policy: ";
+// The project's AGENTS.md on every AI's startup context (nexus_policy.py project_agents), between these two lines.
+const std::string kProjectAgentsBegin = "<<< nexus: the project's AGENTS.md >>>";
+const std::string kProjectAgentsEnd = "<<< nexus: end of the project's AGENTS.md >>>";
+constexpr size_t kMaxProjectAgents = 128 * 1024;
+constexpr size_t kMaxStartupContext = 256 * 1024;
+constexpr size_t kStartupMargin = 8 * 1024;
 
 // ---------------------------------------------------------------------------------------------------------------
 // What went wrong, as the reference's exception would say it (str(error)) and the fields a check reports.
@@ -246,7 +252,7 @@ int usageError(const std::string& why) {
 int help() {
     writeAll(STDOUT_FILENO,
              std::string(kUsage) +
-                 "\nNexus's server-side driver_start policy hook: the AI launcher (docs/launcher.md).\n"
+                 "\nnexus's server-side driver_start policy hook: the AI launcher (docs/launcher.md).\n"
                  "  primary-driver <harness> <program> [<argument>...]\n"
                  "  ai-driver <profile> <ai> <harness> <program> [<argument>...]\n"
                  "  driver <profile> <ai> <node> <entry> [<argument>...]\n"
@@ -992,7 +998,14 @@ Problem resolve(const Json& config, const std::string& name, const std::string* 
     for (const char* k : {"name", "harness", "model", "pronouns", "note"})
         if (const Json* v = row.get(k)) definition.set(k, *v);
     // Names nova-config's own record ("nova-config friend"), so the word stays at this boundary.
-    std::vector<std::string> pieces{prefix->text, "Home checkout: " + home->text,
+    // One path for one home (docs/one-home.md): the checkout by its real path, and the configured spelling beside it
+    // only when a link makes it another name for the same folder (ai_identity.resolve).
+    std::string configured = home->text;
+    while (configured.size() > 1 && configured.back() == '/') configured.pop_back();
+    const std::string real = realPath(home->text);
+    const std::string named = "Home checkout: " + real +
+                              (real == configured ? "" : " (the same folder as " + home->text + ", a link to it)");
+    std::vector<std::string> pieces{prefix->text, named,
                                     "nova-config friend: " + launcher::dumpJson(definition, false)};
     for (const Json& file : files->items) {
         bool ok = file.isString();
@@ -1099,8 +1112,8 @@ std::string steerInstructions() {
         rows += std::string("- `") + s.command + (*s.verb ? std::string(" ") + s.verb : std::string()) + "` -> " +
                 s.tool;
     }
-    return "Inside Nexus, use the nexus MCP tools, not the nova-* commands. Each command below has a nexus tool that "
-           "does its work; run as a shell command inside Nexus it only names that tool:\n" +
+    return "Inside nexus, use the nexus MCP tools, not the nova-* commands. Each command below has a nexus tool that "
+           "does its work; run as a shell command inside nexus it only names that tool:\n" +
            rows;
 }
 
@@ -1128,14 +1141,14 @@ std::string steerScript(const std::string& command, const std::string& here) {
         cases += "  " + joined + ") tool=" + tool + " ;;\n";
     }
     if (!anyStar) cases += "  *) tool= ;;\n";
-    return "#!/bin/sh\n# Written by the Nexus launcher from policy/nova_steer.py.\ncase \"${1-}\" in\n" + cases +
+    return "#!/bin/sh\n# Written by the nexus launcher from policy/nova_steer.py.\ncase \"${1-}\" in\n" + cases +
            "esac\nif [ -n \"$tool\" ]; then\n  echo \"" + command +
-           ": inside Nexus use the $tool MCP tool instead of this command\" >&2\n  exit 2\nfi\n# Not a steered verb: "
+           ": inside nexus use the $tool MCP tool instead of this command\" >&2\n  exit 2\nfi\n# Not a steered verb: "
            "the real " +
            command + ", further on the PATH (never this stand-in again).\nif [ -n \"${NEXUS_NOVA_STAND_IN-}\" ]; then "
                      "echo \"" +
            command + ": no " + command +
-           " beyond the Nexus stand-in\" >&2; exit 127; fi\nNEXUS_NOVA_STAND_IN=1\nexport NEXUS_NOVA_STAND_IN\nset "
+           " beyond the nexus stand-in\" >&2; exit 127; fi\nNEXUS_NOVA_STAND_IN=1\nexport NEXUS_NOVA_STAND_IN\nset "
            "-f\nkept=\nIFS=:\nfor d in $PATH; do [ \"$d\" = '" +
            here + "' ] || kept=\"${kept:+$kept:}$d\"; done\nunset IFS\nPATH=$kept\nexport PATH\nexec " + command +
            " \"$@\"\n";
@@ -1337,7 +1350,7 @@ Problem execWithContext(const std::string& program, const std::vector<std::strin
     for (const std::string& a : arguments) {
         const std::string head = a.substr(0, a.find('='));
         if (head == "--primary-context-fd" || head == "--startup-context-fd")
-            return valueError("the Nexus launcher supplies the startup descriptor");
+            return valueError("the nexus launcher supplies the startup descriptor");
     }
     // Inside Nexus the nexus MCP tools replace the nova-* commands: the table in the instructions, the stand-ins on
     // the PATH.
@@ -1409,9 +1422,105 @@ Problem makeDirectories(const std::string& path, mode_t mode) {
     return osErrorAt(err, path);
 }
 
+// private_dirs: `path` and each missing folder above it made owner only (0700), whatever the umask: Path.mkdir's mode
+// applies to the last folder alone, and the RPC driver refuses a group-writable ~/.nexus or ~/.nexus/server.
+Problem privateDirectories(const std::string& path) {
+    std::vector<std::string> missing;
+    std::string at = path;
+    struct stat info{};
+    while (::stat(at.c_str(), &info) != 0) {
+        missing.push_back(at);
+        const std::string up = parentOf(at);
+        if (up == at) break;
+        at = up;
+    }
+    for (auto it = missing.rbegin(); it != missing.rend(); ++it) {
+        if (::mkdir(it->c_str(), 0700) == 0) {
+            ::chmod(it->c_str(), 0700);  // past the umask, as the reference's 0700 under any umask
+            continue;
+        }
+        if (errno != EEXIST) return osErrorAt(errno, *it);
+    }
+    return std::nullopt;
+}
+
+// push_guard: core.hooksPath = <the push guard>/git-hooks added after the git settings the environment carries
+// (GIT_CONFIG_COUNT and its pairs). None installed: nothing (the server says so once). A guard another user owns or
+// could change is refused.
+Problem pushGuard() {
+    const std::string home = homeDirectory();
+    const std::string place = home + (home == "/" ? "" : "/") + ".nexus/server/push-guard";
+    char* resolved = ::realpath(place.c_str(), nullptr);
+    if (resolved == nullptr) {
+        if (errno == ENOENT) return std::nullopt;
+        return osErrorAt(errno, place);
+    }
+    const std::string root(resolved);
+    std::free(resolved);
+    const std::string hooks = root + "/git-hooks";
+    for (const std::string& path : {root, hooks}) {
+        struct stat info{};
+        if (::stat(path.c_str(), &info) != 0) return osErrorAt(errno, path);
+        if (!S_ISDIR(info.st_mode) || info.st_uid != ::getuid() || (info.st_mode & 022) != 0)
+            return valueError("the push guard " + path + " must be a directory of this user's that no one else can change");
+    }
+    const std::string count = env("GIT_CONFIG_COUNT").value_or("0");
+    if (!fullMatch(count, "[0-9]{1,4}")) return valueError("GIT_CONFIG_COUNT is not a number: " + count.substr(0, 40));
+    const int i = std::stoi(count);
+    ::setenv(("GIT_CONFIG_KEY_" + std::to_string(i)).c_str(), "core.hooksPath", 1);
+    ::setenv(("GIT_CONFIG_VALUE_" + std::to_string(i)).c_str(), hooks.c_str(), 1);
+    ::setenv("GIT_CONFIG_COUNT", std::to_string(i + 1).c_str(), 1);
+    return std::nullopt;
+}
+
+// project_agents: the block that gives the AI the AGENTS.md of its project directory, or "" when there is none. Opened
+// where it is, never through a link, a regular file with one link; one that cannot be given whole (past
+// kMaxProjectAgents or the room left in the context) is named, never cut.
+std::string projectAgents(const std::string& project, long long room) {
+    if (project.empty()) return "";
+    const std::string path = project + (project.back() == '/' ? "" : "/") + "AGENTS.md";  // os.path.join
+    const int directory = ::open(project.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (directory < 0) return "";
+    Fd dir(directory);
+    std::string note;
+    const int fd = ::openat(directory, "AGENTS.md", O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) {
+        if (errno == ENOENT) return "";
+        note = path + " was not read (" + std::strerror(errno) + "): it must be a regular file, not a link.";
+    } else {
+        Fd file(fd);
+        struct stat info{};
+        ::fstat(fd, &info);
+        if (!S_ISREG(info.st_mode) || info.st_nlink != 1) {
+            note = path + " was not read: it must be a regular file with one link.";
+        } else {
+            std::string data;
+            char buf[65536];
+            while (data.size() <= kMaxProjectAgents) {
+                const ssize_t n = ::read(fd, buf, std::min(sizeof buf, kMaxProjectAgents + 1 - data.size()));
+                if (n < 0 && errno == EINTR) continue;
+                if (n <= 0) break;
+                data.append(buf, static_cast<size_t>(n));
+            }
+            if (!launcher::validUtf8(data)) {
+                note = path + " was not read: it is not UTF-8 text.";
+            } else {
+                const std::string block = "\n\n" + kProjectAgentsBegin + "\nThe project's rules, from " + path + ":\n\n" +
+                                          data + "\n" + kProjectAgentsEnd + "\n";
+                if (data.size() > kMaxProjectAgents || static_cast<long long>(block.size()) > room)
+                    note = path + " is too large to give here whole (" + std::to_string(info.st_size) +
+                           " bytes): read it there, with your file tools, before working in the project.";
+                else
+                    return block;
+            }
+        }
+    }
+    return "\n\n" + kProjectAgentsBegin + "\n" + note + "\n" + kProjectAgentsEnd + "\n";
+}
+
 Problem publishAiInfo(const Identity& id, const std::string& cwd, const std::string& model, const std::string& effort) {
     const std::string directory = homeDirectory() + (homeDirectory() == "/" ? "" : "/") + ".nexus/server/ai-info";
-    TRY(makeDirectories(directory, 0700));
+    TRY(privateDirectories(directory));
     Json dirs = Json::array({});
     std::vector<std::string> paths{cwd};
     for (const std::string& w : id.list("writable_dirs")) paths.push_back(w);
@@ -1785,10 +1894,9 @@ Problem aiDriver(Run& run) {
         extra.push_back("--bus-sender");
         extra.push_back(ai + "@" + listener);
     }
-    const std::vector<std::string> readable = identity.list("readable_dirs");
-    if (!admin && !readable.empty()) {
-        if (harness != "claude") return valueError("this harness does not implement read-only directory grants");
-        for (const std::string& path : readable) {
+    // Every harness takes readable_dirs, as it takes writable_dirs (nexus_policy.py).
+    if (!admin) {
+        for (const std::string& path : identity.list("readable_dirs")) {
             extra.push_back("--read-dir");
             extra.push_back(path);
         }
@@ -1817,15 +1925,24 @@ Problem aiDriver(Run& run) {
             extra.push_back(alias.text);
         }
     }
+    // Every AI's git gets the push guard, whatever its harness (pushGuard).
+    TRY(pushGuard());
     if (!run.checking) {
         const Json* m = defaults.get("model");
         const Json* e = defaults.get("effort");
         TRY(publishAiInfo(identity, option("--cwd"), m != nullptr ? m->text : "", e != nullptr ? e->text : ""));
     }
+    // The project's AGENTS.md for every harness, once per session, on the startup context (projectAgents).
+    std::string instructions = identity.prompt;
+    const long long room = static_cast<long long>(kMaxStartupContext) - static_cast<long long>(kStartupMargin) -
+                           static_cast<long long>(instructions.size()) - static_cast<long long>(steerInstructions().size());
+    while (!instructions.empty() && instructions.back() == '\n') instructions.pop_back();
+    const std::string projectRoot = option("--project-root");
+    instructions += projectAgents(!projectRoot.empty() ? projectRoot : option("--cwd"), room);
     run.step = "arguments";
     std::vector<std::string> all = arguments;
     all.insert(all.end(), extra.begin(), extra.end());
-    return execWithContext(program, all, "--startup-context-fd", identity.prompt);
+    return execWithContext(program, all, "--startup-context-fd", instructions);
 }
 
 Problem legacyDriver(Run& run) {

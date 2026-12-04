@@ -36,7 +36,7 @@ STARTUP_MARGIN = 8 * 1024
 def exec_with_context(program, arguments, flag, instructions):
     if any(arg.partition("=")[0] in ("--primary-context-fd", "--startup-context-fd") for arg in arguments):
         raise ValueError("the nexus launcher supplies the startup descriptor")
-    # Inside Nexus the nexus MCP tools replace the nova-* commands: the table in the instructions, the stand-ins on the PATH.
+    # Inside nexus the nexus MCP tools replace the nova-* commands: the table in the instructions, the stand-ins on the PATH.
     nova_steer.steer_environment(os.environ)
     instructions = instructions.rstrip("\n") + "\n\n" + nova_steer.instructions()
     with tempfile.TemporaryFile() as descriptor:
@@ -451,7 +451,7 @@ def unknown_command(words):
     "Commands"). The AI on it fails loudly, as a start's failure does: a stand-in hello and one error line naming the
     line and this launcher; argparse then gives the usage and exit 2. The native launcher names its build instead."""
     print(json.dumps({"kind": "hello", "protocol": 1, "harness": "claude", "features": ["limit"]}))
-    cause = ("Nexus driver policy: " + " ".join(
+    cause = ("nexus driver policy: " + " ".join(
         ("the Python launcher (nexus_policy) has no launcher command " + repr(words[0]) + ", so the drivers file line "
          "that starts `" + " ".join(words) + "` cannot start its AI here: it was written for a launcher that has the "
          "command").splitlines()))[:500]
@@ -650,7 +650,7 @@ def cli():
     # Every failure is reported so: a stand-in hello and the error line, never a traceback and no hello (the native
     # launcher reports every failure the same way).
     except Exception as error:  # noqa: BLE001
-        cause = "Nexus driver policy: " + " ".join(str(error).splitlines())[:500]
+        cause = "nexus driver policy: " + " ".join(str(error).splitlines())[:500]
         if args.command in ("driver", "ai-driver", "primary-driver"):
             harness = getattr(args, "harness", "claude")
             # A stand-in hello, so that the error after it is read: this launcher runs nothing, so it keeps to any

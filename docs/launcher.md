@@ -253,13 +253,13 @@ The corpus found these differences:
   Each marked case holds the native text as exact spans (`native.spans`: the stream, the offset in the reference's
   text, the reference's words and the native's). Everything outside the spans is the reference's answer, and the
   driver's start, files and registry calls must be the reference's whole. A span is one line; a diagnostic's span lies
-  inside the error's cause, after `Nexus driver policy: `.
+  inside the error's cause, after `nexus driver policy: `.
 - **The engines' error words** (`engine_diagnostic`, 38 cases): a syntax error, an undefined name, a failure the
   policy raises, a frozen value changed, `while`, type annotations, f-strings, `struct`, tabs, a byte order mark in
   `policy.star`, `int(" 12 ")`, `int()` and `float()` of text past ASCII, a call of `hash`, the tracebacks of
   recursion and of `json.decode`'s refusals (whose own words are the same), and the
   budgets. Both launchers refuse each of these, with the same status, the same stand-in hello, the same `fix`, and the
-  same `Nexus driver policy: ` prefix. Only the engine's words after the prefix differ. The budgets are counted in each
+  same `nexus driver policy: ` prefix. Only the engine's words after the prefix differ. The budgets are counted in each
   engine's own units: 50,000 steps and 2 MiB of allocations in the reference, 50,000 ticks and a 2 MiB heap in the
   native engine. A loop near the budget passes in both, and a policy past it is refused by both, though not always by
   the same budget. One allocation the engine makes whole before its heap counts it (`"x" * 2000000000`) is refused in
