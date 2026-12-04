@@ -496,8 +496,10 @@ handover **swaps** instead (`docs/roadmap.sexp`, `t-takeover-no-interrupt`; `Srv
   A swap asked of a server already draining (a supervisor's drain) sets the drain aside: a draining server never
   finishes a usage refresh, so its swap point would never come (`SwapNotDraining`, witness `HSwapKeepsDrain`; the
   studio, 2026-11-30, where a rollback's swap back waited until the supervisor killed the server).
-- **The server's steps.** It answers at once, then at the end of a round of its loop (no batch held, nothing staged
-  for a driver unwritten) with no driver starting (its hello not yet read), no secret request open, no pasted value held
+- **The server's steps.** It answers at once, from the target's manifest (placed, tested, its formats), and reads the
+  target back against its manifest (every byte hashed: seconds for a build of a gigabyte) on a thread of its own, never
+  on its loop. Then at the end of a round of its loop (no batch held, nothing staged
+  for a driver unwritten) with the target read back whole, no driver starting (its hello not yet read), no secret request open, no pasted value held
   until its file is written, no sign-in running (one being cancelled included), no usage refresh or config push
   running, no `stop-turn` waiting and no stop taken (its swap point; it waits for one up to the drain's deadline), it
   closes and removes its control socket, ends
@@ -550,8 +552,9 @@ handover **swaps** instead (`docs/roadmap.sexp`, `t-takeover-no-interrupt`; `Srv
   kept while the entry says so, and a reload that lifts it retires the driver at its next idle point
   (`docs/accounts.md`; `Supervisor.tla` `hold`). `nexus-server stale` lists each adopted driver still running and why
   it is kept, one line each: `session <id> <ai> (<harness>): driver <pid> runs build <old>, kept: <why>`.
-- **A swap refused.** A request it cannot carry out (the target not placed or not tested, no swap point before the
-  deadline) is answered `ERROR` with the reason, and the server drains instead, exactly as it would have been asked to.
+- **A swap refused.** A request it cannot carry out (the target not placed or not tested) is answered `ERROR` with the
+  reason, and the server drains instead, exactly as it would have been asked to. A swap taken whose target does not
+  read back whole, or with no swap point before the deadline, is given up in the log, and the server drains.
   An exec that fails returns to the old image, which says why in its log, listens again and drains. A new image that
   refuses the record execs the old binary back with it (`--swap-back`), which adopts it all again and drains. In every
   one of these nothing it runs ends.
@@ -562,6 +565,12 @@ handover **swaps** instead (`docs/roadmap.sexp`, `t-takeover-no-interrupt`; `Srv
   wins: that round never execs and the server ends (`StopWins`, witness `WSwapPointStop`). Until 2026-11-30 the exec
   dropped these and could override a stop. `swap_point_walk` drives the server's own decision through random rounds,
   and TLC checks each trace against `SwapPointTrace.tla` and rejects the walks of both faulty fillings.
+- **The read-back off the loop.** On the studio, 2026-12-04, the read-back of a 1 GB build (11,826 files) ran inside
+  the `swap` request, on the loop: the request's answer came after its asker had stopped reading, and every `status`
+  probe and window waited behind it. The read-back now runs on a thread (`SwapCheck` in `src/server/swap.h`), the swap
+  point waits for it whole, and the last look before the exec compares each entry's kind, size and mode with the
+  manifest without reading bytes. `ControlAnswered` (witness `WSwapPointInline`) and `ExecOnlyWhole` (witness
+  `WSwapPointUnchecked`) in `models/SwapPoint.tla`; `swap_point_walk --faulty-inline` is rejected.
 - **A crash once exec'd.** A target that crashes after the exec ends the process as any crash does: the drivers' pipes
   close, they end, and their open turns are cut and shown as cut (sequence rule 9 of `docs/driver-protocol.md`). The
   handover then starts the target and rolls back to `previous` as for any target that fails to serve (`SwapCrashed` is
