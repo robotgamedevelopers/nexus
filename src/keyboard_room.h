@@ -13,8 +13,12 @@ namespace nexus {
 
 // The height, in the frame's logical pixels, of the content above the keyboard: from the safe area's top to the
 // keyboard's top, never below zero. Zero when the keyboard covers none of the content (none shows, or it stands at or
-// below the safe area's foot, as a hardware keyboard's bar may), and the content keeps its height.
-inline float roomAboveKeyboard(PrVec2 extent, const PrAppInsets& safe, const PrRect& keyboard) {
+// below the safe area's foot, as a hardware keyboard's bar may), and the content keeps its height. Zero whenever a
+// hardware keyboard is attached (DeviceFacts::hardwareKeyboard): its keys are the input, and whatever the system still
+// reports as the keyboard's frame (a shortcuts bar) takes none of the content's height (owner, 2026-12-03: "i'd want to
+// actually have the real keyboard used preferentially for any tablet, or phone vs. text input").
+inline float roomAboveKeyboard(PrVec2 extent, const PrAppInsets& safe, const PrRect& keyboard, bool hardwareKeyboard) {
+    if (hardwareKeyboard) return 0;
     if (keyboard.bottom <= keyboard.top || keyboard.right <= keyboard.left) return 0;
     const float foot = extent.y - safe.bottom;
     if (keyboard.top >= foot) return 0;

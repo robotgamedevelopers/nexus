@@ -110,7 +110,7 @@ constexpr PrAppInsets kSafe{62, 0, 34, 0};
 PrVec2 roomFor(float keyboardTop) {
     const PrVec2 extent{kWidth, kHeight};
     const PrRect shown = keyboardTop > 0 ? PrRect{0, keyboardTop, kWidth, kHeight} : PrRect{};
-    return nexus::contentBox(extent, kSafe, nexus::roomAboveKeyboard(extent, kSafe, shown));
+    return nexus::contentBox(extent, kSafe, nexus::roomAboveKeyboard(extent, kSafe, shown, false));
 }
 
 // The AI's page laid out in the box the window has (FrameHost::buildAbove gives the window that box): the prompt's
@@ -192,7 +192,8 @@ void theKeyboardHoldsStill(PrFontSet* fonts) {
 }
 
 // The list of AIs on the phone shares one left edge, as everything in nexus aligns left: each row and its name start at
-// the same x near the screen's left, however long the name, never centred one under another.
+// the same x near the screen's left, however long the name, never centred one under another; the policy's own rows
+// after them (Hide mode) too.
 void theListAlignsLeft(PrFontSet* fonts) {
     nexus::Model model({{"Jo", ""}, {"Margaret", ""}, {"Maximiliana", ""}});
     nexus::Look look;
@@ -216,7 +217,7 @@ void theListAlignsLeft(PrFontSet* fonts) {
         const PrLayoutNode name = prLayoutNodeFirstChild(tree, n);
         if (name != kPrLayoutNodeNone) names.push_back(boundsOf(off, name));
     }
-    CHECK(rows.size() == 3);
+    CHECK(rows.size() == 4);    // the three AIs, then the stock policy's Hide mode row (menu_rows), on the same edge
     CHECK(names.size() == rows.size());
     for (std::size_t i = 0; i < rows.size() && i < names.size(); ++i) {
         if (std::fabs(rows[i].left - rows[0].left) > 0.5f || std::fabs(names[i].left - names[0].left) > 0.5f)
