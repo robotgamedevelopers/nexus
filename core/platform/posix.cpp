@@ -1,0 +1,795 @@
+// nexus core, layer 1: the platform on POSIX (Linux, macOS, iOS, FreeBSD, Android). platform.h says what each call
+// promises; the comments here say how.
+#include "internal.h"
+
+#include <algorithm>
+#include <cerrno>
+#include <climits>
+#include <csignal>
+#include <cstring>
+
+#include <fcntl.h>
+#include <signal.h>
+#include <sys/file.h>
+#include <sys/resource.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <sys/un.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#if defined(__APPLE__)
+#include <Availability.h>
+#include <TargetConditionals.h>
+#include <crt_externs.h>
+#include <mach-o/dyld.h>
+#include <spawn.h>
+// posix_spawn_file_actions_addchdir from macOS 26, the _np name before it (deprecated from 26); neither on iOS.
+#if TARGET_OS_OSX && __MAC_OS_X_VERSION_MIN_REQUIRED >= 260000
+#define CORE_SPAWN_ADDCHDIR posix_spawn_file_actions_addchdir
+#elif TARGET_OS_OSX
+#define CORE_SPAWN_ADDCHDIR posix_spawn_file_actions_addchdir_np
+#endif
+#endif
+#if defined(__linux__)
+#include <sys/syscall.h>
+#endif
+#if defined(__FreeBSD__)
+#include <sys/sysctl.h>
+#endif
+
+#if !defined(__APPLE__)
+extern char** environ;
+#endif
+
+namespace nexus::core::platform {
+namespace {
+
+// The process's environment. On Apple through _NSGetEnviron: a dylib or framework cannot link the `environ` symbol.
+char** process_environment() {
+#if defined(__APPLE__)
+    return *_NSGetEnviron();
+#else
+    return environ;
+#endif
+}
+
+Code code_for(int err) {
+    if (err == EAGAIN || err == EWOULDBLOCK) return Code::busy;
+    switch (err) {
+        case ENOENT:
+        case ENOTDIR: return Code::not_found;
+        case ENAMETOOLONG: return Code::too_long;
+        case EEXIST: return Code::exists;
+        case EISDIR: return Code::invalid;
+        case EPIPE:
+        case ECONNRESET: return Code::closed;
+        default: return Code::os;
+    }
+}
+
+Status refuse(Code code, int err, const std::string& what) {
+    Status s;
+    s.code = code;
+    s.os_error = err;
+    s.what = err != 0 ? what + ": " + std::strerror(err) : what;
+    return s;
+}
+
+Status from_errno(const std::string& what) {
+    int err = errno;
+    return refuse(code_for(err), err, what);
+}
+
+bool has_nul(const std::string& s) { return s.find('\0') != std::string::npos; }
+
+void set_cloexec(int fd) { ::fcntl(fd, F_SETFD, FD_CLOEXEC); }
+
+// fsync, and on Apple F_FULLFSYNC, which asks the drive to empty its own cache (fsync there does not).
+int sync_fd(int fd) {
+#if defined(__APPLE__)
+    if (::fcntl(fd, F_FULLFSYNC) == 0) return 0;
+#endif
+    return ::fsync(fd);
+}
+
+std::string directory_of(const std::string& path) {
+    std::size_t slash = path.find_last_of('/');
+    if (slash == std::string::npos) return ".";
+    if (slash == 0) return "/";
+    return path.substr(0, slash);
+}
+
+}  // namespace
+
+void Handle::reset(native_handle h) {
+    if (h_ != invalid_handle) ::close(static_cast<int>(h_));
+    h_ = h;
+}
+
+// ---- Durable files ----
+
+namespace internal {
+
+Status durable_replace_until(const std::string& path, const void* data, std::size_t size, int stop_after,
+                             StepSeen seen, void* context) {
+    const std::string call = "durable_replace " + path;
+    if (path.empty() || has_nul(path) || path.back() == '/') return refuse(Code::invalid, 0, call + ": not a file path");
+    struct stat st;
+    if (::stat(path.c_str(), &st) == 0 && S_ISDIR(st.st_mode)) return refuse(Code::invalid, 0, call + ": a directory");
+    // Each step, once done, is told to `seen` (the model walk's record of what the code did), then stopped after if asked.
+    auto reached = [&](int step) {
+        if (seen != nullptr) seen(step, context);
+        return stop_after == step;
+    };
+    auto stopped = [&](int step) { return refuse(Code::os, 0, call + ": stopped after step " + std::to_string(step)); };
+    const std::string temp = temp_path(path);
+
+    int fd = ::open(temp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    if (fd < 0) return from_errno(call + ": open " + temp);
+    Handle file(fd);
+    if (reached(open_temp)) return stopped(open_temp);
+    auto give_up = [&](const std::string& step) {
+        Status s = from_errno(call + ": " + step);
+        file.reset();
+        ::unlink(temp.c_str());
+        return s;
+    };
+
+    const char* bytes = static_cast<const char*>(data);
+    std::size_t done = 0;
+    while (done < size) {
+        ssize_t n = ::write(fd, bytes + done, std::min<std::size_t>(size - done, 1u << 30));
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return give_up("write " + temp);
+        }
+        done += static_cast<std::size_t>(n);
+    }
+    if (reached(write_temp)) return stopped(write_temp);
+    if (sync_fd(fd) != 0) return give_up("fsync " + temp);
+    if (reached(sync_temp)) return stopped(sync_temp);
+    if (::close(static_cast<int>(file.release())) != 0 && errno != EINTR) {
+        Status s = from_errno(call + ": close " + temp);
+        ::unlink(temp.c_str());
+        return s;
+    }
+    if (reached(close_temp)) return stopped(close_temp);
+    if (::rename(temp.c_str(), path.c_str()) != 0) {
+        Status s = from_errno(call + ": rename " + temp);
+        ::unlink(temp.c_str());
+        return s;
+    }
+    if (reached(rename_temp)) return stopped(rename_temp);
+    // The rename is in the directory; until the directory is flushed a power loss can undo it.
+    const std::string dir = directory_of(path);
+    int dfd = ::open(dir.c_str(), O_RDONLY | O_CLOEXEC);
+    if (dfd < 0) return from_errno(call + ": open directory " + dir);
+    Handle directory(dfd);
+    if (sync_fd(dfd) != 0) return from_errno(call + ": fsync directory " + dir);
+    if (reached(sync_dir)) return stopped(sync_dir);
+    return Status{};
+}
+
+}  // namespace internal
+
+Status read_file(const std::string& path, std::size_t limit, std::string& out) {
+    const std::string call = "read_file " + path;
+    if (path.empty() || has_nul(path)) return refuse(Code::invalid, 0, call + ": not a file path");
+    int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return from_errno(call);
+    Handle file(fd);
+    struct stat st;
+    if (::fstat(fd, &st) != 0) return from_errno(call + ": fstat");
+    if (S_ISDIR(st.st_mode)) return refuse(Code::invalid, 0, call + ": a directory");
+    std::string bytes;
+    char buffer[65536];
+    for (;;) {
+        ssize_t n = ::read(fd, buffer, sizeof buffer);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return from_errno(call + ": read");
+        }
+        if (n == 0) break;
+        if (bytes.size() + static_cast<std::size_t>(n) > limit) {
+            return refuse(Code::too_long, 0, call + ": larger than " + std::to_string(limit) + " bytes");
+        }
+        bytes.append(buffer, static_cast<std::size_t>(n));
+    }
+    out = std::move(bytes);
+    return Status{};
+}
+
+// ---- The single-owner lock ----
+
+// flock locks the open file description: the kernel drops it when the last descriptor of it closes, which happens
+// when the holder dies. O_CLOEXEC keeps a child from holding a copy past its parent's death (CoreLock.tla, the
+// "inherit" witness), and the file is never unlinked, so two holders can never lock two different files at one path
+// (the "unlink" witness).
+Status Lock::try_acquire(const std::string& path, Lock& out) {
+    const std::string call = "lock " + path;
+    if (path.empty() || has_nul(path) || path.back() == '/') return refuse(Code::invalid, 0, call + ": not a file path");
+    int fd = ::open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+    if (fd < 0) return from_errno(call);
+    Handle file(fd);
+    if (::flock(fd, LOCK_EX | LOCK_NB) != 0) {
+        int err = errno;
+        if (err != EWOULDBLOCK && err != EAGAIN) return refuse(code_for(err), err, call + ": flock");
+        char holder[32] = {};
+        ssize_t n = ::pread(fd, holder, sizeof holder - 1, 0);
+        std::string who = n > 0 ? std::string(holder, static_cast<std::size_t>(n)) : std::string();
+        who.erase(std::remove(who.begin(), who.end(), '\n'), who.end());
+        return refuse(Code::busy, 0, call + ": held" + (who.empty() ? std::string() : " by process " + who));
+    }
+    const std::string pid = std::to_string(::getpid()) + "\n";
+    if (::ftruncate(fd, 0) != 0 || ::pwrite(fd, pid.data(), pid.size(), 0) != static_cast<ssize_t>(pid.size())) {
+        return from_errno(call + ": write the holder's process id");
+    }
+    out.release();
+    out.file_ = std::move(file);
+    return Status{};
+}
+
+void Lock::release() {
+    if (!file_.valid()) return;
+    int fd = static_cast<int>(file_.get());
+    // Empty the holder's id while still holding: once unlocked, the next holder writes its own.
+    if (::ftruncate(fd, 0) != 0) {
+        // Only the message of a later refusal is affected; the lock itself is released below.
+    }
+    ::flock(fd, LOCK_UN);
+    file_.reset();
+}
+
+// ---- Processes ----
+
+namespace {
+
+ExitStatus decode(int raw) {
+    ExitStatus status;
+    if (WIFSIGNALED(raw)) {
+        status.signaled = true;
+        status.code = WTERMSIG(raw);
+    } else {
+        status.code = WEXITSTATUS(raw);
+    }
+    return status;
+}
+
+#if !defined(__APPLE__)
+// Closes every descriptor from `low` to `high` inclusive, in the child after fork (async-signal-safe calls only).
+void close_span(int low, int high, int open_max) {
+    if (low > high) return;
+#if defined(__FreeBSD__)
+    if (::close_range(static_cast<unsigned>(low), static_cast<unsigned>(high), 0) == 0) return;
+#elif defined(__linux__) && defined(SYS_close_range)
+    if (::syscall(SYS_close_range, static_cast<unsigned>(low), static_cast<unsigned>(high), 0u) == 0) return;
+#endif
+    int last = std::min(high, open_max - 1);
+    for (int fd = low; fd <= last; ++fd) ::close(fd);
+}
+
+[[noreturn]] void child_fail(int report, int err) {
+    ssize_t ignored = ::write(report, &err, sizeof err);
+    (void)ignored;
+    ::_exit(127);
+}
+#endif
+
+}  // namespace
+
+Status Process::spawn(const SpawnOptions& options, Process& out) {
+    const std::string call = "spawn " + (options.argv.empty() ? std::string("(nothing)") : options.argv[0]);
+    if (options.argv.empty()) return refuse(Code::invalid, 0, call + ": no program");
+    if (options.argv[0].empty() || options.argv[0][0] != '/') {
+        return refuse(Code::invalid, 0, call + ": the program is not an absolute path");
+    }
+    for (const auto& a : options.argv)
+        if (has_nul(a)) return refuse(Code::invalid, 0, call + ": a NUL in an argument");
+    for (const auto& e : options.environment)
+        if (has_nul(e) || e.find('=') == std::string::npos) return refuse(Code::invalid, 0, call + ": an environment entry is not NAME=value");
+    if (has_nul(options.directory)) return refuse(Code::invalid, 0, call + ": a NUL in the directory");
+    // With SIGCHLD ignored or SA_NOCLDWAIT the OS reaps the child behind our back, and its id could name a stranger
+    // while this Process still thinks it ours (CoreReap's precondition): refused.
+    struct sigaction chld;
+    if (::sigaction(SIGCHLD, nullptr, &chld) != 0) return from_errno(call + ": read SIGCHLD's disposition");
+    if (chld.sa_handler == SIG_IGN || (chld.sa_flags & SA_NOCLDWAIT) != 0) {
+        return refuse(Code::invalid, 0, call + ": SIGCHLD is ignored or SA_NOCLDWAIT is set (an ignored SIGCHLD is also inherited from "
+                                             "whatever started this program), so the OS would reap the child for us");
+    }
+    int max_target = 2;
+    for (std::size_t i = 0; i < options.handles.size(); ++i) {
+        int target = options.handles[i].first;
+        if (target < 0) return refuse(Code::invalid, 0, call + ": a negative descriptor number");
+        if (options.handles[i].second < 0 || ::fcntl(static_cast<int>(options.handles[i].second), F_GETFD) < 0) {
+            return refuse(Code::invalid, 0, call + ": descriptor " + std::to_string(target) + " is given no open descriptor");
+        }
+        for (std::size_t j = 0; j < i; ++j)
+            if (options.handles[j].first == target) return refuse(Code::invalid, 0, call + ": descriptor " + std::to_string(target) + " given twice");
+        max_target = std::max(max_target, target);
+    }
+
+    // Everything the child needs is made before it exists. Each handle the child gets is first copied above every
+    // number the child gets, so no copy onto one number overwrites the source of another.
+    std::vector<char*> argv;
+    for (const auto& a : options.argv) argv.push_back(const_cast<char*>(a.c_str()));
+    argv.push_back(nullptr);
+    std::vector<char*> envp;
+    if (!options.inherit_environment) {
+        for (const auto& e : options.environment) envp.push_back(const_cast<char*>(e.c_str()));
+        envp.push_back(nullptr);
+    }
+    char** env = options.inherit_environment ? process_environment() : envp.data();
+    std::vector<Handle> sources;
+    for (const auto& h : options.handles) {
+        int copy = ::fcntl(static_cast<int>(h.second), F_DUPFD_CLOEXEC, max_target + 1);
+        if (copy < 0) return from_errno(call + ": copy descriptor " + std::to_string(h.first));
+        sources.emplace_back(copy);
+    }
+
+#if defined(__APPLE__)
+    // posix_spawn with POSIX_SPAWN_CLOEXEC_DEFAULT: the child gets exactly the descriptors the file actions name.
+    posix_spawn_file_actions_t actions;
+    posix_spawnattr_t attributes;
+    posix_spawn_file_actions_init(&actions);
+    posix_spawnattr_init(&attributes);
+    for (std::size_t i = 0; i < sources.size(); ++i) {
+        posix_spawn_file_actions_adddup2(&actions, static_cast<int>(sources[i].get()), options.handles[i].first);
+    }
+#if defined(CORE_SPAWN_ADDCHDIR)
+    if (!options.directory.empty()) CORE_SPAWN_ADDCHDIR(&actions, options.directory.c_str());
+#else
+    if (!options.directory.empty()) {
+        posix_spawn_file_actions_destroy(&actions);
+        posix_spawnattr_destroy(&attributes);
+        return refuse(Code::invalid, 0, call + ": a working directory for the child is not available on this OS");
+    }
+#endif
+    sigset_t none, all;
+    sigemptyset(&none);
+    sigfillset(&all);
+    posix_spawnattr_setsigmask(&attributes, &none);
+    posix_spawnattr_setsigdefault(&attributes, &all);
+    posix_spawnattr_setpgroup(&attributes, 0);
+    posix_spawnattr_setflags(&attributes, static_cast<short>(POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_CLOEXEC_DEFAULT |
+                                                             POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF));
+    pid_t pid = 0;
+    int err = posix_spawn(&pid, argv[0], &actions, &attributes, argv.data(), env);
+    posix_spawn_file_actions_destroy(&actions);
+    posix_spawnattr_destroy(&attributes);
+    if (err != 0) return refuse(code_for(err), err, call);
+#else
+    // fork and exec. The child reports a failure before exec (or exec's own) over a close-on-exec pipe: the parent
+    // reads nothing when exec succeeded, or the child's errno.
+    int report[2];
+    if (::pipe2(report, O_CLOEXEC) != 0) return from_errno(call + ": pipe");
+    Handle report_read(report[0]);
+    int report_fd = ::fcntl(report[1], F_DUPFD_CLOEXEC, max_target + 1);
+    int pipe_err = errno;
+    ::close(report[1]);
+    if (report_fd < 0) return refuse(code_for(pipe_err), pipe_err, call + ": pipe");
+    Handle report_write(report_fd);
+    struct rlimit limit;
+    int open_max = ::getrlimit(RLIMIT_NOFILE, &limit) == 0 && limit.rlim_cur != RLIM_INFINITY &&
+                           limit.rlim_cur < static_cast<rlim_t>(INT_MAX)
+                       ? static_cast<int>(limit.rlim_cur)
+                       : 65536;
+    std::vector<int> targets, froms;
+    for (std::size_t i = 0; i < sources.size(); ++i) {
+        targets.push_back(options.handles[i].first);
+        froms.push_back(static_cast<int>(sources[i].get()));
+    }
+    const char* directory = options.directory.empty() ? nullptr : options.directory.c_str();
+
+    // Every signal is blocked across fork, so none runs the parent's handler in the child before exec; the child sets
+    // every disposition to its default (as the Apple path's POSIX_SPAWN_SETSIGDEF does) and only then unblocks.
+    // The last signal number: realtime signals run past NSIG on some systems (FreeBSD's NSIG is 32).
+    int last_signal = NSIG - 1;
+#if defined(SIGRTMAX)
+    last_signal = std::max(last_signal, static_cast<int>(SIGRTMAX));
+#endif
+    sigset_t all, before;
+    sigfillset(&all);
+    int mask_err = ::pthread_sigmask(SIG_SETMASK, &all, &before);
+    if (mask_err != 0) return refuse(Code::os, mask_err, call + ": block signals");
+    pid_t pid = ::fork();
+    if (pid < 0) {
+        int fork_err = errno;
+        ::pthread_sigmask(SIG_SETMASK, &before, nullptr);
+        return refuse(code_for(fork_err), fork_err, call + ": fork");
+    }
+    if (pid == 0) {
+        ::setpgid(0, 0);
+        for (std::size_t i = 0; i < targets.size(); ++i) {
+            while (::dup2(froms[i], targets[i]) < 0) {
+                if (errno != EINTR) child_fail(report_fd, errno);
+            }
+        }
+        for (int fd = 0; fd <= max_target; ++fd) {
+            if (std::find(targets.begin(), targets.end(), fd) == targets.end()) ::close(fd);
+        }
+        close_span(max_target + 1, report_fd - 1, open_max);
+        close_span(report_fd + 1, INT_MAX, open_max);
+        if (directory != nullptr && ::chdir(directory) != 0) child_fail(report_fd, errno);
+        struct sigaction defaults;
+        std::memset(&defaults, 0, sizeof defaults);
+        defaults.sa_handler = SIG_DFL;
+        sigemptyset(&defaults.sa_mask);
+        for (int sig = 1; sig <= last_signal; ++sig) ::sigaction(sig, &defaults, nullptr);  // SIGKILL, SIGSTOP refuse
+        sigset_t none;
+        sigemptyset(&none);
+        ::sigprocmask(SIG_SETMASK, &none, nullptr);
+        ::execve(argv[0], argv.data(), env);
+        child_fail(report_fd, errno);
+    }
+    ::pthread_sigmask(SIG_SETMASK, &before, nullptr);
+    ::setpgid(pid, pid);  // also from the parent, so the group exists before spawn returns
+    report_write.reset();
+    int child_err = 0;
+    ssize_t n;
+    while ((n = ::read(static_cast<int>(report_read.get()), &child_err, sizeof child_err)) < 0 && errno == EINTR) {
+    }
+    if (n > 0) {
+        int raw;
+        while (::waitpid(pid, &raw, 0) < 0 && errno == EINTR) {
+        }
+        return refuse(code_for(child_err), child_err, call);
+    }
+#endif
+    out = Process();
+    out.pid_ = pid;
+    return Status{};
+}
+
+Process::Process(Process&& other) noexcept : pid_(other.pid_), reaped_(other.reaped_) { other.pid_ = 0; }
+
+Process& Process::operator=(Process&& other) noexcept {
+    if (this != &other) {
+        drop();
+        pid_ = other.pid_;
+        reaped_ = other.reaped_;
+        other.pid_ = 0;
+    }
+    return *this;
+}
+
+Process::~Process() { drop(); }
+
+void Process::drop() {
+    if (running()) {
+        kill_group();
+        ExitStatus ignored;
+        wait(ignored);
+    }
+    pid_ = 0;
+    reaped_ = false;
+}
+
+Status Process::poll(bool& ended, ExitStatus& status) {
+    ended = false;
+    if (!running()) return refuse(Code::closed, 0, "poll process " + std::to_string(pid_) + ": not ours (reaped or never spawned)");
+    int raw = 0;
+    pid_t r;
+    while ((r = ::waitpid(static_cast<pid_t>(pid_), &raw, WNOHANG)) < 0 && errno == EINTR) {
+    }
+    if (r < 0) return from_errno("poll process " + std::to_string(pid_));
+    if (r == 0) return Status{};
+    reaped_ = true;
+    ended = true;
+    status = decode(raw);
+    return Status{};
+}
+
+Status Process::wait(ExitStatus& status) {
+    if (!running()) return refuse(Code::closed, 0, "wait process " + std::to_string(pid_) + ": not ours (reaped or never spawned)");
+    int raw = 0;
+    pid_t r;
+    while ((r = ::waitpid(static_cast<pid_t>(pid_), &raw, 0)) < 0 && errno == EINTR) {
+    }
+    if (r < 0) return from_errno("wait process " + std::to_string(pid_));
+    reaped_ = true;
+    status = decode(raw);
+    return Status{};
+}
+
+Status Process::kill_group() {
+    if (!running()) return refuse(Code::closed, 0, "kill group " + std::to_string(pid_) + ": not ours (reaped or never spawned)");
+    // Unreaped, the child's id is still its own (a zombie keeps it), so the group it leads is still ours. The child
+    // itself is killed by its id too: one that left the group (setsid, setpgid) is not in it, and a wait for it would
+    // never end.
+    if (::kill(-static_cast<pid_t>(pid_), SIGKILL) != 0 && errno != ESRCH) {
+        return from_errno("kill group " + std::to_string(pid_));
+    }
+    if (::kill(static_cast<pid_t>(pid_), SIGKILL) != 0 && errno != ESRCH) {
+        return from_errno("kill process " + std::to_string(pid_));
+    }
+    return Status{};
+}
+
+Status self_path(std::string& out) {
+#if defined(__APPLE__)
+    uint32_t size = 0;
+    _NSGetExecutablePath(nullptr, &size);
+    std::string path(size, '\0');
+    if (_NSGetExecutablePath(&path[0], &size) != 0) return refuse(Code::os, 0, "self_path: _NSGetExecutablePath");
+    path.resize(std::strlen(path.c_str()));
+    char resolved[PATH_MAX];
+    if (::realpath(path.c_str(), resolved) == nullptr) return from_errno("self_path: realpath " + path);
+    out = resolved;
+    return Status{};
+#elif defined(__FreeBSD__)
+    int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PATHNAME, -1};
+    char path[PATH_MAX];
+    std::size_t size = sizeof path;
+    if (::sysctl(mib, 4, path, &size, nullptr, 0) != 0) return from_errno("self_path: sysctl");
+    out = path;
+    return Status{};
+#else
+    char path[PATH_MAX];
+    ssize_t n = ::readlink("/proc/self/exe", path, sizeof path - 1);
+    if (n < 0) return from_errno("self_path: readlink /proc/self/exe");
+    out.assign(path, static_cast<std::size_t>(n));
+    return Status{};
+#endif
+}
+
+// ---- Local connections ----
+
+namespace {
+
+#if defined(MSG_NOSIGNAL)
+constexpr int send_flags = MSG_NOSIGNAL;
+#else
+constexpr int send_flags = 0;
+#endif
+
+// A socket, close-on-exec, and on Apple one that never raises SIGPIPE (there is no MSG_NOSIGNAL there).
+int make_socket(int type) {
+#if defined(SOCK_CLOEXEC)
+    int fd = ::socket(AF_UNIX, type | SOCK_CLOEXEC, 0);
+#else
+    int fd = ::socket(AF_UNIX, type, 0);
+    if (fd >= 0) set_cloexec(fd);
+#endif
+#if defined(SO_NOSIGPIPE)
+    if (fd >= 0) {
+        int one = 1;
+        ::setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
+    }
+#endif
+    return fd;
+}
+
+Status address(const std::string& call, const std::string& name, sockaddr_un& out) {
+    if (name.empty() || has_nul(name)) return refuse(Code::invalid, 0, call + ": not a socket path");
+    std::memset(&out, 0, sizeof out);
+    if (name.size() >= sizeof out.sun_path) {
+        return refuse(Code::too_long, 0, call + ": longer than the " + std::to_string(sizeof out.sun_path - 1) + " bytes a socket path can hold");
+    }
+    out.sun_family = AF_UNIX;
+    std::memcpy(out.sun_path, name.data(), name.size());
+    return Status{};
+}
+
+}  // namespace
+
+// The listener holds a Lock on `<name>.lock` for as long as it listens (the file stays, as every Lock's does). Holding
+// it, any socket at the path was left by a listener that died, and is replaced; without it, two listeners deciding at
+// once whether a socket is dead could each unlink the other's.
+Status Listener::listen(const std::string& name, Listener& out) {
+    const std::string call = "listen " + name;
+    sockaddr_un addr;
+    Status s = address(call, name, addr);
+    if (!s.ok()) return s;
+    Lock lock;
+    s = Lock::try_acquire(name + ".lock", lock);
+    if (s.code == Code::busy) return refuse(Code::busy, 0, call + ": a live listener has it (" + s.what + ")");
+    if (!s.ok()) {
+        s.what = call + ": " + s.what;
+        return s;
+    }
+    Handle socket(make_socket(SOCK_STREAM));
+    if (!socket.valid()) return from_errno(call + ": socket");
+    int fd = static_cast<int>(socket.get());
+    if (::bind(fd, reinterpret_cast<const sockaddr*>(&addr), sizeof addr) != 0) {
+        if (errno != EADDRINUSE) return from_errno(call + ": bind");
+        // Something is at the path: with the lock ours, a socket there is a dead listener's (replaced); a file that is
+        // not a socket is refused (not ours to remove).
+        struct stat st;
+        if (::lstat(name.c_str(), &st) != 0) return from_errno(call + ": lstat");
+        if (!S_ISSOCK(st.st_mode)) return refuse(Code::exists, 0, call + ": a file that is not a socket is there");
+        if (::unlink(name.c_str()) != 0) return from_errno(call + ": unlink the dead listener's socket");
+        if (::bind(fd, reinterpret_cast<const sockaddr*>(&addr), sizeof addr) != 0) return from_errno(call + ": bind");
+    }
+    if (::chmod(name.c_str(), 0600) != 0 || ::listen(fd, 64) != 0) {
+        Status r = from_errno(call + ": chmod and listen");
+        ::unlink(name.c_str());
+        return r;
+    }
+    out.close();
+    out.handle_ = std::move(socket);
+    out.name_ = name;
+    out.lock_ = std::move(lock);
+    return Status{};
+}
+
+Status Listener::accept(Handle& out) {
+    if (!handle_.valid()) return refuse(Code::closed, 0, "accept: not listening");
+    int fd;
+    for (;;) {
+#if defined(__linux__) || defined(__FreeBSD__)
+        fd = ::accept4(static_cast<int>(handle_.get()), nullptr, nullptr, SOCK_CLOEXEC);
+#else
+        fd = ::accept(static_cast<int>(handle_.get()), nullptr, nullptr);
+        if (fd >= 0) set_cloexec(fd);
+#endif
+        if (fd >= 0 || errno != EINTR) break;
+    }
+    if (fd < 0) return from_errno("accept " + name_);
+#if defined(SO_NOSIGPIPE)
+    int one = 1;
+    ::setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
+#endif
+    out = Handle(fd);
+    return Status{};
+}
+
+void Listener::close() {
+    if (handle_.valid()) {
+        handle_.reset();
+        ::unlink(name_.c_str());  // under the lock still: released after
+    }
+    lock_.release();
+    name_.clear();
+}
+
+Status connect_local(const std::string& name, Handle& out) {
+    const std::string call = "connect " + name;
+    sockaddr_un addr;
+    Status s = address(call, name, addr);
+    if (!s.ok()) return s;
+    Handle socket(make_socket(SOCK_STREAM));
+    if (!socket.valid()) return from_errno(call + ": socket");
+    int r;
+    while ((r = ::connect(static_cast<int>(socket.get()), reinterpret_cast<const sockaddr*>(&addr), sizeof addr)) != 0 &&
+           errno == EINTR) {
+    }
+    if (r != 0) {
+        int err = errno;
+        if (err == ECONNREFUSED) return refuse(Code::not_found, err, call + ": nobody listens there");
+        return refuse(code_for(err), err, call);
+    }
+    out = std::move(socket);
+    return Status{};
+}
+
+Status local_pair(Handle& a, Handle& b) {
+    int fds[2];
+#if defined(SOCK_CLOEXEC)
+    if (::socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, fds) != 0) return from_errno("local_pair: socketpair");
+#else
+    if (::socketpair(AF_UNIX, SOCK_STREAM, 0, fds) != 0) return from_errno("local_pair: socketpair");
+    set_cloexec(fds[0]);
+    set_cloexec(fds[1]);
+#endif
+#if defined(SO_NOSIGPIPE)
+    int one = 1;
+    ::setsockopt(fds[0], SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
+    ::setsockopt(fds[1], SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
+#endif
+    a = Handle(fds[0]);
+    b = Handle(fds[1]);
+    return Status{};
+}
+
+Status write_all(const Handle& connection, const void* data, std::size_t size) {
+    const char* bytes = static_cast<const char*>(data);
+    std::size_t done = 0;
+    while (done < size) {
+        ssize_t n = ::send(static_cast<int>(connection.get()), bytes + done, size - done, send_flags);
+        if (n < 0 && errno == ENOTSOCK) n = ::write(static_cast<int>(connection.get()), bytes + done, size - done);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return from_errno("write");
+        }
+        done += static_cast<std::size_t>(n);
+    }
+    return Status{};
+}
+
+Status read_some(const Handle& connection, void* data, std::size_t capacity, std::size_t& got) {
+    got = 0;
+    for (;;) {
+        ssize_t n = ::recv(static_cast<int>(connection.get()), data, capacity, 0);
+        if (n < 0 && errno == ENOTSOCK) n = ::read(static_cast<int>(connection.get()), data, capacity);
+        if (n >= 0) {
+            got = static_cast<std::size_t>(n);
+            return Status{};
+        }
+        if (errno == ECONNRESET) return Status{};  // the other end is gone: as a close
+        if (errno != EINTR) return from_errno("read");
+    }
+}
+
+// One byte of data carries one descriptor in an SCM_RIGHTS message.
+Status send_handle(const Handle& connection, native_handle handle) {
+    if (handle < 0 || handle > INT_MAX || ::fcntl(static_cast<int>(handle), F_GETFD) < 0) {
+        return refuse(Code::invalid, 0, "send_handle: not an open descriptor");
+    }
+    char byte = 'H';
+    iovec io;
+    io.iov_base = &byte;
+    io.iov_len = 1;
+    union {
+        cmsghdr align;
+        char bytes[CMSG_SPACE(sizeof(int))];
+    } control;
+    std::memset(&control, 0, sizeof control);
+    msghdr message;
+    std::memset(&message, 0, sizeof message);
+    message.msg_iov = &io;
+    message.msg_iovlen = 1;
+    message.msg_control = control.bytes;
+    message.msg_controllen = sizeof control.bytes;
+    cmsghdr* header = CMSG_FIRSTHDR(&message);
+    header->cmsg_level = SOL_SOCKET;
+    header->cmsg_type = SCM_RIGHTS;
+    header->cmsg_len = CMSG_LEN(sizeof(int));
+    int fd = static_cast<int>(handle);
+    std::memcpy(CMSG_DATA(header), &fd, sizeof fd);
+    for (;;) {
+        ssize_t n = ::sendmsg(static_cast<int>(connection.get()), &message, send_flags);
+        if (n == 1) return Status{};
+        if (n < 0 && errno == EINTR) continue;
+        return n < 0 ? from_errno("send_handle") : refuse(Code::os, 0, "send_handle: nothing sent");
+    }
+}
+
+Status recv_handle(const Handle& connection, Handle& out) {
+    char byte = 0;
+    iovec io;
+    io.iov_base = &byte;
+    io.iov_len = 1;
+    // Room for more than one, so a message that carries several is read whole and every descriptor in it closed.
+    union {
+        cmsghdr align;
+        char bytes[CMSG_SPACE(sizeof(int) * 8)];
+    } control;
+    std::memset(&control, 0, sizeof control);
+    msghdr message;
+    std::memset(&message, 0, sizeof message);
+    message.msg_iov = &io;
+    message.msg_iovlen = 1;
+    message.msg_control = control.bytes;
+    message.msg_controllen = sizeof control.bytes;
+#if defined(MSG_CMSG_CLOEXEC)
+    const int flags = MSG_CMSG_CLOEXEC;
+#else
+    const int flags = 0;
+#endif
+    ssize_t n;
+    while ((n = ::recvmsg(static_cast<int>(connection.get()), &message, flags)) < 0 && errno == EINTR) {
+    }
+    if (n < 0) return from_errno("recv_handle");
+    std::vector<Handle> received;
+    for (cmsghdr* h = CMSG_FIRSTHDR(&message); h != nullptr; h = CMSG_NXTHDR(&message, h)) {
+        if (h->cmsg_level != SOL_SOCKET || h->cmsg_type != SCM_RIGHTS) continue;
+        std::size_t count = (h->cmsg_len - CMSG_LEN(0)) / sizeof(int);
+        for (std::size_t i = 0; i < count; ++i) {
+            int fd;
+            std::memcpy(&fd, CMSG_DATA(h) + i * sizeof(int), sizeof fd);
+            set_cloexec(fd);
+            received.emplace_back(fd);
+        }
+    }
+    if (n == 0 && received.empty()) return refuse(Code::closed, 0, "recv_handle: the other end closed");
+    if ((message.msg_flags & MSG_CTRUNC) != 0 || received.size() != 1 || byte != 'H') {
+        return refuse(Code::invalid, 0, "recv_handle: the message carried " + std::to_string(received.size()) +
+                                            " descriptors, not one (every one closed)");
+    }
+    out = std::move(received[0]);
+    return Status{};
+}
+
+}  // namespace nexus::core::platform

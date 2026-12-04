@@ -1,0 +1,5 @@
+# nexus core's line budget (docs/design/nexus-2.md, "Core size"; the core layer list with it settled with Glenn,
+# 2026-12-04: "OK sounds good."): non-blank lines that are not wholly comment, in the C, C++ and Objective-C++ files of
+# core's own tree; tests, models, cmake, vendored and generated code excluded. build_unit_core_size fails the build
+# past it. Raised only in a commit that cites Glenn's word.
+12000

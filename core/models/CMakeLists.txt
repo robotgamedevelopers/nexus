@@ -1,0 +1,67 @@
+# Core's TLA+ checks (label model): each model at its instance, each reversed witness (TLC must find the violation
+# named), and the code's trace checks (a walk of the real code, checked as a behaviour of the spec), with reversed
+# trace witnesses (a faulty walk TLC must reject). cmake/tlc.cmake runs and judges each.
+if("$ENV{TLA2TOOLS_JAR}" STREQUAL "" OR NOT EXISTS "$ENV{TLA2TOOLS_JAR}")
+    message(FATAL_ERROR "NEXUS_CORE_MODELS is ON but TLA2TOOLS_JAR ('$ENV{TLA2TOOLS_JAR}') is not tla2tools.jar")
+endif()
+find_program(core_java java)
+if(NOT core_java AND "$ENV{JAVA}" STREQUAL "")
+    message(FATAL_ERROR "NEXUS_CORE_MODELS is ON but there is no java on PATH (or JAVA)")
+endif()
+
+function(core_tlc name module cfg expect)
+    cmake_parse_arguments(T "NODEADLOCK" "PROPERTY;WALK;DATA;SEED;STEPS;FAULTY" "" ${ARGN})
+    set(defs -DWORK=${CMAKE_CURRENT_BINARY_DIR}/work/${name} -DMODELS=${CMAKE_CURRENT_SOURCE_DIR}
+             -DMODULE=${module} -DCFG=${cfg} -DEXPECT=${expect})
+    if(T_PROPERTY)
+        list(APPEND defs -DPROPERTY=${T_PROPERTY})
+    endif()
+    if(T_NODEADLOCK)
+        list(APPEND defs -DNODEADLOCK=ON)
+    endif()
+    if(T_WALK)
+        list(APPEND defs -DWALK=$<TARGET_FILE:${T_WALK}> -DDATA=${T_DATA} -DSEED=${T_SEED} -DSTEPS=${T_STEPS})
+        if(T_FAULTY)
+            list(APPEND defs -DFAULTY=${T_FAULTY})
+        endif()
+    endif()
+    add_test(NAME ${name} COMMAND ${CMAKE_COMMAND} ${defs} -P ${PROJECT_SOURCE_DIR}/cmake/tlc.cmake)
+    set_tests_properties(${name} PROPERTIES LABELS model TIMEOUT 120)
+endfunction()
+
+# The lock (CoreLock.tla).
+core_tlc(core_tlc_lock CoreLock CoreLock.cfg pass)
+core_tlc(core_tlc_lock_unlink CoreLock witnesses/WLockUnlink.cfg invariant PROPERTY Mutex)
+core_tlc(core_tlc_lock_inherit CoreLock witnesses/WLockInherit.cfg invariant PROPERTY NoWedge)
+core_tlc(core_tlc_lock_dirlock CoreLock witnesses/WLockDirlock.cfg invariant PROPERTY NoWedge)
+foreach(seed 1 2 3)
+    core_tlc(core_tlc_lock_trace_${seed} CoreLockTrace CoreLockTrace.cfg pass
+             WALK core_lock_walk DATA CoreLockTraceData SEED ${seed} STEPS 400)
+endforeach()
+core_tlc(core_tlc_lock_trace_faulty CoreLockTrace CoreLockTrace.cfg invariant PROPERTY Matches
+         WALK core_lock_walk DATA CoreLockTraceData SEED 1 STEPS 400 FAULTY noflock)
+
+# The durable replace (CoreDurable.tla).
+core_tlc(core_tlc_durable CoreDurable CoreDurable.cfg pass NODEADLOCK)
+core_tlc(core_tlc_durable_nosync CoreDurable witnesses/WDurableNosync.cfg invariant PROPERTY WholeOnDisk NODEADLOCK)
+core_tlc(core_tlc_durable_inplace CoreDurable witnesses/WDurableInplace.cfg invariant PROPERTY WholeInMemory NODEADLOCK)
+core_tlc(core_tlc_durable_nodirsync CoreDurable witnesses/WDurableNodirsync.cfg invariant PROPERTY DurableOnDisk
+         NODEADLOCK)
+foreach(seed 1 2 3)
+    core_tlc(core_tlc_durable_trace_${seed} CoreDurableTrace CoreDurableTrace.cfg pass
+             WALK core_durable_walk DATA CoreDurableTraceData SEED ${seed} STEPS 400)
+endforeach()
+core_tlc(core_tlc_durable_trace_faulty CoreDurableTrace CoreDurableTrace.cfg invariant PROPERTY Matches
+         WALK core_durable_walk DATA CoreDurableTraceData SEED 1 STEPS 400 FAULTY inplace)
+
+# Process reap (CoreReap.tla).
+core_tlc(core_tlc_reap CoreReap CoreReap.cfg pass NODEADLOCK)
+core_tlc(core_tlc_reap_killreaped CoreReap witnesses/WReapKillreaped.cfg invariant PROPERTY NoStrangerKilled NODEADLOCK)
+core_tlc(core_tlc_reap_nowait CoreReap witnesses/WReapNowait.cfg invariant PROPERTY NoZombie NODEADLOCK)
+core_tlc(core_tlc_reap_grouponly CoreReap witnesses/WReapGrouponly.cfg invariant PROPERTY NoHang NODEADLOCK)
+foreach(seed 1 2 3)
+    core_tlc(core_tlc_reap_trace_${seed} CoreReapTrace CoreReapTrace.cfg pass
+             WALK core_reap_walk DATA CoreReapTraceData SEED ${seed} STEPS 300)
+endforeach()
+core_tlc(core_tlc_reap_trace_faulty CoreReapTrace CoreReapTrace.cfg deadlock
+         WALK core_reap_walk DATA CoreReapTraceData SEED 1 STEPS 300 FAULTY killreaped)
