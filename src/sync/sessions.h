@@ -99,7 +99,7 @@ struct SessionEntry {
     // window shows it as nothing in hide mode (docs/peer-talk.md). Never the person's entry or a notice.
     bool peer = false;
     // A notice that says the AI's context was compacted (Supervisor's compaction end, or the person's /compact): the
-    // window draws it as the green compaction bubble, in hide mode too (docs/compaction.md). False otherwise.
+    // window draws it as the light blue compaction bubble, in hide mode too (docs/compaction.md). False otherwise.
     bool compaction = false;
     bool operator==(const SessionEntry&) const = default;
 };

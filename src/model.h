@@ -43,7 +43,7 @@ struct Entry {
     // Peer talk, as the server marks it (sync::SessionEntry::peer; docs/peer-talk.md): in hide mode it shows nothing,
     // but the AI's question that ends its turn.
     bool peer = false;
-    // A compaction of the AI's context (sync::SessionEntry::compaction): the green bubble, "Compacted", in hide mode too.
+    // A compaction of the AI's context (sync::SessionEntry::compaction): the light blue bubble, "Compacted", in hide mode too.
     bool compaction = false;
 };
 

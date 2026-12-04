@@ -1601,7 +1601,7 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
                         reset.clearTranscript = true;
                         changes.push_back(reset);
                     } else {
-                        // The same green bubble as a harness's own compaction (docs/compaction.md): one presentation
+                        // The same light blue bubble as a harness's own compaction (docs/compaction.md): one presentation
                         // of a compacted context, whichever did it; still an answer, so an older window shows it too.
                         auto said = std::make_shared<SessionEntry>(*answer("Context compacted for the next turn."));
                         said->compaction = true;

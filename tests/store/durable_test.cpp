@@ -621,7 +621,7 @@ void test_peer_reconnect() {
     }
 }
 
-// A compaction's entry (SessionEntry::compaction, the green bubble, docs/compaction.md) keeps its mark across journal
+// A compaction's entry (SessionEntry::compaction, the light blue bubble, docs/compaction.md) keeps its mark across journal
 // recovery and a snapshot, alone and beside the answer mark (Nexus's own /compact), and reaches a new window marked; a
 // plain notice stays unmarked. Plant: drop the compaction byte from put_entry (store.cpp), and the marks come back false.
 void test_compaction_reconnect() {

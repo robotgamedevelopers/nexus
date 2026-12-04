@@ -19,9 +19,9 @@ compacting as a green bubble?", "bold white text", "a new color -- not used yet.
 - **"Compacting…" never outlives its turn, its driver, its harness process or the server.** If any of them ends before
   the harness says the compaction ended, the bubble goes, nothing is stored, and the server log says why.
 
-The colours are `oklch(0.50 0.13 150)` for the fill (`#137738`; white on it is 5.65:1, past WCAG AA) and
-`oklch(0.72 0.15 150)` for the thin outline (`#53be70`). Hue 150 is used nowhere else in the window: red is about 27,
-the oranges 51 to 65, olive 85 to 90, the blues 235 to 262. The colours and both lines of words are policy:
+The colours are the switch bubble's, the AI's light blue (Glenn, 2026-12-04: "it's \"the ai\""): `#1479b0` for the fill
+(white on it is 4.8:1, past WCAG AA) and `#5cb4ef` for the thin outline. It shares the AI's colour on purpose; orange is
+the human's. The colours and both lines of words are policy:
 `transcript_style.compaction` (docs/policy.md).
 
 It needs nothing beyond a plain install: no nova tools, no bus, and an AI with no name of its own gets it the same way.
