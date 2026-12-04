@@ -467,6 +467,57 @@ Instances: `Credentials.cfg`, one AI, two logins, two identities (one for h1, on
 
 What the model abstracts: a repository's grant is one level per repository, where the code's grants are `owner/name`, `owner/*` and `*` patterns, the highest that matches; an ssh identity list holds at most one identity per level; the file's strict reading (refused whole, naming the place) is unit-tested, not modelled.
 
+## AIUser.tla: an AI run as its own Unix user
+
+`AIUser.tla` models the two machines of `docs/ai-users.md` for one AI. The switch-over (`src/server/ai_user.h`
+`planSwitch` and `planBack`, run by `src/server/ai_user_command.cpp`): the AI's folders have an owner (the person or the
+AI's user) and may carry the person's ACL; the AI runs as `runsAs` (ais.json's `"unix_user"`); a driver, once started,
+runs as the user it was started as (`driverAs`) until it ends, and a turn runs in it. A switch begins only with no turn
+open and no sign-in waiting, then grants the person's ACL, changes the owner, writes ais.json and retires the idle
+driver; back writes ais.json and retires the driver first, and takes the folders back only once no driver runs as the
+user. The login a launch hands over (`src/server/ai_launch.cpp`, `seedDecision`, `takeAway`): the provider's one live
+token, the server's copy, the copy in the user's harness home, the stamp it was seeded with, the launches holding it;
+a harness renews (the next token is live, the old one dead), a renewal is sent back and taken, the last launch to leave
+takes the file away when the server holds it, a crash leaves it, a sign-in makes a new token in the store.
+
+Invariants: `PersonKeeps` (the person never loses the AI's folders: they are the person's or carry the person's ACL),
+`TurnCanWrite` (a running turn can write the AI's folders), `NeverSpent` (no token is used after the provider moved
+past it), `LiveKept` (the live token is always in the store or the file), `TypeOK`. Action property: `SwitchOnlyQuiet`
+(a switch or back begins only with no turn open and no sign-in waiting).
+
+Instance: `AIUser.cfg`, tokens to 4 (2,904 states, 2 s). Reversed witnesses: `WAIUserChownFirst` (the owner before the
+ACL: `PersonKeeps`), `WAIUserBackChownFirst` (back takes the folders before it retires the driver: `TurnCanWrite`),
+`WAIUserNoBusyCheck` (a switch while a turn runs: `SwitchOnlyQuiet`), `WAIUserAlwaysTake` (the server's copy always
+written over a renewal left by a cut launch: `NeverSpent`). Trace binding: `AIUserTrace.tla` checks that
+`tests/model/ai_user_walk.cpp` (seeds 1 to 3, 400 steps), which runs the code's plans stage by stage (each command read
+for what it does) and the code's seed and take-away decisions, is a behaviour of the spec, and rejects the walk with
+each switch's commands reversed (`chown_first`) and with every launch taking the server's copy (`always_take`).
+
+Not modelled: the launcher's process handling (the driver's tree ended when sudo goes, the signals relayed), which the
+bench test runs through real sudo (`tests/server/ai_user_bench.cpp`); the runtime's publish (unit-tested: what is
+published and what is refused).
+
+## SshCall.tla: one nexus_ssh call run by the server as an AI
+
+`SshCall.tla` models the life of one call of `docs/ai-users.md` "ssh" (`src/server/ssh_run.h` `runSshCall`): the
+call's folder, the per-call agent, the AI's one key in it, the transfer, the copy's delivery, and the stop and removal
+that end every path. Each step may fail; an agent's start may fail after its process ran; a transfer may exit non-zero
+or never start.
+
+Invariants: `KeyInAgent` (the key is only ever in a running agent, in a folder that exists), `AgentInFolder`,
+`TransferWithKey` (ssh or scp runs only with the key loaded), `CleanEnd` (a call that ended left no agent running, no
+folder and no key), `DeliverAfterTransfer` (a copy is delivered only after its transfer), `TypeOK`. Liveness: `Ends`
+(every call ends).
+
+Instance: `SshCall.cfg`. Reversed witness: `WSshCallEarlyEnd` (a failed step ends the call at once, without the stop:
+`CleanEnd`). Trace binding: `SshCallTrace.tla` checks that `tests/model/ssh_call_walk.cpp` (seeds 1 to 3, 400 steps),
+which runs `aiSshCallPlan` and `runSshCall` through a world that records each thing the code asks and fails where the
+walk picks, is a behaviour of the spec, and rejects the walk that drops the agent's stop (`skip_stop`) or the folder's
+removal (`no_remove`).
+
+Not modelled: the processes themselves (the bench test runs them: `tests/server/ai_ssh_bench.cpp`), and the argv
+(unit-tested, every one: `tests/server/ssh_call_test.cpp` `ai_call`).
+
 ## Glide.tla: the sprint board's scrolling
 
 `Glide.tla` models `nexus::GlideScroller` (`src/scroll_glide.h`), which animates the board's scroll for the keys and the mouse wheel. The page's scroll is `pos` in `0..Max`; the band drawn past an end is `over`. The motion is `mode`: `idle`, a `coast` easing to `target` (exponential decay), a `hold` running while an arrow is down, or a `spring` taking the band back to an end (critically damped). Time is frames of `Dts` ticks; a coast or a spring that has not settled by its cap (`CoastTicks`, `SpringTicks`) lands where it was going. The curves are abstracted: each frame moves the page any amount the right way, up to the target, so a curve that overshoots or turns back is caught by the properties. The actions are an arrow pressed (`Press`), its OS repeat (ignored), its release (`Release`; the window losing focus is a release too, as Prax sends a key-up for every held key on resign), another key (`Key(d)`: a page, an end), a notch (`Wheel(d)`), a trackpad's scroll or a press of the pointer (`Interrupt`), the page's own script scrolling (`Page(y)`), the board leaving the screen (`Hide`), and `Frame(dt)`.

@@ -510,6 +510,7 @@ The server checks slot membership and verified login status. The menu gesture is
 | `ais` | top | yes | a list of AIs, at most 256, in every version; `[]` for none. A file with more is refused whole, with the count and the limit, and nothing changes (a version 1 file too, before any upgrade); adding one in the window at the limit is refused the same way |
 | `name` | each AI | yes | 1 to 64 letters, digits, `-`, `_` or `.`, not starting with `.` or `-`; unique among the AIs |
 | `admin` | each AI | no (`false`) | `true` or `false`, without quotes: the AI that administers nexus and the fleet, which runs with no sandbox at all on every harness (below, "admin"); written only when `true`. An admin's `limit` defaults to `false`, and `true` beside it is refused, as is an admin that links an account with `"billing": "api"` |
+| `unix_user` | each AI | no (runs as the person) | a Unix user name (a lowercase letter or `_`, then up to 30 lowercase letters, digits, `_` or `-`), never `root`: the user of its own this AI's driver and harness run as on this machine ([ai-users.md](ai-users.md)); refused on an admin AI and when two AIs name one user. Set and taken away by `nexus-server ai-user switch` and `back`, which move the AI's folders with it; written only when given |
 | `limit` | each AI | no (`true`) | `true` or `false`, without quotes: whether the AI reads and writes only in its instance's directory (below, "limit"); `false` is refused for an AI that links an account with `"billing": "api"` |
 | `retire_at_idle` | each AI | no (`true`) | `true` or `false`, without quotes: whether a driver of the AI that an install adopted from an older build is retired at its next idle point, so the next prompt starts one of the new build ([builds](builds.md), "The swap"); `false` keeps it until it ends of itself, and `nexus-server stale` lists it. Written only when `false`. A build before 2026-12-01 refuses the key, so set it after the install that brings it |
 | `memory` | each AI | no (nexus's own place) | the absolute path of a directory that already exists, other than `"/"`: where the AI's memory is, the same on every account (below, "Where an AI's memory lives"); or `true` or `false`, without quotes: memory on or off for this AI ([one-home.md](one-home.md), "No memory"). Off, no memory directory is given, made or loaded; every driver is also given `--no-memory`, which turns the harness's own memory off where it has a switch (below, "Memory off"). Written only when given. A build before 2026-12-01 refuses the key |
@@ -670,7 +671,9 @@ Why the harness itself does not start in the work directory:
   grant"), which nexus never makes you give by surprise. The room is always in the home directory on the machine's own
   disk, so no harness process ever needs it. The project shell reads the work directory where it is: a home on the
   machine's own disk (`~/nexus/<name>`, `~/NexusWorkspaces/<name>`) needs no grant at all, and a home on another
-  volume needs the one grant the AI's check already names, never a second prompt for a sub-agent.
+  volume needs the one grant the AI's check already names, never a second prompt for a sub-agent. Until that grant
+  is there the server opens nothing in the directory and starts no driver, so no prompt comes up at all: it asks
+  macOS without one ([builds.md](builds.md), "The privacy grant").
 
 ## limit: an AI kept to its directory
 

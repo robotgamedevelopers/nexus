@@ -3,6 +3,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <pwd.h>
 #include <signal.h>
 #include <spawn.h>
 #include <sys/param.h>
@@ -36,6 +37,7 @@
 #include "policy/limits.h"
 #include "policy/stale.h"
 #include "server/ai_health.h"
+#include "server/ai_launch.h"
 #include "server/credits_book.h"
 #include "server/one_home.h"
 #include "server/ai_readiness.h"
@@ -59,6 +61,7 @@
 #include "server/service_process.h"
 #include "server/sha256.h"
 #include "server/signin_runner.h"
+#include "server/ssh_run.h"
 #include "server/start_order.h"
 #include "server/supervise_state.h"
 #include "server/swap.h"
@@ -748,6 +751,49 @@ bool Server::restoreAll(std::string* why) {
     };
     // A native send to an AI outside Nexus goes on the message bus as its AI (server/bus_relay.h).
     driverOptions.busRun = runCommandWithInput;
+    // nexus_ssh for every AI but the admin (docs/ai-users.md "ssh"; Glenn, 2026-12-04: "They can use MCP to ssh
+    // around, using their own keys.", "this should be automatic."): run here, as the person, authenticating as the
+    // calling AI with its own key (ID_<NAME> in the seat nexus-server, opened with the person's key file) to the AI's
+    // own login on the host. The fleet's inventory is read through the call's vault binding, as the driver's broker
+    // reads it; every host key is checked against the person's known_hosts, copied into the call's folder.
+    {
+        AiSshServer ssh;
+        const passwd* pw = ::getpwuid(::getuid());
+        ssh.person = pw != nullptr && pw->pw_name != nullptr ? pw->pw_name : "";
+        const std::string searchPath = path != nullptr ? path : "/usr/bin:/bin";
+        ssh.key.novaSecrets = programOnPath("nova-secrets", searchPath);
+        if (ssh.key.novaSecrets.empty()) ssh.key.novaSecrets = "/nova-secrets-is-not-on-the-servers-PATH";
+        ssh.key.keyFile = paths_.home + "/" + kAiKeyFile;
+        ssh.key.seat = kAiKeySeat;
+        ssh.key.environment = {"HOME=" + paths_.home, "PATH=" + searchPath};
+        if (const char* store = std::getenv("NOVA_SECRETS_STORE"))
+            ssh.key.environment.push_back(std::string("NOVA_SECRETS_STORE=") + store);
+        ssh.callsDir = paths_.dir + "/ssh";
+        ssh.bundle = paths_.dir + "/policy.bundle.json";
+        const std::string vault = paths_.bin.empty() ? std::string() : paths_.bin + "/nexus-secrets";
+        ssh.inventory = [vault](const AiSshCall& call, std::string& text, std::string& why) {
+            if (vault.empty() || call.vaultContext.empty()) {
+                why = "The fleet's inventory cannot be read for this session (no vault binding).";
+                return false;
+            }
+            const CommandResult r = runCommandWithInput({vault, {"mcp-call", call.vaultContext, call.home},
+                "nexus-secrets mcp-call"}, 60, R"({"action":"registry","args":["machine","list","--json"]})");
+            if (r.end != CommandResult::End::Exited || r.code != 0) {
+                why = "The fleet's inventory could not be read: " + (r.err.empty() ? std::string("nexus-secrets failed")
+                                                                                     : r.err.substr(0, 300));
+                return false;
+            }
+            text = r.out;
+            return true;
+        };
+        ssh.folderName = sshFolderName;
+        const std::string known = paths_.home + "/.ssh/known_hosts";
+        driverOptions.ssh = [ssh, known](const AiSshCall& call, const std::shared_ptr<std::atomic<bool>>& cancel) {
+            AiSshServer s = ssh;
+            s.world = [known, cancel] { return posixSshWorld(known, cancel); };
+            return serveAiSsh(s, call);
+        };
+    }
     // The house: the source of the build this server runs, if it holds one, and the AIs' rough edges and answers in
     // <dir>/house (docs/house.md). A build tree has no source; the rest works the same.
     {
@@ -1406,6 +1452,28 @@ void Server::control(int fd) {
             std::fprintf(stderr, "nexus-server: session %llu: stop asked for by nexus-server stop-turn\n",
                 static_cast<unsigned long long>(id));
             writeAll(fd, "OK session " + std::to_string(id) + "\n");
+        }
+        return;
+    }
+    // `nexus-server ai-user` (docs/ai-users.md): what holds the AI now, and its idle drivers retired after a switch.
+    if (request.starts_with("ai-user busy ")) {
+        const std::string ai = request.substr(13);
+        std::string reply;
+        if (hub_->signInProcessRuns()) reply += "signin\n";
+        if (drivers_)
+            for (const std::string& w : drivers_->aiAtWork(ai)) reply += "work " + w + "\n";
+        writeAll(fd, reply + "END\n");
+        return;
+    }
+    if (request.starts_with("ai-user retire ")) {
+        const std::string ai = request.substr(15);
+        const std::string why = drivers_ ? drivers_->retireAI(ai) : std::string();
+        if (why.empty()) {
+            std::fprintf(stderr, "nexus-server: %s's idle drivers retired: its Unix user changed (nexus-server ai-user)\n",
+                ai.c_str());
+            writeAll(fd, "OK\n");
+        } else {
+            writeAll(fd, "ERROR " + why + "\n");
         }
         return;
     }
@@ -3396,6 +3464,16 @@ int home(const Paths& p, const std::vector<std::string>& args) {
     return homeCommand(p, args, serverMachine(settings.machine, hostName()));
 }
 
+int aiUser(const Paths& p, const std::vector<std::string>& args) {
+    ServerSettings settings;
+    std::string why;
+    if (!readConfig(p.config, &settings, &why)) {
+        std::fprintf(stderr, "nexus-server: ai-user: %s\n", why.c_str());
+        return 1;
+    }
+    return aiUserCommand(p, args, serverMachine(settings.machine, hostName()));
+}
+
 int config(const Paths& p, const std::vector<std::string>& args) {
     signal(SIGPIPE, SIG_IGN);
     ConfigRepo repo(p.dir + "/nexus-config");
@@ -3944,6 +4022,14 @@ bool askLines(const Paths& p, const std::string& request, std::string* reply, st
     return true;
 }
 
+} // namespace
+
+bool askControl(const Paths& p, const std::string& request, std::string* reply, std::string* why) {
+    return askLines(p, request, reply, why);
+}
+
+namespace {
+
 // The rows of a check run in this process, not in the server: the files as they are (the drivers file's text in
 // `drivers`), each account's login as the server would take it at its start, and (unless `startNothing`) each AI's
 // driver started with --check, and with --check-provider when `deep`.
@@ -4201,6 +4287,18 @@ int checkAIs(const Paths& p, const std::vector<std::string>& args, const std::st
             return 2;
         }
         std::printf("checked from this process%s\n", startNothing ? ", starting nothing" : "");
+    }
+    // The user each AI runs as (docs/ai-users.md): ais.json's "unix_user", or the person running nexus.
+    {
+        ConfigRepo repo(p.dir + "/nexus-config");
+        accounts::Registry registry;
+        std::vector<std::string> errors;
+        const bool read = repo.working(&registry, &errors);
+        const std::string person = aiuser::personName();
+        for (health::Row& r : rows) {
+            const accounts::AI* ai = read ? registry.aiNamed(r.name) : nullptr;
+            r.user = ai != nullptr && !ai->unixUser.empty() ? ai->unixUser : person;
+        }
     }
     std::fputs(health::table(rows).c_str(), stdout);
     // The primary conversation (the drivers file's `primary` line, docs/setup.md) is not one of the AIs above: say so,

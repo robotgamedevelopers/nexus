@@ -52,6 +52,8 @@ std::string kindOf(const DriverMessage& message) {
             return "bus-send";
         } else if constexpr (std::is_same_v<M, House>) {
             return "house";
+        } else if constexpr (std::is_same_v<M, SshAsk>) {
+            return "ssh";
         } else if constexpr (std::is_same_v<M, AskSecret>) {
             return "ask-secret";
         } else if constexpr (std::is_same_v<M, Queue>) {
@@ -508,10 +510,10 @@ Output Supervisor::setAdmin(bool admin, Millis now) {
     return finish();
 }
 
-Output Supervisor::retireIdleLogin(Millis now) {
+Output Supervisor::retireIdleLogin(Millis now, const char* why) {
     if (phase_ == Phase::Idle) {
         retiring_ = true;
-        ending_ = "retired at idle to renew its account's login";
+        ending_ = why;
         endQuietly(now);
     }
     return finish();

@@ -42,11 +42,13 @@
 #include <vector>
 
 #include "driver/protocol.h"
+#include "server/ai_user.h"
 #include "server/bus_relay.h"
 #include "server/credits_book.h"
 #include "server/driver_table.h"
 #include "server/note_store.h"
 #include "server/reply_image.h"
+#include "server/ssh_run.h"
 #include "server/supervisor.h"
 #include "policy/limits.h"
 #include "server/swap_record.h"
@@ -105,6 +107,14 @@ public:
             int* out, std::string* why) {
             (void)env;
             return spawn(argv, in, out, why);
+        }
+        // Start a driver as an AI's own Unix user (server/ai_launch.h spawnAsUser). A host that starts no real
+        // processes refuses it.
+        virtual pid_t spawnAs(const aiuser::Spec& spec, const std::string& root, const std::string& storeHarness,
+            int* in, int* out, std::string* why) {
+            (void)spec, (void)root, (void)storeHarness, (void)in, (void)out;
+            *why = "this host cannot start a driver as another user";
+            return -1;
         }
         virtual ssize_t write(int fd, const char* data, std::size_t size, int* err) = 0;
         virtual ssize_t read(int fd, char* data, std::size_t size, int* err) = 0;
@@ -185,6 +195,11 @@ public:
         std::function<driver::BusResult(sync::SessionId, const std::string& ai, const std::string& harness,
                                         const driver::House&)> house{};
         std::function<void(const std::string& ai, bool ok)> turnEnded{};
+        // nexus_ssh run here, as the AI itself, for every AI that is not the admin (server/ssh_run.h serveAiSsh;
+        // docs/ai-users.md "ssh"): called off the loop (runFiles, or a thread of its own) with the call and the flag
+        // that turns true when Drivers goes (a run ends within a fifth of a second of it); its answer is the `ssh`
+        // line's bus-result, its log line the server's. Empty: no driver is told "ssh", and every ssh line is refused.
+        std::function<AiSshAnswer(const AiSshCall&, const std::shared_ptr<std::atomic<bool>>& cancel)> ssh{};
         // The running build's source folder, its hash and Nexus's version (house::Source): each driver is told them,
         // and serves nexus_source from the folder. Empty: no source.
         std::string source{};
@@ -269,6 +284,12 @@ public:
     // is held back goes on (Supervisor::signedIn), without a restart.
     void signedIn(const std::string& account) override;
     std::string retireForSignOut(const std::string& account);
+    // The AI's sessions at work (a turn open, a driver starting, a prompt waiting, a sign-in its driver waits on),
+    // each said as "session <id>": the switch of the AI's Unix user waits for none (docs/ai-users.md).
+    std::vector<std::string> aiAtWork(const std::string& ai) const;
+    // The AI's idle drivers retired, so each next turn starts afresh (as the Unix user ais.json now names); refused,
+    // with why, while one of its sessions is at work.
+    std::string retireAI(const std::string& ai);
     // Whether a driver runs on `account` (its login is in use, so the server's renewer keeps it renewed), and whether
     // one holds work (busy: a turn, a start, a background agent; a renewal would end the access token it holds;
     // models/Renewal.tla).
@@ -422,6 +443,12 @@ private:
     // the server policy's lists for this machine's AIs, narrowed to the session's own directory for every driver, limited or not
     // (policy::limitedWall). Empty lists, never wider ones, when the policy fails.
     std::vector<std::string> wallEnv(const std::vector<std::string>& argv) const;
+    // The Unix user the session's AI runs as (ais.json "unix_user"), or empty: the server's own (docs/ai-users.md).
+    std::string unixUserOf(sync::SessionId id) const;
+    // Start the session's driver as that user (server/ai_launch.h): its argv rewritten to the published runtime, its
+    // environment the allow-listed part of wallEnv, its account's login on the launch channel.
+    pid_t spawnAsAIUser(sync::SessionId id, const std::string& user, const std::vector<std::string>& argv, int* in,
+        int* out, std::string* why);
     DriverTable readDriverTable(std::string& problem) const;
     ResolvedDriver resolveAI(const std::string& aiName, DriverTable* table = nullptr,
                              const std::string& account = std::string()) const;
@@ -547,6 +574,10 @@ private:
     void serveFileJobs(Millis now);
     // The threads copying (Options::runFiles empty): after notes_, so that they are joined before the store goes.
     std::vector<std::future<void>> fileWorkers_;
+    // Set when Drivers goes, before fileWorkers_ are joined: a running nexus_ssh call ends at once (Options::ssh).
+    std::shared_ptr<std::atomic<bool>> sshCancel_ = std::make_shared<std::atomic<bool>>(false);
+    // An AI's nexus_ssh line (driver::SshAsk): refused, or handed to Options::ssh off the loop.
+    void sshAsk(sync::SessionId id, Process& p, Slot& t, const driver::SshAsk& ask, Millis now);
     // A timed nexus_bus_send: held as a wake; its receipt, or empty with why.
     std::string postWake(sync::SessionId id, const driver::BusSend& m, std::string* why);
     // Due wakes, each delivered once at a turn boundary of its recipient. True when any went.

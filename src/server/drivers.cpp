@@ -25,6 +25,7 @@
 #include <sstream>
 
 #include "server/ai_health.h"
+#include "server/ai_launch.h"
 #include "server/driver_messages.h"
 #include "sync/bus_peer.h"
 #include "sync/notes.h"
@@ -328,6 +329,8 @@ std::string summaryOf(const std::string& aiName, const sync::StoredSession& sess
     return text + (busRequest ? "[nexus: the bus message follows.]\n\n" : "[nexus: the person's prompt follows.]\n\n");
 }
 
+} // namespace
+
 // This user's processes (server/driver_jobs.h ProcRow): macOS from libproc (proc_listallpids, PROC_PIDTBSDINFO), Linux
 // from /proc/<pid>/stat. A process that ends while it is read is left out. Its start time tells a reused pid apart.
 std::vector<ProcRow> userProcesses() {
@@ -383,6 +386,8 @@ std::vector<ProcRow> userProcesses() {
     return rows;
 }
 
+namespace {
+
 class PosixHost : public Drivers::Host {
 public:
     int hold = -1;  // Options::buildHold
@@ -392,6 +397,10 @@ public:
     pid_t spawn(const std::vector<std::string>& argv, const std::vector<std::string>& env, int* in, int* out,
         std::string* why) override {
         return spawnDriver(argv, env, in, out, why, hold);
+    }
+    pid_t spawnAs(const aiuser::Spec& spec, const std::string& root, const std::string& storeHarness, int* in,
+        int* out, std::string* why) override {
+        return aiuser::spawnAsUser(spec, root, storeHarness, hold, in, out, why);
     }
     ssize_t write(int fd, const char* data, std::size_t size, int* err) override {
         const ssize_t n = ::write(fd, data, size);
@@ -440,6 +449,7 @@ void Drivers::log(sync::SessionId id, const std::string& what) const {
 }
 
 Drivers::~Drivers() {
+    sshCancel_->store(true);   // a nexus_ssh call running ends now, before its thread is joined (fileWorkers_)
     for (auto& [id, t] : slots_) {
         if (!t.proc) {
             continue;
@@ -704,6 +714,66 @@ std::vector<std::string> Drivers::readsOf(const std::string& aiName, const std::
                      aiName.c_str(), m.c_str());
     }
     return out;
+}
+
+std::string Drivers::unixUserOf(sync::SessionId id) const {
+    const accounts::Registry* registry = hub_ != nullptr ? hub_->accounts() : nullptr;
+    const accounts::AI* ai = registry != nullptr ? registry->aiNamed(aiOf(id)) : nullptr;
+    return ai != nullptr ? ai->unixUser : std::string();
+}
+
+pid_t Drivers::spawnAsAIUser(sync::SessionId id, const std::string& user, const std::vector<std::string>& argv,
+    int* in, int* out, std::string* why) {
+#if defined(__APPLE__)
+    constexpr bool macos = true;
+#else
+    constexpr bool macos = false;
+#endif
+    const std::string root = aiuser::runtimeRoot(aiuser::personName(), macos);
+    if (root.empty()) {
+        *why = "the person running nexus-server has no Unix user name nexus can publish a runtime for";
+        return -1;
+    }
+    const aiuser::Look look{
+        [](const std::string& p) { std::error_code ec; return std::filesystem::is_directory(p, ec); },
+        [](const std::string& p) { std::error_code ec; return std::filesystem::exists(p, ec); },
+        [](const std::string& p) {
+            std::error_code ec;
+            const auto real = std::filesystem::canonical(p, ec);
+            return ec ? p : real.string();
+        }};
+    const aiuser::Rewrite rw = aiuser::rewriteArgv(argv, options_.home, root, look);
+    if (!rw.refusals.empty()) {
+        *why = aiOf(id) + " runs as " + user + ", and " + rw.refusals.front();
+        return -1;
+    }
+    std::vector<std::string> published;
+    if (!aiuser::publish(root, aiuser::thisProgram(), rw.units, false, why, &published)) {
+        *why = aiOf(id) + "'s runtime could not be published for " + user + ": " + *why;
+        return -1;
+    }
+    for (const std::string& p : published) log(id, "published " + p + " for " + user);
+    const sync::StoredSession* stored = store_.find(id);
+    const accounts::Registry* registry = hub_ != nullptr ? hub_->accounts() : nullptr;
+    aiuser::Spec spec;
+    spec.user = user;
+    spec.argv = rw.argv;
+    std::vector<std::string> dropped;
+    spec.env = aiuser::allowedEnv(wallEnv(argv), &dropped);
+    for (std::size_t i = 1; i + 1 < argv.size(); ++i) {
+        if (argv[i] == "--cwd") spec.cwd = argv[i + 1];
+        if (argv[i] == "--account") spec.account = argv[i + 1];
+    }
+    if (spec.account.empty() && stored != nullptr) spec.account = stored->info.account;
+    const accounts::Account* account = registry != nullptr ? registry->account(spec.account) : nullptr;
+    spec.provider = account != nullptr ? account->provider : std::string();
+    if (spec.cwd.empty()) spec.cwd = "/";
+    const std::string storeHarness = options_.home + "/.nexus/server/harness/" + spec.provider + "/" + spec.account;
+    spec.logins = aiuser::readLogins(spec.provider, storeHarness);
+    const pid_t pid = host_->spawnAs(spec, root, storeHarness, in, out, why);
+    for (aiuser::LoginFile& l : spec.logins) std::fill(l.content.begin(), l.content.end(), '\0');
+    if (pid >= 0) log(id, "driver started as the Unix user " + user + " (sudo pid " + std::to_string(pid) + ")");
+    return pid;
 }
 
 std::vector<std::string> Drivers::wallEnv(const std::vector<std::string>& argv) const {
@@ -1387,6 +1457,30 @@ std::string Drivers::retireForSignOut(const std::string& account) {
     return {};
 }
 
+std::vector<std::string> Drivers::aiAtWork(const std::string& ai) const {
+    std::vector<std::string> out;
+    for (const auto& [id, slot] : slots_) {
+        if (aiOf(id) != ai) continue;
+        const auto& sup = slot.sup;
+        if (sup.phase() == Phase::Starting || sup.state().openTurn != 0 || !sup.state().waiting.empty() ||
+                sup.signInHeld() || (sup.alive() && sup.holdsWork()))
+            out.push_back("session " + std::to_string(id));
+    }
+    return out;
+}
+
+std::string Drivers::retireAI(const std::string& ai) {
+    if (const auto busy = aiAtWork(ai); !busy.empty()) {
+        return ai + " is at work (" + busy.front() + "): wait for the turn to end, or stop it, then run this again";
+    }
+    const auto now = options_.clock();
+    for (auto& [id, slot] : slots_)
+        if (aiOf(id) == ai && slot.sup.alive() && slot.sup.phase() == Phase::Idle &&
+                !run(id, slot.sup.retireIdleLogin(now, "retired at idle: its AI's Unix user changed"), now, false))
+            return "nexus could not retire " + ai + "'s driver of session " + std::to_string(id);
+    return {};
+}
+
 Drivers::AccountUse Drivers::accountUse(const std::string& account) const {
     AccountUse use;
     for (const auto& [id, slot] : slots_) {
@@ -1737,9 +1831,16 @@ bool Drivers::showOpen(sync::SessionId id, const Slot& t) {
     // A failure is no transcript item, so the cursor says it: red after a crash or a turn that ended in an error, once
     // the recoveries the window allows are spent (Supervisor::activity, kMaxRecoveries; shownActivity).
     sync::Activity shown = t.sup.shownActivity();
-    // Waiting on a wake it set for itself: not stopped (docs/notes.md; Glenn, 2026-12-02).
-    if (shown == sync::Activity::Idle && notes_ && sync::waitingUntil(notes_->notes(), aiOf(id)) != 0)
-        shown = sync::Activity::Working;
+    // Waiting on a wake it set for itself: not stopped (docs/notes.md; Glenn, 2026-12-02). Only the session the wake
+    // comes back to (Hub::wakeSession): another session of the AI that waits on nothing stays idle, and closes.
+    if (shown == sync::Activity::Idle && notes_) {
+        const std::string ai = aiOf(id);
+        for (const sync::Wake& w : notes_->notes().wakes)
+            if (w.author == ai && w.to == ai && hub_->wakeSession(ai, w.session) == id) {
+                shown = sync::Activity::Working;
+                break;
+            }
+    }
     const bool activity = hub_->setActivity(id, shown, t.sup.activeAgents());
     // What friends see of it (nexus_bus_status who): its children's labels, and each recovery that ran.
     hub_->setChildren(id, t.sup.activeAgents() - (t.sup.state().openTurn != 0), t.sup.childLabels());
@@ -1909,7 +2010,13 @@ void Drivers::carryOut(sync::SessionId id, Slot& t, const Command& c, std::vecto
             }
             auto proc = std::make_unique<Process>();
             std::string why;
-            proc->pid = host_->spawn(c.argv, wallEnv(c.argv), &proc->in, &proc->out, &why);
+            if (const std::string user = unixUserOf(id); !user.empty()) {
+                // The AI runs as its own Unix user (docs/ai-users.md): through the one sudo rule, its programs
+                // published where that user can read them, its login handed over on the launch channel.
+                proc->pid = spawnAsAIUser(id, user, c.argv, &proc->in, &proc->out, &why);
+            } else {
+                proc->pid = host_->spawn(c.argv, wallEnv(c.argv), &proc->in, &proc->out, &why);
+            }
             if (proc->pid < 0) {
                 more.push_back(t.sup.exited("could not be started: " + why, now));
                 return;
@@ -2132,6 +2239,10 @@ void Drivers::readSome(sync::SessionId id, Slot& t, Output& out, Millis now, std
             }
             continue;
         }
+        if (const auto* ssh = std::get_if<driver::SshAsk>(&*item.message)) {
+            sshAsk(id, p, t, *ssh, now);
+            continue;
+        }
         if (const auto* house = std::get_if<driver::House>(&*item.message)) {
             // The house (docs/house.md): answered as a bus-send is, from the session's last turn; the server adds who
             // the AI is, its harness and the build. What the AI sent is data, kept and shown, never run.
@@ -2191,6 +2302,10 @@ void Drivers::readSome(sync::SessionId id, Slot& t, Output& out, Millis now, std
             if (::access(options_.sandbox.c_str(), X_OK) == 0) info.sandbox = options_.sandbox;
             if (::access(options_.nova.c_str(), X_OK) == 0) info.nova = options_.nova;
             if (options_.house) info.features.push_back("house");
+            // nexus_ssh through this server, as the AI itself, for every AI but the admin (docs/ai-users.md "ssh").
+            if (const sync::StoredSession* own = store_.find(id);
+                options_.ssh && own != nullptr && accounts::isName(own->info.aiName) && !adminOf(own->info))
+                info.features.push_back("ssh");
             if (!options_.source.empty()) {
                 info.source = options_.source;
                 info.build = options_.sourceBuild;
@@ -2719,7 +2834,7 @@ std::string Drivers::postWake(sync::SessionId id, const driver::BusSend& m, std:
     sync::Notes& notes = book->notes();
     const sync::Notes before = notes;
     std::string replaced;
-    const std::string wake = sync::postWake(notes, ai, to, m.subject, m.body, *due, now, true, why, m.key, &replaced);
+    const std::string wake = sync::postWake(notes, ai, to, m.subject, m.body, *due, now, true, why, m.key, &replaced, id);
     if (wake.empty()) return {};
     std::string failed;
     if (!book->save(&failed)) {
@@ -2733,6 +2848,48 @@ std::string Drivers::postWake(sync::SessionId id, const driver::BusSend& m, std:
            (replaced.empty() ? std::string() : ", replacing " + replaced + " (key " + m.key + ")") +
            ". It arrives as a turn then (never inside one). nexus_bus_status scheduled lists it; cancel with id " +
            wake + " takes it back.";
+}
+
+void Drivers::sshAsk(sync::SessionId id, Process& p, Slot& t, const driver::SshAsk& ask, Millis now) {
+    // An AI's nexus_ssh (docs/ai-users.md "ssh"): who the AI is is the server's, never the line's; it runs off the
+    // loop, and its answer goes to this driver when it is done (serveFileJobs).
+    const sync::StoredSession* stored = store_.find(id);
+    const std::string ai = stored != nullptr ? stored->info.aiName : std::string();
+    const auto refuse = [&](const std::string& why) {
+        log(id, sshLogLine(ai, "", ask.host, ask.action, nullptr));
+        tell(p, driver::encode(driver::BusResult{ask.nonce, {}, why}).line, now);
+    };
+    if (!options_.ssh || stored == nullptr || !accounts::isName(ai) || adminOf(stored->info))
+        return refuse("nexus_ssh runs through this server only for an AI that is not the admin.");
+    if (!t.sup.takesBusSend(ask.turn) || ask.nonce.size() != 32 ||
+            ask.nonce.find_first_not_of("0123456789abcdef") != std::string::npos)
+        return refuse("Use nexus_ssh from a live nexus session, after its last turn and not while it is being stopped.");
+    ImageScope scope;
+    std::string why;
+    if (!fileScope(id, &scope, &why)) return refuse("Your work directory is not known here: " + why + ".");
+    AiSshCall call;
+    call.ai = ai;
+    call.unixUser = unixUserOf(id);
+    call.home = scope.roots[0];
+    if (accounts::isName(stored->info.account) && !options_.vaultRoot.empty())
+        call.vaultContext = options_.vaultRoot + "/" + ai + "/" + stored->info.account;
+    call.request.action = ask.action;
+    call.request.host = ask.host;
+    call.request.command = ask.command;
+    call.request.path = ask.path;
+    call.request.remote = ask.remote;
+    call.request.timeoutSeconds = static_cast<int>(ask.timeoutSeconds);
+    auto done = std::make_shared<std::atomic<bool>>(false);
+    auto answer = std::make_shared<AiSshAnswer>();
+    startFileJob(id, ask.nonce, [run = options_.ssh, call, cancel = sshCancel_, answer, done] {
+        *answer = run(call, cancel);
+        done->store(true);
+    }, done, [this, id, answer](std::string* w) {
+        log(id, answer->log);
+        if (answer->receipt.empty())
+            *w = answer->error.empty() ? std::string("The call did not run.") : answer->error;
+        return answer->receipt;
+    });
 }
 
 void Drivers::startFileJob(sync::SessionId id, const std::string& nonce, std::function<void()> work,
@@ -2777,7 +2934,8 @@ bool Drivers::serveWakes(bool* changed) {
     for (const sync::Wake& w : sync::dueWakes(notes_->notes(), now)) {
         // Never into a turn (models/Notes.tla NoMidTurn): its recipient's driver, if one runs, has no turn open and is
         // not starting; the hub checks the stored turn and what else holds a message back.
-        const sync::SessionId session = hub_->noteSession(w.to);
+        // A wake an AI set for itself goes back to the session it was set in (Hub::wakeSession).
+        const sync::SessionId session = hub_->wakeSession(w.to, w.author == w.to ? w.session : 0);
         const auto it = slots_.find(session);
         const bool running = session != 0 && it != slots_.end() && it->second.proc;
         if (running && (it->second.sup.phase() == Phase::Starting || it->second.sup.state().openTurn != 0)) continue;
@@ -2786,7 +2944,7 @@ bool Drivers::serveWakes(bool* changed) {
         if (w.author != w.to && options_.wakesFromOthers && !options_.wakesFromOthers(w.to) && !running) continue;
         std::string why;
         const std::string display = "Note, set for " + sync::utcTime(w.due) + "\n\n" + w.subject + "\n\n" + w.body;
-        const auto r = hub_->deliverNote(w.to, w.id, w.author, display, sync::wakePrompt(w), &why);
+        const auto r = hub_->deliverNote(w.to, w.id, w.author, display, sync::wakePrompt(w), &why, w.session);
         if (hub_->failed()) return false;
         if (r == sync::Hub::NoteDelivery::NotNow) continue;
         log(session, r == sync::Hub::NoteDelivery::Delivered ?

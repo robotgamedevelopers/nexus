@@ -24,6 +24,8 @@ type command struct {
 	// nexus_fleet: the call is one of the read-only shapes every AI may run (readOnlyFleet); anything else needs the
 	// admin mark or the fleet.run capability (main.go, fleetAllowed).
 	ReadOnly bool
+	// nexus_sandbox's run (the other verbs run no command).
+	Run bool
 }
 
 var word = regexp.MustCompile(`^[a-z][a-z0-9-]{0,63}$`)
@@ -144,7 +146,7 @@ func sandboxCommand(raw []byte) (command, error) {
 		for _, n := range a.Env {
 			args = append(args, "--env", n)
 		}
-		return command{Program: "nova-sandbox", Args: append(append(args, "--"), a.Argv...), Reads: a.Read, Writes: a.Write}, nil
+		return command{Program: "nova-sandbox", Args: append(append(args, "--"), a.Argv...), Reads: a.Read, Writes: a.Write, Run: true}, nil
 	}
 	return command{}, errors.New("action: run, check, probe or help")
 }

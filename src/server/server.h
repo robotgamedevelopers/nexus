@@ -147,5 +147,12 @@ int status(const Paths& p);
 int config(const Paths& p, const std::vector<std::string>& args);
 // nexus-server home (server/one_home.h): an AI's one home, on this server's machine.
 int home(const Paths& p, const std::vector<std::string>& args);
+// A control request to the running server whose answer is lines up to END (or one OK or ERROR line); false, with why,
+// when no server answers or the answer is cut.
+bool askControl(const Paths& p, const std::string& request, std::string* reply, std::string* why);
+// `nexus-server ai-user plan|switch|back|show|sudoers|publish` (server/ai_user.h, docs/ai-users.md), on this server's
+// machine; aiUserCommand is it with the machine given (ai_user_command.cpp).
+int aiUser(const Paths& p, const std::vector<std::string>& args);
+int aiUserCommand(const Paths& p, const std::vector<std::string>& args, const std::string& machine);
 
 } // namespace nexus::server

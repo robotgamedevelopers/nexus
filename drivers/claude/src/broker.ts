@@ -8,12 +8,16 @@ import {spawn} from 'node:child_process';
 import {readFileSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {tool} from '@anthropic-ai/claude-agent-sdk';
+import type {SshFields} from './protocol.js';
 import {served} from './served.js';
 import {kDriverDir} from './wall.js';
 
 /** The call's binding, from the server and never the AI: who it is logged as, its home, and the fleet's registry
- * (the vault binding: helper, store, project), through which nexus_ssh reads the fleet's machines. */
-export interface BrokerContext {ai: string; home: string; registry?: string[]}
+ * (the vault binding: helper, store, project), through which nexus_ssh reads the fleet's machines. `server`: nexus_ssh
+ * runs in nexus-server as the AI itself, for every AI but the admin (docs/ai-users.md "ssh"): one `ssh` line per
+ * request broker_tools makes, answered by its bus-result. */
+export interface BrokerContext {ai: string; home: string; registry?: string[]; server?: SshServer}
+export type SshServer = (request: SshFields, waitMs: number) => Promise<{receipt: string; error: string}>;
 
 /** The build's RPC runtime (docs/builds.md: drivers/rpc beside drivers/claude). */
 export const kBrokerPython = resolve(kDriverDir, '../rpc/bin/python');
@@ -36,20 +40,38 @@ export function brokerSpecs(file = new URL('tools.json', import.meta.url)): Brok
 }
 
 interface Result {[key: string]: unknown; isError: boolean; content: {type: 'text'; text: string}[]}
-/** Runs one call: the request on its stdin, the result read from its stdout. A seam for the unit tests. */
-export type BrokerRun = (body: string) => Promise<{code: number | string; stdout: string; stderr: string}>;
+/** Runs one call: the request on its stdin, the result read from its stdout. With `serve` (a call the server takes,
+ * BrokerContext.server), the request is one line and stdin stays open: each line broker_tools writes that holds `ssh`
+ * is a request for the server, answered on stdin with one line, and the last line is the result. A seam for the unit
+ * tests. */
+export type BrokerRun = (body: string, serve?: (line: string) => Promise<string>) =>
+    Promise<{code: number | string; stdout: string; stderr: string}>;
 
-export const runBroker: BrokerRun = body => new Promise(done => {
+export const runBroker: BrokerRun = (body, serve) => new Promise(done => {
     const child = spawn(kBrokerPython, ['-I', '-m', 'nexus_rpc.broker_tools', 'mcp-call'],
         {env: process.env, detached: true, stdio: ['pipe', 'pipe', 'pipe']});
-    let stdout = '', stderr = '';
-    child.stdout.on('data', (c: Buffer) => { if (stdout.length < kResultLimit) stdout += c.toString('utf8'); });
+    let stdout = '', stderr = '', pending = '';
+    child.stdout.on('data', (c: Buffer) => {
+        if (!serve) { if (stdout.length < kResultLimit) stdout += c.toString('utf8'); return; }
+        pending += c.toString('utf8');
+        for (let nl = pending.indexOf('\n'); nl >= 0; nl = pending.indexOf('\n')) {
+            const line = pending.slice(0, nl);
+            pending = pending.slice(nl + 1);
+            if (line.startsWith('{"ssh":')) void serve(line).then(answer => { child.stdin.write(answer + '\n'); });
+            else if (stdout.length < kResultLimit) stdout = line;
+        }
+    });
     child.stderr.on('data', (c: Buffer) => { if (stderr.length < 65536) stderr += c.toString('utf8'); });
     const timer = setTimeout(() => { try { process.kill(-(child.pid ?? 0), 'SIGKILL'); } catch { /* gone */ } }, kBrokerTimeoutMs);
     child.on('error', e => { clearTimeout(timer); done({code: 'error', stdout: '', stderr: e.message}); });
-    child.on('close', (code, signal) => { clearTimeout(timer); done({code: code ?? signal ?? 'error', stdout, stderr}); });
+    child.on('close', (code, signal) => {
+        clearTimeout(timer);
+        if (serve && pending !== '' && !pending.startsWith('{"ssh":')) stdout = pending;
+        done({code: code ?? signal ?? 'error', stdout, stderr});
+    });
     child.stdin.on('error', () => { /* the exit reports it */ });
-    child.stdin.end(body);
+    if (serve) child.stdin.write(body + '\n');
+    else child.stdin.end(body);
 });
 
 /** One call of `name`: the broker's result, its log line to `log` (the server's log), or an error that says why. */
@@ -57,8 +79,18 @@ export async function callBroker(context: BrokerContext | undefined, name: strin
     run: BrokerRun = runBroker, log: (text: string) => void = t => process.stderr.write(t)): Promise<Result> {
     const refused = (text: string): Result => ({isError: true, content: [{type: 'text', text}]});
     if (!context) return refused(`${name} needs a walled AI session`);
+    const server = name === 'nexus_ssh' ? context.server : undefined;
+    // A request broker_tools makes of the server ({"ssh": fields, "wait": seconds}), answered with its bus-result.
+    const serve = server && (async (line: string) => {
+        try {
+            const asked = JSON.parse(line) as {ssh: SshFields; wait: number};
+            return JSON.stringify(await server(asked.ssh, asked.wait * 1000));
+        } catch (e) {
+            return JSON.stringify({receipt: '', error: `The ssh request could not be sent: ${(e as Error).message}`});
+        }
+    });
     const r = await run(JSON.stringify({name, arguments: args, ai: context.ai, home: context.home,
-        registry: context.registry ?? null}));
+        registry: context.registry ?? null, ...(serve ? {server: true} : {})}), serve);
     // broker_tools writes the call's one line for the server log ("nexus broker: ..."); never an argument's value.
     for (const line of r.stderr.split('\n')) if (line.startsWith('nexus broker: ')) log(line + '\n');
     if (r.code === 0) {

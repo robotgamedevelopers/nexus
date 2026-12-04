@@ -14,6 +14,9 @@
 #
 # A test this file lacks is packed at model-bins.py's DEFAULT and named in its job's log: refresh the file from a run
 # when tests are added or grow, and the bins follow the numbers.
+#
+# The AIUser rows (ai-users) were measured on mini-m5 (Apple silicon, otherwise idle), 2026-12-04, ctest -j 4, halved
+# for a one-worker check as above.
 tlc_account_menu_spec 1.4
 tlc_account_menu_trace_faulty_sideways_rejected 1.0
 tlc_account_menu_trace_seed_1 0.7
@@ -86,6 +89,16 @@ tlc_ai_readiness_witness_no_recheck 0.9
 tlc_ai_readiness_witness_silent 0.7
 tlc_ai_readiness_witness_stale 0.7
 tlc_ai_readiness_witness_timed_session 0.8
+tlc_ai_user_always_take_rejected 1.1
+tlc_ai_user_back_chown_first_rejected 1.2
+tlc_ai_user_chown_first_rejected 1.1
+tlc_ai_user_no_busy_check_rejected 1.1
+tlc_ai_user_spec 2.3
+tlc_ai_user_trace_faulty_always_take_rejected 1.2
+tlc_ai_user_trace_faulty_chown_first_rejected 1.1
+tlc_ai_user_trace_seed_1 1.2
+tlc_ai_user_trace_seed_2 1.2
+tlc_ai_user_trace_seed_3 1.1
 tlc_attention_local 0.8
 tlc_attention_nomend 0.9
 tlc_attention_postviewed 0.6
@@ -1317,6 +1330,13 @@ tlc_sprint_hook_witness_auto 0.7
 tlc_sprint_hook_witness_loop 0.4
 tlc_sprint_hook_witness_norehook 0.6
 tlc_sprint_hook_witness_unhook 0.6
+tlc_ssh_call_early_end_rejected 1.4
+tlc_ssh_call_spec 3.7
+tlc_ssh_call_trace_faulty_no_remove_rejected 2.5
+tlc_ssh_call_trace_faulty_skip_stop_rejected 2.2
+tlc_ssh_call_trace_seed_1 1.9
+tlc_ssh_call_trace_seed_2 1.9
+tlc_ssh_call_trace_seed_3 1.5
 tlc_ssh_job_spec 1.6
 tlc_ssh_job_trace_faulty_attached_rejected 1.1
 tlc_ssh_job_trace_faulty_prune-exited_rejected 4.3
@@ -1576,6 +1596,15 @@ tlc_swap_point_witness_held 0.7
 tlc_swap_point_witness_inline 0.4
 tlc_swap_point_witness_stop 0.8
 tlc_swap_point_witness_unchecked 0.4
+tlc_tab_sessions_spec 0.9
+tlc_tab_sessions_trace_faulty_first_rejected 0.5
+tlc_tab_sessions_trace_faulty_new_rejected 0.4
+tlc_tab_sessions_trace_seed_1 0.5
+tlc_tab_sessions_trace_seed_2 0.5
+tlc_tab_sessions_trace_seed_3 0.5
+tlc_tab_sessions_witness_first 0.4
+tlc_tab_sessions_witness_lost 0.4
+tlc_tab_sessions_witness_stuck 0.4
 tlc_tailscale_order_authkey 0.8
 tlc_tailscale_order_cert 0.8
 tlc_tailscale_order_restart 0.7

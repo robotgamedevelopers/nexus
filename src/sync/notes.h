@@ -42,6 +42,11 @@ struct Wake {
     // Its author's name for it (Emma, 2026-12-02): a slug; a wake posted with the key of one its author has pending
     // replaces it, so a timer set again is one timer, never a stack of stale ones. Empty: none.
     std::string key{};
+    // The session it was set in, for a wake an AI set for itself: it comes back to that session while it is open, with
+    // several of the AI's sessions open (Hub::wakeSession). 0: none, or a wake from before (it goes to the AI's
+    // first session). Kept in the file as a record of its own after the wake's ("wake-session"), so a wake without one
+    // is written as before.
+    std::uint64_t session = 0;
     bool operator==(const Wake&) const = default;
 };
 
@@ -93,7 +98,7 @@ std::optional<std::uint64_t> wakeTime(const std::string& at, const std::string& 
 // put in *replaced.
 std::string postWake(Notes& notes, const std::string& author, const std::string& to, const std::string& subject,
                      const std::string& body, std::uint64_t due, std::uint64_t now, bool toIsAI, std::string* why,
-                     const std::string& key = {}, std::string* replaced = nullptr);
+                     const std::string& key = {}, std::string* replaced = nullptr, std::uint64_t session = 0);
 // Whether `key` is a wake's key as postWake takes it.
 bool wakeKey(const std::string& key);
 // The wakes due at now, earliest first (ties by posting order).

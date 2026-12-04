@@ -18,6 +18,7 @@ constexpr const char* kSsh = "/usr/bin/ssh";
 constexpr const char* kScp = "/usr/bin/scp";
 constexpr const char* kSshAgent = "/usr/bin/ssh-agent";
 constexpr const char* kSshAdd = "/usr/bin/ssh-add";
+constexpr const char* kEnv = "/usr/bin/env";
 
 bool alnum(char c) {
     return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
@@ -95,8 +96,9 @@ std::string homeFileRefusal(const std::string& path) {
     return {};
 }
 
-// The environment nova-secrets is given: the caller's, with no SSH_* variable and a PATH, and the call's agent.
-std::vector<std::string> secretsEnvironment(const SshKey& key, const std::string& socket) {
+// The environment nova-secrets is given: the caller's, with no SSH_* variable and a PATH. The call's agent is named on
+// ssh-add's own command line, never in an environment (ssh_call.h).
+std::vector<std::string> secretsEnvironment(const SshKey& key) {
     std::vector<std::string> env;
     bool path = false;
     for (const auto& entry : key.environment) {
@@ -105,9 +107,11 @@ std::vector<std::string> secretsEnvironment(const SshKey& key, const std::string
         env.push_back(entry);
     }
     if (!path) env.emplace_back(kSystemPath);
-    env.push_back("SSH_AUTH_SOCK=" + socket);
     return env;
 }
+
+// A value nova-secrets takes as a flag's: present, never read as an option, no NUL or newline.
+bool flagValue(const std::string& s) { return !s.empty() && s[0] != '-' && !holds(s, '\0') && !holds(s, '\n'); }
 
 // StartAgent, LoadKey and ReadPublicKey, and the plan's socket and public key; or why the folder or key will not do.
 bool agentSteps(const SshKey& key, const SshCallFolder& folder, int timeoutSeconds, SshCallPlan& plan,
@@ -134,22 +138,34 @@ bool agentSteps(const SshKey& key, const SshCallFolder& folder, int timeoutSecon
         why = "The call's folder is too long for the agent's socket.";
         return false;
     }
+    for (const auto* flag : {&key.store, &key.keyFile, &key.seat})
+        if (!flag->empty() && !flagValue(*flag)) {
+            why = "The key's store, key file and seat must be plain values.";
+            return false;
+        }
     plan.timeoutSeconds = timeoutSeconds;
     const std::string sock = "SSH_AUTH_SOCK=" + plan.agentSocket;
     plan.steps.push_back({SshStep::Kind::StartAgent, {kSshAgent, "-D", "-a", plan.agentSocket}, {kSystemPath}, {}});
     // The value reaches ssh-add on its standard input from printf, a builtin: in no argv and no file. The agent drops
-    // it a minute after the call's own limit, if StopAgent never ran.
-    const std::string load = "printf '%s\\n' \"$" + key.name + "\" | " + kSshAdd + " -q -t " +
-        std::to_string(timeoutSeconds + 60) + " -";
-    plan.steps.push_back({SshStep::Kind::LoadKey,
-        {key.novaSecrets, "exec", "--only", key.name, "--", "/bin/sh", "-c", load},
-        secretsEnvironment(key, plan.agentSocket), {}});
-    plan.steps.push_back({SshStep::Kind::ReadPublicKey, {kSshAdd, "-L"}, {kSystemPath, sock}, plan.publicKey});
+    // it a minute after the call's own limit, if StopAgent never ran. ssh-add finds the agent by SSH_AUTH_SOCK alone:
+    // the shell sets it for ssh-add and nothing else, from the call's own socket.
+    const std::string timeout = std::to_string((timeoutSeconds == 0 ? kSshTimeoutSeconds : timeoutSeconds) + 60);
+    const std::string load = "printf '%s\\n' \"$" + key.name + "\" | SSH_AUTH_SOCK=" + shellQuote(plan.agentSocket) +
+        " " + kSshAdd + " -q -t " + timeout + " -";
+    std::vector<std::string> exec = {key.novaSecrets, "exec", "--only", key.name};
+    if (!key.store.empty()) exec.insert(exec.end(), {"--store", key.store});
+    if (!key.keyFile.empty()) exec.insert(exec.end(), {"--key", key.keyFile});
+    if (!key.seat.empty()) exec.insert(exec.end(), {"--as", key.seat});
+    exec.insert(exec.end(), {"--", "/bin/sh", "-c", load});
+    plan.steps.push_back({SshStep::Kind::LoadKey, std::move(exec), secretsEnvironment(key), {}});
+    plan.steps.push_back({SshStep::Kind::ReadPublicKey, {kEnv, sock, kSshAdd, "-L"}, {kSystemPath}, plan.publicKey});
     return true;
 }
 
-std::vector<std::string> transferEnvironment(const SshCallFolder& folder, const std::string& socket) {
-    return {kSystemPath, "HOME=" + folder.dir, "SSH_AUTH_SOCK=" + socket};
+// ssh and scp's environment: no SSH_AUTH_SOCK (IdentityAgent and ForwardAgent name the call's socket), a HOME of the
+// call's own folder, so nothing of the login's ~/.ssh is read.
+std::vector<std::string> transferEnvironment(const SshCallFolder& folder) {
+    return {kSystemPath, "HOME=" + folder.dir};
 }
 
 } // namespace
@@ -158,8 +174,8 @@ std::string checkSshRequest(const SshRequest& q) {
     for (const auto* field : {&q.action, &q.host, &q.command, &q.path, &q.remote})
         if (holds(*field, '\0')) return "A value holds a NUL byte.";
     if (!sshName(q.host)) return "Name a fleet machine by its ssh name.";
-    if (q.timeoutSeconds < 0 || q.timeoutSeconds > kSshTimeoutSeconds)
-        return "A call runs at most 10 minutes: give timeout_seconds from 1 to 600, or none.";
+    if (q.timeoutSeconds < 0 || q.timeoutSeconds > kSshMaxTimeoutSeconds)
+        return "A call runs at most 61 minutes: give timeout_seconds from 1 to 3660, or none (10 minutes).";
     if (q.action == "run") {
         if (blank(q.command)) return "Give the command to run.";
         return {};
@@ -185,7 +201,7 @@ std::string checkSshTarget(const SshTarget& t) {
 }
 
 std::vector<std::string> sshOptions(const SshTarget& target, const SshCallFolder& folder,
-    const std::string& agentSocket, const std::string& publicKey) {
+    const std::string& agentSocket, const std::string& publicKey, bool forwardAgent) {
     std::vector<std::string> o = {
         "-F", "/dev/null",
         "-o", "IdentitiesOnly=yes",
@@ -198,7 +214,8 @@ std::vector<std::string> sshOptions(const SshTarget& target, const SshCallFolder
         "-o", "UpdateHostKeys=no",
         "-o", "ConnectTimeout=" + std::to_string(kSshConnectTimeoutSeconds),
         "-o", "ClearAllForwardings=yes",
-        "-o", "ForwardAgent=no",
+        // Never `yes`: that forwards whatever SSH_AUTH_SOCK names. The call's own socket, or nothing.
+        "-o", forwardAgent ? "ForwardAgent=" + agentSocket : std::string("ForwardAgent=no"),
         "-o", "ForwardX11=no",
         "-o", "PermitLocalCommand=no",
         "-o", "ControlMaster=no",
@@ -212,16 +229,18 @@ std::vector<std::string> sshOptions(const SshTarget& target, const SshCallFolder
     return o;
 }
 
-SshCallPlan sshCallPlan(const SshRequest& request, const SshTarget& target, const SshKey& key,
-    const SshCallFolder& folder, std::string& why) {
+namespace {
+
+SshCallPlan callPlan(const SshRequest& request, const SshTarget& target, const SshKey& key,
+    const SshCallFolder& folder, bool forwardAgent, std::string& why) {
     why = checkSshRequest(request);
     if (why.empty()) why = checkSshTarget(target);
     if (!why.empty()) return {};
     SshCallPlan plan;
     const int timeout = request.timeoutSeconds == 0 ? kSshTimeoutSeconds : request.timeoutSeconds;
     if (!agentSteps(key, folder, timeout, plan, why)) return {};
-    const auto options = sshOptions(target, folder, plan.agentSocket, plan.publicKey);
-    SshStep transfer{SshStep::Kind::Transfer, {}, transferEnvironment(folder, plan.agentSocket), {}};
+    const auto options = sshOptions(target, folder, plan.agentSocket, plan.publicKey, forwardAgent);
+    SshStep transfer{SshStep::Kind::Transfer, {}, transferEnvironment(folder), {}};
     if (request.action == "run") {
         transfer.argv = {kSsh};
         transfer.argv.insert(transfer.argv.end(), options.begin(), options.end());
@@ -244,6 +263,53 @@ SshCallPlan sshCallPlan(const SshRequest& request, const SshTarget& target, cons
     plan.steps.push_back(std::move(transfer));
     plan.steps.push_back({SshStep::Kind::StopAgent, {}, {}, {}});
     return plan;
+}
+
+} // namespace
+
+SshCallPlan sshCallPlan(const SshRequest& request, const SshTarget& target, const SshKey& key,
+    const SshCallFolder& folder, std::string& why) {
+    return callPlan(request, target, key, folder, false, why);
+}
+
+SshCaller aiSshCaller(const std::string& ai, const std::string& unixUser) {
+    return {ai, unixUser.empty() ? ai : unixUser};
+}
+
+std::string aiSshKeyName(const std::string& ai) {
+    if (ai.empty() || ai.size() > 64 || !((ai[0] >= 'a' && ai[0] <= 'z') || (ai[0] >= '0' && ai[0] <= '9')))
+        return {};
+    std::string name = "ID_";
+    for (char c : ai) {
+        if (c >= 'a' && c <= 'z') name += static_cast<char>(c - 'a' + 'A');
+        else if ((c >= '0' && c <= '9') || c == '_') name += c;
+        else if (c == '-') name += '_';
+        else return {};
+    }
+    return name;
+}
+
+std::string aiLoginRefusal(const std::string& login, const std::string& person) {
+    if (!loginName(login)) return "The AI's login on the host must be a plain login name.";
+    for (const char* refused : kRefusedLogins)
+        if (login == refused) return "nexus_ssh never logs in as " + login + ": an AI logs in as itself.";
+    if (login == person) return "nexus_ssh never logs in as the person (" + login + "): an AI logs in as itself.";
+    return {};
+}
+
+SshCallPlan aiSshCallPlan(const SshRequest& request, const SshCaller& caller, const std::string& person,
+    const SshTarget& target, const SshKey& key, const SshCallFolder& folder, std::string& why) {
+    SshKey own = key;
+    own.name = aiSshKeyName(caller.ai);
+    if (own.name.empty()) {
+        why = "The calling AI has no name its key can be named by.";
+        return {};
+    }
+    why = aiLoginRefusal(caller.login, person);
+    if (!why.empty()) return {};
+    SshTarget as = target;
+    as.user = caller.login;
+    return callPlan(request, as, own, folder, true, why);
 }
 
 const char* const kSshHereShim = R"(#!/bin/sh
@@ -329,7 +395,7 @@ SshCallPlan gitConnectPlan(const std::string& repository, const std::string& ser
     plan.timeoutSeconds = 0;
     const auto target = gitHubTarget();
     const auto options = sshOptions(target, folder, plan.agentSocket, plan.publicKey);
-    SshStep transfer{SshStep::Kind::Transfer, {kSsh, "-T"}, transferEnvironment(folder, plan.agentSocket), {}};
+    SshStep transfer{SshStep::Kind::Transfer, {kSsh, "-T"}, transferEnvironment(folder), {}};
     transfer.argv.insert(transfer.argv.end(), options.begin(), options.end());
     transfer.argv.insert(transfer.argv.end(), {"-p", "22", "--", target.address, service + " '" + name + ".git'"});
     plan.steps.push_back(std::move(transfer));

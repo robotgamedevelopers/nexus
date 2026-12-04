@@ -360,8 +360,19 @@ struct Compaction {
     bool operator==(const Compaction&) const = default;
 };
 
+// An AI's nexus_ssh, for an AI that is not the admin (docs/ai-users.md "ssh"; docs/driver-protocol.md, "ssh"): run by
+// the server as the AI itself. Written only after a `server` line naming "ssh", answered by one bus-result with the
+// same nonce: its receipt `<exit|timeout> <truncated 0|1>\n<output>`, or the error. The turn is as a bus-send's: the
+// session's last turn. `timeoutSeconds` 0: none given.
+struct SshAsk {
+    std::uint64_t turn = 0;
+    std::string nonce, action, host, command, path, remote;
+    std::uint64_t timeoutSeconds = 0;
+    bool operator==(const SshAsk&) const = default;
+};
+
 using DriverMessage = std::variant<Hello, Credential, Session, Text, TextEnd, Tool, ChildAgents, Quota, Done, Error, AskSecret,
-    Queue, Settled, BusSend, BusQuery, House, LedgerQuery, Wake, Busy, GoalReport, Compaction, Unknown>;
+    Queue, Settled, BusSend, BusQuery, House, LedgerQuery, Wake, Busy, GoalReport, Compaction, SshAsk, Unknown>;
 
 // ---- Encoding and decoding ----
 

@@ -57,10 +57,11 @@ std::string fleetContext(const std::vector<FleetMachine>& machines, const std::v
 // decide("ssh_target"): where `host` reaches, from the inventory and the tailnet. The policy answers {address, user,
 // host_key_alias} or {refused: "<why, with the names it knows>"}; either way checkSshTarget runs on the answer, so a
 // policy can refuse more but never pass an address or user ssh would read as an option. False with why when refused,
-// failed or malformed.
+// failed or malformed. `login`: the calling AI's own login (an AI's own call, aiSshCallPlan), which the policy logs in
+// as on every fleet machine, this one included; empty for the admin's path (the inventory's user).
 bool policySshTarget(policy::Host& host, const std::string& path, const std::string& name,
     const std::vector<FleetMachine>& machines, const std::vector<TailnetNode>& tailnet, SshTarget& out,
-    std::string& why);
+    std::string& why, const std::string& login = {});
 
 // decide("fleet"): nexus_fleet's read verbs, machines, host <name>, tailnet and rented. The policy answers {text} for
 // the AI, or {refused}. False with why when refused, failed or malformed.

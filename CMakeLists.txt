@@ -378,7 +378,7 @@ target_link_libraries(nexus_accounts PUBLIC prax::json prax::core nexus_policy)
 add_library(nexus_sync STATIC src/sync/wire.cpp src/sync/formats.cpp src/sync/actions.cpp src/sync/sessions.cpp
     src/sync/pacer.cpp
     src/sync/tables_codec.cpp src/sync/tables_actions.cpp
-    src/sync/hub.cpp src/sync/friend_notes.cpp src/sync/mirror.cpp src/sync/client.cpp src/sync/ai_strip.cpp src/sync/secrets.cpp src/sync/notes.cpp
+    src/sync/hub.cpp src/sync/friend_notes.cpp src/sync/mirror.cpp src/sync/tab_sessions.cpp src/sync/client.cpp src/sync/ai_strip.cpp src/sync/secrets.cpp src/sync/notes.cpp
     src/sync/signin.cpp src/sync/redial.cpp src/sync/disconnected.cpp src/sync/dashboards.cpp src/sync/attention.cpp
     src/sync/problem_lines.cpp src/sync/sign_in_notices.cpp src/sync/bus_envelope.cpp
     src/sync/ledger.cpp src/sync/terminal_state.cpp)
@@ -423,11 +423,21 @@ if(NEXUS_SERVER_PARTS)
     # The AIs' driver processes in nexus-server's poll loop (src/server/drivers.h), over the supervisor. POSIX
     # (poll, process ids), like the rest of nexus-server.
     # With the reading of the images a reply names (src/server/reply_image.h), from where its session's AI reads.
+    # With the launch of an AI's driver as the AI's own Unix user (src/server/ai_launch.h, docs/ai-users.md).
     add_library(nexus_drivers STATIC src/server/drivers.cpp src/server/reply_image.cpp src/server/bus_relay.cpp
-        src/server/note_store.cpp)
+        src/server/note_store.cpp src/server/ai_launch.cpp)
     target_include_directories(nexus_drivers PUBLIC src)
     target_compile_options(nexus_drivers PRIVATE ${NEXUS_WARNINGS})
-    target_link_libraries(nexus_drivers PUBLIC nexus_supervisor nexus_reply_images nexus_one_home nexus_ai_health)
+    find_package(Threads REQUIRED)
+    target_link_libraries(nexus_drivers PUBLIC nexus_supervisor nexus_reply_images nexus_one_home nexus_ai_health
+        nexus_ai_user nexus_ssh_call Threads::Threads)
+
+    # Each AI as its own Unix user (src/server/ai_user.h, docs/ai-users.md, models/AIUser.tla): the launch's argv,
+    # environment, spec and login seeding, the runtime's rewrite, the switch-over's plan and the sudo rule. Pure.
+    add_library(nexus_ai_user STATIC src/server/ai_user.cpp)
+    target_include_directories(nexus_ai_user PUBLIC src)
+    target_compile_options(nexus_ai_user PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(nexus_ai_user PUBLIC nexus_supervisor nexus_accounts)
 
     # One home (src/server/one_home.h, docs/one-home.md): each AI's home, its old homes and the plan that makes a home.
     # Reads the file system; the command that makes one is nexus_server's (one_home_command.cpp).
@@ -443,6 +453,10 @@ if(NEXUS_SERVER_PARTS)
     target_include_directories(nexus_ai_health PUBLIC src)
     target_compile_options(nexus_ai_health PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_ai_health PUBLIC nexus_supervisor nexus_durable nexus_one_home)
+    if(APPLE)
+        # macOS privacy's preflight (ai_health.cpp RealFiles::privacy) takes CoreFoundation strings.
+        target_link_libraries(nexus_ai_health PRIVATE "-framework CoreFoundation")
+    endif()
 
     # nexus_github in the server (src/server/github_call.h): the server policy's decision of a gh call
     # (policy/rules/server/github.star) and the command that runs it with GH_TOKEN from nova-secrets. No OS, no time.
@@ -583,9 +597,11 @@ if(NEXUS_SERVER_PARTS)
     target_link_libraries(nexus_setup PUBLIC nexus_install nexus_supervision nexus_builds nexus_accounts)
 
     # nexus_ssh and git-connect's primitives (src/server/ssh_call.h): the request's shape, the target's floor and each
-    # call's processes as data (a per-call ssh-agent holding one nova-secrets key); and the fleet as the server reads it
-    # for the server policy (src/server/fleet_read.h, policy/rules/server/fleet.star). Nothing runs a process here.
-    add_library(nexus_ssh_call STATIC src/server/ssh_call.cpp src/server/fleet_read.cpp)
+    # call's processes as data (a per-call ssh-agent holding one nova-secrets key); the fleet as the server reads it
+    # for the server policy (src/server/fleet_read.h, policy/rules/server/fleet.star); and an AI's own call run in the
+    # server (src/server/ssh_run.h, models/SshCall.tla): the call's life through a world, posixSshWorld the one that
+    # runs processes.
+    add_library(nexus_ssh_call STATIC src/server/ssh_call.cpp src/server/fleet_read.cpp src/server/ssh_run.cpp)
     target_include_directories(nexus_ssh_call PUBLIC src)
     target_compile_options(nexus_ssh_call PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_ssh_call PUBLIC nexus_policy PRIVATE prax::json prax::core)
@@ -790,7 +806,8 @@ if(NEXUS_LINK)
     target_include_directories(nexus_test_seams_off PUBLIC src)
     target_compile_options(nexus_test_seams_off PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_test_seams_off PUBLIC nexus_store)
-    add_library(nexus_server STATIC src/server/server.cpp src/server/one_home_command.cpp)
+    add_library(nexus_server STATIC src/server/server.cpp src/server/one_home_command.cpp
+        src/server/ai_user_command.cpp)
     target_compile_options(nexus_server PRIVATE ${NEXUS_WARNINGS})
     target_compile_definitions(nexus_server PRIVATE NEXUS_CLAUDE_AUTH_SHA256="${NEXUS_CLAUDE_AUTH_SHA256}")
     target_link_libraries(nexus_server PUBLIC nexus_bus nexus_policy nexus_link nexus_durable nexus_drivers nexus_config_repo nexus_builds
@@ -869,7 +886,8 @@ if(NEXUS_LINK)
     # A test's alone, never shipped: nexus-server built to write each forwarded sign-in callback's query to its log, the
     # reversed witness that link_e2e_signin's search of server.log finds such a leak (link_e2e_signin_leaky). Built
     # only as link_e2e's dependency.
-    add_library(nexus_server_leaky STATIC EXCLUDE_FROM_ALL src/server/server.cpp src/server/one_home_command.cpp)
+    add_library(nexus_server_leaky STATIC EXCLUDE_FROM_ALL src/server/server.cpp src/server/one_home_command.cpp
+        src/server/ai_user_command.cpp)
     target_compile_options(nexus_server_leaky PRIVATE ${NEXUS_WARNINGS})
     target_compile_definitions(nexus_server_leaky PRIVATE NEXUS_LEAKY_SIGNIN_WITNESS=1
         NEXUS_CLAUDE_AUTH_SHA256="${NEXUS_CLAUDE_AUTH_SHA256}")

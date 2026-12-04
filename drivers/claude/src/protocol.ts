@@ -149,7 +149,13 @@ export type DriverMessage =
         how_to_stop?: string; state?: string; note?: string }
     | { kind: 'ask-secret'; ask: number; account: string; what: string; why: string }
     // nexus_rough_edge and nexus_asked (docs/house.md), answered by a bus-result with the same nonce.
-    | ({ kind: 'house'; turn: number; nonce: string } & HouseFields);
+    | ({ kind: 'house'; turn: number; nonce: string } & HouseFields)
+    // nexus_ssh run by the server as the AI itself, for every AI but the admin (docs/ai-users.md "ssh"), answered by a
+    // bus-result with the same nonce: `<exit|timeout> <truncated 0|1>\n<output>`, or the error.
+    | ({ kind: 'ssh'; turn: number; nonce: string } & SshFields);
+
+/** What a nexus_ssh line carries (broker_tools.ssh_through_server builds it): host and command, or a copy's paths. */
+export interface SshFields { action: string; host: string; command?: string; path?: string; remote?: string; timeout_seconds?: number }
 
 // ---- Reading ----
 

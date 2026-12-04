@@ -324,6 +324,14 @@ bool isAccountText(std::string_view value) {
     });
 }
 
+bool isUnixUser(std::string_view name) {
+    if (name.empty() || name.size() > 31 || name == "root") return false;
+    if (!(name[0] == '_' || (name[0] >= 'a' && name[0] <= 'z'))) return false;
+    for (char c : name)
+        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-')) return false;
+    return true;
+}
+
 bool isName(std::string_view name) {
     if (name.empty() || name.size() > 64 || name.front() == '.' || name.front() == '-') {   // '-': it reaches an argv
         return false;
@@ -422,6 +430,32 @@ std::vector<std::string> problems(const Registry& r) {
                 out.push_back("ais.json: the AI \"" + f.name + "\" links to the account \"" + a + "\" twice; " +
                               "keep one");
             }
+        }
+        if (!f.unixUser.empty() && !isUnixUser(f.unixUser)) {
+            out.push_back("ais.json: the AI \"" + f.name + "\"'s \"unix_user\" \"" + f.unixUser + "\" is not a Unix "
+                          "user name; correct it, or take it out");
+        }
+        if (f.admin && !f.unixUser.empty()) {
+            out.push_back("ais.json: the AI \"" + f.name + "\" has \"admin\": true and \"unix_user\" \"" + f.unixUser +
+                          "\"; the admin AI runs as the person who runs nexus (docs/ai-users.md), so take \"unix_user\" "
+                          "out of \"" + f.name + "\", or set \"admin\" to false");
+        }
+        if (!f.unixUser.empty()) {
+            // An account serves the AIs of one user only: a login in two users' hands is renewed in both.
+            for (const std::string& a : f.accounts)
+                for (const AI& g : r.ais)
+                    if (&g != &f && g.unixUser != f.unixUser &&
+                            std::find(g.accounts.begin(), g.accounts.end(), a) != g.accounts.end() &&
+                            (g.unixUser.empty() || g.name < f.name))
+                        out.push_back("ais.json: the account \"" + a + "\" is linked by \"" + f.name + "\", which runs "
+                                      "as the Unix user \"" + f.unixUser + "\", and by \"" + g.name + "\", which runs as " +
+                                      (g.unixUser.empty() ? std::string("the person") : "\"" + g.unixUser + "\"") +
+                                      "; one login cannot be in two users' hands (docs/ai-users.md): give one of them "
+                                      "an account of its own");
+            for (const AI& g : r.ais)
+                if (&g != &f && g.unixUser == f.unixUser && g.name < f.name)
+                    out.push_back("ais.json: the AIs \"" + g.name + "\" and \"" + f.name + "\" both run as the Unix user \"" +
+                                  f.unixUser + "\"; each AI has a user of its own (docs/ai-users.md): give one another");
         }
         if (f.admin && f.limit) {
             out.push_back("ais.json: the AI \"" + f.name + "\" has \"admin\": true and \"limit\": true; an admin "
@@ -578,7 +612,8 @@ std::string aisText(const Registry& r) {
              (!f.memory.empty() ? ",\n      \"memory\": " + quoted(f.memory) :
               f.memoryOn.has_value() ? std::string(",\n      \"memory\": ") + (*f.memoryOn ? "true" : "false") :
               std::string()) +
-             (f.cairns.empty() ? std::string() : ",\n      \"cairns\": " + quoted(f.cairns));
+             (f.cairns.empty() ? std::string() : ",\n      \"cairns\": " + quoted(f.cairns)) +
+             (f.unixUser.empty() ? std::string() : ",\n      \"unix_user\": " + quoted(f.unixUser));
         if (!f.oldHomes.empty()) {
             s += ",\n      \"old_homes\": [";
             for (std::size_t k = 0; k < f.oldHomes.size(); ++k) {
@@ -764,7 +799,7 @@ Read readAIs(std::string_view text, const std::string& path, Registry* registry,
         }
         AI f;
         bool ok = onlyKeys(r, e, {"name", "admin", "limit", "retire_at_idle", "memory", "cairns", "old_homes",
-                                  "accounts", "default", "instances"}, "an AI");
+                                  "unix_user", "accounts", "default", "instances"}, "an AI");
         ok = stringField(r, e, "name", "an AI", true, false, &f.name) && ok;
         const std::string named = f.name.empty() ? std::string("an AI") : "the AI \"" + f.name + "\"";
         // Absent: nexus's own place for the AI's memory. Given: an absolute directory (isMemory).
@@ -819,6 +854,15 @@ Read readAIs(std::string_view text, const std::string& path, Registry* registry,
         // admin that says "limit": true).
         ok = boolField(r, e, "admin", named, false, &f.admin) && ok;
         ok = boolField(r, e, "retire_at_idle", named, true, &f.retireAtIdle) && ok;
+        // Absent: the harness runs as the person who runs nexus-server. Given: the Unix user it runs as
+        // (docs/ai-users.md); problems() refuses it beside "admin": true.
+        if (stringField(r, e, "unix_user", named, false, false, &f.unixUser) && !f.unixUser.empty() &&
+                !isUnixUser(f.unixUser)) {
+            r.errorAt(e, named + "'s \"unix_user\" \"" + f.unixUser + "\" is not a Unix user name (1 to 31 lowercase "
+                      "letters, digits, '_' or '-', starting with a letter or '_', not root)",
+                      "correct it, or take it out to run the AI as the person who runs nexus");
+            ok = false;
+        }
         // Absent: limited, for an AI written since the field (version 2); not limited in a version 1 file, whose
         // AIs ran unlimited, so that nothing changes under a person until the file says so. An AI the committed
         // files do not hold never ran: limited, whatever the file's version.
@@ -1042,6 +1086,11 @@ std::vector<std::string> changes(const Registry& before, const Registry& after) 
         if (was->admin != f.admin) {
             out.push_back("AI " + f.name + "'s admin " + (was->admin ? "true" : "false") + " -> " +
                           (f.admin ? "true" : "false"));
+        }
+        if (was->unixUser != f.unixUser) {
+            out.push_back("AI " + f.name + " runs as " + (was->unixUser.empty() ? std::string("the person") :
+                          "the Unix user " + was->unixUser) + " -> " + (f.unixUser.empty() ? std::string("the person") :
+                          "the Unix user " + f.unixUser));
         }
         if (was->retireAtIdle != f.retireAtIdle) {
             out.push_back("AI " + f.name + "'s retire_at_idle " + (was->retireAtIdle ? "true" : "false") + " -> " +

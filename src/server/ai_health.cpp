@@ -12,6 +12,8 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #if defined(__APPLE__)
+#include <CoreFoundation/CoreFoundation.h>
+#include <dlfcn.h>
 #include <sys/mount.h>
 #include <sys/param.h>
 #else
@@ -20,6 +22,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
@@ -116,9 +119,10 @@ std::string limitFix(const Subject& s) {
         "this user can, not only its directory. nexus never changes the limit for you.";
 }
 
-// The verdict for a directory that could not be listed.
+// The verdict for a directory that could not be listed. `asked` false: it was never opened, because macOS privacy
+// has no grant for it yet (guarded below), so the reason says so in place of the errno.
 Verdict unreadable(const Subject& s, const std::string& what, const std::string& path, int err, FileLook& files,
-                   const std::string& home, const std::string& serverPath) {
+                   const std::string& home, const std::string& serverPath, bool asked = true) {
     const std::string check = what == "home" ? "home" : "cwd";
     const std::string which = what == "home" ? s.name + "'s home " : s.name + "'s directory ";
     if (err == ENOENT || err == ENOTDIR) {
@@ -133,7 +137,8 @@ Verdict unreadable(const Subject& s, const std::string& what, const std::string&
             place == Place::OtherVolume ? " on another volume" :
             place == Place::ProtectedFolder ? " in a protected folder" : "";
         return notReady(check, "macOS privacy does not let nexus-server read " + which + path + where +
-                        " (Operation not permitted), so " + s.name + " cannot start.",
+                        (asked ? " (Operation not permitted)" : " (no grant yet: nexus did not open it, so macOS put "
+                                 "up no prompt)") + ", so " + s.name + " cannot start.",
                         privacyFix(path, place, serverPath, s.name, home));
     }
     if (err == EACCES || err == EPERM) {
@@ -145,6 +150,13 @@ Verdict unreadable(const Subject& s, const std::string& what, const std::string&
                     "Point " + s.name + " at a directory on this machine's own disk, such as " +
                     defaultHome(home, s.name) + " (ais.json, its instance's \"dir\"), and run `nexus-server config "
                     "reload`.");
+}
+
+// The directories an AI's driver is given to work in and read: its work directory, then its old homes.
+std::vector<std::string> guardedDirs(const Subject& s) {
+    std::vector<std::string> dirs = {s.cwd};
+    dirs.insert(dirs.end(), s.reads.begin(), s.reads.end());
+    return dirs;
 }
 
 // Whether a word of a command is a program this process can run: absolute or relative is looked at as it is, a bare
@@ -195,6 +207,23 @@ public:
         const std::string home = homeEnv != nullptr ? homeEnv : "";
         for (const char* folder : {"/Documents", "/Desktop", "/Downloads"})
             if (!home.empty() && under(path, home + folder)) return Place::ProtectedFolder;
+        // A volume under /Volumes is told by its mount point alone: an lstat and a statfs of /Volumes/<name> ask macOS
+        // privacy nothing (measured on mini-m5, 2026-12-04, with a disk image: no request reached tccd), where a look
+        // inside it, with no grant yet, puts up the prompt this check exists to keep away.
+        if (under(path, "/Volumes") && path.size() > std::string("/Volumes/").size()) {
+            const std::string::size_type end = path.find('/', std::string("/Volumes/").size());
+            const std::string mount = path.substr(0, end);
+            struct stat link;
+            // /Volumes/Macintosh HD is a link to /: the boot volume, which needs no grant.
+            if (::lstat(mount.c_str(), &link) == 0 && S_ISLNK(link.st_mode)) return Place::Ordinary;
+            struct statfs fs;
+#if defined(__APPLE__)
+            if (::statfs(mount.c_str(), &fs) == 0 && (fs.f_flags & MNT_LOCAL) == 0) return Place::NetworkVolume;
+#else
+            (void)fs;
+#endif
+            return Place::OtherVolume;
+        }
         // The nearest directory statfs can look at: a volume's mount point is, even when its contents are refused.
         std::string at = path;
         while (!at.empty()) {
@@ -210,6 +239,48 @@ public:
             at.resize(slash);
         }
         return under(path, "/Volumes") ? Place::OtherVolume : Place::Ordinary;
+    }
+    Grant privacy(const std::string& path, Place place) override {
+#if defined(__APPLE__)
+        // TCC's preflight answers what is recorded for this process's responsible process (the launch agent's server)
+        // and never prompts: 0 granted, 1 refused, 2 nothing recorded yet (measured on mini-m5, 2026-12-04). TCC is a
+        // private framework, so it is looked up at run time; without it the place is taken as granted, as before this
+        // check, and the server's log says so once.
+        using Preflight = int (*)(CFStringRef, CFDictionaryRef);
+        static Preflight preflight = [] {
+            void* tcc = ::dlopen("/System/Library/PrivateFrameworks/TCC.framework/TCC", RTLD_LAZY | RTLD_LOCAL);
+            auto f = tcc != nullptr ? reinterpret_cast<Preflight>(::dlsym(tcc, "TCCAccessPreflight")) : nullptr;
+            if (f == nullptr)
+                std::fprintf(stderr, "nexus-server: macOS privacy's preflight (TCCAccessPreflight) is not on this Mac: "
+                             "an AI's directory on another volume is opened unasked, and may put up a prompt\n");
+            return f;
+        }();
+        if (preflight == nullptr) return Grant::Granted;
+        auto ask = [](const char* service) {
+            CFStringRef name = CFStringCreateWithCString(nullptr, service, kCFStringEncodingUTF8);
+            const int answer = preflight(name, nullptr);
+            CFRelease(name);
+            return answer == 0 ? Grant::Granted : answer == 1 ? Grant::Refused : Grant::Unasked;
+        };
+        if (ask("kTCCServiceSystemPolicyAllFiles") == Grant::Granted) return Grant::Granted;
+        switch (place) {
+        case Place::OtherVolume: return ask("kTCCServiceSystemPolicyRemovableVolumes");
+        case Place::NetworkVolume: return ask("kTCCServiceSystemPolicyNetworkVolumes");
+        case Place::ProtectedFolder: {
+            const char* homeEnv = std::getenv("HOME");
+            const std::string home = homeEnv != nullptr ? homeEnv : "";
+            return ask(under(path, home + "/Desktop") ? "kTCCServiceSystemPolicyDesktopFolder" :
+                       under(path, home + "/Downloads") ? "kTCCServiceSystemPolicyDownloadsFolder" :
+                       "kTCCServiceSystemPolicyDocumentsFolder");
+        }
+        case Place::Ordinary: return Grant::Granted;
+        }
+        return Grant::Unasked;
+#else
+        (void)path;
+        (void)place;
+        return Grant::Granted;
+#endif
     }
     bool mac() const override {
 #if defined(__APPLE__)
@@ -495,6 +566,13 @@ std::optional<Verdict> before(const Subject& s, FileLook& files, const std::stri
                         "Give " + s.name + " a directory of its own: an instance in ais.json with \"dir\": \"" +
                         defaultHome(home, s.name) + "\" (nexus-server makes it), then `nexus-server config reload`.");
     }
+    // Nothing in a place macOS privacy guards is opened before the server's grant is there (ai_health.h before).
+    if (files.mac()) {
+        for (const std::string& dir : guardedDirs(s)) {
+            if (const Place p = files.place(dir); p != Place::Ordinary && files.privacy(dir, p) != Grant::Granted)
+                return unreadable(s, "cwd", dir, EPERM, files, home, serverPath, false);
+        }
+    }
     if (const int e = files.listable(s.cwd); e != 0) {
         return unreadable(s, "cwd", s.cwd, e, files, home, serverPath);
     }
@@ -766,20 +844,24 @@ std::string stateWord(Readiness r) {
 }
 
 std::string table(const std::vector<Row>& rows) {
-    std::size_t nameW = 2, harnessW = 7, stateW = 5;
+    std::size_t nameW = 2, harnessW = 7, stateW = 5, userW = 0;
     for (const Row& r : rows) {
         nameW = std::max(nameW, r.name.size());
         harnessW = std::max(harnessW, r.harness.size());
         stateW = std::max(stateW, r.state.size());
+        if (!r.user.empty()) userW = std::max<std::size_t>(std::max<std::size_t>(userW, 7), r.user.size());
     }
     auto pad = [](const std::string& s, std::size_t w) { return s + std::string(w > s.size() ? w - s.size() : 0, ' '); };
-    std::string out = pad("AI", nameW) + "  " + pad("harness", harnessW) + "  " + pad("state", stateW) + "  why / fix\n";
+    // The column of the user each AI runs as, when any row says it (docs/ai-users.md).
+    const std::size_t userCol = userW == 0 ? 0 : userW + 2;
+    std::string out = pad("AI", nameW) + "  " + pad("harness", harnessW) + "  " +
+        (userW == 0 ? std::string() : pad("runs as", userW) + "  ") + pad("state", stateW) + "  why / fix\n";
     for (const Row& r : rows) {
         out += pad(r.name, nameW) + "  " + pad(r.harness.empty() ? "-" : r.harness, harnessW) + "  " +
-            pad(r.state, stateW);
+            (userW == 0 ? std::string() : pad(r.user.empty() ? "-" : r.user, userW) + "  ") + pad(r.state, stateW);
         if (!r.reason.empty()) out += "  " + r.reason;
         out += "\n";
-        if (!r.fix.empty()) out += std::string(nameW + harnessW + stateW + 6, ' ') + "fix: " + r.fix + "\n";
+        if (!r.fix.empty()) out += std::string(nameW + harnessW + stateW + 6 + userCol, ' ') + "fix: " + r.fix + "\n";
     }
     return out;
 }
