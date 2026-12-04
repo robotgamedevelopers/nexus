@@ -41,6 +41,7 @@
      ("n2-fold-roadmap" "Fold: nexus-roadmap (Go, tools/roadmap) into a verb")
      ("n2-fold-cairn" "Fold: nexus-cairn (Go, tools/cairn) into a verb")
      ("n2-fold-reserve" "Fold: nexus-reserve (Go, tools/reserve) into a verb")
+     ("n2-vendor-cli-updates" "Vendor CLIs kept up to date (Glenn; details proposed): checked on the official channel on a schedule, fetched from the vendor only and verified by signature or published checksum, placed beside the current one in harness-binaries, canaried with each AI's --check, switched at a turn boundary, rolled back automatically on a failed canary or first turns, one line to the person and the AIs, a pin per harness; builds on docs/harness-updates.md and models/HarnessUpdate.tla")
      ("n2-scripting" "Scripting layer: Starlark customization and config inside the application hosts, edited live without reloading client or server, under 100 ms from save to screen with a test that fails if slower; a failing edit keeps the last good version and says what is wrong")
      )
    :columns (("done" "done"))
@@ -77,6 +78,7 @@
      ("n2-fold-roadmap" "done" "t-n2-fold-roadmap")
      ("n2-fold-cairn" "done" "t-n2-fold-cairn")
      ("n2-fold-reserve" "done" "t-n2-fold-reserve")
+     ("n2-vendor-cli-updates" "done" "t-n2-vendor-cli-updates")
      ("n2-scripting" "done" "t-n2-scripting")
      ))
   (:id "t-n2-core" :type :task :title "nexus 2: nexus core" :state :todo :doc ("docs/design/nexus-2.md"))
@@ -111,6 +113,7 @@
   (:id "t-n2-fold-roadmap" :type :task :title "nexus 2: Fold nexus-roadmap" :state :todo :doc ("docs/design/nexus-2.md"))
   (:id "t-n2-fold-cairn" :type :task :title "nexus 2: Fold nexus-cairn" :state :todo :doc ("docs/design/nexus-2.md"))
   (:id "t-n2-fold-reserve" :type :task :title "nexus 2: Fold nexus-reserve" :state :todo :doc ("docs/design/nexus-2.md"))
+  (:id "t-n2-vendor-cli-updates" :type :task :title "nexus 2: vendor CLIs kept up to date" :state :todo :doc ("docs/design/nexus-2.md" "docs/harness-updates.md"))
   (:id "t-n2-scripting" :type :task :title "nexus 2: Scripting layer" :state :todo :doc ("docs/design/nexus-2.md"))
   ; What the AIs living in nexus asked for, 2026-12-01, when the owner had them asked: "Is nexus a good harness for an AI
   ; to work inside of?", "Is nexus comfortable for you?", "Do you love nexus? If not, what is needed before you can truly

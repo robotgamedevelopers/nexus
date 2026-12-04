@@ -371,6 +371,27 @@ the programs it may run (the vendor CLIs; **proposed**: the OS's `ssh` and `git`
 or `.py` runtime file in the application build and any `node` or `python` invocation by it; no exception list. A
 Go helper not yet folded is on the list by name with its roadmap row, and that list only shrinks.
 
+### Keeping the vendor CLIs up to date
+
+Glenn: "when we use vendor programs (like claude CLI), i would like nexus to keep them up to date. Make sense?" An
+application-layer responsibility, built on what nexus does today (docs/harness-updates.md, `models/HarnessUpdate.tla`,
+the canary of PR #588, the Claude self-update of #596 and #795, codex placed in `harness-binaries`, rollback copies in
+`harness-keep/<harness>/<version>`, pins in `harness_updates`). The details are **proposed**:
+
+1. **Check**: each vendor CLI's official release channel, on a schedule (today: once a day, and once more when a
+   start is refused as too old).
+2. **Fetch** a new version from the vendor's own source only, and **verify** it by the vendor's signature or published
+   checksum; a version that cannot be verified is not placed. Where a vendor publishes neither (Muse today), its own
+   updater runs at a safe moment, as today.
+3. **Place** it beside the current one, `harness-binaries/<name>-<version>`; the current version stays untouched.
+4. **Canary**: the same as a build install: each AI on that harness starts on the new version with `--check`.
+5. **Switch** new turns to it at each AI's next turn boundary, never mid-turn (today an install waits until no AI on
+   the harness has a turn open; side by side placement removes that wait).
+6. **Roll back** automatically to the previous version, kept, if the canary or the first real turns fail; the failed
+   version is never tried again (`BrokenOnce`).
+7. **Tell** the person and the AIs in one line what changed (today it is a server log line only).
+8. **Pin**: a pin per harness stops its updates (today's `pins`, in Starlark config).
+
 ## The scripting layer
 
 Starlark carries customization and config, in both application hosts, from the `nexus-config` repository.
