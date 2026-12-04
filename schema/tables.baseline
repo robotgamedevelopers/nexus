@@ -28,6 +28,7 @@ table Action
     field terminal id=0x627e695840765bd1 kind=9
     field columns id=0x861b700c73cdd49c kind=8
     field rows id=0xa3a7061ff10a8138 kind=8
+    field off_machine id=0x084d5ff5e330bb5c kind=1
 
 table ActionsDiff
     field start id=0xee5d97ad45ad251f kind=9
@@ -156,6 +157,7 @@ table SignInOffer
     field url id=0x4c4e8b193dc8be7e kind=17 type=bytes
     field code_wanted id=0x20cc7f35d42125c2 kind=1
     field cancel_supported id=0x074f6d151cf1eff2 kind=1
+    field paste_url id=0xb0c846d73c3dddae kind=17 type=bytes
 
 table Snapshot
     field next_session id=0x17b96c48ba4cbde7 kind=9
@@ -368,4 +370,7 @@ union Change
 - no compatibility-affecting edits; the wire absorbs the rest
 
 ### 2026-12-03 (UTC) — terminals on the server: TerminalLine, TerminalChange, SessionsDiff terminals_served terminal_epoch terminals, Action terminal columns rows, ActionKind Terminal*; and SessionChange primary_name, which the schema already carried and the baseline had not recorded
+- no compatibility-affecting edits; the wire absorbs the rest
+
+### 2026-12-03 (UTC) — Action.off_machine: a claim says its window is off the server's machine
 - no compatibility-affecting edits; the wire absorbs the rest

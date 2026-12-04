@@ -359,7 +359,9 @@ enum ActionKind
 // The terminals' (docs/terminals.md): `terminal` names one, `text` is a create's opener token (and `account` its
 // directory, empty for home), `columns` and `rows` a create's or resize's screen, and input's bytes ride in `secret`,
 // wiped once acknowledged as a secret is. A window sends them only to a server whose state says it serves terminals
-// (`SessionsDiff.terminals_served`), so a server from before them never reads one.
+// (`SessionsDiff.terminals_served`), so a server from before them never reads one. `off_machine` is a claim's: the
+// window's browser cannot reach the server's loopback, so a Codex flow it starts is Codex's device flow; a window from
+// before leaves it false and gets the browser flow, as before.
 table Action
 {
     kind        ActionKind
@@ -373,6 +375,7 @@ table Action
     terminal    uint64
     columns     uint32
     rows        uint32
+    off_machine bool
 }
 
 // An actions diff (Actions::diff_from): the number of its first action, and the actions from there, one unbroken run.

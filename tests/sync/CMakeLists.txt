@@ -401,6 +401,15 @@ foreach(seed 1 2)
 endforeach()
 tlc_test(tlc_signin_paste_trace_device_faulty_rejected SignInPasteTrace SignInPasteTrace.cfg invariant
          PROPERTY CodeNoCodeToDevice PASTEWALK SEED 1 STEPS 600 FAULTY device-code)
+# The same binding for a Codex account (SignInPaste.tla with DeviceOff: each claim says whether its window is off the
+# server's machine; the device flow exactly then, the browser flow otherwise). Its faulty walk (the flag ignored, the
+# browser flow always) must be rejected by CodeDeviceOnlyOffMachine.
+foreach(seed 1 2)
+    tlc_test(tlc_signin_paste_trace_codex_seed_${seed} SignInPasteTrace SignInPasteTrace.cfg pass PASTEWALK
+             SEED ${seed} STEPS 600 FAULTY codex)
+endforeach()
+tlc_test(tlc_signin_paste_trace_codex_faulty_rejected SignInPasteTrace SignInPasteTrace.cfg invariant
+         PROPERTY CodeDeviceOnlyOffMachine PASTEWALK SEED 1 STEPS 600 FAULTY codex-off)
 
 # GreyCursor.tla (models/GreyCursor.tla): grey means stopped. One session's state cursor, the server's activity to the
 # window's look, every property, and its reversed witnesses: work held behind a model limit shown idle after a restart

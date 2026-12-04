@@ -106,13 +106,19 @@ bool vendorCodePage(std::string_view provider, std::string_view url);
 // carries one, is https on Claude's own hosts. A window on another machine than the server opens it (in place of the
 // URL whose redirect goes to the server's loopback) and takes the code (models/SignInPaste.tla, Listens).
 bool claudePastePage(std::string_view url);
-// Whether `provider`'s login is a device flow whose vendor page a window anywhere can open (Grok, Muse): the CLI prints
+// Whether `provider`'s login may be a device flow whose vendor page a window anywhere can open (Grok, Muse, and Codex
+// when a window off the server's machine started it: SignInDesk::claim's offMachine): the CLI prints
 // the vendor's page and a code to enter there, and finishes by itself once the person approves (models/SignInPaste.tla,
 // Device). Its private page on the server's loopback stays the way in for a window on the server's machine; a window
 // on another machine opens the vendor's page instead (devicePage), with the code shown beside it.
 bool signsInOnDevicePage(std::string_view provider);
+// Whether `provider`'s login is always its device flow, wherever the claim came from (Grok, Muse; not Codex).
+bool alwaysOnDevicePage(std::string_view provider);
+// The enrollment helper's flags for a flow of `provider` (enroll.py): "--device" for a Codex flow that runs its device
+// flow (SignInDesk::startOf), so the helper runs `codex login --device-auth`; none for any other.
+std::vector<std::string> helperFlags(std::string_view provider, bool device);
 // The vendor's device page for `provider`, as the enrollment helper hands it over beside its private page: https, on
-// the vendor's own host (Grok: accounts.x.ai; Muse: auth.meta.com), a path, a query of request-line bytes with no
+// the vendor's own host (Grok: accounts.x.ai; Muse: auth.meta.com; Codex: auth.openai.com, /codex/device), a path, a query of request-line bytes with no
 // backslash and no '#', and the code to enter there as its user_code (deviceCode).
 bool devicePage(std::string_view provider, std::string_view url);
 // The code a device page carries for the person to enter (its user_code): 4 to 32 capital letters, digits and '-',
@@ -228,7 +234,12 @@ public:
     SignInEffects need(std::uint64_t id, const std::string& account, const std::string& provider);
     // A window's claim, by its claim token. A needed flow starts (its process, due at now + deadlineMs(), kSignInDeadlineMs unless set); a
     // running one that no window holds is taken over, and nothing starts; any other claim is late.
-    SignInEffects claim(std::uint64_t id, const std::string& opener, std::uint64_t now);
+    // `offMachine` is the claim's Action::offMachine: a Codex flow it starts runs Codex's device flow (device), any
+    // other Codex flow its browser flow (models/SignInPaste.tla DeviceOff, DeviceOnlyOffMachine).
+    SignInEffects claim(std::uint64_t id, const std::string& opener, std::uint64_t now, bool offMachine = false);
+    // Whether flow `id`'s process runs the vendor's device flow (always for Grok and Muse; for Codex when the claim
+    // that started it was off the server's machine), and the claim token that started it; nothing once it ended.
+    std::optional<std::pair<bool, std::string>> startOf(std::uint64_t id) const;
     // The process of flow `id` handed over its URL: refused (the flow fails) unless it parses (parseSignInUrl).
     SignInEffects url(const std::string& account, std::uint64_t id, const SecretValue& url);
     // The window holding flow `id` opened its URL.
@@ -302,6 +313,8 @@ public:
     // tests/sync/signin_paste_walk's faulty device run alone: a device flow (grok, muse), which asks for no code, takes
     // one from its holder as if it had.
     void injectDeviceFault() { deviceFault_ = true; }
+    // The trace walk's fault: a Codex flow ignores its starting claim's offMachine (always the browser flow).
+    void injectOffFault() { offFault_ = true; }
 
 private:
     struct Flow {
@@ -317,6 +330,8 @@ private:
         bool asked = false;     // its process waits for a pasted code (codeWanted)
         bool sent = false;      // a pasted code went to its process: no other is taken, nor a redirect
         SecretValue pasteUrl;   // claude: the program's page that ends in a code; grok, muse: the vendor's device page
+        bool device = false;    // its process runs the vendor's device flow (set when it starts)
+        std::string starter;    // the claim token of the window whose claim started it
     };
     // Whether flow `f` takes a pasted code: its provider signs in by one, or it is claude's and printed its paste page.
     static bool pastes(const Flow& f);
@@ -332,6 +347,7 @@ private:
     bool codeFault_ = false;
     bool answerFault_ = false;
     bool deviceFault_ = false;
+    bool offFault_ = false;
 };
 
 // The window's side: which offer it claims and which URL it opens. A show of the overlay (the person, there) arms one

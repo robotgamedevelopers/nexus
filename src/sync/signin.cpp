@@ -285,7 +285,18 @@ bool claudePastePage(std::string_view url) {
 }
 
 bool signsInOnDevicePage(std::string_view provider) {
+    return provider == "grok" || provider == "muse" || provider == "codex";
+}
+
+bool alwaysOnDevicePage(std::string_view provider) {
     return provider == "grok" || provider == "muse";
+}
+
+std::vector<std::string> helperFlags(std::string_view provider, bool device) {
+    if (provider == "codex" && device) {
+        return {"--device"};
+    }
+    return {};
 }
 
 std::string deviceCode(std::string_view url) {
@@ -308,11 +319,15 @@ bool devicePage(std::string_view provider, std::string_view url) {
         return false;
     }
     const std::string_view host = urlHost(url);
-    const std::string_view vendor = provider == "grok" ? "accounts.x.ai" : "auth.meta.com";
+    const std::string_view vendor = provider == "grok" ? "accounts.x.ai" : provider == "muse" ? "auth.meta.com"
+                                                                                               : "auth.openai.com";
     if (host != vendor) {
         return false;
     }
     const std::string_view rest = url.substr(8 + host.size());
+    if (provider == "codex" && !rest.starts_with("/codex/device?")) {
+        return false;
+    }
     return !rest.empty() && rest.front() == '/' && !deviceCode(url).empty();
 }
 
@@ -560,14 +575,23 @@ SignInEffects SignInDesk::need(std::uint64_t id, const std::string& account, con
     if (live(account)) {
         return out;
     }
-    flows_[account] = Flow{id, account, provider, SignInState::Needed, {}, {}, {}, 0, false, false, false, {}};
+    flows_[account] = Flow{id, account, provider, SignInState::Needed, {}, {}, {}, 0, false, false, false, {}, false, {}};
     out.log.push_back(line(id, account, "needed"));
     out.notes.push_back({account, signInNeededNotice(account)});
     out.changed = true;
     return out;
 }
 
-SignInEffects SignInDesk::claim(std::uint64_t id, const std::string& opener, std::uint64_t now) {
+std::optional<std::pair<bool, std::string>> SignInDesk::startOf(std::uint64_t id) const {
+    for (const auto& [account, f] : flows_) {
+        if (f.id == id) {
+            return std::make_pair(f.device, f.starter);
+        }
+    }
+    return std::nullopt;
+}
+
+SignInEffects SignInDesk::claim(std::uint64_t id, const std::string& opener, std::uint64_t now, bool offMachine) {
     SignInEffects out;
     Flow* f = byId(id);
     if (f == nullptr || !isClaimToken(opener)) {
@@ -577,6 +601,8 @@ SignInEffects SignInDesk::claim(std::uint64_t id, const std::string& opener, std
     if (f->state == SignInState::Needed) {
         f->state = SignInState::Started;
         f->opener = opener;
+        f->starter = opener;
+        f->device = alwaysOnDevicePage(f->provider) || (f->provider == "codex" && offMachine && !offFault_);
         f->due = now + deadlineMs_;
         out.start.push_back({f->id, f->account});
         out.log.push_back(line(f->id, f->account, "started"));
@@ -700,7 +726,7 @@ bool SignInDesk::pastes(const Flow& f) {
 SignInEffects SignInDesk::pastePage(const std::string& account, std::uint64_t id, const SecretValue& url) {
     SignInEffects out;
     const auto it = flows_.find(account);
-    const bool device = it != flows_.end() && signsInOnDevicePage(it->second.provider);
+    const bool device = it != flows_.end() && it->second.device;
     if (it == flows_.end() || it->second.id != id || (it->second.provider != "claude" && !device) ||
             (it->second.state != SignInState::UrlSent && it->second.state != SignInState::Waiting) ||
             !it->second.pasteUrl.empty() || it->second.asked || it->second.sent) {
@@ -737,7 +763,7 @@ SignInEffects SignInDesk::code(std::uint64_t id, const std::string& opener, cons
     std::string why;
     // models/SignInPaste.tla TakesCorrect: running, asked, none sent, from its holder. Each refusal says what to do.
     // injectDeviceFault: a device flow takes a code as if it asked for one (the trace walk's fault alone).
-    const bool deviceFault = f != nullptr && deviceFault_ && signsInOnDevicePage(f->provider);
+    const bool deviceFault = f != nullptr && deviceFault_ && f->device;
     if (f == nullptr || !signInRunning(f->state) || (!pastes(*f) && !deviceFault) ||
             (f->state == SignInState::CallbackForwarded && !answerFault_)) {
         // A claude flow whose redirect was replayed is finishing on its own: one answer reaches the program.
@@ -794,7 +820,14 @@ SignInEffects SignInDesk::exited(const std::string& account, std::uint64_t id, c
         return out;
     }
     out.log.push_back(line(id, account, "its process ended: " + why));
+    // Codex refused its device flow (enroll.py's status 24: "device code login is not enabled"): the notice says so,
+    // and what still works, rather than the plain "ended without a login".
+    const bool refused = it->second.device && it->second.provider == "codex" && why == "it exited 24";
     end(account, it->second.denied ? SignInState::Cancelled : SignInState::Failed, out);
+    if (refused && !out.notes.empty() && out.notes.back().account == account) {
+        out.notes.back().text = account + "'s sign-in was refused by Codex: device code login is not enabled for its "
+            "server. Sign in from nexus on the server machine, where Codex's browser sign-in works.";
+    }
     // Its process has ended already: nothing to stop.
     out.stop.erase(std::remove(out.stop.begin(), out.stop.end(), account), out.stop.end());
     return out;

@@ -167,6 +167,11 @@ public:
     bool canOpenPage(std::string_view provider) const {
         return loopback || (forwardPage && (provider == "codex" || provider == "antigravity"));
     }
+    // What a claim says of this window (Action::offMachine): its browser cannot reach a page on the server's loopback,
+    // so a Codex flow it starts runs Codex's device flow (models/SignInPaste.tla DeviceOff, SaysOff).
+    bool offMachine(std::string_view provider) const {
+        return sync::usesLocalSignInPage(provider) && !canOpenPage(provider);
+    }
     // The overlay was shown: the window may claim one flow.
     void shown() { opener.shown(); }
     // The client lock locked the window (client_lock.h): the claim a show allowed is taken back, and no step runs (no
@@ -557,7 +562,8 @@ private:
     std::map<sync::SessionId, PendingLogin> pendingLogins_;
     const sync::ServerAI* rosterOf(sync::SessionId session) const;
     std::optional<std::string> signInTarget() const;
-    std::uint64_t claimAccount(sync::SessionId session, const std::string& account, const std::string& ai);
+    std::uint64_t claimAccount(sync::SessionId session, const std::string& account, const std::string& ai,
+                               bool offMachine);
     void startLogin(const std::string& account, bool select = false);
     void settleLogin();
     void settleLogin(sync::SessionId id);

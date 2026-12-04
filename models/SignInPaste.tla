@@ -47,6 +47,19 @@
 (* WSignInPasteDeviceLocalOnly (the private page on the server's loopback,*)
 (* as before) never signs a remote window's account in.                   *)
 (*                                                                         *)
+(* DeviceOff: the vendor's CLI runs a device flow only when the window    *)
+(* that started the flow says it is off the server's machine (Codex:      *)
+(* `codex login --device-auth`, the server's choice at the starting claim, *)
+(* from the claim's flag, Off). A flow a window on the server's machine   *)
+(* starts is the browser flow as before: the window opens the private page *)
+(* and its browser reaches the CLI's own listener there (Browse); nothing *)
+(* is ever asked or pasted, and no code reaches either kind. The flow is  *)
+(* a device flow exactly when its starter was off the machine             *)
+(* (DeviceOnlyOffMachine). The witness WSignInPasteCodexNoFlag (a server  *)
+(* that ignores the flag, the browser flow always) never signs a remote   *)
+(* window's account in; WSignInPasteCodexAlwaysOff (a window that always  *)
+(* says it is off) breaks DeviceOnlyOffMachine.                           *)
+(*                                                                         *)
 (* Remote windows act exactly as local ones: the reachability check        *)
 (* MCSignInPasteRemote.cfg (one window, on another machine) must find the  *)
 (* account signed in (NeverSignedIn violated), and the reversed witness    *)
@@ -63,10 +76,11 @@ CONSTANTS
     MaxStrays,   \* how many hostile or stale codes the windows send in a behaviour
     MaxRestarts, \* how many times the server restarts
     Listens,     \* the vendor's program also takes its listener's redirect (Claude Code)
-    Device       \* the vendor's CLI runs a device flow: approved on the vendor's page, no code back (Grok, Muse)
+    Device,      \* the vendor's CLI runs a device flow: approved on the vendor's page, no code back (Grok, Muse)
+    DeviceOff    \* a device flow only when its starting claim says off the server's machine, else the browser (Codex)
 
 ASSUME Remote \subseteq Clients /\ MaxFlows >= 1 /\ MaxStrays >= 0 /\ MaxRestarts >= 0 /\ Listens \in BOOLEAN /\
-       Device \in BOOLEAN /\ ~(Device /\ Listens)
+       Device \in BOOLEAN /\ ~(Device /\ Listens) /\ DeviceOff \in BOOLEAN /\ ~(DeviceOff /\ (Device \/ Listens))
 
 VARIABLES
     next,       \* the next flow id: durable
@@ -103,9 +117,15 @@ ProcStates == {"none", "running", "url", "asking", "got-code"}
 Redirected == "redirect"
 \* What a device flow's process got once the person approved on the vendor's page.
 Approved == "approved"
+\* What a browser flow's process got once a browser on the server's machine reached its listener (DeviceOff).
+Browsed == "browsed"
+\* A claim's flag (its v): the window says it is off the server's machine (its browser cannot reach the loopback).
+Off == "off"
 NoProc == [st |-> "none", id |-> 0, code |-> None]
-\* replayed: a redirect of the flow went to the program's listener (the code's callback-forwarded).
-NoFlow == [st |-> "unused", opener |-> None, asked |-> FALSE, sent |-> FALSE, replayed |-> FALSE]
+\* replayed: a redirect of the flow went to the program's listener (the code's callback-forwarded). device: its process
+\* runs the vendor's device flow; starter: the window whose claim started it (None before).
+NoFlow == [st |-> "unused", opener |-> None, asked |-> FALSE, sent |-> FALSE, replayed |-> FALSE, device |-> FALSE,
+           starter |-> None]
 
 \* What window c receives: each live flow, its holder (c, or held by a window it cannot name), whether its URL is there
 \* and whether a code is wanted, both for the holder alone. Never a code.
@@ -147,10 +167,14 @@ Need ==
     /\ log' = {[id |-> next, event |-> "needed"]}
     /\ UNCHANGED <<proc, up, strays, signedin, restarts>> /\ UNCHANGED win /\ UNCHANGED Ghosts
 
-ClaimCorrect(m) ==
+\* Whether the server starts claim m's flow as a device flow (SignInDesk::claim): always for Grok and Muse; for Codex
+\* only when the claim says it is off the server's machine.
+DeviceCorrect(m) == Device \/ (DeviceOff /\ m.v = Off)
+
+ClaimServed(D(_), m) ==
     LET i == m.id IN
     IF flow[i].st = "needed"
-    THEN /\ flow' = [flow EXCEPT ![i].st = "started", ![i].opener = m.c]
+    THEN /\ flow' = [flow EXCEPT ![i].st = "started", ![i].opener = m.c, ![i].device = D(m), ![i].starter = m.c]
          /\ proc' = [st |-> "running", id |-> i, code |-> None]
          /\ log' = {[id |-> i, event |-> "started"]}
     ELSE IF flow[i].st \in Running /\ flow[i].opener = None
@@ -168,7 +192,7 @@ OpenedCorrect(m) ==
 \* that sent it holds the flow (src/sync/signin.cpp SignInDesk::code).
 TakesCorrect(m) ==
     LET i == m.id IN
-    ~Device /\ flow[i].st \in Running /\ flow[i].asked /\ ~flow[i].sent /\ ~flow[i].replayed /\ flow[i].opener = m.c
+    ~flow[i].device /\ ~DeviceOff /\ flow[i].st \in Running /\ flow[i].asked /\ ~flow[i].sent /\ ~flow[i].replayed /\ flow[i].opener = m.c
 
 \* Whether the server replays callback message m to the program's listener (SignInDesk::callback): the program
 \* listens, the flow waits (its URL opened), the window that sent it holds the flow, and no answer went yet.
@@ -205,14 +229,16 @@ CallbackWith(R(_), m) ==
     ELSE /\ log' = {[id |-> i, event |-> "callback dropped"]}
          /\ UNCHANGED <<flow, proc, sent, badfrom, unasked, answers>>
 
-ReceiveWith2(T(_), R(_), m) ==
+ReceiveWith3(T(_), R(_), D(_), m) ==
     /\ m \in up
     /\ up' = up \ {m}
-    /\ CASE m.kind = "claim"    -> ClaimCorrect(m) /\ UNCHANGED Ghosts
+    /\ CASE m.kind = "claim"    -> ClaimServed(D, m) /\ UNCHANGED Ghosts
          [] m.kind = "opened"   -> OpenedCorrect(m) /\ UNCHANGED <<proc>> /\ UNCHANGED Ghosts
          [] m.kind = "code"     -> CodeWith(T, m)
          [] m.kind = "callback" -> CallbackWith(R, m)
     /\ UNCHANGED <<next, strays, signedin, restarts>> /\ UNCHANGED win
+
+ReceiveWith2(T(_), R(_), m) == ReceiveWith3(T, R, DeviceCorrect, m)
 
 ReceiveWith(T(_), m) == ReceiveWith2(T, ReplayCorrect, m)
 
@@ -228,7 +254,7 @@ Url ==
 
 \* The vendor's CLI asks for the code; the process says so (SignInDesk::codeWanted).
 Ask ==
-    /\ ~Device /\ proc.st = "url" /\ flow[proc.id].st \in Running
+    /\ proc.st = "url" /\ ~DeviceOff /\ ~flow[proc.id].device /\ flow[proc.id].st \in Running
     /\ proc' = [proc EXCEPT !.st = "asking"]
     /\ flow' = [flow EXCEPT ![proc.id].asked = TRUE]
     /\ log' = {[id |-> proc.id, event |-> "code asked"]}
@@ -237,10 +263,19 @@ Ask ==
 \* A device flow: the person approves on the vendor's page a window opened (its code shown beside it), and the CLI's
 \* poll finds the approval. No window sends anything: the page is the vendor's, wherever the window runs.
 Approve ==
-    /\ Device /\ proc.st = "url" /\ flow[proc.id].st = "waiting"
+    /\ proc.st = "url" /\ flow[proc.id].device /\ flow[proc.id].st = "waiting"
     /\ \E c \in Clients : proc.id \in opened[c]
     /\ proc' = [proc EXCEPT !.st = "got-code", !.code = Approved]
     /\ log' = {[id |-> proc.id, event |-> "approved"]}
+    /\ UNCHANGED <<next, flow, up, strays, signedin, restarts>> /\ UNCHANGED win /\ UNCHANGED Ghosts
+
+\* A browser flow (DeviceOff, not a device flow): a window on the server's machine opened the private page, and its
+\* browser reached the CLI's own listener there. A window on another machine never does: its browser cannot reach it.
+Browse ==
+    /\ DeviceOff /\ proc.st = "url" /\ ~flow[proc.id].device /\ flow[proc.id].st = "waiting"
+    /\ \E c \in Clients \ Remote : proc.id \in opened[c]
+    /\ proc' = [proc EXCEPT !.st = "got-code", !.code = Browsed]
+    /\ log' = {[id |-> proc.id, event |-> "browsed"]}
     /\ UNCHANGED <<next, flow, up, strays, signedin, restarts>> /\ UNCHANGED win /\ UNCHANGED Ghosts
 
 \* The vendor took the code: the enrollment is saved and the account signed in.
@@ -288,15 +323,20 @@ Sync(c) ==
     /\ UNCHANGED Ghosts /\ Quiet
 
 \* The person presses Sign in in the tab: the window claims the flow no window holds, once. W(c) is whether window c
-\* may claim (any window, here; only one on the server's machine in the old design, the witness's).
-ClaimWith(W(_), c) ==
+\* may claim (any window, here; only one on the server's machine in the old design, the witness's). O(c) is what its
+\* claim says of where it is: off the server's machine exactly when it is (LinkSignIn's offMachine), here.
+ClaimFrom(W(_), O(_), c) ==
     /\ conn[c] /\ W(c)
     /\ \E o \in view[c] :
         /\ o.opener = None /\ o.id \notin claimed[c]
-        /\ up' = up \cup {[kind |-> "claim", id |-> o.id, c |-> c, v |-> None]}
+        /\ up' = up \cup {[kind |-> "claim", id |-> o.id, c |-> c, v |-> IF O(c) THEN Off ELSE None]}
         /\ claimed' = [claimed EXCEPT ![c] = @ \cup {o.id}]
     /\ UNCHANGED <<conn, view, opened, pasted, strays>> /\ UNCHANGED <<next, flow, proc, signedin, restarts>>
     /\ UNCHANGED Ghosts /\ Quiet
+
+SaysOff(c) == c \in Remote
+
+ClaimWith(W(_), c) == ClaimFrom(W, SaysOff, c)
 
 Claim(c) == ClaimWith(LAMBDA x : TRUE, c)
 
@@ -364,18 +404,22 @@ Connect(c) ==
 
 ----------------------------------------------------------------------------
 
-ServerNextWith2(T(_), R(_)) ==
-    \/ Need \/ Url \/ Ask \/ Approve \/ Enroll \/ Exit \/ Restart
-    \/ \E m \in up : ReceiveWith2(T, R, m)
+ServerNextWith3(T(_), R(_), D(_)) ==
+    \/ Need \/ Url \/ Ask \/ Approve \/ Browse \/ Enroll \/ Exit \/ Restart
+    \/ \E m \in up : ReceiveWith3(T, R, D, m)
     \/ \E i \in Ids : Timeout(i)
+
+ServerNextWith2(T(_), R(_)) == ServerNextWith3(T, R, DeviceCorrect)
 
 ServerNextWith(T(_)) == ServerNextWith2(T, ReplayCorrect)
 
-WindowNextWith(W(_)) ==
-    \/ \E c \in Clients : Sync(c) \/ ClaimWith(W, c) \/ Open(c) \/ Disconnect(c) \/ Connect(c) \/ Redirect(c)
+WindowNextFrom(W(_), O(_)) ==
+    \/ \E c \in Clients : Sync(c) \/ ClaimFrom(W, O, c) \/ Open(c) \/ Disconnect(c) \/ Connect(c) \/ Redirect(c)
     \/ \E c \in Clients, v \in Codes : Paste(c, v)
     \/ \E c \in Clients, i \in Ids, v \in Codes : Stray(c, i, v)
     \/ \E c \in Clients, i \in Ids : StrayCallback(c, i)
+
+WindowNextWith(W(_)) == WindowNextFrom(W, SaysOff)
 
 Next == ServerNextWith(TakesCorrect) \/ WindowNextWith(LAMBDA c : TRUE)
 
@@ -392,8 +436,10 @@ Spec == Init /\ [][Next]_vars /\ Fairness
 TypeOK ==
     /\ next \in 1 .. MaxFlows + 1
     /\ \A i \in Ids : flow[i].st \in States /\ flow[i].opener \in Clients \cup {None} /\
-                      flow[i].asked \in BOOLEAN /\ flow[i].sent \in BOOLEAN /\ flow[i].replayed \in BOOLEAN
-    /\ proc.st \in ProcStates /\ proc.id \in 0 .. MaxFlows /\ proc.code \in Codes \cup {None, Redirected, Approved}
+                      flow[i].asked \in BOOLEAN /\ flow[i].sent \in BOOLEAN /\ flow[i].replayed \in BOOLEAN /\
+                      flow[i].device \in BOOLEAN /\ flow[i].starter \in Clients \cup {None}
+    /\ proc.st \in ProcStates /\ proc.id \in 0 .. MaxFlows /\
+       proc.code \in Codes \cup {None, Redirected, Approved, Browsed}
     /\ \A i \in Ids : answers[i] \in Nat
     /\ \A c \in Clients : claimed[c] \subseteq Ids /\ opened[c] \subseteq Ids /\ pasted[c] \subseteq Ids
     /\ strays \in 0 .. MaxStrays
@@ -409,7 +455,11 @@ OneCodePerFlow == \A i \in Ids : sent[i] <= 1
 \* One answer, at most, reaches a flow's process: a code, or its listener's redirect, never both (Listens).
 OneAnswerPerFlow == \A i \in Ids : answers[i] <= 1
 \* No code from any window ever reaches a device flow's process: it asks for none (Grok, Muse).
-NoCodeToDevice == Device => \A i \in Ids : sent[i] = 0
+NoCodeToDevice == \A i \in Ids : (flow[i].device \/ DeviceOff) => sent[i] = 0
+\* A Codex flow runs the device flow exactly when the window that started it is off the server's machine: a window on
+\* it keeps the browser flow, and one off it is never handed a page it cannot reach (DeviceOff).
+DeviceOnlyOffMachine ==
+    DeviceOff => \A i \in Ids : flow[i].starter # None => (flow[i].device <=> flow[i].starter \in Remote)
 \* No redirect is ever replayed for a program that does not listen (Antigravity).
 NoRedirectUnlessListens == ~Listens => \A i \in Ids : ~flow[i].replayed
 \* A code reaches a flow's process only from the window holding that flow: never from another window.

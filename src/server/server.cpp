@@ -1261,6 +1261,12 @@ void Server::openSignIn(const std::string& host) {
             return;
         }
         cmd->second.insert(cmd->second.end(), {"--account", account});
+        // A Codex flow a window off the server's machine started runs Codex's device flow (SignInDesk::claim): the
+        // helper's --device, `codex login --device-auth`. Any other keeps the browser flow.
+        const auto started = hub_->signIns().startOf(id);
+        for (std::string flag : sync::helperFlags(a->provider, started && started->first)) {
+            cmd->second.push_back(std::move(flag));
+        }
         signIns_->start(id, account, a->provider, std::move(cmd->second));
     };
     hooks.stop = [this](const std::string& account) { signIns_->stop(account); };

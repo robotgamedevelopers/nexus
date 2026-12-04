@@ -105,6 +105,8 @@ struct Action {
                             // is freed, which is when mosh's acknowledgement subtracts it (Actions::subtract)
     bool pastesCode = false;    // a claim's: the window takes a vendor's pasted code in its tab (SignInCode); a window
                                 // from before leaves it false, and is refused a flow that needs one (Hub, SignInClaim)
+    bool offMachine = false;    // a claim's: the window's browser cannot reach the server's loopback (not on the server's
+                                // machine, no forward): a Codex flow it starts is the device flow (SignInDesk::claim)
     std::uint64_t terminal = 0;     // the terminal a terminal action names; 0 for the rest
     std::uint32_t columns = 0;      // a terminal create's or resize's screen; 0 for the rest
     std::uint32_t rows = 0;
