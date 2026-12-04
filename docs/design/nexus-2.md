@@ -331,6 +331,9 @@ and the window never reloaded.
 
 ## The application layer
 
+The application and scripting layers' own bottom-up lists (proposed, to be settled with Glenn) are in
+[nexus-2-layers.md](nexus-2-layers.md).
+
 What moves into it: everything that is not core. The tabs and their views, the tab strip and groups, Prax, the store,
 secrets, sync, embedded Tailscale (as an option), drivers' logic, sessions, sprint, bus, services, MCP tools,
 housekeeping, the Starlark hosts, and every customization of Glenn's and Patrick's.
@@ -423,7 +426,10 @@ inside nexus's folder, as today. What each vendor ships today (read from docs/ha
 
 Glenn: "for v2, consider all the things we need to do in nova-tools and nova-sprint as well, will move into the
 application layer." / "Preferentially, the more we can do in application layer for nova-tools/sprint the better."
-Everything goes to the application layer; core gains nothing from them beyond the rescue additions above. Read from
+Later the same day: "plus the whole integration of nova-tools/nova-sprint, reimplemented from scratch inside
+application layer and scripting layer (with as much in scripting layer as we can get away with)". Where each part
+lands now is in [nexus-2-layers.md](nexus-2-layers.md); the "in nexus 2" column below is superseded by it where they
+differ. Everything goes to the application layer; core gains nothing from them beyond the rescue additions above. Read from
 mas-bandwidth/nova-tools (v2.0.107; Go 1.26, pgx, go-redis, hujson, yaml) and mas-bandwidth/nova-sprint (Go, pgx,
 go.starlark.net, nova-tools) on 2026-12-04. Where each lands is **proposed**:
 
