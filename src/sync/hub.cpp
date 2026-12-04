@@ -725,8 +725,14 @@ std::string Hub::busStatus(SessionId from, const std::string& action,
         // The AIs outside Nexus a send reaches: the sending AI's bus roster, less this Nexus's own AIs.
         if (roster != busSenders_.end() && !liveOnly && !offlineOnly)
             for (const auto& name : roster->second)
-                if (!accounts_->aiNamed(name) && (named.empty() || name == named))
-                    line(name + "\toutside nexus" + (named.empty() ? "" : "; nexus holds no status for it"));
+                if (!accounts_->aiNamed(name) && (named.empty() || name == named)) {
+                    // rowan-code is rowan's own session outside nexus (bus_peer.h outsideSessionName): said, so a
+                    // friend knows which of the two wrote and which to answer.
+                    const auto self =
+                        outsideSessionOf(name, [&](const std::string& ai) { return accounts_->aiNamed(ai) != nullptr; });
+                    line(name + "\toutside nexus" + (named.empty() ? "" : "; nexus holds no status for it") +
+                         (self.empty() ? "" : "\t" + self + "'s own session outside nexus"));
+                }
         if (!named.empty() && result.empty() && !outside)
             return "No AI named " + named + " is in this nexus or your message bus roster. nexus_bus_status who lists them.";
         if (result.empty()) result = liveOnly ? "No nexus AI is online." : "No nexus AI is offline.";

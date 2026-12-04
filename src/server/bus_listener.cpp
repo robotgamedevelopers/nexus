@@ -171,6 +171,8 @@ struct BusListeners::Hook {
     // With the prefixed names: the hook said its nova-bus does not know --nexus-server (tooOld), or refused it for want
     // of the server's mark (markRefused). parked: not started again until the file watched changes (park).
     bool tooOld = false, markRefused = false, parked = false;
+    // The names this hook was last started with: prefixed (nexus/<name>) or bare, for what it says when it waits.
+    bool prefixedNames = false;
     std::string watched, watchedSignature, parkedWhy;
     Clock::time_point retryAt{}, deadline{};
     std::string lastFailure, statusPrefix;
@@ -227,7 +229,7 @@ struct BusListeners::Hook {
         return rc == 0 && info.si_pid == 0;
     }
 
-    void reportOnce(const std::string& name, const char* issue,
+    void reportOnce(const std::string& name, const std::string& issue,
                     const std::function<void(const std::string&)>& report) {
         if (report && lastFailure != issue) report("message bus for " + name + ": " + issue);
         lastFailure = issue;
@@ -248,7 +250,7 @@ struct BusListeners::Hook {
                     continue;
                 }
                 if (statusPrefix.starts_with("HOOK WAIT name=")) {
-                    reportOnce(name, "another hook holds this inbox; waiting for it to release", report);
+                    reportOnce(name, sync::busInboxHeldLine(name, prefixedNames), report);
                 } else if (statusPrefix.starts_with("nova-bus hook: redis") ||
                            statusPrefix.starts_with("nova-bus hook: cannot reach")) {
                     reportOnce(name, "the bus is unavailable; check its Redis endpoint and credentials", report);
@@ -269,6 +271,7 @@ struct BusListeners::Hook {
     std::string start(const std::string& home, const std::string& self, const std::string& name,
                       const std::string& launcher, bool prefixed, int stagingDir) {
         tooOld = markRefused = false;
+        prefixedNames = prefixed;
         if (!home.starts_with('/') || !self.starts_with('/')) return "the home and server executable must be absolute paths";
         std::string temp = socketTempRoot() + "/nexus-bus-XXXXXX";
         if (!::mkdtemp(temp.data())) return "cannot create a private directory for delivery under " + socketTempRoot();

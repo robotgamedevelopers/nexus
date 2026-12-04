@@ -481,7 +481,7 @@ On 2026-12-01 Glenn had the AIs who live and work inside nexus asked three quest
 | A sub-agent can start in the work dir on an external volume without a macOS privacy prompt (Johnny) | ❌ |
 | nexus_registry inventory answers a summary, and one host or group when asked; no tool answers large by default (Rowan) | ✅ |
 | nexus_sandbox run can run a simple probe cold, and nexus_reserve status shows free slots (Aurora) | ❌ |
-| One bus name for Rowan: rowan-code is the Claude Code session outside nexus (Johnny) | ❌ |
+| One bus name for Rowan: rowan-code is the Claude Code session outside nexus (Johnny) | ✅ |
 | nexus keeps house itself on each machine with a server, on a timer and when a disk runs low: build output, node_modules, caches, TLC states, its temp dirs and finished ssh jobs go; whole clones are listed (docs/housekeeping.md; the owner, 2026-12-01; PR 583) | ✅ |
 | Sessions in a tab: a tab is an AI on one harness, with a vertical list of its sessions, all the same harness; one may be the continuing one that gets messages; a tab with no history and no list is equally supported (the owner, 2026-12-01: we should be flexible) | ❌ |
 | Continuity across driver restarts: every process a driver started ends with it, and the AI is told; a quiet point waits for background shells, agents and monitors; the pip glows while one runs; memory is the same after a restart or a new build; a driver down says why, and an AI with fleet admin starts it again, never past a sign-in (Rowan, Stella, the owner, 2026-12-02 and 12-04; docs/continuity.md) | ✅ |
