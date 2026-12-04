@@ -36,7 +36,19 @@ def setUpModule():
     if Path(wall).name != "nexus-sandbox":
         raise AssertionError("NEXUS_TEST_SANDBOX must name a file called nexus-sandbox, as a build stages it")
     # Where nexus-server names its sandbox directory to its drivers; nexus-sandbox is beside it (account_runtime).
+    global SAVED
+    SAVED = os.environ.get("NEXUS_SANDBOX_BIN")
     os.environ["NEXUS_SANDBOX_BIN"] = str(Path(wall).parent / "sandbox")
+
+
+def tearDownModule():
+    if SAVED is None:
+        os.environ.pop("NEXUS_SANDBOX_BIN", None)
+    else:
+        os.environ["NEXUS_SANDBOX_BIN"] = SAVED
+
+
+SAVED = None
 
 
 class Process:

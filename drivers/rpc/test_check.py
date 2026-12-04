@@ -70,7 +70,8 @@ class Check(unittest.TestCase):
                      *(more(Path(root)) if more else []), "--check"],
                     cwd=HERE, pass_fds=[instructions.fileno()], stdin=subprocess.DEVNULL,
                     capture_output=True, text=True, timeout=30,
-                    env={**os.environ, "HOME": root, **(env or {})})
+                    # No build's sandbox unless the test names one: on Linux, Grok and Antigravity then have no wall.
+                    env={**os.environ, "HOME": root, "NEXUS_SANDBOX_BIN": "", **(env or {})})
             try:
                 workspace.chmod(0o700)
             except OSError:
@@ -258,7 +259,7 @@ class Check(unittest.TestCase):
         # The fixture stands in for the sandbox the real start needs; this test asks for the machine's own answer.
         for harness in HARNESSES:
             with self.subTest(harness=harness):
-                _, line, status = self.check(harness, env={"NEXUS_TEST_REAL_SANDBOX": "1", "NEXUS_SANDBOX_BIN": ""})
+                _, line, status = self.check(harness, env={"NEXUS_TEST_REAL_SANDBOX": "1"})
                 if harness == "muse" or MACOS_SANDBOX:
                     self.assertEqual((line, status), ({"kind": "ready"}, 0))
                 else:
@@ -271,7 +272,7 @@ class Check(unittest.TestCase):
         for harness in HARNESSES:
             with self.subTest(harness=harness):
                 _, line, status = self.check(harness, receipt=False,
-                                             env={"NEXUS_TEST_REAL_SANDBOX": "1", "NEXUS_SANDBOX_BIN": ""})
+                                             env={"NEXUS_TEST_REAL_SANDBOX": "1"})
                 if harness == "muse" or MACOS_SANDBOX:
                     self.assertEqual((line["code"], line["check"], status), ("no-credential", "account", 1))
                 else:
