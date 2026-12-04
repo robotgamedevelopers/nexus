@@ -345,14 +345,19 @@ core/application layers, I want application layer also to have minimal dependenc
 | the vendor CLIs (`claude`, `codex`, `agy`, `grok`, `muse`) | only as external programs the drivers run, never linked |
 | embedded Tailscale (Go, tsnet) | an optional application module only; the route home is the OS's Tailscale |
 
+**Hard rule: no Node, TypeScript or Python.** Glenn: "I really really do not want node + typescript in application
+layer, nor python." nexus 2 ships with none of them in the application layer at all, not "over time": the Claude
+driver and the rpc driver are rewritten in C++ as part of nexus 2, and the old Python policy is deleted. The vendor
+CLIs are external programs and do not count (`claude` happens to be a Node program; that is the vendor's business).
+
 Everything else goes during the transition, folded into C++ as verbs of the one program (continuing `t-one-app`,
 `t-mh-tools-verbs` and `t-mh-claude-no-node`):
 
 | today | becomes |
 |---|---|
-| the Claude driver, Node and TypeScript (`drivers/claude`) | a C++ driver in the application server, running `claude` |
-| the rpc driver, Python (`drivers/rpc`, `nexus_rpc`): Codex, Antigravity, Grok, Muse | C++ drivers, each running its vendor CLI |
-| the old Python policy (`policy/nexus_policy.py`, `nova_steer.py`, `ai_identity.py`) | C++ and Starlark |
+| the Claude driver, Node and TypeScript (`drivers/claude`) | rewritten in C++ in the application server, running `claude`; part of nexus 2 |
+| the rpc driver, Python (`drivers/rpc`, `nexus_rpc`): Codex, Antigravity, Grok, Muse | rewritten as C++ drivers, each running its vendor CLI; part of nexus 2 |
+| the old Python policy (`policy/nexus_policy.py`, `nova_steer.py`, `ai_identity.py`) | deleted; what is still needed is C++ or Starlark |
 | `nexus-claude-auth` (Python) | a verb |
 | `nexus-policy` (the Rust CLI over the Starlark engine) | a verb; the engine stays |
 | the Go helpers: `nexus-sprint`, `nexus-secrets`, `nexus-nova`, `nexus-tools`, `nexus-sandbox`, `nexus-config`, `nexus-roadmap`, `nexus-cairn`, `nexus-reserve` | verbs, one fold each |
@@ -362,8 +367,9 @@ Build and check time only, never shipped: test frameworks, TLC, the schema compi
 scripts under `tools/` and `.github/` that build, stage and check.
 
 **The build check (`build_unit_app_inputs`)**, like core's, lists the application library's allowed link inputs and
-the programs it may run (the vendor CLIs; **proposed**: the OS's `ssh` and `git`, which it runs today), and fails the build on anything else. A fold not
-yet done is on the list by name with its roadmap row, and the list only shrinks.
+the programs it may run (the vendor CLIs; **proposed**: the OS's `ssh` and `git`, which it runs today), and fails the build on anything else. From the start of the application layer's work it refuses any `.js`, `.ts`
+or `.py` runtime file in the application build and any `node` or `python` invocation by it; no exception list. A
+Go helper not yet folded is on the list by name with its roadmap row, and that list only shrinks.
 
 ## The scripting layer
 
@@ -396,7 +402,7 @@ processes or secret bytes; every call bounded in steps and time (as `src/policy/
 | 4 | Rescue view | layer 9 secured; core acceptance test green |
 | 5 | Application layer: today's code behind the interface as `application.dylib`; swapped from inside nexus | Glenn swaps a build while away from the homelab |
 | 6 | Scripting: the live edit path and its 100 ms test | the test green on a remote server |
-| 7 | Release nexus 2.0 | the repo's release tooling |
+| 7 | Release nexus 2.0 | the release gate: the core acceptance test, `core-everywhere`, the core size and input checks, the 100 ms test, and **no Node/TypeScript/Python** in the application build (`build_unit_app_inputs`); then the repo's release tooling |
 
 **Proposed**: nexus 2's application layer reads a 1.0 store as it is (`~/.nexus/server`, `~/.nexus/client`), so
 going to 2 loses nothing, and going back to 1.0 is possible until nexus 2 writes a record version 1.0 cannot read.

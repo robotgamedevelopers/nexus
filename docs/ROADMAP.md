@@ -28,9 +28,10 @@ scripting layer (Starlark, live). The core's internal layers were settled with G
 | Core layer 9: rescue view with its own renderer (built-in bitmap font, plain VT parser, a pixel buffer layer 8 presents): a bare terminal and the vendor's AI CLI in a terminal | ❌ |
 | Application layer: C++ on Prax (AI tabs, dashboard, terminal, sprint, new apps and tab types, Glenn's and Patrick's customizations, and the store, secrets, sync and services), in its own processes, swapped from inside nexus without dropping the connection or reloading the window; worst case is a roll back | ❌ |
 | Application dependencies (Glenn): C++, Prax and what Prax carries, schema, starlark-rust; the vendor CLIs only as external programs; embedded Tailscale an optional module; build_unit_app_inputs lists the allowed link inputs and programs and fails on anything else; the list only shrinks | ❌ |
-| Fold: the Node and TypeScript Claude driver (drivers/claude) into a C++ driver in the application server (continues t-mh-claude-no-node) | ❌ |
-| Fold: the Python rpc driver (drivers/rpc: Codex, Antigravity, Grok, Muse) into C++ drivers | ❌ |
-| Fold: the old Python policy (policy/nexus_policy.py, nova_steer.py, ai_identity.py) into C++ and Starlark | ❌ |
+| Hard rule (Glenn): nexus 2 ships no Node, TypeScript or Python in the application layer; build_unit_app_inputs refuses any .js, .ts or .py runtime file and any node or python invocation from the start of the application work; on the release gate. Vendor CLIs are external programs and do not count | ❌ |
+| Rewrite the Claude driver (drivers/claude, Node and TypeScript) in C++ in the application server, as part of nexus 2: no Node or TypeScript ships (continues t-mh-claude-no-node) | ❌ |
+| Rewrite the rpc driver (drivers/rpc, Python: Codex, Antigravity, Grok, Muse) as C++ drivers, as part of nexus 2: no Python ships | ❌ |
+| Delete the old Python policy (policy/nexus_policy.py, nova_steer.py, ai_identity.py); what is still needed is C++ or Starlark | ❌ |
 | Fold: nexus-claude-auth (Python) into a verb of the one program | ❌ |
 | Fold: nexus-policy (the Rust CLI over the Starlark engine) into a verb; the engine stays | ❌ |
 | Fold: nexus-sprint (Go, tools/sprint) into a verb | ❌ |
