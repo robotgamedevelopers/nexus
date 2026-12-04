@@ -335,7 +335,7 @@ if(NEXUS_LINK)
         target_link_libraries(bus_chat_probe PRIVATE nexus_link)
         add_test(NAME bus_chat_functional COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/bus_chat_functional.py $<TARGET_FILE:nexus-server-seams>
-            $<TARGET_FILE:nexus_fake_driver> $<TARGET_FILE:bus_chat_probe>)
+            $<TARGET_FILE:nexus_fake_driver> $<TARGET_FILE:bus_chat_probe> ${NEXUS_SOCKET_TEMP})
         set_tests_properties(bus_chat_functional PROPERTIES LABELS functional TIMEOUT 60 NEXUS_NEEDS nexus-server)
     endif()
 endif()
