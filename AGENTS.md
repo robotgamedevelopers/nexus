@@ -360,7 +360,7 @@ Tabs
 ## Layers
 
 - nexus is built in layers, bottom up. Each layer is secured before the next one starts.
-- The layer list lives in `docs/roadmap.sexp`, rendered to `docs/ROADMAP.md` by `nova-roadmap render`; run `nova-roadmap check` after any change to either.
+- The layer list lives in `docs/roadmap.sexp`. `docs/ROADMAP.md` is committed with its tables empty (CI renders it from main onto the branch `roadmap`), so a roadmap edit changes only the sexp; run `nova-roadmap render --dry-run --out docs/ROADMAP.md` after any change to either, and never commit the rendered tables.
 - A tracer bullet is declared before it starts, runs end to end once, and then stops. What it taught is kept; its code is not the product.
 
 ## The repository
