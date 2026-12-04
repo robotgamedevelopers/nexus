@@ -10,7 +10,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from . import served
-from .account_runtime import EnrollmentRefused, cache_env, nova_stand_ins
+from .account_runtime import EnrollmentRefused, cache_env, nova_stand_ins, process_env, ssh_stand_ins
 from .git_grant import push_guard, with_push_guard
 
 PERSONAL_PAID_PLANS = frozenset({"go", "plus", "pro", "prolite", "promax"})
@@ -261,6 +261,11 @@ def permission_settings(home, cwd, *, keep_out=(), limited=False, write_dirs=(),
             access.setdefault(str(real), "none")
             access[shared_glob(real)] = "none"
             access[f"{real}/**"] = "none"
+    # No direct ssh (n2-ai-no-ssh) has nothing to name here: Codex's profile has no exec rule, and a glob "none" on
+    # /usr/bin/ssh is not enforced (its :minimal reads /usr/bin; measured with codex sandbox, 2026-12-04), so the
+    # system's ssh starts, and reaches no port 22 (egress.py) with no key (~/.ssh and nova-secrets' store are "none"
+    # above). Files named ID_* are not named either: Codex's glob "none" matches without regard to case and denies
+    # writing too, so it would take id_map.go from the AI's own checkout (measured the same day).
     filesystem = ", ".join(
         f"{json.dumps(path, ensure_ascii=False)}={json.dumps(mode)}" for path, mode in access.items()
     )
@@ -271,6 +276,10 @@ def permission_settings(home, cwd, *, keep_out=(), limited=False, write_dirs=(),
         # TMPDIR, zsh's TMPPREFIX (a here-document, /tmp/zsh unless set) and the tools' caches (python3's bytecode,
         # Go's, npm's, XDG_CACHE_HOME): all in the AI's own temporary directory, which the sandbox writes.
         shell_env.update(cache_env(Path(tmp_dir).resolve()))
+        # ssh, scp and sftp first on its commands' PATH name nexus_ssh (n2-ai-no-ssh; account_runtime.ssh_stand_ins),
+        # in its own temporary directory, which the profile writes and so reads.
+        stand_ins = ssh_stand_ins(Path(tmp_dir).resolve() / "ssh-stand-ins")
+        shell_env["PATH"] = f"{stand_ins}:{process_env('codex', Path(home))['PATH']}"
     if limited:
         # A limited AI cannot read the person's ~/.gitconfig, and git refuses to run when it cannot: none, so git
         # runs on the checkout's own config.
@@ -289,7 +298,11 @@ def permission_settings(home, cwd, *, keep_out=(), limited=False, write_dirs=(),
         "features.network_proxy=true",
         "suppress_unstable_features_warning=true",
         f'permissions.{PROFILE}.network.domains={{"*"="allow"}}',
-        f"permissions.{PROFILE}.network.enable_socks5=true",
+        # No direct ssh (n2-ai-no-ssh): Codex's profile has no port rules, so every request its proxy takes goes on to
+        # the driver's own (egress.Egress, HTTPS_PROXY in the app server's environment), which refuses port 22. SOCKS5
+        # is off: Codex sends it upstream never.
+        f"permissions.{PROFILE}.network.allow_upstream_proxy=true",
+        f"permissions.{PROFILE}.network.enable_socks5=false",
         f"permissions.{PROFILE}.network.unix_sockets={{{unix_sockets}}}",
     ], shell_env
 

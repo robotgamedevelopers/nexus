@@ -11,7 +11,7 @@ from contextlib import ExitStack
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from .account_runtime import DIRECTORY, process_env
+from .account_runtime import DIRECTORY, NO_SSH_RULES, process_env
 
 
 SUPPORTS_LIMIT = sys.platform == "darwin" and Path("/usr/bin/sandbox-exec").is_file()
@@ -149,6 +149,9 @@ def _command(binary, home, project_socket=None):
     if project_socket:
         paths["SOCKET"] = project_socket
         profile = project_profile(profile)
+    # Last, so nothing above reopens it: no port 22 on any host (n2-ai-no-ssh). Its profile reaches only *:443 and runs
+    # only its own binary and nc already; the rules say so outright, as every harness's do.
+    profile += NO_SSH_RULES
     cmd = [str(sandbox)]
     for key, path in paths.items():
         cmd.extend(["-D", f"{key}={path}"])

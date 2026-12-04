@@ -7,6 +7,7 @@ from unittest import mock
 
 TMP = str(Path("/tmp").resolve())
 
+from nexus_rpc.account_runtime import ssh_key_dirs
 from nexus_rpc.project_tools import (COMMAND, SYSTEM_PATH, github_route, guarded, login_path, permission, room_setup,
                                      shell_command, ssh_stand_ins, toolchain_reads, workspace_root)
 
@@ -125,7 +126,9 @@ class RoomEnvironment(unittest.TestCase):
         argv, env = shell_command("/wall", "/root", "/scratch", "go version", setup)
         caches = ["PYTHONPYCACHEPREFIX", "XDG_CACHE_HOME", "GOCACHE", "npm_config_cache"]
         self.assertEqual(argv, ["/wall", "--read", "/sdk/bin", "--read", "/sdk/go1", "--write", "/root",
-                                "--write", "/scratch", "--write", TMP, "--deny-sockets", TMP, "--env", "TMPDIR", "--env", "TMPPREFIX",
+                                "--write", "/scratch", "--write", TMP, "--deny-sockets", TMP, "--no-ssh",
+                                *[a for keys in ssh_key_dirs() for a in ("--deny", str(keys))],
+                                "--env", "TMPDIR", "--env", "TMPPREFIX",
                                 *[a for name in caches for a in ("--env", name)], "--env", "GH_CONFIG_DIR",
                                 "--env", "GIT_CONFIG_COUNT", "--", "/bin/sh", "-c", "go version"])
         self.assertEqual(env, {"PATH": "/sdk/bin:/usr/bin", "HOME": "/scratch", "TMPDIR": "/scratch",
@@ -682,7 +685,7 @@ class SshStandIns(unittest.TestCase):
                 self.assertIn("git pull and git push to GitHub work here", script)
                 self.assertTrue(script.rstrip().endswith("exit 255"), program)
                 self.assertNotIn("/usr/bin/", script)
-            self.assertEqual(sorted(os.listdir(folder)), ["scp", "sftp", "ssh"])
+            self.assertEqual(sorted(os.listdir(folder)), ["scp", "sftp", "slogin", "ssh"])
 
 
 class ProjectTests(unittest.TestCase):
