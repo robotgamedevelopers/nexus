@@ -171,6 +171,13 @@ struct DriverPaths {
 };
 std::string driversText(const Options& o, const std::string& workspace, const DriverPaths& p);
 
+// The harnesses whose vendor program nexus fetches for itself when --binary names none (drivers/rpc/nexus_rpc/
+// harness_fetch.py): Grok, Antigravity and Muse, each the vendor's build for this machine's platform, verified, kept in
+// the server directory's harness-binaries. Claude Code and Codex are the person's own installs.
+bool fetchesHarness(const std::string& harness);
+// The command that fetches it, run with the drivers' Python: its path is the last line it prints.
+std::vector<std::string> fetchCommand(const std::string& python, const std::string& harness, const std::string& dir);
+
 // What the primary conversation's tab is called, as setup prints it: "tab: Rowan" for --name Rowan, else "tab: Claude
 // (no name given)", the harness's product (docs/accounts.md, "An AI's name").
 std::string tabLine(const Options& o);
