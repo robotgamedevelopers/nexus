@@ -35,6 +35,14 @@ using AlsaSetParams = int (*)(void* pcm, int format, int access, unsigned channe
 using AlsaWrite = long (*)(void* pcm, const void* buffer, unsigned long frames);
 using AlsaRecover = int (*)(void* pcm, int error, int silent);
 using AlsaClose = int (*)(void* pcm);
+using AlsaErrorHandler = void (*)(const char* file, int line, const char* function, int error, const char* format, ...);
+using AlsaSetErrorHandler = int (*)(AlsaErrorHandler handler);
+
+// ALSA's own error lines, which libasound prints to stderr unasked: on a machine with no sound card (no PulseAudio
+// server either) every open printed eight lines of "ALSA lib confmisc.c ... cannot find card '0'" into nexus.log, and the
+// voice opens again at every cue (measured on hetzner2, 2026-12-03). The refusal is still said, once per streak, with
+// ALSA's error code (openAlsa's `why`, src/ui_audio_linux.cpp, src/ui_audio.cpp).
+void alsaQuiet(const char*, int, const char*, int, const char*, ...) {}
 
 // A library held open for the life of its sink.
 class Library {
@@ -152,6 +160,8 @@ std::unique_ptr<PcmSink> openAlsa(const PcmLibrary& seam, UiAudioFormat format, 
             "snd_pcm_recover, snd_pcm_close";
         return nullptr;
     }
+    // Optional: a libasound without it still plays, its errors printed as before.
+    if (AlsaSetErrorHandler quiet = nullptr; library->get("snd_lib_error_set_handler", quiet)) quiet(alsaQuiet);
     void* pcm = nullptr;
     if (const int error = open(&pcm, "default", kAlsaStreamPlayback, 0); error < 0 || !pcm) {
         why = "ALSA's default device did not open for playback, error " + std::to_string(error);
