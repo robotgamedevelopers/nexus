@@ -77,6 +77,12 @@ struct SessionInfo {
     std::string primaryName{}; // the primary conversation's AI's own name (setup --name), projected for windows only
     std::string goal{};
     std::uint64_t goalNextMs = 0; // server wall-clock deadline, persisted with the goal and accepted turn
+    // The session's names (AGENTS.md "Sessions"; sync/tab_sessions.h sessionName): the person's own (/name), the
+    // harness's for it (following its renames), and a short one the server took from the person's first prompt in it;
+    // the window shows the first that is not empty.
+    std::string name{};
+    std::string harnessName{};
+    std::string promptName{};
     bool operator==(const SessionInfo&) const = default;
 };
 

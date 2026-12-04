@@ -31,29 +31,33 @@ bool newSession(const Sessions& state, std::string_view ai, SessionId shown, Ses
     return true;
 }
 
-std::string sessionLabel(const SessionView& view) {
-    for (auto it = view.entries.rbegin(); it != view.entries.rend(); ++it) {
-        if ((*it)->kind != EntryKind::Person) continue;
-        std::string_view text = (*it)->text;
-        // Its first line that has anything on it, without the spaces around it.
-        while (!text.empty()) {
-            const auto end = text.find('\n');
-            std::string_view line = text.substr(0, end);
-            const auto from = line.find_first_not_of(" \t\r");
-            if (from != std::string_view::npos) {
-                line = line.substr(from, line.find_last_not_of(" \t\r") - from + 1);
-                // At most kSessionLabelChars characters, cut between UTF-8 sequences.
-                std::size_t at = 0, chars = 0;
-                while (at < line.size() && chars < kSessionLabelChars) {
-                    ++at;
-                    while (at < line.size() && (static_cast<unsigned char>(line[at]) & 0xC0) == 0x80) ++at;
-                    ++chars;
-                }
-                return at < line.size() ? std::string(line.substr(0, at)) + "…" : std::string(line);
+std::string shortName(std::string_view text) {
+    while (!text.empty()) {
+        const auto end = text.find('\n');
+        std::string_view line = text.substr(0, end);
+        const auto from = line.find_first_not_of(" \t\r");
+        if (from != std::string_view::npos) {
+            line = line.substr(from, line.find_last_not_of(" \t\r") - from + 1);
+            std::size_t at = 0, chars = 0;
+            while (at < line.size() && chars < kSessionLabelChars) {
+                ++at;
+                while (at < line.size() && (static_cast<unsigned char>(line[at]) & 0xC0) == 0x80) ++at;
+                ++chars;
             }
-            if (end == std::string_view::npos) break;
-            text.remove_prefix(end + 1);
+            return at < line.size() ? std::string(line.substr(0, at)) + "\u2026" : std::string(line);
         }
+        if (end == std::string_view::npos) break;
+        text.remove_prefix(end + 1);
+    }
+    return {};
+}
+
+std::string sessionLabel(const SessionView& view) {
+    for (const std::string* name : {&view.info.name, &view.info.harnessName, &view.info.promptName})
+        if (!name->empty()) return *name;
+    for (const auto& entry : view.entries) {
+        if (entry->kind != EntryKind::Person) continue;
+        if (auto name = shortName(entry->text); !name.empty()) return name;
     }
     return "new session";
 }

@@ -80,7 +80,9 @@ table AttentionMark
 
 // What a session is (sync::SessionInfo, store::Info): its AI, harness, account, model and effort, and which of
 // its AI's instances it belongs to. Empty account, model or effort: the harness's default; empty instance: the
-// AI's default.
+// AI's default. `name` is the person's (/name), `harness_name` the harness's own for the session, `prompt_name` a short
+// one the server took from the person's first prompt in it; a window shows the first of them that is not empty. Appended fields: a reader from before them skips
+// them, a writer from before them leaves the session unnamed.
 table SessionInfo
 {
     ai_name *string | was = "friend_name"
@@ -97,6 +99,9 @@ table SessionInfo
     catalog *string
     goal *string
     goal_next_ms uint64
+    name *string
+    harness_name *string
+    prompt_name *string
 }
 
 // One entry a sessions diff carries: its kind, whether it is closed, how many bytes of its text the state diffed from

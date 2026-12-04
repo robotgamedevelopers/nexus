@@ -494,6 +494,8 @@ public:
     // Changes that come from the server rather than a client (an AI's reply), in one step of the store, to a session
     // it holds. False, with why, when the store did not take it.
     bool commit(SessionId id, const std::vector<SessionChange>& changes, std::string* why = nullptr);
+    // The person's prompt `prompt` in session `id`: its short name (SessionInfo promptName) when it has none yet.
+    void nameFromPrompt(SessionId id, const std::string& prompt);
 
     // The AI's text still growing in session `id`, its open entry, after the stored transcript (empty: none). In
     // memory only. A session the store does not hold has none. Within the hub's text limit: longer text is refused
