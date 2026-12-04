@@ -40,7 +40,7 @@
     "clone_quiet_days": 7,
     "cache_max_gib": 20,
     "job_keep_hours": 24,
-    "remove": {"build": true, "node_modules": true, "cache": true, "temp": true, "tlc": true, "jobs": true, "clones": false},
+    "remove": {"build": true, "node_modules": true, "cache": true, "temp": true, "tlc": true, "spill": true, "jobs": true, "clones": false},
     "roots": [],
     "keep": []
   },
@@ -69,7 +69,11 @@
     "stop_ms": 10000,
     "end_grace_ms": 2000,
     "term_grace_ms": 2000,
-    "limit_refusal_grace_ms": 1000
+    "limit_refusal_grace_ms": 1000,
+    "tool_answer_bytes": 65536,
+    "tool_head_bytes": 8192,
+    "tool_spill_file_bytes": 67108864,
+    "tool_spill_keep": 32
   },
   "harness_updates": {"every_seconds": 86400, "pins": {}},
   "take_queue": {"join": "\n\n"},

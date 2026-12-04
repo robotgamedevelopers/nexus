@@ -4,7 +4,7 @@ The owner, 2026-12-01: "No AI should ever need to do that manually....", "both l
 
 The answer is the run's settings. The roots are the directories the process wall lets the AIs write (config
 process_wall.work_roots, and each AI's own directory on this machine) and config housekeeping.roots; in them, only
-what can be made again (build output, node_modules, caches past their size, TLC states, nexus's own temporary
+what can be made again (build output, node_modules, caches past their size, TLC states, the drivers' spilled tool answers, nexus's own temporary
 directories, ssh jobs whose exit came home) goes, and whole clones are listed only. The server drops any root that is
 the root, the home directory or above it, or in ~/.nexus, ~/.ssh, ~/.config, ~/Library or a person's own folders
 (housekeeping.cpp kPersonal), whatever this returns
@@ -30,6 +30,7 @@ DEFAULTS = {
         "cache": True,
         "temp": True,
         "tlc": True,
+        "spill": True,
         "jobs": True,
         "clones": False,
     },

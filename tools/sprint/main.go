@@ -56,10 +56,11 @@ var cold = []string{"help", "version"}
 // kDeadline is under the driver's MCP timeout (11 minutes), so a verb that runs long is ended here, and says so.
 const kDeadline = 10 * time.Minute
 
-// kMaxOutput bounds what is returned to the AI: the drivers' shared cap on every nexus_* result (64 KiB, the notice
-// included; drivers/claude/src/result-cap.ts, drivers/rpc/nexus_rpc/result_cap.py), cut here first so the notice
-// carries nova-sprint's full size and the driver passes it unchanged.
-const kMaxOutput = 64 << 10
+// kMaxOutput bounds what is returned to the driver: the most of one answer a driver keeps in its spill file (64 MiB,
+// server_limits tool_spill_file_bytes's default; drivers/claude/src/result-cap.ts, drivers/rpc/nexus_rpc/result_cap.py).
+// The driver gives the AI the head of anything past its answer limit and the whole in a file in the AI's work dir, so
+// nothing is cut here below what the driver keeps.
+const kMaxOutput = 64 << 20
 
 // kMaxRequest bounds a request: the drivers send at most 1 MiB (tool-helper.ts, tool_helper.py).
 const kMaxRequest = 1 << 20
@@ -67,13 +68,13 @@ const kMaxRequest = 1 << 20
 // kNarrowing is the drivers' hint for nexus_sprint, word for word.
 const kNarrowing = `Name one record: action show with args [<name>]; for the queue, action queue with args ["--state", <state>] or ["--json"] (nova-sprint help show, help queue).`
 
-// capOutput is out unchanged when it fits kMaxOutput; otherwise its start, cut between UTF-8 characters, and the
-// drivers' notice naming the full size and how to ask for less, kMaxOutput bytes in all.
+// capOutput is out unchanged when it fits kMaxOutput; otherwise its start, cut between UTF-8 characters, and a notice
+// naming the full size and how to ask for less, kMaxOutput bytes in all.
 func capOutput(out []byte) []byte {
 	if len(out) <= kMaxOutput {
 		return out
 	}
-	notice := fmt.Sprintf("\n\n[Result truncated: the full result is %d bytes; only its start is shown, %d KiB with this note. %s]", len(out), kMaxOutput>>10, kNarrowing)
+	notice := fmt.Sprintf("\n\n[Result truncated: the full result is %d bytes; only its start is kept, %d MiB with this note. %s]", len(out), kMaxOutput>>20, kNarrowing)
 	cut := max(0, kMaxOutput-len(notice))
 	for cut > 0 && out[cut]&0xC0 == 0x80 { // out[cut] continues a character: back to its first byte
 		cut--

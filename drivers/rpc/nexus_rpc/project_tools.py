@@ -668,6 +668,9 @@ async def project_tools(home, cwd, keep_out, sender=None, *, health=None, native
     # nexus_fleet's context: the admin mark, and the server's fleet-config directory and the AI's name.
     nova_fleet = nova_tool.fleet_context(admin, fleet_config)
     root = (Path(cwd).resolve(strict=True) if admin else workspace_root(cwd, keep_out)) if cwd else None
+    # An answer too large for one turn: its head, and the whole in the work dir, which every harness's wall reads
+    # (result_cap.Spill; docs/policy.md, "A tool answer too large for one turn").
+    spill = result_cap.spill_for(root)
     if admin:
         wall = None
     elif root and (not wall or not os.path.isabs(wall) or not os.access(wall, os.X_OK)):
@@ -771,11 +774,12 @@ async def project_tools(home, cwd, keep_out, sender=None, *, health=None, native
                 else:
                     reply["error"] = {"code": -32601, "message": "Unknown project tool or method"}
                 if "error" not in reply:
-                    # Every nexus_* result is held to result_cap.CAP, so no harness spills one to a file; the first
-                    # result after the connection came back says so (tool_link).
+                    # Every nexus_* result is held to the answer limit, the whole of a larger one in the AI's work dir
+                    # (result_cap), so no harness spills one where the wall hides it; the first result after the
+                    # connection came back says so (tool_link).
                     name = params.get("name") if method == "tools/call" else None
                     if isinstance(name, str) and name.startswith("nexus_"):
-                        result = result_cap.cap(name, result)
+                        result = await asyncio.to_thread(result_cap.cap, name, result, spill)
                     reply["result"] = with_note(result, link) if method == "tools/call" else result
             except (KeyError, TypeError, OSError, ValueError, TimeoutError):
                 reply["error"] = {"code": -32603, "message": "Project tool failed or timed out"}

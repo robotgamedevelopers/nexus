@@ -53,7 +53,7 @@ import { toolkitTool } from './toolkit.js';
 import { kNovaTimeoutMs, novaTools, type NovaContext } from './nova.js';
 import { brokerTools, type BrokerContext } from './broker.js';
 import { roadmapTool } from './roadmap.js';
-import { capped } from './result-cap.js';
+import { capped, type Spill, spillFor } from './result-cap.js';
 import { sprintTool, type SprintContext } from './sprint.js';
 import { houseTools, offerHouse, type HouseBinding, type HouseFields, type HouseServer } from './house.js';
 import { healthText, healthTool, type HealthBus } from './health.js';
@@ -490,14 +490,15 @@ export const kSecretMcpToolName = `mcp__nexus__${kSecretToolName}`;
 export const kSecretToolTimeoutMs = servedTimeout(kSecretToolName) * 1000;
 
 /** The in-process SDK MCP server that gives Claude the nexus_ask_secret(account, what, why) tool (docs/secrets.md). */
-export function secretMcpServer(askSecret: HarnessStart['askSecret'], busSender?: string, sendMail?: NativeSend, supportsNativeMail?: () => boolean, roadmap?: () => string | undefined, cairn?: () => SessionToolContext | undefined, reserve?: () => ReserveContext | undefined, toolkit?: () => string | undefined, vault?: () => VaultContext | undefined, fleetConfig?: () => ReserveContext | undefined, queryBus?: BusStatus, sprint?: () => SprintContext | undefined, nova?: () => NovaContext | undefined, broker?: () => BrokerContext | undefined, ledger?: LedgerAsk, house?: HouseBinding, health?: () => Promise<string>): McpSdkServerConfigWithInstance {
+export function secretMcpServer(askSecret: HarnessStart['askSecret'], busSender?: string, sendMail?: NativeSend, supportsNativeMail?: () => boolean, roadmap?: () => string | undefined, cairn?: () => SessionToolContext | undefined, reserve?: () => ReserveContext | undefined, toolkit?: () => string | undefined, vault?: () => VaultContext | undefined, fleetConfig?: () => ReserveContext | undefined, queryBus?: BusStatus, sprint?: () => SprintContext | undefined, nova?: () => NovaContext | undefined, broker?: () => BrokerContext | undefined, ledger?: LedgerAsk, house?: HouseBinding, health?: () => Promise<string>, spill?: Spill): McpSdkServerConfigWithInstance {
     const mcp = createSdkMcpServer({
         name: 'nexus',
         version: '0.1.0',
         alwaysLoad: true,
         // A play or a sandboxed build runs for hours (nova.ts); the secret dialog's own deadline still answers first.
         timeout: nova ? Math.max(kSecretToolTimeoutMs, kNovaTimeoutMs + 60000) : kSecretToolTimeoutMs,
-        // Every nexus_* result is held to kToolResultCap (result-cap.ts), so the harness never spills one to a file.
+        // Every nexus_* result is held to the answer limit, the whole of a larger one in the AI's work dir (result-cap.ts),
+        // so the harness never spills one where the wall hides it.
         tools: [
             ...(toolkit ? [toolkitTool(toolkit)] : []),
             ...(broker ? brokerTools(broker) : []),
@@ -517,17 +518,29 @@ export function secretMcpServer(askSecret: HarnessStart['askSecret'], busSender?
                 const { account, what, why } = raw as { account: string; what: string; why: string };
                 return { content: [{ type: 'text' as const, text: await askSecret(account, what, why) }] };
             }),
-        ].map((t) => capped(t)),
+        ].map((t) => capped(t, () => spill)),
     });
     if (house) offerHouse(mcp, house);
     return mcp;
+}
+
+// One Spill per work dir for the driver's life, so its keep count holds across the harness's restarts (result-cap.ts).
+const spills = new Map<string, Spill>();
+function spillOf(cwd: string): Spill {
+    let spill = spills.get(cwd);
+    if (spill === undefined) {
+        spill = spillFor(cwd);
+        spills.set(cwd, spill);
+    }
+    return spill;
 }
 
 /** The MCP server the harness is given (main.ts), with every tool the driver's start binds: the one place it is made,
  * so what the smoke test lists (test/unit/smoke.test.ts) is what Claude is shown. */
 export function nexusMcpServer(start: HarnessStart): McpSdkServerConfigWithInstance {
     return secretMcpServer(start.askSecret, start.busSender, start.sendMail, start.supportsNativeMail, start.roadmap,
-        start.cairn, start.reserve, start.toolkit, start.vault, start.fleetConfig, start.queryBus, start.sprint, start.nova, start.broker, start.ledger, start.house, start.health);
+        start.cairn, start.reserve, start.toolkit, start.vault, start.fleetConfig, start.queryBus, start.sprint, start.nova, start.broker, start.ledger, start.house, start.health,
+        spillOf(start.cwd));
 }
 
 /** The AI's name in a bus grant (ai@address), or undefined with none. */

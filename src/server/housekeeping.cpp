@@ -76,6 +76,7 @@ const char* kindName(Kind kind) {
     case Kind::Cache: return "cache";
     case Kind::Temp: return "nexus temporary directory";
     case Kind::Tlc: return "TLC states";
+    case Kind::Spill: return "tool output spill";
     case Kind::Job: return "ssh job";
     case Kind::Clone: return "clone";
     case Kind::Leftover: return "set aside by an earlier run";
@@ -90,6 +91,7 @@ const char* kindKey(Kind kind) {
     case Kind::Cache: return "cache";
     case Kind::Temp: return "temp";
     case Kind::Tlc: return "tlc";
+    case Kind::Spill: return "spill";
     case Kind::Job: return "jobs";
     case Kind::Clone: return "clones";
     case Kind::Leftover: return "leftover";
@@ -115,6 +117,7 @@ bool removes(const Settings& s, Kind kind) {
     case Kind::Cache: return s.cache;
     case Kind::Temp: return s.temp;
     case Kind::Tlc: return s.tlc;
+    case Kind::Spill: return s.spill;
     case Kind::Job: return s.jobs;
     case Kind::Clone: return s.clones;
     case Kind::Leftover: return true;
@@ -193,6 +196,7 @@ std::optional<Kind> classify(std::string_view name, std::string_view parentName,
             if (startsWith(name, p)) return Kind::Temp;
         return std::nullopt;
     }
+    if (startsWith(name, kSpillPrefix)) return Kind::Spill;
     if (facts.git) return Kind::Clone;
     // A build tree whose source is elsewhere: an in-source build's CMakeCache.txt sits beside the source, never this.
     // (Both as the file system resolves them: the Fs resolves CMAKE_HOME_DIRECTORY too.)
@@ -454,7 +458,7 @@ std::vector<std::string> runArgs(const Settings& s, bool dryRun, const std::stri
     num("--job-keep", s.jobKeepSeconds);
     num("--max-depth", s.maxDepth);
     std::string off;
-    for (const Kind k : {Kind::Build, Kind::NodeModules, Kind::Cache, Kind::Temp, Kind::Tlc, Kind::Job})
+    for (const Kind k : {Kind::Build, Kind::NodeModules, Kind::Cache, Kind::Temp, Kind::Tlc, Kind::Spill, Kind::Job})
         if (!removes(s, k)) off += std::string(off.empty() ? "" : ",") + kindKey(k);
     if (!off.empty()) {
         a.push_back("--off");
@@ -524,9 +528,10 @@ bool parseArgs(const std::vector<std::string>& args, Settings* s, bool* dryRun, 
                 else if (key == "cache") s->cache = false;
                 else if (key == "temp") s->temp = false;
                 else if (key == "tlc") s->tlc = false;
+                else if (key == "spill") s->spill = false;
                 else if (key == "jobs") s->jobs = false;
                 else {
-                    *why = "--off names no class " + key + " (build, node_modules, cache, temp, tlc, jobs)";
+                    *why = "--off names no class " + key + " (build, node_modules, cache, temp, tlc, spill, jobs)";
                     return false;
                 }
                 start = end + 1;

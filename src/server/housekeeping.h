@@ -32,15 +32,19 @@ enum class Kind {
     Cache,        // a Go build cache or a directory marked CACHEDIR.TAG: removed only past its size
     Temp,         // nexus's own temporary directory (a prefix of Settings::tempPrefixes) in a temporary directory
     Tlc,          // one run's TLC states directory (states/<yy-MM-dd-HH-mm-ss>)
+    Spill,        // a driver's folder of tool answers too large for one turn (kSpillPrefix), in an AI's work dir
     Job,          // an ssh job (~/.nexus-jobs/<id>) whose exit code came home (its `collected` mark)
     Clone,        // a git working tree: listed, and removed only when the settings say so and it is clean and pushed
     Leftover,     // what an earlier run set aside and did not finish erasing (kAsidePrefix)
 };
 const char* kindName(Kind kind);   // "build output", "node_modules", ...
-const char* kindKey(Kind kind);    // the settings' key: "build", "node_modules", "cache", "temp", "tlc", "jobs", "clones"
+const char* kindKey(Kind kind);    // the settings' key: "build", "node_modules", "cache", "temp", "tlc", "spill", "jobs", "clones"
 
 // The name an earlier run gave a directory it set aside, in the same parent, before erasing it.
 inline constexpr std::string_view kAsidePrefix = ".nexus-housekeeping-aside-";
+// The folder a driver keeps the whole of each tool answer too large for one turn in, in the AI's work dir
+// (drivers/claude/src/result-cap.ts kSpillPrefix, drivers/rpc/nexus_rpc/result_cap.py SPILL_PREFIX; docs/policy.md).
+inline constexpr std::string_view kSpillPrefix = ".nexus-spill-";
 // A directory that holds a file of this name is never touched, nor anything in it.
 inline constexpr std::string_view kKeepMark = ".nexus-keep";
 
@@ -59,7 +63,7 @@ struct Settings {
     std::int64_t cloneQuietSeconds = 7 * 86400; // a whole clone: untouched this long before it is listed
     std::int64_t cacheMaxBytes = 20 * kGiB;     // a cache larger than this is removed whole
     std::int64_t jobKeepSeconds = 86400;        // an ssh job's directory, this long after its exit came home
-    bool build = true, nodeModules = true, cache = true, temp = true, tlc = true, jobs = true;
+    bool build = true, nodeModules = true, cache = true, temp = true, tlc = true, spill = true, jobs = true;
     bool clones = false;                        // false: clones are listed only (the default)
     std::vector<std::string> roots;             // managed: the AIs' work roots and directories, and `roots`
     std::vector<std::string> temps;             // the temporary directories: only nexus's own entries in them
