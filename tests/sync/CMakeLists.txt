@@ -361,6 +361,10 @@ tlc_test(tlc_signin_trace_faulty_callback_rejected SignInTrace SignInTrace.cfg i
          PROPERTY CodeOneCallbackPerFlow SIGNWALK SEED 1 STEPS 6000 FAULTY callback CAP 80)
 tlc_test(tlc_signin_trace_faulty_stray_rejected SignInTrace SignInTrace.cfg invariant
          PROPERTY CodeGateForwardsOnlyMatching SIGNWALK SEED 1 STEPS 6000 FAULTY stray CAP 80)
+# A person's choice of an account that asks for its sign-in whatever its vendor said (the card on stella's codex-main,
+# 2026-12-04): the walk's `need` after its `select`, for an account nothing refused, is no step of SignIn's Need.
+tlc_test(tlc_signin_trace_faulty_select_rejected SignInTrace SignInTrace.cfg deadlock
+         SIGNWALK SEED 1 STEPS 6000 FAULTY select CAP 80)
 # The same hostile gate checked without the gate's own rules (SignInTraceHostile.cfg): the server's check of the
 # callback's state (SignInDesk::callback) holds CallbackOnlyMatching on its own, and with that check gone too (the walk's
 # stray-replay) the trace is rejected by it.

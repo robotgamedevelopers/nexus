@@ -172,6 +172,16 @@ Refuse(a) ==
     /\ refused' = [refused EXCEPT ![a] = TRUE] /\ log' = {}
     /\ UNCHANGED <<next, flow, proc, procs, cbs, badcb, signedin, losses, up, ask>> /\ UNCHANGED win /\ UNCHANGED store
 
+\* The person chooses an account for a session (Hub::set, a SetAccount; the session's selection is not this module's).
+\* The choice changes no sign-in state and mints no flow: a flow for the chosen account comes only by Need, so only for
+\* one its vendor refused in this run. 2026-12-04: a choice of stella's codex-main, which nothing had refused, minted
+\* "sign-in 118: codex-main: needed" in the same call, the card the owner's "No unnecessary logins" forbids; the walk's
+\* faulty select (tests/sync/signin_walk --faulty-select) plays that, and its Need is rejected (NeedOnlyAfterRefusal).
+Select(a) ==
+    /\ log' = {}
+    /\ UNCHANGED <<next, flow, proc, procs, cbs, badcb, signedin, refused, losses, up, ask>> /\ UNCHANGED win
+    /\ UNCHANGED store
+
 \* Flow i's process, if one serves it, is told to end (it ends a step later: End).
 Kill(i) ==
     LET a == flow[i].acct IN
@@ -463,7 +473,8 @@ Connect(c) ==
 ----------------------------------------------------------------------------
 
 ServerNextWith(N(_), R(_), P(_, _), T(_)) ==
-    \/ \E a \in Accounts : N(a) \/ Lose(a) \/ Refuse(a) \/ Url(a) \/ Exit(a) \/ End(a) \/ Retry(a) \/ AskEnds(a)
+    \/ \E a \in Accounts : N(a) \/ Lose(a) \/ Refuse(a) \/ Select(a) \/ Url(a) \/ Exit(a) \/ End(a) \/ Retry(a)
+                          \/ AskEnds(a)
     \/ \E a \in Accounts, v \in Tokens : P(a, v)
     \/ \E m \in up : R(m)
     \/ \E i \in Ids : T(i) \/ FallBack(i)

@@ -425,10 +425,11 @@ elseif(DEFINED SECWALK AND NOT "${SECWALK}" STREQUAL "")
     endif()
 elseif(DEFINED SIGNWALK AND NOT "${SIGNWALK}" STREQUAL "")
     set(walk_args "${SEED}" "${STEPS}")
-    if(FAULTY STREQUAL "claim" OR FAULTY STREQUAL "callback" OR FAULTY STREQUAL "stray" OR FAULTY STREQUAL "stray-replay")
+    if(FAULTY STREQUAL "claim" OR FAULTY STREQUAL "callback" OR FAULTY STREQUAL "stray" OR FAULTY STREQUAL "stray-replay"
+       OR FAULTY STREQUAL "select")
         list(APPEND walk_args "--faulty-${FAULTY}")
     elseif(DEFINED FAULTY AND NOT FAULTY STREQUAL "")
-        message(FATAL_ERROR "tlc.cmake: FAULTY is ${FAULTY}, not claim, callback, stray or stray-replay")
+        message(FATAL_ERROR "tlc.cmake: FAULTY is ${FAULTY}, not claim, callback, stray, stray-replay or select")
     endif()
     execute_process(COMMAND "${SIGNWALK}" ${walk_args} "${WORK}/SignInTraceData.tla"
         RESULT_VARIABLE walk_rc OUTPUT_VARIABLE walk_out ERROR_VARIABLE walk_out TIMEOUT 30)

@@ -832,6 +832,8 @@ public:
     // The walk's faulty runs alone: SignInDesk's seams.
     void injectSignInClaimFault() { signIns_.injectClaimFault(); }
     void injectSignInCallbackFault() { signIns_.injectCallbackFault(); }
+    // The walk's faulty run alone: a selection asks for a sign-in whatever its vendor said (the bug of 2026-12-04).
+    void injectSignInSelectFault() { selectFault_ = true; }
 
 private:
     bool deliverBus(const std::string& recipient, const std::string& receipt, const std::string& sender,
@@ -969,6 +971,7 @@ private:
     std::string resetText(std::uint64_t resetAt) const;
     std::set<std::string> signedIn_;
     std::set<std::string> refused_;     // refused for auth in this run (refused()): never read from disk
+    bool selectFault_ = false;          // injectSignInSelectFault: the walk's faulty run alone
     std::map<std::string, Health> health_;   // by AI name: the health check's last word (setHealth)
     std::string newAIMachine_, newAIHome_;   // placeNewAIs
     std::function<bool(const accounts::Account&)> probe_;
