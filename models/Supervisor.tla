@@ -409,6 +409,9 @@ ExitedWith(x) ==
 \* An error of code no-credential (v): the driver ends the open turn, if any, and exits (protocol rule 11). No
 \* driver is started until the person's next prompt, and this one is ended once no turn is open. The hold is for a
 \* sign-in (sh), which only the person gives (AdminStart never lifts it).
+\* A provider the harness could not reach (code unreachable: "Authentication required" with a network cause, the
+\* drivers' reach.py) is no lost login: it is an error of code "" here, one more harness failure owed its recovery,
+\* never nocred; the walk (tests/server/supervisor_walk.cpp) emits it so, and the trace check holds the code to that.
 NoCredential(m, x) ==
     IF m.v # "no-credential" THEN x
     ELSE LET y == [x EXCEPT !.blocked = TRUE, !.nocred = TRUE, !.sh = TRUE] IN

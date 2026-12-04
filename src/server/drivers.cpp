@@ -917,6 +917,11 @@ Config Drivers::config(sync::SessionId id, const ResolvedDriver& driver) const {
     }
     c.present = listed(id);
     c.wallMs = options_.wall;
+    // Out of credits on its account before this server started (the credits book): out from the start.
+    if (options_.wall && !c.account.empty()) {
+        if (const std::uint64_t until = creditsBook_.until(c.account, options_.wall() / 1000); until != 0)
+            c.outAtStart = sync::Credits{true, until, c.account};
+    }
     c.summarize = [this, id, name = c.name](const std::string& prompt) {
         const sync::StoredSession* s = store_.find(id);
         return s == nullptr ? std::string() : summaryOf(name, *s, prompt);
@@ -960,6 +965,9 @@ void Drivers::setLimits(const policy::ServerLimits& l) {
 
 bool Drivers::start(Millis now) {
     started_ = true;
+    // Before any supervisor is made: the accounts that were out of credits when the server stopped (config).
+    if (!options_.creditsBook.empty() && options_.wall)
+        creditsBook_ = loadCreditsBook(options_.creditsBook, options_.wall() / 1000);
     // The server started again: each conversation that had a turn is owed its return summary (docs/coming-back.md).
     if (hub_) hub_->serverStarted();
     for (sync::SessionId id : store_.ids()) {
@@ -1741,9 +1749,55 @@ bool Drivers::showOpen(sync::SessionId id, const Slot& t) {
     for (; t.recoveries < t.sup.recoveries(); ++t.recoveries) hub_->noteRestart(id);
     t.recoveries = t.sup.recoveries();
     const bool credits = hub_->setCredits(id, t.sup.credits());
+    if (credits) keepBook(t);
     // The "Compacting…" bubble while the harness compacts (Supervisor::compacting; models/Compaction.tla).
     const bool compacting = hub_->setCompacting(id, t.sup.compacting());
     return open || activity || credits || compacting;
+}
+
+// A session's credits into the book (server/credits_book.h): out with a reset time puts its account in, until then;
+// back (a turn answered, the account switched) takes the account it put in out. Written whole when it changed; a
+// failure to write is said once, and the book in memory still serves this run.
+void Drivers::keepBook(const Slot& t) {
+    if (options_.creditsBook.empty() || !options_.wall) return;
+    const sync::Credits& c = t.sup.credits();
+    bool changed = creditsBook_.expire(options_.wall() / 1000);
+    if (c.out && c.resetAt != 0 && !c.account.empty()) {
+        if (!t.booked.empty() && t.booked != c.account) changed = creditsBook_.back(t.booked) || changed;
+        changed = creditsBook_.out(c.account, c.resetAt) || changed;
+        t.booked = c.account;
+    } else if (!t.booked.empty()) {
+        changed = creditsBook_.back(t.booked) || changed;
+        t.booked.clear();
+    }
+    if (!changed) return;
+    if (saveCreditsBook(options_.creditsBook, creditsBook_)) {
+        creditsBookSaid_.clear();
+    } else if (creditsBookSaid_ != options_.creditsBook) {
+        creditsBookSaid_ = options_.creditsBook;
+        std::fprintf(stderr, "nexus-server: credits: cannot write %s: an account out of credits is not remembered "
+                     "across a restart until it can be written\n", options_.creditsBook.c_str());
+    }
+}
+
+std::map<std::string, std::string> Drivers::unreachable() const {
+    std::map<std::string, std::string> out;
+    for (const auto& [id, slot] : slots_) {
+        const Supervisor& sup = slot.sup;
+        if (sup.unreachable().empty()) continue;
+        const std::string& account = sup.driverAccount().empty() ? sup.account() : sup.driverAccount();
+        if (!account.empty()) out[account] = sup.unreachable();
+    }
+    return out;
+}
+
+std::map<std::string, std::uint64_t> Drivers::outUntil() const {
+    std::map<std::string, std::uint64_t> out;
+    if (!options_.wall) return out;
+    const std::uint64_t now = options_.wall() / 1000;
+    for (const auto& [account, at] : creditsBook_.entries())
+        if (at > now) out.emplace(account, at);
+    return out;
 }
 
 // The step's effects and durable state, in one step of the store.

@@ -227,8 +227,11 @@ struct Done {
 };
 
 // What kind of error: a broken protocol rule, no usable credential, a --resume id the harness does not know, the
-// harness's own failure, or anything else (also what a code this version does not know reads as).
-enum class ErrorCode { Protocol, NoCredential, SessionNotFound, Harness, UsageLimit, ModelLimit, RateLimit, Other };
+// harness's own failure, a provider the harness could not reach (Unreachable: its login could not be checked, and is
+// kept; a transient failure, never a missing credential), or anything else (also what a code this version does not
+// know reads as).
+enum class ErrorCode { Protocol, NoCredential, SessionNotFound, Harness, UsageLimit, ModelLimit, RateLimit, Unreachable,
+                       Other };
 
 // Something went wrong: what, and what a person does about it. `turn` when it belongs to one. A driver started with
 // `--check` (docs/driver-protocol.md, "Checking that a driver can start") also says what failed: `check` (arguments,

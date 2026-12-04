@@ -12,12 +12,13 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 import uuid
 from collections import deque
 from contextlib import AsyncExitStack
 from pathlib import Path
 
-from . import secret_tool
+from . import reach, secret_tool
 from .account_runtime import enrolled, home_for, process_env, remove_receipt_if_current
 from .ai_dirs import Refused, memory_text, place_text
 from . import backends
@@ -100,6 +101,7 @@ def error(code, cause, *, account=None, fix=None, **fields):
         "usage-limit": "Wait for the included usage to reset or select another signed-in account.",
         "rate-limit": "Send the prompt again once the provider has recovered; nexus does not retry it.",
         "session-not-found": "The next prompt uses a new harness session.",
+        "unreachable": "Nothing to do: the login is kept, and nexus tries again once the provider answers.",
     }
     emit(
         "error",
@@ -307,7 +309,13 @@ class Rpc:
                         raise rate_limit(quota_provider)
                     else:
                         code = "harness"
-                    raise Failure(refused(method, err), code, revoked=code == "no-credential")
+                    failure = Failure(refused(method, err), code, revoked=code == "no-credential")
+                    # "Authentication required" is also what a harness says when it could not reach its provider to
+                    # check the login: reach.refusal_cut looks for that before it is believed. With its data, where a
+                    # harness says why.
+                    failure.ambiguous = code == "no-credential"
+                    failure.detail = json.dumps(err.get("data"))[:2000] if err.get("data") is not None else ""
+                    raise failure
                 return msg["result"]
 
 
@@ -427,12 +435,14 @@ class Turn:
         """Ends the kept host and everything it runs, its sub-agents among them (models/TurnStop.tla StopEndsTools)."""
         if self.host is None:
             return
-        proc, _ = self.host
+        proc, rpc = self.host
         self.host = None
         self.parked = False
         if self.tool_link is not None:
             self.tool_link.end()    # its connections end with the host: no drop (tool_link)
         await reap(proc, None, stopped=True)
+        if getattr(rpc, "tail", None) is not None:
+            rpc.tail.close()
         if self.resources is not None:
             await self.resources.aclose()
             self.resources = None
@@ -905,18 +915,28 @@ class Turn:
                     # Grok's own cross-session memory, off for the whole process: GROK_MEMORY=0 wins over its
                     # config.toml and its managed remote setting (Grok's own docs, in the 1.0.92 binary).
                     env["GROK_MEMORY"] = "0"
-            proc = await asyncio.create_subprocess_exec(
-                *command,
-                env=env,
-                cwd=self.cwd,
-                stdin=-1,
-                stdout=-1,
-                stderr=asyncio.subprocess.DEVNULL,
-                start_new_session=True,
-                umask=0o077,
-                limit=RPC_LINE_LIMIT,
-            )
+            # Its stderr's last lines, for a refused login to be told from a network that is not there (reach.cut).
+            started = time.time()
+            tail, stderr = await reach.Tail.open()
+            try:
+                proc = await asyncio.create_subprocess_exec(
+                    *command,
+                    env=env,
+                    cwd=self.cwd,
+                    stdin=-1,
+                    stdout=-1,
+                    stderr=stderr,
+                    start_new_session=True,
+                    umask=0o077,
+                    limit=RPC_LINE_LIMIT,
+                )
+            except BaseException:
+                tail.close()
+                raise
+            finally:
+                os.close(stderr)
             rpc = Rpc(proc)
+            rpc.tail, rpc.started = tail, started
             if self.tool_link is not None and self.harness == "muse":
                 # Muse reconnects a forfeited MCP server only when told (tool_link): the driver tells it.
                 rpc.link = self.tool_link
@@ -931,7 +951,12 @@ class Turn:
             self.end()
             code = exc.code
             cause = str(exc)
-            if exc.revoked:
+            # A login refused while the provider cannot be reached is no lost login (reach.py): the receipt stays, the
+            # account stays signed in, and the server retries the turn as it does any harness failure.
+            network = await reach.refusal_cut(self.harness, exc, rpc, home)
+            if network is not None:
+                code, cause = "unreachable", reach.unreachable_text(*network)
+            elif exc.revoked:
                 try:
                     if not remove_receipt_if_current(home, self.harness, receipt):
                         code = "harness"
@@ -1015,6 +1040,16 @@ QUICK_EXIT = 1
 
 
 async def reap(proc, rpc, *, stopped, interrupt=False, grace=QUICK_EXIT):
+    """Ends the harness (end_harness), and then its stderr's tail: a process it left holding that pipe keeps nothing of
+    the driver's open (reach.Tail)."""
+    try:
+        await end_harness(proc, rpc, stopped=stopped, interrupt=interrupt, grace=grace)
+    finally:
+        if rpc is not None and getattr(rpc, "tail", None) is not None:
+            rpc.tail.close()
+
+
+async def end_harness(proc, rpc, *, stopped, interrupt=False, grace=QUICK_EXIT):
     """Ends the harness. A stopped turn ends its tool commands too: the harness's processes are read while it still
     holds them, and every group among them is ended once the harness is, so that a shell command running in a group of
     its own does not outlive the turn (models/TurnStop.tla StopEndsTools). One not stopped that does not exit by itself
@@ -1442,22 +1477,39 @@ def check_session(args, provider):
 
     async def probe():
         command = provider.chat_command(args.binary, home, args.cwd)
-        proc = await asyncio.create_subprocess_exec(
-            *command, env=process_env(args.harness, home), cwd=str(home / "room"), stdin=-1, stdout=-1,
-            stderr=asyncio.subprocess.DEVNULL, start_new_session=True, umask=0o077, limit=4 * LIMIT)
+        started = time.time()
+        tail, stderr = await reach.Tail.open()
         try:
-            await start(Rpc(proc), home)
+            proc = await asyncio.create_subprocess_exec(
+                *command, env=process_env(args.harness, home), cwd=str(home / "room"), stdin=-1, stdout=-1,
+                stderr=stderr, start_new_session=True, umask=0o077, limit=4 * LIMIT)
+        except BaseException:
+            tail.close()
+            raise
+        finally:
+            os.close(stderr)
+        rpc = Rpc(proc)
+        rpc.tail, rpc.started = tail, started
+        try:
+            await start(rpc, home)
+        except Failure as exc:
+            # A login refused while the provider cannot be reached is no lost login (reach.py): the check says so.
+            network = await reach.refusal_cut(args.harness, exc, rpc, home)
+            if network is None:
+                raise
+            raise Failure(reach.unreachable_text(*network), "unreachable") from None
         finally:
             try:
                 os.killpg(proc.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
             await proc.wait()
+            tail.close()
 
     try:
         asyncio.run(asyncio.wait_for(probe(), 2 * CHECK_DEADLINE))
     except Failure as exc:
-        if exc.code == "no-credential":
+        if exc.code in {"no-credential", "unreachable"}:
             raise
         raise CheckFailure("session", f"{name} refused to start a session: {exc}", fix) from None
     except (TimeoutError, asyncio.TimeoutError):
@@ -1615,6 +1667,9 @@ def main():
         elif exc.code == "no-credential":
             emit("error", code=exc.code, cause=str(exc), fix=sign_in_fix(args.account), check=step,
                  account=args.account)
+        elif exc.code == "unreachable":
+            # The provider's step, not the account's: the login is not in question (reach.py).
+            error(exc.code, str(exc), check="session", account=args.account)
         else:
             error(exc.code, str(exc), fix=CHECK_FIXES[step], check=step)
     except (ValueError, OSError, argparse.ArgumentError, SystemExit) as exc:
