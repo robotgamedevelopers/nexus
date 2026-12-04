@@ -5926,7 +5926,7 @@ void compactionStyleIsPolicy() {
     CHECK(style.compaction.fill == 0x102030 && style.compaction.outline == 0x5cb4ef);
     CHECK(style.compaction.running == "Squeezing…" && style.compaction.done == "Compacted");
     CHECK(readTranscriptStyleJson(R"j({"compaction": {"outline": "oklch(0.72 0.15 150)"}})j", style, why));
-    CHECK(style.compaction.outline == 0x5cb4ef);
+    CHECK(style.compaction.outline == 0x53be70);
     CHECK(readTranscriptStyleJson(R"j({"compaction": {"ink": "oklch(1 0 0)"}})j", style, why) && style.compaction.ink == 0xffffff);
     CHECK(readTranscriptStyleJson(R"({"compaction": {"ink": "#eeeeee"}})", style, why) && style.compaction.ink == 0xeeeeee);
     for (const char* bad : {R"({"compaction": []})", R"({"compaction": {"fill": "green"}})",
