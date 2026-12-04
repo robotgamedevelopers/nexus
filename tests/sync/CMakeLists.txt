@@ -444,6 +444,9 @@ tlc_test(tlc_out_of_credits_witness_reset_lost WCreditsResetLost witnesses/WCred
 tlc_test(tlc_out_of_credits_witness_reset_unheld WCreditsResetUnheld witnesses/WCreditsResetUnheld.cfg invariant PROPERTY BrokenHeld)
 tlc_test(tlc_out_of_credits_witness_switch WCreditsSwitch witnesses/WCreditsSwitch.cfg invariant PROPERTY BrokenSwitch)
 tlc_test(tlc_out_of_credits_witness_blocked WCreditsBlocked witnesses/WCreditsBlocked.cfg invariant PROPERTY BrokenBlocked)
+# The hold across a restart (the credits book, Studio 2026-12-03): the server before it, which kept the credits in
+# memory only, so a restart ended the hold before its reset time (HoldOutlivesRestart).
+tlc_test(tlc_out_of_credits_witness_forget WCreditsForget witnesses/WCreditsForget.cfg action PROPERTY HoldOutlivesRestart)
 # The check at a switch (Glenn, 2026-12-01; src/sync/credit_checks.h): a check ends (every lookup in flight is
 # answered), and its reversed witnesses: a lookup's result for the account the session left painting its bubble
 # (BubbleOnItsAccount), the server before the check, which drew nothing until a prompt reached the limit

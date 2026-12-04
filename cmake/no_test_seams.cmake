@@ -7,7 +7,7 @@
 if(NOT DEFINED BINARY OR NOT EXISTS "${BINARY}")
     message(FATAL_ERROR "no_test_seams: no binary to check (BINARY=${BINARY})")
 endif()
-file(STRINGS "${BINARY}" found REGEX "NEXUS_TEST_FLUSH_GATE|NEXUS_TEST_HELD_WAIT_MS|NEXUS_DRAIN_MS")
+file(STRINGS "${BINARY}" found REGEX "NEXUS_TEST_FLUSH_GATE|NEXUS_TEST_HELD_WAIT_MS|NEXUS_TEST_HOUSE_HOLD_MS|NEXUS_DRAIN_MS")
 if(found)
     # The first word is one token, so that CMake's wrapping of the message never splits what the test looks for.
     message(FATAL_ERROR "no_test_seams:FOUND ${BINARY} reads a test seam from its environment; only the test build "

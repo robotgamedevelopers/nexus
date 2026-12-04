@@ -15,6 +15,8 @@ namespace {
 // Set only by tests/link/server_lock.cpp: the start's wait for a lock held by a writer that does not answer, so that a
 // test sees it run out without waiting 10 s.
 constexpr const char* kHeldWaitVariable = "NEXUS_TEST_HELD_WAIT_MS";
+// Set only by tests/server/house_run_bound.cpp: a housekeeping run holds this long before it looks at anything.
+constexpr const char* kHouseHoldVariable = "NEXUS_TEST_HOUSE_HOLD_MS";
 
 } // namespace
 
@@ -39,6 +41,11 @@ std::optional<std::uint64_t> drainMs() {
     const unsigned long long ms = std::strtoull(drain, &end, 10);
     if (end == drain || *end != 0) return std::nullopt;
     return static_cast<std::uint64_t>(ms);
+}
+
+std::uint64_t houseHoldMs() {
+    if (const char* hold = std::getenv(kHouseHoldVariable)) return std::strtoull(hold, nullptr, 10);
+    return 0;
 }
 
 } // namespace nexus::server::seams

@@ -84,7 +84,7 @@ std::vector<Emitted> emitted() {
             const std::regex call("(refuseCredential|fail|refuse)\\(\\s*" + lit);
             const std::regex cause("cause:\\s*" + lit);
             const std::regex direct("this\\.error\\(\\s*" + lit + "[^;]*?'(protocol|no-credential|harness|other|"
-                                    "usage-limit|model-limit|session-not-found)'\\s*[,)]");
+                                    "usage-limit|model-limit|session-not-found|unreachable)'\\s*[,)]");
             for (std::sregex_iterator it(text.begin(), text.end(), call), end; it != end; ++it) {
                 const std::string m = (*it)[1].str();
                 out.push_back({e.path().filename().string(),
@@ -169,6 +169,12 @@ void the_ids_are_the_right_ones() {
           "home_unreadable");
     CHECK(driverMessageId("other", "nexus driver policy: no_sandbox must be boolean") == "launcher_setup");
     CHECK(driverMessageId("no-credential", "Codex requires a ChatGPT subscription login.") == "sign_in_needed");
+    // A provider not reached is never a sign-in (reach.py, reach.ts), whatever the cause quotes of the refusal.
+    CHECK(driverMessageId("unreachable", "Can't reach Google (oauth2.googleapis.com: no DNS answer), so the login "
+                                         "could not be checked.") == "provider_unreachable");
+    CHECK(driverMessageId("starts-held", "Can't reach Google (oauth2.googleapis.com: no DNS answer), so the login "
+                                         "could not be checked.") == "provider_unreachable");
+    CHECK(driverMessageShown("provider_unreachable") == MessageShown::Broken);
     CHECK(driverMessageId("usage-limit", "anything") == "usage_limit");
     CHECK(driverMessageId("harness", "Claude ended the turn with an error (error_during_execution): Prompt is too long")
           == "conversation_too_long");

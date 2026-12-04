@@ -96,6 +96,7 @@
 #include "server/handover.h"
 #include "server/home.h"
 #include "server/housekeeping_posix.h"
+#include "server/test_seams.h"
 #include "server/install.h"
 #include "server/log_stamp.h"
 #include "server/server.h"
@@ -462,7 +463,8 @@ int nexusServerMain(int argc, char** argv) {
     if (command == "config") {
         return nexus::server::config(paths, configArgs);
     }
-    if (command == "housekeep-run") return nexus::housekeeping::runMain(configArgs, paths.dir);
+    if (command == "housekeep-run")
+        return nexus::housekeeping::runMain(configArgs, paths.dir, nexus::server::seams::houseHoldMs());
     if (command == "housekeeping") return configArgs.empty() ? nexus::housekeeping::statusMain(paths.dir) : usage();
     if (command == "housekeep") return nexus::server::housekeep(paths, configArgs);
     if (command == "check-ais") {

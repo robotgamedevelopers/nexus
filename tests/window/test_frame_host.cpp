@@ -12,6 +12,7 @@
 #include "style.h"
 #include "setting_shown.h"
 #include "test_link_port.h"
+#include "touch_attention.h"
 
 namespace {
 
@@ -1175,6 +1176,16 @@ void cutActionsAreShown() {
 // it, else none) once per change, mends a server that forgot it once, posts a notification for a "needs you" mark the
 // person is not looking at (and never for the first state's old marks or the session in view), withdraws it when the
 // mark is read anywhere, and a click on it selects that AI's tab.
+// A phone or a tablet sees its window only while the app is active and unlocked (touch_attention.h): in the background,
+// inactive under a system sheet, or behind its own lock, a session that needs the person notifies, through the same
+// FrameHost path attentionReportsViewsAndNotifies walks. Plant: attending in the background.
+void touchAttendingIsActiveAndUnlocked() {
+    CHECK(touchAttending(true, true));
+    CHECK(!touchAttending(false, true));     // inactive or in the background
+    CHECK(!touchAttending(true, false));     // its own lock screen is over it
+    CHECK(!touchAttending(false, false));
+}
+
 void attentionReportsViewsAndNotifies() {
     Window w("ada");
     bool looking = false;
@@ -1554,6 +1565,7 @@ int main() {
     queuedBubbleSentByTheEmptyEnterSoundsOneSend();
     queuedBubbleSentAtTheTurnsEndSoundsOneSend();
     attentionReportsViewsAndNotifies();
+    touchAttendingIsActiveAndUnlocked();
     notificationFlagsAreCarried();
     dismissedAIRemainsLocal();
     lockedHostDropsInput();

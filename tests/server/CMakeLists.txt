@@ -67,6 +67,13 @@ target_include_directories(peer_talk_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..
 target_compile_options(peer_talk_walk PRIVATE ${warnings})
 add_dependencies(supervisor_walk peer_talk_walk)
 
+# The accounts out of credits kept across a start (src/server/credits_book.h): its text, its expiry and its file.
+add_executable(credits_book_test credits_book_test.cpp)
+target_link_libraries(credits_book_test PRIVATE nexus_supervisor)
+target_compile_options(credits_book_test PRIVATE ${warnings})
+add_test(NAME credits_book_unit COMMAND credits_book_test)
+set_tests_properties(credits_book_unit PROPERTIES LABELS unit TIMEOUT 30)
+
 add_executable(supervisor_test supervisor_test.cpp)
 target_link_libraries(supervisor_test PRIVATE nexus_supervisor)
 target_compile_options(supervisor_test PRIVATE ${warnings})
@@ -165,7 +172,7 @@ add_dependencies(model_checks resume_walk)
 
 foreach(group start turns waiting waiting_unbounded bus_backlog coming_back protocol deadlines text failed_starts credential stop stop_hammered ai_removed
               hub_ai_removed queue take_queue take_queue_keeps_agents steer_place peer_talk shutdown restart continuation settings account place limit activity
-              holds_work wake busy interrupted recover recover_limits recover_restart recover_ending_restart throttle_not_recovered throttle_held system_prompts server_stops signin steering out_of_credits credits_held fable_only_limit
+              holds_work wake busy interrupted recover recover_limits recover_restart recover_ending_restart throttle_not_recovered throttle_held system_prompts server_stops signin steering out_of_credits credits_held credits_at_start unreachable fable_only_limit
               credits_kept credits_switch credits_cursor stale_build stale_kept compaction admin_start)
     add_test(NAME supervisor_unit_${group} COMMAND supervisor_test ${group})
     set_tests_properties(supervisor_unit_${group} PROPERTIES LABELS unit TIMEOUT 30)
@@ -1069,7 +1076,7 @@ if(NOT WIN32)
     handover_tlc_test(tlc_handover_agent_swap HandoverAgentSwap.cfg Handover pass WORKERS 4 CAP 180 NIGHTLY)
     handover_tlc_test(tlc_handover_agent_swap_wide HandoverAgentSwapWide.cfg Handover pass WORKERS 8 NIGHTLY CAP 600)
     handover_tlc_test(tlc_handover_witness_await_superseded_fails witnesses/HAwaitSupersededFails.cfg Handover temporal
-                      PROPERTY StartServes WORKERS 8 NIGHTLY CAP 600)
+                      PROPERTY StartServes)
 
     handover_tlc_test(tlc_handover_witness_no_lock witnesses/HNoLock.cfg Handover invariant
                       PROPERTY OneHandover)
@@ -1491,12 +1498,12 @@ tlc_test(tlc_grey_cursor_trace_faulty_lost_solid_rejected GreyCursorTrace GreyCu
 # limit taken as the account's (modelout), and a /model to another model that kept the model limit's hold (modelkept),
 # and a turn the person did not type opened before a wait a provider stated with a rate limit (waitsent); the walks
 # keep what comes during that wait and send it after (a wake, a bus message).
-# Seeds whose walks reach every part, the model limit's too (the walk fails one that does not).
-foreach(seed 2 107 150 157)
+# Seeds whose walks reach every part, the model limit's and a restart while held too (the walk fails one that does not).
+foreach(seed 2 107 198 215)
     tlc_test(tlc_out_of_credits_trace_seed_${seed} OutOfCreditsTrace OutOfCreditsTrace.cfg pass
              SIMPLEWALK credits_walk DATA OutOfCreditsTraceData SEED ${seed} STEPS 1000)
 endforeach()
-foreach(fault stack said stays sent lost switch red stale blind reset modelout modelkept waitsent)
+foreach(fault stack said stays sent lost switch red stale blind reset modelout modelkept waitsent forget)
     tlc_test(tlc_out_of_credits_trace_faulty_${fault}_rejected OutOfCreditsTrace OutOfCreditsTrace.cfg deadlock
              SIMPLEWALK credits_walk DATA OutOfCreditsTraceData SEED 2 STEPS 1000 FAULTY ${fault})
 endforeach()
@@ -1986,6 +1993,19 @@ foreach(group rules never recheck dry schedule args floor posix policy)
         WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/housekeeping-test")
     set_tests_properties(server_unit_housekeeping_${group} PROPERTIES LABELS unit TIMEOUT 30)
 endforeach()
+# No housekeeping run outlives what started it (Server::houseEnd, housekeeping_posix.cpp watchParent,
+# models/Housekeeping.tla NoRunWithoutServer): a run whose parent exits ends itself, and a run the server started is
+# reaped by the server's stop. Functional: real processes, a real server, the test build's hold seam.
+if(TARGET nexus-server-seams)
+    add_executable(house_run_bound house_run_bound.cpp)
+    target_compile_options(house_run_bound PRIVATE ${warnings})
+    add_dependencies(house_run_bound nexus-server-seams)
+    string(MD5 house_bound_hash "${CMAKE_BINARY_DIR}")
+    string(SUBSTRING "${house_bound_hash}" 0 10 house_bound_hash)
+    add_test(NAME house_run_bound_functional COMMAND house_run_bound $<TARGET_FILE:nexus-server-seams>
+        /tmp/nexus-house-bound-${house_bound_hash})
+    set_tests_properties(house_run_bound_functional PROPERTIES LABELS functional TIMEOUT 60 NEXUS_NEEDS nexus-server)
+endif()
 
 # Keeping each harness up to date (src/server/harness_update.h, docs/harness-updates.md, models/HarnessUpdate.tla):
 #   unit   harness_update_test (harness_update_unit_*): versions read and compared, the book (a check at most once an

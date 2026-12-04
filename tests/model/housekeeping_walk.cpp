@@ -2,17 +2,22 @@
 // the trace as a TLA+ module (HousekeepingTraceData.tla) for models/HousekeepingTrace.tla, under which TLC checks that
 // the trace is a behaviour of models/Housekeeping.tla.
 //
-//   housekeeping_walk <seed> <steps> <out.tla> [--faulty-recheck | --faulty-dirty | --faulty-outside]
+//   housekeeping_walk <seed> <steps> <out.tla> [--faulty-recheck | --faulty-dirty | --faulty-outside |
+//                                               --faulty-unscheduled]
 //
 // The world is an in-memory Fs: a build tree (b), a Go cache past its size (c), nexus's temporary directory (t), a
 // clone (g) and a source tree (s), all under the managed roots, and a build tree outside them (o). The walk stands in for processes starting and stopping in them, files written, a clock moving by steps drawn from the seed,
 // commits nobody pushed, rebuilds of what was removed, and a disk filling; the run starts when Schedule says it is due
-// (the timer, or the disk low) or when asked, dry or not. No time, no files but the trace.
+// (the timer, or the disk low) or when asked, dry or not. The server stops (its run cut, as Server::houseEnd cuts it)
+// and starts again, at most twice, each time under a test harness (Settings::scheduled false, NEXUS_HOUSEKEEPING=off)
+// or not; a new server is a new Schedule. No time, no files but the trace.
 //
 // Each fault is an Fs that lies to the code, as broken code would see the world; TLC must reject their traces:
 //   --faulty-recheck  at a claim the Fs answers what it answered at the scan (a run that never judges again)
 //   --faulty-dirty    a clone is always clean and pushed (a run that never asks git)
 //   --faulty-outside  the root above o is managed too (settings that grant a directory outside the roots)
+//   --faulty-unscheduled  the first server is a test harness's, and Schedule is asked as if it were not (a server that
+//                     ignores NEXUS_HOUSEKEEPING=off): a timer or pressure run starts where the spec has none
 
 #include "server/housekeeping.h"
 
@@ -46,7 +51,7 @@ const std::vector<std::string> kNames = {"b", "c", "t", "g", "s", "o"};
 const std::map<std::string, std::string> kPaths = {{"b", "/w/b"}, {"c", "/w/c"}, {"t", "/t/nx-work-1"}, {"g", "/w/g"},
     {"s", "/w/s"}, {"o", "/out/b"}};
 
-enum class Fault { None, Recheck, Dirty, Outside };
+enum class Fault { None, Recheck, Dirty, Outside, Unscheduled };
 
 // The world as the walk knows it: the ground truth the trace records.
 struct World {
@@ -141,7 +146,7 @@ const char* whatOf(Outcome o) {
 int main(int argc, char** argv) {
     if (argc < 4) {
         std::fprintf(stderr, "usage: housekeeping_walk <seed> <steps> <out.tla> [--faulty-recheck|--faulty-dirty|"
-            "--faulty-outside]\n");
+            "--faulty-outside|--faulty-unscheduled]\n");
         return 2;
     }
     char* end = nullptr;
@@ -154,6 +159,7 @@ int main(int argc, char** argv) {
         if (std::strcmp(argv[i], "--faulty-recheck") == 0) fault = Fault::Recheck;
         else if (std::strcmp(argv[i], "--faulty-dirty") == 0) fault = Fault::Dirty;
         else if (std::strcmp(argv[i], "--faulty-outside") == 0) fault = Fault::Outside;
+        else if (std::strcmp(argv[i], "--faulty-unscheduled") == 0) fault = Fault::Unscheduled;
         else {
             std::fprintf(stderr, "housekeeping_walk: unknown argument %s\n", argv[i]);
             return 2;
@@ -173,6 +179,11 @@ int main(int argc, char** argv) {
     settings.everySeconds = 5000;
     settings.firstSeconds = 2000;
     settings.pressureRepeatSeconds = 500;
+    // The server: running, scheduled (no harness) unless the fault says otherwise, and how often it stopped.
+    bool up = true;
+    settings.scheduled = fault != Fault::Unscheduled;
+    int stops = 0;
+    constexpr int kStopsBound = 2;   // Housekeeping.tla StopsBound
     Schedule schedule(w.now);
     std::unique_ptr<Run> run;
     std::string ld = "none", lw = "none";
@@ -192,7 +203,8 @@ int main(int argc, char** argv) {
             (b ? "TRUE" : "FALSE") + ", q |-> " + setText(q) + ", gone |-> " + setText(w.gone) + ", busy |-> " +
             setText(w.busy) + ", quiet |-> " + setText(quiet) + ", dirty |-> " + setText(w.dirty) + ", phase |-> \"" +
             phase + "\", pending |-> " + setText(pending) + ", dry |-> " + (curDry ? "TRUE" : "FALSE") +
-            ", low |-> " + (w.low ? "TRUE" : "FALSE") + ", ld |-> \"" + ld + "\", lw |-> \"" + lw + "\"]");
+            ", low |-> " + (w.low ? "TRUE" : "FALSE") + ", ld |-> \"" + ld + "\", lw |-> \"" + lw + "\", up |-> " +
+            (up ? "TRUE" : "FALSE") + ", sc |-> " + (settings.scheduled ? "TRUE" : "FALSE") + "]");
     };
     record("init", "none", "none", false, {});
     std::size_t removed = 0, would = 0, keptAgain = 0, pressure = 0, ran = 0;
@@ -230,9 +242,30 @@ int main(int argc, char** argv) {
             }
             continue;
         }
+        if (!up) {
+            if (rng.below(3) != 0) continue;
+            // A server starts again: a new Schedule, under a test harness one time in three.
+            up = true;
+            settings.scheduled = rng.below(3) != 0;
+            schedule = Schedule(w.now);
+            ld = lw = "none";
+            record("up", "none", "none", false, {});
+            continue;
+        }
+        if (stops < kStopsBound && rng.below(300) == 0) {
+            // The server stops: the run going is cut with it (Server::houseEnd), the disk as it is.
+            run.reset();
+            up = false;
+            ++stops;
+            ld = lw = "none";
+            record("stop", "none", "none", false, {});
+            continue;
+        }
         if (!run && rng.below(5) == 0) {
             const Space space{"/w", w.low ? kGiB : 900 * kGiB, 1000 * kGiB};
-            const auto due = schedule.due(w.now, {space}, settings);
+            Settings asked = settings;
+            if (fault == Fault::Unscheduled) asked.scheduled = true;
+            const auto due = schedule.due(w.now, {space}, asked);
             std::string reason;
             bool dry = false;
             if (due) {
@@ -330,13 +363,13 @@ int main(int argc, char** argv) {
     }
     // A walk that never removed, never said a dry run's, never kept one judged again, never ran for a low disk, checks
     // too little.
-    if (fault == Fault::None && (removed == 0 || would == 0 || keptAgain == 0 || pressure == 0)) {
+    if (fault == Fault::None && (removed == 0 || would == 0 || keptAgain == 0 || pressure == 0 || stops == 0)) {
         std::fprintf(stderr, "housekeeping_walk: seed %llu reached too little (removed %zu, would %zu, kept again %zu, "
-            "pressure %zu): use more steps\n", static_cast<unsigned long long>(seed), removed, would, keptAgain,
-            pressure);
+            "pressure %zu, stops %d): use more steps\n", static_cast<unsigned long long>(seed), removed, would,
+            keptAgain, pressure, stops);
         return 1;
     }
-    std::printf("housekeeping_walk: %zu steps, %zu runs; removed %zu, would %zu, kept again %zu, pressure %zu\n",
-        records.size() - 1, ran, removed, would, keptAgain, pressure);
+    std::printf("housekeeping_walk: %zu steps, %zu runs; removed %zu, would %zu, kept again %zu, pressure %zu, "
+        "stops %d\n", records.size() - 1, ran, removed, would, keptAgain, pressure, stops);
     return 0;
 }

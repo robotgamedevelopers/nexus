@@ -262,6 +262,29 @@ struct Harness {
         prFontSystemDestroy(system);
     }
 
+    // Writes `from` over the watched policy file `to`, waits on the clock for the watcher to adopt it (its thread reads
+    // every 250 ms), then runs one frame, which reads it; false when the watcher did not adopt it in time. No frames
+    // while it waits: the window's clock is the frames' (1/60 s each), and a wait that drew frames as fast as the host
+    // ran them moved it by a different amount each run, by minutes on an idle host, so what the test did next met a
+    // different window each time (window_group_drag, 2026-12-03: at 1434 s on the window's clock the first of four
+    // shortcuts opened no tab, 1 run in 2 on a Linux bench with the wait's sleep taken out, 1 in 3 on captain at -j 32).
+    bool rewriteWatched(const std::string& from, const std::string& to,
+        std::chrono::milliseconds limit = std::chrono::seconds(3)) {
+        const auto before = view.application->refresh();
+        std::filesystem::copy_file(from, to, std::filesystem::copy_options::overwrite_existing);
+        const auto until = std::chrono::steady_clock::now() + limit;
+        while (view.application->refresh() == before) {
+            if (std::chrono::steady_clock::now() >= until) {
+                std::fprintf(stderr, "  the policy watcher did not adopt %s within %lld ms\n", from.c_str(),
+                    static_cast<long long>(limit.count()));
+                return false;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        frame();
+        return true;
+    }
+
     void frame() {
         beginWindowFrame(view, kit, fonts);
         time += 1.0 / 60;
@@ -11921,29 +11944,37 @@ void aFailedLinkShowsOnTheDashboard() {
     CHECK(h.hasText(root, h.board.problem) && !h.hasText(root, failed));
 }
 
-// An iPad's regular width (View::columnScale, style.h kRegularWidthColumn): the prompt box and the transcript's column
-// stand 10% narrower than the policy's width, centred where they stood, and their left and right edges still line up.
-void regularWidthNarrowsThePromptAndTheColumn() {
-    Harness h;
-    h.frame();
-    h.frame();
-    const PrRect box = h.bounds(h.view.promptBox);
-    const PrRect column = h.bounds(h.view.items[h.active().id].column);
+// A tablet (View::idiom "pad", any OS): the prompt box, the transcript's column and the header's first tab share one
+// left edge, ui_style.tablet_edge (20 pt) from the window's side, and the box and the column one right edge as far from
+// the other side, at any width (owner, 2026-12-03: "check the padding on left/right below"; "it seems excessive on the
+// ipad. wasting a lot of space on a smaller screen"). A desktop keeps the policy's width. Plant: the old 0.9 share of
+// the policy's width (81 pt a side at 1376 points), or the first tab at the strip's own leading.
+void tabletSharesOneEdge() {
     const auto near = [](float a, float b) { return std::fabs(a - b) <= 1.f; };
-    CHECK(box.right - box.left > 100);
-    CHECK(near(column.left, box.left) && near(column.right, box.right));
-    h.view.columnScale = style::kRegularWidthColumn;
-    h.frame();
-    h.frame();
-    const PrRect narrow = h.bounds(h.view.promptBox);
-    const PrRect narrowColumn = h.bounds(h.view.items[h.active().id].column);
-    CHECK(near(narrow.right - narrow.left, (box.right - box.left) * style::kRegularWidthColumn));
-    CHECK(near(narrow.left + narrow.right, box.left + box.right));
-    CHECK(near(narrowColumn.left, narrow.left) && near(narrowColumn.right, narrow.right));
-    if (!near(narrow.right - narrow.left, (box.right - box.left) * style::kRegularWidthColumn) ||
-        !near(narrowColumn.left, narrow.left) || !near(narrowColumn.right, narrow.right))
-        std::fprintf(stderr, "prompt %g..%g -> %g..%g, column %g..%g -> %g..%g\n", box.left, box.right, narrow.left,
-            narrow.right, column.left, column.right, narrowColumn.left, narrowColumn.right);
+    for (const PrVec2 extent : {PrVec2{1376, 1032}, PrVec2{1032, 1376}, PrVec2{744, 1133}}) {
+        Harness h(aisNamed(3), true);
+        h.extent = h.view.extent = extent;
+        h.view.idiom = "pad";
+        h.frame(); h.frame(); h.frame();
+        const float edge = h.look.ui.tablet_edge;
+        CHECK(edge == 20);
+        const PrRect box = h.bounds(h.view.promptBox);
+        const PrRect column = h.bounds(h.view.items[h.active().id].column);
+        const PrRect tab = h.bounds(h.view.tabNodes.front());
+        CHECK(near(box.left, edge) && near(box.right, extent.x - edge));
+        CHECK(near(column.left, edge) && near(column.right, extent.x - edge));
+        CHECK(near(tab.left, edge));
+        if (!near(box.left, edge) || !near(box.right, extent.x - edge) || !near(column.left, edge) ||
+            !near(column.right, extent.x - edge) || !near(tab.left, edge))
+            std::fprintf(stderr, "tablet %gx%g: prompt %g..%g, column %g..%g, first tab at %g\n", extent.x, extent.y,
+                box.left, box.right, column.left, column.right, tab.left);
+    }
+    // A desktop at the same width keeps the policy's prompt width, centred.
+    Harness h(aisNamed(3), true);
+    h.extent = h.view.extent = {1376, 1032};
+    h.frame(); h.frame(); h.frame();
+    const PrRect box = h.bounds(h.view.promptBox);
+    CHECK(near(box.right - box.left, 1376 * h.view.windowApp.surface.prompt.width / 100));
 }
 
 // An AI reply's paragraphs and its bullets wrap at transcript_style.reply_measure (default 160 characters, so that on
@@ -12719,7 +12750,7 @@ void idlePulseAndConfiguration(const char* active, const char* disabled) {
     // Restore the text measured above, then reload just the animation switch.
     h.model.pop_held(h.model.active());
     h.model.restore_held(h.model.active(), "held pulse");
-    std::filesystem::copy_file(disabled, live, std::filesystem::copy_options::overwrite_existing);
+    CHECK(h.rewriteWatched(disabled, live));
     wait(false);
     CHECK(!h.hasText(h.window(), "Fri 27 Nov 12:46 PM"));
     h.view.headerNotch = {440, 0, 560, 38}; h.frame(); h.frame();
@@ -13161,7 +13192,7 @@ const InputCase kInputCases[] = {
     {"connectingUsesWhiteCursorPulse", [] { connectingUsesWhiteCursorPulse(); }},
     {"textKeysZoomTheBoard", [] { textKeysZoomTheBoard(); }},
     {"dashboardKeepsRosterDiagnosticsOffscreen", [] { dashboardKeepsRosterDiagnosticsOffscreen(); }},
-    {"regularWidthNarrowsThePromptAndTheColumn", [] { regularWidthNarrowsThePromptAndTheColumn(); }},
+    {"tabletSharesOneEdge", [] { tabletSharesOneEdge(); }},
     {"compactWidthRepliesTakeTheWholeColumn", [] { compactWidthRepliesTakeTheWholeColumn(); }},
     {"desktopRepliesWrapAtTwoThirds", [] { desktopRepliesWrapAtTwoThirds(); }},
     {"aFailedLinkShowsOnTheDashboard", [] { aFailedLinkShowsOnTheDashboard(); }},
@@ -13852,12 +13883,7 @@ int main(int argc, char** argv) {
         down(style::kCommand);
         CHECK(h.view.accountPicker && h.view.accountPicker->highlighted == 2);
         if (argc == 4) {
-            std::filesystem::copy_file(argv[3], argv[2], std::filesystem::copy_options::overwrite_existing);
-            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
-            while (!h.hasText(h.tabs()[h.model.active()], "Session") && std::chrono::steady_clock::now() < deadline) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(10));
-                h.frame();
-            }
+            CHECK(h.rewriteWatched(argv[3], argv[2]));
             CHECK(h.hasText(h.tabs()[h.model.active()], "Session"));
             h.frame();
             CHECK(h.look.tabs.fill == 0x112233 && h.look.tabs.selectedWeight == 500);
@@ -13886,12 +13912,7 @@ int main(int argc, char** argv) {
         h.view.application->watch(argv[2]);
         const auto activate = [&](const char* bundle) {
             auto before = h.view.windowApp.layoutGeneration;
-            std::filesystem::copy_file(bundle, argv[2], std::filesystem::copy_options::overwrite_existing);
-            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
-            while (h.view.windowApp.layoutGeneration == before && std::chrono::steady_clock::now() < deadline) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(10));
-                h.frame();
-            }
+            CHECK(h.rewriteWatched(bundle, argv[2]));
             CHECK(h.view.windowApp.layoutGeneration != before);
         };
         activate(argv[3]);
@@ -13952,12 +13973,8 @@ int main(int argc, char** argv) {
         h.commandW();
         CHECK(h.active().id == first && h.model.tab_count() == 4);
         CHECK(h.terminals.closed.size() == 1);
-        std::filesystem::copy_file(argv[3], argv[2]);
-        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(3);
-        while (h.view.windowApp.closable.value_or(true) && std::chrono::steady_clock::now() < until) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
-            h.frame();
-        }
+        CHECK(h.rewriteWatched(argv[3], argv[2]));
+        CHECK(!h.view.windowApp.closable.value_or(true));
         h.commandW();
         CHECK(h.active().id == first && h.terminals.running.count(first) && h.terminals.closed.size() == 1);
         h.commandDigit(1);
@@ -13984,13 +14001,9 @@ int main(int argc, char** argv) {
         CHECK(h.active().held == "before" && h.active().transcript.empty());
         h.enter();
         CHECK(h.active().transcript.size() == 1 && h.active().held.empty());
-        std::filesystem::copy_file(argv[2], argv[1]);
-        // Wait for the running window to observe the atomic activation.
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
-        while (!h.view.windowApp.types.count("editor") && std::chrono::steady_clock::now() < deadline) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
-            h.frame();
-        }
+        // The running window observes the activation.
+        CHECK(h.rewriteWatched(argv[2], argv[1], std::chrono::seconds(2)));
+        CHECK(h.view.windowApp.types.count("editor"));
         CHECK(near(h.view.windowApp.overlayOpacity * 100, 35.0f));
         h.frame();
         CHECK(h.look.messageCard.fill == 0xedf2ea && h.look.messageCard.ink == 0x192218);
@@ -14056,29 +14069,21 @@ int main(int argc, char** argv) {
             CHECK(!styled.hasText(styled.window(), "Bash: git status"));
             const std::string styleFile = std::string(argv[1]) + ".styles";
             styled.view.application->watch(styleFile);
-            std::filesystem::copy_file(argv[2], styleFile);
-            const auto waitForStyle = [&](bool notices) {
-                const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(3);
-                do {
-                    styled.frame();
-                    const auto& colors = styled.view.windowApp.transcriptStyle;
-                    if (colors.fill == 0x102030 && colors.showNotices == notices && colors.showTools == notices) break;
-                    std::this_thread::sleep_for(std::chrono::milliseconds(10));
-                } while (std::chrono::steady_clock::now() < until);
+            const auto restyle = [&](const char* bundle, bool notices) {
+                CHECK(styled.rewriteWatched(bundle, styleFile));
                 styled.frame();
                 styled.frame();
                 const auto& colors = styled.view.windowApp.transcriptStyle;
                 CHECK(colors.fill == 0x102030 && colors.showNotices == notices && colors.showTools == notices);
             };
-            waitForStyle(false);
+            restyle(argv[2], false);
             checkTextPaint(styled, "Fixture question", 0x9a9a9a, 0x102030);
             checkTextPaint(styled, "Fixture queued", 0x9a9a9a, 0x102030);
             checkTextPaint(styled, "Fixture chat", 0xf0e0d0, styled.look.tabs.fill);
             CHECK(styled.view.accountAnchor && styled.hasText(styled.view.accountAnchor, "Fixture account"));
             checkTextPaint(styled, "Fixture account", 0xcfdfa0, 0x102030);
             CHECK(!styled.hasText(styled.window(), "Fixture notice") && !styled.hasText(styled.window(), "Bash: git status"));
-            std::filesystem::copy_file(argv[3], styleFile, std::filesystem::copy_options::overwrite_existing);
-            waitForStyle(true);
+            restyle(argv[3], true);
             CHECK(styled.hasText(styled.window(), "Fixture notice") && !styled.hasText(styled.window(), "Bash: git status"));
             checkTextPaint(styled, "$ git status", 0xdc7334, 0x102030);
             checkTextPaint(styled, "Fixture notice", 0xffa0a0, 0x102030);

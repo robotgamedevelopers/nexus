@@ -36,6 +36,7 @@
 #include "policy/limits.h"
 #include "policy/stale.h"
 #include "server/ai_health.h"
+#include "server/credits_book.h"
 #include "server/one_home.h"
 #include "server/ai_readiness.h"
 #include "server/builds.h"
@@ -587,6 +588,7 @@ private:
     bool houseServe();
     bool houseRefresh(std::int64_t now);
     bool houseStart(const std::string& reason, bool dryRun, std::string* why);
+    void houseEnd();
     int houseWaitMs() const;
     std::string machine_, host_;
     bool healthServe(Millis now);
@@ -739,6 +741,7 @@ bool Server::restoreAll(std::string* why) {
     driverOptions.wall = [] { return static_cast<std::uint64_t>(wallMs()); };
     driverOptions.notesDir = paths_.dir + "/notes";     // the wakes and the board (server/note_store.h)
     driverOptions.notesDirNow = [this] { return dirNow("notes"); };   // where the directory is when they are opened
+    driverOptions.creditsBook = paths_.dir + "/credits";   // accounts out of credits, across a start (credits_book.h)
     // Whether a wake from another AI may start `ai`'s driver: its notify filter's wake-from-others kind, kept in the store.
     driverOptions.wakesFromOthers = [this](const std::string& ai) {
         return hub_ == nullptr || (hub_->notifyOff(ai) & sync::bit(sync::NoteKind::WakeFromOthers)) == 0;
@@ -1754,6 +1757,10 @@ void Server::healthScan(Millis now) {
     world.home = paths_.home;
     world.verifiedHelper = verifiedHelper_;
     world.authClaude = authClaude_;
+    if (drivers_) {
+        world.outUntil = drivers_->outUntil();
+        world.unreachable = drivers_->unreachable();
+    }
     std::vector<health::Subject> subjects = health::subjects(world);
     std::vector<std::string> names;
     for (const health::Subject& s : subjects) names.push_back(s.name);
@@ -1830,13 +1837,16 @@ bool Server::houseRefresh(std::int64_t now) {
         houseProblem_ = problem;
         return false;
     }
+    // A test's server keeps no house on a timer or for space (housekeeping.h kScheduledVariable): the harness says so.
+    s.scheduled = housekeeping::scheduledFromEnvironment(std::getenv(housekeeping::kScheduledVariable));
     std::vector<std::string> dropped;
     s = housekeeping::floored(s, &dropped);
     if (!houseProblem_.empty() || !(s == houseSettings_)) {
         std::string roots;
         for (const auto& r : s.roots) roots += (roots.empty() ? "" : ", ") + r;
         std::fprintf(stderr, "nexus-server: housekeeping: %s, every %s and when a disk runs low; roots %s\n",
-            !s.enabled ? "off" : s.dryRun ? "on, dry runs only" : "on",
+            !s.enabled ? "off" : !s.scheduled ? "off here (NEXUS_HOUSEKEEPING=off), runs asked for only" :
+            s.dryRun ? "on, dry runs only" : "on",
             housekeeping::ageText(s.everySeconds).c_str(), roots.empty() ? "none" : roots.c_str());
         for (const auto& d : dropped)
             std::fprintf(stderr, "nexus-server: housekeeping leaves out %s: never the root, the home directory or above "
@@ -1875,7 +1885,8 @@ bool Server::houseStart(const std::string& reason, bool dryRun, std::string* why
     std::vector<std::string> args = serverCommand(paths_.self);
     args.push_back("housekeep-run");
     for (const auto& a : housekeeping::runArgs(houseSettings_, dryRun, reason, {})) args.push_back(a);
-    args.insert(args.end(), {"--dir", paths_.dir});
+    // The run watches this server and ends if it goes (housekeeping_posix.h kParentFlag).
+    args.insert(args.end(), {housekeeping::kParentFlag, std::to_string(::getpid()), "--dir", paths_.dir});
     std::vector<char*> argv;
     for (std::string& a : args) argv.push_back(a.data());
     argv.push_back(nullptr);
@@ -1910,7 +1921,8 @@ bool Server::houseServe() {
         houseSchedule_->ended();
     }
     if (houseSchedule_->waitSeconds(now, houseSettings_) > 0) return false;
-    if (!houseRefresh(now) || !houseSettings_.enabled) {
+    // Off, or a test harness's server (Settings::scheduled): nothing to look at; the next look is the poll's wait.
+    if (!houseRefresh(now) || !houseSettings_.enabled || !houseSettings_.scheduled) {
         houseSchedule_->looked(now);
         return false;
     }
@@ -1927,6 +1939,29 @@ bool Server::houseServe() {
     if (!houseStart(*due, houseSettings_.dryRun, &why))
         std::fprintf(stderr, "nexus-server: housekeeping: %s\n", why.c_str());
     return false;
+}
+
+// The run going now, ended with the server: its group asked to end, then made to after kHouseEndMs, and reaped. Its own
+// group keeps a stop of the server's group from reaching it unasked; but no run outlives its server, or each server a
+// test starts on a full disk leaves one scanning behind it (mini-m5, 2026-12-03: 491 at once). A removal cut here is
+// finished by the next run (housekeeping.h Kind::Leftover); the run also ends itself once its parent is gone
+// (housekeeping_posix.cpp watchParent), for a server that ends without this. models/Housekeeping.tla Stop,
+// NoRunWithoutServer.
+void Server::houseEnd() {
+    if (housePid_ <= 0) return;
+    constexpr int kHouseEndMs = 2000;
+    ::kill(-housePid_, SIGTERM);
+    int status = 0;
+    pid_t r = 0;
+    for (int waited = 0; waited < kHouseEndMs && (r = ::waitpid(housePid_, &status, WNOHANG)) == 0; waited += 20)
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    if (r == 0) {
+        ::kill(-housePid_, SIGKILL);
+        r = ::waitpid(housePid_, &status, 0);
+    }
+    std::fprintf(stderr, "nexus-server: housekeeping: the run (process %d) ended with the server\n",
+        static_cast<int>(housePid_));
+    housePid_ = -1;
 }
 
 int Server::houseWaitMs() const {
@@ -3069,6 +3104,8 @@ int Server::run() {
     // Every terminal's shell ends with the server: a window that links to the next run finds its terminals ended by
     // the restart (sync/terminal_state.h TerminalFate::Restarted).
     terminals_.reset();
+    // A housekeeping run ends with the server that started it (houseEnd).
+    houseEnd();
     // After the control socket closes, so no window sends a prompt to a driver being ended.
     if (!endDrivers() && status == 0) {
         std::fprintf(stderr, "nexus-server: the store failed while the drivers were ended; their turns are cut when "
@@ -3944,6 +3981,8 @@ std::vector<health::Row> checkWith(const Paths& p, const std::string& drivers, c
     world.machine = serverMachine(settings.machine, host);
     world.hostName = host;
     world.home = p.home;
+    // The accounts out of credits as the server last wrote them (server/credits_book.h), as its health check takes them.
+    world.outUntil = loadCreditsBook(p.dir + "/credits", static_cast<std::uint64_t>(wallMs()) / 1000).entries();
     if (!self.empty()) world.verifiedHelper = helperOfThisBuild(store::dir_of(self));
     const char* path = std::getenv("PATH");
     world.authClaude = settings.claude.empty() ? claudeOnPath(path ? path : "/usr/bin:/bin") : settings.claude;

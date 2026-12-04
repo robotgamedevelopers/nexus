@@ -140,6 +140,3 @@ setting through `Drivers::Options::wakesFromOthers`.
 Every id carries 16 random hex digits drawn when the store's file is begun (`nw-<epoch>-<n>`, `nb-<epoch>-<n>`), so an
 id is never used twice, even after the notes file is lost: a wake's delivery receipt names its id. Text that is not
 UTF-8 is refused when it is posted.
-
-The filter's branch was not readable when this landed, so every timed note to another AI wakes it, which is the default
-that was decided. The filter goes in `Drivers::serveWakes`, beside the turn check, once that work lands.

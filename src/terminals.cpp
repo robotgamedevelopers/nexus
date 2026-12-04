@@ -133,7 +133,7 @@ void PraxTerminals::run() {
                 auto it = snapshot.find(id);
                 const ForegroundSeen snap = it != snapshot.end() ? it->second : ForegroundSeen{};
                 const int group = foregroundGroup(pid);
-                std::string remote = pollNeedsArguments(snap, group)
+                std::string remote = pollNeedsArguments(snap, group, pid)
                     ? remoteLabel(sshDestination(processArguments(group)), watchedMachines)
                     : snap.remote;
                 polled.push_back(Polled{id, snap, group, std::move(remote)});
@@ -325,7 +325,7 @@ void PraxTerminals::observe(double time) {
         if (last == titles_.end() || last->second != title) {
             auto pid = pids_.find(id);
             const int group = pid != pids_.end() ? foregroundGroup(pid->second) : -1;
-            std::string remote = foregroundNeedsArguments(seen, group)
+            std::string remote = foregroundNeedsArguments(seen, group, pid != pids_.end() ? pid->second : -1)
                 ? remoteLabel(sshDestination(processArguments(group)), machines)
                 : seen.remote;
             updates.push_back(Observed{id, group, std::move(remote)});

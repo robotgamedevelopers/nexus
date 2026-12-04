@@ -2747,6 +2747,46 @@ void testRecover() {
 // sends nothing on top. The AI shows down until the person's next prompt (the owner, 2026-11-30: "without attempting
 // to circumvent any limits or try to put any additional load onto anthropic's services"; Supervisor.tla
 // NoRecoveryForThrottle).
+// The Studio, 2026-12-03, at boot: no DNS yet, and agy answered "Authentication required" (the drivers' reach.py and
+// reach.ts). A provider not reached is no lost login: never noCredential_, never signed out, never held; the turn is
+// one more harness failure, owed its recovery at the backoff, and the account is unreachable() until a turn goes well.
+void testUnreachable() {
+    const std::string cause = "Can't reach Google (oauth2.googleapis.com: no DNS answer), so the login could not be "
+        "checked. It is kept, and nexus tries again once Google answers.";
+    Config c = config();
+    c.maxRecoveries = 2;
+    c.account = "antigravity-main";
+    Output first;
+    Supervisor s(c, {}, kStart, &first);
+    s.prompt("build it", kStart);
+    s.message(Hello{1, "h"}, kStart + 1);
+    s.message(Session{"h-1"}, kStart + 1);
+    Output e = s.message(Error{cause, "nothing to do", 1, ErrorCode::Unreachable}, kStart + 2);
+    CHECK(!e.signedIn.has_value() && s.unreachable() == cause);
+    Output o = s.message(Done{1, Outcome::Error, std::nullopt, std::nullopt}, kStart + 2);
+    CHECK(!o.signedIn.has_value());
+    CHECK(s.phase() == Phase::Idle && !s.held() && s.owed() && s.recoveryDue() == kStart + 12);
+    // The driver goes on (not fatal): no exit, nothing held; at the backoff the recovery runs, and the prompt goes again.
+    CHECK(s.failedStarts() == 0);
+    o = s.tick(kStart + 12);
+    CHECK(kinds(o) == std::vector<Kind>{Kind::CloseInput} && s.retiring());
+    o = s.exited("exited with status 0", kStart + 13);
+    CHECK(kinds(o) == std::vector<Kind>{Kind::Start} && s.failedStarts() == 0 && !s.held());
+    CHECK(s.unreachable() == cause);    // still, until a turn reaches the provider
+    s.message(Hello{1, "h"}, kStart + 14);
+    const std::uint64_t open = s.state().openTurn;
+    CHECK(open != 0);
+    s.message(Done{open, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 15);
+    CHECK(s.unreachable().empty() && !s.turnErrored());
+    // A lost login, for contrast: signed out and held.
+    Supervisor n(c, {}, kStart, &first);
+    n.prompt("build it", kStart);
+    n.message(Hello{1, "h"}, kStart + 1);
+    o = n.message(Error{"The harness refused session/new: Authentication required", "sign in", 1,
+        ErrorCode::NoCredential}, kStart + 2);
+    CHECK(o.signedIn == std::optional<bool>(false) && n.held() && n.unreachable().empty());
+}
+
 void testThrottleNotRecovered() {
     Supervisor s = recovering();
     const std::uint64_t open = s.state().openTurn;
@@ -2882,6 +2922,49 @@ void testOutOfCredits() {
     fable.message(Hello{1, "h"}, kStart);
     fable.message(Error{"Fable limit", "choose", 1, ErrorCode::ModelLimit, 1796090400}, kStart);
     CHECK(!fable.credits().out);
+}
+
+// Out of credits across a restart (server/credits_book.h, Config::outAtStart; Studio, 2026-12-03): emma's account ran
+// out with a reset time days ahead, the machine restarted, and the server, knowing nothing of it, started her driver at
+// once for the work it owed; with no network yet, that start ended in the harness's "Authentication required", and the
+// account read as signed out. Out at the start instead: the bubble with its reset time, nothing started for the owed
+// work, nothing of the server's taken, no red; the person's own prompt goes. Only the session's own account's entry is
+// taken, and one whose reset time has passed holds nothing.
+void testCreditsAtStart() {
+    Config c = config();
+    c.account = "first";
+    c.autoAccount = false;
+    std::uint64_t wall = 1796090000ull * 1000;
+    c.wallMs = [&wall] { return wall; };
+    sync::DriverState was;
+    was.nextTurn = 5;
+    was.working = true;     // working when the server stopped: it is owed the prompt that tells it to go on
+    // Nothing kept: the driver starts at once (the start that found no network).
+    Output o;
+    Supervisor plain(c, was, kStart, &o);
+    CHECK(kinds(o) == std::vector<Kind>{Kind::Start} && !plain.credits().out);
+    // Out when the server stopped, until a time still ahead: out from the start, held, nothing started.
+    c.outAtStart = sync::Credits{true, 1796090400, "first"};
+    Supervisor s(c, was, kStart, &o);
+    CHECK(s.credits() == (sync::Credits{true, 1796090400, "first"}));
+    CHECK(s.creditsHeld() && s.held() && o.commands.empty());
+    CHECK(s.state().waiting == std::vector<std::string>{kInterruptedPrompt});
+    CHECK(s.shownActivity() == sync::Activity::Idle);  // the bubble is the one status: no red (NoCursorWhileOut)
+    // A prompt of the server's (a bus message): not taken.
+    o = s.prompt("from the bus", kStart + 1, false);
+    CHECK(o.effects.empty() && o.commands.empty());
+    // The person's own prompt goes: the driver starts.
+    o = s.prompt("hello", kStart + 2);
+    CHECK(kinds(o) == std::vector<Kind>{Kind::Start} && !s.held());
+    // Another account's entry is not this session's.
+    c.outAtStart = sync::Credits{true, 1796090400, "other"};
+    Supervisor other(c, was, kStart, &o);
+    CHECK(!other.credits().out && kinds(o) == std::vector<Kind>{Kind::Start});
+    // A reset time that has come holds nothing: the bubble shows until a turn is the check, and the owed work starts.
+    c.outAtStart = sync::Credits{true, 1796090400, "first"};
+    wall = 1796090400ull * 1000;
+    Supervisor past(c, was, kStart, &o);
+    CHECK(past.credits().out && !past.creditsHeld() && !past.held() && kinds(o) == std::vector<Kind>{Kind::Start});
 }
 
 // Held (the owner, 2026-11-30; Supervisor::creditsHeld, models/OutOfCredits.tla NothingSentWhileHeld): out of credits
@@ -4165,6 +4248,8 @@ const Group kGroups[] = {
     {"continuation", testContinuation},
     {"out_of_credits", testOutOfCredits},
     {"credits_held", testCreditsHeld},
+    {"credits_at_start", testCreditsAtStart},
+    {"unreachable", testUnreachable},
     {"fable_only_limit", testFableOnlyLimit},
     {"credits_kept", testCreditsKept},
     {"credits_switch", testCreditsSwitch},

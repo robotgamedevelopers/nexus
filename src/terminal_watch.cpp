@@ -10,8 +10,12 @@ void takeForegroundWatch(const ForegroundSeen& shared, ForegroundSeen& seen) {
     }
 }
 
-bool foregroundNeedsArguments(const ForegroundSeen& seen, int group) {
-    return seen.seq == 0 || group != seen.group;
+bool foregroundSettled(const ForegroundSeen& seen, int shell) {
+    return seen.group == shell || seen.group < 0 || !seen.remote.empty();
+}
+
+bool foregroundNeedsArguments(const ForegroundSeen& seen, int group, int shell) {
+    return seen.seq == 0 || group != seen.group || !foregroundSettled(seen, shell);
 }
 
 bool commitFrameForeground(ForegroundSeen& shared, ForegroundSeen& seen, int group, std::string remote) {
@@ -22,15 +26,15 @@ bool commitFrameForeground(ForegroundSeen& shared, ForegroundSeen& seen, int gro
     return overlapped;
 }
 
-bool pollNeedsArguments(const ForegroundSeen& snapshot, int group) {
-    return snapshot.seq == 0 || group != snapshot.group;
+bool pollNeedsArguments(const ForegroundSeen& snapshot, int group, int shell) {
+    return snapshot.seq == 0 || group != snapshot.group || !foregroundSettled(snapshot, shell);
 }
 
 PollCommit commitPollForeground(ForegroundSeen& shared, const ForegroundSeen& snapshot, int group, std::string remote) {
     if (shared.seq != snapshot.seq) {
         return PollCommit{false, true};
     }
-    if (!pollNeedsArguments(snapshot, group)) {
+    if (snapshot.seq != 0 && group == snapshot.group && remote == snapshot.remote) {
         return PollCommit{false, false};
     }
     shared = ForegroundSeen{snapshot.seq + 1, group, std::move(remote)};

@@ -9,7 +9,7 @@ BrokenClaim(d) ==
     /\ pending' = pending \ {d}
     /\ IF dry THEN last' = [d |-> d, what |-> "would"] /\ UNCHANGED gone
               ELSE last' = [d |-> d, what |-> "removed"] /\ gone' = gone \cup {d}
-    /\ UNCHANGED <<busy, quiet, dirty, phase, dry, low>>
+    /\ UNCHANGED <<busy, quiet, dirty, phase, dry, low, why>> /\ UNCHANGED server
 
 BrokenSpec == Init /\ [][NextWith(Scan, BrokenClaim, Start)]_vars
 =============================================================================

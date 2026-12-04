@@ -71,6 +71,8 @@ struct Subject {
                                     // session starts on: its default, else its first linked
     std::string accountProvider;
     bool accountSignedIn = false;
+    std::uint64_t outUntil = 0;     // its account is out of credits until then, Unix seconds (World::outUntil); 0: not
+    std::string unreachable;        // its harness could not reach its provider: the cause (World::unreachable); empty: not
     bool takesAccount = false;      // its driver line passes --account
     bool limited = true;            // accounts::limitedFor
     std::vector<std::string> keepsOut;
@@ -95,6 +97,12 @@ struct World {
     std::string home;               // $HOME
     std::string verifiedHelper;     // as Drivers::Options: a verified Claude account's start takes them
     std::string authClaude;
+    // Each account out of credits with a reset time ahead, Unix seconds (Drivers::outUntil, the credits book): an AI
+    // on one is out of credits until then (before), never called signed out for it.
+    std::map<std::string, std::uint64_t> outUntil;
+    // Each account whose harness could not reach its provider on its last turn, with the driver's cause
+    // (Drivers::unreachable): an AI on one can't reach its provider (before), never called signed out for it.
+    std::map<std::string, std::string> unreachable;
 };
 
 // Every AI the registry holds, in its order, as a subject.
