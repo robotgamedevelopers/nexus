@@ -427,7 +427,7 @@ if(NEXUS_SERVER_PARTS)
         src/server/note_store.cpp)
     target_include_directories(nexus_drivers PUBLIC src)
     target_compile_options(nexus_drivers PRIVATE ${NEXUS_WARNINGS})
-    target_link_libraries(nexus_drivers PUBLIC nexus_supervisor nexus_reply_images nexus_one_home)
+    target_link_libraries(nexus_drivers PUBLIC nexus_supervisor nexus_reply_images nexus_one_home nexus_ai_health)
 
     # One home (src/server/one_home.h, docs/one-home.md): each AI's home, its old homes and the plan that makes a home.
     # Reads the file system; the command that makes one is nexus_server's (one_home_command.cpp).
