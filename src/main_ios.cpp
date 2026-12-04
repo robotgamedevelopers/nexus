@@ -84,6 +84,7 @@
 #include "link/inapp_ssh.h"
 #include "model.h"
 #include "platform.h"
+#include "touch_attention.h"
 #include "server_choice.h"
 #include "ui_sounds.h"
 #include "state_window.h"
@@ -369,6 +370,18 @@ bool open(void* context, PrStudioWindow* window) {
     a.host.signIn.openUrl = a.urls->handle();
     if (a.iosLock->drawsContent()) a.host.signIn.shown();   // locked, a sign-in waits for the unlock
     a.host.ui = prStudioWindowUi(window);
+    // Attention (frame_host.h): the person sees this window while the app is active and unlocked (touchAttending); a
+    // session that needs them, unseen, posts a notification, and a tap on it shows that AI's tab. The first post asks
+    // the person's permission, once.
+    a.host.attending = [&a] {
+        return a.window != nullptr && a.iosLock != nullptr &&
+            touchAttending(prAppLifecycle(prStudioWindowApp(a.window)) == PrAppLifecycle_Active, a.iosLock->drawsContent());
+    };
+    notificationsStart([&a] {
+        if (PrApp* app = a.wakeApp.load()) prAppWake(app);
+    });
+    a.host.notify = [](const FrameHost::Notice& n) { postNotification(n.session, n.title, n.body, n.sound, n.whenActive); };
+    a.host.withdrawNotice = [](sync::SessionId session) { withdrawNotification(session); };
     a.view.copy = [&a](const std::string& text) {
         return a.window && prAppDataWriteText(prStudioWindowApp(a.window), kPrAppDataSourceClipboard,
             {text.data(), text.size()}) == PrStatus_Ok;
@@ -447,6 +460,8 @@ void beginFrame(void* context, PrStudioWindow* window, const PrAppFrame* f) {
     a.iosLock->notices(a.lockInbox->mail.take(), f->time);
     a.iosLock->tick(f->time);
     syncLockScreen(a);
+    // A tap on a notification (platform.h) opened the app: that AI's tab, shown.
+    for (const std::uint64_t session : takeNotificationClicks()) a.host.showSession(session);
     a.host.beginFrame(prStudioWindowKit(window), a.fonts, f->time, f->display);
     // Nothing of nexus is heard while it is locked, as nothing of it is seen (docs/ios.md, The lock): as the lock
     // comes on, the voice stops listening and speaking, and its turn waits until the unlock.
