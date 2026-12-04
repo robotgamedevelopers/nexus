@@ -1,0 +1,85 @@
+# build_unit_core_inputs: core links only its allowed inputs (docs/design/nexus-2.md, "Core dependencies"): the OS
+# and its system libraries, and the C and C++ standard libraries. Two checks, and anything else fails the build:
+#   at configure, every library a core target names (target_link_libraries) is on this platform's list;
+#   at build, every library the probe (a program that calls all of core) loads is on this platform's list, read from
+#   the built program itself (otool -L, readelf -d, dumpbin /dependents or llvm-readobj --coff-imports) by
+#   cmake/core_inputs_check.cmake.
+# Prax is refused first, by name. A layer that needs a new input adds it here, with the reason, in the commit that
+# needs it.
+
+if(WIN32)
+    set(core_platform windows)
+    # advapi32: the owner-only security descriptor of the local endpoints (named pipes).
+    set(core_allowed_link_libraries advapi32)
+elseif(ANDROID)
+    set(core_platform android)
+    set(core_allowed_link_libraries)
+elseif(APPLE)
+    set(core_platform apple)
+    set(core_allowed_link_libraries)
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    set(core_platform linux)
+    set(core_allowed_link_libraries)
+elseif(CMAKE_SYSTEM_NAME STREQUAL "FreeBSD")
+    set(core_platform freebsd)
+    set(core_allowed_link_libraries)
+else()
+    message(FATAL_ERROR "build_unit_core_inputs: no list of allowed inputs for ${CMAKE_SYSTEM_NAME}")
+endif()
+
+function(core_check_link_libraries target)
+    foreach(property LINK_LIBRARIES INTERFACE_LINK_LIBRARIES)
+        get_target_property(libraries ${target} ${property})
+        if(NOT libraries)
+            continue()
+        endif()
+        foreach(library IN LISTS libraries)
+            string(TOLOWER "${library}" lower)
+            if(lower MATCHES "prax")
+                message(FATAL_ERROR "build_unit_core_inputs: ${target} links ${library}: core links no Prax")
+            endif()
+            if(TARGET ${library} AND library MATCHES "^nexus_core_")
+                continue()
+            endif()
+            list(FIND core_allowed_link_libraries "${lower}" at)
+            if(at EQUAL -1)
+                message(FATAL_ERROR "build_unit_core_inputs: ${target} links ${library}, which is not on core's list "
+                                    "for ${core_platform} (${core_allowed_link_libraries}); cmake/core_inputs.cmake")
+            endif()
+        endforeach()
+    endforeach()
+endfunction()
+
+# The tool that lists what a built program loads.
+if(core_platform STREQUAL "apple")
+    find_program(core_inputs_tool NAMES otool llvm-otool REQUIRED)
+    set(core_inputs_format macho)
+elseif(core_platform STREQUAL "windows")
+    get_filename_component(linker_dir "${CMAKE_LINKER}" DIRECTORY)
+    get_filename_component(compiler_dir "${CMAKE_CXX_COMPILER}" DIRECTORY)
+    find_program(core_inputs_tool NAMES llvm-readobj HINTS "${compiler_dir}" NO_DEFAULT_PATH)
+    set(core_inputs_format coff-readobj)
+    if(NOT core_inputs_tool)
+        find_program(core_inputs_tool NAMES dumpbin HINTS "${linker_dir}" "${compiler_dir}")
+        set(core_inputs_format coff-dumpbin)
+    endif()
+    if(NOT core_inputs_tool)
+        message(FATAL_ERROR "build_unit_core_inputs: neither llvm-readobj nor dumpbin beside ${CMAKE_CXX_COMPILER} or ${CMAKE_LINKER}")
+    endif()
+else()
+    if(CMAKE_READELF)
+        set(core_inputs_tool "${CMAKE_READELF}")
+    else()
+        find_program(core_inputs_tool NAMES readelf llvm-readelf REQUIRED)
+    endif()
+    set(core_inputs_format elf)
+endif()
+
+function(core_add_inputs_check program)
+    add_custom_target(build_unit_core_inputs ALL
+        COMMAND ${CMAKE_COMMAND} -DPLATFORM=${core_platform} -DFORMAT=${core_inputs_format} -DTOOL=${core_inputs_tool}
+                -DBINARY=$<TARGET_FILE:${program}> -P ${PROJECT_SOURCE_DIR}/cmake/core_inputs_check.cmake
+        DEPENDS ${program}
+        COMMENT "build_unit_core_inputs: what $<TARGET_FILE_NAME:${program}> loads, against core's list for ${core_platform}"
+        VERBATIM)
+endfunction()

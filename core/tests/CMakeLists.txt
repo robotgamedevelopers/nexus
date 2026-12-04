@@ -1,0 +1,58 @@
+# Core's tests. Unit tests (label unit): no real time, no sockets, no processes, no outside service; each in a working
+# directory of its own under the build tree. Functional tests (label functional): real processes, local sockets and
+# named pipes (never the network), and a little real time. The checks' own tests (label check): each build check
+# refuses what it must, as planted. Each test program fails when it ran no check at all.
+
+# The tests use the C library's plain calls (fopen, getenv); MSVC's deprecation of them is for core's own code.
+if(MSVC)
+    set(test_definitions _CRT_SECURE_NO_WARNINGS)
+endif()
+
+function(core_test name source label)
+    add_executable(${name} ${source})
+    target_compile_definitions(${name} PRIVATE ${test_definitions})
+    target_link_libraries(${name} PRIVATE nexus_core_platform)
+    target_include_directories(${name} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_compile_options(${name} PRIVATE ${core_warnings})
+    set(dir ${CMAKE_CURRENT_BINARY_DIR}/run/${name})
+    file(MAKE_DIRECTORY ${dir})
+    add_test(NAME ${name} COMMAND ${name} WORKING_DIRECTORY ${dir})
+    set_tests_properties(${name} PROPERTIES LABELS ${label} TIMEOUT 60)
+endfunction()
+
+core_test(core_durable_test durable_test.cpp unit)
+core_test(core_lock_test lock_test.cpp unit)
+core_test(core_process_test process_test.cpp functional)
+core_test(core_local_test local_test.cpp functional)
+
+# The model walks (core/models runs them).
+foreach(walk lock_walk durable_walk reap_walk)
+    add_executable(core_${walk} ${walk}.cpp)
+    target_compile_definitions(core_${walk} PRIVATE ${test_definitions})
+    target_link_libraries(core_${walk} PRIVATE nexus_core_platform)
+    target_include_directories(core_${walk} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_compile_options(core_${walk} PRIVATE ${core_warnings})
+endforeach()
+
+# The checks refuse what they must, as planted. expect_refusal.cmake runs a command and passes only when it fails
+# with the message given.
+set(expect ${CMAKE_CURRENT_SOURCE_DIR}/expect_refusal.cmake)
+function(core_check_test name expect_text)
+    string(REPLACE ";" "|" command "${ARGN}")
+    add_test(NAME ${name} COMMAND ${CMAKE_COMMAND} "-DCOMMAND=${command}" "-DEXPECT=${expect_text}" -P ${expect})
+    set_tests_properties(${name} PROPERTIES LABELS check)
+endfunction()
+set(size ${PROJECT_SOURCE_DIR}/cmake/core_size.cmake)
+set(inputs ${PROJECT_SOURCE_DIR}/cmake/core_inputs_check.cmake)
+core_check_test(core_size_planted "past its budget of 10" ${CMAKE_COMMAND} -DROOT=${PROJECT_SOURCE_DIR} -DBUDGET=10 -P ${size})
+core_check_test(core_inputs_planted_prax "core links no Prax"
+    ${CMAKE_COMMAND} -DPLATFORM=${core_platform} -DLIBRARIES=libc.so.6,libprax.so -P ${inputs})
+core_check_test(core_inputs_planted_other "not on core's list"
+    ${CMAKE_COMMAND} -DPLATFORM=linux -DLIBRARIES=libc.so.6,libssl.so.3 -P ${inputs})
+core_check_test(core_inputs_planted_empty "found no library"
+    ${CMAKE_COMMAND} -DPLATFORM=linux -DLIBRARIES= -P ${inputs})
+# And pass what they must: the counting rules on a fixture of known count, and an allowed list.
+add_test(NAME core_size_counts COMMAND ${CMAKE_COMMAND} -DROOT=${CMAKE_CURRENT_SOURCE_DIR}/size_fixture -DEXPECT=7 -P ${size})
+add_test(NAME core_inputs_allowed COMMAND ${CMAKE_COMMAND} -DPLATFORM=linux
+    -DLIBRARIES=libc.so.6,libstdc++.so.6,libm.so.6 -P ${inputs})
+set_tests_properties(core_size_counts core_inputs_allowed PROPERTIES LABELS check)

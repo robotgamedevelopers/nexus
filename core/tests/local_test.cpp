@@ -1,0 +1,249 @@
+// Functional tests of the local connections and handle passing (core/platform): a connected pair, a listener and
+// its clients, a handle passed within a process and to a child, and every refusal; on POSIX, that nothing leaks a
+// descriptor. Real sockets (Unix domain) and named pipes, so not a unit test; nothing touches the network.
+#include <filesystem>
+#include <fstream>
+
+#include "check.h"
+#include "children.h"
+
+#if !defined(_WIN32)
+#include <sys/socket.h>
+#include <sys/un.h>
+#endif
+
+using namespace nexus::core::platform;
+namespace fs = std::filesystem;
+
+namespace {
+
+void phase(const char* name) {
+    std::printf("-- %s\n", name);
+    std::fflush(stdout);
+}
+
+std::string self;
+
+#if defined(_WIN32)
+std::string endpoint(const std::string& name) { return "nexus-core-test-" + std::to_string(GetCurrentProcessId()) + "-" + name; }
+#else
+std::string endpoint(const std::string& name) { return "work/" + name + ".socket"; }
+int open_descriptors() {
+    int n = 0;
+    for (int fd = 0; fd < 1024; ++fd) n += ::fcntl(fd, F_GETFD) >= 0 ? 1 : 0;
+    return n;
+}
+#endif
+
+std::string receive(const Handle& h, std::size_t want) {
+    std::string out;
+    char buffer[64];
+    while (out.size() < want) {
+        std::size_t got = 0;
+        if (!read_some(h, buffer, std::min(sizeof buffer, want - out.size()), got).ok() || got == 0) break;
+        out.append(buffer, got);
+    }
+    return out;
+}
+
+void pair() {
+    Handle a, b;
+    CHECK_OK(local_pair(a, b));
+    CHECK_OK(write_all(a, "ping", 4));
+    CHECK(receive(b, 4) == "ping");
+    CHECK_OK(write_all(b, "pong!", 5));
+    CHECK(receive(a, 5) == "pong!");
+    // As much as the OS buffers hold, written before it is read.
+    std::string block(4096, 'x');
+    CHECK_OK(write_all(a, block.data(), block.size()));
+    CHECK(receive(b, block.size()) == block);
+    a.reset();
+    std::size_t got = 99;
+    char c;
+    CHECK_OK(read_some(b, &c, 1, got));
+    CHECK(got == 0);
+    CHECK_REFUSED(write_all(b, "x", 1), Code::closed);
+}
+
+void listen_accept_connect() {
+    const std::string name = endpoint("one");
+    Listener listener;
+    CHECK_OK(Listener::listen(name, listener));
+    // Two clients one after the other, each accepted.
+    for (int i = 0; i < 2; ++i) {
+        Handle client, server;
+        CHECK_OK(connect_local(name, client));
+        CHECK_OK(listener.accept(server));
+        CHECK_OK(write_all(client, "hi", 2));
+        CHECK(receive(server, 2) == "hi");
+        CHECK_OK(write_all(server, "yo", 2));
+        CHECK(receive(client, 2) == "yo");
+    }
+    Listener second;
+    CHECK_REFUSED(Listener::listen(name, second), Code::busy);
+    listener.close();
+#if !defined(_WIN32)
+    CHECK(!fs::exists(name));  // the socket goes with the listener
+#endif
+    Handle h;
+    CHECK_REFUSED(listener.accept(h), Code::closed);
+    CHECK_REFUSED(connect_local(name, h), Code::not_found);
+    // The name is free again once closed.
+    CHECK_OK(Listener::listen(name, second));
+}
+
+void refusals() {
+    Listener l;
+    Handle h;
+    CHECK_REFUSED(Listener::listen("", l), Code::invalid);
+    CHECK_REFUSED(Listener::listen(std::string("a\0b", 3), l), Code::invalid);
+    CHECK_REFUSED(connect_local("", h), Code::invalid);
+    CHECK_REFUSED(connect_local(endpoint("nobody"), h), Code::not_found);
+#if defined(_WIN32)
+    CHECK_REFUSED(Listener::listen("back\\slash", l), Code::invalid);
+    CHECK_REFUSED(Listener::listen(std::string(300, 'n'), l), Code::too_long);
+    CHECK_REFUSED(connect_local(std::string(300, 'n'), h), Code::too_long);
+#else
+    const std::string long_path = "work/" + std::string(200, 'n');
+    CHECK_REFUSED(Listener::listen(long_path, l), Code::too_long);
+    CHECK_REFUSED(connect_local(long_path, h), Code::too_long);
+    CHECK_REFUSED(Listener::listen("work/no/such/directory/socket", l), Code::not_found);
+    // A file that is not a socket is not ours to remove.
+    std::ofstream("work/plain") << "a plain file";
+    CHECK_REFUSED(Listener::listen("work/plain", l), Code::exists);
+    CHECK(fs::exists("work/plain"));
+    // A socket left by a listener that died is replaced.
+    int dead = ::socket(AF_UNIX, SOCK_STREAM, 0);
+    sockaddr_un addr = {};
+    addr.sun_family = AF_UNIX;
+    std::strcpy(addr.sun_path, "work/dead.socket");
+    CHECK(::bind(dead, reinterpret_cast<sockaddr*>(&addr), sizeof addr) == 0);
+    ::close(dead);
+    CHECK(fs::exists("work/dead.socket"));
+    CHECK_OK(Listener::listen("work/dead.socket", l));
+    Handle client, server;
+    CHECK_OK(connect_local("work/dead.socket", client));
+    CHECK_OK(l.accept(server));
+    // The OS's own refusal: a directory the process may not write in (not as root).
+    CHECK(::geteuid() != 0);
+    fs::create_directories("work/read-only");
+    fs::permissions("work/read-only", fs::perms::owner_read | fs::perms::owner_exec);
+    Listener m;
+    CHECK_REFUSED(Listener::listen("work/read-only/socket", m), Code::os);
+    fs::permissions("work/read-only", fs::perms::owner_all);
+#endif
+}
+
+// A handle passed across one pair carries the other pair's end: what is written into the received handle arrives.
+void pass_within() {
+    Handle a, b, c, d;
+    CHECK_OK(local_pair(a, b));
+    CHECK_OK(local_pair(c, d));
+    CHECK_OK(send_handle(a, c.get()));
+    Handle received;
+    CHECK_OK(recv_handle(b, received));
+    CHECK(received.valid() && received.get() != c.get());
+#if !defined(_WIN32)
+    CHECK((::fcntl(static_cast<int>(received.get()), F_GETFD) & FD_CLOEXEC) != 0);
+#endif
+    c.reset();  // the sender's own copy closed: the passed one still works
+    CHECK_OK(write_all(received, "through", 7));
+    CHECK(receive(d, 7) == "through");
+
+    CHECK_REFUSED(send_handle(a, invalid_handle), Code::invalid);
+    a.reset();
+    CHECK_REFUSED(recv_handle(b, received), Code::closed);
+}
+
+#if !defined(_WIN32)
+// A message carrying two descriptors, or none: refused, and every descriptor it carried closed.
+void pass_refusals() {
+    Handle a, b, c, d;
+    CHECK_OK(local_pair(a, b));
+    CHECK_OK(local_pair(c, d));
+    int before = open_descriptors();
+    char byte = 'H';
+    iovec io = {&byte, 1};
+    union {
+        cmsghdr align;
+        char bytes[CMSG_SPACE(sizeof(int) * 2)];
+    } control = {};
+    msghdr message = {};
+    message.msg_iov = &io;
+    message.msg_iovlen = 1;
+    message.msg_control = control.bytes;
+    message.msg_controllen = sizeof control.bytes;
+    cmsghdr* header = CMSG_FIRSTHDR(&message);
+    header->cmsg_level = SOL_SOCKET;
+    header->cmsg_type = SCM_RIGHTS;
+    header->cmsg_len = CMSG_LEN(sizeof(int) * 2);
+    int two[2] = {static_cast<int>(c.get()), static_cast<int>(d.get())};
+    std::memcpy(CMSG_DATA(header), two, sizeof two);
+    CHECK(::sendmsg(static_cast<int>(a.get()), &message, 0) == 1);
+    Handle received;
+    CHECK_REFUSED(recv_handle(b, received), Code::invalid);
+    CHECK(!received.valid());
+    CHECK(open_descriptors() == before);
+    CHECK_OK(write_all(a, "H", 1));
+    CHECK_REFUSED(recv_handle(b, received), Code::invalid);
+    CHECK(open_descriptors() == before);
+}
+#else
+void pass_refusals() {
+    Handle a, b, received;
+    CHECK_OK(local_pair(a, b));
+    CHECK_OK(write_all(a, "Xnothing!", 9));
+    CHECK_REFUSED(recv_handle(b, received), Code::invalid);
+    CHECK(!received.valid());
+}
+#endif
+
+// To another process: the child connects, receives one end of a pair, and writes into it.
+void pass_to_child() {
+    const std::string name = endpoint("child");
+    Listener listener;
+    CHECK_OK(Listener::listen(name, listener));
+    Process child;
+    SpawnOptions options;
+    options.argv = {self, "child", "send-back", name};
+    CHECK_OK(Process::spawn(options, child));
+    Handle connection, mine, theirs;
+    CHECK_OK(listener.accept(connection));
+    CHECK_OK(local_pair(mine, theirs));
+    CHECK_OK(send_handle(connection, theirs.get()));
+    theirs.reset();
+    CHECK(receive(mine, 5) == "hello");
+    ExitStatus status;
+    CHECK_OK(child.wait(status));
+    CHECK(!status.signaled && status.code == 0);
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    int child = children::run(argc, argv);
+    if (child >= 0) return child;
+    CHECK_OK(self_path(self));
+    fs::remove_all("work");
+    fs::create_directories("work");
+#if !defined(_WIN32)
+    int before = open_descriptors();
+#endif
+    phase("pair");
+    pair();
+    phase("listen_accept_connect");
+    listen_accept_connect();
+    phase("refusals");
+    refusals();
+    phase("pass_within");
+    pass_within();
+    phase("pass_refusals");
+    pass_refusals();
+    phase("pass_to_child");
+    pass_to_child();
+#if !defined(_WIN32)
+    CHECK(open_descriptors() == before);
+#endif
+    fs::remove_all("work");
+    return check::finish("core_local_test");
+}

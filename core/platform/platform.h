@@ -1,0 +1,229 @@
+// nexus core, layer 1: the platform. Every OS call core makes goes through this interface; POSIX (posix.cpp) and
+// Win32 (win32.cpp) implement it, and no other layer of core names an OS header (docs/design/nexus-2.md,
+// "Portability"). Plain C++17 and the C and C++ standard libraries; nothing else.
+//
+// What it owns, and the model that holds each to its rules (core/models):
+//   durable_replace   write a whole file so that a crash or a power loss at any point leaves the old bytes or the new
+//                     ones, never a mix (CoreDurable.tla, a layout model of the temp, the rename and the crash points)
+//   Lock              the single-owner lock: one live holder at most, released by the OS when its holder dies, never
+//                     inherited by a child, so a crash never leaves a lock nobody holds (CoreLock.tla)
+//   Process           spawn a child in a group of its own with exactly the descriptors named, read its exit status
+//                     once, kill its group only while it is ours to kill, and never leave a zombie (CoreReap.tla)
+//   local sockets     a Unix domain socket (POSIX) or a named pipe (Windows) to listen on, accept and connect, and a
+//                     connected pair
+//   handle passing    a descriptor sent over a local connection: SCM_RIGHTS (POSIX), DuplicateHandle (Windows)
+//
+// Every call returns a Status: ok, or a refusal that says what was refused and why, with the OS's own error. Nothing
+// here waits on a clock; a call that blocks (accept, read, wait) blocks until the OS answers.
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace nexus::core::platform {
+
+enum class Code {
+    ok,
+    invalid,    // the request itself is wrong: an empty path, a NUL in a name, a relative program path
+    not_found,  // the path, program or directory is not there
+    busy,       // another holder has it: the lock, a listening name
+    exists,     // something that is not ours is in the way: a non-socket file at a socket path
+    too_long,   // a name past the OS's limit, a file past the caller's limit
+    closed,     // the other end is gone, or the object was already given up (a reaped process)
+    os,         // the OS refused for another reason (os_error says which)
+};
+
+struct Status {
+    Code code = Code::ok;
+    int os_error = 0;  // errno on POSIX, GetLastError() on Windows; 0 when the refusal is core's own
+    std::string what;  // "<call> <subject>: <reason>"
+    bool ok() const { return code == Code::ok; }
+};
+
+const char* code_name(Code code);
+
+// A descriptor (POSIX) or a HANDLE (Windows), owned: closed once, when the Handle is reset or destroyed.
+using native_handle = std::intptr_t;
+constexpr native_handle invalid_handle = -1;
+
+class Handle {
+public:
+    Handle() = default;
+    explicit Handle(native_handle h) : h_(h) {}
+    Handle(Handle&& other) noexcept : h_(other.release()) {}
+    Handle& operator=(Handle&& other) noexcept {
+        if (this != &other) reset(other.release());
+        return *this;
+    }
+    Handle(const Handle&) = delete;
+    Handle& operator=(const Handle&) = delete;
+    ~Handle() { reset(); }
+
+    native_handle get() const { return h_; }
+    bool valid() const { return h_ != invalid_handle; }
+    native_handle release() {
+        native_handle h = h_;
+        h_ = invalid_handle;
+        return h;
+    }
+    void reset(native_handle h = invalid_handle);
+
+private:
+    native_handle h_ = invalid_handle;
+};
+
+// ---- Durable files ----
+
+// Replaces the file at `path` with `size` bytes from `data`, durably: the bytes go to a temporary file beside it
+// (`<path>.tmp`), which is flushed to stable storage, renamed over `path`, and then the directory is flushed. When it
+// returns ok the new bytes survive a power loss; if it fails or the process dies part way, `path` holds the old bytes
+// or the new ones, never a mix, and a leftover temporary is overwritten by the next replace. One writer per path at a
+// time (core writes under its Lock). The file is created readable and writable by its owner alone.
+// Refusals: invalid (empty path, a NUL, a path ending in a separator), not_found (no such directory), os.
+Status durable_replace(const std::string& path, const void* data, std::size_t size);
+
+// Reads the whole file at `path` into `out`. Refusals: invalid, not_found, too_long (larger than `limit` bytes), os.
+Status read_file(const std::string& path, std::size_t limit, std::string& out);
+
+// ---- The single-owner lock ----
+
+// An exclusive lock on the file at `path` (created if missing, never deleted): flock on POSIX, LockFileEx on Windows.
+// The OS releases it when the holding process dies, however it dies; its descriptor is never inherited by a child.
+// While held, the file holds the holder's process id, for the refusal's message only.
+class Lock {
+public:
+    Lock() = default;
+    Lock(Lock&&) noexcept = default;
+    Lock& operator=(Lock&& other) noexcept;
+    Lock(const Lock&) = delete;
+    Lock& operator=(const Lock&) = delete;
+    ~Lock() { release(); }
+
+    // Takes the lock or refuses at once: busy (another holder; `what` names its process id when it wrote one),
+    // invalid, not_found (no such directory), os. Never waits.
+    static Status try_acquire(const std::string& path, Lock& out);
+    bool held() const { return file_.valid(); }
+    void release();
+
+    // Test only: closes the descriptor without the release steps, as the OS does when the holder dies.
+    void abandon_for_test() { file_.reset(); }
+
+private:
+    Handle file_;
+};
+
+// ---- Processes ----
+
+struct ExitStatus {
+    bool signaled = false;  // POSIX: killed by signal `code`; Windows: ended by kill_group (code is 1)
+    int code = 0;           // the exit code, or the signal number
+};
+
+struct SpawnOptions {
+    // argv[0] is the program: an absolute path (no search of PATH). On Windows argv is joined into one command line
+    // with the quoting the C runtime parses back into the same argv.
+    std::vector<std::string> argv;
+    // The child's environment, "NAME=value" each, when inherit_environment is false.
+    bool inherit_environment = true;
+    std::vector<std::string> environment;
+    // The child's working directory; empty for the parent's. (iOS: refused, invalid; it has no such spawn action.)
+    std::string directory;
+    // The descriptors the child gets: {child's descriptor number, the parent's handle}. The child gets these and no
+    // other: every other descriptor of the parent is closed in the child. On Windows only 0, 1 and 2 (standard input,
+    // output and error) can be given; a number past 2 is refused.
+    std::vector<std::pair<int, native_handle>> handles;
+};
+
+// A child process in a group of its own (POSIX: a process group it leads; Windows: a job object that kills the
+// group when closed). The object owns the child: destroying an unreaped Process kills its group and reaps it, so no
+// zombie and no orphaned group outlives it.
+class Process {
+public:
+    Process() = default;
+    Process(Process&& other) noexcept;
+    Process& operator=(Process&& other) noexcept;
+    Process(const Process&) = delete;
+    Process& operator=(const Process&) = delete;
+    ~Process();
+
+    // Refusals: invalid (empty argv, a relative program path, a NUL, a Windows handle number past 2, a negative
+    // number or the same number twice), not_found (no such program), os (the OS refused the program or the fork).
+    static Status spawn(const SpawnOptions& options, Process& out);
+
+    std::int64_t pid() const { return pid_; }
+    bool running() const { return pid_ > 0 && !reaped_; }
+
+    // Whether the child has ended, without blocking; when it has, reaps it and sets `status` (once: the child is then
+    // no longer ours). Refusals: closed (already reaped, or never spawned), os.
+    Status poll(bool& ended, ExitStatus& status);
+    // Blocks until the child ends, reaps it and sets `status`. Refusals: closed, os.
+    Status wait(ExitStatus& status);
+    // Kills every process in the child's group. Only before the child is reaped: after that its process id may name
+    // another process, so this refuses with closed.
+    Status kill_group();
+
+private:
+    std::int64_t pid_ = 0;
+    bool reaped_ = false;
+#if defined(_WIN32)
+    Handle process_;
+    Handle job_;  // kills the whole group when closed
+    bool killed_ = false;
+#endif
+    void drop();
+};
+
+// The path of the running program, for a program that starts another copy of itself. Refusals: os.
+Status self_path(std::string& out);
+
+// ---- Local connections ----
+
+// A listening endpoint: a Unix domain socket at a path (POSIX), a named pipe \\.\pipe\<name> (Windows; `name` is
+// what follows the prefix). Only the same user may connect.
+class Listener {
+public:
+    Listener() = default;
+    Listener(Listener&&) noexcept = default;
+    Listener& operator=(Listener&& other) noexcept;
+    Listener(const Listener&) = delete;
+    Listener& operator=(const Listener&) = delete;
+    ~Listener();
+
+    // Refusals: invalid, too_long (past the OS's socket path limit), busy (a live listener has the name), exists (a
+    // file that is not a socket is at the path), not_found (no such directory), os. A socket left at the path by a
+    // listener that died is replaced.
+    static Status listen(const std::string& name, Listener& out);
+    // Blocks until a client connects. Refusals: closed (not listening), os.
+    Status accept(Handle& out);
+    void close();
+
+private:
+    Handle handle_;
+    Handle spare_;  // Windows: a second pipe instance, so a client never finds the name with none listening
+    std::string name_;
+};
+
+// Connects to a Listener. Refusals: invalid, too_long, not_found (nobody listens there), os.
+Status connect_local(const std::string& name, Handle& out);
+// A connected pair, each end a full-duplex byte stream. Refusals: os.
+Status local_pair(Handle& a, Handle& b);
+
+// Writes all `size` bytes. Refusals: closed (the other end is gone), os.
+Status write_all(const Handle& connection, const void* data, std::size_t size);
+// Reads at least one byte and at most `capacity`, blocking until some arrive; `got` 0 means the other end closed.
+// Refusals: os.
+Status read_some(const Handle& connection, void* data, std::size_t capacity, std::size_t& got);
+
+// Sends a duplicate of `handle` over the connection: SCM_RIGHTS on POSIX; on Windows DuplicateHandle into the
+// process at the other end of the named pipe, then its value. The sender keeps its own. Refusals: invalid (not a
+// valid handle), closed, os.
+Status send_handle(const Handle& connection, native_handle handle);
+// Receives one handle sent by send_handle; it is the receiver's to close, and never inherited by a child. Refusals:
+// closed (the other end closed first), invalid (the message carried no handle or more than one: every handle it
+// carried is closed), os.
+Status recv_handle(const Handle& connection, Handle& out);
+
+}  // namespace nexus::core::platform

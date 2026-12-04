@@ -1,0 +1,135 @@
+// Unit tests of durable_replace and read_file (core/platform): every outcome, every crash point and every refusal, in
+// the test's own working directory.
+#include <filesystem>
+#include <fstream>
+
+#include "check.h"
+#include "platform/internal.h"
+
+#if defined(_WIN32)
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#else
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
+
+using namespace nexus::core::platform;
+namespace fs = std::filesystem;
+
+namespace {
+
+void phase(const char* name) {
+    std::printf("-- %s\n", name);
+    std::fflush(stdout);
+}
+
+std::string read(const std::string& path) {
+    std::string out;
+    Status s = read_file(path, 1 << 24, out);
+    return s.ok() ? out : "<" + s.what + ">";
+}
+
+Status replace(const std::string& path, const std::string& bytes) { return durable_replace(path, bytes.data(), bytes.size()); }
+
+void writes_and_replaces() {
+    CHECK_OK(replace("work/target", "one"));
+    CHECK(read("work/target") == "one");
+    CHECK_OK(replace("work/target", "two, longer"));
+    CHECK(read("work/target") == "two, longer");
+    CHECK_OK(replace("work/target", "3"));
+    CHECK(read("work/target") == "3");
+    CHECK(!fs::exists(internal::temp_path("work/target")));
+    CHECK_OK(replace("work/empty", ""));
+    CHECK(read("work/empty").empty());
+    std::string big(3 * 1024 * 1024 + 7, '\0');
+    for (std::size_t i = 0; i < big.size(); ++i) big[i] = static_cast<char>(i * 131 + 7);
+    CHECK_OK(replace("work/big", big));
+    CHECK(read("work/big") == big);
+    // A path with no directory part is in the working directory.
+    CHECK_OK(replace("here", "here"));
+    CHECK(read("here") == "here");
+    fs::remove("here");
+#if !defined(_WIN32)
+    struct stat st;
+    CHECK(::stat("work/target", &st) == 0 && (st.st_mode & 0777) == 0600);
+#endif
+}
+
+// Stopped after each step as a process that died there: the target is the old bytes until the rename and the new
+// ones from it, and the leftover temporary (before the rename) is overwritten by the next replace, even when it was
+// longer than what comes next.
+void every_crash_point() {
+    for (int step = internal::open_temp; step <= internal::sync_dir; ++step) {
+        CHECK_OK(replace("work/crash", "old bytes, the longer ones"));
+        const std::string fresh = "new " + std::to_string(step);
+        Status s = internal::durable_replace_until("work/crash", fresh.data(), fresh.size(), step);
+        CHECK(!s.ok() && s.what.find("stopped after step " + std::to_string(step)) != std::string::npos);
+        CHECK(read("work/crash") == (step >= internal::rename_temp ? fresh : std::string("old bytes, the longer ones")));
+        CHECK(fs::exists(internal::temp_path("work/crash")) == (step < internal::rename_temp));
+        CHECK_OK(replace("work/crash", "after"));
+        CHECK(read("work/crash") == "after");
+        CHECK(!fs::exists(internal::temp_path("work/crash")));
+    }
+    // A leftover temporary longer than the next write: truncated, not mixed.
+    std::ofstream(internal::temp_path("work/leftover"), std::ios::binary) << "a long leftover from a writer that died";
+    CHECK_OK(replace("work/leftover", "ab"));
+    CHECK(read("work/leftover") == "ab");
+}
+
+void refusals() {
+    CHECK_REFUSED(replace("", "x"), Code::invalid);
+    CHECK_REFUSED(replace(std::string("work/a\0b", 8), "x"), Code::invalid);
+    CHECK_REFUSED(replace("work/", "x"), Code::invalid);
+    CHECK_REFUSED(replace("work/no/such/directory/file", "x"), Code::not_found);
+    fs::create_directories("work/a-directory");
+    CHECK_REFUSED(replace("work/a-directory", "x"), Code::invalid);
+    CHECK(fs::is_directory("work/a-directory"));
+
+    std::string out = "untouched";
+    CHECK_REFUSED(read_file("", 10, out), Code::invalid);
+    CHECK_REFUSED(read_file(std::string("work/a\0b", 8), 10, out), Code::invalid);
+    CHECK_REFUSED(read_file("work/missing", 10, out), Code::not_found);
+    CHECK_REFUSED(read_file("work/a-directory", 10, out), Code::invalid);
+    CHECK_OK(replace("work/ten", "0123456789"));
+    CHECK_REFUSED(read_file("work/ten", 9, out), Code::too_long);
+    CHECK(out == "untouched");
+    CHECK_OK(read_file("work/ten", 10, out));
+    CHECK(out == "0123456789");
+
+    // The OS's own refusal.
+#if defined(_WIN32)
+    // A target another process holds open without sharing delete cannot be renamed over.
+    CHECK_OK(replace("work/held", "held"));
+    HANDLE h = CreateFileW(L"work\\held", GENERIC_READ, 0, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    CHECK(h != INVALID_HANDLE_VALUE);
+    Status held = replace("work/held", "new");
+    CHECK(!held.ok() && (held.code == Code::os || held.code == Code::busy));
+    CloseHandle(h);
+    CHECK(read("work/held") == "held");
+    CHECK(!fs::exists("work/held.tmp"));
+#else
+    // A directory the process may not write in. Root may write anywhere, so this test must not run as root.
+    CHECK(::geteuid() != 0);
+    fs::create_directories("work/read-only");
+    fs::permissions("work/read-only", fs::perms::owner_read | fs::perms::owner_exec);
+    CHECK_REFUSED(replace("work/read-only/file", "x"), Code::os);
+    fs::permissions("work/read-only", fs::perms::owner_all);
+#endif
+}
+
+}  // namespace
+
+int main() {
+    fs::remove_all("work");
+    fs::create_directories("work");
+    phase("writes_and_replaces");
+    writes_and_replaces();
+    phase("every_crash_point");
+    every_crash_point();
+    phase("refusals");
+    refusals();
+    fs::remove_all("work");
+    return check::finish("core_durable_test");
+}

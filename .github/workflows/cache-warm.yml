@@ -29,7 +29,7 @@ on:
   workflow_dispatch:
     inputs:
       only:
-        description: "warm this job alone (linux, linux-window, android, models, macos, watch, ios, windows, tailscale); empty for all"
+        description: "warm this job alone (linux, linux-window, android, models, core, macos, watch, ios, windows, tailscale); empty for all"
         required: false
         default: ""
 
@@ -208,6 +208,40 @@ jobs:
             -DNEXUS_WINDOW=OFF -DNEXUS_WINDOW_LOGIC=OFF -DCMAKE_LINKER_TYPE=LLD -DNEXUS_TLC_UNCAPPED=OFF \
             "-DNEXUS_WATCH_TLC_JAR=$jar" -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
           bash .github/build-tests.sh "$NEXUS_BUILD" -L '^model(_nightly)?$'
+
+  # nexus core's cross toolchains (core.yml's core-everywhere): Arm's GNU toolchain and FreeBSD 14.5's base system into
+  # the machine's nexus-ci cache, each checked against its published sha256 (.github/core-toolchains.sh), and the NDK
+  # (.github/android-ndk.sh). core.yml's cross jobs only look for them, so every nexus-pr Linux runner's machine has
+  # them before a pull request's first core run. A machine's runners share its cache, under its lock.
+  core:
+    if: inputs.only == '' || inputs.only == 'core'
+    name: core-toolchains (${{ matrix.runner }})
+    runs-on: [self-hosted, Linux, X64, "${{ matrix.runner }}"]
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [amd-1-1, amd-1-2, amd-2-1, amd-2-2, amd-3-1, amd-3-2, vision-1, vision-2, vision-3, vision-4, vision-5, vision-6, vision-7, vision-8,
+                 intel-1, intel-2, captain-1, captain-2, captain-3]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: The runner this entry names
+        env:
+          WANTED: ${{ matrix.runner }}
+        run: |
+          if [ "$RUNNER_NAME" != "$WANTED" ]; then
+            echo "::error::this entry warms $WANTED, but ran on $RUNNER_NAME: a runner carries another's name label"
+            exit 1
+          fi
+      - name: Arm's toolchain, FreeBSD's base and the NDK
+        run: |
+          set -euo pipefail
+          caches="$HOME/.cache/nexus-ci"
+          bash .github/core-toolchains.sh "$caches" arm64
+          bash .github/core-toolchains.sh "$caches" freebsd
+          bash .github/android-ndk.sh "$caches"
 
   macos:
     if: inputs.only == '' || inputs.only == 'macos'
