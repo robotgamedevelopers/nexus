@@ -1962,7 +1962,9 @@ void aFingerDragSelectsNothing() {
         press(PrAppEventKind_PointerDown, from, PrAppPointerType_Touch);
         for (int step = 1; step <= 4; ++step)
             press(PrAppEventKind_PointerMove, {from.x + (to.x - from.x) * float(step) / 4, from.y}, PrAppPointerType_Touch);
-        press(cancelled ? PrAppEventKind_PointerCancel : PrAppEventKind_PointerUp, to, PrAppPointerType_Touch);
+        // The cast: a conditional of two of the kit's enumerators is the enum's underlying type (MSVC /W4: C4244).
+        press(static_cast<PrAppEventKind>(cancelled ? PrAppEventKind_PointerCancel : PrAppEventKind_PointerUp), to,
+            PrAppPointerType_Touch);
         h.frame();
         CHECK(copy().empty());
         CHECK(prLayoutNodeHighlights(h.tree, quick, nullptr, 0) == 0);
