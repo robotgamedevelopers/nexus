@@ -63,10 +63,11 @@ inline int run(int argc, char** argv) {
     }
     if (mode == "sleep") sleep_forever();
     if (mode == "leave") {
-        // Leaves the group it was spawned to lead (POSIX: a session of its own, as a daemon does), then never ends.
-        // Windows: a job cannot be left (core's job gives no breakaway right), so it only says so and sleeps.
+        // Leaves the group it was spawned to lead for its parent's (as a job-control shell moves a process), then
+        // never ends. (setsid is refused to a group leader.) Windows: a job cannot be left (core's job gives no
+        // breakaway right), so it only says so and sleeps.
 #if !defined(_WIN32)
-        if (::setsid() < 0) return 11;
+        if (::setpgid(0, ::getpgid(::getppid())) != 0 || ::getpgid(0) == ::getpid()) return 11;
 #endif
         say("left");
         sleep_forever();

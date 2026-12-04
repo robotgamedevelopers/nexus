@@ -140,7 +140,7 @@ void kill_group() {
     CHECK(gone(grandchild));
 }
 
-// A child that left its group (setsid) is still killed by kill_group, and a drop of it ends (it once waited forever:
+// A child that left its group (setpgid into its parent's) is still killed by kill_group, and a drop of it ends (it once waited forever:
 // the group's kill missed the child, CoreReap's "grouponly" witness).
 void left_group() {
     ExitStatus status;
