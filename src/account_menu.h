@@ -32,12 +32,14 @@ namespace nexus {
 // The text of the menu's and the /account dialog's last row, which opens the /select card.
 inline constexpr std::string_view kSignInAnotherRow = "Log in to a new account\xE2\x80\xA6";
 
-// One row: an account the AI can switch to at once (signed in), or the row that signs in another.
+// One row: an account the AI can switch to at once (signed in), the row that signs in another, or one of the touch
+// forms of a key after them (touch_keys.h: hide mode, the model and effort pickers), which runs what its key runs.
 struct AccountMenuRow {
-    std::string account;    // the account's name on the server; empty for the sign-in row
-    std::string text;       // its email, else its label, else its name; the sign-in row's text
-    bool current = false;   // the account the AI's session is on now
+    std::string account;    // the account's name on the server; empty for the sign-in row and a key's row
+    std::string text;       // its email, else its label, else its name; the sign-in row's text; a key's row's words
+    bool current = false;   // the account the AI's session is on now; a key's row: its setting is on (hide mode)
     bool signIn = false;    // the "Log in to a new account…" row
+    std::string action{};   // a key's row: its action (touch_keys.h kTouchMenuKeys); empty for every other row
     bool operator==(const AccountMenuRow&) const = default;
 };
 
@@ -58,9 +60,9 @@ inline std::vector<AccountMenuRow> accountMenuRows(const sync::ServerAI& roster,
     std::vector<AccountMenuRow> rows;
     for (const auto& a : roster.accounts) {
         if (!pickable(a) || a.needsSignIn) continue;
-        rows.push_back({a.name, accountShownAs(a), a.name == current, false});
+        rows.push_back({a.name, accountShownAs(a), a.name == current, false, {}});
     }
-    rows.push_back({{}, std::string(kSignInAnotherRow), false, true});
+    rows.push_back({{}, std::string(kSignInAnotherRow), false, true, {}});
     return rows;
 }
 
@@ -69,7 +71,7 @@ inline std::vector<AccountMenuRow> accountMenuRows(const sync::ServerAI& roster,
 inline std::vector<AccountMenuRow> accountLoginRows(const sync::ServerAI& roster, const std::string& current = {}) {
     std::vector<AccountMenuRow> rows;
     for (const auto& a : roster.accounts) {
-        if (pickable(a)) rows.push_back({a.name, accountShownAs(a), !current.empty() && a.name == current, false});
+        if (pickable(a)) rows.push_back({a.name, accountShownAs(a), !current.empty() && a.name == current, false, {}});
     }
     return rows;
 }

@@ -429,8 +429,11 @@ Each configured account has a credential slot. The AI's roster determines which 
 
 - **The menu under the tab.** Double-tap the AI’s tab and hold the second press (on iPhone, use the AI’s name). The
   menu opens at once, just below the tab's highlight, its left edge on the highlight's. It lists the AI's
-  signed-in accounts, the current one marked, and last **Log in to a new account…**. Keep the finger down,
-  slide onto an account and lift to select it for this conversation. The last row opens the `/select` card, every account linked to this AI. Choosing a signed-out one signs in and selects it after verification. Lift anywhere else and the menu closes with no change;
+  signed-in accounts, the current one marked, then **Log in to a new account…**, then the touch forms of three keys
+  (docs/policy.md "Touch forms of the keys"): **Hide mode**, checked while it is on (Command-H), **Model: …**, which
+  opens the model picker (Command-M), and **Effort: …**, which opens the effort picker (Command-E). Keep the finger down,
+  slide onto an account and lift to select it for this conversation, or onto one of the last three to do what its key
+  does. The sign-in row opens the `/select` card, every account linked to this AI. Choosing a signed-out one signs in and selects it after verification. Lift anywhere else and the menu closes with no change;
   no menu stays open for a tap. Slide mostly sideways instead and the menu closes and the tab moves, as a drag of
   a tab always did. A press on another tab is unchanged: a tap switches to it, a drag moves it. The tab and its
   label look exactly the same throughout.
@@ -670,7 +673,9 @@ Why the harness itself does not start in the work directory:
   grant"), which nexus never makes you give by surprise. The room is always in the home directory on the machine's own
   disk, so no harness process ever needs it. The project shell reads the work directory where it is: a home on the
   machine's own disk (`~/nexus/<name>`, `~/NexusWorkspaces/<name>`) needs no grant at all, and a home on another
-  volume needs the one grant the AI's check already names, never a second prompt for a sub-agent.
+  volume needs the one grant the AI's check already names, never a second prompt for a sub-agent. Until that grant
+  is there the server opens nothing in the directory and starts no driver, so no prompt comes up at all: it asks
+  macOS without one ([builds.md](builds.md), "The privacy grant").
 
 ## limit: an AI kept to its directory
 

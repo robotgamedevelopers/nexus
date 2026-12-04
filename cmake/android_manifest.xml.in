@@ -7,7 +7,8 @@
        its link. Prax's Android backend reports a change of display or locale to the window (pr/app_android.h).
      - allowBackup false: nothing of the app's goes into a backup, the device's ssh key in no_backup above all
        (docs/android.md).
-     - INTERNET: ssh and mosh to the server. -->
+     - INTERNET: ssh and mosh to the server.
+     - icon, roundIcon: nexus's own (src/android/res, made by tools/android-icon.py from the iOS icon). -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.robotgamedevelopers.nexus"
     android:versionCode="@NEXUS_ANDROID_VERSION_CODE@"
@@ -16,6 +17,8 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <application
         android:label="nexus"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
         android:hasCode="true"
         android:allowBackup="false"
         android:extractNativeLibs="false">

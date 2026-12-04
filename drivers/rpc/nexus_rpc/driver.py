@@ -1379,16 +1379,24 @@ def check_cwd(cwd):
         raise CheckFailure("cwd", cause, fix, **os_fields(exc, cwd)) from exc
 
 
+def check_sandbox(args, provider, supports_limit):
+    """A harness whose conversations run only inside the macOS sandbox cannot run on this machine without it: said
+    before the account's login is looked at, so an AI on a Linux server (WSL2 on Windows too) is never sent to a
+    sign-in that cannot help it (captain, 2026-12-04: Grok's check said only "needs a provider sign-in", and its
+    sign-in then ended without a word)."""
+    if getattr(provider, "NEEDS_SANDBOX", False) and not supports_limit and not args.no_sandbox:
+        name = NAMES[args.harness]
+        raise CheckFailure(
+            "harness", f"{name} conversations run only inside the macOS sandbox, and this machine has no "
+            "/usr/bin/sandbox-exec.", f"Run this AI on a Mac, where the sandbox {name} needs is available.",
+            path="/usr/bin/sandbox-exec", errno="ENOENT")
+
+
 def check_harness(args, provider, supports_limit):
     """The harness program starts and answers --version, offline and with no model, within CHECK_DEADLINE."""
     binary = args.binary
     name = NAMES[args.harness]
     fix = f"Install a working {name} at {binary}, or correct --binary in this AI's line in the server's drivers file."
-    if getattr(provider, "NEEDS_SANDBOX", False) and not supports_limit and not args.no_sandbox:
-        raise CheckFailure(
-            "harness", f"{name} conversations run only inside the macOS sandbox, and this machine has no "
-            "/usr/bin/sandbox-exec.", f"Run this AI on a Mac, where the sandbox {name} needs is available.",
-            path="/usr/bin/sandbox-exec", errno="ENOENT")
     try:
         proc = subprocess.Popen(
             [binary, "--version"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
@@ -1634,6 +1642,8 @@ def main():
         # The file-access rule (owner, 2026-11-30: "find / is explicitly forbidden"), for every session, the primary
         # one too; project_shell refuses such a command as well (roots.py).
         args.instructions += "\n\n" + Path(__file__).with_name("file-access-rule.txt").read_text(encoding="utf-8").strip()
+        step = "harness"
+        check_sandbox(args, provider, supports_limit)
         step = "account"
         try:
             args.account_home = home_for(args.harness, args.account)

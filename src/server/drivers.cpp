@@ -1737,9 +1737,16 @@ bool Drivers::showOpen(sync::SessionId id, const Slot& t) {
     // A failure is no transcript item, so the cursor says it: red after a crash or a turn that ended in an error, once
     // the recoveries the window allows are spent (Supervisor::activity, kMaxRecoveries; shownActivity).
     sync::Activity shown = t.sup.shownActivity();
-    // Waiting on a wake it set for itself: not stopped (docs/notes.md; Glenn, 2026-12-02).
-    if (shown == sync::Activity::Idle && notes_ && sync::waitingUntil(notes_->notes(), aiOf(id)) != 0)
-        shown = sync::Activity::Working;
+    // Waiting on a wake it set for itself: not stopped (docs/notes.md; Glenn, 2026-12-02). Only the session the wake
+    // comes back to (Hub::wakeSession): another session of the AI that waits on nothing stays idle, and closes.
+    if (shown == sync::Activity::Idle && notes_) {
+        const std::string ai = aiOf(id);
+        for (const sync::Wake& w : notes_->notes().wakes)
+            if (w.author == ai && w.to == ai && hub_->wakeSession(ai, w.session) == id) {
+                shown = sync::Activity::Working;
+                break;
+            }
+    }
     const bool activity = hub_->setActivity(id, shown, t.sup.activeAgents());
     // What friends see of it (nexus_bus_status who): its children's labels, and each recovery that ran.
     hub_->setChildren(id, t.sup.activeAgents() - (t.sup.state().openTurn != 0), t.sup.childLabels());
@@ -2719,7 +2726,7 @@ std::string Drivers::postWake(sync::SessionId id, const driver::BusSend& m, std:
     sync::Notes& notes = book->notes();
     const sync::Notes before = notes;
     std::string replaced;
-    const std::string wake = sync::postWake(notes, ai, to, m.subject, m.body, *due, now, true, why, m.key, &replaced);
+    const std::string wake = sync::postWake(notes, ai, to, m.subject, m.body, *due, now, true, why, m.key, &replaced, id);
     if (wake.empty()) return {};
     std::string failed;
     if (!book->save(&failed)) {
@@ -2777,7 +2784,8 @@ bool Drivers::serveWakes(bool* changed) {
     for (const sync::Wake& w : sync::dueWakes(notes_->notes(), now)) {
         // Never into a turn (models/Notes.tla NoMidTurn): its recipient's driver, if one runs, has no turn open and is
         // not starting; the hub checks the stored turn and what else holds a message back.
-        const sync::SessionId session = hub_->noteSession(w.to);
+        // A wake an AI set for itself goes back to the session it was set in (Hub::wakeSession).
+        const sync::SessionId session = hub_->wakeSession(w.to, w.author == w.to ? w.session : 0);
         const auto it = slots_.find(session);
         const bool running = session != 0 && it != slots_.end() && it->second.proc;
         if (running && (it->second.sup.phase() == Phase::Starting || it->second.sup.state().openTurn != 0)) continue;
@@ -2786,7 +2794,7 @@ bool Drivers::serveWakes(bool* changed) {
         if (w.author != w.to && options_.wakesFromOthers && !options_.wakesFromOthers(w.to) && !running) continue;
         std::string why;
         const std::string display = "Note, set for " + sync::utcTime(w.due) + "\n\n" + w.subject + "\n\n" + w.body;
-        const auto r = hub_->deliverNote(w.to, w.id, w.author, display, sync::wakePrompt(w), &why);
+        const auto r = hub_->deliverNote(w.to, w.id, w.author, display, sync::wakePrompt(w), &why, w.session);
         if (hub_->failed()) return false;
         if (r == sync::Hub::NoteDelivery::NotNow) continue;
         log(session, r == sync::Hub::NoteDelivery::Delivered ?
