@@ -25,6 +25,7 @@
 #include "policy/host.h"
 #include "server/fleet_read.h"
 #include "server/ssh_call.h"
+#include "server/ssh_run.h"
 
 namespace {
 
@@ -119,12 +120,14 @@ void request() {
     CHECK_EQ(checkSshRequest(req("copy_to", "hetzner1", "", "", "/x")), std::string("Name a file in your home."));
     CHECK_EQ(checkSshRequest(req("copy_to", "hetzner1", "", ".git/hooks", "/x")),
         std::string("The file must be in your home, outside its .git."));
-    // A timeout of at most 10 minutes; none is 10 minutes.
+    // A timeout of at most 61 minutes (a job's wait of an hour and its slack); none is 10 minutes.
     auto q = req("run", "hetzner1", "uptime");
-    q.timeoutSeconds = 601;
-    CHECK(contains(checkSshRequest(q), "at most 10 minutes"));
+    q.timeoutSeconds = kSshMaxTimeoutSeconds + 1;
+    CHECK(contains(checkSshRequest(q), "at most 61 minutes"));
     q.timeoutSeconds = -1;
-    CHECK(contains(checkSshRequest(q), "at most 10 minutes"));
+    CHECK(contains(checkSshRequest(q), "at most 61 minutes"));
+    q.timeoutSeconds = kSshMaxTimeoutSeconds;
+    CHECK(checkSshRequest(q).empty());
     q.timeoutSeconds = 30;
     CHECK(checkSshRequest(q).empty());
     q.command = std::string("a\0b", 3);
@@ -168,19 +171,22 @@ void planned() {
     CHECK_EQ(agent.environment, (std::vector<std::string>{"PATH=/usr/bin:/bin"}));
 
     // The key: nova-secrets hands the one value to a shell whose builtin printf writes it to ssh-add's standard input;
-    // the agent forgets it a minute after the call's limit.
+    // the agent forgets it a minute after the call's limit. ssh-add alone is told the call's socket, in the shell text:
+    // no step's environment holds SSH_AUTH_SOCK.
     const auto& load = p.steps[1];
     CHECK(load.kind == SshStep::Kind::LoadKey);
     CHECK_EQ(load.argv, (std::vector<std::string>{"/opt/nova/bin/nova-secrets", "exec", "--only",
                             "NEXUS_FLEET_SSH_KEY", "--", "/bin/sh", "-c",
-                            "printf '%s\\n' \"$NEXUS_FLEET_SSH_KEY\" | /usr/bin/ssh-add -q -t 660 -"}));
+                            "printf '%s\\n' \"$NEXUS_FLEET_SSH_KEY\" | SSH_AUTH_SOCK='/var/tmp/nexus-ssh-1/agent.sock' "
+                            "/usr/bin/ssh-add -q -t 660 -"}));
     CHECK_EQ(load.environment, (std::vector<std::string>{"NOVA_SECRETS_STORE=/srv/secrets/store",
-                                   "NOVA_SECRETS_SEAT=studio", "PATH=/usr/bin:/bin",
-                                   "SSH_AUTH_SOCK=/var/tmp/nexus-ssh-1/agent.sock"}));
+                                   "NOVA_SECRETS_SEAT=studio", "PATH=/usr/bin:/bin"}));
 
     const auto& pub = p.steps[2];
     CHECK(pub.kind == SshStep::Kind::ReadPublicKey);
-    CHECK_EQ(pub.argv, (std::vector<std::string>{"/usr/bin/ssh-add", "-L"}));
+    CHECK_EQ(pub.argv, (std::vector<std::string>{"/usr/bin/env", "SSH_AUTH_SOCK=/var/tmp/nexus-ssh-1/agent.sock",
+                           "/usr/bin/ssh-add", "-L"}));
+    CHECK_EQ(pub.environment, (std::vector<std::string>{"PATH=/usr/bin:/bin"}));
     CHECK_EQ(pub.output, p.publicKey);
 
     auto argv = std::vector<std::string>{"/usr/bin/ssh"};
@@ -189,8 +195,7 @@ void planned() {
     argv.insert(argv.end(), {"--", "100.64.0.11", "uptime"});
     CHECK_EQ(p.steps[3].argv, argv);
     CHECK(p.steps[3].kind == SshStep::Kind::Transfer);
-    CHECK_EQ(p.steps[3].environment, (std::vector<std::string>{"PATH=/usr/bin:/bin", "HOME=/var/tmp/nexus-ssh-1",
-                                         "SSH_AUTH_SOCK=/var/tmp/nexus-ssh-1/agent.sock"}));
+    CHECK_EQ(p.steps[3].environment, (std::vector<std::string>{"PATH=/usr/bin:/bin", "HOME=/var/tmp/nexus-ssh-1"}));
     CHECK(p.steps[4].kind == SshStep::Kind::StopAgent && p.steps[4].argv.empty());
 
     // A timeout given is the plan's, and the key's life follows it.
@@ -265,17 +270,18 @@ void never_login_ssh() {
                 CHECK(!contains(a, ".ssh"));
                 CHECK(a.rfind("~", 0) != 0);
                 CHECK(a != "-A" && !contains(a, "ForwardAgent=yes"));
+                // The admin's path and git-connect forward nothing.
+                if (a.rfind("ForwardAgent=", 0) == 0) CHECK_EQ(a, std::string("ForwardAgent=no"));
                 // Any IdentityAgent or IdentityFile is the call's own.
                 if (a.rfind("IdentityAgent=", 0) == 0) CHECK_EQ(a, "IdentityAgent=" + p.agentSocket);
                 if (a.rfind("IdentityFile=", 0) == 0) CHECK_EQ(a, "IdentityFile=" + p.publicKey);
                 if (a == "-F" && i + 1 < step.argv.size() && step.argv[i + 1] == "/dev/null") sawF = true;
             }
-            // Every SSH_ variable a step is given is the call's own agent; the login's (in the key's environment)
-            // never reaches a step.
+            // No step's environment holds an SSH_ variable: the login's (in the key's environment) never reaches a
+            // step, and the call's own socket is named only on ssh-add's command line.
             for (const auto& e : step.environment) {
-                if (e.rfind("SSH_", 0) == 0) CHECK_EQ(e, "SSH_AUTH_SOCK=" + p.agentSocket);
+                CHECK(e.rfind("SSH_", 0) != 0);
                 CHECK(!contains(e, "/login/agent"));
-                CHECK(e.rfind("SSH_AGENT_PID=", 0) != 0);
             }
             if (step.kind == SshStep::Kind::Transfer) {
                 CHECK(sawF);
@@ -539,6 +545,24 @@ void policy_ssh_target() {
     bad.back() = {"weird2", "100.64.0.3", "-lroot", "", "", "", 0, 0, {}};
     CHECK(!policySshTarget(host, {}, "weird2", bad, f.tailnet, t, why));
     CHECK(contains(why, "cannot be used"));
+
+    // An AI's own call (login given): its own login on every fleet machine, this one included, never the
+    // inventory's user; never glenn, nova or root; still only fleet machines.
+    for (const char* name : {"hetzner1", "studio", "studio.tailbd3740.ts.net", "nouser", "captain"}) {
+        CHECK(policySshTarget(host, {}, name, f.machines, f.tailnet, t, why, "stella"));
+        CHECK(why.empty());
+        CHECK_EQ(t.user, std::string("stella"));
+    }
+    CHECK(policySshTarget(host, {}, "studio", f.machines, f.tailnet, t, why, "stella"));
+    CHECK(t.address == "100.76.29.55" && t.hostKeyAlias == "studio");
+    for (const char* login : {"glenn", "nova", "root"}) {
+        CHECK(!policySshTarget(host, {}, "hetzner1", f.machines, f.tailnet, t, why, login));
+        CHECK(contains(why, std::string("never logs in as ") + login));
+    }
+    CHECK(!policySshTarget(host, {}, "ghost", f.machines, f.tailnet, t, why, "stella"));
+    CHECK(contains(why, "ghost is not a fleet machine"));
+    CHECK(!policySshTarget(host, {}, "hetzner1", f.machines, f.tailnet, t, why, "-lroot"));
+    CHECK(contains(why, "cannot be used"));
 }
 
 void policy_fleet() {
@@ -590,7 +614,267 @@ void policy_fleet() {
     }
 }
 
+// --- an AI's own call: its own key, its own login, its own agent forwarded, and nothing else -------------------------
+
+// The server's key binding for an AI's call: nexus-server's seat and key file; the name is the AI's (aiSshCallPlan
+// replaces whatever is given).
+const SshKey kServerKey{"/opt/nova/bin/nova-secrets", "NEXUS_FLEET_SSH_KEY",
+    {"NOVA_SECRETS_STORE=/srv/secrets/store", "SSH_AUTH_SOCK=/login/agent", "SSH_AGENT_PID=7"}, "",
+    "/Users/glenn/.config/nova-secrets/nexus-server.key", "nexus-server"};
+
+SshCallPlan aiPlan(const SshRequest& q, const std::string& ai, const std::string& unixUser, std::string& why,
+    const SshTarget& t = kHetzner) {
+    return aiSshCallPlan(q, aiSshCaller(ai, unixUser), "glenn", t, kServerKey, kFolder, why);
+}
+
+void ai_call() {
+    // Who calls, its login and its key.
+    CHECK_EQ(aiSshCaller("stella", "").login, std::string("stella"));
+    CHECK_EQ(aiSshCaller("stella", "stella2").login, std::string("stella2"));
+    CHECK_EQ(aiSshKeyName("stella"), std::string("ID_STELLA"));
+    CHECK_EQ(aiSshKeyName("aurora"), std::string("ID_AURORA"));
+    CHECK_EQ(aiSshKeyName("ai-2"), std::string("ID_AI_2"));
+    for (const char* bad : {"", "Stella", "-x", "a b", "a$b", "_x"}) CHECK(aiSshKeyName(bad).empty());
+    for (const char* refused : {"glenn", "nova", "root"}) CHECK(contains(aiLoginRefusal(refused, "person"), "never"));
+    CHECK(contains(aiLoginRefusal("person", "person"), "the person"));
+    CHECK(!aiLoginRefusal("-l", "glenn").empty());
+    CHECK(aiLoginRefusal("stella", "glenn").empty());
+
+    std::string why;
+    for (const auto& q : {req("run", "hetzner1", "uptime"), req("copy_to", "hetzner1", "", "a", "/b"),
+             req("copy_from", "hetzner1", "", "a", "/b")}) {
+        const auto p = aiPlan(q, "stella", "", why);
+        CHECK(why.empty());
+        CHECK_EQ(p.steps.size(), std::size_t(5));
+        if (p.steps.size() != 5) continue;
+        // The key loaded is the AI's own, from the server's seat: never the name the binding came with.
+        CHECK_EQ(std::vector<std::string>(p.steps[1].argv.begin(), p.steps[1].argv.begin() + 10),
+            (std::vector<std::string>{"/opt/nova/bin/nova-secrets", "exec", "--only", "ID_STELLA", "--key",
+                "/Users/glenn/.config/nova-secrets/nexus-server.key", "--as", "nexus-server", "--", "/bin/sh"}));
+        CHECK(contains(p.steps[1].argv.back(), "\"$ID_STELLA\" | SSH_AUTH_SOCK='" + p.agentSocket + "' "));
+        CHECK(!contains(p.steps[1].argv.back(), "NEXUS_FLEET_SSH_KEY"));
+        // Every ssh or scp: the AI's own login, the call's own agent for identity and for forwarding, nothing else.
+        const auto* t = transfer(p);
+        CHECK(t != nullptr);
+        if (t == nullptr) continue;
+        const auto has = [&](const std::string& a) {
+            return std::find(t->argv.begin(), t->argv.end(), a) != t->argv.end();
+        };
+        CHECK(has("User=stella"));
+        CHECK(!has("User=nova"));
+        CHECK(has("IdentityAgent=" + p.agentSocket));
+        CHECK(has("IdentitiesOnly=yes"));
+        CHECK(has("ForwardAgent=" + p.agentSocket));
+        CHECK(!has("-A") && !has("ForwardAgent=yes") && !has("ForwardAgent=no"));
+        int forwards = 0;
+        for (const auto& a : t->argv)
+            if (a.rfind("ForwardAgent=", 0) == 0) ++forwards;
+        CHECK_EQ(forwards, 1);
+        // No step is given an SSH_ variable: the login's agent (SSH_AUTH_SOCK=/login/agent in the binding) and any
+        // other agent are unreachable, so the only agent ssh can forward is the call's, which holds ID_STELLA alone.
+        for (const auto& step : p.steps) {
+            for (const auto& e : step.environment) {
+                CHECK(e.rfind("SSH_", 0) != 0);
+                CHECK(!contains(e, "/login/agent"));
+            }
+            for (const auto& a : step.argv) CHECK(!contains(a, "/login/agent"));
+        }
+    }
+    // unix_user is the login.
+    auto p = aiPlan(req("run", "hetzner1", "uptime"), "stella", "stella-ai", why);
+    CHECK(why.empty() && transfer(p) && contains(transfer(p)->argv.back(), "uptime"));
+    if (transfer(p)) {
+        const auto& argv = transfer(p)->argv;
+        CHECK(std::find(argv.begin(), argv.end(), "User=stella-ai") != argv.end());
+    }
+    // The refused logins, whatever the target's user said: glenn, nova, root and the person's own.
+    for (const char* user : {"glenn", "nova", "root"}) {
+        p = aiPlan(req("run", "hetzner1", "uptime"), "stella", user, why);
+        CHECK(p.steps.empty() && contains(why, "never logs in as"));
+        p = aiPlan(req("run", "hetzner1", "uptime"), user, "", why);
+        CHECK(p.steps.empty() && contains(why, "never logs in as"));
+    }
+    p = aiSshCallPlan(req("run", "hetzner1", "uptime"), aiSshCaller("stella", "person"), "person", kHetzner,
+        kServerKey, kFolder, why);
+    CHECK(p.steps.empty() && contains(why, "the person"));
+    // A caller with no key name is no plan.
+    p = aiPlan(req("run", "hetzner1", "uptime"), "Bad Name", "stella", why);
+    CHECK(p.steps.empty() && contains(why, "no name"));
+    // The local machine is a host like any other on this path: the target the policy gives is used as it is.
+    p = aiPlan(req("run", "studio", "uptime"), "stella", "", why, {"studio", "100.76.29.55", "glenn", "studio"});
+    CHECK(why.empty() && transfer(p) != nullptr);
+    if (transfer(p)) {
+        const auto& argv = transfer(p)->argv;
+        CHECK(std::find(argv.begin(), argv.end(), "User=stella") != argv.end());
+        CHECK(std::find(argv.begin(), argv.end(), "100.76.29.55") != argv.end());
+    }
+    // A key flag that could be read as an option is refused.
+    auto key = kServerKey;
+    key.seat = "-x";
+    p = aiSshCallPlan(req("run", "hetzner1", "uptime"), aiSshCaller("stella", ""), "glenn", kHetzner, key, kFolder,
+        why);
+    CHECK(p.steps.empty() && contains(why, "plain values"));
+}
+
+// --- one call's life through a world that runs nothing (models/SshCall.tla) -----------------------------------------
+
+struct FakeWorld final : SshWorld {
+    std::vector<std::string> calls;
+    std::string failAt;          // the call that fails: folder, known, agent, key, public-key, stage, deliver
+    bool agentStartsThenFails = false;
+    int transferExit = 0;
+    bool transferStarts = true;
+    std::string output = "hello\n";
+    bool makeFolder(const std::string&, std::string& why) override {
+        calls.push_back("folder");
+        if (failAt == "folder") why = "no room";
+        return failAt != "folder";
+    }
+    bool placeKnownHosts(const std::string&, std::string& why) override {
+        calls.push_back("known");
+        if (failAt == "known") why = "no known_hosts";
+        return failAt != "known";
+    }
+    bool startAgent(const SshStep& step, const std::string&, bool& started, std::string& why) override {
+        calls.push_back("agent");
+        CHECK(step.kind == SshStep::Kind::StartAgent);
+        started = failAt != "agent" || agentStartsThenFails;
+        if (failAt == "agent") why = "no socket";
+        return failAt != "agent";
+    }
+    SshRun run(const SshStep& step, const std::string&, int, std::size_t) override {
+        SshRun r;
+        r.started = true;
+        r.exit = 0;
+        if (step.kind == SshStep::Kind::LoadKey) {
+            calls.push_back("key");
+            if (failAt == "key") r.exit = 125, r.output = "exec refused";
+        } else if (step.kind == SshStep::Kind::ReadPublicKey) {
+            calls.push_back("public-key");
+            if (failAt == "public-key") r.exit = 1;
+        } else {
+            calls.push_back("transfer");
+            r.started = transferStarts;
+            r.exit = transferStarts ? transferExit : -1;
+            r.output = output;
+        }
+        return r;
+    }
+    void stopAgent() override { calls.push_back("stop"); }
+    bool stage(const std::string&, const std::string&, const std::string&, std::string& why) override {
+        calls.push_back("stage");
+        if (failAt == "stage") why = "outside";
+        return failAt != "stage";
+    }
+    bool deliver(const std::string&, const std::string&, const std::string&, const std::string&,
+        std::string& why) override {
+        calls.push_back("deliver");
+        if (failAt == "deliver") why = "a link";
+        return failAt != "deliver";
+    }
+    void removeFolder(const std::string&) override { calls.push_back("remove"); }
+};
+
+void run_call() {
+    std::string why;
+    using V = std::vector<std::string>;
+    const auto go = [&](const SshRequest& q, FakeWorld& w) {
+        const auto p = aiPlan(q, "stella", "", why);
+        CHECK(why.empty());
+        return runSshCall(p, q, kFolder, "/Users/stella/work", w);
+    };
+    // The whole life, in order, for each action.
+    {
+        FakeWorld w;
+        const auto o = go(req("run", "hetzner1", "uptime"), w);
+        CHECK_EQ(w.calls, (V{"folder", "known", "agent", "key", "public-key", "transfer", "stop", "remove"}));
+        CHECK(o.transferred && o.exit == 0 && o.why.empty() && o.phase == "done");
+        CHECK_EQ(sshReceipt(o), std::string("0 0\nhello\n"));
+        CHECK_EQ(sshLogLine("stella", "stella", "hetzner1", "run", &o),
+            std::string("nexus ssh: ai=stella login=stella host=hetzner1 action=run result=exit 0"));
+    }
+    {
+        FakeWorld w;
+        go(req("copy_to", "hetzner1", "", "a", "/b"), w);
+        CHECK_EQ(w.calls, (V{"folder", "known", "agent", "key", "public-key", "stage", "transfer", "stop", "remove"}));
+    }
+    {
+        FakeWorld w;
+        go(req("copy_from", "hetzner1", "", "a", "/b"), w);
+        CHECK_EQ(w.calls,
+            (V{"folder", "known", "agent", "key", "public-key", "transfer", "deliver", "stop", "remove"}));
+        // A copy that failed remotely delivers nothing.
+        FakeWorld failed;
+        failed.transferExit = 1;
+        const auto o = go(req("copy_from", "hetzner1", "", "a", "/b"), failed);
+        CHECK_EQ(failed.calls, (V{"folder", "known", "agent", "key", "public-key", "transfer", "stop", "remove"}));
+        CHECK_EQ(sshReceipt(o), std::string("1 0\nhello\n"));
+    }
+    // A step that fails: no step after it, and the agent stopped and the folder removed on every path that made it.
+    const std::vector<std::pair<std::string, V>> failing = {
+        {"folder", V{"folder"}},
+        {"known", V{"folder", "known", "stop", "remove"}},
+        {"agent", V{"folder", "known", "agent", "stop", "remove"}},
+        {"key", V{"folder", "known", "agent", "key", "stop", "remove"}},
+        {"public-key", V{"folder", "known", "agent", "key", "public-key", "stop", "remove"}},
+        {"stage", V{"folder", "known", "agent", "key", "public-key", "stage", "stop", "remove"}},
+    };
+    for (const auto& [at, calls] : failing) {
+        FakeWorld w;
+        w.failAt = at;
+        const auto o = go(req(at == "stage" ? "copy_to" : "run", "hetzner1", "uptime", "a", "/b"), w);
+        CHECK_EQ(w.calls, calls);
+        CHECK(!o.transferred && !o.why.empty() && o.phase == at);
+        CHECK(sshReceipt(o).empty());
+        CHECK_EQ(sshLogLine("stella", "stella", "hetzner1", "run", &o),
+            "nexus ssh: ai=stella login=stella host=hetzner1 action=run result=failed at " + at);
+    }
+    {
+        FakeWorld w;
+        w.failAt = "deliver";
+        const auto o = go(req("copy_from", "hetzner1", "", "a", "/b"), w);
+        CHECK_EQ(w.calls,
+            (V{"folder", "known", "agent", "key", "public-key", "transfer", "deliver", "stop", "remove"}));
+        CHECK(o.transferred && o.phase == "deliver" && contains(o.why, "a link") && sshReceipt(o).empty());
+    }
+    {
+        FakeWorld w;
+        w.transferStarts = false;
+        const auto o = go(req("run", "hetzner1", "uptime"), w);
+        CHECK_EQ(w.calls, (V{"folder", "known", "agent", "key", "public-key", "transfer", "stop", "remove"}));
+        CHECK(!o.transferred && o.phase == "transfer" && sshReceipt(o).empty());
+    }
+    // The key's error says what nova-secrets said, never the value (there is none in a plan).
+    {
+        FakeWorld w;
+        w.failAt = "key";
+        const auto o = go(req("run", "hetzner1", "uptime"), w);
+        CHECK(contains(o.why, "exit 125") && contains(o.why, "exec refused"));
+    }
+    // A timeout and a stop of the server read as such; output is valid UTF-8 in the receipt.
+    SshOutcome o;
+    o.transferred = true;
+    o.timedOut = true;
+    o.output = std::string("a\xff" "b\xe2\x82", 5);
+    o.truncated = true;
+    CHECK_EQ(sshReceipt(o), std::string("timeout 1\na\xEF\xBF\xBD" "b\xEF\xBF\xBD\xEF\xBF\xBD"));
+    CHECK_EQ(sshLogLine("stella", "stella", "hetzner1", "run", &o),
+        std::string("nexus ssh: ai=stella login=stella host=hetzner1 action=run result=timeout"));
+    o.timedOut = false;
+    o.cancelled = true;
+    CHECK(contains(sshLogLine("stella", "stella", "hetzner1", "run", &o), "result=stopped"));
+    CHECK_EQ(sshLogLine("stella", "", "", "run", nullptr),
+        std::string("nexus ssh: ai=stella login=- host=- action=run result=refused"));
+    CHECK_EQ(validUtf8("plain \xe2\x82\xac \xf0\x9f\x98\x80"), std::string("plain \xe2\x82\xac \xf0\x9f\x98\x80"));
+    // An overlong form and a surrogate are no UTF-8: each byte of them is replaced.
+    std::string five;
+    for (int i = 0; i < 5; ++i) five += "\xEF\xBF\xBD";
+    CHECK_EQ(validUtf8(std::string("\xc0\xaf\xed\xa0\x80", 5)), five);
+}
+
 const std::map<std::string, std::function<void()>> kUnitGroups = {
+    {"ai_call", ai_call},
+    {"run_call", run_call},
     {"request", request},
     {"target", target},
     {"plan", planned},

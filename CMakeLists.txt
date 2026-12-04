@@ -430,7 +430,7 @@ if(NEXUS_SERVER_PARTS)
     target_compile_options(nexus_drivers PRIVATE ${NEXUS_WARNINGS})
     find_package(Threads REQUIRED)
     target_link_libraries(nexus_drivers PUBLIC nexus_supervisor nexus_reply_images nexus_one_home nexus_ai_health
-        nexus_ai_user Threads::Threads)
+        nexus_ai_user nexus_ssh_call Threads::Threads)
 
     # Each AI as its own Unix user (src/server/ai_user.h, docs/ai-users.md, models/AIUser.tla): the launch's argv,
     # environment, spec and login seeding, the runtime's rewrite, the switch-over's plan and the sudo rule. Pure.
@@ -597,9 +597,11 @@ if(NEXUS_SERVER_PARTS)
     target_link_libraries(nexus_setup PUBLIC nexus_install nexus_supervision nexus_builds nexus_accounts)
 
     # nexus_ssh and git-connect's primitives (src/server/ssh_call.h): the request's shape, the target's floor and each
-    # call's processes as data (a per-call ssh-agent holding one nova-secrets key); and the fleet as the server reads it
-    # for the server policy (src/server/fleet_read.h, policy/rules/server/fleet.star). Nothing runs a process here.
-    add_library(nexus_ssh_call STATIC src/server/ssh_call.cpp src/server/fleet_read.cpp)
+    # call's processes as data (a per-call ssh-agent holding one nova-secrets key); the fleet as the server reads it
+    # for the server policy (src/server/fleet_read.h, policy/rules/server/fleet.star); and an AI's own call run in the
+    # server (src/server/ssh_run.h, models/SshCall.tla): the call's life through a world, posixSshWorld the one that
+    # runs processes.
+    add_library(nexus_ssh_call STATIC src/server/ssh_call.cpp src/server/fleet_read.cpp src/server/ssh_run.cpp)
     target_include_directories(nexus_ssh_call PUBLIC src)
     target_compile_options(nexus_ssh_call PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_ssh_call PUBLIC nexus_policy PRIVATE prax::json prax::core)

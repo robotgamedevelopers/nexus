@@ -294,10 +294,13 @@ std::string fleetContext(const std::vector<FleetMachine>& machines, const std::v
 
 bool policySshTarget(policy::Host& host, const std::string& path, const std::string& name,
     const std::vector<FleetMachine>& machines, const std::vector<TailnetNode>& tailnet, SshTarget& out,
-    std::string& why) {
+    std::string& why, const std::string& login) {
     out = {};
     why.clear();
-    const auto ctx = context(machines, tailnet, {}, [&](PrJsonWriter* w) { str(w, "host", name); });
+    const auto ctx = context(machines, tailnet, {}, [&](PrJsonWriter* w) {
+        str(w, "host", name);
+        str(w, "login", login);
+    });
     Doc doc(nullptr, prJsonDestroy);
     call(host, path, "ssh_target", ctx, doc, why);
     if (!why.empty()) return false;

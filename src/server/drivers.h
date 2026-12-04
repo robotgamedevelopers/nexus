@@ -48,6 +48,7 @@
 #include "server/driver_table.h"
 #include "server/note_store.h"
 #include "server/reply_image.h"
+#include "server/ssh_run.h"
 #include "server/supervisor.h"
 #include "policy/limits.h"
 #include "server/swap_record.h"
@@ -194,6 +195,11 @@ public:
         std::function<driver::BusResult(sync::SessionId, const std::string& ai, const std::string& harness,
                                         const driver::House&)> house{};
         std::function<void(const std::string& ai, bool ok)> turnEnded{};
+        // nexus_ssh run here, as the AI itself, for every AI that is not the admin (server/ssh_run.h serveAiSsh;
+        // docs/ai-users.md "ssh"): called off the loop (runFiles, or a thread of its own) with the call and the flag
+        // that turns true when Drivers goes (a run ends within a fifth of a second of it); its answer is the `ssh`
+        // line's bus-result, its log line the server's. Empty: no driver is told "ssh", and every ssh line is refused.
+        std::function<AiSshAnswer(const AiSshCall&, const std::shared_ptr<std::atomic<bool>>& cancel)> ssh{};
         // The running build's source folder, its hash and Nexus's version (house::Source): each driver is told them,
         // and serves nexus_source from the folder. Empty: no source.
         std::string source{};
@@ -568,6 +574,10 @@ private:
     void serveFileJobs(Millis now);
     // The threads copying (Options::runFiles empty): after notes_, so that they are joined before the store goes.
     std::vector<std::future<void>> fileWorkers_;
+    // Set when Drivers goes, before fileWorkers_ are joined: a running nexus_ssh call ends at once (Options::ssh).
+    std::shared_ptr<std::atomic<bool>> sshCancel_ = std::make_shared<std::atomic<bool>>(false);
+    // An AI's nexus_ssh line (driver::SshAsk): refused, or handed to Options::ssh off the loop.
+    void sshAsk(sync::SessionId id, Process& p, Slot& t, const driver::SshAsk& ask, Millis now);
     // A timed nexus_bus_send: held as a wake; its receipt, or empty with why.
     std::string postWake(sync::SessionId id, const driver::BusSend& m, std::string* why);
     // Due wakes, each delivered once at a turn boundary of its recipient. True when any went.

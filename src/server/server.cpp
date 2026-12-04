@@ -3,6 +3,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <pwd.h>
 #include <signal.h>
 #include <spawn.h>
 #include <sys/param.h>
@@ -60,6 +61,7 @@
 #include "server/service_process.h"
 #include "server/sha256.h"
 #include "server/signin_runner.h"
+#include "server/ssh_run.h"
 #include "server/start_order.h"
 #include "server/supervise_state.h"
 #include "server/swap.h"
@@ -749,6 +751,48 @@ bool Server::restoreAll(std::string* why) {
     };
     // A native send to an AI outside Nexus goes on the message bus as its AI (server/bus_relay.h).
     driverOptions.busRun = runCommandWithInput;
+    // nexus_ssh for every AI but the admin (docs/ai-users.md "ssh"; Glenn, 2026-12-04: "They can use MCP to ssh
+    // around, using their own keys.", "this should be automatic."): run here, as the person, authenticating as the
+    // calling AI with its own key (ID_<NAME> in the seat nexus-server, opened with the person's key file) to the AI's
+    // own login on the host. The fleet's inventory is read through the call's vault binding, as the driver's broker
+    // reads it; every host key is checked against the person's known_hosts, copied into the call's folder.
+    {
+        AiSshServer ssh;
+        const passwd* pw = ::getpwuid(::getuid());
+        ssh.person = pw != nullptr && pw->pw_name != nullptr ? pw->pw_name : "";
+        const std::string searchPath = path != nullptr ? path : "/usr/bin:/bin";
+        ssh.key.novaSecrets = programOnPath("nova-secrets", searchPath);
+        if (ssh.key.novaSecrets.empty()) ssh.key.novaSecrets = "/nova-secrets-is-not-on-the-servers-PATH";
+        ssh.key.keyFile = paths_.home + "/" + kAiKeyFile;
+        ssh.key.seat = kAiKeySeat;
+        ssh.key.environment = {"HOME=" + paths_.home, "PATH=" + searchPath};
+        if (const char* store = std::getenv("NOVA_SECRETS_STORE")) ssh.key.environment.push_back(std::string("NOVA_SECRETS_STORE=") + store);
+        ssh.callsDir = paths_.dir + "/ssh";
+        ssh.bundle = paths_.dir + "/policy.bundle.json";
+        const std::string vault = paths_.bin.empty() ? std::string() : paths_.bin + "/nexus-secrets";
+        ssh.inventory = [vault](const AiSshCall& call, std::string& text, std::string& why) {
+            if (vault.empty() || call.vaultContext.empty()) {
+                why = "The fleet's inventory cannot be read for this session (no vault binding).";
+                return false;
+            }
+            const CommandResult r = runCommandWithInput({vault, {"mcp-call", call.vaultContext, call.home},
+                "nexus-secrets mcp-call"}, 60, R"({"action":"registry","args":["machine","list","--json"]})");
+            if (r.end != CommandResult::End::Exited || r.code != 0) {
+                why = "The fleet's inventory could not be read: " + (r.err.empty() ? std::string("nexus-secrets failed")
+                                                                                     : r.err.substr(0, 300));
+                return false;
+            }
+            text = r.out;
+            return true;
+        };
+        ssh.folderName = sshFolderName;
+        const std::string known = paths_.home + "/.ssh/known_hosts";
+        driverOptions.ssh = [ssh, known](const AiSshCall& call, const std::shared_ptr<std::atomic<bool>>& cancel) {
+            AiSshServer s = ssh;
+            s.world = [known, cancel] { return posixSshWorld(known, cancel); };
+            return serveAiSsh(s, call);
+        };
+    }
     // The house: the source of the build this server runs, if it holds one, and the AIs' rough edges and answers in
     // <dir>/house (docs/house.md). A build tree has no source; the rest works the same.
     {

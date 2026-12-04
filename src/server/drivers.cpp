@@ -449,6 +449,7 @@ void Drivers::log(sync::SessionId id, const std::string& what) const {
 }
 
 Drivers::~Drivers() {
+    sshCancel_->store(true);   // a nexus_ssh call running ends now, before its thread is joined (fileWorkers_)
     for (auto& [id, t] : slots_) {
         if (!t.proc) {
             continue;
@@ -2238,6 +2239,10 @@ void Drivers::readSome(sync::SessionId id, Slot& t, Output& out, Millis now, std
             }
             continue;
         }
+        if (const auto* ssh = std::get_if<driver::SshAsk>(&*item.message)) {
+            sshAsk(id, p, t, *ssh, now);
+            continue;
+        }
         if (const auto* house = std::get_if<driver::House>(&*item.message)) {
             // The house (docs/house.md): answered as a bus-send is, from the session's last turn; the server adds who
             // the AI is, its harness and the build. What the AI sent is data, kept and shown, never run.
@@ -2297,6 +2302,10 @@ void Drivers::readSome(sync::SessionId id, Slot& t, Output& out, Millis now, std
             if (::access(options_.sandbox.c_str(), X_OK) == 0) info.sandbox = options_.sandbox;
             if (::access(options_.nova.c_str(), X_OK) == 0) info.nova = options_.nova;
             if (options_.house) info.features.push_back("house");
+            // nexus_ssh through this server, as the AI itself, for every AI but the admin (docs/ai-users.md "ssh").
+            if (const sync::StoredSession* own = store_.find(id);
+                options_.ssh && own != nullptr && accounts::isName(own->info.aiName) && !adminOf(own->info))
+                info.features.push_back("ssh");
             if (!options_.source.empty()) {
                 info.source = options_.source;
                 info.build = options_.sourceBuild;
@@ -2839,6 +2848,48 @@ std::string Drivers::postWake(sync::SessionId id, const driver::BusSend& m, std:
            (replaced.empty() ? std::string() : ", replacing " + replaced + " (key " + m.key + ")") +
            ". It arrives as a turn then (never inside one). nexus_bus_status scheduled lists it; cancel with id " +
            wake + " takes it back.";
+}
+
+void Drivers::sshAsk(sync::SessionId id, Process& p, Slot& t, const driver::SshAsk& ask, Millis now) {
+    // An AI's nexus_ssh (docs/ai-users.md "ssh"): who the AI is is the server's, never the line's; it runs off the
+    // loop, and its answer goes to this driver when it is done (serveFileJobs).
+    const sync::StoredSession* stored = store_.find(id);
+    const std::string ai = stored != nullptr ? stored->info.aiName : std::string();
+    const auto refuse = [&](const std::string& why) {
+        log(id, sshLogLine(ai, "", ask.host, ask.action, nullptr));
+        tell(p, driver::encode(driver::BusResult{ask.nonce, {}, why}).line, now);
+    };
+    if (!options_.ssh || stored == nullptr || !accounts::isName(ai) || adminOf(stored->info))
+        return refuse("nexus_ssh runs through this server only for an AI that is not the admin.");
+    if (!t.sup.takesBusSend(ask.turn) || ask.nonce.size() != 32 ||
+            ask.nonce.find_first_not_of("0123456789abcdef") != std::string::npos)
+        return refuse("Use nexus_ssh from a live nexus session, after its last turn and not while it is being stopped.");
+    ImageScope scope;
+    std::string why;
+    if (!fileScope(id, &scope, &why)) return refuse("Your work directory is not known here: " + why + ".");
+    AiSshCall call;
+    call.ai = ai;
+    call.unixUser = unixUserOf(id);
+    call.home = scope.roots[0];
+    if (accounts::isName(stored->info.account) && !options_.vaultRoot.empty())
+        call.vaultContext = options_.vaultRoot + "/" + ai + "/" + stored->info.account;
+    call.request.action = ask.action;
+    call.request.host = ask.host;
+    call.request.command = ask.command;
+    call.request.path = ask.path;
+    call.request.remote = ask.remote;
+    call.request.timeoutSeconds = static_cast<int>(ask.timeoutSeconds);
+    auto done = std::make_shared<std::atomic<bool>>(false);
+    auto answer = std::make_shared<AiSshAnswer>();
+    startFileJob(id, ask.nonce, [run = options_.ssh, call, cancel = sshCancel_, answer, done] {
+        *answer = run(call, cancel);
+        done->store(true);
+    }, done, [this, id, answer](std::string* w) {
+        log(id, answer->log);
+        if (answer->receipt.empty())
+            *w = answer->error.empty() ? std::string("The call did not run.") : answer->error;
+        return answer->receipt;
+    });
 }
 
 void Drivers::startFileJob(sync::SessionId id, const std::string& nonce, std::function<void()> work,

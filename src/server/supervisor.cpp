@@ -52,6 +52,8 @@ std::string kindOf(const DriverMessage& message) {
             return "bus-send";
         } else if constexpr (std::is_same_v<M, House>) {
             return "house";
+        } else if constexpr (std::is_same_v<M, SshAsk>) {
+            return "ssh";
         } else if constexpr (std::is_same_v<M, AskSecret>) {
             return "ask-secret";
         } else if constexpr (std::is_same_v<M, Queue>) {

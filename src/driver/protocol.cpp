@@ -335,6 +335,13 @@ struct DriverEncoder {
         if (!m.in.empty()) w.str("in", m.in);
         if (!m.key.empty()) w.str("key", m.key);
     }
+    void operator()(const SshAsk& m) {
+        w.str("kind", "ssh").turn(m.turn).str("nonce", m.nonce).str("action", m.action).str("host", m.host);
+        if (!m.command.empty()) w.str("command", m.command);
+        if (!m.path.empty()) w.str("path", m.path);
+        if (!m.remote.empty()) w.str("remote", m.remote);
+        if (m.timeoutSeconds != 0) w.num("timeout_seconds", double(m.timeoutSeconds));
+    }
     void operator()(const House& m) {
         w.str("kind", "house").turn(m.turn).str("nonce", m.nonce).str("action", m.action);
         for (const auto& [key, value] : {std::pair{"did", &m.did}, {"happened", &m.happened}, {"expected", &m.expected},
@@ -848,6 +855,12 @@ Decoded<DriverMessage> decodeDriverMessage(std::string_view line) {
         m.id = f.str("id", false);
         m.name = f.str("name", false);
         m.attach = f.strings("attach", false);
+        return result<DriverMessage>(std::move(m), f);
+    }
+    if (kind == "ssh") {
+        SshAsk m{f.turn(), f.str("nonce", true, true), f.str("action", true, true), f.str("host", true, true),
+                 f.str("command", false), f.str("path", false), f.str("remote", false),
+                 f.integer("timeout_seconds", false, 1, 3660).value_or(0)};
         return result<DriverMessage>(std::move(m), f);
     }
     if (kind == "house") {

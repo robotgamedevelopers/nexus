@@ -11,13 +11,20 @@ context, both events:
   tailnet   [{name, host_name, dns_name, addresses, os, last_seen, tags, online, self}]
   rented    [{name, provider, address, user, price, purpose, rented_by, rented_at, return_by}]
 
-ssh_target (context.host): {address, user, host_key_alias} or {refused}. The server checks the answer again
-(src/server/ssh_call.h checkSshTarget): no answer here can pass an address or user ssh would read as an option.
+ssh_target (context.host, context.login): {address, user, host_key_alias} or {refused}. The server checks the answer
+again (src/server/ssh_call.h checkSshTarget): no answer here can pass an address or user ssh would read as an option.
+context.login is the calling AI's own login (docs/ai-users.md "ssh": every AI but the admin, its unix_user or its
+name): then the call logs in as that login on every fleet machine, this one included (Glenn, 2026-12-04: "They can use
+MCP to ssh around, using their own keys."), and never as glenn, nova or root; the server holds the same floor
+(aiSshCallPlan). Without it (the admin's path), the inventory's user, and never this machine.
 
 fleet (context.verb, context.name): {text} or {refused}. Verbs: machines, host <name>, tailnet, rented.
 """
 
 VERBS = ["machines", "host", "tailnet", "rented"]
+
+# The logins an AI's own call never takes, whatever it is called (src/server/ssh_call.h kRefusedLogins).
+REFUSED_LOGINS = ["glenn", "nova", "root"]
 
 def _plain(name):
     """A name as the AI may spell it: any case, a trailing dot, or the full MagicDNS name <name>.<tailnet>.ts.net."""
@@ -64,12 +71,15 @@ def ssh_target(context, config):
     if machine == None:
         return {"refused": asked + " is not a fleet machine. Known machines: " + _known(machines) + "."}
     node = _node(tailnet, machine["name"].lower())
+    login = context.get("login", "")
+    if login and login in REFUSED_LOGINS:
+        return {"refused": "nexus_ssh never logs in as " + login + ": an AI logs in as itself."}
     me = _self(tailnet)
-    if me != None:
+    if me != None and not login:
         mine = [x for x in [me["name"], me["host_name"].lower(), me["dns_name"].lower()] + me["addresses"] if x]
         if machine["name"].lower() in mine or name in mine or machine["address"].lower() in mine:
             return {"refused": asked + " is this machine: nexus_ssh reaches only the fleet's other machines."}
-    if not machine["user"]:
+    if not login and not machine["user"]:
         return {"refused": machine["name"] + " has no user in the fleet's inventory (nova-config machine show " +
                            machine["name"] + ")."}
     address = machine["address"]
@@ -77,7 +87,7 @@ def ssh_target(context, config):
         address = _ipv4(node)
     if not address:
         address = machine["name"]
-    return {"address": address, "user": machine["user"], "host_key_alias": machine["name"]}
+    return {"address": address, "user": login or machine["user"], "host_key_alias": machine["name"]}
 
 def _yes(flag):
     return "yes" if flag else "no"
