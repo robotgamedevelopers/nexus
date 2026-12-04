@@ -27,6 +27,7 @@
 #include "server/secret_lines.h"
 #include "store/fs.h"
 #include "sync/actions.h"
+#include "sync/codec.h"
 #include "sync/formats.h"
 #include "sync/hub.h"
 #include "sync/secrets.h"
@@ -475,7 +476,7 @@ void gate() {
     }
     // The one: taken, answered plainly, its query handed over.
     CHECK(g.take(get("/callback?" + kCallback), &q, &response) == sync::CallbackGate::Verdict::Take);
-    CHECK(q.bytes() == kCallback && holds(response, "200 OK") && holds(response, "Sign-in response received. Return to Nexus."));
+    CHECK(q.bytes() == kCallback && holds(response, "200 OK") && holds(response, "Sign-in response received. Return to nexus."));
     CHECK(!leaks(response) && g.taken());
     // After the one, every request is refused, the same one too.
     sync::SecretValue again;
@@ -721,7 +722,6 @@ void codecs() {
     cb.kind = sync::ActionKind::SignInCallback;
     cb.secret = secret(kCallback);
     sync::Actions up;
-    up.setFormat(sync::kSignInFormat);
     up.add(claim);
     up.add(opened);
     up.add(cb);
@@ -736,7 +736,7 @@ void codecs() {
     cancel.request = 4;
     cancel.text = "w1";
     up.add(cancel);
-    const std::vector<sync::Action> got = sync::Actions::parse(up.init_diff(), sync::kSignInFormat);
+    const std::vector<sync::Action> got = sync::Actions::parse(up.init_diff());
     CHECK(got.size() == 5 && got[3].kind == sync::ActionKind::SignOut && got[3].session == 17 &&
           got[3].account == "logout-profile");
     CHECK(got[4].kind == sync::ActionKind::SignInCancel && got[4].request == 4 && got[4].text == "w1");
@@ -746,66 +746,19 @@ void codecs() {
     CHECK(got[1].kind == sync::ActionKind::SignInOpened && got[2].kind == sync::ActionKind::SignInCallback &&
           got[2].secret.bytes() == kCallback);
     CHECK(holds(sync::describe(got[2]), "sign-in 4") && !leaks(sync::describe(got[2])));
-    // Every link below 5 carries none of them: each goes as a stop naming session 0 and nothing else, which every
-    // server refuses, and the query never leaves; the numbers stay unbroken.
-    for (const std::uint32_t format : {std::uint32_t(2), sync::kSecretsFormat, sync::kTablesFormat}) {
-        sync::Actions older;
-        older.setFormat(format);
-        older.add(cb);
-        older.add(claim);
-        older.add(signOut);
-        older.add(cancel);
-        const std::string wire = older.init_diff();
-        CHECK(!leaks(wire) && !holds(wire, "w1") && !holds(wire, "logout-profile"));
-        const std::vector<sync::Action> back = sync::Actions::parse(wire, format);
-        CHECK(back.size() == 4 && back[3].kind == sync::ActionKind::Stop && back[3].text.empty() && back[3].request == 0 && back[2].kind == sync::ActionKind::Stop && back[2].session == 0 && back[0].kind == sync::ActionKind::Stop && back[0].session == 0 &&
-              back[1].kind == sync::ActionKind::Stop && back[1].session == 0 && back[0].secret.empty() &&
-              back[1].text.empty());
-    }
-    // A server reading a link of 4 takes none of them even if they come: unknown, nothing of them kept.
-    const std::vector<sync::Action> asFour = sync::Actions::parse(up.init_diff(), sync::kTablesFormat);
-    CHECK(asFour.size() == 5);
-    for (const sync::Action& a : asFour) {
-        CHECK(a.kind == sync::ActionKind::Unknown && a.text.empty() && a.request == 0 && a.secret.empty());
-    }
 
-    // The offers, schema's SessionsDiff.signins, on a link of 5 or later: read back whole by this build, the URL's
-    // bytes as they are; a state with none is byte for byte format 4's; and a link of 4 or older carries none (a window
-    // before sign-ins: the server asks it for a paste instead, Hub::signInWindowsChanged).
+    // The offers, schema's SessionsDiff.signins: read back whole by this build, the URL's bytes as they are.
     sync::Sessions s;
-    s.setFormat(sync::kSignInFormat);
     s.setRequests({sync::SecretRequest{7, "a3", "api-key", 0, "nexus", "why"}});
     const std::string before = s.init_diff();
-    sync::Sessions four = s;
-    four.setFormat(sync::kTablesFormat);
-    CHECK(four.init_diff() == before);
     s.setOffers({sync::SignInOffer{1, "a1", "claude", "w1", "studio", secret(kUrl), false, true},
                  sync::SignInOffer{2, "a2", "claude", "", "studio", {}, false}});
     const std::string after = s.init_diff();
     CHECK(after != before && holds(after, kState));     // the URL rides in the holder's state alone
     sync::Sessions back;
-    back.setFormat(sync::kSignInFormat);
     back.apply_string(after);
     CHECK(back == s && back.offers().size() == 2 && back.offers()[0].url.bytes() == kUrl &&
           back.offers()[0].cancelSupported && !back.offers()[1].cancelSupported && back.offers()[1].opener.empty() && back.requests().size() == 1);
-    for (const std::uint32_t format : {std::uint32_t(2), sync::kSecretsFormat, sync::kTablesFormat}) {
-        sync::Sessions toOld = s;
-        toOld.setFormat(format);
-        const std::string wire = toOld.init_diff();
-        CHECK(!leaks(wire) && !holds(wire, "a1") && !holds(wire, "w1"));
-        sync::Sessions read;
-        read.setFormat(format);
-        read.apply_string(wire);
-        CHECK(read.offers().empty());
-        if (format == sync::kTablesFormat) {
-            CHECK(wire == before);
-        }
-    }
-    // A window reading a link of 4 takes no offer even if one comes.
-    sync::Sessions asFourWindow;
-    asFourWindow.setFormat(sync::kTablesFormat);
-    asFourWindow.apply_string(after);
-    CHECK(asFourWindow.offers().empty() && asFourWindow.requests().size() == 1);
     // Offers gone: the next diff says so.
     sync::Sessions gone = s;
     gone.setOffers({});
@@ -814,10 +767,8 @@ void codecs() {
     CHECK(next.offers().empty() && next == gone);
     // Out of order or twice: refused whole.
     sync::Sessions twice;
-    twice.setFormat(sync::kSignInFormat);
     twice.setOffers({sync::SignInOffer{2, "a1", "claude", "", "", {}, false}, sync::SignInOffer{2, "a2", "claude", "", "", {}, false}});
     sync::Sessions reader;
-    reader.setFormat(sync::kSignInFormat);
     bool threw = false;
     try {
         reader.apply_string(twice.init_diff());
@@ -889,7 +840,8 @@ struct Server {
     Runner runner;
     std::uint64_t now = 1000;
 
-    Server(store::MemFs& fs, sync::SecretKeeper& keeper, std::function<bool()> signInTakers = {}) {
+    Server(store::MemFs& fs, sync::SecretKeeper& keeper, std::function<bool()> signInTakers = {},
+           bool refuseA1 = true) {
         std::string why;
         CHECK(store.open(fs, "store", &why));
         hub = std::make_unique<sync::Hub>(store, sync::Limits{}, &responder);
@@ -917,6 +869,9 @@ struct Server {
         };
         hooks.takers = std::move(signInTakers);
         hub->signInWith(std::move(hooks), "studio.local");
+        // a1 starts refused, as if its vendor refused a turn: the flows these tests drive. A restart refuses nothing
+        // (hub_restart_no_card).
+        if (refuseA1) hub->reportSignedIn("a1", false);
     }
 
     std::string transcript(sync::SessionId id) const {
@@ -1302,6 +1257,69 @@ void hub() {
     }
 }
 
+// Owner, 2026-11-30: "Stop false signing in please. That's the bug." An account is signed in unless its vendor refused
+// a turn for it in this run: after a restart (or a swap, or a reload) the server has heard nothing yet, and that is
+// never a reason to show a sign-in card, offer a flow or refuse a prompt. a1 is stored with no login the probe sees;
+// the restart offers nothing, the card is not up, the AI's first turn goes; only the vendor's refusal of a turn asks,
+// and even then nothing starts until a window claims.
+void hub_restart_no_card() {
+    store::MemFs fs;
+    Keeper k;
+    { Server first(fs, k); }
+    Server s(fs, k, {}, false);   // the restart: the same store, a new hub that has heard from no driver
+    CHECK(s.hub->state().offers().empty() && s.runner.started.empty());
+    CHECK(!s.hub->state().ais().front().accounts.front().needsSignIn);
+    sync::Action prompt;
+    prompt.kind = sync::ActionKind::Send;
+    prompt.session = 1;
+    prompt.text = "hi";
+    prompt.num = ++s.num;
+    std::string why;
+    CHECK(s.hub->apply(prompt, &why, "c1"));
+    CHECK(!holds(s.transcript(1), "Sign in to"));
+    CHECK(!s.hub->state().ais().front().accounts.front().needsSignIn && s.hub->state().offers().empty());
+    // The vendor refused the turn for its login: now, and only now, the card is up and a flow waits for a claim.
+    s.hub->reportSignedIn("a1", false);
+    CHECK(s.hub->state().ais().front().accounts.front().needsSignIn);
+    CHECK(s.hub->state().offers().size() == 1 && s.runner.started.empty());
+    // Signed in again: the card goes.
+    s.hub->reportSignedIn("a1", true);
+    CHECK(!s.hub->state().ais().front().accounts.front().needsSignIn);
+}
+
+// A session's account choice asks for no sign-in (2026-12-04: stella's session 2 was moved to codex-main, which had
+// never been refused; the choice itself logged "sign-in 118: codex-main: needed" and put the card up). An account its
+// vendor has not refused in this run counts as signed in, chosen or not; only a refused turn asks (models/SignIn.tla
+// Select, NeedOnlyAfterRefusal). The selection stands, and the session stays on what the person chose.
+void hub_select_no_card() {
+    store::MemFs fs;
+    Keeper k;
+    Server s(fs, k, {}, false);   // nothing refused: a1's login unknown, a2's found by the probe
+    CHECK(s.store.find(1) && s.store.find(1)->info.account == "a1");
+    std::string why;
+    sync::Action select;
+    select.kind = sync::ActionKind::SetAccount;
+    select.session = 1;
+    select.text = "a2";
+    select.num = ++s.num;
+    CHECK(s.hub->apply(select, &why, "c1"));
+    select.text = "a1";             // back to the account nothing has heard from: still no card
+    select.num = ++s.num;
+    CHECK(s.hub->apply(select, &why, "c1"));
+    CHECK(s.store.find(1)->info.account == "a1");
+    CHECK(s.hub->state().offers().empty() && !s.hub->signIns().live("a1") && s.runner.started.empty());
+    CHECK(!s.hub->state().ais().front().accounts.front().needsSignIn);
+    CHECK(!holds(s.transcript(1), "needs signing in"));
+    // Its vendor refuses a turn on a1: now the card is up, and the session is still on a1.
+    s.hub->reportSignedIn("a1", false);
+    CHECK(s.hub->state().offers().size() == 1 && s.store.find(1)->info.account == "a1");
+    // A choice away from it (a2, signed in) mints nothing more: a1's one flow stays.
+    select.text = "a2";
+    select.num = ++s.num;
+    CHECK(s.hub->apply(select, &why, "c1"));
+    CHECK(s.store.find(1)->info.account == "a2" && s.hub->state().offers().size() == 1);
+}
+
 // A provider confirms an account through its own durable receipt. A returned process or another account's
 // completed enrollment cannot sign it in. Choosing an on-use account starts the first flow.
 void hub_slot_enrollment() {
@@ -1318,7 +1336,8 @@ void hub_slot_enrollment() {
     registry.ais.push_back(accounts::AI{"reviewer", {extra.name, spare.name}, extra.name});
     s.hub->useAccounts(registry, nullptr);
     CHECK(!s.hub->signIns().live(extra.name));
-    CHECK(s.hub->state().ais().back().accounts.front().needsSignIn);
+    // Never refused, so no card: unknown is signed in (the owner, 2026-11-30). A claim still enrolls it.
+    CHECK(!s.hub->state().ais().back().accounts.front().needsSignIn);
     sync::Action ensure;
     ensure.kind = sync::ActionKind::Ensure;
     ensure.aiName = "reviewer";
@@ -1356,7 +1375,8 @@ void hub_enrolled() {
     registry.ais.push_back(accounts::AI{"reviewer", {extra.name}, extra.name});
     s.hub->useAccounts(registry, nullptr);
     CHECK(!s.hub->signIns().live(extra.name));
-    CHECK(s.hub->state().ais().back().accounts.front().needsSignIn);
+    // Never refused, so no card: unknown is signed in (the owner, 2026-11-30). A claim still enrolls it.
+    CHECK(!s.hub->state().ais().back().accounts.front().needsSignIn);
     sync::Action ensure;
     ensure.kind = sync::ActionKind::Ensure;
     ensure.aiName = "reviewer";
@@ -1402,6 +1422,9 @@ void hub_enrolled() {
     s.hub->probeSignInWith([](const accounts::Account&) { return false; });
     s.hub->useAccounts(registry, nullptr);
     CHECK(!s.hub->signedIn().contains(named.name));
+    // No flow until a turn on the retired login is refused: a reload alone asks for nothing.
+    CHECK(!s.hub->signIns().flowOf(named.name));
+    s.hub->reportSignedIn(named.name, false);
     const auto waiting = s.hub->signIns().flowOf(named.name);
     CHECK(waiting);
     if (!waiting) return;
@@ -1413,6 +1436,9 @@ void hub_enrolled() {
     named.email = "new@example.test";
     s.hub->useAccounts(registry, nullptr);
     CHECK(s.hub->signIns().stateOf(waiting->first) == sync::SignInState::Dropped);
+    // The new email is a new login, unknown: no flow until a turn on it is refused.
+    CHECK(!s.hub->signIns().flowOf(named.name));
+    s.hub->reportSignedIn(named.name, false);
     const auto replacement = s.hub->signIns().flowOf(named.name);
     CHECK(replacement && replacement->first != waiting->first);
     if (!replacement) return;
@@ -1536,15 +1562,119 @@ void hub_late() {
     CHECK(!leaks(s.transcript(1)));
 }
 
-// An older window (format 3, from before sign-ins) and a newer server: with only such windows linked, an account is
-// asked for by a paste, as before sign-ins; the newer window with an older server is the codecs group's.
+std::size_t occurrences(const std::string& text, const std::string& part) {
+    std::size_t n = 0;
+    for (std::size_t at = text.find(part); at != std::string::npos; at = text.find(part, at + part.size())) {
+        ++n;
+    }
+    return n;
+}
+
+// Abandoned sign-ins do not pile up (Hub::noteAccount): an account notice the session's newest entry already says is not
+// written again. Each failure writes "ended without a login" and then the fresh flow's "needs signing in", which the window
+// hides, so two failures in a row leave one of each; another entry in between, and the next failure shows again.
+void hub_notice_once() {
+    store::MemFs fs;
+    Keeper k;
+    Server s(fs, k);
+    const std::string ended = "a1's sign-in ended without a login";
+    const std::string needs = sync::signInNeededNotice("a1");
+    const auto fail = [&](std::uint64_t id) {
+        CHECK(s.hub->state().offers().size() == 1 && s.hub->state().offers()[0].id == id);
+        CHECK(s.act(sync::ActionKind::SignInClaim, id, "w1"));
+        s.hub->signInUrl("a1", id, secret(kUrl));
+        s.hub->signInPrinted("a1", secret(kApiKey));
+        CHECK(s.hub->signIns().stateOf(id) == sync::SignInState::Failed);
+    };
+    const std::size_t needsAtStart = occurrences(s.transcript(1), needs);
+    CHECK(needsAtStart == 1);
+    fail(1);
+    CHECK(occurrences(s.transcript(1), ended) == 1 && occurrences(s.transcript(1), needs) == 2);
+    const std::size_t entries = s.store.find(1)->transcript.size();
+    // Two identical in a row: the second failure's notice, and its flow's, are not written.
+    fail(2);
+    CHECK(occurrences(s.transcript(1), ended) == 1 && occurrences(s.transcript(1), needs) == 2);
+    CHECK(s.store.find(1)->transcript.size() == entries);
+    // Another entry between: the next failure is written again, then its flow's notice.
+    s.hub->tellAccount("a1", "a1 notice between");
+    fail(3);
+    CHECK(occurrences(s.transcript(1), ended) == 2 && occurrences(s.transcript(1), needs) == 3);
+    CHECK(s.store.find(1)->transcript.size() == entries + 3);
+}
+
+// The window's account rows: each account by its email. A Claude account with no email in accounts.json shows this
+// machine's own Claude login's (Hub::ownClaudeEmail, read from Claude Code's config) when it is the only Claude account
+// without one: a machine with one account shows one row, its email. Display only: accounts.json is not changed.
+void hub_own_email() {
+    store::MemFs fs;
+    server::DurableStore store;
+    std::string why;
+    CHECK(store.open(fs, "store", &why));
+    Responder responder;
+    sync::Hub hub(store, sync::Limits{}, &responder);
+    sync::Action ensure;
+    ensure.kind = sync::ActionKind::Ensure;
+    ensure.aiName = "f";
+    hub.apply(ensure, &why);
+    const auto rows = [&] {
+        for (const sync::ServerAI& ai : hub.state().ais())
+            if (ai.name == "f") return ai.accounts;
+        return std::vector<sync::AccountChoice>{};
+    };
+    accounts::Registry one;
+    one.accounts = {accounts::Account{"main", "claude"}};
+    one.ais = {accounts::AI{"f", {"main"}, "main"}};
+    CHECK(hub.useAccounts(one, nullptr).empty());
+    CHECK(rows().size() == 1 && rows()[0].name == "main" && rows()[0].email.empty());
+    hub.ownClaudeEmail("user@example.com");
+    CHECK(rows().size() == 1 && rows()[0].name == "main" && rows()[0].email == "user@example.com");
+    CHECK(hub.accounts()->account("main")->email.empty() && !hub.accounts()->account("main")->requiresVerifiedEmail());
+    // The session on it shows the same (its primary choice).
+    for (const sync::SessionId id : store.ids()) {
+        const auto* s = hub.state().find(id);
+        CHECK(s != nullptr && (!s->info.primaryAccount || s->info.primaryAccount->email == "user@example.com"));
+    }
+    // An email of its own is shown as it is.
+    accounts::Registry own = one;
+    own.accounts[0].email = "set@example.com";
+    CHECK(hub.useAccounts(own, nullptr).empty());
+    CHECK(rows().size() == 1 && rows()[0].email == "set@example.com");
+    // Two Claude accounts without an email: whose login it is cannot be told, and neither shows it.
+    accounts::Registry two;
+    two.accounts = {accounts::Account{"main", "claude"}, accounts::Account{"spare", "claude"}};
+    two.ais = {accounts::AI{"f", {"main", "spare"}, "main"}};
+    CHECK(hub.useAccounts(two, nullptr).empty());
+    CHECK(rows().size() == 2 && rows()[0].email.empty() && rows()[1].email.empty());
+    // One with that email already: it is that one's, and the other shows none.
+    two.accounts[1].email = "USER@example.com";
+    CHECK(hub.useAccounts(two, nullptr).empty());
+    CHECK(rows().size() == 2 && rows()[0].email.empty() && rows()[1].email == "USER@example.com");
+    // Another email beside it: the one without shows this machine's.
+    two.accounts[1].email = "other@example.com";
+    CHECK(hub.useAccounts(two, nullptr).empty());
+    CHECK(rows()[0].email == "user@example.com" && rows()[1].email == "other@example.com");
+    // Never another provider's account.
+    accounts::Registry other;
+    other.accounts = {accounts::Account{"main", "codex"}};
+    other.ais = {accounts::AI{"f", {"main"}, "main"}};
+    CHECK(hub.useAccounts(other, nullptr).empty());
+    CHECK(rows().size() == 1 && rows()[0].email.empty());
+    // No login on this machine: nothing to show.
+    CHECK(hub.useAccounts(one, nullptr).empty());
+    hub.ownClaudeEmail("");
+    CHECK(rows().size() == 1 && rows()[0].email.empty());
+}
+
+// An older window (format 4, from before sign-ins) and a newer server: with only such windows linked, an account is
+// asked for by a paste, as before sign-ins (AGENTS.md, models/SignIn.tla FallBack). Since 2026-12-01 the server refuses
+// such a window at its Hello (kMinPeer 6), so no link of it ever reaches the hook; the hook is driven directly here.
 void hub_older() {
     // Which windows act on a sign-in is the link's format, the older of the two Hellos' protos, and nothing else
     // (sync::takesSignIn): a window of format 4 (from before sign-ins) with this server does not, one of 5 does.
-    const std::uint32_t older = sync::linkFormat(sync::kTablesFormat, sync::kStateFormat);
+    const std::uint32_t older = sync::linkFormat(4, sync::kStateFormat);
     const std::uint32_t current = sync::linkFormat(sync::kStateFormat, sync::kStateFormat);
     CHECK(!sync::takesSignIn(older) && sync::takesSignIn(current));
-    CHECK(!sync::takesSignIn(sync::linkFormat(sync::kStateFormat, sync::kTablesFormat)));   // an older server's link
+    CHECK(!sync::takesSignIn(sync::linkFormat(sync::kStateFormat, 4)));   // an older server's link
     // Only older windows linked from the start: a1 is asked for by a paste, no flow is minted.
     {
         store::MemFs fs;
@@ -1644,7 +1774,7 @@ void hub_older() {
 // ---------------------------------------------------------------------------------------------------------------------
 // The leak test: one whole sign-in with stray callbacks, an API key, a held login and a restart, and every output
 // searched: the log lines, every session's transcript, the store's files, every state sent (the other window's whole,
-// the claiming window's but for its own URL), the actions' wire in format 2.
+// the claiming window's but for its own URL), and the actions' wire.
 
 void leak() {
     store::MemFs fs;
@@ -1757,10 +1887,10 @@ void paste_desk() {
     // Another window's code: refused, said so; a code for no flow: refused.
     why.clear();
     e = d.code(1, "w2", secret(kPasted), &why);
-    CHECK(e.codes.empty() && holds(why, "another Nexus window"));
+    CHECK(e.codes.empty() && holds(why, "another nexus window"));
     why.clear();
     e = d.code(1, "", secret(kPasted), &why);
-    CHECK(e.codes.empty() && holds(why, "another Nexus window"));
+    CHECK(e.codes.empty() && holds(why, "another nexus window"));
     why.clear();
     e = d.code(9, "w1", secret(kPasted), &why);
     CHECK(e.codes.empty() && holds(why, "No sign-in is waiting"));
@@ -1802,7 +1932,7 @@ void paste_desk() {
     t.codeWanted("g1", 2);
     t.windowGone("w1");
     why.clear();
-    CHECK(t.code(2, "w1", secret(kPasted), &why).codes.empty() && holds(why, "another Nexus window"));
+    CHECK(t.code(2, "w1", secret(kPasted), &why).codes.empty() && holds(why, "another nexus window"));
     t.claim(2, "w2", 0);
     CHECK(t.offersFor("w2")[0].codeWanted);
     why.clear();
@@ -1830,20 +1960,7 @@ void paste_opener() {
     o.received({g});
     o.shown();
     CHECK(o.next(sameAlways, nullptr).kind == sync::SignInOpener::Step::Kind::None);
-    // A server from before sign-in by a pasted code sends its private loopback page for the flow: a window on another
-    // machine says the server is too old (opening nothing, binding nothing); one on its machine opens the page.
     const std::string page = "http://127.0.0.1:5000/nexus-signin/" + std::string(64, 'a');
-    sync::SignInOffer old{2, "g1", "antigravity", "w4", "studio", secret(page), false};
-    sync::SignInOpener remote("w4");
-    remote.received({old});
-    s = remote.next(sameNever, nullptr, &account);
-    CHECK(s.kind == sync::SignInOpener::Step::Kind::OldServer && s.account == "g1" && s.url.empty() && !s.gate &&
-          remote.gate() == 0);
-    CHECK(remote.next(sameNever, nullptr, &account).kind == sync::SignInOpener::Step::Kind::None);   // said once
-    sync::SignInOpener near("w4");
-    near.received({old});
-    s = near.next(sameAlways, nullptr, &account);
-    CHECK(s.kind == sync::SignInOpener::Step::Kind::Open && s.url.bytes() == page && !s.gate);
     CHECK(sync::isLocalSignInPage(page) && !sync::isLocalSignInPage(kGoogle) &&
           !sync::isLocalSignInPage("http://127.0.0.1:5000/nexus-signin/" + std::string(63, 'a')));
 }
@@ -1964,9 +2081,8 @@ void paste_codecs() {
     code.session = 9;
     code.secret = secret(kPasted);
     sync::Actions up;
-    up.setFormat(sync::kSignInFormat);
     up.add(code);
-    const std::vector<sync::Action> got = sync::Actions::parse(up.init_diff(), sync::kSignInFormat);
+    const std::vector<sync::Action> got = sync::Actions::parse(up.init_diff());
     CHECK(got.size() == 1 && got[0].kind == sync::ActionKind::SignInCode && got[0].request == 4 &&
           got[0].text == "w1" && got[0].session == 9 && got[0].secret.bytes() == kPasted);
     CHECK(holds(sync::describe(got[0]), "sign-in 4") && !leaksPasted(sync::describe(got[0])));
@@ -1977,29 +2093,15 @@ void paste_codecs() {
     claim.text = "w1";
     claim.pastesCode = true;
     sync::Actions claims;
-    claims.setFormat(sync::kSignInFormat);
     claims.add(claim);
     claim.pastesCode = false;
     claims.add(claim);
-    const std::vector<sync::Action> read = sync::Actions::parse(claims.init_diff(), sync::kSignInFormat);
+    const std::vector<sync::Action> read = sync::Actions::parse(claims.init_diff());
     CHECK(read.size() == 2 && read[0].pastesCode && !read[1].pastesCode);
-    // Never on a link below 5: a stop naming session 0, the code nowhere in the bytes.
-    for (const std::uint32_t format : {std::uint32_t(2), sync::kSecretsFormat, sync::kTablesFormat}) {
-        sync::Actions older;
-        older.setFormat(format);
-        older.add(code);
-        const std::string wire = older.init_diff();
-        CHECK(!leaksPasted(wire));
-        const std::vector<sync::Action> back = sync::Actions::parse(wire, format);
-        CHECK(back.size() == 1 && back[0].kind == sync::ActionKind::Stop && back[0].session == 0 &&
-              back[0].secret.empty());
-    }
     // The offer's code_wanted rides down, for the holder.
     sync::Sessions s;
-    s.setFormat(sync::kSignInFormat);
     s.setOffers({sync::SignInOffer{3, "g1", "antigravity", "w1", "studio", secret(kGoogle), true}});
     sync::Sessions back;
-    back.setFormat(sync::kSignInFormat);
     back.apply_string(s.init_diff());
     CHECK(back == s && back.offers()[0].codeWanted);
 }
@@ -2028,7 +2130,7 @@ void paste_hub() {
     old.session = 2;
     old.account = g.name;
     CHECK(!s.hub->apply(old, &why, "c1") && holds(why, "cannot take") && s.runner.started.empty());
-    CHECK(holds(s.transcript(2), "Update this Nexus window") && s.store.applied("c1") == s.num);
+    CHECK(holds(s.transcript(2), "Update this nexus window") && s.store.applied("c1") == s.num);
     CHECK(s.hub->signIns().flowOf(g.name) && s.hub->signIns().flowOf(g.name)->second == sync::SignInState::Needed);
     sync::Action claim;
     claim.num = ++s.num;
@@ -2070,14 +2172,14 @@ void paste_hub() {
         return s.hub->apply(a, &why, "c1");
     };
     // From another window: refused, a plain line in the tab, nothing handed over; counted all the same.
-    CHECK(!paste("w2", id, kPasted) && holds(why, "another Nexus window") && s.runner.codes.empty());
-    CHECK(holds(s.transcript(2), "another Nexus window") && s.store.applied("c1") == s.num);
+    CHECK(!paste("w2", id, kPasted) && holds(why, "another nexus window") && s.runner.codes.empty());
+    CHECK(holds(s.transcript(2), "another nexus window") && s.store.applied("c1") == s.num);
     // A refusal naming a session not on the code's account (session 1), or none the server holds: no notice there,
     // a log line instead.
     CHECK(s.store.find(1) != nullptr && s.store.find(1)->info.account != g.name);
     const std::string one = s.transcript(1);
     const std::size_t logged = s.events.lines.size();
-    CHECK(!paste("w2", id, kPasted, 1) && holds(why, "another Nexus window") && s.transcript(1) == one);
+    CHECK(!paste("w2", id, kPasted, 1) && holds(why, "another nexus window") && s.transcript(1) == one);
     CHECK(!paste("w2", id, kPasted, 99) && s.runner.codes.empty());
     CHECK(std::count_if(s.events.lines.begin() + static_cast<std::ptrdiff_t>(logged), s.events.lines.end(),
                         [](const std::string& l) { return holds(l, "no notice written"); }) == 2);
@@ -2101,7 +2203,367 @@ void paste_hub() {
     CHECK(!leaksPasted(sync::stateFile(s.hub->stateFor("w1"))) && !leaksPasted(s.hub->stateFor("w1").init_diff()));
 }
 
+// Claude's sign-in from a window on another machine (sync/signin.h claudePastePage, SignInDesk::pastePage,
+// SignInOpener::opensPastePage; models/SignInPaste.tla with Listens): `claude auth login` prints, beside the URL whose
+// redirect goes to its listener, a page for a browser that cannot reach it, whose code the person pastes back.
+const std::string kClaudePaste = "https://claude.ai/oauth/authorize?z-fakePgQm8vTrXw4kGdHbN2pL7cJ9sZ1aE6";
+
+void claude_paste_urls() {
+    sync::SignInTarget t;
+    // The short form the program prints, and the long form naming Claude's own code page; on claude.com too.
+    CHECK(sync::claudePastePage(kClaudePaste));
+    CHECK(sync::claudePastePage("https://claude.ai/oauth/authorize?code=true&client_id=fake&redirect_uri="
+                                "https%3A%2F%2Fplatform.claude.com%2Foauth%2Fcode%2Fcallback&state=" + kState));
+    CHECK(sync::claudePastePage("https://claude.com/cai/oauth/authorize?z-fake"));
+    // The listener's URL is not one (its redirect goes to the server's loopback), nor any other host, path or shape.
+    for (const std::string& bad : {kUrl, std::string("http://claude.ai/oauth/authorize?z-fake"),
+                                   std::string("https://claude.ai.evil.example/oauth/authorize?z-fake"),
+                                   std::string("https://evil.example@claude.ai/oauth/authorize?z-fake"),
+                                   std::string("https://claude.ai:443/oauth/authorize?z-fake"),
+                                   std::string("https://claude.ai/login?z-fake"),
+                                   std::string("https://claude.ai/cai/oauth/authorize?z-fake"),
+                                   std::string("https://claude.ai/oauth/authorize"),
+                                   std::string("https://claude.ai/oauth/authorize?"),
+                                   std::string("https://claude.ai/oauth/authorize?z-a b"),
+                                   std::string("https://claude.ai/oauth/authorize?z-a\\b"),
+                                   std::string("https://claude.ai/oauth/authorize?z-a#frag"),
+                                   std::string("https://claude.ai/oauth/authorize?redirect_uri=https%3A%2F%2Fevil.example%2Fx"),
+                                   kGoogle,
+                                   "https://claude.ai/oauth/authorize?z-" + std::string(sync::kSignInUrlBytes, 'a')}) {
+        CHECK(!sync::claudePastePage(bad));
+    }
+    // A window takes it as a claude flow's page to open, with no gate; never as another provider's.
+    CHECK(sync::parseOfferedSignInUrl("claude", kClaudePaste, &t) && t == sync::SignInTarget{});
+    CHECK(!sync::parseOfferedSignInUrl("antigravity", kClaudePaste, &t) && !sync::parseSignInUrl("claude", kClaudePaste, &t));
+    // The terminal's own bytes (`claude auth login` 2.1, a made-up challenge): the page in an OSC 8 hyperlink and in
+    // colour, before its prompt. The paste scanner takes it; the listener's scanner does not.
+    const std::string E = "\x1b";
+    const std::string screen = "Opening browser to sign in\xe2\x80\xa6\r\nIf the browser didn't open, visit:\r\n" + E +
+                               "]8;;" + kClaudePaste + "\x07" + E + "[94m" + kClaudePaste + E + "[39m" + E + "]8;;\x07\r\n"
+                               "Paste code here if prompted > ";
+    for (std::size_t cut = 0; cut <= screen.size(); ++cut) {
+        sync::UrlScanner paste("claude", sync::claudePastePage);
+        sync::UrlScanner listener("claude");
+        paste.feed(screen.substr(0, cut));
+        paste.feed(screen.substr(cut));
+        listener.feed(screen);
+        CHECK(paste.found() && paste.take().bytes() == kClaudePaste && !listener.found());
+    }
+}
+
+void claude_paste_desk() {
+    sync::SignInDesk d;
+    std::string why;
+    d.need(1, "a1", "claude");
+    d.claim(1, "w1", 0);
+    // A page before the URL: late, the flow as it was.
+    sync::SignInEffects e = d.pastePage("a1", 1, secret(kClaudePaste));
+    CHECK(!e.changed && d.offersFor("w1")[0].pasteUrl.empty());
+    d.url("a1", 1, secret(kUrl));
+    // Not Claude's page, the wrong id, another account: dropped, nothing asked.
+    CHECK(!d.pastePage("a1", 1, secret(kUrl)).changed && !d.pastePage("a1", 2, secret(kClaudePaste)).changed &&
+          !d.pastePage("a9", 1, secret(kClaudePaste)).changed && !d.offersFor("w1")[0].codeWanted);
+    e = d.pastePage("a1", 1, secret(kClaudePaste));
+    CHECK(e.changed);
+    for (const std::string& l : e.log) {
+        CHECK(!holds(l, "fakePg") && !holds(l, "claude.ai"));
+    }
+    // The holder alone sees the page and is asked for the code; once.
+    CHECK(d.offersFor("w1")[0].pasteUrl.bytes() == kClaudePaste && d.offersFor("w1")[0].codeWanted &&
+          d.offersFor("w1")[0].url.bytes() == kUrl);
+    CHECK(d.offersFor("w2")[0].pasteUrl.empty() && !d.offersFor("w2")[0].codeWanted && d.offers()[0].pasteUrl.bytes() == kClaudePaste);
+    CHECK(!d.pastePage("a1", 1, secret(kClaudePaste)).changed);
+    // Another window's code: refused. The holder's: to the process, once.
+    CHECK(d.code(1, "w2", secret(kPasted), &why).codes.empty() && holds(why, "another nexus window"));
+    why.clear();
+    e = d.code(1, "w1", secret(kPasted), &why);
+    CHECK(why.empty() && e.codes.size() == 1 && e.codes[0].code.bytes() == kPasted && !d.offersFor("w1")[0].codeWanted);
+    // The code went: a redirect for it (the holder opened the page, and its browser came back too) is never replayed.
+    d.opened(1, "w1");
+    CHECK(d.callback(1, "w1", secret(kCallback)).replays.empty());
+    // The other way round: the redirect replayed, then no code is taken, and none is asked for.
+    sync::SignInDesk r;
+    r.need(2, "a1", "claude");
+    r.claim(2, "w1", 0);
+    r.url("a1", 2, secret(kUrl));
+    r.pastePage("a1", 2, secret(kClaudePaste));
+    r.opened(2, "w1");
+    CHECK(r.callback(2, "w1", secret(kCallback)).replays.size() == 1 && !r.offersFor("w1")[0].codeWanted);
+    why.clear();
+    CHECK(r.code(2, "w1", secret(kPasted), &why).codes.empty() && holds(why, "No sign-in is waiting"));
+    // An ended flow's page is gone from every offer.
+    r.exited("a1", 2, "it exited 1");
+    CHECK(r.offers().empty());
+    // An Antigravity flow takes no claude page.
+    sync::SignInDesk g;
+    g.need(3, "g1", "antigravity");
+    g.claim(3, "w1", 0);
+    g.url("g1", 3, secret(kGoogle));
+    CHECK(!g.pastePage("g1", 3, secret(kClaudePaste)).changed && !g.offersFor("w1")[0].codeWanted);
+}
+
+void claude_paste_opener() {
+    const std::string account = "a1";
+    sync::SignInOffer o{1, "a1", "claude", "w1", "studio", secret(kUrl), true, true, secret(kClaudePaste)};
+    // On another machine than the server (an iPhone, an Android tablet, a Linux window over the tailnet): the paste
+    // page, no gate, and the code is asked for in this window.
+    sync::SignInOpener remote("w1");
+    remote.received({o});
+    sync::SignInOpener::Step s = remote.next(sameNever, nullptr, &account);
+    CHECK(s.kind == sync::SignInOpener::Step::Kind::Open && !s.gate && s.paste && s.url.bytes() == kClaudePaste &&
+          remote.gate() == 0 && remote.pasting().contains(1));
+    // On the server's machine: the URL, whose redirect its listener takes; nothing to paste.
+    sync::SignInOpener local("w1");
+    local.received({o});
+    s = local.next(sameAlways, nullptr, &account);
+    CHECK(s.kind == sync::SignInOpener::Step::Kind::Open && !s.gate && !s.paste && s.url.bytes() == kUrl &&
+          !local.pasting().contains(1));
+    // A server from before the page (no pasteUrl): a remote window binds its gate, as before.
+    o.pasteUrl.clear();
+    o.codeWanted = false;
+    sync::SignInOpener older("w1");
+    older.received({o});
+    s = older.next(sameNever, nullptr, &account);
+    CHECK(s.kind == sync::SignInOpener::Step::Kind::Open && s.gate && !s.paste && s.url.bytes() == kUrl);
+    // A paste page that is not Claude's: refused, nothing opened.
+    o.pasteUrl = secret(kGoogle);
+    sync::SignInOpener bad("w1");
+    bad.received({o});
+    CHECK(bad.next(sameNever, nullptr, &account).kind == sync::SignInOpener::Step::Kind::Refused);
+}
+
+// `claude auth login` asks for the code by its own terminal (CodeHandoff::askedByTerminal): only after the URL, once,
+// and never after the code.
+void claude_paste_runner() {
+    sync::CodeHandoff h;
+    CHECK(!h.askedByTerminal() && !h.asked());
+    CHECK(h.heard(kUrl, false) == sync::CodeHandoff::Said::Url);
+    CHECK(h.askedByTerminal() && h.asked() && !h.askedByTerminal());
+    CHECK(h.take(1, 1, false, secret(kPasted)) && !h.askedByTerminal());
+}
+
+// Grok's and Muse's device flows from another machine (models/SignInPaste.tla Device): the vendor's own page, its code
+// shown, opened by a window anywhere; nothing pasted back.
+const std::string kPortal = "http://127.0.0.1:5000/nexus-signin/" + std::string(64, 'a');
+const std::string kGrokPage = "https://accounts.x.ai/device?user_code=FXTR-0001";
+const std::string kMusePage = "https://auth.meta.com/oauth/device/?user_code=WXYZ-7890";
+const std::string kCodexPage = "https://auth.openai.com/codex/device?user_code=QX7P-4JK2N";
+
+void device_urls() {
+    CHECK(sync::signsInOnDevicePage("grok") && sync::signsInOnDevicePage("muse") && sync::signsInOnDevicePage("codex") &&
+          !sync::signsInOnDevicePage("claude") && !sync::signsInOnDevicePage("antigravity"));
+    CHECK(sync::alwaysOnDevicePage("grok") && sync::alwaysOnDevicePage("muse") && !sync::alwaysOnDevicePage("codex"));
+    CHECK(sync::devicePage("codex", kCodexPage) && !sync::devicePage("grok", kCodexPage) &&
+          !sync::devicePage("codex", "https://auth.openai.com/oauth/authorize?user_code=QX7P-4JK2N") &&
+          !sync::devicePage("codex", "https://auth.openai.com/codex/devices?user_code=QX7P-4JK2N"));
+    CHECK(sync::devicePage("grok", kGrokPage) && sync::devicePage("muse", kMusePage));
+    CHECK(sync::deviceCode(kGrokPage) == "FXTR-0001" && sync::deviceCode(kMusePage) == "WXYZ-7890");
+    // Another vendor's host, another provider, no code, a bad code, a fragment, plain http: refused.
+    CHECK(!sync::devicePage("grok", kMusePage) && !sync::devicePage("muse", kGrokPage) &&
+          !sync::devicePage("codex", kGrokPage) && !sync::devicePage("claude", kGrokPage));
+    CHECK(!sync::devicePage("grok", "https://accounts.x.ai/device") &&
+          !sync::devicePage("grok", "https://accounts.x.ai/device?user_code=fx") &&
+          !sync::devicePage("grok", "https://accounts.x.ai/device?user_code=FXTR-0001#x") &&
+          !sync::devicePage("grok", "http://accounts.x.ai/device?user_code=FXTR-0001") &&
+          !sync::devicePage("grok", "https://accounts.x.ai.evil.test/device?user_code=FXTR-0001") &&
+          !sync::devicePage("grok", "https://accounts.x.ai?user_code=FXTR-0001"));
+    CHECK(sync::deviceCode("https://accounts.x.ai/device?user_code=-FXTR").empty() &&
+          sync::deviceCode("https://accounts.x.ai/device?user_code=FX%20TR-1").empty());
+    sync::SignInTarget t;
+    CHECK(sync::parseOfferedSignInUrl("grok", kGrokPage, &t) && t.port == 0 &&
+          !sync::parseOfferedSignInUrl("grok", kMusePage, &t));
+}
+
+void device_desk() {
+    sync::SignInDesk d;
+    std::string why;
+    d.need(1, "g1", "grok");
+    d.claim(1, "w1", 0);
+    CHECK(!d.pastePage("g1", 1, secret(kGrokPage)).changed);     // before the private page: late
+    d.url("g1", 1, secret(kPortal));
+    // Not its vendor's page: dropped.
+    CHECK(!d.pastePage("g1", 1, secret(kMusePage)).changed && !d.pastePage("g1", 1, secret(kClaudePaste)).changed);
+    const sync::SignInEffects e = d.pastePage("g1", 1, secret(kGrokPage));
+    CHECK(e.changed);
+    for (const std::string& l : e.log) {
+        CHECK(!holds(l, "FXTR") && !holds(l, "x.ai"));
+    }
+    // The holder alone sees the page; nothing is asked of any window, and no code reaches the process.
+    CHECK(d.offersFor("w1")[0].pasteUrl.bytes() == kGrokPage && !d.offersFor("w1")[0].codeWanted &&
+          d.offersFor("w1")[0].url.bytes() == kPortal && d.offersFor("w2")[0].pasteUrl.empty());
+    CHECK(!d.pastePage("g1", 1, secret(kGrokPage)).changed);
+    CHECK(d.code(1, "w1", secret(kPasted), &why).codes.empty() && !why.empty());
+    CHECK(d.codeWanted("g1", 1).log.size() == 1 && !d.offersFor("w1")[0].codeWanted);
+    // Muse's, the same.
+    sync::SignInDesk m;
+    m.need(2, "m1", "muse");
+    m.claim(2, "w1", 0);
+    m.url("m1", 2, secret(kPortal));
+    CHECK(m.pastePage("m1", 2, secret(kMusePage)).changed && m.offersFor("w1")[0].pasteUrl.bytes() == kMusePage &&
+          !m.offersFor("w1")[0].codeWanted);
+    // Codex started from the server's machine: its browser flow (f484b8b8), no device page taken.
+    sync::SignInDesk c;
+    c.need(3, "c1", "codex");
+    c.claim(3, "w1", 0);
+    CHECK(c.startOf(3) && !c.startOf(3)->first && c.startOf(3)->second == "w1");
+    c.url("c1", 3, secret(kPortal));
+    CHECK(!c.pastePage("c1", 3, secret(kCodexPage)).changed && c.offersFor("w1")[0].pasteUrl.empty());
+    CHECK(!c.pastePage("c1", 3, secret(kGrokPage)).changed);
+}
+
+// Codex from a window off the server's machine (models/SignInPaste.tla DeviceOff): the claim that starts the flow says
+// so, the flow runs Codex's device flow (server.cpp: enroll.py --device), and OpenAI's page is offered as Grok's is.
+void codex_device_desk() {
+    sync::SignInDesk d;
+    std::string why;
+    d.need(1, "c1", "codex");
+    d.claim(1, "w2", 0, true);
+    CHECK(d.startOf(1) && d.startOf(1)->first && d.startOf(1)->second == "w2");
+    d.url("c1", 1, secret(kPortal));
+    CHECK(!d.pastePage("c1", 1, secret(kGrokPage)).changed);
+    CHECK(d.pastePage("c1", 1, secret(kCodexPage)).changed && d.offersFor("w2")[0].pasteUrl.bytes() == kCodexPage &&
+          !d.offersFor("w2")[0].codeWanted && d.offersFor("w1")[0].pasteUrl.empty());
+    CHECK(d.code(1, "w2", secret(kPasted), &why).codes.empty() && !why.empty());
+    // A later claim's flag changes nothing: the flow's kind is its starter's.
+    sync::SignInDesk later;
+    later.need(2, "c1", "codex");
+    later.claim(2, "w1", 0, false);
+    later.windowGone("w1");
+    later.claim(2, "w2", 0, true);
+    CHECK(later.startOf(2) && !later.startOf(2)->first);
+    // Grok and Muse are device flows whatever the claim says.
+    sync::SignInDesk g;
+    g.need(3, "g1", "grok");
+    g.claim(3, "w1", 0, false);
+    CHECK(g.startOf(3) && g.startOf(3)->first);
+    // Codex's refusal of its device flow (enroll.py's status 24) is said plainly; a browser flow's 24 is not taken for it.
+    const sync::SignInEffects refused = d.exited("c1", 1, "it exited 24");
+    CHECK(refused.notes.size() == 1 && holds(refused.notes[0].text, "device code login is not enabled"));
+    sync::SignInDesk b;
+    b.need(4, "c1", "codex");
+    b.claim(4, "w1", 0, false);
+    const sync::SignInEffects plain = b.exited("c1", 4, "it exited 24");
+    CHECK(plain.notes.size() == 1 && !holds(plain.notes[0].text, "device code"));
+}
+
+// The hub hands a claim's offMachine to the desk (Hub::apply, SignInClaim): the Codex flow it starts is the device flow
+// only when the claim says so, which the server's start hook reads (server.cpp: enroll.py --device).
+void codex_device_hub() {
+    CHECK(sync::helperFlags("codex", true) == std::vector<std::string>{"--device"});
+    CHECK(sync::helperFlags("codex", false).empty() && sync::helperFlags("grok", true).empty());
+    // The flag crosses the link (Action.off_machine, schema/Nexus.schema).
+    for (const bool off : {false, true}) {
+        sync::Action a;
+        a.num = 7;
+        a.kind = sync::ActionKind::SignInClaim;
+        a.text = "w1";
+        a.pastesCode = true;
+        a.offMachine = off;
+        int unknown = 0;
+        const auto back = sync::codec::readActionsTables(sync::codec::writeActionsTables(7, {a}, 0), &unknown);
+        CHECK(back.size() == 1 && back.front().offMachine == off && back.front() == a);
+    }
+    for (const bool off : {false, true}) {
+        store::MemFs fs;
+        Keeper keeper;
+        Server s(fs, keeper);
+        auto registry = *s.hub->accounts();
+        accounts::Account c{"cx1", "codex"};
+        c.signInOnUse = true;
+        registry.accounts.push_back(c);
+        registry.ais.push_back(accounts::AI{"cdx", {c.name}, c.name});
+        s.hub->useAccounts(registry, nullptr);
+        sync::Action ensure;
+        ensure.kind = sync::ActionKind::Ensure;
+        ensure.aiName = "cdx";
+        std::string why;
+        CHECK(s.hub->apply(ensure, &why));
+        sync::Action claim;
+        claim.num = ++s.num;
+        claim.kind = sync::ActionKind::SignInClaim;
+        claim.text = "w1";
+        claim.session = 2;
+        claim.account = c.name;
+        claim.pastesCode = true;
+        claim.offMachine = off;
+        CHECK(s.hub->apply(claim, &why, "c1") && s.runner.started.size() == 1);
+        const auto flow = s.hub->signIns().flowOf(c.name);
+        CHECK(flow && s.hub->signIns().startOf(flow->first) && s.hub->signIns().startOf(flow->first)->first == off);
+    }
+}
+
+void codex_device_opener() {
+    const std::string account = "c1";
+    sync::SignInOffer o{1, "c1", "codex", "", "studio", {}, false, true, {}};
+    // Off the machine: claimed (the window says it is off: LinkSignIn::offMachine), then OpenAI's page opens.
+    sync::SignInOpener remote("w2");
+    remote.received({o});
+    remote.showAccount("c1");
+    sync::SignInOpener::Step s = remote.next(sameNever, nullptr, nullptr);
+    CHECK(s.kind == sync::SignInOpener::Step::Kind::Claim && s.id == 1);
+    o.opener = "w2";
+    o.url = secret(kPortal);
+    o.pasteUrl = secret(kCodexPage);
+    remote.received({o});
+    s = remote.next(sameNever, nullptr, &account);
+    CHECK(s.kind == sync::SignInOpener::Step::Kind::Open && s.devicePage && s.url.bytes() == kCodexPage && !s.gate);
+}
+
+void device_opener() {
+    const std::string account = "g1";
+    sync::SignInOffer o{1, "g1", "grok", "", "studio", {}, false, true, {}};
+    // On another machine: the flow is claimed for the person's account, its private page waits unopened, then the
+    // vendor's page opens with no gate, and nothing is pasted.
+    sync::SignInOpener remote("w1");
+    remote.received({o});
+    remote.showAccount("g1");
+    sync::SignInOpener::Step s = remote.next(sameNever, nullptr, nullptr);
+    CHECK(s.kind == sync::SignInOpener::Step::Kind::Claim && s.id == 1);
+    o.opener = "w1";
+    o.url = secret(kPortal);
+    remote.received({o});
+    s = remote.next(sameNever, nullptr, &account);
+    CHECK(s.kind == sync::SignInOpener::Step::Kind::None);
+    o.pasteUrl = secret(kGrokPage);
+    remote.received({o});
+    s = remote.next(sameNever, nullptr, &account);
+    CHECK(s.kind == sync::SignInOpener::Step::Kind::Open && !s.gate && s.paste && s.devicePage &&
+          s.url.bytes() == kGrokPage && !s.privatePage && !remote.pasting().contains(1));
+    // On the server's machine: its private page, as before.
+    sync::SignInOpener local("w1");
+    local.received({o});
+    s = local.next(sameAlways, nullptr, &account);
+    CHECK(s.kind == sync::SignInOpener::Step::Kind::Open && !s.gate && !s.devicePage && s.url.bytes() == kPortal &&
+          s.privatePage);
+    // A device page that is not the vendor's: refused, nothing opened.
+    o.pasteUrl = secret(kMusePage);
+    sync::SignInOpener wrong("w1");
+    wrong.received({o});
+    s = wrong.next(sameNever, nullptr, &account);
+    CHECK(s.kind == sync::SignInOpener::Step::Kind::Refused);
+}
+
+void device_runner() {
+    sync::CodeHandoff h;
+    CHECK(h.heard("?page " + kGrokPage, false) == sync::CodeHandoff::Said::None);     // before the URL
+    CHECK(h.heard(kPortal, false) == sync::CodeHandoff::Said::Url);
+    CHECK(h.heard("?page " + kGrokPage, false) == sync::CodeHandoff::Said::Page);
+    CHECK(h.heard("?page " + kGrokPage, false) == sync::CodeHandoff::Said::None);     // once
+    CHECK(h.heard("?code", false) == sync::CodeHandoff::Said::None && !h.asked());
+}
+
 void paste() {
+    claude_paste_urls();
+    claude_paste_desk();
+    claude_paste_opener();
+    claude_paste_runner();
+    device_urls();
+    device_desk();
+    device_opener();
+    device_runner();
+    codex_device_desk();
+    codex_device_opener();
+    codex_device_hub();
     paste_urls();
     paste_desk();
     paste_opener();
@@ -2125,7 +2587,7 @@ struct Group {
 
 const Group kGroups[] = {
     {"urls", urls}, {"desk", desk}, {"opener", opener}, {"gate", gate}, {"scanner", scanner},
-    {"codecs", codecs}, {"hub", [] { hub(); hub_slot_enrollment(); hub_enrolled(); signOut(); }}, {"hub_switch", [] { hubSwitch(); hubEnrolledAs(); }}, {"hub_late", hub_late}, {"hub_check_login", hub_check_login}, {"hub_older", hub_older}, {"leak", leak}, {"leak_scan", leak_scan},
+    {"codecs", codecs}, {"hub", [] { hub(); hub_slot_enrollment(); hub_enrolled(); signOut(); }}, {"hub_switch", [] { hubSwitch(); hubEnrolledAs(); }}, {"hub_late", hub_late}, {"hub_check_login", hub_check_login}, {"hub_older", hub_older}, {"hub_notice_once", hub_notice_once}, {"hub_own_email", hub_own_email}, {"hub_restart_no_card", hub_restart_no_card}, {"hub_select_no_card", hub_select_no_card}, {"leak", leak}, {"leak_scan", leak_scan},
     {"paste", paste},
 };
 

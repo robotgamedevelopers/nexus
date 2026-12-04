@@ -96,7 +96,7 @@ std::string formatsRefusal(const Formats& target, const std::string& targetHash,
                            const std::string& currentHash);
 
 // What the server directory's store and config files on disk actually require a reader to know (0: nothing written for
-// that format yet). Checked by `builds back` and write-downgrading `builds current` (layer 5, models/migration).
+// that format yet). Checked by `builds back` and write-downgrading `builds current` (layer 5, models/rollback).
 struct DiskFormats {
     std::uint32_t storeRecordReader = 0;
     std::uint64_t storeRecordSeq = 0;

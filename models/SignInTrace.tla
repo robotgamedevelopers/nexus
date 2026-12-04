@@ -25,7 +25,7 @@
 (***************************************************************************)
 EXTENDS Integers, Sequences, TLC, SignInTraceData
 
-VARIABLES next, flow, proc, procs, cbs, badcb, signedin, losses, conn, armed, view, claimed, opened, browser, gate, up,
+VARIABLES next, flow, proc, procs, cbs, badcb, signedin, refused, losses, conn, armed, view, claimed, opened, browser, gate, up,
           file, held, disk, failures, taken, lost, restarts, said, log, ask, l
 
 S == INSTANCE SignIn WITH Clients <- TraceClients, Remote <- TraceRemote, Accounts <- TraceAccounts,
@@ -43,6 +43,7 @@ Matches(k) ==
     /\ cbs = r.cbs
     /\ badcb = r.badcb
     /\ signedin = r.signedin
+    /\ refused = r.refused
     /\ losses = r.losses
     /\ conn = r.conn
     /\ armed = r.armed
@@ -66,7 +67,8 @@ TraceMatches == Matches(l)
 
 \* TraceMatches by variable, before it in SignInTrace.cfg, so that a mismatch names the variable the code differs in.
 MatchServer == next = Trace[l].next /\ flow = Trace[l].flow /\ proc = Trace[l].proc /\ procs = Trace[l].procs /\
-               signedin = Trace[l].signedin /\ losses = Trace[l].losses /\ ask = Trace[l].ask
+               signedin = Trace[l].signedin /\ refused = Trace[l].refused /\ losses = Trace[l].losses /\
+               ask = Trace[l].ask
 MatchCallbacks == cbs = Trace[l].cbs /\ badcb = Trace[l].badcb
 MatchWindows == conn = Trace[l].conn /\ armed = Trace[l].armed /\ claimed = Trace[l].claimed /\
                 opened = Trace[l].opened /\ browser = Trace[l].browser
@@ -84,6 +86,8 @@ HostileStray(c) == IF Trace[l + 1].up # up THEN S!StrayForwards(c) ELSE S!StrayC
 Step(r) ==
     CASE r.op = "need"       -> S!Need(r.a)
       [] r.op = "lose"       -> S!Lose(r.a)
+      [] r.op = "refuse"     -> S!Refuse(r.a)
+      [] r.op = "select"     -> S!Select(r.a)
       [] r.op = "receive"    -> S!Receive(r.m)
       [] r.op = "url"        -> S!Url(r.a)
       [] r.op = "print"      -> S!Print(r.a, r.v)
@@ -108,8 +112,8 @@ Step(r) ==
       [] r.op = "connect"    -> S!Connect(r.c)
       [] OTHER               -> FALSE
 
-traceVars == <<next, flow, proc, procs, cbs, badcb, signedin, losses, conn, armed, view, claimed, opened, browser, gate,
-              up, file, held, disk, failures, taken, lost, restarts, said, log, ask, l>>
+traceVars == <<next, flow, proc, procs, cbs, badcb, signedin, refused, losses, conn, armed, view, claimed, opened,
+              browser, gate, up, file, held, disk, failures, taken, lost, restarts, said, log, ask, l>>
 
 TraceInit == l = 1 /\ S!Init
 
@@ -149,8 +153,10 @@ EveryPrintTaken == S!EveryPrintTaken
 GateForEveryPage == S!GateForEveryPage
 SignedInHasLogin == S!SignedInHasLogin
 NoAskWhenSignedIn == S!NoAskWhenSignedIn
+RefusedIsSignedOut == S!RefusedIsSignedOut
 NoTokenToWindows == S!NoTokenToWindows
 ProcessOnlyFromNeeded == S!ProcessOnlyFromNeeded
 EndedStaysEnded == S!EndedStaysEnded
+NeedOnlyAfterRefusal == S!NeedOnlyAfterRefusal
 
 =============================================================================

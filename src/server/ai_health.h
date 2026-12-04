@@ -74,6 +74,7 @@ struct Subject {
     bool takesAccount = false;      // its driver line passes --account
     bool limited = true;            // accounts::limitedFor
     std::vector<std::string> keepsOut;
+    std::vector<std::string> reads;     // its old homes, read only (home.h oldHomesReadable): --read-dir when limited
     std::string accountEmail;       // a Claude account with a configured email: verified (Drivers::resolve)
     bool admin = false;             // ais.json's admin (accounts::adminFor), never limited: started with --no-sandbox
 };
@@ -173,6 +174,8 @@ ProbeHost& posixProbes();
 class Probes {
 public:
     Probes(ProbeHost& host, Millis deadline = kProbeMs) : host_(host), deadline_(deadline) {}
+    // The longest a check from now on may take (policy server_limits probe_ms); one running keeps the deadline it has.
+    void setDeadline(Millis deadline) { deadline_ = deadline; }
     ~Probes();
     Probes(const Probes&) = delete;
     Probes& operator=(const Probes&) = delete;

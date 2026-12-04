@@ -32,7 +32,8 @@
 (* (what became of each prompt), fx (the entries the last step appended to *)
 (* the tab, each [k, t, p]: "P" the person's prompt p, "F" the AI's    *)
 (* text of turn t, "T" a tool line, "E" an error notice of the turn, "K"   *)
-(* the turn stopped, "X" the turn cut short, "N" any other notice) and     *)
+(* the turn stopped, "X" the turn cut short, "C" a compaction that ended  *)
+(* ok (Compaction.tla), "N" any other notice) and                          *)
 (* resumed (the --resume the last start was given, "" for none), stops    *)
 (* (the turn of every stop written to a driver, in order) and asked (the  *)
 (* step was the person's stop).                                            *)
@@ -188,7 +189,7 @@ Default == [m |-> "", e |-> ""]
 Phases == {"none", "starting", "idle", "working", "stopping", "ending"}
 Stages == {"none", "closed", "termed", "killed"}   \* while ending: input closed, then TERM sent, then KILL sent
 Fates == {"unsent", "queued", "waiting", "open", "answered", "cut"}
-Kinds == {"P", "F", "T", "E", "K", "X", "N"}
+Kinds == {"P", "F", "T", "E", "K", "X", "C", "N"}
 TurnKinds == {"F", "T", "E", "K", "X"}
 Billings == {"subscription", "api-key", "none"}
 Outcomes == {"ok", "stopped", "error"}
@@ -196,16 +197,23 @@ E(k, t, p) == [k |-> k, t |-> t, p |-> p]
 \* The server's own prompts, each "The session was interrupted. Please continue": the one restart r writes is -r.
 Resumes == {0 - r : r \in 1 .. MaxRestarts}
 ResumeOf(r) == 0 - r
-\* The same prompt written by the recovery numbered k (rcs): after every restart's.
-Recovers == {0 - (MaxRestarts + k) : k \in 1 .. MaxRecovered}
-RecoverOf(k) == 0 - (MaxRestarts + k)
-ServerPrompts == Resumes \cup Recovers
+\* The same prompt written by the server's own stop of a turn under a limit tightened by the change numbered k
+\* (switches; LimitSet): after every restart's (Glenn, 2026-11-30: "We aim not to interrupt AIs, and when we do, ask
+\* them to please continue.").
+LimitStops == {0 - (MaxRestarts + k) : k \in 1 .. MaxSwitches}
+LimitStopOf(k) == 0 - (MaxRestarts + k)
+\* The same prompt written by the recovery numbered k (rcs): after every limit stop's.
+Recovers == {0 - (MaxRestarts + MaxSwitches + k) : k \in 1 .. MaxRecovered}
+RecoverOf(k) == 0 - (MaxRestarts + MaxSwitches + k)
+ServerPrompts == Resumes \cup LimitStops \cup Recovers
 
 \* Whether an instance takes the driver's reports of child agents and its harness's own work (AgentReports), and of
 \* usage and model limits (LimitReports, at most MaxLimitReports of them): TRUE here, and the trace's; the instances
-\* that spend their states on something else replace them with MCSupervisor's NoReports.
+\* that spend their states on something else replace them with MCSupervisor's NoReports. The same for its harness's
+\* compactions (CompactionReports): their own rules are Compaction.tla's; here only the entry an ok end appends.
 AgentReports == TRUE
 LimitReports == TRUE
+CompactionReports == TRUE
 MaxLimitReports == 1000
 
 Init ==
@@ -221,8 +229,9 @@ Init ==
             lim |-> FALSE, dlim |-> FALSE, absent |-> FALSE, rm |-> 0, removing |-> FALSE, known |-> TRUE, refusing |-> FALSE,
             mark |-> FALSE, errored |-> FALSE, owe |-> FALSE, owework |-> FALSE, rec |-> 0, rcs |-> 0,
             agents |-> FALSE, busy |-> FALSE, astop |-> 0, cont |-> 0, pend |-> FALSE, exh |-> {},
-            lerr |-> FALSE, lc |-> 0, lims |-> [p \in (1 .. Prompts) \cup ServerPrompts |-> 0],
-            stale |-> FALSE, ad |-> 0, sr |-> FALSE, reports |-> TRUE, hold |-> FALSE, hidden |-> FALSE]
+            lerr |-> FALSE, thr |-> FALSE, lc |-> 0, lims |-> [p \in (1 .. Prompts) \cup ServerPrompts |-> 0],
+            stale |-> FALSE, ad |-> 0, sr |-> FALSE, reports |-> TRUE, hold |-> FALSE, hidden |-> FALSE,
+            sh |-> FALSE, adm |-> FALSE]
 
 ----------------------------------------------------------------------------
 \* The parts of a step, each from one supervisor record to the next.
@@ -239,6 +248,8 @@ Fx(x, e) == [x EXCEPT !.fx = RecordOutput(@, e)]
 \* alone made MCSupervisorAI and MCSupervisorAIUnknown half as fast again (and more) with not one state more.
 ClearCont(x) == IF LimitReports THEN [x EXCEPT !.cont = 0, !.pend = FALSE, !.exh = {}] ELSE x
 ClearLerr(x) == IF LimitReports THEN [x EXCEPT !.lerr = FALSE] ELSE x
+\* A rate limit's mark (thr) is set only where recoveries are (ThrottleErred), and cleared only there.
+ClearThr(x) == IF MaxRecoveries > 0 THEN [x EXCEPT !.thr = FALSE] ELSE x
 ClearAgents(x) == IF AgentReports THEN [x EXCEPT !.agents = FALSE, !.busy = FALSE] ELSE x
 ClearAstop(x) == IF AgentReports THEN [x EXCEPT !.astop = 0] ELSE x
 
@@ -254,6 +265,10 @@ Recovering == TRUE
 \* Whether the server's prompt shows as the person's entry: FALSE, a system prompt shows nothing (Glenn, 2026-11-30);
 \* the witness WSupResumeAsPerson replaces it with TRUE, as the code did before.
 ShowsSystemPrompt == FALSE
+
+\* Whether a turn's rate limit or overload is owed a recovery: FALSE, nexus retries nothing on top of the harness;
+\* the witness WSupThrottleRecovers replaces it with TRUE, as the code did before.
+OwesThrottle == FALSE
 \* The server's prompt r first among the waiting prompts, shown only where ShowsSystemPrompt (never, but the witness).
 PutFirst(x, r) ==
     LET y == IF ShowsSystemPrompt THEN Fx(x, E("P", 0, r)) ELSE x IN
@@ -264,10 +279,15 @@ PutFirst(x, r) ==
 \* and the bit alone, kept from the error to the next turn, would nearly double that instance's states for the
 \* colour (MCSupervisor.cfg: 88,224 distinct states without it, 163,268 with). The recovery instances
 \* (MCSupervisorRecoverOne, Two), the witness WSupBrokenStays and the trace check (SupervisorTrace) keep it.
-TurnErred(x) == IF MaxRecoveries > 0 THEN ClearLerr([x EXCEPT !.errored = TRUE]) ELSE x
+TurnErred(x) == IF MaxRecoveries > 0 THEN ClearThr(ClearLerr([x EXCEPT !.errored = TRUE])) ELSE x
+\* The open turn's rate limit or overload (the driver's code rate-limit), after the harness's own retries: shown down as
+\* an error is, and owing no recovery at Close unless OwesThrottle (the owner, 2026-11-30: "without attempting to
+\* circumvent any limits or try to put any additional load onto anthropic's services"). The last error of the turn
+\* decides, as in the code (Supervisor::receive, turnErrorRecovers_).
+ThrottleErred(x) == IF MaxRecoveries > 0 THEN ClearLerr([x EXCEPT !.errored = TRUE, !.thr = TRUE]) ELSE x
 \* The open turn's usage or model limit: shown down as an error is, but no broken session: it owes no recovery at Close
 \* (Supervisor::receive, turnErrorRecovers_).
-LimitErred(x) == IF MaxRecoveries > 0 THEN [x EXCEPT !.errored = TRUE, !.lerr = TRUE] ELSE x
+LimitErred(x) == IF MaxRecoveries > 0 THEN [x EXCEPT !.errored = TRUE, !.lerr = TRUE, !.thr = FALSE] ELSE x
 
 \* A recovery owed for work is durable work (Supervisor::markWorking): the recovery itself is in memory only, so a
 \* server that stops or crashes before its backoff runs it keeps the mark, and the next server tells the AI to go on
@@ -300,7 +320,7 @@ End(x) == QuietEnd(Abandon(x))
 Close(x) ==
     LET y == ClearCont([x EXCEPT !.fate[x.prompt] = "answered", !.open = 0, !.prompt = 0, !.phase = "idle",
                                  !.finished = TRUE, !.failed = 0])
-        z == IF x.errored /\ ~x.lerr THEN Owe(y, x.phase = "working") ELSE y
+        z == IF x.errored /\ ~x.lerr /\ (~x.thr \/ OwesThrottle) THEN Owe(y, x.phase = "working") ELSE y
     IN IF x.nocred THEN QuietEnd(z) ELSE z
 
 \* Write the oldest waiting prompt to an idle driver as the next turn. V(x) is what the driver runs it with: what it
@@ -310,10 +330,10 @@ WriteNextWith(V(_), x) ==
     IF x.phase = "idle" /\ (x.cont # 0 \/ x.waiting # <<>>)
     THEN LET c == x.cont # 0
              p == IF c THEN x.cont ELSE Head(x.waiting) IN
-         ClearLerr([x EXCEPT !.open = x.next, !.prompt = p, !.next = x.next + 1, !.waiting = IF c THEN @ ELSE Tail(@),
+         ClearThr(ClearLerr([x EXCEPT !.open = x.next, !.prompt = p, !.next = x.next + 1, !.waiting = IF c THEN @ ELSE Tail(@),
                    !.written = RecordOutput(@, [p |-> p, t |-> x.next, v |-> V(x), sum |-> x.summary \/ c]), !.fate[p] = "open",
                    !.phase = "working", !.told = V(x), !.summary = FALSE, !.errored = FALSE, !.owe = FALSE,
-                   !.owework = FALSE])
+                   !.owework = FALSE]))
     ELSE x
 Told(x) == [m |-> IF x.setting.m # "" THEN x.setting.m ELSE x.told.m,
             e |-> IF x.setting.e # "" THEN x.setting.e ELSE x.told.e]
@@ -373,7 +393,8 @@ AdvanceWith(Tk(_), x) == AdvanceAll(Tk, Retire, WriteNext, x)
 Advance(x) == AdvanceWith(Take, x)
 
 \* Every step starts with no effects, and is not a stop, a sign-in or a removal until it says so.
-Fresh == ClearAstop([s EXCEPT !.fx = <<>>, !.asked = FALSE, !.signin = FALSE, !.removing = FALSE, !.sr = FALSE])
+Fresh == ClearAstop([s EXCEPT !.fx = <<>>, !.asked = FALSE, !.signin = FALSE, !.removing = FALSE, !.sr = FALSE,
+                                !.adm = FALSE])
 
 \* The driver is gone: a failed start is one that finished no turn (and was not ended for an account change).
 ExitedWith(x) ==
@@ -386,10 +407,11 @@ ExitedWith(x) ==
     IN IF count /\ f >= MaxFailedStarts THEN [Fx(z, E("N", 0, 0)) EXCEPT !.blocked = TRUE] ELSE z
 
 \* An error of code no-credential (v): the driver ends the open turn, if any, and exits (protocol rule 11). No
-\* driver is started until the person's next prompt, and this one is ended once no turn is open.
+\* driver is started until the person's next prompt, and this one is ended once no turn is open. The hold is for a
+\* sign-in (sh), which only the person gives (AdminStart never lifts it).
 NoCredential(m, x) ==
     IF m.v # "no-credential" THEN x
-    ELSE LET y == [x EXCEPT !.blocked = TRUE, !.nocred = TRUE] IN
+    ELSE LET y == [x EXCEPT !.blocked = TRUE, !.nocred = TRUE, !.sh = TRUE] IN
          IF y.phase = "idle" THEN QuietEnd(y) ELSE y
 
 \* A usage or model limit (m.v), for the open turn or for none (m.t = 0: the open turn's all the same). It is shown
@@ -428,14 +450,19 @@ ReceiveWith(x, m, Txt(_, _)) ==
                                  THEN [x EXCEPT !.refusing = TRUE]
                                  ELSE End(x)
       [] m.kind = "hello"      -> End(x)
-      [] m.kind = "credential" -> IF m.v = "subscription" THEN x ELSE [End(x) EXCEPT !.blocked = TRUE]
+      [] m.kind = "credential" -> IF m.v = "subscription" THEN x
+                                  ELSE [End(x) EXCEPT !.blocked = TRUE, !.sh = @ \/ m.v = "none"]
       [] m.kind = "session"    -> [x EXCEPT !.session = m.v, !.sdir = x.ddir, !.owner = x.drv]
       [] m.kind = "error"      -> NoCredential(m, IF m.t = 0 THEN Fx(x, E("N", 0, 0))
-                                                 ELSE IF m.t = x.open THEN TurnErred(Fx(x, E("E", m.t, 0)))
+                                                 ELSE IF m.t = x.open THEN (IF m.v = "rate-limit" THEN ThrottleErred(Fx(x, E("E", m.t, 0)))
+                                                                        ELSE TurnErred(Fx(x, E("E", m.t, 0))))
                                                  ELSE x)
       [] m.kind = "agents"     -> [x EXCEPT !.agents = (m.v = "1")]
       [] m.kind = "busy"       -> [x EXCEPT !.busy = (m.v = "1")]
       [] m.kind = "limit"      -> Limited(x, m)
+      \* A compaction (Compaction.tla): an ok end appends its one entry after the text gathered so far, for whatever
+      \* turn is open (none between turns); a start and a failed end append nothing.
+      [] m.kind = "compaction" -> IF m.v = "ok" THEN Fx(Flush(x), E("C", x.open, 0)) ELSE x
       [] m.kind = "text"       -> Txt(x, m)
       [] m.t # x.open          -> End(x)
       [] m.kind = "text-end"   -> Flush(x)
@@ -460,7 +487,10 @@ Messages(x) ==
     {[kind |-> k, t |-> t, v |-> ""] : k \in {"text", "text-end", "tool"}, t \in Turns(x)} \cup
     {[kind |-> "done", t |-> t, v |-> o] : t \in Turns(x), o \in Outcomes} \cup
     {[kind |-> "error", t |-> t, v |-> c] : t \in Turns(x) \cup {0}, c \in {"", "no-credential"}} \cup
+    \* A rate limit differs from another error only where a recovery can be owed.
+    {[kind |-> "error", t |-> t, v |-> "rate-limit"] : t \in IF MaxRecoveries > 0 THEN Turns(x) ELSE {}} \cup
     (IF AgentReports THEN {[kind |-> k, t |-> 0, v |-> b] : k \in {"agents", "busy"}, b \in {"0", "1"}} ELSE {}) \cup
+    (IF CompactionReports THEN {[kind |-> "compaction", t |-> 0, v |-> v] : v \in {"start", "ok", "failed"}} ELSE {}) \cup
     (IF LimitReports /\ x.lc < MaxLimitReports
      THEN {[kind |-> "limit", t |-> t, v |-> c] : t \in Turns(x) \cup {0}, c \in {"usage", "model"}} ELSE {})
 
@@ -485,7 +515,8 @@ PromptWith(Adv(_)) ==
     /\ LET p == sent + 1
            x == Fresh
        IN s' = Adv([Fx(x, E("P", 0, p)) EXCEPT !.waiting = Append(@, p), !.fate[p] = "waiting",
-                                                !.blocked = FALSE, !.failed = IF x.blocked THEN 0 ELSE @])
+                                                !.blocked = FALSE, !.sh = FALSE,
+                                                !.failed = IF x.blocked THEN 0 ELSE @])
 Prompt == PromptWith(Advance)
 
 \* The person queues prompt p for later, however many are queued (the hub refuses none for that; MaxWaiting only
@@ -498,7 +529,7 @@ QueuePromptWith(Adv(_)) ==
     /\ UNCHANGED <<restarts, switches>>
     /\ LET p == sent + 1
            x == Fresh
-       IN s' = Adv([x EXCEPT !.queue = Append(@, p), !.fate[p] = "queued", !.blocked = FALSE,
+       IN s' = Adv([x EXCEPT !.queue = Append(@, p), !.fate[p] = "queued", !.blocked = FALSE, !.sh = FALSE,
                              !.failed = IF x.blocked THEN 0 ELSE @])
 QueuePrompt == QueuePromptWith(Advance)
 
@@ -512,10 +543,15 @@ StopAgents(x) == [Fx(x, E("K", 0, 0)) EXCEPT !.astop = x.next - 1]
 \* With no turn open, a continuation owed is dropped (its prompt is cut, never written again), and what follows every
 \* step runs; with none, child agents or the harness's own work that outlived the last turn are stopped by a stop of
 \* that turn, which ends them (Supervisor::stop; A).
+\* Finding the turn stopping by the server's own stop (LimitSet), the stop takes back the prompt to go on that stop put
+\* first: a turn the person stopped is never told to go on (TakeBack; Supervisor::stop).
+TakesBack(x) == x.phase = "stopping" /\ x.open # 0 /\ x.waiting # <<>> /\ Head(x.waiting) \in LimitStops
+TakeBack(x) == [x EXCEPT !.waiting = Tail(@), !.fate[Head(x.waiting)] = "cut"]
 StopWithAll(Ok(_), C(_), A(_)) ==
     /\ Keep
     /\ s' = LET x == [Fresh EXCEPT !.asked = TRUE] IN
             CASE Ok(x)                                                  -> StopOpen(x)
+              [] TakesBack(x)                                           -> TakeBack(x)
               [] ~Ok(x) /\ x.open = 0 /\ x.cont # 0                      -> Advance(DropCont(x))
               [] x.phase = "starting" /\ x.waiting # <<>> /\ x.cont = 0 -> C(x)
               [] StopsAgents(x)                                         -> A(x)
@@ -613,11 +649,12 @@ Settled(x) == Unresolved(IF x.open # 0 THEN CutOpen(x) ELSE x)
 Tells(x) == LET y == Settled(x) IN Interrupted(x) /\ y.cont = 0 /\ ~FirstIsServers(y)
 Restarted(x) ==
     LET y == Resumed(Settled(x), Interrupted(x), ResumeOf(restarts + 1)) IN
-    ClearLerr(ClearAgents([y EXCEPT !.mark = FALSE, !.phase = "none", !.stage = "none", !.gathered = FALSE,
-              !.finished = FALSE, !.failed = 0, !.blocked = FALSE, !.nocred = FALSE, !.down = FALSE, !.procs = 0, !.drv = "",
+    ClearThr(ClearLerr(ClearAgents([y EXCEPT !.mark = FALSE, !.phase = "none", !.stage = "none", !.gathered = FALSE,
+              !.finished = FALSE, !.failed = 0, !.blocked = FALSE, !.sh = FALSE, !.nocred = FALSE, !.down = FALSE,
+              !.procs = 0, !.drv = "",
               !.told = Default, !.retiring = FALSE, !.crashed = FALSE, !.ddir = "", !.dlim = FALSE, !.refusing = FALSE,
               !.errored = FALSE, !.owe = FALSE, !.owework = FALSE, !.rec = 0, !.stale = FALSE, !.hidden = FALSE,
-              !.reports = TRUE, !.hold = FALSE]))
+              !.reports = TRUE, !.hold = FALSE])))
 Restart == RestartWith(Restarted)
 
 \* The server starts again and its committed AIs list does not read (server.cpp restoreAll: Hub::keepWith), so it
@@ -691,7 +728,48 @@ SignIn ==
     /\ switches < MaxSwitches
     /\ switches' = switches + 1
     /\ UNCHANGED <<sent, restarts>>
-    /\ s' = Advance([Fresh EXCEPT !.blocked = FALSE, !.failed = 0, !.signin = TRUE])
+    /\ s' = Advance([Fresh EXCEPT !.blocked = FALSE, !.sh = FALSE, !.failed = 0, !.signin = TRUE])
+
+\* What the AI is doing, as the window's state cursor shows it (Supervisor::activity; sync/sessions.h Activity):
+\* "down" while starting is held back; else "busy" while a turn is open or about to begin (a prompt waits with the
+\* instance here and the AI in ais.json, or a driver starts); else "down" when no driver is configured, or the
+\* instance is on another machine, or the AI is out of ais.json, or when the last driver failed and none has
+\* said hello since, unless the server is stopping; else "idle". The trace
+\* binds the code's to this one at every step (SupervisorTrace.tla).
+\* Child agents show working; the harness's own work, or a continuation owed and not waiting for the person, busy; a
+\* model limit waiting for the person's choice, down.
+ActivityOf(x) ==
+    IF x.blocked THEN "down"
+    ELSE IF x.agents THEN "working"
+    ELSE IF x.open # 0 \/ x.busy \/ ((x.waiting # <<>> \/ x.cont # 0) /\ ~x.pend /\ x.here /\ ~x.absent) \/
+            x.phase = "starting" \/ (x.owe /\ x.here /\ ~x.absent /\ ~x.unconf) THEN "busy"
+    ELSE IF x.pend THEN "down"
+    ELSE IF x.unconf \/ ~x.here \/ x.absent \/ (x.crashed /\ ~x.down) \/ x.errored THEN "down"
+    ELSE "idle"
+
+\* An AI with fleet admin asks nexus to start this AI's driver again (nexus_bus_status start; Drivers::adminStart,
+\* Supervisor::adminStart; rough edge re-8ef092a8, 2026-12-04: an AI shown "driver down" that no AI could mend). Only
+\* while the AI shows down, with a driver configured, its place here, the AI in ais.json, the server running and no
+\* model limit waiting for the person; and never while starting is held for a sign-in (sh), which only the person
+\* gives: that answer starts nothing and asks for no login. The hold lifts as a sign-in lifts it, and the failure shown
+\* is cleared as a recovery clears it (crashed, errored); what follows every step goes on, so what waits gets a driver,
+\* and a recovery owed runs at its time. It counts as a change (switches). AdminStarts says whether an instance takes
+\* it: FALSE here, so that the instances before it keep their state spaces; MCSupervisorAdminStart.cfg and the code's
+\* trace (SupervisorTrace.cfg) turn it on. AdminMends is the guard on the hold; the witness WSupAdminPastSignIn puts
+\* in one that passes a hold for a sign-in.
+AdminStarts == FALSE
+AdminMends(x) == ~x.sh
+AdminStartWith(Ok(_)) ==
+    /\ AdminStarts
+    /\ ActivityOf(s) = "down"
+    /\ Ok(s)
+    /\ ~s.nocred /\ ~s.down /\ s.here /\ ~s.absent /\ ~s.unconf /\ ~s.pend
+    /\ switches < MaxSwitches
+    /\ switches' = switches + 1
+    /\ UNCHANGED <<sent, restarts>>
+    /\ s' = Advance(ClearThr(ClearLerr([Fresh EXCEPT !.blocked = FALSE, !.sh = FALSE, !.failed = 0, !.crashed = FALSE,
+                                                     !.errored = FALSE, !.adm = TRUE])))
+AdminStart == AdminStartWith(AdminMends)
 
 \* The session's limit changed (lim: its AI is limited to its directory, from the files; Supervisor::setLimited).
 \* Tightened while a turn runs on a driver started without the limit (dlim, the ghost of `--limit cwd`), that turn is
@@ -708,10 +786,18 @@ SetLimitWith(Sl(_, _), v) ==
     /\ switches' = switches + 1
     /\ UNCHANGED <<sent, restarts>>
     /\ s' = Sl(Fresh, v)
+\* The stop is the server's, not the person's: the AI is told to go on, the server's prompt for this change put first
+\* among the waiting prompts in the same step (unless the server's prompt is there already), so that whatever ends the
+\* turn the next driver, started limited, is sent it (Supervisor::stopWeaker; ServerStopTold). Tells is TRUE; the
+\* witness WSupLimitStopUntold replaces it with FALSE, the code before 2026-11-30, which left the AI stopped until
+\* someone nudged it (Stella, 2026-11-30).
+LimitStopTells == TRUE
 LimitSet(x, v) ==
-    LET y == [x EXCEPT !.lim = v] IN
+    LET y == [x EXCEPT !.lim = v]
+        z == [Fx(y, E("N", 0, 0)) EXCEPT !.phase = "stopping", !.stops = RecordOutput(@, y.open)]
+    IN
     Advance(IF v /\ ~y.dlim /\ y.phase = "working"
-            THEN [Fx(y, E("N", 0, 0)) EXCEPT !.phase = "stopping", !.stops = RecordOutput(@, y.open)]
+            THEN IF LimitStopTells /\ ~FirstIsServers(z) THEN PutFirst(z, LimitStopOf(switches + 1)) ELSE z
             ELSE y)
 SetLimit(v) == SetLimitWith(LimitSet, v)
 
@@ -762,7 +848,7 @@ Recover ==
     /\ ~s.blocked /\ ~s.down /\ s.here /\ ~s.absent /\ ~s.unconf
     /\ Keep
     /\ s' = Advance(Recovered([Fresh EXCEPT !.owe = FALSE, !.owework = FALSE, !.rec = @ + 1, !.rcs = @ + 1,
-                                            !.crashed = FALSE, !.errored = FALSE], s.owework))
+                                            !.crashed = FALSE, !.errored = FALSE, !.thr = FALSE], s.owework))
 
 \* The window of the recoveries run passes, with nothing owed and the AI well: they are forgotten.
 ForgetRecoveries ==
@@ -857,6 +943,7 @@ NextAI(P, Q, St, M(_), Ex, T, R, Se(_), Ac(_), Pl(_, _), Rf, Ab) ==
     \/ RetireStale
     \/ HiddenWork
     \/ SetHold
+    \/ AdminStart
 
 \* Every step but the change of limit, for the limit's witnesses to give their own.
 NextCore(P, Q, St, M(_), Ex, T, R, Se(_), Ac(_), Pl(_, _)) ==
@@ -938,7 +1025,7 @@ TypeOK ==
     /\ s.refusing \in BOOLEAN
     /\ s.refusing => s.phase = "starting" /\ s.dlim
     /\ s.mark \in BOOLEAN
-    /\ s.errored \in BOOLEAN /\ s.owe \in BOOLEAN /\ s.owework \in BOOLEAN
+    /\ s.errored \in BOOLEAN /\ s.thr \in BOOLEAN /\ s.owe \in BOOLEAN /\ s.owework \in BOOLEAN
     /\ s.owework => s.owe
     /\ s.rec \in 0 .. MaxRecoveries /\ s.rcs \in 0 .. MaxRecovered
     /\ s.owe => ~s.down
@@ -951,6 +1038,20 @@ TypeOK ==
     /\ s.stale => s.procs = 1
     /\ s.reports \in BOOLEAN /\ s.hold \in BOOLEAN /\ s.hidden \in BOOLEAN
     /\ s.hidden => s.procs = 1 /\ ~s.reports
+    /\ s.sh \in BOOLEAN /\ s.adm \in BOOLEAN
+
+\* Starting is held for a sign-in only while it is held (sh: Supervisor::signInHeld).
+SignInHeldIsHeld == s.sh => s.blocked
+
+\* An admin's start never passes a hold for a sign-in, which is the person's alone (AGENTS.md rule 5); and no driver
+\* starts while one holds but by the person's own act (a prompt, a queued prompt, a sign-in) or the server's restart:
+\* so nothing but the person brings a sign-in card for it (rough edge re-8ef092a8).
+AdminNeverPastSignIn ==
+    [][/\ s'.adm => ~s.sh
+       /\ s.sh /\ s'.procs > s.procs => sent' > sent \/ s'.signin \/ restarts' > restarts]_vars
+
+\* An admin's start mends what it may: the AI no longer shows down.
+AdminStartMends == [][s'.adm => ActivityOf(s') # "down"]_vars
 
 \* At most one driver process alive.
 OneDriver == s.procs <= 1 /\ (s.procs = 1) = (s.phase # "none")
@@ -1034,6 +1135,9 @@ StopEndsWhatRuns ==
                                 !.stops = Append(@, s.open), !.astop = 0]
            [] s.phase # "working" /\ s.open = 0 /\ s.cont # 0
               -> s'.cont = 0 /\ s'.fate[s.cont] = "cut" /\ s'.stops = s.stops /\ s'.astop = 0
+           [] TakesBack(s)
+              -> s' = [s EXCEPT !.fx = <<>>, !.asked = TRUE, !.signin = FALSE, !.removing = FALSE, !.astop = 0,
+                                !.waiting = Tail(@), !.fate[Head(s.waiting)] = "cut"]
            [] s.phase = "starting" /\ s.waiting # <<>> /\ s.cont = 0
               -> s' = [s EXCEPT !.fx = <<E("K", 0, 0)>>, !.asked = TRUE, !.signin = FALSE, !.removing = FALSE, !.sr = FALSE, !.waiting = Tail(@),
                                 !.fate[Head(s.waiting)] = "cut", !.astop = 0]
@@ -1125,23 +1229,6 @@ SummaryCarried ==
          s'.written[Len(s'.written)].sum = (s.summary \/ s.cont # 0) /\ ~s'.summary]_vars
 
 ----------------------------------------------------------------------------
-\* What the AI is doing, as the window's state cursor shows it (Supervisor::activity; sync/sessions.h Activity):
-\* "down" while starting is held back; else "busy" while a turn is open or about to begin (a prompt waits with the
-\* instance here and the AI in ais.json, or a driver starts); else "down" when no driver is configured, or the
-\* instance is on another machine, or the AI is out of ais.json, or when the last driver failed and none has
-\* said hello since, unless the server is stopping; else "idle". The trace
-\* binds the code's to this one at every step (SupervisorTrace.tla).
-\* Child agents show working; the harness's own work, or a continuation owed and not waiting for the person, busy; a
-\* model limit waiting for the person's choice, down.
-ActivityOf(x) ==
-    IF x.blocked THEN "down"
-    ELSE IF x.agents THEN "working"
-    ELSE IF x.open # 0 \/ x.busy \/ ((x.waiting # <<>> \/ x.cont # 0) /\ ~x.pend /\ x.here /\ ~x.absent) \/
-            x.phase = "starting" \/ (x.owe /\ x.here /\ ~x.absent /\ ~x.unconf) THEN "busy"
-    ELSE IF x.pend THEN "down"
-    ELSE IF x.unconf \/ ~x.here \/ x.absent \/ (x.crashed /\ ~x.down) \/ x.errored THEN "down"
-    ELSE "idle"
-
 \* Idle (steady dark blue) is "waiting for the person": nothing runs, nothing waits, and nothing queued will be taken
 \* without them (or the server is stopping, and takes nothing).
 IdleWaitsForPersonWith(A(_)) ==
@@ -1168,11 +1255,13 @@ CrashShowsDown == [][CrashShowsDownStep(ActivityOf)]_vars
 
 \* Down (red) never quietly turns into idle: it leaves only for busy (the person's prompt, a queued one, a start), when
 \* a driver says hello, when the AI's driver is configured again, when its instance is on this machine again, when
-\* its account signs in, when its AI is back in ais.json, or by a restart or the server stopping.
+\* its account signs in, when its AI is back in ais.json, when an AI with fleet admin starts it again (AdminStart), or
+\* by a restart or the server stopping.
 DownLeavesByWorkStep(A(_)) ==
     A(s) = "down" /\ A(s') = "idle" =>
         \/ s.phase = "starting" /\ s'.phase = "idle"
         \/ s'.signin
+        \/ s'.adm
         \/ s.unconf /\ ~s'.unconf
         \/ ~s.here /\ s'.here
         \/ s.absent /\ ~s'.absent
@@ -1211,9 +1300,13 @@ AbsentStartsNothing == [][s'.absent => s'.procs <= s.procs /\ Len(s'.written) = 
 
 \* While the AI is out (and in the step that takes it out) nothing leaves the queue, no prompt becomes waiting (not
 \* even one queued and taken in the same step), and no waiting prompt is cancelled: the person's prompts are kept for
-\* its return.
+\* its return. The person's stop of a turn the server is stopping takes back the server's prompt to go on (TakeBack):
+\* that one is the server's, not the person's, and is no longer owed.
 AbsentKeepsPrompts ==
-    [][s'.absent => /\ TakenBy(s, s') = {} /\ (CancelledBy(s, s') = {} \/ (restarts' > restarts /\ s.unconf))
+    [][s'.absent => /\ TakenBy(s, s') = {}
+                    /\ \/ CancelledBy(s, s') = {}
+                       \/ restarts' > restarts /\ s.unconf
+                       \/ s'.asked /\ CancelledBy(s, s') \subseteq LimitStops
                     /\ \A p \in 1 .. Prompts : s'.fate[p] = "waiting" => s.fate[p] = "waiting"]_vars
 
 \* Once the AI is out, its driver is in time gone (its stopped turn ended, by its done or the stop's deadline), or
@@ -1249,10 +1342,24 @@ OwedWorkSurvives ==
     [][/\ (~s.down /\ s'.down /\ s.owe /\ s.owework) => s'.mark
        /\ (restarts' > restarts /\ s.owe /\ s.owework) => s'.fate[ResumeOf(restarts')] # "unsent"]_vars
 
-\* Each of the server's prompts is written at most once (AtMostOnce), and at most one waits or runs at a time: a
-\* restart's or a recovery's.
+\* Each of the server's prompts is written at most once (AtMostOnce), at most one waits at a time (a restart's, a limit
+\* stop's or a recovery's), and at most one runs. One may wait while another runs: the server stopped the turn that
+\* runs one (LimitSet), and the AI is told to go on from that stop too.
 OneResumeAtATime ==
-    Cardinality({q \in ServerPrompts : s.fate[q] \in {"waiting", "open"}}) <= 1
+    /\ Cardinality({q \in ServerPrompts : s.fate[q] = "waiting"}) <= 1
+    /\ Cardinality({q \in ServerPrompts : s.fate[q] = "open"}) <= 1
+
+\* Every stop the server writes for its own reasons (a limit tightened under the turn) leaves the server's prompt
+\* first among the waiting prompts, in the same step: the AI is told to go on, with nobody's nudge (Glenn,
+\* 2026-11-30). The person's stop and the AI taken out of ais.json (the person's own edit) are not the server's.
+ServerStopTold ==
+    [][Len(s'.stops) > Len(s.stops) /\ ~s'.asked /\ ~s'.removing => FirstIsServers(s')]_vars
+
+\* A turn the person stopped is never told to go on: the person's stop leaves no server prompt waiting that it found
+\* none of, and takes back one the server's stop of the same turn put first.
+PersonStopNotResumed ==
+    [][s'.asked /\ s.phase \in {"working", "stopping"} /\ s.open # 0 =>
+         \A q \in LimitStops : s'.fate[q] # "waiting"]_vars
 
 \* Child agents and the harness's own work are never dropped by the server going away: a stop keeps the mark for them,
 \* as for a turn open (Supervisor::markWorking). Stated on the reports themselves, so that a stop whose mark forgets
@@ -1275,12 +1382,17 @@ NoSystemPromptAsPerson ==
 \* recoveries are spent (or, for TLC, the behaviour's). Every other down says why itself: starting held back, no driver
 \* configured, the instance elsewhere, the AI out of ais.json, the server stopping, a turn's usage or model limit
 \* (lerr), which the code owes no recovery (Supervisor::receive, turnErrorRecovers_): no broken session but an account
-\* out of its quota, whose own paths (rotation, the person's choice) go on from it, red until the next turn opens, and
-\* a model limit waiting for the person's choice (pend).
+\* out of its quota, whose own paths (rotation, the person's choice) go on from it, red until the next turn opens, a
+\* model limit waiting for the person's choice (pend), and a turn's rate limit or overload (thr), owed no recovery either
+\* (NoRecoveryForThrottle): the harness has retried it already, and the AI shows down until the person's next prompt.
 RedOnlyAfterRepeatsWith(A(_)) ==
-    A(s) = "down" /\ ~s.blocked /\ ~s.unconf /\ s.here /\ ~s.absent /\ ~s.down /\ ~s.pend /\ ~s.lerr =>
+    A(s) = "down" /\ ~s.blocked /\ ~s.unconf /\ s.here /\ ~s.absent /\ ~s.down /\ ~s.pend /\ ~s.lerr /\ ~s.thr =>
         s.rec >= MaxRecoveries \/ s.rcs >= MaxRecovered
 RedOnlyAfterRepeats == RedOnlyAfterRepeatsWith(ActivityOf)
+
+\* A turn's rate limit or overload is owed no recovery: nexus tries nothing again on top of the harness's own retries.
+\* What comes to be owed while it stands is a driver that failed (Abandon), never the throttled turn's Close.
+NoRecoveryForThrottle == [][s.thr /\ ~s.owe /\ s'.owe => s'.crashed]_vars
 
 \* A recovery owed runs, or is settled by a turn that opens, unless what keeps it is the person's or the server's: the
 \* hold on starting, the AI out of ais.json or elsewhere, no driver configured, the server stopping.

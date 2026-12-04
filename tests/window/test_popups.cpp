@@ -1,10 +1,15 @@
-// Unit tests of where every popup stands (src/view.cpp popupLayer and Prax's centred dialogs; owner, 2026-11-29:
-// "Please make sure \"Disconnected\" is vertically aligned in the whole screen y middle", "all popups should be that
-// way"): each popup the window draws, walked one kind at a time, has its card's centre at the window's middle, across
-// and down, within a pixel, at two window sizes, with a long transcript scrolled away from its end. The window's real
-// frame code, built as the desktop app builds it (FrameHost::build), over a kit with no window and a fake link. Anchored
-// menus (the account menu under a tab, the model and effort pickers on the prompt) are not popups and are not walked.
-// Each test names the plant that turns it red.
+// Unit tests of where every popup stands (src/view.cpp centreOverWholeWindow, THE placement of every modal, and Prax's
+// centred dialogs; Glenn, 2026-12-03: "I want ALL modal popups to have code that makes them centered horizontally and
+// vertically across the ENTIRE SCREEN"; owner, 2026-11-29: "Please make sure \"Disconnected\" is vertically aligned in
+// the whole screen y middle", "all popups should be that way"): each popup the window draws, walked one kind at a time,
+// has its card's centre at the window's middle, across and down, within a pixel, at three window sizes, with a long
+// transcript scrolled away from its end; and stands in a layer that covers the entire window, (0, 0) to its extent,
+// that centreOverWholeWindow placed (or Prax's overlay, for its typed dialogs), never a band of it such as the part
+// below the strip. A popup that places itself any other way has no such layer and fails here; a kind added to
+// kPopupKinds without a walk here fails everyKindWalked. The window's real frame code, built as the desktop app builds
+// it (FrameHost::build), over a kit with no window and a fake link. Anchored menus (the account menu under a tab, the
+// model and effort pickers on the prompt) are not popups and are not walked. Each test names the plant that turns it
+// red.
 //
 // No clock (the frames' time is made up), no process, no socket, no network.
 
@@ -12,6 +17,7 @@
 #include <cmath>
 #include <cstdio>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
@@ -20,6 +26,7 @@
 #include "pr/kit.h"
 #include "pr/kit_panel.h"
 #include "pr/layout_query.h"
+#include "pr/layout_style.h"
 #include "pr/layout_tree.h"
 #include "pr/text.h"
 #include "pr/ui.h"
@@ -27,6 +34,7 @@
 #include "frame_host.h"
 #include "ui_compositor.h"
 #include "model.h"
+#include "scanner_glow.h"
 #include "test_link_port.h"
 #include "view.h"
 
@@ -50,11 +58,13 @@ constexpr double kFrame = 1.0 / 120;
 struct FakeSecrets final : Secrets {
     SecretAsk ask{1, "a1", "oauth-token", "rowan", "to sign in", VaultPage::None, {}};
     bool on = false;
+    std::string text;                   // what the field holds
+    std::vector<std::string> given;     // each value submitted: it goes nowhere, and nothing ever answers
     const SecretAsk* showing() override { return on ? &ask : nullptr; }
-    std::string_view typed() override { return {}; }
-    void type(std::string_view) override {}
-    void submit() override { on = false; }
-    void cancel() override { on = false; }
+    std::string_view typed() override { return text; }
+    void type(std::string_view t) override { text = t; }
+    void submit() override { given.push_back(text); text.clear(); on = false; }
+    void cancel() override { text.clear(); on = false; }
 };
 
 struct FakeServerChoice final : ServerChoice {
@@ -84,8 +94,10 @@ struct Window {
     FakeSecrets secrets;
     FakeServerChoice server;
     double time = 1000;
+    PrAppUserPreferences preferences{};
     PrVec2 extent;
     std::string current = "a1";
+    std::string catalog;
 
     explicit Window(PrVec2 size) : extent(size) {
         prFontSetSetSystem(fonts, system);
@@ -143,6 +155,7 @@ struct Window {
             r->entries.push_back(e);
         }
         r->info = {"rowan", "claude", current, "", ""};
+        r->info.catalog = catalog;
         link.state.phase = sync::LinkPhase::Connected;
         link.state.heardMsAgo = 0;
         link.state.sessions = sync::Sessions({r});
@@ -158,7 +171,7 @@ struct Window {
         time += kFrame;
         host.beginFrame(kit, fonts, time, prAppDisplayDefault());
         PrUiFrameDesc desc{.time = time, .delta = kFrame, .extent = extent, .maxRounds = 4,
-            .display = prAppDisplayDefault(), .preferences = {}};
+            .display = prAppDisplayDefault(), .preferences = preferences};
         prUiFrame(ui, &desc, [](void* context, PrUi*, const PrUiRound*) {
             Window& w = *static_cast<Window*>(context);
             const PrLayoutNode root = prKitPanel(w.kit, kPrLayoutNodeNone, {}, PrKitPanelStyle{
@@ -170,6 +183,50 @@ struct Window {
     }
     void frames(int n) {
         for (int i = 0; i < n; ++i) frame();
+    }
+
+    void push(PrAppEvent e) {
+        e.time = time;
+        if (!host.event(e)) prUiPushEvent(ui, kPrUiViewportMain, &e);
+    }
+    void paste(const std::string& text) {
+        PrAppEvent e{};
+        e.kind = PrAppEventKind_Paste;
+        e.input.text = PrStringView{text.data(), text.size()};
+        push(e);
+    }
+    void typeText(const std::string& text) {
+        PrAppEvent e{};
+        e.kind = PrAppEventKind_Text;
+        e.input.text = PrStringView{text.data(), text.size()};
+        push(e);
+    }
+    void key(PrAppKey k, PrAppKeyCode code) {
+        PrAppEvent e{};
+        e.kind = PrAppEventKind_KeyDown;
+        e.keyboard.key = k;
+        e.keyboard.code = code;
+        push(e);
+        e.kind = PrAppEventKind_KeyUp;
+        push(e);
+    }
+    // A text node anywhere in the tree holds `text`.
+    bool holds(PrLayoutNode node, const std::string& text) const {
+        if (prLayoutNodeKind(tree, node) == PrLayoutNodeKind_Text) {
+            const PrStringView t = prLayoutNodeText(tree, node);
+            if (std::string_view(t.data, t.size).find(text) != std::string_view::npos) return true;
+        }
+        for (PrLayoutNode c = prLayoutNodeFirstChild(tree, node); c != kPrLayoutNodeNone; c = prLayoutNodeNextSibling(tree, c))
+            if (holds(c, text)) return true;
+        return false;
+    }
+    // Under the viewport's root, and under the top of the ask card's field (the kit places a modal in a layer of its own).
+    bool holdsText(const std::string& text) const {
+        if (holds(prLayoutTreeRoot(tree), text)) return true;
+        PrLayoutNode top = view.secretField;
+        if (top == kPrLayoutNodeNone || !prLayoutNodeIsValid(tree, top)) return false;
+        while (prLayoutNodeParent(tree, top) != kPrLayoutNodeNone) top = prLayoutNodeParent(tree, top);
+        return holds(top, text);
     }
 
     PrRect bounds(PrLayoutNode node) const {
@@ -196,6 +253,24 @@ struct Window {
         if (!ok)
             std::fprintf(stderr, "%gx%g: %s card at (%g, %g)-(%g, %g), centre (%g, %g), window middle (%g, %g)\n",
                 extent.x, extent.y, kind.c_str(), b.left, b.top, b.right, b.bottom, x, y, extent.x / 2, extent.y / 2);
+        return ok && placedOverWholeWindow(kind);
+    }
+    // The popup of `kind` stands in a layer from centreOverWholeWindow (or Prax's overlay) that covers the entire
+    // window, edge to edge, the strip included.
+    bool placedOverWholeWindow(const std::string& kind) const {
+        PrLayoutNode layer = kPrLayoutNodeNone;
+        for (const auto& p : view.popups)
+            if (p.kind == kind) layer = p.layer;
+        if (layer == kPrLayoutNodeNone) {
+            std::fprintf(stderr, "%gx%g: %s is not placed by centreOverWholeWindow\n", extent.x, extent.y, kind.c_str());
+            return false;
+        }
+        const PrRect l = bounds(layer);
+        const bool ok = std::fabs(l.left) <= 1 && std::fabs(l.top) <= 1 && std::fabs(l.right - extent.x) <= 1 &&
+            std::fabs(l.bottom - extent.y) <= 1;
+        if (!ok)
+            std::fprintf(stderr, "%gx%g: %s's layer at (%g, %g)-(%g, %g), not the whole window\n", extent.x, extent.y,
+                kind.c_str(), l.left, l.top, l.right, l.bottom);
         return ok;
     }
 };
@@ -203,7 +278,8 @@ struct Window {
 const PrVec2 kSizes[] = {{1376, 1032}, {2560, 1440}, {900, 700}};
 
 // Disconnected, on the AI's tab and on the dashboard's. Plant: place it beneath the strip instead (the band from the
-// strip's bottom to the window's bottom), or absolute in the page rather than fixed to the viewport.
+// strip's bottom to the window's bottom: centred there, it stands half the strip's height low), or in a layer of its
+// own rather than popupLayer's, or absolute in the page rather than fixed to the viewport.
 void disconnected() {
     for (const auto size : kSizes) {
         Window w(size);
@@ -248,7 +324,7 @@ void signIn() {
     }
 }
 
-// The /account dialog, the /login modal, the secret dialog and the server dialog: Prax's, centred. Plant: typedDialogStyle at the top
+// The /account dialog, the /select modal, the secret dialog and the server dialog: Prax's, centred. Plant: typedDialogStyle at the top
 // on the desktop (PrKitModalPlacement_Top).
 void dialogs() {
     for (const auto size : kSizes) {
@@ -260,7 +336,7 @@ void dialogs() {
         }
         {
             Window w(size);
-            CHECK(openAccountDialog(w.view, AccountMenuView::Dialog::Login));
+            CHECK(openAccountDialog(w.view, AccountMenuView::Dialog::Select));
             w.frames(4);
             CHECK(w.centred("account_modal"));
         }
@@ -279,6 +355,163 @@ void dialogs() {
     }
 }
 
+// The ask card (view.cpp askCard; Glenn, 2026-12-03: "It could be just a simple wide rounded box with one text and a big
+// entry dialog.", "you actually HIDE the select/sign in dialog, then immediately show this as a full model with bright
+// orange pulsing outline", "as soon as you paste the code in, the modal disappears", "There should not be things where
+// we sit and wait for a RTT before closing a dialog on some input"), for the sign-in code over a signed-out account's
+// selector. The secrets here never answer: nothing the card does waits for a reply. The code is made up: "4/0A" and 71
+// x's, the length and shape of a real one.
+// A length in pixels (a px word: 26.6 fixed point above its low bit).
+float lengthPx(PrLayoutLength l) { return float(int32_t(l.bits) >> 1) / 64; }
+
+const std::string kFakeCode = "4/0A" + std::string(71, 'x');
+
+void askOverSelector(Window& w) {
+    w.current = "a3";
+    w.publish();
+    w.frames(4);
+    w.secrets.ask = SecretAsk{LinkSecrets::kCodeAsk | 3, "a3", "sign-in code", "", "Paste the code here", VaultPage::None, {}};
+}
+
+// The selector goes in the very frame the card comes. Plant: draw the selector or the sign-in card while a value is
+// asked (accountPanel without `asking != nullptr`).
+void askHidesTheSelector() {
+    for (const auto size : kSizes) {
+        Window w(size);
+        askOverSelector(w);
+        CHECK(w.popup("account_selector") != kPrLayoutNodeNone || w.popup("sign_in") != kPrLayoutNodeNone);
+        w.secrets.on = true;
+        w.frame();
+        CHECK(w.popup("secret") != kPrLayoutNodeNone);
+        CHECK(w.popup("account_selector") == kPrLayoutNodeNone && w.popup("sign_in") == kPrLayoutNodeNone);
+        CHECK(w.centred("secret"));
+    }
+}
+
+// The card is the /select card's (Part::SelectorCard: its fill and corners), wide, one centred line and one pill, and
+// nothing else: no title bar, no close button, no "asked by", no reveal, no quote marks. Plants: draw it as Prax's
+// dialog (typedDialogStyle) again; put back the reveal or the "asked by" line; quote the line.
+void askCardLook() {
+    for (const auto size : kSizes) {
+        Window w(size);
+        askOverSelector(w);
+        w.secrets.on = true;
+        w.frames(3);
+        const PrLayoutNode card = w.popup("secret");
+        CHECK(card != kPrLayoutNodeNone);
+        if (card == kPrLayoutNodeNone) continue;
+        const float k = w.look.ui.scale(w.view.askedTextSteps);
+        const PrLayoutStyle record = prLayoutStyleRecord(w.tree, prLayoutNodeStyle(w.tree, card));
+        const auto d = prLayoutDecorationStyleRecord(w.tree, record.groups[PrLayoutGroup_Decoration]);
+        const PrColor fill = prColor16FromColor(PrColor{((w.look.messageCard.fill >> 16) & 255) / 255.0f,
+            ((w.look.messageCard.fill >> 8) & 255) / 255.0f, (w.look.messageCard.fill & 255) / 255.0f, 1});
+        const PrColor got = d.background;
+        CHECK(got.r == fill.r && got.g == fill.g && got.b == fill.b && got.a == fill.a);
+        CHECK(std::fabs(lengthPx(d.radii[0]) - w.look.messageCard.radius * k) < 0.5f);
+        // Wide: the ask width, or the window less its margins.
+        const PrRect b = w.bounds(card);
+        const float wide = std::min(w.look.messageCard.askWidthEm * w.look.ui.body_size * k,
+                                    size.x - 2 * w.look.ui.dialog_margin * k);
+        CHECK(std::fabs((b.right - b.left) - wide) < 1);
+        CHECK(w.holdsText("Paste the code here"));
+        CHECK(!w.holdsText("\xe2\x80\x9c") && !w.holdsText("Hold to reveal") && !w.holdsText("asked by") &&
+              !w.holdsText("sign-in code"));
+        // One pill: the field spans the card's content, its ends round.
+        const PrLayoutNode field = w.view.secretField;
+        CHECK(field != kPrLayoutNodeNone);
+        if (field == kPrLayoutNodeNone) continue;
+        const PrRect f = w.bounds(field);
+        const auto fd = prLayoutDecorationStyleRecord(w.tree,
+            prLayoutStyleRecord(w.tree, prLayoutNodeStyle(w.tree, field)).groups[PrLayoutGroup_Decoration]);
+        CHECK(std::fabs(lengthPx(fd.radii[0]) - (f.bottom - f.top) / 2) < 1);
+        CHECK((f.right - f.left) > 0.8f * (b.right - b.left));
+    }
+}
+
+// The card takes every input: what is typed goes to its field and nowhere else (the prompt keeps its draft), and the
+// window's own keys do nothing behind it. Plant: let the window's shortcuts or the prompt take keys while it shows.
+void askTakesAllInput() {
+    Window w(kSizes[0]);
+    askOverSelector(w);
+    w.secrets.on = true;
+    w.frames(3);
+    const std::string draft = w.model.tab(w.model.active()).draft;
+    const std::size_t tabs = w.model.tab_count(), active = w.model.active();
+    w.typeText("abc");
+    w.frame();
+    CHECK(w.secrets.text == "abc" && w.model.tab(w.model.active()).draft == draft);
+    // The window's own chord for another tab, as the profile binds it: the tab stays as it was behind the card; once
+    // the card is gone the same chord moves (so the check is not empty).
+    const Shortcut* other = nullptr;
+    for (const auto& binding : w.view.windowApp.shortcuts)
+        if (binding.command == WindowCommand::SelectTab && std::size_t(binding.argument) < tabs &&
+                std::size_t(binding.argument) != active && other == nullptr)
+            other = &binding;
+    CHECK(other != nullptr);
+    if (other == nullptr) return;
+    const Shortcut chord = *other;
+    const auto press = [&] {
+        PrAppEvent t{};
+        t.kind = PrAppEventKind_KeyDown;
+        t.keyboard.key = chord.key;
+        t.modifiers = chord.modifiers;
+        w.push(t);
+        t.kind = PrAppEventKind_KeyUp;
+        w.push(t);
+        w.frame();
+    };
+    press();
+    CHECK(w.model.tab_count() == tabs && w.model.active() == active && w.popup("secret") != kPrLayoutNodeNone);
+    CHECK(w.secrets.given.empty());
+    w.secrets.on = false;
+    w.frames(2);
+    press();
+    CHECK(w.model.active() == std::size_t(chord.argument));
+}
+
+// A paste gives itself at once, cut of the spaces, line breaks and quote marks around it, and the card is gone in that
+// same frame, with nothing answering; a paste of nothing (spaces and quotes alone) gives nothing and the card stays;
+// Enter gives what is typed, the card gone in that frame. Plants: no paste submit (askCard ignores secretPasted); close
+// only on the secrets' reply (keep the card until showing() is null at the next frame's start); submit an empty paste.
+void askPasteGivesAtOnce() {
+    for (const std::string& pasted : {"  \"" + kFakeCode + "\"\n", kFakeCode, "\xe2\x80\x9c" + kFakeCode + "\xe2\x80\x9d"}) {
+        Window w(kSizes[0]);
+        askOverSelector(w);
+        w.secrets.on = true;
+        w.frames(3);
+        const std::uint64_t shown = w.view.secretShown;
+        CHECK(shown != 0);
+        w.paste(pasted);
+        w.frame();
+        CHECK(w.secrets.given.size() == 1 && askValue(w.secrets.given.empty() ? "" : w.secrets.given[0]) == kFakeCode);
+        CHECK(w.view.secretShown == 0 && w.popup("secret") == kPrLayoutNodeNone);
+    }
+    {
+        Window w(kSizes[0]);
+        askOverSelector(w);
+        w.secrets.on = true;
+        w.frames(3);
+        w.paste("  \"\" \n");
+        w.frame();
+        CHECK(w.secrets.given.empty() && w.popup("secret") != kPrLayoutNodeNone);
+    }
+    {
+        // A secret that never closes itself: the card goes on its own, in the frame of the Enter.
+        Window w(kSizes[0]);
+        askOverSelector(w);
+        w.secrets.on = true;
+        w.frames(3);
+        w.typeText(kFakeCode);
+        w.frame();
+        CHECK(w.secrets.given.empty());
+        w.secrets.on = true;
+        w.key(PrAppKey_Enter, PrAppKeyCode_Enter);
+        w.frame();
+        CHECK(w.secrets.given.size() == 1 && w.secrets.given[0] == kFakeCode);
+        CHECK(w.view.secretShown == 0);
+    }
+}
+
 // The lock screen's card (the retained fixture). Plant: lay it out in the page's column.
 void lock() {
     for (const auto size : kSizes) {
@@ -289,8 +522,9 @@ void lock() {
     }
 }
 
-// The help sheet (/help): over the whole window, so centred by covering it, edge to edge. Plant: lay it out in the page's
-// column, or beneath the strip.
+// The help popup (/help): a card centred in the whole window, smaller than it, the dim behind it over the whole window
+// edge to edge, the strip included (test_help_overlay.cpp popupOverADimmedWindow). Plant: lay it out in the page's
+// column, or beneath the strip; dim beneath the strip only.
 void help() {
     for (const auto size : kSizes) {
         Window w(size);
@@ -298,7 +532,9 @@ void help() {
         w.frames(4);
         CHECK(w.centred("help"));
         const PrRect b = w.bounds(w.popup("help"));
-        CHECK(b.left <= 0.5f && b.top <= 0.5f && b.right >= size.x - 0.5f && b.bottom >= size.y - 0.5f);
+        CHECK(b.right - b.left < size.x && b.bottom - b.top < size.y);
+        const PrRect dim = w.bounds(w.view.help.layer);
+        CHECK(dim.left <= 0.5f && dim.top <= 0.5f && dim.right >= size.x - 0.5f && dim.bottom >= size.y - 0.5f);
     }
 }
 
@@ -357,6 +593,180 @@ void everyKindWalked() {
     CHECK(walked == named);
 }
 
+
+// --- The golden outline (Glenn, 2026-12-03: "Please give the select and login pages the golden outline treatment") ---
+//
+// The help sheet's thick pulsing outline (view.cpp modalOutline: the caret's lamp, its pulse modal_pulse_slowdown times
+// slower, held lit when idle animation is off) is on every select page and the login page too, through the same code:
+// the /select modal ("account_modal"), the signed-out selector and the model and effort choices ("account_selector"),
+// the /account dialog, and the sign-in card ("sign_in"). Each is checked on the outline's own box: over the popup's card
+// (or the face drawn on it), as big and with its corners, at the outermost edge any fill in the card reaches, in the lamp, and stacked so nothing inside the card can paint
+// over it (Prax paints an outline with its box, so a box painted later covers it: the /account dialog's
+// title bar, a selector's face). Plants: draw the outline on the card's own decoration (the title bar and the face
+// cover it); leave the sign-in card without one; give a page a lamp of its own; let it take the pointer.
+
+struct Outlined {
+    bool drawn = false;
+    PrColor ink{};
+    int level = -1;
+};
+
+// The stack level a node takes, if it is positioned with one.
+std::optional<int32_t> level(const Window& w, PrLayoutNode node) {
+    if (!(prLayoutNodeKind(w.tree, node) & PrLayoutNodeKindFlag_Box)) return std::nullopt;   // text: no style of its own
+    const PrLayoutStyle record = prLayoutStyleRecord(w.tree, prLayoutNodeStyle(w.tree, node));
+    const auto box = prLayoutBoxStyleRecord(w.tree, record.groups[PrLayoutGroup_Box]);
+    if (box.position == PrLayoutPosition_Static || !box.zIndexed) return std::nullopt;
+    return prLayoutEffectStyleRecord(w.tree, record.groups[PrLayoutGroup_Effect]).zIndex;
+}
+
+// A box inside `node`, at any depth, but `except`, stacked at or above `top`: it could paint over the outline.
+bool stackedOver(const Window& w, PrLayoutNode node, PrLayoutNode except, int32_t top) {
+    for (PrLayoutNode c = prLayoutNodeFirstChild(w.tree, node); c != kPrLayoutNodeNone; c = prLayoutNodeNextSibling(w.tree, c)) {
+        if (c == except) continue;
+        const auto z = level(w, c);
+        if (z && *z >= top) {
+            const PrRect b = w.bounds(c);
+            std::fprintf(stderr, "a box at level %d, (%g, %g)-(%g, %g), stacks over the outline\n", *z, b.left, b.top, b.right, b.bottom);
+            return true;
+        }
+        if (stackedOver(w, c, except, top)) return true;
+    }
+    return false;
+}
+
+// A box in `node` (or `node`) that paints a fill outside `edge`: past the outline, where the card's face shows.
+bool fillsPast(const Window& w, PrLayoutNode node, const PrRect& edge) {
+    if (prLayoutNodeKind(w.tree, node) & PrLayoutNodeKindFlag_Box) {
+        const PrLayoutStyle record = prLayoutStyleRecord(w.tree, prLayoutNodeStyle(w.tree, node));
+        const PrColor fill = prLayoutDecorationStyleRecord(w.tree, record.groups[PrLayoutGroup_Decoration]).background;
+        const PrRect b = w.bounds(node);
+        if (fill.a > 0 && b.right > b.left && (b.left < edge.left - 0.5f || b.top < edge.top - 0.5f ||
+                b.right > edge.right + 0.5f || b.bottom > edge.bottom + 0.5f)) {
+            std::fprintf(stderr, "a fill at (%g, %g)-(%g, %g) reaches past the outline (%g, %g)-(%g, %g)\n", b.left, b.top,
+                b.right, b.bottom, edge.left, edge.top, edge.right, edge.bottom);
+            return true;
+        }
+    }
+    for (PrLayoutNode c = prLayoutNodeFirstChild(w.tree, node); c != kPrLayoutNodeNone; c = prLayoutNodeNextSibling(w.tree, c))
+        if (fillsPast(w, c, edge)) return true;
+    return false;
+}
+
+// The popup of `kind` is drawn with the modal outline: its own box over the card (or over the face drawn on it), as
+// big as it and with its corners, in the lamp, never the pointer's target, stacked above everything in the card.
+Outlined outlined(Window& w, const std::string& kind) {
+    Outlined out;
+    const PrLayoutNode card = w.popup(kind);
+    const auto& drawn = w.view.modalOutlineDrawn;
+    if (card == kPrLayoutNodeNone || drawn.node == kPrLayoutNodeNone || !prLayoutNodeIsValid(w.tree, drawn.node)) {
+        std::fprintf(stderr, "%s: no popup (%d) or no outline drawn\n", kind.c_str(), card != kPrLayoutNodeNone);
+        return out;
+    }
+    const PrLayoutNode over = prLayoutNodeParent(w.tree, drawn.node);
+    const bool onCard = over == card || prLayoutNodeParent(w.tree, over) == card;
+    const PrLayoutStyle record = prLayoutStyleRecord(w.tree, prLayoutNodeStyle(w.tree, drawn.node));
+    const auto d = prLayoutDecorationStyleRecord(w.tree, record.groups[PrLayoutGroup_Decoration]);
+    const PrColor color = d.outlineColor;
+    const PrColor ink = prColor16FromColor(drawn.ink);
+    const bool lamp = d.outlineStyle == PrDrawBorderStyle_Solid && std::fabs(prLayoutUnitToPx(d.outlineWidth) - drawn.width) < 0.01f &&
+        color.r == ink.r && color.g == ink.g && color.b == ink.b && color.a == ink.a;
+    const PrLayoutStyle overRecord = prLayoutStyleRecord(w.tree, prLayoutNodeStyle(w.tree, over));
+    const auto overDecoration = prLayoutDecorationStyleRecord(w.tree, overRecord.groups[PrLayoutGroup_Decoration]);
+    bool corners = true;
+    for (int i = 0; i < 8; ++i) corners = corners && d.radii[i].bits == overDecoration.radii[i].bits;
+    const PrRect a = w.bounds(drawn.node), b = w.bounds(over);
+    const bool covers = std::fabs(a.left - b.left) < 0.5f && std::fabs(a.top - b.top) < 0.5f && std::fabs(a.right - b.right) < 0.5f &&
+        std::fabs(a.bottom - b.bottom) < 0.5f && a.right - a.left > 1;
+    const bool through = prLayoutColorStyleRecord(w.tree, record.groups[PrLayoutGroup_Color]).pointerEvents == PrLayoutPointerEvents_None;
+    const bool outermost = !fillsPast(w, card, a);
+    const auto top = level(w, drawn.node);
+    const bool above = top && !stackedOver(w, card, drawn.node, *top);
+    if (!covers)
+        std::fprintf(stderr, "%s: outline box (%g, %g)-(%g, %g), card (%g, %g)-(%g, %g)\n", kind.c_str(), a.left, a.top, a.right,
+            a.bottom, b.left, b.top, b.right, b.bottom);
+    if (!onCard || !lamp || !corners || !covers || !outermost || !through || !above)
+        std::fprintf(stderr, "%s: on the card %d, the lamp %d, its corners %d, its size %d, at the face's edge %d, pointer "
+            "through %d, on top %d\n", kind.c_str(), onCard, lamp, corners, covers, outermost, through, above);
+    out.drawn = onCard && lamp && corners && covers && outermost && through && above;
+    out.ink = drawn.ink;
+    out.level = drawn.level;
+    return out;
+}
+
+// Each page, its window made by `open`, at a frame time `at`.
+template <class Open>
+Outlined pageAt(const std::string& kind, double at, Open open, bool reducedMotion = false) {
+    Window w(kSizes[0]);
+    w.preferences.reducedMotion = reducedMotion;
+    open(w);
+    w.frames(4);
+    w.time = at - kFrame;
+    w.frame();
+    return outlined(w, kind);
+}
+
+void goldenOutlines() {
+    const Look look;
+    const auto& style = look.transcriptStyle;
+    const PipPulse pulse{&style.scannerCurve, style.scannerSeconds * std::max(1.0f, style.modalPulseSlowdown),
+        style.scannerPulseFloor, style.scannerMotion};
+    const auto help = [](Window& w) { CHECK(openHelp(w.view)); };
+    const auto select = [](Window& w) { CHECK(openAccountDialog(w.view, AccountMenuView::Dialog::Select)); };
+    const auto account = [](Window& w) { CHECK(openAccountDialog(w.view, AccountMenuView::Dialog::Account)); };
+    const auto signedOut = [](Window& w) { w.current = "a3"; w.publish(); };
+    const auto ask = [](Window& w) { askOverSelector(w); w.secrets.on = true; };
+    const auto choice = [](const char* kind) {
+        return [kind](Window& w) {
+            w.catalog = R"({"default":"model-a","models":{"model-a":["low","high"],"model-b":["high"]}})";
+            w.publish();
+            w.frames(2);
+            w.view.choiceKind = kind;
+            w.view.choiceTab = w.model.tab(w.model.active()).id;
+        };
+    };
+    for (const double at : {1000.0, 1000.375, 1000.75, 1001.5}) {
+        const auto expected = int(std::lround(pulse.opposite(at) * 255));
+        const Outlined pages[] = {
+            pageAt("help", at, help),
+            pageAt("account_modal", at, select),
+            pageAt("account_dialog", at, account),
+            pageAt("account_selector", at, signedOut),
+            pageAt("account_selector", at, choice("model")),
+            pageAt("account_selector", at, choice("effort")),
+            pageAt("secret", at, ask),
+        };
+        for (const auto& page : pages) {
+            CHECK(page.drawn);
+            // The same lamp: the help sheet's colour and light, the slowed pulse at the frame's time.
+            CHECK(page.level == expected);
+            CHECK(page.ink.r == pages[0].ink.r && page.ink.g == pages[0].ink.g && page.ink.b == pages[0].ink.b);
+        }
+    }
+    // No idle animation (reduced motion: view.cpp idleAnimation): every page holds the lamp lit, at any time.
+    for (const double at : {1000.0, 1000.375}) {
+        for (const auto& page : {pageAt("help", at, help, true), pageAt("account_modal", at, select, true),
+                                 pageAt("account_selector", at, signedOut, true), pageAt("account_dialog", at, account, true),
+                                 pageAt("secret", at, ask, true)}) {
+            CHECK(page.drawn);
+            CHECK(page.level == 255);
+        }
+    }
+}
+
+// The login page: a signed-out account's sign-in, which the shipped profile draws as the signed-out selector
+// ("account_selector"), and a profile with no selector as the sign-in card ("sign_in", accountPanel). Whichever shows
+// draws the outline.
+void loginOutline() {
+    Window w(kSizes[0]);
+    w.current = "a3";
+    w.publish();
+    w.frames(4);
+    const bool card = w.popup("sign_in") != kPrLayoutNodeNone;
+    CHECK(card || w.popup("account_selector") != kPrLayoutNodeNone);
+    CHECK(outlined(w, card ? "sign_in" : "account_selector").drawn);
+}
+
 } // namespace
 
 int main() {
@@ -364,10 +774,16 @@ int main() {
     refusal();
     signIn();
     dialogs();
+    askHidesTheSelector();
+    askCardLook();
+    askTakesAllInput();
+    askPasteGivesAtOnce();
     lock();
     help();
     lines();
     everyKindWalked();
+    goldenOutlines();
+    loginOutline();
     if (failures) {
         std::fprintf(stderr, "popup tests: %d failure(s)\n", failures);
         return 1;

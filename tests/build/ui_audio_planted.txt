@@ -1,0 +1,4 @@
+A planted binary for build_unit_ui_audio_packaged_detects (cmake/ui_audio_packaged.cmake): the voice's line is here,
+nexus: ui audio: the output (%s) did not start; cues are dropped until it does
+but its output is Prax's memory backend, which plays nothing, so the check must fail:
+nexus ui audio output: prax memory

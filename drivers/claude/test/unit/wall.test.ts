@@ -4,6 +4,7 @@
 // against the real Claude, is the functional test (test/functional/wall.test.ts).
 
 import assert from 'node:assert/strict';
+import { claudeTmpOf, withoutCredentials } from '../../src/env.js';
 import { existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -13,7 +14,7 @@ import {
     configDirOf, isAccount, kClaudeStateFiles, kMaxStateFileBytes, openConfigDir, readAccount,
 } from '../../src/account.js';
 import {
-    bothForms, configFiles, folded, hardenedGitEnv, kClaudeSandboxProtects, kGitHardening, kCredentialNames, kCredentialStores, kDataRoots, kGitNameRules, kLimitedReadsUnderHome, kLoginVariables, kNoSettingsHooks, hasWildcard, limitOf, nexusOutsideState, novaReserveDir, kNovaReserveDir, processWallDirs, programsOf, projectStateOf, realOf, toolRefusal, wallDenyRules, wallHooks, wallOf, wallOptions, wallSandbox, widenToWall,
+    bothForms, configFiles, folded, hardenedGitEnv, kClaudeSandboxProtects, kGitHardening, kCredentialNames, kCredentialStores, kGitNameRules, kLimitedReadsUnderHome, kLoginVariables, kNoSettingsHooks, kSystemReads, hasWildcard, limitOf, nexusOutsideState, novaReserveDir, kNovaReserveDir, processWallDirs, programsOf, projectStateOf, realOf, toolRefusal, wallDenyRules, wallHooks, wallOf, wallOptions, wallSandbox, widenToWall,
     type Wall, type WallFs,
 } from '../../src/wall.js';
 import { kSocketRoot } from '../../src/git-grant.js';
@@ -537,7 +538,15 @@ void test('a limited AI\'s sandbox reads none of HOME and the data roots but its
     const l = limitOf('/var/h', '/private/var/h/w', '/var/h/.nexus/server/harness/claude/main', ['/d/driver'], 'linux', env,
         '/opt/node/bin/node', realpath, exists);
     // HOME and every data root that exists, in both forms.
-    assert.deepEqual(l.denyRead, ['/home', '/root', '/mnt', '/media', '/run/media', '/var/h', '/private/var/h']);
+    // Linux reads are an allow-list (kSystemReads): / is denied, and so are HOME and every data root that exists, in
+    // both forms, so they stay denied where an allowed system root (here /var) holds them.
+    assert.deepEqual(l.denyRead, ['/', '/home', '/root', '/mnt', '/media', '/run/media', '/var/h', '/private/var/h']);
+    for (const p of ['/usr', '/etc', '/opt', '/var', '/run/systemd/resolve']) {
+        assert.ok(l.allowRead.includes(p), p);
+    }
+    for (const p of ['/', '/home', '/root', '/mnt', '/media', '/srv', '/run', '/run/user', '/boot', '/tmp']) {
+        assert.ok(!l.allowRead.includes(p), p);
+    }
     for (const p of ['/private/var/h/w', '/d/driver', '/opt/node', '/var/h/.local/bin', '/home/linuxbrew/.linuxbrew/bin',
         '/home/linuxbrew/.linuxbrew', '/var/h/.gitconfig', '/var/h/.config/git/config', '/var/h/.config/git/ignore',
         '/var/h/.config/git/attributes', '/var/h/.bashrc',
@@ -552,8 +561,12 @@ void test('a limited AI\'s sandbox reads none of HOME and the data roots but its
         assert.ok(!l.allowRead.includes(p), p);
     }
     assert.ok(!l.allowRead.some((p) => p.startsWith('/var/h/.ssh') || p.startsWith('/private/var/h/.ssh')));
-    // Writes: its directory and the temporary ones only.
-    assert.deepEqual(l.allowWrite, ['/private/var/h/w', '/var/t', '/private/var/t', '/tmp', '/private/tmp']);
+    // Writes: its directory and its own temporary directory only, never /tmp or /private/tmp (owner's sweep, 2026-11-30).
+    // ... and Claude's own short one for its commands' files (env.ts claudeTmpOf), named by that directory.
+    assert.deepEqual(l.allowWrite, ['/private/var/h/w', '/var/t', '/private/var/t', claudeTmpOf('/var/t/')]);
+    for (const shared of ['/tmp', '/private/tmp', '/var/folders', '/private/var/folders']) {
+        assert.ok(!l.allowWrite.includes(shared) && !l.allowRead.includes(shared), shared);
+    }
     assert.deepEqual(l.roots, ['/private/var/h/w']);
     // The project's folder, named by the resolved directory, under the state directory in both forms.
     assert.deepEqual(l.reads, ['/var/h/.nexus/server/harness/claude/main/projects/-private-var-h-w',
@@ -562,8 +575,10 @@ void test('a limited AI\'s sandbox reads none of HOME and the data roots but its
     assert.equal(projectStateOf('/c', '/Users/me/my proj.x'), '/c/projects/-Users-me-my-proj-x');
     // A temporary directory that holds HOME is not written (a test's HOME in /tmp).
     const inTmp = limitOf('/tmp/run/h', '/tmp/run/h/w', '/tmp/run/h/.nexus/c', [], 'darwin', { TMPDIR: '/tmp/run/t' }, '/n/node', (p) => p, () => true);
-    assert.deepEqual(inTmp.allowWrite, ['/tmp/run/h/w', '/tmp/run/t', '/private/tmp']);
-    assert.deepEqual(inTmp.denyRead, [...kDataRoots['darwin'] ?? [], '/tmp/run/h']);
+    assert.deepEqual(inTmp.allowWrite, ['/tmp/run/h/w', '/tmp/run/t', claudeTmpOf('/tmp/run/t')]);
+    // On macOS the reads are an allow-list: everything under / is denied but what allowRead names (kSystemReads).
+    assert.deepEqual(inTmp.denyRead, ['/']);
+    assert.ok(!inTmp.allowRead.includes('/tmp/run/h') && !inTmp.allowRead.includes('/Users') && !inTmp.allowRead.includes('/System'));
 });
 
 void test('a PATH folder under a denied root is allowed as that folder only; its parent only for a named Linux prefix', () => {
@@ -603,7 +618,12 @@ void test('a PATH folder under a denied root is allowed as that folder only; its
     // folder. The environment names none: a variable of the old name changes nothing.
     const more = limitOf('/home/me', '/home/me/w', '/home/me/.nexus/c', [], 'linux',
         { PATH: '/data/x/bin' }, '/usr/bin/node', id, yes, ['/data/x', 'relative', '/']);
-    assert.ok(more.denyRead.includes('/data/x') && !more.denyRead.includes('relative') && !more.denyRead.includes('/'));
+    assert.ok(more.denyRead.includes('/data/x') && !more.denyRead.includes('relative'));
+    assert.equal(more.denyRead.filter((p) => p === '/').length, 1);
+    // A platform without an allow-list row denies by roots, and a --keep-out of / never becomes one.
+    const rowless = limitOf('/home/me', '/home/me/w', '/home/me/.nexus/c', [], 'freebsd',
+        { PATH: '/data/x/bin' }, '/usr/bin/node', id, yes, ['/data/x', 'relative', '/']);
+    assert.ok(rowless.denyRead.includes('/data/x') && !rowless.denyRead.includes('relative') && !rowless.denyRead.includes('/'));
     assert.ok(more.allowRead.includes('/data/x/bin') && !more.allowRead.includes('/data/x'));
     const fromEnv = limitOf('/home/me', '/home/me/w', '/home/me/.nexus/c', [], 'linux',
         { NEXUS_LIMIT_DENY_ROOTS: '/data/x', PATH: '/data/x/bin' }, '/usr/bin/node', id, yes);
@@ -735,9 +755,26 @@ void test('a walled AI writes nothing in ~/.nexus, even working in HOME', async 
                 `limited ${String(limited)}: ${name}`);
         }
     }
-    // Run by hand, with no wall named and not limited, the session's own Claude state stays writable as before.
+    // Run by hand, with no wall named and not limited, it is walled all the same (the allow-list, fail closed).
     const free = wallOptions(account, home, home, () => undefined, 1, { PATH: '/usr/bin:/bin' });
-    assert.ok(!free.sandbox.filesystem?.denyWrite?.includes(realpathSync(join(home, '.nexus'))));
+    assert.ok(free.sandbox.filesystem?.denyWrite?.includes(realpathSync(join(home, '.nexus'))));
+    // macOS and Linux read by allow-list (everything under / denied but what allowRead names; Linux denies the data roots
+    // and HOME as well, HOME last); a platform with no allow-list denies the data roots and HOME, HOME last.
+    const denied = free.sandbox.filesystem?.denyRead ?? [];
+    if (kSystemReads[process.platform] === undefined) {
+        assert.deepEqual(denied.slice(-1), [realpathSync(home)]);
+    } else if (process.platform === 'darwin') {
+        // Everything under / but what allowRead names, and the secrets by name before it (wallSandbox: allowRead never
+        // takes precedence over them). Before 2026-12-04 this read ['/'] alone, which no macOS run gives (CI runs this
+        // suite on Linux only, so it never ran there).
+        const servers = [join(home, '.nexus/server'), join(realpathSync(home), '.nexus/server')];
+        assert.deepEqual(denied.slice(-1), ['/']);
+        for (const p of denied.slice(0, -1)) assert.ok(servers.some((d) => p.startsWith(d + '/')), `${p}: a secret`);
+        assert.ok(denied.some((p) => p.endsWith('/.nexus/server/accounts')), 'the accounts denied by name');
+    } else {
+        assert.ok(denied.includes('/'));
+        assert.deepEqual(denied.slice(-1), [realpathSync(home)]);
+    }
 });
 
 // Git outside the sandbox (Claude's own git status at a session's start, the person's) reads the config of the
@@ -764,6 +801,13 @@ void test('no tool writes a .git file at the top of the AI\'s directory; git tak
         GIT_CONFIG_KEY_1: 'core.fsmonitor', GIT_CONFIG_VALUE_1: 'false', GIT_CONFIG_KEY_2: 'diff.ignoreSubmodules', GIT_CONFIG_VALUE_2: 'dirty' });
     assert.equal(hardenedGitEnv({})['GIT_CONFIG_COUNT'], String(kGitHardening.length));
     assert.throws(() => hardenedGitEnv({ GIT_CONFIG_COUNT: '-1' }), /Invalid Git config count/);
+    // The push guard the launcher gives every AI's driver (nexus_policy push_guard) stays first, and reaches the AI's git
+    // through the credential scrub.
+    const guarded = withoutCredentials(hardenedGitEnv({ GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'core.hooksPath',
+        GIT_CONFIG_VALUE_0: '/guard/git-hooks' })).env;
+    assert.equal(guarded['GIT_CONFIG_KEY_0'], 'core.hooksPath');
+    assert.equal(guarded['GIT_CONFIG_VALUE_0'], '/guard/git-hooks');
+    assert.equal(guarded['GIT_CONFIG_COUNT'], String(1 + kGitHardening.length));
 });
 
 // nova-bus takes a mark under ~/.config/nova-bus (`nexus-server`) as word that its caller is the Nexus server: an AI
@@ -843,7 +887,8 @@ void test('the production layout: an AI under the work root writes its directory
     assert.ok(limit.allowWrite.includes(emma) && limit.allowWrite.includes(`${root}/johnny`), 'its directory and the other AI\'s');
     assert.ok(limit.roots.includes(`${root}/johnny`));
     assert.ok(!limit.allowWrite.includes(root) && !limit.roots.includes(root), 'never the work root, which holds its settings files');
-    assert.ok(limit.denyRead.includes(home), 'HOME is not read');
+    assert.deepEqual(limit.denyRead, ['/'], 'nothing is read but the allow-list');
+    assert.ok(!limit.allowRead.includes(home), 'HOME is not read');
     assert.ok(!limit.allowRead.some((p) => p === home || p.startsWith(`${home}/.ssh`)), 'nothing in ~/.ssh is read again');
     assert.ok(wallDenyRules(w, limit).includes(`Read(/${home}/.ssh/**)`), 'nor by the file tools');
 });

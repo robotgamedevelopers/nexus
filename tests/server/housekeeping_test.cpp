@@ -1,0 +1,488 @@
+// nexus keeps house (src/server/housekeeping.h, docs/housekeeping.md): each rule, with every "never" planted and shown
+// to survive a run; the judgement made again at the removal; dry runs remove nothing; the timer and the pressure
+// trigger; the run's command line; and the real Fs on files inside this test's working directory (an open file is in
+// use, a read-only tree is erased, a keep mark holds). Time is an argument: no clock, no sockets, no network.
+//
+//   housekeeping_test [group]   groups: rules never recheck dry schedule args floor posix policy (all when none)
+
+#include "server/housekeeping.h"
+#include "server/housekeeping_posix.h"
+#include "housekeeping_fake.h"
+#include "policy/host.h"
+
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <vector>
+
+using namespace nexus::housekeeping;
+
+namespace {
+
+int failures = 0;
+
+void check(bool ok, const char* what, const std::string& got = {}) {
+    if (ok) return;
+    ++failures;
+    std::fprintf(stderr, "FAIL %s%s%s\n", what, got.empty() ? "" : ": ", got.c_str());
+}
+
+constexpr std::int64_t kNow = 1'800'000'000;
+constexpr std::int64_t kDay = 86400;
+const std::string kHome = "/Users/u";
+const std::string kRoot = "/Users/u/NexusWorkspaces";
+
+Settings settings() {
+    Settings s;
+    s.home = kHome;
+    s.roots = {kRoot};
+    s.temps = {"/tmp"};
+    s.jobsDir = kHome + "/.nexus-jobs";
+    return s;
+}
+
+Facts old(Facts f = {}) {
+    f.newest = kNow - 3 * kDay;
+    f.bytes = 3 * kGiB;
+    return f;
+}
+
+Facts build(const std::string& source) {
+    Facts f = old();
+    f.cmakeCache = true;
+    f.cmakeHome = source;
+    return f;
+}
+
+Facts clone(bool clean, bool pushed) {
+    Facts f = old();
+    f.git = true;
+    f.newest = kNow - 30 * kDay;
+    f.clean = clean;
+    f.pushed = pushed;
+    return f;
+}
+
+std::vector<Line> runAll(Fs& fs, const Settings& s, bool dry = false) {
+    Run run(fs, s, kNow, dry, "test");
+    while (run.step()) {}
+    return run.lines();
+}
+
+const Line* lineOf(const std::vector<Line>& lines, const std::string& path) {
+    for (const auto& l : lines)
+        if (l.path == path) return &l;
+    return nullptr;
+}
+
+std::string outcomeOf(const std::vector<Line>& lines, const std::string& path) {
+    const Line* l = lineOf(lines, path);
+    return l ? outcomeName(l->outcome) : "none";
+}
+
+// What each class is, and that each goes when it should.
+void rules() {
+    FakeFs fs;
+    const std::string a = kRoot + "/ada/nexus";
+    fs.add(a + "/build", build(a));
+    Facts nm = old();
+    nm.lockBeside = true;
+    fs.add(kRoot + "/ada/web/node_modules", nm);
+    Facts big = old();
+    big.goCache = true;
+    big.bytes = 30 * kGiB;
+    fs.add(kRoot + "/ada/gocache", big);
+    Facts small = old();
+    small.goCache = true;
+    small.bytes = 2 * kGiB;
+    fs.add(kRoot + "/ada/gocache-small", small);
+    fs.add(kRoot + "/ada/model/states/26-11-30-10-00-00", old());
+    fs.add(kRoot + "/ada/model/states/not-a-run", old());
+    fs.add("/tmp/nx-work-abc", old());
+    fs.add("/tmp/someone-elses", old());
+    Facts done = old();
+    done.collected = true;
+    done.collectedAt = kNow - 2 * kDay;
+    fs.add(kHome + "/.nexus-jobs/0123456789abcdef", done);
+    Facts recent = old();
+    recent.collected = true;
+    recent.collectedAt = kNow - 3600;
+    fs.add(kHome + "/.nexus-jobs/1123456789abcdef", recent);
+    fs.add(kHome + "/.nexus-jobs/2123456789abcdef", old());
+    // A driver's spilled tool answers, in an AI's work dir that is a clone, and one a driver wrote to an hour ago.
+    fs.add(kRoot + "/ada/work", clone(false, false));
+    fs.add(kRoot + "/ada/work/.nexus-spill-a1b2c3", old());
+    Facts fresh = old();
+    fresh.newest = kNow - 3600;
+    fs.add(kRoot + "/ada/work/.nexus-spill-d4e5f6", fresh);
+    fs.add(kRoot + "/ada/work/nexus-spill-not-ours", old());
+    const auto lines = runAll(fs, settings());
+    check(outcomeOf(lines, kRoot + "/ada/work/.nexus-spill-a1b2c3") == "removed",
+        "a driver's spill folder untouched for 3 days goes, from inside a dirty clone",
+        outcomeOf(lines, kRoot + "/ada/work/.nexus-spill-a1b2c3"));
+    check(fs.has(kRoot + "/ada/work/.nexus-spill-d4e5f6"), "a spill folder written an hour ago stays");
+    check(fs.has(kRoot + "/ada/work/nexus-spill-not-ours"), "a folder without the dot prefix is not a spill");
+    check(fs.has(kRoot + "/ada/work"), "the clone stays");
+    const Line* spill = lineOf(lines, kRoot + "/ada/work/.nexus-spill-a1b2c3");
+    check(spill && std::string(kindName(spill->kind)) == "tool output spill", "the line names the class");
+    check(outcomeOf(lines, a + "/build") == "removed", "a build tree untouched for 3 days goes",
+        outcomeOf(lines, a + "/build"));
+    check(!fs.has(a + "/build"), "and is gone");
+    check(fs.has(a), "its source stays");
+    check(outcomeOf(lines, kRoot + "/ada/web/node_modules") == "removed", "node_modules beside its lock goes");
+    check(outcomeOf(lines, kRoot + "/ada/gocache") == "removed", "a cache past its size goes");
+    check(fs.has(kRoot + "/ada/gocache-small"), "a cache within its size stays");
+    check(outcomeOf(lines, kRoot + "/ada/model/states/26-11-30-10-00-00") == "removed", "a TLC run's states go");
+    check(fs.has(kRoot + "/ada/model/states/not-a-run"), "anything else in states stays");
+    check(outcomeOf(lines, "/tmp/nx-work-abc") == "removed", "nexus's own temporary directory goes");
+    check(fs.has("/tmp/someone-elses"), "another program's temporary directory stays");
+    check(outcomeOf(lines, kHome + "/.nexus-jobs/0123456789abcdef") == "removed",
+        "an ssh job whose exit came home two days ago goes");
+    check(fs.has(kHome + "/.nexus-jobs/1123456789abcdef"), "one whose exit came home an hour ago stays");
+    check(fs.has(kHome + "/.nexus-jobs/2123456789abcdef"), "one whose exit never came home stays");
+    const Line* l = lineOf(lines, a + "/build");
+    check(l && l->bytes == 3 * kGiB && l->why.find("untouched 3 days") != std::string::npos,
+        "the line says its size and why", l ? l->why : "");
+    check(lineText(*l, kNow).find("removed " + a + "/build (build output, 3.0 GiB): untouched 3 days") !=
+        std::string::npos, "the log line", lineText(*l, kNow));
+    check(fs.erased.size() == fs.asides.size(), "each removal is set aside, then erased");
+}
+
+// Every "never" of docs/housekeeping.md, planted, survives a run that removes everything it may.
+void never() {
+    FakeFs fs;
+    Settings s = settings();
+    s.clones = true;   // even with whole clones on
+    s.keep = {kRoot + "/ada/kept"};
+    // A source tree, an AI's memory and cairns: no class at all.
+    fs.add(kRoot + "/ada/src", old());
+    fs.add(kRoot + "/ada/memory", old());
+    fs.add(kRoot + "/ada/cairns", old());
+    // A clone with uncommitted or stashed work, and one with commits on no remote branch.
+    fs.add(kRoot + "/ada/dirty", clone(false, true));
+    fs.add(kRoot + "/ada/unpushed", clone(true, false));
+    // A build tree in use (a process's working directory or open file in it), and one touched an hour ago.
+    Facts busy = build(kRoot + "/ada/x");
+    busy.busy = true;
+    fs.add(kRoot + "/ada/x/build", busy);
+    Facts fresh = build(kRoot + "/ada/y");
+    fresh.newest = kNow - 3600;
+    fs.add(kRoot + "/ada/y/build", fresh);
+    // An in-source build: its CMakeCache.txt beside the source.
+    fs.add(kRoot + "/ada/insource", build(kRoot + "/ada/insource"));
+    // A build tree holding the keep mark, and one under the settings' keep list.
+    Facts marked = build(kRoot + "/ada/z");
+    marked.keepMark = true;
+    fs.add(kRoot + "/ada/z/build", marked);
+    fs.add(kRoot + "/ada/kept/build", build(kRoot + "/ada/kept"));
+    // Outside every managed root, and the server's own directory (never a root, whatever the settings say).
+    fs.add("/Users/u/Documents/build", build("/Users/u/Documents"));
+    fs.add(kHome + "/.nexus/server/store", build("/elsewhere"));
+    s.roots.push_back(kHome + "/.nexus");
+    s.roots.push_back(kHome);
+    s.roots.push_back("/");
+    s = floored(s);
+    const auto lines = runAll(fs, s);
+    for (const std::string p : {"/ada/src", "/ada/memory", "/ada/cairns", "/ada/dirty", "/ada/unpushed", "/ada/x/build",
+             "/ada/y/build", "/ada/insource", "/ada/z/build", "/ada/kept/build"}) {
+        check(fs.has(kRoot + p), "survives", p);
+        check(outcomeOf(lines, kRoot + p) != "removed", "is not said removed", p);
+    }
+    check(fs.has("/Users/u/Documents/build"), "outside the managed roots survives");
+    check(fs.has(kHome + "/.nexus/server/store"), "the server's store survives");
+    check(s.roots == std::vector<std::string>{kRoot}, "no root is the home directory, ~/.nexus or /",
+        s.roots.empty() ? "" : s.roots.back());
+    check(fs.asides.empty() && fs.erased.empty(), "nothing was set aside or erased");
+    // The scan never walks outside a root; the judgement refuses it again on its own (its second guard).
+    Facts elsewhere = build("/elsewhere");
+    elsewhere.exists = true;
+    const Judgement outside = judge(Kind::Build, elsewhere, s, kNow, false);
+    check(!outside.eligible && outside.why == "it is outside the directories nexus manages",
+        "judged outside the managed directories: never", outside.why);
+
+    // A clean, pushed clone is listed and stays, by default.
+    FakeFs listed;
+    listed.add(kRoot + "/ada/old-clone", clone(true, true));
+    const auto byDefault = runAll(listed, settings());
+    check(outcomeOf(byDefault, kRoot + "/ada/old-clone") == "listed", "a clean, pushed clone is listed",
+        outcomeOf(byDefault, kRoot + "/ada/old-clone"));
+    check(listed.has(kRoot + "/ada/old-clone"), "and stays");
+    Settings on = settings();
+    on.clones = true;
+    check(outcomeOf(runAll(listed, on), kRoot + "/ada/old-clone") == "removed",
+        "removed only when housekeeping.remove.clones is on");
+}
+
+// Each candidate is judged again when its turn comes: what changed since the scan holds.
+void recheck() {
+    FakeFs fs;
+    const std::string a = kRoot + "/ada/a/build", b = kRoot + "/ada/b/build", c = kRoot + "/ada/c";
+    fs.add(a, build(kRoot + "/ada/a"));
+    fs.add(b, build(kRoot + "/ada/b"));
+    fs.add(c, clone(true, true));
+    Settings s = settings();
+    s.clones = true;
+    Run run(fs, s, kNow, false, "test");
+    check(run.step() && run.phase() == Run::Phase::Claim, "the scan is one step");
+    check(run.pending().size() == 3, "it lists all three", std::to_string(run.pending().size()));
+    // After the scan: a build starts in a, b is touched, c gets a commit nobody pushed.
+    fs.nodes[a].busy = true;
+    fs.nodes[b].newest = kNow;
+    fs.nodes[c].pushed = false;
+    while (run.step()) {}
+    check(fs.has(a) && fs.has(b) && fs.has(c), "none of them goes");
+    for (const auto& l : run.lines()) check(l.outcome == Outcome::Kept, "each is kept, saying why", l.why);
+    check(run.phase() == Run::Phase::Done, "the run ends");
+
+    // A removal that fails is said, and the next run finishes what was set aside.
+    FakeFs failing;
+    failing.add(a, build(kRoot + "/ada/a"));
+    failing.failAside = true;
+    const auto lines = runAll(failing, settings());
+    check(outcomeOf(lines, a) == "failed" && failing.has(a), "a refused rename fails loudly and keeps it");
+    FakeFs left;
+    const std::string leftover = kRoot + "/ada/a/" + std::string(kAsidePrefix) + "1-1-build";
+    left.add(leftover, old());
+    const auto finished = runAll(left, settings());
+    check(!left.has(leftover) && outcomeOf(finished, leftover) == "removed", "an earlier run's leftover is erased");
+    check(left.asides.empty(), "without being set aside again");
+}
+
+void dry() {
+    FakeFs fs;
+    fs.add(kRoot + "/ada/a/build", build(kRoot + "/ada/a"));
+    fs.add("/tmp/nx-work-1", old());
+    const auto before = fs.nodes;
+    const auto lines = runAll(fs, settings(), true);
+    check(fs.nodes == before, "a dry run changes nothing");
+    check(fs.asides.empty() && fs.erased.empty(), "and sets nothing aside");
+    check(lines.size() == 2 && lines[0].outcome == Outcome::Would && lines[1].outcome == Outcome::Would,
+        "it says what would go", std::to_string(lines.size()));
+    Run run(fs, settings(), kNow, true, "asked");
+    while (run.step()) {}
+    check(run.summary().find("dry run") == 0 && run.summary().find("would remove 2 (6.0 GiB)") != std::string::npos,
+        "its summary", run.summary());
+    Settings s = settings();
+    s.dryRun = true;
+    check(runArgs(s, true, "asked", {}).back() == "asked", "the run's arguments end with the reason");
+}
+
+void schedule() {
+    Settings s = settings();
+    const std::int64_t start = kNow;
+    Schedule sch(start);
+    const Space roomy{"/Volumes/nova", 900 * kGiB, 1800 * kGiB};
+    const Space full{"/Volumes/nova", 8 * kGiB, 1800 * kGiB};
+    check(!sch.due(start, {roomy}, s), "nothing is due at the start");
+    check(sch.due(start + s.firstSeconds, {roomy}, s) == std::optional<std::string>("timer"), "the first run");
+    // Low space: a run at once, saying why.
+    const auto p = sch.due(start + 1, {full}, s);
+    check(p && p->rfind("pressure: /Volumes/nova has 8.0 GiB free of 1800.0 GiB", 0) == 0, "low space runs at once",
+        p ? *p : "none");
+    check(low(full, s) && !low(roomy, s), "low is under the larger of 10% and 50 GiB");
+    Space small{"/x", 6 * kGiB, 50 * kGiB};
+    check(low(small, s), "a small volume is low under 50 GiB");
+    sch.started(start + 1, true);
+    check(!sch.due(start + 2, {full}, s) && sch.running(), "never while one runs");
+    sch.ended();
+    check(!sch.due(start + 60, {full}, s), "no second pressure run within the repeat time");
+    check(sch.due(start + 1 + s.pressureRepeatSeconds, {full}, s).has_value(), "then again while it stays low");
+    check(sch.due(start + 1 + s.everySeconds, {roomy}, s) == std::optional<std::string>("timer"), "the timer after a run");
+    check(!sch.due(start + s.everySeconds, {roomy}, s), "not before");
+    Settings off = s;
+    off.enabled = false;
+    check(!sch.due(start + 10 * s.everySeconds, {full}, off), "off: never");
+    Schedule look(start);
+    check(look.lookDue(start, s), "free space is looked at first thing");
+    look.looked(start);
+    check(!look.lookDue(start + 10, s) && look.lookDue(start + s.pressureCheckSeconds, s), "then each check time");
+    check(look.waitSeconds(start, s) == s.pressureCheckSeconds, "the poll waits for the next look",
+        std::to_string(look.waitSeconds(start, s)));
+}
+
+void args() {
+    Settings s = settings();
+    s.keep = {"/k"};
+    s.cache = false;
+    s.spill = false;
+    s.clones = true;
+    s.quietSeconds = 7200;
+    const auto a = runArgs(s, true, "pressure: x", {"/busy"});
+    Settings back;
+    bool dryRun = false;
+    std::string reason, why;
+    std::vector<std::string> busy;
+    check(parseArgs(a, &back, &dryRun, &reason, &busy, &why), "the arguments read back", why);
+    back.enabled = s.enabled;
+    back.dryRun = s.dryRun;
+    check(back.roots == s.roots && back.temps == s.temps && back.jobsDir == s.jobsDir && back.keep == s.keep &&
+        back.tempPrefixes == s.tempPrefixes && !back.cache && !back.spill && back.build && back.clones && back.quietSeconds == 7200,
+        "the same settings");
+    check(dryRun && reason == "pressure: x" && busy == std::vector<std::string>{"/busy"}, "dry run, reason, busy");
+    check(!parseArgs({"--home", "/h", "--quiet", "-1"}, &back, &dryRun, &reason, &busy, &why) &&
+        why.find("whole number") != std::string::npos, "a bad number is refused", why);
+    check(!parseArgs({"--home", "/h", "--off", "src"}, &back, &dryRun, &reason, &busy, &why) &&
+        why.find("no class src") != std::string::npos, "an unknown class is refused", why);
+    check(!parseArgs({"--root", "/r"}, &back, &dryRun, &reason, &busy, &why), "the home is needed");
+}
+
+void rootFloors() {
+    std::vector<std::string> dropped;
+    const auto kept = rootFloor({"/", kHome, "/Users", kHome + "/.nexus", kHome + "/.nexus/server", kHome + "/.ssh",
+        kHome + "/.config/nova-bus", kHome + "/Library/Caches", "relative", kRoot + "/../x", kRoot, kRoot + "/ada",
+        "/Volumes/nova/ai"}, kHome, &dropped);
+    check(kept == std::vector<std::string>{kRoot, "/Volumes/nova/ai"}, "only work roots stay; one inside another is covered");
+    check(dropped.size() == 10, "each refused path is said", std::to_string(dropped.size()));
+    // A person's own folders, and anything in them, are refused as roots, temps and the jobs directory alike.
+    for (const char* personal : {"/Documents", "/Documents/proj", "/Desktop", "/Downloads/x", "/Pictures", "/Movies",
+             "/Music", "/Public", "/Applications", "/.Trash", "/.gnupg", "/.aws/sso", "/.kube", "/.docker"}) {
+        std::vector<std::string> refused;
+        check(rootFloor({kHome + personal}, kHome, &refused).empty() && refused.size() == 1,
+            "a person's folder is never a root", personal);
+    }
+    // A name that only starts like one is not one.
+    check(rootFloor({kHome + "/DocumentsBuild"}, kHome) == std::vector<std::string>{kHome + "/DocumentsBuild"},
+        "the floor matches whole folder names");
+    Settings personal = settings();
+    personal.roots = {kHome + "/Documents", kRoot};
+    personal.temps = {kHome + "/Downloads"};
+    personal.jobsDir = kHome + "/Desktop/jobs";
+    std::vector<std::string> personalDropped;
+    personal = floored(personal, &personalDropped);
+    check(personal.roots == std::vector<std::string>{kRoot} && personal.temps.empty() && personal.jobsDir.empty() &&
+            personalDropped.size() == 3, "floored drops a person's folders from every place it names");
+    check(!managed(kHome + "/Documents/proj/build", personal), "nothing in a person's folder is managed");
+    check(!managed(kRoot, settings()), "a root itself is never removed");
+    check(managed(kRoot + "/a", settings()) && !managed("/Users/u/Desktop/a", settings()), "strictly inside a root");
+}
+
+// The real Fs, on files planted inside this test's working directory.
+void posix() {
+    namespace fs = std::filesystem;
+    const fs::path base = fs::absolute("housekeeping-posix");
+    std::error_code ec;
+    fs::remove_all(base, ec);
+    fs::create_directories(base / "root/ada/proj/build/sub");
+    fs::create_directories(base / "root/ada/proj/src");
+    fs::create_directories(base / "root/ada/busy/build");
+    fs::create_directories(base / "root/ada/kept/build");
+    fs::create_directories(base / "root/ada/ro/build/mod/pkg");
+    auto write = [](const fs::path& p, const std::string& text) { std::ofstream(p) << text; };
+    const std::string root = (base / "root").string();
+    for (const char* proj : {"proj", "busy", "kept", "ro"}) {
+        const fs::path b = base / "root/ada" / proj / "build";
+        write(b / "CMakeCache.txt", "# cache\nCMAKE_HOME_DIRECTORY:INTERNAL=" + (base / "root/ada" / proj).string() +
+            "\n");
+        write(b / "big.o", std::string(8192, 'x'));
+    }
+    write(base / "root/ada/proj/build/sub/a.o", "x");
+    write(base / "root/ada/proj/src/main.cpp", "int main() {}\n");
+    write(base / "root/ada/kept/build" / std::string(kKeepMark), "");
+    write(base / "root/ada/ro/build/mod/pkg/f.go", "package pkg\n");
+    // Every file dated a week before kNow.
+    for (const auto& e : fs::recursive_directory_iterator(base)) {
+        const timespec times[2] = {{kNow - 7 * kDay, 0}, {kNow - 7 * kDay, 0}};
+        ::utimensat(AT_FDCWD, e.path().c_str(), times, AT_SYMLINK_NOFOLLOW);
+    }
+    // A read-only tree, as Go's module cache leaves one.
+    ::chmod((base / "root/ada/ro/build/mod/pkg").c_str(), 0555);
+    ::chmod((base / "root/ada/ro/build/mod").c_str(), 0555);
+    // This process holds a file open in one build tree: it is in use.
+    const int held = ::open((base / "root/ada/busy/build/big.o").c_str(), O_RDONLY);
+    check(held >= 0, "the test holds a file open");
+
+    Settings s;
+    s.home = "/nonexistent-home";
+    s.roots = {root};
+    const auto real = makePosixFs({});
+    Run run(*real, s, kNow, false, "test");
+    while (run.step()) {}
+    for (const auto& l : run.lines()) std::fprintf(stderr, "  %s\n", lineText(l, kNow).c_str());
+    check(!fs::exists(base / "root/ada/proj/build"), "the build tree is erased");
+    check(fs::exists(base / "root/ada/proj/src/main.cpp"), "its source stays");
+    check(fs::exists(base / "root/ada/busy/build/big.o"), "a build tree with a file open in it stays");
+    check(fs::exists(base / "root/ada/kept/build"), "a build tree holding the keep mark stays");
+    check(!fs::exists(base / "root/ada/ro/build"), "a read-only tree is erased too");
+    // In use at the scan, it was never listed; the real Fs sees the open file, and the judgement says so.
+    check(!lineOf(run.lines(), root + "/ada/busy/build"), "the busy one is not listed");
+    const Facts busyFacts = real->facts(root + "/ada/busy/build", true, false);
+    check(busyFacts.busy, "an open file makes a tree busy");
+    check(judge(Kind::Build, busyFacts, s, kNow, true).why == "a process works in it", "and the judgement says why",
+        judge(Kind::Build, busyFacts, s, kNow, true).why);
+    // A process working in it (this one, for a moment) is busy too; its parent is not in it.
+    const auto here = fs::current_path();
+    fs::current_path(base / "root/ada/kept");
+    check(real->facts(root + "/ada/kept", false, false).busy, "a working directory inside makes it busy");
+    fs::current_path(here);
+    check(!real->facts(root + "/ada/kept", false, false).busy, "and not once it leaves");
+    const Line* proj = lineOf(run.lines(), root + "/ada/proj/build");
+    check(proj && proj->bytes >= 8192 && proj->outcome == Outcome::Removed, "its size is counted");
+    // Nothing set aside is left behind.
+    for (const auto& e : fs::directory_iterator(base / "root/ada/proj"))
+        check(e.path().filename().string().rfind(std::string(kAsidePrefix), 0) != 0, "no leftover",
+            e.path().string());
+    ::close(held);
+    fs::remove_all(base, ec);
+}
+
+// The packaged server rules' answer (policy/rules/server/housekeeping.star), read into settings.
+void policy() {
+    nexus::policy::Host host("server");
+    PolicyContext context;
+    context.home = kHome;
+    context.aiDirs = {kRoot + "/emma", "/Volumes/nova/ai/johnny", kHome};
+    context.temp = {"/tmp", "/private/tmp"};
+    std::string why;
+    const std::string answer = host.decide("no-such-bundle.json", "housekeeping", policyContext(context), why);
+    check(why.empty(), "the packaged rules answer housekeeping", why);
+    Settings s;
+    check(fromPolicy(answer, kHome, &s, &why), "the answer reads", why + " " + answer);
+    std::vector<std::string> dropped;
+    s = floored(s, &dropped);
+    check(s.roots == std::vector<std::string>{kRoot, "/Volumes/nova/ai/johnny"},
+        "the roots: the work root (holding emma's) and johnny's; never the home directory", s.roots.empty() ? "" :
+        s.roots.back());
+    check(dropped == std::vector<std::string>{kHome}, "the home directory is dropped, and said");
+    check(s.temps == context.temp && s.jobsDir == kHome + "/.nexus-jobs", "the temporary and jobs directories");
+    const Settings d;
+    check(s.enabled && !s.dryRun && s.everySeconds == d.everySeconds && s.quietSeconds == d.quietSeconds &&
+        s.cacheMaxBytes == d.cacheMaxBytes && s.lowFreeBytes == d.lowFreeBytes && s.lowFreePercent == d.lowFreePercent &&
+        s.cloneQuietSeconds == d.cloneQuietSeconds && s.jobKeepSeconds == d.jobKeepSeconds,
+        "the defaults are the code's");
+    check(s.build && s.nodeModules && s.cache && s.temp && s.tlc && s.spill && s.jobs && !s.clones,
+        "on for what is made again; clones listed only");
+    check(!fromPolicy("[1]", kHome, &s, &why), "an answer that is not an object is refused");
+    check(!fromPolicy("{\"quiet_hours\": -1}", kHome, &s, &why) && why.find("quiet_hours") != std::string::npos,
+        "a negative quiet time is refused", why);
+    check(!fromPolicy("{\"remove\": {\"build\": 1}}", kHome, &s, &why), "a class that is not true or false is refused");
+    check(fromPolicy("{\"remove\": {\"clones\": true}, \"every_hours\": 0}", kHome, &s, &why) && s.clones &&
+        s.everySeconds == 60, "clones can be turned on; the timer is at least a minute");
+    check(fromPolicy("{\"remove\": {\"spill\": false}}", kHome, &s, &why) && !s.spill && s.temp,
+        "spilled tool answers can be listed only", why);
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+    const std::string only = argc > 1 ? argv[1] : "";
+    const std::pair<const char*, void (*)()> groups[] = {{"rules", rules}, {"never", never}, {"recheck", recheck},
+        {"dry", dry}, {"schedule", schedule}, {"args", args}, {"floor", rootFloors}, {"posix", posix}, {"policy", policy}};
+    bool ran = false;
+    for (const auto& [name, fn] : groups) {
+        if (!only.empty() && only != name) continue;
+        fn();
+        ran = true;
+    }
+    if (!ran) {
+        std::fprintf(stderr, "housekeeping_test: no group %s\n", only.c_str());
+        return 2;
+    }
+    if (failures) std::fprintf(stderr, "%d failed\n", failures);
+    return failures ? 1 : 0;
+}

@@ -54,9 +54,12 @@
 // hide mode off does; --hide-mode draws it with hide mode on, as a window starts by default.
 //
 // --demo-image FILE.png (a screenshot only) adds, in the active AI tab, a person's message holding that image
-// followed by a line of text, as a pasted image is sent (View::keepSentPicture): the image's place in its bubble.
+// followed by a line of text, as a pasted image is sent (View::keepSentPicture): the image's place above its text.
+// --demo-image-alone FILE.png adds a person's message holding only that image; --demo-pending FILE (repeatable) puts
+// FILE above the prompt, waiting to go with the next message; --demo-held TEXT holds TEXT (the queued bubble).
 //
-// Usage: nexus [--windowed] [--tab N] [--demo] [--demo-terminal] [--demo-image FILE.png]
+// Usage: nexus [--windowed] [--tab N] [--demo] [--demo-terminal] [--demo-image FILE.png] [--demo-image-alone FILE.png]
+//              [--demo-pending FILE] [--demo-held TEXT]
 //              [--screenshot PATH.png [--backdrop] [--locked]
 //              [--state FILE [--lost] [--hide-mode]]] [--bench FRAMES] [--print-window-config] [--server HOST]
 //              [--server-command WORDS]
@@ -102,6 +105,7 @@
 #include "pr/ui.h"
 
 #include "board.h"
+#include "paste_read.h"
 #include "client_home.h"
 #include "client_lock.h"
 #include "client_restart.h"
@@ -117,6 +121,10 @@
 #include "no_core.h"
 #include "offscreen.h"
 #include "overlay.h"
+#if defined(__linux__)
+#include "hotkey_portal.h"
+#include "overlay_toggle.h"
+#endif
 #include "platform.h"
 #if NEXUS_MACOS
 #include "key_forward.h"
@@ -127,7 +135,7 @@
 #include "terminal_launch.h"
 #include "url_opener.h"
 #include "view.h"
-#include "ui_audio.h"
+#include "ui_sounds.h"
 #include "policy/stale.h"
 
 // The window's live link to nexus-server: over mosh from this process (NEXUS_LINK, macOS and Linux), or on Windows
@@ -143,6 +151,7 @@
 #include "link/client_port.h"
 #endif
 #if NEXUS_RELAY
+#include "launch_paths.h"
 #include "relay/relay_port.h"
 #endif
 #if NEXUS_LIVE_LINK
@@ -173,22 +182,8 @@ struct FrameStats {
 struct App {
     Model* model = nullptr;
     View view;
-    UiAudio audio;
-    std::map<std::string, bool> sessionQuiet;
-    std::string soundServer;
-    bool defaultQuiet = false;
-    std::string soundKey() const {
-        const auto scope = host.soundScope();
-        return scope.empty() ? std::string{} : soundServer + " " + scope;
-    }
-    void play(const Chirp& cue) {
-#if !defined(_WIN32)
-        if (restart && restart->phase() != RestartPhase::Idle) return;  // the new window plays from here on
-#endif
-        const auto it = sessionQuiet.find(soundKey());
-        audio.setQuiet(it == sessionQuiet.end() ? defaultQuiet : it->second);
-        audio.play(cue);
-    }
+    UiSounds sounds;    // the window's sounds, the path every client shares (ui_sounds.h)
+    void play(const Chirp& cue) { sounds.play(cue); }
     Look look;
     PrFontSet* fonts = nullptr;
     bool overlay = true;            // the overlay window; --windowed gives a normal window
@@ -199,12 +194,28 @@ struct App {
     std::optional<uint64_t> boardRevealStep;
     bool opened = false;            // open() ran for the window
     bool stopping = false;          // the run's shutdown has begun
+#if defined(_WIN32)
+    bool otherProgramActive = false;    // another program came to the front while the overlay showed (platform.h)
+#endif
+    bool appSwitched = false;           // the person used the OS's app switcher (platform.h watchAppSwitcher), or a
+                                        // listed launcher opened over the overlay (watchLaunchers)
+#if defined(__linux__)
+    SwitchOnLoss switchOnLoss;          // Linux's switcher signal: the keyboard lost with Alt or Super held (overlay.h)
+#endif
     bool failed = false;            // Prax closed the overlay's window before it opened (overlayCloseFailed)
     uint64_t hotkeyGeneration = 0;
     PrAppHotkey registeredHotkey{};
     void* keyForward = nullptr;     // the Command-Escape monitor (key_forward.h), macOS only
+#if defined(__linux__)
+    // The overlay's hotkey on Linux: the desktop's shortcut runs `nexus --toggle`, which asks here (overlay_toggle.h).
+    std::unique_ptr<OverlayToggle> toggle;
+    // And the desktop's GlobalShortcuts portal, where it has one (hotkey_portal.h): its activations are presses too.
+    std::unique_ptr<PortalHotkey> portalHotkey;
+    std::string home;               // the client home, where the toggle's socket is
+#endif
     OverlayRules rules;             // when the overlay shows and hides (overlay.h)
     bool demoTerminal = false;      // --demo-terminal: the screenshot shows a terminal tab after a command
+    std::unique_ptr<PromptAttachments> demoPending;     // --demo-pending: the attachments shown above the prompt
     bool backdrop = false;          // --backdrop: the screenshot is see-through over stripes
     std::unique_ptr<PraxTerminals> terminals;   // over the window's kit, from open() to close()
     std::vector<Machine> machines;  // the fleet's machines, which name a terminal tab in ssh to one (remote.h)
@@ -221,6 +232,7 @@ struct App {
     const TabOrderStore* terminalStore = nullptr;
     const TabOrderStore* selectionStore = nullptr;
     std::vector<std::pair<std::size_t, std::string>> reopen;
+    std::atomic<bool> browserMissing{false};   // the opener's thread found no browser (url_opener.h unopened)
     std::atomic<PrApp*> wakeApp{nullptr};   // while the window is open: for the link's thread to wake it
     // What the window does around the view each frame (frame_host.h): the kept preferences, the link, the terminals
     // and the board; and the hitch detector, always on, measuring each frame against the display's budget.
@@ -244,15 +256,13 @@ struct App {
 #if NEXUS_LIVE_LINK
     std::unique_ptr<LinkPort> link;
 #endif
-#if !defined(_WIN32)
     // /restart (client_restart.h). The old window's side: the rules over this process's ports, and the new window
-    // it started. The new window's side: its end of the socket, and what the old window showed.
+    // it started. The new window's side: its end of the socket (Windows: the pipe), and what the old window showed.
     std::unique_ptr<ClientRestart> restart;
     std::unique_ptr<RestartChild> restartChild;
     RestartParent restartFrom;
     std::optional<RestartState> restored;
     double restartShowUntil = 0;
-#endif
 };
 
 // The hitch budget from the main display's refresh rate (120 Hz on ProMotion), or 120 Hz when Prax gives none.
@@ -324,7 +334,7 @@ void carryOut(App& a, OverlayAct act, bool handOff = false) {
         // Read before the hide, which takes the keyboard from the window.
         const bool hadKeyboard = prAppWindowIsVisible(window) && prAppWindowIsActive(window);
         prAppWindowSetVisible(window, false);
-#if NEXUS_MACOS
+#if NEXUS_MACOS || defined(_WIN32)
         if (prAppWindowSurface(window, &focusSurface) == PrStatus_Ok)
             returnOverlayFocus(focusSurface, overlayReturnsFocus(hadKeyboard, handOff));
 #else
@@ -338,8 +348,14 @@ void carryOut(App& a, OverlayAct act, bool handOff = false) {
     if (a.lock && !a.lock->requestReveal(lockNow())) return;
 #endif
     PrSurface surface{};
-#if NEXUS_MACOS
+#if NEXUS_MACOS || defined(_WIN32)
     if (prAppWindowSurface(window, &surface) == PrStatus_Ok) rememberOverlayFocusOwner(surface);
+#endif
+#if defined(__linux__)
+    // A Wayland client does not size its own surface. Where the compositor has wlr-layer-shell, Prax makes the overlay a
+    // layer surface over the whole output, panels included, and ignores the state; elsewhere (GNOME) the overlay covers
+    // its screen as a fullscreen window (platform.h).
+    prAppWindowSetState(window, PrAppWindowState_Fullscreen);
 #endif
     if (prAppWindowSurface(window, &surface) != PrStatus_Ok || !coverScreen(surface))
         std::fprintf(stderr, "nexus: the overlay could not be given the whole screen (no native view, window or "
@@ -606,31 +622,64 @@ void imagePng(void* ctx, PrStatus read, PrByteView bytes) {
     prAppDataReadImage(prStudioWindowApp(raw->app.window), kPrAppDataSourceClipboard, imagePixels, raw);
 }
 
+// One Command-V (paste_read.h PasteJoin): the clipboard's forms and its text are asked for together on the press, and
+// the paste is decided by what it holds, whichever answer comes first. Text goes to the composer that asked, if it still
+// has the focus in the same tab.
+struct PasteRead {
+    App& app;
+    size_t tab;
+    PasteJoin join;
+};
+
+void pasteStep(const std::shared_ptr<PasteRead>& r, PasteJoin::Step step) {
+    App& a = r->app;
+    if (!a.window || step == PasteJoin::Step::Wait || step == PasteJoin::Step::Nothing) return;
+    auto* app = prStudioWindowApp(a.window);
+    switch (step) {
+        case PasteJoin::Step::Failed:
+            a.view.problem = a.view.windowApp.surface.words.clipboard_failed;
+            prAppWindowRequestFrame(prStudioWindowAppWindow(a.window));
+            break;
+        case PasteJoin::Step::Files:
+            attachFilesOf(a, kPrAppDataSourceClipboard);
+            break;
+        case PasteJoin::Step::Image: {
+            const auto id = a.host.beginAttachment("pasted-image.png");
+            if (id != 0)
+                prAppDataReadCustom(app, kPrAppDataSourceClipboard, {"public.png", 10}, imagePng, new ImageRead{a, id});
+            prAppWindowRequestFrame(prStudioWindowAppWindow(a.window));
+            break;
+        }
+        case PasteJoin::Step::Text: {
+            const auto& text = r->join.pasteText();
+            if (a.model->tab_count() && a.model->tab(a.model->active()).id == r->tab &&
+                    a.view.prompt != kPrLayoutNodeNone && prUiFocus(a.host.ui) == a.view.prompt)
+                pasted(&a, PrStatus_Ok, {text.data(), text.size()});
+            break;
+        }
+        default:
+            break;
+    }
+}
+
 void clipboardForms(void* context, PrStatus status, PrAppDataFormFlags forms) {
-    App& a = appOf(context);
+    std::unique_ptr<std::shared_ptr<PasteRead>> r(static_cast<std::shared_ptr<PasteRead>*>(context));
+    pasteStep(*r, (*r)->join.formsRead(status == PrStatus_Ok, forms & PrAppDataFormFlag_Files,
+        forms & PrAppDataFormFlag_Image, forms & PrAppDataFormFlag_Text));
+}
+
+void clipboardText(void* context, PrStatus status, PrStringView text) {
+    std::unique_ptr<std::shared_ptr<PasteRead>> r(static_cast<std::shared_ptr<PasteRead>*>(context));
+    pasteStep(*r, (*r)->join.textRead(status == PrStatus_Ok, {text.data, text.size}));
+}
+
+// Command-V: both reads start on the press.
+void readClipboard(App& a) {
     if (!a.window) return;
     auto* app = prStudioWindowApp(a.window);
-    if (status != PrStatus_Ok) {
-        a.view.problem = a.view.windowApp.surface.words.clipboard_failed;
-        prAppWindowRequestFrame(prStudioWindowAppWindow(a.window));
-    } else if (forms & PrAppDataFormFlag_Files) {
-        attachFilesOf(a, kPrAppDataSourceClipboard);
-    } else if (forms & PrAppDataFormFlag_Image) {
-        const auto id = a.host.beginAttachment("pasted-image.png");
-        if (id != 0)
-            prAppDataReadCustom(app, kPrAppDataSourceClipboard, {"public.png", 10}, imagePng, new ImageRead{a, id});
-        prAppWindowRequestFrame(prStudioWindowAppWindow(a.window));
-    } else if (forms & PrAppDataFormFlag_Text) {
-        // The text goes to the composer that asked, if it still has the focus in the same tab.
-        struct TextPaste { App& app; size_t tab; };
-        prAppDataReadText(app, kPrAppDataSourceClipboard, [](void* ctx, PrStatus read, PrStringView text) {
-            std::unique_ptr<TextPaste> r(static_cast<TextPaste*>(ctx));
-            App& a = r->app;
-            if (a.window && a.model->tab_count() && a.model->tab(a.model->active()).id == r->tab &&
-                    a.view.prompt != kPrLayoutNodeNone && prUiFocus(a.host.ui) == a.view.prompt)
-                pasted(&a, read, text);
-        }, new TextPaste{a, a.model->tab_count() ? a.model->tab(a.model->active()).id : 0});
-    }
+    auto r = std::make_shared<PasteRead>(PasteRead{a, a.model->tab_count() ? a.model->tab(a.model->active()).id : 0, {}});
+    prAppDataReadForms(app, kPrAppDataSourceClipboard, clipboardForms, new std::shared_ptr<PasteRead>(r));
+    prAppDataReadText(app, kPrAppDataSourceClipboard, clipboardText, new std::shared_ptr<PasteRead>(r));
 }
 
 // The window's kit theme (view.h). Over the overlay's Transparent backdrop the window draws no background of its own,
@@ -643,6 +692,35 @@ bool open(void* context, PrStudioWindow* window) {
     PrSurface surface{};
     if (prAppWindowSurface(prStudioWindowAppWindow(window), &surface) == PrStatus_Ok)
         trackForegroundPriority(surface, a.overlay ? a.view.hide : std::function<void()>{}, a.view.windowApp.surface.flags.foreground_priority);
+#elif defined(_WIN32)
+    // As on macOS, another program coming to the front hides the overlay, whether or not it had the keyboard yet. The
+    // hook only notes it; the next frame hides (beginFrame), outside the message the hook was read in.
+    PrSurface otherSurface{};
+    if (a.overlay && prAppWindowSurface(prStudioWindowAppWindow(window), &otherSurface) == PrStatus_Ok)
+        watchOtherPrograms(otherSurface, [&a] {
+            a.otherProgramActive = true;
+            requestFrame(a);
+        });
+#endif
+#if NEXUS_MACOS || defined(_WIN32) || defined(__linux__)
+    // The OS's app switcher (Command-Tab; Alt-Tab, Win-Tab; Alt-Tab, Super-Tab) hides the overlay at once, on the switch.
+    // Noted here; the next frame asks the rules (beginFrame).
+    PrSurface switchSurface{};
+    if (a.overlay && prAppWindowSurface(prStudioWindowAppWindow(window), &switchSurface) == PrStatus_Ok)
+        watchAppSwitcher(switchSurface, [&a] {
+            a.appSwitched = true;
+            requestFrame(a);
+        });
+#endif
+#if NEXUS_MACOS
+    // A launcher the client policy lists (hide_when_apps_open, stock Quicksilver) opening over the overlay hides it as the
+    // app switcher does: noted here, carried out by the next frame (beginFrame), the same hide as the hotkey's.
+    PrSurface launcherSurface{};
+    if (a.overlay && prAppWindowSurface(prStudioWindowAppWindow(window), &launcherSurface) == PrStatus_Ok)
+        watchLaunchers(launcherSurface, [&a] { return a.view.windowApp.surface.hideWhenAppsOpen; }, [&a] {
+            a.appSwitched = true;
+            requestFrame(a);
+        });
 #endif
 #if NEXUS_MACOS
     // AppKit never gives the view Command-Escape (key_forward.h): taken ahead of it, and pressed in the next round.
@@ -686,7 +764,13 @@ bool open(void* context, PrStudioWindow* window) {
         }
     }
     a.reopen.clear();
-    a.urls = std::make_unique<UrlOpener>(systemBrowser(prStudioWindowApp(window)));
+    // A link the system could not open (no browser): the window shows again, as openExternal hid it to give the
+    // browser the screen. The card carries no status text (view.cpp accountPanel, the owner's rule); setup says when a
+    // desktop has no default browser (server/setup.h browser).
+    a.urls = std::make_unique<UrlOpener>(systemBrowser(prStudioWindowApp(window), [&a] {
+        a.browserMissing = true;
+        if (PrApp* app = a.wakeApp.load()) prAppWake(app);
+    }));
     PraxBoard::Desc board;
     board.kit = prStudioWindowKit(window);
     board.fonts = a.fonts;
@@ -717,27 +801,33 @@ bool open(void* context, PrStudioWindow* window) {
     a.host.board = a.board.get();
     a.host.ui = prStudioWindowUi(window);
     // Command-V in the prompt: the clipboard's text comes back through the host, which cuts it to the prompt's room.
+    // The copy writes the clipboard only: its sound is the view's, once, on the press (view.cpp copyFrom; it played
+    // here too, and every copy sounded twice).
     a.view.copy = [&a](const std::string& text) {
-        if (!a.window || prAppDataWriteText(prStudioWindowApp(a.window), kPrAppDataSourceClipboard,
-                {text.data(), text.size()}) != PrStatus_Ok) return false;
-        a.play(a.view.windowApp.surface.copyChirp);
-        return true;
+        return a.window && prAppDataWriteText(prStudioWindowApp(a.window), kPrAppDataSourceClipboard,
+            {text.data(), text.size()}) == PrStatus_Ok;
     };
     // Files dropped on the window: attachments above the prompt.
     a.view.dropFiles = [&a](PrAppDataSource source) { attachFilesOf(a, source); };
-    a.view.paste = [&a] {
-        if (a.window != nullptr) {
-            prAppDataReadForms(prStudioWindowApp(a.window), kPrAppDataSourceClipboard, clipboardForms, &a);
-        }
-    };
+    a.view.paste = [&a] { readClipboard(a); };
     // In-app sign-in's URL, in the default browser off the frame thread (frame_host.h LinkSignIn, url_opener.h); a URL
     // the system cannot open is the flow's to end at its deadline, and is never printed. A window that is not an overlay
     // shows from the start, so it may claim now.
     a.view.openLink = openUnlessLocked(openExternal, lockedNow, logLine);
-    a.view.playChirp = [&a](const Chirp& cue) { a.play(cue); };
+    // The new window plays from a restart's hand-over on (restart.h).
+    a.sounds.attach(a.view, [&a] { return a.host.soundScope(); },
+                    [&a] { return a.restart && a.restart->phase() != RestartPhase::Idle; });
     a.host.signIn.openUrl = openExternal;
-#if NEXUS_LINK && !defined(_WIN32)
-    a.host.signIn.forwardPage = forwardSignInPage;
+#if NEXUS_LINK
+    a.host.signIn.forwardPage = [](const std::string& host, std::uint16_t port, bool codex, std::function<void()> wake) {
+        return forwardSignInPage(host, port, codex, std::move(wake));
+    };
+#elif NEXUS_LIVE_LINK && defined(_WIN32)
+    // A remote server's private sign-in page through WSL2, as the link and an upload reach it (command.h
+    // signInForwardCommand): ssh there forwards the page's port, and WSL2 hands it to Windows' loopback for the browser.
+    a.host.signIn.forwardPage = [&a](const std::string& host, std::uint16_t port, bool codex, std::function<void()> wake) {
+        return forwardSignInPage(host, port, codex, std::move(wake), a.host.wsl);
+    };
 #endif
     // Return or a click on the lock screen asks the system again.
     a.view.unlock = [&a] { if (a.lock) a.lock->ask(); };
@@ -755,7 +845,6 @@ bool open(void* context, PrStudioWindow* window) {
         a.lockInbox->app = prStudioWindowApp(window);
         if (a.lock) a.lock->ask();
     }
-#if !defined(_WIN32)
     // A restarted normal window stands where the old one stood, then tells it that it is up (client_restart.h).
     if (!a.overlay && a.restartFrom.restarting()) {
         auto* appWindow = prStudioWindowAppWindow(window);
@@ -768,7 +857,6 @@ bool open(void* context, PrStudioWindow* window) {
         a.restartFrom.ready();
         a.restartFrom.close();
     }
-#endif
     return true;
 }
 
@@ -785,6 +873,7 @@ void closeWindow(void* context, PrStudioWindow*, PrStatus) {
         a.terminals->readDirectories();
     }
     a.host.keepTerminals();
+    a.host.keepComposers();     // the last keys typed before a quit
 #if defined(__APPLE__)
     a.reload.stop();
 #endif
@@ -824,8 +913,30 @@ void beginFrame(void* context, PrStudioWindow* window, const PrAppFrame* f) {
 #endif
     // The frame's work starts here, after the swap chain's wait; it ends in trace(), once the frame is rendered.
     a.hitch.begin();
-    // The idle check before the frame is built, so that a frame after the timeout is the lock screen's.
-    if (a.lock) a.lock->tick(lockNow());
+    // The idle check before the frame is built, so that a frame after the timeout is the lock screen's. The lock screen
+    // says it in the profile's words (ui_text lock_*), which change nothing else about the lock.
+    if (a.lock) {
+        a.lock->setWords(a.view.windowApp.surface.words);
+        a.lock->tick(lockNow());
+    }
+#if defined(__linux__)
+    // Linux's switcher signal: the compositor took the keyboard while Alt or Super was held (Alt-Tab, Super-Tab).
+    if (a.overlay && a.switchOnLoss.frame(overlayVisible(a), overlayActive(a), SwitcherOs::Linux)) a.appSwitched = true;
+#endif
+    if (a.appSwitched) {
+        a.appSwitched = false;
+        // The switch hides the overlay as the hotkey's hide does, and gives no keyboard back: the switcher gives it to
+        // the app the person picks (a hand-off, overlay.h overlayReturnsFocus).
+        if (a.overlay) carryOut(a, a.rules.switchedAway(overlayVisible(a)), true);
+    }
+#if defined(_WIN32)
+    if (a.otherProgramActive) {
+        a.otherProgramActive = false;
+        // Not while the reveal is still drawn see-through, as macOS skips an overlay at alpha 0; the key check after
+        // the show hides one that did not get the keyboard.
+        if (a.overlay && a.view.hide && !a.preparingReveal) a.view.hide();
+    }
+#endif
 #if defined(__APPLE__)
     if (const auto* next = a.reload.current(); next != a.module) {
         a.module = next;
@@ -853,8 +964,9 @@ void beginFrame(void* context, PrStudioWindow* window, const PrAppFrame* f) {
         if (prAppWindowSurface(prStudioWindowAppWindow(window), &focusSurface) == PrStatus_Ok)
             protectOverlayFocus(focusSurface, a.view.windowApp.surface.flags.protect_overlay_focus, a.rules.keyed());
     }
-    // A change of the window's visibility or keyboard asks for a frame, so each one is seen here.
-    if (a.overlay && a.view.windowApp.surface.flags.hide_on_blur)
+    // A change of the window's visibility or keyboard asks for a frame, so each one is seen here. An overlay that loses
+    // the keyboard to another app hides; this is not a setting (Glenn, 2026-12-02: "i would settle for just hide").
+    if (a.overlay)
         carryOut(a, a.rules.observe(overlayVisible(a), overlayActive(a)));
 }
 
@@ -888,8 +1000,14 @@ bool start(void* context, PrStudioApp* studio) {
     }
     // Sized to the screen now, while hidden, so that the first show (carryOut) finds the window at the size it shows at
     // and its first frame makes the swap chain once, at that size, rather than once and again after a resize.
+#if defined(__linux__)
+    prAppWindowSetState(prStudioWindowAppWindow(a.window), PrAppWindowState_Fullscreen);
+#endif
     PrSurface surface{};
     if (prAppWindowSurface(prStudioWindowAppWindow(a.window), &surface) == PrStatus_Ok) {
+#if NEXUS_MACOS
+        prepareOverlayPanel(surface);
+#endif
         coverScreen(surface);
     }
     a.hotkeyGeneration = a.view.application->refresh();
@@ -898,6 +1016,20 @@ bool start(void* context, PrStudioApp* studio) {
     if (!why.empty()) std::fprintf(stderr, "nexus: %s\n", why.c_str());
     PrStatus status = prAppHotkeyRegister(prStudioAppApp(studio), a.registeredHotkey, kHotkeyTag);
     prAppTimerSet(prStudioAppApp(studio), kPolicyCheckTag, 1, 1);
+#if defined(__linux__)
+    // No Wayland client holds a key globally: the desktop's own shortcut runs `nexus --toggle`, and the window listens
+    // for it (overlay_toggle.h). Listening is what a registered hotkey is elsewhere, so launch shows nothing. Beside it,
+    // the GlobalShortcuts portal where the desktop has one and setup does not bind the key (hotkey_portal.h).
+    if (status == PrStatus_NotSupported && !a.home.empty()) {
+        std::string toggleWhy;
+        PrApp* wake = prStudioAppApp(studio);
+        a.toggle = OverlayToggle::start(overlayTogglePath(a.home), [wake] { prAppWake(wake); }, &toggleWhy);
+        if (a.toggle) status = PrStatus_Ok;
+        else std::fprintf(stderr, "nexus: %s\n", toggleWhy.c_str());
+        if (portalHotkeyWanted(std::getenv("XDG_CURRENT_DESKTOP")))
+            a.portalHotkey = PortalHotkey::start([wake] { prAppWake(wake); });
+    }
+#endif
     if (status != PrStatus_Ok) {
         char line[512];
         std::snprintf(line, sizeof line, "nexus: the overlay hotkey (key code %u) did not register (status %d: %s), so "
@@ -913,7 +1045,6 @@ bool start(void* context, PrStudioApp* studio) {
     // Launch shows nothing and takes no focus (the owner 2026-11-10: "I want nothing visible no change, no input focus
     // change ... until the hotkey"); the link connects meanwhile. Only with no hotkey does launch show it, else never.
     // A restart is the exception: the overlay shows again if it showed, once the old window has ended.
-#if !defined(_WIN32)
     if (a.restartFrom.restarting()) {
         a.restartFrom.ready();
         if (a.restored && a.restored->overlayVisible && status == PrStatus_Ok) {
@@ -923,7 +1054,6 @@ bool start(void* context, PrStudioApp* studio) {
             a.restartFrom.close();
         }
     }
-#endif
     if (status != PrStatus_Ok)
         carryOut(a, a.rules.hotkey(overlayVisible(a), overlayActive(a)));
     return true;
@@ -934,10 +1064,16 @@ void shutdown(void* context, PrStudioApp*) {
     App& a = appOf(context);
     a.frameTrace.flush();
     a.stopping = true;
+    // The pictures loading off the frame thread realize in the app's texture cache, which goes with the run.
+    a.view.pictureLoads.finish();
     // A prompt still up goes, and nothing wakes the app once it has stopped.
     if (a.lock) a.lock->cancel();
     a.lockEvents.reset();
     a.lockInbox->app = nullptr;
+#if defined(__linux__)
+    a.toggle.reset();   // its thread wakes the app, which has stopped
+    a.portalHotkey.reset();
+#endif
 }
 
 // The app's events: the hotkey, and the key check after a show.
@@ -966,7 +1102,22 @@ void appEvent(void* context, PrStudioApp* studio, const PrAppEvent* e) {
             a.lock->tick(lockNow());
     }
     if (e->kind == PrAppEventKind_Wake) a.host.pollBackground();
-#if NEXUS_MACOS
+    if (e->kind == PrAppEventKind_Wake && a.browserMissing.exchange(false)) {
+        // Through the rules, as the hotkey: a Show they did not answer would keep the keyboard noted from before the
+        // hand-off, and the next frame (Wayland gives the keyboard after the map) would hide it as a blur.
+        if (a.overlay && !(overlayVisible(a) && overlayActive(a)))
+            carryOut(a, a.rules.hotkey(overlayVisible(a), overlayActive(a)));
+        requestFrame(a);
+    }
+#if defined(__linux__)
+    // `nexus --toggle` (overlay_toggle.h): each request is a press of the hotkey.
+    if (e->kind == PrAppEventKind_Wake && a.overlay && (a.toggle || a.portalHotkey)) {
+        const unsigned presses = (a.toggle ? a.toggle->take() : 0) + (a.portalHotkey ? a.portalHotkey->take() : 0);
+        for (unsigned n = presses; n > 0; --n)
+            carryOut(a, a.preparingReveal ? OverlayAct::Hide : a.rules.hotkey(overlayVisible(a), overlayActive(a)));
+    }
+#endif
+#if NEXUS_MACOS || defined(_WIN32) || defined(__linux__)
     // A click on a notification (platform.h): that AI's tab, shown.
     if (e->kind == PrAppEventKind_Wake) {
         for (const std::uint64_t session : takeNotificationClicks()) {
@@ -977,7 +1128,6 @@ void appEvent(void* context, PrStudioApp* studio, const PrAppEvent* e) {
         }
     }
 #endif
-#if !defined(_WIN32)
     if (e->kind == PrAppEventKind_Timer && e->tag == kRestartTag) {
         if (a.restart) a.restart->tick(lockNow());
         if (!a.restart || a.restart->phase() == RestartPhase::Idle) prAppTimerCancel(prStudioAppApp(studio), kRestartTag);
@@ -990,7 +1140,6 @@ void appEvent(void* context, PrStudioApp* studio, const PrAppEvent* e) {
         if (!overlayVisible(a)) carryOut(a, a.rules.hotkey(false, false));
         return;
     }
-#endif
     if (!a.overlay) {
         // A normal window has no hotkey; the policy's idle timeout is all it reads.
         if (a.lock && e->kind == PrAppEventKind_Timer && e->tag == kPolicyCheckTag) {
@@ -1042,6 +1191,30 @@ bool event(void* context, PrStudioWindow*, const PrAppEvent* e) {
     // The person's input starts the lock's idle time again while unlocked; input that comes after the timeout locks first,
     // and then reaches only the lock screen (FrameHost::event).
     if (a.lock) a.lock->input(*e, lockNow());
+#if defined(__linux__)
+    // The modifiers the compositor last sent, for the switcher signal at the loss of the keyboard (overlay.h
+    // SwitchOnLoss): Alt-Tab and Super-Tab, whose Tab the compositor keeps.
+    // A modifier's own press carries the modifiers from before it (the compositor sends the new ones after the key), so
+    // Alt's and Super's own presses and releases count by their key.
+    if (e->kind == PrAppEventKind_KeyDown || e->kind == PrAppEventKind_KeyUp || e->kind == PrAppEventKind_PointerDown ||
+            e->kind == PrAppEventKind_PointerUp || e->kind == PrAppEventKind_PointerMove) {
+        HeldKeys held;
+        held.alt = (e->modifiers & PrAppModifierFlag_Alt) != 0;
+        held.super = (e->modifiers & PrAppModifierFlag_Super) != 0;
+        const bool key = e->kind == PrAppEventKind_KeyDown || e->kind == PrAppEventKind_KeyUp;
+        const bool down = e->kind == PrAppEventKind_KeyDown;
+        if (key && e->keyboard.key == PrAppKey_Alt) held.alt = down;
+        if (key && e->keyboard.key == PrAppKey_Meta) held.super = down;
+        a.switchOnLoss.keys(held);
+    }
+#endif
+    // Alt+F4 (Windows' close, WM_CLOSE) on the overlay hides it, as Command-Q does on macOS (platform_mac.mm): nexus keeps
+    // running and the hotkey shows it again. Taken, so Prax does not close the window, which ended nexus. A normal
+    // window's close is left to Prax, as macOS's Quit is.
+    if (e->kind == PrAppEventKind_CloseRequested && a.overlay && !a.stopping) {
+        if (a.view.hide) a.view.hide();
+        return true;
+    }
     if (e->kind == PrAppEventKind_KeyDown || e->kind == PrAppEventKind_Text ||
             e->kind == PrAppEventKind_PointerDown) a.view.lastInput = e->time;
 #if defined(__APPLE__)
@@ -1254,6 +1427,9 @@ int nexusClientMain(int argc, char** argv) {
     bool tabGiven = false;
     bool demo = false;
     const char* demoImage = nullptr;    // --demo-image FILE.png: a person's message holding it
+    std::vector<const char*> demoImageAlone;    // --demo-image-alone FILE.png: a person's message holding only it
+    std::vector<const char*> demoPending;       // --demo-pending FILE: an attachment waiting above the prompt
+    const char* demoHeld = nullptr;             // --demo-held TEXT: a held (queued) message
     bool demoTerminal = false;
     bool backdrop = false;
     bool windowed = false;
@@ -1266,10 +1442,23 @@ int nexusClientMain(int argc, char** argv) {
     bool hideShot = false;
     bool lockedShot = false;
     bool helpShot = false;          // --help-sheet: the screenshot shows the help sheet open (help_sheet.h)
+    bool askShot = false;           // --ask-code: the screenshot shows the sign-in code's ask card (view.cpp askCard)
     float helpScroll = 0;           // --help-scroll PX: scrolled that far down
     float shotWidth = 0, shotHeight = 0;    // --size WxH: the screenshot's size in points
     bool usage = false;
     const std::vector<std::string> launchArgs(argv + 1, argv + argc);   // a restart's new window takes them again
+#if defined(__linux__)
+    // `nexus --toggle`: what the desktop's shortcut runs (overlay_toggle.h). It asks the running window and shows
+    // nothing itself.
+    if (argc == 2 && std::strcmp(argv[1], "--toggle") == 0) {
+        std::string toggleHome, toggleWhy;
+        if (!clientHome(&toggleHome, &toggleWhy) || !requestOverlayToggle(overlayTogglePath(toggleHome), &toggleWhy)) {
+            std::fprintf(stderr, "nexus: %s\n", toggleWhy.c_str());
+            return 1;
+        }
+        return 0;
+    }
+#endif
     for (int i = 1; i < argc && !usage; ++i) {
         if (std::strcmp(argv[i], "--server") == 0 && i + 1 < argc) {
             server = argv[++i];
@@ -1283,6 +1472,8 @@ int nexusClientMain(int argc, char** argv) {
             hideShot = true;
         } else if (std::strcmp(argv[i], "--locked") == 0) {
             lockedShot = true;
+        } else if (std::strcmp(argv[i], "--ask-code") == 0) {
+            askShot = true;
         } else if (std::strcmp(argv[i], "--help-sheet") == 0) {
             helpShot = true;
         } else if (std::strcmp(argv[i], "--help-scroll") == 0 && i + 1 < argc) {
@@ -1303,6 +1494,12 @@ int nexusClientMain(int argc, char** argv) {
             bench = unsigned(std::strtoul(argv[++i], nullptr, 10));
         } else if (std::strcmp(argv[i], "--demo-image") == 0 && i + 1 < argc) {
             demoImage = argv[++i];
+        } else if (std::strcmp(argv[i], "--demo-image-alone") == 0 && i + 1 < argc) {
+            demoImageAlone.push_back(argv[++i]);
+        } else if (std::strcmp(argv[i], "--demo-pending") == 0 && i + 1 < argc) {
+            demoPending.push_back(argv[++i]);
+        } else if (std::strcmp(argv[i], "--demo-held") == 0 && i + 1 < argc) {
+            demoHeld = argv[++i];
         } else if (std::strcmp(argv[i], "--demo") == 0) {
             demo = true;
         } else if (std::strcmp(argv[i], "--demo-terminal") == 0) {
@@ -1321,13 +1518,8 @@ int nexusClientMain(int argc, char** argv) {
     std::string home;
     // A window the old one started for /restart (client_restart.h) waits for the old one's lock rather than exiting as a
     // second window does. The variable leaves the environment either way, so no child of this window sees it.
-#if !defined(_WIN32)
     RestartParent restartFrom;
     const bool restarted = restartFrom.take() && state == nullptr && !usage && !shot && !printConfig;
-#else
-    // No /restart on Windows. Not const: a const false makes each test of it below a constant condition (MSVC C4127).
-    bool restarted = false;
-#endif
     if (state == nullptr) {
         std::string homeWhy;
         const bool haveHome = clientHome(&home, &homeWhy);
@@ -1355,13 +1547,15 @@ int nexusClientMain(int argc, char** argv) {
         clientConfig();
     }
     if (usage) {
-        std::fprintf(stderr, "usage: nexus [--windowed] [--tab N] [--demo] [--demo-terminal] [--demo-image FILE.png] [--screenshot PATH.png "
-            "[--backdrop] [--locked] [--size WxH] [--state FILE [--lost] [--hide-mode] [--help-sheet [--help-scroll PX]]]] [--bench FRAMES] [--print-window-config] [--server HOST]\n"
+        std::fprintf(stderr, "usage: nexus [--windowed] [--tab N] [--demo] [--demo-terminal] [--demo-image FILE.png] [--demo-image-alone FILE.png] "
+            "[--demo-pending FILE] [--demo-held TEXT] [--screenshot PATH.png "
+            "[--backdrop] [--locked] [--size WxH] [--state FILE [--lost] [--hide-mode] [--help-sheet [--help-scroll PX]] [--ask-code]]] [--bench FRAMES] [--print-window-config] [--server HOST]\n"
             "             [--server-command WORDS]\n");
         return 2;
     }
-    if (demoImage != nullptr && shot == nullptr) {
-        std::fprintf(stderr, "nexus: --demo-image is only supported with --screenshot\n");
+    if ((demoImage != nullptr || !demoImageAlone.empty() || !demoPending.empty() || demoHeld != nullptr) && shot == nullptr) {
+        std::fprintf(stderr, "nexus: --demo-image, --demo-image-alone, --demo-pending and --demo-held are only supported "
+            "with --screenshot\n");
         return 2;
     }
     if (lockedShot && shot == nullptr) {
@@ -1375,7 +1569,7 @@ int nexusClientMain(int argc, char** argv) {
         return 2;
     }
     if ((state != nullptr && (shot == nullptr || server != nullptr)) ||
-            ((lost || hideShot || helpShot) && state == nullptr) || ((shotWidth > 0) && shot == nullptr)) {
+            ((lost || hideShot || helpShot || askShot) && state == nullptr) || ((shotWidth > 0) && shot == nullptr)) {
         std::fprintf(stderr, "nexus: --state draws a screenshot only, without --server; --lost and --hide-mode need "
             "--state\n");
         return 2;
@@ -1402,14 +1596,6 @@ int nexusClientMain(int argc, char** argv) {
                 "--demo-terminal, --bench or --print-window-config\n");
             return 2;
         }
-#if !NEXUS_LINK
-        // The relay (Windows) does not pass a server command on yet: refused, never dropped (docs/mock.md).
-        if (serverCommand != nullptr) {
-            std::fprintf(stderr, "nexus: --server-command is not supported on Windows yet (the window's link through "
-                "WSL2 does not pass it on)\n");
-            return 2;
-        }
-#endif
 #else
         std::fprintf(stderr, "nexus: this build has no --server (it was configured with -DNEXUS_LINK=OFF)\n");
         return 2;
@@ -1472,7 +1658,9 @@ int nexusClientMain(int argc, char** argv) {
     MachineList machines;
     if (shot == nullptr) {
         machines = loadMachines();
-        if (machines.error.empty())
+        if (!machines.calm.empty())
+            std::printf("nexus: %s\n", machines.calm.c_str());
+        else if (machines.error.empty())
             std::printf("nexus: %zu machines from nova-config\n", machines.machines.size());
         else
             std::fprintf(stderr, "nexus: %s\n", machines.error.c_str());
@@ -1488,9 +1676,12 @@ int nexusClientMain(int argc, char** argv) {
     static TabOrderStore scale;
     static TabOrderStore hideStore;
     static KeptDraftsStore keptDrafts;
+    static ComposerStore composerStore;
     std::vector<std::string> savedOrder;
     sync::KeptDrafts kept;
     bool keptReadable = false;
+    std::map<std::string, Composer> composers;
+    bool composersReadable = false;
     if (!fromState) {
         order = writer.wrap(fileTabOrderStore());
         terminalStore = writer.wrap(fileTerminalsStore());
@@ -1498,6 +1689,7 @@ int nexusClientMain(int argc, char** argv) {
         scale = writer.wrap(fileTextScaleStore());
         hideStore = writer.wrap(fileHideModeStore());
         keptDrafts = writer.wrap(fileKeptDraftsStore());
+        composerStore = writer.wrap(fileComposerStore());
         std::string orderWarning;
         savedOrder = loadTabOrderNames(order, &orderWarning);
         if (!orderWarning.empty())
@@ -1508,6 +1700,12 @@ int nexusClientMain(int argc, char** argv) {
             kept = loadKeptDrafts(keptDrafts, server, &keptReadable, &keptWarning);
             if (!keptWarning.empty())
                 std::fprintf(stderr, "nexus: %s\n", keptWarning.c_str());
+            // Every AI tab's held message and draft as the last window on this server left them (tab_order.h
+            // ComposerKeeper), given back as each AI's tab arrives.
+            std::string composerWarning;
+            composers = loadComposers(composerStore, server, &composersReadable, &composerWarning);
+            if (!composerWarning.empty())
+                std::fprintf(stderr, "nexus: %s\n", composerWarning.c_str());
         } else if (server != nullptr) {
             std::fprintf(stderr, "nexus: the server \"%s\" holds a space or a control character, so the drafts of "
                 "AIs taken off it are kept in this window only, until it quits\n", loggable(server).c_str());
@@ -1576,6 +1774,9 @@ int nexusClientMain(int argc, char** argv) {
         if (!terminalsWarning.empty()) std::fprintf(stderr, "nexus: %s\n", terminalsWarning.c_str());
     }
     App a;  // Destroy the embedded VM before process-level thread-local teardown.
+#if defined(__linux__)
+    a.home = home;
+#endif
     if (live && !home.empty()) {
         const auto traceStore = writer.wrap(frameTraceStore(home + "/performance.jsonl"));
         a.frameTrace.write = [traceStore](const std::string& batch) { std::string why; traceStore.write(batch, &why); };
@@ -1584,27 +1785,7 @@ int nexusClientMain(int argc, char** argv) {
     a.view.model = &model;
     a.view.look = &a.look;
     if (live && !home.empty()) {
-        a.soundServer = server ? server : "";
-        std::string saved, error;
-        if (fileTabOrderStore(home + "/quiet.txt").read(&saved, &error)) a.defaultQuiet = saved == "on\n";
-        const auto store = fileTabOrderStore(home + "/session-quiet.txt");
-        if (store.read(&saved, &error)) {
-            std::istringstream rows(saved);
-            std::string key;
-            bool quiet;
-            while (rows >> std::quoted(key) >> quiet) a.sessionQuiet[key] = quiet;
-        }
-        a.view.setQuiet = [&a, store](bool quiet) {
-            const auto key = a.soundKey();
-            if (key.empty()) { a.view.problem = "Select a connected AI conversation to change its sound."; return; }
-            if (quiet == a.defaultQuiet) a.sessionQuiet.erase(key);
-            else a.sessionQuiet[key] = quiet;
-            a.audio.setQuiet(quiet);
-            std::ostringstream rows;
-            for (const auto& [slot, value] : a.sessionQuiet) rows << std::quoted(slot) << ' ' << value << '\n';
-            std::string why;
-            if (!store.write(rows.str(), &why)) a.view.problem = why;
-        };
+        a.sounds.keep(home, server ? server : "");
     }
     // /quit ends this window only: the loop stops as Command-Q's does, and no message goes to the server or any AI.
     a.view.quit = [&a] { if (a.window) prAppStop(prStudioWindowApp(a.window)); };
@@ -1696,6 +1877,8 @@ int nexusClientMain(int argc, char** argv) {
         a.host.terminalStore = &terminalStore;
         a.host.selectionStore = &selection;
         a.host.keptStore = keptReadable ? &keptDrafts : nullptr;
+        a.host.composers = ComposerKeeper(std::move(composers));
+        a.host.composerStore = composersReadable ? &composerStore : nullptr;
         a.reopen = std::move(reopen);
         a.view.selected = [&a] { a.host.personSelected(); };
     }
@@ -1725,7 +1908,6 @@ int nexusClientMain(int argc, char** argv) {
         };
     }
     a.host.hitch = &a.hitch;
-#if !defined(_WIN32)
     a.restartFrom = std::move(restartFrom);
     a.restored = std::move(restored);
     // /restart (client_restart.h): this window's side of the handshake, over its own processes, lock, hotkey and files.
@@ -1741,7 +1923,12 @@ int nexusClientMain(int argc, char** argv) {
         RestartPorts ports;
         ports.save = [&a, saved, statePath, keptHost](std::string* why) {
             *saved = Saved{};
-            saved->drafts = restartDrafts(*a.model);
+            // Every AI tab's held message and draft as they are now, into the composers' file the new window reads:
+            // held comes back held. Only where that file cannot be written (it did not read, or the server cannot
+            // key an entry) do they go the old way, joined into one draft through the kept drafts and restart.txt.
+            a.host.keepComposers();
+            if (!a.host.composerStore || !keptServer(keptHost))
+                saved->drafts = restartDrafts(*a.model);
             if (a.host.keptStore && keptServer(keptHost) && !saved->drafts.empty()) {
                 if (!saveKeptChange(*a.host.keptStore, KeptChange{keptHost, saved->drafts, {}}, why)) return false;
                 saved->kept = true;
@@ -1785,7 +1972,7 @@ int nexusClientMain(int argc, char** argv) {
             if (saved->released) {
                 std::string claimWhy;
                 if (!claimClientHome(home, &claimWhy)) {
-                    *why = claimWhy.empty() ? "another Nexus window now holds the client home, so this one saves "
+                    *why = claimWhy.empty() ? "another nexus window now holds the client home, so this one saves "
                         "nothing more" : claimWhy;
                     writer.discard();
                     ok = false;
@@ -1795,6 +1982,7 @@ int nexusClientMain(int argc, char** argv) {
             }
             if (ok) {
                 writer.resume();
+                a.host.composers.resend();  // whatever the new window wrote, this one's are written again
                 if (saved->kept) {
                     std::string ignored;
                     saveKeptChange(*a.host.keptStore, KeptChange{keptHost, {}, saved->drafts}, &ignored);
@@ -1824,7 +2012,6 @@ int nexusClientMain(int argc, char** argv) {
                 prAppTimerSet(prStudioWindowApp(a.window), kRestartTag, kRestartPollSeconds, kRestartPollSeconds);
         };
     }
-#endif
 #if NEXUS_LIVE_LINK
     if (server != nullptr) {
 #if NEXUS_LINK
@@ -1842,8 +2029,8 @@ int nexusClientMain(int argc, char** argv) {
         if (localServer && command.empty()) {
             options.bootstrap.local = true;
             options.ip = "127.0.0.1";
-            if (const char* home = std::getenv("HOME"); home != nullptr && *home == '/') {
-                const std::string placed = std::string(home) + "/.nexus/server/current/bin/nexus-server";
+            if (const char* homeVar = std::getenv("HOME"); homeVar != nullptr && *homeVar == '/') {
+                const std::string placed = std::string(homeVar) + "/.nexus/server/current/bin/nexus-server";
                 std::error_code ec;
                 if (std::filesystem::exists(placed, ec)) options.bootstrap.command = {placed, "new"};
             }
@@ -1858,19 +2045,29 @@ int nexusClientMain(int argc, char** argv) {
         }
 #else
         // On Windows the link runs inside WSL2 (relay/relay_port.h): for "localhost" the server in WSL2 beside it, for
-        // another host over ssh from WSL2. NEXUS_WSL_RELAY, when set, is the relay's command there instead of
-        // ~/.local/bin/nexus-link-relay (relay/relay_words.h): the program, then what follows the host (a test's `-- COMMAND`), split at
-        // spaces.
-        if (!clientConfig().serverCommand.empty()) {
-            std::fprintf(stderr, "nexus: the config's server-command is not supported on Windows yet (the window's link "
-                "through WSL2 does not pass it on)\n");
-            return 2;
-        }
+        // another host over ssh from WSL2. In a test build only (CMake option NEXUS_TEST_WSL_RELAY, never a release),
+        // NEXUS_WSL_RELAY, when set, is the relay's command there instead of ~/.local/bin/nexus-link-relay
+        // (relay/relay_words.h): the program, then what follows the host (a test's `-- COMMAND`), split at spaces.
         relay::RelayPort::Options options;
         options.host = server;
+        // An attachment's upload reaches the server as the link does, through wsl.exe (command.h receiveCommand).
+        a.host.wsl = systemWsl();
+        options.wsl = a.host.wsl;
+#if defined(NEXUS_TEST_WSL_RELAY)
         if (const char* relayWords = std::getenv("NEXUS_WSL_RELAY")) {
             std::istringstream words(relayWords);
             for (std::string word; words >> word;) options.relay.push_back(word);
+        }
+#endif
+        // --server-command, else the config's server-command, as on macOS and Linux: the relay runs it inside WSL2 in
+        // place of nexus-server new (`-- COMMAND`, link/relay_main.cpp), with ssh from WSL2 for another host.
+        const std::string command = serverCommand != nullptr ? serverCommand : clientConfig().serverCommand;
+        if (!command.empty()) {
+            std::string why;
+            if (!relay::relayWithServerCommand(&options.relay, command, &why)) {
+                std::fprintf(stderr, "nexus: --server-command: %s\n", why.c_str());
+                return 2;
+            }
         }
 #endif
         options.wake = [&a] {
@@ -1879,12 +2076,16 @@ int nexusClientMain(int argc, char** argv) {
         };
         a.host.uploadWake = options.wake;
         a.host.signIn.wake = options.wake;
-        // Attention (frame_host.h): the person sees this window while it is shown and has the keyboard; on macOS a
-        // session that needs them, unseen, posts a system notification, and a click on it shows that AI's tab.
+        // Attention (frame_host.h): the person sees this window while it is shown and has the keyboard; on macOS,
+        // Windows and Linux a session that needs them, unseen, posts a system notification, and a click on it shows
+        // that AI's tab.
         a.host.attending = [&a] { return a.window != nullptr && overlayVisible(a) && overlayActive(a); };
-#if NEXUS_MACOS
+#if NEXUS_MACOS || defined(_WIN32) || defined(__linux__)
         notificationsStart(options.wake);
-        a.host.notify = [](const FrameHost::Notice& n) { postNotification(n.session, n.title, n.body); };
+        // `active`: whether nexus's window has the keyboard as the notice is posted (notice_look.h).
+        a.host.notify = [&a](const FrameHost::Notice& n) {
+            postNotification(n.session, n.title, n.body, n.sound, n.whenActive, a.window != nullptr && overlayActive(a));
+        };
         a.host.withdrawNotice = [](sync::SessionId session) { withdrawNotification(session); };
 #endif
 #if NEXUS_LINK
@@ -1921,6 +2122,25 @@ int nexusClientMain(int argc, char** argv) {
         a.view.hideMode = hideShot;
         // --help-sheet: the sheet over the whole window, as /help opens it, scrolled --help-scroll px down.
         if (helpShot && openHelp(a.view) && helpScroll > 0) a.view.help.scrollTo = helpScroll;
+        // --ask-code: the sign-in code's ask card over the page, as it opens: an empty field with the caret in it.
+        if (askShot) {
+            struct ShotAsk final : Secrets {
+                SecretAsk ask;
+                std::string text;               // the card as it opens: an empty field, the caret in it
+                const SecretAsk* showing() override { return &ask; }
+                std::string_view typed() override { return text; }
+                void type(std::string_view) override {}
+                void submit() override {}
+                void cancel() override {}
+            };
+            static ShotAsk shotAsk;
+            shotAsk.ask = SecretAsk{LinkSecrets::kCodeAsk | 1, "antigravity-main", a.view.windowApp.surface.words.sign_in_code_name,
+                                    std::string(), a.view.windowApp.surface.words.sign_in_code_hint};
+            a.view.secrets = &shotAsk;
+            // The outline held lit, as with idle animation off: the bright end of its pulse, not wherever the shot's
+            // clock falls in it.
+            a.view.stillModalOutline = true;
+        }
     }
 #endif
     // --demo: sample entries after what the state file holds, in the active tab if it is an AI's.
@@ -1948,6 +2168,48 @@ int nexusClientMain(int argc, char** argv) {
         }
         model.append(model.active(), Entry{EntryKind::Person,
             path + "\nHere are benchmarks Eris is running on her erisinky with results."});
+    }
+    // The rest of the demo's attachments, each read whole from its file: a message holding only an image
+    // (--demo-image-alone), an attachment waiting above the prompt to go with the next message (--demo-pending), and a
+    // held message (--demo-held, the queued bubble).
+    const auto readDemo = [](const char* file, std::string& out) {
+        std::ifstream in(file, std::ios::binary);
+        out.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+        if (in.good() || in.eof()) return true;
+        std::fprintf(stderr, "nexus: %s could not be read: %s\n", file, std::strerror(errno));
+        return false;
+    };
+    if ((!demoImageAlone.empty() || !demoPending.empty() || demoHeld != nullptr) &&
+            (model.tab_count() == 0 || model.tab(model.active()).kind != TabKind::AI)) {
+        std::fprintf(stderr, "nexus: --demo-image-alone, --demo-pending and --demo-held need an AI's tab (--state, --tab)\n");
+        return 2;
+    }
+    for (std::size_t n = 0; n < demoImageAlone.size(); ++n) {
+        auto bytes = std::make_shared<std::string>();
+        if (!readDemo(demoImageAlone[n], *bytes)) return 2;
+        const std::string path = "incoming/demo-alone-" + std::to_string(n) + "/image.png";
+        const std::size_t before = a.view.sentPictures.size();
+        a.view.keepSentPicture(model.tab(model.active()).id, path, std::move(bytes));
+        if (a.view.sentPictures.size() == before) {
+            std::fprintf(stderr, "nexus: --demo-image-alone %s is not an image nexus shows (a PNG or JPEG)\n", demoImageAlone[n]);
+            return 2;
+        }
+        model.append(model.active(), Entry{EntryKind::Person, path});
+    }
+    if (!demoPending.empty()) {
+        a.demoPending = std::make_unique<PromptAttachments>();
+        for (const char* file : demoPending) {
+            auto bytes = std::make_shared<std::string>();
+            if (!readDemo(file, *bytes)) return 2;
+            const std::string name = std::filesystem::path(file).filename().string();
+            const auto id = a.demoPending->begin(model.tab(model.active()).id, name);
+            a.demoPending->finish(id, std::move(bytes));
+        }
+        a.view.attachments = a.demoPending.get();
+    }
+    if (demoHeld != nullptr) {
+        model.set_draft(model.active(), demoHeld);
+        model.hold_draft(model.active());
     }
     a.bench = bench;
     a.machines = std::move(machines.machines);

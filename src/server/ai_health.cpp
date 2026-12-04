@@ -27,6 +27,7 @@
 #include "driver/protocol.h"
 #include "policy/host.h"
 #include "server/home.h"
+#include "server/one_home.h"
 #include "server/login_life.h"
 #include "sync/signin.h"
 
@@ -326,7 +327,15 @@ std::vector<Subject> subjects(const World& w) {
             newest = used;
             if (w.signedIn.contains(used)) newestIn = used;
         }
-        if (!newest.empty()) s.account = newestIn.empty() ? newest : newestIn;
+        if (!newest.empty()) {
+            s.account = newestIn.empty() ? newest : newestIn;
+        } else if (!s.account.empty() && !w.signedIn.contains(s.account)) {
+            // No session yet, and its row's default is not signed in (never enrolled, say): another of its accounts
+            // that is signed in runs it as well, so it is judged by that one, never called not signed in while it can
+            // run (2026-11-30: stella's default codex-main was never enrolled while she worked on codex-space).
+            for (const auto& linked : ai.accounts)
+                if (w.signedIn.contains(linked) && w.registry->account(linked) != nullptr) { s.account = linked; break; }
+        }
         const accounts::Account* account = s.account.empty() ? nullptr : w.registry->account(s.account);
         s.accountProvider = account != nullptr ? account->provider : std::string();
         s.accountSignedIn = !s.account.empty() && w.signedIn.contains(s.account);
@@ -349,6 +358,7 @@ std::vector<Subject> subjects(const World& w) {
         s.limited = accounts::limitedFor(w.registry, ai.name, s.account);
         s.admin = !s.limited && accounts::adminFor(w.registry, ai.name, s.account);
         s.keepsOut = w.registry->keepsOut;
+        if (takesReadDirs(s.harness)) s.reads = oldHomesReadable(w.home, w.registry, ai.name);
         if (account != nullptr && account->requiresVerifiedEmail() && s.takesAccount && !w.verifiedHelper.empty() &&
                 !w.authClaude.empty()) {
             s.accountEmail = account->email;
@@ -356,7 +366,7 @@ std::vector<Subject> subjects(const World& w) {
                                                w.verifiedHelper, "--auth-claude", w.authClaude});
         }
         // Checked as a start takes it: a memory directory ais.json names must be there (docs/accounts.md).
-        if (s.driverProblem.empty()) addMemoryDir(&s.command, s.harness, aiMemoryDir(w.home, w.registry, ai.name));
+        if (s.driverProblem.empty()) addMemory(&s.command, s.harness, w.home, w.registry, ai.name);
         out.push_back(std::move(s));
     }
     return out;
@@ -383,6 +393,8 @@ std::string fingerprint(const Subject& s) {
     put(s.limited ? "limited" : "free");
     put(s.admin ? "admin" : "sandboxed");
     for (const std::string& d : s.keepsOut) put(d);
+    put("reads");
+    for (const std::string& d : s.reads) put(d);
     return f;
 }
 
@@ -394,7 +406,7 @@ std::string privacyFix(const std::string& path, Place place, const std::string& 
     for (char& c : lower) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     const std::string::size_type app = lower.rfind(".app/contents/macos/");
     const std::string server = serverPath.empty() ? std::string("nexus-server") :
-        app != std::string::npos ? "Nexus (" + serverPath.substr(0, app + 4) + ")" :
+        app != std::string::npos ? "nexus (" + serverPath.substr(0, app + 4) + ")" :
         "nexus-server (" + serverPath + ")";
     std::string grant;
     if (place == Place::ProtectedFolder) {
@@ -484,6 +496,7 @@ std::vector<std::string> probeArgv(const Subject& s, bool deep) {
     if (s.limited) {
         argv.insert(argv.end(), {"--limit", "cwd"});
         for (const std::string& d : s.keepsOut) argv.insert(argv.end(), {"--keep-out", d});
+        for (const std::string& d : s.reads) argv.insert(argv.end(), {"--read-dir", d});
     } else if (s.admin) {
         argv.push_back("--no-sandbox");
     }
@@ -518,7 +531,7 @@ Verdict judge(const Subject& s, const ProbeResult& r, FileLook& files, const std
         const driver::Error& e = *error;
         // A driver from before --check refuses the argument it does not know: that says nothing of the AI. Its AI
         // launcher's own refusals (the AI's definition, its home) and a missing login still do.
-        const bool launcher = e.cause.rfind("Nexus driver policy:", 0) == 0;
+        const bool launcher = e.cause.rfind("nexus driver policy:", 0) == 0;
         if (!checks && !launcher && e.code != driver::ErrorCode::NoCredential) {
             return Verdict{Readiness::Unknown, line(s.name + "'s driver is older than this nexus-server's start "
                            "check, so whether " + s.name + " can start is known only at its first prompt."),

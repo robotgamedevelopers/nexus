@@ -6,11 +6,11 @@
 
 import {spawn} from 'node:child_process';
 import {tool} from '@anthropic-ai/claude-agent-sdk';
-import {z} from 'zod';
+import {served, servedTimeout} from './served.js';
 import {logLine} from './tool-helper.js';
 
-/** A play or a sandboxed build can run for hours: the same bound as nexus_reserve's run. */
-export const kNovaTimeoutMs = 10815000;
+/** A play or a sandboxed build can run for hours: tools.json's bound for these tools (timeoutSeconds). */
+export const kNovaTimeoutMs = Math.max(...(['nexus_fleet', 'nexus_sandbox', 'nexus_go_cache_clean'] as const).map(n => servedTimeout(n))) * 1000;
 /** What the result keeps: the end of a long play (its recap and its failure) matters most. */
 export const kNovaKeep = 131072;
 /** Output lines waiting to stream as progress, at most: a flood of short lines holds no more than this in memory. */
@@ -105,37 +105,16 @@ export async function callNova(context: NovaContext, name: NovaName, args: unkno
     return {isError: code !== 0, content: [{type: 'text' as const, text: `Exit ${code}\n${text}`}]};
 }
 
-const strings = z.array(z.string()).optional();
-
 export function novaTools(getContext: () => NovaContext | undefined) {
     const call = (name: NovaName) => async (args: unknown, extra: unknown) => {
         const context = getContext();
         if (!context) return {isError: true, content: [{type: 'text' as const, text: 'nova tools unavailable'}]};
         if (name === 'nexus_sandbox' && !context.sandbox)
-            return {isError: true, content: [{type: 'text' as const, text: 'This Nexus server has no packaged nexus-sandbox'}]};
+            return {isError: true, content: [{type: 'text' as const, text: 'This nexus server has no packaged nexus-sandbox'}]};
         return callNova(context, name, args, extra as CallExtra);
     };
-    const fleet = tool('nexus_fleet', 'Run nova-fleet, the fleet\'s Ansible plays: every host change is a play. action is a nova-fleet verb (plays, show, check, rented, up, help) or a play\'s name (from plays); args are the rest of its command line, e.g. action health, args ["--check", "--", "-l", "hetzner2"]. The play\'s output streams back as it runs; the result is nova-fleet\'s exit (0 done, 1 the play failed, 2 could not run) and its output. plays, show, check, rented and help, with their own arguments, are every AI\'s; a play, up, commit-guard or other arguments need the admin mark or the fleet.run capability.', {
-        action: z.string().describe('plays, show, check, rented, up, help, or a play name'),
-        args: strings.describe('nova-fleet\'s arguments after the verb'),
-    }, call('nexus_fleet'));
-    const sandbox = tool('nexus_sandbox', 'Run nova-sandbox (this server\'s packaged build): run one command inside a kernel-enforced wall (only the read and write directories named are reachable; netDeny closes the network), or check the backend, probe the wall, or read help. The result is nova-sandbox\'s exit (the command\'s own, 2 malformed, 125 the wall refused, 126 not executable, 127 not found) and its output.', {
-        action: z.enum(['run', 'check', 'probe', 'help']),
-        topic: z.string().optional().describe('help: a verb'),
-        read: strings.describe('absolute directories, readable'),
-        write: strings.describe('absolute directories, writable'),
-        netDeny: z.boolean().optional(),
-        netAllow: strings.describe('with netDeny: a loopback host:port to reopen; on Linux that port opens on every address'),
-        gpu: z.boolean().optional(),
-        env: strings.describe('environment names to pass'),
-        argv: strings.describe('run: the command and its arguments'),
-    }, call('nexus_sandbox'));
-    const cache = tool('nexus_go_cache_clean', 'Run nova-go-cache-clean (macOS): trim a login\'s Go build cache of files unchanged for the age (DISK_CLEAN_AGE_MIN, default 2880 minutes; DISK_CLEAN_PRESSED_MIN, default 360, on a volume over DISK_WARN_PCT used). action dry-run removes nothing and says WOULD.', {
-        action: z.enum(['clean', 'dry-run']),
-        cache: z.string().describe('the cache `go env GOCACHE` names'),
-        ageMinutes: z.number().int().min(0).optional(),
-        pressedMinutes: z.number().int().min(0).optional(),
-        warnPercent: z.number().int().min(0).max(100).optional(),
-    }, call('nexus_go_cache_clean'));
+    const fleet = tool(...served('nexus_fleet'), call('nexus_fleet'));
+    const sandbox = tool(...served('nexus_sandbox'), call('nexus_sandbox'));
+    const cache = tool(...served('nexus_go_cache_clean'), call('nexus_go_cache_clean'));
     return [fleet, sandbox, cache];
 }

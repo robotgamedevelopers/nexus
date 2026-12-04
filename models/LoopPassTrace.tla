@@ -14,7 +14,8 @@
 (* the durable state recovered from MemFs with all volatile writes dropped *)
 (* (disk), the journal's unflushed record count (batchLen), the            *)
 (* supervisor's phase, the Send and Stop lines actually written to drivers *)
-(* (decoded by driver::ServerReader), the state staged on links (linkSnap) *)
+(* (decoded by driver::ServerReader, each with whether it opens with the   *)
+(* return summary), the state staged on links (linkSnap)                   *)
 (* and the state transmitted by Tick (sentSnap).                           *)
 (*                                                                         *)
 (* Each step takes the LoopPass action its op names and pins the next      *)
@@ -54,6 +55,9 @@ StoreView(st) ==
      applied |-> st.applied]
 
 StopTurns(stops) == [i \in 1..Len(stops) |-> stops[i].turn]
+\* What the walk reads of each send line: its turn, its prompt, and whether it opens with the return summary.
+SendView(sends) == [i \in 1..Len(sends) |-> [turn |-> sends[i].turn, prompt |-> sends[i].prompt,
+                                              summary |-> sends[i].summary]]
 
 Matches(k) ==
     LET r == Trace[k] IN
@@ -70,7 +74,7 @@ Matches(k) ==
     /\ StoreView(disk) = r.disk
     /\ Len(batch) = r.batchLen
     /\ drvPhase = r.drvPhase
-    /\ drvSends = r.drvSends
+    /\ SendView(drvSends) = r.drvSends
     /\ StopTurns(drvStops) = r.drvStops
     /\ linkSnap = r.linkSnap
     /\ sentSnap = r.sentSnap
@@ -121,4 +125,6 @@ AckedOnlyDurable == L!AckedOnlyDurable
 DurableMonotonic == L!DurableMonotonic
 NoOutBeforeFlush == L!NoOutBeforeFlush
 NoSystemPromptAsPerson == L!NoSystemPromptAsPerson
+SummaryOncePerReturn == L!SummaryOncePerReturn
+SummaryAfterReturn == L!SummaryAfterReturn
 =============================================================================

@@ -1,20 +1,19 @@
 import {execFile} from 'node:child_process';
 import {basename} from 'node:path';
 
-export interface SessionToolContext {helper: string; store: string}
+import {kDefaultLimits} from './result-cap.js';
+import {servedTimeout} from './served.js';
 
-/** The calls that run a command, and how long the driver waits for each (s): the helper's own limit and a margin. */
-export const kLongCalls: Readonly<Record<string, Readonly<Record<string, number | undefined>> | undefined>> = {
-    'nexus-reserve': {run: 10815, sandbox: 10815},
-    'nexus-secrets': {exec: 615, registry: 615},
-    // Every nova-sprint verb: nexus-sprint ends one itself at 10 minutes (tools/sprint kDeadline).
-    'nexus-sprint': {'*': 615},
-};
+/** The most of a helper's standard output (or error) the driver takes: what a spill file keeps of one answer. */
+export const kHelperOutputMax = kDefaultLimits.file;
 
-/** How long the driver waits for a call of `helper` (s). */
-export function helperWait(helper: string, action: string): number {
-    const calls = kLongCalls[basename(helper)];
-    return calls?.[action] ?? calls?.['*'] ?? 15;
+// args: what follows the store on the helper's command line (nexus-cairn: the session and the previous store).
+export interface SessionToolContext {helper: string; store: string; args?: string[]}
+
+/** How long the driver waits for a call of `tool` with `action` (s): tools.json's timeoutSeconds, the helper's own
+ * limit and a margin (nexus-sprint ends any nova-sprint verb itself at 10 minutes, tools/sprint kDeadline). */
+export function helperWait(tool: string, action: string): number {
+    return servedTimeout(tool, action);
 }
 
 /** The server log's line for one tool call: the helper, its action and its exit, never an argument's value. */
@@ -36,15 +35,23 @@ export function startedLines(helper: string, stderr: string, log: (line: string)
     return kept.join('');
 }
 
-export async function callHelper(helper: string, args: unknown, ...context: string[]) {
+export async function callHelper(tool: string, helper: string, args: unknown, ...context: string[]) {
     const body = JSON.stringify(args);
     if (Buffer.byteLength(body) > 1024 * 1024)
         return {isError: true, content: [{type: 'text' as const, text: 'Tool request exceeds 1 MiB'}]};
     const action = ((args ?? {}) as {action?: string}).action ?? '';
-    const timeout = helperWait(helper, action) * 1000;
+    const timeout = helperWait(tool, action) * 1000;
     return await new Promise<{isError: boolean; content: {type: 'text'; text: string}[]}>(resolve => {
-        const child = execFile(helper, ['mcp-call', ...context], {env: {}, timeout, maxBuffer: 4 * 1024 * 1024},
+        // A helper's output up to what a spill file keeps reaches capResult whole (result-cap.ts); past it, its start
+        // and a line that says so, never an error that loses it.
+        const child = execFile(helper, ['mcp-call', ...context], {env: {}, timeout, maxBuffer: kHelperOutputMax},
             (error, stdout, stderr) => {
+                if (error && (error as {code?: unknown}).code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
+                    process.stderr.write(logLine(helper, args, 'past-max-output') + '\n');
+                    resolve({isError: false, content: [{type: 'text', text: `${stdout}\n\n[The tool's output passed `
+                        + `${kHelperOutputMax} bytes, all a driver keeps of one answer: what is above is its start.]`}]});
+                    return;
+                }
                 // The driver's standard error is the server's log (src/server/drivers.cpp spawns it inheriting 2).
                 const code = error ? (typeof error.code === 'number' ? error.code : error.signal ?? 'error') : 0;
                 process.stderr.write(logLine(helper, args, code) + '\n');

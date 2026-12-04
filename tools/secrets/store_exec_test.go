@@ -24,7 +24,7 @@ type ran struct {
 // execHost is a store_exec host over the harness's fake sops, with a command runner that prints print and exits code.
 func execHost(h *harness, print string, code int, runs *[]ran) storeExecHost {
 	environ := append([]string{"NOVA_SECRETS_STORE=" + h.store, "NOVA_SECRETS_KEY=" + h.key, "NOVA_SECRETS_SEAT=ada"}, h.environ...)
-	return storeExecHost{"/home/ada", "/bin", environ,
+	return storeExecHost{h.home, "/bin", environ,
 		func(ctx context.Context, argv, env []string, dir string, out io.Writer) (int, error) {
 			_, has := ctx.Deadline()
 			*runs = append(*runs, ran{argv, env, dir, has})
@@ -258,4 +258,15 @@ func TestServerHostPutsTheSystemDirectoriesBeforeTheLoginsOwn(t *testing.T) {
 	assert.Contains(t, dirs, "/usr/bin")
 	assert.Contains(t, host.environ, "PATH="+host.path)
 	assert.Equal(t, host.path, os.Getenv("PATH"))
+}
+
+// nova-config's "next:" hint names the nexus_* call, never the nova-fleet stand-in that refuses (Emma, 2026-12-02).
+func TestRegistryHintsNameTheNexusTool(t *testing.T) {
+	h := newHarness(t)
+	h.seed("ada", map[string]string{"NOVA_PG_CONFIG_PASSWORD": "pg-sealed"})
+	var runs []ran
+	text, status := registry(execHost(h, "CONFIG ADDED machine box\nnext: nova-fleet join box\n", 0, &runs), defaultRegistry,
+		"stella", []string{"machine", "add", "box"}, "/", 0)
+	assert.Equal(t, 0, status)
+	assert.Equal(t, "CONFIG ADDED machine box\nnext: nexus_fleet {\"action\":\"join\",\"args\":[\"box\"]}\n", text)
 }

@@ -25,9 +25,12 @@ const std::vector<Rule>& rules() {
     {"sign_in_needed", {"no-credential"}, {}},
     {"usage_limit", {"usage-limit", "model-limit"}, {}},
     {"usage_limit", {}, {"exhausted its included usage"}},
-    {"rate_limited", {}, {"rate limit"}},
-    {"subscription_required", {}, {"subscription", "billing", "api key", "billing an api", "overage", "paid extra usage",
-                                   "would bill"}},
+    {"rate_limited", {"rate-limit"}, {}},
+    {"rate_limited", {}, {"rate limit", "overloaded"}},
+    // An account drawing on paid extra usage: the person's own choice, said once, and the turn goes on (Glenn,
+    // 2026-12-03: "Yes, allow it" and "All accounts should!"). Before the subscription rule, whose words it shares.
+    {"extra_usage", {"other"}, {"is now using paid extra usage"}},
+    {"subscription_required", {}, {"subscription", "billing", "api key", "billing an api", "would bill"}},
     {"conversation_too_long", {}, {"prompt is too long", "context length", "context window", "too many tokens",
                                    "conversation is too long"}},
     {"conversation_not_resumed", {"session-not-found"}, {}},
@@ -42,6 +45,10 @@ const std::vector<Rule>& rules() {
     {"image_not_seen", {}, {"pasted image"}},
     {"version_unsupported", {}, {"this antigravity version", "this grok version", "cannot accept ai context",
                                  "cannot append ai instructions"}},
+    // The Claude driver runs only the person's own claude (drivers/claude/src/claude.ts): none named, one that does not
+    // run, or one older than the version nexus measured. Its fix (install, `claude update`, or --claude) is in the log.
+    {"claude_not_usable", {}, {"no claude executable is named", "--claude ", "the claude executable ",
+                               "--version printed no version"}},
     {"working_folder", {}, {"cannot work in ", "memory directory"}},
     {"workspace_limit", {}, {"workspace limit", "limit to its directory", "limited to its directory",
                              "workspace file tools", "sandbox", "bwrap", "apparmor", "permission profile"}},
@@ -81,7 +88,7 @@ bool contains(std::string_view text, std::string_view lowerWord) {
     return false;
 }
 
-constexpr std::string_view kLauncherPrefix = "Nexus driver policy: ";
+constexpr std::string_view kLauncherPrefix = "nexus driver policy: ";
 
 } // namespace
 
@@ -99,7 +106,7 @@ std::string_view driverMessageId(std::string_view code, std::string_view cause) 
 MessageShown driverMessageShown(std::string_view id) {
     if (id == "server_stopping" || id == "session_fresh") return MessageShown::Quiet;
     for (const std::string_view shown : {"conversation_not_resumed", "model_unavailable", "effort_unavailable",
-                                         "setting_refused", "image_not_seen"}) {
+                                         "setting_refused", "image_not_seen", "extra_usage"}) {
         if (id == shown) return MessageShown::Shown;
     }
     return MessageShown::Broken;
@@ -122,8 +129,9 @@ std::string causeInWords(std::string_view cause) {
 }
 
 std::string harnessName(std::string_view harness) {
-    static constexpr std::array<std::pair<std::string_view, std::string_view>, 5> kNames{{
-        {"claude", "Claude"}, {"codex", "Codex"}, {"antigravity", "Antigravity"}, {"grok", "Grok"}, {"muse", "Muse"}}};
+    static constexpr std::array<std::pair<std::string_view, std::string_view>, 6> kNames{{
+        {"claude", "Claude"}, {"codex", "Codex"}, {"antigravity", "Antigravity"}, {"grok", "Grok"}, {"muse", "Muse"},
+        {"mock", "Mock"}}};
     for (const auto& [key, name] : kNames) {
         if (harness == key) return std::string(name);
     }

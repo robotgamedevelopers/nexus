@@ -1,8 +1,10 @@
-// Unit tests of nexus-server's home and config (src/server/home.h): the home under HOME, no HOME, and the server's
-// config over the settings files' parsing, whose own lines are tested with the window's code
-// (tests/window/test_config.cpp). Logic only: the files' text is a string, and HOME is an argument.
+// Unit tests of nexus-server's home and config (src/server/home.h): the home under HOME, no HOME, the old layout
+// refused, and the server's config over the settings files' parsing, whose own lines are tested with the window's code
+// (tests/window/test_config.cpp). Logic only: the files' text is a string, what is on disk is a set, and HOME is an
+// argument.
 
 #include <cstdio>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -65,6 +67,19 @@ void serverConfig() {
     CHECK(readServerConfig("bus-names bare\n", "/s/config", &s, &warnings, &why) && !s.prefixedBusNames);
     CHECK(!readServerConfig("bus-names nexus\n", "/s/config", &s, &warnings, &why) && !s.prefixedBusNames);
     CHECK(has(why, "bus-names nexus is neither bare") && has(why, "prefixed (nexus/<name>)"));
+    // mock-provider: off unless the config says on, so a person's server (no config, or one without the line) never
+    // serves the Mock provider (docs/mock.md); anything but on or off is refused.
+    {
+        ServerSettings m;
+        CHECK(!ServerSettings{}.mockProvider);
+        CHECK(readServerConfig("# nothing yet\n", "/s/config", &m, &warnings, &why) && !m.mockProvider);
+        CHECK(readServerConfig("claude /usr/bin/claude\n", "/s/config", &m, &warnings, &why) && !m.mockProvider);
+        CHECK(readServerConfig("mock-provider on\n", "/s/config", &m, &warnings, &why) && m.mockProvider &&
+              warnings.empty());
+        CHECK(readServerConfig("mock-provider off\n", "/s/config", &m, &warnings, &why) && !m.mockProvider);
+        CHECK(!readServerConfig("mock-provider yes\n", "/s/config", &m, &warnings, &why) && !m.mockProvider);
+        CHECK(has(why, "mock-provider yes is neither on"));
+    }
     // retire-at-idle: not given, the default harnesses (server/drivers.h); a list; none; a bad name refused.
     {
         ServerSettings r;
@@ -161,7 +176,7 @@ void serverConfig() {
 } // namespace
 
 // An AI's memory (docs/accounts.md, "Where an AI's memory lives"): one directory per AI, whatever its account; ais.json's
-// "memory" when it names one, else nexus's own place under HOME. Only the Claude driver is given it.
+// "memory" when it names one, else nexus's own place under HOME. The Claude and RPC drivers are given it.
 void memory() {
     CHECK(aiMemoryDir("/Users/me", nullptr, "rowan") == "/Users/me/.nexus/server/ais/rowan/memory");
     CHECK(aiMemoryDir("/Users/me/", nullptr, "rowan") == "/Users/me/.nexus/server/ais/rowan/memory");
@@ -180,11 +195,17 @@ void memory() {
     addMemoryDir(&onHome, "claude", aiMemoryDir("/Users/me", &r, "rowan"));
     CHECK(onWork.size() == 6 && onWork[4] == "--memory-dir" && onWork[5] == "/Volumes/nova/ai/rowan/memory");
     CHECK(onHome[4] == onWork[4] && onHome[5] == onWork[5]);
-    // Given again, replaced, never twice; another harness, an empty directory or no command: nothing added.
+    // Given again, replaced, never twice. The RPC drivers take it too: their shell writes it (Johnny, 2026-12-02).
     addMemoryDir(&onWork, "claude", "/elsewhere");
     CHECK(onWork.size() == 6 && onWork[5] == "/elsewhere");
+    for (const char* harness : {"codex", "grok", "antigravity", "muse"}) {
+        std::vector<std::string> rpc{"/py", "-m", "nexus_rpc.driver", harness};
+        addMemoryDir(&rpc, harness, "/m");
+        CHECK(rpc.size() == 6 && rpc[4] == "--memory-dir" && rpc[5] == "/m");
+    }
+    // A harness that takes none, an empty directory or no command: nothing added.
     std::vector<std::string> codex{"/py", "-m", "nexus_rpc.driver", "codex"};
-    addMemoryDir(&codex, "codex", "/m");
+    addMemoryDir(&codex, "fleet", "/m");
     CHECK(codex.size() == 4);
     std::vector<std::string> none;
     addMemoryDir(&none, "claude", "/m");
@@ -193,9 +214,126 @@ void memory() {
     CHECK(codex.size() == 4);
 }
 
+// The layout from before ~/.nexus/server is refused, never moved: each of its paths alone refuses, naming every path
+// found, the release that still moves it and the move by hand; the current layout (and an explicit --dir, with no
+// top) passes. `exists` is a set: no files.
+void oldLayout() {
+    const std::string top = "/home/me/.nexus";
+    const std::string dir = top + "/server";
+    std::set<std::string> disk{top + "/client", top + "/client/config", dir, dir + "/store", dir + "/config",
+                               dir + "/drivers", dir + "/server.log", dir + "/server.sock"};
+    const auto on = [&disk](const std::string& path) { return disk.count(path) != 0; };
+    CHECK(oldLayoutRefusal(top, dir, on).empty());
+    CHECK(oldLayoutRefusal("", "/elsewhere", [](const std::string&) { return true; }).empty());
+    for (const std::string& old : {top + "/store", top + "/drivers", top + "/config", top + "/server.log",
+                                   top + "/server.sock", dir + "/.migrating"}) {
+        disk.insert(old);
+        const std::string why = oldLayoutRefusal(top, dir, on);
+        CHECK(has(why, "(" + old + ")") && has(why, "old layout") && has(why, "0.2.17") && has(why, "into " + dir));
+        disk.erase(old);
+    }
+    disk.insert(top + "/store");
+    disk.insert(top + "/config");
+    const std::string both = oldLayoutRefusal(top, dir, on);
+    CHECK(has(both, "(" + top + "/store, " + top + "/config)") && both.find('\n') == std::string::npos);
+}
+
+// One home (docs/one-home.md): every AI's home is <home_root>/<name>, the root one value (ais.json "home_root", else
+// ~/nexus), never in ~/.nexus; the old homes the AI said it is done with are no longer granted; a nexus session's notes
+// in the AI's own Cairn store are the session nexus-<id>.
+void oneHome() {
+    CHECK(aiHomeRoot("/Users/me", nullptr) == "/Users/me/nexus");
+    CHECK(aiHomeRoot("/Users/me/", nullptr) == "/Users/me/nexus");
+    CHECK(aiHomeRoot("", nullptr).empty() && aiHomeRoot("rel", nullptr).empty());
+    CHECK(aiHomeDir("/Users/me", nullptr, "emma") == "/Users/me/nexus/emma");
+    CHECK(aiHomeDir("/Users/me", nullptr, "../x").empty() && aiHomeDir("", nullptr, "emma").empty());
+    accounts::Registry r;
+    r.homeRoot = "/Volumes/nexus/homes/";
+    CHECK(aiHomeRoot("/Users/me", &r) == "/Volumes/nexus/homes/");
+    CHECK(aiHomeDir("/Users/me", &r, "emma") == "/Volumes/nexus/homes/emma");
+    // The root is never HOME, above it, or in ~/.nexus: "nexus" and ".nexus" are different places.
+    CHECK(homeRootRefusal("/Users/me/nexus", "/Users/me").empty());
+    CHECK(homeRootRefusal("/Users/me/nexus/", "/Users/me/").empty());
+    CHECK(!homeRootRefusal("/Users/me", "/Users/me").empty());
+    CHECK(!homeRootRefusal("/Users", "/Users/me").empty());
+    CHECK(!homeRootRefusal("/", "/Users/me").empty());
+    CHECK(!homeRootRefusal("nexus", "/Users/me").empty());
+    CHECK(homeRootRefusal("/Users/me/.nexus", "/Users/me").find("~/.nexus") != std::string::npos);
+    CHECK(homeRootRefusal("/Users/me/.nexus/server/homes", "/Users/me").find("~/.nexus") != std::string::npos);
+    CHECK(homeRootRefusal("/Users/me/.nexusish", "/Users/me").empty());
+    // Old homes still granted: the file's list less the lines the AI wrote, compared whole.
+    const std::vector<std::string> old{"/Users/me/emma-working", "/Users/me/NexusWorkspaces/emma"};
+    CHECK(oldHomesGranted(old, "") == old);
+    CHECK(oldHomesGranted(old, "  /Users/me/emma-working/  \n") ==
+          std::vector<std::string>{"/Users/me/NexusWorkspaces/emma"});
+    CHECK(oldHomesGranted(old, "/Users/me/emma-working\n/Users/me/NexusWorkspaces/emma").empty());
+    CHECK(oldHomesGranted(old, "/Users/me/emma\n/Users/me/emma-working/sub\n/elsewhere\n") == old);
+    CHECK(oldHomesGranted({}, "/Users/me/emma-working").empty());
+    // The AI's own Cairn store, and the session's name in it.
+    CHECK(aiCairnsDir(nullptr, "emma").empty() && aiCairnsDir(&r, "emma").empty());
+    accounts::AI emma{"emma", {}, ""};
+    emma.cairns = "/Users/me/nexus/emma/cairns";
+    r.ais = {emma};
+    CHECK(aiCairnsDir(&r, "emma") == "/Users/me/nexus/emma/cairns");
+    CHECK(cairnSessionName(42) == "nexus-42");
+}
+
+// No memory (docs/one-home.md, "No memory"): "memory": false for an AI, or at the top of ais.json for every AI that does
+// not say otherwise, gives its driver --no-memory and no directory; the default, and "memory": true, give one.
+void noMemory() {
+    accounts::Registry r;
+    accounts::AI claude{"Claude", {"work"}, "work"};
+    accounts::AI kept{"kept", {"work"}, "work"};
+    kept.memory = "/Users/me/nexus/kept/working-memory";
+    r.ais = {claude, kept};
+    auto told = [&](const std::string& name, const std::string& harness = "claude") {
+        std::vector<std::string> c{"/node", "/main.js", "--account", "work"};
+        addMemory(&c, harness, "/Users/me", &r, name);
+        return std::vector<std::string>(c.begin() + 4, c.end());
+    };
+    // A new install: each AI has an empty memory directory of its own (it may use it or not).
+    CHECK(r.memoryOn("Claude"));
+    CHECK((told("Claude") == std::vector<std::string>{"--memory-dir", "/Users/me/.nexus/server/ais/Claude/memory"}));
+    r.ais[0].memoryOn = false;
+    CHECK((told("Claude") == std::vector<std::string>{"--no-memory"}));
+    // Every harness's driver takes it (drivers/rpc driver.py --no-memory), and --read-dir for its old homes; a harness
+    // no driver of which takes a memory directory is told neither.
+    for (const char* harness : {"claude", "codex", "grok", "antigravity", "muse"}) {
+        CHECK((told("Claude", harness) == std::vector<std::string>{"--no-memory"}));
+        CHECK(takesNoMemory(harness) && takesReadDirs(harness));
+    }
+    CHECK(told("Claude", "other").empty());
+    CHECK(!takesNoMemory("other") && !takesReadDirs("other") && !takesNoMemory("") && !takesReadDirs("Codex"));
+    r.ais[0].memoryOn.reset();
+    r.memoryDefault = false;
+    CHECK((told("Claude") == std::vector<std::string>{"--no-memory"}));
+    // A directory named, or "memory": true, is on whatever the top says.
+    CHECK((told("kept") == std::vector<std::string>{"--memory-dir", "/Users/me/nexus/kept/working-memory"}));
+    r.ais[0].memoryOn = true;
+    CHECK((told("Claude") == std::vector<std::string>{"--memory-dir", "/Users/me/.nexus/server/ais/Claude/memory"}));
+    // Off replaces a --memory-dir the drivers file's line gives, and is said once.
+    r.ais[0].memoryOn = false;
+    std::vector<std::string> c{"/node", "/main.js", "--memory-dir", "/x"};
+    addMemory(&c, "claude", "/Users/me", &r, "Claude");
+    addMemory(&c, "claude", "/Users/me", &r, "Claude");
+    CHECK((c == std::vector<std::string>{"/node", "/main.js", "--no-memory"}));
+}
+
+void pushGuard() {
+    const std::string place = "/home/me/.nexus/server/push-guard";
+    CHECK(pushGuardNotice(place, [](const std::string&) { return true; }).empty());
+    const std::string said = pushGuardNotice(place, [&](const std::string& p) { return p != place; });
+    CHECK(has(said, "no push guard is installed at " + place) && has(said, "git-hooks/"));
+    CHECK(said.find('\n') == std::string::npos);
+}
+
 int main() {
+    pushGuard();
     home();
+    oldLayout();
     memory();
+    oneHome();
+    noMemory();
     serverConfig();
     if (failures != 0) {
         std::fprintf(stderr, "%d check(s) failed\n", failures);

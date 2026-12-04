@@ -43,8 +43,11 @@
 (* text, tools, nexus_ask_secret and nexus_bus_send calls (a send also     *)
 (* from a turn the harness began itself, with no Nexus turn open, to       *)
 (* deliver a background agent's result), an assistant's error, the result, *)
-(* a refusal (an API key, overage), the stream failing, a --resume id it   *)
-(* does not know, and an interrupt's answer.                               *)
+(* a refusal (an API key), the stream failing, a --resume id it does not   *)
+(* know, and an interrupt's answer. Paid extra usage is no refusal: the    *)
+(* turn goes on, and the driver's one notice of it (an `other` error with  *)
+(* no turn, test/trace.ts) is outside this machine, as the credential      *)
+(* line is (Glenn, 2026-12-03: "Yes, allow it").                           *)
 (*                                                                         *)
 (* The harness also begins turns of its own, with no Nexus turn open, to   *)
 (* give the AI what its background agents returned (docs/driver-          *)
@@ -74,12 +77,13 @@ Asks == 1..MaxAsk
 Ids == (0..MaxTurn) \cup (0..MaxAsk)
 Stages == {"none", "waiting", "applying", "pushed", "taken"}
 Failures == {None, "harness", "no-credential", "rate-limit", "usage-limit", "model-limit"}
-Windows == {None, "harness", "usage-limit", "model-limit"}
+Windows == {None, "rate-limit", "usage-limit", "model-limit"}
 NoChanges == [f \in Fields |-> None]
 Changes == [Fields -> Values \cup {None}]
 Settled == [Fields -> Values \cup {Start}]
 Kinds == {"text", "text-end", "tool", "ask-secret", "bus-send", "wake", "done-ok", "done-stopped", "done-error",
-          "error-harness", "error-no-credential", "error-session-not-found", "error-usage-limit", "error-model-limit"}
+          "error-harness", "error-no-credential", "error-session-not-found", "error-usage-limit", "error-model-limit",
+          "error-rate-limit"}
 
 VARIABLES phase, resume, open, stage, stopping, textOpen, failure, intFor, pending, carry, inUse, last,
           secrets, asking, asks, bus, own, woke, sent, dones, wrote, want, turnWant, act
@@ -504,8 +508,9 @@ ResultError(window) ==
     ELSE IF window # None /\ failure \in {None, "rate-limit", "usage-limit"}
          THEN CASE window = "model-limit" -> "error-model-limit"
                 [] window = "usage-limit" -> "error-usage-limit"
-                [] OTHER -> "error-harness"
-    ELSE IF failure = "usage-limit" THEN "error-usage-limit" ELSE "error-harness"
+                [] OTHER -> "error-rate-limit"
+    ELSE IF failure = "usage-limit" THEN "error-usage-limit"
+    ELSE IF failure = "rate-limit" THEN "error-rate-limit" ELSE "error-harness"
 
 ResultWindow(kind, window, refuse, lost) ==
     /\ Running

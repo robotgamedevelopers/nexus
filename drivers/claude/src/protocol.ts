@@ -1,6 +1,8 @@
 // The driver protocol (docs/driver-protocol.md), the driver's side: the lines it reads from nexus-server, refused by
 // the same rules as the reference reader (src/driver/protocol.cpp), and the lines it writes. Pure: no OS, no time.
 
+import type { HouseFields } from './house.js';
+
 /** The version this driver states in its hello. */
 export const kProtocolVersion = 1;
 
@@ -51,6 +53,8 @@ export interface ServerInfo {
     vaultContext?: string;
     cairn?: string;
     cairnStore?: string;
+    cairnSession?: string;      // the session name in the AI's own Cairn store (docs/one-home.md), with cairnPrevious,
+    cairnPrevious?: string;     // nexus's per-session store, read beside it and copied in by "import"
     reserve?: string;
     reserveContext?: string;
     sprint?: string;
@@ -59,6 +63,9 @@ export interface ServerInfo {
     sandbox?: string;
     nova?: string;
     toolPrincipal?: string;
+    source?: string;                    // the running build's source folder (docs/house.md)
+    build?: string;
+    version?: string;
 }
 
 export interface SecretAnswer {
@@ -85,7 +92,7 @@ export type Decoded = { message: ServerMessage } | { error: string; turn?: numbe
 
 export type Billing = 'subscription' | 'api-key' | 'none';
 export type Outcome = 'ok' | 'stopped' | 'error';
-export type ErrorCode = 'protocol' | 'no-credential' | 'session-not-found' | 'harness' | 'usage-limit' | 'model-limit' | 'other';
+export type ErrorCode = 'protocol' | 'no-credential' | 'session-not-found' | 'harness' | 'rate-limit' | 'usage-limit' | 'model-limit' | 'other';
 
 export interface Usage {
     input_tokens?: number;
@@ -111,16 +118,24 @@ export interface CheckFields {
     account?: string;
 }
 
+// A nexus_bus_status query (bus-sender.ts nativeBusStatus): its action, and the notes verbs' arguments (docs/notes.md).
+export interface BusQueryArgs { action: string; id?: string | undefined; to?: string | undefined; text?: string | undefined; attach?: string[] | undefined; name?: string | undefined }
+
 export type DriverMessage =
     | { kind: 'hello'; protocol: number; harness: string; features?: string[] }
     | { kind: 'credential'; billing: Billing; plan?: string }
     | { kind: 'session'; id: string }
     | { kind: 'text'; turn: number; delta: string }
     | { kind: 'quota'; minutes: number; used_percent: number; model?: string }
-    | { kind: 'child-agents'; count: number }
+    | { kind: 'child-agents'; count: number; labels?: string[] }
     // The harness is doing work of its own, or will wake the AI, with no Nexus turn open (an older server skips it).
     | { kind: 'busy'; busy: boolean }
+    // What Claude said of its own goal (docs/goals.md, "Per harness"): set, cleared (or met), or refused with its words.
+    | { kind: 'goal'; state: 'set' | 'cleared' | 'refused'; text?: string; cause?: string }
     | { kind: 'wake'; prompt: string }
+    // Claude Code compacts the AI's context: start, then end (ok false: it failed). An older server skips it.
+    | { kind: 'compaction'; phase: 'start' }
+    | { kind: 'compaction'; phase: 'end'; ok: boolean }
     | { kind: 'text-end'; turn: number }
     | { kind: 'tool'; turn: number; name: string; summary: string }
     | { kind: 'queue'; turn: number; steer: number[]; follow_up: number[] }
@@ -128,9 +143,13 @@ export type DriverMessage =
     | { kind: 'done'; turn: number; outcome: Outcome; session_cost_usd?: number; usage?: Usage }
     | { kind: 'error'; cause: string; fix: string; turn?: number; code: ErrorCode; resets_at?: number } & CheckFields
     | { kind: 'ready' }
-    | { kind: 'bus-query'; turn: number; nonce: string; action: string }
-    | { kind: 'bus-send'; turn: number; nonce: string; to: string; subject: string; body: string; reply_to?: string | undefined }
-    | { kind: 'ask-secret'; ask: number; account: string; what: string; why: string };
+    | ({ kind: 'bus-query'; turn: number; nonce: string } & BusQueryArgs)
+    | { kind: 'bus-send'; turn: number; nonce: string; to: string; subject: string; body: string; reply_to?: string | undefined; at?: string | undefined; in?: string | undefined; key?: string | undefined }
+    | { kind: 'ledger'; turn: number; nonce: string; action: string; id?: string; what?: string; until?: string;
+        how_to_stop?: string; state?: string; note?: string }
+    | { kind: 'ask-secret'; ask: number; account: string; what: string; why: string }
+    // nexus_rough_edge and nexus_asked (docs/house.md), answered by a bus-result with the same nonce.
+    | ({ kind: 'house'; turn: number; nonce: string } & HouseFields);
 
 // ---- Reading ----
 
@@ -320,6 +339,10 @@ export function decodeServerLine(bytes: Uint8Array): Decoded {
                 if (typeof cairn !== 'string' || !cairn.startsWith('/') || typeof cairnStore !== 'string' || !cairnStore.startsWith('/'))
                     return field('has an invalid Cairn configuration');
             }
+            const cairnSession = member(value, 'cairnSession'), cairnPrevious = member(value, 'cairnPrevious');
+            if ((cairnSession !== undefined && (typeof cairnSession !== 'string' || !/^[A-Za-z0-9._-]{1,128}$/u.test(cairnSession) || cairn === undefined))
+                || (cairnPrevious !== undefined && (typeof cairnPrevious !== 'string' || !cairnPrevious.startsWith('/') || cairnSession === undefined)))
+                return field('has an invalid Cairn session');
             const toolkit = member(value, 'toolkit'), sandbox = member(value, 'sandbox'), toolPrincipal = member(value, 'toolPrincipal');
             const nova = member(value, 'nova');
             if ([toolkit, sandbox, nova].some(path => path !== undefined && (typeof path !== 'string' || !path.startsWith('/'))))
@@ -335,7 +358,16 @@ export function decodeServerLine(bytes: Uint8Array): Decoded {
                 if (typeof sprint !== 'string' || !sprint.startsWith('/') || typeof sprintServices !== 'string' || !sprintServices.startsWith('/'))
                     return field('has an invalid sprint configuration');
             }
+            // The house (docs/house.md): the running build's source folder, by an absolute path, its build and version.
+            const source = member(value, 'source'), build = member(value, 'build'), version = member(value, 'version');
+            if (source !== undefined && (typeof source !== 'string' || !source.startsWith('/')))
+                return field('has an invalid source folder');
+            if ([build, version].some(v => v !== undefined && typeof v !== 'string')) return field('has an invalid build or version');
+            if (source === undefined && (build !== undefined || version !== undefined))
+                return field('has a build or version without a source');
             return { message: { kind: 'server', features,
+                ...(typeof source === 'string' ? {source} : {}), ...(typeof build === 'string' ? {build} : {}),
+                ...(typeof version === 'string' ? {version} : {}),
                 ...(typeof sprint === 'string' && typeof sprintServices === 'string' ? {sprint, sprintServices} : {}),
                 ...(typeof toolkit === 'string' ? {toolkit} : {}), ...(typeof sandbox === 'string' ? {sandbox} : {}),
                 ...(typeof nova === 'string' ? {nova} : {}),
@@ -343,7 +375,9 @@ export function decodeServerLine(bytes: Uint8Array): Decoded {
                 ...(typeof reserve === 'string' && typeof reserveContext === 'string' ? {reserve, reserveContext} : {}),
                 ...(typeof fleetConfig === 'string' && typeof fleetStore === 'string' ? {fleetConfig, fleetStore, ...(typeof fleetScope === 'string' ? {fleetScope} : {})} : {}),
                 ...(typeof vault === 'string' && typeof vaultContext === 'string' ? {vault, vaultContext} : {}),
-                ...(typeof cairn === 'string' && typeof cairnStore === 'string' ? {cairn, cairnStore} : {}), ...(roadmap ? {roadmap} : {}) } };
+                ...(typeof cairn === 'string' && typeof cairnStore === 'string' ? {cairn, cairnStore,
+                    ...(typeof cairnSession === 'string' ? {cairnSession} : {}),
+                    ...(typeof cairnPrevious === 'string' ? {cairnPrevious} : {})} : {}), ...(roadmap ? {roadmap} : {}) } };
         }
         case 'bus-result': {
             const nonce = member(value, 'nonce'), receipt = member(value, 'receipt'), error = member(value, 'error');

@@ -73,7 +73,7 @@ bool writePng(std::vector<uint8_t>& bytes, PrUVec2 size, const char* path) {
 }
 
 OffscreenFrame::OffscreenFrame(View& view, PrFontSet* fonts, PrVec2 extent, float ratio, bool seeThrough)
-    : view_(view), extent_(extent), ratio_(ratio) {
+    : view_(view), fonts_(fonts), extent_(extent), ratio_(ratio) {
     shaper_ = prTextShaperCreate(PrTextShaperBackend_Default);
     PrLayoutTreeDesc treeDesc{.shaper = shaper_, .targetPixelRatio = ratio};
     tree_ = prLayoutTreeCreate(&treeDesc);
@@ -85,13 +85,14 @@ OffscreenFrame::OffscreenFrame(View& view, PrFontSet* fonts, PrVec2 extent, floa
     }
     // The window paints its fill once over the transparent canvas, as in the live overlay; at the text scale the view
     // asks for, as the live window's first frame takes it (view.h beginWindowFrame).
-    // The prompt and the column take the share of the width the view asks for, and the replies the column's whole
-    // width where it asks for that, as beginWindowFrame gives them (an iPad's regular width, View::columnScale; an
-    // iPhone's compact one, View::fullWidthReplies).
+    // The prompt and the column take the share of the width the view asks for, and the replies and the person's
+    // messages the column's whole width where it asks for that, as beginWindowFrame gives them (an iPad's regular
+    // width, View::columnScale; iOS and iPadOS, View::fullWidthMessages).
     if (view_.look != nullptr) {
         view_.look->textSteps = view_.askedTextSteps;
         view_.look->prompt.width *= view_.columnScale;
-        if (view_.fullWidthReplies) view_.look->transcriptStyle.replyWidth = 100;
+        if (view_.fullWidthMessages) view_.look->transcriptStyle.replyWidth = 100;
+        if (view_.fullWidthMessages) view_.look->ui.person_bubble_max_percent = 100;
     }
     PrKitTheme theme = windowTheme(fonts, seeThrough, view_.askedTextSteps);
     // The compositor's clock is the frames' made-up time (frame, frameAt), so what it animates (a scrollbar's fade)
@@ -119,6 +120,10 @@ void OffscreenFrame::frame(const std::function<void(double, const PrAppDisplay&)
     if (before) before(time, display_);
     PrUiFrameDesc desc{.time = time, .delta = 1 / 60.0, .extent = extent_, .maxRounds = 4,
         .display = display_, .preferences = {}};
+    // The look the server's policy asks for (message_card, ui_colors, the prompt's and the transcript's styles), taken
+    // as the live window takes it each frame (FrameHost::frame): a shot that skipped it drew the defaults, a white
+    // card on the dark window (Glenn, 2026-12-03: "Uh, the background should not be white man.").
+    if (view_.look != nullptr) beginWindowFrame(view_, kit_, fonts_);
     Build b{&view_, kit_};
     prUiFrame(ui_, &desc, buildOffscreen, &b);
     if (after) after();
@@ -139,6 +144,7 @@ bool OffscreenFrame::pixelsHdr(std::vector<uint8_t>& bytes, bool stripes) {
 
 void OffscreenFrame::frameAt(double time, double delta) {
     view_.time = time;
+    if (view_.look != nullptr) beginWindowFrame(view_, kit_, fonts_);
     PrUiFrameDesc desc{.time = time, .delta = delta, .extent = extent_, .maxRounds = 4,
         .display = display_, .preferences = {}};
     Build b{&view_, kit_};

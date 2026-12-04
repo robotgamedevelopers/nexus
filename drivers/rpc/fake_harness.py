@@ -44,6 +44,9 @@ if mode == "codex":
     assert os.environ["CODEX_HOME"] == str(home / ".codex")
 elif mode == "grok":
     assert os.environ["GROK_HOME"] == str(home / ".grok") and os.environ["GROK_AGENT"] == "nexus-conversation"
+    # Grok's own memory switch (--no-memory), for a test to see.
+    if "GROK_MEMORY" in os.environ:
+        (home / "grok-memory").write_text(os.environ["GROK_MEMORY"])
 elif mode == "muse":
     assert os.environ["TBH_CREDENTIAL_BACKEND"] == "file"
 elif mode == "antigravity":
@@ -59,8 +62,14 @@ bad = (home / "signed-out").exists()
 
 
 def check_context(instructions):
+    # Each startup text the harness is given, for a test to read what it said (the AI's memory among it).
+    with open(home / "instructions.jsonl", "a") as f:
+        f.write(json.dumps(instructions) + "\n")
     if (home / "primary-instructions").exists():
-        assert instructions.rstrip("\n") == (home / "primary-instructions").read_text()
+        # The primary context, then the file-access rule every session carries (nexus_rpc/file-access-rule.txt).
+        primary, rule = instructions.rstrip("\n").split("\n\n", 1)
+        assert primary == (home / "primary-instructions").read_text()
+        assert rule.startswith("File access (nexus, a standing rule):") and "\n\n" not in rule
         return
     assert instructions.startswith("Standing instructions from a synthetic home.\n\n")
     assert "If they choose Nova Seed" in instructions
@@ -120,6 +129,9 @@ def patterns_of(schema):
                     yield from patterns_of(sub)
 
 
+HELD = []
+
+
 def toolbox():
     """The harness's toolbox, built as a session opens, as each harness does: the driver's MCP server (the socket the
     driver gave the harness, recorded in mcp-socket by test_driver.run_fixture) asked initialize and tools/list, and
@@ -130,21 +142,25 @@ def toolbox():
         return None
     import re
     import socket as sockets
-    with sockets.socket(sockets.AF_UNIX) as s:
-        s.connect(named.read_text())
-        stream = s.makefile("rw")
+    # Held open for the life of the process, as a harness holds its MCP server's connection: one that ends while the
+    # harness runs on is a drop the driver brings back (tool_link.ToolLink.closed).
+    s = sockets.socket(sockets.AF_UNIX)
+    HELD.append(s)
+    s.connect(named.read_text())
+    stream = s.makefile("rw")
+    HELD.append(stream)
 
-        def call(n, method, params):
-            stream.write(json.dumps({"jsonrpc": "2.0", "id": n, "method": method, "params": params}) + "\n")
-            stream.flush()
-            answer = json.loads(stream.readline())
-            assert answer.get("id") == n and "result" in answer, answer
-            return answer["result"]
-        call(1, "initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
-                               "clientInfo": {"name": mode, "version": "1"}})
-        stream.write(json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n")
+    def call(n, method, params):
+        stream.write(json.dumps({"jsonrpc": "2.0", "id": n, "method": method, "params": params}) + "\n")
         stream.flush()
-        tools = call(2, "tools/list", {})["tools"]
+        answer = json.loads(stream.readline())
+        assert answer.get("id") == n and "result" in answer, answer
+        return answer["result"]
+    call(1, "initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
+                           "clientInfo": {"name": mode, "version": "1"}})
+    stream.write(json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n")
+    stream.flush()
+    tools = call(2, "tools/list", {})["tools"]
     (home / "toolbox.json").write_text(json.dumps([t["name"] for t in tools]))
     for tool in tools:
         schema = tool.get("inputSchema")
@@ -237,7 +253,11 @@ for line in sys.stdin:
             assert Path.cwd() == (home / "room").resolve()
             if m == "session/start":
                 assert Path(p["workspaceRoot"]) == home / "room"
-        if mode == "antigravity":
+            else:
+                # A pasted image Muse can no longer read is a marker on resume, never a lost conversation.
+                assert p.get("missingInputAssets") == "report"
+        if mode == "antigravity" and not (home / "catalog-only").exists():
+            # A catalog refresh (refresh_catalog.account_catalog) opens a session for its models alone, with no AI.
             check_context(p["_meta"]["antigravity"]["systemPrompt"]["append"])
             # Where each conversation runs, and whether its room holds the sub-agent type, for the test to compare.
             with open(home / "rooms.jsonl", "a") as f:
@@ -363,7 +383,9 @@ for line in sys.stdin:
         prompts += 1
         # The pasted images given with the prompt, as the harness took them, and the text it read.
         (home / "images.json").write_text(json.dumps({"text": texts[-1], "images": [
-            x.get("url") or x.get("mimeType") + ";" + x.get("data") for x in parts if x.get("type") == "image"]}))
+            x.get("url") or (f"{x['mediaType']};{x['width']}x{x['height']};{x['base64Data']}" if mode == "muse"
+                             else x.get("mimeType") + ";" + x.get("data"))
+            for x in parts if x.get("type") == "image"]}))
         (home / "sent").touch()
         if mode == "codex" and "model" in p:
             chose(p["model"])
@@ -377,7 +399,9 @@ for line in sys.stdin:
             fault = json.loads(scenario.read_text())
             for notification in fault.get("events", []):
                 event(notification["method"], **notification["params"])
-            print(json.dumps({"id": msg["id"], **fault["response"]}), flush=True)
+            # No response: the harness holds the prompt open, as agy may after its agent executor error.
+            if "response" in fault:
+                print(json.dumps({"id": msg["id"], **fault["response"]}), flush=True)
             continue
         if prompt == "hold-tool":
             # A tool command started in a process group of its own, as Codex starts a shell command.
@@ -387,7 +411,11 @@ for line in sys.stdin:
             time.sleep(50)
         if m == "session/prompt":
             if prompt == "steer-wait":
-                # The prompt stays open until the steers the test expects come (above).
+                # The prompt stays open until the steers the test expects come (above), after the test's notifications
+                # for it (an Antigravity sub-agent started, say, which keeps agy's prompt open while it runs).
+                scripted = home / "acp-events.json"
+                for e in json.loads(scripted.read_text()) if scripted.exists() else []:
+                    event(e["method"], **e["params"])
                 acp_held = msg["id"]
                 steers_left = int((home / "steers").read_text()) if (home / "steers").exists() else 1
                 continue
@@ -404,6 +432,10 @@ for line in sys.stdin:
                 },
             )
             result = {"stopReason": "end_turn"}
+            # A test's fields of the prompt's result (its usage, say).
+            extra = home / "prompt-result.json"
+            if extra.exists():
+                result.update(json.loads(extra.read_text()))
         elif mode == "codex":
             event(
                 "item/completed",
@@ -435,6 +467,11 @@ for line in sys.stdin:
             held, pending = pending, []
             steers_left = int((home / "steers").read_text()) if (home / "steers").exists() else 1
             refuse = prompt == "steer-refuse"
+    # A test's answers to the usage reads (usage/read, usage/refresh, account/rateLimits/read, _x.ai/billing): each
+    # method's fields replace those above.
+    answers = home / "usage-answers.json"
+    if answers.exists() and m in json.loads(answers.read_text()):
+        result = {**result, **json.loads(answers.read_text())[m]}
     print(json.dumps({"id": msg["id"], "result": result}), flush=True)
     for method, params in pending:
         event(method, **params)

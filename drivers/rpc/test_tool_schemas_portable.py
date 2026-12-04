@@ -1,4 +1,4 @@
-"""Every tool schema Nexus advertises must build in every harness. Antigravity validates each schema against the JSON
+"""Every tool schema nexus advertises must build in every harness. Antigravity validates each schema against the JSON
 Schema metaschema and compiles every `pattern` with Go's regexp (RE2); one pattern RE2 refuses and the AI's whole toolbox
 fails to build, so the AI cannot run at all (Emma, 2026-12-01: a lookahead in nexus_sprint's action). RE2 has no
 lookaround, no backreference, no atomic group and no possessive quantifier; this test refuses each in any pattern of any
@@ -42,7 +42,7 @@ class PortableSchemas(unittest.TestCase):
         on = "/x"
         return project_tools.listed_tools(shell=True, broker=on, toolkit_path=on, reserve=on, fleet_config=on, sprint=on,
                                           vault=on, cairn=on, roadmap=on, nova=on, sandbox=on, query_bus=True,
-                                          native_send=True) + \
+                                          native_send=True, source={"source": on}, house=True) + \
             project_tools.listed_tools(sender="ada")
 
     def test_no_listed_tool_has_a_pattern_go_regexp_refuses(self):

@@ -111,7 +111,7 @@ ASSUME Bug \in {"none", "no_lock", "no_sync", "in_memory_only", "overwrite_prev"
                 "cut_at_deadline", "agents_ignored", "defer_stops", "hold_lock_start", "stop_marks",
                 "swap_drops", "swap_resends", "swap_as_person", "swap_to_older", "swap_keeps_drain",
                 "interrupt_swaps", "swap_present_first", "swap_refused_ends", "starter_unread",
-                "await_superseded_fails"}
+                "await_superseded_fails", "held_is_gap"}
 
 Stages == {"switching", "draining", "starting", "rolling-back"}
 \* "to!" is `handover <build> --interrupt`: the operator's override, which may stop work a withdrawn drain left running.
@@ -473,6 +473,20 @@ DrainWait(a) ==
     /\ HandoverStopMark
     /\ UNCHANGED <<Locals, lock, cur, prev, HDisk, Counts, stops, asPerson, orphan>>
 
+\* `held_is_gap` (the code before 2026-12-04; the studio's install): a server whose loop is held answers no probe
+\* while it still holds its socket. The handover timed that silence as the swap's exec (its socket away) and gave up
+\* after start_wait_ms, ending the command failed while the swap it had asked was still to come; the server took the
+\* swap, swapped at its swap point and served the target. The code tells a held loop (connected, no answer) from an
+\* exec (no socket) and waits for a held one under the drain's deadline (handover.cpp Drain, ServerSeen::held), so
+\* with `Bug = "none"` this step is never enabled: DrainWait waits for the swap's outcome (SrvSwap).
+HeldTakenForGap(a) ==
+    /\ Bug = "held_is_gap"
+    /\ pc[a] = "drain_wait" /\ srv.b # 0 /\ srv.to # 0
+    /\ pc' = [pc EXCEPT ![a] = "unlock"]
+    /\ failed' = [failed EXCEPT ![a] = didOwn[a]]
+    /\ UNCHANGED <<Locals, lock, cur, prev, HDisk, srv, Tallies>>
+    /\ UNCHANGED Marks
+
 \* Start `rtgt[a]` (through `current/bin/nexus-server serve`) and wait for it to answer SERVING.
 \* Where the launch agent runs the server, a command other than its supervisor starts it with `launchctl kickstart`
 \* (Forks is FALSE): its supervisor resumes `handover/state` once the lock is free, so the command hands the lock over
@@ -754,7 +768,7 @@ Step(a) ==
     \/ Switch(a)
     \/ WriteState(a, "wdrain", "draining", "sdrain", "drain")
     \/ SyncState(a, "sdrain", "drain")
-    \/ DrainStep(a) \/ DrainWait(a)
+    \/ DrainStep(a) \/ DrainWait(a) \/ HeldTakenForGap(a)
     \/ WriteState(a, "wstart", "starting", "sstart", "start")
     \/ SyncState(a, "sstart", "start")
     \/ StartStep(a)
@@ -907,6 +921,10 @@ SwapNeverAdoptsWork ==
 \* A draining server skips the work a swap point waits on (a usage refresh it never finishes), so a swap asked while it
 \* drains never comes: on the studio, 2026-11-30, a rollback's swap back waited until the supervisor killed the server.
 SwapNotDraining == srv.to # 0 => ~srv.draining
+
+\* A command never ends failed while a swap is still to come: what it waits for may yet serve its target (the studio,
+\* 2026-12-04: install failed, then the server swapped and served the target). Reversed witness HHeldIsGap.
+NoFailMidSwap == [][\A a \in Procs : (~failed[a] /\ failed'[a]) => srv'.to = 0]_vars
 
 \* `handover <build> --interrupt` never asks a swap: the operator's override drains, stops the work once its grace has
 \* passed, and starts the target fresh under the supervisor, so nothing rests on the running build reading the target.

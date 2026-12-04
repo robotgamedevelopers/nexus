@@ -1,5 +1,6 @@
 // Trace walk: drives the window's account state for one conversation (src/frame_host.cpp: startLogin through /select
-// and /login, activateSignIn through the sign-in card, switchAccount through the account menu, and pollLink's taking of
+// and the sign-in card's own sign-in (loginAccount), activateSignIn through the sign-in card, accountAction through a
+// row of the card ("sign_in:"), switchAccount through the account menu, and pollLink's taking of
 // each state, a lost link and a cut action, with settleLogin after it) with a seeded random walk, and writes the trace
 // as WindowLoginTraceData.tla for models/WindowLoginTrace.tla, under which TLC checks it is a behaviour of
 // models/WindowLogin.tla.
@@ -182,7 +183,7 @@ struct Walk {
 
     void step() {
         const auto& x = kAccts[pick(kAccts.size())];
-        switch (pick(up ? 12 : 1)) {
+        switch (pick(up ? 13 : 1)) {
         case 0:
             if (up) {
                 if (pick(4) == 0) {     // lost; its unapplied actions sent again when it is back, or cut
@@ -250,6 +251,10 @@ struct Walk {
         case 10:
             view.activateSignIn();
             record("card", "");
+            return;
+        case 11:
+            view.accountAction("sign_in:" + x);     // a row of the sign-in card, or its Enter
+            record("choose", x);
             return;
         default:
             view.switchAccount(x);

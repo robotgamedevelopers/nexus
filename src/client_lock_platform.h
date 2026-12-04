@@ -1,6 +1,7 @@
 // The client lock's system side (client_lock.h): the owner's authentication, and the OS's events that lock which Prax's
 // lib/app does not report. Each system's code is beside this file: lock_mac.mm (LocalAuthentication, AppKit) and
-// lock_win.cpp (Windows Hello through UserConsentVerifier, Win32).
+// lock_win.cpp (Windows Hello through UserConsentVerifier, Win32); lock_linux.cpp has no authenticator, as the live
+// client has no lock and only the --locked fixture draws one.
 //
 // Prax reports two of the events itself, and main.cpp takes them from it: PrAppEventKind_Suspend (the machine is about
 // to sleep: NSWorkspaceWillSleepNotification, PBT_APMSUSPEND) and PrAppEventKind_ScreenLocked (com.apple.screenIsLocked,
@@ -31,8 +32,9 @@ using LockPost = std::function<void(LockNotice)>;
 class LockAuthenticator {
 public:
     virtual ~LockAuthenticator() = default;
-    // How the lock screen names the system's authentication: "Touch ID or your password", "Windows Hello".
-    virtual std::string method() const = 0;
+    // How the lock screen names the system's authentication, in the profile's words (ui_text lock_method_*): "Touch ID
+    // or your password", "Windows Hello".
+    virtual std::string method(const UiText& words) const = 0;
     // Asks the system to authenticate the device's owner for attempt `attempt`, over the window behind `surface`. The
     // answer (granted, or which refusal, with the system's own words) is posted once, from any thread. A request that
     // cannot even start is posted as Unavailable with why: never nothing.

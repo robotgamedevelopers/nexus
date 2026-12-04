@@ -35,6 +35,7 @@ Step(r) ==
       [] r.op = "login"       -> W!Start(r.x, FALSE)
       [] r.op = "card"        -> W!Card
       [] r.op = "pick"        -> W!Pick(r.x)
+      [] r.op = "choose"      -> W!Choose(r.x)
       [] OTHER                -> FALSE
 
 Is(r) ==

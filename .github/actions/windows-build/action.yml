@@ -1,4 +1,4 @@
-# The native Windows build (ci.yml's windows job says what it holds) on a fleet Windows runner (captain's Windows side,
+# The native Windows build (windows.yml's windows job says what it holds) on a fleet Windows runner (captain's Windows side,
 # label nexus-pr; never a GitHub-hosted one): MSVC x64 at /W4, warnings as errors. Used by ci.yml and cache-warm.yml.
 #
 # Everything is kept on the machine between jobs, on D: (C: is nearly full on captain), in a directory of the runner's
@@ -46,7 +46,9 @@ runs:
         $ErrorActionPreference = 'Stop'
         $ProgressPreference = 'SilentlyContinue'
         if ($env:RUNNER_ENVIRONMENT -ne 'self-hosted') { throw "windows-build runs only on the fleet's own runners, not on $env:RUNNER_ENVIRONMENT ones" }
-        $pin = [regex]::Match((Get-Content -Raw CMakeLists.txt), 'codeload\.github\.com/pdoane/prax/tar\.gz/([0-9a-f]{40})').Groups[1].Value
+        $praxMatch = [regex]::Match((Get-Content -Raw CMakeLists.txt), 'codeload\.github\.com/([A-Za-z0-9_.-]+)/prax/tar\.gz/([0-9a-f]{40})')
+        $pin = $praxMatch.Groups[2].Value
+        $praxOwner = $praxMatch.Groups[1].Value
         if (-not $pin) { throw "no Prax pin found in CMakeLists.txt (the Prax archive URL)" }
         $root = 'D:\nexus-ci'
         $runner = $env:RUNNER_NAME -replace '[^A-Za-z0-9_.-]', '_'
@@ -95,6 +97,7 @@ runs:
         "CARGO_HOME=$cargoHome" >> $env:GITHUB_ENV
         "RUSTUP_TOOLCHAIN=$toolchain" >> $env:GITHUB_ENV
         "PRAX_PIN=$pin" >> $env:GITHUB_ENV
+        "PRAX_OWNER=$praxOwner" >> $env:GITHUB_ENV
         "NEXUS_CACHES=$caches" >> $env:GITHUB_ENV
         "NEXUS_BUILD=$caches\$buildName" >> $env:GITHUB_ENV
         "PR_DOWNLOAD_DIR=$caches\prax-downloads" >> $env:GITHUB_ENV
@@ -124,7 +127,7 @@ runs:
           $partial = "$env:NEXUS_CACHES\prax-partial"
           git init -q $partial
           if ($LASTEXITCODE -ne 0) { throw "git init exited $LASTEXITCODE" }
-          git -C $partial fetch -q --depth 1 https://github.com/pdoane/prax.git $pin
+          git -C $partial fetch -q --depth 1 "https://github.com/$env:PRAX_OWNER/prax.git" $pin
           if ($LASTEXITCODE -ne 0) { throw "git fetch of Prax $pin exited $LASTEXITCODE" }
           git -C $partial checkout -q FETCH_HEAD
           if ($LASTEXITCODE -ne 0) { throw "git checkout of Prax $pin exited $LASTEXITCODE" }

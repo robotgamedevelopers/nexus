@@ -2,7 +2,9 @@
 #include "policy/stale.h"
 
 #include <algorithm>
+#include <cctype>
 #include <charconv>
+#include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <memory>
@@ -86,6 +88,7 @@ std::string Host::decide(const std::string& path, const char* event, const std::
         return {};
     }
     char* error = nullptr;
+    ++decisions_;
     auto answer = take(nexus_star_call_v1(host_, path.c_str(), event, context.c_str(), &error));
     why = take(error);
     return answer;
@@ -243,6 +246,13 @@ bool messagePlan(Host& host, const std::string& path, bool client, const char* i
             plan.delivery = Delivery::Stop;
         } else if (client && !text.data && name == "take_queue" && std::string_view(intent) == "Enter") {
             plan.delivery = Delivery::TakeQueue;
+        } else if (client && !text.data && name == "nudge" &&
+                   (std::string_view(intent) == "Enter" || std::string_view(intent) == "Command+Enter" ||
+                    std::string_view(intent) == "Command+Shift+Enter")) {
+            plan.nudge = true;      // feedback only: it sends nothing, and a delivery may follow it
+        } else if (client && !text.data && name == "interrupt" &&
+                   (std::string_view(intent) == "Command+Enter" || std::string_view(intent) == "Command+Shift+Enter")) {
+            plan.interrupt = true;  // after the release: take the queue at once (the full send)
         } else if (client && !text.data && name == "help" && prJsonCount(d, 0) == 1) {
             plan.delivery = Delivery::Help;     // the help sheet over the whole window (help_sheet.h)
         } else if (client && !text.data && name == "quit") {
@@ -309,6 +319,46 @@ int creditsReuseSeconds(Host& host, const std::string& path) {
     return seconds;
 }
 
+std::string serverLimitsJson(Host& host, const std::string& path, std::string& why) {
+    return host.decide(path, "server_limits", "{}", why);
+}
+
+HarnessUpdates harnessUpdates(Host& host, const std::string& path, std::string& why) {
+    HarnessUpdates out;
+    why.clear();
+    const auto answer = host.decide(path, "harness_updates", "{}", why);
+    if (!why.empty()) return out;
+    std::unique_ptr<PrJson, decltype(&prJsonDestroy)> doc(prJsonCreate(), prJsonDestroy);
+    auto* d = doc.get();
+    if (!prJsonParse(d, pr(answer), nullptr) || prJsonKind(d, 0) != PrJsonKind_Object) {
+        why = "harness_updates must return {every_seconds, pins}";
+        return out;
+    }
+    const auto every = prJsonMember(d, 0, pr("every_seconds"));
+    if (every != kPrJsonMissing) {
+        const double n = prJsonNumber(d, every, -1);
+        if (prJsonKind(d, every) == PrJsonKind_Number && n >= 0 && n <= 366.0 * 86400 && n == std::floor(n))
+            out.everySeconds = static_cast<std::uint64_t>(n);
+        else why = "harness_updates' every_seconds must be a whole number of seconds from 0 to a year";
+    }
+    const auto pins = prJsonMember(d, 0, pr("pins"));
+    if (pins != kPrJsonMissing && prJsonKind(d, pins) == PrJsonKind_Object) {
+        for (PrJsonValueIndex k = prJsonFirst(d, pins); k != kPrJsonMissing; k = prJsonAfter(d, pins, k)) {
+            const auto key = prJsonString(d, k);
+            const auto v = prJsonMember(d, pins, key);
+            if (v == kPrJsonMissing || prJsonKind(d, v) != PrJsonKind_String) {
+                why = "each of harness_updates' pins must name a version as text, as {\"claude\": \"2.1.333\"}";
+                continue;
+            }
+            const auto text = prJsonString(d, v);
+            out.pins[std::string(key.data, key.size)] = std::string(text.data, text.size);
+        }
+    } else if (pins != kPrJsonMissing) {
+        why = "harness_updates' pins must be an object of harness to version";
+    }
+    return out;
+}
+
 bool takeQueue(Host& host, const std::string& path, bool turnOpen, std::size_t queued, std::string& join,
     std::string& why) {
     join.clear();
@@ -352,6 +402,32 @@ int textZoom(Host& host, const std::string& path, int current, int delta, int lo
     std::fprintf(stderr, "nexus: text_zoom: %s. Check client.star and apply it again.\n",
         why.empty() ? "return an integer in the supplied range" : why.c_str());
     return current;
+}
+
+namespace {
+
+std::string limitContext(const std::string& aiName, const std::string& account, const std::string& model) {
+    std::unique_ptr<PrJsonWriter, decltype(&prJsonWriterDestroy)> w(prJsonWriterCreate(), prJsonWriterDestroy);
+    prJsonWriterBeginObject(w.get());
+    auto field = [&](const char* key, const std::string& value) {
+        prJsonWriterKey(w.get(), pr(key));
+        prJsonWriterString(w.get(), pr(value));
+    };
+    field("ai", aiName);
+    field("account", account);
+    field("model", model);
+    prJsonWriterEndObject(w.get());
+    const auto context = prJsonWriterText(w.get());
+    return std::string(context.data, context.size);
+}
+
+} // namespace
+
+bool switchModelAfterLimit(Host& host, const std::string& path, const std::string& aiName,
+    const std::string& account, const std::string& model) {
+    std::string why;
+    const auto answer = host.decide(path, "switch_model_after_limit", limitContext(aiName, account, model), why);
+    return why.empty() && answer == "true";
 }
 
 std::string modelAfterLimit(Host& host, const std::string& path, const std::string& aiName,
@@ -528,23 +604,38 @@ ProcessWall processWall(Host& host, const std::string& path, const WallContext& 
     return wall;
 }
 
+std::string aiTemp(const std::string& tmpRoot, const std::string& cwd) {
+    if (tmpRoot.empty() || tmpRoot[0] != '/' || cwd.empty() || cwd[0] != '/') return {};
+    std::uint32_t h = 2166136261u;      // FNV-1a over the directory as given: one AI, one directory
+    for (const unsigned char c : cwd) h = (h ^ c) * 16777619u;
+    std::string name;
+    for (const char c : std::filesystem::path(cwd).filename().string())
+        if (name.size() < 32) name += (std::isalnum(static_cast<unsigned char>(c)) || c == '-' || c == '_' || c == '.') ? c : '_';
+    char hex[9];
+    std::snprintf(hex, sizeof hex, "%08x", h);
+    std::string root = tmpRoot;
+    while (root.size() > 1 && root.back() == '/') root.pop_back();
+    return root + "/nexus-ai-" + (name.empty() ? "ai" : name) + "-" + hex;
+}
+
 ProcessWall limitedWall(const ProcessWall& wall, const std::vector<std::string>& argv,
     const std::vector<std::string>& temp) {
-    bool limited = false;
+    // Every driver but the admin's, limited or not (owner, 2026-11-30: writes are "the AI's own work dir plus tmp,
+    // for every AI"): never every AI's directory, which only the server's own wall holds. The admin (--no-sandbox)
+    // keeps the whole wall, by design (owner, 2026-11-30: the admin "should be unlimited (by design, he is the admin)").
+    if (std::find(argv.begin(), argv.end(), "--no-sandbox") != argv.end()) return wall;
     std::string cwd;
     std::vector<std::string> writeDirs, readDirs, keepOuts;
     for (std::size_t i = 1; i + 1 < argv.size(); ++i) {
         const std::string& flag = argv[i];
         const std::string& value = argv[i + 1];
-        if (flag == "--limit") limited = value == "cwd";
-        else if (flag == "--cwd") cwd = value;
+        if (flag == "--cwd") cwd = value;
         else if (flag == "--write-dir") writeDirs.push_back(value);
         else if (flag == "--read-dir") readDirs.push_back(value);
         else if (flag == "--keep-out") keepOuts.push_back(value);
         else continue;
         ++i;
     }
-    if (!limited) return wall;
     auto grants = [](const std::vector<std::string>& roots, const std::string& path) {
         return plain(path) && std::any_of(roots.begin(), roots.end(), [&](const std::string& r) { return under(path, r); });
     };
@@ -557,7 +648,7 @@ ProcessWall limitedWall(const ProcessWall& wall, const std::vector<std::string>&
     for (const auto& d : writeDirs)
         if (grants(wall.write, d)) add(out.write, d);
     for (const auto& t : temp)
-        if (std::find(wall.write.begin(), wall.write.end(), t) != wall.write.end()) add(out.write, t);
+        if (grants(wall.write, t)) add(out.write, t);
     for (const auto& r : wall.read)
         if (std::find(wall.write.begin(), wall.write.end(), r) == wall.write.end()) add(out.read, r);
     for (const auto& d : readDirs)
@@ -577,10 +668,16 @@ std::string workDirRefusal(const std::vector<std::string>& argv, const std::stri
     if (cwd.empty() || cwd[0] != '/' || home.empty() || home[0] != '/') return {};
     // As the file system has it: a link, a trailing slash or a .. part does not hide the home directory.
     auto real = [](const std::string& path) {
+#ifdef _WIN32
+        // The server's paths are POSIX ones, and the server never runs on Windows (it runs in WSL2 there), so they are
+        // not this file system's: taken as written, as Windows would make "/Users/u" a drive's "C:\\Users\\u".
+        std::string s = std::filesystem::path(path).lexically_normal().generic_string();
+#else
         std::error_code ec;
         std::filesystem::path p = std::filesystem::weakly_canonical(path, ec);
         if (ec) p = std::filesystem::path(path).lexically_normal();
         std::string s = p.string();
+#endif
         while (s.size() > 1 && s.back() == '/') s.pop_back();
         return s;
     };

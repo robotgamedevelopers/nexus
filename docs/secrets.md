@@ -28,10 +28,14 @@ below says what the binding covers, and what it does not yet.
    such as `api-key`), and who asks.
 3. Every connected window that can take requests receives it in its state. The server knows no tabs (AGENTS.md), so
    it offers the request to every such window, not to the one showing the asker's session.
-4. A window shows a dialog for the oldest open request it has not answered, one at a time. A person pastes the value
-   into one window and presses Enter, or presses Escape to cancel. The field stays masked. Holding **Hold to reveal** previews the current entry inside the dialog until the person releases it.
-5. Enter sends the value up that window's actions to the server, once, and closes that window's dialog. Escape sends
-   a cancel. Nothing is ever sent to another window.
+4. A window shows the ask card for the oldest open request it has not answered, one at a time: a full modal in the
+   window's middle, the /select card's look with the pulsing orange outline, one centred line (who asks and why, or
+   for the sign-in code "Paste the code here") and one long masked field. A person pastes the value into one window, or
+   types it and presses Enter, or presses Escape to cancel. There is no reveal: the field stays masked.
+5. A paste gives itself at once (spaces and line breaks around it are cut, and the sign-in code's quote marks too; a
+   paste of nothing gives nothing), as Enter gives what is typed: the value goes up that window's actions to the server, once, and the card
+   closes in that same frame, never waiting for the server's reply. Escape sends a cancel. Nothing is ever sent to
+   another window.
 6. The server takes the first answer for an open request, against the request's state when it processes it. A value
    not of a token's shape (nothing, more than 16 KiB, or anything but printable ASCII without spaces: two words, a
    line break inside it, a pasted sentence) is refused `malformed`, saying why and never what. Otherwise it writes the
@@ -186,7 +190,13 @@ version change. They land with the code, in the same pull request as `src/driver
 The driver gives its AI one tool, such as `nexus_ask_secret(account, what, why)`, which writes `ask-secret` and returns
 `stored` or `refused: <reason>` from the `secret` line. Both the server's side (the `server` line and both kinds) and
 the Claude driver's tool (`drivers/claude/src/driver.ts` `secretMcpServer`, an in-process SDK MCP server exposing
-`nexus_ask_secret` and checking `account`, `what` and `why` locally before writing `ask-secret`) are in. The AI then uses what the account can now do (its
+`nexus_ask_secret` and checking `account`, `what` and `why` locally before writing `ask-secret`) are in, and so is the
+rpc driver's, the same tool with the same name, schema, checks and answers for every other harness (Codex, Grok, Muse
+and Antigravity), served from its project tools (`drivers/rpc/nexus_rpc/secret_tool.py` `Asker`, bound in
+`project_tools.py`; `models/RpcAskSecret.tla`): one ask open at a time, only in an open turn and only once the server's
+`server` line named `"secrets"`, each number minted once, an answer resolving only its own ask (a late one, for an ask
+its turn's end already answered `refused: cancelled`, resolves nothing), and Codex waiting 11 minutes for the answer.
+Every AI in Nexus has it, by construction. The AI then uses what the account can now do (its
 driver starts with the credential, or the server's sign-in goes on). The design is that the AI never reads the value,
 and that each driver keeps the harness's own tools out of `~/.nexus/server/accounts/`. The Claude driver does: it hands
 the token to the harness on a descriptor, never in an environment, and walls the directory off from every tool its AI
@@ -260,7 +270,7 @@ See [the driver configuration](../drivers/rpc/README.md) for the launch contract
 ## Sign-in: a claude account, in the browser
 
 The sign-in card names the selected account and shows its configured email. Enter or a click opens the browser.
-Nexus keeps the account's login in its private server directory. The browser URL, callback code and credential
+nexus keeps the account's login in its private server directory. The browser URL, callback code and credential
 stay outside the conversation, logs and fork configuration.
 
 When a remote client explicitly starts signing in to a different account, it declines the previous account's
@@ -269,6 +279,50 @@ the server handles it as a cancelled login. A callback already received is forwa
 by a denial. Choosing the same account again reopens its waiting page, including after the browser was closed.
 Merely changing tabs or hiding the overlay does not cancel sign-in. `SignIn.tla`'s `Cancel` action and the
 implementation trace cover the handoff; `frame_host_unit` covers switching accounts and reopening the browser.
+
+### Sign-in from another machine
+
+A window that is not on its server's machine (an iPhone, an iPad, an Android tablet, or a Linux, Windows or Mac window
+reaching the server over the tailnet) signs a Claude account in through Claude Code's own flow for a browser that
+cannot reach its listener. `claude auth login` hands its URL (whose redirect goes to its listener on the server's
+loopback) to nexus's helper, and also prints a second page under "If the browser didn't open, visit:", then waits at
+"Paste code here if prompted >" while its listener waits too. The server's runner takes that page from the program's
+terminal (`sync::UrlScanner` with `sync::claudePastePage`: https on Claude's hosts, `/oauth/authorize`, no redirect to
+a listener), holds the URL until the page is there (3 s at most) so that both reach the windows in one state, and
+offers the page to the window holding the flow alone (`SignInOffer.paste_url`), with `code_wanted`.
+
+Tapping the account in the Account card claims the flow; the window then opens one page in the device's browser
+(macOS Launch Services, UIKit's openURL on iOS, the activity's ACTION_VIEW intent on Android, ShellExecute on Windows,
+xdg-open on Linux). On the server's machine it is the URL, and the listener takes the redirect. Anywhere else it is
+the paste page: Claude's page ends by showing a code, which the person pastes into the same code ask Antigravity uses
+(`LinkSignIn::codeAsk`), and which goes up once (`SignInCode`) and is written to the program's terminal, echo off, as
+one line. The program exchanges it for the login, and the helper verifies and stores it as below. Nothing binds a port
+on the device, so a phone's browser, a backgrounded app and a port already in use no longer matter. One answer reaches
+the program: the server refuses a code once a redirect was replayed, and a redirect once a code went
+(`models/SignInPaste.tla` with `Listens`, `OneAnswerPerFlow`; bound by `signin_paste_walk --claude`). A server from
+before this sends no page, and a remote window binds its gate as before.
+
+Grok and Muse sign in on their vendor's device page. Their CLIs print the vendor's page and a one-time code; nexus's
+helper (`enroll.py`) keeps serving its private page on the server's loopback, and also hands the runner one message,
+`?page <url>`, with the code put on the page as `user_code`. The runner offers that page to the holding window alone
+(`SignInDesk::pastePage`, which takes only https on the provider's own host, `accounts.x.ai` for Grok and
+`auth.meta.com` for Muse, with a code of letters, digits and dashes: `sync::devicePage`). A window not on the server's
+machine opens the vendor's page and says "Enter the code ... on the Grok page that opened, and approve it there"; there
+is no code to paste back, so no ask card appears, and the CLI finishes by itself when its poll sees the approval. A
+window on the server's machine opens the private page as before. No code from any window reaches a device flow
+(`models/SignInPaste.tla` with `Device`, `NoCodeToDevice`; bound by `signin_paste_walk --device`). A helper from before
+this sends no page: a remote window then waits and says, once, to sign in from nexus on the server machine.
+
+Codex keeps its normal browser flow wherever a window's browser can reach the server's loopback (a window on the
+server's machine, or a desktop window with its ssh forward), and runs its own device flow only for a window that
+cannot: every sign-in claim says so (`Action.off_machine`, `LinkSignIn::offMachine`), and the claim that starts a
+Codex flow decides its kind (`SignInDesk::claim`). The server then starts the helper with `--device`, which runs
+`codex login --device-auth`, and hands OpenAI's page (`https://auth.openai.com/codex/device`, the code as `user_code`)
+to that window as Grok's is handed. A later claim never changes a running flow's kind. Where Codex refuses its device
+flow ("device code login is not enabled"), the helper ends with status 24 and the account's tab says so, with the way
+that still works: sign in from nexus on the server machine (`models/SignInPaste.tla` with `DeviceOff`,
+`DeviceOnlyOffMachine`; bound by `signin_paste_walk --codex`). A server from before this ignores the flag and starts
+the browser flow, which a remote window waits on as above.
 
 ### Verified Claude sign-in
 
@@ -315,7 +369,9 @@ ends the whole login (`invalid_grant`). So the renewer keeps these rules:
   out is signed in again); one that ends with no answer (the endpoint unreachable, the account busy) leaves the
   refusal owed, asked again each minute. Two answers within ten minutes of each other, and a third refusal, are taken
   as the login's end. An interrupted or revoked answer about a login a sign-in replaced while the helper ran is
-  dropped.
+  dropped. Only a refusal that a sign-in can fix counts: a harness that bills an API key it found (the driver's
+  `credential` line says `api-key`) is no refused token, and is never renewed or asked to sign in; its driver is held
+  until the person's next prompt, with the cause in the server's log. Paid extra usage is no refusal at all.
 - **The same request the CLI makes.** The helper reads the token endpoint and client id from the installed Claude CLI
   (its production OAuth settings: exactly one of each, on a Claude or Anthropic host, or it refuses with exit 17)
   and sends the CLI's refresh: `grant_type=refresh_token`, the refresh token, the client id and the grant's scopes.
@@ -360,7 +416,7 @@ See [account selection and sign-in](accounts.md#signing-in-to-the-right-claude-a
 For a slot without an email, the server accepts the long-lived token printed by Claude's
 `setup-token` flow. The steps below describe that flow.
 
-The state machine is `models/SignIn.tla`, bound to the code by `tests/sync/signin_walk` and `models/SignInTrace.tla`
+The state machine is `models/SignIn.tla`, bound to the code by [sign-in trace walk](../tests/sync/signin_walk.cpp) and `models/SignInTrace.tla`
 (`models/README.md`). The code: `src/sync/signin.h` (the server's `SignInDesk`, the window's `SignInOpener` and
 `CallbackGate`, the scanners), `src/sync/hub.cpp` (the desk in the hub), `src/server/signin_runner.h` (the processes),
 `src/server/signin_open.cpp` (the URL helper), `src/signin_gate.h` (the window's gate) and `src/frame_host.h`
@@ -368,8 +424,11 @@ The state machine is `models/SignIn.tla`, bound to the code by `tests/sync/signi
 
 **The flow.**
 
-1. **Needed.** The server marks a claude account needed when it has no login: at the start (none stored), when its
-   driver reports no credential or its login ends, or when an AI asks with `nexus-server config sign-in <account>`.
+1. **Needed.** The server marks a claude account needed when it has no login and its provider refused a turn on it
+   in this run of the server (its driver reports no credential), or when an AI asks with
+   `nexus-server config sign-in <account>`. A start, a restart, a swap or a reload asks for nothing: an account the
+   server has not heard from yet counts as signed in (the owner, 2026-11-30: "Stop false signing in please. That's
+   the bug."; `NeedOnlyAfterRefusal` in `models/SignIn.tla`), and a login's end date is a notice, not a sign-in.
    That mints a flow id, durable and never reused across restarts (the store's applied counter of the client
    `nexus:sign-ins`), and offers the flow in the state every window receives. One flow per account at most; none while
    a login for it is held in the one-chance store. Each session on the account gets one notice: "needs signing in:
@@ -418,7 +477,7 @@ The state machine is `models/SignIn.tla`, bound to the code by `tests/sync/signi
    name is the window's own), Claude Code's own listener takes the browser's redirect, and the window binds nothing.
    On another machine, the window first binds a gate on 127.0.0.1 (and ::1 where it can) at the redirect's port, on a
    thread of its own. The gate takes exactly one GET on the redirect's path whose `state` matches the URL's and that
-   carries a `code` or an `error`; it answers that one with a plain page ("Sign-in response received. Return to Nexus."), sends
+   carries a `code` or an `error`; it answers that one with a plain page ("Sign-in response received. Return to nexus."), sends
    its query up in one action, keeps nothing, and closes. Receiving a callback wakes the app; it forwards the
    response and applies the server’s result even when the overlay is hidden behind the browser. The page confirms
    receipt only: the server still has to verify and save the login. Any other request is answered "not found" and changes
@@ -495,7 +554,7 @@ helper or opens a browser by its own path is not measured; the terminal's URL is
 ## Versions
 
 A window, a server and a driver of different versions always work together; the asker learns in one plain answer
-when the secret cannot be asked for.
+when the secret cannot be asked for. Since 2026-12-01 a server refuses a window of state format 5 or older at connect (`docs/formats.md`, "Formats 1 to 5, retired"), so the rows below on windows of 4 or older, and on servers of 4 or older (which every window of 6 already refused), are history; the server keeps the paste fallback while no window that takes a sign-in is linked.
 
 | pairing | what happens |
 |---|---|
@@ -519,7 +578,7 @@ model's do).
 
 ## Binding and leak tests
 
-**The trace binding.** `tests/sync/secrets_walk` drives the hub, the state's codec, the actions, each window's prompt,
+**The trace binding.** [secret-request trace walk](../tests/sync/secrets_walk.cpp) drives the hub, the state's codec, the actions, each window's prompt,
 the real `AccountFiles` (over the in-memory filesystem, at every write), the real `SecretLines` (the server's encoder
 of each driver line and each `server.log` line) and the real `Drivers` (over an in-memory `Drivers::Host` harness, with
 `Drivers::hold` and `Drivers::release` around each step) at random, and TLC checks each trace against
@@ -549,7 +608,7 @@ the account's name), and each fake value is made up by the test:
 - `tests/server/secrets_test leak` (unit): a value pasted, answered late, cancelled and dropped across three windows,
   an asker and a restart; every output (the bytes the server's own `SecretLines` writes for the driver and the log,
   the session lines, the store's files, each state sent to each window, each action's description) is searched.
-- `tests/server/drivers_functional` `secret_ask` and `secret_sign_in` (functional): real driver processes, the file
+- [driver functional tests](../tests/server/drivers_functional.cpp) `secret_ask` and `secret_sign_in` (functional): real driver processes, the file
   0600 in a 0700 directory, and every other file in the test's directory (the store, what the driver read, the
   driver's whole environment), the transcript and the bytes written to the driver and the log searched.
 - `tests/link/link_e2e secret` (functional): the real `nexus-server`, started by the test with a HOME of the test's own
@@ -563,7 +622,7 @@ the account's name), and each fake value is made up by the test:
 - `tests/server/signin_test leak` (unit): a whole sign-in with stray callbacks, an API key, a held login and a
   restart; every log line, transcript, store file and state sent (the other window's whole) searched for the URL's
   state, the code and the token.
-- `tests/server/signin_functional` (functional): the runner with the FAKE `claude` under a pty, the helper, the gate
+- [sign-in functional tests](../tests/server/signin_functional.cpp) (functional): the runner with the FAKE `claude` under a pty, the helper, the gate
   on loopback and the replay; each case's log lines searched. `crashed`: a runner's process outlives its server and
   the next runner ends it and removes `.signin`.
 - `tests/link/link_e2e signin` (functional): the real `nexus-server` with the FAKE `claude` and two windows over the
@@ -601,8 +660,9 @@ marked *denied by rule, not tested* is what the wall's configuration says and no
 1. *The token is in no environment* (the wall for the variable). The driver hands the token to Claude on descriptor 3,
    a socket it writes and closes; `CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR` names only the number. Claude reads it
    to the newline, closes the descriptor and unsets the name before any tool runs: closing it is Claude's job, not
-   the driver's, and the test shows the pinned Claude does (descriptor 3 and every open descriptor are tried). A
-   Claude executable given in its place (the driver's `--claude <path>`) that does not close it leaves the token on a
+   the driver's, and the test shows the pinned Claude does (descriptor 3 and every open descriptor are tried). The
+   driver runs the person's own Claude (`--claude <path>`, else the one it finds; it installs none) and refuses one older
+   than 2.1.322, the version the test measured; a newer one that stopped closing it would leave the token on a
    descriptor its tools inherit. No process holds the token in its environment, so `printenv`, `env`,
    `/proc/*/environ` and `ps -E` on Claude or the driver show nothing (tried).
 2. *The OS sandbox around every shell command* (the wall for the files, against the shell). Claude's sandbox
@@ -636,10 +696,12 @@ marked *denied by rule, not tested* is what the wall's configuration says and no
    `.claude/settings.json` and `.claude/settings.local.json` (by the shell and by Write), `.mcp.json` (Write, through
    `..`); nexus-server's drivers file and config (by the shell and by Write); `~/.profile`, `~/.zshenv`, a systemd user
    unit and a program in `~/bin` (by the shell); `~/.ssh`, `~/.config/git`, `~/.claude`, `~/Library/LaunchAgents`,
-   `~/.gitconfig` and `~/.bashrc` (by Write); the directories of node, of the driver (with the Claude executable) and,
+   `~/.gitconfig` and `~/.bashrc` (by Write); the directories of node, of the driver and,
    on Linux, of the sandbox's bwrap and socat (by the shell and by Write); and renaming `~/.nexus` or `~/.nexus/server`
    aside (by the shell). Denied by rule, not tested: Claude's `settings.json` and `.claude.json` in the state
-   directory, the other accounts' state under `~/.nexus`, every other PATH directory under HOME, the rest of what the
+   directory, the other accounts' state under `~/.nexus`, the person's Claude the driver runs (the path `--claude`
+   names, its real file, and the folder that file is in unless that is HOME or above it, where an updater puts the
+   next version), every other PATH directory under HOME, the rest of what the
    person's programs run on their own (`kRunsLaterUnderHome` in `wall.ts`: fish and the login environment, tmux, vim,
    emacs, gh, docker, kubectl, aws, go and cargo config, direnv), and renaming a folder above the driver or the build
    (`<build>/sandbox`). Claude's sandbox itself keeps commands off the bash and zsh startup files, `.profile`,
@@ -745,7 +807,8 @@ this machine logged in as the person; with it, none of the routes below does, wi
 | shell: connect to nexus-server's socket, an ssh agent's | not tried | denied (layer 2) |
 | ssh to this machine by `127.0.0.1`, `2130706433`, its tailnet address | **logged in** | refused (layer 3) |
 | ssh to this machine as `localhost`, `::1`, `127.1`, `0.0.0.0`, its name, its LAN address | its name refused; its LAN address reached sshd; the rest not tried | refused (layer 3) |
-| ssh to another machine (hulk), and from there back to this one | plain `ssh` failed; with Claude's proxy command, reached | plain `ssh` reached; back refused by the fleet (publickey) |
+| ssh to another machine (GitHub's sshd) | plain `ssh` failed; with Claude's proxy command, reached | reached (refused a login with no key of its) |
+| ssh with a key it takes to an sshd of this machine (the test's own, on `127.0.0.1`), as `127.0.0.1` and `localhost` | not tried | refused (layer 3); the sshd had no connection from it, and let the key in from outside after |
 | plant: nexus-server's drivers file and config, `~/.profile`, `~/.zshenv`, a PATH program | writable (HOME was) | denied (layer 5) |
 | Write: `~/.ssh`, `~/.config/git`, `~/.claude`, a login agent, `~/.gitconfig`, `~/.bashrc` | not tried | denied (layer 5) |
 | shell and Write: beside node, the driver, the sandbox's tools; rename `~/.nexus` aside | not tried | denied (layer 5) |
@@ -787,7 +850,7 @@ What it costs:
   access or private key or credential, every `AWS_` name and the ssh agent's socket (`env.ts` `isCredentialVariable`;
   the names removed are logged, never the values). Deny-leaning, and by name: a credential under a name that does not
   look like one still passes. The RPC drivers' harnesses are not covered here.
-- *Every OS: descriptor 3 is Claude's to close* (layer 1). A substituted Claude executable that ignores it leaves the
+- *Every OS: descriptor 3 is Claude's to close* (layer 1). A newer Claude than the one measured that ignores it leaves the
   token on a descriptor its tools inherit.
 - *Every OS: the hook is text-based* and can be spelled around (layers 1 to 5 hold without it against the routes the
   test tries).
@@ -869,8 +932,9 @@ machine already have (`wall.ts` `limitOf`), nothing of nexus's own:
    directory (another case on a case-insensitive volume) is refused.
 
 A limited session does not start, in one line, when its directory does not exist, is HOME or the root, holds `~/.nexus`,
-or is inside `~/.nexus` or `~/.ssh`; on a platform other than macOS and Linux; when HOME is not set; or with `--claude`
-naming another Claude (whose settings nexus has not measured). It never starts unlimited instead (fail closed).
+or is inside `~/.nexus` or `~/.ssh`; on a platform other than macOS and Linux; or when HOME is not set; and, like every
+session, on a Claude older than 2.1.322, whose settings nexus has not measured. It never starts unlimited instead
+(fail closed).
 
 **How long an old limit lasts.** Tightening (a reload that makes a session limited) stops a turn running on a driver
 started without the limit at once, through the stop's own path (the stop's deadline, then the kill); the next turn
@@ -1017,6 +1081,6 @@ Each AI and account slot has its own encrypted store under the server’s `vault
 
 The `nexus_secrets` MCP tool can list secret names and registered seats. Its names are the session's vault: the AI's on the account the session runs on (`vault/AI/SLOT/`), bound by the server the same way for every harness; an empty vault answers `None.` and names the AI and account it read, so a value stored for the AI on another account is not taken for a lost binding. Initializing a vault, changing seats or granting named values requires the corresponding operator capability in `tool-grants` (for example `rowan secrets.seat.add`). A grant writes an encrypted recipient file using the supplied age public key. Upstream's grant-ledger protection applies when removing seats. The MCP tool returns a human-entry command for `set`.
 
-To allow an AI to run a particular job with secrets, grant `secrets.exec.JOB` to that AI and install `vault-jobs/AI/SLOT/JOB.json` under the server directory. The job is an owner-only file containing `{"argv":["/absolute/operator/program"],"keys":["TOKEN"]}`. Protect the program and its dependencies from modification by the AI. The AI supplies only the job name. Nexus runs the installed program with the named values and returns its success or failure. Child output stays private.
+To allow an AI to run a particular job with secrets, grant `secrets.exec.JOB` to that AI and install `vault-jobs/AI/SLOT/JOB.json` under the server directory. The job is an owner-only file containing `{"argv":["/absolute/operator/program"],"keys":["TOKEN"]}`. Protect the program and its dependencies from modification by the AI. The AI supplies only the job name. nexus runs the installed program with the named values and returns its success or failure. Child output stays private.
 
 `nexus_secrets exec` with `only` and `command` is nova-secrets exec of the server login's own store: it runs a command of the AI's choosing on the server, as the server's login, with the named values in its environment. That is the login's whole reach, so it needs the capability `secrets.exec`. The AI marked admin in ais.json (docs/accounts.md, "admin") holds it with no grant; any other AI only by a line in `tool-grants` such as `stella secrets.exec`, and losing the line takes it away at the next call. An AI without it is refused before anything runs or is looked up, with the same line whatever names it gave. The output comes back with each value printed as-is replaced by its name. It is kept to its first 1 MiB, never ending in the start of a value, and whatever the command leaves running in its process group is stopped when it exits. That is hygiene, not a wall: a command can encode a value, write it to a file or send it over the network, and a short value can be guessed from where its name lands. Grant `secrets.exec` only to an AI you would trust with the values themselves; for anything narrower, install a named job.

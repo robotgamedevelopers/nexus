@@ -1,17 +1,24 @@
 // The production receiver, launched by a fake nova-bus hook. Only a zero exit from the receiver lets the fake bus
 // acknowledge, just as it would on Redis. Each run owns its tools, child processes and receipts.
+#include "server/bus_frame.h"
 #include "server/bus_listener.h"
+#include "socket_temp.h"
 
 #include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
+#include <sys/ioctl.h>
+#include <sys/socket.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
 #include <algorithm>
 #include <cerrno>
+#include <cstdint>
 #include <chrono>
 #include <climits>
+#include <cstring>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -20,6 +27,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace fs = std::filesystem;
@@ -44,8 +52,8 @@ void writeFile(const fs::path& path, const std::string& data, bool executable = 
 struct Home {
     fs::path root;
     Home() {
-        char pattern[] = "/tmp/nexus-bus-test-XXXXXX";
-        require(::mkdtemp(pattern) != nullptr, "could not create test home");
+        std::string pattern = nexus::socketTempRoot() + "/nexus-bus-test-XXXXXX";
+        require(::mkdtemp(pattern.data()) != nullptr, ("could not create test home under " + nexus::socketTempRoot()).c_str());
         root = pattern;
         const auto bin = root / ".local/bin";
         fs::create_directories(bin);
@@ -219,11 +227,60 @@ void prefixedNames(const fs::path& home, const fs::path& self) {
     listeners.release();
 }
 
+// A delivery's helper hands the server a body in large pieces: its socket holds a quarter of a MiB unread, so a long
+// body crosses in a few hand-offs, not thousands. macOS gives a local stream socket 8 KiB each way, and a 33 MiB body
+// then took over 4,000 hand-offs between the helper and the server; on a loaded Mac that passed nova-bus's 8 s --exec
+// deadline and "replacement listener received nothing" (CI, 2026-12-03). The server's end is widened as it accepts
+// (BusListeners::Hook::receive), as this test's is.
+void wideHandOff(const fs::path& home, const fs::path& self) {
+    constexpr std::size_t held = 4 * nexus::server::kBusStageBuffer;
+    const auto path = home / "wide.sock";
+    const auto input = home / "wide.wire";
+    writeFile(input, std::string(4 * held, 'w'));
+    const int listener = ::socket(AF_UNIX, SOCK_STREAM, 0);
+    sockaddr_un address{};
+    address.sun_family = AF_UNIX;
+    require(path.string().size() < sizeof address.sun_path, "the hand-off socket's path is too long");
+    std::memcpy(address.sun_path, path.c_str(), path.string().size() + 1);
+    require(listener >= 0 && ::bind(listener, reinterpret_cast<const sockaddr*>(&address), sizeof address) == 0 &&
+            ::listen(listener, 1) == 0, "could not open the hand-off socket");
+    const pid_t helper = ::fork();
+    if (helper == 0) {
+        const int in = ::open(input.c_str(), O_RDONLY);
+        if (in < 0 || ::dup2(in, STDIN_FILENO) < 0) _exit(126);
+        ::execl(self.c_str(), self.c_str(), "server", "bus-deliver", path.c_str(), static_cast<char*>(nullptr));
+        _exit(127);
+    }
+    require(helper > 0, "could not start the delivery helper");
+    pollfd arrival{listener, POLLIN, 0};
+    require(::poll(&arrival, 1, 8000) == 1, "the delivery helper did not connect");
+    const int connection = ::accept(listener, nullptr, nullptr);
+    ::close(listener);
+    require(connection >= 0, "the delivery helper did not connect");
+    require(nexus::server::widenBusSocket(connection), "a delivery socket could not be given a stage buffer each way");
+    // Nothing is read until the helper has put a quarter of a MiB in the socket: with 8 KiB buffers it never can.
+    int queued = 0;
+    const auto deadline = std::chrono::steady_clock::now() + 8s;
+    while (true) {
+        require(::ioctl(connection, FIONREAD, &queued) == 0, "could not ask how much the helper has handed over");
+        if (static_cast<std::size_t>(queued) >= held) break;
+        require(std::chrono::steady_clock::now() < deadline,
+                "the delivery helper's socket holds less than a quarter of a MiB: a long body crosses in small pieces");
+        pollfd more{connection, POLLIN, 0};
+        ::poll(&more, 1, 5);
+    }
+    ::close(connection);
+    int status = 0;
+    while (::waitpid(helper, &status, 0) < 0 && errno == EINTR) {}
+    require(WIFEXITED(status) && WEXITSTATUS(status) == 1, "the delivery helper did not refuse a delivery left unanswered");
+}
+
 void exercise(const fs::path& executable) {
     Home home;
     // The hook passes the helper invocation through sh -c. Real install paths can contain shell punctuation.
     const auto self = home.root / "test's nexus server";
     fs::create_symlink(executable, self);
+    wideHandOff(home.root, self);
     std::vector<std::string> reports;
     BusListeners listeners(home.root.string(), self.string(), [&](const std::string& message) {
         require(message.find("fixture-only") == std::string::npos, "hook diagnostic disclosed the fake credential");
@@ -238,6 +295,8 @@ void exercise(const fs::path& executable) {
         exitSeen.insert(pid);
         return true;
     });
+    std::vector<std::string> claims;
+    listeners.setClaimed([&](const std::string& inbox) { claims.push_back(inbox); });
     writeFile(home.root / "reader.wire", "1730800000000-1\tsender\t1730800000000-0\ttopic\\tname\tfirst\\nsecond\\r\\\\end\n");
     listeners.configure({{"reader", "127.0.0.1:6379"}});
 
@@ -264,6 +323,16 @@ void exercise(const fs::path& executable) {
     int first = 0, second = 0, third = 0, extra = 0;
     require((launches >> first >> second >> third) && !(launches >> extra) && first != second && second != third,
             "deferred delivery restarted the hook instead of retaining its socket");
+    // Each hook started claims the name once (its HOOK OK): the AI's rehook runs on it (BusInbox, SprintDesk::rehook),
+    // as its new bus session leaves the sprint hook it made on the one before stale. A hook started again after its
+    // inbox refused a delivery holds its claim (BusClaimGate): it ends at its next refused delivery before a rehook
+    // could read it, and a rehook at each such restart was refused and logged twice a minute (Studio, 2026-12-03). So
+    // only the first hook's claim has run, and the hold is said once.
+    require(claims == std::vector<std::string>(1, "reader"), "a claim made while the inbox refuses ran the rehook");
+    require(std::count_if(reports.begin(), reports.end(), [](const std::string& r) {
+                return r.find("message bus for reader: its hook claims the name, but each delivery to it is refused") !=
+                       std::string::npos; }) == 1,
+            "the held claim was not said exactly once");
     // A refused message ends the hook by design: BusInbox reports why. The exit itself is not a fault to log.
     require(std::none_of(reports.begin(), reports.end(), [](const std::string& r) {
                 return r.find("hook exited") != std::string::npos; }),
@@ -274,6 +343,8 @@ void exercise(const fs::path& executable) {
     require(!fs::exists(home.root / "reader.acked"), "deferred delivery was acknowledged");
     ready = true;
     until(listeners, [&] { return admitted; }, accept, "listener did not admit the deferred message");
+    // Taken, on the hook that stays: the held claim's rehook runs now, once.
+    require(claims == std::vector<std::string>(2, "reader"), "the held claim did not run when a delivery was taken");
     const int admittedAt = offers;
     const auto holdUntil = std::chrono::steady_clock::now() + 100ms;
     until(listeners, [&] { return std::chrono::steady_clock::now() >= holdUntil; }, accept, "failed to hold delivery");
@@ -303,14 +374,32 @@ void exercise(const fs::path& executable) {
     require(offers == admittedAt && WIFEXITED(strangerStatus) && WEXITSTATUS(strangerStatus) != 0 &&
             WEXITSTATUS(strangerStatus) < 126, "unrelated process delivered on another inbox socket");
 
-    // A large bus message goes to the attachment receiver; the narrower driver JSON-line limit does not apply.
-    const std::string largeBody(1024 * 1024 + 1, 'a');
+    // A large bus message goes to the attachment receiver; the narrower driver JSON-line limit does not apply, and no
+    // message is refused for its size (owner, 2026-11-30): this one is past the 32 MiB the bus once refused.
+    // Its body is staged as it arrives, never all in memory: the message holds it as a file already unlinked from the
+    // staging directory, so that directory shows nothing.
+    const std::string largeBody(33 * 1024 * 1024 + 1, 'a');
     writeFile(home.root / "replacement.wire", "1730800000001-1\tsender\t-\tanother\t" + largeBody + "\n");
+    const auto staging = home.root / "staging";
+    fs::create_directory(staging);
+    const int stagingFd = ::open(staging.c_str(), O_DIRECTORY | O_RDONLY | O_CLOEXEC);
+    require(stagingFd >= 0, "could not open the staging directory");
+    listeners.setStagingDir(stagingFd);
     listeners.configure({{"replacement", "127.0.0.1:6379"}});
     bool offered = false;
     const auto replacement = [&](const std::string& inbox, const BusMessage& message) {
         require(inbox == "replacement" && message.replyTo.empty(), "wrong recipient or absent reply reference");
-        require(message.body == largeBody, "large bus message body changed in transport");
+        require(message.body.empty() && message.bodyFile && message.bodySize() == largeBody.size(),
+                "a large bus message body was held in memory, not staged");
+        std::string read(64 * 1024, '\0');
+        for (std::uint64_t at = 0; at < largeBody.size();) {
+            const auto n = ::pread(message.bodyFile->fd, read.data(), read.size(), static_cast<off_t>(at));
+            require(n > 0 && std::string_view(read.data(), static_cast<std::size_t>(n)) ==
+                                 std::string_view(largeBody).substr(at, static_cast<std::size_t>(n)),
+                    "large bus message body changed in transport");
+            at += static_cast<std::uint64_t>(n);
+        }
+        require(fs::is_empty(staging), "a staged body shows in the staging directory");
         offered = true;
         return BusAccept::Admit;
     };

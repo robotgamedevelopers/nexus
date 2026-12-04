@@ -16,9 +16,9 @@ extern char** environ;
 
 namespace nexus::server {
 
-bool takesSwap(const builds::Formats& formats) {
+bool takesSwap(const builds::Formats& formats, std::uint32_t version) {
     const builds::Format* f = builds::findFormat(formats, kSwapFormatName);
-    return f != nullptr && readsSwapRecord(kSwapRecordVersion, f->writes);
+    return f != nullptr && readsSwapRecord(version, f->writes);
 }
 
 bool swapBackBinary(const std::string& serverDir, const std::string& from, const std::string& binary, std::string* why) {
@@ -45,29 +45,12 @@ bool swapBackBinary(const std::string& serverDir, const std::string& from, const
     return true;
 }
 
-bool swapTargetStill(const std::string& serverDir, const std::string& runningBuild, const std::string& hash,
-                     const std::string& binary, std::string* why) {
-    std::string again;
-    if (!swapTarget(serverDir, runningBuild, hash, &again, why)) return false;
-    if (again != binary) {
-        *why = "build " + hash + "'s binary is no longer " + binary;
-        return false;
-    }
-    return true;
-}
+namespace {
 
-bool swapTarget(const std::string& serverDir, const std::string& runningBuild, const std::string& hash,
-                std::string* binary, std::string* why) {
-    if (!builds::isHash(hash)) {
-        *why = "`" + hash.substr(0, 80) + "` is not a build's hash";
-        return false;
-    }
-    if (hash == runningBuild) {
-        *why = "build " + hash + " is the build running";
-        return false;
-    }
-    builds::Manifest m;
-    const store::Status s = builds::checkBuild(serverDir + "/builds", hash, &m);
+// The checks a swap target meets but the read-back of its bytes, over its manifest `m` as read (`s`).
+bool swapTargetFrom(const store::Status& s, const builds::Manifest& m, const std::string& serverDir,
+                    const std::string& hash, std::string* binary, std::string* why, std::uint32_t version,
+                    const std::string& runningBuild) {
     if (!s.is_ok()) {
         *why = "build " + hash + " cannot be swapped to: " + s.message();
         return false;
@@ -76,17 +59,136 @@ bool swapTarget(const std::string& serverDir, const std::string& runningBuild, c
         *why = "build " + hash + " is placed untested";
         return false;
     }
-    if (!takesSwap(m.formats)) {
+    if (!takesSwap(m.formats, version)) {
         *why = "build " + hash + " does not take a swap (its formats state no " + std::string(kSwapFormatName) +
-            " at version " + std::to_string(kSwapRecordVersion) + " or later)";
+            " at version " + std::to_string(version) + " or later)";
+        return false;
+    }
+    // The formats rule (docs/builds.md), as `current` keeps it: the target reads what the build running (this program)
+    // writes. A handover makes its target current first, but a swap asked of the server directly would skip it.
+    builds::Formats running;
+    std::string formatsWhy;
+    if (!builds::readFormats(builds::thisBuildFormats(), &running, &formatsWhy)) {
+        *why = "this build's own formats do not read: " + formatsWhy;
+        return false;
+    }
+    if (std::string refusal = builds::formatsRefusal(m.formats, hash, running, runningBuild); !refusal.empty()) {
+        *why = refusal;
         return false;
     }
     *binary = serverDir + "/builds/" + hash + "/bin/nexus-server";
     return true;
 }
 
+bool swapHashRefusal(const std::string& runningBuild, const std::string& hash, std::string* why) {
+    if (!builds::isHash(hash)) {
+        *why = "`" + hash.substr(0, 80) + "` is not a build's hash";
+        return true;
+    }
+    if (hash == runningBuild) {
+        *why = "build " + hash + " is the build running";
+        return true;
+    }
+    return false;
+}
+
+} // namespace
+
+bool swapTargetStill(const std::string& serverDir, const std::string& runningBuild, const std::string& hash,
+                     const std::string& binary, std::string* why, std::uint32_t version) {
+    if (swapHashRefusal(runningBuild, hash, why)) return false;
+    builds::Manifest m;
+    store::Status s = builds::readBuildManifest(serverDir + "/builds", hash, &m);
+    if (s.is_ok()) s = builds::statBuild(serverDir + "/builds", hash, m);
+    std::string again;
+    if (!swapTargetFrom(s, m, serverDir, hash, &again, why, version, runningBuild)) return false;
+    if (again != binary) {
+        *why = "build " + hash + "'s binary is no longer " + binary;
+        return false;
+    }
+    return true;
+}
+
+bool swapTarget(const std::string& serverDir, const std::string& runningBuild, const std::string& hash,
+                std::string* binary, std::string* why, std::uint32_t version) {
+    if (swapHashRefusal(runningBuild, hash, why)) return false;
+    builds::Manifest m;
+    const store::Status s = builds::checkBuild(serverDir + "/builds", hash, &m);
+    return swapTargetFrom(s, m, serverDir, hash, binary, why, version, runningBuild);
+}
+
+bool swapTargetAsked(const std::string& serverDir, const std::string& runningBuild, const std::string& hash,
+                     std::string* binary, std::string* why, std::uint32_t version) {
+    if (swapHashRefusal(runningBuild, hash, why)) return false;
+    builds::Manifest m;
+    const store::Status s = builds::readBuildManifest(serverDir + "/builds", hash, &m);
+    return swapTargetFrom(s, m, serverDir, hash, binary, why, version, runningBuild);
+}
+
+std::string swapReadBack(const std::string& serverDir, const std::string& hash) {
+    builds::Manifest m;
+    const store::Status s = builds::checkBuild(serverDir + "/builds", hash, &m);
+    return s.is_ok() ? std::string() : s.message();
+}
+
+SwapCheck::SwapCheck(Spawn spawn, Fault fault) : spawn_(std::move(spawn)), fault_(fault) {
+    if (!spawn_) {
+        spawn_ = [](ReadBack readBack) { return std::async(std::launch::async, std::move(readBack)); };
+    }
+}
+
+void SwapCheck::start(const std::string& target, ReadBack readBack) {
+    clear();
+    target_ = target;
+    why_.clear();
+    if (fault_ == Fault::Inline) {
+        // The code before 2026-12-04: the read-back run here, inside the request, on the loop.
+        std::promise<std::string> done;
+        done.set_value(readBack());
+        running_ = done.get_future();
+        state_ = State::Running;
+        return;
+    }
+    try {
+        running_ = spawn_(std::move(readBack));
+        state_ = State::Running;
+    } catch (const std::system_error& e) {
+        state_ = State::Damaged;
+        why_ = std::string("its read-back could not be started (") + e.what() + ")";
+    }
+}
+
+void SwapCheck::look() {
+    using namespace std::chrono_literals;
+    std::erase_if(dropped_, [](const std::future<std::string>& f) { return f.wait_for(0ms) == std::future_status::ready; });
+    if (state_ != State::Running || !running_.valid() || running_.wait_for(0ms) != std::future_status::ready) return;
+    why_ = running_.get();
+    state_ = why_.empty() ? State::Whole : State::Damaged;
+}
+
+void SwapCheck::clear() {
+    if (running_.valid()) dropped_.push_back(std::move(running_));
+    running_ = {};
+    target_.clear();
+    why_.clear();
+    state_ = State::None;
+}
+
+bool askSwap(std::string* pendingTarget, std::string* pendingBinary, const std::string& hash, const std::string& binary) {
+    if (!binary.empty()) {
+        *pendingTarget = hash;
+        *pendingBinary = binary;
+        return false;
+    }
+    const bool givenUp = !pendingTarget->empty();
+    pendingTarget->clear();
+    pendingBinary->clear();
+    return givenUp;
+}
+
 std::string swapPointRefusal(const SwapPoint& p) {
     if (p.stopping) return "the server is stopping";
+    if (p.targetChecking) return "the build swapped to is still being read back against its manifest";
     if (!p.drivers.empty()) return p.drivers;
     if (p.secretOpen) return "a secret request is open";
     if (p.secretHeld) return "a pasted value is held until its file is written";
@@ -95,6 +197,7 @@ std::string swapPointRefusal(const SwapPoint& p) {
     if (p.stopsQueued) return "a stop-turn is not yet applied";
     if (!p.lockHeld) return "the store's lock is held on no descriptor that can be handed on";
     if (p.pushRunning) return "a config push is running";
+    if (p.harnessStepRunning) return "a harness update step is running";
     return std::string();
 }
 

@@ -1,4 +1,4 @@
-"""Exercise the staged Nexus helper with only temporary synthetic credentials and a fake Claude."""
+"""Exercise the staged nexus helper with only temporary synthetic credentials and a fake Claude."""
 import hashlib
 import json
 import os
@@ -13,6 +13,25 @@ import unittest
 
 HELPER = Path(sys.argv.pop(1)).resolve()
 EMAIL = "work@example.test"
+# The interpreter of the fake Claude and the fake opener, which the helper runs inside its macOS sandbox: that reads
+# nothing of the person's real home (REALHOME in nexus-claude-auth's policy), so an interpreter installed there cannot
+# be run, and exec fails with EPERM (mini-m5, 2026-12-03: CMake found the fleet's ~/sdk/bin/python3.15, and every
+# sign-in exited 13 with "sandbox-exec: execvp() ... Operation not permitted"). On macOS the developer directory's
+# python3, as xcrun finds it outside the sandbox: not /usr/bin/python3, a shim that writes xcrun's cache to the
+# login's temporary directory, which the sandbox does not let it write (it said so on standard error, and passed only
+# when an earlier run had left the cache). Elsewhere there is no sandbox, and the test's own interpreter.
+def interpreter():
+    if sys.platform != "darwin":
+        return sys.executable
+    found = subprocess.run(["/usr/bin/xcrun", "-f", "python3"], capture_output=True, text=True, check=True).stdout.strip()
+    import pwd
+    home = str(Path(pwd.getpwuid(os.getuid()).pw_dir).resolve())
+    if not found or found == home or found.startswith(home + "/"):
+        raise SystemExit(f"xcrun's python3 ({found!r}) is not one the helper's sandbox can run: it reads nothing under {home}")
+    return found
+
+
+INTERPRETER = interpreter()
 
 CLI = '''#!/usr/bin/python3 -I
 import json, os, subprocess, sys, time
@@ -81,7 +100,7 @@ class Helper(unittest.TestCase):
 
     def call(self, op, mode="match", email=EMAIL, account=None, timeout=30, file=()):
         cli = self.root / mode
-        cli.write_text(CLI.replace("/usr/bin/python3", sys.executable, 1))
+        cli.write_text(CLI.replace("/usr/bin/python3", INTERPRETER, 1))
         cli.chmod(0o700)
         filed = [x for pair in file for x in ("--file", pair)]
         return subprocess.run([str(HELPER),op,"--claude",str(cli),"--account-dir",str(account or self.account),
@@ -207,7 +226,7 @@ class Helper(unittest.TestCase):
         # Place the opener and socket beside accounts/, like the sign-in runner. Capture its handoff locally.
         target = self.root / "signin-bin" / "open"
         target.parent.mkdir()
-        target.write_text("#!" + sys.executable + " -I\n" +
+        target.write_text("#!" + INTERPRETER + " -I\n" +
                           "import os, socket, sys\n" +
                           "with socket.socket(socket.AF_UNIX) as sock:\n" +
                           "    sock.connect(os.environ['NEXUS_SIGNIN_SOCKET'])\n" +

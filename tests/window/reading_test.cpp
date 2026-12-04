@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "bus_line.h"
+#include "chat_markdown.h"
 #include "chat_selection.h"
 #include "model.h"
 #include "transcript_find.h"
@@ -80,12 +81,130 @@ void finds() {
     CHECK(f.query().size() == TranscriptFind::kMaxQueryBytes);
 }
 
+// An entry from the server keeps its units: a new query searches them without asking again, an entry that grows or
+// changes kind is asked again, and forget() lets go of them all (docs/frame-budget.md, the audit of 2026-12-02).
+void findKeepsUnits() {
+    std::vector<Entry> t{
+        {EntryKind::AI, "Apple pie", 0, 1}, {EntryKind::AI, "an APPLE", 0, 2}, {EntryKind::Person, "apple", 0, 0}};
+    std::vector<int> asked(3, 0);
+    const auto units = [&](std::size_t i) {
+        ++asked[i];
+        return std::vector<std::string>{t[i].text, "and an apple"};
+    };
+    TranscriptFind f;
+    f.setQuery("apple");
+    f.refresh(t, 1, units);
+    CHECK(f.count() == 6 && asked == (std::vector<int>{1, 1, 1}));
+    // A new query: the kept units, case folded as find() folds; the window's own entry (no origin) is asked again.
+    f.setQuery("APPLE P");
+    f.refresh(t, 1, units);
+    CHECK(f.count() == 1 && f.matchesIn(0) == 1 && asked == (std::vector<int>{1, 1, 2}));
+    f.setQuery("an");
+    f.refresh(t, 1, units);
+    CHECK(f.count() == 7 && f.matchesIn(1) == 3 && asked == (std::vector<int>{1, 1, 3}));
+    // The open entry grows: only it is asked again, and its count is the new text's.
+    t[1].text = "an APPLE and more";
+    f.refresh(t, 2, units);
+    CHECK(f.count() == 8 && f.matchesIn(1) == 4 && asked == (std::vector<int>{1, 2, 4}));
+    // It changes kind at the same length: asked again.
+    t[0].kind = EntryKind::Notice;
+    f.refresh(t, 3, units);
+    CHECK(asked == (std::vector<int>{2, 2, 5}));
+    // Forgotten: every entry is asked again.
+    f.forget();
+    f.refresh(t, 3, units, true);
+    CHECK(f.count() == 8 && asked == (std::vector<int>{3, 3, 6}));
+}
+
+// The find bar makes units within a budget of bytes a call, the newest entries first, and counts only what is made:
+// pending() until every entry is made, and the cursor stays on its match as older matches are counted.
+void findMakesUnitsOverFrames() {
+    std::vector<Entry> t;
+    for (std::uint64_t i = 0; i < 10; ++i) t.push_back({EntryKind::AI, "apple " + std::to_string(i), 0, i + 1});
+    std::vector<int> asked(t.size(), 0);
+    const auto units = [&](std::size_t i) {
+        ++asked[i];
+        return std::vector<std::string>{t[i].text};
+    };
+    TranscriptFind f;
+    // The bar opens with no query: it starts making units, two entries (7 bytes each) a call.
+    f.refresh(t, 1, units, true, 14);
+    CHECK(f.pending() && f.count() == 0 && asked[9] == 1 && asked[8] == 1 && asked[7] == 0);
+    f.setQuery("apple");
+    f.refresh(t, 1, units, true, 14);
+    CHECK(f.pending() && f.count() == 4 && f.current() && f.current()->entry == 9);
+    f.previous();       // on entry 8
+    // An entry past the whole budget is made alone; a budget of 0 makes nothing and counts what is made.
+    f.refresh(t, 1, units, false, 3);
+    CHECK(f.pending() && f.count() == 5 && f.current()->entry == 8);
+    f.refresh(t, 1, units, false, 0);
+    CHECK(f.pending() && f.count() == 5);
+    for (int i = 0; i < 10 && f.pending(); ++i) f.refresh(t, 1, units, false, 14);
+    CHECK(!f.pending() && f.count() == 10 && f.current()->entry == 8);
+    CHECK(asked == std::vector<int>(t.size(), 1));     // each made once
+    // With no budget, as before: every entry at once.
+    TranscriptFind g;
+    g.setQuery("apple");
+    g.refresh(t, 1, units);
+    CHECK(!g.pending() && g.count() == 10 && g.current()->entry == 9);
+}
+
 } // namespace
+
+// A heading belongs to what is under it (chat_markdown.h chatGapAbove; Glenn, 2026-12-03: "they don't feel
+// \"connected\""): the block after a `#` line or a line bold throughout stands at the heading's gap, a paragraph leads into
+// the list right after it, and everything else keeps a paragraph's blank line.
+void blockGaps() {
+    const auto gaps = [](std::string_view source, bool breaks) {
+        const auto p = parseChatMarkdown(source, breaks);
+        std::vector<ChatGap> out;
+        for (size_t i = 0; i < p.size(); ++i) out.push_back(chatGapAbove(p, i));
+        return out;
+    };
+    using enum ChatGap;
+    CHECK(gaps("Intro.\n\n## Findings\n\nText.", false) == std::vector<ChatGap>({Paragraph, Paragraph, AfterHeading}));
+    CHECK(gaps("# Title\n\n- one\n- two", false) == std::vector<ChatGap>({Paragraph, AfterHeading, Paragraph}));
+    CHECK(gaps("**Session info**\n\n- **AI:** ada", true) == std::vector<ChatGap>({Paragraph, AfterHeading}));
+    CHECK(gaps("Lead:\n\n- one\n- two\n\nAfter.", false) == std::vector<ChatGap>({Paragraph, LeadIn, Paragraph, Paragraph}));
+    // Glenn's live reply (nexus 1.0.6): a bold label over its list heads it; the paragraph after the list keeps its line.
+    CHECK(gaps("**Likely outcomes:**\n\n* item one\n* item two\n\nNothing changes.", false) ==
+        std::vector<ChatGap>({Paragraph, AfterHeading, Paragraph, Paragraph}));
+    // A bold lead-in with words after it is a paragraph, not a heading; a bold list item heads nothing.
+    CHECK(gaps("**Note:** words.\n\nNext.", false) == std::vector<ChatGap>({Paragraph, Paragraph}));
+    CHECK(gaps("- **bold item**\n- next", false) == std::vector<ChatGap>({Paragraph, Paragraph}));
+    // A quote keeps its own gap (view.cpp quoteMargins); a heading over a table or code still heads it.
+    CHECK(gaps("## H\n\n> quoted", false) == std::vector<ChatGap>({Paragraph, Paragraph}));
+    CHECK(gaps("## H\n\n| a |\n|---|\n| 1 |", false) == std::vector<ChatGap>({Paragraph, AfterHeading}));
+    CHECK(gaps("## H\n\n```\ncode\n```", false) == std::vector<ChatGap>({Paragraph, AfterHeading}));
+    CHECK(!chatHeading(parseChatMarkdown("```\n**x**\n```", false).front()));
+}
+
+// The /info answer read as rows (chat_markdown.h chatSessionInfo), each fact exactly as the server wrote it.
+void sessionInfoRows() {
+    const auto info = chatSessionInfo("**Session info**\n\n- **AI:** ada\n- **Harness:** claude\n"
+        "- **Model:** `opus` → `claude-opus-5-5`\n\n**Working directories**\n\n- `/a/b`\n- `/c`");
+    CHECK(info.size() == 2);
+    if (info.size() == 2) {
+        CHECK(info[0].title == "Session info" && info[1].title == "Working directories");
+        CHECK(info[0].rows == std::vector<ChatInfoRow>({{"AI", "ada"}, {"Harness", "claude"},
+            {"Model", "`opus` → `claude-opus-5-5`"}}));
+        CHECK(info[1].rows == std::vector<ChatInfoRow>({{"", "`/a/b`"}, {"", "`/c`"}}));
+    }
+    const auto unreported = chatSessionInfo("**Session info**\n\n- **AI:** ada\n\n**Working directories**\n\nUnreported");
+    CHECK(unreported.size() == 2 && unreported[1].rows == std::vector<ChatInfoRow>({{"", "Unreported"}}));
+    CHECK(chatSessionInfo("**Usage**\n\nWeekly 50% left").empty());
+    CHECK(chatSessionInfo("Session info").empty());
+    CHECK(chatSessionInfo("**Session info**\n\n").empty());
+}
 
 int main() {
     quotes();
     busLines();
     finds();
+    findKeepsUnits();
+    findMakesUnitsOverFrames();
+    blockGaps();
+    sessionInfoRows();
     if (failures) {
         std::fprintf(stderr, "%d checks failed\n", failures);
         return 1;

@@ -8,6 +8,8 @@
 //
 // The real drivers' own --check is tested in drivers/rpc/test_check.py and drivers/claude/test/unit/check.test.ts.
 
+#include "socket_temp.h"
+
 #include <poll.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -16,6 +18,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -75,7 +78,7 @@ std::string fakeDriver(const std::string& harness) {
           "  account) echo '{\"kind\":\"error\",\"code\":\"no-credential\",\"cause\":\"The named account needs a provider sign-in.\",\"fix\":\"Sign in.\"}'; exit 1;;\n"
           "  dies) echo '{\"kind\":\"error\",\"code\":\"other\",\"cause\":\"the harness ended by signal 9\",\"fix\":\"Reinstall it.\",\"check\":\"harness\",\"signal\":9}'; exit 1;;\n"
           "  crash) kill -9 $$;;\n"
-          "  slow) sleep 5;;\n"
+          "  slow) : > \"$(dirname \"$0\")/slow-begun-" + harness + "\"; sleep 5;;\n"
           "esac\n"
           "echo '{\"kind\":\"ready\"}'\n",
           0700);
@@ -104,20 +107,24 @@ Case caseFor(const std::string& harness, const std::string& dir, bool limited) {
     return c;
 }
 
-// The whole check of the one AI, as the server makes it: before a start, then the probe.
-Verdict check(Case& c, Millis deadline = health::kProbeMs) {
+// The whole check of the one AI, as the server makes it: before a start, then the probe. With `begun`, the probe's clock
+// stands at its start until begun() holds, so its deadline can pass only after that: a case about what the driver says
+// before its deadline waits for the driver to have said it, however slowly this machine starts a shell.
+Verdict check(Case& c, Millis deadline = health::kProbeMs, const std::function<bool()>& begun = nullptr) {
     c.world.registry = &c.registry;
     const auto subjects = health::subjects(c.world);
     if (subjects.size() != 1) return {};
     const health::Subject& s = subjects[0];
     if (auto v = health::before(s, health::realFiles(), root, c.world.tablePath, "")) return *v;
     health::Probes probes(health::posixProbes(), deadline);
-    probes.start(Ticket{s.name, 1}, health::probeArgv(s), now());
+    const Millis start = now();
+    probes.start(Ticket{s.name, 1}, health::probeArgv(s), start);
+    const auto clock = [&] { return begun && !begun() ? start : now(); };
     for (;;) {
         std::vector<pollfd> fds = probes.fds();
-        const int wait = probes.waitMs(now());
+        const int wait = probes.waitMs(clock());
         ::poll(fds.data(), static_cast<nfds_t>(fds.size()), wait < 0 ? 50 : wait);
-        for (health::Probes::Done& d : probes.serve(now())) return health::judge(s, d.result, health::realFiles(), root, "");
+        for (health::Probes::Done& d : probes.serve(clock())) return health::judge(s, d.result, health::realFiles(), root, "");
     }
 }
 
@@ -170,10 +177,16 @@ void harness(const std::string& h) {
     v = check(c);
     CHECK(v.state == Readiness::NotReady && has(v.reason, "without saying it can start"));
 
-    // A slow one: past the deadline it is ended, and named slow.
+    // A slow one: past the deadline it is ended, and named slow. Its hello is written before it begins to hang, and the
+    // deadline passes only once it has begun (the marker): on a loaded machine a shell can take longer than the deadline
+    // to say hello, and the probe then judges a driver that said nothing (macOS CI run 47236170933, antigravity).
     mode(h, "slow");
+    const std::string begun = root + "/slow-begun-" + h;
+    ::unlink(begun.c_str());
     const Millis started = now();
-    v = check(c, 300);
+    v = check(c, 300, [&] { return ::access(begun.c_str(), F_OK) == 0; });
+    if (!(v.check == "harness" && has(v.reason, "slow to start")))
+        std::fprintf(stderr, "ai_health_functional: %s slow: %s: %s\n", h.c_str(), v.check.c_str(), v.reason.c_str());
     CHECK(v.check == "harness" && has(v.reason, "slow to start"));
     CHECK(now() - started < 4000);
 }
@@ -199,8 +212,11 @@ void defaults() {
 } // namespace
 
 int main() {
-    char dir[] = "/tmp/nexus-ai-health-XXXXXX";
-    if (::mkdtemp(dir) == nullptr) return 2;
+    std::string dir = nexus::socketTempRoot() + "/nexus-ai-health-XXXXXX";
+    if (::mkdtemp(dir.data()) == nullptr) {
+        std::fprintf(stderr, "ai_health_functional: cannot make a directory under %s\n", nexus::socketTempRoot().c_str());
+        return 2;
+    }
     root = dir;
     for (const char* h : {"claude", "codex", "antigravity", "grok", "muse"}) harness(h);
     defaults();

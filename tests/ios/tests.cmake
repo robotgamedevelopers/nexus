@@ -22,6 +22,9 @@
 # window_ios_server_dialog: the window at first launch, with no server kept (src/server_choice.h), asking for one,
 # with a host typed and no user, and the reason under the field; its reversed witness,
 # window_ios_server_dialog_planted, is the same window with no dialog, which must not match.
+# window_ios_server_dialog_empty: the same dialog at an iPhone's size with nothing typed, its field showing what an
+# address looks like (ui_text server_placeholder); its reversed witness, window_ios_server_dialog_empty_planted, is the
+# dialog with a host typed, which must not match.
 
 set(state ${PROJECT_SOURCE_DIR}/tests/window/fixtures/busy.state)
 set(golden ${PROJECT_SOURCE_DIR}/tests/ios/golden)
@@ -60,6 +63,14 @@ set_tests_properties(window_ios_server_dialog PROPERTIES LABELS "functional;ios"
 add_test(NAME window_ios_server_dialog_planted
     COMMAND nexus_ios_shot - ${work}/server-planted.png 1032 1376 2 --compare ${golden}/server.png)
 set_tests_properties(window_ios_server_dialog_planted PROPERTIES LABELS "functional;ios" TIMEOUT 60 WILL_FAIL TRUE)
+add_test(NAME window_ios_server_dialog_empty
+    COMMAND nexus_ios_shot - ${work}/server-empty.png 402 874 3 --ask-server "" --compare ${golden}/server-empty.png)
+set_tests_properties(window_ios_server_dialog_empty PROPERTIES LABELS "functional;ios" TIMEOUT 60)
+add_test(NAME window_ios_server_dialog_empty_planted
+    COMMAND nexus_ios_shot - ${work}/server-empty-planted.png 402 874 3 --ask-server mac
+        --compare ${golden}/server-empty.png)
+set_tests_properties(window_ios_server_dialog_empty_planted PROPERTIES LABELS "functional;ios" TIMEOUT 60
+    WILL_FAIL TRUE)
 
 # window_ios_account_menu_<device>: the account menu dropped from the active AI's tab, a finger slid onto the second
 # account, at an iPhone's and an iPad's size; window_ios_account_dialog: the /account dialog on an iPad (docs/accounts.md,
@@ -93,6 +104,8 @@ if(NEXUS_IOS_SIMULATOR)
             --status ${status_line}
         COMMAND ${CMAKE_CROSSCOMPILING_EMULATOR} $<TARGET_FILE:nexus_ios_shot> - ${golden}/server.png 1032 1376 2
             --ask-server mac
+        COMMAND ${CMAKE_CROSSCOMPILING_EMULATOR} $<TARGET_FILE:nexus_ios_shot> - ${golden}/server-empty.png 402 874 3
+            --ask-server ""
         COMMAND ${CMAKE_CROSSCOMPILING_EMULATOR} $<TARGET_FILE:nexus_ios_shot> ${state}
             ${golden}/account-menu-iphone.png 402 874 3 --accounts menu
         COMMAND ${CMAKE_CROSSCOMPILING_EMULATOR} $<TARGET_FILE:nexus_ios_shot> ${state}
@@ -100,7 +113,7 @@ if(NEXUS_IOS_SIMULATOR)
         COMMAND ${CMAKE_CROSSCOMPILING_EMULATOR} $<TARGET_FILE:nexus_ios_shot> ${state}
             ${golden}/account-dialog.png 1032 1376 2 --accounts dialog
         DEPENDS nexus_ios_shot
-        COMMENT "Writing tests/ios/golden/iphone.png, ipad.png, status.png, server.png and the account menu's on the simulator; look at each before committing"
+        COMMENT "Writing tests/ios/golden/iphone.png, ipad.png, status.png, server.png, server-empty.png and the account menu's on the simulator; look at each before committing"
         VERBATIM)
 endif()
 
@@ -123,7 +136,7 @@ set_tests_properties(ios_keyboard_unit PROPERTIES LABELS "unit;ios" TIMEOUT 30)
 # ios_ssh_unit: the in-app ssh's parts that need no connection (tests/ios/ssh_unit.cpp), in a directory of its own.
 add_executable(ios_ssh_unit ${PROJECT_SOURCE_DIR}/tests/ios/ssh_unit.cpp)
 target_compile_options(ios_ssh_unit PRIVATE ${NEXUS_WARNINGS})
-target_link_libraries(ios_ssh_unit PRIVATE nexus_ios_link)
+target_link_libraries(ios_ssh_unit PRIVATE nexus_ios_link nexus_libssh2)
 add_test(NAME ios_ssh_unit COMMAND ios_ssh_unit ${CMAKE_BINARY_DIR}/tests/ios/ssh)
 set_tests_properties(ios_ssh_unit PROPERTIES LABELS "unit;ios" TIMEOUT 30)
 
@@ -147,3 +160,35 @@ add_test(NAME ios_ssh_functional COMMAND ios_ssh_functional ${sshd_dir})
 set_tests_properties(ios_sshd_start PROPERTIES LABELS "functional;ios" TIMEOUT 30 FIXTURES_SETUP ios_sshd)
 set_tests_properties(ios_sshd_stop PROPERTIES LABELS "functional;ios" TIMEOUT 30 FIXTURES_CLEANUP ios_sshd)
 set_tests_properties(ios_ssh_functional PROPERTIES LABELS "functional;ios" TIMEOUT 60 FIXTURES_REQUIRED ios_sshd)
+
+# ios_lock_unit: the client lock's iOS part (src/ios_lock.h) over the real ClientLock: the app's lifecycle, the screen
+# lock, the lock screen's tap, the authenticator's answers, time and input (tests/ios/lock_unit.cpp), on a simulator.
+add_executable(ios_lock_unit ${PROJECT_SOURCE_DIR}/tests/ios/lock_unit.cpp)
+target_compile_options(ios_lock_unit PRIVATE ${NEXUS_WARNINGS})
+target_link_libraries(ios_lock_unit PRIVATE nexus_ios_lock)
+add_test(NAME ios_lock_unit COMMAND ios_lock_unit)
+set_tests_properties(ios_lock_unit PROPERTIES LABELS "unit;ios" TIMEOUT 30)
+
+# ios_voice_named, ios_voice_current: the voice's recognizer and matcher on a simulator, on recorded speech
+# (tests/ios/audio, made with `say`): "Ada, how is the sprint going?" goes to ada with the name taken off, and "What is
+# left on the board?" names no one and goes to the AI showing (tests/ios/voice_functional.sh, which says how to allow
+# speech recognition once on the simulator). ios_voice_planted, the reversed witness: with no ada among the AIs, the
+# same speech must not be routed to ada (it fails on a refusal too, never passing by the recognizer not running). Label
+# `speech`, not `ios`: speech recognition needs the app allowed once by a tap on that simulator, which a CI runner
+# cannot give, so these run where a person has: ctest -L speech. NEXUS_IOS_SIM_DEVICE picks the simulator; "booted" by
+# default. Serial: each relaunches the one app on the one simulator. Registered only with NEXUS_IOS_SPEECH_TESTS=ON, on a
+# simulator where a person has allowed it: no CI runner can, so CI never registers them (no tier holds a test that cannot
+# run there).
+option(NEXUS_IOS_SPEECH_TESTS "Register the iOS voice tests, for a simulator where speech recognition is allowed" OFF)
+if(NEXUS_IOS_SIMULATOR AND NEXUS_IOS_SPEECH_TESTS)
+    set(NEXUS_IOS_SIM_DEVICE booted CACHE STRING "The simulator the iOS voice tests run on: a UDID or booted")
+    set(voice_audio ${PROJECT_SOURCE_DIR}/tests/ios/audio)
+    function(nexus_ios_voice_test name audio names expected)
+        add_test(NAME ${name} COMMAND sh ${PROJECT_SOURCE_DIR}/tests/ios/voice_functional.sh ${NEXUS_IOS_SIM_DEVICE}
+            $<TARGET_BUNDLE_DIR:nexus_ios> ${voice_audio}/${audio} ${names} ${expected} ${ARGN})
+        set_tests_properties(${name} PROPERTIES LABELS "functional;speech" TIMEOUT 120 RUN_SERIAL TRUE)
+    endfunction()
+    nexus_ios_voice_test(ios_voice_named ada.m4a "ada,emma" "route: named ada | how is the sprint going?")
+    nexus_ios_voice_test(ios_voice_current none.m4a "ada,emma" "route: current  | What is left on the board?")
+    nexus_ios_voice_test(ios_voice_planted ada.m4a "emma" "route: named ada | how is the sprint going?" planted)
+endif()

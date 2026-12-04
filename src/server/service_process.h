@@ -23,6 +23,8 @@ public:
     void configure(const std::vector<ManagedService>& services, std::uint64_t nowMs);
     void tick(std::uint64_t nowMs);
     int waitMs(std::uint64_t nowMs) const;
+    // One line per service: `service <name> stopping|running|wedged|starting|waiting`. Wedged: a process group from an
+    // earlier run is still present, and the service is not started beside it until that group has ended.
     std::string status() const;
     void stop();
     // The swap (docs/builds.md, "The swap"): every slot as it is, for the swap record; and, in the image swapped to,
@@ -43,6 +45,7 @@ private:
         unsigned failures = 0;
         bool running = false;
         bool stopping = false;
+        bool wedged = false;   // its last helper found the group of an earlier run still present (said once)
     };
     bool start(Slot& slot, std::uint64_t now);
     void schedule(Slot& slot, std::uint64_t now);

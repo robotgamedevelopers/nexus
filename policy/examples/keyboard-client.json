@@ -17,9 +17,11 @@
     "reserve_width": true
   },
   "transcript_style": {
+    "modal_outline_width": 3,
+    "modal_pulse_slowdown": 5,
     "pending_outline_width": 3,
     "sent_outline_width": 0,
-    "person_bold": true,
+    "person_bold": false,
     "glyph_peak": 3,
     "glyph_seconds": 0.133333,
     "glyph_stagger": 0.018333,
@@ -44,7 +46,7 @@
     "confirm": {"from_hz": 580, "to_hz": 920, "duration_ms": 80, "gain": 0.09}
   },
   "prompt_style": {"text_peak": 1.8,
-    "bold": true,
+    "bold": false,
     "fill": "#303030",
     "border": "#3a3a3a",
     "ink": "#f3f3f3",

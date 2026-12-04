@@ -1,11 +1,11 @@
-"""Inside Nexus, the nexus MCP tools replace the nova-* commands. This is the one table of which tool replaces which.
+"""Inside nexus, the nexus MCP tools replace the nova-* commands. This is the one table of which tool replaces which.
 
 Every session the Nexus launcher starts (nexus_policy primary-driver and ai-driver, every harness) gets:
   - the table in its standing instructions (instructions()), and
   - a directory of nova-* stand-ins first on its PATH (stand_ins()). A stand-in answers a steered command with one
     line naming the tool and exits 2; a verb the table does not steer runs the real nova-* command further on the PATH.
 
-To move a nova-* command or verb into Nexus (docs/nova-tools.md, "Adding a nova-* command as a Nexus MCP tool"): ship
+To move a nova-* command or verb into nexus (docs/nova-tools.md, "Adding a nova-* command as a nexus MCP tool"): ship
 the tool, then add its row here in the same PR. Only a command whose tool exists gets a row.
 """
 import hashlib
@@ -40,8 +40,8 @@ ENV = "NEXUS_NOVA_STAND_INS"
 
 def instructions():
     rows = "\n".join(f"- `{command}{' ' + verb if verb else ''}` -> {tool}" for command, verb, tool in STEER)
-    return ("Inside Nexus, use the nexus MCP tools, not the nova-* commands. Each command below has a nexus tool that "
-            "does its work; run as a shell command inside Nexus it only names that tool:\n" + rows)
+    return ("Inside nexus, use the nexus MCP tools, not the nova-* commands. Each command below has a nexus tool that "
+            "does its work; run as a shell command inside nexus it only names that tool:\n" + rows)
 
 
 def _script(command, here):
@@ -52,13 +52,13 @@ def _script(command, here):
     cases = "".join(f"  {'|'.join(v)}) tool={t} ;;\n" for t, v in verbs.items())
     if not any("*" in v for v in verbs.values()):
         cases += "  *) tool= ;;\n"
-    return (f"#!/bin/sh\n# Written by the Nexus launcher from policy/nova_steer.py.\n"
+    return (f"#!/bin/sh\n# Written by the nexus launcher from policy/nova_steer.py.\n"
             f"case \"${{1-}}\" in\n{cases}esac\n"
             f"if [ -n \"$tool\" ]; then\n"
-            f"  echo \"{command}: inside Nexus use the $tool MCP tool instead of this command\" >&2\n"
+            f"  echo \"{command}: inside nexus use the $tool MCP tool instead of this command\" >&2\n"
             f"  exit 2\nfi\n"
             f"# Not a steered verb: the real {command}, further on the PATH (never this stand-in again).\n"
-            f"if [ -n \"${{NEXUS_NOVA_STAND_IN-}}\" ]; then echo \"{command}: no {command} beyond the Nexus stand-in\" >&2; exit 127; fi\n"
+            f"if [ -n \"${{NEXUS_NOVA_STAND_IN-}}\" ]; then echo \"{command}: no {command} beyond the nexus stand-in\" >&2; exit 127; fi\n"
             f"NEXUS_NOVA_STAND_IN=1\nexport NEXUS_NOVA_STAND_IN\n"
             f"set -f\nkept=\nIFS=:\nfor d in $PATH; do [ \"$d\" = '{here}' ] || kept=\"${{kept:+$kept:}}$d\"; done\n"
             f"unset IFS\nPATH=$kept\nexport PATH\nexec {command} \"$@\"\n")

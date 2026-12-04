@@ -37,7 +37,6 @@ public:
     std::uint64_t u64();
     Bytes bytes();
     std::string str();
-    void raw(std::uint8_t* out, std::size_t n);
     bool ok() const { return ok_; }
     bool done() const { return pos_ == in_.size(); }
 

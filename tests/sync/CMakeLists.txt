@@ -12,8 +12,7 @@ set(warnings ${NEXUS_WARNINGS})
 # beside it.
 add_executable(sync_test sync_test.cpp crafted_tables.cpp)
 target_link_libraries(sync_test PRIVATE nexus_sync)
-# The fixtures main's code wrote: format 1 from before formats (fixtures/main_state_fixture.cpp), and format 5's
-# bus message folds (fixtures/main_folds_fixture.cpp).
+# The fixtures: bytes main's code wrote (account-choice-before-email.init) and a forwarding server's config.
 target_compile_definitions(sync_test PRIVATE NEXUS_SYNC_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/fixtures")
 target_compile_options(sync_test PRIVATE ${warnings})
 
@@ -56,7 +55,14 @@ add_executable(credit_checks_test credit_checks_test.cpp)
 target_link_libraries(credit_checks_test PRIVATE nexus_sync)
 target_compile_options(credit_checks_test PRIVATE ${warnings})
 
-add_dependencies(model_checks sync_test redial_test attention_test disconnected_test formats_test queue_frames_test)
+# What an AI is given of a message on the bus (src/sync/bus_envelope.h, audit BUS-1): logic only, the mark's random
+# source an argument.
+add_executable(bus_envelope_test bus_envelope_test.cpp)
+target_link_libraries(bus_envelope_test PRIVATE nexus_sync)
+target_compile_options(bus_envelope_test PRIVATE ${warnings})
+
+add_dependencies(model_checks sync_test redial_test attention_test disconnected_test formats_test queue_frames_test
+    bus_envelope_test)
 
 # A measurement, not a test: encode and decode times of the sessions diff and the actions in each format
 # (wire_bench.cpp says which messages). Run by hand (`cmake --build build --target wire_bench`); it reads the clock, and
@@ -129,8 +135,19 @@ if(NEXUS_SERVER_PARTS)
         problem_lines_walk hello_walk queue_frames_walk secrets_ended_walk)
 endif()
 
-add_test(NAME sync_unit COMMAND sync_test)
-set_tests_properties(sync_unit PROPERTIES LABELS unit TIMEOUT 30)
+# sync_test's cases in shards, by their index in kCases (`sync_test --shard=K/N`), so that each runs side by side with
+# the others on every pull request (tier_pr), and the heavy ones (a second or more in a Debug build: the read path's
+# fuzz) in one test of their own, in the nightly (tests/tiers.txt). Every case runs in exactly one of them; a shard
+# with no case fails. The whole was one test in the nightly (12.7 s macOS Debug), so a case broken by a merge was found
+# only by the deploy's `ctest -L unit` (format4_read_caps after #859, 2026-12-03).
+set(sync_unit_shards 12)
+math(EXPR sync_unit_last "${sync_unit_shards} - 1")
+foreach(shard RANGE ${sync_unit_last})
+    add_test(NAME sync_unit_shard_${shard} COMMAND sync_test --shard=${shard}/${sync_unit_shards})
+    set_tests_properties(sync_unit_shard_${shard} PROPERTIES LABELS unit TIMEOUT 30)
+endforeach()
+add_test(NAME sync_unit_heavy COMMAND sync_test --heavy)
+set_tests_properties(sync_unit_heavy PROPERTIES LABELS unit TIMEOUT 30)
 add_test(NAME sync_unit_redial COMMAND redial_test)
 set_tests_properties(sync_unit_redial PROPERTIES LABELS unit TIMEOUT 30)
 add_test(NAME sync_unit_attention COMMAND attention_test)
@@ -144,6 +161,10 @@ set_tests_properties(sync_unit_formats PROPERTIES LABELS unit TIMEOUT 30)
 add_test(NAME sync_unit_native_service COMMAND native_service_test
     WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/native-service-test")
 set_tests_properties(sync_unit_native_service PROPERTIES LABELS unit TIMEOUT 30)
+foreach(group subject_line prompt text_stays_inside random_marks summary_lines)
+    add_test(NAME sync_unit_bus_envelope_${group} COMMAND bus_envelope_test ${group})
+    set_tests_properties(sync_unit_bus_envelope_${group} PROPERTIES LABELS unit TIMEOUT 30)
+endforeach()
 # One test per case, so that each is well under a second and they run side by side.
 foreach(case ten_mib_to_a_fresh_window ten_mib_to_a_reconnecting_window older_window_gets_a_prefix_and_a_problem
         queue_runs_on_the_wire)
@@ -216,9 +237,10 @@ tlc_test(tlc_disconnected_trace_faulty_no_grace_rejected DisconnectedTrace Disco
 tlc_test(tlc_disconnected_trace_faulty_terminal_rejected DisconnectedTrace DisconnectedTrace.cfg deadlock
          SIMPLEWALK disconnected_walk DATA DisconnectedTraceData SEED 1 STEPS 1000 FAULTY terminal)
 
-# Hello.tla (models/Hello.tla): the wire version, each end's decision on the other's Hello, on four releases with every
+# Hello.tla (models/Hello.tla): the wire version, each end's decision on the other's Hello, on six releases with every
 # property, its reversed witnesses (a window whose floor is the server's, kinds added within one format, a refusal
-# naming the wrong end, a link above the older end's format, a link below the window's floor), and the code's walks
+# naming the wrong end, a link above the older end's format, a link below the window's floor, a server's floor raised
+# past the release before it), and the code's walks
 # (hello_walk) checked against it, with two faulty walks rejected.
 tlc_test(tlc_hello_spec MCHello MCHello.cfg pass)
 tlc_test(tlc_hello_witness_no_floor   WHelloNoFloor   witnesses/WHelloNoFloor.cfg   invariant PROPERTY NoSilentDrop)
@@ -227,6 +249,7 @@ tlc_test(tlc_hello_witness_wrong_side WHelloWrongSide witnesses/WHelloWrongSide.
 tlc_test(tlc_hello_witness_link_above WHelloLinkAbove witnesses/WHelloLinkAbove.cfg invariant PROPERTY LinkWithinBounds)
 tlc_test(tlc_hello_witness_below_floor WHelloBelowFloor witnesses/WHelloBelowFloor.cfg invariant
          PROPERTY LinkWithinBounds)
+tlc_test(tlc_hello_witness_swap_refused WHelloSwapRefused witnesses/WHelloSwapRefused.cfg invariant PROPERTY SwapLinks)
 foreach(seed 1 2 3 4)
     tlc_test(tlc_hello_trace_seed_${seed} HelloTrace HelloTrace.cfg pass
              SIMPLEWALK hello_walk DATA HelloTraceData SEED ${seed} STEPS 400)
@@ -295,33 +318,16 @@ endforeach()
 
 # Trace binding of the secret dialog (models/SecretsTrace.tla): the code's random walks (secrets_walk), each a
 # behaviour of Secrets.tla with every safety property, and each checking that no value's bytes reach a session line,
-# the store, a log line, an answer, or a state sent to any window. The faulty walks (a late answer stored anyway, a
-# value in the log) must be rejected.
+# the store, a log line, an answer, or a state sent to any window. Each value rides as table bytes, through the wiping
+# allocator and the wiped read region (src/sync/tables_actions.cpp), so that path is bound to the model too. The faulty
+# walks (a late answer stored anyway, a value in the log) must be rejected.
 foreach(seed 1 2 3 4)
     tlc_test(tlc_secrets_trace_seed_${seed} SecretsTrace SecretsTrace.cfg pass SECWALK SEED ${seed} STEPS 2000)
 endforeach()
-# The same walks in format 4, schema's tables: each value rides as table bytes, through the wiping allocator and the
-# wiped read region (src/sync/tables_actions.cpp), so that path is bound to the model too. The walks above stay in
-# format 3, the hand-written codec, which windows of format 3 still use.
-foreach(seed 1 2 3 4)
-    tlc_test(tlc_secrets_trace_tables_seed_${seed} SecretsTrace SecretsTrace.cfg pass SECWALK SEED ${seed} STEPS 2000
-             FORMAT 4)
-endforeach()
-# And in the state format the server writes now (src/sync/formats.h kStateFormat, 7; the only one beside 3 and 4 that
-# secrets_walk takes). These were format 5's until the state format moved on and the walk refused 5.
-foreach(seed 1 2 3 4)
-    tlc_test(tlc_secrets_trace_state_seed_${seed} SecretsTrace SecretsTrace.cfg pass SECWALK SEED ${seed} STEPS 2000
-             FORMAT 7)
-endforeach()
-tlc_test(tlc_secrets_trace_tables_faulty_echo_rejected SecretsTrace SecretsTrace.cfg invariant PROPERTY CodeNoSecretInLog
-         SECWALK SEED 1 STEPS 2000 FAULTY echo FORMAT 4)
-tlc_test(tlc_secrets_trace_tables_faulty_driver_rejected SecretsTrace SecretsTrace.cfg invariant PROPERTY TraceMatches
-         SECWALK SEED 1 STEPS 2000 FAULTY driver FORMAT 4)
-tlc_test(tlc_secrets_trace_tables_faulty_driver-echo_rejected SecretsTrace SecretsTrace.cfg invariant
-         PROPERTY CodeNoSecretToAsker SECWALK SEED 1 STEPS 2000 FAULTY driver-echo FORMAT 4)
-# Seed 9: a walk with late answers in it (two, both played); with the held values in the walk, seed 1 has none.
+# Seed 7: a walk with late answers in it (two, both played; seed 9 had them until the older window left the walk,
+# 2026-12-01); seeds 1 to 6 have none.
 tlc_test(tlc_secrets_trace_faulty_store-late_rejected SecretsTrace SecretsTrace.cfg invariant PROPERTY TraceMatches
-         SECWALK SEED 9 STEPS 2000 FAULTY store-late)
+         SECWALK SEED 7 STEPS 2000 FAULTY store-late)
 # The echo is injected into the code (SecretDesk::injectEchoFault): the value reaches server.log's bytes, and the
 # code-side invariant names it.
 tlc_test(tlc_secrets_trace_faulty_echo_rejected SecretsTrace SecretsTrace.cfg invariant PROPERTY CodeNoSecretInLog
@@ -366,6 +372,10 @@ tlc_test(tlc_signin_trace_faulty_callback_rejected SignInTrace SignInTrace.cfg i
          PROPERTY CodeOneCallbackPerFlow SIGNWALK SEED 1 STEPS 6000 FAULTY callback CAP 80)
 tlc_test(tlc_signin_trace_faulty_stray_rejected SignInTrace SignInTrace.cfg invariant
          PROPERTY CodeGateForwardsOnlyMatching SIGNWALK SEED 1 STEPS 6000 FAULTY stray CAP 80)
+# A person's choice of an account that asks for its sign-in whatever its vendor said (the card on stella's codex-main,
+# 2026-12-04): the walk's `need` after its `select`, for an account nothing refused, is no step of SignIn's Need.
+tlc_test(tlc_signin_trace_faulty_select_rejected SignInTrace SignInTrace.cfg deadlock
+         SIGNWALK SEED 1 STEPS 6000 FAULTY select CAP 80)
 # The same hostile gate checked without the gate's own rules (SignInTraceHostile.cfg): the server's check of the
 # callback's state (SignInDesk::callback) holds CallbackOnlyMatching on its own, and with that check gone too (the walk's
 # stray-replay) the trace is rejected by it.
@@ -383,6 +393,34 @@ foreach(seed 1 2 4)
 endforeach()
 tlc_test(tlc_signin_paste_trace_faulty_code_rejected SignInPasteTrace SignInPasteTrace.cfg invariant
          PROPERTY CodeCodeOnlyFromHolder PASTEWALK SEED 1 STEPS 600 FAULTY code)
+# The same binding for a Claude account (SignInPaste.tla with Listens: `claude auth login`'s paste page, or the
+# redirect its listener takes): the walk's window on the server's machine also sends its browser's redirect up. Its
+# faulty walk (a code taken after the redirect was replayed, a redirect replayed after the code) must be rejected by
+# CodeOneAnswerPerFlow.
+foreach(seed 1 2)
+    tlc_test(tlc_signin_paste_trace_claude_seed_${seed} SignInPasteTrace SignInPasteTrace.cfg pass PASTEWALK
+             SEED ${seed} STEPS 600 FAULTY claude)
+endforeach()
+tlc_test(tlc_signin_paste_trace_claude_faulty_answer_rejected SignInPasteTrace SignInPasteTrace.cfg invariant
+         PROPERTY CodeOneAnswerPerFlow PASTEWALK SEED 1 STEPS 600 FAULTY claude-answer)
+# The same binding for a Grok account (SignInPaste.tla with Device: the vendor's device page, opened by whichever
+# window holds the flow, approved there). Its faulty walk (a code taken from the holder of a device flow, which asked
+# for none) must be rejected by CodeNoCodeToDevice.
+foreach(seed 1 2)
+    tlc_test(tlc_signin_paste_trace_device_seed_${seed} SignInPasteTrace SignInPasteTrace.cfg pass PASTEWALK
+             SEED ${seed} STEPS 600 FAULTY device)
+endforeach()
+tlc_test(tlc_signin_paste_trace_device_faulty_rejected SignInPasteTrace SignInPasteTrace.cfg invariant
+         PROPERTY CodeNoCodeToDevice PASTEWALK SEED 1 STEPS 600 FAULTY device-code)
+# The same binding for a Codex account (SignInPaste.tla with DeviceOff: each claim says whether its window is off the
+# server's machine; the device flow exactly then, the browser flow otherwise). Its faulty walk (the flag ignored, the
+# browser flow always) must be rejected by CodeDeviceOnlyOffMachine.
+foreach(seed 1 2)
+    tlc_test(tlc_signin_paste_trace_codex_seed_${seed} SignInPasteTrace SignInPasteTrace.cfg pass PASTEWALK
+             SEED ${seed} STEPS 600 FAULTY codex)
+endforeach()
+tlc_test(tlc_signin_paste_trace_codex_faulty_rejected SignInPasteTrace SignInPasteTrace.cfg invariant
+         PROPERTY CodeDeviceOnlyOffMachine PASTEWALK SEED 1 STEPS 600 FAULTY codex-off)
 
 # GreyCursor.tla (models/GreyCursor.tla): grey means stopped. One session's state cursor, the server's activity to the
 # window's look, every property, and its reversed witnesses: work held behind a model limit shown idle after a restart
@@ -416,6 +454,16 @@ tlc_test(tlc_out_of_credits_witness_stale WCreditsStale witnesses/WCreditsStale.
 tlc_test(tlc_out_of_credits_witness_blind WCreditsBlind witnesses/WCreditsBlind.cfg invariant PROPERTY BrokenBlind)
 tlc_test(tlc_out_of_credits_witness_unknown WCreditsUnknown witnesses/WCreditsUnknown.cfg invariant PROPERTY BrokenUnknown)
 tlc_test(tlc_out_of_credits_witness_past_reset WCreditsPastReset witnesses/WCreditsPastReset.cfg invariant PROPERTY BrokenPastReset)
+# The model limit (Glenn, 2026-12-02): Fable's own limit taken as the account's (NoAccountOutForModel), and a /model to
+# another model that kept the limit's hold on the work (HoldOnItsModel).
+tlc_test(tlc_out_of_credits_witness_model_out WCreditsModelOut witnesses/WCreditsModelOut.cfg invariant PROPERTY BrokenModelOut)
+tlc_test(tlc_out_of_credits_witness_model_kept WCreditsModelKept witnesses/WCreditsModelKept.cfg invariant PROPERTY BrokenModelKept)
+# The wait a provider stated with a rate limit (the owner, 2026-11-30): a turn the person did not type opened before it
+# passed (NothingSentWhileHeld); what came during it goes once it passes (HeldDeliversAfterWait), and its reversed
+# witness, the server that kept it and never sent it.
+tlc_test(tlc_out_of_credits_witness_wait_sent WCreditsWaitSent witnesses/WCreditsWaitSent.cfg invariant PROPERTY BrokenWaitSent)
+tlc_test(tlc_out_of_credits_wait_delivers OutOfCredits OutOfCreditsWaitLive.cfg pass)
+tlc_test(tlc_out_of_credits_witness_wait_stuck WCreditsWaitStuck witnesses/WCreditsWaitStuck.cfg liveness)
 
 # QueueFrames.tla (models/QueueFrames.tla): a queue of any length reaching a window in frames (src/sync/pacer.h), with
 # every property on two instances, its reversed witnesses (the state sent with no pacer, as main before it; a diff that

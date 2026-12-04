@@ -269,13 +269,17 @@ void wire_carries_marks_view_and_detail() {
     view->attention = AttentionMark{AttentionLevel::NeedsYou, AttentionReason::Finished, 12, "All green."};
     view->entries.push_back(std::make_shared<const SessionEntry>(
         SessionEntry{EntryKind::Notice, "Plain.\n\ntechnical", true, 0, 8}));
+    // An AI text that goes on the block before it: the flag rides the wire (EntryChange.continues).
+    view->entries.push_back(std::make_shared<const SessionEntry>(
+        SessionEntry{EntryKind::AI, "](f), done.", true, 0, 0, false, true}));
     Sessions server({view});
     server.setViewing(4);
     Sessions window;
     window.apply_string(server.init_diff());
     const SessionView* got = window.find(4);
     CHECK(got != nullptr && got->attention == view->attention);
-    CHECK(got != nullptr && got->entries.size() == 1 && got->entries[0]->detailStart == 8);
+    CHECK(got != nullptr && got->entries.size() == 2 && got->entries[0]->detailStart == 8);
+    CHECK(got != nullptr && got->entries.size() == 2 && !got->entries[0]->continues && got->entries[1]->continues);
     CHECK(window.viewing() == 4);
     CHECK(window == server);
     // The mark cleared: the diff says so, and nothing else changed.

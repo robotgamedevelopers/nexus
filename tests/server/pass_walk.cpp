@@ -45,6 +45,7 @@
 #include "store/store.h"
 #include "sync/actions.h"
 #include "sync/hub.h"
+#include "sync/ledger.h"
 #include "sync/sessions.h"
 
 namespace {
@@ -175,6 +176,7 @@ public:
     struct Sent {
         std::uint64_t turn = 0;
         std::pair<std::size_t, std::uint64_t> prompt{0, 0};
+        bool summary = false;   // the line opens with the return summary (LoopPass.tla SendCmd's summary)
     };
 
     struct Proc {
@@ -229,7 +231,15 @@ public:
                 std::exit(1);
             }
             if (const auto* s = std::get_if<driver::Send>(&*item.message)) {
-                sends_.push_back(Sent{s->turn, promptOf(s->prompt)});
+                // The return summary, when the server owes one, heads the prompt and ends with a blank line
+                // (Hub::returnSummary); what follows it is the prompt as the turn's own.
+                const bool summary = s->prompt.starts_with(sync::kReturnHead);
+                const std::size_t end = summary ? s->prompt.find("\n\n") : std::string::npos;
+                if (summary && end == std::string::npos) {
+                    std::fprintf(stderr, "pass_walk: a return summary with no end: %s\n", s->prompt.c_str());
+                    std::exit(1);
+                }
+                sends_.push_back(Sent{s->turn, promptOf(summary ? s->prompt.substr(end + 2) : s->prompt), summary});
                 p.activeTurn = s->turn;
             } else if (const auto* st = std::get_if<driver::Stop>(&*item.message)) {
                 stops_.push_back(st->turn);
@@ -989,7 +999,8 @@ private:
 
         std::vector<std::string> sends;
         for (const FakeDriverHost::Sent& s : host_.sends()) {
-            sends.push_back("[turn |-> " + std::to_string(s.turn) + ", prompt |-> " + tlaPrompt(s.prompt) + "]");
+            sends.push_back("[turn |-> " + std::to_string(s.turn) + ", prompt |-> " + tlaPrompt(s.prompt) +
+                            ", summary |-> " + tlaBool(s.summary) + "]");
         }
         std::vector<std::string> stops;
         for (std::uint64_t t : host_.stops()) {

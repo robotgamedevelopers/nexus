@@ -7,6 +7,7 @@ import errno
 import os
 import pathlib
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -50,16 +51,17 @@ def _program_timeout(argv, *args, **kwargs):
     return done
 
 
-def _evaluator(answer):
-    def run(argv, *args, **kwargs):
-        if "_evaluate" in argv:
-            return answer(argv)
-        return _run(argv, *args, **kwargs)
-    return run
+def _evaluator_never_answers(profile, context, reply):
+    # The forked evaluator's whole life (nexus_policy.evaluate_in_child): it never answers.
+    signal.pause()
+    return 1
 
 
-def _evaluator_timeout(argv):
-    raise subprocess.TimeoutExpired(argv, 3)
+def _time_up():
+    # decision's clock: the deadline is set at the first reading, and every later one is past it, so its time is up at
+    # once, with no waiting (the native launcher's fault sets its deadline to now).
+    readings = iter([0.0])
+    return lambda: next(readings, float(nexus_policy.EVALUATION_SECONDS) + 1.0)
 
 
 _write_text = pathlib.Path.write_text
@@ -90,9 +92,10 @@ def take(fault):
     if fault == "program-timeout":
         subprocess.run = _program_timeout
     elif fault == "evaluator-timeout":
-        subprocess.run = _evaluator(_evaluator_timeout)
+        nexus_policy.evaluate_in_child = _evaluator_never_answers
+        nexus_policy.decision.__defaults__ = (nexus_policy.EVALUATION_SECONDS, _time_up())
     elif fault == "evaluator-silent":
-        subprocess.run = _evaluator(lambda argv: subprocess.CompletedProcess(argv, 3, "", ""))
+        nexus_policy.evaluate_in_child = lambda profile, context, reply: 3
     elif fault == "no-temporary-directory":
         tempfile._os = _Os(open=_no_temporary_directory)
     elif fault == "stand-ins-disk-full":

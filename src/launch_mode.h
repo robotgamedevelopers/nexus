@@ -39,6 +39,11 @@ struct Launch {
     int skip = 0;
 };
 
+// Whether this program has the window (src/nexus_main.cpp says, from how it was built: on Linux a build with
+// -DNEXUS_WINDOW=ON has it and a server's build does not). False until main() says, as in a test's own program.
+bool programHasWindow();
+void setProgramHasWindow(bool has);
+
 // The last part of a path (after the last `/`, and `\` on Windows).
 std::string_view programName(std::string_view argv0);
 

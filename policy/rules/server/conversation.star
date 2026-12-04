@@ -36,8 +36,15 @@ def _family_model(name, choices, resolved):
             latest = version
     return best
 
+# A harness's own commands that buy usage, change a plan or turn paid extra usage on. nexus uses the extra usage or
+# credits an account already has, and never buys them (Glenn, 2026-12-03: "Just don't allow *buying it* from inside nexus
+# OK"): typed, one is answered here with a notice and never handed to the AI or its harness.
+_PURCHASE_COMMANDS = ["/upgrade", "/extra-usage", "/buy", "/billing", "/subscribe", "/purchase", "/top-up", "/topup"]
+
 def _command(state):
     words = state["text"].split()
+    if words and words[0].lower() in _PURCHASE_COMMANDS:
+        return [{"op": "notice", "text": "nexus never buys usage, changes a plan or turns extra usage on. Do that in the provider's own settings, outside nexus."}]
     # The server's rows of the command table (client/window.star _COMMANDS, docs/policy.md "The command table"): each
     # is answered here in every state, out of credits, signed out and mid-turn, and never handed to the AI.
     if not words or words[0] not in ["/clear", "/compact", "/model", "/effort", "/info", "/goal", "/usage"]:
@@ -52,13 +59,24 @@ def _command(state):
             lines.append("No subscription bound")
         else:
             windows = {}
+            models = []
             for row in rows:
                 if row["percent"] >= 0:
                     minutes = row["minutes"]
                     label = row["model"] or {300: "5-hour", 10080: "Weekly", 43200: "Monthly", 0: "Included"}.get(minutes, str(minutes) + "-minute")
                     windows[label] = "%d%% left" % max(0, 100 - row["percent"])
-            labels = ["Weekly", "Fable"] if rows[0]["harness"] == "claude" else sorted(windows)
-            lines += [_text(label) + " " + windows.get(label, "unavailable") for label in labels]
+                    if row["model"] and label not in models:
+                        models.append(label)
+            # Claude shows the weekly window and then each per-model window its answer carries, by whatever name it
+            # arrives (today Fable): nothing is looked for by name, so a window Anthropic renames or adds still shows. Its
+            # answer leaves a model's window out while the session runs another model (Glenn, 2026-12-01: "if you are
+            # using Opus, it omits the fable measurement." "So if that happens, just omit the fable line entirely."): a
+            # window with no reading has no row; it is not a measured zero.
+            # Every row, for every harness, reads "<window> N% left": whatever a provider reports (used, remaining, a
+            # count) is turned into percent left before it reaches here (Glenn, 2026-12-01: "Just make sure that we
+            # consistently report (translating if need be) so that our language is always x% left").
+            labels = ([label for label in ["Weekly"] if label in windows] + sorted(models)) if rows[0]["harness"] == "claude" else sorted(windows)
+            lines += [_text(label) + " " + windows[label] for label in labels]
             if not labels:
                 # Antigravity's ACP gives its tier and no quota (drivers/rpc backends.acp): it is said so, not
                 # left to read as a reading that has not come yet.
@@ -70,7 +88,9 @@ def _command(state):
         text = state["text"].strip()[len(cmd):].strip()
         if not text:
             return [{"op": "goal"}]
-        return [{"op": "goal", "text": "" if text in ["off", "clear"] else text}]
+        # "/goal clear" (Glenn, 2026-12-02: "don't duplicate /goal off/clear -- /goal clear"). "off" is no longer a form
+        # anyone is shown; it still clears, unlisted, for a window from before that sends it for Command-Delete.
+        return [{"op": "goal", "text": "" if text in ["clear", "off"] else text}]
     if cmd in ["/clear", "/compact"]:
         if len(words) == 1:
             return [{"op": "clear_context" if cmd == "/clear" else "compact_context"}]
@@ -87,16 +107,19 @@ def _command(state):
         target = catalog.get("resolved", {}).get(model)
         email = state.get("account_email") or "email unavailable"
         repository = identity.get("repository") or "unreported"
-        repo = _code(repository)
+        repo = _code(repository) if identity.get("repository") else _text(repository)
         if repository.startswith("https://") or repository.startswith("http://"):
             url = repository.replace(" ", "%20").replace("(", "%28").replace(")", "%29")
             repo = "[" + _text(repository) + "](" + url + ")"
         lines = [
             "- **AI:** " + _text(state["ai"]),
-            "- **Harness:** " + _code(state.get("harness") or "unknown"),
-            "- **Account:** " + _code(email) + " (" + _text(state.get("login_state") or "unknown") + ")",
+            # Plain words in plain text; code only for what is literally an identifier or a path, the model and the
+            # directories (Glenn, 2026-12-03: "The /info page feels poorly laid out"). The window lays these rows out as
+            # a grid (src/view.cpp sessionInfo, chat_markdown.h chatSessionInfo).
+            "- **Harness:** " + _text(state.get("harness") or "unknown"),
+            "- **Account:** " + _text(email) + " (" + _text(state.get("login_state") or "unknown") + ")",
             "- **Model:** " + _code(model) + (" → " + _code(target) if target and target != model else ""),
-            "- **Effort:** " + _code(state.get("effort") or identity.get("effort") or catalog.get("default_efforts", {}).get(model) or "harness default"),
+            "- **Effort:** " + _text(state.get("effort") or identity.get("effort") or catalog.get("default_efforts", {}).get(model) or "harness default"),
             "- **Repository:** " + repo,
         ]
         if identity.get("pronouns"):
@@ -156,7 +179,8 @@ def handle(event, state, config):
             text = text.replace("{harness}", harness).replace("{cause}", _text(state.get("cause", "")))
             return text[:1].upper() + text[1:]
         if kind == "goal_stopped":
-            return config.get("goal_stopped_text", "Goal stopped.")
+            # Silent by default: the gold goal bar going away is the signal (Glenn, 2026-12-02: "superfluous noise").
+            return config.get("goal_stopped_text", "")
         if kind == "goal_status":
             return (config.get("goal_status_heading", "**Active goal** · every five minutes") + "\n\n" + _text(state["goal"])) if state.get("goal") else config.get("goal_empty_text", "No active goal. Use `/goal <text>` to send now and repeat every five minutes.")
         fail("Unknown notice kind: " + kind)

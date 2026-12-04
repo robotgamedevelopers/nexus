@@ -1,4 +1,4 @@
-"""Drive Nexus's service lifecycle with a temporary server, home and fixture children."""
+"""Drive nexus's service lifecycle with a temporary server, home and fixture children."""
 import contextlib
 import fcntl
 import json
@@ -188,5 +188,5 @@ def test_server(binary, box):
 if __name__ == "__main__":
     if len(sys.argv) == 4 and sys.argv[1] == "fixture":
         sys.exit(fixture(*sys.argv[2:]))
-    with tempfile.TemporaryDirectory(prefix="svc-", dir="/tmp") as temp_dir:
+    with tempfile.TemporaryDirectory(prefix="svc-", dir=tempfile.gettempdir()) as temp_dir:
         test_server(Path(sys.argv[1]).absolute(), Path(temp_dir).resolve())

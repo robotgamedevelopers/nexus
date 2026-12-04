@@ -1,5 +1,6 @@
 #include "server/bus_inbox.h"
 #include "server/home.h"
+#include "sync/bus_envelope.h"
 #include "sync/bus_peer.h"
 
 #include <chrono>
@@ -20,7 +21,15 @@ void reportBus(const std::string& reason) {
 
 BusInbox::BusInbox(const std::string& home, const std::string& self, std::string machine, std::string host, int serverDirFd)
     : listeners(home, self, reportBus), serverDirFd_(::fcntl(serverDirFd, F_DUPFD_CLOEXEC, 3)),
-      home_(home), machine_(std::move(machine)), host_(std::move(host)), sprint_({}, {}, {}, {}, reportBus) {}
+      home_(home), machine_(std::move(machine)), host_(std::move(host)), sprint_({}, {}, {}, {}, reportBus) {
+    // A new bus hook for an AI has a new session id: the sprint hook the AI made on the one before is kept by its rehook
+    // (server/bus_sprint.h SprintDesk::rehook; Emma and Stella, 2026-12-01: every server restart unhooked them).
+    listeners.setClaimed([this](const std::string& inbox) {
+        if (inboxes_.contains(inbox)) sprint_.rehook(inbox);
+    });
+    // A long body is staged as it arrives in the server's own directory, on its disk (server/bus_frame.h).
+    listeners.setStagingDir(serverDirFd_);
+}
 
 BusInbox::~BusInbox() {
     writing_.clear(); // wait for the private writers before releasing their directory
@@ -104,18 +113,27 @@ BusAccept BusInbox::receive(sync::Hub& hub, const std::string& recipient, const 
     if (!filtered && hub.hasBusReceipt(recipient, message.id)) return BusAccept::Admit;
     // The sprint's message as the AI is shown it: a nag is acknowledged with nothing shown or kept, and a deal is taken
     // first (its take runs off the poll loop: asked again on a later pass).
-    BusMessage sprintShown;
+    BusMessage sprintShown, sprintRead;
+    SprintShown sprintSaid;
     if (admit == BusAdmit::Sprint) {
-        sprintShown = message;
-        switch (sprint_.receive(recipient, workspace->second, message, &sprintShown.body)) {
+        // The sprint's mail is sorted line by line, so a staged body is read back: the sprint's own few lines.
+        if (message.bodyFile) {
+            sprintRead = message;
+            sprintRead.bodyFile.reset();
+            std::string why;
+            if (!loadBusBody(message, sprintRead.body, why)) return refuse(recipient, why);
+        }
+        const BusMessage& sprintMail = message.bodyFile ? sprintRead : message;
+        sprintShown = sprintMail;
+        switch (sprint_.receive(recipient, workspace->second, sprintMail, &sprintSaid)) {
         case SprintDesk::Step::Quiet: errors_.erase(recipient); return BusAccept::Admit;
         case SprintDesk::Step::Wait: return BusAccept::Wait;
-        case SprintDesk::Step::Show: break;
+        case SprintDesk::Step::Show: sprintShown.body = sprintSaid.text; break;
         }
     }
     const BusMessage& mail = admit == BusAdmit::Sprint ? sprintShown : message;
     Prepared prepared;
-    if (!filtered && mail.body.size() <= kBusInlineBytes) {
+    if (!filtered && mail.bodySize() <= kBusInlineBytes) {
         // The bus permits subjects with empty bodies. Give these messages a visible label as well.
         const auto& label = mail.body.find_first_not_of(" \t\r\n") == std::string::npos
             ? mail.subject : mail.body;
@@ -129,7 +147,7 @@ BusAccept BusInbox::receive(sync::Hub& hub, const std::string& recipient, const 
                                                               filtered, fd = serverDirFd_] {
                     Prepared staged;
                     if (filtered) retainFilteredBus(fd, address, recipient, message, staged.problem);
-                    else prepareBusBody(dir, recipient, message.id, message.body, staged.body, staged.problem);
+                    else prepareBusBody(dir, recipient, message, staged.body, staged.problem);
                     return staged;
                 });
                 writing_.emplace(recipient, Writing{workspace->second, address, message.id, filtered, std::move(result)});
@@ -149,17 +167,26 @@ BusAccept BusInbox::receive(sync::Hub& hub, const std::string& recipient, const 
             // Retained and synced: the envelope is the receipt, and the store is not touched.
             if (slashed)
                 reportBus(recipient + ": refused message " + message.id + " from " + message.from +
-                          ": a name outside Nexus never holds '/'");
+                          ": a name outside nexus never holds '/'");
             errors_.erase(recipient);
             return BusAccept::Admit;
         }
     }
-    // Its header says when it was sent (its stream id's time), not only that it arrived (sync/bus_peer.h).
-    const std::string prompt = sync::busInboxPrompt(message.from, message.id, message.replyTo, message.subject,
-        (mail.body.size() > kBusInlineBytes ? "Text attachment: " : "") + prepared.body.promptBody);
+    // The sender's text between the marks of its envelope (or in its file), its subject on one line, and Nexus's own
+    // words on the sprint's after it, so that nothing the sender wrote reads as the person's (sync/bus_envelope.h). Its
+    // header says when it was sent (its stream id's time), not only that it arrived (sync/bus_peer.h busSentLine).
+    sync::BusEnvelope envelope{"Message from " + message.from + " on the message bus (id " + message.id + ")\n" +
+                                   sync::busSentLine(sync::busStreamMs(message.id).value_or(0)),
+                               message.from, message.replyTo, message.subject, {}, {}, sprintSaid.note};
+    if (mail.bodySize() > kBusInlineBytes) envelope.attachment = prepared.body.promptBody;
+    else envelope.text = prepared.body.promptBody;
+    const std::string prompt = sync::busPrompt(envelope);
+    // The person sees Nexus's note in the message's bubble, after the sprint's text, as before.
+    std::string display = std::move(prepared.body.displayBody);
+    if (!sprintSaid.note.empty()) display += "\n\n" + sprintSaid.note;
 
     std::string why;
-    if (!hub.receiveBus(recipient, message.id, message.from, prepared.body.displayBody, prompt, &why))
+    if (!hub.receiveBus(recipient, message.id, message.from, display, prompt, &why))
         return refuse(recipient, why);
     errors_.erase(recipient);
     return BusAccept::Admit;

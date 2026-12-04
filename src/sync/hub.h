@@ -42,6 +42,8 @@
 #include "policy/host.h"
 #include "sync/actions.h"
 #include "sync/credit_checks.h"
+#include "sync/friend_notes.h"
+#include "sync/ledger.h"
 #include "sync/secrets.h"
 #include "sync/sessions.h"
 
@@ -66,6 +68,10 @@ struct DriverState {
     // while the server stops, so the next server knows which AIs a stop or a crash interrupted
     // (server/supervisor.h, "The session was interrupted"; models/ResumeInterrupted.tla).
     bool working = false;
+    // Positions in waiting for which the hub requested a native goal. Older stores contain only ordinary prompts.
+    std::vector<std::uint64_t> waitingGoals{};
+    bool goalTurn = false;      // the open or quota-interrupted turn is a native goal operation
+    std::vector<std::uint64_t> queuedGoals{};   // positions in the held queue, before delivery
     bool operator==(const DriverState&) const = default;
 };
 
@@ -120,6 +126,8 @@ public:
     virtual bool commit(SessionId id, const std::vector<SessionChange>& changes, const std::string& client,
                         std::uint64_t num, std::string* why) = 0;
     virtual std::uint64_t applied(const std::string& client) const = 0;   // 0 for a client never seen
+    // Every client whose name starts with `prefix`, and its counter, in name order (sync/ledger.h).
+    virtual std::vector<std::pair<std::string, std::uint64_t>> appliedFrom(const std::string& prefix) const = 0;
     virtual bool failed() const = 0;
 };
 
@@ -142,6 +150,7 @@ public:
     bool commit(SessionId id, const std::vector<SessionChange>& changes, const std::string& client,
                 std::uint64_t num, std::string* why) override;
     std::uint64_t applied(const std::string& client) const override;
+    std::vector<std::pair<std::string, std::uint64_t>> appliedFrom(const std::string& prefix) const override;
     bool failed() const override { return false; }
 
 private:
@@ -185,18 +194,38 @@ public:
     // The changes a send of `prompt` makes to session `id` (the person's entry and anything after it, or a notice that
     // refuses it), which the hub commits in one step with the client's counter.
     virtual std::vector<SessionChange> send(SessionId id, const std::string& prompt) = 0;
+    // Only an explicit native goal action reaches this entry point. Ordinary input goes through send().
+    virtual std::vector<SessionChange> sendGoal(SessionId id, const std::string& prompt) { return send(id, prompt); }
     // The same for a goal reminder (/goal): the server's prompt, not the person's. A responder may hold it back while
     // nothing but the person's own prompt may go to the session's account (out of credits until a reset time).
     virtual std::vector<SessionChange> remind(SessionId id, const std::string& prompt) { return send(id, prompt); }
+    // Whether the send or reminder just prepared went to the session's driver (Drivers: a supervisor took it), or was
+    // refused with a notice (no driver for the AI, the AI not in ais.json). A goal is only shown once its text reached
+    // the driver (Glenn, 2026-12-02: "Advertising a goal feature and drawing it in big gold bar ... then it does
+    // nothding... is pretty lame"; docs/goals.md).
+    virtual bool admitted() const { return true; }
+    // The harness's own goal command for a session that runs `info` (docs/goals.md, "Per harness"): "/goal" for
+    // Claude Code and Codex, whose drivers report the outcome (driver::GoalReport). Empty: the
+    // harness has no native goal Nexus drives, and the goal is its text, as typed, every five minutes.
+    virtual std::string nativeGoal(SessionId, const SessionInfo&) const { return {}; }
     // Prepare a literal prompt from the bus. On acceptance, return the driver's state changes without a person's
     // transcript entry. On refusal, set why. The hub finishes either outcome through sent().
     virtual std::vector<SessionChange> prepareBus(SessionId, const std::string&, std::string& why) {
         why = "The session has no message bus responder.";
         return {};
     }
+    // Whether another AI's message to session `id` waits now for a reason of the responder's: its account is out of
+    // credits until the reset time (Supervisor::creditsHeld). The hub then holds a Nexus AI's message (Hub::sendBus).
+    virtual bool busHeld(SessionId id) const { (void)id; return false; }
+    // Whether the bus message prepareBus admitted last is peer talk: it opens a turn of its own, or goes into a turn
+    // another AI's message opened that the person has not written into (docs/peer-talk.md, models/PeerTalk.tla). Its
+    // entry is marked so (SessionEntry::peer). False for a responder that does not tell.
+    virtual bool busPeer() const { return false; }
     // The changes a queue of `prompt` makes: the prompt at the end of the queue first, then anything that follows (the
     // oldest taken at once, when the AI is free), committed the same way.
     virtual std::vector<SessionChange> queue(SessionId id, const std::string& prompt) = 0;
+    // Drivers with queued command provenance preserve a person's Queue intent. Others submit as before.
+    virtual std::vector<SessionChange> queueGoal(SessionId id, const std::string& prompt) { return sendGoal(id, prompt); }
     // The changes a stop of the AI's work in session `id` makes (a start cancelled: its prompt no longer waiting,
     // and a notice; none for an open turn or nothing running), committed the same way.
     virtual std::vector<SessionChange> resetContext(SessionId, const DriverState& state, bool compact) {
@@ -325,20 +354,126 @@ public:
 
     static constexpr std::uint64_t kGoalIntervalMs = 5 * 60 * 1000;
     void goalsWith(std::function<std::uint64_t()> clock) { goalClock_ = std::move(clock); }
+    // Where a goal's life is told (server.log): set, a reminder sent or passed over, stopped. Each line names the session
+    // and its AI and gives the goal's length, never its text, as no prompt's text goes to the log (docs/goals.md).
+    void goalsLogWith(std::function<void(const std::string&)> log) { goalLog_ = std::move(log); }
     bool serveGoals(); // due reminders, without reinterpreting their text as application commands
+    // What the harness of session `id` said of its native goal (Responder::nativeGoal; driver::GoalReport): `state`
+    // "set" with the goal's text, "cleared" (by /goal clear, or met), or "refused" with the harness's cause. Only this
+    // makes a native goal active or stops it, so the goal shown is the one the harness holds. True when it changed
+    // what a window gets.
+    bool goalReported(SessionId id, const std::string& state, const std::string& text, const std::string& cause);
+    // An action applied outside the hub (a terminal's, server/terminal_host.h): only `client`'s counter moves to its
+    // number, in the store's step, so that it is applied once across a reconnect. False, with why, when the store did
+    // not take it.
+    bool countAction(const Action& action, std::string* why, const std::string& client);
+    // The server's terminals in the state every window receives (sync/terminal_state.h).
+    void setTerminals(bool served, std::uint64_t epoch, std::vector<TerminalRef> terminals);
 
     // Admit this bus envelope once into the recipient's first session on its default instance. Its transcript
     // entry, pending turn and receipt commit together. The caller acknowledges the bus only after the batch flush.
     bool receiveBus(const std::string& recipient, const std::string& id, const std::string& sender,
                     const std::string& displayBody, const std::string& promptBody, std::string* why = nullptr);
-    std::string busStatus(SessionId from, const std::string& action) const;
+    // `status text <words>`, `status open`, `status busy` and `status clear` set the asking AI's own line that friends
+    // read with who (in memory: set again after a server restart).
+    // nexus_bus_status: "pending" counts the messages waiting for the conversation's next turn and those written into
+    // its open turn that the driver still holds (`held`, the supervisor's: each prompt and how many milliseconds ago it
+    // was written, when known), so it never says "Waiting 0" while mail is held (Emma, 2026-12-02).
+    std::string busStatus(SessionId from, const std::string& action,
+                          const std::vector<std::pair<std::string, std::optional<std::uint64_t>>>& held = {});
+    // What one Nexus AI is doing, from state the hub already holds (nexus_bus_status who; Glenn, 2026-12-02:
+    // "Visibility is good and will help friends work together."). The one place a friend's state is read: who formats
+    // it, and a change of it per AI is observed by comparing two of them.
+    using FriendStatus = sync::FriendStatus;
+    std::vector<FriendStatus> friends() const;
+    // What session `id`'s child agents are working on (Supervisor::childLabels; in memory only): `count` children,
+    // the first of them labelled by `labels`.
+    void setChildren(SessionId id, std::uint32_t count, const std::vector<std::string>& labels);
+    // Why session `id`'s AI shows down now (Supervisor::downWhy; "" when it does not), and how its last driver ended
+    // ("exited with status 0: its harness had no login it can use"; "" when none has): what nexus_bus_status who says of
+    // a driver down (docs/continuity.md, "Why a driver is down"). In memory only.
+    void setDriverEnd(SessionId id, std::string downWhy, std::string lastEnd);
+    // The account is signed out as an AI's hold reads it (friends(), holdReason): refused in this run, or a verified
+    // login not there. An admin's start of an AI on it starts nothing and asks for no login (Drivers::adminStart).
+    bool signedOutOf(const std::string& account) const;
+    // What each AI is told of its friends without asking (sync/friend_notes.h, models/FriendPush.tla). The server calls
+    // it each pass; it reads the AIs only when a friend's state changed since (friendsChanged), at most once every
+    // kFriendsEveryMs, and once every kFriendsHeartbeatMs for the changes time makes. True when it gave a note.
+    bool serveFriendNotes();
+    // Its two halves, unconditionally (the trace walk, tests): read every AI's state now and hold each change for the
+    // AIs that take its kind; and give a new AI's note, in a turn of its own, to every AI that is not working and has
+    // nothing queued or waiting. True when one was given.
+    void observeFriends();
+    bool wakeFriends();
+    // A friend's state may have changed: the next serveFriendNotes reads them.
+    void friendsChanged() { friendsDirty_ = true; }
+    // The kinds of friend notes `ai` turned off (nexus_bus_status notify), durable in the store; 0: every one on.
+    KindsOff notifyOff(const std::string& ai) const;
+    const FriendNotes& friendNotes() const { return friendNotes_; }
+    // Session `id`'s driver was started again to recover it (Supervisor's recoveries): counted for today, in memory.
+    void noteRestart(SessionId id);
+
+    // ---- Coming back (sync/ledger.h, docs/coming-back.md, models/Ledger.tla) ----
+    // An AI's nexus_own or nexus_duty, from its session `from` (docs/driver-protocol.md, "The ledger"): action
+    // "declare" (what, until, howToStop), "release" (id) or "list"; or "duty" (state "on", "available", "off" or
+    // empty to ask; until, note). The answer, or empty with why. A declaration and a presence are durable in the store;
+    // only the AI's own release ends a declaration, and only the AI's own call changes its presence.
+    struct LedgerAsk {
+        std::string action, id, what, until, howToStop, state, note;
+    };
+    std::string ledgerAsk(SessionId from, const LedgerAsk& ask, std::string& why);
+    // The presence AI `ai` last set: on duty when it never set one.
+    Presence presenceOf(const std::string& ai) const;
+    // What is in flight for session `id`'s AI, as the server holds it now (nexus_own list, the return summary).
+    // `waiting`, when given, is what waits in session id's driver now, in place of what the store last kept.
+    // The mail held is read from the store first, so the ledger is whole from a server's first moment.
+    LedgerView ledgerView(SessionId id, const std::vector<std::string>* waiting = nullptr);
+    // The return summary owed to session `id`, whose driver is about to be written a turn's prompt
+    // (Supervisor::writeNext): taken (the next asks afresh), with a blank line after it; empty when none is owed, or
+    // when only a gap or an until time owes one and nothing is in flight. `waiting` is what still waits in its driver
+    // once the turn has taken its prompt: the summary lists what is in flight besides what the turn itself gives.
+    std::string returnSummary(SessionId id, const std::vector<std::string>* waiting = nullptr);
+    // The server started (Drivers::start): every open session that has had a turn is owed a return summary.
+    void serverStarted();
     // A Nexus AI's nexus_bus_send (docs/driver-protocol.md, "Native peer messaging"): to another Nexus AI, by its
     // name or as nexus/<name>, delivered here and its receipt returned; to a name outside Nexus in the sending AI's
     // bus roster (setBusSenders), nothing is delivered here, and *relay (when given) is filled for the server to send
     // on the message bus as that AI, with an empty receipt and an empty why; to a name in neither, refused in why.
+    //
+    // A message to a Nexus AI that cannot take it now (its account signed out, prompts the person queued, out of
+    // credits, or older held messages to it) is held, durably, and goes on by itself, oldest first, once it can
+    // (deliverHeld): its sender is told QUEUED and why, never an error (Emma, 2026-12-01: a send to a signed-out AI
+    // failed and was dropped, and one to a busy AI was an error though it queued; models/BusMail.tla NoLoss,
+    // ReceiptTrue).
     std::string sendBus(SessionId from, const std::string& nonce, const std::string& to,
                         const std::string& subject, const std::string& body, const std::string& replyTo,
                         std::string& why, BusRelayAsk* relay = nullptr);
+    // Where a Nexus AI's message is, by its id, for the AI that sent it (nexus_bus_status "delivery <id>", and the line
+    // under a send's receipt; Stella, 2026-12-01: a receipt said accepted, not whether the friend's driver was woken):
+    // one line, "DELIVERED ...", "QUEUED ..." (held by nexus, or given to the recipient's driver for its next turn)
+    // with "WAKE FAILED ..." when its driver could not be started for it, each with its time. The state is the store's;
+    // the time of each change is this server's, and one from before it last started is said to be not known. Empty
+    // for an id the AI did not send.
+    std::string busDelivery(SessionId from, const std::string& id) const;
+    // A wake that is due (sync/notes.h): delivered once as a turn of `recipient`'s first session on its default
+    // instance, never into an open turn. NotNow while that session has a turn open, or cannot take a message now (its
+    // account signed out, the person's queued prompts, out of credits, older held messages): the caller keeps it and
+    // asks again. Delivered also when it was already (its receipt is in the store, so a crash between the delivery and
+    // the notes' write never delivers it twice; models/Notes.tla FiresOnce).
+    enum class NoteDelivery { Delivered, NotNow, Refused };
+    NoteDelivery deliverNote(const std::string& recipient, const std::string& id, const std::string& author,
+                             const std::string& display, const std::string& prompt, std::string* why);
+    // The session a wake to `ai` is delivered in (0: none yet; one is made at delivery).
+    SessionId noteSession(const std::string& ai) const;
+    // Held messages go on: each recipient that can take mail now is given its oldest held message first, each in turn,
+    // until one cannot be. Returns whether any went. The server calls it on every pass.
+    bool deliverHeld();
+    // Session `id`'s driver was written `text`, a turn's prompt or a message into its running turn: each Nexus AI's
+    // message in it is delivered, now (Supervisor Output::busWritten).
+    void busWritten(SessionId id, const std::string& text);
+    // Session `id`'s driver could not be started while `waiting` waited for it: each Nexus AI's message among them is
+    // marked, and stays queued for the next start.
+    void busWakeFailed(SessionId id, const std::vector<std::string>& waiting);
     // A filtered (non-AI) delivery handled by a server from before 2026-11-30, which wrote its receipt to the store; a
     // filtered delivery's receipt is now its retained envelope (server/bus_attachment.h), and nothing writes this.
     bool hasIgnoredBusReceipt(const std::string& recipient, const std::string& id, const std::string& source) const;
@@ -356,8 +491,9 @@ public:
 
     // The AI's text still growing in session `id`, its open entry, after the stored transcript (empty: none). In
     // memory only. A session the store does not hold has none. Within the hub's text limit: longer text is refused
-    // (false). Returns true when the state changed.
-    bool setOpen(SessionId id, const std::string& text);
+    // (false). `continues`: it goes on the block of the AI entry before it (SessionEntry::continues). `peer`: it is peer
+    // talk (SessionEntry::peer). Returns true when the state changed.
+    bool setOpen(SessionId id, const std::string& text, bool continues = false, bool peer = false);
 
     // What the AI of session `id` is doing now (sync/sessions.h Activity), as its Responder works it out: in memory
     // only, Idle until set. A session the store does not hold has none (false). Returns true when the state changed.
@@ -369,6 +505,9 @@ public:
     // shows for it, from the accounts registry: its email, else its label, else the name (creditsAccountText).
     // Returns true when the state changed.
     bool setCredits(SessionId id, Credits credits);
+    // Whether the harness of session `id` is compacting its AI's context now (Supervisor::compacting): in memory
+    // only, as the activity is; the window's "Compacting…" bubble. Returns true when the state changed.
+    bool setCompacting(SessionId id, bool compacting);
     // The text the "Out of credits" bubble names `account` by (Glenn, 2026-11-30: "Out of credits on <account email>"):
     // its email, else its label, else the name itself; empty for none.
     std::string creditsAccountText(const std::string& account) const;
@@ -416,6 +555,14 @@ public:
     //    puts its AI back settles it, then tells the responder, and what waits goes on.
     // Returns the lines that say what settling did (empty: nothing).
     std::vector<std::string> useAccounts(accounts::Registry registry, AccountsKeeper* keeper);
+    // Whether this server serves the Mock provider, the scripted AI for testing nexus itself: only when its config says
+    // `mock-provider on` (docs/mock.md, "The Mock provider"), which `nexus server setup --harness mock` writes. Off, as
+    // on every person's server (Glenn, 2026-12-03: "A new user you should NEVER see that"), useAccounts() and
+    // applyAccounts() take every account of the Mock provider and every AI on it alone out of the registry
+    // (accounts::withoutMock), committed with why, so a Mock tab saved by an older build goes at the next start; and an
+    // account of the Mock provider added from a window is refused. Set before useAccounts().
+    void serveMock(bool on) { mockServed_ = on; }
+    bool servesMock() const { return mockServed_; }
     // Where an AI added in a window works (AddAI): one instance on `machine` (this server's), in
     // `home`/NexusWorkspaces/<name>, on the internal disk, which the server makes (server/ai_health.h defaultHome), so
     // that an AI added with every default works as added (docs/accounts.md, "Adding an AI"). Unset (a test, or a
@@ -432,9 +579,25 @@ public:
     // the registry as they start.
     void keepWith(AccountsKeeper* keeper) { keeper_ = keeper; }
     const accounts::Registry* accounts() const { return accounts_ ? &*accounts_ : nullptr; }
+    // The server's timers and limits as the policy gives them now (policy/limits.h): its answer as JSON text, or empty
+    // with why. The server reads them again each second, and at `config reload`.
+    std::string serverLimitsJson(std::string& why) const {
+        return policy::serverLimitsJson(application_, bundlePath_(), why);
+    }
+    // How long a claimed sign-in has (policy server_limits signin_deadline_ms), from the next claim on.
+    void setSignInDeadlineMs(std::uint64_t ms) { signIns_.setDeadlineMs(ms); }
     // The process wall for a driver started now (policy/host.h processWall): the server policy's answer.
     policy::ProcessWall processWall(const policy::WallContext& context, std::string& why) const {
         return policy::processWall(application_, bundlePath_(), context, why);
+    }
+    // Housekeeping's settings (policy/rules/server/housekeeping.star, docs/housekeeping.md): the server policy's answer
+    // to `context` (server/housekeeping_posix.h policyContext), as JSON text, or empty and why.
+    std::string housekeeping(const std::string& context, std::string& why) const {
+        return application_.decide(bundlePath_(), "housekeeping", context, why);
+    }
+    // How each harness is kept up to date (policy/host.h harnessUpdates): the server policy's answer.
+    policy::HarnessUpdates harnessUpdates(std::string& why) const {
+        return policy::harnessUpdates(application_, bundlePath_(), why);
     }
 
     // Called by the server with its validated installer route. The workspace key in instance is the
@@ -444,6 +607,13 @@ public:
     std::optional<SessionId> primarySession() const { return primary_; }
     bool isPrimary(SessionId id) const { return primary_ && *primary_ == id; }
     std::optional<AccountChoice> primaryChoice() const;
+    // The name the primary conversation's AI goes by (the drivers file's primary-name, setup --name; docs/accounts.md,
+    // "An AI's name"), which its tab shows; empty, the tab shows its harness's product. Display only: never a path, a
+    // bus name or part of the conversation's identity, so a rename keeps the conversation.
+    // A change is published to windows at once.
+    void setPrimaryName(std::string name);
+    // The primary conversation's harness, or "" with none.
+    std::string primaryHarness() const;
 
     // After accounts.json was first made from the drivers file (the accounts its lines passed with --account): each
     // session on no account whose AI now has a default takes it, told, so that it runs on the account it ran on
@@ -487,6 +657,14 @@ public:
     // What is known of the account follows, for the sessions a person switched to it and for the server's own choice
     // of account at a limit, which never moves a session to an account known to be out (nextSubscription).
     bool reportLimit(const std::string& account, std::uint64_t resetAt);
+    // A model limit held session `id`'s interrupted work for a choice (DriverState::modelLimitPending): when the server
+    // policy says so (switch_model_after_limit, stock true for Claude out of Fable: Glenn, 2026-12-02), the session
+    // moves to model_after_limit's model on the same account at the same effort, the work goes on there, the
+    // transcript says "Switched to Opus (medium): out of Fable credits" and an unseen session raises a notification.
+    // No account is marked out, pinned or rotated (OutOfCredits.tla ModelLimit, AutoSwitch). Returns the switch's
+    // words, empty when nothing was switched (the policy said no, no model is offered, or the commit failed: the
+    // choice stays offered).
+    std::string switchModelAfterLimit(SessionId id);
     bool reportAnswered(SessionId id, const std::string& account);
     // The reset times that have arrived: the bubbles shown from an answer they belonged to go (Glenn, 2026-12-01: "the
     // exception being I think if the account reset time has arrived!"). The server calls it each pass; the time is the
@@ -500,6 +678,14 @@ public:
     void reportQuota(const std::string& account, unsigned minutes, unsigned percent, const std::string& model = {});
     void reportSignedIn(const std::string& account, bool signedIn);
     const std::set<std::string>& signedIn() const { return signedIn_; }
+    // The accounts whose vendor refused a turn for auth in this run, or the person signed out in Nexus (refused_): the
+    // only ones a sign-in card shows for. Any other account, its state unknown after a restart, swap or reconnect,
+    // counts as signed in (the owner, 2026-11-30: "Stop false signing in please").
+    const std::set<std::string>& refused() const { return refused_; }
+    bool usable(const std::string& account) const {
+        return accounts_ && accounts_->account(account) != nullptr && !refused_.contains(account);
+    }
+    std::set<std::string> usableAccounts() const;
     // The login switches waiting (switchOnSignIn_): each account being signed in, and the sessions that move to it once
     // it is. For the trace walk (tests/model/login_switch_walk.cpp, models/LoginSwitch.tla pending).
     const std::map<std::string, std::set<SessionId>>& switchesWaiting() const { return switchOnSignIn_; }
@@ -542,6 +728,14 @@ public:
     // Who a Claude sign-in with no email set signed in as: the email Claude reported for that login (empty: none). The
     // hub records it as the account's email, or refuses the login when another account has it (signInEnrolled).
     void identityWith(std::function<std::string(const accounts::Account&)> identity) { identity_ = std::move(identity); }
+    // The email of this machine's own Claude Code login (server/login_life.h claudeOwnEmail; empty: none), shown on the
+    // window's row of the one Claude account that has no email of its own yet (shownEmail). Display only: the account's
+    // sign-in, its verification and accounts.json are as they were. Set by the server at start and at each config load.
+    void ownClaudeEmail(std::string email);
+    // The email a window shows for `account` (its roster row, ServerAI and AccountChoice's email): its own when
+    // accounts.json gives one; else, for a Claude account that is the only Claude account with no email, this machine's
+    // own Claude login's (ownClaudeEmail) unless another account already has that email; else empty. Pure.
+    std::string shownEmail(const accounts::Account& account) const;
 
     // Pure request handlers. The server commits the returned text with the request's acknowledgement.
     using NativeService = std::function<std::string(const std::string&)>;
@@ -604,6 +798,8 @@ public:
     void signInUrl(const std::string& account, std::uint64_t id, const SecretValue& url);
     // Flow `id`'s process waits for the vendor's code (models/SignInPaste.tla Ask).
     void signInCodeWanted(const std::string& account, std::uint64_t id);
+    // `claude auth login` of flow `id` printed its paste page (SignInDesk::pastePage).
+    void signInPastePage(const std::string& account, std::uint64_t id, const SecretValue& url);
     void signInPrinted(const std::string& account, const SecretValue& token);
     void signInEnrolled(const std::string& account, const std::string& provider, std::uint64_t id);
     // The flow (id), started for asked, ended with a login that is actual's and is kept under actual: actual is
@@ -645,11 +841,19 @@ public:
     // The walk's faulty runs alone: SignInDesk's seams.
     void injectSignInClaimFault() { signIns_.injectClaimFault(); }
     void injectSignInCallbackFault() { signIns_.injectCallbackFault(); }
+    // The walk's faulty run alone: a selection asks for a sign-in whatever its vendor said (the bug of 2026-12-04).
+    void injectSignInSelectFault() { selectFault_ = true; }
 
 private:
     bool deliverBus(const std::string& recipient, const std::string& receipt, const std::string& sender,
                     const std::string& displayBody, const std::string& promptBody, std::string* why,
                     SessionId target = 0, bool native = false);
+    // The receipt keys of a Nexus AI's message `id` to session `session`: held by nexus, given to its driver, delivered
+    // in a turn, met a failed start.
+    static std::string heldKey(SessionId session, const std::string& id);
+    static std::string mailKey(SessionId session, const std::string& id);
+    static std::string deliveredKey(SessionId session, const std::string& id);
+    static std::string wakeFailedKey(SessionId session, const std::string& id);
     std::vector<SignInOffer> publicOffers() const;
     void needSignIn(const std::string& account);
     void needAll();
@@ -672,7 +876,10 @@ private:
     bool createSession(const Action& action, std::string* why, const std::string& client, bool requireDefault = false);
     bool closeSession(const Action& action, std::string* why, const std::string& client);
     bool make(const Action& action, const SessionInfo& info, std::string* why, const std::string& client);
-    bool applyMessage(const Action& input, const StoredSession& session, std::string* why, const std::string& client, bool goalReminder = false);
+    // `notes`: friend notes that ride on this prompt when it starts a turn (Hub::apply, a person's prompt), given once
+    // it is committed.
+    bool applyMessage(const Action& input, const StoredSession& session, std::string* why, const std::string& client, bool goalReminder = false,
+                      const std::vector<std::string>& notes = {});
     bool takeQueueAction(const Action& action, const StoredSession& session, std::string* why, const std::string& client);
     bool set(const Action& action, std::string* why, const std::string& client, bool announce = false, const std::optional<std::string>& effort = {});
     bool accountAction(const Action& action, std::string* why, const std::string& client);
@@ -714,14 +921,48 @@ private:
     std::map<std::string, std::set<std::string>> busSenders_;
     std::map<SessionId, EntryRef> open_;     // each session's open entry, if it has one
     std::map<SessionId, std::pair<Activity, std::uint32_t>> activity_; // each session's activity, if not Idle
+    // When each session's shown state (0 idle, 1 working, 2 down) last changed, and its newest tool entry came (refresh,
+    // goalClock_): what friends() says of how long.
+    std::map<SessionId, std::pair<int, std::uint64_t>> activitySince_;
+    mutable std::map<std::string, std::uint64_t> lastOnline_;  // by AI: when friends() last found it online
+    std::uint64_t startedMs_ = 0;                              // when this hub first took its AIs (useAccounts)
+    std::map<SessionId, std::pair<EntryRef, std::uint64_t>> toolSince_;
+    std::map<SessionId, std::vector<std::string>> children_; // each session's child agents' labels ("": none)
+    std::map<SessionId, std::pair<std::string, std::string>> driverEnds_;  // setDriverEnd: why down, how it last ended
+    std::map<std::string, std::pair<std::string, std::string>> notes_; // by AI: its status text, and open or busy
+    FriendNotes friendNotes_;
+    std::map<std::string, std::uint64_t> typed_;          // by AI: when a person last typed a prompt to it
+    std::map<std::string, unsigned> contextResets_;       // by AI: its compactions and clears since the start
+    std::map<std::string, std::uint64_t> stuckSeen_;      // by message id: when it was first seen not yet in a turn
+    bool givingNotes_ = false;
+    bool friendsDirty_ = true;
+    std::uint64_t friendsReadMs_ = 0;
+    bool friendsRead_ = false;
+    // Whether the friend notes held for session `id`'s AI may go into a turn starting in it now: its AI configured, the
+    // session open, its turn not running and no child of it at work (Busy counts as working), nothing queued or
+    // waiting for its driver, nothing held back from it. The one guard against a note inside a turn (NoMidTurn).
+    bool notesGivable(SessionId id) const;
+    // The notes as the block that rides on a prompt (after its text: a message's own header stays its first line).
+    static std::string notesBlock(const std::vector<std::string>& notes);
+    // A new AI's note, in a turn of its own through the Nexus message path, to session `id` (wakeFriends).
+    bool wakeWithNotes(SessionId id);
+    bool sessionWorking(SessionId id) const;
+    std::vector<Undelivered> undelivered(std::uint64_t now);
+    // The messages AI `sender` sent AI `to` (newest first, at most `most`): each one's id and the stages it reached,
+    // with their times where known.
+    std::vector<std::string> sentLines(const std::string& sender, const std::string& to, std::size_t most) const;
+    std::map<SessionId, std::pair<std::uint64_t, unsigned>> restarts_; // each session's recoveries: UTC day, count
     std::map<SessionId, Credits> credits_;      // each session out of credits, and when they reset
+    std::set<SessionId> compacting_;            // each session whose harness is compacting its AI's context now
     AttentionDesk attention_;                       // the marks and what each window views, in memory only
     std::map<SessionId, std::uint64_t> turnStart_;  // when each running session's turn began (attentionClock_)
     std::function<std::uint64_t()> attentionClock_;
     Sessions state_;
     std::vector<Dashboard> dashboards_;
     std::optional<SessionId> primary_;
+    std::string primaryName_;
     std::optional<accounts::Registry> accounts_;
+    bool mockServed_ = false;   // serveMock(): the config's mock-provider on; off on every person's server
     AccountsKeeper* keeper_ = nullptr;
     std::map<std::string, NativeService> services_;
     mutable policy::Host application_{"server"};
@@ -739,11 +980,14 @@ private:
     std::uint64_t creditsNow();
     std::string resetText(std::uint64_t resetAt) const;
     std::set<std::string> signedIn_;
+    std::set<std::string> refused_;     // refused for auth in this run (refused()): never read from disk
+    bool selectFault_ = false;          // injectSignInSelectFault: the walk's faulty run alone
     std::map<std::string, Health> health_;   // by AI name: the health check's last word (setHealth)
     std::string newAIMachine_, newAIHome_;   // placeNewAIs
     std::function<bool(const accounts::Account&)> probe_;
     std::function<bool(const accounts::Account&)> checkLogin_;
     std::function<std::string(const accounts::Account&)> identity_;
+    std::string ownClaudeEmail_;            // ownClaudeEmail
     std::function<std::string(const accounts::Account&)> signOut_;
     // A login switch (/login to another linked account): each account being signed in, and the sessions that move
     // to it once it is. A session stays on its account until then; a sign-in that fails, is declined or expires moves
@@ -759,9 +1003,46 @@ private:
     std::function<bool()> takers_;
     std::function<std::uint64_t()> clock_;
     std::function<std::uint64_t()> goalClock_ = [] { return std::uint64_t(0); };
+    // Nexus AIs' messages nexus holds for a recipient that cannot take them yet, oldest first (sendBus, deliverHeld):
+    // read from the store (each held message's transcript entry and receipt) at the first use after a start.
+    struct HeldMail {
+        SessionId session;
+        std::string id, prompt;
+    };
+    std::vector<HeldMail> held_;
+    bool heldRead_ = false;
+    void readHeld();
+    // Why session `id` cannot be given another AI's message now, in words for its sender; empty when it can.
+    // `olderHeld`: a held message to it, older, counts (a new send); the oldest held one itself asks without.
+    std::string holdReason(SessionId id, bool olderHeld = true) const;
+    // When each message was given to its recipient's driver, delivered in a turn, or met a failed start, by
+    // "<session>:<id>": this server's run only.
+    struct MailTimes {
+        std::uint64_t given = 0, delivered = 0, wakeFailed = 0;
+    };
+    std::map<std::string, MailTimes> mailTimes_;
+    // Coming back: what each session is owed at its next turn (each a sentence; `hard` when it shows with nothing in
+    // flight), the account and the time of its last turn's prompt, the declarations already asked about at their
+    // until time (by "<ai>:<id>"), and each AI's presence as the store holds it (read at first use, then kept here, the
+    // hub being its one writer). In memory: a server that starts again owes every session a summary (serverStarted).
+    struct Owed {
+        std::vector<std::string> said;
+        bool hard = false;
+    };
+    std::map<SessionId, Owed> owed_;
+    std::map<SessionId, std::string> lastAccount_;
+    std::map<SessionId, std::uint64_t> lastTurnMs_;
+    std::set<std::string> askedUntil_;
+    mutable std::map<std::string, std::pair<std::uint64_t, Presence>> presence_;
+    void owe(SessionId id, std::string said, bool hard);
+    std::vector<Ownership> ownedBy(const std::string& ai) const;
+    std::string setDuty(SessionId from, const std::string& ai, const LedgerAsk& ask, std::string& why);
+
     std::map<SessionId, std::deque<std::uint64_t>> askTimes_;   // each asker's asks in the last kSecretAskWindowMs
     std::function<LoginAsk(const accounts::Account&)> loginAsk_;
     std::function<void(const std::string&)> settleLog_;
+    std::function<void(const std::string&)> goalLog_;
+    void logGoal(const char* what, SessionId id, const std::string& ai, std::size_t length) const;
     std::deque<std::pair<std::string, std::string>> reask_;     // nexus's own asks to make again: account, what
     SignInDesk signIns_;
     std::optional<SignInHooks> signInHooks_;

@@ -21,13 +21,16 @@ pub const LAYER_VERSION: u64 = 1;
 pub const CLIENT_KEYS: &[&str] = &[
     "account_auto_label", "account_menu", "account_picker_keys", "account_picker_shortcuts", "account_shortcuts",
     "account_switch_keys", "centered_account_menu", "clear_draft_keys", "clock", "close_session", "command_help",
-    "copy_message_keys", "find_bar_keys", "find_keys", "help", "help_keys", "hide_mode_keys", "hold_on_enter",
-    "limit_choice_keys", "lock_idle_minutes", "message_card", "model_effort_keys", "notification_quiet_ais",
-    "output_selection_keys", "overlay_hotkey", "overlay_opacity", "prompt_commands", "prompt_selection_shortcuts",
-    "prompt_style", "quote_style", "reload_dashboard_keys", "reorder_tabs", "show_tabs", "sign_in_on_select", "sounds",
+    "copy_message_keys", "find_bar_keys", "find_keys", "help", "help_keys", "hide_mode_keys", "hide_when_apps_open",
+    "hold_on_enter", "limit_choice_keys", "lock_idle_minutes", "message_card", "model_effort_keys",
+    "notification_quiet_ais",
+    "output_selection_keys", "overlay_hotkey", "overlay_opacity", "phone", "prompt_commands",
+    "prompt_selection_shortcuts",
+    "prompt_style", "quote_style", "reload_dashboard_keys", "reorder_tabs", "repeating_keys", "show_tabs",
+    "sign_in_on_select", "sounds",
     "tab_groups", "tab_labels", "tab_navigation", "tab_navigation_wrap", "tab_reorder", "tab_style", "tab_types",
     "transcript_scroll_keys", "transcript_style", "ui_colors", "ui_flags", "ui_fonts", "ui_keys", "ui_palette",
-    "ui_scroll", "ui_style", "ui_text",
+    "ui_scroll", "ui_style", "ui_text", "window_keys",
 ];
 
 /// What AGENTS.md's "How nexus behaves (locked: the owner's decisions)" fixes, by the setting that would change it, and
@@ -36,7 +39,6 @@ pub const CLIENT_KEYS: &[&str] = &[
 pub const LOCKED: &[(&str, &str)] = &[
     ("overlay_hotkey", "the hotkey is Command-backtick (AGENTS.md, \"Launch and the overlay\")"),
     ("ui_flags.overlay_accessory", "nexus runs as an Accessory app with no Dock icon (AGENTS.md, \"Launch and the overlay\")"),
-    ("ui_flags.hide_on_blur", "an overlay that yields the keyboard hides (AGENTS.md, \"Launch and the overlay\")"),
     ("ui_keys.dismiss", "Escape backs out one context and hides the overlay (AGENTS.md, \"Launch and the overlay\")"),
     ("ui_keys.submit", "Enter holds the message, and an empty Enter releases (AGENTS.md, \"AI tabs\")"),
     ("ui_keys.queue", "Command-Enter sends the held messages with the draft (AGENTS.md, \"AI tabs\")"),
@@ -408,6 +410,46 @@ mod tests {
         }
         for (key, _) in LOCKED {
             assert!(key_path(key).is_ok(), "locked key {key} is not a client key");
+        }
+    }
+
+    // The product's name is written "nexus" in every fixed text a person reads (owner, 2026-12-02: "Always go \"nexus\"
+    // not \"Nexus\""): no string in the rules or the shipped config says "Nexus", but a path or a name a program matches
+    // on (~/NexusWorkspaces, Nexus.app, the `Nexus ui` command). Plant: "Show or hide Nexus" in window.star.
+    #[test]
+    fn person_facing_text_says_nexus_lower_case() {
+        let files: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/rules.rs"));
+        let config = ("config.json", include_str!("../../rules/config.json"));
+        let allowed = ["NexusWorkspaces", "Nexus.app", "Nexus ui "];
+        for (name, text) in files.iter().copied().chain(std::iter::once(config)) {
+            for (n, line) in text.lines().enumerate() {
+                let code = if name.ends_with(".star") { line.split(" #").next().unwrap() } else { line };
+                if code.trim_start().starts_with('#') {
+                    continue;
+                }
+                // Each double-quoted literal on the line, escapes skipped.
+                let mut chars = code.char_indices();
+                while let Some((start, c)) = chars.next() {
+                    if c != '"' {
+                        continue;
+                    }
+                    let mut end = code.len();
+                    while let Some((at, c)) = chars.next() {
+                        if c == '\\' {
+                            chars.next();
+                        } else if c == '"' {
+                            end = at;
+                            break;
+                        }
+                    }
+                    let literal = &code[start + 1..end];
+                    let mut rest = literal.to_owned();
+                    for a in allowed {
+                        rest = rest.replace(a, "");
+                    }
+                    assert!(!rest.contains("Nexus"), "{name}:{}: \"{literal}\" says nexus; write nexus", n + 1);
+                }
+            }
         }
     }
 }

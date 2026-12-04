@@ -24,6 +24,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace nexus::server {
 
@@ -47,18 +48,27 @@ SprintSorted sortSprintMail(std::string_view subject, std::string_view body);
 
 // The deal a line of a deal's body makes `ai`, as nova-sprint's wake reads it (modules/verbs/hook.go takeLine): the
 // card's reference in "nova-sprint take <ref> --epoch <epoch> --as <ai>", the two flags in either order; "" for any other
-// line.
+// line, and for a reference that is not <card>@<generation> in nova's name characters (Nexus's note repeats it).
 std::string sprintTakeRef(std::string_view line, std::string_view ai);
 
 // What the sprint helper reads to take a message's deals: wake, with the message on its standard input as nova-bus hook
 // gives one to its --exec (the id, the sender, the reply id or -, the subject and the body, tab-separated and escaped).
 std::string sprintWakeRequest(const BusMessage& message);
 
+// What `ai` is shown of a message from the sprint: the sprint's text, and Nexus's own words about it, which the AI is
+// shown after the sprint's text and apart from it (sync/bus_envelope.h), never as the sprint's.
+struct SprintShown {
+    std::string text;
+    std::string note;
+    bool operator==(const SprintShown&) const = default;
+};
+
 // The message as `ai` is shown it, from how the helper's wake ended: wake's line, each deal it took with take's receipt
-// in its place. A deal it did not take is shown as the sprint wrote it, and why: when the helper could not run or its
-// answer does not read, the whole message as it came; a deal nova-sprint refused, its refusal and then the deal; a deal
-// with no time left in wake, its line as it was. `seconds` is the helper's deadline.
-std::string sprintTaken(std::string_view ai, const BusMessage& message, const CommandResult& wake, int seconds);
+// in its place. A deal it did not take is shown as the sprint wrote it, and why (the note): when the helper could not
+// run or its answer does not read, the whole message as it came; a deal nova-sprint refused, its refusal in its place
+// and the deal at the end of the text; a deal with no time left in wake, its line as it was. `seconds` is the helper's
+// deadline.
+SprintShown sprintTaken(std::string_view ai, const BusMessage& message, const CommandResult& wake, int seconds);
 
 class SprintDesk {
 public:
@@ -77,21 +87,29 @@ public:
 
     enum class Step { Quiet, Wait, Show };
     // A message from the sprint to `ai`, whose directory is `dir`: Quiet (acknowledge it, and show and keep nothing),
-    // Wait (its take runs: ask again on a later pass), or Show (what the AI is shown, in *body). Its nag lines are
+    // Wait (its take runs: ask again on a later pass), or Show (what the AI is shown, in *shown). Its nag lines are
     // counted once, and logged as the count reaches 1, 2, 4, 8... for that AI. A message asked about again gets the same
     // answer, and its take runs once, until a message of another id comes for that AI; one of another id waits for a
     // take still running, so that two never run for one AI.
-    Step receive(const std::string& ai, const std::string& dir, const BusMessage& message, std::string* body);
+    Step receive(const std::string& ai, const std::string& dir, const BusMessage& message, SprintShown* shown);
     // The nag lines counted for `ai`.
     std::uint64_t nags(const std::string& ai) const;
     // The message of `ai` whose take has started, or "".
     std::string taking(const std::string& ai) const;
+    // Seconds the rehook may run: show, then a hook that reads every stream's origin (tools/sprint rehook.go, 90 s).
+    static constexpr int kRehookSeconds = 100;
+    // The AI's own sprint hook, kept across a new bus hook (models/SprintHook.tla Rehook, HookSurvivesRestart): called
+    // when the server's bus hook for `ai` claims its name (BusListeners::setClaimed), it runs `nexus-sprint rehook <ai>
+    // <services.json>` off the poll loop. The helper hooks the AI in again, in the role its row holds, only when the AI
+    // hooked and has not unhooked since: never a row the AI unhooked or never hooked. Its line is logged (report, from
+    // the job's thread). With no helper or runner, nothing is run.
+    void rehook(const std::string& ai);
 
 private:
     struct Take {
         std::string id;
         std::future<CommandResult> wake;
-        std::optional<std::string> shown;
+        std::optional<SprintShown> shown;
     };
     void count(const std::string& ai, const BusMessage& message, std::uint64_t nags);
     std::string helper_, services_;
@@ -99,6 +117,7 @@ private:
     Spawn spawn_;
     std::function<void(const std::string&)> report_;
     std::map<std::string, Take> takes_;
+    std::vector<std::future<CommandResult>> rehooks_; // each rehook still running, or done and not yet let go
     std::map<std::string, std::uint64_t> nags_;
     std::map<std::string, std::string> counted_; // each AI's last message whose nags are counted
 };

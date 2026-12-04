@@ -7,7 +7,9 @@
 //             no turn open, no sub-agent, nothing busy and no wake owed, and nothing is queued
 //   blue      while the AI works, sub-agents included: never grey or red then; and never blue for long once nothing
 //             runs (a stuck AI)
-//   red       only for a broken session (three recoveries in ten minutes) or out of credits; a crash recovers by itself
+//   red       only for a broken session (three recoveries in ten minutes); a crash recovers by itself
+//   none      out of credits and at rest: no cursor, the bubble is the status (AGENTS.md, "Out of credits is a status
+//             display with no cursor")
 //   agents    sub-agents outlive their turn and wake the AI; only a stop (Command-Escape) ends them, never an empty
 //             Enter (TakeQueue)
 //   chatter   no notice in the transcript but a wake's prompt; nothing about credits, limits or errors
@@ -803,10 +805,12 @@ private:
             if (!tab.queue.empty())
                 violation("final-queue-" + a.name, "stuck-ai", a.name, std::to_string(tab.queue.size()) +
                     " prompts still queued after 4 min of quiet");
-            if (a.shown != CursorState::Idle && !(a.shown == CursorState::Down && (a.creditsOut ||
-                    recentCrashes(a) >= 3)))
+            // At rest: grey with credits in, no cursor while out (sync::withCredits, NoCursorWhileOut in
+            // models/OutOfCredits.tla), red only for a broken session, out of credits or not (RedWhenBroken).
+            const CursorState rest = a.creditsOut ? CursorState::None : CursorState::Idle;
+            if (a.shown != rest && !(a.shown == CursorState::Down && recentCrashes(a) >= 3))
                 violation("final-cursor-" + a.name, "grey-means-stopped", a.name,
-                    std::string("at rest the cursor is ") + cursorName(a.shown));
+                    std::string("at rest the cursor is ") + cursorName(a.shown) + ", not " + cursorName(rest));
         }
         // Every prompt shows, unless the window's tail no longer holds it (then the server's history has it).
         std::size_t missing = 0;

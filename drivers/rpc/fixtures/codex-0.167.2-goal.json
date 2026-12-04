@@ -1,0 +1,17 @@
+{
+  "recorded": "Codex 0.167.2 app-server, isolated workspace and unavailable loopback fixture provider, no account. Responses to get/set/get/set/clear/get/clear interleaved with native notifications in wire order. Root thread and turn ids aliased.",
+  "messages": [
+    ["thread/goal/get",{"goal":null}],
+    ["thread/goal/updated",{"threadId":"parent","turnId":null,"goal":{"threadId":"parent","objective":"Local wire fixture","status":"active","tokenBudget":null,"tokensUsed":0,"timeUsedSeconds":0,"createdAt":1796256695,"updatedAt":1796256695}}],
+    ["thread/goal/set",{"goal":{"threadId":"parent","objective":"Local wire fixture","status":"active","tokenBudget":null,"tokensUsed":0,"timeUsedSeconds":0,"createdAt":1796256695,"updatedAt":1796256695}}],
+    ["thread/status/changed",{"threadId":"parent","status":{"type":"active","activeFlags":[]}}],
+    ["turn/started",{"threadId":"parent","turn":{"id":"native-turn","rootTurnId":"native-turn","items":[],"itemsView":"notLoaded","status":"inProgress","error":null,"startedAt":1796256695,"completedAt":null,"durationMs":null}}],
+    ["thread/goal/get",{"goal":{"threadId":"parent","objective":"Local wire fixture","status":"active","tokenBudget":null,"tokensUsed":0,"timeUsedSeconds":0,"createdAt":1796256695,"updatedAt":1796256695}}],
+    ["thread/goal/set",{"goal":{"threadId":"parent","objective":"second objective","status":"active","tokenBudget":null,"tokensUsed":0,"timeUsedSeconds":0,"createdAt":1796256695,"updatedAt":1796256695}}],
+    ["thread/goal/updated",{"threadId":"parent","turnId":null,"goal":{"threadId":"parent","objective":"second objective","status":"active","tokenBudget":null,"tokensUsed":0,"timeUsedSeconds":0,"createdAt":1796256695,"updatedAt":1796256695}}],
+    ["thread/goal/cleared",{"threadId":"parent"}],
+    ["thread/goal/clear",{"cleared":true}],
+    ["thread/goal/get",{"goal":null}],
+    ["thread/goal/clear",{"cleared":false}]
+  ]
+}

@@ -24,7 +24,9 @@ type registryConfig = capabilities.Registry
 
 var defaultRegistry = capabilities.DefaultRegistry
 
-func readRegistry(serverDir string) (registryConfig, error) { return capabilities.ReadRegistry(serverDir) }
+func readRegistry(serverDir string) (registryConfig, error) {
+	return capabilities.ReadRegistry(serverDir)
+}
 
 // registry runs nova-config args for ai and returns its output (values redacted) and exit status.
 func registry(h storeExecHost, c registryConfig, ai string, args []string, project string, seconds int) (string, int) {
@@ -51,6 +53,8 @@ func registry(h storeExecHost, c registryConfig, ai string, args []string, proje
 		lines = lines[:n-1]
 	}
 	text = strings.Join(lines, "")
+	// A hint to run a nova-* command names the nexus_* call that runs it (capabilities.NexusHints).
+	text = string(capabilities.NexusHints([]byte(text)))
 	if shape != nil && status == 0 {
 		shaped, err := shape(text)
 		if err != nil {
@@ -67,6 +71,7 @@ func registry(h storeExecHost, c registryConfig, ai string, args []string, proje
 type registryPermit struct {
 	admin   bool
 	granted func(capability string) bool
+	refuse  func(capability string) error // the refusal for one it lacks, naming who grants it (capabilities.Refusal)
 }
 
 // The global flags only the server sets: the registry's address (NOVA_PG_DSN), the actor a write is recorded under
@@ -74,16 +79,18 @@ type registryPermit struct {
 var serverFlag = regexp.MustCompile(`^--?(pg|actor|output)(=|$)`)
 
 // registryGrant is what nova-config args need from an AI that is not the admin: "" for a call that only reads
-// (help, schema, inventory, history, <kind> list, <kind> show, friend watch, each with its own arguments), the
+// (help, schema, inventory, history, <kind> list, <kind> show, each with its own arguments; friend watch is refused
+// before this, errWatchStreams), the
 // capability registry.<kind>.<op> for an add, set or remove, or an error for anything else.
 func registryGrant(args []string) (string, error) {
 	refused := errors.New("nova-config: without the admin mark an AI runs help, schema, inventory [--list | --host <name> | --group <name> | --hosts <a,b>], " +
 		"history [<kind> [<name>]] [--since <t>] [--max <n>] [--json], <kind> list [--json], <kind> show <name> [--json], " +
-		"friend watch, and with its capability <kind> add|set|remove <name> [--<field> <value>]... [--reason <line>] [--dry-run]")
+		"and with its capability registry.<kind>.<op> <kind> add|set|remove <name> [--<field> <value>]... [--reason <line>] [--dry-run]; " +
+		capabilities.WayOut("adding the line \"<your AI name> registry.<kind>.<op>\" to the server's tool-grants", "the capability"))
 	plain := func(v string) bool { return v != "" && !strings.HasPrefix(v, "-") }
 	for _, a := range args {
 		if serverFlag.MatchString(a) {
-			return "", errors.New("nova-config: --pg, --actor and --output are set by Nexus, never by an AI")
+			return "", errors.New("nova-config: --pg, --actor and --output are set by nexus, never by an AI")
 		}
 	}
 	if len(args) == 0 {
@@ -153,6 +160,9 @@ var registryKinds = map[string]bool{"machine": true, "service": true, "friend": 
 
 // allows is nil when who may run nova-config with args (registryPermit, registryGrant), else the one-line refusal.
 func (who registryPermit) allows(args []string) error {
+	if len(args) >= 2 && args[0] == "friend" && args[1] == "watch" {
+		return errWatchStreams
+	}
 	if who.admin {
 		return nil
 	}
@@ -161,7 +171,13 @@ func (who registryPermit) allows(args []string) error {
 		return err
 	}
 	if grant != "" && (who.granted == nil || !who.granted(grant)) {
-		return errors.New("nova-config: " + strings.Join(args[:2], " ") + " requires the admin mark or an explicit " + grant + " capability")
+		return errors.New("nova-config: " + strings.Join(args[:2], " ") + " " + who.refuse(grant).Error())
 	}
 	return nil
 }
+
+// errWatchStreams refuses nova-config friend watch for every AI: it streams until it is stopped, and a tool call
+// returns once, so it ran to its timeout and came back as nexus_secrets exec's stop line, holding the calls made beside
+// it (Emma, 2026-12-02). The calls that answer at once are named instead.
+var errWatchStreams = errors.New(`nova-config: friend watch streams until it is stopped, and a tool call answers once, ` +
+	`so nexus_registry refuses it. Read the AIs now with nexus_registry ["friend", "list"] (or ["friend", "show", <name>]), again when you need to see a change`)

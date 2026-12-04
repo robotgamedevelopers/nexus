@@ -174,6 +174,14 @@ void markdownInTheSource() {
     CHECK(markup("```\nlet a = *b*;\n```") == (List{"```", "```"}));
     CHECK(markup("~~strike~~").empty());                      // not one of the bubble's extensions
     CHECK(markup("***both*** and **bold _in_ it**") == (List{"***", "***", "**", "_", "_", "**"}));
+    // Strong emphasis is the Strong role, marked emphasized, so a bubble and the prompt draw it bold italic.
+    List emphasized;
+    for (const auto& run : chatSourceRuns("***both*** and **bold _in_ it** and *only*", true))
+        if (run.emphasized) emphasized.push_back(std::string("***both*** and **bold _in_ it** and *only*").substr(run.start, run.end - run.start));
+    CHECK((emphasized == List{"both", "in"}));
+    ChatParagraph table;
+    table.tableRows = {{ChatCell{{ChatRun{"both", PrKitTextRole_Strong, {}, false, false, true}}}}};
+    CHECK(chatTableMarkdown(table) == "| ***both*** |\n| --- |");
     CHECK(markup("a *half").empty());                         // unclosed: text
     CHECK(markup("a **half*").size() <= 2);
     CHECK(markup("a `half").empty());
@@ -188,12 +196,77 @@ void markdownInTheSource() {
     CHECK(markup(quoted).size() == 5000);
 }
 
+// An AI's reply as its bubble draws it (parseChatMarkdown, lines of a paragraph joined): a line per paragraph, each
+// run's text, a link's text in <angle brackets> with where it goes after "->" when it opens.
+List drawn(const std::string& text) {
+    List out;
+    for (const auto& paragraph : parseChatMarkdown(text, false)) {
+        std::string line;
+        for (const auto& run : paragraph.runs) {
+            if (run.decoration) continue;
+            line += run.href.empty() ? run.text : "<" + run.text + " -> " + run.href + ">";
+        }
+        out.push_back(line);
+    }
+    return out;
+}
+
+// The shapes of a written-out link an AI's reply arrives with (an Antigravity reply drew `[name` and `](file:///...)`
+// as two paragraphs of raw text, 2026-11-30). A line feed inside the link's text, before its `](`, keeps it one link
+// in one paragraph, as CommonMark has it, with no space drawn at the end of its text where the line feed was. A link to a local file (`file://`) shows its text alone, in the body's ink, and
+// opens nothing: only web addresses open. A blank line ends a paragraph, so a `[` before one and a `](` after it are no
+// link in Markdown, and the bubble invents none: the window's own break (a message taken into the turn mid-reply)
+// is mended where it is made, not here (TranscriptItems, Entry::continues).
+void linkShapes() {
+    const std::string web = "https://example.test/scratch/board-trial-set.sh";
+    const std::string file = "file:///Users/someone/scratch/trial-set-v1/board-trial-set.sh";
+    CHECK(drawn("staged in [board-trial-set.sh](" + web + "), all proven") ==
+          List{"staged in <board-trial-set.sh -> " + web + ">, all proven"});
+    CHECK(drawn("staged in [board-trial-set.sh\n](" + web + "), all proven") ==
+          List{"staged in <board-trial-set.sh -> " + web + ">, all proven"});
+    CHECK(drawn("staged in [board-trial-\nset.sh](" + web + "), all proven") ==
+          List{"staged in <board-trial- set.sh -> " + web + ">, all proven"});
+    CHECK(drawn("staged in [board-trial-set.sh](" + file + "), all proven") ==
+          List{"staged in board-trial-set.sh, all proven"});
+    CHECK(drawn("staged in [board-trial-set.sh\n](" + file + "), all proven") ==
+          List{"staged in board-trial-set.sh, all proven"});
+    CHECK(links("staged in [board-trial-set.sh](" + file + ")", false).empty());
+    CHECK(drawn("staged in [board-trial-set.sh\n\n](" + web + "), all proven") ==
+          (List{"staged in [board-trial-set.sh", "](<" + web + " -> " + web + ">), all proven"}));
+}
+
+// What of a reply still growing draws (chatShownWhileGrowing): all but a link still arriving at its end, from its `[`.
+void shownWhileGrowing() {
+    const auto shown = [](const std::string& text) { return text.substr(0, chatShownWhileGrowing(text)); };
+    CHECK(shown("Cards staged off-board in ") == "Cards staged off-board in ");
+    CHECK(shown("Cards staged in [board-trial") == "Cards staged in ");
+    CHECK(shown("Cards staged in [board-trial-set.sh") == "Cards staged in ");
+    CHECK(shown("Cards staged in [board-trial-set.sh\n") == "Cards staged in ");
+    CHECK(shown("Cards staged in [board-trial-set.sh]") == "Cards staged in ");
+    CHECK(shown("Cards staged in [board-trial-set.sh](") == "Cards staged in ");
+    CHECK(shown("Cards staged in [board-trial-set.sh](file:///Users/someone/b.sh") == "Cards staged in ");
+    CHECK(shown("Cards staged in [board-trial-set.sh](https://example.test/b.sh)") ==
+          "Cards staged in [board-trial-set.sh](https://example.test/b.sh)");
+    CHECK(shown("Cards staged in [board-trial-set.sh](https://example.test/b.sh), all") ==
+          "Cards staged in [board-trial-set.sh](https://example.test/b.sh), all");
+    // A `[` that is no link draws at once.
+    CHECK(shown("an array a[i] = 0") == "an array a[i] = 0");
+    CHECK(shown("see [1] and") == "see [1] and");
+    CHECK(shown("odd [x](not a url") == "odd [x](not a url");
+    CHECK(shown("a [stray\n\nparagraph") == "a [stray\n\nparagraph");
+    CHECK(shown("a [" + std::string(300, 'x')) == "a [" + std::string(300, 'x'));
+    // The last link only: one whole before it draws.
+    CHECK(shown("[a](https://example.test/a) and [b") == "[a](https://example.test/a) and ");
+}
+
 } // namespace
 
 int main() {
     prompt();
     toolLines();
     markdownInTheSource();
+    linkShapes();
+    shownWhileGrowing();
     if (failures == 0) std::printf("chat links: all passed\n");
     return failures == 0 ? 0 : 1;
 }

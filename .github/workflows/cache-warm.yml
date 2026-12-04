@@ -4,16 +4,20 @@
 # windows-build), so a warm directory stays warm: a pull request's job then compiles only what changed since the last
 # job on that runner. Nothing is saved to GitHub's cache; nothing here is GitHub-hosted.
 #
-# Each job has a slot for each runner nexus may have for its OS (Linux: 14, for amd-3 and intel, 3 each, and 8 vision
-# runners when they are in the pool; macOS: the macbook, 3; Windows: captain, 2), so that with the runners idle GitHub
-# can place one on every runner. A slot names no runner: it takes any idle one with the labels, so when fewer runners
-# are present the extra slots queue on them and re-warm a warm directory (9-54 s a slot, run 46542756324), and an
-# absent runner fails or holds nothing. GitHub does not promise one slot a runner (amd-3-2 took four of six there); a
-# runner a slot missed is warmed by its first per-commit job (ccache, shared by the machine's runners, makes most of
-# that build hits) or by the next run here. The Tailscale shim's key directory is per machine (tailscale.yml, prime).
+# Each Linux job has one entry per nexus-pr Linux runner, sent to that runner by the label with its own name (nova-fleet
+# github-runners adds it, nova-tools #6546), so every runner's directory is warmed and no pull request pays a cold
+# build. Slots that named no runner were placed by GitHub, which promises nothing: idle runners took several slots each
+# and others none (amd-3-2 took four of six, run 46542756324), and on 2026-12-03 linux-window ran cold on vision-1 (2 min
+# 0 s) and on #816's runner (cut at 2 minutes). The list is the nexus-pr Linux runners of nova-config's machine records
+# (amd-1, amd-2 and amd-3, 2 each; vision, 8). A runner added to or taken from nexus is added to or taken from this list
+# in the same change, or its job queues with no runner to take it. Each job checks that it ran on the runner it names.
+# macOS (the macbook, 3) and Windows (captain, 2) still take slots by label. The Tailscale shim's key directory is per
+# machine (tailscale.yml, prime).
 #
 # On every push to main (so the runners follow main), daily, and by hand: `gh workflow run cache-warm.yml --ref main`,
-# after a Prax or Tailscale pin changes, or for a new runner.
+# after a Prax or Tailscale pin changes, or for a new runner. By hand, `-f only=<job>` warms that one job alone (say
+# `-f only=linux-window` for a branch that brings a new configuration, before its pull request's first run), and runs
+# none of the others, the parked ones included.
 
 name: cache-warm
 
@@ -23,6 +27,11 @@ on:
   schedule:
     - cron: "41 7 * * *"
   workflow_dispatch:
+    inputs:
+      only:
+        description: "warm this job alone (linux, linux-window, android, models, macos, watch, ios, windows, tailscale); empty for all"
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -37,13 +46,16 @@ concurrency:
 
 jobs:
   linux:
-    name: linux-release (${{ matrix.slot }})
-    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    if: inputs.only == '' || inputs.only == 'linux'
+    name: linux-release (${{ matrix.runner }})
+    # By its name alone: a runner joining the pool is warmed before it carries nexus-pr and takes pull requests.
+    runs-on: [self-hosted, Linux, X64, "${{ matrix.runner }}"]
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        slot: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
+        runner: [amd-1-1, amd-1-2, amd-2-1, amd-2-2, amd-3-1, amd-3-2, vision-1, vision-2, vision-3, vision-4, vision-5, vision-6, vision-7, vision-8,
+                 intel-1, intel-2, captain-1, captain-2, captain-3]
     env:
       CC: clang
       CXX: clang++
@@ -52,6 +64,14 @@ jobs:
         with:
           persist-credentials: false
           submodules: recursive
+      - name: The runner this entry names
+        env:
+          WANTED: ${{ matrix.runner }}
+        run: |
+          if [ "$RUNNER_NAME" != "$WANTED" ]; then
+            echo "::error::this entry warms $WANTED, but ran on $RUNNER_NAME: a runner carries another's name label"
+            exit 1
+          fi
       - name: Build directory and caches
         uses: ./.github/actions/fleet-build
         with:
@@ -59,12 +79,138 @@ jobs:
       - name: Configure and build
         uses: ./.github/actions/nexus-build
         with:
-          config: linux-release
+          config: linux-pr
           dir: ${{ env.NEXUS_BUILD }}
+          # As ci.yml builds this directory (linux-pr, NEXUS_LTO off), so it stays warm for the pull requests.
+          lto: "OFF"
+
+  # ci.yml's linux-window build directory: the window's tier_pr targets alone (tier_pr_build_window and
+  # tier_pr_build_window_program), as its linux-window and linux-window-program jobs build them,
+  # them, so it stays warm for the pull requests; the shared ccache keeps Prax's Wayland and fontconfig backends warm.
+  # On the nexus-build runners alone (vision's), where those jobs run.
+  linux-window:
+    if: inputs.only == '' || inputs.only == 'linux-window'
+    name: linux-window (${{ matrix.runner }})
+    runs-on: [self-hosted, Linux, X64, nexus-build, "${{ matrix.runner }}"]
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [vision-1, vision-2, vision-3, vision-4, vision-5, vision-6, vision-7, vision-8]
+    env:
+      CC: clang
+      CXX: clang++
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - name: The runner this entry names
+        env:
+          WANTED: ${{ matrix.runner }}
+        run: |
+          if [ "$RUNNER_NAME" != "$WANTED" ]; then
+            echo "::error::this entry warms $WANTED, but ran on $RUNNER_NAME: a runner carries another's name label"
+            exit 1
+          fi
+      - name: Build directory and caches
+        uses: ./.github/actions/fleet-build
+        with:
+          name: linux-window
+      - name: Configure and build
+        uses: ./.github/actions/nexus-build
+        with:
+          config: linux-window
+          dir: ${{ env.NEXUS_BUILD }}
+          targets: tier_pr_build_window tier_pr_build_window_program
           # As ci.yml builds this directory (NEXUS_LTO off), so it stays warm for the pull requests.
           lto: "OFF"
 
+  # Android (cmake/android.cmake): the NDK and Rust's aarch64-linux-android standard library into the machine's nexus-ci
+  # cache (.github/android-ndk.sh fetches and checks the NDK; ci.yml's android job only looks for both), then the
+  # runner's android build directory, warm.
+  android:
+    if: inputs.only == '' || inputs.only == 'android'
+    name: android (${{ matrix.slot }})
+    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        slot: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - name: Build directory and caches
+        uses: ./.github/actions/fleet-build
+        with:
+          name: android
+      - name: The NDK and Rust's Android target
+        run: |
+          set -euo pipefail
+          echo "NEXUS_ANDROID_NDK=$(bash .github/android-ndk.sh "$NEXUS_CACHES")" >> "$GITHUB_ENV"
+          bash .github/android-rust.sh "$NEXUS_CACHES"
+      - name: Configure and build
+        uses: ./.github/actions/nexus-build
+        with:
+          config: android
+          dir: ${{ env.NEXUS_BUILD }}
+          # As the pull requests build it: no whole-program optimisation (CMakeLists.txt NEXUS_LTO).
+          lto: "OFF"
+
+  # The per-PR models jobs' build directory (models-pr): every program a model test runs, with their configure, so a pull
+  # request's model job compiles only what it changed, and no runner's first model job compiles cold inside its
+  # 2 minutes. It lands ahead of the jobs themselves, so every runner is warm when they arrive.
+  models:
+    if: inputs.only == '' || inputs.only == 'models'
+    name: models-pr (${{ matrix.runner }})
+    # By its name alone: a runner joining the pool is warmed before it carries nexus-pr and takes pull requests.
+    runs-on: [self-hosted, Linux, X64, "${{ matrix.runner }}"]
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [amd-1-1, amd-1-2, amd-2-1, amd-2-2, amd-3-1, amd-3-2, vision-1, vision-2, vision-3, vision-4, vision-5, vision-6, vision-7, vision-8,
+                 intel-1, intel-2, captain-1, captain-2, captain-3]
+    env:
+      CC: clang
+      CXX: clang++
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - name: The runner this entry names
+        env:
+          WANTED: ${{ matrix.runner }}
+        run: |
+          if [ "$RUNNER_NAME" != "$WANTED" ]; then
+            echo "::error::this entry warms $WANTED, but ran on $RUNNER_NAME: a runner carries another's name label"
+            exit 1
+          fi
+      - name: Build directory and caches
+        uses: ./.github/actions/fleet-build
+        with:
+          name: models-pr
+      - name: Configure and build what the model tests run
+        shell: bash
+        run: |
+          set -euo pipefail
+          jar=""
+          for c in "$HOME/sdk/tla/tla2tools.jar" /opt/tla/tla2tools.jar; do
+            if [ -f "$c" ]; then jar=$c; break; fi
+          done
+          generator=()
+          if [ ! -f "$NEXUS_BUILD/CMakeCache.txt" ]; then generator=(-G Ninja); fi
+          cmake -S . -B "$NEXUS_BUILD" ${generator[@]+"${generator[@]}"} -DCMAKE_BUILD_TYPE=Release -DNEXUS_LINK=OFF \
+            -DNEXUS_WINDOW=OFF -DNEXUS_WINDOW_LOGIC=OFF -DCMAKE_LINKER_TYPE=LLD -DNEXUS_TLC_UNCAPPED=OFF \
+            "-DNEXUS_WATCH_TLC_JAR=$jar" -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+          bash .github/build-tests.sh "$NEXUS_BUILD" -L '^model(_nightly)?$'
+
   macos:
+    if: inputs.only == '' || inputs.only == 'macos'
     name: mac-debug (${{ matrix.slot }})
     runs-on: [self-hosted, nexus-pr, macOS, ARM64, xcode]
     timeout-minutes: 60
@@ -91,7 +237,7 @@ jobs:
   # releasing first with MacOS only."): warmed by hand only (workflow_dispatch), not on a push to main or daily, until
   # Nexus is feature complete on macOS (docs/ci-tiers.md "Parked platforms").
   watch:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && (inputs.only == '' || inputs.only == 'watch')
     name: watch (${{ matrix.slot }})
     runs-on: [self-hosted, nexus-pr, macOS, ARM64, xcode]
     timeout-minutes: 60
@@ -122,7 +268,7 @@ jobs:
 
   # ios.yml's two builds, each in its own directory (ios-device, ios-simulator), whole.
   ios:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && (inputs.only == '' || inputs.only == 'ios')
     name: ios-${{ matrix.target }} (${{ matrix.slot }})
     runs-on: [self-hosted, nexus-pr, macOS, ARM64, xcode]
     timeout-minutes: 60
@@ -150,7 +296,7 @@ jobs:
           dir: ${{ env.NEXUS_BUILD }}
 
   windows:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && (inputs.only == '' || inputs.only == 'windows')
     name: windows-release (${{ matrix.slot }})
     runs-on: [self-hosted, nexus-pr, Windows, X64]
     timeout-minutes: 60
@@ -173,6 +319,7 @@ jobs:
 
   # The Tailscale shim's primed key directory on each machine (one slot per runner), built and tested with no time limit.
   tailscale:
+    if: inputs.only == '' || inputs.only == 'tailscale'
     uses: ./.github/workflows/tailscale.yml
     permissions:
       contents: read

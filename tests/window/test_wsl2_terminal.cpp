@@ -3,8 +3,10 @@
 // arguments and directory to prProcessLaunch with PrProcessStreams_Terminal). It checks that the default WSL2
 // distribution's bash starts in the WSL2 home with TERM=xterm-256color as an interactive login shell, prints the prompt
 // its own .bashrc sets (whatever that is: the shell's own expansion of PS1, ${PS1@P}, is what stands before each command),
-// takes Escape (readline's Escape-period yanks the last argument), and that exit ends it. A functional test: real
-// processes, WSL2 and real time. Windows only, run as a user who has a WSL2 distribution (tests/window/CMakeLists.txt).
+// takes Escape (readline's Escape-period yanks the last argument), and that exit ends it. The shell is marked as a tab's
+// is (foreground.h terminalMark), and its foreground process is read through the WSL2 helper (wsl_foreground.h) as a
+// tab's label reads it: bash at its prompt, then `sleep 30` while it runs, then bash again after Ctrl-C, with how long a
+// read takes. A functional test: real processes, WSL2 and real time. Windows only, run as a user who has a WSL2 distribution (tests/window/CMakeLists.txt).
 //
 // It cannot drive nexus's own terminals (src/terminals.cpp) on Windows: Prax's terminal needs Prax's lib/app, whose Win32
 // backend does not compile at the pin (CMakeLists.txt NEXUS_WINDOW). The launch line and the probe are the same code.
@@ -18,6 +20,7 @@
 
 #include "pr/process.h"
 
+#include "foreground.h"
 #include "terminal_launch.h"
 
 namespace {
@@ -195,7 +198,7 @@ void probeReadsTheRealWsl(PrProcessLauncher* launcher) {
     const std::string gone = "/no/such/nexus/dir";
     Wsl2Verdict home = wsl2Verdict(wsl2Probe(gone), run(launcher, wsl2Probe(gone), t), gone, t);
     CHECK(home.problem.empty() && home.home);
-    const Command missing{kWslProgram, {"--distribution", "nexus-no-such-distribution", "--exec", "/bin/true"},
+    const Command missing{systemWsl(), {"--distribution", "nexus-no-such-distribution", "--exec", "/bin/true"},
         "wsl.exe --distribution nexus-no-such-distribution --exec /bin/true"};
     Wsl2Verdict none = wsl2Verdict(missing, run(launcher, missing, t), "", t);
     std::printf("no distribution: %s\n", none.problem.c_str());
@@ -205,8 +208,42 @@ void probeReadsTheRealWsl(PrProcessLauncher* launcher) {
     CHECK(none.problem.find('\0') == std::string::npos);
 }
 
+// The foreground's arguments read through the helper, polled until `want` or `seconds` pass; true if seen.
+bool foregroundBecomes(int shell, const std::vector<std::string>& want, int seconds, Shell& screen) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(seconds);
+    std::vector<std::string> got;
+    int group = -1;
+    for (;;) {
+        screen.read();
+        group = foregroundGroup(shell);
+        got = processArguments(group);
+        if (got == want) {
+            std::printf("foreground group %d:", group);
+            for (const std::string& a : got) {
+                std::printf(" [%s]", a.c_str());
+            }
+            std::printf("\n");
+            return true;
+        }
+        if (std::chrono::steady_clock::now() > deadline) {
+            std::fprintf(stderr, "foreground group %d, never", group);
+            for (const std::string& a : want) {
+                std::fprintf(stderr, " [%s]", a.c_str());
+            }
+            std::fprintf(stderr, "; last:");
+            for (const std::string& a : got) {
+                std::fprintf(stderr, " [%s]", a.c_str());
+            }
+            std::fprintf(stderr, "\n");
+            return false;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+}
+
 void wsl2ShellStartsWithItsPrompt(PrProcessLauncher* launcher) {
-    const TerminalLaunch launch = terminalLaunch(ShellHost::Wsl2, "", "");
+    constexpr int kShell = 7;
+    const TerminalLaunch launch = terminalLaunch(ShellHost::Wsl2, "", "", terminalMark(kShell));
     std::string line = launch.program;
     for (const std::string& a : launch.arguments) {
         line += " " + a;
@@ -275,6 +312,26 @@ void wsl2ShellStartsWithItsPrompt(PrProcessLauncher* launcher) {
     CHECK(shell.waitFor(std::regex(R"(\nA1B2)"), 20));
     shell.type("echo X\x1b.Y\r");
     CHECK(shell.waitFor(std::regex(R"(\nXA1B2Y)"), 20));
+    // The foreground, read inside WSL2 as a tab's label reads it: bash at its prompt, sleep while it runs, bash again.
+    const std::vector<std::string> bash = {"/bin/bash", "--login", "-i"};
+    CHECK(foregroundBecomes(kShell, bash, 60, shell));
+    const auto timed = std::chrono::steady_clock::now();
+    constexpr int kReads = 200;
+    int answered = 0;
+    for (int i = 0; i < kReads; ++i) {
+        answered += foregroundGroup(kShell) > 0 ? 1 : 0;
+    }
+    const double each = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - timed).count() / kReads;
+    std::printf("foregroundGroup through WSL2: %.3f ms a read (%d of %d answered)\n", each, answered, kReads);
+    CHECK(answered == kReads);
+    shell.type("sleep 30\r");
+    CHECK(foregroundBecomes(kShell, {"sleep", "30"}, 20, shell));
+    CHECK(foregroundGroup(kShell) != foregroundGroup(kShell + 1000));   // an unmarked number has none
+    CHECK(foregroundGroup(kShell + 1000) == -1);
+    shell.type("\x03");
+    CHECK(foregroundBecomes(kShell, bash, 20, shell));
+    // The interrupted sleep's status (130) would be exit's: a command that succeeds stands between.
+    shell.type("true\r");
     // exit ends it, as it closes a tab.
     shell.type("exit\r");
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);

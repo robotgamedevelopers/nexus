@@ -265,7 +265,8 @@ void subjects() {
     for (const auto& a : argv) joined += a + " ";
     CHECK(has(joined, "--cwd /Volumes/data/ai/juno --limit cwd --check"));
     CHECK(has(joined, "--account grok-main"));
-    CHECK(!has(joined, "--memory-dir"));    // Grok keeps its memory its own way (docs/accounts.md)
+    // Grok keeps its own memory its own way too, and its shell writes the AI's memory directory (Johnny, 2026-12-02).
+    CHECK(has(joined, "--memory-dir /Users/me/.nexus/server/ais/juno/memory "));
     // A Claude AI's check takes its memory directory as a start does: nexus's own place for it, or ais.json's.
     std::string rowanArgs;
     for (const auto& a : health::probeArgv(s[1])) rowanArgs += a + " ";
@@ -303,8 +304,15 @@ void subjects() {
         if (ai.name == "rowan") ai.accounts.push_back("claude-next");
     health::World wn = world(rn, kDrivers);
     wn.signedIn = {"grok-main", "claude-next"};
-    const auto none = health::subjects(wn);                 // no session yet: its row, as before
-    CHECK(none[1].account == "claude-main" && !none[1].accountSignedIn);
+    // No session yet: its row's default when that is signed in; the default never signed in (stella's codex-main,
+    // 2026-11-30) while another of its accounts is: judged by that one, ready, never "not signed in".
+    const auto none = health::subjects(wn);
+    CHECK(none[1].account == "claude-next" && none[1].accountSignedIn);
+    wn.signedIn = {"grok-main", "claude-main", "claude-next"};
+    CHECK(health::subjects(wn)[1].account == "claude-main");
+    wn.signedIn = {"grok-main"};
+    CHECK(health::subjects(wn)[1].account == "claude-main" && !health::subjects(wn)[1].accountSignedIn);
+    wn.signedIn = {"grok-main", "claude-next"};
     wn.sessions = {{"rowan", "claude-main"}, {"rowan", "claude-next"}, {"juno", "grok-main"}};
     const auto sn = health::subjects(wn);
     CHECK(sn[1].account == "claude-next" && sn[1].accountSignedIn);
@@ -338,7 +346,7 @@ void before() {
     // The one program (docs/builds.md "One program"): the grant is to its application, Nexus.app, named as such.
     auto app = health::before(s[0], files, "/Users/me", w.tablePath,
                               "/Users/me/.nexus/server/builds/abc/Nexus.app/Contents/MacOS/Nexus");
-    CHECK(app && has(app->fix, "turn on Nexus (/Users/me/.nexus/server/builds/abc/Nexus.app)"));
+    CHECK(app && has(app->fix, "turn on nexus (/Users/me/.nexus/server/builds/abc/Nexus.app)"));
     files.places["/Volumes/data/ai/juno"] = health::Place::NetworkVolume;
     v = health::before(s[0], files, "/Users/me", w.tablePath, "");
     CHECK(v && has(v->fix, "Network Volumes"));
@@ -437,7 +445,7 @@ void judge() {
     // The night of 2026-11-29: the launcher's hello with no features, then its refusal. The refusal is the reason; the
     // limit is never blamed.
     Verdict v = j(juno, output({R"({"kind":"hello","protocol":1,"harness":"grok","features":[]})",
-        R"({"kind":"error","code":"other","cause":"Nexus driver policy: git could not read the configured friend definition or home revision","fix":"Check the server profile with nexus_policy check and retry."})"}, false, 256));
+        R"({"kind":"error","code":"other","cause":"nexus driver policy: git could not read the configured friend definition or home revision","fix":"Check the server profile with nexus_policy check and retry."})"}, false, 256));
     CHECK(v.state == Readiness::NotReady);
     CHECK(has(v.reason, "git could not read the configured friend definition"));
     CHECK(!has(v.reason, "limit"));
@@ -563,7 +571,7 @@ void wire() {
     change.ais = {ai, ok};
     int unknown = 0;
     const auto back = nexus::sync::codec::readTables(
-        nexus::sync::codec::writeTables(change, nexus::sync::kStateFormat), &unknown);
+        nexus::sync::codec::writeTables(change), &unknown);
     CHECK(back.ais.size() == 2);
     CHECK(back.ais[0] == ai);
     CHECK(back.ais[1] == ok);

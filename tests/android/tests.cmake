@@ -1,0 +1,62 @@
+# The Android build's own tests, included by cmake/android.cmake once its targets are made (a deferred call, which may
+# not add a directory). Every test of an Android build runs on the build machine through qemu's user mode, ctest's
+# emulator (cmake/android.cmake): the shared libraries' unit tests (tests/sync, tests/accounts, tests/wire, ...) as
+# the desktop runs them, and these.
+#
+# android_unit_build_parts: the build holds no processes and no macOS (src/build_parts.h), and the program is Android
+# arm64's. Its reversed witness, android_unit_build_parts_planted, expects processes and must fail.
+#
+# The app itself (libnexus.so, NEXUS_ANDROID_WINDOW) is a shared library over Android's own loader, which qemu's user
+# mode has not: it is built here, and run on a device (docs/android.md, "The app").
+
+add_executable(android_unit_build_parts ${PROJECT_SOURCE_DIR}/tests/android/build_parts_unit.cpp)
+target_compile_options(android_unit_build_parts PRIVATE ${NEXUS_WARNINGS})
+target_include_directories(android_unit_build_parts PRIVATE ${PROJECT_SOURCE_DIR}/src)
+add_test(NAME android_unit_build_parts COMMAND android_unit_build_parts)
+set_tests_properties(android_unit_build_parts PROPERTIES LABELS "unit;android" TIMEOUT 30)
+
+add_executable(android_unit_build_parts_planted ${PROJECT_SOURCE_DIR}/tests/android/build_parts_unit.cpp)
+target_compile_options(android_unit_build_parts_planted PRIVATE ${NEXUS_WARNINGS})
+target_compile_definitions(android_unit_build_parts_planted PRIVATE NEXUS_TEST_EXPECT_PROCESSES=1)
+target_include_directories(android_unit_build_parts_planted PRIVATE ${PROJECT_SOURCE_DIR}/src)
+add_test(NAME android_unit_build_parts_planted COMMAND android_unit_build_parts_planted)
+set_tests_properties(android_unit_build_parts_planted PROPERTIES LABELS "unit;android" TIMEOUT 30 WILL_FAIL TRUE)
+
+# android_launch_unit: what the app reads at launch (src/android_launch.h): the launch intent's extras as the iOS app's
+# arguments, the arguments with every refusal, and the app's directories (HOME, no_backup, the public line's copy).
+add_executable(android_launch_unit ${PROJECT_SOURCE_DIR}/tests/android/launch_unit.cpp)
+target_compile_options(android_launch_unit PRIVATE ${NEXUS_WARNINGS})
+target_link_libraries(android_launch_unit PRIVATE nexus_android_launch)
+add_test(NAME android_launch_unit COMMAND android_launch_unit)
+set_tests_properties(android_launch_unit PROPERTIES LABELS "unit;android" TIMEOUT 30)
+
+# Where the tests below keep their directories (each makes only its own last level, as on iOS).
+file(MAKE_DIRECTORY ${CMAKE_BINARY_DIR}/tests/android)
+
+# android_ssh_unit: the in-app ssh's parts that need no connection (tests/ios/ssh_unit.cpp, iOS's own cases), in a
+# directory of its own: the commands read, the device key's public line, known hosts, the key kept and refused, and the
+# key exchange offered (post-quantum alone, in this build's libssh2).
+add_executable(android_ssh_unit ${PROJECT_SOURCE_DIR}/tests/ios/ssh_unit.cpp)
+target_compile_options(android_ssh_unit PRIVATE ${NEXUS_WARNINGS})
+target_link_libraries(android_ssh_unit PRIVATE nexus_android_link nexus_libssh2)
+add_test(NAME android_ssh_unit COMMAND android_ssh_unit ${CMAKE_BINARY_DIR}/tests/android/ssh)
+set_tests_properties(android_ssh_unit PROPERTIES LABELS "unit;android" TIMEOUT 30)
+
+# android_ssh_functional: the in-app ssh end to end (tests/ios/ssh_functional.cpp), through qemu, against iOS's fixture
+# (tests/ios/sshd_fixture.sh) on the build machine: an sshd of the test's own on 127.0.0.1 allowing only the
+# post-quantum hybrids, behind the real tools/nexus-ios-gate, and a second allowing only classical exchanges, which the
+# link must refuse, as it must a changed host key.
+set(android_sshd_dir ${CMAKE_BINARY_DIR}/tests/android/sshd)
+add_executable(android_ssh_functional ${PROJECT_SOURCE_DIR}/tests/ios/ssh_functional.cpp)
+target_compile_options(android_ssh_functional PRIVATE ${NEXUS_WARNINGS})
+target_link_libraries(android_ssh_functional PRIVATE nexus_android_link)
+add_test(NAME android_sshd_start COMMAND sh ${PROJECT_SOURCE_DIR}/tests/ios/sshd_fixture.sh start ${android_sshd_dir}
+    ${PROJECT_SOURCE_DIR}/tools/nexus-ios-gate)
+add_test(NAME android_sshd_stop COMMAND sh ${PROJECT_SOURCE_DIR}/tests/ios/sshd_fixture.sh stop ${android_sshd_dir})
+add_test(NAME android_ssh_functional COMMAND android_ssh_functional ${android_sshd_dir})
+set_tests_properties(android_sshd_start PROPERTIES LABELS "functional;android" TIMEOUT 30
+    FIXTURES_SETUP android_sshd)
+set_tests_properties(android_sshd_stop PROPERTIES LABELS "functional;android" TIMEOUT 30
+    FIXTURES_CLEANUP android_sshd)
+set_tests_properties(android_ssh_functional PROPERTIES LABELS "functional;android" TIMEOUT 60
+    FIXTURES_REQUIRED android_sshd)

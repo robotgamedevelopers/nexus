@@ -102,8 +102,22 @@ Resume(t) == <<0, t>>
 \* with TRUE, as the code did before.
 ShowsResume == FALSE
 
-SendCmd(t, p) == [kind |-> "send", turn |-> t, prompt |-> p, by |-> NoPrompt]
-StopCmd(t, who) == [kind |-> "stop", turn |-> t, prompt |-> NoPrompt, by |-> who]
+\* The return summary (docs/coming-back.md, models/Ledger.tla): a server that starts again owes it to each conversation
+\* that has had a turn (Hub::serverStarted, from Drivers::start), and the next turn written to the conversation's driver
+\* opens with it (Supervisor::writeNext, Hub::returnSummary), once; a fresh conversation, which the AI has not replied
+\* in, is owed nothing said. What is owed is the hub's, in memory: the state record carries it as owed, beside epoch,
+\* the restarts so far; neither is the store's (StoreView leaves both out). The witnesses replace these:
+\* WLoopSummaryEveryTurn keeps it owed after it is said, WLoopSummaryNever never owes it.
+KeepsOwed == FALSE
+OwesOnRestart == TRUE
+Replied(st) == \E i \in 1..Len(st.tr) : st.tr[i].k = "F"
+
+\* A send command: its turn and prompt, whether it opens with the return summary, whether the AI had replied in the
+\* conversation when it was written, and the restarts before it.
+SendCmd(t, p, sum, rep, ep) == [kind |-> "send", turn |-> t, prompt |-> p, by |-> NoPrompt, summary |-> sum,
+                                replied |-> rep, epoch |-> ep]
+StopCmd(t, who) == [kind |-> "stop", turn |-> t, prompt |-> NoPrompt, by |-> who, summary |-> FALSE,
+                    replied |-> FALSE, epoch |-> 0]
 
 Snap(st) == [tr |-> st.tr, queue |-> st.queue]
 
@@ -114,7 +128,9 @@ EmptyStore ==
      open    |-> 0,
      next    |-> 1,
      applied |-> [c \in Clients |-> 0],
-     hist    |-> [c \in Clients |-> <<>>]]
+     hist    |-> [c \in Clients |-> <<>>],
+     owed    |-> FALSE,
+     epoch   |-> 0]
 
 Init ==
     /\ stepIdx = 1
@@ -159,8 +175,10 @@ Advance(st, ph) ==
     ELSE IF ph = "idle" /\ st1.waiting # <<>>
     THEN LET p == Head(st1.waiting)
              t == st1.next
-             st2 == [st1 EXCEPT !.waiting = Tail(@), !.open = t, !.next = t + 1]
-         IN [st |-> st2, ph |-> "working", cmds |-> <<SendCmd(t, p)>>]
+             \* the summary owed is said now, in a conversation the AI has replied in, and owed no more either way
+             sum == st1.owed /\ Replied(st1)
+             st2 == [st1 EXCEPT !.waiting = Tail(@), !.open = t, !.next = t + 1, !.owed = KeepsOwed /\ @]
+         IN [st |-> st2, ph |-> "working", cmds |-> <<SendCmd(t, p, sum, Replied(st1), st1.epoch)>>]
     ELSE [st |-> st1, ph |-> ph, cmds |-> <<>>]
 
 \* Delivering commands cmds: held in heldCmds while holding = TRUE, carried out immediately otherwise.
@@ -170,7 +188,8 @@ DeliverNow(cmds, sends, stops, dturn) ==
     THEN [sends |-> sends, stops |-> stops, dturn |-> dturn]
     ELSE LET c == Head(cmds)
              sends1 == IF c.kind = "send"
-                       THEN Append(sends, [turn |-> c.turn, prompt |-> c.prompt])
+                       THEN Append(sends, [turn |-> c.turn, prompt |-> c.prompt, summary |-> c.summary,
+                                           replied |-> c.replied, epoch |-> c.epoch])
                        ELSE sends
              stops1 == IF c.kind = "stop"
                        THEN Append(stops, [turn |-> c.turn, by |-> c.by])
@@ -433,7 +452,8 @@ Crash(k, resetApplier) ==
     /\ k \in 0..Len(batch)
     /\ LET d0  == IF k = 0 THEN disk ELSE batch[k]
            rec == RecoverStore(d0)
-           d1  == rec.st
+           \* the server starting again owes the summary to a conversation that has had a turn (Hub::serverStarted)
+           d1  == [rec.st EXCEPT !.owed = OwesOnRestart /\ rec.st.next > 1, !.epoch = mem.epoch + 1]
        IN /\ crashes' = IF failed THEN crashes ELSE crashes + 1
           /\ stepIdx' = 1
           /\ failed' = FALSE
@@ -549,6 +569,19 @@ NoPersonEntryOf(tr) == \A i \in 1..Len(tr) : tr[i].k = "P" => tr[i].p[1] # 0
 NoSystemPromptAsPerson ==
     /\ NoPersonEntryOf(disk.tr) /\ NoPersonEntryOf(mem.tr)
     /\ NoPersonEntryOf(linkSnap.tr) /\ NoPersonEntryOf(sentSnap.tr)
+
+\* The return summary is said at most once after each start of the server (models/Ledger.tla SummaryExact's "once").
+SummaryOncePerReturn ==
+    \A i, j \in 1..Len(drvSends) :
+        drvSends[i].summary /\ drvSends[j].summary /\ drvSends[i].epoch = drvSends[j].epoch => i = j
+
+\* After the server starts again, the first turn written in a conversation the AI has replied in opens with the summary
+\* (models/Ledger.tla SummaryAfterInterruption); one in a fresh conversation never does (Ledger.tla NoneWhenFresh).
+SummaryAfterReturn ==
+    \A i \in 1..Len(drvSends) :
+        /\ drvSends[i].summary => drvSends[i].replied /\ drvSends[i].epoch > 0
+        /\ (drvSends[i].epoch > 0 /\ drvSends[i].replied /\ \A j \in 1..(i - 1) : drvSends[j].epoch # drvSends[i].epoch)
+               => drvSends[i].summary
 
 \* Release, State (with changes) and Tick never advance while an unflushed batch has uncommitted records.
 NoOutBeforeFlush ==

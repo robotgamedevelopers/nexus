@@ -19,6 +19,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 #include "model.h"
@@ -45,8 +46,23 @@ public:
 
     // Counts the query's matches over `entries`, each entry's text given by `units`. Keeps the cursor on its match
     // (see above). Cheap to call each frame: it counts again only when the query, the transcript's generation or its
-    // length changed since the last count, or `force`.
-    void refresh(const std::vector<Entry>& entries, std::uint64_t generation, const Units& units, bool force = false);
+    // length changed since the last count, or `force`. A count asks `units` only for an entry it has not seen: an
+    // entry from the server (Entry::origin) keeps its units and its count of the query while its kind and length stay,
+    // so that a reply streaming in, or history arriving, sets only what changed, and a new query searches the units
+    // kept (docs/frame-budget.md, the audit of 2026-12-02).
+    //
+    // `budget` is the bytes of entries from the server whose units a call may make: the newest first, the rest left for
+    // the next calls (pending()), and counted once made. So the bar never holds a frame to read a long transcript: it
+    // starts making units when it opens, with no query yet, and a query's first key counts what is made, the newest
+    // entries first, its count growing over the next frames as the rest are made. The cursor is a match's identity, so
+    // the matches counted later leave it where it is, as history arriving does.
+    void refresh(const std::vector<Entry>& entries, std::uint64_t generation, const Units& units, bool force = false,
+                 std::size_t budget = SIZE_MAX);
+    // Some entries from the server have no units made yet: the next refresh makes more and counts again.
+    bool pending() const { return pending_; }
+    // Lets go of every entry's kept units: what `units` makes of an entry changed (hide mode, the transcript's style),
+    // or the bar moved to another tab, whose entries are others.
+    void forget() { kept_.clear(); }
 
     void next();        // the next match, newer, wrapping to the oldest
     void previous();    // the previous match, older, wrapping to the newest
@@ -75,6 +91,18 @@ private:
     bool capped_ = false;
     std::uint64_t generation_ = ~std::uint64_t(0);
     std::size_t counted_ = 0;
+    // An entry from the server as last counted, by its Entry::origin: its units (case folded), and its matches of the query whose
+    // serial is `query` (querySerial_).
+    struct Kept {
+        EntryKind kind{};
+        std::size_t size = 0;
+        std::vector<std::string> units;
+        std::uint64_t query = 0;
+        std::uint32_t count = 0;
+    };
+    std::unordered_map<std::uint64_t, Kept> kept_;
+    std::uint64_t querySerial_ = 1;
+    bool pending_ = false;
 };
 
 } // namespace nexus

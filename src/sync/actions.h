@@ -22,13 +22,9 @@ namespace nexus::sync {
 // Each action names a session by its id (sync/sessions.h), never a tab: a window keeps which session each of its tabs
 // shows to itself. What an action does is decided by the server, against the sessions it holds when it applies it.
 //
-// Across versions (docs/formats.md): up to state format 2 the actions are unframed, kinds 1 to 14. From format 3 each
-// action is its kind and then its fields framed by their length, so that a reader skips the fields it does not know and
-// reads an action of a kind it does not know as Unknown (counted, never applied). From format 4 they are schema's
-// ActionsDiff table (schema/Nexus.schema), with the same rules by the table's own. The secret dialog's two kinds come
-// with format 3 (sync/secrets.h); a window sends them only for a request it received, which only a server of format 3
-// or later sends. The sign-in's three come with format 5 (sync/signin.h): a window sends them only for a flow it
-// received, which a server sends only on a link of 5 or later; formats 1 to 4 carry none.
+// Across versions (docs/formats.md): the actions are schema's ActionsDiff table (schema/Nexus.schema), so a reader
+// skips the fields it does not know and reads an action of a kind it does not know as Unknown (counted, never
+// applied). Every server a window links to (format 6 on, sync/formats.h kActsFormat) carries out every kind below.
 enum class ActionKind : std::uint8_t {
     Unknown = 0,    // read, never written: a kind from a later window, which the server counts and does not apply
     Send = 1,       // a prompt sent in a session: it goes in the transcript
@@ -50,12 +46,10 @@ enum class ActionKind : std::uint8_t {
     LinkAccount = 12,   // the AI (aiName) may run on the account (`account`), after those it has
     UnlinkAccount = 13, // the AI no longer runs on the account: its sessions on it move off it
     SetDefault = 14,    // the AI's default account becomes `account` (empty: none)
-    // The secret dialog (sync/secrets.h), from format 3:
+    // The secret dialog (sync/secrets.h):
     SecretAnswer = 15,  // the value the person pasted (`secret`) for request `request`
     SecretCancel = 16,  // the person cancelled request `request` (Escape)
-    // In-app sign-in (sync/signin.h), from format 5 (schema's ActionKind SignInClaim, SignInOpened, SignInCallback); a
-    // server of 4 reads each as Unknown and counts it, a link below 5 carries none, and the account stays needing
-    // sign-in:
+    // In-app sign-in (sync/signin.h; schema's ActionKind SignInClaim, SignInOpened, SignInCallback):
     SignInClaim = 17,   // the window claims sign-in flow `request`, by its claim token (`text`)
     SignInOpened = 18,  // the window holding flow `request` (`text`, its claim token) opened its URL in the browser
     SignInCallback = 19,// the window's gate took flow `request`'s callback: its query (`secret`), from `text`'s window
@@ -81,10 +75,23 @@ enum class ActionKind : std::uint8_t {
     // as one prompt (server/supervisor.h Supervisor::takeQueue); otherwise nothing. A server from before it reads it as
     // Unknown and counts it.
     TakeQueue = 26,
+    // The server's terminals (sync/terminal_state.h, docs/terminals.md). A server from before them reads each as
+    // Unknown, counts it and applies nothing; the window offers none to a server whose state does not say it serves
+    // them (SessionsChange::terminalsServed), so it sends none there.
+    TerminalCreate = 27,    // a new terminal: `text` the window's opener token, `account` its directory (empty: home),
+                            // `columns` and `rows` its screen
+    TerminalInput = 28,     // bytes typed into terminal `terminal`, in `secret` (wiped once acknowledged)
+    TerminalResize = 29,    // terminal `terminal`'s screen becomes `columns` by `rows`
+    TerminalClose = 30,     // terminal `terminal` closes: its shell is ended
 };
 
 // The last kind this build knows.
-constexpr ActionKind kLastActionKind = ActionKind::TakeQueue;
+constexpr ActionKind kLastActionKind = ActionKind::TerminalClose;
+
+// Whether `kind` is one of the terminals' four.
+constexpr bool isTerminal(ActionKind kind) {
+    return kind >= ActionKind::TerminalCreate && kind <= ActionKind::TerminalClose;
+}
 
 struct Action {
     std::uint64_t num = 0;  // its place in the list, from 1, never reused
@@ -94,10 +101,15 @@ struct Action {
     std::string text;
     std::string account;    // the account an account action names; empty for the rest (and not on the wire for them)
     std::uint64_t request = 0;  // a secret answer's or cancel's request id; 0 for the rest
-    SecretValue secret{};   // a secret answer's value; empty for the rest. Wiped when the action is freed, which is
-                            // when mosh's acknowledgement subtracts it (Actions::subtract)
+    SecretValue secret{};   // a secret answer's value, or a terminal's input; empty for the rest. Wiped when the action
+                            // is freed, which is when mosh's acknowledgement subtracts it (Actions::subtract)
     bool pastesCode = false;    // a claim's: the window takes a vendor's pasted code in its tab (SignInCode); a window
                                 // from before leaves it false, and is refused a flow that needs one (Hub, SignInClaim)
+    bool offMachine = false;    // a claim's: the window's browser cannot reach the server's loopback (not on the server's
+                                // machine, no forward): a Codex flow it starts is the device flow (SignInDesk::claim)
+    std::uint64_t terminal = 0;     // the terminal a terminal action names; 0 for the rest
+    std::uint32_t columns = 0;      // a terminal create's or resize's screen; 0 for the rest
+    std::uint32_t rows = 0;
     bool operator==(const Action&) const = default;
 };
 
@@ -134,12 +146,6 @@ public:
     void subtract(const Actions* prefix);
     void reset_input() {}
 
-    // The format (sync/formats.h) diffs are written and read in: the link's, agreed when it is made. A copy keeps it;
-    // equality ignores it. Up to format 2 a secret's action, which that format cannot carry, is written as a stop
-    // naming session 0, which every server refuses and counts: its value never leaves the window.
-    std::uint32_t format() const { return format_; }
-    void setFormat(std::uint32_t format) { format_ = format; }
-
     // Shares a close flag across copies of this state (mosh copies remote states from initial_remote): once closed,
     // apply_string refuses new diffs so a stopping server's shutdown loop never acknowledges actions after its last
     // store flush.
@@ -151,14 +157,12 @@ public:
     }
 
     // The actions a diff carries, for the server, which reads them out of mosh's get_remote_diff(). Throws BadDiff.
-    // `unknown` (when given) is how many fields and kinds of a later window's it skipped (from format 4), for the log.
-    static std::vector<Action> parse(const std::string& diff, std::uint32_t format = kStateFormat,
-                                     int* unknown = nullptr);
+    // `unknown` (when given) is how many fields and kinds of a later window's it skipped, for the log.
+    static std::vector<Action> parse(const std::string& diff, int* unknown = nullptr);
 
 private:
     std::uint64_t first_ = 1;
     std::shared_ptr<const std::vector<Action>> held_;
-    std::uint32_t format_ = kStateFormat;
     std::shared_ptr<bool> closed_;
 };
 

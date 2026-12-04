@@ -145,6 +145,32 @@ struct Harness {
     }
 };
 
+// The lines of a shell's screen that start with its prompt (a first word ending in '$': "$" for sh, "sh-3.2$" for
+// macOS's), and in `idle` whether the last line with text is a prompt alone, the shell waiting for a command.
+std::size_t promptLines(const std::string& screen, bool* idle) {
+    std::size_t count = 0;
+    bool last = false;
+    std::size_t at = 0;
+    while (at < screen.size()) {
+        std::size_t end = screen.find('\n', at);
+        if (end == std::string::npos)
+            end = screen.size();
+        std::string line = screen.substr(at, end - at);
+        at = end + 1;
+        line.erase(line.find_last_not_of(' ') + 1);
+        if (line.empty())
+            continue;
+        const std::size_t word = line.find(' ');
+        const std::string first = line.substr(0, word);
+        const bool prompt = !first.empty() && first.back() == '$';
+        count += prompt ? 1 : 0;
+        last = prompt && word == std::string::npos;
+    }
+    if (idle != nullptr)
+        *idle = last;
+    return count;
+}
+
 void aShellRunsAndItsTabClosesWhenItExits() {
     const std::filesystem::path dir = std::filesystem::absolute("terminal-run");
     std::filesystem::create_directories(dir);
@@ -164,10 +190,26 @@ void aShellRunsAndItsTabClosesWhenItExits() {
     if (!printed)
         std::fprintf(stderr, "  screen:\n%s\n", h.terminals->text(id).c_str());
     CHECK(printed);
+    // The shell waits at its prompt after the command's output.
+    std::size_t prompts = 0;
+    const bool idle = h.until([&] {
+        bool last = false;
+        prompts = promptLines(h.terminals->text(id), &last);
+        return last;
+    });
+    if (!idle)
+        std::fprintf(stderr, "  screen after the command:\n%s\n", h.terminals->text(id).c_str());
+    CHECK(idle);
     // Escape goes to the shell, which starts a key sequence with it: Control-C then drops the line.
     h.key(PrAppKey_Escape, PrAppKeyCode_Escape);
     h.key(PrAppKey('C'), PrAppKeyCode_KeyC, PrAppModifierFlag_Control);
     CHECK(h.model.tab_count() == 2);
+    // The shell's fresh prompt after the interrupt. A shell that reads `exit` before it takes its SIGINT drops it with
+    // the interrupted line ("$ ^Cexit", then a fresh prompt) and the tab never closes, so `exit` waits for that prompt.
+    const bool dropped = h.until([&] { return promptLines(h.terminals->text(id), nullptr) > prompts; });
+    if (!dropped)
+        std::fprintf(stderr, "  screen after Control-C:\n%s\n", h.terminals->text(id).c_str());
+    CHECK(dropped);
     h.typeLine("exit");
     const bool closed = h.until([&] { return h.model.tab_count() == 1; });
     if (!closed)
@@ -194,8 +236,18 @@ void aPreparedPromptIsVisibleOnTheOpenFrame() {
         h.terminals->directory = dir.string();
         h.terminals->keepShellReady = true;
         for (int tab = 0; tab < 2; ++tab) {
+            // The prepared shell, held by the window with its prompt on its screen: Command-T before then opens a shell
+            // that is still starting, or one whose prompt has not reached its screen yet, which is not this case.
             std::string pid;
-            CHECK(h.until([&] { return bool(std::ifstream(marker) >> pid); }));
+            const bool prepared = h.until([&] {
+                if (pid.empty() && !(std::ifstream(marker) >> pid))
+                    pid.clear();
+                return !pid.empty() && h.terminals->spareText().find("ready-" + pid + ">") != std::string::npos;
+            });
+            if (!prepared)
+                std::fprintf(stderr, "Open %d, shell %s, prepared screen %.200s\n", tab, pid.c_str(),
+                    h.terminals->spareText().c_str());
+            CHECK(prepared);
             std::filesystem::remove(marker);
             h.key(PrAppKey('T'), PrAppKeyCode_KeyT, style::kCommand);
             const auto id = h.model.tab(h.model.active()).id;

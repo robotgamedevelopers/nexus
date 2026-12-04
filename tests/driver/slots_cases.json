@@ -1,0 +1,133 @@
+{
+ "about": "An AI's sub-agent capacity, read out the same on every harness (roadmap fa-capacity; Aurora and Stella, 2026-12-01: how many are in use, the limit, and who holds them). Defined once, here; every case is answered by its harness's driver: drivers/rpc/test_slots_cases.py for Codex, Grok, Antigravity and Muse, drivers/claude/test/unit/slots-cases.test.ts for Claude. A harness that reports no slot limit to nexus (all but Muse) is read out by running_readout: how many run, each holder by the label its harness gave it at its start (unlabelled where it gave none, at most 16 named and the rest counted) and the AI's background programs, counted; Muse by SpawnSlots.readout: used of its limit with the root's own slot, the holders with their status and objective, and what Muse counted at its last refusal beyond them. A harness with no case, or a case no driver answers, fails both tests.",
+ "cases": [
+  {
+   "name": "claude with none running",
+   "harness": "claude",
+   "labels": [],
+   "programs": 0,
+   "readout": "Sub-agents: none running; claude reports no slot limit to nexus."
+  },
+  {
+   "name": "claude with two agents and a background shell",
+   "harness": "claude",
+   "labels": [
+    "Audit the sprint store",
+    "Port the walk"
+   ],
+   "programs": 1,
+   "readout": "Sub-agents: 2 running, and 1 background program; claude reports no slot limit to nexus.\nHeld by:\n- Audit the sprint store\n- Port the walk"
+  },
+  {
+   "name": "claude with an agent whose harness gave no label",
+   "harness": "claude",
+   "labels": [
+    ""
+   ],
+   "programs": 0,
+   "readout": "Sub-agents: 1 running; claude reports no slot limit to nexus.\nHeld by:\n- unlabelled"
+  },
+  {
+   "name": "codex with two sub-agents",
+   "harness": "codex",
+   "labels": [
+    "/root/a",
+    "/root/b"
+   ],
+   "programs": 0,
+   "readout": "Sub-agents: 2 running; codex reports no slot limit to nexus.\nHeld by:\n- /root/a\n- /root/b"
+  },
+  {
+   "name": "codex with a background program only",
+   "harness": "codex",
+   "labels": [],
+   "programs": 2,
+   "readout": "Sub-agents: none running, and 2 background programs; codex reports no slot limit to nexus."
+  },
+  {
+   "name": "grok with one sub-agent",
+   "harness": "grok",
+   "labels": [
+    "Check the bench"
+   ],
+   "programs": 0,
+   "readout": "Sub-agents: 1 running; grok reports no slot limit to nexus.\nHeld by:\n- Check the bench"
+  },
+  {
+   "name": "antigravity with one sub-agent",
+   "harness": "antigravity",
+   "labels": [
+    "nexus-worker"
+   ],
+   "programs": 0,
+   "readout": "Sub-agents: 1 running; antigravity reports no slot limit to nexus.\nHeld by:\n- nexus-worker"
+  },
+  {
+   "name": "codex with more than the readout names",
+   "harness": "codex",
+   "labels": [
+    "/root/0",
+    "/root/1",
+    "/root/2",
+    "/root/3",
+    "/root/4",
+    "/root/5",
+    "/root/6",
+    "/root/7",
+    "/root/8",
+    "/root/9",
+    "/root/10",
+    "/root/11",
+    "/root/12",
+    "/root/13",
+    "/root/14",
+    "/root/15",
+    "/root/16",
+    "/root/17"
+   ],
+   "programs": 0,
+   "readout": "Sub-agents: 18 running; codex reports no slot limit to nexus.\nHeld by:\n- /root/0\n- /root/1\n- /root/2\n- /root/3\n- /root/4\n- /root/5\n- /root/6\n- /root/7\n- /root/8\n- /root/9\n- /root/10\n- /root/11\n- /root/12\n- /root/13\n- /root/14\n- /root/15\n- and 2 more"
+  },
+  {
+   "name": "muse with only its own turn",
+   "harness": "muse",
+   "limit": 8,
+   "holders": [],
+   "occupied": null,
+   "readout": "Sub-agent slots: 1 of 8 in use (your own turn holds one)."
+  },
+  {
+   "name": "muse with two holders",
+   "harness": "muse",
+   "limit": 8,
+   "holders": [
+    [
+     "main/a/1",
+     "running",
+     "build a"
+    ],
+    [
+     "main/b/1",
+     "starting",
+     ""
+    ]
+   ],
+   "occupied": null,
+   "readout": "Sub-agent slots: 3 of 8 in use (your own turn holds one).\nHeld by:\n- main/a/1 (running): build a\n- main/b/1 (starting)"
+  },
+  {
+   "name": "muse at its refusal, holders it did not see start",
+   "harness": "muse",
+   "limit": 8,
+   "holders": [
+    [
+     "main/a/1",
+     "running",
+     "build a"
+    ]
+   ],
+   "occupied": 8,
+   "readout": "Sub-agent slots: 2 of 8 in use (your own turn holds one). Muse counted 8 at its last refusal: 6 held by sub-agents this driver did not see start (subagent_status lists them).\nHeld by:\n- main/a/1 (running): build a"
+  }
+ ]
+}

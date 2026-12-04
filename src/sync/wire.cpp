@@ -19,10 +19,6 @@ void Writer::str(const std::string& s) {
     out_ += s;
 }
 
-void Writer::raw(const char* data, std::size_t size) {
-    out_.append(data, size);
-}
-
 std::uint64_t Reader::u64() {
     std::uint64_t v = 0;
     for (int shift = 0; shift < 64; shift += 7) {

@@ -32,7 +32,7 @@ void test('Claude builds its toolbox from the server the driver hands it, with e
         const { tools } = await client.listTools();
         const names = tools.map((t) => t.name);
         for (const name of ['nexus_ask_secret', 'nexus_sprint', 'nexus_bus_send', 'nexus_bus_status', 'nexus_roadmap',
-            'nexus_tools', 'nexus_cairn', 'nexus_reserve', 'nexus_secrets', 'nexus_config', 'nexus_fleet']) {
+            'nexus_tools', 'nexus_cairn', 'nexus_reserve', 'nexus_secrets', 'nexus_config', 'nexus_fleet', 'nexus_health']) {
             assert.ok(names.includes(name), `${name} not listed: ${names.join(' ')}`);
         }
         for (const t of tools) {

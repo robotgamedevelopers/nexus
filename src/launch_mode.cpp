@@ -4,6 +4,18 @@
 
 namespace nexus {
 
+namespace {
+bool gHasWindow = false;
+} // namespace
+
+bool programHasWindow() {
+    return gHasWindow;
+}
+
+void setProgramHasWindow(bool has) {
+    gHasWindow = has;
+}
+
 std::string_view programName(std::string_view argv0) {
 #if defined(_WIN32)
     const std::size_t slash = argv0.find_last_of("/\\");

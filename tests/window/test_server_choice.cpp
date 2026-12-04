@@ -111,6 +111,22 @@ void keptServer() {
     CHECK(!none.write("x", &error) && has(error, "no home"));
 }
 
+// A server given at launch is kept when none is, and the next launch reads it back; one already kept stays; a bad one
+// is refused with the reason and keeps nothing.
+void givenServerIsKept() {
+    Memory mem;
+    std::string warning;
+    CHECK(keepGivenServer(mem.store(), "me@mac.tail.ts.net", true, &warning) == "me@mac.tail.ts.net" && warning.empty());
+    CHECK(loadServerAddress(mem.store(), true, &warning) == "me@mac.tail.ts.net");
+    CHECK(keepGivenServer(mem.store(), "other@box", true, &warning).empty() && warning.empty());
+    CHECK(loadServerAddress(mem.store(), true, &warning) == "me@mac.tail.ts.net");
+    Memory fresh;
+    CHECK(keepGivenServer(fresh.store(), "mac", true, &warning).empty() && has(warning, "not kept") && !fresh.saved);
+    fresh.text = "nexus server 1\nme@-x\n";
+    fresh.saved = true;
+    CHECK(keepGivenServer(fresh.store(), "me@mac", true, &warning) == "me@mac");
+}
+
 } // namespace
 
 int main() {
@@ -118,6 +134,7 @@ int main() {
     addressesRefused();
     fileFormat();
     keptServer();
+    givenServerIsKept();
     if (failures != 0) {
         std::fprintf(stderr, "%d check(s) failed\n", failures);
         return 1;

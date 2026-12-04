@@ -1,6 +1,7 @@
 #include "frame_host.h"
 #include "style.h"
 #include "login_preparation.h"
+#include "setting_shown.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -13,11 +14,17 @@
 
 #include "pr/hash.h"
 #include "pr/ui_records.h"
+#include "pr/ui_text_edit.h"
+#include "pr/layout_query.h"
 
 #include "platform.h"
 #include "board.h"
+// Every build, iOS included: on iPad and iPhone (kKeyboardPlatform "macos") editKey passes every key through and the
+// transcript copies on Command or Control, as before mac mode; a hardware keyboard edits as on a Mac (edit_keys.h).
+#include "edit_keys.h"
 #if NEXUS_PROCESSES
 #include "command.h"
+#include "launch_paths.h"
 #include "terminals.h"
 #endif
 
@@ -88,6 +95,17 @@ void FrameHost::keepTerminals() {
     }
     keepSelection();
 #endif
+}
+
+void FrameHost::keepComposers() {
+    if (!keep || model == nullptr)
+        return;
+    auto changes = composers.step(*model);
+    if (changes.empty() || composerStore == nullptr || !keptServer(host))
+        return;
+    std::string error;
+    if (!saveComposerChange(*composerStore, ComposerChange{host, std::move(changes)}, &error))
+        std::fprintf(stderr, "nexus: %s\n", error.c_str());
 }
 
 void FrameHost::personSelected() {
@@ -174,6 +192,8 @@ void FrameHost::takeAIs(const sync::Sessions& state) {
             std::fprintf(stderr, "nexus: %s\n", error.c_str());
         }
     }
+    // The held messages and drafts saved for the AIs whose tabs arrived, given back the frame they arrive.
+    keepComposers();
     const bool ais = strip.hasAIs();
     if (ais) {
         view->notice.clear();
@@ -212,8 +232,7 @@ const sync::SignInOffer* LinkSignIn::codeAsk() const {
     // models/SignInPaste.tla Paste: held by this window, opened here, a code wanted, not sent from here before.
     for (const sync::SignInOffer& o : opener.view()) {
         if (ownsActiveSession(o.account) && o.account == account && o.opener == opener.token() && o.codeWanted &&
-                sync::signsInByPastedCode(o.provider) && opener.opened().contains(o.id) && !codeSent_.contains(o.id) &&
-                !codePutAway_.contains(o.id)) {
+                opener.pasting().contains(o.id) && !codeSent_.contains(o.id) && !codePutAway_.contains(o.id)) {
             return &o;
         }
     }
@@ -235,20 +254,28 @@ void LinkSignIn::typeCode(std::string_view text) {
     typedFor_ = ask->id;
 }
 
+std::string LinkSignIn::deviceNotice(const std::string& provider, const sync::SecretValue& page) {
+    return "Enter the code " + sync::deviceCode(page.bytes()) + " on the " + providerName(provider) +
+        " page that opened, and approve it there. nexus finishes signing in by itself.";
+}
+
+std::string LinkSignIn::providerName(const std::string& provider) {
+    if (provider == "claude") return "Claude";
+    if (provider == "antigravity") return "Antigravity";
+    if (provider == "grok") return "Grok";
+    if (provider == "muse") return "Muse";
+    if (provider == "codex") return "Codex";
+    return provider;
+}
+
 void LinkSignIn::submitCode() {
     const sync::SignInOffer* ask = codeAsk();
     if (ask == nullptr || port == nullptr || typedFor_ != ask->id) {
         wipeCode();
         return;
     }
-    // A paste brings spaces and line breaks at its ends: cut, as the secret dialog cuts them.
-    std::string_view v = typed_.bytes();
-    while (!v.empty() && (v.front() == ' ' || v.front() == '\t' || v.front() == '\r' || v.front() == '\n')) {
-        v.remove_prefix(1);
-    }
-    while (!v.empty() && (v.back() == ' ' || v.back() == '\t' || v.back() == '\r' || v.back() == '\n')) {
-        v.remove_suffix(1);
-    }
+    // A paste brings spaces, line breaks and quote marks at its ends: cut (askValue).
+    const std::string_view v = askValue(typed_.bytes());
     if (v.empty()) {
         return;
     }
@@ -270,9 +297,10 @@ void LinkSignIn::submitCode() {
     action.account = account;
     const std::uint64_t id = ask->id;
     wipeCode();
+    codeProvider_[id] = ask->provider;
     codeSent_[id] = port->send(std::move(action));
     problemAccount = account;
-    problem = "Code submitted. Waiting for Antigravity to finish signing in…";
+    problem = "Code submitted. Waiting for " + providerName(ask->provider) + " to finish signing in…";
 }
 
 void LinkSignIn::received(const sync::Sessions& state) {
@@ -309,9 +337,7 @@ namespace {
 bool browserCanReachPage(const sync::SignInOffer& offer, const void* context) {
     const LinkSignIn* s = static_cast<const LinkSignIn*>(context);
     if (sync::signsInByPastedCode(offer.provider)) {
-        // Its browser goes to the vendor's own pages: nothing to bind, wherever the window runs. A server from before
-        // that sends its private loopback page instead, which only a window on its machine can open.
-        return !sync::isLocalSignInPage(offer.url.bytes()) || s->loopback;
+        return true;    // its browser goes to the vendor's own pages: nothing to bind, wherever the window runs
     }
     if (sync::usesLocalSignInPage(offer.provider)) {
         return s->canOpenPage(offer.provider);
@@ -399,16 +425,22 @@ void LinkSignIn::choose(const std::string& account) {
 }
 
 std::string LinkSignIn::reopen(const sync::SignInOffer& offer) {
-    if (locked) return "Unlock Nexus to sign in.";
-    if (!ownsActiveSession(offer.account)) return "Continue this sign-in in the tab that started it.";
+    const auto& say = text();
+    if (locked) return say.sign_in_locked;
+    if (!ownsActiveSession(offer.account)) return say.sign_in_other_tab;
     askCodeAgain(offer.id);
-    if (offer.opener != opener.token()) return "This sign-in is open in another nexus window.";
-    if (offer.url.empty() || !opener.opened().contains(offer.id)) return "Opening the sign-in page…";
+    if (offer.opener != opener.token()) return say.sign_in_other_window;
+    if (offer.url.empty() || !opener.opened().contains(offer.id)) return say.sign_in_opening;
     sync::SignInTarget target;
     if (!sync::parseOfferedSignInUrl(offer.provider, offer.url.bytes(), &target))
-        return "The sign-in address failed validation.";
+        return say.sign_in_bad_address;
+    // Opened on the vendor's device page (grok, muse from another machine): the same page again, its code shown again.
+    if (sync::signsInOnDevicePage(offer.provider) && !offer.pasteUrl.empty() && !canOpenPage(offer.provider)) {
+        if (openUrl) openUrl(browserUrl(offer.provider, offer.account, offer.pasteUrl.bytes()));
+        return deviceNotice(offer.provider, offer.pasteUrl);
+    }
     if (sync::usesLocalSignInPage(offer.provider) && target.port && !loopback) {
-        if (!canOpenPage(offer.provider)) return "Open Nexus on the server machine to sign in.";
+        if (!canOpenPage(offer.provider)) return say.sign_in_server_machine;
         problem.clear();
         auto& page = forwards_[offer.id];
         if (!page.connection || page.connection->poll() == SignInForward::State::Failed)
@@ -417,8 +449,13 @@ std::string LinkSignIn::reopen(const sync::SignInOffer& offer) {
         pollForward();
         return problem;
     }
+    // Opened on its paste page: the same page again, and the code still comes back here.
+    if (opener.pasting().contains(offer.id) && !offer.pasteUrl.empty()) {
+        if (openUrl) openUrl(browserUrl(offer.provider, offer.account, offer.pasteUrl.bytes()));
+        return {};
+    }
     if (!browserCanReachPage(offer, this) && opener.gate() != offer.id)
-        return "The sign-in callback is no longer waiting. Retry when this attempt ends.";
+        return say.sign_in_callback_gone;
     if (openUrl) openUrl(browserUrl(offer.provider, offer.account, offer.url.bytes()));
     return {};
 }
@@ -436,12 +473,14 @@ void LinkSignIn::pollForward() {
         const auto& offer = *std::find_if(offers.begin(), offers.end(), [&](const auto& o) { return o.id == id; });
         const auto state = page.connection->poll();
         if (state == SignInForward::State::Failed) {
+            const std::string missing = page.connection->problem();
             page.connection.reset();
             page.pendingUrl.clear();
             problemAccount = offer.account;
-            problem = offer.provider == "codex"
-                ? "Nexus could not open the sign-in connection. Check SSH to the server and close any other Codex login using port 1455, then click your account again."
-                : "Nexus could not connect to the private sign-in page over SSH. Click the account to retry.";
+            problem = !missing.empty() ? "nexus could not open the sign-in connection: " + missing + "."
+                : offer.provider == "codex"
+                ? "nexus could not open the sign-in connection. Check SSH to the server and close any other Codex login using port 1455, then click your account again."
+                : "nexus could not connect to the private sign-in page over SSH. Click the account to retry.";
         } else if (state == SignInForward::State::Ready && !page.pendingUrl.empty() &&
                    ownsActiveSession(offer.account) && (!activeAccount || *activeAccount == offer.account)) {
             if (openUrl) openUrl(browserUrl(offer.provider, offer.account, page.pendingUrl.bytes()));
@@ -469,6 +508,9 @@ void LinkSignIn::step() {
         action.pastesCode = true;
         action.request = next.id;
         action.text = opener.token();
+        const auto claimed = std::find_if(opener.view().begin(), opener.view().end(),
+                                          [&](const auto& o) { return o.id == next.id; });
+        action.offMachine = claimed != opener.view().end() && offMachine(claimed->provider);
         if (activeTab) claimSessions[next.account] = activeTab().first;
         port->send(std::move(action));
     } else if (next.kind == sync::SignInOpener::Step::Kind::Refused) {
@@ -476,14 +518,6 @@ void LinkSignIn::step() {
         // deadline. The URL is never shown.
         problemAccount = next.account;
         problem = next.account + "'s sign-in address failed validation. Restart sign-in on the server.";
-    } else if (next.kind == sync::SignInOpener::Step::Kind::OldServer) {
-        // A server from before sign-in by a pasted code: its page is on its own machine alone. This window's claim
-        // holds the attempt until that server's deadline (kSignInDeadlineMs), so a window on the server's machine can
-        // start one only once it ends.
-        problem = "nexus-server is too old to sign in to " + next.account + " from another machine. Update "
-                  "nexus-server, or once this attempt ends (within " +
-                  std::to_string(sync::kSignInDeadlineMs / 60000) + " minutes), press Sign in in a Nexus window on "
-                  "the server's machine.";
     } else if (next.kind == sync::SignInOpener::Step::Kind::Open) {
         if (!loopback && next.privatePage) {
             auto& page = forwards_[next.id];
@@ -504,12 +538,34 @@ void LinkSignIn::step() {
             openUrl(browserUrl(offered == opener.view().end() ? std::string() : offered->provider, next.account,
                                next.url.bytes()));
         }
+        if (next.devicePage) {
+            // The person enters the page's code there; the vendor's CLI on the server finishes once they approve.
+            problemAccount = next.account;
+            const auto device = std::find_if(opener.view().begin(), opener.view().end(),
+                                             [&](const auto& o) { return o.id == next.id; });
+            problem = deviceNotice(device == opener.view().end() ? std::string() : device->provider, next.url);
+        }
         next.url.clear();
         sync::Action action;
         action.kind = sync::ActionKind::SignInOpened;
         action.request = next.id;
         action.text = opener.token();
         port->send(std::move(action));
+    } else {
+        // A device flow held here, not on the server's machine, whose private page came without the vendor's page
+        // yet: it waits for that page, unopened, and says so once. A server from before device pages never sends
+        // one, so the line also says the way that still works. Never silent.
+        for (const sync::SignInOffer& o : opener.view()) {
+            if (o.opener != opener.token() || !sync::signsInOnDevicePage(o.provider) || o.url.empty() ||
+                    !o.pasteUrl.empty() || canOpenPage(o.provider) || browserCanReachPage(o, this) ||
+                    !deviceWaitSaid_.insert(o.id).second) {
+                continue;
+            }
+            problemAccount = o.account;
+            problem = "Waiting for the " + providerName(o.provider) + " sign-in page from the server. If none opens, " +
+                "open nexus on the server machine to sign in.";
+            break;
+        }
     }
 }
 
@@ -543,6 +599,8 @@ void FrameHost::finishUpload() {
 void FrameHost::showCut(const std::vector<std::uint64_t>& cut) {
     std::size_t restored = 0;
     for (const std::uint64_t number : cut) {
+        // A goal the link cut never reached the server: the tab shows the server's goal again.
+        std::erase_if(pressedGoals_, [&](const auto& g) { return g.second.action == number; });
         auto bubble = std::find_if(view->outgoing.begin(), view->outgoing.end(),
             [&](const auto& b) { return b.action == number; });
         if (bubble == view->outgoing.end()) continue;
@@ -574,7 +632,10 @@ void FrameHost::pollLink() {
         // picker and the sign-in card would stay hidden until some later action was applied (models/WindowLogin.tla
         // SelectionSettles).
         std::erase_if(accountSelections_, [&](const auto& pending) {
-            return std::find(s.cut.begin(), s.cut.end(), pending.second) != s.cut.end();
+            return std::find(s.cut.begin(), s.cut.end(), pending.second.action) != s.cut.end();
+        });
+        std::erase_if(settingSelections_, [&](const auto& pending) {
+            return std::find(s.cut.begin(), s.cut.end(), pending.second.action) != s.cut.end();
         });
     }
     // The first dashboard's address a tab would take (sync::boardAddress: checked as a tab's is; empty, none), for the
@@ -602,24 +663,29 @@ void FrameHost::pollLink() {
             } else if (claim != pendingClaims_.end() && stillNeeded == true && signIn.codeSent(claim->second.flow) &&
                     std::none_of(s.sessions.offers().begin(), s.sessions.offers().end(),
                         [&](const auto& offer) { return offer.id == claim->second.flow; })) {
-                signInFeedback_.outcome(owner, "Antigravity did not complete sign-in after you submitted the code. "
-                    "Click your account to open a fresh Google sign-in page.");
+                signInFeedback_.outcome(owner, signIn.codeProvider(claim->second.flow) == "claude"
+                    ? "Claude did not complete sign-in after you submitted the code. Click your account to open a "
+                      "fresh Claude sign-in page."
+                    : "Antigravity did not complete sign-in after you submitted the code. "
+                      "Click your account to open a fresh Google sign-in page.");
             }
         }
         if (phase == sync::LinkPhase::Connected) {
             for (const auto& session : s.sessions.sessions()) {
-                // The prompt a take-queue opens the next turn with already had its sound, the nudge, when the person
-                // pressed the empty Enter (view->takeQueue): no send blip after it. Once the server has applied the take
-                // (or from a server that numbers no actions, the first state after it), the mark goes either way.
-                const auto nudge = nudges_.find(session->id);
-                const bool nudged = nudge != nudges_.end() &&
-                    (!s.sessions.nextAction() || nudge->second < s.sessions.nextAction());
-                if (nudged) nudges_.erase(nudge);
+                // Each prompt that shows sounds the send blip once, whatever sent it: an Enter, or the turn's end taking
+                // a queued prompt. The first that shows after an empty Enter's take-queue is the take's, which sounded
+                // the nudge: no blip after it, however many states it comes over (Glenn, 2026-12-02: "I'm hearing sort
+                // of a double sound when i send a queued bubble"; "Both, as feedback").
                 const auto* previous = accountState_.find(session->id);
-                if (!previous || nudged) continue;
+                if (!previous) continue;
                 for (auto index = std::max(previous->total(), session->first); index < session->total(); ++index) {
-                    if (session->entries[index - session->first]->kind == EntryKind::Person)
-                        view->chirp(view->windowApp.surface.sendChirp);
+                    if (session->entries[index - session->first]->kind != EntryKind::Person) continue;
+                    if (takes_.erase(session->id) != 0) continue;
+                    if (auto quiet = blipped_.find(session->id); quiet != blipped_.end() && quiet->second > 0) {
+                        if (--quiet->second == 0) blipped_.erase(quiet);
+                        continue;
+                    }
+                    view->chirp(view->windowApp.surface.sendChirp);
                 }
             }
         }
@@ -629,19 +695,27 @@ void FrameHost::pollLink() {
             return done;
         });
         accountState_ = s.sessions;
+        settlePressed();
         std::erase_if(accountSelections_, [&](const auto& pending) {
-            return !s.sessions.nextAction() || !s.sessions.find(pending.first) || s.sessions.nextAction() > pending.second;
+            return !s.sessions.nextAction() || !s.sessions.find(pending.first) || s.sessions.nextAction() > pending.second.action;
+        });
+        std::erase_if(settingSelections_, [&](const auto& pending) {
+            return !s.sessions.nextAction() || !s.sessions.find(pending.first) || s.sessions.nextAction() > pending.second.action;
         });
         std::erase_if(limitSelections_, [&](const auto& pending) {
             const auto* session = s.sessions.find(pending.first);
             return !session || session->info.limitRequest != pending.second.request ||
                 s.sessions.nextAction() > pending.second.action;
         });
+        sendAfterChoice(s.sessions);
         takeAIs(s.sessions);
         takeDashboards(s.sessions);
     }
     mirror.apply(*model, s.sessions);
     attentionChanged_ = true;
+    // The server's terminals, for a window whose terminal tabs are the server's (remote_terminals.h).
+    if (view->terminals != nullptr)
+        view->terminals->received(s.sessions, s.phase == sync::LinkPhase::Connected, *model);
     if (s.phase == sync::LinkPhase::Connected) {
         for (std::size_t i = 0; i < model->tab_count(); ++i) {
             const auto id = model->tab(i).id;
@@ -711,10 +785,10 @@ bool LinkSecrets::openVault(std::string_view action, std::string_view name) {
     vaultName_ = name;
     vault_.id = (std::uint64_t{1} << 62) | ++generation_;
     vault_.account = binding.account;
-    vault_.what = name.empty() ? "Secrets" : std::string(name);
+    vault_.what = name.empty() ? text().vault_title : std::string(name);
     if (action == "set") {
         vault_.page = VaultPage::Write;
-        vault_.why = "Enter the value, then press Return to save.";
+        vault_.why = text().vault_enter_value;
     } else fetchVault();
     return true;
 }
@@ -723,10 +797,10 @@ void LinkSecrets::fetchVault() {
     if (port && port->startVault(binding_.session, binding_.ai, binding_.account, operation_, vaultName_,
                                  sync::SecretValue(vaultValue_.bytes()))) {
         vault_.page = VaultPage::Waiting;
-        vault_.why = operation_ == "set" ? "Saving…" : "Opening…";
+        vault_.why = operation_ == "set" ? text().vault_saving : text().vault_opening;
     } else {
         vault_.page = operation_ == "set" ? VaultPage::Write : VaultPage::Message;
-        vault_.why = operation_ == "set" ? "Could not save. Press Return to retry." : "The vault is unavailable. Close and try again.";
+        vault_.why = operation_ == "set" ? text().vault_save_failed : text().vault_unavailable;
     }
 }
 
@@ -740,11 +814,11 @@ const SecretAsk* LinkSecrets::showing() {
                 vault_.page = VaultPage::Message;
                 if (!ok && operation_ == "set") {
                     vault_.page = VaultPage::Write;
-                    vault_.why = "Could not save. Press Return to retry.";
-                } else if (!ok) vault_.why = "The vault request failed.";
+                    vault_.why = text().vault_save_failed;
+                } else if (!ok) vault_.why = text().vault_failed;
                 else if (operation_ == "set") {
                     vaultValue_.clear();
-                    vault_.why = "Saved.";
+                    vault_.why = text().vault_saved;
                 }
                 else if (operation_ == "show") {
                     vaultValue_ = std::move(result);
@@ -754,7 +828,7 @@ const SecretAsk* LinkSecrets::showing() {
                     std::istringstream names(result.bytes());
                     for (std::string name; std::getline(names, name);) vault_.names.push_back(std::move(name));
                     vault_.page = VaultPage::Names;
-                    vault_.why = vault_.names.empty() ? "No stored secrets. Use /secrets set NAME to add one." : "";
+                    vault_.why = vault_.names.empty() ? text().vault_empty : "";
                 }
             }
             return &vault_;
@@ -764,8 +838,8 @@ const SecretAsk* LinkSecrets::showing() {
         code_ = true;
         if (shown_.id != (ask->id | kCodeAsk)) {
             signIn->typeCode({});
-            shown_ = SecretAsk{ask->id | kCodeAsk, ask->account, "sign-in code", std::string(),
-                               "Paste the code the sign-in page showed after you signed in, then press Enter."};
+            shown_ = SecretAsk{ask->id | kCodeAsk, ask->account, text().sign_in_code_name, std::string(),
+                               text().sign_in_code_hint};
         }
         return &shown_;
     }
@@ -883,7 +957,7 @@ void FrameHost::selectSignInAccount() {
     signIn.activeAccount = signInTarget().value_or(std::string{});
 }
 
-// The account whose sign-in page this window opens for the AI that shows: one /login signs in, else the account the
+// The account whose sign-in page this window opens for the AI that shows: one /select or the card signs in, else the account the
 // AI's session is on.
 std::optional<std::string> FrameHost::signInTarget() const {
     if (const auto it = pendingLogins_.find(selectedSession()); it != pendingLogins_.end())
@@ -897,11 +971,116 @@ sync::SessionId FrameHost::selectedSession() const {
     return model->tab_count() ? mirror.session(model->tab(model->active()).id) : 0;
 }
 
+bool FrameHost::signInTakesEnter() const {
+    // activateSignIn's own conditions, in its order, each answered as it answers it.
+    if (view->accountPicker) return true;
+    if (!link) return false;
+    // A switch to a named account on its way takes no Enter: the card went on the choice, and the prompt is the
+    // person's again (Glenn, 2026-12-03: "There should not be things where we sit and wait for a RTT before closing a
+    // dialog on some input."); what is sent follows the switch on the link. A relative command or a sign-out names no
+    // account ahead of the server, which may yet ask for a sign-in: Enter keeps the draft until it answers.
+    if (model->tab_count()) {
+        const auto pending = accountSelections_.find(mirror.session(model->tab(model->active()).id));
+        if (pending != accountSelections_.end()) return pending->second.target.empty();
+    }
+    const auto* choice = activeChoice();
+    if (!choice) return false;
+    if (!choice->needsSignIn && !offerFor(choice->name)) return false;
+    if (phase != sync::LinkPhase::Connected) return true;
+    return accountState_.find(mirror.session(model->tab(model->active()).id)) != nullptr;
+}
+
+// What was sent while this window's model-limit choice was on its way (submit): once the server has taken the choice,
+// sent, in order, and each sending bubble given its action; if the session is still at the same limit (the choice was
+// refused: the server's reason is in the tab, and the card is back), each goes back to the tab's held bubble, and the
+// window says so. Never sent behind a limit the choice did not lift.
+void FrameHost::sendAfterChoice(const sync::Sessions& state) {
+    for (auto it = afterChoice_.begin(); it != afterChoice_.end();) {
+        if (limitSelections_.contains(it->first)) {
+            ++it;
+            continue;
+        }
+        const auto* session = state.find(it->first);
+        const bool landed = session && !session->info.limitRequest;
+        for (auto& [tabId, action] : it->second) {
+            auto bubble = std::find_if(view->outgoing.begin(), view->outgoing.end(), [&](const auto& b) {
+                return b.tab == tabId && b.action == 0 && b.text == action.text;
+            });
+            if (landed && link) {
+                const auto number = link->send(sync::Action(action));
+                if (bubble != view->outgoing.end()) bubble->action = number;
+                continue;
+            }
+            if (bubble != view->outgoing.end()) view->outgoing.erase(bubble);
+            for (std::size_t i = 0; i < model->tab_count(); ++i)
+                if (model->tab(i).id == tabId) model->restore_held(i, action.text);
+            view->problem = "The switch did not happen: the message is back in its queue.";
+        }
+        it = afterChoice_.erase(it);
+    }
+}
+
+bool FrameHost::sendRefused(std::size_t i, const std::string& text) const {
+    // submit's own refusals, in its order, each local and instant: none waits on the server.
+    if (i >= model->tab_count() || text == "/logout") return true;
+    const sync::SessionId session = sync::sessionOf(*model, i, mirror);
+    const auto* current = accountState_.find(session);
+    const bool command = i == model->active() && view->windowApp.surface.promptCommand;
+    // At a model limit nothing is sent, unless this window's choice is on its way: then it goes once the choice lands
+    // (submit, afterChoice_), but for attachments, which wait for the next send.
+    if (!command && current && current->info.limitRequest &&
+            (!limitSelections_.contains(current->id) || attachments_.readyIn(model->tab(i).id))) return true;
+    if (!command && i == model->active() && signInTakesEnter()) return true;
+    if (upload_.valid()) return true;
+    if (model->tab(i).kind != TabKind::AI || session == 0) return true;
+    // takePrompt: a prompt over the limit is refused; a blank one goes only with ready attachments.
+    if (sync::blankText(text)) return !attachments_.readyIn(model->tab(i).id);
+    return text.size() > sync::Limits{}.text;
+}
+
+// models/PressedLook.tla Shown: only ever from the server's idle to at work, never to idle (GreyFromServerIdle,
+// PressedIsNeverGrey); the sent bubble, and so this look, goes once the server's state holds the prompt (pollLink;
+// PressEndsWhenHeld). Bound by tests/window/pressed_look_walk.cpp.
+CursorState FrameHost::cursorShown(std::size_t tabId) const {
+    const sync::Activity* served = mirror.activity(tabId);
+    sync::Activity pressed{};
+    const sync::Activity* shown = served;
+    if (served != nullptr && mirror.session(tabId) != 0 && *served == sync::Activity::Idle &&
+            std::any_of(view->outgoing.begin(), view->outgoing.end(), [&](const auto& b) { return b.tab == tabId; })) {
+        // A prompt sent and not yet in the server's state: the AI shown at work from the press.
+        shown = &(pressed = sync::Activity::Busy);
+    }
+    return sync::withCredits(sync::cursorFrom(phase, heardMsAgo, shown), mirror.credits(tabId));
+}
+
+void FrameHost::settlePressed() {
+    const auto next = accountState_.nextAction();
+    const auto applied = [&](std::uint64_t action) { return !next || next > action; };
+    // An answer (a refusal, a goal not taken) after the press.
+    const auto answered = [&](const sync::SessionView& session, std::uint64_t total) {
+        for (auto index = std::max(total, session.first); index < session.total(); ++index)
+            if (session.entries[index - session.first]->answer) return true;
+        return false;
+    };
+    const auto atWork = [](const sync::SessionView& session) {
+        return session.activity == sync::Activity::Busy || session.activity == sync::Activity::Working;
+    };
+    std::erase_if(pressedGoals_, [&](const auto& pressed) {
+        const auto* session = accountState_.find(pressed.first);
+        if (!session || !next) return true;
+        if (!applied(pressed.second.action)) return false;
+        // Held by the server (a text goal at once; a native one once its harness says so), refused, or not taken
+        // (models/PressedLook.tla GoalEnds, GoalClears).
+        return session->info.goal == pressed.second.text || !atWork(*session) || answered(*session, pressed.second.total);
+    });
+}
+
 bool FrameHost::activateSignIn() {
+    if (!signInTakesEnter()) return false;
     if (view->accountPicker) return true;
     if (!link) return false;
     if (model->tab_count() && accountSelections_.contains(mirror.session(model->tab(model->active()).id))) {
-        signInFeedback_.progress(selectedSession(), "Switching accounts. Your draft is kept. Press Enter when the selected account appears.");
+        signInFeedback_.progress(selectedSession(), "Switching accounts. Your draft is kept.");
         return true;
     }
     const auto* choice = activeChoice();
@@ -909,14 +1088,15 @@ bool FrameHost::activateSignIn() {
     const auto* offer = offerFor(choice->name);
     if (!choice->needsSignIn && !offer) return false;
     if (phase != sync::LinkPhase::Connected) {
-        signInFeedback_.outcome(selectedSession(), "Reconnect to the Nexus server to sign in. Your draft is kept.");
+        signInFeedback_.outcome(selectedSession(), "Reconnect to the nexus server to sign in. Your draft is kept.");
         return true;
     }
     const auto session = mirror.session(model->tab(model->active()).id);
     const auto* current = accountState_.find(session);
     if (!current) return false;
-    if (sync::usesLocalSignInPage(current->info.harness) && !signIn.canOpenPage(current->info.harness)) {
-        signInFeedback_.outcome(selectedSession(), "Open Nexus on the server machine to sign in to " + choice->name + ". Your draft is kept.");
+    if (sync::usesLocalSignInPage(current->info.harness) && !sync::signsInOnDevicePage(current->info.harness) &&
+            !signIn.canOpenPage(current->info.harness)) {
+        signInFeedback_.outcome(selectedSession(), "Open nexus on the server machine to sign in to " + choice->name + ". Your draft is kept.");
         return true;
     }
     if (offer && !offer->opener.empty()) {
@@ -937,10 +1117,14 @@ bool FrameHost::activateSignIn() {
         signInFeedback_.progress(selectedSession(), "Waiting for the server to open sign-in…");
         return true;
     }
-    signInFeedback_.end(selectedSession());
+    // The press shows that sign-in started at once, in the words /select's sign-in uses (startLogin), not only when
+    // the server opens the flow (Glenn, 2026-12-02: every visual change driven by input happens on the input event). It
+    // is a progress notice: it ends on the next action, or when the claim is answered and nothing runs any more.
+    signInFeedback_.progress(selectedSession(), "Signing in to " + accountShownAs(*choice) + "…");
     sync::Action action;
     action.kind = sync::ActionKind::SignInClaim;
     action.pastesCode = true;
+    action.offMachine = signIn.offMachine(current->info.harness);
     action.account = choice->name;
     action.session = session;
     action.request = offer ? offer->id : 0;
@@ -973,8 +1157,31 @@ void FrameHost::setAccount(sync::SessionId session, const std::string& target, c
     action.account = previous;
     action.text = target;
     const auto number = link->send(std::move(action));
-    if (accountState_.nextAction()) accountSelections_[session] = number;
+    // A named account shows as the session's from this press (accountCaption, the /select card's mark); a relative
+    // command ("+next") or the automatic mode names none ahead of the server.
+    const bool named = !target.empty() && target.front() != '+' && target != sync::kAutoAccountTarget;
+    if (accountState_.nextAction()) accountSelections_[session] = {number, named ? target : std::string()};
     signInFeedback_.personActed(session);   // a switch ends the session's sign-in notice (sync/sign_in_notices.h)
+}
+
+const std::string& FrameHost::shownAccount(const sync::SessionView& session) const {
+    const auto it = accountSelections_.find(session.id);
+    return it != accountSelections_.end() && !it->second.target.empty() ? it->second.target : session.info.account;
+}
+
+void FrameHost::noteSetting(sync::SessionId session, const std::string& text, std::uint64_t action) {
+    if (!accountState_.nextAction()) return;     // an older server's state names no action to wait for
+    const auto* current = accountState_.find(session);
+    if (!current) return;
+    const auto* previous = settingSelections_.contains(session) ? &settingSelections_[session] : nullptr;
+    // The model the effort is checked against is the one shown: a /model sent just before counts.
+    const std::string shownModel = previous && !previous->model.empty() ? previous->model : current->info.model;
+    const auto shown = settingShown(current->info.catalog, shownModel, text);
+    if (!shown) return;
+    auto& pending = settingSelections_[session];
+    pending.action = action;
+    if (!shown->model.empty()) pending.model = shown->model;
+    if (!shown->effort.empty()) pending.effort = shown->effort;
 }
 
 void FrameHost::chooseAccount(std::string account) {
@@ -987,7 +1194,7 @@ void FrameHost::chooseAccount(std::string account) {
     const auto selected = picker->choice(account);
     picker.reset();
     if (view->windowApp.centeredAccounts && view->windowApp.signInOnSelect) {
-        if (current || selected) startLogin(account);
+        if (current || selected) startLogin(account, !current);   // as the card's row (accountAction "sign_in:")
         return;
     }
     if (selected && !accountSelections_.contains(session)) {
@@ -1041,11 +1248,13 @@ const sync::ServerAI* FrameHost::rosterOf(sync::SessionId id) const {
 }
 
 // Claim enrollment for the selected account, or request the server's saved-account switch from /account.
-std::uint64_t FrameHost::claimAccount(sync::SessionId session, const std::string& account, const std::string& ai) {
+std::uint64_t FrameHost::claimAccount(sync::SessionId session, const std::string& account, const std::string& ai,
+                                      bool offMachine) {
     if (!link) return 0;
     sync::Action action;
     action.kind = sync::ActionKind::SignInClaim;
     action.pastesCode = true;
+    action.offMachine = offMachine;
     action.account = account;
     action.aiName = ai;
     action.session = session;
@@ -1058,7 +1267,7 @@ std::uint64_t FrameHost::claimAccount(sync::SessionId session, const std::string
 // Enroll the named slot independently of the account serving this conversation.
 void FrameHost::startLogin(const std::string& account, bool select) {
     if (!link || phase != sync::LinkPhase::Connected || !model->tab_count()) {
-        signInFeedback_.outcome(selectedSession(), "Reconnect to the Nexus server to sign in.");
+        signInFeedback_.outcome(selectedSession(), "Reconnect to the nexus server to sign in.");
         return;
     }
     const auto session = mirror.session(model->tab(model->active()).id);
@@ -1084,8 +1293,9 @@ void FrameHost::startLogin(const std::string& account, bool select) {
         }
         pendingLogins_.erase(pending);
     }
-    if (sync::usesLocalSignInPage(current->info.harness) && !signIn.canOpenPage(current->info.harness)) {
-        signInFeedback_.outcome(selectedSession(), "Open Nexus on the server machine to sign in to " + accountShownAs(*it) + ".");
+    if (sync::usesLocalSignInPage(current->info.harness) && !sync::signsInOnDevicePage(current->info.harness) &&
+            !signIn.canOpenPage(current->info.harness)) {
+        signInFeedback_.outcome(selectedSession(), "Open nexus on the server machine to sign in to " + accountShownAs(*it) + ".");
         return;
     }
     const auto* offer = offerFor(account);
@@ -1108,7 +1318,7 @@ void FrameHost::startLogin(const std::string& account, bool select) {
         signInFeedback_.progress(selectedSession(), signIn.reopen(*offer));
         return;
     }
-    login.action = claimAccount(session, account, current->info.aiName);
+    login.action = claimAccount(session, account, current->info.aiName, signIn.offMachine(current->info.harness));
     pendingClaims_[account] = {0, login.action};
 }
 
@@ -1185,7 +1395,7 @@ void FrameHost::settleLogin(sync::SessionId id) {
         if (landedElsewhere) {
             signInFeedback_.end(id);
         } else {
-            signInFeedback_.outcome(id, "The sign-in to " + accountShownAs(*choice) + " did not finish. Retry /login for this account.");
+            signInFeedback_.outcome(id, "The sign-in to " + accountShownAs(*choice) + " did not finish. Retry /select for this account.");
         }
     }
 }
@@ -1198,9 +1408,11 @@ void FrameHost::wireAccountMenu() {
         if (!roster || !session || accountSelections_.contains(session->id)) return std::nullopt;
         return accountMenuRows(*roster, session->info.account);
     };
-    view->accountLoginRows = [this](bool onlySignedOut) -> std::vector<AccountMenuRow> {
+    view->accountLoginRows = [this]() -> std::vector<AccountMenuRow> {
         const auto* roster = phase == sync::LinkPhase::Connected ? activeAccountRoster() : nullptr;
-        return roster ? accountLoginRows(*roster, onlySignedOut) : std::vector<AccountMenuRow>{};
+        if (!roster) return {};
+        const auto* session = model->tab_count() ? accountState_.find(mirror.session(model->tab(model->active()).id)) : nullptr;
+        return accountLoginRows(*roster, session ? shownAccount(*session) : std::string());
     };
     view->switchAccount = [this](const std::string& account) {
         if (phase != sync::LinkPhase::Connected || !model->tab_count()) return;
@@ -1217,7 +1429,7 @@ void FrameHost::wireAccountMenu() {
     view->loginAccount = [this](const std::string& account) { startLogin(account); };
     view->logoutTarget = [this](std::string& account, std::string& shown, std::string& next) {
         if (!link || phase != sync::LinkPhase::Connected) {
-            view->problem = "Reconnect to the Nexus server before signing out.";
+            view->problem = "Reconnect to the nexus server before signing out.";
             return false;
         }
         const auto* choice = activeChoice();
@@ -1302,7 +1514,12 @@ void FrameHost::wire() {
         } else if (op == "select" || op == "sign_in") {
             view->chirp(view->windowApp.surface.confirmChirp);
             view->accountPicker.reset();
-            if (op == "sign_in") startLogin(target);
+            // A row of the card is /select of that account (docs/accounts.md "Switching accounts"): a signed-in one
+            // switches the conversation at once, a signed-out one signs in and then switches; only the conversation's
+            // own account is a sign-in alone. Before 2026-12-04 every row was a sign-in alone, so a signed-in row did
+            // nothing at all: stella on a signed-out codex-main could not be taken back to the signed-in codex-space
+            // from the card (models/WindowLogin.tla Choose, witness WLoginCardLogin).
+            if (op == "sign_in") startLogin(target, target != picker->current);
             else if (target != picker->current) setAccount(picker->session, target);
         }
     };
@@ -1330,6 +1547,11 @@ void FrameHost::wire() {
             modelName = session->info.model;
             effort = session->info.effort;
             catalog = session->info.catalog;
+            // A /model or /effort sent shows from its press; the server's state replaces it once it takes the action.
+            if (const auto it = settingSelections_.find(session->id); it != settingSelections_.end()) {
+                if (!it->second.model.empty()) modelName = it->second.model;
+                if (!it->second.effort.empty()) effort = it->second.effort;
+            }
         }
     };
     view->signInAccount = [this]() -> SignInAccount {
@@ -1352,11 +1574,11 @@ void FrameHost::wire() {
         if (!roster) return {};
         const auto* session = accountState_.find(mirror.session(model->tab(model->active()).id));
         if (!session) return {};
-        const auto& name = session->info.account;
+        const auto& name = shownAccount(*session);
         const auto choice = std::find_if(roster->accounts.begin(), roster->accounts.end(),
                                          [&](const auto& a) { return a.name == name; });
         const auto& label = choice != roster->accounts.end() && !choice->label.empty() ? choice->label : name;
-        if (offersAuto(*roster) && session->info.autoAccount) {
+        if (offersAuto(*roster) && session->info.autoAccount && name == session->info.account) {
             const auto& mode = view->windowApp.autoAccountLabel;
             return label.empty() ? "Account · " + mode : "Account · " + mode + " (" + label + ")";
         }
@@ -1366,15 +1588,27 @@ void FrameHost::wire() {
         const sync::SessionEntry* open = mirror.open(id);
         return open != nullptr ? &open->text : nullptr;
     };
+    view->growingContinues = [this](std::size_t id) {
+        const sync::SessionEntry* open = mirror.open(id);
+        return open != nullptr && open->continues;
+    };
+    view->growingPeer = [this](std::size_t id) {
+        const sync::SessionEntry* open = mirror.open(id);
+        return open != nullptr && open->peer;
+    };
     view->activeAgents = [this](std::size_t id) { return mirror.activeAgents(id); };
-    view->cursor = [this](std::size_t id) { return sync::cursorOf(phase, heardMsAgo, mirror, id); };
+    view->cursor = [this](std::size_t id) { return cursorShown(id); };
+    view->serverCursor = [this](std::size_t id) { return sync::cursorOf(phase, heardMsAgo, mirror, id); };
     view->outOfCredits = [this](std::size_t id) -> std::optional<CreditsShown> {
         sync::Credits credits = mirror.credits(id);
         if (!credits.out) return std::nullopt;
         return CreditsShown{credits.resetAt, std::move(credits.account)};
     };
+    view->compacting = [this](std::size_t id) { return mirror.compacting(id); };
     view->goal = [this](std::size_t id) {
-        const auto* session = accountState_.find(mirror.session(id));
+        const auto sessionId = mirror.session(id);
+        if (const auto pressed = pressedGoals_.find(sessionId); pressed != pressedGoals_.end()) return pressed->second.text;
+        const auto* session = accountState_.find(sessionId);
         return session ? session->info.goal : std::string();
     };
     view->cancelGoal = [this] {
@@ -1386,7 +1620,7 @@ void FrameHost::wire() {
         sync::Action action;
         action.kind = sync::ActionKind::Send;
         action.session = mirror.session(model->tab(model->active()).id);
-        action.text = "/goal off";
+        action.text = "/goal clear";
         link->send(std::move(action));
     };
 }
@@ -1405,6 +1639,7 @@ void FrameHost::connect(LinkPort* port, const std::string& serverHost) {
     };
     secrets.port = port;
     secrets.signIn = &signIn;
+    secrets.words = signIn.words = &view->windowApp.surface.words;
     view->secrets = &secrets;
     signIn.port = port;
     view->sessionOf = [this](const Tab& tab) -> std::uint64_t {
@@ -1453,7 +1688,7 @@ void FrameHost::connect(LinkPort* port, const std::string& serverHost) {
     };
     view->signOut = [this] {
         if (!link || phase != sync::LinkPhase::Connected) {
-            view->problem = "Reconnect to the Nexus server before signing out.";
+            view->problem = "Reconnect to the nexus server before signing out.";
             return false;
         }
         const auto* choice = activeChoice();
@@ -1471,7 +1706,7 @@ void FrameHost::connect(LinkPort* port, const std::string& serverHost) {
         action.session = session;
         action.account = choice->name;
         const auto number = link->send(std::move(action));
-        if (accountState_.nextAction()) accountSelections_[session] = number;
+        if (accountState_.nextAction()) accountSelections_[session] = {number, {}};
         view->problem.clear();
         return true;
     };
@@ -1482,7 +1717,11 @@ void FrameHost::connect(LinkPort* port, const std::string& serverHost) {
         }
         const auto* current = accountState_.find(sync::sessionOf(*model, i, mirror));
         const bool command = i == model->active() && view->windowApp.surface.promptCommand;
-        if (!command && current && current->info.limitRequest) return;
+        // At a model limit with this window's choice on its way, the prompt is taken now and goes once the choice
+        // lands (afterChoice_, pollLink): the choice never waits for the server, nor does what is typed after it.
+        const bool afterChoice = !command && current && current->info.limitRequest &&
+            limitSelections_.contains(current->id) && !attachments_.readyIn(model->tab(i).id);
+        if (!command && current && current->info.limitRequest && !afterChoice) return;
         if (!command && i == model->active() && activateSignIn()) return;
         if (upload_.valid()) {
             view->problem = "An attachment is uploading. Send this bubble when it finishes.";
@@ -1493,6 +1732,7 @@ void FrameHost::connect(LinkPort* port, const std::string& serverHost) {
         // The session the tab shows, the window's own choice; none until the server's state has one of the AI's
         // (the window ensured one as the tab was added), and until then the draft stays.
         const sync::SessionId session = sync::sessionOf(*model, i, mirror);
+        takes_.erase(session);      // the next prompt that shows may be this one, which blips as any send does
         if (session == 0 && i < model->tab_count() && model->tab(i).kind == TabKind::AI) {
             why = "No session with " + std::string(model->tab(i).displayName()) + " yet: the prompt is kept.";
         } else if (sync::takePrompt(*model, i, sync::Limits{}.text, &text, &why) ||
@@ -1502,6 +1742,13 @@ void FrameHost::connect(LinkPort* port, const std::string& serverHost) {
             // prompt for the next message (PromptAttachments::take).
             view->problem.clear();
             model->set_draft(i, std::string());
+            // The queue sent (Command-Enter, or the empty Enter that sends the held bubble) blipped on the press, not
+            // when the AI takes it (Glenn, 2026-12-02: "the send sound for teh bubble that is queued... play it on the
+            // send enter (first empty enter)"); the prompt that shows for it later makes no second blip (pollLink).
+            // Every prompt the person sends from here blipped on the press (view.cpp): its entry shows silently.
+            // `/goal <text>` is such a prompt too: the server sends its text to the AI, which shows as the person's.
+            const std::string goal = View::goalSetText(text);
+            if (text.empty() || text.front() != '/' || !goal.empty()) ++blipped_[session];
             sync::Action action;
             action.kind = queue ? sync::ActionKind::Queue : sync::ActionKind::Send;
             action.session = session;
@@ -1521,11 +1768,23 @@ void FrameHost::connect(LinkPort* port, const std::string& serverHost) {
             const std::string typed = text;
             action.text = text.empty() && !markers.empty() ? markers.substr(0, markers.size() - 1) : markers + text;
             if (files.empty()) {
-                if (!command && accountState_.nextAction()) {
+                // The sent bubble shows on the press, and with it the AI at work (cursorShown), until the server's
+                // state holds the prompt; a goal set shows its overlay from the press too (View::goal).
+                if (afterChoice) {
+                    // Shown sending from the press; sent once the choice lands.
+                    view->outgoing.push_back({tabId, 0, action.text});
+                    afterChoice_[session].push_back({tabId, std::move(action)});
+                } else if ((!command || !goal.empty()) && accountState_.nextAction()) {
                     auto shown = action.text;
+                    const auto* before = accountState_.find(session);
+                    const std::uint64_t total = before ? before->total() : 0;
                     const auto number = link->send(std::move(action));
                     view->outgoing.push_back({tabId, number, std::move(shown)});
-                } else link->send(std::move(action));
+                    if (!goal.empty()) pressedGoals_[session] = {goal, number, total};
+                } else {
+                    auto sent = action.text;
+                    noteSetting(session, sent, link->send(std::move(action)));
+                }
                 return;
             }
 #if NEXUS_PROCESSES
@@ -1538,16 +1797,21 @@ void FrameHost::connect(LinkPort* port, const std::string& serverHost) {
             auto ready = std::make_shared<std::promise<UploadResult>>();
             upload_ = ready->get_future();
             auto job = [action = std::move(action), files = std::move(files), taken = std::move(taken), typed,
-                    target = host, local = localServer, tabId, aiName, instance, wake = uploadWake, ready,
+                    target = host, local = localServer, throughWsl = wsl, tabId, aiName, instance, wake = uploadWake, ready,
                     run = uploadCommand]() mutable {
                 UploadResult result{std::move(action), tabId, {}, {}, std::move(taken), std::move(typed), {}};
                 result.original = result.action.text;
                 for (const auto& file : files) {
                     const std::string header = aiName + "\n" + instance + "\n" + file.name + "\n" +
                         std::to_string(file.bytes->size()) + "\n";
-                    const char* const receive = "exec \"$HOME/.local/bin/nexus-receive\"";
-                    Command command = local ? Command{"/bin/sh", {"-c", receive}, "attachment upload"}
-                                            : Command{"ssh", {"-T", "-o", "BatchMode=yes", "--", target, receive}, "attachment upload"};
+                    const Command command = receiveCommand(target, local, throughWsl);
+                    // ssh and wsl.exe are started by full path only (launch_paths.h): a missing one is said, by name.
+                    if (!run) {
+                        if (const std::string missing = missingProgram(command.program, isFileHere); !missing.empty()) {
+                            result.error = "Attachment upload failed for " + file.name + ": " + missing + ".";
+                            break;
+                        }
+                    }
                     auto reply = run ? run(command, 120, header + *file.bytes) : runCommandWithInput(command, 120, header + *file.bytes);
                     if (!reply.out.empty() && reply.out.back() == '\n') reply.out.pop_back();
                     if (reply.end != CommandResult::End::Exited || reply.code || !reply.out.starts_with("incoming/") ||
@@ -1594,19 +1858,19 @@ void FrameHost::connect(LinkPort* port, const std::string& serverHost) {
             link->send(std::move(action));
         }
     };
+    view->sendRefused = [this](std::size_t i, const std::string& text) { return sendRefused(i, text); };
     // An empty Enter while the AI works with prompts queued: a take-queue of the session the tab shows, as the stop
-    // names it; the server stops the turn and opens the next with every queued prompt. It sounds the nudge, a sound of
-    // its own that says "hey, look at this!" to the busy AI (sounds.nudge; Glenn, 2026-12-01), in place of the send
-    // blip the taken prompt would otherwise make when it shows (nudges_).
+    // names it; the server gives the AI every queued prompt as one message. Its one sound is the nudge the view played
+    // (view.cpp plan.nudge): the merged prompt that shows after it makes no send blip (takes_, pollLink).
     view->takeQueue = [this] {
         sync::SessionId session = 0;
         if (sync::stopTarget(*model, model->active(), mirror, &session)) {
             sync::Action action;
             action.kind = sync::ActionKind::TakeQueue;
             action.session = session;
-            nudges_[session] = link->send(std::move(action));
-            view->chirp(view->windowApp.surface.nudgeChirp);
-            view->nudgeScanner(model->tab(model->active()).id);    // and the scanner flashes, its sweep from the left
+            takes_.insert(session);
+            blipped_.erase(session);    // the take merges every queued prompt into one entry: the nudge was its sound
+            link->send(std::move(action));
         }
     };
     // A confirmed /close: a close of the session the tab shows, and an ensure of its AI, for the server to decide.
@@ -1687,7 +1951,7 @@ FrameHost::LoginTrace FrameHost::loginTrace(sync::SessionId session) const {
         t.action = it->second.action;
         t.flow = it->second.flow;
     }
-    if (const auto it = accountSelections_.find(session); it != accountSelections_.end()) t.selection = it->second;
+    if (const auto it = accountSelections_.find(session); it != accountSelections_.end()) t.selection = it->second.action;
     for (const auto& [account, claim] : pendingClaims_) t.claims[account] = {claim.flow, claim.action};
     for (const auto& [account, owner] : signIn.claimSessions)
         if (owner == session) t.owned.push_back(account);
@@ -1752,6 +2016,8 @@ void FrameHost::stepAttention(std::uint64_t nowMs) {
         notice.ai = n.ai;
         notice.title = uiFormat(title, {{"ai", name}});
         notice.body = n.text.empty() ? uiFormat(body, {{"ai", name}}) : n.text;
+        notice.sound = surface.flags.notification_sound;
+        notice.whenActive = surface.flags.notification_when_active;
         notify(notice);
     }
 }
@@ -1790,6 +2056,7 @@ void FrameHost::beginFrame(PrKit* kit, PrFontSet* fonts, double time, const PrAp
     {
         HitchScope scope(hitch, Phase::Keep);
         keepTerminals();
+        keepComposers();
     }
     view->time = time;
     {
@@ -1827,6 +2094,7 @@ std::uint64_t FrameHost::beginAttachment(std::string name, std::size_t reserve) 
     // An attachment goes to the server through a child process (ssh running nexus-receive, the upload worker above),
     // which this build cannot start (build_parts.h). The in-app ssh (link/inapp_ssh.h) runs only the link's commands.
     view->problem = "Attaching " + name + " is not available on iOS yet; nothing was sent.";
+    (void)reserve;
     return 0;
 #else
     if (name.empty() || name == "." || name == ".." || name.size() > 255 ||
@@ -1904,6 +2172,8 @@ void FrameHost::pollAttachments() {
         view->attachments = &attachments_;
         view->removeAttachment = [this](std::uint64_t id) { removeAttachment(id); };
     }
+    // A picture loaded off the frame thread (View::pictureLoads) wakes the app for the frame that draws it.
+    if (!view->pictureLoads.wake) view->pictureLoads.wake = uploadWake;
     if (view->lockScreen) attachments_.lock();
     else if (attachments_.locked()) attachments_.unlock();
     std::vector<LoadedAttachment> done;
@@ -2085,8 +2355,111 @@ bool FrameHost::disconnectedPasses(const PrAppEvent& e) {
     }
 }
 
+// The phone's list under the finger (finger_scroll.h): a press in it starts the scroll's tracking and goes on to the
+// rows (a tap is theirs); once it moves past the slop it is a drag, the rows' press is cancelled, and the drag's events
+// are the scroll's alone.
+bool FrameHost::menuFinger(const PrAppEvent& e) {
+    auto& scroll = view->menuScroll;
+    const bool pointer = e.kind == PrAppEventKind_PointerDown || e.kind == PrAppEventKind_PointerMove ||
+                         e.kind == PrAppEventKind_PointerUp || e.kind == PrAppEventKind_PointerCancel;
+    if (!pointer) return false;
+    if (e.kind == PrAppEventKind_PointerDown) {
+        menuPress_ = false;
+        if (!view->phoneMenu || !ui || e.pointer.button != 0) return false;
+        auto* tree = prUiTree(ui);
+        if (view->menuViewport == kPrLayoutNodeNone || !prLayoutNodeIsValid(tree, view->menuViewport)) return false;
+        const auto r = prLayoutRectToPx(prLayoutNodeBounds(tree, view->menuViewport, PrLayoutCoordinates_Viewport));
+        const auto p = e.pointer.position;
+        if (p.x < r.left || p.x >= r.right || p.y < r.top || p.y >= r.bottom) return false;
+        menuPress_ = true;
+        scroll.down(p.y, e.time, view->time);
+        return false;
+    }
+    if (!menuPress_) return false;
+    if (e.kind == PrAppEventKind_PointerMove) {
+        const bool was = scroll.dragging();
+        scroll.move(e.pointer.position.y, e.time);
+        if (!was && scroll.dragging() && ui) {
+            PrAppEvent cancel = e;
+            cancel.kind = PrAppEventKind_PointerCancel;
+            prUiPushEvent(ui, kPrUiViewportMain, &cancel);
+        }
+        return scroll.dragging();
+    }
+    menuPress_ = false;
+    if (e.kind == PrAppEventKind_PointerCancel) {
+        scroll.cancel(view->time);
+        return false;
+    }
+    const bool dragged = scroll.dragging();
+    const bool tap = scroll.up(e.time, view->time);
+    if (!dragged && !tap && ui) {
+        // A press that only caught a moving list is no tap: the row under it must not take it.
+        PrAppEvent cancel = e;
+        cancel.kind = PrAppEventKind_PointerCancel;
+        prUiPushEvent(ui, kPrUiViewportMain, &cancel);
+        return true;
+    }
+    return dragged;
+}
+
 bool FrameHost::event(const PrAppEvent& e) {
     HitchScope scope(hitch, Phase::Input);
+    return route(e) || (view != nullptr && editKeyTaken(*view, ui, e));
+}
+
+bool editKeyTaken(const View& view, PrUi* ui, const PrAppEvent& e) {
+    if (ui == nullptr || (e.kind != PrAppEventKind_KeyDown && e.kind != PrAppEventKind_KeyUp)) return false;
+    const PrLayoutNode focus = prUiFocus(ui);
+    // A text field the last round built (View::textFields): one that edits a value, as the prompt does with no style
+    // runs, has no PrTextEditView to tell it by.
+    if (focus == kPrLayoutNodeNone ||
+        std::find(view.textFields.begin(), view.textFields.end(), focus) == view.textFields.end())
+        return false;
+    const auto held = PrAppModifierFlags(e.modifiers & ~PrAppModifierFlag_CapsLock);
+    const auto is = [&](std::string_view chord) {
+        PrAppKey key{};
+        PrAppModifierFlags modifiers{};
+        return !chord.empty() && uiChord(chord, key, modifiers) && key == e.keyboard.key && modifiers == held;
+    };
+    for (const auto& binding : view.windowApp.shortcuts)
+        if (binding.key == e.keyboard.key && binding.modifiers == held) return false;
+    if (focus == view.prompt) {
+        const auto& keys = view.windowApp.surface.keys;
+        for (const std::string_view chord : {std::string_view(keys.paste), std::string_view(keys.copy),
+                 std::string_view(keys.cut), std::string_view(keys.submit), std::string_view(keys.queue), std::string_view(keys.force_send),
+                 std::string_view(keys.remove_attachment)})
+            if (is(chord)) return false;
+    }
+    const EditKey edit = editKey(style::kKeyboardPlatform, view.windowApp.surface.flags.mac_mode, e.keyboard.key,
+        e.modifiers);
+    if (edit.action == EditKeyAction::Pass) return false;
+    if (edit.action == EditKeyAction::Rewrite) {
+        PrAppEvent mapped = e;
+        mapped.modifiers = edit.modifiers;
+        prUiPushEvent(ui, kPrUiViewportMain, &mapped);
+    }
+    return true;
+}
+
+bool FrameHost::isDismissKey(const PrAppEvent& e) const {
+    const auto& chord = view->windowApp.surface.keys.dismiss;
+    PrAppKey key{};
+    PrAppModifierFlags modifiers{};
+    return uiChord(chord.empty() ? std::string_view("Escape") : std::string_view(chord), key, modifiers) &&
+        key == e.keyboard.key && modifiers == PrAppModifierFlags(e.modifiers & ~PrAppModifierFlag_CapsLock);
+}
+
+bool FrameHost::composingInField() const {
+    if (ui == nullptr) return false;
+    const PrLayoutNode focus = prUiFocus(ui);
+    if (focus == kPrLayoutNodeNone || !prLayoutNodeIsValid(prUiTree(ui), focus)) return false;
+    const bool field = focus == view->prompt ||
+        std::find(view->textFields.begin(), view->textFields.end(), focus) != view->textFields.end();
+    return field && prUiTextEditIsComposing(ui, focus);
+}
+
+bool FrameHost::route(const PrAppEvent& e) {
     if (e.kind == PrAppEventKind_PointerMove || e.kind == PrAppEventKind_PointerDown)
         view->keyboardTabSelection = false;
     // The person's next key in an AI's tab (typing, Enter, Escape, a paste, an account key) ends its session's sign-in
@@ -2102,6 +2475,21 @@ bool FrameHost::event(const PrAppEvent& e) {
     // While locked (View::lockScreen) no input reaches anything but the lock screen: no key reaches a terminal's shell,
     // the Dashboard's page or the prompt, and nothing is pasted or dropped. What is not input (a resize, a timer) passes.
     if (view->lockScreen && isInputEvent(e)) return !lockScreenTakes(e);
+    // Escape out of any modal (view.h kModalKinds) goes one way, dismissModal: its sound on this key event, then the
+    // modal closes (Glenn, 2026-12-03: "Feels like we should have a consistent sound when you esc backout of a modal
+    // popup"). The key's lift goes with it. An input method composing in a dialog's field keeps its own Escape.
+    if ((e.kind == PrAppEventKind_KeyDown || e.kind == PrAppEventKind_KeyUp) && isDismissKey(e)) {
+        if (e.kind == PrAppEventKind_KeyUp) {
+            if (std::exchange(dismissLift_, false)) return true;
+        } else if (e.keyboard.repeat) {
+            // A binding fires on the press only: the repeats of a held Escape that closed a modal go with it, and close
+            // nothing under it (Glenn, 2026-12-04: "it really should be keyed only on PRESS").
+            if (dismissLift_) return true;
+        } else if (!composingInField() && dismissModal(*view, ui)) {
+            dismissLift_ = true;
+            return true;
+        }
+    }
     // While the help sheet is open (view.h HelpOverlay) it is modal over the whole window: Escape and the help keys
     // close it, the scrolling keys and the wheel scroll it, and nothing reaches the prompt, the transcript, the
     // dashboard, a terminal or the strip.
@@ -2124,7 +2512,7 @@ bool FrameHost::event(const PrAppEvent& e) {
         const auto& keys = view->windowApp.surface.keys;
         const bool previous = matches(keys.previous);
         if (previous || matches(keys.next)) {
-            if (e.kind == PrAppEventKind_KeyDown) {
+            if (e.kind == PrAppEventKind_KeyDown && !e.keyboard.repeat) {     // on the press only, as every binding
                 const auto count = menu.dialogRows.size();
                 menu.loginHighlighted = (menu.loginHighlighted + (previous ? count - 1 : 1)) % count;
                 if (ui) prUiRequestFrame(ui);
@@ -2137,16 +2525,23 @@ bool FrameHost::event(const PrAppEvent& e) {
     const bool selected = view->selection.hasAI();
     if (selected && !view->selectorVisible() && (!view->secrets || !view->secrets->showing()) &&
             e.kind == PrAppEventKind_KeyDown && e.keyboard.key == PrAppKey('C') &&
-            ((e.modifiers & ~PrAppModifierFlag_CapsLock) == style::kCommand ||
-             (e.modifiers & ~PrAppModifierFlag_CapsLock) == PrAppModifierFlag_Control)) {
-        if (view->copy) view->copy(view->selection.aiText([&](size_t i) { return selectedReplyParts(*view, i); }));
+            outputCopyModifiers(style::kKeyboardPlatform, view->windowApp.surface.flags.mac_mode, e.modifiers)) {
+        // The copy's sound, once, on the press (View::copy writes the clipboard only); a held key's repeats do nothing.
+        if (e.keyboard.repeat) return true;
+        if (view->copy && view->copy(view->selection.aiText([&](size_t i) { return selectedReplyParts(*view, i); })))
+            view->chirp(view->windowApp.surface.copyChirp);
         return true;
     }
     if (selected && (e.kind == PrAppEventKind_Text || e.kind == PrAppEventKind_Paste)) view->selection.clear();
     if (!selected || e.kind != PrAppEventKind_KeyDown) watchTap(e);
+    if (menuFinger(e)) return true;
     // While the secret dialog shows, every event is the window's tree's, where the dialog's field has the focus: none
     // reaches the sprint tab's page or a terminal's shell, so a value typed or pasted goes only to the field.
     if (view->secrets != nullptr && view->secrets->showing() != nullptr) {
+        // A paste into the ask card's field gives itself once the field has it (view.cpp askCard).
+        if (e.kind == PrAppEventKind_Paste && ui != nullptr && view->secretField != kPrLayoutNodeNone &&
+                prUiFocus(ui) == view->secretField)
+            view->secretPasted = true;
         return false;
     }
     if (view->selectorVisible() && isInputEvent(e)) {
@@ -2194,7 +2589,15 @@ bool FrameHost::event(const PrAppEvent& e) {
     if (routeAccountMenu(*view, ui, e)) return true;
     if (!view->accountPicker && view->choiceKind.empty() &&
             (!view->windowApp.surface.items || view->windowApp.surface.items->empty())) {
-        const bool output = view->selection.event(e, view->transcript, view->copy, view->openLink);
+        // A copy of the selection sounds once, on the press (View::copy writes the clipboard only).
+        std::function<bool(const std::string&)> copy;
+        if (view->copy) copy = [this](const std::string& text) {
+            if (!view->copy(text)) return false;
+            view->chirp(view->windowApp.surface.copyChirp);
+            return true;
+        };
+        const bool output = view->selection.event(e, view->transcript, copy, view->openLink,
+            view->windowApp.surface.flags.mac_mode);
         // A double-clicked paragraph goes to the end of the draft as a quote, the caret on the line under it and the
         // prompt focused, ready for the reply; nothing is sent, and the transcript stays where it is (Glenn,
         // 2026-11-29; AGENTS.md, AI tabs).
@@ -2226,6 +2629,13 @@ bool FrameHost::event(const PrAppEvent& e) {
     }
     if (board != nullptr && board->event(e)) {
         return true;
+    }
+    // Typed while a terminal tab whose shell is the server's shows: sent to that shell (remote_terminals.h).
+    if (view->terminals != nullptr && model->tab_count() != 0) {
+        const Tab& tab = model->tab(model->active());
+        if (tab.kind == TabKind::Terminal && view->terminals->typed(tab.id, e)) {
+            return true;
+        }
     }
 #if NEXUS_PROCESSES
     // Typed into a terminal tab before its screen can take it: held for its shell, in order.

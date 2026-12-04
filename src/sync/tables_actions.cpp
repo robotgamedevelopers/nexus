@@ -38,14 +38,12 @@ wire::ActionKind actionOut(ActionKind k) {
         case ActionKind::Close: return wire::ActionKind::Close;
         case ActionKind::View: return wire::ActionKind::View;
         case ActionKind::TakeQueue: return wire::ActionKind::TakeQueue;
+        case ActionKind::TerminalCreate: return wire::ActionKind::TerminalCreate;
+        case ActionKind::TerminalInput: return wire::ActionKind::TerminalInput;
+        case ActionKind::TerminalResize: return wire::ActionKind::TerminalResize;
+        case ActionKind::TerminalClose: return wire::ActionKind::TerminalClose;
     }
     return wire::ActionKind::None;
-}
-
-bool isSignIn(ActionKind k) {
-    return k == ActionKind::SignOut || k == ActionKind::SignInClaim ||
-        k == ActionKind::SignInOpened || k == ActionKind::SignInCallback || k == ActionKind::SignInCancel ||
-        k == ActionKind::SignInCode;
 }
 
 // A kind this build does not know (None: a later window's) is Unknown, which the server counts and never applies.
@@ -77,15 +75,17 @@ ActionKind actionIn(wire::ActionKind k) {
         case wire::ActionKind::Close: return ActionKind::Close;
         case wire::ActionKind::View: return ActionKind::View;
         case wire::ActionKind::TakeQueue: return ActionKind::TakeQueue;
+        case wire::ActionKind::TerminalCreate: return ActionKind::TerminalCreate;
+        case wire::ActionKind::TerminalInput: return ActionKind::TerminalInput;
+        case wire::ActionKind::TerminalResize: return ActionKind::TerminalResize;
+        case wire::ActionKind::TerminalClose: return ActionKind::TerminalClose;
         default: return ActionKind::Unknown;
     }
 }
 
 } // namespace
 
-std::string writeActionsTables(std::uint64_t start, const std::vector<Action>& held, std::size_t from,
-                               std::uint32_t format) {
-    const bool signIn = format >= kSignInFormat;
+std::string writeActionsTables(std::uint64_t start, const std::vector<Action>& held, std::size_t from) {
     bool secret = false;
     for (std::size_t i = from; i < held.size(); ++i) {
         secret = secret || !held[i].secret.empty();
@@ -101,28 +101,25 @@ std::string writeActionsTables(std::uint64_t start, const std::vector<Action>& h
     for (std::size_t i = from; i < held.size(); ++i) {
         const Action& a = held[i];
         wire::Action* x = added(wire::ActionsDiffActionsAdd(b.main, d->actions));
-        if (isSignIn(a.kind) && !signIn) {
-            // A link below 5 carries no sign-in: a stop naming session 0 and nothing else, refused by every server,
-            // so the numbers stay unbroken and nothing of the sign-in leaves.
-            x->kind = wire::ActionKind::Stop;
-            continue;
-        }
         x->kind = actionOut(a.kind);
         x->pastes_code = a.pastesCode;
+        x->off_machine = a.offMachine;
         x->session = a.session;
         putText(b.main, x->ai_name, a.aiName, scratch);
         putText(b.main, x->text, a.text, scratch);
         putText(b.main, x->account, a.account, scratch);
         x->request = a.request;
         putBytes(b.main, x->secret, a.secret.bytes());
+        x->terminal = a.terminal;
+        x->columns = a.columns;
+        x->rows = a.rows;
     }
     return saved(b, [](const wire::ActionsDiffBuilder& x) { return wire::ActionsDiffMeasure(x); },
         [](const wire::ActionsDiffBuilder& x, std::uint8_t* to, int64_t n) { return wire::ActionsDiffSave(x, to, n); },
         "actions diff");
 }
 
-std::vector<Action> readActionsTables(const std::string& diff, std::uint32_t format, int* unknown) {
-    const bool signIn = format >= kSignInFormat;
+std::vector<Action> readActionsTables(const std::string& diff, int* unknown) {
     const auto* bytes = reinterpret_cast<const std::uint8_t*>(diff.data());
     const int64_t size = static_cast<int64_t>(diff.size());
     const std::size_t space = readNeed(diff, [](const std::uint8_t* b, int64_t n) {
@@ -155,17 +152,18 @@ std::vector<Action> readActionsTables(const std::string& diff, std::uint32_t for
         Action a;
         a.num = num++;
         a.kind = actionIn(x.kind);
-        if (isSignIn(a.kind) && !signIn) {
-            a.kind = ActionKind::Unknown;     // taken only from a link of 5 or later; nothing of it is kept
-        }
         if (a.kind != ActionKind::Unknown) {
             a.pastesCode = x.pastes_code;
+            a.offMachine = x.off_machine;
             a.session = x.session;
             a.aiName = textOf(x.ai_name);
             a.text = textOf(x.text);
             a.account = textOf(x.account);
             a.request = x.request;
             a.secret = bytesOf(x.secret);
+            a.terminal = x.terminal;
+            a.columns = x.columns;
+            a.rows = x.rows;
         }
         out.push_back(std::move(a));
     }

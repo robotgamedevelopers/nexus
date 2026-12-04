@@ -46,6 +46,7 @@ Step(s) ==
          [] s.op = "escape"   -> O!Escape
          [] s.op = "observe"  -> O!Observe
          [] s.op = "keycheck" -> O!KeyCheck
+         [] s.op = "switch"   -> O!Switch
          [] s.op = "lose"     -> O!Lose
          [] s.op = "click"    -> O!Click
          [] s.op = "restore"  -> O!Restore
@@ -81,5 +82,7 @@ NoKeyWhileHidden == O!NoKeyWhileHidden
 OneKeyboard == O!OneKeyboard
 HideReturnsKeyboard == O!HideReturnsKeyboard
 HideKeepsOthers == O!HideKeepsOthers
+SwitchedIsHidden == O!SwitchedIsHidden
+SwitchKeepsKeyboard == O!SwitchKeepsKeyboard
 
 =============================================================================

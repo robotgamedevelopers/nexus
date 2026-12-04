@@ -24,7 +24,6 @@ public:
     void u64(std::uint64_t v);
     void byte(std::uint8_t v);
     void str(const std::string& s);
-    void raw(const char* data, std::size_t size);
     std::string take() { return std::move(out_); }
     std::size_t size() const { return out_.size(); }
 

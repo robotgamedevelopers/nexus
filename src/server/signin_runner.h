@@ -66,6 +66,10 @@ public:
         std::function<void(const std::string& account, std::uint64_t id, const sync::SecretValue& url)> url;
         // The helper of flow `id` says its vendor's CLI waits for the code (after its URL, once).
         std::function<void(const std::string& account, std::uint64_t id)> codeWanted;
+        // `claude auth login` of flow `id` printed its page for a browser that cannot reach its listener
+        // (sync::claudePastePage) and waits for its code: after its URL, once, in the same serve() as the URL when it
+        // printed it within kPastePageHoldMs of handing the URL over.
+        std::function<void(const std::string& account, std::uint64_t id, const sync::SecretValue& url)> pastePage;
         std::function<void(const std::string& account, const sync::SecretValue& token)> printed;
         std::function<void(const std::string& account, std::uint64_t id, const std::string& why)> exited;
         std::function<void(const std::string& line)> log;
@@ -107,8 +111,18 @@ public:
     // within 100 ms; else -1 (only its fds).
     int waitMs() const;
     bool running(const std::string& account) const { return procs_.count(account) != 0; }
+    // The policy's steps (policy/limits.h): the grace between SIGTERM and SIGKILL of a process ended, the helper's wait
+    // to say its line, and a replay's wait for an answer. Each applies from the next one begun.
+    void setTiming(std::uint64_t killGraceMs, std::uint64_t helperMs, std::uint64_t replayMs) {
+        killGraceMs_ = killGraceMs;
+        helperMs_ = helperMs;
+        replayMs_ = replayMs;
+    }
 
 private:
+    std::uint64_t killGraceMs_ = 2000;
+    std::uint64_t helperMs_ = 2000;
+    std::uint64_t replayMs_ = 5000;
     struct Proc {
         std::uint64_t id = 0;
         pid_t pid = -1;
@@ -122,6 +136,12 @@ private:
         std::string email;          // the account's email, the Claude helper's --email (none: any identity is taken)
         bool setupToken = false;
         sync::CodeHandoff code;     // its URL once, and its pasted code: asked once, written once (sync/signin.h)
+        // `claude auth login`'s paste page, from its terminal (sync::claudePastePage), and the URL its helper handed
+        // over, held for it (heldUntil) so that a window on another machine never sees the one without the other.
+        sync::UrlScanner paste{"claude", sync::claudePastePage};
+        sync::SecretValue pastePage;
+        sync::SecretValue heldUrl;
+        std::uint64_t heldUntil = 0;
         std::uint64_t killAt = 0;   // when SIGKILL follows the SIGTERM; 0: not ending
     };
     struct Helper {
@@ -146,6 +166,8 @@ private:
     void reap(const std::string& account, Proc& p, bool reported, std::optional<int> status);
     bool connectReplay(Replay& r);
     void writeCode(Proc& p);
+    // Hands over what a claude enrollment holds: its URL once its paste page is there or its hold is past, then the page.
+    void release(const std::string& account, Proc& p);
     void acceptHelper();
     void readHelper(Helper& h);
     std::uint64_t now() const;

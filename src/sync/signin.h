@@ -59,10 +59,11 @@ constexpr const char* kSignInHeldBy = "*";
 // Whether Nexus can start an interactive sign-in for this provider.
 bool hasSignIn(const std::string& provider);
 // These harnesses enroll through the server's enrollment helper (drivers/rpc nexus_rpc.enroll) into a private
-// account home on the server, and keep an enrollment receipt there: codex, antigravity, grok and muse.
+// account home on the server, and keep an enrollment receipt there: codex, antigravity, grok and muse, and the Mock
+// provider (server/mock_signin.h), whose helper is a verb of the one program.
 bool enrollsByHelper(std::string_view provider);
 // These enrollments are conducted on a private page on the server's loopback interface (device codes shown there):
-// codex, grok and muse. Only a window on the server's machine opens it.
+// codex, grok, muse and mock. Only a window on the server's machine opens it.
 bool usesLocalSignInPage(std::string_view provider);
 // These enrollments end with the vendor's page showing a code to paste back into the application (Antigravity's
 // Google login): the window holding the flow opens the vendor's own URL in its browser, wherever the window runs, and
@@ -93,13 +94,37 @@ std::string_view urlHost(std::string_view url);
 // using a private page. The latter sets only the private page's loopback port.
 bool parseSignInUrl(std::string_view provider, std::string_view url, SignInTarget* out);
 // Whether `url` is the exact private page an enrollment helper serves on the server's loopback
-// (http://127.0.0.1:<port>/nexus-signin/<64 hex>). For a provider that signs in by a pasted code, only a server from
-// before that sends one: SignInOpener opens it from a window on the server's machine, and says the server is too old
-// from any other (Step::Kind::OldServer).
+// (http://127.0.0.1:<port>/nexus-signin/<64 hex>).
 bool isLocalSignInPage(std::string_view url);
 // Google's account page for an Antigravity enrollment, which the claiming window opens as it is (no gate, no forward).
 bool vendorCodePage(std::string_view provider, std::string_view url);
-// parseSignInUrl, also accepting vendorCodePage with an empty target.
+// Claude Code's own page for a browser that cannot reach its listener: the address `claude auth login` prints under
+// "If the browser didn't open, visit:", before its "Paste code here if prompted >". Claude's page ends by showing a
+// code, which the person pastes back, and which the program takes as well as its listener's redirect, whichever comes
+// first. https, a host on Claude's list (signInHostAllowed), the path /oauth/authorize (or /cai/oauth/authorize on
+// claude.com), a query of request-line bytes and no backslash, and no redirect to a listener: a redirect_uri, when it
+// carries one, is https on Claude's own hosts. A window on another machine than the server opens it (in place of the
+// URL whose redirect goes to the server's loopback) and takes the code (models/SignInPaste.tla, Listens).
+bool claudePastePage(std::string_view url);
+// Whether `provider`'s login may be a device flow whose vendor page a window anywhere can open (Grok, Muse, and Codex
+// when a window off the server's machine started it: SignInDesk::claim's offMachine): the CLI prints
+// the vendor's page and a code to enter there, and finishes by itself once the person approves (models/SignInPaste.tla,
+// Device). Its private page on the server's loopback stays the way in for a window on the server's machine; a window
+// on another machine opens the vendor's page instead (devicePage), with the code shown beside it.
+bool signsInOnDevicePage(std::string_view provider);
+// Whether `provider`'s login is always its device flow, wherever the claim came from (Grok, Muse; not Codex).
+bool alwaysOnDevicePage(std::string_view provider);
+// The enrollment helper's flags for a flow of `provider` (enroll.py): "--device" for a Codex flow that runs its device
+// flow (SignInDesk::startOf), so the helper runs `codex login --device-auth`; none for any other.
+std::vector<std::string> helperFlags(std::string_view provider, bool device);
+// The vendor's device page for `provider`, as the enrollment helper hands it over beside its private page: https, on
+// the vendor's own host (Grok: accounts.x.ai; Muse: auth.meta.com; Codex: auth.openai.com, /codex/device), a path, a query of request-line bytes with no
+// backslash and no '#', and the code to enter there as its user_code (deviceCode).
+bool devicePage(std::string_view provider, std::string_view url);
+// The code a device page carries for the person to enter (its user_code): 4 to 32 capital letters, digits and '-',
+// starting and ending with a letter or digit. Empty for any other value.
+std::string deviceCode(std::string_view url);
+// parseSignInUrl, also accepting vendorCodePage, claudePastePage and devicePage with an empty target.
 bool parseOfferedSignInUrl(std::string_view provider, std::string_view url, SignInTarget* out);
 // Whether `a` and `b` hold the same bytes, in a time that depends on their lengths alone: for a state and a nonce.
 bool sameBytes(std::string_view a, std::string_view b);
@@ -135,6 +160,9 @@ struct SignInOffer {
     SecretValue url{};          // with an opener, once the process gave it; else empty
     bool codeWanted = false;    // with an opener: the flow's process waits for the vendor's code (signsInByPastedCode)
     bool cancelSupported = false; // absent on older servers; never send an unsupported cancellation request
+    // With an opener: Claude Code's page that ends in a code to paste back (claudePastePage), once the process printed
+    // it; else empty. A window on another machine than the server opens it in place of `url`.
+    SecretValue pasteUrl{};
     bool operator==(const SignInOffer&) const = default;
 };
 
@@ -148,6 +176,9 @@ enum class SignInState : std::uint8_t {
 };
 const char* signInStateName(SignInState state);
 bool signInRunning(SignInState state);  // its process runs, including while cancellation drains
+// The notice a fresh flow of `account` writes in its sessions. The window does not show it (sync/mirror.cpp: the account
+// picker already says it), and the hub's account notices look past it (Hub::noteAccount).
+std::string signInNeededNotice(const std::string& account);
 
 // What one step of the desk did. Never a URL, a code or a token, but in `replays` (the query, a SecretValue).
 struct SignInEffects {
@@ -185,6 +216,9 @@ struct SignInEffects {
 class SignInDesk {
 public:
     void setHost(std::string host) { host_ = std::move(host); }
+    // How long a claimed flow has before it is ended (policy server_limits signin_deadline_ms): from the next claim on.
+    void setDeadlineMs(std::uint64_t ms) { deadlineMs_ = ms; }
+    std::uint64_t deadlineMs() const { return deadlineMs_; }
 
     // Whether `account` has a live flow (needed or running).
     bool live(const std::string& account) const;
@@ -198,9 +232,14 @@ public:
 
     // `account` (of `provider`) has no login: flow `id` (minted, one past the last) is needed, unless one is live.
     SignInEffects need(std::uint64_t id, const std::string& account, const std::string& provider);
-    // A window's claim, by its claim token. A needed flow starts (its process, due at now + kSignInDeadlineMs); a
+    // A window's claim, by its claim token. A needed flow starts (its process, due at now + deadlineMs(), kSignInDeadlineMs unless set); a
     // running one that no window holds is taken over, and nothing starts; any other claim is late.
-    SignInEffects claim(std::uint64_t id, const std::string& opener, std::uint64_t now);
+    // `offMachine` is the claim's Action::offMachine: a Codex flow it starts runs Codex's device flow (device), any
+    // other Codex flow its browser flow (models/SignInPaste.tla DeviceOff, DeviceOnlyOffMachine).
+    SignInEffects claim(std::uint64_t id, const std::string& opener, std::uint64_t now, bool offMachine = false);
+    // Whether flow `id`'s process runs the vendor's device flow (always for Grok and Muse; for Codex when the claim
+    // that started it was off the server's machine), and the claim token that started it; nothing once it ended.
+    std::optional<std::pair<bool, std::string>> startOf(std::uint64_t id) const;
     // The process of flow `id` handed over its URL: refused (the flow fails) unless it parses (parseSignInUrl).
     SignInEffects url(const std::string& account, std::uint64_t id, const SecretValue& url);
     // The window holding flow `id` opened its URL.
@@ -214,6 +253,11 @@ public:
     // The process of flow `id` (of a provider that signsInByPastedCode) waits for the vendor's code: the window holding
     // the flow is told (its offer's codeWanted), once. models/SignInPaste.tla Ask.
     SignInEffects codeWanted(const std::string& account, std::uint64_t id);
+    // The process of claude flow `id` printed its page for a browser that cannot reach its listener (claudePastePage)
+    // and waits for its code as well as for the redirect: kept for the holding window (its offer's pasteUrl), and a
+    // code is wanted (codeWanted), once, after its URL. Refused (dropped, the flow left as it is) for any other page,
+    // provider or state. models/SignInPaste.tla Ask, with Listens.
+    SignInEffects pastePage(const std::string& account, std::uint64_t id, const SecretValue& url);
     // A window pasted a code for flow `id`, by its claim token. Handed to the flow's process (effects' codes) only when
     // the flow runs, its process asked for a code, none went yet, and `opener` holds the flow; then the flow takes no
     // other. Otherwise refused, with a plain line for the window in `refusal` and the code in no effect and no log
@@ -263,6 +307,14 @@ public:
     void injectCallbackFault() { callbackFault_ = true; }
     // tests/sync/signin_paste_walk's faulty run alone: a pasted code is taken from any window, not only the holder.
     void injectCodeFault() { codeFault_ = true; }
+    // tests/sync/signin_paste_walk's faulty run alone: a claude flow takes a pasted code after its redirect was replayed,
+    // and a redirect after its code (both reach the program).
+    void injectAnswerFault() { answerFault_ = true; }
+    // tests/sync/signin_paste_walk's faulty device run alone: a device flow (grok, muse), which asks for no code, takes
+    // one from its holder as if it had.
+    void injectDeviceFault() { deviceFault_ = true; }
+    // The trace walk's fault: a Codex flow ignores its starting claim's offMachine (always the browser flow).
+    void injectOffFault() { offFault_ = true; }
 
 private:
     struct Flow {
@@ -276,17 +328,26 @@ private:
         std::uint64_t due = 0;
         bool denied = false;    // the callback replayed carried the person's refusal
         bool asked = false;     // its process waits for a pasted code (codeWanted)
-        bool sent = false;      // a pasted code went to its process: no other is taken
+        bool sent = false;      // a pasted code went to its process: no other is taken, nor a redirect
+        SecretValue pasteUrl;   // claude: the program's page that ends in a code; grok, muse: the vendor's device page
+        bool device = false;    // its process runs the vendor's device flow (set when it starts)
+        std::string starter;    // the claim token of the window whose claim started it
     };
+    // Whether flow `f` takes a pasted code: its provider signs in by one, or it is claude's and printed its paste page.
+    static bool pastes(const Flow& f);
     Flow* byId(std::uint64_t id);
     static std::uint64_t dueAt(const Flow& f);
     void end(const std::string& account, SignInState state, SignInEffects& out);
     std::map<std::string, Flow> flows_;             // the live flows, by account
     std::map<std::uint64_t, SignInState> ended_;    // the most recent flows ended, by id
     std::string host_;
+    std::uint64_t deadlineMs_ = kSignInDeadlineMs;
     bool claimFault_ = false;
     bool callbackFault_ = false;
     bool codeFault_ = false;
+    bool answerFault_ = false;
+    bool deviceFault_ = false;
+    bool offFault_ = false;
 };
 
 // The window's side: which offer it claims and which URL it opens. A show of the overlay (the person, there) arms one
@@ -310,16 +371,15 @@ public:
 
     struct Step {
         // Refused: the offer's URL is not a sign-in page of its provider's (parseSignInUrl); nothing is opened.
-        // OldServer: a flow that ends in a pasted code, whose server is from before that and serves its private page
-        // on its own loopback, held by a window on another machine: nothing can be opened from here, and the window
-        // says the server is too old.
-        enum class Kind : std::uint8_t { None, Claim, Open, Refused, OldServer } kind = Kind::None;
+        enum class Kind : std::uint8_t { None, Claim, Open, Refused } kind = Kind::None;
         std::uint64_t id = 0;
         std::string account;
         SecretValue url;            // with Open
         bool codexCallback = false;
         bool privatePage = false;   // with Open: a provider enrollment page on the server loopback
         bool gate = false;          // with Open: bind the gate first (the server is on another machine)
+        bool paste = false;         // with Open: the page ends in a code the person pastes into this window
+        bool devicePage = false;    // with Open: the vendor's device page; its code (deviceCode) is shown, nothing pasted
         SignInTarget target;        // with gate: where the gate listens and what it takes
     };
     // The next thing to do, one at a time: claim (an action up), or open (the gate, then the browser, then an
@@ -335,12 +395,19 @@ public:
     const std::vector<SignInOffer>& view() const { return view_; }
     const std::set<std::uint64_t>& claimed() const { return claimed_; }
     const std::set<std::uint64_t>& opened() const { return opened_; }
+    // The flows this window opened on a page that ends in a code to paste here: every flow of a provider that
+    // signsInByPastedCode, and a claude flow opened from another machine than the server on its pasteUrl.
+    const std::set<std::uint64_t>& pasting() const { return pasting_; }
+    // Whether an offer this window holds is to be opened on its paste page: the page ends in a code, or (claude) the
+    // server is on another machine (`same` false) and the program printed its paste page.
+    static bool opensPastePage(const SignInOffer& offer, bool same);
 
 private:
     std::string token_;
     std::vector<SignInOffer> view_;
     std::set<std::uint64_t> claimed_;
     std::set<std::uint64_t> opened_;
+    std::set<std::uint64_t> pasting_;
     std::uint64_t gate_ = 0;
     bool armed_ = false;
     std::string wantedAccount_;
@@ -356,10 +423,11 @@ bool parseHelperMessage(std::string_view bytes, std::string_view* word, std::str
 // CodeWith's process side; the server's side is SignInDesk::code. Never logs; the code's bytes are wiped as they go.
 class CodeHandoff {
 public:
-    enum class Said : std::uint8_t { None, Url, CodeWanted };
+    enum class Said : std::uint8_t { None, Url, CodeWanted, Page };
     // The payload of one helper message for this process (its word already matched). `pastedCode`: the process signs
     // in by a pasted code (and is no `claude setup-token`). Url: the payload is its URL, the first time; CodeWanted:
-    // "?code", once, after the URL, for a pastedCode process; None: anything else, dropped.
+    // "?code", once, after the URL, for a pastedCode process; Page: "?page <url>", once, after the URL (a device flow's
+    // vendor page, devicePage; the caller takes what follows "?page "); None: anything else, dropped.
     Said heard(std::string_view payload, bool pastedCode);
     // A pasted code for flow `id`, this process's flow `flow`: taken (to write) only when it is this flow's, the process
     // is not ending, its helper asked, no code was taken before, and it is a code (isSignInCode). False: dropped.
@@ -373,6 +441,9 @@ public:
     // The URL taken from elsewhere (`claude setup-token`'s terminal): true the first time; after it, a helper's URL is
     // dropped.
     bool takeUrl();
+    // The process's own terminal asks for the code (`claude auth login` printed its paste page, claudePastePage, and
+    // waits at "Paste code here if prompted >"): asked, true the first time, only after the URL and before any code.
+    bool askedByTerminal();
     bool asked() const { return asked_; }
     bool taken() const { return taken_; }
     void wipe();
@@ -385,6 +456,7 @@ public:
 
 private:
     bool urlSent_ = false;
+    bool pageSent_ = false;
     bool asked_ = false;
     bool taken_ = false;
     std::string out_;       // what of the code's line is still to write
@@ -462,6 +534,8 @@ private:
 class UrlScanner {
 public:
     explicit UrlScanner(std::string provider);
+    // A scanner that takes the first URL `accept` takes (claudePastePage), in place of parseSignInUrl's.
+    UrlScanner(std::string provider, bool (*accept)(std::string_view url));
     bool feed(std::string_view bytes);
     bool found() const { return found_; }
     SecretValue take();
@@ -474,6 +548,7 @@ private:
     void endLine();
     void wipeRun();
     std::string provider_;
+    bool (*accept_)(std::string_view url) = nullptr;
     char run_[kSignInUrlBytes] = {};    // the run of URL bytes under way, while it may be one
     std::size_t runBytes_ = 0;
     SecretValue line_;          // a URL on the line under way, taken when the line stands

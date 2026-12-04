@@ -87,7 +87,8 @@ to say what the native launcher says:
   the stand-in `hello` and one `error` line, as every other failure.
 - Some refusals are worded by the launcher, not by Python: a registry answer that is not JSON ("nova-config could not
   read the AI registry"), a profile file that is not UTF-8 ("<file> is not UTF-8 text"), a file that is not JSON
-  ("<file> is not valid JSON"), and the 3-second timeout ("policy.star did not answer within 3 seconds").
+  ("<file> is not valid JSON"). The 3-second timeout is the reference's own words, "driver_start did not finish within
+  3 seconds (the policy evaluator was stopped)", in both.
 - A profile JSON file (`config.json`, `identities.json`, `work-routes.json`) nested 901 levels deep or more is refused
   as "not valid JSON"; Python's reader took up to its recursion limit (about 990). The engine already refused a config
   past 256 levels.
@@ -170,8 +171,8 @@ taken out of the environment); a real build has none. The reference takes the sa
 | fault | the branch | the reference's call replaced |
 |---|---|---|
 | `program-timeout` | the registry or git past 10 seconds (it answers, and its time is up as it does) | `subprocess.run` raises `TimeoutExpired` |
-| `evaluator-timeout` | policy.star past 3 seconds | `subprocess.run` of `_evaluate` raises `TimeoutExpired` |
-| `evaluator-silent` | the evaluator exits 3 and says nothing: "policy evaluator exited 3" | `subprocess.run` of `_evaluate` returns 3 |
+| `evaluator-timeout` | policy.star past 3 seconds (its time is up at once) | `decision`'s clock past its deadline at once; the forked `evaluate_in_child` never answers |
+| `evaluator-silent` | the evaluator exits 3 and says nothing: "policy evaluator exited 3 without an answer" | the forked `evaluate_in_child` returns 3 |
 | `no-temporary-directory` | no candidate takes a file: "No usable temporary directory found in [...]" | tempfile's trial `open` refused |
 | `stand-ins-disk-full` | a stand-in's write fails; the staging directory is removed | `Path.write_text` raises ENOSPC |
 | `stand-ins-race` | another launcher places the stand-ins first; this one's staging is removed and theirs used | `os.rename` |
@@ -289,8 +290,8 @@ surprise:
   which has no such limit, the launcher stops an evaluator whose memory passes 256 MiB. The reference's limit is
   256 MiB of address space for its whole interpreter on Linux, and none on macOS. All are far above the engine's own
   2 MiB heap.
-- `policy.star did not answer within 3 seconds`: both launchers say this, and the reference no longer names its
-  interpreter.
+- The evaluator's timeout, and an evaluator stopped by a signal or ending with nothing said, are worded as the
+  reference's forked evaluator words them (policy/nexus_policy.py decision): both launchers say the same.
 - A start's failure says "Check the server profile with the launcher's check command and retry." (a primary's, "Check
   the primary driver command in the server configuration and retry."): the words name no program, since a server may
   have either launcher.

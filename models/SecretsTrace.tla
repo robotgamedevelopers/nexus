@@ -7,7 +7,7 @@
 (* tests/sync/secrets_walk.cpp drives the code with a seeded random walk, *)
 (* playing the askers, the windows, the person, the clock and the server's *)
 (* restarts, and writes SecretsTraceData.tla beside this module. It        *)
-(* defines the instance (TraceClients, TraceOldClients, TraceAccounts,     *)
+(* defines the instance (TraceClients, TraceAccounts,                      *)
 (* TraceAskers, TraceValues, TraceBadValues, TraceMaxRequests,             *)
 (* TraceMaxRestarts, TraceMaxFailures) and                                 *)
 (* Trace: one record per step. Trace[1] is the start (op "init"); each     *)
@@ -26,7 +26,7 @@ EXTENDS Integers, Sequences, TLC, SecretsTraceData
 VARIABLES next, req, conn, view, dialog, done, up, file, stores, replies, transcript, log, restarts, disk, failures,
           held, taken, lost, retired, l
 
-S == INSTANCE Secrets WITH Clients <- TraceClients, OldClients <- TraceOldClients, Accounts <- TraceAccounts,
+S == INSTANCE Secrets WITH Clients <- TraceClients, Accounts <- TraceAccounts,
                            Askers <- TraceAskers, Values <- TraceValues, MaxRequests <- TraceMaxRequests,
                            MaxRestarts <- TraceMaxRestarts, BadValues <- TraceBadValues,
                            MaxFailures <- TraceMaxFailures
@@ -104,7 +104,7 @@ TraceSpec == TraceInit /\ [][TraceNext \/ Done]_traceVars
 \* entries, the server.log line, each diff sent to a window), with any value found in them written as the value's
 \* model value (tests/leak_scan.h finds it). So a value that reaches a sink in code violates these, whatever the spec
 \* allows; they come before TraceMatches in SecretsTrace.cfg, so TLC names the leak rather than the mismatch.
-C == INSTANCE Secrets WITH Clients <- TraceClients, OldClients <- TraceOldClients, Accounts <- TraceAccounts,
+C == INSTANCE Secrets WITH Clients <- TraceClients, Accounts <- TraceAccounts,
                            Askers <- TraceAskers, Values <- TraceValues, MaxRequests <- TraceMaxRequests,
                            MaxRestarts <- TraceMaxRestarts, BadValues <- TraceBadValues,
                            MaxFailures <- TraceMaxFailures, replies <- Trace[l].replies,

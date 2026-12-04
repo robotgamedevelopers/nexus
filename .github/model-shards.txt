@@ -57,11 +57,11 @@ handover-rest        pr       ^tlc_handover_                                 -  
 # (capped at 80 s), then the witnesses and the code's walks with their faults.
 supervision-spec     nightly  ^tlc_supervision_(spec|rollback|dual_fail)$    -    -
 supervision-rest     pr       ^tlc_supervision_                              -    ^tlc_supervision_(spec|rollback|dual_fail)$
-# Old-layout migration and store format against rollback (models/migration/Migration.tla): its instances,
-# ten witnesses and the code's walks with their nine faults (about 16 s on four cores).
-migration            pr       ^tlc_migration_                                -    -
+# Store format against rollback (models/rollback/Rollback.tla): its instance, three witnesses and the code's walks
+# with their three faults.
+rollback             pr       ^tlc_rollback_                                 -    -
 # End-to-end takeover composition across all five layers (models/takeover/Takeover.tla): its temporal spec
-# instances in `takeover-spec`, and its eleven witnesses plus real five-layer walks and eleven faults in
+# instances in `takeover-spec`, and its eight witnesses plus real five-layer walks and eight faults in
 # `takeover-rest`.
 takeover-spec        nightly  ^tlc_takeover_(spec|format_rollback)$          -    -
 takeover-rest        pr       ^tlc_takeover_                                 -    ^tlc_takeover_(spec|format_rollback)$
@@ -76,9 +76,9 @@ witnesses            pr       ^tlc_witness                                   -  
 secrets-spec         nightly  ^tlc_secrets_spec$                             -    -
 secrets-rest         pr       ^tlc_secrets_                                  -    ^tlc_secrets_(spec$|trace_)
 secrets-trace        pr       ^tlc_secrets_trace_                            -    -
-# The board's scroller, the overlay and terminal foreground synchronization: their specs, witnesses and walks
-# (short tests), split from window, which ran 50 s at p50 and 112 s at worst with them.
-glide-overlay        pr       ^tlc_(glide|overlay|watch)_                    -    -
+# The board's scroller, the overlay, terminal foreground synchronization and the phone's voice turn: their specs,
+# witnesses and walks (short tests), split from window, which ran 50 s at p50 and 112 s at worst with them.
+glide-overlay        pr       ^tlc_(glide|overlay|watch|voice)_              -    -
 # The Apple Watch client (watch/models, docs/watch.md): the voice turn, the relay to the phone and the
 # account switch, their witnesses, and the code's walks against them with each planted fault rejected (short
 # tests).
@@ -112,11 +112,14 @@ relay                pr       ^tlc_relay                                     -  
 # build), and its two-window instance, eleven reversed witnesses, five seeded code walks and five faulty
 # walks in loop-pass-rest.
 bus-delivery         pr       ^tlc_bus_delivery_                             -    -
+# A delivery's body staged as it arrives (models/BusBodyStaging.tla): spec, witnesses, the code's walks and the faulty one.
+bus-staging          pr       ^tlc_bus_staging_                              -    -
 loop-pass-spec       nightly  ^tlc_loop_pass_spec$                           -    -
 loop-pass-rest       pr       ^tlc_loop_pass_                                -    ^tlc_loop_pass_spec$
 # The client lock (models/ClientLock.tla): its spec and witnesses, and its code's walks (lock_walk) against
-# ClientLockTrace.tla, and their faults.
-client-lock          pr       ^tlc_client_lock_                              -    -
+# ClientLockTrace.tla, and their faults; and the iOS glue's walks (ios_lock_walk, src/ios_lock.h) against the same
+# trace spec.
+client-lock          pr       ^tlc_(client|ios)_lock_                        -    -
 # A session's life over the store (models/SessionLife.tla): its spec, witnesses and the code's walks
 # (session_close_walk) with their faults (short tests).
 session-life         pr       ^tlc_session_life_                             -    -
@@ -126,9 +129,17 @@ session-life         pr       ^tlc_session_life_                             -  
 # FrameHost, so it runs in the nightly's model-window).
 account-models       pr       ^tlc_(enroll_journal|window_login)_            -    ^tlc_window_login_spec_full$
 window-login-full    nightly  ^tlc_window_login_spec_full$                   -    -
+# nexus_ssh's jobs (models/SshJob.tla): the spec, its witnesses, and the walk of the real job script, whose calls
+# given up take real time (about 6 s a walk).
+ssh-job              pr       ^tlc_ssh_job_                                  -    -
 # A verified Claude login's renewal (models/Renewal.tla): its spec, eleven reversed witnesses and the helper's walks
 # (tests/server/renewal_walk.py, Python: no build) with its fault.
 renewal              pr       ^tlc_renewal_                                  -    -
+# The config helper's store and history journal (models/ConfigJournal.tla): its spec, witnesses and the code's walks.
+config-journal       pr       ^tlc_config_journal_                           -    -
+# The server's terminals (models/ServerTerminals.tla): its instance (CAP 300, four workers), eight reversed witnesses,
+# three seeded code walks and three faulty walks.
+terminals            pr       ^tlc_terminals_                                -    -
 # The rest: every model test no shard above names. Its skip is one alternative per family of shards above; a
 # new family adds its prefix there.
 # The install traces (202 tests since the canary, 2026-12-01: about 180 s of TLC, in four slices), then the window's traces, take-queue, steering and queue checks
@@ -138,12 +149,15 @@ renewal              pr       ^tlc_renewal_                                  -  
 window-install       pr       ^tlc_install(_|$)                             -    -
 window-trace         pr       ^tlc_(trace|take|steer|queue)_                 -    -
 window-specs         pr       ^tlc_(attention_spec$|ai_readiness_two$|spec_no_board$|rpc_) -  -
-window               pr       -                                              -    ^tlc_(install|trace|take|steer|queue|supervisor|link|accounts|journal|store_lock|placement|handover|supervision|migration|takeover|claude|witness|secrets|glide|overlay|watch|tailscale|strip_|spec_strip|spec_ais$|signin|reconnect|relay|loop_pass|bus_delivery|client_lock|session_life_|attention_spec$|ai_readiness_two$|spec_no_board$|rpc_|enroll_journal_|window_login_|renewal_)
+# Keeping each harness up to date (models/HarnessUpdate.tla, 2026-12-01): its four instances, seven reversed witnesses,
+# and harness_update_walk's sixteen traces and four faulty walks.
+harness-update       pr       ^tlc_harness_update_                          -    -
+window               pr       -                                              -    ^tlc_(install|trace|take|steer|queue|supervisor|link|accounts|journal|store_lock|placement|handover|supervision|rollback|takeover|claude|witness|secrets|glide|overlay|watch|voice|tailscale|strip_|spec_strip|spec_ais$|signin|reconnect|relay|loop_pass|bus_delivery|bus_staging|client_lock|ios_lock_|session_life_|config_journal_|attention_spec$|ai_readiness_two$|spec_no_board$|rpc_|enroll_journal_|window_login_|renewal_|ssh_job_|harness_update_|terminals_)
 # Packs: shards whose tests are short share one job, which saves each its own job's setup (checkout, configure, the
 # programs' download). Sized from PR #350's measured test steps (runs 46517313880 and 46523969242; a pack's tests take
 # about the sum of its shards', as packed jobs showed: 85 s predicted, 81 s measured) to about 65 s of tests or less,
 # leaving the job's setup and the programs' download inside 2 minutes: store-lock 30 + accounts-rest 13 + journal 12 +
-# relay 10; signin-rest 15 + signin-trace-1 11 + signin-trace-2 11 + placement-rest 11 + migration 11; watch-app 24 +
+# relay 10; signin-rest 15 + signin-trace-1 11 + signin-trace-2 11 + placement-rest 11 + rollback 11; watch-app 24 +
 # claude-rest 23 + link-rest 19; witnesses 9 + loop-pass-rest 7 + glide-overlay 7 + takeover-rest 5 + tailscale-rest 5
 # + supervision-rest 5; handover-rest 55 with secrets-rest 5 + secrets-trace 4 + strip-rest 3 + session-life 2 +
 # reconnect 2 + client-lock 2 + bus-delivery 2 (75 at most). Run 46527939179 measured that pack at 104 s of tests (the
@@ -183,12 +197,14 @@ window               pr       -                                              -  
 # in 4, window-install 120 in 3, models-store 83 in 3, window-specs 53 in 2: 55 jobs, the costliest slice 47.
 # 2026-12-01, the credits check at a switch: the catch-all window job gains tlc_out_of_credits_check_ends, four
 # reversed witnesses and three faulty walks of credits_walk (now over the hub too), about 30 core-seconds: 9 slices.
+# 2026-12-02, the push of friend status: the catch-all window job gains tlc_friend_push_spec (21 s on hetzner2, 4
+# workers' share at 2), five reversed witnesses and seven traces of friend_push_walk (1-3 s each), about 45 core-seconds.
 pack models-store            store-lock relay
 pack models-journal          accounts-rest journal
 pack models-supervisor       supervisor-rest supervisor-ai-rest supervisor-stale
-pack models-sync             signin-rest signin-trace-1 signin-trace-2 placement-rest migration
+pack models-sync             signin-rest signin-trace-1 signin-trace-2 placement-rest rollback
 pack models-apps             watch-app claude-rest link-rest
-pack models-short            witnesses loop-pass-rest glide-overlay takeover-rest tailscale-rest supervision-rest
+pack models-short            witnesses loop-pass-rest glide-overlay takeover-rest tailscale-rest supervision-rest ssh-job config-journal
 pack models-handover         handover-rest secrets-rest secrets-trace strip-rest session-life reconnect client-lock bus-delivery
 slices models-supervisor     7
 slices models-apps          4
@@ -200,4 +216,5 @@ slices models-short         8
 slices window-install       4
 slices window-trace         4
 slices window-specs         2
+slices harness-update       2
 slices window               9

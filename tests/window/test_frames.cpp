@@ -10,7 +10,8 @@
 //
 // The slow fakes: a link whose server stalls and comes back with a large state at once; a bootstrap over an ssh that
 // hangs for seconds (the real link thread, link/client.h); preference files whose every write takes 200 ms; a history
-// of thousands of entries with long lines; a reply streamed into a long open entry; a 1 MB paste; terminals opened,
+// of thousands of entries with long lines; a reply streamed into a long open entry; a 1 MB paste; a 5K screenshot, 4 MB
+// of text and a 24 MB dropped file attached and sent, the image drawn from a texture cache as the app draws it; terminals opened,
 // filled with 10,000 lines and closed; the sprint tab's page shown for the first time and polled; tabs switched; the
 // window resized; the text scale changed; text that needs fallback fonts; the secret dialog opened, typed and pasted
 // into, sent and cancelled.
@@ -35,6 +36,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -44,7 +46,11 @@
 #include <pthread/qos.h>
 #endif
 
+#include "pr/compress_select.h"
 #include "pr/draw_list.h"
+#include "pr/gpu_memory.h"
+#include "pr/png.h"
+#include "pr/texture_cache.h"
 #include "pr/font_set.h"
 #include "pr/kit.h"
 #include "pr/kit_panel.h"
@@ -250,6 +256,11 @@ struct Window {
     PrUi* ui = nullptr;
     PrKit* kit = nullptr;
     PrDrawList* list = prDrawListCreate();
+    // The window's images drawn as the app draws them: from a texture cache with no task pool (the app gives Prax none,
+    // main.cpp), on a device that needs no GPU (Prax's memory device), so that a texture realized in a frame (an image
+    // decoded and uploaded inside the ask that first draws it) is that frame's work here as in the app.
+    PrGpuDevice* device = prGpuMemoryCreate(nullptr);
+    PrTextureCache* textures = nullptr;
     Look look;
     View view;
     BoardServer server;
@@ -278,6 +289,7 @@ struct Window {
     std::uint64_t firstEvents = 0;      // and the input events pushed before it
     Hitch firstHitch;                   // and the frame as the detector measured it
     std::string firstLine;              // and its phases, as a hitch's line gives them
+    double stretchWorst = 0;            // the worst frame's work since the case last asked (worstSince), ms
 
     Window() : model(std::vector<AIInfo>{AIInfo{"alex", "m"}, AIInfo{"emma", "m"}, AIInfo{"stella", "m"}},
             {"sprint"}) {
@@ -294,6 +306,9 @@ struct Window {
         ui = createUi(tree);
         PrKitTheme theme = windowTheme(fonts, true);
         kit = prKitCreate(ui, &theme);
+        PrTextureCacheDesc cache = prTextureCacheDescDefault(device);
+        textures = prTextureCacheCreate(&cache);
+        prKitSetTextures(kit, textures);
         look.overlay = true;
         view.model = &model;
         view.look = &look;
@@ -340,6 +355,7 @@ struct Window {
     }
 
     ~Window() {
+        view.pictureLoads.finish();     // the loads realize in the cache, which goes below
         host.terminals = nullptr;
         host.board = nullptr;
         view.board = nullptr;
@@ -350,6 +366,8 @@ struct Window {
         prKitDestroy(kit);
         destroyUi(ui);
         prLayoutTreeDestroy(tree);
+        prTextureCacheDestroy(textures);
+        prGpuDeviceDestroy(device);
         prTextShaperDestroy(shaper);
         prFontSetDestroy(fonts);
         prFontSystemDestroy(system);
@@ -395,6 +413,7 @@ struct Window {
             // records it in the target's pixels.
             prDrawListClear(list);
             prLayoutCompositorPlay(prUiCompositor(ui), 0, list);
+            prTextureCacheTrim(textures);   // as the app ends each frame (studio_app_shared.cpp)
         }
         if (hitch.frames() == 0) {
             // The window's first frame, whatever its time: its work, CPU time and phases, for the case's report.
@@ -409,9 +428,17 @@ struct Window {
             firstLine = HitchDetector::format(first, hitch.budget(), line, sizeof line);
         }
         hitch.end();
+        stretchWorst = std::max(stretchWorst, hitch.now() - wallBefore);
         if (hitch.hitches() != hitchesBefore) {
             frameInfo[hitch.frames()] = {events, threadCpuMs() - cpuBefore};
         }
+    }
+
+    // The worst frame's work since the last call, ms: a case's report of each of its steps.
+    double worstSince() {
+        const double worst = stretchWorst;
+        stretchWorst = 0;
+        return worst;
     }
 
     void frames(int n, bool paced = false) {
@@ -594,43 +621,37 @@ struct Window {
     }
 
     bool prUiFocusIsField() const { return view.secretField != kPrLayoutNodeNone && prUiFocus(ui) == view.secretField; }
-
-    // True if a line of the transcript reads `text` and shows whole in the transcript's view.
-    bool showsLine(const std::string& text) const {
-        const PrLayoutNode n = findText(view.transcript, text);
-        if (n == kPrLayoutNodeNone) {
-            return false;
-        }
-        const PrRect port = prLayoutRectToPx(prLayoutNodeBounds(tree, view.transcript, PrLayoutCoordinates_Viewport));
-        const PrRect b = prLayoutRectToPx(prLayoutNodeBounds(tree, n, PrLayoutCoordinates_Viewport));
-        return b.top >= port.top - 0.5f && b.bottom <= port.bottom + 0.5f;
-    }
 };
 
 // An AI's history of `count` entries, as the mirror leaves it in the model after a long conversation: the person's
 // prompts, the AI's replies (some long, wrapping over many lines), tool lines and notices.
-void history(Model& model, std::size_t tab, int count, int salt = 0) {
+// With `origin`, each entry is numbered as the server numbers them (Entry::origin), from *origin + 1 on.
+void history(Model& model, std::size_t tab, int count, int salt = 0, std::uint64_t* origin = nullptr) {
+    const auto add = [&](Entry e) {
+        if (origin != nullptr) e.origin = ++*origin;
+        model.append(tab, std::move(e));
+    };
     const std::string paragraph = "The layout of a long reply wraps across the column, and each line of it has to be set "
         "in the system's font before it can be drawn; a transcript of thousands of these is what a day of work leaves. ";
     for (int i = 0; i < count; ++i) {
         const int n = i + salt;
         switch (n % 5) {
             case 0:
-                model.append(tab, Entry{EntryKind::Person, "question " + std::to_string(n) + ": " + paragraph});
+                add(Entry{EntryKind::Person, "question " + std::to_string(n) + ": " + paragraph});
                 break;
             case 1:
             case 2: {
                 std::string reply;
                 for (int p = 0; p < 1 + n % 4; ++p)
                     reply += paragraph;
-                model.append(tab, Entry{EntryKind::AI, reply});
+                add(Entry{EntryKind::AI, reply});
                 break;
             }
             case 3:
-                model.append(tab, Entry{EntryKind::Tool, "Read src/view.cpp (lines " + std::to_string(n) + ")"});
+                add(Entry{EntryKind::Tool, "Read src/view.cpp (lines " + std::to_string(n) + ")"});
                 break;
             default:
-                model.append(tab, Entry{EntryKind::Notice, "read 3 files"});
+                add(Entry{EntryKind::Notice, "read 3 files"});
                 break;
         }
     }
@@ -674,8 +695,8 @@ LinkState connected(sync::Sessions sessions, std::uint64_t heardMsAgo = 0) {
 struct Case {
     const char* name;
     void (*run)(Window& w);
-    // A known hitch whose fix is outside nexus (docs/frame-budget.md, known hitches): the frames the case marks known
-    // (Window::known) may pass the budget while under `ceiling` ms, the worst measured on the studio and about 15%,
+    // A known hitch whose fix is outside nexus (docs/frame-budget.md, known hitches): the frames the case
+    // marks known (Window::known) may pass the budget while under `ceiling` ms, the worst measured and about 15%,
     // so that a regression on nexus's side still fails; every other frame of the case keeps the budget. Null for every
     // case nexus keeps within the budget.
     const char* known = nullptr;
@@ -757,6 +778,149 @@ void bigPaste(Window& w) {
     CHECK(w.model.tab(1).held == "xsmall paste" && (w.link.sent.empty() || w.link.sent.back().text != "xsmall paste"));
     w.key(PrAppKey_Enter, PrAppKeyCode_Enter);     // released
     CHECK(!w.link.sent.empty() && w.link.sent.back().text == "xsmall paste");
+}
+
+// A screenshot of a 5K display (5120 x 2880) as a PNG, of the bytes a real one comes to (several MB, under the 10 MiB an
+// image shown may be): flat panels, and lines of text-like detail that do not compress away. Made once.
+const std::string& screenshotPng() {
+    static const std::string png = [] {
+        const uint32_t width = 5120, height = 2880;
+        std::vector<uint8_t> pixels(std::size_t(width) * height * 4);
+        uint32_t seed = 2463534242u;
+        for (uint32_t y = 0; y < height; ++y) {
+            for (uint32_t x = 0; x < width; ++x) {
+                uint8_t* p = &pixels[(std::size_t(y) * width + x) * 4];
+                const uint8_t panel = uint8_t(24 + 16 * ((x / 640 + y / 720) % 3));
+                p[0] = p[1] = p[2] = panel;
+                p[3] = 0xff;
+                // Lines of "text": 28 px of every 48, with ink at random across them.
+                if (y % 48 < 28 && x % 640 > 40 && x % 640 < 600) {
+                    seed ^= seed << 13;
+                    seed ^= seed >> 17;
+                    seed ^= seed << 5;
+                    if ((seed & 7) < 3) p[0] = p[1] = p[2] = uint8_t(160 + (seed >> 8) % 96);
+                }
+            }
+        }
+        std::unique_ptr<PrCompressCodecSet, decltype(&prCompressCodecSetDestroy)> codecs(
+            prCompressCodecSetCreateDefault(), prCompressCodecSetDestroy);
+        const PrPixelView image{pixels.data(), width * 4, {width, height}};
+        std::string out(prPngEncode(image, 0, codecs.get(), nullptr, 0), '\0');
+        prPngEncode(image, 0, codecs.get(), reinterpret_cast<uint8_t*>(out.data()), out.size());
+        return out;
+    }();
+    return png;
+}
+
+// The server's state once it has a message from the person in alex's session: `text`, as the window sent it.
+sync::Sessions withPersonEntry(const Model& model, const std::string& text) {
+    std::vector<sync::SessionRef> sessions;
+    sync::SessionId id = 1;
+    for (std::size_t i = 0; i < model.tab_count(); ++i) {
+        if (model.tab(i).kind != TabKind::AI)
+            continue;
+        auto v = std::make_shared<sync::SessionView>();
+        v->id = id++;
+        v->info.aiName = model.tab(i).name;
+        v->activity = sync::Activity::Idle;
+        if (model.tab(i).name == "alex")
+            v->entries.push_back(std::make_shared<sync::SessionEntry>(sync::SessionEntry{EntryKind::Person, text, true}));
+        sessions.push_back(std::move(v));
+    }
+    return sync::Sessions(std::move(sessions));
+}
+
+// How an attachment reaches the prompt in the cases below.
+enum class Arrives { Clipboard, Paste, Drop };
+
+// An attachment comes to the prompt over an AI's tab with a history, loads, and is sent with Command-Enter; the server
+// takes the upload at once (nexus-receive's answer, no ssh) and its entry for the message comes back, the image drawn
+// in it. Every frame keeps the budget: the bytes are read, and an image's picture decoded and uploaded, off the frame
+// thread (attachments.h, View::pictureLoads), and the stamp, the sending bubble and the sent one draw one picture
+// (Glenn, 2026-12-02: "I got two big hangs, when i pasted a screenshot, and then when I pressed enter on it"). Each
+// step's worst frame is printed.
+void attachAndSend(Window& w, const char* name, Arrives how, const std::string& bytes) {
+    history(w.model, 1, 50);
+    w.link.set(connected(stateOf(w.model, sync::Activity::Idle)));
+    w.frames(5);
+    w.host.uploadCommand = [](const Command&, int, std::string_view input) {
+        std::vector<std::string> lines;
+        for (std::size_t at = 0, next; lines.size() < 3 && (next = input.find('\n', at)) != std::string::npos; at = next + 1)
+            lines.emplace_back(input.substr(at, next - at));
+        CommandResult reply;
+        reply.end = CommandResult::End::Exited;
+        reply.out = "incoming/u1/" + (lines.size() == 3 ? lines[2] : std::string("file")) + "\n";
+        return reply;
+    };
+    const auto tab = w.model.tab(1).id;
+    const auto loadsBefore = w.view.pictureLoads.started();    // the help banner's, from the first frame
+    w.worstSince();
+    if (how == Arrives::Paste) {
+        w.commandV(bytes, false);
+    } else if (how == Arrives::Clipboard) {
+        // As main.cpp's clipboard image: listed at once, its PNG loaded off the frame thread (checkPng).
+        const auto id = w.host.beginAttachment(name);
+        w.host.loadAttachment(id, [held = std::make_shared<std::string>(bytes)](std::string*) { return *held; });
+        w.frame();
+    } else {
+        // As main.cpp's drop: listed at once, its file read from its path off the frame thread (readPath).
+        const std::string path = std::string(name);
+        {
+            std::FILE* f = std::fopen(path.c_str(), "wb");
+            CHECK(f != nullptr && std::fwrite(bytes.data(), 1, bytes.size(), f) == bytes.size());
+            if (f) std::fclose(f);
+        }
+        const auto id = w.host.beginAttachment(name, bytes.size());
+        w.host.loadAttachment(id, [path, size = bytes.size()](std::string* error) {
+            std::string read(size, '\0');
+            std::FILE* f = std::fopen(path.c_str(), "rb");
+            if (!f || std::fread(read.data(), 1, size, f) != size) {
+                *error = "could not read " + path;
+                read.clear();
+            }
+            if (f) std::fclose(f);
+            return read;
+        });
+        w.frame();
+    }
+    CHECK(w.host.attachments().of(tab).size() == 1);
+    CHECK(w.until([&] {
+        const auto list = w.host.attachments().of(tab);
+        if (list.size() != 1 || list[0]->state != AttachmentState::Ready) return false;
+        const auto stamp = w.view.trayStamps.find(list[0]->id);
+        return stamp != w.view.trayStamps.end() && stamp->second.decided &&
+            (!stamp->second.image || (stamp->second.picture && stamp->second.picture->done));
+    }, 1200));
+    w.frames(20, true);
+    const double attached = w.worstSince();
+    w.type("here it is");
+    w.key(PrAppKey_Enter, PrAppKeyCode_Enter, style::kCommand);
+    CHECK(w.until([&] { return !w.link.sent.empty() && w.link.sent.back().text.starts_with("incoming/u1/"); }, 1200));
+    CHECK(w.host.attachments().of(tab).empty());
+    w.frames(10, true);
+    w.link.set(connected(withPersonEntry(w.model, w.link.sent.back().text)));
+    w.frames(60, true);
+    const double sent = w.worstSince();
+    // One load of the image: the stamp's picture is the sent bubble's.
+    CHECK(w.view.pictureLoads.started() - loadsBefore == (how == Arrives::Clipboard ? 1u : 0u));
+    std::printf("  %s: worst frame %.2f ms from the paste to its load's end, %.2f ms from Enter to the sent bubble\n",
+        name, attached, sent);
+}
+
+void pasteAScreenshotAndSend(Window& w) {
+    attachAndSend(w, "pasted-image.png", Arrives::Clipboard, screenshotPng());
+}
+
+void pasteALargeTextAndSend(Window& w) {
+    std::string text;
+    while (text.size() < 4 * 1024 * 1024) text += "a large block of pasted text, a log or a file's contents, line after line\n";
+    attachAndSend(w, "pasted.txt", Arrives::Paste, text);
+}
+
+void dropALargeFileAndSend(Window& w) {
+    std::string text;
+    while (text.size() < 24 * 1024 * 1024) text += "2026-12-02 17:42:52 a line of a large log file dropped on the window\n";
+    attachAndSend(w, "dropped.log", Arrives::Drop, text);
 }
 
 // Switching between AIs with long histories, and to the sprint tab and back.
@@ -941,10 +1105,11 @@ void scrollingUpALongHistory(Window& w) {
     w.frames(10);
 }
 
-// The secret dialog (docs/secrets.md) over an AI's tab with a long history: a request arrives in the server's state
-// and the dialog opens; the person types a few characters, takes them back, pastes a token, and presses Enter: the
-// value goes to the link in one action and the dialog closes, and the next state, without the request, keeps it
-// closed. A second request is cancelled with Escape. Every frame within the budget. The values are made up here.
+// The secret dialog (docs/secrets.md: the ask card) over an AI's tab with a long history: a request arrives in the
+// server's state and the card opens; the person types a few characters and takes them back, then pastes a token, which
+// gives itself at once: the value goes to the link in one action and the card closes in that frame, the link never
+// answering, and the next state, without the request, keeps it closed. A second request is cancelled with Escape; a
+// third is typed and given with Enter. Every frame within the budget. The values are made up here.
 std::string bullets(std::size_t n) {
     std::string out;
     for (std::size_t i = 0; i < n; ++i) {
@@ -964,55 +1129,31 @@ void secretDialog(Window& w) {
     w.frames(5);
     CHECK(w.view.secretShown == 7 && w.view.secretField != kPrLayoutNodeNone);
     CHECK(w.prUiFocusIsField());
-    // The dialog names the account, what is asked, who asks and why; the empty field shows no text (no placeholder).
-    CHECK(w.holdsText("work: oauth-token") && w.holdsText("alex") && w.holdsText("the login expired"));
+    // One line: who asks and why, no quote marks; no reveal; the empty field shows no text (no placeholder).
+    CHECK(w.holdsText("alex: the login expired") && !w.holdsText("\xe2\x80\x9c") && !w.holdsText("Hold to reveal"));
     CHECK(w.fieldShows() == " ");
     w.type("abc");
     CHECK(w.fieldShows() == bullets(3) && !w.holdsText("abc"));
-    auto dialogRoot = w.view.secretField;
-    while (prLayoutNodeParent(w.tree, dialogRoot) != kPrLayoutNodeNone)
-        dialogRoot = prLayoutNodeParent(w.tree, dialogRoot);
-    const auto reveal = w.findPart(dialogRoot, "Hold to reveal");
-    CHECK(reveal != kPrLayoutNodeNone);
-    if (reveal != kPrLayoutNodeNone) {
-        const auto box = prLayoutRectToPx(prLayoutNodeBounds(w.tree, reveal, PrLayoutCoordinates_Viewport));
-        PrAppEvent press{};
-        press.pointer.position = {(box.left + box.right) / 2, (box.top + box.bottom) / 2};
-        press.pointer.primary = true;
-        press.pointer.type = PrAppPointerType_Mouse;
-        press.kind = PrAppEventKind_PointerDown;
-        w.push(press);
-        w.frames(2);
-        CHECK(w.holdsText("abc") && w.fieldShows() == bullets(3));
-        press.kind = PrAppEventKind_PointerUp;
-        w.push(press);
-        w.frames(2);
-        CHECK(!w.holdsText("abc") && w.prUiFocusIsField());
-    }
     for (int i = 0; i < 3; ++i) {
         w.key(PrAppKey_Backspace, PrAppKeyCode_Backspace);
     }
     CHECK(w.host.secrets.typed().empty());
+    const std::size_t sent = w.link.sent.size();
     PrAppEvent paste{};
     paste.kind = PrAppEventKind_Paste;
     const std::string pasted = token + "\n";
     paste.input.text = PrStringView{pasted.data(), pasted.size()};
     w.push(paste);
     w.frame();
-    // A one-line field: the paste's line break does not go in.
-    CHECK(w.host.secrets.typed() == token);
-    // Drawn masked, a bullet for each byte of it (all ASCII): no node of the window holds the value's text.
-    CHECK(w.fieldShows() == bullets(token.size()) && !w.holdsText(token));
-    // Nothing of it reached the prompt.
-    CHECK(w.model.tab(1).draft.empty());
-    const std::size_t sent = w.link.sent.size();
-    w.key(PrAppKey_Enter, PrAppKeyCode_Enter);
+    // Given at once, the line break left out, and the card gone in that frame; nothing of it reached the prompt or
+    // any node of the window.
     CHECK(w.link.sent.size() == sent + 1);
     if (w.link.sent.size() == sent + 1) {
         const sync::Action& a = w.link.sent.back();
         CHECK(a.kind == sync::ActionKind::SecretAnswer && a.request == 7 && a.secret.bytes() == token);
     }
-    CHECK(w.view.secretShown == 0 && w.host.secrets.typed().empty());
+    CHECK(w.view.secretShown == 0 && w.host.secrets.typed().empty() && !w.holdsText(token));
+    CHECK(w.model.tab(1).draft.empty());
     w.frames(5);
     // The server's next state still holds the request (the answer is on its way): the dialog stays closed.
     CHECK(w.view.secretShown == 0);
@@ -1031,6 +1172,20 @@ void secretDialog(Window& w) {
     if (w.link.sent.size() == sent + 2) {
         const sync::Action& a = w.link.sent.back();
         CHECK(a.kind == sync::ActionKind::SecretCancel && a.request == 8 && a.secret.empty());
+    }
+    CHECK(w.view.secretShown == 0);
+    // A third, typed and given with Enter: gone in that frame.
+    state.setRequests({sync::SecretRequest{9, "work", "oauth-token", 0, "", ""}});
+    w.link.set(connected(state));
+    w.frames(5);
+    CHECK(w.view.secretShown == 9);
+    w.type("typed-value");
+    CHECK(w.fieldShows() == bullets(11));
+    w.key(PrAppKey_Enter, PrAppKeyCode_Enter);
+    CHECK(w.link.sent.size() == sent + 3);
+    if (w.link.sent.size() == sent + 3) {
+        const sync::Action& a = w.link.sent.back();
+        CHECK(a.kind == sync::ActionKind::SecretAnswer && a.request == 9 && a.secret.bytes() == "typed-value");
     }
     CHECK(w.view.secretShown == 0);
     w.frames(30);
@@ -1085,7 +1240,7 @@ void storedVault(Window& w) {
 // gate closes. The URL is made up, and no node of the window holds it.
 void signIn(Window& w) {
     std::atomic<int> browsed{0};
-    UrlOpener urls([&browsed](const std::string&) {
+    UrlOpener urls([&browsed](const std::string&, OpenerCall&) {
         std::this_thread::sleep_for(std::chrono::milliseconds(300));
         ++browsed;
     });
@@ -1200,6 +1355,245 @@ void manyAIsWhileStreaming(Window& w) {
     w.frames(10);
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// The audit of 2026-12-02 (docs/frame-budget.md, "The audit of 2026-12-02"): every path that could do slow work on the
+// frame thread, at the sizes of a day's real use and in the window's size on the studio's screen (2560 by 1440).
+
+constexpr PrVec2 kStudioScreen{2560, 1440};
+
+// The window's first frame drawn at the test's size, empty, and every frame after it at the studio's screen. A first
+// frame at 2560 by 1440 over a long history sets a whole screen of text, 5.6 to 6.3 ms of work on amd-1 and on the
+// studio, past the first frame's 4 ms (docs/frame-budget.md, the audit of 2026-12-02); these cases are about what
+// comes after it, and each of their frames keeps 8.3 ms.
+void atTheStudiosSize(Window& w) {
+    w.frame();
+    w.extent = kStudioScreen;
+}
+
+// `text` as the server's supervisor puts a long reply into the session: whole entries of at most 32 KB (the hub's text
+// limit, server/supervisor.cpp cutAt), cut at a character.
+void appendCut(Model& model, std::size_t tab, const std::string& text, std::uint64_t* origin = nullptr) {
+    constexpr std::size_t kEntry = 32 * 1024;
+    for (std::size_t at = 0; at < text.size();) {
+        std::size_t cut = std::min(kEntry, text.size() - at);
+        while (at + cut < text.size() && cut > 0 && (static_cast<unsigned char>(text[at + cut]) & 0xC0) == 0x80)
+            --cut;
+        model.append(tab, Entry{EntryKind::AI, text.substr(at, cut), 0, origin != nullptr ? ++*origin : 0});
+        at += cut;
+    }
+}
+
+// A reply of 5,000 lines: paragraphs of prose, lists and a long code block, as an AI's report on a large change.
+std::string fiveThousandLines() {
+    std::string out;
+    for (int i = 0; i < 5000; ++i) {
+        if (i % 1000 == 400) out += "```cpp\n";
+        if (i % 1000 >= 400 && i % 1000 < 800) {
+            out += "    const auto value" + std::to_string(i) + " = compute(input[" + std::to_string(i) + "], 0x" +
+                std::to_string(i * 7919 % 65536) + ");\n";
+        } else if (i % 10 == 0) {
+            out += "\n## Part " + std::to_string(i / 10) + "\n";
+        } else if (i % 3 == 0) {
+            out += "- an item about line " + std::to_string(i) + ", with `code` and **bold** words in it\n";
+        } else {
+            out += "Line " + std::to_string(i) + " of the report says what changed and why, in a sentence long enough "
+                "to wrap.\n";
+        }
+        if (i % 1000 == 799) out += "```\n";
+    }
+    return out;
+}
+
+// A markdown table of 2,000 rows.
+std::string twoThousandRows() {
+    std::string out = "| card | state | owner | time | title |\n| --- | --- | --- | --- | --- |\n";
+    for (int i = 0; i < 2000; ++i) {
+        out += "| card " + std::to_string(i) + " | landed | rowan | " + std::to_string(i * 37 % 1000) +
+            " ms | a card's title, long enough to wrap in a narrow column |\n";
+    }
+    return out;
+}
+
+// Scrolls a tab's transcript to the top a screen a frame and back to the end.
+void scrollThrough(Window& w, int screens) {
+    for (int i = 0; i < screens; ++i) {
+        w.wheel(-w.extent.y * 0.8f);
+        w.frame();
+    }
+    for (int i = 0; i < screens; ++i) {
+        w.wheel(w.extent.y * 0.8f);
+        w.frame();
+    }
+}
+
+// A 5,000-line reply arrives in the tab that shows (eight 32 KB entries at once), at the studio's size; it is read from
+// its end up to its top a screen a frame and back; then Command-Up and Command-Down jump to the transcript's top and end.
+void longReply(Window& w) {
+    atTheStudiosSize(w);
+    history(w.model, 1, 200);
+    w.link.set(connected(stateOf(w.model, sync::Activity::Idle)));
+    w.frames(5);
+    appendCut(w.model, 1, fiveThousandLines());
+    w.frames(5);
+    scrollThrough(w, 120);
+    w.key(PrAppKey_Up, PrAppKeyCode_ArrowUp, style::kCommand);
+    w.frames(5);
+    w.key(PrAppKey_Down, PrAppKeyCode_ArrowDown, style::kCommand);
+    w.frames(5);
+}
+
+// A table of 2,000 rows arrives (cut into 32 KB entries as the server cuts it) and is scrolled through.
+void bigTable(Window& w) {
+    atTheStudiosSize(w);
+    history(w.model, 1, 200);
+    w.link.set(connected(stateOf(w.model, sync::Activity::Idle)));
+    w.frames(5);
+    appendCut(w.model, 1, twoThousandRows());
+    w.frames(5);
+    scrollThrough(w, 60);
+}
+
+// The find bar over 5,000 entries and a 5,000-line reply: Command-F, a query typed a key a frame, stepped with Enter,
+// then a reply streams in while the bar stays open, and the bar is closed.
+void findInALongTranscript(Window& w) {
+    atTheStudiosSize(w);
+    // Numbered as the server numbers its entries (Entry::origin), which the find bar keeps its counts by.
+    std::uint64_t origin = 0;
+    history(w.model, 1, 5000, 0, &origin);
+    appendCut(w.model, 1, fiveThousandLines(), &origin);
+    w.link.set(connected(stateOf(w.model, sync::Activity::Idle)));
+    w.frames(5);
+    w.command('F', PrAppKeyCode_KeyF);
+    for (const char c : std::string_view("the layout")) {
+        const char typed[2] = {c, 0};
+        w.key(PrAppKey(c), 0, 0, typed);
+    }
+    for (int i = 0; i < 5; ++i)
+        w.key(PrAppKey_Enter, PrAppKeyCode_Enter);
+    std::string open;
+    for (int i = 0; i < 60; ++i) {
+        open += "streamed text with the layout in it arrives in pieces; ";
+        w.link.set(connected(stateOf(w.model, sync::Activity::Busy, open)));
+        w.frame();
+    }
+    w.key(PrAppKey_Escape, PrAppKeyCode_Escape);
+    w.frames(5);
+}
+
+// The help sheet (/help and Command-?) over a long history at the studio's size, opened, scrolled and closed.
+void helpSheet(Window& w) {
+    atTheStudiosSize(w);
+    history(w.model, 1, 3000);
+    w.link.set(connected(stateOf(w.model, sync::Activity::Idle)));
+    w.frames(5);
+    w.type("/help");
+    w.key(PrAppKey_Enter, PrAppKeyCode_Enter);
+    w.frames(5);
+    w.wheel(-400);
+    w.frames(3);
+    w.key(PrAppKey_Escape, PrAppKeyCode_Escape);
+    w.frames(3);
+    w.key(PrAppKey('?'), PrAppKeyCode_Slash, style::kCommand | PrAppModifierFlag_Shift);
+    w.frames(3);
+    w.key(PrAppKey('?'), PrAppKeyCode_Slash, style::kCommand | PrAppModifierFlag_Shift);
+    w.frames(3);
+}
+
+// The /model list and the /select account picker over a long history: each opened, stepped through and left.
+void modelAndAccountPickers(Window& w) {
+    atTheStudiosSize(w);
+    history(w.model, 1, 3000);
+    auto session = std::make_shared<sync::SessionView>();
+    session->id = 1;
+    session->info = {"alex", "codex", "a", "model-a", ""};
+    session->info.catalog = R"({"default":"model-a","models":{"model-a":["low","high"],"model-b":["high"],)"
+        R"("model-c":["low","medium","high"],"model-d":["high"]}})";
+    LinkState s = connected(sync::Sessions({session}));
+    std::vector<sync::AccountChoice> accounts;
+    for (int i = 0; i < 12; ++i) {
+        const std::string n = std::to_string(i);
+        accounts.push_back({"a" + n, "Account " + n, false, "a" + n + "@example.test"});
+    }
+    s.sessions.setAIs({{"alex", accounts, true}, {"emma"}, {"stella"}});
+    w.link.set(s);
+    w.frames(5);
+    w.type("/model");
+    w.key(PrAppKey_Enter, PrAppKeyCode_Enter);
+    w.frames(3);
+    for (int i = 0; i < 4; ++i)
+        w.key(PrAppKey_Down, PrAppKeyCode_ArrowDown);
+    w.key(PrAppKey_Escape, PrAppKeyCode_Escape);
+    w.frames(3);
+    w.type("/select");
+    w.key(PrAppKey_Enter, PrAppKeyCode_Enter);
+    w.frames(3);
+    for (int i = 0; i < 12; ++i)
+        w.key(PrAppKey_Down, PrAppKeyCode_ArrowDown);
+    w.key(PrAppKey_Escape, PrAppKeyCode_Escape);
+    w.frames(3);
+}
+
+// 200 AIs, each with a history of 300 entries, at the studio's size: the tabs stepped through with Command-Right, a
+// tab a frame, and back with Command-Left.
+void twoHundredTabsOfHistory(Window& w) {
+    atTheStudiosSize(w);
+    std::vector<sync::ServerAI> list{{"alex"}, {"emma"}, {"stella"}};
+    for (int i = 0; list.size() < 200; ++i)
+        list.push_back(sync::ServerAI{"ai-" + std::to_string(i)});
+    LinkState s = connected(stateOf(w.model, sync::Activity::Idle));
+    s.sessions.setAIs(list);
+    w.link.set(s);
+    w.frames(5);
+    CHECK(w.model.tab_count() == 1 + 200);
+    for (std::size_t t = 1; t < w.model.tab_count(); ++t)
+        history(w.model, t, 300, int(t));
+    w.frames(5);
+    for (int i = 0; i < 199; ++i)
+        w.key(PrAppKey_Right, PrAppKeyCode_ArrowRight, style::kCommand);
+    for (int i = 0; i < 199; ++i)
+        w.key(PrAppKey_Left, PrAppKeyCode_ArrowLeft, style::kCommand);
+    w.frames(5);
+}
+
+// The overlay hidden for a while (no frames) as three AIs write long replies, then shown: the first frame after it, at
+// the studio's size, sets what arrived while it was hidden. Then the newest reply copied (Command-Shift-C).
+void shownAfterReplies(Window& w) {
+    atTheStudiosSize(w);
+    history(w.model, 1, 3000);
+    history(w.model, 2, 3000, 1);
+    history(w.model, 3, 3000, 2);
+    w.link.set(connected(stateOf(w.model, sync::Activity::Idle)));
+    w.frames(5);
+    // Hidden: no frames while the replies arrive.
+    for (std::size_t t = 1; t <= 3; ++t) {
+        history(w.model, t, 200, 11);
+        appendCut(w.model, t, fiveThousandLines());
+    }
+    w.link.set(connected(stateOf(w.model, sync::Activity::Idle)));
+    w.frames(10);
+    w.key(PrAppKey('C'), PrAppKeyCode_KeyC, style::kCommand | PrAppModifierFlag_Shift);
+    w.frames(3);
+    w.commandDigit(3);
+    w.frames(3);
+    w.commandDigit(4);
+    w.frames(3);
+}
+
+// A long draft with markdown in the prompt: quotes, code and lists typed at the end of a 6 KB draft, a key a frame.
+void longMarkdownDraft(Window& w) {
+    atTheStudiosSize(w);
+    history(w.model, 1, 1000);
+    w.link.set(connected(stateOf(w.model, sync::Activity::Idle)));
+    w.frames(5);
+    std::string draft;
+    while (draft.size() < 6 * 1024)
+        draft += "> a quoted line of the reply\n\n- a point with `code` and **bold**\n\nsome prose that wraps "
+            "across the prompt's width and goes on a little further\n\n";
+    w.commandV(draft, false);
+    w.type(" and **more** typed at the end");
+    w.frames(5);
+}
+
 const Case kCases[] = {
     {"many_ais_while_streaming", manyAIsWhileStreaming},
     {"first_frames", firstFrames},
@@ -1207,6 +1601,9 @@ const Case kCases[] = {
     {"stalled_link_then_a_long_transcript", stalledLinkThenALongTranscript},
     {"streaming_reply", streamingReply},
     {"big_paste", bigPaste},
+    {"paste_a_screenshot_and_send", pasteAScreenshotAndSend},
+    {"paste_a_large_text_and_send", pasteALargeTextAndSend},
+    {"drop_a_large_file_and_send", dropALargeFileAndSend},
     {"switching_tabs", switchingTabs},
     {"broken_client_policy", brokenClientPolicy},
     {"sprint_tab", sprintTab},
@@ -1221,6 +1618,14 @@ const Case kCases[] = {
     {"stored_vault", storedVault},
     {"sign_in", signIn},
     {"slow_ssh_link", slowSshLink},
+    {"long_reply", longReply},
+    {"big_table", bigTable},
+    {"find_in_a_long_transcript", findInALongTranscript},
+    {"help_sheet", helpSheet},
+    {"model_and_account_pickers", modelAndAccountPickers},
+    {"two_hundred_tabs_of_history", twoHundredTabsOfHistory},
+    {"shown_after_replies", shownAfterReplies},
+    {"long_markdown_draft", longMarkdownDraft},
 };
 
 // What a case's frames came to.
@@ -1452,6 +1857,11 @@ int main(int argc, char** argv) {
     if (hitched != 0 || failures != 0) {
         std::fprintf(stderr, "%d of %d cases had a frame over the %.2f ms budget or a first frame over %.0f ms in every "
             "run; %d other failures\n", hitched, ran, 1000.0 / 120, kFirstFrameMs, failures);
+#ifndef NDEBUG
+        // The budget is kept by a Release build, as the app ships and as the nightly measures it (docs/frame-budget.md);
+        // unoptimised, every frame's work takes four to six times as long, so a Debug run's times say nothing of it.
+        std::fprintf(stderr, "this is a Debug build: the budget is measured on a Release build (docs/frame-budget.md)\n");
+#endif
         return 1;
     }
     std::printf("every frame of %d cases within the %.2f ms budget, but for %d known cases; every first frame within "

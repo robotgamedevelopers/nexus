@@ -17,6 +17,8 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
+#include <future>
 #include <string>
 #include <vector>
 
@@ -68,9 +70,15 @@ void testDecisions() {
     CHECK(takesSwap({{std::string(kSwapFormatName), kSwapRecordVersion, kSwapRecordVersion}}));
     CHECK(takesSwap({{std::string(kSwapFormatName), kSwapRecordVersion + 1, kSwapRecordVersion + 1}}));
     CHECK(!takesSwap({{std::string(kSwapFormatName), 0, 0}}));
+    const builds::Formats legacy{{kSwapFormatName, 1, 1}};
+    CHECK(takesSwap(legacy, 1));
+    CHECK(!takesSwap(legacy, 2));
     builds::Formats mine;
     std::string why;
     CHECK(builds::readFormats(builds::thisBuildFormats(), &mine, &why));
+    const auto* format = builds::findFormat(mine, kSwapFormatName);
+    CHECK(format && format->writes == 2 && format->reader == 2);
+    CHECK(takesSwap(mine, 1));
     CHECK(takesSwap(mine));  // this build is swapped to by the next
     // One rule for the preflight and the decoder (swap_format.h readsSwapRecord): this build reads the versions from its
     // oldest to the one it writes, and a target is asked to adopt exactly when, by the same rule, it reads the record
@@ -112,6 +120,10 @@ void testDecisions() {
     p = at;
     p.pushRunning = true;
     CHECK(contains(swapPointRefusal(p), "push"));
+    // A harness's update step: its pin on the drivers is in memory, and the step's thread would end with the image.
+    p = at;
+    p.harnessStepRunning = true;
+    CHECK(contains(swapPointRefusal(p), "harness update"));
     p = at;
     p.stopping = true;
     CHECK(contains(swapPointRefusal(p), "stopping"));
@@ -123,6 +135,18 @@ void testDecisions() {
     CHECK(swapVerdict(true, false, true) == SwapVerdict::Swap);
     CHECK(swapVerdict(true, true, false) == SwapVerdict::Abandon);
     CHECK(swapVerdict(true, true, true) == SwapVerdict::Swap);
+
+    // askSwap: the latest ask decides; a refused one gives up a swap asked before (audit SWAP-16).
+    std::string pendingTarget;
+    std::string pendingBinary;
+    CHECK(!askSwap(&pendingTarget, &pendingBinary, "h1", "/b1"));
+    CHECK(pendingTarget == "h1" && pendingBinary == "/b1");
+    CHECK(!askSwap(&pendingTarget, &pendingBinary, "h2", "/b2"));
+    CHECK(pendingTarget == "h2" && pendingBinary == "/b2");
+    CHECK(askSwap(&pendingTarget, &pendingBinary, "h3", ""));
+    CHECK(pendingTarget.empty() && pendingBinary.empty());
+    CHECK(!askSwap(&pendingTarget, &pendingBinary, "h4", ""));
+    CHECK(pendingTarget.empty() && pendingBinary.empty());
 
     // swapArgv.
     CHECK((swapArgv("/s/builds/h/bin/nexus-server", "/s", 7, false) ==
@@ -196,7 +220,25 @@ void testTarget() {
     const std::string good = place(work, serverDir, "good", formats, true);
     const std::string untested = place(work, serverDir, "untested", formats + "# untested\n", false);
     const std::string older = place(work, serverDir, "older", without(formats, kSwapFormatName), true);
-    CHECK(!good.empty() && !untested.empty() && !older.empty());
+    const std::string v1 = place(work, serverDir, "v1", without(formats, kSwapFormatName) +
+        "format server-swap 1 1\n", true);
+    CHECK(!v1.empty());
+    // A build that reads a checked format only up to a version below the reader of what this build writes (audit
+    // SWAP-13): it takes a swap, and still is no target, as `current` refuses it.
+    builds::Formats mine;
+    std::string mineWhy;
+    CHECK(builds::readFormats(formats, &mine, &mineWhy));
+    std::string behindFormats;
+    for (const std::string& name : builds::kCheckedFormats) {
+        const builds::Format* f = builds::findFormat(mine, name);
+        if (behindFormats.empty() && f != nullptr && f->reader >= 1) {
+            behindFormats = without(formats, name) + "format " + name + " " + std::to_string(f->reader - 1) + " " +
+                std::to_string(f->reader - 1) + "\n";
+        }
+    }
+    CHECK(!behindFormats.empty());
+    const std::string behind = place(work, serverDir, "behind", behindFormats, true);
+    CHECK(!good.empty() && !untested.empty() && !older.empty() && !behind.empty());
     CHECK(good != untested && good != older);
 
     std::string binary;
@@ -204,6 +246,11 @@ void testTarget() {
     CHECK(swapTarget(serverDir, "", good, &binary, &why));
     CHECK(binary == serverDir + "/builds/" + good + "/bin/nexus-server");
 
+    CHECK(swapTarget(serverDir, "", v1, &binary, &why, 1));
+    CHECK(swapTargetStill(serverDir, "", v1, binary, &why, 1));
+    // A marked command queued since the request makes the final check refuse this downgrade.
+    CHECK(!swapTargetStill(serverDir, "", v1, binary, &why, 2));
+    CHECK(contains(why, "version 2"));
     binary.clear();
     CHECK(!swapTarget(serverDir, "", "not-a-hash", &binary, &why));
     CHECK(contains(why, "is not a build's hash"));
@@ -214,6 +261,10 @@ void testTarget() {
     CHECK(contains(why, "untested"));
     CHECK(!swapTarget(serverDir, "", older, &binary, &why));
     CHECK(contains(why, "does not take a swap"));
+    binary.clear();
+    CHECK(!swapTarget(serverDir, "", behind, &binary, &why));
+    CHECK(contains(why, "could not read what the current build wrote"));
+    CHECK(binary.empty());
     const std::string absent(good.size(), 'a');
     CHECK(!swapTarget(serverDir, "", absent, &binary, &why));
     CHECK(contains(why, "cannot be swapped to"));
@@ -241,6 +292,97 @@ void testTarget() {
     writeFile(goodBin, "#!/bin/sh\necho changed\n", true);
     CHECK(!swapTargetStill(serverDir, "", good, goodBin, &why));
     CHECK(contains(why, "cannot be swapped to"));
+    removeAll(work);
+}
+
+// The `swap` request on the loop (the studio, 2026-12-04): the read-back of the target's bytes is never done inside it.
+// A fake clock the read-back advances by the 30 s a 1 GB build's took under load, and a fake thread the test runs:
+// the request is answered with the clock where it was, a control request after it is answered before the read-back
+// ends, the swap point waits for the read-back, and one ended damaged is reported as such. The same checks over
+// SwapCheck::Fault::Inline (the code before: the read-back run inside the request) must fail, and are counted.
+int checkSwapRequest(SwapCheck::Fault fault, const std::string& serverDir, const std::string& good) {
+    const int before = failures;
+    std::uint64_t clockMs = 0;
+    std::vector<std::string> answered;   // control requests answered, each with the clock when it was
+    std::function<std::string()> pending;
+    std::promise<std::string> done;
+    SwapCheck check([&](SwapCheck::ReadBack readBack) {
+        pending = std::move(readBack);
+        done = std::promise<std::string>();
+        return done.get_future();
+    }, fault);
+    const auto readBack = [&] {
+        clockMs += 30000;   // what hashing every byte of the build costs
+        return swapReadBack(serverDir, good);
+    };
+    // The request: answered from the manifest, the read-back started.
+    std::string binary, why;
+    CHECK(swapTargetAsked(serverDir, "", good, &binary, &why));
+    check.start(good, readBack);
+    answered.push_back("swap at " + std::to_string(clockMs));
+    // A `status` probe queued behind it, answered on the next pass.
+    answered.push_back("status at " + std::to_string(clockMs));
+    CHECK(answered[0] == "swap at 0");
+    CHECK(answered[1] == "status at 0");
+    check.look();
+    CHECK(check.state() == SwapCheck::State::Running);
+    SwapPoint p;
+    p.targetChecking = check.state() != SwapCheck::State::Whole;
+    CHECK(contains(swapPointRefusal(p), "still being read back"));
+    // The thread ends; the loop looks, and the swap point comes.
+    if (pending) {
+        done.set_value(pending());
+        pending = nullptr;
+    }
+    check.look();
+    CHECK(check.state() == SwapCheck::State::Whole);
+    p.targetChecking = check.state() != SwapCheck::State::Whole;
+    CHECK(swapPointRefusal(p).empty());
+    CHECK(clockMs == 30000);
+    // A read-back that finds the build damaged says so; the server gives the swap up on it.
+    check.start(good, [] { return std::string("build x is damaged: bin/nexus-server is not what its manifest lists"); });
+    if (pending) {
+        done.set_value(pending());
+        pending = nullptr;
+    }
+    check.look();
+    CHECK(check.state() == SwapCheck::State::Damaged);
+    CHECK(contains(check.why(), "is damaged"));
+    // Set aside while it runs: never waited for, and a new one starts at once.
+    check.start(good, readBack);
+    check.clear();
+    CHECK(check.state() == SwapCheck::State::None);
+    return failures - before;
+}
+
+void testCheck() {
+    const fs::path work = fs::current_path() / "swap_test_work" / "check";
+    removeAll(work);
+    fs::create_directories(work);
+    const std::string serverDir = (work / "server").string();
+    fs::create_directories(serverDir + "/builds");
+    const std::string good = place(work, serverDir, "good", builds::thisBuildFormats(), true);
+    CHECK(!good.empty());
+    CHECK(checkSwapRequest(SwapCheck::Fault::None, serverDir, good) == 0);
+    // The reversed witness: the read-back inside the request holds the answers behind it. Its failures are expected.
+    const int saved = failures;
+    std::fprintf(stderr, "swap_test: the reversed witness, the read-back inside the request; its CHECK lines below are "
+                         "expected\n");
+    CHECK(checkSwapRequest(SwapCheck::Fault::Inline, serverDir, good) > 0);
+    std::fprintf(stderr, "swap_test: the reversed witness failed, as it must\n");
+    failures = saved;
+    // swapTargetAsked refuses as swapTarget does, from the manifest alone; and reads no file's bytes: a build whose
+    // program changed in place is still asked for (its read-back finds it), never refused on the loop.
+    std::string binary, why;
+    CHECK(!swapTargetAsked(serverDir, good, good, &binary, &why));
+    CHECK(contains(why, "is the build running"));
+    CHECK(!swapTargetAsked(serverDir, "", std::string(good.size(), 'a'), &binary, &why));
+    CHECK(contains(why, "cannot be swapped to"));
+    const std::string bin = serverDir + "/builds/" + good + "/bin/nexus-server";
+    fs::permissions(bin, fs::perms::owner_write, fs::perm_options::add);
+    writeFile(bin, "#!/bin/sh\necho changed\n", true);
+    CHECK(swapTargetAsked(serverDir, "", good, &binary, &why));
+    CHECK(contains(swapReadBack(serverDir, good), "is damaged"));
     removeAll(work);
 }
 
@@ -369,7 +511,7 @@ int main(int argc, char** argv) {
         void (*run)();
     };
     const Group groups[] = {
-        {"decisions", testDecisions}, {"target", testTarget}, {"descriptors", testDescriptors}, {"file", testFile}};
+        {"decisions", testDecisions}, {"target", testTarget}, {"check", testCheck}, {"descriptors", testDescriptors}, {"file", testFile}};
     bool ran = false;
     for (const Group& g : groups) {
         if (argc > 1 && std::strcmp(argv[1], g.name) != 0) continue;

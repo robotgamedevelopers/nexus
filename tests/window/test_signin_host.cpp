@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <memory>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include "frame_host.h"
@@ -66,6 +67,105 @@ struct Fixture {
         };
     }
 };
+
+// Claude from a window on another machine than the server (an iPhone, an iPad, an Android tablet, a Linux or Mac
+// window over the tailnet): the offer carries `claude auth login`'s paste page; the window opens it with no gate, the
+// same code ask as Antigravity's comes up, and the code goes up once. On the server's own machine the URL opens as
+// before, and no code is asked for.
+void claudePasteFromAnotherMachine() {
+    const std::string page = "https://claude.ai/oauth/authorize?z-fakePgHostXq7wP2";
+    const std::string code = "fakeHostClaudeCodeQx7#fakeStHostXq7wP2";
+    for (const bool remote : {true, false}) {
+        Fixture f("studio.local", remote ? "iphone" : "studio");
+        std::pair<sync::SessionId, std::string> tab{9, "claude-main"};
+        f.signIn.activeTab = [&] { return tab; };
+        f.signIn.claimSessions[tab.second] = tab.first;
+        LinkSecrets secrets;
+        secrets.port = &f.port;
+        secrets.signIn = &f.signIn;
+        sync::Sessions state = offering("tokWindowA1", kUrl, "studio", "claude", true);
+        auto offers = state.offers();
+        offers.front().pasteUrl = sync::SecretValue(page);
+        state.setOffers(offers);
+        f.signIn.choose("claude-main");
+        f.signIn.received(state);
+        f.signIn.step();
+        CHECK(f.opened.size() == 1 && f.gates.empty());
+        CHECK(f.port.sent.size() == 1 && f.port.sent.back().kind == sync::ActionKind::SignInOpened);
+        if (remote) {
+            CHECK(!f.opened.empty() && f.opened.front() == page);
+            const SecretAsk* ask = secrets.showing();
+            CHECK(ask != nullptr && (ask->id & LinkSecrets::kCodeAsk) != 0 && ask->account == "claude-main");
+            secrets.type(code + "\n");
+            secrets.submit();
+            CHECK(f.port.sent.size() == 2 && f.port.sent.back().kind == sync::ActionKind::SignInCode &&
+                  f.port.sent.back().secret.bytes() == code && f.port.sent.back().request == 3);
+            CHECK(f.signIn.problem.find("Waiting for Claude") != std::string::npos);
+            // Clicking the account again opens the same page, never the listener's URL.
+            f.signIn.reopen(f.signIn.opener.view().front());
+            CHECK(f.opened.size() == 2 && f.opened.back() == page && f.gates.empty());
+        } else {
+            CHECK(!f.opened.empty() && f.opened.front() == kUrl && secrets.showing() == nullptr);
+        }
+    }
+}
+
+// Grok and Muse from a window on another machine than the server (an iPhone, an Android tablet, a window over the
+// tailnet): the offer carries the vendor's device page beside the private page on the server's loopback; the window
+// opens the vendor's page with no gate and no forward, says the code to enter there, and asks for nothing.
+void devicePageFromAnotherMachine() {
+    for (const auto& [provider, page, code, name] :
+         std::vector<std::tuple<std::string, std::string, std::string, std::string>>{
+             {"grok", "https://accounts.x.ai/device?user_code=FXHO-0001", "FXHO-0001", "Grok"},
+             {"muse", "https://auth.meta.com/oauth/device/?user_code=WXHO-7890", "WXHO-7890", "Muse"},
+             {"codex", "https://auth.openai.com/codex/device?user_code=QXHO-4JK2N", "QXHO-4JK2N", "Codex"}}) {
+        Fixture f("studio.local", "iphone");
+        std::pair<sync::SessionId, std::string> tab{9, provider + "-main"};
+        f.signIn.activeTab = [&] { return tab; };
+        f.signIn.claimSessions[tab.second] = tab.first;
+        LinkSecrets secrets;
+        secrets.port = &f.port;
+        secrets.signIn = &f.signIn;
+        const std::string portal = "http://127.0.0.1:5000/nexus-signin/" + std::string(64, 'b');
+        sync::Sessions state = offering("tokWindowA1", portal, "studio", provider);
+        auto offers = state.offers();
+        offers.front().pasteUrl = sync::SecretValue(page);
+        state.setOffers(offers);
+        f.signIn.choose(provider + "-main");
+        f.signIn.received(state);
+        f.signIn.step();
+        CHECK(f.opened.size() == 1 && f.opened.front() == page && f.gates.empty());
+        CHECK(f.port.sent.size() == 1 && f.port.sent.back().kind == sync::ActionKind::SignInOpened);
+        CHECK(secrets.showing() == nullptr);
+        CHECK(f.signIn.problem.find(code) != std::string::npos && f.signIn.problem.find(name) != std::string::npos);
+        // Clicking the account again opens the same page, never the private page.
+        f.signIn.problem.clear();
+        const std::string said = f.signIn.reopen(f.signIn.opener.view().front());
+        CHECK(f.opened.size() == 2 && f.opened.back() == page && said.find(code) != std::string::npos);
+    }
+}
+
+// What a claim says of its window (Action::offMachine, LinkSignIn::offMachine): a window whose browser cannot reach the
+// server's loopback says it is off the machine, so a Codex flow it starts is Codex's device flow; a window on the
+// server's machine, or one with a forward to it, keeps Codex's browser flow (f484b8b8).
+void claimSaysOffMachine() {
+    for (const bool loopback : {false, true}) {
+        Fixture f(loopback ? "studio" : "localhost", "studio");
+        f.signIn.loopback = loopback;
+        f.signIn.opener.showAccount("codex-main");
+        f.signIn.received(offering("", "", "studio", "codex"));
+        f.signIn.step();
+        CHECK(f.port.sent.size() == 1 && f.port.sent.back().kind == sync::ActionKind::SignInClaim);
+        CHECK(!f.port.sent.empty() && f.port.sent.back().offMachine == !loopback);
+    }
+    // A forward to the server reaches its loopback: not off the machine, for Codex; Grok's page never needs one.
+    Fixture forwarded("localhost", "studio");
+    forwarded.signIn.forwardPage = [](const std::string&, std::uint16_t, bool, std::function<void()>) {
+        return std::unique_ptr<SignInForward>();
+    };
+    CHECK(!forwarded.signIn.offMachine("codex") && forwarded.signIn.offMachine("grok") &&
+          !forwarded.signIn.offMachine("claude"));
+}
 
 void cancelsOwnedEnrollmentBeforeUrl() {
     for (const auto* provider : {"claude", "codex", "antigravity", "grok", "muse"}) {
@@ -261,9 +361,11 @@ void pastedCodeAnywhere() {
     CHECK(f.port.sent.size() == 3 && f.signIn.typedCode().empty() && secrets.showing() != nullptr);
     CHECK(f.signIn.problem.find("not a sign-in code") != std::string::npos);
     f.signIn.problem.clear();
-    secrets.type(code);
+    // Copied with its quote marks (curly, as a page or a chat brings them) and a line break: sent without them.
+    const std::string quoted = "4/0A" + std::string(71, 'x');
+    secrets.type(" \xe2\x80\x9c" + quoted + "\xe2\x80\x9d\n");
     secrets.submit();
-    CHECK(f.port.sent.size() == 4 && f.port.sent.back().secret.bytes() == code && f.signIn.codeSent(3));
+    CHECK(f.port.sent.size() == 4 && f.port.sent.back().secret.bytes() == quoted && f.signIn.codeSent(3));
     // Taken: the state that acknowledges it no longer wants a code, and nothing asks again.
     sync::Sessions taken = offering("tokWindowA1", google, "studio", "antigravity", false);
     taken.setNextAction(5);
@@ -343,14 +445,23 @@ void privateSignInPages() {
         CHECK(f.port.sent.back().text == "tokWindowA1" && f.port.sent.back().secret.empty());
 
         // Even an already-claimed offer bearing the window's own hostname cannot open a page on another machine.
+        // Grok and Muse claim from anywhere (their vendor's device page, devicePageFromAnotherMachine); with only the
+        // private page offered they wait for that page, unopened, and say so once.
+        const bool device = sync::signsInOnDevicePage(provider);
         Fixture remote("localhost", "studio");   // an SSH alias whose actual endpoint is remote
         remote.signIn.opener.showAccount(std::string(provider) + "-main");
         remote.signIn.received(offering("", "", "studio", provider));
         remote.signIn.step();
-        CHECK(remote.signIn.opener.armed());
+        CHECK(remote.signIn.opener.armed() == !device);
+        CHECK(remote.port.sent.size() == (device ? 1u : 0u));
+        remote.port.sent.clear();
         remote.signIn.received(offering("tokWindowA1", url, "studio", provider));
         remote.signIn.step();
         CHECK(remote.port.sent.empty() && remote.opened.empty() && remote.gates.empty());
+        CHECK(device == (remote.signIn.problem.find("Waiting for the ") == 0));
+        remote.signIn.problem.clear();
+        remote.signIn.step();
+        CHECK(remote.signIn.problem.empty() && remote.opened.empty());
 
         if (std::string_view(provider) == "codex" || std::string_view(provider) == "antigravity") {
             struct Forward : SignInForward {
@@ -437,29 +548,6 @@ void lockedClaimsNothing() {
     CHECK(g.opened.size() == 1);
 }
 
-// A server from before sign-in by a pasted code sends its private loopback page for an Antigravity flow: a window on
-// another machine opens nothing and says the server is too old; one on the server's machine opens the page as before.
-void oldServerSaysSo() {
-    const std::string page = "http://127.0.0.1:5000/nexus-signin/" + std::string(64, 'b');
-    std::pair<sync::SessionId, std::string> tab{9, "antigravity-main"};
-    Fixture remote("studio.local", "ipad");
-    remote.signIn.activeTab = [&] { return tab; };
-    remote.signIn.received(offering("tokWindowA1", page, "studio", "antigravity"));
-    remote.signIn.step();
-    CHECK(remote.opened.empty() && remote.gates.empty() && remote.port.sent.empty());
-    // The whole line: the attempt this window claimed holds the flow until its deadline, so it says when to retry.
-    CHECK(remote.signIn.problem ==
-          "nexus-server is too old to sign in to antigravity-main from another machine. Update nexus-server, or once "
-          "this attempt ends (within 10 minutes), press Sign in in a Nexus window on the server's machine.");
-    Fixture near("127.0.0.1", "studio");
-    near.signIn.loopback = true;
-    near.signIn.activeTab = [&] { return tab; };
-    near.signIn.received(offering("tokWindowA1", page, "studio", "antigravity"));
-    near.signIn.step();
-    CHECK(near.opened.size() == 1 && near.opened.front() == page && near.gates.empty() && near.signIn.problem.empty());
-    CHECK(near.port.sent.size() == 1 && near.port.sent.back().kind == sync::ActionKind::SignInOpened);
-}
-
 } // namespace
 
 int main() {
@@ -472,10 +560,12 @@ int main() {
     lostForgetsTheView();
     refusesALookalike();
     pastedCodeAnywhere();
+    claudePasteFromAnotherMachine();
+    devicePageFromAnotherMachine();
+    claimSaysOffMachine();
     unrelatedSessionCannotCancelEnrollment();
     privateSignInPages();
     deliberateSwitchOnly();
-    oldServerSaysSo();
     if (failures != 0) {
         std::fprintf(stderr, "signin host: %d check(s) failed\n", failures);
         return 1;

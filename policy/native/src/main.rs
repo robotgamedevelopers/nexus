@@ -102,7 +102,7 @@ fn run() -> Result<()> {
     };
     if !dir.is_dir() {
         bail!(
-            "host directory {} does not exist; start Nexus or specify its directory",
+            "host directory {} does not exist; start nexus or specify its directory",
             dir.display()
         );
     }

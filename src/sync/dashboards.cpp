@@ -55,17 +55,6 @@ bool parseDashboardLine(std::string_view value, Dashboard* out, std::string* why
     return true;
 }
 
-std::string dashboardsProblem(const std::vector<Dashboard>& list) {
-    if (list.size() > kDashboardsMax)
-        return "at most " + std::to_string(kDashboardsMax) + " dashboards";
-    for (std::size_t i = 0; i < list.size(); ++i) {
-        if (std::string problem = dashboardProblem(list[i]); !problem.empty()) return problem;
-        for (std::size_t j = 0; j < i; ++j)
-            if (list[j].name == list[i].name) return "the dashboard name \"" + list[i].name + "\" is given twice";
-    }
-    return {};
-}
-
 std::string boardAddress(const std::vector<Dashboard>& list) {
     for (const Dashboard& d : list)
         if (dashboardProblem(d).empty()) return d.url;

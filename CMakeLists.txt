@@ -1,6 +1,7 @@
-# nexus: one person and several AIs in one window. The window runs on macOS, and on 64-bit Windows over Prax's Win32
+# nexus: one person and several AIs in one window. The window runs on macOS, on 64-bit Windows over Prax's Win32
 # backend (NEXUS_WINDOW below), where a native build holds the window's code alone and its link runs inside WSL2
-# (NEXUS_SERVER_PARTS, NEXUS_LINK below); on Linux the parts without a window build and test.
+# (NEXUS_SERVER_PARTS, NEXUS_LINK below), and on a Linux desktop over Prax's Wayland backend, where it is off by
+# default (-DNEXUS_WINDOW=ON): a Linux configure without it builds and tests the server and the parts without a window.
 cmake_minimum_required(VERSION 3.28)
 
 # Prax runs on macOS 26 or newer; set before project(), which reads it.
@@ -19,7 +20,7 @@ if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CXX_COMPILER AND NOT DE
     endif()
 endif()
 
-project(nexus VERSION 0.2.16 LANGUAGES C CXX)
+project(nexus VERSION 1.0.17 LANGUAGES C CXX)
 # Apple Watch builds the watch app alone, without Prax or the desktop's parts (cmake/watchos.cmake, docs/watch.md).
 if(CMAKE_SYSTEM_NAME STREQUAL "watchOS")
     include(cmake/watchos.cmake)
@@ -28,6 +29,8 @@ endif()
 # What each test runs, recorded from here on, so the pull request tier builds its own targets alone (tier_pr_build,
 # cmake/tiers.cmake). Before the first add_test.
 include(cmake/test_targets.cmake)
+# Where a test's short directory holding a Unix socket lives (NEXUS_SOCKET_TEMP): /tmp, or a CI runner's own TMPDIR.
+include(cmake/socket_temp.cmake)
 # The app's platform layer (src/platform_mac.mm) is Objective-C++.
 if(APPLE)
     enable_language(OBJCXX)
@@ -98,14 +101,79 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     set(PR_FONT_FONTCONFIG ${nexus_linux_desktop} CACHE BOOL "lib/font's fontconfig backend (follows NEXUS_WINDOW)" FORCE)
 endif()
 
+# Prax's TLS on Android is its OpenSSL backend, which needs OpenSSL's libssl as well as libcrypto, found installed at
+# configure. The Android build compiles OpenSSL itself, as iOS does (cmake/ios_link.cmake), so Prax's TLS, which only
+# the sprint tab's page uses, is off until that page is built for Android (cmake/android.cmake).
+if(CMAKE_SYSTEM_NAME STREQUAL "Android")
+    set(PR_TLS_OPENSSL OFF CACHE BOOL "lib/tls's OpenSSL backend (off on Android: cmake/android.cmake)" FORCE)
+endif()
+
 include(FetchContent)
 FetchContent_Declare(prax
-    URL https://codeload.github.com/pdoane/prax/tar.gz/ccc5fbb73d671ef5a249e26fc311a457329ee64b
-    URL_HASH SHA256=df7d34b70fc98d1c8da901d23fcaf8963b4ec44392b30ea13ceceb4d18511d8d
+    # Prax pull request 112's head (ccc5fbb7, its Linux backends) with two fixes that the Linux window needs, from the
+    # fork robotgamedevelopers/prax (branch test-bc: each fix a branch of its own, offered to Prax): a surface has no
+    # buffer when it takes its role again (mutter dropped the connection on the second show of an overlay that hid
+    # from inside a frame), and a Wayland window's swap chain presents the newest frame (the first present after a hide
+    # and a show blocked the window's thread for good). And a third (the fork's wayland-hidden-frame-geometry,
+    # 25323d7b): a window made hidden commits a first libdecor state at its size before it hides, because libdecor
+    # 0.2.2 sets a 0x0 window geometry on a frame not yet committed, which wlroots compositors (sway) answer by dropping
+    # the client at the overlay's first show; mutter ignored it. Tested live on GNOME 46 and sway 1.9, Ubuntu 24.04,
+    # scales 1, 1.25 and 2. And a fourth (the fork's wayland-layer-shell-overlay, 2fdca7b8): where the compositor has
+    # wlr-layer-shell (sway, river, labwc, Hyprland, KDE), an Overlay window is a layer surface of the overlay layer,
+    # over the whole output, bars and panels included, taking the keyboard once focused; GNOME keeps the fullscreen
+    # toplevel. Tested headless on sway 1.11 and labwc 0.9.3, Ubuntu 26.04. And a fifth (the fork's slang-stamp,
+    # d428e1a3): pr_slang's command outputs a stamp it touches on every run, with the shader header its byproduct, so a
+    # build tool that compares times (MSBuild on Windows) stops compiling the shaders on every build once an input is
+    # newer than an unchanged header. And two for iOS on top (the fork's nexus-uikit-touch-2, fd8a9cdc): a finger's drag
+    # pans, as Scroll events with UIKit's own coast, where the ui context asks for it (prUiSetTouchPans); and no shortcuts
+    # bar over the keyboard while nothing is edited. Tested on the iOS 27.2 simulator beside Safari. And the Android
+    # client's six (the fork's nexus-android, fd5c91c6: d428e1a3 merged with each, then with fd8a9cdc; each a branch of
+    # its own offered to Prax): android-surface, a PrSurfaceKind_AndroidWindow surface (the activity's ANativeWindow)
+    # that the Vulkan backend presents through VK_KHR_android_surface; android-app, lib/app's Android backend over
+    # NativeActivity and the NDK's native_app_glue (pr/app_android.h: android_main hands the glue's activity over with
+    # prAppAndroidSetActivity, then prAppCreate's default backend is Android's; the program's Java side gives the insets
+    # and the hardware keyboard), its lifecycle a TLA+ module of its own; android-font, lib/font's Android backend
+    # (PrFontSystemBackend_Android, the default there), the system's fonts as /system/etc/fonts.xml lists them;
+    # vulkan-vertex-stores-optional, vertexPipelineStoresAndAtomics asked for only where the device has it (the
+    # Mali-G1-Ultra has not, and Prax fell back to drawing nothing); studio-surface-change, a window's swap chain follows
+    # its surface (Android gives a new window on every resume); and android-audio, lib/audio's AAudio backend, Android's
+    # output. Prax is not patched here: the pin is a commit.
+    URL https://codeload.github.com/robotgamedevelopers/prax/tar.gz/fd5c91c6d677d03f9888ea942d96af699e067f9e
+    URL_HASH SHA256=01d14feacb2b18127b1347c86bd0f8e40783071fdf0ce8a92e29d5914133647f
     # SYSTEM: Prax's headers use Clang nullability, which -Wpedantic rejects in our code otherwise.
     SYSTEM
     EXCLUDE_FROM_ALL)
 FetchContent_MakeAvailable(prax)
+
+# NEXUS_OWN_OPTIMIZATION: an optimisation flag (say -O0) for nexus's own code alone in a Release build, in place of the
+# one CMAKE_<LANG>_FLAGS_RELEASE gives; empty (the default) changes nothing. ci.yml's linux job (nexus-build linux-pr)
+# gives -O0: a pull request that edits a widely included header recompiles about 90 of nexus's translation units, half
+# the CPU time at -O0 (230 s to 114 s for PR #885's, on hetzner1), while Prax, configured above with the flags as they
+# were, keeps -O3: a pull request rarely recompiles it, and its code runs as fast as in Release. A directory's targets take its flags as they stand at its end, so this changes the flags of this
+# directory and those added below it, and not Prax's. NDEBUG stays as Release has it.
+set(NEXUS_OWN_OPTIMIZATION "" CACHE STRING "An optimisation flag for nexus's own code in a Release build (empty: the default)")
+if(NEXUS_OWN_OPTIMIZATION)
+    if(NOT NEXUS_OWN_OPTIMIZATION MATCHES "^-O[0-3sz]$")
+        message(FATAL_ERROR "NEXUS_OWN_OPTIMIZATION is '${NEXUS_OWN_OPTIMIZATION}', not an optimisation flag such as -O0")
+    endif()
+    # The flag Release gave, for the hot code below.
+    string(REGEX MATCH "-O[0-3sz]" nexus_release_optimization "${CMAKE_CXX_FLAGS_RELEASE}")
+    foreach(lang C CXX)
+        string(REGEX REPLACE "(^| )-O[0-3sz]( |$)" "\\1${NEXUS_OWN_OPTIMIZATION}\\2" CMAKE_${lang}_FLAGS_RELEASE "${CMAKE_${lang}_FLAGS_RELEASE}")
+        if(NOT CMAKE_${lang}_FLAGS_RELEASE MATCHES "(^| )${NEXUS_OWN_OPTIMIZATION}( |$)")
+            message(FATAL_ERROR "NEXUS_OWN_OPTIMIZATION: CMAKE_${lang}_FLAGS_RELEASE ('${CMAKE_${lang}_FLAGS_RELEASE}') names no -O flag to replace")
+        endif()
+    endforeach()
+    # Hot code keeps Release's flag (the source's own option comes after the configuration's flags, so it wins): the
+    # SHA-256 that hashes builds of nexus (installs, swaps, the supervisor) is 6 times slower at -O0 (64 MiB in 171 ms
+    # at -O3, 1053 ms at -O0, hetzner1), and the link's install tests took twice as long with it at -O0.
+    set_source_files_properties(src/server/sha256.cpp PROPERTIES COMPILE_OPTIONS "${nexus_release_optimization}")
+elseif(CMAKE_BUILD_TYPE STREQUAL "Debug" AND NOT MSVC)
+    # The same in a Debug build (ci.yml's macOS jobs, mac-debug at -O0): the SHA-256 at -O2, asserts kept. At -O0 it
+    # read 71 MB (Nexus.app) at about 50 MB/s on mini-m5, and every install a test makes reads the build whole several
+    # times: link_e2e_install_swap spent 11 of its 20 s staging and placing two builds (2026-12-04).
+    set_source_files_properties(src/server/sha256.cpp PROPERTIES COMPILE_OPTIONS "-O2")
+endif()
 
 # Whole-program optimisation in Release (NEXUS_LTO). Prax turns it on for its own libraries
 # (CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE in its CMakeLists.txt): MSVC's /GL and /LTCG, LLVM bitcode with clang. It is
@@ -145,6 +213,11 @@ set(NEXUS_IOS OFF)
 if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
     include(cmake/ios.cmake)
 endif()
+# Android builds the client alone (cmake/android.cmake), in the same way.
+set(NEXUS_ANDROID OFF)
+if(CMAKE_SYSTEM_NAME STREQUAL "Android")
+    include(cmake/android.cmake)
+endif()
 
 # A static library of ours compiles without waiting for the static libraries it links, which only its users' links
 # need: so nexus_sync, and every library over it, compiles beside schema's generated code (nexus_wire) rather than after
@@ -153,18 +226,36 @@ set(CMAKE_OPTIMIZE_DEPENDENCIES ON)
 
 if(MSVC)
     set(NEXUS_WARNINGS /W4 /WX)
+    # Sources and strings are UTF-8, as with every other compiler. Without /utf-8 MSVC writes a \u escape in a narrow
+    # string in the ANSI code page: the phone title's ellipsis (\u2026) was the single byte 0x85, not UTF-8. Prax sets
+    # it for its own directory only. src/view.cpp asserts it.
+    add_compile_options(/utf-8)
     # getenv, strerror and the like are standard C, which MSVC's CRT deprecates in favour of its own; Prax does the same.
     add_compile_definitions(_CRT_SECURE_NO_WARNINGS _CRT_NONSTDC_NO_WARNINGS)
 else()
     set(NEXUS_WARNINGS -Wall -Wextra -Wpedantic -Werror)
+    # A designated initializer that names some of a struct's fields is how Prax's descriptors are written, by design:
+    # the fields left out take their zero defaults, and the window's code has hundreds of them. LLVM's clang 18 began
+    # to report each one under -Wextra's -Wmissing-field-initializers, and clang 19 gave the report a name of its own,
+    # -Wmissing-designated-field-initializers, so that it can be turned off alone. Apple's clang does not report it,
+    # so macOS, where every pull request builds, still holds positional initializers to the full warning. clang 18
+    # has no way to turn off the designated case alone.
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+        if(CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 19)
+            list(APPEND NEXUS_WARNINGS -Wno-missing-designated-field-initializers)
+        elseif(CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 18)
+            list(APPEND NEXUS_WARNINGS -Wno-missing-field-initializers)
+        endif()
+    endif()
 endif()
 
 # The window: the app and the libraries and tests that draw or set text (the view, the terminal tabs, the sprint tab).
-# On by default on macOS and Windows: Prax's lib/app has backends for Cocoa, Win32 and the web, none for Linux, and its
-# lib/font finds the system's fonts through CoreText and DirectWrite only. On Windows the app builds against Prax's
-# Win32 backend, and its link is nexus-link-relay inside WSL2 (src/relay/relay_wire.h). Off, everything else still
-# builds and tests: the model, the link's states, the store, the driver protocol and supervisor, nexus-server, and the
-# window's logic.
+# On by default on macOS and Windows. On Windows the app builds against Prax's Win32 backend, and its link is
+# nexus-link-relay inside WSL2 (src/relay/relay_wire.h). On Linux it is off by default, since most Linux machines that
+# build nexus are servers, and on (-DNEXUS_WINDOW=ON) for a desktop: a Wayland client over Prax's Wayland backend and
+# fontconfig, which need the system's Wayland, xkbcommon, libdecor and fontconfig packages (docs/setup.md). Off,
+# everything else still builds and tests: the model, the link's states, the store, the driver protocol and supervisor,
+# nexus-server, and the window's logic.
 if(APPLE OR WIN32)
     set(nexus_window_default ON)
 else()
@@ -179,10 +270,6 @@ option(NEXUS_WINDOW "Build the window (the app, its view, terminals and sprint t
 option(NEXUS_WINDOW_LOGIC "Build the window's logic over Prax's lib/process, and what uses it (the link included)" ON)
 if(NEXUS_WINDOW AND NOT NEXUS_WINDOW_LOGIC)
     message(FATAL_ERROR "nexus: the window needs its logic; configure with -DNEXUS_WINDOW_LOGIC=ON or -DNEXUS_WINDOW=OFF")
-endif()
-if(NEXUS_WINDOW AND NOT APPLE AND NOT WIN32)
-    message(STATUS "nexus: the window's libraries and their tests are built, but not the app, whose platform layer is "
-        "macOS's (src/platform_mac.mm): Prax's lib/app has no backend here")
 endif()
 
 # The link between the window and nexus-server: mosh's transport (cmake/mosh.cmake). OFF builds
@@ -203,6 +290,9 @@ option(NEXUS_LINK "Build nexus-server and the window's --server over mosh's tran
 # The client lock's stand-in authenticator (src/lock_test_authenticator.cpp), for running the window where no one can
 # authenticate. A build with it unlocks with no real check: never on, never shipped (docs/security.md).
 option(NEXUS_TEST_AUTHENTICATOR "Build the app with the lock's stand-in authenticator (testing only, never shipped)" OFF)
+# The Windows window's NEXUS_WSL_RELAY hook (src/main.cpp): the relay's command in WSL2 taken from the environment, for
+# a test's own relay. A build with it runs whatever that variable names: never on, never shipped.
+option(NEXUS_TEST_WSL_RELAY "Build the Windows window with the NEXUS_WSL_RELAY test hook (testing only, never shipped)" OFF)
 if(WIN32)
     if(NEXUS_LINK)
         message(FATAL_ERROR "nexus: on Windows nexus-server and the mosh link run as the Linux build inside WSL2, and "
@@ -219,7 +309,7 @@ endif()
 # window and the server will share (nexus_wire, docs/formats.md), their unit tests and the WSL2 terminal test
 # (tests/window wsl2_terminal). The model checks' walks are left out there too: TLC runs them on
 # Linux and macOS (tests/model tlc_test).
-if(WIN32 OR NEXUS_IOS)
+if(WIN32 OR NEXUS_IOS OR NEXUS_ANDROID)
     set(NEXUS_SERVER_PARTS OFF)
 else()
     set(NEXUS_SERVER_PARTS ON)
@@ -262,9 +352,18 @@ include(cmake/policy.cmake)
 # The non-drawing logic: tabs, transcripts, drafts, send and queue, and when the overlay shows and hides (overlay.h).
 # No OS, no time.
 add_library(nexus_model STATIC src/model.cpp src/overlay.cpp src/cursor.cpp src/credits_bubble.cpp src/client_lock.cpp src/attachments.cpp
-    src/prompt_quotes.cpp src/client_reload_attempts.cpp)
-target_include_directories(nexus_model PUBLIC src)
+    src/prompt_quotes.cpp src/client_reload_attempts.cpp src/notice_tray.cpp)
+# The words it puts on screen (the lock's, the credits bubble's) default to the shipped profile (cmake/ui_defaults.cmake).
+include(cmake/ui_defaults.cmake)
+target_include_directories(nexus_model PUBLIC src "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_compile_options(nexus_model PRIVATE ${NEXUS_WARNINGS})
+
+# Voice (src/voice): which AI a spoken prompt is for (name_match.h) and one voice turn of a client (voice_turn.h).
+# Pure C++, with no Prax, no OS and no time, so that the iPhone's window and a native watch client share it
+# (docs/voice.md). The OS's speech recognition and synthesis are the host's, behind src/voice/speech.h.
+add_library(nexus_voice STATIC src/voice/name_match.cpp src/voice/voice_turn.cpp src/voice/voice_host.cpp)
+target_include_directories(nexus_voice PUBLIC src)
+target_compile_options(nexus_voice PRIVATE ${NEXUS_WARNINGS})
 
 # The accounts and AIs nexus-server holds (src/accounts/registry.h): their rules, their JSON files' text (with
 # Prax's JSON), and the accounts the server picks. No OS, no time.
@@ -278,10 +377,11 @@ target_link_libraries(nexus_accounts PUBLIC prax::json prax::core nexus_policy)
 # From state format 4 the bytes are schema's tables (nexus_wire, cmake/schema.cmake); before it the hand-written codecs.
 add_library(nexus_sync STATIC src/sync/wire.cpp src/sync/formats.cpp src/sync/actions.cpp src/sync/sessions.cpp
     src/sync/pacer.cpp
-    src/sync/legacy_codec.cpp src/sync/tables_codec.cpp src/sync/tables_actions.cpp
-    src/sync/hub.cpp src/sync/mirror.cpp src/sync/client.cpp src/sync/ai_strip.cpp src/sync/secrets.cpp
+    src/sync/tables_codec.cpp src/sync/tables_actions.cpp
+    src/sync/hub.cpp src/sync/friend_notes.cpp src/sync/mirror.cpp src/sync/client.cpp src/sync/ai_strip.cpp src/sync/secrets.cpp src/sync/notes.cpp
     src/sync/signin.cpp src/sync/redial.cpp src/sync/disconnected.cpp src/sync/dashboards.cpp src/sync/attention.cpp
-    src/sync/problem_lines.cpp src/sync/sign_in_notices.cpp)
+    src/sync/problem_lines.cpp src/sync/sign_in_notices.cpp src/sync/bus_envelope.cpp
+    src/sync/ledger.cpp src/sync/terminal_state.cpp)
 target_include_directories(nexus_sync PUBLIC src)
 target_compile_options(nexus_sync PRIVATE ${NEXUS_WARNINGS})
 target_link_libraries(nexus_sync PUBLIC nexus_model nexus_accounts nexus_wire nexus_policy)
@@ -315,7 +415,7 @@ if(NEXUS_SERVER_PARTS)
     # state machine; the drivers file (src/server/driver_table.h); and the server's home and config
     # (src/server/home.h). No OS, no time, no processes.
     add_library(nexus_supervisor STATIC src/server/supervisor.cpp src/server/driver_table.cpp src/server/home.cpp
-        src/server/driver_messages.cpp src/server/swap_record.cpp)
+        src/server/driver_messages.cpp src/server/swap_record.cpp src/server/driver_jobs.cpp)
     target_include_directories(nexus_supervisor PUBLIC src)
     target_compile_options(nexus_supervisor PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_supervisor PUBLIC nexus_sync nexus_driver nexus_config)
@@ -323,10 +423,18 @@ if(NEXUS_SERVER_PARTS)
     # The AIs' driver processes in nexus-server's poll loop (src/server/drivers.h), over the supervisor. POSIX
     # (poll, process ids), like the rest of nexus-server.
     # With the reading of the images a reply names (src/server/reply_image.h), from where its session's AI reads.
-    add_library(nexus_drivers STATIC src/server/drivers.cpp src/server/reply_image.cpp src/server/bus_relay.cpp)
+    add_library(nexus_drivers STATIC src/server/drivers.cpp src/server/reply_image.cpp src/server/bus_relay.cpp
+        src/server/note_store.cpp)
     target_include_directories(nexus_drivers PUBLIC src)
     target_compile_options(nexus_drivers PRIVATE ${NEXUS_WARNINGS})
-    target_link_libraries(nexus_drivers PUBLIC nexus_supervisor nexus_reply_images)
+    target_link_libraries(nexus_drivers PUBLIC nexus_supervisor nexus_reply_images nexus_one_home nexus_ai_health)
+
+    # One home (src/server/one_home.h, docs/one-home.md): each AI's home, its old homes and the plan that makes a home.
+    # Reads the file system; the command that makes one is nexus_server's (one_home_command.cpp).
+    add_library(nexus_one_home STATIC src/server/one_home.cpp)
+    target_include_directories(nexus_one_home PUBLIC src)
+    target_compile_options(nexus_one_home PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(nexus_one_home PUBLIC nexus_supervisor nexus_accounts)
 
     # The AI health check (src/server/ai_health.h): whether each AI can run, before any prompt, and the book of its
     # verdicts (src/server/ai_readiness.h, models/AIReadiness.tla). Its files and processes go through seams, so its
@@ -334,12 +442,57 @@ if(NEXUS_SERVER_PARTS)
     add_library(nexus_ai_health STATIC src/server/ai_readiness.cpp src/server/ai_health.cpp)
     target_include_directories(nexus_ai_health PUBLIC src)
     target_compile_options(nexus_ai_health PRIVATE ${NEXUS_WARNINGS})
-    target_link_libraries(nexus_ai_health PUBLIC nexus_supervisor nexus_durable)
+    target_link_libraries(nexus_ai_health PUBLIC nexus_supervisor nexus_durable nexus_one_home)
+
+    # nexus_github in the server (src/server/github_call.h): the server policy's decision of a gh call
+    # (policy/rules/server/github.star) and the command that runs it with GH_TOKEN from nova-secrets. No OS, no time.
+    add_library(nexus_github_call STATIC src/server/github_call.cpp)
+    target_include_directories(nexus_github_call PUBLIC src)
+    target_compile_options(nexus_github_call PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(nexus_github_call PUBLIC nexus_policy PRIVATE prax::json)
+
+    # nexus keeps house (src/server/housekeeping.h, docs/housekeeping.md, models/Housekeeping.tla): what can be made
+    # again, removed on a timer and when a disk runs low. The rules and the run behind an Fs seam (pure, no clock), and
+    # the real Fs, the run's process and the policy's settings (POSIX).
+    add_library(nexus_housekeeping STATIC src/server/housekeeping.cpp src/server/housekeeping_posix.cpp
+        src/server/housekeeping_policy.cpp)
+    target_include_directories(nexus_housekeeping PUBLIC src)
+    target_compile_options(nexus_housekeeping PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(nexus_housekeeping PUBLIC prax::json prax::core)
+
+    # Keeping each harness up to date (src/server/harness_update.h, models/HarnessUpdate.tla): the book and the steps,
+    # over ports, so their unit tests run no program and touch no file; the real ports are nexus_harness_update_posix.
+    add_library(nexus_harness_update STATIC src/server/harness_update.cpp)
+    target_include_directories(nexus_harness_update PUBLIC src)
+    target_compile_options(nexus_harness_update PRIVATE ${NEXUS_WARNINGS})
+
+    # The server's terminals (docs/terminals.md): what each terminal action does (src/server/terminal_book.h, pure, the
+    # code models/ServerTerminals.tla's trace check drives), the screens' rows and input modes over Prax's lib/vterm
+    # (src/server/terminal_screen.h), and the shells on pseudoterminals in the server's poll loop
+    # (src/server/terminal_host.h).
+    add_library(nexus_terminal_book STATIC src/server/terminal_book.cpp)
+    target_include_directories(nexus_terminal_book PUBLIC src)
+    target_compile_options(nexus_terminal_book PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(nexus_terminal_book PUBLIC nexus_sync)
+    add_library(nexus_terminal_host STATIC src/server/terminal_screen.cpp src/server/terminal_host.cpp)
+    target_include_directories(nexus_terminal_host PUBLIC src)
+    target_compile_options(nexus_terminal_host PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(nexus_terminal_host PUBLIC nexus_terminal_book prax::vterm)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        target_link_libraries(nexus_terminal_host PRIVATE util)     # forkpty
+    endif()
 
     add_library(nexus_services STATIC src/server/service_process.cpp src/server/service_manifest.cpp)
     target_include_directories(nexus_services PUBLIC src)
     target_compile_options(nexus_services PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_services PUBLIC nexus_supervisor PRIVATE nexus_accounts prax::json)
+
+    # The credential choice's server side (src/server/credentials.h): the owner-only read of credentials.json, its
+    # strict JSON, and the check of the server policy's decision (policy/rules/server/credentials.star).
+    add_library(nexus_credentials STATIC src/server/credentials.cpp)
+    target_include_directories(nexus_credentials PUBLIC src)
+    target_compile_options(nexus_credentials PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(nexus_credentials PUBLIC nexus_policy PRIVATE prax::json)
 
     # In-app sign-in's processes (src/server/signin_runner.h): `claude setup-token` under a pty, the helper's socket,
     # the callback's replay on loopback; and the helper itself, nexus-signin-open, which stands in for a browser: a mode
@@ -357,6 +510,14 @@ if(NEXUS_SERVER_PARTS)
     target_include_directories(nexus_signin_open PUBLIC src)
     target_compile_options(nexus_signin_open PRIVATE ${NEXUS_WARNINGS})
 
+    # The Mock provider (docs/mock.md, "The Mock provider"): its driver, the scripted driver the server's
+    # tests start too (src/driver/scripted.h, tests/driver nexus-fake-driver), and its sign-in helper
+    # (src/server/mock_signin.h). Verbs of the one program: `nexus server mock-driver`, `nexus server mock-signin`.
+    add_library(nexus_mock_provider STATIC src/driver/scripted.cpp src/server/mock_signin.cpp)
+    target_include_directories(nexus_mock_provider PUBLIC src)
+    target_compile_options(nexus_mock_provider PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(nexus_mock_provider PUBLIC nexus_driver nexus_sync nexus_accounts)
+
     # The accounts and AIs' config repository (src/server/config_repo.h): the files, and git as a child process.
     add_library(nexus_config_repo STATIC src/server/config_repo.cpp)
     target_include_directories(nexus_config_repo PUBLIC src)
@@ -365,12 +526,31 @@ if(NEXUS_SERVER_PARTS)
 
     # Placement (src/server/builds.h, docs/builds.md): the installed builds, each immutable and named by its content's
     # hash, and the one pointer to the current and previous. POSIX files and locks; no time but what is passed in.
-    add_library(nexus_builds STATIC src/server/sha256.cpp src/server/build_manifest.cpp src/server/builds.cpp
-                src/server/migration.cpp)
-    target_include_directories(nexus_builds PUBLIC src)
+    # The words of the lock's stand-in authenticator (cmake/stand_in_markers.cmake), which place refuses in a program.
+    include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/stand_in_markers.cmake)
+    set(NEXUS_STAND_IN_HALVES "")
+    foreach(word IN LISTS NEXUS_STAND_IN_MARKERS)
+        string(LENGTH "${word}" word_len)
+        math(EXPR word_half "${word_len} / 2")
+        math(EXPR word_rest "${word_len} - ${word_half}")
+        string(SUBSTRING "${word}" 0 ${word_half} word_a)
+        string(SUBSTRING "${word}" ${word_half} ${word_rest} word_b)
+        string(APPEND NEXUS_STAND_IN_HALVES "        {\"${word_a}\", \"${word_b}\"},\n")
+    endforeach()
+    configure_file(src/server/stand_in_markers.h.in ${CMAKE_CURRENT_BINARY_DIR}/generated/server/stand_in_markers.h @ONLY)
+    add_library(nexus_builds STATIC src/server/sha256.cpp src/server/build_manifest.cpp src/server/builds.cpp)
+    target_include_directories(nexus_builds PUBLIC src PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated)
     target_compile_options(nexus_builds PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_builds PUBLIC nexus_store)
     target_link_libraries(nexus_supervisor PRIVATE nexus_builds)
+
+    # The house (src/server/house.h, docs/house.md): the rough edges the AIs report and the rounds of the three
+    # questions, in plain files under the server's directory, and the source a placed build holds. No time but what is
+    # passed in; its writes go through a seam (house::Disk).
+    add_library(nexus_house STATIC src/server/house.cpp)
+    target_include_directories(nexus_house PUBLIC src)
+    target_compile_options(nexus_house PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(nexus_house PUBLIC nexus_builds)
 
     # Handover (src/server/handover.h, src/server/drain.h, docs/builds.md): durable, resumable handover state machine
     # under an OS lock, draining the old server and rolling back to previous when a target build fails to serve.
@@ -382,7 +562,7 @@ if(NEXUS_SERVER_PARTS)
 
     # Supervision (src/server/supervision.h, docs/builds.md): keeps the current placed build serving across boots,
     # drain handovers (exit 75), intentional stops (exit 0), and post-start crashes, and generates OS unit files.
-    add_library(nexus_supervision STATIC src/server/supervision.cpp)
+    add_library(nexus_supervision STATIC src/server/supervision.cpp src/server/log_stamp.cpp)
     target_include_directories(nexus_supervision PUBLIC src)
     target_compile_options(nexus_supervision PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_supervision PUBLIC nexus_handover nexus_builds nexus_store)
@@ -401,6 +581,14 @@ if(NEXUS_SERVER_PARTS)
     target_include_directories(nexus_setup PUBLIC src)
     target_compile_options(nexus_setup PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_setup PUBLIC nexus_install nexus_supervision nexus_builds nexus_accounts)
+
+    # nexus_ssh and git-connect's primitives (src/server/ssh_call.h): the request's shape, the target's floor and each
+    # call's processes as data (a per-call ssh-agent holding one nova-secrets key); and the fleet as the server reads it
+    # for the server policy (src/server/fleet_read.h, policy/rules/server/fleet.star). Nothing runs a process here.
+    add_library(nexus_ssh_call STATIC src/server/ssh_call.cpp src/server/fleet_read.cpp)
+    target_include_directories(nexus_ssh_call PUBLIC src)
+    target_compile_options(nexus_ssh_call PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(nexus_ssh_call PUBLIC nexus_policy PRIVATE prax::json prax::core)
 endif()
 
 # Which mode a start of the one program, nexus, is (src/launch_mode.h): the window, the server, or a helper, from its
@@ -444,10 +632,31 @@ add_library(nexus_ui_audio_cue STATIC src/ui_audio_cue.cpp)
 target_include_directories(nexus_ui_audio_cue PUBLIC src)
 target_compile_options(nexus_ui_audio_cue PRIVATE ${NEXUS_WARNINGS})
 
-# The sprint board's scrolling (src/scroll_glide.h): the curves and the scroller over its page. No OS, no time, no
-# Prax, so that the model job builds its trace walk alone.
-include(cmake/ui_defaults.cmake)
-add_library(nexus_scroll STATIC src/scroll_glide.cpp)
+# Which conversations are quiet (src/sound_choices.h): the person's /quiet and /loud, per conversation of a server, for
+# the window's sounds on every client (src/ui_sounds.h). No OS, no time, no Prax.
+add_library(nexus_sound_choices STATIC src/sound_choices.cpp)
+target_include_directories(nexus_sound_choices PUBLIC src)
+target_compile_options(nexus_sound_choices PRIVATE ${NEXUS_WARNINGS})
+
+# The Linux UI output's stream (src/ui_audio_pcm.h): PulseAudio's simple API, else ALSA, reached through a seam of
+# dlopen and dlsym, and the pump that feeds it. No OS, no time, no Prax, so its unit test drives each library's stream
+# with fake functions on every platform; src/ui_audio_linux.cpp is the window's real loader on Linux.
+add_library(nexus_ui_audio_pcm STATIC src/ui_audio_pcm.cpp)
+target_include_directories(nexus_ui_audio_pcm PUBLIC src)
+target_compile_options(nexus_ui_audio_pcm PRIVATE ${NEXUS_WARNINGS})
+find_package(Threads REQUIRED)
+target_link_libraries(nexus_ui_audio_pcm PUBLIC Threads::Threads)
+
+# The Android UI output's stream (src/ui_audio_aaudio.h): an AAudio playback stream of the system's own sounds, reached
+# through a seam of AAudio's functions. No OS, no time, no Prax, so its unit test drives it with fakes on every platform;
+# src/ui_audio_android.cpp hands it the NDK's AAudio in the Android app (cmake/android.cmake).
+add_library(nexus_ui_audio_aaudio STATIC src/ui_audio_aaudio.cpp)
+target_include_directories(nexus_ui_audio_aaudio PUBLIC src)
+target_compile_options(nexus_ui_audio_aaudio PRIVATE ${NEXUS_WARNINGS})
+
+# The sprint board's scrolling (src/scroll_glide.h), and the phone list's under the finger (src/finger_scroll.h): the
+# curves and the scrollers. No OS, no time, no Prax, so that the model job builds their trace walks alone.
+add_library(nexus_scroll STATIC src/scroll_glide.cpp src/finger_scroll.cpp)
 target_include_directories(nexus_scroll PUBLIC src "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_compile_options(nexus_scroll PRIVATE ${NEXUS_WARNINGS})
 
@@ -459,9 +668,17 @@ target_compile_options(nexus_config PRIVATE ${NEXUS_WARNINGS})
 
 # What a terminal tab's shell is (src/terminal_launch.h): the login shell on macOS and Linux, a WSL2 bash on Windows, and
 # what the probe of WSL2 found. No OS, no time, no Prax, so it builds and is unit-tested everywhere, Windows included.
-add_library(nexus_terminal_launch STATIC src/terminal_launch.cpp)
+# With it, where the window finds the programs it starts (src/launch_paths.h): /usr/bin/ssh, and wsl.exe in System32.
+add_library(nexus_terminal_launch STATIC src/terminal_launch.cpp src/launch_paths.cpp)
 target_include_directories(nexus_terminal_launch PUBLIC src)
 target_compile_options(nexus_terminal_launch PRIVATE ${NEXUS_WARNINGS})
+
+# What a terminal tab's shell runs, for its label (src/foreground.h): sysctl on macOS, /proc on Linux, and on Windows
+# WSL2's /proc through one helper (src/wsl_foreground.h, models/WslForeground.tla), whose life and the parsing of what it
+# says are pure. No Prax, so it builds and is tested everywhere.
+add_library(nexus_foreground STATIC src/foreground.cpp src/wsl_foreground.cpp)
+target_include_directories(nexus_foreground PUBLIC src)
+target_compile_options(nexus_foreground PRIVATE ${NEXUS_WARNINGS})
 
 # Synchronization of a terminal tab's foreground process group between the background poll thread and the frame thread
 # (src/terminal_watch.h, models/TerminalWatch.tla). No OS, no time, no Prax, so it builds and is unit-tested everywhere.
@@ -489,10 +706,14 @@ if(NEXUS_WINDOW_LOGIC)
     # and the sprint tab's (where the board is served, which events go to it, the script nexus adds to it).
     add_library(nexus_window_logic STATIC src/command.cpp src/remote.cpp src/sprint.cpp src/tab_order.cpp
         src/client_home.cpp src/client_restart.cpp src/server_choice.cpp src/frame_trace.cpp
-        src/transcript_find.cpp src/bus_line.cpp)
+        src/transcript_find.cpp src/bus_line.cpp src/peer_talk.cpp)
     target_include_directories(nexus_window_logic PUBLIC src)
     target_compile_options(nexus_window_logic PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_window_logic PUBLIC nexus_config nexus_model nexus_accounts nexus_sync nexus_scroll prax::app prax::json prax::process prax::core_cpp)
+    if(WIN32)
+        # /restart's new window's command line, quoted as the relay's is (src/relay/relay_words.h windowsCommandLine).
+        target_link_libraries(nexus_window_logic PUBLIC nexus_relay_wire)
+    endif()
 endif()
 
 if(NEXUS_WINDOW)
@@ -508,15 +729,17 @@ if(NEXUS_WINDOW)
     add_library(nexus_view STATIC src/view.cpp src/chat_markdown.cpp src/chat_selection.cpp src/window_app.cpp src/native_tabs.cpp src/font_prefetch.cpp src/help_sheet.cpp
         src/ui_layer.cpp ${CMAKE_CURRENT_BINARY_DIR}/generated/help_banner.cpp)
     target_include_directories(nexus_view PUBLIC src "${CMAKE_CURRENT_BINARY_DIR}/generated")
+    # The version the help sheet shows (help_sheet.cpp helpSheetOf; window.star help.version_format words it).
+    target_compile_definitions(nexus_view PRIVATE NEXUS_VERSION="${PROJECT_VERSION}")
     target_compile_options(nexus_view PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_view PUBLIC nexus_policy nexus_window_logic nexus_hitch nexus_reply_images
         prax::image_select prax::compress_select prax::markdown prax::studio_kit prax::ui prax::ui_cpp prax::layout prax::font prax::text prax::draw prax::app prax::core_cpp)
 
     # The terminal tabs' shells over Prax's terminal (view.h Terminals): built by the app, and run by the functional test.
-    add_library(nexus_terminals STATIC src/terminals.cpp src/foreground.cpp)
+    add_library(nexus_terminals STATIC src/terminals.cpp)
     target_include_directories(nexus_terminals PUBLIC src)
     target_compile_options(nexus_terminals PRIVATE ${NEXUS_WARNINGS})
-    target_link_libraries(nexus_terminals PUBLIC nexus_view nexus_terminal_launch nexus_terminal_watch
+    target_link_libraries(nexus_terminals PUBLIC nexus_view nexus_terminal_launch nexus_terminal_watch nexus_foreground
         prax::studio_terminal prax::process prax::vterm prax::core prax::core_cpp)
 
     # The sprint tab's page over Prax's HTML view, scripts and network (view.h Board): built by the app, and run by the
@@ -538,6 +761,9 @@ if(NEXUS_WINDOW)
         nexus_signin_gate Threads::Threads)
     if(WIN32)
         target_link_libraries(nexus_frame PUBLIC shell32 ole32)
+    elseif(APPLE)
+        # Launch Services opens the links (url_opener.cpp systemBrowser).
+        target_link_libraries(nexus_frame PUBLIC "-framework CoreServices" "-framework CoreFoundation")
     endif()
 endif()
 
@@ -549,22 +775,35 @@ if(NEXUS_LINK)
     target_link_libraries(nexus_link PUBLIC nexus_sync nexus_window_logic mosh_transport)
 
     # The server the window talks to with --server: headless, on the machine that keeps going.
-    add_library(nexus_bus STATIC src/server/bus_listener.cpp src/server/bus_attachment.cpp
+    add_library(nexus_bus STATIC src/server/bus_listener.cpp src/server/bus_frame.cpp src/server/bus_attachment.cpp
         src/server/bus_grants.cpp src/server/bus_inbox.cpp src/server/bus_sprint.cpp)
     target_compile_options(nexus_bus PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_bus PUBLIC nexus_link nexus_builds nexus_drivers nexus_launch_mode)
-    add_library(nexus_server STATIC src/server/server.cpp src/server/flush_gate.cpp)
+    # A harness update's real ports: programs run with a deadline (runCommand), links read and flipped, copies kept.
+    add_library(nexus_harness_update_posix STATIC src/server/harness_update_posix.cpp)
+    target_compile_options(nexus_harness_update_posix PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(nexus_harness_update_posix PUBLIC nexus_harness_update nexus_window_logic)
+    # The server's test seams (src/server/test_seams.h): inert in the shipped program, which links test_seams_off.cpp
+    # alone; read only by nexus-server-seams below, a test's alone. One file each, so that a program built with
+    # test_seams_on.cpp never takes test_seams_off.cpp from its archive.
+    add_library(nexus_test_seams_off STATIC src/server/test_seams_off.cpp)
+    target_include_directories(nexus_test_seams_off PUBLIC src)
+    target_compile_options(nexus_test_seams_off PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(nexus_test_seams_off PUBLIC nexus_store)
+    add_library(nexus_server STATIC src/server/server.cpp src/server/one_home_command.cpp)
     target_compile_options(nexus_server PRIVATE ${NEXUS_WARNINGS})
     target_compile_definitions(nexus_server PRIVATE NEXUS_CLAUDE_AUTH_SHA256="${NEXUS_CLAUDE_AUTH_SHA256}")
     target_link_libraries(nexus_server PUBLIC nexus_bus nexus_policy nexus_link nexus_durable nexus_drivers nexus_config_repo nexus_builds
-        nexus_signin_runner nexus_handover nexus_supervision nexus_services nexus_install nexus_setup nexus_ai_health)
+        nexus_signin_runner nexus_handover nexus_supervision nexus_services nexus_install nexus_setup nexus_ai_health
+        nexus_test_seams_off nexus_house nexus_housekeeping
+        nexus_harness_update_posix nexus_terminal_host)
     find_program(NEXUS_GO go HINTS "$ENV{HOME}/sdk/bin" REQUIRED)
     set(roadmap_src ${CMAKE_CURRENT_SOURCE_DIR}/tools/roadmap)
     add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/nexus-roadmap
         COMMAND ${CMAKE_COMMAND} -E env CGO_ENABLED=0 GOTOOLCHAIN=local
                 ${NEXUS_GO} build -trimpath -buildvcs=false -o ${CMAKE_CURRENT_BINARY_DIR}/nexus-roadmap .
         WORKING_DIRECTORY ${roadmap_src}
-        DEPENDS ${roadmap_src}/go.mod ${roadmap_src}/call.go ${roadmap_src}/main.go ${roadmap_src}/roadmap.go ${roadmap_src}/sexp.go
+        DEPENDS ${roadmap_src}/go.mod ${roadmap_src}/call.go ${roadmap_src}/main.go ${roadmap_src}/paths.go ${roadmap_src}/roadmap.go ${roadmap_src}/sexp.go
         VERBATIM)
     add_custom_target(nexus_roadmap_tool DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/nexus-roadmap)
     set(cairn_src ${CMAKE_CURRENT_SOURCE_DIR}/tools/cairn)
@@ -599,6 +838,7 @@ if(NEXUS_LINK)
                     ${NEXUS_GO} build -trimpath -buildvcs=false -o ${CMAKE_CURRENT_BINARY_DIR}/nexus-${helper} .
             WORKING_DIRECTORY ${helper_src}
             DEPENDS ${helper_inputs} ${CMAKE_CURRENT_SOURCE_DIR}/tools/capabilities/grants.go ${CMAKE_CURRENT_SOURCE_DIR}/tools/capabilities/registry.go
+                    ${CMAKE_CURRENT_SOURCE_DIR}/tools/capabilities/hints.go
             VERBATIM)
         add_custom_target(nexus_${helper}_tool DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/nexus-${helper})
     endforeach()
@@ -626,7 +866,7 @@ if(NEXUS_LINK)
     # The server mode of the one program (src/server/main.cpp nexusServerMain), linked into nexus below.
     add_library(nexus_server_main STATIC src/server/main.cpp)
     target_compile_options(nexus_server_main PRIVATE ${NEXUS_WARNINGS})
-    target_link_libraries(nexus_server_main PUBLIC nexus_server nexus_launch_mode nexus_launcher)
+    target_link_libraries(nexus_server_main PUBLIC nexus_server nexus_launch_mode nexus_mock_provider nexus_house nexus_launcher)
     # The window's link for the native window on Windows, run inside WSL2 (src/link/relay_main.cpp, relay/relay_wire.h):
     # the one program under the name nexus-link-relay.
     add_library(nexus_link_relay_main STATIC src/link/relay_main.cpp)
@@ -635,26 +875,34 @@ if(NEXUS_LINK)
     # A test's alone, never shipped: nexus-server built to write each forwarded sign-in callback's query to its log, the
     # reversed witness that link_e2e_signin's search of server.log finds such a leak (link_e2e_signin_leaky). Built
     # only as link_e2e's dependency.
-    add_library(nexus_server_leaky STATIC EXCLUDE_FROM_ALL src/server/server.cpp src/server/flush_gate.cpp)
+    add_library(nexus_server_leaky STATIC EXCLUDE_FROM_ALL src/server/server.cpp src/server/one_home_command.cpp)
     target_compile_options(nexus_server_leaky PRIVATE ${NEXUS_WARNINGS})
     target_compile_definitions(nexus_server_leaky PRIVATE NEXUS_LEAKY_SIGNIN_WITNESS=1
         NEXUS_CLAUDE_AUTH_SHA256="${NEXUS_CLAUDE_AUTH_SHA256}")
     target_link_libraries(nexus_server_leaky PUBLIC nexus_bus nexus_policy nexus_link nexus_durable nexus_drivers nexus_config_repo
-        nexus_builds nexus_signin_runner nexus_handover nexus_supervision nexus_services nexus_install nexus_setup nexus_ai_health)
+        nexus_builds nexus_signin_runner nexus_handover nexus_supervision nexus_services nexus_install nexus_setup nexus_ai_health
+        nexus_test_seams_off nexus_house nexus_housekeeping
+        nexus_harness_update_posix nexus_terminal_host)
     add_library(nexus_server_main_leaky STATIC EXCLUDE_FROM_ALL src/server/main.cpp)
     target_compile_options(nexus_server_main_leaky PRIVATE ${NEXUS_WARNINGS})
-    target_link_libraries(nexus_server_main_leaky PUBLIC nexus_server_leaky nexus_launch_mode nexus_launcher)
+    target_link_libraries(nexus_server_main_leaky PUBLIC nexus_server_leaky nexus_launch_mode nexus_mock_provider nexus_house nexus_launcher)
     add_executable(nexus-server-leaky EXCLUDE_FROM_ALL tests/link/server_leaky_main.cpp)
     target_compile_options(nexus-server-leaky PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus-server-leaky PRIVATE nexus_server_main_leaky)
+    # A test's alone, never shipped: the server mode of the one program with its test seams read from the environment
+    # (src/server/test_seams.h), for the functional tests that set them. Built only as their dependency.
+    add_executable(nexus-server-seams EXCLUDE_FROM_ALL tests/link/server_seams_main.cpp src/server/test_seams_on.cpp
+        src/server/flush_gate.cpp)
+    target_compile_options(nexus-server-seams PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(nexus-server-seams PRIVATE nexus_server_main)
 endif()
 
 # The one program, nexus (docs/builds.md "One program", src/nexus_main.cpp): the window by default, the server with
 # the server word (`nexus server <verb>`) or under the name nexus-server, and the helpers under theirs
-# (src/launch_mode.h). Where there is a window (macOS, Windows) it is the app; where there is none (Linux, and inside
-# WSL2) it is the server alone, a plain program.
+# (src/launch_mode.h). Where there is a window (macOS, Windows, a Linux desktop built with NEXUS_WINDOW=ON) it is the
+# app; where there is none (a Linux server, and inside WSL2) it is the server alone, a plain program.
 set(NEXUS_PROGRAM_CLIENT OFF)
-if(NEXUS_WINDOW AND (APPLE OR WIN32))
+if(NEXUS_WINDOW AND (APPLE OR WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux"))
     set(NEXUS_PROGRAM_CLIENT ON)
 endif()
 if(NEXUS_PROGRAM_CLIENT)
@@ -688,6 +936,10 @@ if(NEXUS_PROGRAM_CLIENT)
         endif()
         add_executable(nexus MACOSX_BUNDLE src/nexus_main.cpp src/main.cpp src/platform_mac.mm src/lock_mac.mm
             src/key_forward_mac.mm)
+        # The app icon (docs/icon/nexus.icns, Stella's), copied into Nexus.app/Contents/Resources; cmake/Info.plist.in
+        # names it by CFBundleIconFile.
+        target_sources(nexus PRIVATE docs/icon/nexus.icns)
+        set_source_files_properties(docs/icon/nexus.icns PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
         # The identity is NEXUS_MAC_SIGN_IDENTITY's (cmake/macos_signing.cmake): client_module.cmake signs the bundle with
         # the resolved NEXUS_MAC_SIGN once the renderer module is packaged in it.
         include(cmake/client_module.cmake)
@@ -707,16 +959,35 @@ if(NEXUS_PROGRAM_CLIENT)
             MACOSX_BUNDLE_BUNDLE_NAME nexus
             MACOSX_BUNDLE_SHORT_VERSION_STRING ${PROJECT_VERSION}
             MACOSX_BUNDLE_BUNDLE_VERSION ${PROJECT_VERSION})
+    elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        # The Linux window: a Wayland client over Prax's Wayland backend (src/platform_linux.cpp). The same program is
+        # the server (`nexus server ...`, nexus-server), as on macOS. Its notifications go to the desktop over the session
+        # bus by the little of D-Bus they need (src/desktop_notify.h), on a socket of their own rather than sd-bus
+        # (src/dbus_linux.h), so they work on a desktop without systemd too.
+        add_executable(nexus src/nexus_main.cpp src/main.cpp src/platform_linux.cpp src/lock_linux.cpp
+            src/overlay_toggle.cpp src/hotkey_portal.cpp src/dbus_linux.cpp src/desktop_notify.cpp)
+        # dbus_linux.cpp loads libsystemd's sd-bus at run time (no build dependency): dlopen is in libdl on older glibc.
+        target_link_libraries(nexus PRIVATE ${CMAKE_DL_LIBS})
+        # The desktop entry names the icon `nexus`, installed into the hicolor theme (docs/icon/linux, Stella's).
+        install(TARGETS nexus RUNTIME DESTINATION bin)
+        install(FILES linux/nexus.desktop DESTINATION share/applications)
+        install(DIRECTORY docs/icon/linux/hicolor DESTINATION share/icons)
     else()
         add_executable(nexus WIN32 src/nexus_main.cpp src/main.cpp src/platform_win.cpp src/lock_win.cpp)
+        # The program's icon (docs/icon/nexus.ico, Stella's) is resource 1 of cmake/nexus.rc.in.
+        enable_language(RC)
+        set(NEXUS_ICON_ICO "${PROJECT_SOURCE_DIR}/docs/icon/nexus.ico")
+        configure_file(cmake/nexus.rc.in "${CMAKE_CURRENT_BINARY_DIR}/nexus.rc" @ONLY)
+        target_sources(nexus PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/nexus.rc")
         # The window's link on Windows: nexus-link-relay inside WSL2, over wsl.exe (src/relay/relay_port.h).
         target_compile_definitions(nexus PRIVATE NEXUS_RELAY=1)
         target_link_libraries(nexus PRIVATE nexus_relay_port)
         if(MSVC)
             target_link_options(nexus PRIVATE /ENTRY:mainCRTStartup)
         endif()
-        # Windows Hello (UserConsentVerifier, C++/WinRT) and the session notices (lock_win.cpp).
-        target_link_libraries(nexus PRIVATE windowsapp wtsapi32)
+        # Windows Hello (UserConsentVerifier, C++/WinRT) and the session notices (lock_win.cpp); the notifications'
+        # icon and balloon (Shell_NotifyIcon, platform_win.cpp).
+        target_link_libraries(nexus PRIVATE windowsapp wtsapi32 shell32)
     endif()
     # The client lock (client_lock.h): the system's authenticator, or with NEXUS_TEST_AUTHENTICATOR (a test build that
     # checks no one, for running and screenshotting the window where no one can touch the sensor; never a release) the
@@ -741,20 +1012,40 @@ if(NEXUS_PROGRAM_CLIENT)
             COMMAND ${CMAKE_COMMAND} -DBINARY=$<TARGET_FILE:nexus> -P ${nexus_no_stand_in}
             VERBATIM)
     endif()
+    # The NEXUS_WSL_RELAY hook (main.cpp, Windows): compiled into a test build only, as the stand-in above is; a
+    # release never reads the variable.
+    if(NEXUS_TEST_WSL_RELAY)
+        if(CMAKE_CONFIGURATION_TYPES OR CMAKE_BUILD_TYPE MATCHES "^(Release|RelWithDebInfo|MinSizeRel)$")
+            message(FATAL_ERROR "NEXUS_TEST_WSL_RELAY is ON in a Release or multi-config build "
+                "(CMAKE_BUILD_TYPE=${CMAKE_BUILD_TYPE}): the hook runs whatever NEXUS_WSL_RELAY names and is never "
+                "shipped. Build it as Debug, or turn it off.")
+        endif()
+        message(WARNING "NEXUS_TEST_WSL_RELAY is ON: this nexus takes its relay from the environment. Never ship it.")
+        target_compile_definitions(nexus PRIVATE NEXUS_TEST_WSL_RELAY=1)
+    endif()
     # The UI voice plays through a playback-only output (src/ui_audio_output.h): an AudioQueue on macOS, never Prax's
-    # default-output unit, which asks macOS for the microphone.
-    target_sources(nexus PRIVATE src/ui_audio.cpp src/offscreen.cpp)
+    # default-output unit, which asks macOS for the microphone; Prax's WASAPI backend on Windows; and on Linux a
+    # PulseAudio or ALSA stream of nexus's own (src/ui_audio_pcm.h), since Prax has no Linux backend and its default
+    # there plays nothing.
+    target_sources(nexus PRIVATE src/ui_sounds.cpp src/ui_audio.cpp src/offscreen.cpp)
     # `nexus ui ...`: the person's customization layer of this machine's window (src/ui_tool.cpp, src/ui_layer.h), a verb
     # of the one program (launch_mode.h).
     target_sources(nexus PRIVATE src/ui_tool.cpp)
     if(APPLE)
         target_sources(nexus PRIVATE src/ui_audio_queue.cpp)
         target_link_libraries(nexus PRIVATE "-framework AudioToolbox")
+    elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        target_sources(nexus PRIVATE src/ui_audio_linux.cpp)
+        target_link_libraries(nexus PRIVATE nexus_ui_audio_pcm ${CMAKE_DL_LIBS})
     else()
         target_sources(nexus PRIVATE src/ui_audio_prax.cpp)
         target_link_libraries(nexus PRIVATE prax::audio)
     endif()
-    target_link_libraries(nexus PRIVATE prax::png nexus_ui_audio_session nexus_ui_audio_cue)
+    # Every app that ships has its voice and a real output (cmake/ui_audio_packaged.cmake), checked after each link.
+    add_custom_command(TARGET nexus POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -DBINARY=$<TARGET_FILE:nexus> -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/ui_audio_packaged.cmake
+        VERBATIM)
+    target_link_libraries(nexus PRIVATE prax::png nexus_ui_audio_session nexus_ui_audio_cue nexus_sound_choices)
     target_compile_options(nexus PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus PRIVATE nexus_policy nexus_frame nexus_view nexus_terminals nexus_board
         prax::studio_app prax::app_select prax::gpu_select prax::draw_select prax::image_select prax::compress_select)
@@ -841,7 +1132,7 @@ if(WIN32)
     add_library(nexus_relay_port STATIC src/relay/relay_port_win.cpp)
     target_include_directories(nexus_relay_port PUBLIC src)
     target_compile_options(nexus_relay_port PRIVATE ${NEXUS_WARNINGS})
-    target_link_libraries(nexus_relay_port PUBLIC nexus_relay_wire Threads::Threads)
+    target_link_libraries(nexus_relay_port PUBLIC nexus_relay_wire nexus_terminal_launch Threads::Threads)
 endif()
 
 enable_testing()
@@ -881,10 +1172,45 @@ if(TARGET nexus AND NOT NEXUS_TEST_AUTHENTICATOR)
         COMMAND ${CMAKE_COMMAND} -DBINARY=$<TARGET_FILE:nexus> -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/no_test_authenticator.cmake)
     set_tests_properties(nexus_no_test_authenticator PROPERTIES LABELS unit TIMEOUT 30)
     add_test(NAME nexus_no_test_authenticator_detects
-        COMMAND ${CMAKE_COMMAND} -DBINARY=${CMAKE_CURRENT_SOURCE_DIR}/cmake/no_test_authenticator.cmake
+        COMMAND ${CMAKE_COMMAND} -DBINARY=${CMAKE_CURRENT_SOURCE_DIR}/cmake/stand_in_markers.cmake
             -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/no_test_authenticator.cmake)
     set_tests_properties(nexus_no_test_authenticator_detects PROPERTIES LABELS unit TIMEOUT 30
         PASS_REGULAR_EXPRESSION "no_test_authenticator:FOUND")
+endif()
+# The shipped app plays the window's sounds: its voice over a real output (cmake/ui_audio_packaged.cmake), and the
+# check fails on a binary whose output is Prax's memory backend (tests/build/ui_audio_planted.txt). With the window only:
+# a configure without it (a Linux server, WSL2) builds nexus as the server alone, which has no window and no sounds.
+if(TARGET nexus AND NEXUS_WINDOW)
+    add_test(NAME build_unit_ui_audio_packaged
+        COMMAND ${CMAKE_COMMAND} -DBINARY=$<TARGET_FILE:nexus> -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/ui_audio_packaged.cmake)
+    set_tests_properties(build_unit_ui_audio_packaged PROPERTIES LABELS unit TIMEOUT 30)
+    add_test(NAME build_unit_ui_audio_packaged_detects
+        COMMAND ${CMAKE_COMMAND} -DBINARY=${CMAKE_CURRENT_SOURCE_DIR}/tests/build/ui_audio_planted.txt
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/ui_audio_packaged.cmake)
+    set_tests_properties(build_unit_ui_audio_packaged_detects PROPERTIES LABELS unit TIMEOUT 30
+        PASS_REGULAR_EXPRESSION "ui_audio_packaged:MISSING")
+endif()
+# Where a private directory holding a Unix socket is made (src/socket_temp.h, cmake/socket_temp.cmake): both rules answer
+# every case of tests/build/socket_temp_cases.txt.
+add_executable(socket_temp_unit tests/server/socket_temp_unit.cpp)
+target_include_directories(socket_temp_unit PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_compile_options(socket_temp_unit PRIVATE ${NEXUS_WARNINGS})
+add_test(NAME socket_temp_unit COMMAND socket_temp_unit ${CMAKE_CURRENT_SOURCE_DIR}/tests/build/socket_temp_cases.txt)
+set_tests_properties(socket_temp_unit PROPERTIES LABELS unit TIMEOUT 30)
+add_test(NAME build_unit_socket_temp
+    COMMAND ${CMAKE_COMMAND} -DCASES=${CMAKE_CURRENT_SOURCE_DIR}/tests/build/socket_temp_cases.txt
+        -DRULE=${CMAKE_CURRENT_SOURCE_DIR}/cmake/socket_temp.cmake -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/build/socket_temp_check.cmake)
+set_tests_properties(build_unit_socket_temp PROPERTIES LABELS unit TIMEOUT 30)
+# The shipped program reads none of the server's test seams (cmake/no_test_seams.cmake, src/server/test_seams.h).
+if(TARGET nexus AND NEXUS_LINK)
+    add_test(NAME nexus_no_test_seams
+        COMMAND ${CMAKE_COMMAND} -DBINARY=$<TARGET_FILE:nexus> -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/no_test_seams.cmake)
+    set_tests_properties(nexus_no_test_seams PROPERTIES LABELS unit TIMEOUT 30)
+    add_test(NAME nexus_no_test_seams_detects
+        COMMAND ${CMAKE_COMMAND} -DBINARY=${CMAKE_CURRENT_SOURCE_DIR}/cmake/no_test_seams.cmake
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/no_test_seams.cmake)
+    set_tests_properties(nexus_no_test_seams_detects PROPERTIES LABELS unit TIMEOUT 30
+        PASS_REGULAR_EXPRESSION "no_test_seams:FOUND")
 endif()
 # Which mode a start of the one program is, and the arguments it takes (src/launch_mode.h). Pure logic.
 add_executable(launch_mode_test tests/build/launch_mode_test.cpp)
@@ -911,6 +1237,42 @@ endif()
 add_test(NAME build_unit_lto COMMAND ${CMAKE_COMMAND} "-DRECORD=${CMAKE_BINARY_DIR}/prax-ipo.txt"
     -P "${PROJECT_SOURCE_DIR}/tests/build/lto_check.cmake")
 set_tests_properties(build_unit_lto PROPERTIES LABELS unit TIMEOUT 30)
+# The map of the source for the AIs nexus runs names only paths that exist (tests/build/doc_paths_check.cmake), so it
+# cannot point at code that moved; the planted page, a missing path among real ones, must fail it.
+add_test(NAME build_unit_doc_paths COMMAND ${CMAKE_COMMAND} "-DROOT=${PROJECT_SOURCE_DIR}"
+    -DDOC=docs/the-code-that-runs-you.md -P "${PROJECT_SOURCE_DIR}/tests/build/doc_paths_check.cmake")
+set_tests_properties(build_unit_doc_paths PROPERTIES LABELS unit TIMEOUT 30)
+add_test(NAME build_unit_doc_paths_detects COMMAND ${CMAKE_COMMAND} "-DROOT=${PROJECT_SOURCE_DIR}"
+    -DDOC=tests/build/doc_paths_planted.md -P "${PROJECT_SOURCE_DIR}/tests/build/doc_paths_check.cmake")
+set_tests_properties(build_unit_doc_paths_detects PROPERTIES LABELS unit TIMEOUT 30
+    PASS_REGULAR_EXPRESSION "doc_paths:MISSING src/server/no_such_file\\.cpp\n")
+# The server deploy (tools/nexus-deploy-main) copies the claude driver's non-compiled files by the list in
+# drivers/claude/package.json and holds no list of its own (tests/build/deploy_driver_files_check.cmake). Reversed
+# cases: a package.json list naming a file that is not there (a rename left behind), and a fixed name in the script.
+add_test(NAME build_unit_deploy_driver_files COMMAND ${CMAKE_COMMAND} "-DROOT=${PROJECT_SOURCE_DIR}"
+    "-DWORK=${CMAKE_BINARY_DIR}/deploy_driver_files" -P "${PROJECT_SOURCE_DIR}/tests/build/deploy_driver_files_check.cmake")
+set_tests_properties(build_unit_deploy_driver_files PROPERTIES LABELS unit TIMEOUT 30)
+foreach(plant renamed hardcoded)
+    add_test(NAME build_unit_deploy_driver_files_detects_${plant} COMMAND ${CMAKE_COMMAND}
+        "-DROOT=${PROJECT_SOURCE_DIR}" "-DWORK=${CMAKE_BINARY_DIR}/deploy_driver_files_${plant}" -DPLANT=${plant}
+        -P "${PROJECT_SOURCE_DIR}/tests/build/deploy_driver_files_check.cmake")
+    set_tests_properties(build_unit_deploy_driver_files_detects_${plant} PROPERTIES LABELS unit TIMEOUT 30
+        PASS_REGULAR_EXPRESSION "deploy_files:FAIL")
+endforeach()
+
+# The same deploy restores the claude driver's node_modules itself, with `npm ci`, when it is missing or its lock changed
+# (housekeeping removes a quiet node_modules; tests/build/deploy_node_modules_check.cmake). Reversed case: a block that
+# ignores a missing node_modules, as the script did.
+if(UNIX)
+    add_test(NAME build_unit_deploy_node_modules COMMAND ${CMAKE_COMMAND} "-DROOT=${PROJECT_SOURCE_DIR}"
+        "-DWORK=${CMAKE_BINARY_DIR}/deploy_node_modules" -P "${PROJECT_SOURCE_DIR}/tests/build/deploy_node_modules_check.cmake")
+    set_tests_properties(build_unit_deploy_node_modules PROPERTIES LABELS unit TIMEOUT 30)
+    add_test(NAME build_unit_deploy_node_modules_detects_skip_missing COMMAND ${CMAKE_COMMAND}
+        "-DROOT=${PROJECT_SOURCE_DIR}" "-DWORK=${CMAKE_BINARY_DIR}/deploy_node_modules_skip_missing" -DPLANT=skip-missing
+        -P "${PROJECT_SOURCE_DIR}/tests/build/deploy_node_modules_check.cmake")
+    set_tests_properties(build_unit_deploy_node_modules_detects_skip_missing PROPERTIES LABELS unit TIMEOUT 30
+        PASS_REGULAR_EXPRESSION "deploy_nm:FAIL")
+endif()
 
 # The policy tool runs on the build machine, so the reload check runs in the desktop trees; an iOS tree builds for a
 # simulator or a device, where a test is a program the simulator runner starts (tests/ios). NEXUS_POLICY_TOOL_TESTS
@@ -945,6 +1307,10 @@ if(TARGET nexus_policy AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
     target_compile_options(policy_wall_test PRIVATE ${NEXUS_WARNINGS})
     add_test(NAME policy_unit_wall COMMAND policy_wall_test)
     set_tests_properties(policy_unit_wall PROPERTIES LABELS unit TIMEOUT 30)
+    # No privacy permission asked and no guarded folder reached by nexus's own code (tests/wall/privacy_scan.cmake).
+    add_test(NAME privacy_unit_scan COMMAND ${CMAKE_COMMAND} "-DROOT=${PROJECT_SOURCE_DIR}"
+        -P "${PROJECT_SOURCE_DIR}/tests/wall/privacy_scan.cmake")
+    set_tests_properties(privacy_unit_scan PROPERTIES LABELS unit TIMEOUT 30)
     add_executable(policy_quit_test tests/policy/quit_command.cpp)
     target_link_libraries(policy_quit_test PRIVATE nexus_policy)
     target_compile_options(policy_quit_test PRIVATE ${NEXUS_WARNINGS})
@@ -965,11 +1331,21 @@ if(TARGET nexus_policy AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
     target_compile_options(policy_take_queue_test PRIVATE ${NEXUS_WARNINGS})
     add_test(NAME policy_unit_take_queue COMMAND policy_take_queue_test)
     set_tests_properties(policy_unit_take_queue PROPERTIES LABELS unit TIMEOUT 30)
+    add_executable(policy_harness_updates_test tests/policy/harness_updates.cpp)
+    target_link_libraries(policy_harness_updates_test PRIVATE nexus_policy)
+    target_compile_options(policy_harness_updates_test PRIVATE ${NEXUS_WARNINGS})
+    add_test(NAME policy_unit_harness_updates COMMAND policy_harness_updates_test)
+    set_tests_properties(policy_unit_harness_updates PROPERTIES LABELS unit TIMEOUT 30)
     # The crate's own unit tests, compiled with the archive (cmake/policy.cmake): the window's policy reader compiles
-    # an input once, a rejected one included, until the files change.
-    add_test(NAME policy_unit_native COMMAND ${CMAKE_COMMAND} -E env ${policy_cargo_env} "${NEXUS_CARGO}" test --release
-        --locked --lib --manifest-path "${policy_crate}/Cargo.toml" --target-dir "${policy_cargo_target}")
-    set_tests_properties(policy_unit_native PROPERTIES LABELS unit TIMEOUT 30)
+    # an input once, a rejected one included, until the files change. They run on the build machine, so a cross build
+    # (Android's, whose policy programs above run through qemu) leaves them to the desktop trees.
+    set(NEXUS_POLICY_NATIVE_TESTS OFF)
+    if(NOT CMAKE_CROSSCOMPILING)
+        set(NEXUS_POLICY_NATIVE_TESTS ON)
+        add_test(NAME policy_unit_native COMMAND ${CMAKE_COMMAND} -E env ${policy_cargo_env} "${NEXUS_CARGO}" test
+            --release --locked --lib --manifest-path "${policy_crate}/Cargo.toml" --target-dir "${policy_cargo_target}")
+        set_tests_properties(policy_unit_native PROPERTIES LABELS unit TIMEOUT 30)
+    endif()
 endif()
 # A preloaded library for functional tests of real files on Linux (tests/fs_fault_shim.c): what a directory sync did,
 # and a readdir that fails.
@@ -988,6 +1364,7 @@ if(NEXUS_SERVER_PARTS)
 endif()
 add_subdirectory(tests/wire)
 add_subdirectory(tests/relay)
+add_subdirectory(tests/voice)
 if(NEXUS_LINK)
     add_subdirectory(tests/link)
     # The mock (docs/mock.md): a real nexus-server with fake AIs, for driving the clients. POSIX, as the fake driver is.
@@ -999,8 +1376,8 @@ if(NEXUS_TAILSCALE)
     add_subdirectory(tests/tailscale)
 endif()
 # The watch's core, its tests and models, and on macOS with the link the phone's relay host (watch/CMakeLists.txt).
-# Not in the iOS tree: its models run on the build machine (watch/tests/tlc.cmake), which an iOS build cannot run.
-if(NOT WIN32 AND NOT NEXUS_IOS)
+# Not in the iOS or Android tree: its models run on the build machine (watch/tests/tlc.cmake), not the target's.
+if(NOT WIN32 AND NOT NEXUS_IOS AND NOT NEXUS_ANDROID)
     add_subdirectory(watch)
 endif()
 # Every program this configure makes is the one program, a test, or on the shrinking list (cmake/one_program.cmake).

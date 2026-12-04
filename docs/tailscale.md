@@ -1,6 +1,8 @@
 # Tailscale built in
 
-nexus reaches its servers over the person's own tailnet with a Tailscale node inside the nexus process: tsnet
+This page tracks the embedded Tailscale implementation. The shim is an optional build target. For connecting a desktop window to a server today, follow [the server guide](README.md#the-server).
+
+The embedded design uses a Tailscale node inside the nexus process: tsnet
 (`tailscale.com/tsnet`), the Go library that runs a node with userspace networking. No Tailscale app, no TUN device,
 no admin password. nexus owns a small Go shim over tsnet with a C API (`src/tailscale/nts.h`), the same Go code on every
 OS. It is built in layers, bottom up, each secured before the next starts (the layer list is at the end of this page
@@ -138,13 +140,9 @@ outside its workspace: `NEXUS_GO_MODCACHE` (modules and the toolchain), `NEXUS_G
 on Windows, `NEXUS_TAILSCALE_DOWNLOADS` (llvm-mingw) or `NEXUS_LLVM_MINGW` (an unpacked one). Each defaults to a
 directory under the build tree.
 
-CI has one job per OS (`.github/workflows/tailscale.yml`; Windows in `tailscale-windows.yml`): `tailscale-macos` (arm64, on the fleet Mac) and
-`tailscale-linux` (with the licence check, on fleet Linux), both on nexus's own fleet runners (label `nexus-pr`), called by `ci.yml` for every pull request and push to main, beside the
-others and in parallel with them; and, called by the nightly, `tailscale-windows`, since restoring its primed cache
-(about 1.3 GB of Go's build cache) alone took 83 s on the hosted Windows image, and `tailscale-macos` with its x86_64
-slice built beside arm64 and run under Rosetta, which took the per-commit job past 2 minutes. Each configures `src/tailscale` alone,
-builds both builds of the shim and the test program, vets and runs `ctest -L tailscale`. On a pull request they check
-out the head commit, not the merge commit the other jobs build.
+The [shim workflow](../.github/workflows/tailscale.yml) runs `tailscale-macos` (arm64) and `tailscale-linux` (including the licence check) for pull requests and pushes to main. The nightly adds an x86_64 macOS slice under Rosetta. The Windows job runs on manual dispatch under the [parked-platform policy](ci-tiers.md#parked-platforms-windows-ios-and-watch).
+
+Each configures `src/tailscale` on its own, builds both variants of the shim and the test program, vets the code and runs `ctest -L tailscale`. On a pull request these jobs test the head commit.
 
 **The verdict is a commit status.** Each OS's result is the status `tailscale-macos`, `tailscale-linux` or
 `tailscale-windows` on the exact commit built: a pull request's head, or the pushed commit. Only a job that built and

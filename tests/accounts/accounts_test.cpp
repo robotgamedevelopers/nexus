@@ -6,13 +6,18 @@
 //   accounts_test            runs every group
 //   accounts_test <group>    runs one
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <set>
 #include <string>
 #include <vector>
 
+#include "accounts/product_names.h"
 #include "accounts/registry.h"
+#include "accounts/way_out.h"
+#include "model.h"
+#include "refusal_cases.h"
 #include "sync/hub.h"
 
 namespace {
@@ -238,6 +243,86 @@ void memory() {
     CHECK(has(accounts::problems(bad), "\"memory\" \"rel\" is not an absolute directory"));
 }
 
+// One home (docs/one-home.md): ais.json's "home_root", each AI's "cairns" and "old_homes". Absent, the file is saved as
+// it was; given, each an absolute directory other than "/", written back and read back the same, refused with its
+// line otherwise; a change is one report line; an old home that overlaps another AI's places is a problem.
+void oneHome() {
+    Registry r = sample();
+    CHECK(r.homeRoot.empty() && r.ais[0].cairns.empty() && r.ais[0].oldHomes.empty());
+    const std::string plain = accounts::aisText(r);
+    CHECK(plain.find("home_root") == std::string::npos && plain.find("cairns") == std::string::npos &&
+          plain.find("old_homes") == std::string::npos);
+    Registry kept = r;
+    kept.homeRoot = "/Users/me/nexus";
+    kept.ais[0].cairns = "/Users/me/nexus/ada/cairns";
+    kept.ais[0].oldHomes = {"/Users/me/ada-working", "/Volumes/nova/ai/ada"};
+    CHECK(accounts::problems(kept).empty());
+    const std::string f = accounts::aisText(kept);
+    CHECK(f.find("  \"home_root\": \"/Users/me/nexus\",\n") != std::string::npos);
+    CHECK(f.find(",\n      \"cairns\": \"/Users/me/nexus/ada/cairns\",\n      \"old_homes\": [\n        "
+                 "\"/Users/me/ada-working\",\n        \"/Volumes/nova/ai/ada\"\n      ],\n      \"accounts\": [") !=
+          std::string::npos);
+    Registry back;
+    CHECK(accounts::readAIs(f, "ais.json", &back).ok && back.ais == kept.ais && back.homeRoot == kept.homeRoot);
+    CHECK(accounts::aisText(back) == f);
+    const std::string name = r.ais[0].name;
+    CHECK(has(accounts::changes(r, kept), "home_root ~/nexus -> /Users/me/nexus"));
+    CHECK(has(accounts::changes(r, kept), "AI " + name + "'s cairns nexus's own -> /Users/me/nexus/ada/cairns"));
+    CHECK(has(accounts::changes(r, kept), "AI " + name + "'s old homes"));
+    accounts::Read rd = accounts::readAIs("{\"version\": 2, \"home_root\": \"nexus\", \"ais\": []}", "f", &back);
+    CHECK(!rd.ok && has(rd.errors, "\"home_root\" \"nexus\" is not an absolute directory"));
+    rd = accounts::readAIs("{\"version\": 2, \"home_root\": 3, \"ais\": []}", "f", &back);
+    CHECK(!rd.ok && has(rd.errors, "\"home_root\" is a number, not a directory"));
+    rd = accounts::readAIs("{\"version\": 2, \"ais\": [{\"name\": \"ada\", \"cairns\": \"/\"}]}", "f", &back);
+    CHECK(!rd.ok && has(rd.errors, "\"cairns\" \"/\" is not"));
+    rd = accounts::readAIs("{\"version\": 2, \"ais\": [{\"name\": \"ada\", \"old_homes\": \"/a\"}]}", "f", &back);
+    CHECK(!rd.ok && has(rd.errors, "\"old_homes\" is a string, not a list"));
+    rd = accounts::readAIs("{\"version\": 2, \"ais\": [{\"name\": \"ada\", \"old_homes\": [\"rel\"]}]}", "f", &back);
+    CHECK(!rd.ok && has(rd.errors, "\"old_homes\" holds \"rel\", which is not"));
+    rd = accounts::readAIs("{\"version\": 2, \"ais\": [{\"name\": \"ada\", \"old_homes\": [\"/a\", \"/a\"]}]}", "f",
+                           &back);
+    CHECK(!rd.ok && has(rd.errors, "holds \"/a\" twice"));
+    // Another AI's things are never an old home's: its directory, its memory, its cairns or an old home of its.
+    Registry two = kept;
+    two.ais.push_back(two.ais[0]);
+    two.ais.back().name = "bea";
+    two.ais.back().oldHomes = {};
+    two.ais.back().cairns = {};
+    two.ais.back().instances = {{"studio", "studio", "/Volumes/nova/ai/ada/bea"}};
+    CHECK(has(accounts::problems(two), "the AI \"" + name + "\"'s old home \"/Volumes/nova/ai/ada\" overlaps "
+                                       "\"/Volumes/nova/ai/ada/bea\", which is the AI \"bea\"'s"));
+    two.ais.back().instances = {{"studio", "studio", "/Users/me/nexus/bea"}};
+    CHECK(accounts::problems(two).empty());
+}
+
+// No memory (docs/one-home.md): "memory": false per AI, and at the top of the file for every AI that does not say.
+void noMemory() {
+    Registry r = sample();
+    const std::string name = r.ais[0].name;
+    CHECK(r.memoryDefault && r.memoryOn(name));
+    Registry off = r;
+    off.ais[0].memoryOn = false;
+    CHECK(!off.memoryOn(name));
+    std::string f = accounts::aisText(off);
+    CHECK(f.find(",\n      \"memory\": false,\n      \"accounts\": [") != std::string::npos);
+    Registry back;
+    CHECK(accounts::readAIs(f, "ais.json", &back).ok && back.ais == off.ais && !back.memoryOn(name));
+    CHECK(has(accounts::changes(r, off), "AI " + name + "'s memory as the file says -> off"));
+    Registry allOff = r;
+    allOff.memoryDefault = false;
+    f = accounts::aisText(allOff);
+    CHECK(f.find("  \"memory\": false,\n") != std::string::npos);
+    CHECK(accounts::readAIs(f, "ais.json", &back).ok && !back.memoryDefault && !back.memoryOn(name));
+    CHECK(has(accounts::changes(r, allOff), "memory on -> off for every AI that does not say"));
+    allOff.ais[0].memoryOn = true;
+    CHECK(allOff.memoryOn(name));
+    allOff.ais[0].memoryOn.reset();
+    allOff.ais[0].memory = "/m";
+    CHECK(allOff.memoryOn(name));
+    const accounts::Read rd = accounts::readAIs("{\"version\": 2, \"memory\": \"no\", \"ais\": []}", "f", &back);
+    CHECK(!rd.ok && has(rd.errors, "the top-level \"memory\" is a string, not true or false"));
+}
+
 void instances() {
     Registry r = sample();
     r.ais[0].instances = {{"studio", "studio", "/Volumes/nova/ai/rowan"}, {"rocketnet", "studio", "/work/rocketnet"},
@@ -419,6 +504,8 @@ void hubActions() {
     CHECK(hub.apply(sync::Action{n++, sync::ActionKind::Create, 1, "ada", "", ""}, &why, "w"));
     CHECK(store.find(3)->info.account == "work");
 
+    // cx's vendor refused it: nothing else usable (an account never refused counts as signed in).
+    hub.reportSignedIn("cx", false);
     // Unlinking moves the AI's sessions on it, each told; with nothing signed in, to none.
     CHECK(hub.apply(act(n++, sync::ActionKind::UnlinkAccount, "ada", "work"), &why, "w"));
     CHECK(store.find(1)->info.account.empty() && store.find(3)->info.account.empty());
@@ -441,6 +528,159 @@ void hubActions() {
     CHECK(hub.signedIn().count("cx") == 0);
 }
 
+// An AI with no name of its own (docs/accounts.md, "An AI's name"): added with none, it is called what a person calls
+// its product (ChatGPT for Codex, Gemini for Antigravity; Glenn, 2026-12-01), a second one "<Product>-2", which its tab
+// shows as "Claude 2"; the name, never the shown text, is its directory's and its bus name, so no space reaches a path.
+// A named AI keeps its name exactly. A name that differs only in case is taken (a Mac's disk ignores case), and the
+// product of the primary conversation's harness is taken by that conversation's tab.
+void hubUnnamedAIs() {
+    sync::MemoryStore store;
+    sync::Hub hub(store);
+    Keeper keeper;
+    std::string why;
+    CHECK(hub.useAccounts(Registry{}, &keeper).empty());
+    hub.placeNewAIs("studio", "/Users/me");
+    std::uint64_t n = 1;
+    CHECK(hub.apply(act(n++, sync::ActionKind::AddAccount, "", "work", "claude"), &why, "w"));
+    CHECK(hub.apply(act(n++, sync::ActionKind::AddAccount, "", "cx", "codex"), &why, "w"));
+    CHECK(hub.apply(act(n++, sync::ActionKind::AddAI, "Rowan", ""), &why, "w"));
+    CHECK(hub.apply(act(n++, sync::ActionKind::AddAI, "", "work"), &why, "w"));
+    CHECK(hub.apply(act(n++, sync::ActionKind::AddAI, "", "work"), &why, "w"));
+    CHECK(hub.apply(act(n++, sync::ActionKind::AddAI, "", "cx"), &why, "w"));
+    CHECK(hub.apply(act(n++, sync::ActionKind::AddAI, "", "", "antigravity"), &why, "w"));
+    CHECK(hub.apply(act(n++, sync::ActionKind::AddAI, "", "", "grok"), &why, "w"));
+    CHECK(hub.apply(act(n++, sync::ActionKind::AddAI, "", "", "muse"), &why, "w"));
+    CHECK(hub.apply(act(n++, sync::ActionKind::AddAI, "", ""), &why, "w"));
+    std::vector<std::string> names;
+    for (const accounts::AI& f : hub.accounts()->ais) names.push_back(f.name);
+    CHECK((names == std::vector<std::string>{"Rowan", "Claude", "Claude-2", "ChatGPT", "Gemini", "Grok", "Muse", "AI"}));
+    // Named: as given, linked to nothing it was not asked to be.
+    CHECK(hub.accounts()->aiNamed("Rowan")->accounts.empty());
+    const accounts::AI* second = hub.accounts()->aiNamed("Claude-2");
+    CHECK(second->accounts == std::vector<std::string>{"work"} && second->limit);
+    CHECK(second->instances.size() == 1 && second->instances[0].dir == "/Users/me/NexusWorkspaces/Claude-2");
+    CHECK(hub.accounts()->aiNamed("ChatGPT")->accounts == std::vector<std::string>{"cx"});
+    CHECK(accounts::problems(*hub.accounts()).empty());
+    // Every default is a safe name: no space, isName.
+    for (const std::string& name : names) CHECK(accounts::isName(name) && name.find(' ') == std::string::npos);
+    // Taken out and added again, the first free number.
+    Registry r = *hub.accounts();
+    CHECK(accounts::defaultAIName(r, "claude") == "Claude-3");
+    r.ais.erase(r.ais.begin() + 1);
+    CHECK(accounts::defaultAIName(r, "claude") == "Claude");
+    // Case: an AI "claude" takes "Claude" (one folder on a Mac's disk).
+    Registry lower;
+    lower.ais.push_back(accounts::AI{"claude", {}, {}});
+    CHECK(accounts::defaultAIName(lower, "claude") == "Claude-2");
+    // The primary conversation on claude is called "Claude": the first Claude added is "Claude-2", shown "Claude 2";
+    // a primary on another harness takes nothing from claude.
+    CHECK(accounts::defaultAIName(Registry{}, "claude", "claude") == "Claude-2");
+    CHECK(accounts::defaultAIName(Registry{}, "claude", "codex") == "Claude");
+    // A name given is kept as given; the tab's label is the shown name.
+    CHECK(accounts::shownAIName("Claude-2") == "Claude 2" && accounts::shownAIName("ChatGPT-12") == "ChatGPT 12");
+    for (const char* kept : {"Claude", "ada-2", "Claude-02", "Claude-", "Claude-2b", "rowan", "Rowan", "Stella"}) {
+        CHECK(accounts::shownAIName(kept) == kept);
+    }
+    // The one table: five harnesses, each its product (Glenn's five words), and the Mock provider (2026-12-02).
+    CHECK(accounts::kProducts.size() == 6);
+    CHECK(accounts::productName("claude") == "Claude" && accounts::productName("codex") == "ChatGPT" &&
+          accounts::productName("antigravity") == "Gemini" && accounts::productName("grok") == "Grok" &&
+          accounts::productName("muse") == "Muse" && accounts::productName("mock") == "Mock" &&
+          accounts::productName("other").empty());
+    CHECK(accounts::defaultAIName(Registry{}, "mock", "claude") == "Mock");
+}
+
+// With the primary conversation on claude, the hub names the first unnamed Claude "Claude-2", and projects the name the
+// primary's AI goes by (setup --name) to windows; it is never part of the conversation's identity.
+void hubPrimaryName() {
+    sync::MemoryStore store;
+    sync::Hub hub(store);
+    Keeper keeper;
+    std::string why;
+    Registry registry;
+    registry.accounts = {{"main", "claude"}};
+    CHECK(hub.useAccounts(registry, &keeper).empty());
+    hub.placeNewAIs("studio", "/Users/me");
+    const sync::SessionInfo binding{kPrimaryChat, "claude", "main", {}, {}, std::string(32, 'a')};
+    CHECK(hub.ensurePrimary(binding, &why));
+    const sync::SessionId primary = hub.primarySession().value_or(0);
+    CHECK(primary != 0 && hub.primaryHarness() == "claude");
+    CHECK(hub.state().find(primary)->info.primaryName.empty());
+    hub.setPrimaryName("Rowan");
+    CHECK(hub.ensurePrimary(binding, &why) && hub.primarySession() == primary);
+    CHECK(hub.state().find(primary)->info.primaryName == "Rowan");
+    CHECK(store.find(primary)->info.primaryName.empty());   // projected, never stored
+    CHECK(hub.apply(act(1, sync::ActionKind::AddAI, "", "main"), &why, "w"));
+    CHECK(hub.accounts()->ais.size() == 1 && hub.accounts()->ais[0].name == "Claude-2");
+}
+
+// The Mock provider is for testing nexus itself and never shown to a person (Glenn, 2026-12-03: "A new user you should
+// NEVER see that"; docs/mock.md). A server serves it only when its config says mock-provider on (Hub::serveMock); off,
+// as every person's server is, a registry that names it (saved by an older build, or a hand edit) loses its Mock
+// accounts and the AIs on them alone at the start, committed with why, and at a reload; and a window cannot add one.
+void hubMock() {
+    // The pure step: Mock accounts out, unlinked everywhere, an AI on them alone out, an AI with another account kept.
+    Registry r;
+    r.accounts = {accounts::Account{"main", "claude"}, accounts::Account{"mock", "mock"}, accounts::Account{"mock2", "mock"}};
+    r.ais.push_back(accounts::AI{"Cairn", {"main"}, "main"});
+    r.ais.push_back(accounts::AI{"Mock", {"mock"}, "mock"});
+    r.ais.push_back(accounts::AI{"Both", {"mock2", "main"}, "mock2"});
+    r.ais.push_back(accounts::AI{"Bare", {}, ""});
+    Registry stripped = r;
+    const std::vector<std::string> out = accounts::withoutMock(&stripped);
+    CHECK(out.size() == 3 && has(out, "the account mock of the Mock provider") && has(out, "the AI Mock"));
+    CHECK(stripped.accounts.size() == 1 && stripped.account("main") != nullptr);
+    CHECK(stripped.aiNamed("Mock") == nullptr && stripped.aiNamed("Cairn") != nullptr && stripped.aiNamed("Bare") != nullptr);
+    CHECK(stripped.aiNamed("Both") != nullptr && stripped.aiNamed("Both")->accounts == std::vector<std::string>{"main"} &&
+          stripped.aiNamed("Both")->preferred.empty());
+    CHECK(accounts::problems(stripped).empty());
+    Registry none = stripped;
+    CHECK(accounts::withoutMock(&none).empty() && none == stripped);
+
+    // A person's server (the default): the start takes the Mock out and commits it, and no tab of it is listed.
+    {
+        sync::MemoryStore store;
+        sync::Hub hub(store);
+        Keeper keeper;
+        CHECK(!hub.servesMock());
+        const std::vector<std::string> report = hub.useAccounts(r, &keeper);
+        CHECK(has(report, "took out the AI Mock") && has(report, "mock-provider on"));
+        CHECK(hub.accounts() != nullptr && *hub.accounts() == stripped);
+        CHECK(keeper.kept.size() == 1 && keeper.kept.back() == stripped && has(keeper.messages, "testing nexus itself"));
+        for (const sync::ServerAI& ai : hub.state().ais()) CHECK(ai.name != "Mock");
+        // A window cannot add a Mock account; a real one is set up as ever.
+        std::string why;
+        CHECK(!hub.apply(act(1, sync::ActionKind::AddAccount, "", "mock3", "mock"), &why, "w"));
+        CHECK(has({why}, "does not serve it") && hub.accounts()->account("mock3") == nullptr);
+        CHECK(hub.apply(act(2, sync::ActionKind::AddAccount, "", "work", "claude"), &why, "w"));
+        // A hand edit that names it again: applied without it, and said.
+        std::vector<std::string> lines;
+        CHECK(hub.applyAccounts(r, "reload", &lines));
+        CHECK(has(lines, "left out the AI Mock") && *hub.accounts() == stripped && keeper.kept.back() == stripped);
+    }
+    // A keeper that cannot commit yet: the Mock is still not shown, and the start says why.
+    {
+        sync::MemoryStore store;
+        sync::Hub hub(store);
+        Keeper keeper;
+        keeper.refuse = "hand edits pending";
+        const std::vector<std::string> report = hub.useAccounts(r, &keeper);
+        CHECK(has(report, "was not committed (hand edits pending)") && *hub.accounts() == stripped);
+    }
+    // A server whose config says mock-provider on (setup --harness mock, for testing nexus): served as it is.
+    {
+        sync::MemoryStore store;
+        sync::Hub hub(store);
+        Keeper keeper;
+        hub.serveMock(true);
+        CHECK(!has(hub.useAccounts(r, &keeper), "took out"));
+        CHECK(*hub.accounts() == r && keeper.kept.empty());
+        std::string why;
+        CHECK(hub.apply(act(1, sync::ActionKind::AddAccount, "", "mock3", "mock"), &why, "w"));
+        CHECK(hub.accounts()->account("mock3") != nullptr && hub.accounts()->account("mock3")->email == "mock3@localhost");
+    }
+}
+
 void hubReloadAndRotate() {
     sync::MemoryStore store;
     sync::Hub hub(store);
@@ -452,6 +692,7 @@ void hubReloadAndRotate() {
     Registry registry = sample();
     registry.accounts[1].email = "subscriber@example.test";
     registry.accounts[1].label = "weekend";
+    for (const accounts::Account& a : registry.accounts) hub.reportSignedIn(a.name, false);   // each refused by its vendor
     std::vector<std::string> report = hub.useAccounts(registry, &keeper);
     CHECK(has(report, "session 1 (ada): account old -> none"));
     CHECK(store.find(1)->info.account.empty());
@@ -528,6 +769,7 @@ void hubAutoSubscriptions() {
     fleet.ais[1].accounts.clear();
     hub.probeSignInWith([](const accounts::Account& a) { return a.name != "auto"; });
     CHECK(hub.useAccounts(fleet, &keeper).empty());
+    hub.reportSignedIn("auto", false);   // its vendor refused it
     std::uint64_t n = 0;
     auto make = [&](sync::SessionId from = 0) {
         return hub.apply(sync::Action{++n, sync::ActionKind::Create, from, "ada", "", ""}, nullptr, "w");
@@ -1105,13 +1347,32 @@ struct Group {
     void (*run)();
 };
 
+// The way out's words, as the shared refusal cases define them (tests/policy/refusal_cases.json, site way-out): the
+// end of every capability refusal the server says (accounts::wayOut, as the hub's secret-ask refusal uses it).
+void wayOutCases() {
+    const test::RefusalCorpus corpus = test::readRefusalCases(NEXUS_REFUSAL_CASES);
+    CHECK(corpus.error.empty());
+    int answered = 0;
+    for (const auto& c : corpus.cases) {
+        CHECK(std::find(corpus.sites.begin(), corpus.sites.end(), c.at("site")) != corpus.sites.end());
+        if (c.at("site") != "way-out") continue;
+        ++answered;
+        CHECK(accounts::wayOut(c.at("how"), c.at("what")) == c.at("line"));
+    }
+    CHECK(answered > 0);
+}
+
 const Group kGroups[] = {
     {"layout", layout},
+    {"way_out", wayOutCases},
     {"refusals", refusals},
     {"versions", versions},
     {"consistency", consistency},
     {"picks", picks},
     {"hub_actions", hubActions},
+    {"hub_mock", hubMock},
+    {"hub_unnamed_ais", hubUnnamedAIs},
+    {"hub_primary_name", hubPrimaryName},
     {"hub_reload_rotate", hubReloadAndRotate},
     {"hub_auto_subscriptions", hubAutoSubscriptions},
     {"hub_store_fails", hubStoreFails},
@@ -1120,6 +1381,8 @@ const Group kGroups[] = {
     {"instances", instances},
     {"retire_at_idle", retireAtIdle},
     {"memory", memory},
+    {"one_home", oneHome},
+    {"no_memory", noMemory},
     {"hub_instances", hubInstances},
     {"limits", limits},
     {"keeps_out", keepsOut},

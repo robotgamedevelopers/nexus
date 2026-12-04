@@ -17,20 +17,26 @@
 (*   the requests the code wrote that Muse has not taken;                  *)
 (* - a drop on the driver's side: the walk calls ToolLink.dropped, as      *)
 (*   project_tools.serve does when its side of the connection fails;      *)
+(* - a connection the harness ends (Close, and the one a forfeit ends):    *)
+(*   the walk keeps it as ended until it lets the driver hear it (eof),    *)
+(*   then runs the real project_tools.serve_connection to its end;         *)
+(* - the harness: an odd seed walks Muse (TraceTell), an even one Grok;    *)
 (* - a turn on a host whose link is down: the walk asks ToolLink.replace,  *)
 (*   then starts a new link and Rpc, as driver.Turn.run does.              *)
 (* The driver's state (link, tries, asked) is read off the real ToolLink.  *)
 (***************************************************************************)
 EXTENDS Naturals, Sequences, TLC, ToolLinkTraceData
 
-VARIABLES conn, link, tries, asked, hq, dq, steps, i
+VARIABLES conn, link, tries, asked, hq, dq, eof, steps, i
 
-M == INSTANCE ToolLink WITH Limit <- TraceLimit, MaxSteps <- TraceMaxSteps, MaxQueue <- TraceMaxQueue
+M == INSTANCE ToolLink WITH Limit <- TraceLimit, MaxSteps <- TraceMaxSteps, MaxQueue <- TraceMaxQueue, Tell <- TraceTell
 
 ASSUME Len(Trace) >= 1
 
 Step(r) ==
     CASE r.op = "forfeit" -> M!Forfeit
+      [] r.op = "close"   -> M!Close
+      [] r.op = "hear"    -> M!Hear
       [] r.op = "drop"    -> M!Drop
       [] r.op = "take"    -> M!Take(r.outcome)
       [] r.op = "read"    -> M!Read
@@ -41,9 +47,9 @@ Step(r) ==
 TraceMatches ==
     i > 1 => LET r == Trace[i - 1] IN
              /\ conn = r.conn /\ link = r.link /\ tries = r.tries /\ asked = r.asked /\ hq = r.hq /\ dq = r.dq
-             /\ steps = r.steps
+             /\ eof = r.eof /\ steps = r.steps
 
-traceVars == <<conn, link, tries, asked, hq, dq, steps, i>>
+traceVars == <<conn, link, tries, asked, hq, dq, eof, steps, i>>
 
 TraceInit == M!Init /\ i = 1
 

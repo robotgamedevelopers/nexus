@@ -14,7 +14,7 @@ from unittest import mock
 from nexus_rpc import codex_account
 from nexus_rpc import broker_tools
 from nexus_rpc import project_tools
-from nexus_rpc.git_grant import SOCKET_ROOT, GitGrant, git_env, parse_alias, parse_repository, ssh_argv
+from nexus_rpc.git_grant import SOCKET_ROOT, SOCKET_ROOT_MAX, GitGrant, socket_root, git_env, parse_alias, parse_repository, ssh_argv
 
 
 FLEET = [("hetzner2", "100.64.0.2"), ("mini-m5", "100.64.0.3"), ("h", ""), ("studio", "100.64.0.1")]
@@ -28,14 +28,21 @@ def registry(context, arguments):
                                                                                "items": items})}]}
 
 
+JOB = "0123456789abcdef"
+
+
 def fleet_ssh_argv(arguments, home, cwd, tmp=()):
-    """ssh_argv with FLEET as the registry's machines, and studio as this machine."""
+    """ssh_argv with FLEET as the registry's machines, and studio as this machine; a run gets the job id JOB, as
+    broker_tools.call gives one."""
+    if arguments.get("action") == "run":
+        arguments = {"job": JOB, **arguments}
     return broker_tools.ssh_argv(arguments, home, cwd, machines=FLEET, local=lambda host: host.startswith("studio"),
                                  tmp=tmp)
 
 
 class FakeGrant:
     directory = Path("/private/var/tmp/nexus-git-x")
+    helper = Path("/private/var/tmp/nexus-git-501")
     sockets = (Path("/private/var/tmp/nexus-git-x/git-upload-pack"), Path("/private/var/tmp/nexus-git-x/git-receive-pack"))
     env = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "protocol.ext.allow", "GIT_CONFIG_VALUE_0": "user"}
 
@@ -80,8 +87,15 @@ class Profile(unittest.TestCase):
     def test_the_ai_has_its_own_writable_tmpdir(self):
         command = self.command()
         self.assertEqual(self.filesystem(command)[json.dumps(str(self.tmp.resolve()))], '"write"')
-        with mock.patch.object(codex_account, "user_temp_dir", return_value=self.tmp.parent.resolve() / "user"):
-            self.assertEqual(self.filesystem(self.command())[json.dumps(str(self.tmp.parent.resolve() / "user"))], '"write"')
+        # The shared temporary directories, the login's own among them, are none, never write (owner's sweep,
+        # 2026-11-30: a stale scratchpad there held the person's keys, readable by every AI).
+        user = self.tmp.parent.resolve() / "user" / "T"
+        with mock.patch.object(codex_account, "user_temp_dir", return_value=user):
+            access = self.filesystem(self.command())
+        for shared in (user, user.parent, Path("/tmp").resolve(), Path("/private/tmp").resolve()):
+            self.assertEqual(access[json.dumps(str(shared))], '"none"', shared)
+        self.assertEqual(access[json.dumps(str(self.tmp.resolve()))], '"write"')
+        self.assertEqual({v for k, v in access.items() if ".ssh" in k}, {'"none"'}, "no ~/.ssh file is read")
         self.assertNotIn('":slash_tmp"', self.filesystem(command))
         self.assertIn(f"TMPPREFIX={json.dumps(str(self.tmp.resolve() / 'zsh'))}", setting(command, "shell_environment_policy.set="))
         self.assertIn(f"TMPDIR={json.dumps(str(self.tmp.resolve()))}", setting(command, "shell_environment_policy.set="))
@@ -95,6 +109,8 @@ class Profile(unittest.TestCase):
             self.assertEqual(setting(command, "features.network_proxy="), "features.network_proxy=true")
             self.assertEqual(setting(command, profile + ".unix_sockets="), profile + ".unix_sockets=" + sockets)
         self.assertIn('GIT_CONFIG_KEY_0="protocol.ext.allow"', setting(command, "shell_environment_policy.set="))
+        # The login's helper directory, which every URL names, is read and never written.
+        self.assertEqual(self.filesystem(command)[json.dumps(str(FakeGrant.helper))], '"read"')
 
     def test_a_limited_ai_runs_git_without_the_persons_gitconfig(self):
         self.assertNotIn("GIT_CONFIG_GLOBAL", setting(self.command(), "shell_environment_policy.set="))
@@ -111,6 +127,19 @@ class Grant(unittest.TestCase):
             self.assertFalse(root == shared or shared in root.parents or root in shared.parents, (root, shared))
         self.assertEqual(GitGrant()._base, SOCKET_ROOT)
         self.assertIs(project_tools.SOCKET_ROOT, SOCKET_ROOT)
+
+    def test_a_socket_root_given_is_short_absolute_and_there_or_refused(self):
+        # A fleet runner's job cannot write /var/tmp (Glenn, 2026-12-03: "jobs write only their own work dir"), so it
+        # names a root of its own (NEXUS_SOCKET_ROOT). Unset or empty is /var/tmp; a root given that cannot hold the
+        # sockets is refused, loudly, never quietly replaced by /var/tmp.
+        self.assertEqual(socket_root(None), "/var/tmp")
+        self.assertEqual(socket_root(""), "/var/tmp")
+        for refused, why in (("/", "absolute directory other than /"), ("relative/s", "absolute directory"),
+                             ("/" + "a" * SOCKET_ROOT_MAX, "longer than"), ("/nexus-no-such-dir", "not a directory")):
+            with self.assertRaisesRegex(ValueError, why, msg=refused):
+                socket_root(refused)
+        self.assertEqual(socket_root("/usr/"), "/usr")
+        self.assertEqual(socket_root("/var/tmp"), "/var/tmp")
 
     def test_any_github_repository_over_the_persons_login_or_the_ais_alias(self):
         self.assertEqual(parse_alias("github.com"), "github.com")
@@ -154,6 +183,45 @@ class Broker(unittest.TestCase):
         self.assertEqual(ai_name(SimpleNamespace(bus_sender="stella@studio", tool_principal="x")), "stella")
         self.assertEqual(ai_name(SimpleNamespace(bus_sender=None, tool_principal="johnny")), "johnny")
         self.assertEqual(ai_name(SimpleNamespace()), "")
+
+    def test_the_tools_come_from_the_one_file_the_claude_driver_reads_too(self):
+        served = json.loads(Path(broker_tools.__file__).with_name("tools.json").read_text())
+        self.assertEqual(broker_tools.TOOLS, [{"name": name, "description": served[name]["description"],
+                                               "inputSchema": served[name]["inputSchema"]}
+                                              for name in ("nexus_github", "nexus_ssh")])
+        self.assertEqual(broker_tools.NAMES, {"nexus_github", "nexus_ssh"})
+
+    def test_mcp_call_runs_one_call_from_standard_input(self):
+        # The Claude driver's way in (drivers/claude/src/broker.ts): no process starts; the call is a fake.
+        import io
+        calls = []
+
+        async def fake(name, arguments, **binding):
+            calls.append((name, arguments, binding))
+            return broker_tools.text(0, b"ok")
+
+        def run(request):
+            out = io.StringIO()
+            body = request if isinstance(request, bytes) else json.dumps(request).encode()
+            self.assertEqual(broker_tools.mcp_call(io.BytesIO(body), out, call_tool=fake), 0)
+            return json.loads(out.getvalue())
+
+        result = run({"name": "nexus_ssh", "arguments": {"action": "run", "host": "h", "command": "true"},
+                      "ai": "rowan", "home": "/w/rowan", "registry": ["/b/nexus-secrets", "/s/store", "/w/rowan"]})
+        self.assertEqual(result, {"content": [{"type": "text", "text": "Exit 0\nok"}], "isError": False})
+        self.assertEqual(calls, [("nexus_ssh", {"action": "run", "host": "h", "command": "true"},
+                                  {"ai": "rowan", "home": "/w/rowan",
+                                   "registry": ("/b/nexus-secrets", "/s/store", "/w/rowan")})])
+        calls.clear()
+        run({"name": "nexus_github", "arguments": {"args": ["pr", "list"]}, "ai": "", "home": "", "registry": None})
+        self.assertEqual(calls, [("nexus_github", {"args": ["pr", "list"]}, {"ai": "", "home": None, "registry": None})])
+        calls.clear()
+        for bad in ({"name": "project_shell", "ai": "a", "home": "/h"}, {"name": "nexus_ssh", "ai": 1, "home": "/h"},
+                    {"name": "nexus_ssh", "ai": "a", "home": "relative"}, [], b"{not json",
+                    {"name": "nexus_ssh", "ai": "a", "home": "/h", "registry": ["relative"]},
+                    b" " * (broker_tools.CALL_LIMIT + 1)):
+            self.assertTrue(run(bad)["isError"], bad)
+        self.assertEqual(calls, [])
 
     def test_gh_runs_on_the_persons_login_but_never_reaches_a_credential(self):
         self.assertEqual(broker_tools.gh_argv(["pr", "create", "--repo", "o/r", "--title", "t", "--body", "a@b"],
@@ -294,7 +362,7 @@ class Broker(unittest.TestCase):
         (root / "sub").mkdir()
         argv, finish = fleet_ssh_argv({"action": "run", "host": "hetzner2", "command": "uptime"}, root, cwd)
         self.assertEqual(argv[0], "/usr/bin/ssh")
-        self.assertEqual(argv[-3:], ["--", "hetzner2", "uptime"])
+        self.assertEqual(argv[-3:], ["--", "hetzner2", broker_tools.job_command("run", JOB, 150, "uptime")])
         self.assertIsNone(finish)
         argv, _ = fleet_ssh_argv({"action": "copy_to", "host": "mini-m5", "path": "out.txt", "remote": "/tmp/o"},
                                         root, cwd)
@@ -383,7 +451,7 @@ class Broker(unittest.TestCase):
             seen.append(context)
             return registry(context, arguments)
 
-        async def runner(argv, folder):
+        async def runner(argv, folder, timeout=None):
             return 0, b"up", False
 
         self.assertEqual(set(BACKENDS), {"codex", "antigravity", "grok", "muse"})
@@ -409,7 +477,7 @@ class Broker(unittest.TestCase):
         self.addCleanup(shutil.rmtree, root)
         for host in ("hetzner2", "HETZNER2", "hetzner2.tail1234.ts.net", "100.64.0.2", "hetzner2."):
             argv, _ = fleet_ssh_argv({"action": "run", "host": host, "command": "uptime"}, root, root)
-            self.assertEqual(argv[-2:], [host, "uptime"])
+            self.assertEqual(argv[-2:], [host, broker_tools.job_command("run", JOB, 150, "uptime")])
         for host in ("localhost", "127.0.0.1", "github.com", "evil.example", "hetzner2.evil.example", "studio",
                      "studio.tail1234.ts.net", "hetzner2.a.b.ts.net"):
             with self.assertRaises(ValueError, msg=host):
@@ -429,6 +497,20 @@ class Broker(unittest.TestCase):
                                lambda context, arguments: {"isError": True, "content": [{"text": "no password"}]}):
             with self.assertRaises(ValueError):
                 broker_tools.fleet_machines(("/v",))
+
+    def test_a_field_nexus_ssh_does_not_take_is_named_with_the_ones_it_does(self):
+        # Emma, 2026-12-02: localPath and remotePath (for path and remote) got a refusal that named neither.
+        async def runner(argv, cwd):
+            raise AssertionError("ssh ran")
+
+        with tempfile.TemporaryDirectory() as root, mock.patch("sys.stderr"):
+            result = asyncio.run(broker_tools.call("nexus_ssh", {"action": "copy_to", "host": "hetzner2",
+                                                                 "localPath": "a", "remotePath": "/tmp/a"},
+                                                   ai="stella", home=root, registry=None, runner=runner))
+        self.assertTrue(result["isError"])
+        text = result["content"][0]["text"]
+        self.assertIn("localPath, remotePath", text)
+        self.assertIn("path, remote", text)
 
     def test_this_machine_by_its_names_and_its_addresses(self):
         class Probe:
@@ -489,7 +571,7 @@ class Broker(unittest.TestCase):
         home = Path(tempfile.mkdtemp()).resolve()
         self.addCleanup(shutil.rmtree, home)
 
-        async def runner(argv, cwd):
+        async def runner(argv, cwd, timeout=None):
             return 0, b"ok", False
 
         async def ssh(arguments, home, cwd, registry, tmp=()):
@@ -700,6 +782,48 @@ class GrantFunctional(unittest.TestCase):
         self.assertEqual([a[-1].split()[0] for a in seen], ["git-receive-pack"] + ["git-upload-pack"] * 3)
 
 
+    @unittest.skipUnless(shutil.which("git") and Path("/usr/bin/nc").exists(), "requires git and /usr/bin/nc")
+    def test_a_remote_kept_from_a_turn_that_did_not_hold_the_directory_fetches_the_next_turn(self):
+        # Johnny, 2026-12-02: a remote set to the URL a turn's git used failed the next turn ("No such file or
+        # directory" on git-connect) when that turn had served from a fresh directory.
+        root = Path(tempfile.mkdtemp(dir="/private/tmp" if sys.platform == "darwin" else None))
+        self.addCleanup(shutil.rmtree, root)
+        bare = root / "remote.git"
+        subprocess.run(["git", "init", "-q", "--bare", str(bare)], check=True)
+        work = root / "work"
+        subprocess.run(["git", "init", "-q", "-b", "main", str(work)], check=True)
+        (work / "a").write_text("a\n")
+        git = ["git", "-C", str(work), "-c", "user.name=T", "-c", "user.email=t@example.invalid"]
+        subprocess.run([*git, "add", "a"], check=True)
+        subprocess.run([*git, "commit", "-qm", "a"], check=True)
+
+        async def spawn(argv):
+            service, _ = argv[-1].split()
+            return await asyncio.create_subprocess_exec(service, str(bare), stdin=asyncio.subprocess.PIPE,
+                                                        stdout=asyncio.subprocess.PIPE)
+
+        async def call(grant, *args):
+            env = {**os.environ, **grant.env, "GIT_CONFIG_GLOBAL": "/dev/null"}
+            proc = await asyncio.create_subprocess_exec(*git, *args, env=env, stderr=asyncio.subprocess.PIPE)
+            _, err = await asyncio.wait_for(proc.communicate(), 30)
+            return proc.returncode, err
+
+        async def run():
+            async with GitGrant("github.com", ai="t", spawn=spawn, base=str(root)):
+                async with GitGrant("github.com", ai="t", spawn=spawn, base=str(root)) as second:
+                    # The URL this turn's git used, kept in the remote by hand, as Johnny did.
+                    key = next(second.env[k] for k in second.env if second.env[k].startswith("url.ext::"))
+                    url = key[len("url."):-len(".insteadOf")] + "o/r.git"
+                    self.assertEqual(await call(second, "remote", "add", "origin", url), (0, b""))
+                    code, err = await call(second, "push", "-q", "origin", "main")
+                    self.assertEqual(code, 0, err)
+            async with GitGrant("github.com", ai="t", spawn=spawn, base=str(root)) as later:
+                code, err = await call(later, "fetch", "-q", "origin", "main")
+                self.assertEqual(code, 0, err)
+
+        asyncio.run(run())
+
+
 class GrantDirectory(unittest.TestCase):
     """An ext:: URL naming the git-connect helper, kept in a remote, failed the next turn ("No such file"): each turn's
     grant had a fresh directory. An AI's grant directory is now the same every turn and across driver restarts."""
@@ -726,6 +850,38 @@ class GrantDirectory(unittest.TestCase):
         # Another AI has its own.
         other, _, _ = self.open(GitGrant(ai="stella", base=str(self.base)))
         self.assertNotEqual(other, first)
+
+    def test_a_url_from_any_turn_names_a_helper_that_stays(self):
+        """Johnny, 2026-12-02: "The first fetch died with 'No such file or directory' on git-connect and 'fatal: Could
+        not read from remote repository,' and I had to point the remote at the new helper by hand." A turn that could
+        not hold the AI's own directory (another driver of the same AI held it, or the AI had no name) served from a
+        fresh directory and named it in its URL; the directory went with the turn, and a remote kept with that URL
+        broke. Every URL now names the login's own helper, which stays; the helper finds the turn's sockets through
+        NEXUS_GIT_GRANT."""
+        def helper(env):
+            # url.ext::/bin/sh <helper> <directory> %S .insteadOf
+            return Path(env["GIT_CONFIG_KEY_1"].split()[1])
+
+        async def run():
+            kept = []
+            async with GitGrant(ai="johnny", base=str(self.base)) as held:
+                kept.append((held.env, held.directory))
+                async with GitGrant(ai="johnny", base=str(self.base)) as second:
+                    kept.append((second.env, second.directory))
+            async with GitGrant(ai="", base=str(self.base)) as nameless:
+                kept.append((nameless.env, nameless.directory))
+            return kept
+        kept = asyncio.run(run())
+        self.open(GitGrant(ai="johnny", base=str(self.base)))
+        for env, directory in kept:
+            self.assertTrue(helper(env).is_file(), helper(env))
+            self.assertEqual(helper(env), self.base / f"nexus-git-{os.getuid()}" / "git-connect")
+            self.assertEqual(env.get("NEXUS_GIT_GRANT"), str(directory))
+        # The login's helper directory is its own, mode 0700, and holds the helper alone.
+        shared = self.base / f"nexus-git-{os.getuid()}"
+        self.assertEqual(shared.stat().st_mode & 0o777, 0o700)
+        self.assertEqual(sorted(p.name for p in shared.iterdir()), ["git-connect"])
+
 
     def test_a_link_the_sandbox_left_is_replaced_never_written_through(self):
         directory, _, _ = self.open(GitGrant(ai="johnny", base=str(self.base)))
@@ -761,3 +917,116 @@ class GrantDirectory(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SshJobs(unittest.TestCase):
+    """nexus_ssh run is a job on the machine that outlives its call (models/SshJob.tla): the call waits up to
+    timeoutSeconds and brings the exit code home, or the job id to wait on; the command is never stopped by the call
+    ending (Johnny, 2026-12-01: a multi-minute build came back "The call did not finish." with the remote make gone;
+    Emma: no timeoutSeconds, a fixed 3 minutes). A fake ssh: the runner answers what the remote script prints. The
+    script itself runs for real in the binding's walk (drivers/rpc/ssh_job_walk.py)."""
+
+    def call(self, arguments, answer):
+        home = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, home)
+        seen = []
+
+        async def runner(argv, cwd, timeout=None):
+            seen.append((argv, timeout))
+            return answer
+
+        async def ssh(arguments, home, cwd, registry, tmp=()):
+            return fleet_ssh_argv(arguments, home, cwd)
+
+        with mock.patch("sys.stderr") as stderr:
+            result = asyncio.run(broker_tools.call("nexus_ssh", arguments, ai="johnny", home=str(home), runner=runner,
+                                                   ssh=ssh, job=lambda: JOB))
+        log = "".join(c.args[0] for c in stderr.write.call_args_list)
+        return result, seen, log
+
+    def test_one_run_of_a_job_id_starts_it_however_many_arrive_at_once(self):
+        # The real script under /bin/sh, in a home of its own: eight runs of one job id at once, as a retried call
+        # overlapping the first. Exactly one starts the job; the others are refused. Its command only writes a file.
+        # The run that starts it waits for the job's exit (it is instant), so the job, detached in a session of its
+        # own, has stopped writing in the home before the next round and before the home is removed.
+        home = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, home)
+        env = {"HOME": str(home), "SHELL": "/bin/sh", "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "C"}
+        for round in range(5):
+            job = f"{round + 1:016x}"
+            line = broker_tools.job_command("run", job, 20, f'echo ran >> "{home}/ran-{job}"')
+            runs = [subprocess.Popen(["/bin/sh", "-c", line], env=env, cwd=home, stdin=subprocess.DEVNULL,
+                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT) for _ in range(8)]
+            said = [run.communicate(timeout=30)[0].decode() for run in runs]
+            started = [s for s in said if s.startswith(f"nexus-job-started {job}")]
+            refused = [s for s in said if s.startswith(f"nexus-job-refused {job}")]
+            self.assertEqual((len(started), len(refused)), (1, 7), said)
+            self.assertIn(f"nexus-job-exit {job} 0 ", started[0])
+            self.assertEqual((home / f"ran-{job}").read_text(), "ran\n")
+
+    def test_a_run_that_outlives_its_call_is_a_job_and_is_never_stopped(self):
+        build = "nova-reserve run -- cmake --build build --parallel"
+        result, seen, log = self.call({"action": "run", "host": "hetzner2", "command": build, "timeoutSeconds": 120},
+                                      (None, f"nexus-job-started {JOB}\n".encode(), False))
+        text = result["content"][0]["text"]
+        self.assertFalse(result["isError"], text)
+        self.assertIn(f"job {JOB}", text)
+        self.assertIn("Nothing was stopped", text)
+        self.assertNotIn("did not finish", text)
+        argv, timeout = seen[0]
+        # The command goes to the machine inside the job script, detached, and the call waits its seconds there.
+        self.assertEqual(argv[-1], broker_tools.job_command("run", JOB, 120, build))
+        self.assertIn("nohup", argv[-1])
+        self.assertEqual(timeout, 120 + broker_tools.JOB_SLACK)
+        self.assertIn("tool=nexus_ssh target=hetzner2 command=run result=running", log)
+
+    def test_the_exit_code_comes_home_from_the_run_or_a_later_wait(self):
+        done = f"nexus-job-started {JOB}\nnexus-job-exit {JOB} 2 11\nlink failed\n".encode()
+        result, seen, log = self.call({"action": "run", "host": "hetzner2", "command": "make"}, (0, done, False))
+        self.assertEqual(result, {"content": [{"type": "text", "text": "Exit 2\nlink failed\n"}], "isError": True})
+        self.assertEqual(seen[0][1], broker_tools.JOB_SECONDS + broker_tools.JOB_SLACK)
+        self.assertIn("command=run result=exit 2", log)
+        result, seen, log = self.call({"action": "wait", "host": "hetzner2", "job": JOB, "timeoutSeconds": 0},
+                                      (0, f"nexus-job-exit {JOB} 0 3\nok\n".encode(), False))
+        self.assertEqual(result, {"content": [{"type": "text", "text": "Exit 0\nok\n"}], "isError": False})
+        self.assertEqual(seen[0][0][-1], broker_tools.job_command("wait", JOB, 0))
+        self.assertIn("command=wait result=exit 0", log)
+        result, _, _ = self.call({"action": "wait", "host": "hetzner2", "job": JOB},
+                                 (0, f"nexus-job-running {JOB} 4\nhalf".encode(), False))
+        self.assertFalse(result["isError"])
+        self.assertIn("Its output so far ends:\nhalf", result["content"][0]["text"])
+
+    def test_a_long_output_keeps_its_end_and_says_where_the_rest_is(self):
+        result, _, _ = self.call({"action": "wait", "host": "hetzner2", "job": JOB},
+                                 (0, f"nexus-job-exit {JOB} 0 900000\nthe end\n".encode(), False))
+        self.assertEqual(result["content"][0]["text"],
+                         f"Exit 0\n[earlier output cut: 900000 bytes in all, the whole in ~/.nexus-jobs/{JOB}/out on "
+                         "hetzner2]\nthe end\n")
+
+    def test_an_unknown_job_and_a_failed_ssh_say_so(self):
+        result, _, _ = self.call({"action": "wait", "host": "hetzner2", "job": JOB}, (0, f"nexus-job-unknown {JOB}\n".encode(), False))
+        self.assertTrue(result["isError"])
+        self.assertIn(f"hetzner2 has no job {JOB}", result["content"][0]["text"])
+        result, _, log = self.call({"action": "run", "host": "hetzner2", "command": "x"},
+                                   (255, b"ssh: connect to host hetzner2 port 22: Connection refused\n", False))
+        self.assertEqual(result["content"][0]["text"], "Exit 255\nssh: connect to host hetzner2 port 22: Connection refused\n")
+        self.assertIn("result=exit 255", log)
+        result, _, log = self.call({"action": "run", "host": "hetzner2", "command": "x"}, (None, b"", False))
+        self.assertTrue(result["isError"])
+        self.assertIn(f"job {JOB}, timeoutSeconds 0", result["content"][0]["text"])
+        self.assertIn("result=failed: timeout", log)
+
+    def test_timeout_seconds_and_the_job_are_checked_before_ssh_runs(self):
+        schema = next(t for t in broker_tools.TOOLS if t["name"] == "nexus_ssh")["inputSchema"]["properties"]
+        self.assertEqual((schema["timeoutSeconds"]["minimum"], schema["timeoutSeconds"]["maximum"]), (0, 3600))
+        self.assertIn("wait", schema["action"]["enum"])
+        for bad in ({"action": "run", "host": "hetzner2", "command": "x", "timeoutSeconds": -1},
+                    {"action": "run", "host": "hetzner2", "command": "x", "timeoutSeconds": 3601},
+                    {"action": "run", "host": "hetzner2", "command": "x", "timeoutSeconds": True},
+                    {"action": "run", "host": "hetzner2", "command": "x", "timeoutSeconds": "60"},
+                    {"action": "wait", "host": "hetzner2"},
+                    {"action": "wait", "host": "hetzner2", "job": "../../etc"},
+                    {"action": "run", "host": "hetzner2", "command": " "}):
+            result, seen, _ = self.call(bad, (0, b"", False))
+            self.assertTrue(result["isError"], bad)
+            self.assertEqual(seen, [], bad)

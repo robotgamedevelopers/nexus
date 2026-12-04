@@ -1,5 +1,5 @@
 // The shipped client prompt policy (policy/rules/client/window.star, run with no applied bundle) answers /quit with the
-// client-only `quit` operation: Enter or Command+Enter, no text, no message, listed by /help. Text that merely starts
+// client-only `quit` operation: Enter or Command+Enter, no text, no message; /help leaves it off. Text that merely starts
 // with it is not the command. Pure logic: no files, no clock, no network. The window carries the operation out
 // (view.cpp stops its own loop, as Command-Q does) and never asks the server (tests/window/test_input.cpp).
 #include "policy/application.h"
@@ -42,11 +42,12 @@ int main() {
     }
     CHECK(plan(host, "Enter", "/quitter").delivery != Delivery::Quit);
     CHECK(plan(host, "Enter", "hello /quit").delivery != Delivery::Quit);
-    // /help opens the help sheet, whose slash commands list /quit.
+    // /help opens the help sheet, which leaves /quit off (Glenn, 2026-12-02: "like closing session, quit window -- these
+    // are just ESC"); typed, it still quits.
     CHECK(plan(host, "Enter", "/help").delivery == Delivery::Help);
     std::string why;
     const auto sheet = host.decide({}, "app.help", "{}", why);
-    CHECK(why.empty() && sheet.find("\"/quit\"") != std::string::npos);
+    CHECK(why.empty() && sheet.find("\"/quit\"") == std::string::npos);
     if (failures != 0) {
         std::fprintf(stderr, "%d check(s) failed\n", failures);
         return 1;

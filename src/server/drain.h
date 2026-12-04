@@ -32,7 +32,8 @@ constexpr int kDrainExit = 75;
 // Default bound on how long a draining server waits for its work to end before it withdraws the drain (10 minutes).
 constexpr std::uint64_t kDrainMs = 10 * 60 * 1000;
 
-// Environment seam for functional tests to shorten a server's drain deadline (milliseconds).
+// A test seam: shortens a draining server's deadline (milliseconds), read only by the test build (server/test_seams.h)
+// and the handover tests' own fake build; the shipped program never reads it.
 constexpr const char* kDrainLimitVariable = "NEXUS_DRAIN_MS";
 
 // What a server does at a pass of its loop: serve on, exit for the handover, or withdraw the drain.
@@ -85,6 +86,9 @@ struct ServerSeen {
     pid_t pid = 0;          // its process (`status`' third line), the same across a swap; 0 from a server before
                             // the swap, which takes none
     std::string swapping;   // the build it has been asked to swap to and has not yet (empty: none)
+    bool held = false;      // not serving as far as this probe knows: it connected, and nothing answered `status`
+                            // within the socket's timeout. A server whose loop is held (busy) holds its socket; one
+                            // exec'ing or gone has none. Only a handover's probe sets it (handover.cpp).
 };
 
 // The second line of `status` on the control socket: `build <hash|none>`, with ` draining` appended while draining.

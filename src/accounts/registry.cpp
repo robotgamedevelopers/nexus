@@ -1,8 +1,10 @@
 // The accounts and AIs (registry.h): their rules, their files' text, and the accounts the server picks.
 
 #include "accounts/registry.h"
+#include "accounts/product_names.h"
 #include "policy/host.h"
 
+#include <cctype>
 #include <cstdio>
 
 #include <algorithm>
@@ -260,8 +262,20 @@ bool isMemory(std::string_view dir) {
 }
 const char* const kMemoryRule =
     "an absolute directory other than \"/\", printable, at most 4096 bytes, as \"/Users/me/memory\"";
+const char* const kCairnsRule =
+    "an absolute directory other than \"/\", printable, at most 4096 bytes, as \"/Users/me/nexus/ada/cairns\"";
+const char* const kOldHomeRule =
+    "an absolute directory other than \"/\", printable, at most 4096 bytes, as \"/Users/me/ada-working\"";
+const char* const kHomeRootRule =
+    "an absolute directory other than \"/\", printable, at most 4096 bytes, as \"/Users/me/nexus\"";
 
 } // namespace
+
+bool Registry::memoryOn(std::string_view aiName) const {
+    const AI* ai = aiNamed(aiName);
+    if (ai != nullptr && !ai->memory.empty()) return true;    // a directory named is memory on
+    return ai != nullptr && ai->memoryOn.has_value() ? *ai->memoryOn : memoryDefault;
+}
 
 const Account* Registry::account(std::string_view name) const {
     for (const Account& a : accounts) {
@@ -318,6 +332,28 @@ bool isName(std::string_view name) {
         return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' ||
                c == '.';
     });
+}
+
+std::string defaultAIName(const Registry& registry, std::string_view harness, std::string_view primaryHarness) {
+    std::string base(productName(harness));
+    if (base.empty()) base = "AI";
+    const auto lower = [](std::string_view s) {
+        std::string out(s);
+        for (char& c : out) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        return out;
+    };
+    const auto taken = [&](const std::string& name) {
+        const std::string folded = lower(name);
+        for (const AI& ai : registry.ais) {
+            if (lower(ai.name) == folded) return true;
+        }
+        return false;
+    };
+    if (!taken(base) && (primaryHarness.empty() || primaryHarness != harness)) return base;
+    for (std::size_t n = 2;; ++n) {
+        const std::string name = base + "-" + std::to_string(n);
+        if (!taken(name)) return name;
+    }
 }
 
 bool isProvider(std::string_view provider) {
@@ -413,6 +449,21 @@ std::vector<std::string> problems(const Registry& r) {
                           "which is not in its \"accounts\"; add it to \"accounts\", or set \"default\" to one of " +
                           "them or to null");
         }
+        if (!f.cairns.empty() && !isMemory(f.cairns)) {
+            out.push_back("ais.json: the AI \"" + f.name + "\"'s \"cairns\" \"" + f.cairns + "\" is not " +
+                          kCairnsRule + "; correct it, or remove it to keep its notes in nexus's own store");
+        }
+        {
+            std::set<std::string> old;
+            for (const std::string& d : f.oldHomes) {
+                if (!isMemory(d)) {
+                    out.push_back("ais.json: the AI \"" + f.name + "\"'s \"old_homes\" holds \"" + d + "\", which is not " +
+                                  kOldHomeRule + "; correct it, or take it out");
+                } else if (!old.insert(d).second) {
+                    out.push_back("ais.json: the AI \"" + f.name + "\"'s \"old_homes\" holds \"" + d + "\" twice; keep one");
+                }
+            }
+        }
         if (!f.memory.empty() && !isMemory(f.memory)) {
             out.push_back("ais.json: the AI \"" + f.name + "\"'s \"memory\" \"" + f.memory + "\" is not " +
                           kMemoryRule + "; correct it, or remove it to keep the AI's memory in nexus's own place");
@@ -446,6 +497,33 @@ std::vector<std::string> problems(const Registry& r) {
             out.push_back("ais.json: \"limit_keeps_out\" holds \"" + d + "\" twice; keep one");
         }
     }
+    // An old home is read by its AI only: one that is, holds or is inside another AI's directory, memory, cairns or old
+    // home would show that AI's things to it (docs/one-home.md).
+    auto overlaps = [](const std::string& a, const std::string& b) {
+        auto under = [](const std::string& p, const std::string& top) {
+            return p == top || (p.size() > top.size() && p.compare(0, top.size(), top) == 0 && p[top.size()] == '/');
+        };
+        return under(a, b) || under(b, a);
+    };
+    for (const AI& f : r.ais) {
+        for (const std::string& d : f.oldHomes) {
+            for (const AI& other : r.ais) {
+                if (other.name == f.name) continue;
+                std::vector<std::string> theirs = other.oldHomes;
+                for (const Instance& i : other.instances) theirs.push_back(i.dir);
+                if (!other.memory.empty()) theirs.push_back(other.memory);
+                if (!other.cairns.empty()) theirs.push_back(other.cairns);
+                for (const std::string& t : theirs) {
+                    if (overlaps(d, t)) {
+                        out.push_back("ais.json: the AI \"" + f.name + "\"'s old home \"" + d + "\" overlaps \"" + t +
+                                      "\", which is the AI \"" + other.name + "\"'s; name the old home's own folder, "
+                                      "inside it and beside the other AI's, or take it out");
+                        break;
+                    }
+                }
+            }
+        }
+    }
     return out;
 }
 
@@ -477,6 +555,12 @@ std::string accountsText(const Registry& r) {
 std::string aisText(const Registry& r) {
     std::string s = "{\n  \"version\": " + std::to_string(kVersion) + ",\n";
     // Written only when it holds a directory, so a file without the field is saved as it was.
+    if (!r.homeRoot.empty()) {
+        s += "  \"home_root\": " + quoted(r.homeRoot) + ",\n";
+    }
+    if (!r.memoryDefault) {
+        s += "  \"memory\": false,\n";
+    }
     if (!r.keepsOut.empty()) {
         s += "  \"limit_keeps_out\": [";
         for (std::size_t k = 0; k < r.keepsOut.size(); ++k) {
@@ -491,7 +575,18 @@ std::string aisText(const Registry& r) {
              (f.admin ? ",\n      \"admin\": true" : "") + ",\n      \"limit\": " + (f.limit ? "true" : "false") +
              (f.retireAtIdle ? "" : ",\n      \"retire_at_idle\": false") +
              // Written only when given, so a file without it is saved as it was.
-             (f.memory.empty() ? std::string() : ",\n      \"memory\": " + quoted(f.memory)) + ",\n      \"accounts\": [";
+             (!f.memory.empty() ? ",\n      \"memory\": " + quoted(f.memory) :
+              f.memoryOn.has_value() ? std::string(",\n      \"memory\": ") + (*f.memoryOn ? "true" : "false") :
+              std::string()) +
+             (f.cairns.empty() ? std::string() : ",\n      \"cairns\": " + quoted(f.cairns));
+        if (!f.oldHomes.empty()) {
+            s += ",\n      \"old_homes\": [";
+            for (std::size_t k = 0; k < f.oldHomes.size(); ++k) {
+                s += std::string(k == 0 ? "\n" : ",\n") + "        " + quoted(f.oldHomes[k]);
+            }
+            s += "\n      ]";
+        }
+        s += ",\n      \"accounts\": [";
         for (std::size_t k = 0; k < f.accounts.size(); ++k) {
             s += std::string(k == 0 ? "\n" : ",\n") + "        " + quoted(f.accounts[k]);
         }
@@ -581,6 +676,8 @@ Read readAccounts(std::string_view text, const std::string& path, Registry* regi
 Read readAIs(std::string_view text, const std::string& path, Registry* registry, const Registry* committed) {
     registry->ais.clear();
     registry->keepsOut.clear();
+    registry->homeRoot.clear();
+    registry->memoryDefault = true;
     Reader r(text, path);
     if (text.find_first_not_of(" \t\r\n") == std::string_view::npos) {
         r.read.ok = true;
@@ -594,7 +691,7 @@ Read readAIs(std::string_view text, const std::string& path, Registry* registry,
     // read as an upgrade, and written under "ais" at the next write. The word stays here only.
     const bool oldKey = prJsonKind(r.doc(), 0) == PrJsonKind_Object &&
         prJsonMember(r.doc(), 0, pr("ais")) == kPrJsonMissing && prJsonMember(r.doc(), 0, pr(kOldAIsKey)) != kPrJsonMissing;
-    const PrJsonValueIndex list = top(r, oldKey ? kOldAIsKey : "ais", kAIsExample, {"limit_keeps_out"});
+    const PrJsonValueIndex list = top(r, oldKey ? kOldAIsKey : "ais", kAIsExample, {"limit_keeps_out", "home_root", "memory"});
     if (list == kPrJsonMissing) {
         return r.read;
     }
@@ -625,6 +722,29 @@ Read readAIs(std::string_view text, const std::string& path, Registry* registry,
             }
         }
     }
+    // "memory": absent or true, every AI has memory unless it says "memory": false; false, none has unless it says true.
+    if (const PrJsonValueIndex mt = prJsonMember(r.doc(), 0, pr("memory")); mt != kPrJsonMissing) {
+        if (prJsonKind(r.doc(), mt) == PrJsonKind_True || prJsonKind(r.doc(), mt) == PrJsonKind_False) {
+            registry->memoryDefault = prJsonKind(r.doc(), mt) == PrJsonKind_True;
+        } else {
+            r.errorAt(mt, "the top-level \"memory\" is " + std::string(kindName(prJsonKind(r.doc(), mt))) +
+                      ", not true or false", "make it false for no memory for any AI, or take it out");
+        }
+    }
+    // "home_root": absent is the server's HOME with "/nexus" (src/server/home.h aiHomeRoot).
+    const PrJsonValueIndex hr = prJsonMember(r.doc(), 0, pr("home_root"));
+    if (hr != kPrJsonMissing && prJsonKind(r.doc(), hr) != PrJsonKind_String) {
+        r.errorAt(hr, "\"home_root\" is " + std::string(kindName(prJsonKind(r.doc(), hr))) + ", not a directory",
+                  "make it an absolute directory in double quotes, as \"/Users/me/nexus\", or take it out for ~/nexus");
+    } else if (hr != kPrJsonMissing) {
+        std::string dir(view(prJsonString(r.doc(), hr)));
+        if (!isMemory(dir)) {
+            r.errorAt(hr, "\"home_root\" \"" + dir + "\" is not " + kHomeRootRule,
+                      "correct it, or take it out for ~/nexus");
+        } else {
+            registry->homeRoot = std::move(dir);
+        }
+    }
     std::size_t count = 0;
     for (PrJsonValueIndex e = prJsonFirst(r.doc(), list); e != kPrJsonMissing; e = prJsonAfter(r.doc(), list, e)) {
         ++count;
@@ -643,15 +763,57 @@ Read readAIs(std::string_view text, const std::string& path, Registry* registry,
             continue;
         }
         AI f;
-        bool ok = onlyKeys(r, e, {"name", "admin", "limit", "retire_at_idle", "memory", "accounts", "default",
-                                  "instances"}, "an AI");
+        bool ok = onlyKeys(r, e, {"name", "admin", "limit", "retire_at_idle", "memory", "cairns", "old_homes",
+                                  "accounts", "default", "instances"}, "an AI");
         ok = stringField(r, e, "name", "an AI", true, false, &f.name) && ok;
         const std::string named = f.name.empty() ? std::string("an AI") : "the AI \"" + f.name + "\"";
         // Absent: nexus's own place for the AI's memory. Given: an absolute directory (isMemory).
-        if (stringField(r, e, "memory", named, false, false, &f.memory) && !f.memory.empty() && !isMemory(f.memory)) {
+        // false: memory off; true: on in nexus's own place, whatever the top-level "memory" says.
+        if (const PrJsonValueIndex mv = prJsonMember(r.doc(), e, pr("memory"));
+                mv != kPrJsonMissing && (prJsonKind(r.doc(), mv) == PrJsonKind_True ||
+                                         prJsonKind(r.doc(), mv) == PrJsonKind_False)) {
+            f.memoryOn = prJsonKind(r.doc(), mv) == PrJsonKind_True;
+        } else if (stringField(r, e, "memory", named, false, false, &f.memory) && !f.memory.empty() &&
+                   !isMemory(f.memory)) {
             r.errorAt(e, named + "'s \"memory\" \"" + f.memory + "\" is not " + kMemoryRule,
-                      "correct it, or remove it to keep the AI's memory in nexus's own place for it");
+                      "correct it, or remove it to keep the AI's memory in nexus's own place for it, or make it "
+                      "false for none");
             ok = false;
+        }
+        // Absent: nexus's own per-session store for its notes. Given: the AI's own Cairn store (docs/one-home.md).
+        if (stringField(r, e, "cairns", named, false, false, &f.cairns) && !f.cairns.empty() && !isMemory(f.cairns)) {
+            r.errorAt(e, named + "'s \"cairns\" \"" + f.cairns + "\" is not " + kCairnsRule,
+                      "correct it, or remove it to keep its notes in nexus's own store");
+            ok = false;
+        }
+        // Absent: none. Each a place the AI lived before its home, read and never written by a limited AI.
+        if (const PrJsonValueIndex oh = prJsonMember(r.doc(), e, pr("old_homes")); oh != kPrJsonMissing) {
+            if (prJsonKind(r.doc(), oh) != PrJsonKind_Array) {
+                r.errorAt(oh, named + "'s \"old_homes\" is " + kindName(prJsonKind(r.doc(), oh)) + ", not a list",
+                          "make it a list of absolute directories, as [\"/Users/me/ada-working\"], or take it out");
+                ok = false;
+            } else {
+                std::set<std::string> seen;
+                for (PrJsonValueIndex d = prJsonFirst(r.doc(), oh); d != kPrJsonMissing; d = prJsonAfter(r.doc(), oh, d)) {
+                    if (prJsonKind(r.doc(), d) != PrJsonKind_String) {
+                        r.errorAt(d, named + "'s \"old_homes\" holds " + kindName(prJsonKind(r.doc(), d)) +
+                                  ", not a directory", "put each directory in double quotes");
+                        ok = false;
+                        continue;
+                    }
+                    std::string dir(view(prJsonString(r.doc(), d)));
+                    if (!isMemory(dir)) {
+                        r.errorAt(d, named + "'s \"old_homes\" holds \"" + dir + "\", which is not " + kOldHomeRule,
+                                  "correct it, or take it out");
+                        ok = false;
+                    } else if (!seen.insert(dir).second) {
+                        r.errorAt(d, named + "'s \"old_homes\" holds \"" + dir + "\" twice", "keep one");
+                        ok = false;
+                    } else {
+                        f.oldHomes.push_back(std::move(dir));
+                    }
+                }
+            }
         }
         // Absent: not admin. An admin's "limit" defaults to false: it runs with no sandbox (problems() refuses an
         // admin that says "limit": true).
@@ -772,6 +934,30 @@ std::string_view billingName(Billing billing) {
     return billing == Billing::Api ? "api" : "subscription";
 }
 
+std::vector<std::string> withoutMock(Registry* registry) {
+    std::vector<std::string> out;
+    std::set<std::string> mock;
+    for (const Account& a : registry->accounts) {
+        if (a.provider == kMockHarness) {
+            mock.insert(a.name);
+            out.push_back("the account " + a.name + " of the Mock provider");
+        }
+    }
+    if (mock.empty()) return out;
+    std::erase_if(registry->accounts, [&](const Account& a) { return mock.contains(a.name); });
+    std::erase_if(registry->ais, [&](AI& ai) {
+        const bool linked = !ai.accounts.empty();
+        std::erase_if(ai.accounts, [&](const std::string& name) { return mock.contains(name); });
+        if (mock.contains(ai.preferred)) ai.preferred.clear();
+        if (linked && ai.accounts.empty()) {
+            out.push_back("the AI " + ai.name + ", which ran on the Mock provider alone");
+            return true;
+        }
+        return false;
+    });
+    return out;
+}
+
 bool limitedFor(const Registry* registry, std::string_view aiName, std::string_view account) {
     if (registry == nullptr) {
         return true;
@@ -865,9 +1051,22 @@ std::vector<std::string> changes(const Registry& before, const Registry& after) 
             out.push_back("AI " + f.name + "'s limit " + (was->limit ? "true" : "false") + " -> " +
                           (f.limit ? "true" : "false"));
         }
+        if (was->memoryOn != f.memoryOn && was->memory == f.memory) {
+            auto said = [](const std::optional<bool>& on) {
+                return on.has_value() ? std::string(*on ? "on" : "off") : std::string("as the file says");
+            };
+            out.push_back("AI " + f.name + "'s memory " + said(was->memoryOn) + " -> " + said(f.memoryOn));
+        }
         if (was->memory != f.memory) {
             out.push_back("AI " + f.name + "'s memory " + (was->memory.empty() ? std::string("nexus's own") :
                           was->memory) + " -> " + (f.memory.empty() ? std::string("nexus's own") : f.memory));
+        }
+        if (was->cairns != f.cairns) {
+            out.push_back("AI " + f.name + "'s cairns " + (was->cairns.empty() ? std::string("nexus's own") :
+                          was->cairns) + " -> " + (f.cairns.empty() ? std::string("nexus's own") : f.cairns));
+        }
+        if (was->oldHomes != f.oldHomes) {
+            out.push_back("AI " + f.name + "'s old homes " + list(was->oldHomes) + " -> " + list(f.oldHomes));
         }
         if (was->accounts != f.accounts) {
             out.push_back("AI " + f.name + "'s accounts " + list(was->accounts) + " -> " + list(f.accounts));
@@ -896,6 +1095,14 @@ std::vector<std::string> changes(const Registry& before, const Registry& after) 
         if (after.aiNamed(f.name) == nullptr) {
             out.push_back("AI " + f.name + " removed");
         }
+    }
+    if (before.memoryDefault != after.memoryDefault) {
+        out.push_back(std::string("memory ") + (before.memoryDefault ? "on" : "off") + " -> " +
+                      (after.memoryDefault ? "on" : "off") + " for every AI that does not say");
+    }
+    if (before.homeRoot != after.homeRoot) {
+        out.push_back("home_root " + (before.homeRoot.empty() ? std::string("~/nexus") : before.homeRoot) + " -> " +
+                      (after.homeRoot.empty() ? std::string("~/nexus") : after.homeRoot));
     }
     if (before.keepsOut != after.keepsOut) {
         out.push_back("limit_keeps_out " + list(before.keepsOut) + " -> " + list(after.keepsOut));

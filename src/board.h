@@ -44,6 +44,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <condition_variable>
 #include <cstdint>
 #include <functional>
@@ -109,7 +110,7 @@ public:
     // An event while the sprint tab shows (sprint.h routeBoardEvent). Returns true if the page took it and the window
     // should not see it. Keys and the wheel move the page's scroll over the next frames, with momentum, a held arrow
     // scrolls while it is held, and the page bounces at its ends (scroll_glide.h); a trackpad's pixels scroll it at
-    // once.
+    // once. With touch pans (setTouchPans), a finger's pan scrolls it as Safari's does on an iPad (scroll_glide.h pan).
     bool event(const PrAppEvent& event);
 
     bool show(PrLayoutNode parent, PrVec2 extent, std::string* problem) override;
@@ -117,7 +118,9 @@ public:
     void hidden() override;
     void setTextScale(float k) override;
     void setScrollStyle(const UiScroll& style) override;
+    void setTouchPans(bool pans) override { touchPans_.store(pans); }
     void setBackgroundUpdates(bool enabled) override;
+    void setRetrySeconds(double seconds) override { retrySeconds_.store(seconds < 1 ? 1 : seconds); }
     // Loads the board again if the page shows another document, or is on its way to one.
     void home() override;
     void reload() override;
@@ -240,6 +243,10 @@ private:
     PrAppDisplay display_ = prAppDisplayDefault();
     std::uint64_t refreshStep_ = 0;
     bool backgroundUpdates_ = UiFlags{}.dashboard_background_updates;
+    // How long after a failed load, or a failed lookup of the address, the board tries again, while it shows
+    // (ui_style dashboard_retry_seconds).
+    std::atomic<double> retrySeconds_{UiMetrics{}.dashboard_retry_seconds};
+    std::atomic<bool> touchPans_{false};
     bool prewarming_ = false;
     bool onScreen_ = false;
     std::string lookupError_;               // protected by mutex_

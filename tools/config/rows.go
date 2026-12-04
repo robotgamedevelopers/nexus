@@ -719,20 +719,6 @@ func checkFriend(r Row) error {
 	return joined(p)
 }
 
-// dsnPassword says a postgres URI carries a password, in its user part or its query.
-func dsnPassword(dsn string) bool {
-	u, err := url.Parse(dsn)
-	if err != nil {
-		return strings.Contains(strings.ToLower(dsn), "password")
-	}
-	_, has := u.User.Password()
-	q, _ := url.ParseQuery(u.RawQuery)
-	for k := range q {
-		has = has || strings.EqualFold(k, "password")
-	}
-	return has
-}
-
 // checkRented refuses a rented box without its purpose, who rented it and when (so an idle one is never a mystery),
 // a price without where it came from, and a market or spot request on a box that is not at AWS or not spot.
 func checkRented(r Row) error {

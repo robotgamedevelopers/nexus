@@ -16,6 +16,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <set>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -80,6 +81,18 @@ struct AI {
     // AI's memory lives"): an absolute directory that already exists, such as the memory folder an AI kept before
     // nexus. Empty unless the file says: nexus's own place for it, ~/.nexus/server/ais/<name>/memory.
     std::string memory{};
+    // Memory on or off for this AI (docs/one-home.md, "No memory"): ais.json's "memory": false turns it off, "memory":
+    // true (or a directory) on, whatever the file's top-level "memory" says; absent, the top-level setting holds.
+    // Off: no memory directory is made, given or loaded, and the harness's own memory is turned off (--no-memory).
+    std::optional<bool> memoryOn{};
+    // Cairns: the directory of the AI's own Cairn store (the nova-cairn layout: sessions/, entries/, log.jsonl), as the
+    // cairns/ of its own repository in its home (docs/one-home.md). Given, nexus_cairn writes each nexus session there as
+    // the session "nexus-<id>"; empty, the notes stay in nexus's per-session store, as before.
+    std::string cairns{};
+    // Old homes: the places the AI lived before its home under "home_root" (its old checkout, its old workspace), which
+    // a limited AI may read, never write, while it moves its own things across (docs/one-home.md). The list only
+    // shrinks as the AI says it is done with each (nexus-server home moved). In the file's order.
+    std::vector<std::string> oldHomes{};
     bool operator==(const AI&) const = default;
 
     const Instance* instance(std::string_view instanceName) const;
@@ -92,11 +105,21 @@ struct Registry {
     // driver always keeps out (the home directory and the places people keep files: docs/accounts.md "limit"), as a
     // second data volume. It only adds: nothing here makes a limited AI read more. In the file's order.
     std::vector<std::string> keepsOut{};
+    // ais.json's "home_root": the directory every AI's home is in, <home_root>/<name> (docs/one-home.md). Empty unless
+    // the file says: the server's HOME with "/nexus" (aiHomeRoot, src/server/home.h). One value, so moving every home
+    // to another disk is this edit and a copy (docs/one-home.md, "Moving the homes").
+    std::string homeRoot{};
+    // ais.json's top-level "memory": false: memory off for every AI that does not say "memory": true or name a
+    // directory (docs/one-home.md, "No memory"). True unless the file says false: a new install's AIs each get an
+    // empty memory directory of their own, which they may use or not.
+    bool memoryDefault = true;
     bool operator==(const Registry&) const = default;
 
     const Account* account(std::string_view name) const;
     const AI* aiNamed(std::string_view name) const;
     AI* aiNamed(std::string_view name);
+    // Whether the AI's memory is on: its own "memory" setting, else the file's.
+    bool memoryOn(std::string_view aiName) const;
     // Whether the AI links to the account.
     bool linked(std::string_view aiName, std::string_view account) const;
 };
@@ -104,6 +127,13 @@ struct Registry {
 // An account's or an AI's name: 1 to 64 letters, digits, '-', '_' or '.', not starting with '.' or '-' (the Claude
 // driver's rule for an account, drivers/claude/src/account.ts). A provider's: 1 to 32 lowercase letters, digits or '-'.
 bool isName(std::string_view name);
+// The name an AI added with none gets (docs/accounts.md, "An AI's name"): the product a person knows its harness by
+// (product_names.h productName: Claude, ChatGPT, Gemini, Grok, Muse; "AI" for another), and when an AI of that name is
+// there, "<Product>-2", "-3" ... the first one free. Always a name isName takes. A name is there when an AI's name is
+// it in any case (an AI "claude" and a new "Claude" would share ~/NexusWorkspaces/claude on a Mac's disk, which ignores
+// case), and the product itself is there when the primary conversation runs that harness (primaryHarness): its tab
+// is called it, and setup's workspace for it is ~/NexusWorkspaces/<harness>.
+std::string defaultAIName(const Registry& registry, std::string_view harness, std::string_view primaryHarness = {});
 bool isProvider(std::string_view provider);
 // Optional display labels and email addresses are single lines of up to 254 bytes.
 bool isAccountText(std::string_view value);
@@ -161,6 +191,16 @@ bool limitedFor(const Registry* registry, std::string_view aiName, std::string_v
 // true, the AI is not limited, and the account (if any) is one accounts.json holds, billed by subscription.
 // Deny-leaning: anything it cannot read is not admin.
 bool adminFor(const Registry* registry, std::string_view aiName, std::string_view account);
+
+// The Mock provider (product_names.h kMockHarness) is for testing nexus itself, never for a person: a server serves it
+// only when its config says `mock-provider on` (docs/mock.md, "The Mock provider"). withoutMock takes out of
+// `registry` every account of the Mock provider, unlinks it from every AI (and clears it as a default), and takes out
+// every AI that linked accounts and is left with none, so that no tab of it is shown. Returns what it took out, one
+// line each (empty when the registry held no Mock), for the log and the config repository's commit.
+std::vector<std::string> withoutMock(Registry* registry);
+// Why: the words of the commit that takes the Mock provider out, and of each line that says what was taken out.
+inline constexpr std::string_view kMockTakenOut =
+    "the Mock provider is for testing nexus itself, and this server's config does not say mock-provider on (docs/mock.md)";
 
 // The words of a billing in the files ("subscription", "api").
 std::string_view billingName(Billing billing);

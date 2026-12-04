@@ -4,6 +4,7 @@
 import { closeSync, fstatSync, readSync, realpathSync, statSync } from 'node:fs';
 
 import { isAccount, openConfigDir, readAccount, type Account, type AccountRefusal } from './account.js';
+import { claudeArgumentRefusal, claudeToRun, claudeVersionRefusal, findClaudeHere, runVersionSync, type VersionRun } from './claude.js';
 import { Driver, newSessionId, parseArguments, type Arguments, type Harness, type HarnessStart, type Host } from './driver.js';
 import { openMemoryDir } from './memory.js';
 import { encode, kProtocolVersion, type DriverMessage } from './protocol.js';
@@ -21,9 +22,9 @@ const kHere: Place = { home: process.env['HOME'] ?? '', platform: process.platfo
 
 /**
  * Why a limited AI (--limit cwd) cannot start here, or undefined: the limit is enforced or the session does not
- * start (fail closed). Only on the platforms whose sandbox nexus has measured it on (kDataRoots), only on the Claude
- * executable the driver ships (another's settings are not known to hold it), and never in a directory that would
- * hold what the limit keeps out (limitRefusal).
+ * start (fail closed). Only on the platforms whose sandbox nexus has measured it on (kDataRoots), and never in a
+ * directory that would hold what the limit keeps out (limitRefusal). The Claude it holds on is checked for every start,
+ * limited or not (claude.ts: no older than the version nexus measured it on).
  */
 export function limitedStartRefusal(args: Arguments, place: Place): string | undefined {
     if (args.limit === undefined) {
@@ -31,10 +32,6 @@ export function limitedStartRefusal(args: Arguments, place: Place): string | und
     }
     if (kDataRoots[place.platform] === undefined) {
         return `this AI is limited to its directory, and nexus cannot limit it on ${place.platform}`;
-    }
-    if (args.claudePath !== undefined) {
-        return 'this AI is limited to its directory, which holds only on the Claude the driver ships, and the drivers '
-            + `file names another (--claude ${args.claudePath})`;
     }
     if (place.home === '') {
         return 'this AI is limited to its directory, and HOME is not set, so the driver cannot tell what to keep it from';
@@ -93,8 +90,8 @@ export function readStartupContext(args: Arguments): Extract<DriverMessage, { ki
     } catch {
         return { kind: 'error', code: 'other',
             cause: args.primarySession ? 'Could not read the initial session context' : 'Could not read the AI startup context',
-            fix: args.primarySession ? 'Check the initial session launcher on the Nexus server.'
-                : 'Check the AI definition and its configured home files on the Nexus server.' };
+            fix: args.primarySession ? 'Check the initial session launcher on the nexus server.'
+                : 'Check the AI definition and its configured home files on the nexus server.' };
     }
     return undefined;
 }
@@ -103,12 +100,15 @@ export function readStartupContext(args: Arguments): Extract<DriverMessage, { ki
  * What the driver starts with: its arguments and its account, or the lines that refuse the start (hello, then an
  * error: `other` for arguments or a directory that cannot be used, or no sandbox for the AI on this machine (`tools`,
  * tools.ts), `no-credential` for an account with no login). No
- * line ever holds the account's token.
+ * line ever holds the account's token. The Claude it runs is the one --claude names, else the one claudeToRun finds
+ * with `findClaude`, asked its version with `claudeVersion` (claude.ts): none, one that does not run, or one older
+ * than nexus measured, refuses the start.
  */
 export function prepare(argv: readonly string[], isDir: (path: string) => boolean,
     findAccount: (name: string, verified: boolean) => Account | AccountRefusal,
     openConfig: (account: Account, migrateSettings: boolean) => string | undefined = () => undefined,
-    tools?: { cause: string; fix: string }, place: Place = kHere):
+    tools?: { cause: string; fix: string }, place: Place = kHere,
+    claudeVersion: (path: string) => VersionRun = runVersionSync, findClaude: () => string | undefined = findClaudeHere):
     { args: Arguments; account: Account } | { refusal: DriverMessage[] } {
     const hello: DriverMessage = { kind: 'hello', protocol: kProtocolVersion, harness: 'claude', features: ['limit', 'check'] };
     const args = parseArguments(argv);
@@ -118,6 +118,14 @@ export function prepare(argv: readonly string[], isDir: (path: string) => boolea
     const context = readStartupContext(args);
     if (context !== undefined) {
         return { refusal: [hello, context] };
+    }
+    // A drivers file from before setup named --claude: the server's configured claude, else the person's on the PATH.
+    const named = claudeToRun(args.claudePath, args.verified?.claude, findClaude);
+    if (named !== undefined) args.claudePath = named;
+    const claude = claudeArgumentRefusal(args.claudePath, args.verified?.claude)
+        ?? claudeVersionRefusal(args.claudePath ?? '', claudeVersion(args.claudePath ?? ''));
+    if (claude !== undefined) {
+        return { refusal: [hello, { kind: 'error', cause: claude.cause, fix: claude.fix, code: 'other' }] };
     }
     if (!isDir(args.cwd)) {
         return { refusal: [hello, { kind: 'error', cause: `cannot work in ${args.cwd}: it is not a directory`,
@@ -172,9 +180,9 @@ export function prepare(argv: readonly string[], isDir: (path: string) => boolea
 export function runProcess(startHarness: (start: HarnessStart, account: Account) => Harness, removed: readonly string[],
     findAccount: (name: string, verified: boolean) => Account | AccountRefusal = (name, verified) => readAccount(process.env['HOME'], name, verified),
     openConfig: (account: Account, migrateSettings: boolean) => string | undefined = openConfigDir,
-    tools?: { cause: string; fix: string }): void {
+    tools?: { cause: string; fix: string }, claudeVersion: (path: string) => VersionRun = runVersionSync): void {
     let exiting = false;
-    const ready = prepare(process.argv.slice(2), isDirectory, findAccount, openConfig, tools);
+    const ready = prepare(process.argv.slice(2), isDirectory, findAccount, openConfig, tools, kHere, claudeVersion);
     const account = 'refusal' in ready ? undefined : ready.account;
     const verified = 'refusal' in ready ? undefined : ready.args.verified;
     let launchedToken: string | undefined;

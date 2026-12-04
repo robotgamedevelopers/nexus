@@ -1,8 +1,9 @@
 #include "server/bus_listener.h"
 
-#include "driver/protocol.h"
 #include "launch_mode.h"
+#include "socket_temp.h"
 #include "server/bus_attachment.h"
+#include "server/bus_frame.h"
 #include "sync/bus_peer.h"
 
 #include <algorithm>
@@ -29,24 +30,31 @@ namespace {
 
 using Clock = std::chrono::steady_clock;
 using namespace std::chrono_literals;
-constexpr auto kRetry = 2s;
+// The restart wait after a hook exits, the cap on the refused restart's doubling, and nova-bus's --exec deadline for one
+// delivery are the policy's (policy/limits.h bus_retry_ms, bus_refused_retry_cap_ms, bus_delivery_timeout_ms), members
+// of BusListeners (bus_listener.h), whose defaults are today's values until the server gives it the policy's.
 // A refused delivery (a signed-out account, a busy queue) ends the hook by design: its helper exits nonzero so the
 // message stays on the bus. BusInbox already reported why, once. Restart after 1 s, doubling each time the same
 // inbox refuses again, up to 30 s; an admitted message resets it. A flat 2 s restart respawned nova-bus and logged
 // "hook exited" every 2 s for as long as an account stayed signed out (Studio, 2026-11-29).
-constexpr auto kRefusedRetryCap = 30s;
-Clock::duration refusedRetry(int refusals) {
+Clock::duration refusedRetry(int refusals, Clock::duration cap) {
     const auto wait = std::chrono::seconds(1) * (1LL << std::min(refusals - 1, 5));
-    return std::min<Clock::duration>(wait, kRefusedRetryCap);
+    return std::min<Clock::duration>(wait, cap);
 }
-constexpr auto kDeliveryTimeout = 8s; // nova-bus's --exec deadline
 // How long a hook asked to release its inbox (SIGTERM) is waited for before it is killed. nova-bus's own bound on a
 // clean exit is its read (readBlock, 1 s), an --exec helper's end (WaitDelay, 1 s) and the release of its presence key
 // (cleanupTimeout, 2 s): 4 s. The wait used to be 2.5 s, short of that, so a hook releasing over a slow Redis was
 // killed with its key still set, and the next server's hook waited out the key's 30 s (models/BusRelease.tla Kill).
 constexpr auto kReleaseWait = 5s;
-// Any byte can occupy two bytes after TSV escaping; allow four separators and a final newline.
-constexpr std::size_t kMaxFrame = 2 * (kBusAttachmentBytes + 2 * driver::kMaxLineBytes + 2 * 64) + 5;
+// What the server log says of a delivery cut before it was taken.
+constexpr char kCutAtDeadline[] = "a delivery was not taken within nova-bus's 8 s --exec deadline; it stays on the bus "
+                                  "and is tried again (a body too large to arrive and be put in place in 8 s is never "
+                                  "delivered)";
+constexpr char kNarrowSocket[] = "the system refused a delivery socket of 1 MiB each way (raise kern.ipc.maxsockbuf "
+                                 "on macOS, net.core.wmem_max and rmem_max on Linux); the message stays on the bus";
+constexpr char kCutShort[] = "a delivery ended before its whole message arrived (nova-bus's 8 s --exec deadline, or "
+                             "its helper's end); it stays on the bus and is tried again (a body too large to arrive "
+                             "in 8 s is never delivered)";
 
 void closeFd(int& fd) {
     if (fd >= 0) ::close(std::exchange(fd, -1));
@@ -76,66 +84,6 @@ bool busName(std::string_view s) {
     return !s.empty() && s.find_first_not_of(sync::kBusPeerCharacters) == s.npos;
 }
 
-bool streamId(std::string_view s) {
-    const auto dash = s.find('-');
-    return dash != std::string_view::npos && dash > 0 && dash + 1 < s.size() &&
-        s.find_first_not_of("0123456789") == dash &&
-        s.find_first_not_of("0123456789", dash + 1) == std::string_view::npos;
-}
-
-// Decode incrementally. Each connection holds only its decoded fields, including when
-// a large body is entirely made of escaped tabs or the chunk ends in the middle of an escape.
-struct Frame {
-    BusMessage msg;
-    bool ended = false;
-    bool escaped = false;
-    std::size_t field = 0;
-
-    bool feed(std::string_view bytes) {
-        const std::array fields{&msg.id, &msg.from, &msg.replyTo, &msg.subject, &msg.body};
-        // Nova's bus can name non-AI publishers longer than the registry's 128-byte limit.
-        // Preserve their full envelope for the private server inbox.
-        constexpr std::array<std::size_t, 5> limits{64, driver::kMaxLineBytes, 64, driver::kMaxLineBytes, kBusAttachmentBytes};
-        while (!bytes.empty()) {
-            if (ended) return false;
-            auto& out = *fields[field];
-            if (escaped) {
-                if (field == 1 || out.size() == limits[field]) return false; // bus names contain no escaped characters
-                switch (bytes.front()) {
-                case 't': out.push_back('\t'); break;
-                case 'n': out.push_back('\n'); break;
-                case 'r': out.push_back('\r'); break;
-                case '\\': out.push_back('\\'); break;
-                default: return false;
-                }
-                escaped = false;
-                bytes.remove_prefix(1);
-                continue;
-            }
-            const auto n = std::min(bytes.find_first_of("\\\t\r\n"), bytes.size());
-            if (n > limits[field] - out.size()) return false;
-            out.append(bytes.substr(0, n));
-            bytes.remove_prefix(n);
-            if (bytes.empty()) break;
-            switch (bytes.front()) {
-            case '\\': escaped = true; break;
-            case '\t':
-                if (++field == fields.size()) return false;
-                break;
-            case '\n':
-                if (field + 1 != fields.size() || !streamId(msg.id) || !sync::busEnvelopeSender(msg.from) ||
-                    (msg.replyTo != "-" && !streamId(msg.replyTo))) return false;
-                if (msg.replyTo == "-") msg.replyTo.clear();
-                ended = true;
-                break;
-            default: return false; // an unescaped carriage return
-            }
-            bytes.remove_prefix(1);
-        }
-        return true;
-    }
-};
-
 bool ownedHelper(int fd, pid_t group) {
     pid_t pid = -1;
 #ifdef __APPLE__
@@ -159,6 +107,24 @@ bool safeWrites(int fd) {
     return true;
 #endif
 }
+
+} // namespace
+
+bool widenBusSocket(int fd) {
+    for (int option : {SO_SNDBUF, SO_RCVBUF}) {
+        int size = kBusSocketBuffer;
+        if (::setsockopt(fd, SOL_SOCKET, option, &size, sizeof size) != 0) return false;
+        socklen_t length = sizeof size;
+        if (::getsockopt(fd, SOL_SOCKET, option, &size, &length) != 0) return false;
+        if (size < static_cast<int>(kBusStageBuffer)) {
+            errno = ENOBUFS;
+            return false;
+        }
+    }
+    return true;
+}
+
+namespace {
 
 ssize_t writeSocket(int fd, const char* bytes, std::size_t size) {
 #ifdef MSG_NOSIGNAL
@@ -190,13 +156,18 @@ std::string quote(std::string_view s) {
 
 struct BusListeners::Hook {
     std::string name, address, directory, path;
-    Frame frame;
-    int listenFd = -1, output = -1, connection = -1;
+    BusFrame frame;
+    // Read a staging buffer at a time: a long body crosses in big reads, well inside nova-bus's 8 s.
+    std::vector<char> incoming = std::vector<char>(kBusStageBuffer);
+    // Where a long body is staged as it arrives: the server's staging directory, else this hook's private one.
+    int listenFd = -1, output = -1, connection = -1, stagingFd = -1;
     pid_t pid = -1;
-    bool complete = false, awaitingFlush = false, badFrameReported = false;
+    bool complete = false, awaitingFlush = false, badFrameReported = false, stagingReported = false;
     // refused: this hook's current helper was told Retry, so its exit is expected. refusals: in a row, for the backoff.
     bool refused = false;
     int refusals = 0;
+    // Whether this inbox's claim of its name runs the rehook now or waits for a delivery it takes (BusClaimGate).
+    BusClaimGate gate;
     // With the prefixed names: the hook said its nova-bus does not know --nexus-server (tooOld), or refused it for want
     // of the server's mark (markRefused). parked: not started again until the file watched changes (park).
     bool tooOld = false, markRefused = false, parked = false;
@@ -209,13 +180,15 @@ struct BusListeners::Hook {
 
     void disconnect() {
         closeFd(connection);
-        frame = {};
+        frame.reset(stagingFd);
         complete = false;
         awaitingFlush = false;
     }
 
     void closeInbox() {
         disconnect();
+        frame.reset(-1);
+        closeFd(stagingFd);
         statusPrefix.clear();
         closeFd(listenFd);
         if (!path.empty()) ::unlink(path.c_str());
@@ -262,11 +235,13 @@ struct BusListeners::Hook {
 
     // The hook retries a lost Redis connection without exiting. Recognize its fixed status
     // prefixes so that outage is visible even if no message arrives. Never log its output.
-    void drainStatus(const std::string& name, const std::function<void(const std::string&)>& report) {
+    // True when the hook claimed its name (HOOK OK, once per hook process: BusListeners::setClaimed).
+    bool drainStatus(const std::string& name, const std::function<void(const std::string&)>& report) {
+        bool claimed = false;
         char bytes[4096];
         for (int i = 0; i < 4; ++i) {
             const ssize_t n = ::read(output, bytes, sizeof bytes);
-            if (n <= 0) return;
+            if (n <= 0) return claimed;
             for (char c : std::string_view(bytes, static_cast<std::size_t>(n))) {
                 if (c != '\n') {
                     if (statusPrefix.size() < 64) statusPrefix += c;
@@ -278,6 +253,7 @@ struct BusListeners::Hook {
                            statusPrefix.starts_with("nova-bus hook: cannot reach")) {
                     reportOnce(name, "the bus is unavailable; check its Redis endpoint and credentials", report);
                 } else if (statusPrefix.starts_with("HOOK OK name=") || statusPrefix.starts_with("HOOK RECONNECTED name=")) {
+                    claimed = claimed || statusPrefix.starts_with("HOOK OK name=");
                     lastFailure.clear();
                 } else if (sync::novaBusTooOld(statusPrefix)) {
                     tooOld = true;
@@ -287,16 +263,22 @@ struct BusListeners::Hook {
                 statusPrefix.clear();
             }
         }
+        return claimed;
     }
 
     std::string start(const std::string& home, const std::string& self, const std::string& name,
-                      const std::string& launcher, bool prefixed) {
+                      const std::string& launcher, bool prefixed, int stagingDir) {
         tooOld = markRefused = false;
         if (!home.starts_with('/') || !self.starts_with('/')) return "the home and server executable must be absolute paths";
-        char temp[] = "/tmp/nexus-bus-XXXXXX";
-        if (!::mkdtemp(temp)) return "cannot create a private directory for delivery";
+        std::string temp = socketTempRoot() + "/nexus-bus-XXXXXX";
+        if (!::mkdtemp(temp.data())) return "cannot create a private directory for delivery under " + socketTempRoot();
         directory = temp;
         path = directory + "/receive";
+        closeFd(stagingFd);
+        stagingFd = stagingDir >= 0 ? ::fcntl(stagingDir, F_DUPFD_CLOEXEC, 3)
+                                    : ::open(directory.c_str(), O_DIRECTORY | O_RDONLY | O_CLOEXEC);
+        if (stagingFd < 0) return "cannot open the directory where a long message's body is staged";
+        frame.reset(stagingFd);
         sockaddr_un local{};
         listenFd = ::socket(AF_UNIX, SOCK_STREAM, 0);
         if (!socketAddress(path, &local) || listenFd < 0 || !prepareFd(listenFd) ||
@@ -369,7 +351,7 @@ struct BusListeners::Hook {
     }
 
     bool receive(const std::string& name, const Accept& accept,
-                 const std::function<void(const std::string&)>& report) {
+                 const std::function<void(const std::string&)>& report, Clock::duration deliveryTimeout) {
         if (connection < 0) {
             const int fd = ::accept(listenFd, nullptr, nullptr);
             if (fd < 0) return false;
@@ -377,37 +359,58 @@ struct BusListeners::Hook {
                 ::close(fd);
                 return false;
             }
+            // Refused only if the system will not give a delivery's socket a stage buffer each way: said, so a long
+            // message that then crosses too slowly for nova-bus's 8 s is never a mystery (kBusSocketBuffer).
+            if (!widenBusSocket(fd)) {
+                reportOnce(name, kNarrowSocket, report);
+                ::close(fd);
+                return false;
+            }
             connection = fd;
-            deadline = Clock::now() + kDeliveryTimeout;
+            deadline = Clock::now() + deliveryTimeout;
         }
         if (awaitingFlush) return false;
+        // A delivery cut (nova-bus's 8 s deadline, the helper's end) stays on the bus and comes again whole, never
+        // lost or taken twice. A body too large to arrive and be put in place in 8 s on this machine never fits: said,
+        // once, as each cut is (docs/accounts.md, "Message bus ownership").
         if (Clock::now() >= deadline) {
+            reportOnce(name, kCutAtDeadline, report);
             disconnect();
             return false;
         }
-        char bytes[8192];
         // Share a serving pass fairly among large incoming messages and the rest of the server.
         for (int read = 0; !complete && read < 32; ++read) {
-            const ssize_t n = ::recv(connection, bytes, sizeof bytes, 0);
+            const ssize_t n = ::recv(connection, incoming.data(), incoming.size(), 0);
             if (n == 0) {
-                if (!frame.ended) { disconnect(); return false; }
+                if (!frame.ended()) {
+                    reportOnce(name, kCutShort, report);
+                    disconnect();
+                    return false;
+                }
                 complete = true; // the helper half-closed after forwarding one complete message
             } else if (n < 0) {
                 if (errno == EINTR) continue;
                 if (errno != EAGAIN && errno != EWOULDBLOCK) disconnect();
                 return false;
-            } else if (!frame.feed({bytes, static_cast<std::size_t>(n)})) {
-                if (report && !badFrameReported) {
-                    report("message bus for " + name + ": the pending message has an invalid envelope or exceeds the "
-                           "32 MiB body or 1 MiB subject limit; correct the message on the bus");
+            } else if (const auto fed = frame.feed({incoming.data(), static_cast<std::size_t>(n)}); fed != BusFrame::Fed::Ok) {
+                // A body of any size is taken (staged as it arrives): what is refused is an envelope that is not one.
+                if (fed == BusFrame::Fed::Invalid && report && !badFrameReported) {
+                    report("message bus for " + name + ": the pending message has an invalid envelope (its ids, its "
+                           "sender, or a subject over 1 MiB); correct the message on the bus");
                     badFrameReported = true;
+                }
+                // Its body could not be staged (a full disk): cut, so it stays on the bus and comes again.
+                if (fed == BusFrame::Fed::Storage && report && !stagingReported) {
+                    report("message bus for " + name + ": " + frame.problem() + "; the message stays on the bus and "
+                           "is delivered again");
+                    stagingReported = true;
                 }
                 disconnect();
                 return false;
             }
         }
         if (!complete) return false;
-        switch (accept(name, frame.msg)) {
+        switch (accept(name, frame.message())) {
         case BusAccept::Admit: awaitingFlush = true; refused = false; refusals = 0; return true;
         case BusAccept::Retry: refused = true; disconnect(); return false;
         case BusAccept::Wait: return false;
@@ -471,6 +474,21 @@ void BusListeners::configure(const std::map<std::string, std::string>& addresses
             continue;
         }
         hooks_.emplace(name, std::make_unique<Hook>(name, address));
+    }
+}
+
+void BusListeners::claim(Hook& hook, const std::string& name) {
+    switch (hook.gate.claimed(hook.refusals > 0)) {
+    case BusClaimGate::Claim::Run:
+        if (claimed_) claimed_(name);
+        return;
+    case BusClaimGate::Claim::HoldSaid:
+        if (report_)
+            report_("message bus for " + name + ": its hook claims the name, but each delivery to it is refused (the "
+                    "reason is said above), so the hook ends and is started again; the sprint rehook waits until a "
+                    "delivery is taken, and runs then");
+        return;
+    case BusClaimGate::Claim::Hold: return;
     }
 }
 
@@ -554,7 +572,7 @@ bool BusListeners::serve(const Accept& accept) {
     for (auto& [name, hook] : hooks_) {
         std::string failure;
         if (hook->pid > 0) {
-            hook->drainStatus(name, report_);
+            if (hook->drainStatus(name, report_)) claim(*hook, name);
             // One look at the hook's process per pass. Two looks let the hook exit between them: a hook told Retry
             // exits by design, and its exit, seen by the second look but not the first, was reported as a failure
             // ("hook exited") and restarted on the failure's 2 s, not the refusal's backoff (CI, 2026-11-30: three
@@ -562,11 +580,11 @@ bool BusListeners::serve(const Accept& accept) {
             const bool running = runningCheck_ ? runningCheck_(hook->pid, hook->started()) : hook->started();
             // Gone: what it said before it exited is all in its pipe now, which the drain before the look may have
             // missed (an older nova-bus's refusal of --nexus-server is said, then it exits at once).
-            if (!running) hook->drainStatus(name, report_);
+            if (!running && hook->drainStatus(name, report_)) claim(*hook, name);
             if (!running && hook->refused) {
                 hook->stop();
                 hook->refused = false;
-                hook->retryAt = Clock::now() + refusedRetry(++hook->refusals);
+                hook->retryAt = Clock::now() + refusedRetry(++hook->refusals, refusedRetryCap_);
                 continue;
             }
             if (!running && (hook->tooOld || hook->markRefused)) {
@@ -582,20 +600,22 @@ bool BusListeners::serve(const Accept& accept) {
             if (const auto problem = prefixed_ ? busNamesMarkProblem(home_) : std::string(); !problem.empty()) {
                 if (report_ && problem != markReported_) report_(problem + "; no inbox is hooked until it is");
                 markReported_ = problem;
-                hook->retryAt = Clock::now() + kRetry;
+                hook->retryAt = Clock::now() + retry_;
                 continue;
             }
             if (!markReported_.empty() && report_) report_("the server's mark is in place; the inboxes are hooked as nexus/<name>");
             markReported_.clear();
-            failure = hook->start(home_, self_, name, launcher_, prefixed_);
+            failure = hook->start(home_, self_, name, launcher_, prefixed_, stagingDir_);
         }
         if (!failure.empty()) {
             if (report_ && failure != hook->lastFailure) report_("message bus for " + name + ": " + failure + "; retrying");
             hook->lastFailure = failure;
             hook->stop();
-            hook->retryAt = Clock::now() + kRetry;
-        } else if (hook->pid > 0 && hook->receive(name, accept, report_)) {
+            hook->retryAt = Clock::now() + retry_;
+        } else if (hook->pid > 0 && hook->receive(name, accept, report_, deliveryTimeout_)) {
             accepted = true;
+            // Taken, on a hook that stays: the claim held while the inbox refused runs now (BusClaimGate).
+            if (hook->gate.admitted() && claimed_) claimed_(name);
         }
     }
     return accepted;
@@ -613,6 +633,7 @@ void BusListeners::flushed() {
         hook->disconnect();
         hook->lastFailure.clear();
         hook->badFrameReported = false;
+        hook->stagingReported = false;
     }
 }
 
@@ -623,17 +644,18 @@ int busDeliver(const std::string& path) {
     if (fd < 0) return 1;
     // nova-bus also enforces its --exec deadline from outside this process.
     timeval timeout{8, 0};
-    bool ok = safeWrites(fd) && ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof timeout) == 0 &&
+    bool ok = safeWrites(fd) && widenBusSocket(fd) &&
+        ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof timeout) == 0 &&
         ::setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof timeout) == 0 &&
         ::connect(fd, reinterpret_cast<const sockaddr*>(&local), sizeof local) == 0;
-    std::size_t total = 0;
-    char bytes[8192];
+    std::vector<char> buffer(kBusStageBuffer);
+    char* bytes = buffer.data();
     while (ok) {
-        const ssize_t n = ::read(STDIN_FILENO, bytes, sizeof bytes);
+        const ssize_t n = ::read(STDIN_FILENO, bytes, buffer.size());
         if (n < 0 && errno == EINTR) continue;
         if (n == 0) break;
-        if (n < 0 || static_cast<std::size_t>(n) > kMaxFrame - total) { ok = false; break; }
-        total += static_cast<std::size_t>(n);
+        // Any length is passed on: the server stages a long body as it arrives (server/bus_frame.h).
+        if (n < 0) { ok = false; break; }
         std::size_t sent = 0;
         while (sent < static_cast<std::size_t>(n)) {
             const ssize_t out = writeSocket(fd, bytes + sent, static_cast<std::size_t>(n) - sent);

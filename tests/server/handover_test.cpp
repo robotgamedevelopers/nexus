@@ -128,8 +128,16 @@ struct FakeServer final : ServerPort {
     int gapPolls = 2;
     int gapLeft = 0;
     bool crashInGap = false;
+    bool loseSwapAnswer = false;  // takes the swap, and its answer is lost (busy past the socket's timeout)
     int swapRequests = 0;
     int swaps = 0;
+    // A loop held (busy; the studio, 2026-12-04): until `heldUntil` the server holds its socket and answers nothing, so
+    // each probe connects and waits out the socket's timeout (kHeldProbeMs) for no answer (ServerSeen::held). With
+    // `holdOnRequestMs` the loop is held from a `swap` or `drain` request on: the request is taken, its answer lost.
+    std::uint64_t heldUntil = 0;
+    std::uint64_t holdOnRequestMs = 0;
+    static constexpr std::uint64_t kHeldProbeMs = 4000;
+    int startedBeside = 0;  // starts asked while this server's process still runs
     std::set<std::string> starterUnreadable;  // builds the supervisor that would start them cannot read
 
     FakeServer(FakePlacement& p, std::uint64_t& clock) : placement(p), now(clock), build(kB1) {}
@@ -175,9 +183,31 @@ struct FakeServer final : ServerPort {
         }
     }
 
+    bool holding() {
+        if (now >= heldUntil) {
+            return false;
+        }
+        now += kHeldProbeMs;
+        return true;
+    }
+
+    // The request is taken, then the loop is held past the socket's timeout: its answer is lost.
+    bool holdAfterRequest() {
+        if (holdOnRequestMs == 0) {
+            return false;
+        }
+        heldUntil = now + holdOnRequestMs;
+        now += kHeldProbeMs;
+        return true;
+    }
+
     store::Status probe(ServerSeen* out) override {
-        tick();
         *out = ServerSeen{};
+        if (holding()) {
+            out->held = true;
+            return store::Status::ok();
+        }
+        tick();
         if (gapLeft > 0) {
             if (--gapLeft == 0) {
                 if (crashInGap) {
@@ -221,6 +251,9 @@ struct FakeServer final : ServerPort {
             draining = true;
             drainDeadline = now + drainLimitMs;
         }
+        if (holdAfterRequest()) {
+            return DrainReply::Closed;
+        }
         tick();
         return DrainReply::Accepted;
     }
@@ -243,7 +276,10 @@ struct FakeServer final : ServerPort {
             return SwapReply::Refused;
         }
         swapTo = hash;  // swapping, not draining (Handover.tla DrainStep)
-        return SwapReply::Accepted;
+        if (holdAfterRequest()) {
+            return SwapReply::Closed;
+        }
+        return loseSwapAnswer ? SwapReply::Closed : SwapReply::Accepted;
     }
 
     bool alive(pid_t p) override { return p == pid && !down; }
@@ -262,6 +298,9 @@ struct FakeServer final : ServerPort {
     StartReply stepStart(const std::string& expectedBuild, std::uint64_t elapsed_ms, std::uint64_t limit_ms,
                          std::string* why) override {
         ++startCalls;
+        if (!down) {
+            ++startedBeside;
+        }
         const std::string launch = placement.cur;
         if (broken.find(launch) != broken.end()) {
             if (elapsed_ms >= limit_ms) {
@@ -1360,6 +1399,75 @@ void testSwap() {
         CHECK(g.srv.swapRequests == 0 && g.srv.swaps == 0 && g.srv.drainRequests == 1);
         CHECK(g.srv.stopCalls == 1 && g.srv.startCalls >= 1 && g.srv.build == kB2);
         CHECK(g.pl.cur == kB2 && g.pl.prev == kB1);
+    }
+
+    // 11. A swap taken whose answer is lost (the server busy past the socket's timeout; the studio's rollback,
+    //     2026-12-02): the exec's gap is waited out as a swap's, nothing is started beside the process, and it serves
+    //     B2 with its work. Before, the gap read as a server gone, and a start was asked mid-swap.
+    {
+        Rig g;
+        g.srv.loseSwapAnswer = true;
+        g.srv.gapPolls = 5;
+        Handover h(g.fs, g.pl, g.srv, "handover", g.opts);
+        Result r;
+        CHECK(h.to(kB2, r) == kExitOk);
+        CHECK(g.srv.swapRequests == 1 && g.srv.swaps == 1 && g.srv.build == kB2);
+        CHECK(g.srv.startCalls == 0 && g.srv.stopCalls == 0 && g.srv.drainRequests == 0);
+        CHECK(g.srv.turnOpen && g.srv.agents);
+    }
+
+    // 12. The studio, 2026-12-04: the swap asked of a server whose loop is then held some 44 s (longer than the exec's
+    //     30 s limit): the request is taken and its answer lost, every probe connects and gets no answer (held), then
+    //     it swaps at its swap point and serves B2. Its silence is not the exec's gap: the install succeeds, nothing is
+    //     started beside it. Before, the held loop was timed as a gap and the handover failed ("has not answered on its
+    //     socket for 30 s") while the server went on to swap and serve the target.
+    {
+        Rig g;
+        g.srv.holdOnRequestMs = 44000;
+        Handover h(g.fs, g.pl, g.srv, "handover", g.opts);
+        Result r;
+        CHECK(h.to(kB2, r) == kExitOk);
+        CHECK(g.srv.swapRequests == 1 && g.srv.swaps == 1 && g.srv.build == kB2 && g.pl.cur == kB2);
+        CHECK(g.srv.startCalls == 0 && g.srv.stopCalls == 0 && g.srv.drainRequests == 0);
+        CHECK(g.srv.turnOpen && g.srv.agents);
+        CHECK(r.err.empty());
+        CHECK(!r.out.empty() && r.out.back() == "serving " + kB2 + " (previous " + kB1 + ")");
+        CHECK(!g.fs.has("handover/state"));
+    }
+
+    // 13. A loop held past the drain's own deadline fails the handover loudly, naming the held loop and the process,
+    //     and starts and stops nothing; the exec's limit is not what ends it.
+    {
+        Rig g;
+        g.srv.holdOnRequestMs = 1000000000;
+        g.opts.drain_wait_ms = 40000;
+        Handover h(g.fs, g.pl, g.srv, "handover", g.opts);
+        Result r;
+        CHECK(h.to(kB2, r) != kExitOk);
+        CHECK(g.srv.startCalls == 0 && g.srv.stopCalls == 0 && g.srv.swaps == 0);
+        bool said = false;
+        for (const std::string& e : r.err) {
+            said = said || (e.find("process 4242") != std::string::npos &&
+                            e.find("has not answered `status` for the drain's 40 s: its loop is held") !=
+                                std::string::npos);
+        }
+        CHECK(said);
+    }
+
+    // 14. A server that takes no swap, held a while after `drain`: a held loop is never a server gone, so no start is
+    //     asked while its process runs; it drains at its quiet point and the target starts. Before, the first
+    //     unanswered probe went straight to the start, beside the running server.
+    {
+        Rig g;
+        g.srv.takesSwap = false;
+        g.srv.turnOpen = false;
+        g.srv.agents = false;
+        g.srv.holdOnRequestMs = 10000;
+        Handover h(g.fs, g.pl, g.srv, "handover", g.opts);
+        Result r;
+        CHECK(h.to(kB2, r) == kExitOk);
+        CHECK(g.srv.startedBeside == 0 && g.srv.startCalls >= 1 && g.srv.build == kB2);
+        CHECK(g.srv.drainRequests == 1 && g.srv.stopCalls == 0);
     }
 
     // 9. Status lines: the third, `pid <n>` and ` swapping <hash>`, read and refused.

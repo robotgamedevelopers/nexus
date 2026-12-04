@@ -659,10 +659,271 @@ void keptDraftsAcrossARestart() {
     CHECK(loadKeptDrafts(mem.store(), "studio", &readable, &warning).empty());
 }
 
+// The composers in memory, through the file's own text: what fileComposerStore does, but the OS (the lock, the file).
+struct MemoryComposers {
+    std::string text;                   // empty: no file yet
+    std::string writeError;
+    int writes = 0;
+    ComposerStore store() {
+        ComposerStore s;
+        s.where = "/fake/composers.txt";
+        s.read = [this](ComposerFile* file, std::string* error) {
+            file->clear();
+            return text.empty() || parseComposers(text, file, error);
+        };
+        s.update = [this](const ComposerChange& change, std::string* error) {
+            if (!writeError.empty()) {
+                *error = writeError;
+                return false;
+            }
+            ComposerFile file;
+            if (!text.empty() && !parseComposers(text, &file, error)) return false;
+            applyComposerChange(&file, change);
+            text = formatComposers(file);
+            ++writes;
+            return true;
+        };
+        return s;
+    }
+};
+
+sync::Sessions aiList(std::initializer_list<const char*> names) {
+    sync::Sessions s;
+    std::vector<sync::ServerAI> ais;
+    for (const char* n : names) ais.push_back(sync::ServerAI{n});
+    s.setAIs(std::move(ais));
+    return s;
+}
+
+// One frame's keep, as FrameHost::keepComposers makes it: the keeper's step, its changes saved for "studio".
+void keepStep(ComposerKeeper& keeper, Model& model, const ComposerStore& store) {
+    auto changes = keeper.step(model);
+    std::string error;
+    if (!changes.empty()) CHECK(saveComposerChange(store, ComposerChange{"studio", std::move(changes)}, &error));
+}
+
+std::size_t tabNamed(const Model& model, const char* name) {
+    for (std::size_t i = 0; i < model.tab_count(); ++i)
+        if (model.tab(i).name == name) return i;
+    return model.tab_count();
+}
+
+// The composers' file: any bytes of a held message and a draft come back as typed, each under its server and AI, the
+// primary conversation's too; a file cut short, with a bad length, server or AI, or not of this kind reads as nothing.
+void composersTextRoundTrips() {
+    const ComposerFile file{{{"studio", "ada"}, {"one\ntwo", "typing\n"}}, {{"studio", "bo"}, {"", "only a draft"}},
+        {{"studio", "@primary"}, {"held only", ""}}, {{"mini", "ada"}, {std::string("a\0b", 3), "composer x y 1 1\n"}}};
+    ComposerFile read;
+    std::string error;
+    CHECK(parseComposers(formatComposers(file), &read, &error) && read == file);
+    CHECK(parseComposers(formatComposers({}), &read, &error) && read.empty());
+    const std::string text = formatComposers({{{"studio", "ada"}, {"hi", "yo"}}});
+    CHECK(text == "nexus composers 1\ncomposer studio ada 2 2\nhi\nyo\n");
+    CHECK(!parseComposers(text.substr(0, text.size() - 1), &read, &error) && has(error, "cut short") && read.empty());
+    CHECK(!parseComposers(text.substr(0, text.size() - 4), &read, &error) && has(error, "cut short"));
+    CHECK(!parseComposers("nexus composers 1\ncomposer studio ada 2\nhi\n", &read, &error) && has(error, "<server>"));
+    CHECK(!parseComposers("nexus composers 1\ncomposer studio ada x 0\n\n\n", &read, &error) &&
+          has(error, "not a number"));
+    CHECK(!parseComposers("nexus composers 1\ncomposer studio .ada 0 0\n\n\n", &read, &error) && has(error, "<ai>"));
+    CHECK(!parseComposers("nexus composers 1\ncomposer s a 0 1\n\nx\ncomposer s a 0 1\n\ny\n", &read, &error) &&
+          has(error, "two entries"));
+    CHECK(!parseComposers("nexus kept drafts 2\n", &read, &error) && has(error, "first line"));
+    // A change sets only the entries it names; both empty removes one.
+    ComposerFile changed = file;
+    applyComposerChange(&changed, ComposerChange{"studio", {{"ada", {}}, {"cy", {"h", ""}}}});
+    CHECK(changed.count({"studio", "ada"}) == 0 && changed.at({"studio", "cy"}).held == "h");
+    CHECK(changed.at({"mini", "ada"}) == file.at({"mini", "ada"}) && changed.at({"studio", "bo"}).draft == "only a draft");
+    CHECK(composersFor(changed, "mini").size() == 1 && composersFor(changed, "studio").size() == 3);
+}
+
+// Type and hold two lines and type a draft; quit (the model and keeper dropped); launch again with the file: when the
+// AI's tab arrives its held message is held and its draft its draft, each exactly as it was, never joined.
+void composersComeBackAfterAQuit() {
+    MemoryComposers mem;
+    {
+        Model model({});
+        sync::AIStrip strip;
+        ComposerKeeper keeper;
+        strip.take(model, aiList({"ada", "bo"}));
+        keepStep(keeper, model, mem.store());
+        CHECK(mem.writes == 0);     // nothing typed, nothing written
+        const std::size_t ada = tabNamed(model, "ada");
+        CHECK(model.set_draft(ada, "first line"));
+        CHECK(model.hold_draft(ada));
+        keepStep(keeper, model, mem.store());
+        CHECK(model.set_draft(ada, "second line"));
+        CHECK(model.hold_draft(ada));
+        keepStep(keeper, model, mem.store());
+        CHECK(model.set_draft(ada, "still typing"));
+        keepStep(keeper, model, mem.store());
+        CHECK(model.tab(ada).held == "first line\nsecond line");
+    }
+    bool readable = false;
+    std::string warning;
+    // Another server's window gets nothing.
+    CHECK(loadComposers(mem.store(), "mini", &readable, &warning).empty() && readable);
+    Model model({});
+    sync::AIStrip strip;
+    ComposerKeeper keeper(loadComposers(mem.store(), "studio", &readable, &warning));
+    CHECK(readable && warning.empty());
+    keepStep(keeper, model, mem.store());   // no tabs yet: the file is left as it is
+    const int writes = mem.writes;
+    strip.take(model, aiList({"ada", "bo"}));
+    keepStep(keeper, model, mem.store());
+    const Tab& ada = model.tab(tabNamed(model, "ada"));
+    CHECK(ada.held == "first line\nsecond line");
+    CHECK(ada.draft == "still typing");
+    CHECK(model.tab(tabNamed(model, "bo")).held.empty() && model.tab(tabNamed(model, "bo")).draft.empty());
+    CHECK(mem.writes == writes);            // given back as saved: nothing to write
+}
+
+// A window that learns its server only after launch (iOS: the server the person types in the Server dialog, or the
+// one kept in server.txt; main_ios.cpp keepServer) reads what it kept for that server then: the drafts of AIs without a
+// tab come back as their tabs arrive, and each AI tab's held message and draft as it was. Another server's window gets
+// nothing of it; a server that cannot key an entry keeps nothing and says so; a file that did not read is not written.
+void serverKeptLoadsWhenTheServerIsKnown() {
+    MemoryKept kept;
+    MemoryComposers composers;
+    std::string error;
+    CHECK(saveKeptChange(kept.store(), KeptChange{"me@mac", {{"bo", "for bo"}}, {}}, &error));
+    CHECK(saveComposerChange(composers.store(), ComposerChange{"me@mac", {{"ada", {"held line", "typing"}}}}, &error));
+    std::vector<std::string> warnings;
+    ServerKept none = loadServerKept(kept.store(), composers.store(), "me@other", &warnings);
+    CHECK(none.drafts.empty() && none.composers.empty() && none.draftsReadable && none.composersReadable);
+    CHECK(warnings.empty());
+
+    ServerKept back = loadServerKept(kept.store(), composers.store(), "me@mac", &warnings);
+    CHECK(back.draftsReadable && back.composersReadable && warnings.empty());
+    Model model({});
+    sync::AIStrip strip({}, std::string(), std::move(back.drafts));
+    ComposerKeeper keeper(std::move(back.composers));
+    strip.take(model, aiList({"ada", "bo"}));
+    keeper.step(model);
+    const Tab& ada = model.tab(tabNamed(model, "ada"));
+    CHECK(ada.held == "held line" && ada.draft == "typing");
+    CHECK(model.tab(tabNamed(model, "bo")).draft == "for bo");
+
+    ServerKept spaced = loadServerKept(kept.store(), composers.store(), "me@mac x", &warnings);
+    CHECK(!spaced.draftsReadable && !spaced.composersReadable && spaced.drafts.empty() && spaced.composers.empty());
+    CHECK(warnings.size() == 1 && has(warnings[0], "kept in this window only"));
+    warnings.clear();
+    composers.text = "something else\n";
+    ServerKept bad = loadServerKept(kept.store(), composers.store(), "me@mac", &warnings);
+    CHECK(bad.draftsReadable && bad.drafts.size() == 1 && !bad.composersReadable && bad.composers.empty());
+    CHECK(warnings.size() == 1 && has(warnings[0], "/fake/composers.txt"));
+}
+
+// The person's send (Command-Enter, as view.cpp's Release makes it: the held message and the draft go as one) clears
+// the saved entry; so does Command-Delete.
+void aSendClearsTheSavedEntry() {
+    MemoryComposers mem;
+    Model model({});
+    sync::AIStrip strip;
+    ComposerKeeper keeper;
+    strip.take(model, aiList({"ada", "bo"}));
+    const std::size_t ada = tabNamed(model, "ada"), bo = tabNamed(model, "bo");
+    CHECK(model.set_draft(ada, "held"));
+    CHECK(model.hold_draft(ada));
+    CHECK(model.set_draft(ada, "draft"));
+    CHECK(model.set_draft(bo, "for bo"));
+    keepStep(keeper, model, mem.store());
+    bool readable = false;
+    std::string warning;
+    CHECK(loadComposers(mem.store(), "studio", &readable, &warning).size() == 2);
+    CHECK(model.hold_draft(ada));
+    CHECK(model.set_draft(ada, model.tab(ada).held));
+    CHECK(model.send(ada));
+    model.pop_held(ada);
+    keepStep(keeper, model, mem.store());
+    auto saved = loadComposers(mem.store(), "studio", &readable, &warning);
+    CHECK(saved.size() == 1 && saved.count("ada") == 0 && saved.at("bo").draft == "for bo");
+    model.clear_composer(bo);
+    keepStep(keeper, model, mem.store());
+    CHECK(mem.text == "nexus composers 1\n");
+}
+
+// A crash between saves loses at most the change not yet saved: each step saves what changed since the last.
+void aCrashLosesAtMostTheLastChange() {
+    MemoryComposers mem;
+    {
+        Model model({});
+        sync::AIStrip strip;
+        ComposerKeeper keeper;
+        strip.take(model, aiList({"ada"}));
+        CHECK(model.set_draft(0, "saved"));
+        CHECK(model.hold_draft(0));
+        CHECK(model.set_draft(0, "also saved"));
+        keepStep(keeper, model, mem.store());
+        CHECK(model.set_draft(0, "also saved, and this"));  // the crash comes before the next step
+    }
+    bool readable = false;
+    std::string warning;
+    Model model({});
+    sync::AIStrip strip;
+    ComposerKeeper keeper(loadComposers(mem.store(), "studio", &readable, &warning));
+    strip.take(model, aiList({"ada"}));
+    keepStep(keeper, model, mem.store());
+    CHECK(model.tab(0).held == "saved" && model.tab(0).draft == "also saved");
+}
+
+// A tab that goes (its AI taken off the server) and comes back gets its held message back, and a kept draft given
+// back by the strip is not doubled; a failed restart's resend writes every tab again.
+void composersFollowATabThatReturns() {
+    MemoryComposers mem;
+    Model model({});
+    sync::AIStrip strip;
+    ComposerKeeper keeper;
+    strip.take(model, aiList({"ada", "bo"}));
+    const std::size_t bo = tabNamed(model, "bo");
+    CHECK(model.set_draft(bo, "held for bo"));
+    CHECK(model.hold_draft(bo));
+    CHECK(model.set_draft(bo, "draft for bo"));
+    keepStep(keeper, model, mem.store());
+    strip.take(model, aiList({"ada"}));
+    keepStep(keeper, model, mem.store());
+    CHECK(tabNamed(model, "bo") == model.tab_count());
+    bool readable = false;
+    std::string warning;
+    CHECK(loadComposers(mem.store(), "studio", &readable, &warning).at("bo").held == "held for bo");
+    strip.take(model, aiList({"ada", "bo"}));   // the strip gives the kept draft back
+    keepStep(keeper, model, mem.store());
+    const Tab& back = model.tab(tabNamed(model, "bo"));
+    CHECK(back.held == "held for bo" && back.draft == "draft for bo");
+    const int writes = mem.writes;
+    keeper.resend();
+    keepStep(keeper, model, mem.store());
+    CHECK(mem.writes == writes + 1);
+    keepStep(keeper, model, mem.store());
+    CHECK(mem.writes == writes + 1);
+}
+
+// The writer's thread: of the changes waiting, each AI's newest is written; flush waits for them.
+void composerWritesCoalesce() {
+    MemoryComposers mem;
+    StoreWriter writer;
+    writer.hold();
+    const ComposerStore store = writer.wrap(mem.store());
+    std::string error;
+    CHECK(saveComposerChange(store, ComposerChange{"studio", {{"ada", {"a", "1"}}}}, &error));
+    CHECK(saveComposerChange(store, ComposerChange{"studio", {{"ada", {"a", "12"}}, {"bo", {"", "b"}}}}, &error));
+    CHECK(saveComposerChange(store, ComposerChange{"studio", {{"ada", {"a", "123"}}}}, &error));
+    writer.resume();
+    writer.flush();
+    CHECK(mem.writes == 1);
+    CHECK(mem.text == "nexus composers 1\ncomposer studio ada 1 3\na\n123\ncomposer studio bo 0 1\n\nb\n");
+}
+
 } // namespace
 
 int main() {
     keptDraftsAcrossARestart();
+    composersTextRoundTrips();
+    composersComeBackAfterAQuit();
+    serverKeptLoadsWhenTheServerIsKnown();
+    aSendClearsTheSavedEntry();
+    aCrashLosesAtMostTheLastChange();
+    composersFollowATabThatReturns();
+    composerWritesCoalesce();
     novaConfigIsTheLoginShellOrTheOverride();
     commandProblemsSayWhatToDo();
     keptDraftsTextRoundTrips();

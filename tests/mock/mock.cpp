@@ -191,6 +191,14 @@ std::string interruptedReplyText() {
     return kInterruptedReply;
 }
 
+std::string signInScript() {
+    return std::string("# ") + kSignInName + ", the sign-in preset's AI (tests/mock/mock.h). Written by nexus-mock start.\n"
+        "emit {\"kind\":\"hello\",\"protocol\":1,\"harness\":\"claude\"}\n"
+        "emit {\"kind\":\"error\",\"cause\":\"" + kSignInAccount + " has no login (a scripted refusal: this is the "
+        "mock)\",\"fix\":\"Sign in.\",\"code\":\"no-credential\"}\n"
+        "exit 0\n";
+}
+
 std::string scriptFor(const std::string& name, bool instant) {
     const int think = instant ? 0 : kThinkMs;
     const int word = instant ? 0 : kWordMs;

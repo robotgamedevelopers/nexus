@@ -16,12 +16,16 @@ NoRecovering == FALSE
 \* WSupOwedWorkLost.cfg).
 NoKeepsOwedWork == FALSE
 
+\* For the witness of the server's stop of a turn that leaves the AI untold (`LimitStopTells <- NoLimitStopTells`:
+\* WSupLimitStopUntold.cfg).
+NoLimitStopTells == FALSE
+
 \* For the witness of the server's prompt shown as the person's entry (`ShowsSystemPrompt <- YesShowsSystemPrompt`:
 \* WSupResumeAsPerson.cfg).
 YesShowsSystemPrompt == TRUE
 
-\* For an instance that takes no reports of child agents, the harness's own work or limits (`AgentReports <- NoReports`,
-\* `LimitReports <- NoReports`): every instance but MCSupervisorReports.cfg, whose state spaces stay as they were.
+\* For an instance that takes no reports of child agents, the harness's own work, limits or compactions
+\* (`AgentReports <- NoReports`, `LimitReports <- NoReports`, `CompactionReports <- NoReports`): every instance but MCSupervisorReports.cfg, whose state spaces stay as they were.
 NoReports == FALSE
 
 \* For an instance that takes one limit report in a behaviour (`MaxLimitReports <- OneLimit`).
@@ -34,12 +38,19 @@ OneLimit == 1
 \* beside SettlesOdd.
 AILive == Settles /\ AbsentEnds
 SettlesEvenAbsentEnds == SettlesEven /\ AbsentEnds
+\* For the witness of a rate limit owed a recovery (`OwesThrottle <- YesOwesThrottle`: WSupThrottleRecovers.cfg).
+YesOwesThrottle == TRUE
 
 \* For the witness of a stale driver never retired (`RetiresStale <- NoRetiresStale`: WSupStaleNeverRetired.cfg).
 NoRetiresStale == FALSE
 \* For the instances that adopt drivers of both kinds of harness, and with the hold both ways (MCSupervisorStale.cfg,
 \* WSupStaleHiddenCut.cfg: `HarnessKinds <- BothKinds`, `HoldChoices <- BothKinds`).
 BothKinds == BOOLEAN
+
+\* For the instances that take an admin's start (`AdminStarts <- YesAdminStarts`: MCSupervisorAdminStart.cfg,
+\* WSupAdminPastSignIn.cfg), and for its witness, an admin's start that passes any hold (`AdminMends <- AnyHold`).
+YesAdminStarts == TRUE
+AnyHold(x) == TRUE
 
 \* SettlesFor reads prompt fate and operational state. Safety and trace runs retain RecordOutput.
 OmitOutput(history, event) == history

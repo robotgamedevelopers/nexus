@@ -22,6 +22,12 @@ class PersonalPolicy(unittest.TestCase):
         before = os.environ.get("TMPDIR")
         os.environ["TMPDIR"] = str(self.tmp)
         self.addCleanup(lambda: os.environ.pop("TMPDIR") if before is None else os.environ.update(TMPDIR=before))
+        # HOME in the test's own directory too: a driver publishes ai-info under HOME, and a runner's own HOME is read-only
+        self.own_home = Path(tmp.name) / "login-home"
+        self.own_home.mkdir()
+        was = os.environ.get("HOME")
+        os.environ["HOME"] = str(self.own_home)
+        self.addCleanup(lambda: os.environ.pop("HOME") if was is None else os.environ.update(HOME=was))
 
     def check(self, *extra):
         return subprocess.run([*self.command, "check", str(self.profile), "review", *extra],
@@ -46,7 +52,7 @@ class PersonalPolicy(unittest.TestCase):
                 flags, mode, instructions = json.loads(got)
                 self.assertEqual(flags, args + (["--limit", "cwd"] if harness in ("claude", "codex") else []))
                 self.assertEqual(mode, "--primary-context-fd")
-                self.assertIn("chatting with the user in Nexus", instructions)
+                self.assertIn("chatting with the user in nexus", instructions)
                 self.assertNotRegex(instructions.lower(), "seed|github|new nexus ai|repository")
                 self.assertEqual(list(home.iterdir()), [])
         rejected = subprocess.run([*command, "--startup-context-fd", "0"], capture_output=True, text=True)
@@ -89,7 +95,7 @@ class PersonalPolicy(unittest.TestCase):
             steered = run(*argv)
             self.assertEqual(steered.returncode, 2)
             self.assertEqual(steered.stdout, "")
-            self.assertEqual(steered.stderr, f"{argv[0]}: inside Nexus use the {tool} MCP tool instead of this command\n")
+            self.assertEqual(steered.stderr, f"{argv[0]}: inside nexus use the {tool} MCP tool instead of this command\n")
         self.assertEqual(run("nova-bus", "hook", "--x").stdout, "real nova-bus hook --x\n")
         self.assertIn("nexus_secrets", run("nova-secrets", "exec", "--only", "X", "--", "true").stderr)
         self.assertEqual(run("nova-secrets", "names").stdout, "real nova-secrets names\n")
@@ -214,11 +220,74 @@ class PersonalPolicy(unittest.TestCase):
                 registry.chmod(0o700)
                 run = subprocess.run([*self.command, "ai-driver", str(self.profile), "review", harness,
                                       sys.executable, str(capture), "--cwd", str(root)],
-                                     env={**os.environ, "NEXUS_WORK_ROUTES": "inherited"}, text=True,
-                                     capture_output=True)
+                                     env={**os.environ, "HOME": str(root), "NEXUS_WORK_ROUTES": "inherited"}, text=True,
+                                     capture_output=True)  # HOME in the test's own dir: ai-driver publishes ai-info under it, never the login's
                 self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
                 got = json.loads(run.stdout.splitlines()[-1])
                 self.assertEqual(json.loads(got) if got else got, expected)
+
+    def test_every_ai_driver_gets_the_push_guard(self):
+        # The launcher gives every AI's driver the push guard installed at ~/.nexus/server/push-guard, whatever its
+        # harness, after the git settings its environment already carries (as with-push-guard did for Claude alone).
+        root = self.profile.parent
+        checkout = root / "home"
+        checkout.mkdir()
+        (checkout / "standing.md").write_text("standing instructions")
+        for git in (["init"], ["add", "standing.md"],
+                    ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "home"]):
+            subprocess.run(["git", "-C", str(checkout), *git], check=True, capture_output=True)
+        registry = root / "registry"
+        capture = root / "driver.py"
+        capture.write_text("import json,os\nprint(json.dumps({k: v for k, v in os.environ.items() "
+                           "if k.startswith('GIT_CONFIG')}))\n")
+        (self.profile / "identities.json").write_text(json.dumps({"nova_config": [str(registry)]}))
+        home = root / "login"
+        installed = root / "installed-guard"
+        (installed / "git-hooks").mkdir(parents=True)
+        # Whatever the machine's umask (002 on some benches), the guard is the user's alone, as an install leaves it.
+        for path in (installed, installed / "git-hooks"):
+            path.chmod(0o755)
+        inherited = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "core.fsmonitor", "GIT_CONFIG_VALUE_0": "false"}
+
+        def launch(harness, extra=None):
+            fixture = {"result": {"status": "ok"}, "items": [{"kind": "friend", "fields": {
+                "name": "review", "harness": harness, "enabled": True,
+                "startup": {"home": str(checkout), "prefix": "open the home", "files": ["standing.md"]}}}]}
+            registry.write_text("#!" + sys.executable + "\nprint(" + repr(json.dumps(fixture)) + ")\n")
+            registry.chmod(0o700)
+            env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_CONFIG")}
+            return subprocess.run([*self.command, "ai-driver", str(self.profile), "review", harness, sys.executable,
+                                   str(capture), "--cwd", str(root)],
+                                  env={**env, "HOME": str(home), **inherited, **(extra or {})}, text=True,
+                                  capture_output=True)
+
+        harnesses = ("claude", "codex", "grok", "muse", "antigravity")
+        for harness in ("grok",):
+            with self.subTest(harness=harness, guard="absent"):
+                run = launch(harness)
+                self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+                self.assertEqual(json.loads(run.stdout.splitlines()[-1]), inherited)
+                # The server says it once at its start (pushGuardNotice); the launcher runs per AI start and is silent.
+                self.assertNotIn("push guard", run.stderr)
+        (home / ".nexus/server").mkdir(parents=True, exist_ok=True)
+        (home / ".nexus/server/push-guard").symlink_to(installed)
+        for harness in harnesses:
+            with self.subTest(harness=harness, guard="installed"):
+                run = launch(harness)
+                self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+                self.assertEqual(json.loads(run.stdout.splitlines()[-1]), {
+                    **inherited, "GIT_CONFIG_COUNT": "2", "GIT_CONFIG_KEY_1": "core.hooksPath",
+                    "GIT_CONFIG_VALUE_1": str((installed / "git-hooks").resolve())})
+                self.assertNotIn("push guard", run.stderr)
+        with self.subTest("a count that is not a number"):
+            from nexus_policy import push_guard
+            with self.assertRaisesRegex(ValueError, "GIT_CONFIG_COUNT is not a number"):
+                push_guard({"GIT_CONFIG_COUNT": "x"}, home)
+        with self.subTest("a guard others can change"):
+            (installed / "git-hooks").chmod(0o777)
+            run = launch("muse")
+            self.assertNotEqual(run.returncode, 0)
+            self.assertIn("no one else can change", run.stdout)
 
     def test_ai_identity_reaches_the_selected_driver(self):
         root = self.profile.parent
@@ -262,7 +331,7 @@ class PersonalPolicy(unittest.TestCase):
         flags, _ = json.loads(subprocess.check_output(command, text=True))
         self.assertEqual([flags[i+1] for i, flag in enumerate(flags) if flag == "--write-dir"], startup["writable_dirs"])
         # A Codex AI's git reaches GitHub through its driver on the person's login (git_grant.py), or on the AI's own
-        # ssh alias once it has one; read-only directories stay Claude's.
+        # ssh alias once it has one.
         startup["repository"] = "https://github.com/example/review"
         publish()
         flags, _ = json.loads(subprocess.check_output(command, text=True))
@@ -272,9 +341,22 @@ class PersonalPolicy(unittest.TestCase):
         publish()
         flags, _ = json.loads(subprocess.check_output(command, text=True))
         self.assertEqual(flags[flags.index("--git-alias") + 1], "github-review")
+        # Every harness takes readable_dirs and writable_dirs (the Nexus parity audit, 2026-11-30): read-only
+        # directories were Claude's alone, and the launcher refused them for every other harness.
         startup["readable_dirs"] = ["/shared/docs"]
-        publish()
-        self.assertNotEqual(subprocess.run(command, capture_output=True).returncode, 0)
+        for harness in ("codex", "grok", "muse", "antigravity"):
+            with self.subTest(harness=harness):
+                fixture["items"][0]["fields"]["harness"] = harness
+                publish()
+                each = list(command)
+                each[each.index("codex")] = harness
+                run = subprocess.run(each, capture_output=True, text=True)
+                self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+                flags, _ = json.loads(run.stdout)
+                self.assertEqual([flags[i+1] for i, flag in enumerate(flags) if flag == "--read-dir"], ["/shared/docs"])
+                self.assertEqual([flags[i+1] for i, flag in enumerate(flags) if flag == "--write-dir"],
+                                 startup["writable_dirs"])
+        fixture["items"][0]["fields"]["harness"] = "codex"
         for key in ("repository", "github_ssh_alias", "readable_dirs"):
             startup.pop(key)
         startup["bus_listener"] = "127.0.0.1:6379"
@@ -350,6 +432,100 @@ class PersonalPolicy(unittest.TestCase):
                     ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "home"]):
             subprocess.run(["git", "-C", str(checkout), *git], check=True, capture_output=True)
         return checkout
+
+    def launched_context(self, harness, project, *extra):
+        """The startup context the launcher hands a driver of `harness` whose --cwd is `project`."""
+        root = self.profile.parent
+        registry = root / "registry"
+        fixture = {"result": {"status": "ok"}, "items": [{"kind": "friend", "fields": {
+            "name": "review", "harness": harness, "enabled": True,
+            "startup": {"home": str(self.home), "prefix": "open the home", "files": ["standing.md"]}}}]}
+        registry.write_text("#!" + sys.executable + "\nprint(" + repr(json.dumps(fixture)) + ")\n")
+        registry.chmod(0o700)
+        (self.profile / "identities.json").write_text(json.dumps({"nova_config": [str(registry)]}))
+        probe = root / "context.py"
+        probe.write_text("import os, sys\nprint(os.fdopen(int(sys.argv[-1])).read(), end='')\n")
+        server = root / "server-home"
+        server.mkdir(exist_ok=True)
+        return subprocess.check_output(
+            [*self.command, "ai-driver", str(self.profile), "review", harness, sys.executable, str(probe),
+             "--cwd", str(project), "--account", "work", *extra], env={**os.environ, "HOME": str(server)}, text=True)
+
+    def test_the_projects_agents_md_reaches_every_harness_once(self):
+        import nexus_policy
+        self.home = self.committed_home()
+        project = self.profile.parent / "project"
+        project.mkdir()
+        (project / "AGENTS.md").write_text("# Rules\nNever say friend.\n")
+        for harness in ("claude", "codex", "antigravity", "grok", "muse"):
+            with self.subTest(harness=harness):
+                context = self.launched_context(harness, project)
+                self.assertIn("standing instructions", context)
+                self.assertEqual(context.count(nexus_policy.PROJECT_AGENTS_BEGIN), 1)
+                body = context.split(nexus_policy.PROJECT_AGENTS_BEGIN + "\n", 1)[1]
+                self.assertTrue(body.startswith(f"The project's rules, from {project}/AGENTS.md:\n\n# Rules\n"
+                                                "Never say friend.\n"))
+                self.assertIn(nexus_policy.PROJECT_AGENTS_END, body)
+                # The nexus tools' table still follows, after the block.
+                self.assertIn("use the nexus MCP tools", body.split(nexus_policy.PROJECT_AGENTS_END, 1)[1])
+        # --project-root names the project when it is given (Antigravity's room is its --cwd).
+        room = self.profile.parent / "room"
+        room.mkdir()
+        context = self.launched_context("antigravity", room, "--project-root", str(project))
+        self.assertIn("Never say friend", context)
+
+    def test_an_agents_md_that_cannot_be_given_is_named_never_read_through(self):
+        import nexus_policy
+        self.home = self.committed_home()
+        project = self.profile.parent / "project"
+        project.mkdir()
+        # Absent: nothing is added.
+        self.assertNotIn(nexus_policy.PROJECT_AGENTS_BEGIN, self.launched_context("grok", project))
+        secret = self.profile.parent / "secret"
+        secret.write_text("TOKEN-VALUE\n")
+        cases = {
+            "a link": lambda: (project / "AGENTS.md").symlink_to(secret),
+            "a hard link": lambda: os.link(secret, project / "AGENTS.md"),
+            "a folder": lambda: (project / "AGENTS.md").mkdir(),
+        }
+        for name, make in cases.items():
+            with self.subTest(name=name):
+                make()
+                try:
+                    context = self.launched_context("muse", project)
+                finally:
+                    target = project / "AGENTS.md"
+                    target.rmdir() if target.is_dir() and not target.is_symlink() else target.unlink()
+                self.assertNotIn("TOKEN-VALUE", context)
+                self.assertIn(f"{project}/AGENTS.md was not read", context)
+                self.assertEqual(context.count(nexus_policy.PROJECT_AGENTS_BEGIN), 1)
+        # Past the cap: named, with where it is, never cut.
+        (project / "AGENTS.md").write_text("x" * (nexus_policy.MAX_PROJECT_AGENTS + 1))
+        context = self.launched_context("claude", project)
+        self.assertIn(f"{project}/AGENTS.md is too large to give here whole", context)
+        self.assertNotIn("xxxx", context)
+        # Under the cap but past the room the standing instructions leave: named too, and the context still fits.
+        self.assertEqual(nexus_policy.project_agents(str(project), 1000).count("too large"), 1)
+        (project / "AGENTS.md").write_text("y" * 2000)
+        self.assertIn("too large", nexus_policy.project_agents(str(project), 1000))
+        self.assertIn("y" * 2000, nexus_policy.project_agents(str(project), 100000))
+
+    def test_the_opening_names_one_path_for_a_linked_home(self):
+        # Rowan, 2026-12-01: "Two paths for one self": the opening named the configured path, the AI's own files the
+        # link's; the opening names the real path, and the configured one only as another name for it.
+        import ai_identity
+        home = self.committed_home()
+        link = self.profile.parent / "linked-home"
+        link.symlink_to(home)
+        self.checked_ai(link)
+        config = json.loads((self.profile / "identities.json").read_text())
+        prompt, identity = ai_identity.resolve(config, "review", "codex")
+        real = str(home.resolve())
+        self.assertIn(f"Home checkout: {real} (the same folder as {link}, a link to it)", prompt)
+        self.checked_ai(home.resolve())
+        config = json.loads((self.profile / "identities.json").read_text())
+        prompt, _ = ai_identity.resolve(config, "review", "codex")
+        self.assertIn(f"Home checkout: {real}\n", prompt)
 
     def test_check_starts_the_driver_and_publishes_nothing(self):
         server = self.profile.parent / "server-home"
@@ -536,12 +712,55 @@ class PersonalPolicy(unittest.TestCase):
                 self.assertNotIn("git could not read", error["cause"])
                 self.assertNotIn("limit", error["cause"] + error["fix"])
 
+    def test_the_evaluation_deadline_is_an_argument_and_stops_the_evaluator(self):
+        # Time is an argument: a clock that is past the deadline at its second reading stops the evaluator at once,
+        # whatever the machine's load, and says so. The limits themselves are not the test's to change.
+        from nexus_policy import EVALUATION_CPU_SECONDS, EVALUATION_SECONDS, decision
+        self.assertEqual((EVALUATION_SECONDS, EVALUATION_CPU_SECONDS), (3, 2))
+        context = {"ai": "review", "provider": "claude", "account": "", "resuming": False}
+        readings = iter([100.0, 100.0 + EVALUATION_SECONDS])
+        with self.assertRaisesRegex(ValueError, "driver_start did not finish within 3 seconds"):
+            decision(self.profile.absolute(), context, clock=lambda: next(readings))
+        with self.assertRaises(ChildProcessError):
+            os.waitpid(-1, os.WNOHANG)  # the stopped evaluator was reaped
+        self.assertEqual(decision(self.profile.absolute(), context, clock=lambda: 0.0), {})
+
+    def test_an_evaluator_killed_by_a_signal_is_named(self):
+        # A signal in place of an answer (SIGKILL is the CPU limit's) is an error with its cause, never an empty answer.
+        import nexus_policy
+        def killed(profile, context):
+            os.kill(os.getpid(), 9)
+        real = nexus_policy.evaluate
+        nexus_policy.evaluate = killed
+        self.addCleanup(setattr, nexus_policy, "evaluate", real)
+        context = {"ai": "review", "provider": "claude", "account": "", "resuming": False}
+        with self.assertRaisesRegex(ValueError, "policy evaluator exited -9 [(]stopped at its 2 s CPU limit"):
+            nexus_policy.decision(self.profile.absolute(), context, clock=lambda: 0.0)
+
     def test_profile_file_links_refused(self):
         config = self.profile / "config.json"
         saved = self.profile.parent / "elsewhere"
         config.rename(saved)
         config.symlink_to(saved)
         self.assertNotEqual(self.check().returncode, 0)
+
+
+
+class PrivateFolders(unittest.TestCase):
+    def test_ai_info_folders_are_owner_only_under_umask_002(self):
+        # hetzner2's login umask: Path.mkdir(parents=True) left ~/.nexus and ~/.nexus/server 0775, and the RPC driver
+        # then refused every account below them ("Unsafe ownership or permissions on the named account path").
+        import nexus_policy
+        old = os.umask(0o002)
+        try:
+            with tempfile.TemporaryDirectory() as root:
+                target = Path(root) / ".nexus/server/ai-info"
+                nexus_policy.private_dirs(target)
+                nexus_policy.private_dirs(target)   # again: nothing to make, nothing refused
+                for folder in (".nexus", ".nexus/server", ".nexus/server/ai-info"):
+                    self.assertEqual((Path(root) / folder).stat().st_mode & 0o777, 0o700, folder)
+        finally:
+            os.umask(old)
 
 
 if __name__ == "__main__":

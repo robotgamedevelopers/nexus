@@ -41,12 +41,17 @@
 // as an entry still open, kept in memory only. It goes into the session, durable, when the block ends (its text-end, a
 // tool, the turn's done or cut) or reaches the entry limit; a server that crashes loses at most that one block, and the
 // turn is cut with its notice when the server starts again.
+// A message taken into the turn closes the block still growing too, mid-block, and the text gathered after it, while
+// the driver has not ended the block, goes on that block (continuing(), Effect::continues): so does the text past the
+// entry limit. The window draws such pieces as one text where nothing it shows stands between them.
 
 #pragma once
 
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <functional>
+#include <map>
 #include <optional>
 #include <set>
 #include <string>
@@ -54,6 +59,7 @@
 
 #include "driver/protocol.h"
 #include "server/credits.h"
+#include "server/driver_jobs.h"
 #include "model.h"
 #include "sync/hub.h"
 
@@ -64,21 +70,22 @@ using Millis = std::uint64_t;   // a time, in milliseconds, from any fixed start
 // The deadlines. Each is a judgement, not measured: a driver writes hello before it starts its harness, so ten
 // seconds is generous; a harness answers a stop within seconds when it is alive; the grace periods let a driver and
 // its harness save what they hold before they are signalled.
+// How long a limited start whose hello lacks "limit" waits for the line that follows (an error that says why the
+// driver cannot run) before it is refused for the limit. A launcher that fails writes its error at once, after its
+// hello; a judgement, not measured.
+constexpr Millis kLimitRefusalGrace = 1'000;
+
 struct Timing {
     Millis hello = 10'000;      // from the start to the driver's hello
     Millis stop = 10'000;       // from a stop to its turn's done
     Millis endGrace = 2'000;    // from closing the driver's input to SIGTERM
     Millis termGrace = 2'000;   // from SIGTERM to SIGKILL
+    Millis limitRefusalGrace = kLimitRefusalGrace;  // a limited start whose hello lacks "limit": the wait for the line after
 };
 
 // Consecutive failed starts (the driver ended before it finished a turn) after which no driver is started for the
 // session until the person's next prompt. A judgement, not measured: three tries outlast a passing fault.
 constexpr int kMaxFailedStarts = 3;
-
-// How long a limited start whose hello lacks "limit" waits for the line that follows (an error that says why the
-// driver cannot run) before it is refused for the limit. A launcher that fails writes its error at once, after its
-// hello; a judgement, not measured.
-constexpr Millis kLimitRefusalGrace = 1'000;
 
 // What the server writes to an AI that was working when the server stopped (a stop, a crash or a kill), once that
 // server starts again, so the AI goes on by itself (Glenn, 2026-11-29: "write in \"The session was interrupted. Please
@@ -136,6 +143,10 @@ struct Config {
     // More directories a limited driver keeps the AI out of (ais.json "limit_keeps_out", accounts::Registry
     // keepsOut), given at each limited start as `--keep-out <dir>`, each once. Only ever more kept out.
     std::vector<std::string> keepsOut{};
+    // The AI's old homes it may still read (ais.json "old_homes", less what it said it is done with: home.h
+    // oldHomesGranted), given at each limited start as "--read-dir <dir>", read and never written (docs/one-home.md).
+    // A driver holding one no longer here is weaker than the limit: tightened, as keepsOut, an open turn is stopped.
+    std::vector<std::string> reads{};
     // The driver starts with no sandbox (`--no-sandbox`): the session's AI is ais.json's admin (accounts::adminFor),
     // never while limited. Weaker than any sandbox: taken away, an open turn is stopped and the driver ended; given,
     // the driver is ended once no turn is open. Not admin unless the server says so: the safe direction.
@@ -145,6 +156,13 @@ struct Config {
     int maxFailedStarts = kMaxFailedStarts;
     bool autoAccount = false;
     std::function<std::string()> continuationContext{};
+    // Coming back (docs/coming-back.md, models/Ledger.tla): the AI's presence as it set it (the hub's; on duty when
+    // empty), and the return summary owed to the session, taken as a turn's prompt is written (Hub::returnSummary;
+    // empty when none), given what still waits once the turn has taken its prompt. Available: another AI's message never goes into a running turn (bus). Off duty: another AI's
+    // message that waits here is not written until the AI is back; the person's prompt behind it goes (writeNext), and
+    // the AI shows stopped meanwhile (activity).
+    std::function<sync::Duty()> presence{};
+    std::function<std::string(const std::vector<std::string>& waiting)> returnSummary{};
     std::size_t maxEntryBytes = 32 * 1024;  // the hub's text limit: longer text is split into several entries
     // Recovery of a broken session (kMaxRecoveries): how many within a window, the window, and the wait before each,
     // by the number already run in the window (the last repeats). 0 recoveries turns it off.
@@ -174,8 +192,10 @@ struct Command {
 // An entry to append to the session: the person's prompt; the AI's text; a line for a tool the AI used; an
 // error the driver reported for the turn; the turn stopped; the turn cut short; any other notice. `turn` is the turn it
 // belongs to (0 for none).
+// Compacted: the harness compacted the AI's context (driver::Compaction, its end with ok), a Notice entry the server
+// marks as a compaction (sync::SessionEntry::compaction), which the window draws as the light blue bubble.
 struct Effect {
-    enum class What { Prompt, Reply, Tool, Error, Stopped, Cut, Notice };
+    enum class What { Prompt, Reply, Tool, Error, Stopped, Cut, Notice, Compacted };
     What what = What::Notice;
     std::string text;
     std::uint64_t turn = 0;
@@ -183,6 +203,13 @@ struct Effect {
     // for the server's own report of a driver that failed, and its cause. Empty: not a failure.
     std::string problemCode{};
     std::string problemCause{};
+    // A Reply whose text goes on the AI's text block of the Reply before it: the server cut the block there, where a
+    // message was taken into the turn or at the entry limit, and the driver had not ended it (sync::SessionEntry).
+    bool continues = false;
+    // Peer talk (docs/peer-talk.md, models/PeerTalk.tla): the AI's text or a tool line of a turn another AI's message
+    // opened, before anything the person wrote into it; or, on a bus message's Prompt, that the message opens its own
+    // turn or goes into such a turn. Never on the person's prompt, a notice, an error or a cut.
+    bool peer = false;
     bool operator==(const Effect&) const = default;
 };
 
@@ -210,9 +237,18 @@ struct Output {
     std::uint64_t limitResetAt = 0;
     // A turn was answered with no error on this account: it has credits (Hub::reportAnswered).
     std::optional<std::string> answeredOn;
+    // What the harness said of its native goal in this step (driver::GoalReport), oldest first, for the hub
+    // (Hub::goalReported; docs/goals.md).
+    std::vector<driver::GoalReport> goals{};
     std::optional<double> sessionCostUsd;           // a turn's done reported the session's cost so far
     std::size_t taken = 0;      // prompts taken from the head of the session's queue: commit as many dequeues, first
+    // Other AIs' messages written to the driver in this step (a turn's prompt, or into the running turn), each as
+    // written: the hub marks each Nexus AI's message in it delivered (Hub::busWritten; models/BusMail.tla Open).
+    std::vector<std::string> busWritten{};
     bool staleRetired = false;  // the step ended a driver adopted from an older build (retireStale): log it
+    // What the step says in the server log alone, never in the transcript: a compaction that failed, or one left open
+    // when its turn or its driver ended (models/Compaction.tla).
+    std::vector<std::string> notes{};
     bool operator==(const Output&) const = default;
 };
 
@@ -232,10 +268,12 @@ public:
     // if it cannot be written as a protocol line. A prompt lifts the hold that failed starts put on starting drivers.
     // `person` false: the prompt is the server's, not typed by the person (a goal reminder, a bus message): while the
     // credits are held (creditsHeld) it is not taken: nothing changes, and the caller tries it again later.
-    Output prompt(const std::string& text, Millis now, bool person = true);
+    // `peer`: another AI's message over the bus (Drivers::prepareBus). The turn it opens is peer talk: its text and tool
+    // lines are marked (Effect::peer) until the person writes into the turn (models/PeerTalk.tla).
+    Output prompt(const std::string& text, Millis now, bool person = true, bool goalCommand = false, bool peer = false);
     // The person queued `text` for later, which the hub has put at the end of the session's queue (any number, of any size):
     // it is taken at once if no turn is open and nothing waits. Like a prompt, it lifts the hold on starting drivers.
-    Output queued(const std::string& text, Millis now);
+    Output queued(const std::string& text, Millis now, bool goalCommand = false);
     // The session's account signed in (its login arrived through the secret dialog, docs/secrets.md): like a prompt,
     // it lifts the hold on starting drivers, without a restart, so what waits goes on (models/Supervisor.tla SignIn).
     // Nothing when starting is not held back.
@@ -248,11 +286,12 @@ public:
     // model call) or a follow-up (taken in only when the turn would otherwise settle). Written to the driver when it
     // takes that kind and the turn is open, not stopping and not settled; otherwise it is a prompt (prompt()), waiting
     // for the next turn, with a notice when a steer could not be taken because the driver does not take steers.
-    Output steer(const std::string& text, Millis now);
+    Output steer(const std::string& text, Millis now, bool goalCommand = false);
     // Another AI's message (sync/bus_peer.h busPrompt), which the server is not the person: into the running turn when
     // its driver takes a message there and nothing waits ahead of it, else after what waits, never ahead of an older
     // message (Emma, 2026-12-01: a reply jumped ahead of older broadcasts; models/BusMail.tla InOrder). Held, as
-    // prompt(person false) is, while the credits are.
+    // prompt(person false) is, while the credits are. It is peer talk (models/PeerTalk.tla): a turn it opens is a
+    // peer turn, and written into one it leaves the turn's mark as it is, where the person's message ends it.
     Output bus(const std::string& text, Millis now);
     Output followUp(const std::string& text, Millis now);
     // The person stopped the AI's work: a stop for the open turn, if one is open and no stop is out; while the
@@ -285,6 +324,9 @@ public:
     Output exited(const std::string& how, Millis now);
     // The clock: a deadline at or before `now` passes.
     Output tick(Millis now);
+    // The AI's presence changed since the last look (Config::presence; docs/coming-back.md): back from off duty, what
+    // waited goes on. Nothing when it has not changed.
+    Output presenceSeen(Millis now);
     // The server is stopping: the driver is ended, and none is started again.
     Output shutdown(Millis now);
 
@@ -316,10 +358,22 @@ public:
     // ended quietly once no turn is open, like a change of place (an open turn runs to its end first); the next starts
     // under this one.
     Output setLimited(bool limited, Millis now);
+    // The timers and limits the policy gives now (policy/limits.h), for what is decided from here on: a deadline already
+    // set keeps the value it was set with. Never an effect: nothing is written, started or ended by it.
+    void adopt(const Timing& timing, int maxFailedStarts, int maxRecoveries, Millis recoveryWindow,
+               const std::vector<Millis>& recoveryBackoff) {
+        config_.timing = timing;
+        config_.maxFailedStarts = maxFailedStarts;
+        config_.maxRecoveries = maxRecoveries;
+        config_.recoveryWindow = recoveryWindow;
+        config_.recoveryBackoff = recoveryBackoff;
+    }
     // The directories a limited driver keeps out changed (ais.json "limit_keeps_out"): as a change of the limit. A
     // limited driver not keeping out every one of them is weaker than the session's limit: a turn open on it is stopped
     // now and the driver ended; one keeping out more than them is ended once no turn is open.
     Output setKeepsOut(std::vector<std::string> keepsOut, Millis now);
+    // The old homes a limited driver reads (Config::reads): fewer is a tightening, more a loosening.
+    Output setReads(std::vector<std::string> reads, Millis now);
     // The session's AI was taken out of ais.json (`present` false) or put back (true), by a reload
     // (models/Supervisor.tla RemoveAI, AddBack). Taken out, what runs is stopped and the driver ended: an open turn
     // gets the person's stop (stop(): the turn ends at its done, or is cut at the stop's deadline), and the driver is
@@ -352,6 +406,7 @@ public:
     bool alive() const { return phase_ != Phase::None; }
     bool gathering() const { return !gathered_.empty(); }   // text of the open turn not yet in the session
     const std::string& gathered() const { return gathered_; }   // that text: the AI's block, still open
+    bool continuing() const { return continuing_; }   // that text goes on the block of the AI's entry before it
     const std::vector<std::string>& queue() const { return queue_; }    // the session's queue, oldest first
     bool finished() const { return finished_; }             // the driver alive finished a turn
     int failedStarts() const { return failed_; }
@@ -375,6 +430,9 @@ public:
     bool present() const { return config_.present; }                     // the session's AI is in ais.json
     bool retiring() const { return retiring_; }     // the driver is being ended for an account change
     const std::string& openPrompt() const { return openPrompt_; }
+    // The open turn is peer talk: another AI's message opened it and the person has written nothing into it since
+    // (models/PeerTalk.tla PeerTurn). The block still growing is marked as its entries will be.
+    bool peerTurn() const { return peerTurn_ && state_.openTurn != 0; }
     // What the AI is doing, for the window's state cursor (models/Supervisor.tla Activity): Down while starting is
     // held back (failed starts, or no credential); otherwise Busy while a turn is open or about to begin (a prompt
     // waits with the instance here and the AI in ais.json, or a driver starts, or a recovery is owed with a driver
@@ -401,7 +459,22 @@ public:
     // turn but the person's own prompt opens on the account. A wake is dropped (the driver gives its turn what it held),
     // a queued prompt stays queued (and lifts no hold), a recovery owed waits, a prompt of the server's is not taken
     // (Drivers refuses a bus message, which stays in its inbox and is delivered again later, and skips a goal reminder).
+    // The same holds while a wait the provider stated with a rate limit or an overload has not passed (Credits::waits;
+    // OutOfCredits.tla waits): nothing the person did not ask for goes to the provider before it, and nothing shows; a
+    // wake that comes then is kept and sent once the wait passes (wakeHeld, tick).
     bool creditsHeld() const;
+    // The two parts of creditsHeld, for the walk: out of credits with a reset time ahead, and a provider's stated wait
+    // ahead.
+    bool outHeld() const;
+    bool throttleHeld() const;
+    // When the provider's stated wait ends, Unix seconds; 0 when none was stated.
+    std::uint64_t throttledUntil() const { return credits_.waitUntil(); }
+    // A wake kept through a provider's stated wait, to go once it passes (OutOfCredits.tla due).
+    bool wakeHeld() const { return heldWake_.has_value(); }
+    // Off duty: other AIs' messages that wait are not written (Config::presence).
+    bool mailHeld() const;
+    // Something waits that may be written now: a prompt that is not another AI's message held by mailHeld.
+    bool deliverable() const;
 
     // Steering, for the window and the walk: what was written into the open turn (oldest first), the driver's last
     // whole queue report, each id the driver reported and the harness has since taken in, whether the open turn has
@@ -410,9 +483,13 @@ public:
         std::uint64_t id = 0;
         bool followUp = false;
         std::string text;
+        bool goalCommand = false;
         bool operator==(const Written&) const = default;
     };
     const std::vector<Written>& written() const { return written_; }
+    // The messages written into the open turn that the harness has not taken in, oldest first, each with how long ago
+    // it was written (none when not known): held in the driver, which nexus_bus_status pending counts (Hub::busStatus).
+    std::vector<std::pair<std::string, std::optional<Millis>>> held(Millis now) const;
     const driver::Queue& reported() const { return reported_; }
     bool taken(std::uint64_t id) const;
     std::size_t untaken() const;      // written into the open turn and not yet taken in by the harness
@@ -422,10 +499,18 @@ public:
     bool driverFollowsUp() const { return driverFollowsUp_; }
     bool driverSettles() const { return driverSettles_; }
     std::uint32_t activeAgents() const { return childAgents_ + (state_.openTurn != 0); }
+    // What each child agent is working on, as its harness labelled it (ChildAgents::labels): at most childAgents_ of
+    // them, in memory only (a server swap keeps the count, and the labels come back with the driver's next count).
+    const std::vector<std::string>& childLabels() const { return childLabels_; }
+    // The harness is compacting the AI's context now (driver::Compaction start, and no end yet): the window's
+    // "Compacting…" bubble. Cleared by the end, by the end of the turn open then or after, and by the driver's end;
+    // in memory only, so a server that starts again shows none (models/Compaction.tla NeverStuck).
+    bool compacting() const { return compacting_; }
     // Whether this session holds work a handover must wait for (Drivers::busy; Handover.tla Work): an open turn, a
-    // driver starting, or a background agent its driver reports.
+    // driver starting, a background task its driver reports (a sub-agent, a background shell, a monitor), or a turn
+    // its harness runs of its own (server/driver_jobs.h holdsWork; models/DriverEnd.tla QuietMeansNoJobs).
     bool holdsWork() const {
-        return state_.openTurn != 0 || phase_ == Phase::Starting || childAgents_ != 0 || harnessBusy_;
+        return server::holdsWork(WorkSeen{state_.openTurn != 0, phase_ == Phase::Starting, childAgents_, harnessBusy_});
     }
 
     // The swap (docs/builds.md, "The swap"; models/handover/Handover.tla SrvSwap): everything this supervisor holds in
@@ -484,6 +569,9 @@ public:
         bool owed = false;
         bool owedWork = false;
         Millis recoverAt = 0;
+        bool continuing = false;
+        bool signInHeld = false;
+        std::string signInAccount;
         bool operator==(const Snapshot&) const = default;
     };
     Snapshot snapshot() const;
@@ -529,19 +617,61 @@ public:
     // calls it when the driver does not wait for a secret it asked for (Drivers::serve, preparePrompt, adopt).
     // Supervisor.tla RetireStale, StaleRetireNeverCutsWork, StaleEventuallyFresh.
     Output retireStale(Millis now);
+    // Processes the ended driver had started, ended with it (Drivers::collect, server/driver_jobs.h describeEnded):
+    // said to the AI at the front of its next send, in this server's memory only (a restarted server's AI hears it
+    // from its harness: Claude Code says on resume which background tasks it marked stopped, now true).
+    void noteEndedJobs(std::string what) { endedJobs_ = std::move(what); }
+    const std::string& endedJobs() const { return endedJobs_; }
+
+    // ---- Why a driver is down, and an admin's start (docs/continuity.md, "Why a driver is down") ----
+    // How the last driver ended: its exit as the host said it ("exited with status 0", "killed by signal 9"), and the
+    // server's reason in a few words ("its harness had no usable login", "retired at idle for a new build", "it ended
+    // by itself"). Empty before any driver ended. In this server's memory only: a swap or a restart starts with none.
+    struct Ended {
+        std::string exit;
+        std::string why;
+        bool operator==(const Ended&) const = default;
+    };
+    const Ended& lastEnd() const { return lastEnd_; }
+    // Starting is held for a sign-in: the driver said its harness has no login it can use (an error no-credential, or a
+    // credential with none), and nothing has lifted the hold since. Only the person gives a login, so an admin's start
+    // never lifts it (Supervisor.tla sh, AdminNeverPastSignIn). `signInAccount` is the account it was held on.
+    bool signInHeld() const { return signInHeld_; }
+    const std::string& signInAccount() const { return signInAccount_; }
+    // Why the AI shows down now (shownActivity() is Down), in a few words a friend can act on, or empty when it does
+    // not show down: held for a sign-in (naming the account), starts held after failed starts (with the last cause), a
+    // failed driver, a turn that ended in an error, a model limit waiting for the person's choice, no driver
+    // configured, its place on another machine, or its AI not in ais.json.
+    std::string downWhy() const;
+    // Whether an admin's start could mend the AI now (adminStart would change it): it shows down for a reason a start
+    // mends (failed starts, a failed driver, a turn that ended in an error), with a driver configured, its place here,
+    // its AI in ais.json, the server not stopping, no model limit waiting for the person, and not held for a sign-in.
+    bool adminStartable() const;
+    // An AI with fleet admin asked nexus to start this AI's driver again (nexus_bus_status start; Drivers): only when
+    // adminStartable(), else nothing. The hold lifts as a sign-in lifts it, and the failure shown is cleared as a
+    // recovery clears it; what waits goes on (a driver starts for it), a recovery owed runs at its time, and with
+    // nothing waiting the AI shows idle and its next prompt or message starts its driver. Never a login asked: a hold
+    // for a sign-in is never lifted (Supervisor.tla AdminStart, AdminNeverPastSignIn, AdminStartMends).
+    Output adminStart(Millis now);
+    // Said to the AI at the front of its next send, once, as noteEndedJobs is: who started its driver again, and why it
+    // was down (Drivers, after adminStart). In this server's memory only.
+    void noteStartedBy(std::string what) { startedBy_ = std::move(what); }
 
 private:
+    // A wake could open the next turn now: a driver at rest, nothing open or waiting, nothing that keeps it from
+    // starting (the credits' holds are the caller's).
+    bool wakeable(const std::string& prompt) const;
     Supervisor() = default;
     void effect(Effect::What what, std::string text, std::uint64_t turn = 0);
     void command(Command::Kind kind, std::vector<std::string> argv = {}, std::string line = {});
     void receive(const driver::DriverMessage& message, Millis now);
-    void flush();
+    void flush(bool cut = false);   // cut: the block goes on after it (a message taken in mid-block)
     void cutOpen();
-    Output into(const std::string& text, bool followUp, Millis now, bool person = true);
+    Output into(const std::string& text, bool followUp, Millis now, bool person = true, bool goalCommand = false);
     // The queue's head, joined by `join` within the hub's text limit, written into the open turn as one steer, when the
     // driver takes it there now and nothing waits ahead of it (a prompt given back waits first, and the queue after it:
     // models/TakeQueue.tla QueuedOnceInOrder). Whether it was.
-    bool queueIntoTurn(const std::string& join);
+    bool queueIntoTurn(const std::string& join, Millis now);
     bool steering(const driver::DriverMessage& message, std::uint64_t open, Millis now);
     void giveBack();
     void cutWritten();
@@ -554,6 +684,8 @@ private:
     // A system prompt (the server's kInterruptedPrompt, or a driver's wake) first among the waiting prompts: durable,
     // and no effect, so nothing shows it as the person's entry or as a notice; the transcript shows only the AI's turn.
     void putFirst(std::string prompt);
+    void popWaiting();
+    void popQueued(std::size_t count);
     // `code` and `cause`: the failure the notice tells (Effect::problemCode); empty, the server's own report, `why`.
     void abandon(const std::string& why, Millis now, const std::string& code = {}, const std::string& cause = {});
     void end(const std::string& why, Millis now, const std::string& code = {}, const std::string& cause = {});
@@ -564,7 +696,7 @@ private:
     void take();
     void startDriver(Millis now);
     void writeNext();
-    void batchBus();
+    bool batchBus();
     void retire(Millis now);
     bool weaker() const;
     void stopWeaker(Millis now);
@@ -573,7 +705,8 @@ private:
     Output finish();
     std::string brokeProtocol(const std::string& what) const;
 
-    // Every field below but config_, out_ and the stale* marks is in Snapshot: one added here goes there too, and into
+    // Every field below but config_, out_, the stale* marks, compacting_, startedBy_, lastEnd_ and ending_ (what is
+    // told of an end, in memory only) is in Snapshot: one added here goes there too, and into
     // snapshot(), adopt() and the swap record (server/swap_record.cpp), or a swap loses it. The stale* marks are not
     // carried: every swap sets them again for the driver alive (adoptedFromSwap), whatever the image before held.
     Config config_;
@@ -584,11 +717,23 @@ private:
     std::optional<Millis> deadline_;
     std::string openPrompt_;            // the open turn's prompt
     std::string gathered_;              // the open turn's text not yet in the session
+    bool continuing_ = false;           // gathered_ goes on the block the last Reply cut (a steer, the entry limit)
     std::uint32_t childAgents_ = 0;
+    std::vector<std::string> childLabels_;
+    std::string endedJobs_;             // noteEndedJobs, until the next send carries it
+    std::string startedBy_;             // noteStartedBy, until the next send carries it
+    Ended lastEnd_;                     // how the last driver ended (lastEnd), not carried by a swap
+    std::string ending_;                // why the server is ending the driver alive, for lastEnd_ at its exit
+    bool signInHeld_ = false;           // starting is held for a sign-in (signInHeld)
+    std::string signInAccount_;         // the account it is held on
     // The driver's last busy line (driver::Busy): its harness does work of its own with no turn open, or will wake the
     // AI. Reset, with the count, when the driver exits. models/RpcWake.tla sBusy, GreyMeansStopped.
     bool harnessBusy_ = false;
     bool wakeNext_ = false;             // the oldest waiting prompt is the driver's wake: its send says so
+    // A wake that came while only a provider's stated wait held the account (OutOfCredits.tla Arrive): sent once the wait
+    // passes (tick; Deliver), taken by the next turn sent before then. In memory only, as the wait is.
+    std::optional<std::string> heldWake_;
+    sync::Duty lastDuty_ = sync::Duty::On;   // the presence presenceSeen last saw
     // Set by takeQueue: the next take joins the queued prompts with this text into one prompt. In memory only: a
     // server that restarts takes its queue one prompt per turn, each once, as before.
     std::optional<std::string> joinNext_;
@@ -612,19 +757,33 @@ private:
     std::string driverAccount_;         // the account the driver alive was started under
     std::string driverCwd_;             // the directory it was started in
     bool driverLimited_ = false;        // whether it was started limited
+    std::vector<std::string> driverReads_;      // and, limited, the old homes it was told it may read
     std::vector<std::string> driverKeepsOut_;   // and, limited, the directories it was told to keep out
     std::string driverModel_;           // the model and effort it was told (empty: the harness's default)
+    // The usage windows the alive driver read out on its turns (driver::Quota: minutes and model to percent used). A
+    // usage-limit error while Fable alone is used up (its weekly window at 100, the account's weekly window read and
+    // under 100, the short one not at 100) is Fable's own limit, a model limit (Glenn, 2026-12-02: the session "is
+    // still out of credits" after a /model to Opus, on an account that had credits). Reset at each driver's start.
+    std::map<std::pair<unsigned, std::string>, unsigned> driverQuota_;
     std::string driverEffort_;
     bool driverAdmin_ = false;          // whether it was started with no sandbox (--no-sandbox)
     bool retiring_ = false;             // it is being ended for a change of account or place (or a setting put back)
     bool staleBuild_ = false;           // the driver alive runs the build before a swap (adoptedFromSwap)
     bool staleReportsWork_ = true;      // its harness reports all its live work (adoptedFromSwap; Supervisor.tla Init)
     bool staleHeld_ = false;            // its AI says retire_at_idle false (adoptedFromSwap, setRetireAtIdle)
+    // A compaction under way (compacting()). Not carried by a swap either: the build after it shows no "Compacting…"
+    // until the adopted driver's end, which still stores the one "Compacted"; so a swap can only hide the bubble for
+    // the rest of a compaction, never leave it standing.
+    bool compacting_ = false;
+    void compactionCleared(const char* why);
     bool driverSteers_ = false;         // the alive driver's hello named steer, follow-up, settled
     bool driverFollowsUp_ = false;
     bool driverSettles_ = false;
     std::uint64_t nextWritten_ = 1;     // the next steer or follow-up's id: from 1, never reused in this server
     std::vector<Written> written_;      // written into the open turn, oldest first
+    // When each of written_ was written, by id: not in the snapshot (a swap's record does not carry it), so one adopted
+    // across a swap has no known age (held).
+    std::map<std::uint64_t, Millis> writtenAt_;
     driver::Queue reported_;            // the driver's last whole queue report for the open turn
     std::set<std::uint64_t> everReported_;  // every id it reported for the open turn
     bool settled_ = false;              // the open turn's settled has arrived
@@ -634,6 +793,15 @@ private:
     bool owed_ = false;                 // a recovery is owed, run at recoverAt_
     bool owedWork_ = false;             // the AI was working when it broke: it is told to go on
     Millis recoverAt_ = 0;
+    // Peer talk (models/PeerTalk.tla). Like the stale* marks, not in Snapshot and not carried by a swap, and in memory
+    // only: a swap or a restart forgets them, and what follows is shown in full, which claims least (nothing hidden).
+    // peerWaiting_: the bus messages admitted to wait, which open turns of their own (at most kPeerWaiting, oldest
+    // dropped: one dropped opens a turn shown in full). peerWritten_: the ids of the bus messages written into the
+    // open turn, so one given back at its done waits as peer talk again. peerTurn_: the open turn is peer talk.
+    static constexpr std::size_t kPeerWaiting = 64;
+    std::deque<std::string> peerWaiting_;
+    std::set<std::uint64_t> peerWritten_;
+    bool peerTurn_ = false;
     Output out_;                        // the output of the event in progress
 };
 

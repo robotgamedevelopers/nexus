@@ -4,12 +4,9 @@
 //   - Supervision post-start-crash rollback from a 5/5 build to a 3/3 build when the disk store is still at reader 3.
 //   - Supervision refusal + shunning (zero spin!) + bounded clean halt (78) when a 5/5 build wrote reader 5 to the
 //     store before crashing repeatedly.
-//   - Old-layout migration guard in MemFs refusing a live old server cleanly before supervision starts, then migrating
-//     once and preserving sessions across Store::open.
 
 #include "server/builds.h"
 #include "server/handover.h"
-#include "server/migration.h"
 #include "server/supervision.h"
 #include "store/fs.h"
 #include "store/store.h"
@@ -400,52 +397,6 @@ void testFormatRefusedShunsAndHalts() {
     CHECK(st.shunned.count(kB1) == 1);
 }
 
-void testMigrationGuardsInMemory() {
-    store::MemFs fs;
-    {
-        std::unique_ptr<store::Store> oldSt;
-        CHECK(store::Store::open(fs, "/home/.nexus/store", {}, oldSt).is_ok());
-        store::Change mk;
-        mk.kind = store::Change::Kind::SetInfo;
-        mk.info.ai_name = "alice";
-        mk.info.harness = "claude";
-        store::Change app;
-        app.kind = store::Change::Kind::Append;
-        app.entry = store::Entry{1, "hello-from-old-layout", true};
-        const store::Change batch[] = {mk, app};
-        CHECK(oldSt->commit(oldSt->next_session(), batch).is_ok());
-    }
-    const std::string drv = "{\"drivers\":[]}\n";
-    CHECK(fs.write_new("/home/.nexus/drivers", store::Bytes(drv.begin(), drv.end())).is_ok());
-
-    // Live old server answers on ~/.nexus/server.sock -> Failed (without conflict), nothing moved.
-    {
-        migration::Options mopts;
-        mopts.old_server_live = [] { return true; };
-        migration::Report rep;
-        const store::Status s = migration::migrateOldLayout(fs, "/home/.nexus", "/home/.nexus/server", mopts, &rep);
-        CHECK(!s.is_ok() && !rep.conflict && !rep.migrated);
-        std::uint64_t sz = 0;
-        CHECK(fs.size("/home/.nexus/drivers", sz).is_ok());
-        CHECK(fs.size("/home/.nexus/server/drivers", sz).code() == store::Status::Code::NotFound);
-    }
-
-    // Old server stops -> migrates once cleanly and preserves session in /home/.nexus/server/store.
-    {
-        migration::Options mopts;
-        mopts.old_server_live = [] { return false; };
-        migration::Report rep;
-        CHECK(migration::migrateOldLayout(fs, "/home/.nexus", "/home/.nexus/server", mopts, &rep).is_ok());
-        CHECK(rep.migrated);
-
-        std::unique_ptr<store::Store> newSt;
-        CHECK(store::Store::open(fs, "/home/.nexus/server/store", {}, newSt).is_ok());
-        CHECK(newSt->sessions().size() == 1);
-        CHECK(newSt->sessions().begin()->second.transcript.size() == 1);
-        CHECK(newSt->sessions().begin()->second.transcript[0].text == "hello-from-old-layout");
-    }
-}
-
 } // namespace
 
 int main(int argc, char** argv) {
@@ -458,9 +409,6 @@ int main(int argc, char** argv) {
     }
     if (group == "all" || group == "format_refused_shuns_and_halts") {
         testFormatRefusedShunsAndHalts();
-    }
-    if (group == "all" || group == "migration_guards") {
-        testMigrationGuardsInMemory();
     }
     std::printf("takeover_test (%s): %d checks passed\n", group.c_str(), gChecks);
     return 0;

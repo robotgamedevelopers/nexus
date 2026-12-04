@@ -16,17 +16,19 @@ sync::EntryRef toRef(const store::Entry& e) {
     const EntryKind kind = known ? static_cast<EntryKind>(e.kind) : EntryKind::Notice;
     return std::make_shared<const sync::SessionEntry>(sync::SessionEntry{kind, e.text, e.closed, e.account_email_end,
         kind == EntryKind::Notice && e.detail_start <= e.text.size() ? e.detail_start : 0,
-        kind == EntryKind::Notice && e.answer});
+        kind == EntryKind::Notice && e.answer, kind == EntryKind::AI && e.continues,
+        (kind == EntryKind::AI || kind == EntryKind::Tool || kind == EntryKind::Bus) && e.peer,
+        kind == EntryKind::Notice && e.compaction});
 }
 
 sync::DriverState toState(const store::Driver& d) {
     return sync::DriverState{d.next_turn, d.open_turn, d.session, d.waiting, d.summary, d.session_dir, d.session_account,
-        d.continuation_prompt, d.exhausted_accounts, d.model_limit_pending, d.working};
+        d.continuation_prompt, d.exhausted_accounts, d.model_limit_pending, d.working, d.waiting_goals, d.goal_turn, d.queued_goals};
 }
 
 store::Driver toDriver(const sync::DriverState& d) {
     return store::Driver{d.nextTurn, d.openTurn, d.session, d.waiting, d.summary, d.sessionDir, d.sessionAccount,
-        d.continuationPrompt, d.exhaustedAccounts, d.modelLimitPending, d.working};
+        d.continuationPrompt, d.exhaustedAccounts, d.modelLimitPending, d.working, d.waitingGoals, d.goalTurn, d.queuedGoals};
 }
 
 sync::SessionInfo toInfo(const store::Info& i) {
@@ -148,7 +150,11 @@ bool DurableStore::commit(sync::SessionId id, const std::vector<sync::SessionCha
             sc.entry = store::Entry{static_cast<std::uint8_t>(c.entry->kind), c.entry->text, c.entry->closed,
                                     c.entry->accountEmailEnd, c.entry->detailStart,
                                     c.entry->kind == EntryKind::Bus ? c.prompt : std::string{},
-                                    c.entry->kind == EntryKind::Notice && c.entry->answer};
+                                    c.entry->kind == EntryKind::Notice && c.entry->answer,
+                                    c.entry->kind == EntryKind::AI && c.entry->continues,
+                                    (c.entry->kind == EntryKind::AI || c.entry->kind == EntryKind::Tool ||
+                                     c.entry->kind == EntryKind::Bus) && c.entry->peer,
+                                    c.entry->kind == EntryKind::Notice && c.entry->compaction};
         } else {
             sc.kind = store::Change::Kind::Enqueue;
             sc.prompt = c.prompt;
@@ -209,6 +215,10 @@ bool DurableStore::flush(std::string* why) {
 
 std::uint64_t DurableStore::applied(const std::string& client) const {
     return store_ == nullptr ? 0 : store_->applied(client);
+}
+
+std::vector<std::pair<std::string, std::uint64_t>> DurableStore::appliedFrom(const std::string& prefix) const {
+    return store_ == nullptr ? std::vector<std::pair<std::string, std::uint64_t>>{} : store_->applied_from(prefix);
 }
 
 } // namespace nexus::server

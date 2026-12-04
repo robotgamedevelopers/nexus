@@ -1,4 +1,4 @@
-"""The AI's connection to its Nexus tools across a harness's forfeit (nexus_rpc.tool_link, models/ToolLink.tla).
+"""The AI's connection to its nexus tools across a harness's forfeit (nexus_rpc.tool_link, models/ToolLink.tla).
 
 Unit tests: the harness's stream is fed in memory and the driver's writes are kept in a list; no process, no socket,
 no clock."""
@@ -104,7 +104,7 @@ class Forfeit(unittest.IsolatedAsyncioTestCase):
         await link.dropped("ValueError: Expecting value")
         self.assertEqual(harness.lines[0]["method"], "mcpServer/reconnect")
         self.assertEqual(harness.lines[0]["params"], {"sessionId": SID, "server": "nexus"})
-        self.assertIn("the Nexus side of the connection failed: ValueError", log[0])
+        self.assertIn("the nexus side of the connection failed: ValueError", log[0])
         # Muse answers reconnected: false for a server it still had up: the link is up.
         harness.feed({"jsonrpc": "2.0", "id": f"{RECONNECT}1", "result": {"reconnected": False}},
                      {"jsonrpc": "2.0", "method": "x", "params": {}})
@@ -126,6 +126,73 @@ class Forfeit(unittest.IsolatedAsyncioTestCase):
         harness.feed(forfeit())
         self.assertEqual((await rpc.read())["method"], "mcpServer/forfeited")
         self.assertEqual(harness.lines, [])
+
+
+class Closed(unittest.IsolatedAsyncioTestCase):
+    """The harness's end of its connection to the tools goes away with no notice (project_tools.serve_connection).
+    Before 2026-12-03 the driver passed that over in silence, and a host kept or parked between turns (Antigravity
+    parks after every turn) carried the dead connection into every later turn."""
+
+    async def serve(self, link, lines=b""):
+        from nexus_rpc.project_tools import serve_connection
+        reader = asyncio.StreamReader()
+        reader.feed_data(lines)
+        reader.feed_eof()
+        writer = type("W", (), {"write": lambda self, d: None, "drain": lambda self: asyncio.sleep(0),
+                                "close": lambda self: None})()
+
+        async def respond(msg, send):
+            return {"jsonrpc": "2.0", "id": msg["id"], "result": {}}
+        await serve_connection(reader, writer, respond, link)
+
+    async def test_the_last_connection_ending_on_a_running_host_is_a_drop_logged_and_the_host_replaced(self):
+        for harness in ("codex", "grok", "antigravity"):
+            with self.subTest(harness):
+                log = []
+                link = ToolLink(harness, log=log.append)
+                await self.serve(link)
+                self.assertEqual(link.state, "down")
+                self.assertIn("the harness closed its end of it", log[-1])
+                self.assertIn("next turn ends this host", log[-1])
+                self.assertTrue(link.replace())
+                fresh = ToolLink(harness).carry(link)
+                told = with_note({"content": []}, fresh)["content"][0]["text"]
+                self.assertIn("started this turn in a new one with the tools back", told)
+
+    async def test_muse_is_told_to_reconnect_at_once(self):
+        log = []
+        harness, rpc, link = setup(log)
+        await self.serve(link)
+        self.assertEqual(harness.lines[0]["method"], "mcpServer/reconnect")
+        self.assertEqual(link.state, "reconnecting")
+        # The forfeit that follows asks again; only the latest answer counts.
+        harness.feed(forfeit(), {"jsonrpc": "2.0", "id": f"{RECONNECT}1", "result": {"reconnected": True}},
+                     {"jsonrpc": "2.0", "id": f"{RECONNECT}2", "result": {"reconnected": False}},
+                     {"jsonrpc": "2.0", "method": "x", "params": {}})
+        await rpc.read()
+        self.assertEqual(link.state, "up")
+
+    async def test_a_connection_that_ends_while_another_is_open_or_with_the_host_is_no_drop(self):
+        log = []
+        link = ToolLink("grok", log=log.append)
+        link.opened()   # another connection (a sub-agent's) stays open
+        await self.serve(link)
+        self.assertEqual((link.state, log), ("up", []))
+        link.end()      # the driver ends the host: its connections end with it
+        await self.serve(link)
+        self.assertEqual((link.state, log), ("up", []))
+        self.assertFalse(link.replace())
+
+    async def test_a_muse_that_is_gone_is_not_asked_and_its_host_is_replaced(self):
+        log = []
+
+        async def gone(obj):
+            raise BrokenPipeError(32, "Broken pipe")
+        link = ToolLink("muse", log=log.append)
+        link.attach(gone, SID)
+        await self.serve(link)
+        self.assertEqual(link.state, "down")
+        self.assertIn("could not be asked to reconnect (BrokenPipeError)", log[-1])
 
 
 if __name__ == "__main__":

@@ -15,6 +15,7 @@ struct ChatRun {
     std::string href;
     bool inlineCode = false;
     bool decoration = false;    // drawn for the source's markup (a quote's bar), not text of the source
+    bool emphasized = false;    // strong and emphasis at once (`***both***`): the Strong role, drawn italic as well
 };
 
 // A table cell: its runs in their own looks (a header cell's too: the bubble draws the header heavier), and its column's
@@ -48,6 +49,32 @@ ChatMarkdown parseChatMarkdown(std::string_view source, bool preserveBreaks, boo
 // written back, a `|` in a cell escaped, and the alignment row after the header with each column's marker.
 std::string chatTableMarkdown(const ChatParagraph& table);
 
+// How far a block of a message stands below the block above it (Glenn, 2026-12-03: "I dislike the big spaces between
+// the headings and the bulleted lists", "they don't feel \"connected\""). A heading belongs to what is under it: the
+// block after one stands closer to it (AfterHeading) than the paragraph's blank line above it (Paragraph). A paragraph
+// followed at once by a list leads into it (LeadIn). A list's next item is the list's own gap, not a block's.
+enum class ChatGap { Paragraph, AfterHeading, LeadIn };
+
+// A heading: a `#` line, or a paragraph bold throughout ("**Session info**"), outside a list, a quote, a table and code.
+bool chatHeading(const ChatParagraph& paragraph);
+
+// The gap above block `i` of `paragraphs` (Paragraph for the first).
+ChatGap chatGapAbove(const ChatMarkdown& paragraphs, size_t i);
+
+// The /info answer (policy/rules/server/conversation.star) as its card lays it out (Glenn, 2026-12-03: "The /info page
+// feels poorly laid out"): its sections, each a title ("Session info", "Working directories") and rows, a row a label
+// ("AI") and its value as Markdown inline text (`- **AI:** ada`), or a value alone (`- `/a/path``, `Unreported`).
+// Empty when `source` is not that shape, and the bubble draws it as Markdown.
+struct ChatInfoRow {
+    std::string label, value;
+    bool operator==(const ChatInfoRow&) const = default;
+};
+struct ChatInfoSection {
+    std::string title;
+    std::vector<ChatInfoRow> rows;
+};
+std::vector<ChatInfoSection> chatSessionInfo(std::string_view source);
+
 // A link as a bubble shows it: the bytes [start, end) of the source that show in the link ink, and where it goes.
 struct ChatLink {
     size_t start, end;
@@ -69,10 +96,30 @@ struct ChatSourceRun {
     PrKitTextRole role;
     bool inlineCode;
     std::string href;
+    bool emphasized = false;    // ChatRun::emphasized
 };
 std::vector<ChatSourceRun> chatSourceRuns(const ChatMarkdown& paragraphs, std::string_view source);
 std::vector<ChatSourceRun> chatSourceRuns(std::string_view source, bool preserveBreaks);
 std::vector<ChatLink> chatLinks(const ChatMarkdown& paragraphs, std::string_view source);
+
+// A span of emphasis, strong or inline code as the bubble's parse makes it (chatSourceRuns), in its source: [from, to)
+// from its opening marker to its closing one, and its markers, the bytes in it the bubble does not show (`*`, `_`,
+// backticks), in order. Only the parse makes a span, by its own flanking rules, so `*.cpp and *.h` and
+// `snake_case_name` hold none and `2*3*4` holds one, as the bubble draws them. Spans that touch are one (nesting:
+// `**bold _in_ it**`). A link's brackets and destination, a heading's `#`, a list's marker and an escape's backslash are
+// no span's markers.
+struct ChatInlineSpan {
+    size_t from, to;
+    std::vector<std::pair<size_t, size_t>> markers;
+};
+std::vector<ChatInlineSpan> chatInlineSpans(const std::vector<ChatSourceRun>& runs, std::string_view source);
+
+// How much of an AI's text still growing the window draws: all of it but a written-out link still arriving at its
+// end, from its `[` (a `[` with no `]` yet within a short bound, or a `](` whose destination has no `)` yet), which
+// draws once its `)` is in or the text closes. So a link draws whole when it is whole, and nothing on screen moves
+// as it completes: no raw `[name](url` that wraps a line and then goes. A `[` that turns out not to start a link
+// (`]` with no `(` after it, a space in the destination, a blank line) draws at once. Pure.
+std::size_t chatShownWhileGrowing(std::string_view text);
 
 // Cache only recently displayed source. Queued messages and growing replies can change between frames.
 class ChatMarkdownCache {

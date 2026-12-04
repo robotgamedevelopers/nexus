@@ -1,7 +1,7 @@
 # The Python tests that need a real Mac but no vendor CLI: macOS Seatbelt or a case-insensitive file system (APFS's
 # default). They run on every pull request in ci.yml's python-macos job on the macOS fleet runner; the ones that need a
-# vendor's CLI are .github/python-vendor-tests.txt's (the nightly's python-native job), and server-policy runs every
-# other test on Linux. A test lives in exactly one of the three. .github/python-tests.py reads this file: a row naming
+# vendor's CLI are .github/python-vendor-tests.txt's (the nightly's python-native job), and server-policy and
+# server-policy-rpc run every other test on Linux. A test lives in exactly one of the three. .github/python-tests.py reads this file: a row naming
 # a test that does not exist fails the run, and so does any skip. None of these tests needs a key or a sign-in.
 #
 # <start directory> <unittest id>
@@ -16,5 +16,9 @@ drivers/rpc test_project_tools.RealWall.test_linked_toolchain_on_the_path_runs_i
 drivers/rpc test_project_tools.RealWall.test_ssh_scp_and_sftp_in_the_wall_name_nexus_ssh_and_git_keeps_its_own_ssh
 drivers/rpc test_project_tools.RealWall.test_nova_reserve_dir_is_written_and_nothing_beside_it
 drivers/rpc test_project_tools.RealWall.test_tmp_is_written_and_none_of_its_sockets_is_reached
+drivers/rpc test_project_tools.RealWall.test_tmpdir_is_the_conversations_own_and_another_conversations_is_refused
+drivers/rpc test_project_tools.AntigravityGrantsInTheWall.test_the_wall_reads_this_conversations_directory_writes_none_and_reaches_no_other
+drivers/rpc test_project_tools.OwnMemoryInTheWall.test_the_shell_writes_its_own_memory_and_no_other_ais_or_the_rest_of_nexus
 drivers/rpc test_git_grant.GrantFunctional.test_push_and_fetch_through_the_grant
 drivers/rpc test_enroll.NoBrowserFromALogin.test_a_fake_codex_cannot_open_a_browser
+drivers/rpc test_git_grant.GrantFunctional.test_a_remote_kept_from_a_turn_that_did_not_hold_the_directory_fetches_the_next_turn

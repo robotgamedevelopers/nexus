@@ -13,6 +13,13 @@
 # program would not be built by it fails the configure here; a program it starts by a path of its own and does not
 # declare fails the test itself, never skips it (.github/ctest.sh).
 #
+# tier_pr_build_window: the same for the tier_pr tests registered under tests/window, the window's, but for those that
+# run the nexus program (the screenshots from a state), and nothing else: ci.yml's linux-window job builds it, since the
+# linux job already builds and runs the rest. tier_pr_build_window_program: the same for the window's tier_pr tests
+# that run the nexus program, which links the whole server; ci.yml's linux-window-program job builds it, beside
+# linux-window. One job that built both rebuilt the server and the window for a change to a header they share, past
+# its 2 minutes (#832); in two jobs each builds half of that, at once.
+#
 # test-targets.txt in the build directory: every test of this build, one line each, `<test> <target>...` (the
 # buildable targets it runs, found the same way; none after the name when it runs no program of this build). A CI job
 # that runs a selection of tests other than a tier (a model shard) builds what its tests run from it
@@ -131,6 +138,8 @@ function(nexus_test_tiers)
     set(pr 0)
     set(nightly 0)
     set(pr_targets "")
+    set(window_pr_targets "")
+    set(window_program_targets "")
     set(test_targets "")
     set(all_targets "")
     foreach(entry IN LISTS entries)
@@ -156,6 +165,13 @@ function(nexus_test_tiers)
         string(APPEND test_targets "${needs_line}\n")
         if(tier STREQUAL "pr")
             list(APPEND pr_targets ${needs})
+            if(dir STREQUAL "${PROJECT_SOURCE_DIR}/tests/window" OR dir MATCHES "^${PROJECT_SOURCE_DIR}/tests/window/")
+                if("nexus" IN_LIST needs)
+                    list(APPEND window_program_targets ${needs})
+                else()
+                    list(APPEND window_pr_targets ${needs})
+                endif()
+            endif()
         endif()
         list(APPEND all_targets ${needs})
     endforeach()
@@ -183,6 +199,18 @@ function(nexus_test_tiers)
     add_custom_target(tier_pr_build)
     if(pr_targets)
         add_dependencies(tier_pr_build ${pr_targets})
+    endif()
+    # The same for the tier_pr tests registered under tests/window alone: those that run the nexus program
+    # (ci.yml's linux-window-program job) and the rest (its linux-window job).
+    list(REMOVE_DUPLICATES window_pr_targets)
+    add_custom_target(tier_pr_build_window)
+    if(window_pr_targets)
+        add_dependencies(tier_pr_build_window ${window_pr_targets})
+    endif()
+    list(REMOVE_DUPLICATES window_program_targets)
+    add_custom_target(tier_pr_build_window_program)
+    if(window_program_targets)
+        add_dependencies(tier_pr_build_window_program ${window_program_targets})
     endif()
     list(LENGTH pr_targets built)
     message(STATUS "Test tiers: tier_pr_build builds ${built} targets for the tier_pr tests")

@@ -54,7 +54,12 @@ def check(bin_dir):
         mcp("seat remove", False, seat="recipient")
         mcp("seat remove", False, seat="owner")
         job = root/"vault-jobs/fixture/first/check.json"
-        job.parent.mkdir(parents=True, mode=0o700)
+        # Each directory the job is read through is the login's own and writable by no one else (runJob refuses
+        # otherwise), made so whatever the umask: mkdir's parents=True gives the parents the umask's mode, and a
+        # login's umask of 002 left vault-jobs and vault-jobs/fixture group-writable (hetzner1: "vault operation failed").
+        for part in (root/"vault-jobs", root/"vault-jobs/fixture", job.parent):
+            part.mkdir(mode=0o700, exist_ok=True)
+            part.chmod(0o700)
         job.touch(mode=0o600)
         job.write_text(json.dumps({"argv":["/bin/sh","-c","test \"$SHARED\" = \"one synthetic fixture\" && echo \"$SHARED\""],"keys":["SHARED"]}))
         assert mcp("exec", name="check") == b"Done."

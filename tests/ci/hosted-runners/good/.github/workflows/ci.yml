@@ -1,4 +1,5 @@
-# Planted (.github/hosted-runners-check.sh --selftest): every per-commit job on fleet labels; passes.
+# Planted (.github/hosted-runners-check.sh --selftest): every per-commit job on fleet labels; passes. by-name sends each
+# entry to one runner by the label with its name, an expression after self-hosted, as cache-warm does.
 name: ci
 on:
   push:
@@ -7,6 +8,12 @@ on:
 jobs:
   build:
     runs-on: [self-hosted, nexus-pr, Linux, X64]
+    steps: [{run: "true"}]
+  by-name:
+    runs-on: [self-hosted, nexus-pr, Linux, X64, "${{ matrix.runner }}"]
+    strategy:
+      matrix:
+        runner: [amd-1-1, vision-1]
     steps: [{run: "true"}]
   called:
     uses: ./.github/workflows/called.yml

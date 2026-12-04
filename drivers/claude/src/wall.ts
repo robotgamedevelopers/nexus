@@ -38,7 +38,9 @@ import type {
 } from '@anthropic-ai/claude-agent-sdk';
 
 import { accountsDir, type Account } from './account.js';
+import { claudeTmpOf } from './env.js';
 import { decide, type Resolve } from './egress.js';
+import { rootToolRefusal } from './roots.js';
 import { kSandboxBinVariable } from './tools.js';
 
 /**
@@ -50,6 +52,41 @@ export const kDataRoots: Readonly<Record<string, readonly string[]>> = {
     darwin: ['/Users', '/Volumes', '/System/Volumes/Data/Users', '/System/Volumes/Data/Volumes'],
     linux: ['/home', '/root', '/mnt', '/media', '/run/media', '/srv'],
 };
+
+/**
+ * The system's read-only roots a walled AI's shell reads, by platform: an allow-list, never the whole of /System or
+ * /Library (/System/Volumes/Data is every home directory by firmlink; /Library holds the TCC database). The same list
+ * as tools/sandbox darwinRoots and wall.star SYSTEM_READS, and SystemRoots in models/ProcessWall.cfg (macOS). On Linux
+ * bubblewrap shows a denied folder empty or absent rather than refusing it; a platform without a row keeps the data
+ * roots' deny (kDataRoots).
+ */
+export const kSystemReads: Readonly<Record<string, readonly string[]>> = {
+    darwin: [
+        '/usr', '/bin', '/sbin', '/opt/homebrew', '/opt/local',
+        '/System/Library', '/System/Cryptexes', '/System/Volumes/Preboot/Cryptexes', '/System/iOSSupport', '/System/DriverKit',
+        '/Library/Developer', '/Library/Frameworks', '/Library/Apple', '/Library/Java',
+        '/Library/Preferences/com.apple.dt.Xcode.plist',
+        '/private/etc', '/private/var/select', '/private/var/db/timezone', '/dev',
+        '/etc', '/var', '/var/db/xcode_select_link', '/private/var/db/xcode_select_link',
+    ],
+    // Linux (owner's ask, 2026-12-03: the same shape as macOS): the programs' own roots and what they read at run time.
+    // /run is its resolver only (the rest is other users' sockets and credentials); /home, /root, /mnt, /media and /srv
+    // are not here, so a walk from / or ~ finds them empty at the sandbox, hook or no hook.
+    linux: [
+        '/usr', '/bin', '/sbin', '/lib', '/lib64', '/lib32', '/libx32', '/etc', '/opt', '/var', '/snap', '/nix',
+        '/proc', '/sys', '/dev', '/run/systemd/resolve',
+    ],
+};
+
+/** The active developer directory's app (Xcode.app/Contents), when it is outside the system reads: the /usr/bin shims read it. */
+export function developerDirOf(realpath: (p: string) => string = realpathSync): string[] {
+    try {
+        const dir = realpath('/var/db/xcode_select_link').replace(/\/Developer$/, '');
+        return (kSystemReads['darwin'] ?? []).some((r) => dir === r || dir.startsWith(`${r}/`)) || dir === '/' ? [] : [dir];
+    } catch {
+        return [];
+    }
+}
 
 /**
  * Under HOME, what a limited AI's shell still reads (never writes): single named files, never a folder, that git
@@ -136,11 +173,29 @@ export function limitOf(home: string, cwd: string, configDir: string, programs: 
         }
     }
     const both = (ps: readonly string[]): string[] => [...new Set(ps.flatMap((p) => bothForms(p, realpath)))];
-    const tmps = both([env['TMPDIR'] ?? tmpdir(), '/tmp', '/private/tmp'].filter((t) => t !== ''));
+    // Its own temporary directory only (the server's per-AI TMPDIR, policy::aiTemp): never /tmp, /private/tmp or the
+    // login's whole temporary directory, where other AIs' and the person's files are (owner's sweep, 2026-11-30).
+    // And Claude's own, short one (env.ts claudeTmpOf): the sandbox's TMPDIR and each command's output and directory files.
+    const own = env['TMPDIR'] ?? tmpdir();
+    const tmps = both([own, ...(own === '' ? [] : [claudeTmpOf(own)])].filter((t) => t !== ''));
+    // On macOS and Linux reads are an allow-list (owner, 2026-11-30: "file access only by whitelist, not blacklist"): the shell
+    // reads nothing under / but what allowRead names, which takes precedence over the deny. So a walk from / or ~
+    // (find /, ls -R ~) is denied by the sandbox at /Users, /Volumes, /Library and /System, before macOS's privacy
+    // check is asked, and never puts up a prompt. Every PATH folder is read as that folder only.
+    const allowList = kSystemReads[platform];
+    if (allowList !== undefined) {
+        for (const d of (env['PATH'] ?? '').split(':')) {
+            if (isAbsolute(d) && d !== '/' && !wide(d) && !tools.includes(d)) tools.push(d);
+        }
+    }
+    const xcode = allowList === undefined ? [] : developerDirOf(realpath);
+    // On Linux bubblewrap mounts the deeper path last, so HOME and the data roots stay denied even where an allowed
+    // system root holds them (a HOME under /var, a --keep-out root under /opt), and the allowed folders inside them
+    // (its directory, its programs) are mounted back over the deny.
     return {
-        denyRead: both(roots),
+        denyRead: allowList === undefined ? both(roots) : platform === 'darwin' ? ['/'] : ['/', ...both(roots)],
         allowRead: [cwd, ...both([...tools.filter(safe), ...kLimitedReadsUnderHome.map((f) => `${home}/${f}`)]).filter(safe)]
-            .concat(both(state)),
+            .concat(both(state), allowList === undefined ? [] : [...allowList, ...xcode, ...tmps]),
         // The session's temporary directory (TMPDIR, Claude's own and its commands') and /tmp, but never one that holds
         // HOME (deny-leaning: a test's HOME made in /tmp keeps the shell from /tmp).
         allowWrite: [cwd].concat(tmps.filter((t) => !both([home]).some((h) => under(h, t)))),
@@ -370,14 +425,24 @@ function listDir(dir: string): string[] {
 
 /**
  * What nexus runs outside the sandbox that lives where the AI could otherwise write: the node running the driver, the
- * driver's own directory (its code and the Claude executable under node_modules), the sandbox's bwrap and socat
- * (NEXUS_SANDBOX_BIN, tools.ts), and each directory on the PATH under `home` (a program there runs in the person's
- * shell, and in nexus-server's when it looks one up).
+ * driver's own directory (its code and packages), the Claude --claude names (`claude`: that path, and the folder its
+ * real file is in, where an updater puts the next version beside it, as ~/.local/share/claude/versions; that folder
+ * only when it is not HOME or above it), the sandbox's bwrap and socat (NEXUS_SANDBOX_BIN, tools.ts), and each
+ * directory on the PATH under `home` (a program there runs in the person's shell, and in nexus-server's when it looks
+ * one up).
  */
 export function programsOf(home: string, execPath: string, driverDir: string,
-    env: Readonly<Record<string, string | undefined>>): string[] {
+    env: Readonly<Record<string, string | undefined>>, claude?: string,
+    realpath: (p: string) => string = realpathSync): string[] {
     const under = (p: string): boolean => p === home || p.startsWith(`${home}/`);
     const out = [dirname(execPath), driverDir];
+    if (claude !== undefined && isAbsolute(claude)) {
+        out.push(claude);
+        const real = (() => { try { return realpath(claude); } catch { return claude; } })();
+        const folder = dirname(real);
+        if (real !== claude) out.push(real);
+        if (folder !== '/' && !within(home, folder)) out.push(folder);
+    }
     const sandboxBin = env[kSandboxBinVariable];
     if (sandboxBin !== undefined && sandboxBin !== '') {
         out.push(sandboxBin);
@@ -822,7 +887,39 @@ export function toolRefusal(tool: string, input: Record<string, unknown>, wall: 
     return undefined;
 }
 
-/** The PreToolUse hook: every tool, every call, refused with the reason when toolRefusal says so. */
+/**
+ * The root rule's hook alone (roots.ts), for an AI that runs with no sandbox (ais.json's admin mark, --no-sandbox): it
+ * has no wall, and the rule still refuses a command that acts on a root before it runs. `aiDir` is the AI's directory.
+ */
+export function rootHooks(aiDir: string, home: string, realpath: (p: string) => string = realpathSync):
+    Partial<Record<HookEvent, HookCallbackMatcher[]>> {
+    return {
+        PreToolUse: [{
+            hooks: [async (input) => {
+                if (input.hook_event_name !== 'PreToolUse') {
+                    return Promise.resolve({});
+                }
+                const toolInput = typeof input.tool_input === 'object' && input.tool_input !== null
+                    ? input.tool_input as Record<string, unknown> : {};
+                let why: string | undefined;
+                try {
+                    why = rootToolRefusal(input.tool_name, toolInput, input.cwd === '' ? aiDir : input.cwd, aiDir, home, realpath);
+                } catch (e) {
+                    why = `nexus could not check this call (${e instanceof Error ? e.message : String(e)}), so it is refused`;
+                }
+                if (why === undefined) {
+                    return Promise.resolve({});
+                }
+                return Promise.resolve({
+                    hookSpecificOutput: { hookEventName: 'PreToolUse' as const, permissionDecision: 'deny' as const,
+                        permissionDecisionReason: why },
+                });
+            }],
+        }],
+    };
+}
+
+/** The PreToolUse hook: every tool, every call, refused with the reason when the root rule or toolRefusal says so. */
 export function wallHooks(wall: Wall, cwd: string, home: string, fs: WallFs = realFs,
     limit?: Pick<Limit, 'roots' | 'reads'>, resolveHost?: Resolve): Partial<Record<HookEvent, HookCallbackMatcher[]>> {
     return {
@@ -835,7 +932,9 @@ export function wallHooks(wall: Wall, cwd: string, home: string, fs: WallFs = re
                     ? input.tool_input as Record<string, unknown> : {};
                 let why: string | undefined;
                 try {
-                    why = toolRefusal(input.tool_name, toolInput, wall, input.cwd === '' ? cwd : input.cwd, home, fs, limit);
+                    const at = input.cwd === '' ? cwd : input.cwd;
+                    why = rootToolRefusal(input.tool_name, toolInput, at, cwd, home, (p) => fs.realpath(p))
+                        ?? toolRefusal(input.tool_name, toolInput, wall, at, home, fs, limit);
                 } catch (e) {
                     // A call the hook cannot judge is refused, never let through.
                     why = `nexus could not check this call (${e instanceof Error ? e.message : String(e)}), so it is refused`;
@@ -913,14 +1012,14 @@ export function hasWildcard(path: string): boolean {
 export function wallOptions(account: Account, home: string, cwd: string, stderr: (data: string) => void,
     egressPort: number, env: Readonly<Record<string, string | undefined>>,
     layers: { hook: boolean } = { hook: true }, limited = false, keepsOut: readonly string[] = [], writeDirs: readonly string[] = [],
-    readDirs: readonly string[] = [], memoryDir?: string): WallOptions {
+    readDirs: readonly string[] = [], memoryDir?: string, claudePath?: string): WallOptions {
     // Claude's sandbox reads its paths as patterns: a wildcard character in one would grant or deny other places than it
     // names, so a home, directory or keep-out holding one refuses the start, as a configured directory does.
     const refuseWildcard = (path: string) => {
         if (hasWildcard(path)) throw new Error(`${path} holds a wildcard character (* ? [ ]) or a control character, which the sandbox would read as a pattern; use a directory without one`);
     };
     [home, cwd, ...keepsOut, ...(memoryDir === undefined ? [] : [memoryDir])].forEach(refuseWildcard);
-    const programs = programsOf(home, process.execPath, kDriverDir, env);
+    const programs = programsOf(home, process.execPath, kDriverDir, env, claudePath);
     const wall = wallOf(home, cwd, account.configDir, realpathSync, programs, env);
     const writable = [...new Set([home, cwd, tmpdir(), '/tmp', '/private/tmp', '/var/folders',
         ...(memoryDir === undefined ? [] : [memoryDir])])];
@@ -930,7 +1029,8 @@ export function wallOptions(account: Account, home: string, cwd: string, stderr:
     // name paths that way (macOS: /tmp is /private/tmp).
     const realCwd = (() => { try { return realpathSync(cwd); } catch { return cwd; } })();
     refuseWildcard(realCwd);
-    const wide = limited ? undefined : processWallDirs(env, home, realCwd);
+    // With no wall named (no NEXUS_WALL_READ), still the allow-list: its own directory and the temporary ones.
+    const wide = limited ? undefined : processWallDirs(env, home, realCwd) ?? {read: [], write: []};
     const here = wide ? realCwd : cwd;
     const limit = limited || wide ? limitOf(home, here, account.configDir, programs, process.platform, env, process.execPath,
         realpathSync, existsSync, keepsOut) : undefined;
@@ -977,9 +1077,15 @@ export function wallOptions(account: Account, home: string, cwd: string, stderr:
     }
     if (limit && wide) {
         widenToWall(limit, wide, [...wall.secrets, ...wall.config, ...keepsOut]);
+        // An AI not limited reads its own Claude state whole, as it did before reads were an allow-list (its shell
+        // snapshot, CLAUDE_CONFIG_DIR); a limited AI reads only the parts its shell uses (limitOf).
+        limit.allowRead.push(...bothForms(account.configDir));
     }
     const directories = [...new Set(writeDirs.map(dir => realpathSync(dir)))];
-    const wideWrites = limit && wide ? limit.roots.filter((r) => r !== here) : [];
+    // An AI not limited keeps its file tools' reach into its own Claude state (its memory under projects/), as before
+    // reads were an allow-list: a working directory for Claude's permissions only, not the sandbox's writes; the deny
+    // rules and the hook still keep its settings files (wall.config).
+    const wideWrites = limit && wide ? [...limit.roots.filter((r) => r !== here), ...bothForms(account.configDir)] : [];
     if (limit) {
         for (const m of memory) {
             limit.allowRead.push(m);

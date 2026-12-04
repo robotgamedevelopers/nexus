@@ -1,10 +1,11 @@
-"""Bridge a single Nexus session to a provider's stdio RPC server."""
+"""Bridge a single nexus session to a provider's stdio RPC server."""
 
 import argparse
 import asyncio
 import errno
 import importlib
 import json
+import math
 import os
 import re
 import signal
@@ -16,11 +17,19 @@ from collections import deque
 from contextlib import AsyncExitStack
 from pathlib import Path
 
+from . import secret_tool
 from .account_runtime import enrolled, home_for, process_env, remove_receipt_if_current
-from .backends import BACKENDS, IDLE, PROMPTS, Failure, turn_quota, usage_limit
+from .ai_dirs import Refused, memory_text, place_text
+from . import backends
+from .backends import (BACKENDS, IDLE, PROMPTS, RESET_QUERIES, Failure, own_work, quota_reset, rate_limit, turn_quota,
+                       quota_notice, turn_throttle, usage_limit)
 from .tool_link import RECONNECT, ToolLink
+from .codex_account import work_temp_parent
+from .codex_goal import goal_request
 
 LIMIT = 1 << 20
+# How long the one query of a harness's usage read after a usage limit may take (Turn.ask_reset), in seconds.
+RESET_QUERY_SECONDS = 5
 # The longest line a harness's RPC stream may send (Rpc.read): a notification carries a whole turn's items, a command's
 # output among them, so a long build's can be many megabytes. A line past it ends the turn with a cause that says so.
 RPC_LINE_LIMIT = 64 << 20
@@ -32,11 +41,17 @@ RPC_LINE_LIMIT = 64 << 20
 # it answers in the running turn, its sub-agent's tool call running on
 # (fixtures/antigravity-1.5.16-subagent-prompt-during.json).
 STEERS = {"antigravity", "codex", "grok", "muse"}
+# The harnesses whose message into a running turn is a prompt of its own, which the harness queues behind the prompts
+# before it and runs in order: Antigravity answers the prompt that runs once another comes, and runs the new one at once
+# (fixtures/antigravity-1.5.16-subagent-prompt-during.json). Its turn runs on while any prompt is unanswered
+# (Turn.steered_end, Turn.running).
+QUEUES = {"antigravity"}
 # The JSON-RPC id prefix of the steer commands the driver sends, by the message's id; their answers are routed to
 # the turn (Rpc.read, Turn.steer_answer), never to a call.
 STEER = "nexus-steer-"
 SESSION_ID = re.compile(r"(?!-)[!-~]{1,256}")
 IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}")
+CAIRN_SESSION = re.compile(r"[A-Za-z0-9._-]{1,128}")  # a session name in the AI's own Cairn store (nexus-<id>)
 # The JSON-RPC id prefix of the approval/decide commands the driver sends Muse; their answers are not a call's.
 DECIDE = "nexus-decide-"
 # The harnesses whose limited conversations get the project tools (project_shell in the assigned directory) by
@@ -45,13 +60,23 @@ PROJECT_HARNESSES = {"antigravity", "grok", "muse"}
 # How long a host kept for its sub-agents (Turn.idle) waits, once none runs, for the turn its harness begins itself to
 # give the AI their results, before it is ended. Muse begins it within a second of the last result; a judgement.
 IDLE_GRACE = 30
+# The harnesses whose host is parked when a turn ends well with nothing kept: the process stays, nothing on it, said
+# neither busy nor counting, and the next turn runs in it (Turn.parked_idle reads it meanwhile; docs/driver-protocol.md,
+# "Antigravity's parked host"). Antigravity 1.5.20 marks every conversation it loads from disk into a new process for
+# recovery (its cortex processLoadedTrajectory, for any conversation with a step), and the first prompt that starts a
+# run in that process (executeOne) puts "[Notice] All your subagents and background tasks have been stopped due to
+# server restart. ..." in front of the AI's prompt, however the last process ended. Reaped at every turn's end, every
+# turn was a restart to agy (Emma, 2026-12-01: 30 and more a day). models/RpcChildAgents.tla, Parks.
+PARKS = {"antigravity"}
+# Seconds nexus_health waits for the server's answer on the bus before it says the bus is not answering.
+HEALTH_WAIT = 5
 # How long the harness's no-model start in a check (its --version) may take before it counts as hung, in seconds.
 CHECK_DEADLINE = 10
 NAMES = {"codex": "Codex", "antigravity": "Antigravity", "grok": "Grok", "muse": "Muse"}
 # The one action that fixes each step of a check (docs/driver-protocol.md, "Checking that a driver can start").
 CHECK_FIXES = {
     "arguments": "Correct this AI's line in the server's drivers file.",
-    "definition": "Start the driver through the Nexus AI launcher named in the drivers file, which supplies the AI's "
+    "definition": "Start the driver through the nexus AI launcher named in the drivers file, which supplies the AI's "
                   "instructions on a private descriptor.",
     "account": "Make the account's directory under ~/.nexus/server/harness owned by the server's user and private "
                "(mode 0700).",
@@ -65,14 +90,15 @@ def emit(kind, **fields):
 
 
 def sign_in_fix(account):
-    return f"Complete the sign-in prompt in Nexus. To open it for this account, run nexus-server config sign-in {account}."
+    return f"Complete the sign-in prompt in nexus. To open it for this account, run nexus-server config sign-in {account}."
 
 
 def error(code, cause, *, account=None, fix=None, **fields):
     fixes = {
-        "protocol": "Check the Nexus driver protocol.",
+        "protocol": "Check the nexus driver protocol.",
         "no-credential": sign_in_fix(account),
         "usage-limit": "Wait for the included usage to reset or select another signed-in account.",
+        "rate-limit": "Send the prompt again once the provider has recovered; nexus does not retry it.",
         "session-not-found": "The next prompt uses a new harness session.",
     }
     emit(
@@ -138,8 +164,9 @@ class Rpc:
         self.decisions = 0
         self.interrupt = None
         self.events = deque()
+        self.goal = None
         self.steered = None     # Turn.steer_answer, for the answers to the turn/steer commands
-        self.link = None        # the AI's connection to its Nexus tools, for a harness that reconnects it (tool_link)
+        self.link = None        # the AI's connection to its nexus tools, for a harness that reconnects it (tool_link)
 
     async def write(self, obj):
         self.proc.stdin.write(json.dumps({"jsonrpc": "2.0", **obj}).encode() + b"\n")
@@ -154,7 +181,7 @@ class Rpc:
             try:
                 line = await self.proc.stdout.readline()
             except ValueError as err:   # asyncio's LimitOverrunError, as readline raises it
-                raise Failure(f"The harness sent an RPC line longer than the {RPC_LINE_LIMIT} bytes Nexus reads.") from err
+                raise Failure(f"The harness sent an RPC line longer than the {RPC_LINE_LIMIT} bytes nexus reads.") from err
             if not line:
                 raise Failure("The harness closed its RPC stream.")
             msg = json.loads(line)
@@ -195,9 +222,26 @@ class Rpc:
                     and msg["id"].startswith(RECONNECT)):
                 await self.link.answered(msg)
                 continue
+            if msg.get("method") in ("thread/goal/updated", "thread/goal/cleared") and "id" not in msg:
+                # While opening a thread the subsequent goal/get supplies its state; stale events are never replayed.
+                if self.goal is None:
+                    continue
+                self.goal.notification(msg["method"], msg.get("params") or {})
+                continue
             if "method" not in msg and isinstance(msg.get("id"), str) and msg["id"].startswith(STEER):
                 if self.steered:
-                    self.steered(int(msg["id"][len(STEER):]), "error" not in msg)
+                    ident = int(msg["id"][len(STEER):])
+                    if self.goal is not None and self.goal.steer is not None and self.goal.steer[0] == ident:
+                        _, method, at_revision, push = self.goal.steer
+                        self.goal.steer = None
+                        if "error" in msg:
+                            self.goal.report("goal", state="refused", cause=refused(method, msg["error"]))
+                        else:
+                            self.goal.answer(method, msg["result"], at_revision)
+                        self.steered(ident, True)  # a refused goal was answered; never replay it as a new prompt
+                        await push()
+                    else:
+                        self.steered(ident, "error" not in msg)
                 if answered and answered():
                     return {}
                 continue
@@ -251,12 +295,30 @@ class Rpc:
                                                   "not logged in"}
                     ):
                         code = "no-credential"
+                    elif method == "turn/steer" and err.get("code") == -32600 and (
+                        detail == "no active turn to steer"
+                        or re.fullmatch(r"expected active turn id `" + re.escape(params["expectedTurnId"])
+                                        + r"` but found `[^`]+`", str(err.get("message", "")))
+                    ):
+                        code = "turn-ended"
                     elif quota_provider and turn_quota(quota_provider, err):
-                        raise usage_limit()
+                        raise usage_limit(quota_reset(quota_provider, err))
+                    elif quota_provider and turn_throttle(err):
+                        raise rate_limit(quota_provider)
                     else:
                         code = "harness"
                     raise Failure(refused(method, err), code, revoked=code == "no-credential")
                 return msg["result"]
+
+
+# Every control character (C0, DEL, C1) and line or paragraph separator: none is ever in a label.
+_LABEL_BREAKERS = re.compile("[\u0000-\u001f\u007f-\u009f\u2028\u2029]+")
+
+
+def child_label(text):
+    """A child's label as the server takes it: one line with no control character, at most 120 characters."""
+    line = " ".join(_LABEL_BREAKERS.sub(" ", text).split()) if isinstance(text, str) else ""
+    return line if len(line) <= 120 else line[:119] + "\u2026"
 
 
 class Turn:
@@ -276,38 +338,52 @@ class Turn:
         self.settled = False
         self.target = None      # (rpc, params of a turn/steer for a text) while a turn the harness steers runs
         self.flight = set()     # ids of the steers written to the harness, not yet answered
+        self.sent = []          # those ids in the order written: a harness that queues prompts runs them in it
+        self.ahead = True       # the turn's own prompt is unanswered (QUEUES: the harness runs it, not a steer)
         self.refused = set()    # ids the harness refused: never written again, kept for the next turn
         # The harness's process, its RPC and the resources it holds (its tool socket among them), kept after a turn
         # while sub-agents it runs outlive it (docs/driver-protocol.md, "Waking the AI"); the next turn runs on it.
         self.host = None
         self.resources = None
-        self.tool_link = None   # the kept host's connection to the Nexus tools (tool_link.ToolLink)
+        self.parked = False     # the host is parked (PARKS): kept with nothing on it, neither busy nor counted
+        self.tool_link = None   # the kept host's connection to the nexus tools (tool_link.ToolLink)
+        self.goal_prompt = False
+        self.goal_steers = set()
+        self.codex_goal = None        # CodexGoal while a Codex host is attached
         self.wake = False       # this turn opened for the driver's own wake
         self.adopt = None       # the id of a turn the harness began itself, for this Nexus turn to take
         self.results = {}       # sub-agents' results the AI has not had, for the next turn (backends.codex_gather)
         self.paths = {}         # each Codex sub-agent's path, by its thread (backends.codex_gather)
         self.resets_at = None   # when an exhausted quota window resets, Unix seconds, as the harness said (codex_quota)
+        self.usage = {}         # the turn's token counts as the harness reported them, for its done (Turn.tokens)
+        self.session_cost = None  # the harness's own estimate of the whole session's cost in USD, for its done
         # The model (and, on ACP, the effort) the harness session was set to; a kept host's next turn sets what the
         # server has chosen since (renew, backends).
         self.session_model = self.session_effort = None
         self.configs = []
 
     def renew(self, prompt, number, wake):
-        """The next Nexus turn on the host this one kept, at the model and effort the server last set: the harness's
+        """The next nexus turn on the host this one kept, at the model and effort the server last set: the harness's
         prompt selects either one that changed (backends.PROMPTS)."""
         self.prompt, self.number, self.wake = prompt, number, wake
+        self.goal_prompt = False
+        self.goal_steers.clear()
         self.model = self.args.model or self.model
         self.effort = self.args.effort
         self.writing = self.abandoned = self.settled = False
+        self.usage, self.session_cost = {}, None
         self.steers = []
         self.target = None
         self.flight, self.refused = set(), set()
+        self.sent, self.ahead = [], True
 
     async def idle(self):
         """Between turns, with the host kept: reads it (backends.IDLE) until its harness has work for the AI, and
         returns the wake's prompt; the host is ended, and None returned, when it closes, or when nothing runs on it
         and no such work comes within IDLE_GRACE. models/RpcWake.tla: Wake, Timeout, HostCloses; docs/policy.md,
         "Nothing depends on remembering"."""
+        if self.parked:
+            return await self.parked_idle()
         proc, rpc = self.host
         reader = asyncio.ensure_future(IDLE[self.harness](rpc, self))
         try:
@@ -315,7 +391,7 @@ class Turn:
                 await asyncio.wait([reader], timeout=IDLE_GRACE)
                 if reader.done():
                     return reader.result()
-                if self.children == 0:
+                if self.children == 0 and not (self.codex_goal and self.codex_goal.active):
                     break
         except (Failure, OSError, ValueError, TypeError, KeyError, AttributeError):
             pass
@@ -326,12 +402,36 @@ class Turn:
         await self.release()
         return None
 
+    async def parked_idle(self):
+        """Between turns on a parked host (PARKS): reads it until it closes or begins work of its own
+        (backends.own_work), and then ends it; returns None. So nothing runs on a parked host while the AI shows
+        stopped, and the next turn starts a new process (models/RpcChildAgents.tla Release, ParkedQuiet). A send cancels
+        the read and runs the next turn on the host."""
+        _, rpc = self.host
+        try:
+            while not own_work(*await rpc.event()):
+                pass
+        except (Failure, OSError, ValueError, TypeError, KeyError, AttributeError):
+            pass
+        await self.release()
+        return None
+
+    def signed_in(self):
+        """Whether the account still has its receipt: a parked host outlives no sign-out (Turn.run)."""
+        try:
+            return bool(enrolled(home_for(self.harness, self.account), self.harness))
+        except (OSError, ValueError):
+            return False
+
     async def release(self, stopped=False):
         """Ends the kept host and everything it runs, its sub-agents among them (models/TurnStop.tla StopEndsTools)."""
         if self.host is None:
             return
         proc, _ = self.host
         self.host = None
+        self.parked = False
+        if self.tool_link is not None:
+            self.tool_link.end()    # its connections end with the host: no drop (tool_link)
         await reap(proc, None, stopped=True)
         if self.resources is not None:
             await self.resources.aclose()
@@ -369,9 +469,18 @@ class Turn:
         if self.target is None or self.settled:
             return
         rpc, method, params = self.target
+        if self.codex_goal is not None and self.codex_goal.steer is not None:
+            return
         for ident, text in self.steers:
             if ident not in self.flight and ident not in self.refused:
                 self.flight.add(ident)
+                self.sent.append(ident)
+                request = goal_request(text, self.sid) if ident in self.goal_steers else None
+                if request is not None:
+                    goal_method, body = request
+                    self.codex_goal.steer = (ident, goal_method, self.codex_goal.revision, self.push_steers)
+                    await rpc.write({"id": f"{STEER}{ident}", "method": goal_method, "params": body})
+                    return  # ordered mutations: wait for its acknowledgement before sending another
                 await rpc.write({"id": f"{STEER}{ident}", "method": method, "params": params(text)})
 
     def steer_answer(self, ident, ok):
@@ -382,17 +491,46 @@ class Turn:
             return
         self.flight.discard(ident)
         if ok:
+            self.taken(ident)
+        elif any(i == ident for i, _ in self.steers):
+            self.refused.add(ident)
+        self.running()
+
+    def taken(self, ident):
+        """The harness took the message in: it leaves the queue (TurnStop.tla Accept)."""
+        if any(i == ident for i, _ in self.steers):
             self.steers = [(i, t) for i, t in self.steers if i != ident]
             self.queue_report()
-        else:
-            self.refused.add(ident)
+
+    def running(self):
+        """A harness that queues prompts (QUEUES) runs them one at a time, in the order written: once every prompt
+        ahead of a steer is answered, the harness runs that steer, so the AI has it, though its own answer comes only
+        when it ends (fixtures/antigravity-1.5.16-subagent-prompt-during.json: the second prompt answers the first
+        and runs at once, its reply streaming while the sub-agent runs on). It leaves the queue then, not at its
+        answer, so the server never counts a message the AI has read as waiting (nexus_bus_status pending)."""
+        if self.harness not in QUEUES or self.ahead:
+            return
+        for ident in self.sent:
+            if ident in self.flight:
+                self.taken(ident)
+                return
 
     async def steered_end(self, rpc, handle=None):
-        """The harness's turn ended: nothing more is written into it, and each steer written is answered before the
-        turn's done, so that the queue the driver settles with is exact (TurnStop.tla Complete, then Finish). The
-        harness answers every command. The notifications read meanwhile go to `handle` (an ACP turn's, which runs on until the prompts sent
-        into it are answered), else wait for the next reader."""
-        self.target = None
+        """The harness's turn ended: each steer written is answered before the turn's done, so that the queue the
+        driver settles with is exact (TurnStop.tla Complete, then Finish). The harness answers every command. The
+        notifications read meanwhile go to `handle` (an ACP turn's, which runs on until the prompts sent into it are
+        answered), else wait for the next reader.
+
+        Nothing more is written into it, but on a harness that queues prompts (QUEUES): there a steer is a prompt of
+        its own, the harness's turn runs on while any is unanswered, and agy keeps one open for as long as its
+        sub-agents run, so a message the server writes meanwhile goes to the harness as it comes, as the one before it
+        did; held for the next turn, it waited until every sub-agent ended (Emma, 2026-12-02: 59 and 22 minutes).
+        models/TurnStop.tla Queues: Steer (PromptOpen), Complete, Answer; NotHeldBehindAgents."""
+        self.ahead = False
+        if self.harness in QUEUES:
+            self.running()
+        else:
+            self.target = None
         while self.flight:
             msg = await rpc.read(answered=lambda: not self.flight)
             if "method" not in msg:
@@ -401,6 +539,7 @@ class Turn:
                 handle(msg["method"], msg.get("params") or {})
             else:
                 rpc.events.append((msg["method"], msg.get("params") or {}))
+        self.target = None
 
     async def send_mail(self, args):
         def result(message, failed=False):
@@ -410,26 +549,80 @@ class Turn:
             return result("Supply a recipient, a subject and a message body.", True)
         return await self.mail_request("bus-send", args, result)
 
-    async def query_bus(self, args):
-        from .bus_tool import ACTIONS
+    async def query_bus(self, args, wait=30):
+        from .bus_tool import status_query
         def result(message, failed=False):
             return {"isError": failed, "content": [{"type": "text", "text": message}]}
-        if not isinstance(args, dict) or set(args) != {"action"} or args["action"] not in ACTIONS:
-            return result("Invalid status query.", True)
-        return await self.mail_request("bus-query", args, result)
+        query = status_query(args)
+        if query is None:
+            from .bus_tool import STATUS_REFUSAL
+            return result(STATUS_REFUSAL, True)
+        return await self.mail_request("bus-query", query, result, wait)
 
-    async def mail_request(self, kind, args, result):
+    async def health(self):
+        """nexus_health: one short answer an AI reads before long work: are its tools up, does the bus answer, and
+        how many of its sub-agent slots are in use (project_tools.HEALTH)."""
+        from .health import health_text
+        drops = getattr(getattr(self, "tool_link", None), "drops", None) or []
+        if getattr(self, "bus_status", False):
+            answer = await self.query_bus({"action": "pending"}, wait=HEALTH_WAIT)
+            bus = {"kind": "query", "error": answer["isError"], "text": answer["content"][0]["text"]}
+        elif getattr(self, "native_bus", False):
+            bus = {"kind": "native"}
+        elif getattr(self, "bus_sender", None):
+            bus = {"kind": "sender"}
+        else:
+            bus = {"kind": "none"}
+        return {"isError": False, "content": [{"type": "text", "text": health_text(drops, bus, self.capacity())}]}
+
+    def capacity(self):
+        """The AI's sub-agent slots, as nexus_health reads them out: for Muse, used of limit and who holds them
+        (spawn_slots.SpawnSlots); for another harness, which reports no limit, the sub-agents running, each by the
+        label its harness gave it, and the background programs (spawn_slots.running_readout)."""
+        slots = getattr(self, "slots", None)
+        if slots is not None:
+            return slots.readout()
+        from .spawn_slots import running_readout
+        tracker = getattr(self, "agents", None)
+        said = list(tracker.labels()) if self.agent_count and hasattr(tracker, "labels") else []
+        labels = [child_label(label) for label in said[:self.agent_count]]
+        labels += [""] * (self.agent_count - len(labels))
+        return running_readout(self.harness, labels, len(getattr(self, "programs", ())))
+
+    async def ask_ledger(self, name, args):
+        """nexus_own and nexus_duty (docs/coming-back.md): one ledger line, answered as a bus-send is."""
+        from .bus_tool import ledger_args
+        def result(message, failed=False):
+            return {"isError": failed, "content": [{"type": "text", "text": message}]}
+        fields = ledger_args(name, args)
+        if fields is None:
+            return result("Invalid ledger call: see the tool's schema.", True)
+        return await self.mail_request("ledger", fields, result)
+
+    async def house_request(self, name, args):
+        """nexus_rough_edge or nexus_asked: one `house` line, answered by the server's bus-result (docs/house.md).
+        Checked here first (house_tool.house_fields), so a field past its size is refused at once and nothing is sent."""
+        from .house_tool import Refused, house_fields
+        def result(message, failed=False):
+            return {"isError": failed, "content": [{"type": "text", "text": message}]}
+        try:
+            action, fields = house_fields(name, args)
+        except Refused as why:
+            return result(str(why), True)
+        return await self.mail_request("house", {"action": action, **fields}, result)
+
+    async def mail_request(self, kind, args, result, wait=30):
         nonce = uuid.uuid4().hex
         msg = {"turn": self.number, "nonce": nonce, **args}
         if len(json.dumps({"kind": kind, **msg}, ensure_ascii=False).encode()) >= LIMIT:
-            return result("The message exceeds the Nexus driver line limit.", True)
+            return result("The message exceeds the nexus driver line limit.", True)
         reply = self.mail[nonce] = asyncio.get_running_loop().create_future()
         try:
             emit(kind, **msg)
-            answer = await asyncio.wait_for(reply, 30)
+            answer = await asyncio.wait_for(reply, wait)
             return result(answer["error"] or answer["receipt"], bool(answer["error"]))
         except TimeoutError:
-            return result("Nexus did not confirm delivery before the timeout.", True)
+            return result("nexus did not confirm delivery before the timeout.", True)
         finally:
             self.mail.pop(nonce, None)
 
@@ -446,6 +639,24 @@ class Turn:
         emit("session", id=sid)
         return sid
 
+    async def ask_reset(self, rpc):
+        """A usage limit whose failure, and the usage the turn read, gave no reset time: one query of the harness's own
+        usage read for it, on the host the turn ran on (backends.RESET_QUERIES; Glenn, 2026-12-01: "You can add a load
+        if you have something you can QUERY to get it (once)"). Once while the account is out: never retried, never on a
+        timer; a turn answered with no error lets the next limit ask again. Whatever goes wrong is no reset time."""
+        query = RESET_QUERIES.get(self.harness)
+        if query is None or rpc is None or getattr(self.args, "reset_asked", False):
+            return None
+        self.args.reset_asked = True
+        try:
+            async with asyncio.timeout(RESET_QUERY_SECONDS):
+                await query(rpc, self)
+        except (Failure, TimeoutError, OSError, EOFError, ValueError, KeyError, TypeError, AttributeError) as exc:
+            print(f"nexus-rpc-driver: {self.harness} turn {self.number}: no reset time read: {type(exc).__name__}",
+                  file=sys.stderr, flush=True)
+            return None
+        return self.resets_at
+
     def missing(self):
         self.args.resume = None
         error("session-not-found", "The harness could not find the saved conversation.", turn=self.number)
@@ -455,15 +666,39 @@ class Turn:
                 and type(percent) in (int, float) and 0 <= percent <= 2147483647):
             emit("quota", minutes=minutes, used_percent=round(percent))
 
+    def tokens(self, input=None, output=None, cache_read=None, cache_write=None):
+        """Adds one report of the harness's token counts to the turn's (its done's `usage`, docs/driver-protocol.md):
+        `input` the input not read from or written to a cache, as Claude's input_tokens. A count the harness did not
+        give, or one that is not a whole number from zero, is left out, never guessed."""
+        for key, value in (("input_tokens", input), ("output_tokens", output), ("cache_read_tokens", cache_read),
+                           ("cache_write_tokens", cache_write)):
+            if type(value) is int and 0 <= value < 2**53:
+                self.usage[key] = min(self.usage.get(key, 0) + value, 2**53 - 1)
+
+    def cost(self, usd):
+        """The harness's own estimate of what the whole session has cost so far, in US dollars (its done's
+        `session_cost_usd`); the latest it gave stands."""
+        if type(usd) in (int, float) and math.isfinite(usd) and usd >= 0:
+            self.session_cost = float(usd)
+
     def child_agents(self, count=None):
         """Reports the turn's running child agents, and the background programs the harness runs for the AI, when
-        their number changes (docs/driver-protocol.md); count, when given, is the harness's agents."""
+        their number or what they work on changes (docs/driver-protocol.md); count, when given, is the harness's
+        agents. Each agent's label is the one its harness gave it at its start (the tracker's labels(), cut to one
+        line of 120 characters); a program has none. Labels go only when one says something."""
         if count is not None:
             self.agent_count = count
         total = self.agent_count + len(self.programs)
-        if total != self.children:
+        tracker = getattr(self, "agents", None)
+        said = list(tracker.labels()) if self.agent_count and hasattr(tracker, "labels") else []
+        labels = [child_label(label) for label in said[:min(self.agent_count, 64)]]
+        labels += [""] * (min(total, 64) - len(labels))
+        if not any(labels):
+            labels = []
+        if (total, labels) != (self.children, getattr(self, "labels", [])):
             self.children = total
-            emit("child-agents", count=total)
+            self.labels = labels
+            emit("child-agents", count=total, **({"labels": labels} if labels else {}))
 
     def program(self, key, running):
         """A background program of the AI's starts (running) or ends."""
@@ -475,9 +710,22 @@ class Turn:
         self.programs.clear()
         self.child_agents(0)
 
+    def goal(self, state, text=""):
+        """What the harness said of its own goal (docs/goals.md): set with the text it holds, or cleared."""
+        if state == "set" and isinstance(text, str) and text:
+            emit("goal", state="set", text=text)
+        elif state == "cleared":
+            emit("goal", state="cleared")
+
     def delta(self, value):
         if not isinstance(value, str):
             raise Failure("The harness returned non-text output.")
+        # A harness's own out-of-credits notice said as reply text is the turn's usage limit, never text in the
+        # transcript (Glenn, 2026-12-02: "they shouldn't tell me they are out of credits in the text"): the window
+        # shows the one "Out of credits" bubble, and the server holds the account to the reset time it names.
+        limit = quota_notice(self.harness, value, backends.now())
+        if limit is not None:
+            raise limit
         for pos in range(0, len(value), 32000):
             emit("text", turn=self.number, delta=value[pos : pos + 32000])
             self.writing = True
@@ -492,11 +740,20 @@ class Turn:
         self.end()
 
     async def run(self):
+        asker = getattr(self, "asker", None)
+        if asker:
+            asker.opened()   # RpcAskSecret.tla Open
         home = self.account_home
         env = process_env(self.harness, home)
+        if self.parked and not self.signed_in():
+            # Signed out while parked: the host goes, and the turn starts as any does (and fails no-credential).
+            await self.release()
         kept = self.host
+        replaced = None
         if kept and self.tool_link is not None and self.tool_link.replace():
-            # Its tools could not be reconnected: this turn runs on a new host, with a new connection (tool_link).
+            # Its tools could not be reconnected: this turn runs on a new host, with a new connection (tool_link), and
+            # the AI is told so with its first tool result (ToolLink.carry).
+            replaced = self.tool_link
             await self.release()
             kept = self.host
         resources = self.resources if kept else AsyncExitStack()
@@ -509,6 +766,7 @@ class Turn:
             if kept:
                 await PROMPTS[self.harness](rpc, self)
                 outcome = "ok"
+                self.args.reset_asked = False
                 return False
             try:
                 receipt = enrolled(home_for(self.harness, self.account), self.harness)
@@ -526,11 +784,19 @@ class Turn:
                     options["bus_sender"] = self.bus_sender
                 if getattr(self, "write_dir", []):
                     options["write_dirs"] = self.write_dir
+                # With no memory, Codex's own memories off too (codex_account.MEMORY_OFF).
+                if getattr(self, "no_memory", False):
+                    options["memory_off"] = True
+                if getattr(self, "read_dir", []):
+                    options["read_dirs"] = self.read_dir
                 if not options.get("admin"):
-                    # The AI's own TMPDIR (a shell here-document and mktemp need one), and its GitHub repository
-                    # through the driver (git_grant): its key never enters the sandbox.
-                    options["tmp_dir"] = resources.enter_context(
-                        tempfile.TemporaryDirectory(prefix="nexus-codex-tmp-"))
+                    # The AI's own TMPDIR (a shell here-document and mktemp need one), inside its work dir: the
+                    # shared temporary directories are never written (codex_account.SHARED_TMP_ROOTS). Its GitHub
+                    # repository is reached through the driver (git_grant): its key never enters the sandbox.
+                    options["tmp_dir"] = resources.enter_context(tempfile.TemporaryDirectory(
+                        prefix="nexus-codex-tmp-", dir=work_temp_parent(self.cwd)))
+                    if getattr(self, "memory_dir", None):
+                        options["memory_dir"] = self.memory_dir
             admin = getattr(self, "no_sandbox", False)
             project = project_enabled(self.harness, self.limit or admin, self.cwd, self.project_root)
             wall = getattr(self, "sandbox", None)
@@ -538,7 +804,11 @@ class Turn:
                 # The default project needs the sandbox packaged with the server; a named project root fails loudly
                 # without it (project_tools), the default says so to the AI and runs on without the shell.
                 project = False
-                self.instructions += "\nThis Nexus server has no packaged sandbox, so you have no project shell."
+                self.instructions += "\nThis nexus server has no packaged sandbox, so you have no project shell."
+            if getattr(self, "memory_dir", None):
+                # Codex's own tools reach it (its profile grants it), as the project shell does (project_tools); with
+                # neither, the AI has its index and no way to change it this conversation.
+                self.instructions += memory_text(self.memory_dir, admin or self.harness == "codex" or bool(project))
             grant = None
             if not admin and (self.harness == "codex" or project):
                 # Every AI's git reaches GitHub through its driver (git_grant.py): the person's login unless the AI
@@ -550,6 +820,9 @@ class Turn:
                     GitGrant(getattr(self, "git_alias", None) or "github.com", ai=ai))
                 if self.harness == "codex":
                     options["git_grant"] = grant
+            if (project or self.harness == "codex") and (getattr(self, "write_dir", []) or getattr(self, "read_dir", [])):
+                # Where the AI's commands run (Codex's own sandbox, every other harness's project shell).
+                self.instructions += extra_dirs_line(self.write_dir, self.read_dir)
             native = getattr(self, "native_bus", False)
             roadmap = getattr(self, "roadmap", None)
             fleet_config = getattr(self, "fleet_config", None)
@@ -561,42 +834,56 @@ class Turn:
             broker = broker_binding(self.harness, project, ai_name(self), self.cwd, vault)
             sprint = getattr(self, "sprint", None)
             nova = getattr(self, "nova", None)
-            if project or native or roadmap or fleet_config or vault or cairn or reserve or toolkit or broker or sprint or nova:
+            # nexus_ask_secret for every harness (secret_tool), as the Claude driver's AI has it, on a server that
+            # takes asks (its features line named "secrets"); a driver with no such server runs as it did.
+            asker = secret_tool.served(self)
+            source = getattr(self, "source", None)
+            house = getattr(self, "house", False)
+            if (project or native or roadmap or fleet_config or vault or cairn or reserve or toolkit or broker or sprint
+                    or nova or asker or source or house):
                 from .project_tools import project_tools
-                self.tool_link = ToolLink(self.harness)
+                self.tool_link = ToolLink(self.harness).carry(replaced)
                 room, socket = await resources.enter_async_context(project_tools(
                     home, self.cwd if project else None, self.keep_out, getattr(self, "bus_sender", None),
-                    native_send=self.send_mail if native else None, query_bus=self.query_bus if getattr(self, "bus_status", False) else None, roadmap=roadmap, fleet_config=fleet_config, vault=vault, cairn=cairn, reserve=reserve,
+                    native_send=self.send_mail if native else None, health=self.health, query_bus=self.query_bus if getattr(self, "bus_status", False) else None,
+                    ledger=self.ask_ledger if getattr(self, "ledger_ask", False) else None,
+                    source=source, house=self.house_request if house else None, roadmap=roadmap, fleet_config=fleet_config, vault=vault, cairn=cairn, reserve=reserve,
                     toolkit_path=toolkit, wall=getattr(self, "sandbox", None), admin=admin, sprint=sprint, nova=nova,
                     routes=getattr(self, "work_routes", None) if project else None,
                     git_grant=grant if project else None, broker=broker, resume=self.args.resume,
-                    link=self.tool_link))
+                    link=self.tool_link,
+                    # Its own conversation's harness data (project_tools.antigravity_grants), by the id it has then.
+                    conversation=(lambda: self.args.resume) if self.harness == "antigravity" and project else None,
+                    memory=getattr(self, "memory_dir", None) if project else None,
+                    # A nexus-worker sub-agent's definition carries them: it inherits none of the parent's.
+                    instructions=self.instructions if self.harness == "antigravity" else None,
+                    ask_secret=asker.ask if asker else None,
+                    write_dirs=getattr(self, "write_dir", []), read_dirs=getattr(self, "read_dir", [])))
                 self.room = room
                 self.project_socket = socket
                 self.project_enabled = bool(project)
                 options["project_socket"] = socket
                 if project:
-                    self.instructions += f"\nYour assigned project is {self.cwd}. Use the nexus_project project_shell tool there for files, Git, builds, tests and your project initialization."
+                    self.instructions += f"\nYour assigned project is {Path(self.cwd).resolve()}. Use the nexus_project project_shell tool there for files, Git, builds, tests and your project initialization."
                 if self.harness == "muse" and project:
                     self.instructions += ("\nMuse's own shell and file tools are off here by design: your shell is the"
-                                          " Nexus MCP tool mcp__nexus__project_shell, which runs in your assigned project.")
+                                          " nexus MCP tool mcp__nexus__project_shell, which runs in your assigned project.")
                 if self.harness == "muse":
                     # The host outlives the turn while a sub-agent runs, and their results come as a new turn (Turn.run).
-                    self.instructions += ("\nYou can start sub-agents with subagent_spawn: each has your Nexus tools and"
-                                          " no others. They keep running after your reply ends, and when they finish"
-                                          " Nexus gives you their results in a new turn.")
+                    from .muse_account import subagent_instructions
+                    self.instructions += subagent_instructions()
                 if self.harness == "grok":
-                    self.instructions += ("\nYour Nexus tools are MCP tools of the nexus_project server: find them with"
+                    self.instructions += ("\nYour nexus tools are MCP tools of the nexus_project server: find them with"
                                           " search_tool and call them with use_tool by their full names, for example"
                                           " nexus_project__project_shell. A sub-agent you start in the background keeps"
-                                          " running after your reply ends, and when it finishes Nexus gives you its"
+                                          " running after your reply ends, and when it finishes nexus gives you its"
                                           " result in a new turn.")
                 if self.harness == "antigravity":
                     self.cwd = str(room)
                     self.instructions += ("\nYou can start sub-agents with invoke_subagent, TypeName nexus-worker: each has"
-                                          " your Nexus tools and no others.")
+                                          " your nexus tools and no others.")
                 if native:
-                    self.instructions += "\nUse nexus_bus_send to contact another configured Nexus AI. Include reply_to to reply to its original conversation."
+                    self.instructions += "\nUse nexus_bus_send to contact another configured nexus AI. Include reply_to to reply to its original conversation."
             try:
                 command = await asyncio.to_thread(
                     self.provider.chat_command, self.binary, home, self.cwd, **options
@@ -608,8 +895,16 @@ class Turn:
                 ) from err
             if self.harness in {"grok", "muse"} or (self.harness == "antigravity" and not options):
                 self.cwd = str(home / "room")
+            if project:
+                # The harness starts in its private room, never in the work directory (docs/accounts.md, "Where a
+                # sub-agent starts"): the AI and its sub-agents are told which one is theirs.
+                self.instructions += place_text(self.args.cwd, self.cwd)
             if self.harness == "grok":
                 env["GROK_AGENT"] = "nexus-conversation"
+                if getattr(self, "no_memory", False):
+                    # Grok's own cross-session memory, off for the whole process: GROK_MEMORY=0 wins over its
+                    # config.toml and its managed remote setting (Grok's own docs, in the 1.0.92 binary).
+                    env["GROK_MEMORY"] = "0"
             proc = await asyncio.create_subprocess_exec(
                 *command,
                 env=env,
@@ -629,6 +924,7 @@ class Turn:
             self.host, self.resources = (proc, rpc), resources
             await BACKENDS[self.harness](rpc, self)
             outcome = "ok"
+            self.args.reset_asked = False   # the credits are back: the next limit may ask its reset time once
         except asyncio.CancelledError:
             outcome = "stopped"
         except Failure as exc:
@@ -642,9 +938,13 @@ class Turn:
                         cause = "The account sign-in changed while this turn was starting. Retry the turn."
                 except (OSError, ValueError):
                     code = "other"
-                    cause = "The provider refused the login, and Nexus could not update its enrollment receipt."
-            # Out of credits: when they come back, only as the harness said it (docs/driver-protocol.md resets_at).
-            resets = {"resets_at": self.resets_at} if code == "usage-limit" and self.resets_at else {}
+                    cause = "The provider refused the login, and nexus could not update its enrollment receipt."
+            # Out of credits: when they come back, only as the harness said it (docs/driver-protocol.md resets_at):
+            # its failure's own time, else the usage it reported on the turn, else one query of its usage read.
+            at = None
+            if code == "usage-limit":
+                at = exc.resets_at or self.resets_at or await self.ask_reset(rpc)
+            resets = {"resets_at": at} if at else {}
             error(code, cause, account=self.account, turn=self.number, **resets)
             fatal = code == "no-credential"
         except (TimeoutError, OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
@@ -658,23 +958,40 @@ class Turn:
                 turn=self.number,
             )
         finally:
+            if asker:
+                # The turn's end, before its done: its open ask is cancelled (RpcAskSecret.tla Close).
+                asker.closed()
             # A turn that ends well while sub-agents it started still run, or with results of theirs the AI has not
             # had, keeps the host for them: they go on, and their results wake the AI (Turn.idle, docs/driver-protocol.md
             # "Waking the AI"). Any other end reaps it. models/RpcWake.tla, TurnEndWith and Keeps("fixed").
             keep = (outcome == "ok" and not self.abandoned and self.harness in IDLE
-                    and (self.children > 0 or bool(self.results))
+                    and (self.children > 0 or bool(self.results) or (self.codex_goal is not None and self.codex_goal.active))
                     and proc is not None and proc.returncode is None)
-            if not keep:
+            # One that ends well with nothing kept, on a harness that parks, parks: the host stays, nothing on it, so
+            # the next turn runs in this process (PARKS; models/RpcChildAgents.tla EndWith). agy keeps its prompt open
+            # while a sub-agent runs, so none runs at its end: the count goes to zero, and its tracker starts afresh.
+            park = (not keep and outcome == "ok" and not self.abandoned and self.harness in PARKS
+                    and proc is not None and proc.returncode is None)
+            self.parked = park
+            if park:
+                rpc.events.clear()
+                if getattr(self, "agents", None) is not None:
+                    self.agents = type(self.agents)(self.sid)
+            elif not keep:
                 self.host = None
                 self.resources = None
+                if self.tool_link is not None:
+                    self.tool_link.end()    # its connections end with the host: no drop (tool_link)
                 if proc is not None:
-                    stopped = outcome != "ok" or self.abandoned
                     await reap(proc, rpc, stopped=outcome == "stopped" or self.abandoned,
-                               interrupt=outcome == "stopped", grace=exit_grace(self.harness, stopped=stopped))
+                               interrupt=outcome == "stopped")
                 await resources.aclose()
             if not self.abandoned:
-                # The harness process is reaped, and the child agents it ran with it, however the turn ended. A
-                # driver that is exiting (abandoned) needs no zero: the server resets the count when it exits.
+                if self.goal_prompt:
+                    emit("goal", state="refused", cause="The Codex turn ended before it confirmed the goal command.")
+                # The harness process is reaped, and the child agents it ran with it, however the turn ended, or
+                # parked with none running. A driver that is exiting (abandoned) needs no zero: the server resets the
+                # count when it exits.
                 if not keep:
                     self.reaped()
                 # Before the done: the server reads the turn's end with the kept host already said, so it never shows
@@ -686,23 +1003,15 @@ class Turn:
                     # the next turn. Nothing of the turn but its done follows.
                     self.settled = True
                     emit("settled", turn=self.number, aborted=outcome == "stopped")
-                emit("done", turn=self.number, outcome=outcome)
+                spent = {"session_cost_usd": self.session_cost} if self.session_cost is not None else {}
+                if self.usage:
+                    spent["usage"] = dict(self.usage)
+                emit("done", turn=self.number, outcome=outcome, **spent)
         return fatal
 
 
-# How long a harness is given to exit by itself once its input is closed, in seconds. Antigravity, after a turn that
-# ended well, gets longer: agy marks a conversation whose process was killed as cut by a "server restart", and its next
-# load puts "[Notice] All your subagents and background tasks have been stopped due to server restart" in front of the
-# AI's prompt (the format is in agy 1.5.20's binary). Its turns are reaped after every turn, so a kill one second after
-# its input closed told the AI that on nearly every turn, a restart that never happened (Emma, 2026-12-01).
+# How long a harness is given to exit by itself once its input is closed, in seconds.
 QUICK_EXIT = 1
-CLEAN_EXIT = {"antigravity": 15}
-
-
-def exit_grace(harness, *, stopped):
-    """The time reap gives the harness to exit by itself: the turn stopped, ended in an error or the driver is
-    exiting, quick; one that ended well, what its harness needs to end cleanly."""
-    return QUICK_EXIT if stopped else CLEAN_EXIT.get(harness, QUICK_EXIT)
 
 
 async def reap(proc, rpc, *, stopped, interrupt=False, grace=QUICK_EXIT):
@@ -758,6 +1067,16 @@ async def asked_to_end(proc):
         return False
 
 
+def extra_dirs_line(write_dirs, read_dirs):
+    """One line telling the AI the directories beyond its own that it may write and read (ais.json)."""
+    parts = []
+    if write_dirs:
+        parts.append("write " + ", ".join(write_dirs))
+    if read_dirs:
+        parts.append("read " + ", ".join(read_dirs))
+    return "\nBeyond your assigned project you may " + " and ".join(parts) + "."
+
+
 def broker_binding(harness, project, ai, cwd, vault):
     """nexus_github and nexus_ssh's binding (broker_tools.call), or None: Codex, and every harness with project tools.
     Whichever has it reads the fleet for ssh through the conversation's registry binding (the vault)."""
@@ -793,6 +1112,9 @@ async def serve(args, reader=None):
             lambda: asyncio.StreamReaderProtocol(reader), sys.stdin.buffer
         )
     line = asyncio.create_task(reader.readline())
+    # nexus_ask_secret's asks, the driver's own across its turns (secret_tool.Asker, models/RpcAskSecret.tla).
+    from .secret_tool import Asker
+    args.asker = Asker(emit)
     active = None
     watch = None        # Turn.idle on a host kept for its sub-agents, with no turn open
     turn = None
@@ -834,6 +1156,12 @@ async def serve(args, reader=None):
                 raise ValueError("A protocol object must have a kind.")
             json.dumps(msg, ensure_ascii=False).encode()
             kind = msg["kind"]
+            goal_command = msg.get("goalCommand", False)
+            if (type(goal_command) is not bool or (goal_command and
+                (kind not in ("send", "steer") or args.harness != "codex" or msg.get("wake") or
+                 not isinstance(msg.get("prompt" if kind == "send" else "text"), str) or
+                 goal_request(msg["prompt" if kind == "send" else "text"], "") is None))):
+                raise ValueError("Invalid native goal command.")
             if kind == "send":
                 n = turn_number(msg)
                 if active or n <= last or not isinstance(msg.get("prompt"), str):
@@ -847,9 +1175,12 @@ async def serve(args, reader=None):
                     turn.renew(msg["prompt"], n, msg.get("wake") is True)
                 else:
                     turn = Turn(args, msg["prompt"], n)
+                turn.goal_prompt = goal_command
                 active = asyncio.create_task(turn.run())
             elif kind == "stop":
                 if turn_number(msg) == last and active:
+                    # A stopping turn takes no ask, and its open one is cancelled (RpcAskSecret.tla Close).
+                    args.asker.closed()
                     active.cancel()
                 elif turn_number(msg) == last and turn and turn.host:
                     # The person's stop with no turn open: the sub-agents that outlived the last turn end.
@@ -866,10 +1197,15 @@ async def serve(args, reader=None):
                 last_steer = ident
                 # One for a turn already ended or settled crossed its end on the way: ignored, answered by nothing.
                 if active and turn and n == turn.number and not turn.settled:
+                    if goal_command:
+                        turn.goal_steers.add(ident)
                     turn.take_steer(ident, text)
                     await turn.push_steers()
             elif kind == "follow-up":
                 raise ValueError("This driver takes no follow-up.")
+            elif kind == "secret":
+                # The server's one answer to an ask-secret (RpcAskSecret.tla Answer); a late one resolves nothing.
+                args.asker.answer(msg)
             elif kind == "bus-result" and turn:
                 pending = turn.mail.get(msg.get("nonce"))
                 if pending and not pending.done() and all(isinstance(msg.get(k), str) for k in ("receipt", "error")):
@@ -898,6 +1234,13 @@ async def serve(args, reader=None):
                         setattr(args, tool, (helper, context))
                     else:
                         raise ValueError(f"Invalid {tool} configuration")
+                # The AI's own Cairn store (docs/one-home.md): the session's name there and nexus's previous store.
+                session, previous = msg.get("cairnSession"), msg.get("cairnPrevious")
+                if session is not None or previous is not None:
+                    if (args.cairn is None or not isinstance(session, str) or not CAIRN_SESSION.fullmatch(session)
+                            or (previous is not None and not (isinstance(previous, str) and os.path.isabs(previous)))):
+                        raise ValueError("Invalid cairn session")
+                    args.cairn = (*args.cairn, session, *([previous] if previous else []))
                 principal = msg.get("toolPrincipal", "")
                 if not isinstance(principal, str):
                     raise ValueError("Invalid tool principal")
@@ -932,7 +1275,13 @@ async def serve(args, reader=None):
                         raise ValueError(f"Invalid {name} helper")
                     setattr(args, name, path)
                 args.native_bus = "native-bus" in msg["features"]
+                args.asker.features(msg["features"])
                 args.bus_status = "bus-status" in msg["features"]
+                args.ledger_ask = "ledger" in msg["features"]
+                # The house (docs/house.md): the build's source folder, read by this driver, and the house kind.
+                from .house_tool import server_source
+                args.source = server_source(msg)
+                args.house = "house" in msg["features"]
             line = asyncio.create_task(reader.readline())
     except (ValueError, RecursionError):
         error("protocol", "The server sent an invalid driver message.", **invalid_turn)
@@ -1043,7 +1392,7 @@ def check_commit(args, provider):
     if probe is None or args.no_sandbox:   # the admin runs with no sandbox: nothing keeps it out of its .git
         return
     command = probe(args.binary, args.account_home, args.cwd, keep_out=args.keep_out, limited=bool(args.limit),
-                    write_dirs=args.write_dir)
+                    write_dirs=args.write_dir, read_dirs=args.read_dir)
     if command is None:
         return
     name = NAMES[args.harness]
@@ -1142,11 +1491,17 @@ def main():
     parser.add_argument("--project-root", help="The project root of a limited workspace (default: the workspace itself); the project tools need it to be the workspace")
     parser.add_argument("--limit", choices=["cwd"])
     parser.add_argument("--write-dir", action="append", default=[])
+    parser.add_argument("--read-dir", action="append", default=[])
     parser.add_argument("--keep-out", action="append", default=[])
+    # ais.json's "memory": false (docs/one-home.md, "No memory", src/server/home.h addMemory): no memory at all, and
+    # the harness's own off too.
+    parser.add_argument("--no-memory", action="store_true")
     # ais.json's "admin": no sandbox at all (docs/accounts.md "admin"); never with a limit or a grant.
     parser.add_argument("--no-sandbox", action="store_true")
     parser.add_argument("--bus-sender")
     parser.add_argument("--git-alias", help="The AI's own GitHub ssh alias; the person's github.com login without it")
+    # The AI's own memory directory (src/server/home.h addMemoryDir; memory.py): its shell writes it.
+    parser.add_argument("--memory-dir")
     parser.add_argument("--resume")
     parser.add_argument("--model")
     parser.add_argument("--effort")
@@ -1166,19 +1521,25 @@ def main():
         args = parser.parse_args()
         args.provider = provider
         args.work_routes = work_routes if args.harness == "antigravity" else None
-        if args.no_sandbox and (args.limit or args.keep_out or args.write_dir):
+        if args.no_sandbox and (args.limit or args.keep_out or args.write_dir or args.read_dir):
             raise Failure("--no-sandbox conflicts with workspace restrictions.", "other")
         step = "limit"
         if args.limit and not supports_limit:
             raise Failure("This harness cannot enforce the requested workspace limit.", "other")
         step = "arguments"
-        if args.write_dir and args.harness != "codex":
-            raise Failure("This conversation-only harness has no workspace file tools for additional directories.", "other")
+        # ais.json's writable_dirs and readable_dirs, for every harness: Codex's own sandbox profile takes them, and
+        # every other harness's AI works through the project shell, whose wall grants them (project_tools.extra_dirs).
+        for extra in [*args.write_dir, *args.read_dir]:
+            if not Path(extra).is_absolute() or Path(extra).resolve() == Path("/"):
+                raise ValueError("Invalid extra directory.")
         if args.git_alias:
             from .git_grant import parse_alias
             parse_alias(args.git_alias)
         if args.keep_out and not args.limit:
             raise ValueError("Additional kept-out directories require a workspace limit.")
+        if args.memory_dir and args.no_memory:
+            raise Refused("The AI's memory directory and --no-memory were both given: the server gives one or the other.",
+                          CHECK_FIXES["arguments"], args.memory_dir)
         for excluded in args.keep_out:
             if not Path(excluded).is_absolute() or Path(excluded).resolve() == Path("/"):
                 raise ValueError("Invalid kept-out directory.")
@@ -1188,6 +1549,18 @@ def main():
             raise ValueError("Invalid driver settings.")
         if args.resume and not SESSION_ID.fullmatch(args.resume):
             raise ValueError("Invalid resume ID.")
+        if args.memory_dir and not args.no_sandbox:
+            # The AI's own memory, written by its shell (project_tools.with_memory, Codex's profile); a check makes
+            # nothing. The admin has no wall, so nothing is granted. A directory that cannot be used refuses the start,
+            # naming it and the fix, as the Claude driver does (drivers/claude/src/memory.ts).
+            from .memory import MemoryRefused, open_memory_dir
+            try:
+                args.memory_dir = open_memory_dir(args.memory_dir, make=not args.check, keep_out=args.keep_out)
+            except MemoryRefused as refused:
+                # Named at the definition step in a check, with its own fix, as the Claude driver's check names it.
+                raise Refused(refused.cause[0].upper() + refused.cause[1:] + ".", refused.fix, args.memory_dir) from None
+        else:
+            args.memory_dir = None
         step = "definition"
         fd = args.primary_context_fd if args.primary_context_fd is not None else args.startup_context_fd
         if fd < 3:
@@ -1206,6 +1579,9 @@ def main():
         if args.primary_context_fd is None:
             setup_guide = Path(__file__).with_name("ai-setup.txt").read_text(encoding="utf-8").strip()
             args.instructions += "\n\n" + setup_guide
+        # The file-access rule (owner, 2026-11-30: "find / is explicitly forbidden"), for every session, the primary
+        # one too; project_shell refuses such a command as well (roots.py).
+        args.instructions += "\n\n" + Path(__file__).with_name("file-access-rule.txt").read_text(encoding="utf-8").strip()
         step = "account"
         try:
             args.account_home = home_for(args.harness, args.account)
@@ -1230,6 +1606,9 @@ def main():
         return asyncio.run(serve(args))
     except CheckFailure as exc:
         error("other", str(exc), fix=exc.fix, check=exc.check, **exc.fields)
+    except Refused as exc:
+        # The memory or a read directory: its cause names it, and the server's message table knows it by that.
+        error("other", str(exc), fix=exc.fix, **({"check": "definition", "path": str(exc.path)} if checking else {}))
     except Failure as exc:
         if not checking:
             error(exc.code, str(exc), account=args.account)

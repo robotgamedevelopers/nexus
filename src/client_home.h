@@ -8,6 +8,8 @@
 //                     its saved preferences (tab_order.h)
 //   kept-drafts.txt   the drafts of AIs with no tab, by server and AI name (tab_order.h KeptDraftsStore),
 //   kept-drafts.lock  and the lock each window's change of them takes
+//   composers.txt     every AI tab's held message and draft, by server and AI name (tab_order.h ComposerKeeper),
+//   composers.lock    and the lock each window's change of them takes
 //   restart.txt       for the moment of a /restart only: what the old window showed (client_restart.h)
 //   nexus.log         on Windows only, its error lines (platform.h startErrorLog)
 //

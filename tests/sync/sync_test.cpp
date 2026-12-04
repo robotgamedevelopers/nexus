@@ -17,6 +17,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "credits_bubble.h"
@@ -504,15 +505,10 @@ void sessions_open_entry_sends_only_growth() {
     const Sessions a({std::make_shared<const SessionView>(tailFor("ada", t, {}, Tail{}))});
     t.back() = entry(EntryKind::AI, std::string(2000, 'a') + "bcd", false);
     const Sessions b({std::make_shared<const SessionView>(tailFor("ada", t, {}, Tail{}))});
-    // Only the three bytes it grew by, not the 2000 it held: in format 4 a diff also carries schema's table of the
-    // field ids it uses (about 200 bytes), and in format 3 nothing else (under 40).
+    // Only the three bytes it grew by, not the 2000 it held: a diff also carries schema's table of the field ids it
+    // uses (about 200 bytes).
     const std::string d = b.diff_from(a);
     CHECK(d.size() < 400);
-    Sessions a3 = a;
-    Sessions b3 = b;
-    a3.setFormat(3);
-    b3.setFormat(3);
-    CHECK(b3.diff_from(a3).size() < 40);
     Sessions c = a;
     c.apply_string(d);
     CHECK(c == b);
@@ -606,31 +602,8 @@ void sessions_malformed_refused_unchanged() {
             CHECK(a == b);
         }
     }
-    // a diff whose entry numbers run past 2^64 - 1: refused, not read as no entries
-    {
-        Writer w;
-        w.u64(1);
-        w.u64(1);
-        w.byte(1);
-        for (const char* s : {"ada", "claude", "", "", ""}) {
-            w.str(s);
-        }
-        w.u64(~std::uint64_t(0));   // first
-        w.u64(~std::uint64_t(0));   // k
-        w.u64(1);                   // one entry, which k + 1 would wrap past
-        w.byte(1);                  // then a queue of none, where the entry should be
-        w.u64(0);
-        Sessions a = b;
-        a.setFormat(3);
-        bool threw = false;
-        try {
-            a.apply_string(w.take());
-        } catch (const BadDiff&) {
-            threw = true;
-        }
-        CHECK(threw && a == b);
-    }
-    // the same in format 4, as schema's table: well formed, and refused for what it says
+    // a diff whose entry numbers run past 2^64 - 1, as schema's table: well formed, and refused for what it says, not
+    // read as no entries
     {
         const std::string bytes = synctest::craftedOverflowDiff();
         CHECK(!bytes.empty());
@@ -998,6 +971,14 @@ void conversation_commands() {
     CHECK(store.find(1)->info.model == "m1" && store.find(1)->info.effort == "high");
     CHECK(store.find(2)->info.contextEpoch == 0 && store.find(2)->transcript.empty());
     CHECK(send("/usage") && store.find(1)->transcript.back()->text.find("No subscription bound") != std::string::npos);
+    // A harness's command that buys usage or turns extra usage on is answered here, never handed to the AI (Glenn,
+    // 2026-12-03: "Just don't allow *buying it* from inside nexus OK").
+    for (const char* buy : {"/extra-usage", "/upgrade max", "/Buy", "  /top-up 20"}) {
+        const std::size_t before = store.find(1)->transcript.size();
+        CHECK(send(buy) && store.find(1)->transcript.size() == before + 1);
+        CHECK(store.find(1)->transcript.back()->kind == EntryKind::Notice);
+        CHECK(store.find(1)->transcript.back()->text.starts_with("nexus never buys usage"));
+    }
     nexus::accounts::Registry registry;
     registry.accounts = {{"one", "codex"}, {"two", "claude"}, {"three", "claude"}};
     registry.ais = {{"ada", {"three", "two"}, "three"}, {"bea", {"one"}, "one"}};
@@ -1007,9 +988,11 @@ void conversation_commands() {
     CHECK(hub.apply(act(ActionKind::SetAccount, 1, "three")));
     CHECK(hub.apply(act(ActionKind::SetAccount, 2, "one")));
     CHECK(store.find(1)->info.account == "three" && store.find(2)->info.account == "one");
-    // The person's switch is an ask for the new account's credits (Glenn, 2026-12-01): the Codex subscription is
-    // looked up; three, a Claude slot with no email, has no lookup at a switch (sync_unit_credit_checks has the rest).
-    CHECK(hub.takeUsageAsked() == std::set<std::string>{"one"});
+    // The person's switch is an ask for the new account's credits (Glenn, 2026-12-01); here neither set is a switch:
+    // bea's session landed on one when the accounts came (an account never refused counts as signed in,
+    // Hub::refused_), and three, a Claude slot with no email, has no lookup at a switch (sync_unit_credit_checks has
+    // the asks at a real switch).
+    CHECK(hub.takeUsageAsked().empty());
     hub.setVerifiedQuota("one", 100, -1, 27, true);
     hub.reportQuota("two", 10080, 1);
     hub.reportQuota("three", 10080, 37);
@@ -1038,6 +1021,26 @@ void conversation_commands() {
     CHECK(send("/usage") && store.find(1)->transcript.back()->text.find("Using API Rate") != std::string::npos);
     hub.reportQuota("three", 10080, 0);
     CHECK(send("/usage") && store.find(1)->transcript.back()->text.find("Weekly 100% left") != std::string::npos);
+    // No reading for a window (here Fable, -1: Claude leaves it out while the session runs another model) has no row.
+    CHECK(store.find(1)->transcript.back()->text.find("Fable") == std::string::npos);
+    // A per-model window shows by the name it arrives with, after Weekly: nothing is looked for by name.
+    hub.reportQuota("three", 10080, 30, "Nimbus");
+    CHECK(send("/usage") && store.find(1)->transcript.back()->text.find("Weekly 100% left\nNimbus 70% left") != std::string::npos);
+    // Every row of the answer reads "<window> N% left", for every harness.
+    for (const SessionId id : {SessionId{1}, SessionId{2}}) {
+        CHECK(hub.apply(act(ActionKind::Queue, id, "/usage")));
+        std::string_view rest = store.find(id)->transcript.back()->text;
+        CHECK(rest.starts_with("**Usage**\n"));
+        rest.remove_prefix(10);
+        while (!rest.empty()) {
+            const auto end = rest.find('\n');
+            const auto line = rest.substr(0, end);
+            CHECK(line == "Using API Rate" || line.ends_with("% left"));
+            if (end == rest.npos) break;
+            rest.remove_prefix(end + 1);
+        }
+    }
+    CHECK(store.find(1)->transcript.back()->text.find("unavailable") == std::string::npos);
     CHECK(store.find(1)->transcript.back()->text.find("Using API Rate") == std::string::npos);
     hub.setVerifiedQuota("one", 50, -1, 27, true);
     CHECK(hub.apply(act(ActionKind::Send, 2, "/usage")));
@@ -1130,15 +1133,18 @@ void every_command_answered_out_of_credits_and_signed_out() {
             // A /model that takes prints nothing (Glenn, 2026-11-30: "I don't want the model change stuff printing"):
             // its answer is the setting itself.
             const bool setting = command == "/model m1" || command == "/model m1 high";
+            // Stopping a goal prints nothing either (Glenn, 2026-12-02: "superfluous noise"): the goal bar going away is the answer.
+            const bool goalStop = command == "/goal clear" || command == "/goal off";
             const bool answered = command == "/clear" ? s->info.contextEpoch == epoch + 1 && s->transcript.empty() :
+                goalStop ? s->info.goal.empty() && s->transcript.size() == before :
                 setting ? s->info.model == "m1" && s->transcript.size() == before :
                 s->transcript.size() > before && s->transcript.back()->kind == EntryKind::Notice &&
                 s->transcript.back()->answer;
             // The answer reaches the window marked, as the hub's state carries it.
             const auto* view = hub.state().find(1);
-            const bool carried = command == "/clear" || setting || (view && !view->entries.empty() && view->entries.back()->answer);
+            const bool carried = command == "/clear" || setting || goalStop || (view && !view->entries.empty() && view->entries.back()->answer);
             if (prompted || !answered || !carried) {
-                std::fprintf(stderr, "%s, %s: %s was not answered by Nexus (prompted %d, answered %d, carried %d, sent %zu)\n",
+                std::fprintf(stderr, "%s, %s: %s was not answered by nexus (prompted %d, answered %d, carried %d, sent %zu)\n",
                     named, kind == ActionKind::Send ? "sent" : "queued", command.c_str(), prompted, answered, carried, responder.sentTo.size() - sentTo);
                 ++failures;
             }
@@ -1435,9 +1441,12 @@ void hub_model_limit_choice() {
         Actions actions(1);
         actions.add(select);
         select = Actions::parse(actions.init_diff()).at(0);
-        for (const auto kind : {ActionKind::SetAccount, ActionKind::SetModel}) {
+        // An account change, or the same model again, waits for the choice (a /model to another model is the
+        // person's choice: hub_model_switch_ends_the_hold).
+        for (const auto& [kind, text] : {std::pair{ActionKind::SetAccount, "other"}, std::pair{ActionKind::SetModel,
+                                                                                          "fable"}}) {
             std::string why;
-            CHECK(!hub.apply(act(kind, 1, "other"), &why));
+            CHECK(!hub.apply(act(kind, 1, text), &why));
             CHECK(why.find("pending model-limit choice") != std::string::npos);
         }
         auto stale = select;
@@ -1475,6 +1484,86 @@ void hub_model_limit_choice() {
         CHECK(!restarted.apply(select));
         CHECK(store.find(1)->transcript.size() == 1);
     }
+}
+
+// The server's switch at a Fable limit (Glenn, 2026-12-02: "If you are out of fable on Claude, please automatically
+// switch to opus." and "(and put up a notification)"; Hub::switchModelAfterLimit, OutOfCredits.tla AutoSwitch): the
+// session goes to Opus on the same account at the same effort, the interrupted work goes on there (the hold ends, the
+// continuation stays), the transcript says so, an unseen session raises a notification, and nothing of the account
+// changes: no account marked out, no move. A session with no hold, or not on Claude, is left as it is.
+void hub_model_limit_auto_switch() {
+    MemoryStore store;
+    DriverState paused;
+    paused.nextTurn = 4;
+    paused.modelLimitPending = true;
+    paused.continuationPrompt = "continue my work";
+    paused.exhaustedAccounts = {"one"};
+    CHECK(store.commit(1, {infoChange({"ada", "claude", "one", "fable", "medium"}),
+        SessionChange{nullptr, {}, paused}}, {}, 0, nullptr));
+    RecordingResponder r;
+    Hub hub(store, Limits{}, &r);
+    accounts::Registry registry;
+    registry.accounts = {{"one", "claude"}, {"two", "claude"}};
+    registry.ais = {{"ada", {"one", "two"}, "one"}};
+    hub.useAccounts(registry, nullptr);
+    hub.reportSignedIn("one", true);
+    hub.reportSignedIn("two", true);
+    const std::string words = hub.switchModelAfterLimit(1);
+    CHECK(words == "Switched to Opus (medium): out of Fable credits");
+    const auto* result = store.find(1);
+    CHECK(result->info.model == "opus" && result->info.effort == "medium" && result->info.account == "one");
+    CHECK(!result->driver.modelLimitPending && result->driver.continuationPrompt == "continue my work");
+    CHECK(result->driver.exhaustedAccounts.empty());
+    CHECK(!result->transcript.empty() && result->transcript.back()->kind == EntryKind::Notice &&
+          result->transcript.back()->text == words);
+    CHECK(r.configuredTo.size() == 1 && r.configuredTo[0].second.model == "opus");
+    // The notification: no window views the session, so it is marked, with the switch's words.
+    const AttentionMark mark = hub.attention().mark(1);
+    CHECK(mark.level == AttentionLevel::NeedsYou && mark.text == "Ada switched to Opus: out of Fable credits");
+    // Nothing of the account: not known out, no "Out of credits".
+    CHECK(hub.creditChecks().known("one").verdict != CreditVerdict::Out);
+    CHECK(!hub.state().find(1)->credits.out);
+    // Done once: no hold now, so nothing more.
+    CHECK(hub.switchModelAfterLimit(1).empty() && r.configuredTo.size() == 1);
+    // A session on another harness is left to its choice.
+    MemoryStore other;
+    CHECK(other.commit(1, {infoChange({"bo", "codex", "c", "gpt", ""}), SessionChange{nullptr, {}, paused}}, {}, 0,
+        nullptr));
+    Hub codex(other);
+    CHECK(codex.switchModelAfterLimit(1).empty() && other.find(1)->driver.modelLimitPending);
+}
+
+// The person's /model while a model limit holds the work (Glenn, 2026-12-02; Hub::set, OutOfCredits.tla SwitchModel):
+// to another model, the hold ends at once, the work goes on on the new model, and the switch is said; /effort alone,
+// or the same model again, leaves the hold. A /model with no hold still prints nothing (Glenn, 2026-11-30: "I don't
+// want the model change stuff printing").
+void hub_model_switch_ends_the_hold() {
+    MemoryStore store;
+    DriverState paused;
+    paused.nextTurn = 4;
+    paused.modelLimitPending = true;
+    paused.continuationPrompt = "continue my work";
+    paused.exhaustedAccounts = {"one"};
+    CHECK(store.commit(1, {infoChange({"ada", "claude", "one", "fable", "medium"}),
+        SessionChange{nullptr, {}, paused}}, {}, 0, nullptr));
+    RecordingResponder r;
+    Hub hub(store, Limits{}, &r);
+    std::string why;
+    CHECK(hub.apply(act(ActionKind::SetEffort, 1, "high"), &why));
+    CHECK(store.find(1)->driver.modelLimitPending && store.find(1)->info.effort == "high");
+    CHECK(!hub.apply(act(ActionKind::SetModel, 1, "fable"), &why));
+    CHECK(store.find(1)->driver.modelLimitPending);
+    const std::size_t before = store.find(1)->transcript.size();
+    auto pick = act(ActionKind::SetModel, 1, "opus");
+    CHECK(hub.apply(pick, &why));
+    const auto* result = store.find(1);
+    CHECK(result->info.model == "opus" && !result->driver.modelLimitPending);
+    CHECK(result->driver.continuationPrompt == "continue my work" && result->driver.exhaustedAccounts.empty());
+    CHECK(result->transcript.size() == before + 1 && result->transcript.back()->text.starts_with("Switched to Opus"));
+    CHECK(!r.configuredTo.empty() && r.configuredTo.back().second.model == "opus");
+    // No hold: a /model prints nothing.
+    CHECK(hub.apply(act(ActionKind::SetModel, 1, "sonnet"), &why));
+    CHECK(store.find(1)->info.model == "sonnet" && store.find(1)->transcript.size() == before + 1);
 }
 
 void hub_stop_reaches_the_responder_once() {
@@ -1621,33 +1710,10 @@ void sessions_activity_and_tool_lines() {
     CHECK(!d.empty());
     c.apply_string(d);
     CHECK(c == b && c.find(sid("ada"))->activity == Activity::Down);
-    // In format 3 the two whole diffs differ in one byte, the activity's: Down is 2. 3 is an activity this build does
-    // not know (a later server's): it reads busy, the AI neither idle nor down, and the diff is not refused. (In
-    // format 4 an activity a later version adds reads busy too: wire_unit_versions.)
-    Sessions a3 = a;
-    Sessions b3 = b;
-    a3.setFormat(3);
-    b3.setFormat(3);
-    std::string later = b3.init_diff();
-    const std::string good = a3.init_diff();
-    std::size_t at = later.size();
-    for (std::size_t i = 0; i < later.size() && i < good.size(); ++i) {
-        if (later[i] != good[i]) {
-            at = i;
-            break;
-        }
-    }
-    CHECK(at < later.size() && later[at] == 2);
-    if (at < later.size()) {
-        later[at] = 3;
-        Sessions e;
-        e.setFormat(3);
-        e.apply_string(later);
-        CHECK(e.find(sid("ada")) != nullptr && e.find(sid("ada"))->activity == Activity::Busy);
-    }
+    // An activity a later version adds reads busy: wire_unit_versions.
 }
 
-// The two states of the format 1 fixtures (fixtures/main_state_fixture.cpp builds the same).
+// Two sessions, ada with an open reply and a queued prompt and bo idle, for the state file tests.
 Sessions mainState(const std::string& open) {
     const std::vector<EntryRef> ada = {entry(EntryKind::Person, "Why did the nightly go red?"),
         entry(EntryKind::AI, "Looking at the log."), entry(EntryKind::Notice, "Stopped.")};
@@ -1662,50 +1728,6 @@ std::string fixture(const std::string& name) {
     std::ifstream in(std::string(NEXUS_SYNC_FIXTURES) + "/" + name, std::ios::binary);
     CHECK(static_cast<bool>(in));
     return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-}
-
-// Format 6 drops format 5's bus message folds (docs/formats.md), and each reads the other through: a format 5
-// server's state with folds in it (bytes main wrote at format 5, fixtures/main_folds_fixture.cpp) reads whole, the
-// folds skipped and counted; a format 5 window's SetFold reads as an unknown kind, which the server counts and
-// refuses alone, and the Send after it is applied. The folds never stop a link: a server of 6 serves a window of 5,
-// and a window of 6 with a floor of 1 (one from before Hello.schema) links to a server of 5. This build's window
-// refuses a server of 5 for another reason, the action kinds it may drop (kOldestServer, formats_test.cpp).
-void folds_from_format_5() {
-    static_assert(kStateFormat >= 6 && kMinPeer == 1);
-    CHECK(linkFormat(5, kStateFormat) == 5 && linkFormat(kStateFormat, 5) == 5);
-    CHECK(refusalOfWindow(Hello{5, 1}).empty() && refusalOfServer(Hello{5, 1}, Hello{6, 1}).empty());
-    CHECK(!refusalOfServer(Hello{5, 1}).empty());
-    CHECK(refusalOfWindow(kHello, Hello{5, 1}).empty() && refusalOfServer(kHello, Hello{5, 1}).empty());
-
-    Sessions state;
-    state.setFormat(5);
-    state.apply_string(fixture("main-5-folds.init"));
-    const SessionView* v = state.find(3);
-    CHECK(v != nullptr && v->entries.size() == 2);
-    if (v != nullptr && v->entries.size() == 2) {
-        CHECK(v->entries[0]->kind == EntryKind::Bus && v->entries[0]->text == "nexus/emma\nStatus\n\nAll green.");
-        CHECK(v->entries[1]->kind == EntryKind::AI && v->entries[1]->text == "ok");
-    }
-    CHECK(state.unknown() > 0);     // the folds, skipped and counted
-
-    std::vector<Action> up = Actions::parse(fixture("main-5-setfold.actions"), 5);
-    CHECK(up.size() == 2);
-    if (up.size() != 2) return;
-    CHECK(up[0].num == 1 && up[0].kind == ActionKind::Unknown);
-    CHECK(up[1].num == 2 && up[1].kind == ActionKind::Send && up[1].text == "hello");
-
-    MemoryStore store;
-    Hub hub(store);
-    withSessions(hub, {"ada"});
-    const SessionId ada = sid("ada");
-    const SessionView before = *hub.state().find(ada);
-    std::string why;
-    up[0].session = ada;
-    up[1].session = ada;
-    CHECK(!hub.apply(up[0], &why, "w") && why.find("does not know") != std::string::npos);
-    CHECK(store.applied("w") == 1);            // counted, so the window's numbers stay unbroken
-    CHECK(*hub.state().find(ada) == before);   // and nothing of the session changed
-    CHECK(hub.apply(up[1], &why, "w") && store.applied("w") == 2);
 }
 
 // The mirror gives each entry its index on the server (Entry::origin, 1 + the index; 0 for the window's own), which
@@ -1725,150 +1747,15 @@ void mirror_gives_each_entry_its_server_index() {
     CHECK(t[0].origin == 0 && t[1].origin == 5 && t[2].origin == 6 && t[2].kind == EntryKind::Bus);
 }
 
-// Format 1 is what a nexus from before formats sends and reads, byte for byte: this build reads the bytes main wrote
-// (an older server's state, in a newer window), and writes, for a link of format 1, the very bytes main writes (a
-// newer server's state, in an older window). A session of format 1 reads idle; a tool line goes to it as the AI's
-// text and its activity not at all.
-void state_format_1_from_main() {
-    const std::string init = fixture("main-state-1.init");
-    const std::string grow = fixture("main-state-1.grow");
-    Sessions before = mainState("The nightly");
-    Sessions after = mainState("The nightly went red in the link walk");
-    Sessions read;
-    read.setFormat(1);
-    read.apply_string(init);
-    CHECK(read == before);
-    read.apply_string(grow);
-    CHECK(read == after);
-    CHECK(read.find(1)->activity == Activity::Idle);
-    before.setFormat(1);
-    after.setFormat(1);
-    CHECK(before.init_diff() == init);
-    CHECK(after.diff_from(before) == grow);
-    // What format 1 cannot carry.
-    SessionView v = tailFor("ada", {entry(EntryKind::Tool, "Read: a file")}, {}, Tail{});
-    v.activity = Activity::Busy;
-    Sessions tool({std::make_shared<const SessionView>(v)});
-    tool.setFormat(1);
-    Sessions old;
-    old.setFormat(1);
-    old.apply_string(tool.init_diff());
-    CHECK(old.find(sid("ada"))->entries[0]->kind == EntryKind::AI);
-    CHECK(old.find(sid("ada"))->entries[0]->text == "Read: a file");
-    CHECK(old.find(sid("ada"))->activity == Activity::Idle);
-}
-
-// A reader of format 2 reads a later format: what that format adds after the fields it knows, in an entry's frame, a
-// session's frame or after the sessions, is skipped; an entry kind it does not know reads as a notice (a plain dim
-// line), and an activity it does not know as busy.
-void state_format_2_reads_later_formats() {
-    Writer entry1;
-    entry1.byte(9);             // a kind of a later format
-    entry1.byte(1);             // closed
-    entry1.u64(0);
-    entry1.str("a line of a kind this build does not know");
-    entry1.str("a field a later format adds to an entry");
-    Writer session;
-    for (const char* s : {"ada", "claude", "", "", ""}) {
-        session.str(s);
-    }
-    session.byte(7);            // an activity of a later format
-    session.u64(0);             // first
-    session.u64(0);             // from entry 0
-    session.u64(1);             // one entry
-    session.str(entry1.take());
-    session.byte(1);            // the queue
-    session.u64(1);
-    session.str("queued");
-    session.str("studio");      // the instance, appended to format 2 since it began
-    session.u64(42);            // a field a later format adds to a session
-    session.str("more of it");
-    Writer diff;
-    diff.u64(1);
-    diff.u64(1);                // session 1
-    diff.byte(1);
-    diff.str(session.take());
-    const std::string sessions = diff.take();
-    // Format 2: what follows the sessions is a later format's, skipped.
-    Sessions s;
-    s.setFormat(2);
-    Writer later;
-    later.str("a field a later format adds after the sessions");
-    s.apply_string(sessions + later.take());
-    // Format 3: the secret requests follow the sessions, each framed, so a field a later format adds to a request, and
-    // one it adds after them, are skipped.
-    Writer request;
-    request.u64(4);
-    request.str("work");
-    request.str("oauth-token");
-    request.u64(1);
-    request.str("ada");
-    request.str("the login expired");
-    request.str("a field a later format adds to a request");
-    Writer requests;
-    requests.u64(1);
-    requests.str(request.take());
-    requests.str("a field a later format adds after the requests");
-    Sessions three;
-    three.setFormat(kSecretsFormat);
-    static_assert(kSecretsFormat == 3 && kTablesFormat == 4);
-    three.apply_string(sessions + requests.take());
-    const std::vector<SecretRequest> asked{SecretRequest{4, "work", "oauth-token", 1, "ada", "the login expired"}};
-    CHECK(three.requests() == asked);
-    CHECK(three.offers().empty());      // formats 1 to 3 carry no sign-in (sync/formats.h)
-    for (const Sessions* read : {&s, &three}) {
-        const SessionView* v = read->find(1);
-        CHECK(v != nullptr);
-        if (v != nullptr) {
-            CHECK(v->info.aiName == "ada" && v->activity == Activity::Busy);
-            CHECK(v->entries.size() == 1 && v->entries[0]->kind == EntryKind::Notice && v->entries[0]->closed);
-            CHECK(v->entries[0]->text == "a line of a kind this build does not know");
-            CHECK(v->queue == std::vector<std::string>{"queued"});
-            CHECK(v->info.instance == "studio");
-        }
-    }
-}
-
-// A session of format 2 as main wrote it before instances (its frame ends with the queue), by hand: AI "ada",
-// account "work", idle, one closed entry of the person's, "hi", and the queue empty. The instance is appended to the
-// frame when given, as this build writes it.
-std::string mainSessionFrame(const std::string* instance) {
-    Writer entry1;
-    entry1.byte(0);             // the person's
-    entry1.byte(1);             // closed
-    entry1.u64(0);
-    entry1.str("hi");
-    Writer session;
-    for (const char* f : {"ada", "claude", "work", "", ""}) {
-        session.str(f);
-    }
-    session.byte(0);            // idle
-    session.u64(0);             // first
-    session.u64(0);             // from entry 0
-    session.u64(1);             // one entry
-    session.str(entry1.take());
-    session.byte(1);            // the queue, changed, empty
-    session.u64(0);
-    if (instance != nullptr) {
-        session.str(*instance);
-    }
-    Writer diff;
-    diff.u64(1);
-    diff.u64(sid("ada"));
-    diff.byte(1);
-    diff.str(session.take());
-    return diff.take();
-}
-
-// The server's dashboards cross the wire as SessionsDiff.dashboards, appended to the tables (format 4 on): whole in
+// The server's dashboards cross the wire as SessionsDiff.dashboards, appended to the tables: whole in
 // every diff, read back as sent and in order, for none, one and several; equal states diff to nothing, and a change to
-// the list alone (an address, a name, the order, one fewer) makes a diff; a link of format 3 or older carries none.
+// the list alone (an address, a name, the order, one fewer) makes a diff.
 void sessions_dashboards_appended() {
     using List = std::vector<Dashboard>;
     const List one{{"Dashboard", "http://100.64.0.1:8080/"}};
     const List several{{"Dashboard", "http://100.64.0.1:8080/"}, {"Build farm", "https://ci.example/board"},
         {"\xc3\x9c" "n\xc3\xaf" "code", "http://h:1/"}};
-    for (std::uint32_t format : {kTablesFormat, kStateFormat}) {
+    for (std::uint32_t format : {kMinPeer, kStateFormat}) {
         for (const List& list : {List{}, one, several}) {
             Sessions a;
             a.setFormat(format);
@@ -1901,20 +1788,10 @@ void sessions_dashboards_appended() {
             at = changed;
         }
     }
-    Sessions a;
-    a.setFormat(3);
-    a.setDashboards(several);
-    Sessions b;
-    b.setFormat(3);
-    b.apply_string(a.init_diff());
-    CHECK(b.dashboards().empty());
 }
 
-// The instance crosses the wire as a field appended to format 2's session frame, so no format number changed: a
-// diff main wrote before instances (old to new) reads each session on no instance, its AI's default; this build's
-// diff is main's with the instance at the frame's end (new to old: a reader from before skips it, as format 2's readers
-// skip what a frame adds); a diff that sends one session carries its instance, and a kept one keeps its own; and a
-// window of format 1 is sent no instance, byte for byte main's (fixtures/main-state-1.init).
+// The instance crosses the wire with its session: a diff that sends one session carries its instance, and a kept one
+// keeps its own.
 void sessions_instance_appended() {
     auto with = [](const std::string& ada, const std::string& bo) {
         std::vector<SessionRef> v;
@@ -1925,26 +1802,9 @@ void sessions_instance_appended() {
         }
         return Sessions(std::move(v));
     };
-    // Main's bytes are format 2's: a link agrees its format, so they are read in format 2.
-    Sessions read;
-    read.setFormat(2);
-    read.apply_string(mainSessionFrame(nullptr));
-    const SessionView* a = read.find(sid("ada"));
-    CHECK(a != nullptr && a->info.account == "work" && a->info.instance.empty());
-    CHECK(a != nullptr && a->entries.size() == 1 && a->entries[0]->text == "hi");
-    // New to old: this build's bytes are main's, the instance appended inside the frame.
     SessionView one = tailOf(sid("ada"), SessionInfo{"ada", "claude", "work", "", "", "studio"},
         {entry(EntryKind::Person, "hi")}, {}, Tail{});
     Sessions b({std::make_shared<const SessionView>(one)});
-    const std::string studio = "studio";
-    // In format 3 the secret requests follow, none here.
-    Writer none;
-    none.u64(0);
-    b.setFormat(3);
-    CHECK(b.init_diff() == mainSessionFrame(&studio) + none.take());
-    b.setFormat(2);
-    CHECK(b.init_diff() == mainSessionFrame(&studio));
-    b.setFormat(kStateFormat);
     Sessions c;
     c.apply_string(b.init_diff());
     CHECK(c == b && c.find(sid("ada"))->info.instance == "studio");
@@ -1956,26 +1816,16 @@ void sessions_instance_appended() {
     CHECK(d == both);
     d.apply_string(moved.diff_from(both));
     CHECK(d == moved && d.find(sid("bo"))->info.instance == "laptop" && d.find(sid("ada"))->info.instance == "studio");
-    // Format 1: no instance, main's bytes exactly.
-    const Sessions mainOne = mainState("The nightly");
-    std::vector<SessionRef> placed;
-    for (const SessionRef& r : mainOne.sessions()) {
-        SessionView v = *r;
-        v.info.instance = "studio";
-        placed.push_back(std::make_shared<const SessionView>(std::move(v)));
-    }
-    Sessions withInstances(std::move(placed));
-    withInstances.setFormat(1);
-    CHECK(withInstances.init_diff() == fixture("main-state-1.init"));
 }
 
-// The link's format is the older of the two stated, and a floor refuses an older end in one plain line; no format is
-// refused today.
+// The link's format is the older of the two stated, and a floor refuses an older end in one plain line: below 6 today
+// (kMinPeer).
 void link_formats_agree() {
     CHECK(linkFormat(1, kStateFormat) == 1);
     CHECK(linkFormat(kStateFormat, 1) == 1);
     CHECK(linkFormat(kStateFormat + 5, kStateFormat) == kStateFormat);
-    CHECK(windowRefusal(1).empty() && serverRefusal(1).empty());
+    CHECK(!windowRefusal(kMinPeer - 1).empty() && !serverRefusal(kMinPeer - 1).empty());
+    CHECK(windowRefusal(kMinPeer).empty() && serverRefusal(kMinPeer).empty());
     CHECK(windowRefusal(kStateFormat).empty() && serverRefusal(kStateFormat).empty());
     const std::string window = windowRefusal(1, 2);
     CHECK(window.find("too old") != std::string::npos && window.find('\n') == std::string::npos);
@@ -2013,11 +1863,10 @@ void hello_min_peer() {
     const std::string fromServer = refusalOfWindow(strictWindow, Hello{4, 1});
     CHECK(fromWindow.find("nexus-server is too old") == 0 && fromWindow == fromServer);
     CHECK(refusalOfServer(Hello{5, 1}, strictWindow).empty());
-    // An end from before Hello: it speaks the format it stated, and works with every older one. This build's server
-    // serves such a window; this build's window refuses such a server (below kOldestServer), and a window as old
-    // as it links to it.
+    // An end from before Hello: it speaks the format it stated, and works with every older one. This build refuses it
+    // either way round (below kMinPeer and kOldestServer); two such ends would link to each other.
     CHECK(statedFormat(0) == (Hello{1, 1}) && statedFormat(3) == (Hello{3, 1}));
-    CHECK(refusalOfWindow(statedFormat(0)).empty() && !refusalOfServer(statedFormat(3)).empty());
+    CHECK(!refusalOfWindow(statedFormat(0)).empty() && !refusalOfServer(statedFormat(3)).empty());
     CHECK(refusalOfServer(statedFormat(3), statedFormat(3)).empty());
     // The text form.
     Hello read;
@@ -2123,6 +1972,62 @@ bool refusedAsBadDiff(const std::function<void()>& f, const std::string& saying)
     return false;
 }
 
+// The bytes of a diff and the bytes a read allocates for it.
+long long wireBytes(const std::string& bytes) {
+    return static_cast<long long>(bytes.size());
+}
+
+// The most like items whose diff, `of(count)`, measures at most `cap` by `size` (its bytes, or what a read allocates for
+// it), with that diff and the one of one item more, which measures past it. Measured on this build, never typed in: an
+// estimate from two small counts (a part per item and a fixed part), then stepped to the boundary, since a length's
+// varint grows by a byte or two between the small counts and the large one.
+struct AtTheCap {
+    std::size_t count = 0;
+    std::string within;   // of(count): measures at most cap
+    std::string past;     // of(count + 1): measures past it
+    bool found = false;
+};
+
+// The count of like items at which `of(count)` reaches `cap` by `size`, estimated from two small counts (a part per item
+// and a fixed part); 0 when they do not measure.
+std::size_t estimatedAt(const std::function<std::string(std::size_t)>& of, long long (*size)(const std::string&),
+    long long cap) {
+    const long long a = size(of(1000));
+    const long long b = size(of(2000));
+    const long long per = (b - a) / 1000;
+    if (a <= 0 || per <= 0) {
+        return 0;
+    }
+    return static_cast<std::size_t>((cap - (b - 2000 * per)) / per);
+}
+
+AtTheCap atTheCap(const std::function<std::string(std::size_t)>& of, long long (*size)(const std::string&),
+    long long cap) {
+    AtTheCap out;
+    std::size_t n = estimatedAt(of, size, cap);
+    if (n == 0) {
+        return out;
+    }
+    std::string at = of(n);
+    std::string next = of(n + 1);
+    for (int steps = 0; steps < 16; ++steps) {
+        if (size(at) > cap) {
+            next = std::move(at);
+            at = of(--n);
+        } else if (size(next) <= cap) {
+            at = std::move(next);
+            next = of(++n + 1);
+        } else {
+            out.count = n;
+            out.within = std::move(at);
+            out.past = std::move(next);
+            out.found = true;
+            return out;
+        }
+    }
+    return out;
+}
+
 // The caps on a format 4 read (sync/codec.h): a diff of up to kMaxDiffBytes reads, one byte more is refused before it
 // is measured; a region of up to kMaxReadBytes is allocated, one byte more is refused before it is; and bytes crafted to
 // load into far more than they are (many tiny elements) are refused whole, the state left as it was.
@@ -2159,15 +2064,24 @@ void format4_read_caps() {
     CHECK(got == before);
     CHECK(refusedAsBadDiff([&] { (void)Actions::parse(std::string(codec::kMaxDiffBytes + 1, 'a')); }, longer));
 
-    // Crafted: 300,000 sessions the window is told it holds unchanged, each an id alone: 3,600,036 bytes, under
-    // kMaxDiffBytes, that would load into 38,400,048 (128 bytes for each 12). Refused, and the window keeps its state.
-    codec::SessionsChange many;
-    many.sessions.resize(300000);
-    for (std::size_t i = 0; i < many.sessions.size(); ++i) {
-        many.sessions[i].id = i + 1;
-    }
-    const std::string crafted = codec::writeTables(many, kStateFormat);
+    // Crafted: sessions the window is told it holds unchanged, each an id alone, which loads into a whole session: one
+    // more than load within kMaxReadBytes, in a diff far under kMaxDiffBytes. Refused, and the window keeps its state.
+    // The counts here and below come from the sizes measured on this build, never typed in, so a field added to a table
+    // moves them with it (paste_url moved a sign-in flow from 56 bytes loaded to 64, #859).
+    const auto sessionsOf = [](std::size_t count) {
+        codec::SessionsChange many;
+        many.sessions.resize(count);
+        for (std::size_t i = 0; i < count; ++i) {
+            many.sessions[i].id = i + 1;
+        }
+        return codec::writeTables(many);
+    };
+    const AtTheCap sessionsRead = atTheCap(sessionsOf, synctest::sessionsLoadBytes,
+        static_cast<long long>(codec::kMaxReadBytes));
+    CHECK(sessionsRead.found);
+    const std::string& crafted = sessionsRead.past;
     CHECK(crafted.size() <= codec::kMaxDiffBytes);
+    CHECK(synctest::sessionsLoadBytes(crafted) > static_cast<long long>(codec::kMaxReadBytes));
     int unknown = 0;
     CHECK(refusedAsBadDiff([&] { (void)codec::readTables(crafted, &unknown); }, past));
     Sessions small = withText(10);
@@ -2175,28 +2089,36 @@ void format4_read_caps() {
     CHECK(refusedAsBadDiff([&] { small.apply_string(crafted); }, past));
     CHECK(small == kept);
 
-    // The sign-in's field (format 5) under the same caps. A flow that is an id alone is 12 bytes and loads into 56
-    // (with code_wanted and cancel_supported; measured: 300,000 of them, 3,600,036 bytes, load into 16,800,104), so near
-    // kMaxDiffBytes the flows pass kMaxReadBytes: 280,000 read, as any diff under both caps does; 300,000, under the
-    // link's cap, are past what one read allocates and are refused; 350,000 (4,200,036 bytes) are longer than the link
-    // carries: refused before they are measured. The window keeps its state either way.
+    // The sign-in's field under the same caps. A flow that is an id alone loads into several times its bytes, more than
+    // the four times kMaxReadBytes allows a diff of kMaxDiffBytes, so near kMaxDiffBytes the flows pass kMaxReadBytes:
+    // the most flows that load within it read, as any diff under both caps does; one flow more, still under the link's
+    // cap, is past what one read allocates and is refused; one flow more than the link carries is refused before it is
+    // measured. The window keeps its state either way.
     const auto flowsOf = [](std::size_t count) {
         codec::SessionsChange flows;
         flows.offers.resize(count);
         for (std::size_t i = 0; i < count; ++i) {
             flows.offers[i].id = i + 1;
         }
-        return codec::writeTables(flows, kSignInFormat);
+        return codec::writeTables(flows);
     };
-    const std::string within = flowsOf(280000);
+    const AtTheCap flowsRead = atTheCap(flowsOf, synctest::sessionsLoadBytes,
+        static_cast<long long>(codec::kMaxReadBytes));
+    CHECK(flowsRead.found);
+    const std::string& within = flowsRead.within;
     CHECK(within.size() <= codec::kMaxDiffBytes);
-    CHECK(codec::readTables(within, &unknown).offers.size() == 280000);
-    const std::string pastFlows = flowsOf(300000);
+    CHECK(synctest::sessionsLoadBytes(within) <= static_cast<long long>(codec::kMaxReadBytes));
+    CHECK(codec::readTables(within, &unknown).offers.size() == flowsRead.count);
+    const std::string& pastFlows = flowsRead.past;
     CHECK(pastFlows.size() <= codec::kMaxDiffBytes);
+    CHECK(synctest::sessionsLoadBytes(pastFlows) > static_cast<long long>(codec::kMaxReadBytes));
     CHECK(refusedAsBadDiff([&] { (void)codec::readTables(pastFlows, &unknown); }, past));
     CHECK(refusedAsBadDiff([&] { small.apply_string(pastFlows); }, past));
     CHECK(small == kept);
-    const std::string longerFlows = flowsOf(350000);
+    // Past the link's cap by a few flows, so a length's varint a byte longer than the estimate's cannot hold it under.
+    const std::size_t linkCarries = estimatedAt(flowsOf, wireBytes, static_cast<long long>(codec::kMaxDiffBytes));
+    CHECK(flowsRead.count < linkCarries);   // else no count is under the link's cap and past the read's
+    const std::string longerFlows = flowsOf(linkCarries + 4);
     CHECK(longerFlows.size() > codec::kMaxDiffBytes);
     CHECK(refusedAsBadDiff([&] { (void)codec::readTables(longerFlows, &unknown); }, longer));
     CHECK(refusedAsBadDiff([&] { small.apply_string(longerFlows); }, longer));
@@ -2358,8 +2280,7 @@ void format4_read_fuzz() {
                 if (!got.empty()) {
                     int unknown = 0;
                     const std::vector<Action> again =
-                        codec::readActionsTables(codec::writeActionsTables(got.front().num, got, 0, kStateFormat),
-                            kStateFormat, &unknown);
+                        codec::readActionsTables(codec::writeActionsTables(got.front().num, got, 0), &unknown);
                     CHECK(again == got);
                 }
                 w.apply_string(m);
@@ -2378,15 +2299,15 @@ void format4_read_fuzz() {
     CHECK(accepted > 0 && refused > 0);
 }
 
-// A state file says its format and is read in it: this build's round trip; one of format 1 (main's bytes); one of a
-// later format read as this build reads a later server's; and refused, in one line, what is not a state file.
+// A state file says its format and is read in it: this build's round trip; one of a later format read as this build
+// reads a later server's; and refused, in one line, what is not a state file, and a state below the floor (kMinPeer).
 void state_files() {
     Sessions busy = mainState("The nightly");
     std::string why;
     Sessions read;
     CHECK(stateFile(busy).rfind("nexus-state " + std::to_string(kStateFormat) + "\n", 0) == 0);
     CHECK(readStateFile(stateFile(busy), &read, &why) && read == busy);
-    CHECK(readStateFile("nexus-state 1\n" + fixture("main-state-1.init"), &read, &why) && read == busy);
+    CHECK(readStateFile("nexus-state 6\n" + busy.init_diff(), &read, &why) && read == busy);
     CHECK(readStateFile("nexus-state 9\n" + busy.init_diff(), &read, &why) && read == busy);
     for (const std::string& bad : {std::string(), std::string("nexus-state\n"), std::string("nexus-state 0\n"),
                                    std::string("nexus-state 2x\n"), busy.init_diff()}) {
@@ -2395,7 +2316,12 @@ void state_files() {
               std::string::npos);
     }
     why.clear();
-    CHECK(!readStateFile("nexus-state 2\nnot a diff", &read, &why) && why.find("not a state of format 2") == 0);
+    CHECK(!readStateFile("nexus-state 6\nnot a diff", &read, &why) && why.find("not a state of format 6") == 0);
+    for (std::uint32_t old = 1; old < kMinPeer; ++old) {
+        why.clear();
+        CHECK(!readStateFile("nexus-state " + std::to_string(old) + "\n" + busy.init_diff(), &read, &why));
+        CHECK(why == "a state of format " + std::to_string(old) + ", older than this build reads (6 on)");
+    }
 }
 
 // The hub's activity of a session: in memory only, Idle until set, refused for a session the store does not hold.
@@ -2437,10 +2363,10 @@ void mirror_signed_out_console() {
     model.set_draft(0, "new draft");
     model.restore_held(0, "pending prompt");
     model.append(1, Entry{EntryKind::AI, "other console"});
-    rows.push_back(entry(EntryKind::AI, "Signed out of work in Nexus."));
+    rows.push_back(entry(EntryKind::AI, "Signed out of work in nexus."));
     update();
     CHECK(model.tab(0).transcript.size() == 2);
-    rows.push_back(entry(EntryKind::Notice, "Signed out of work in Nexus."));
+    rows.push_back(entry(EntryKind::Notice, "Signed out of work in nexus."));
     rows.push_back(entry(EntryKind::Notice, "work needs signing in: show nexus's window (its hotkey) to sign in in the browser"));
     update();
     update();
@@ -2615,18 +2541,79 @@ void out_of_credits_reaches_the_window() {
     local.tm_wday = 2;
     local.tm_hour = 4;
     local.tm_min = 5;
-    CHECK(resetsAtLine(local) == "Resets at Tue 1 Dec, 4:05 AM");
+    // The words are the shipped profile's (ui_text credits_resets_at) and the names the clock's (config.json clock).
+    const nexus::UiText words;
+    const nexus::UiClockNames names;
+    const auto line = [&](const std::tm& at) { return resetsAtLine(at, words.credits_resets_at, names); };
+    CHECK(line(local) == "Resets at Tue 1 Dec, 4:05 AM");
     local.tm_hour = 16;
     local.tm_min = 30;
-    CHECK(resetsAtLine(local) == "Resets at Tue 1 Dec, 4:30 PM");
+    CHECK(line(local) == "Resets at Tue 1 Dec, 4:30 PM");
     local.tm_hour = 0;
-    CHECK(resetsAtLine(local) == "Resets at Tue 1 Dec, 12:30 AM");
+    CHECK(line(local) == "Resets at Tue 1 Dec, 12:30 AM");
     local.tm_hour = 12;
-    CHECK(resetsAtLine(local) == "Resets at Tue 1 Dec, 12:30 PM");
-    CHECK(resetsAtLine(std::uint64_t(0)).empty());
-    CHECK(resetsAtLine(std::uint64_t(1796090400)).rfind("Resets at ", 0) == 0);
+    CHECK(line(local) == "Resets at Tue 1 Dec, 12:30 PM");
+    CHECK(resetsAtLine(std::uint64_t(0), words.credits_resets_at, names).empty());
+    CHECK(resetsAtLine(std::uint64_t(1796090400), words.credits_resets_at, names).rfind("Resets at ", 0) == 0);
+    // A profile's own pattern and names reach the line: no day or month name of nexus's own is left in it.
+    nexus::UiClockNames french;
+    french.weekdays[2] = "mar.";
+    french.months[11] = "déc.";
+    french.pm = "";
+    CHECK(resetsAtLine(local, "Réinitialisé le {weekday} {day} {month} {year} à {hour24}:{minute}{ampm}", french) ==
+          "Réinitialisé le mar. 1 déc. 2026 à 12:30");
 }
 
+// The compaction bubble (docs/compaction.md): a harness's compaction that is running is the session's `compacting`,
+// held in memory and never an entry; it crosses the link and a state file with the rest and reaches the window's
+// mirror; a compaction that ended is one entry marked `compaction`, which reaches the window's Entry; and Nexus's own
+// /compact answers with an entry marked the same. Plant: drop `compacting` from Hub's view or the codec, or the
+// `compaction` mark from the mirror's Entry, and this fails.
+void compaction_reaches_the_window() {
+    MemoryStore store;
+    Hub hub(store);
+    withSessions(hub, {"ada"});
+    const SessionId ada = sid("ada");
+    const std::size_t entries = hub.state().find(ada)->entries.size();
+    CHECK(!hub.state().find(ada)->compacting);
+    CHECK(hub.setCompacting(ada, true));
+    CHECK(!hub.setCompacting(ada, true));                       // the same: no change
+    CHECK(hub.state().find(ada)->compacting);
+    CHECK(hub.state().find(ada)->entries.size() == entries);    // never an entry
+    CHECK(!hub.setCompacting(99, true));                        // a session the store does not hold has none
+    Sessions read;
+    std::string why;
+    CHECK(readStateFile(stateFile(hub.state()), &read, &why) && read == hub.state());
+    CHECK(read.find(ada)->compacting);
+    // The window: compacting while the server says so, and a compaction's entry reaches the model marked.
+    Model m(ais2());
+    Mirror mirror;
+    const std::size_t id = m.tab(0).id;
+    SessionView v = tailFor("ada", {entry(EntryKind::Person, "go")}, {}, Tail{});
+    v.compacting = true;
+    CHECK(mirror.apply(m, Sessions({std::make_shared<const SessionView>(v)})));
+    CHECK(mirror.compacting(id));
+    auto done = std::make_shared<SessionEntry>(*entry(EntryKind::Notice, "Context compacted."));
+    done->compaction = true;
+    v = tailFor("ada", {entry(EntryKind::Person, "go"), done}, {}, Tail{});
+    v.compacting = false;
+    CHECK(mirror.apply(m, Sessions({std::make_shared<const SessionView>(v)})));
+    CHECK(!mirror.compacting(id));
+    CHECK(!m.tab(0).transcript.empty() && m.tab(0).transcript.back().compaction);
+    CHECK(!m.tab(0).transcript.front().compaction);
+    CHECK(hub.setCompacting(ada, false));
+    CHECK(!hub.state().find(ada)->compacting);
+    // Nexus's own /compact, idle: its answer is marked as a compaction, so it is the same light blue bubble.
+    {
+        RecordingResponder responder;
+        MemoryStore s2;
+        Hub h(s2, Limits{}, &responder, [] { return std::string(); });
+        withSessions(h, {"ada"});
+        h.apply(act(ActionKind::Send, 1, "/compact"));
+        const auto* s = s2.find(1);
+        CHECK(!s->transcript.empty() && s->transcript.back()->answer && s->transcript.back()->compaction);
+    }
+}
 void sessions_tail_carries_open_apart() {
     std::vector<EntryRef> t;
     for (int i = 0; i < 5; ++i) {
@@ -2680,7 +2667,15 @@ void mirror_marks_entries_not_received() {
     CHECK(tr[0].kind == EntryKind::Notice && tr[0].text == notShownNotice(7));
     CHECK(tr[1].text == "7" && tr[3].text == "9");
     CHECK(notShownNotice(1) == "1 earlier entry not shown");
+    // The person holds a bubble while the window has the tail only (a reconnect after a restart): the whole history
+    // arriving redraws the transcript and never eats the held bubble (Glenn, 2026-12-02: "sometimems the bubble gets
+    // eaten"). Planted: mirror.cpp clearing with clear_transcript, and this fails.
+    m.set_draft(1, "line one");
+    CHECK(m.hold_draft(1));
+    m.set_draft(1, "line two");
+    CHECK(m.hold_draft(1));
     CHECK(mirror.apply(m, stateOf("bo", t, {})));
+    CHECK(m.tab(1).held == "line one\nline two");
     CHECK(!mirror.missingHistory(m.tab(1).id) && tr.size() == 10);
     for (unsigned i = 0; i < 10; ++i) CHECK(tr[i].text == std::to_string(i));
 }
@@ -2916,13 +2911,6 @@ void take_prompt_rules() {
     CHECK(blankText("") && blankText(" \r\n\t\v\f") && !blankText(" a"));
 }
 
-void ensure_each_ai() {
-    Model m(ais2(), {"sprint"});
-    m.add_terminal();
-    CHECK((aisToEnsure(m) == std::vector<std::string>{"ada", "bo"}));
-    CHECK(aisToEnsure(Model({}, {"sprint"})).empty());
-}
-
 // ---- the AIs: the server's list over the wire, and the window's tabs from it ----
 
 std::string tabNames(const Model& m) {
@@ -3029,24 +3017,6 @@ void ais_within_the_caps() {
     const Sessions kept = held;
     CHECK(refusedAsBadDiff([&] { held.apply_string(diff.substr(0, diff.size() / 2)); }, ""));
     CHECK(held == kept);
-}
-
-// The formats before 4 (a window of an older build) carry no list: the server's diff to such a window is byte for
-// byte the one without it, and a state read from it holds none.
-void ais_not_in_older_formats() {
-    for (std::uint32_t format : {std::uint32_t(1), std::uint32_t(2), kSecretsFormat}) {
-        Sessions plain({std::make_shared<const SessionView>(tailOf(1, infoOf("ada"), {}, {}, Tail{}))});
-        plain.setFormat(format);
-        Sessions with = plain;
-        with.setAIs({ServerAI{"ada"}});
-        Sessions empty;
-        empty.setFormat(format);
-        CHECK(with.diff_from(empty) == plain.diff_from(empty));
-        Sessions read;
-        read.setFormat(format);
-        read.apply_string(with.diff_from(empty));
-        CHECK(!read.aisKnown() && read.ais().empty() && read.sessions().size() == 1);
-    }
 }
 
 // The AIs a window shows: the server's list when the state has one, in its order, each once; otherwise the AIs
@@ -3295,11 +3265,12 @@ void primary_chat_follows_its_session() {
     bound.shareAIs(empty);
     deliver(bound);
     CHECK(received.aisKnown() && received.ais().empty() && received.aisList() == roster);
-    CHECK(sent.empty() && aisToEnsure(model).empty());
+    CHECK(sent.empty());
     CHECK(model.tab_count() == 1);
     if (model.tab_count() != 1) return;
     const auto tabId = model.tab(0).id;
-    CHECK(model.tab(0).name == primary && model.tab(0).displayName() == "Chat");
+    // Named for its harness's product (Glenn, 2026-12-01: "the name according to each harness"), never "Chat".
+    CHECK(model.tab(0).name == primary && model.tab(0).displayName() == "Claude");
     CHECK(sessionOf(model, 0, mirror) == 7 && model.tab(0).transcript.size() == 1 &&
           model.tab(0).transcript.front().text == "Hello");
 
@@ -3374,10 +3345,75 @@ void replacement_primary_starts_with_its_own_transcript() {
     CHECK(model.tab_count() == 1);
     if (model.tab_count() != 1) return;
     const auto& chat = model.tab(0);
-    CHECK(chat.displayName() == "Chat" && mirror.session(chat.id) == 15);
+    CHECK(chat.displayName() == "Claude" && mirror.session(chat.id) == 15);
     CHECK(chat.transcript.size() == 1 && chat.transcript.front().text == "New reply");
     CHECK(chat.draft.empty() && chat.queue.empty());
     CHECK(mirror.seen(chat.id).next == 1 && mirror.open(chat.id) == nullptr);
+}
+
+// The primary conversation's tab (docs/accounts.md, "An AI's name"): a fresh install's one tab is called by its harness's
+// product, "Claude", "ChatGPT", "Gemini", "Grok" or "Muse" (Glenn, 2026-12-01), never "Chat"; by the name its AI goes
+// by when setup was given one (the server's primary_name, through the wire); a rename relabels the same tab and keeps
+// its conversation; a harness nexus does not know keeps "Chat". The tab's name, its identity, stays kPrimaryChat.
+void primary_tab_named_for_its_harness_or_its_ai() {
+    const std::string primary(kPrimaryChat);
+    const std::vector<std::pair<std::string, std::string>> products{
+        {"claude", "Claude"}, {"codex", "ChatGPT"}, {"antigravity", "Gemini"}, {"grok", "Grok"}, {"muse", "Muse"},
+        {"someday", "Chat"}};
+    for (const auto& [harness, shown] : products) {
+        SessionInfo info{primary, harness, "main", {}, {}};
+        Sessions server({std::make_shared<const SessionView>(tailOf(3, info, {}, {}, Tail{}))});
+        server.setAIs({});
+        Sessions received;
+        received.apply_string(server.diff_from(received));
+        Model model({});
+        AIStrip strip;
+        Mirror mirror;
+        takeAIs(strip, model, mirror, received, {});
+        CHECK(model.tab_count() == 1);
+        if (model.tab_count() != 1) return;
+        CHECK(model.tab(0).name == primary && model.tab(0).displayName() == shown);
+    }
+
+    // Named at setup: the tab shows the name, carried by the wire; renamed later, the same tab, the same session.
+    SessionInfo named{primary, "claude", "main", {}, {}};
+    named.primaryName = "Rowan";
+    Sessions server({std::make_shared<const SessionView>(tailOf(4, named, {entry(EntryKind::AI, "Hi")}, {}, Tail{}))});
+    server.setAIs({});
+    Sessions received;
+    received.apply_string(server.diff_from(received));
+    CHECK(received.find(4) != nullptr && received.find(4)->info.primaryName == "Rowan");
+    Model model({});
+    AIStrip strip;
+    Mirror mirror;
+    takeAIs(strip, model, mirror, received, {});
+    mirror.apply(model, received);
+    CHECK(model.tab_count() == 1 && model.tab(0).displayName() == "Rowan");
+    const auto id = model.tab(0).id;
+    named.primaryName = "Ash";
+    Sessions renamed({std::make_shared<const SessionView>(tailOf(4, named, {entry(EntryKind::AI, "Hi")}, {}, Tail{}))});
+    renamed.shareAIs(server);
+    received.apply_string(renamed.diff_from(received));
+    takeAIs(strip, model, mirror, received, {});
+    mirror.apply(model, received);
+    CHECK(model.tab_count() == 1 && model.tab(0).id == id && model.tab(0).displayName() == "Ash");
+    CHECK(mirror.session(id) == 4 && model.tab(0).transcript.size() == 1);
+    // The name taken away: the product again.
+    named.primaryName.clear();
+    Sessions plain({std::make_shared<const SessionView>(tailOf(4, named, {entry(EntryKind::AI, "Hi")}, {}, Tail{}))});
+    plain.shareAIs(server);
+    received.apply_string(plain.diff_from(received));
+    takeAIs(strip, model, mirror, received, {});
+    CHECK(model.tab(0).id == id && model.tab(0).displayName() == "Claude");
+
+    // An AI's tab: its name; a second AI of a product, "Claude-2", shown "Claude 2"; a dashboard as it is.
+    Model ais({{"Rowan", ""}, {"Claude-2", ""}}, {"Gemini-2"});
+    for (std::size_t i = 0; i < ais.tab_count(); ++i) {
+        const Tab& t = ais.tab(i);
+        if (t.name == "Rowan") CHECK(t.displayName() == "Rowan");
+        if (t.name == "Claude-2") CHECK(t.kind == TabKind::AI && t.displayName() == "Claude 2");
+        if (t.name == "Gemini-2") CHECK(t.kind == TabKind::Dashboard && t.displayName() == "Gemini-2");
+    }
 }
 
 // The tab saved as selected waits for its AI: selected when the AI's tab arrives, unless the person chose a
@@ -3547,14 +3583,11 @@ void close_actions_rules() {
     CHECK(actions.size() == 2 && actions[1].kind == ActionKind::Ensure && actions[1].aiName == "ada" &&
           actions[1].session == 0);
     CHECK(closeActions(m, 2, mirror).empty());      // bo shows no session
-    // A close crosses the wire under its own name, and an older link carries it as a stop of no session.
+    // A close crosses the wire under its own name.
     Actions held(1);
     for (const Action& a : actions) held.add(a);
     const auto back = Actions::parse(held.init_diff());
     CHECK(back.size() == 2 && back[0].kind == ActionKind::Close && back[0].session == 1);
-    held.setFormat(2);
-    const auto old = Actions::parse(held.init_diff(), 2);
-    CHECK(old.size() == 2 && old[0].kind == ActionKind::Stop && old[0].session == 0);
 }
 
 // A tab whose session the server closed shows its AI's first session in the state, from that session's start: the
@@ -3610,9 +3643,13 @@ void actions_close_refuses_new_diffs() {
     CHECK(next == before);
 }
 
+// heavy: a case too slow for the per-pull-request tier (a second or more in a Debug build), run by `sync_test --heavy`
+// (sync_unit_heavy, in the nightly); every other case runs in one of the shards, `sync_test --shard=K/N` (sync_unit_shard_K,
+// on every pull request; tests/sync/CMakeLists.txt).
 struct Case {
     const char* name;
     void (*fn)();
+    bool heavy = false;
 };
 
 const Case kCases[] = {
@@ -3662,6 +3699,8 @@ const Case kCases[] = {
     {"every_command_answered_out_of_credits_and_signed_out", every_command_answered_out_of_credits_and_signed_out},
     {"model_command_forms", model_command_forms},
     {"hub_model_limit_choice", hub_model_limit_choice},
+    {"hub_model_limit_auto_switch", hub_model_limit_auto_switch},
+    {"hub_model_switch_ends_the_hold", hub_model_switch_ends_the_hold},
     {"hub_stop_reaches_the_responder_once", hub_stop_reaches_the_responder_once},
     {"hub_stop_without_responder_changes_nothing", hub_stop_without_responder_changes_nothing},
     {"hub_queue_goes_to_the_responder", hub_queue_goes_to_the_responder},
@@ -3670,14 +3709,12 @@ const Case kCases[] = {
     {"sessions_tail_carries_open_apart", sessions_tail_carries_open_apart},
     {"mirror_holds_open_entry_apart", mirror_holds_open_entry_apart},
     {"mirror_queue_follows_the_servers", mirror_queue_follows_the_servers},
-    {"ensure_each_ai", ensure_each_ai},
     {"ais_cross_the_wire", ais_cross_the_wire},
     {"ais_sent_only_when_changed", ais_sent_only_when_changed},
     {"hub_keeps_one_ais_list", hub_keeps_one_ais_list},
     {"hub_primary_requires_an_installer_binding", hub_primary_requires_an_installer_binding},
     {"hub_primary_session", hub_primary_session},
     {"ais_within_the_caps", ais_within_the_caps},
-    {"ais_not_in_older_formats", ais_not_in_older_formats},
     {"ais_of_a_state", ais_of_a_state},
     {"apply_ais_follows_the_list", apply_ais_follows_the_list},
     {"apply_ais_without_a_list_only_adds", apply_ais_without_a_list_only_adds},
@@ -3687,6 +3724,7 @@ const Case kCases[] = {
     {"strip_takes_only_a_change", strip_takes_only_a_change},
     {"primary_chat_follows_its_session", primary_chat_follows_its_session},
     {"replacement_primary_starts_with_its_own_transcript", replacement_primary_starts_with_its_own_transcript},
+    {"primary_tab_named_for_its_harness_or_its_ai", primary_tab_named_for_its_harness_or_its_ai},
     {"saved_tab_waits_for_its_ai", saved_tab_waits_for_its_ai},
     {"tab_given_waits_for_the_ais", tab_given_waits_for_the_ais},
     {"mirror_forgets_a_removed_tab", mirror_forgets_a_removed_tab},
@@ -3700,28 +3738,28 @@ const Case kCases[] = {
     {"mirror_signed_out_console", mirror_signed_out_console},
     {"mirror_activity", mirror_activity},
     {"mirror_drops_open_with_the_session", mirror_drops_open_with_the_session},
-    {"state_format_1_from_main", state_format_1_from_main},
-    {"folds_from_format_5", folds_from_format_5},
     {"mirror_gives_each_entry_its_server_index", mirror_gives_each_entry_its_server_index},
-    {"state_format_2_reads_later_formats", state_format_2_reads_later_formats},
     {"link_formats_agree", link_formats_agree},
     {"hello_min_peer", hello_min_peer},
     {"sessions_unknown_kind_is_a_notice", sessions_unknown_kind_is_a_notice},
     {"sessions_text_not_utf8", sessions_text_not_utf8},
     {"sessions_growth_across_a_split_character", sessions_growth_across_a_split_character},
     {"format4_read_caps", format4_read_caps},
-    {"format4_read_fuzz", format4_read_fuzz},
+    {"format4_read_fuzz", format4_read_fuzz, true},
     {"state_files", state_files},
     {"cursor_from_the_servers_state", cursor_from_the_servers_state},
     {"out_of_credits_reaches_the_window", out_of_credits_reaches_the_window},
+    {"compaction_reaches_the_window", compaction_reaches_the_window},
     {"actions_close_refuses_new_diffs", actions_close_refuses_new_diffs},
 };
 
 } // namespace
 
+// sync_test: every case. sync_test <case>: that case. sync_test --shard=K/N: the cases that are not heavy whose index in
+// kCases is K modulo N. sync_test --heavy: the heavy cases. sync_test --list: the cases' names.
 int main(int argc, char** argv) {
     if (argc > 2) {
-        std::fprintf(stderr, "usage: sync_test [case]\n");
+        std::fprintf(stderr, "usage: sync_test [case | --shard=K/N | --heavy | --list]\n");
         return 2;
     }
     if (argc == 2 && std::strcmp(argv[1], "--list") == 0) {
@@ -3729,10 +3767,34 @@ int main(int argc, char** argv) {
             std::printf("%s\n", c.name);
         return 0;
     }
+    bool sharded = false;
+    unsigned shard = 0;
+    unsigned shards = 1;
+    const bool heavyOnly = argc == 2 && std::strcmp(argv[1], "--heavy") == 0;
+    if (argc == 2 && std::strncmp(argv[1], "--shard", 7) == 0) {
+        if (std::sscanf(argv[1], "--shard=%u/%u", &shard, &shards) != 2) {
+            std::fprintf(stderr, "sync_test: %s is not --shard=K/N\n", argv[1]);
+            return 2;
+        }
+        if (shards == 0 || shard >= shards) {
+            std::fprintf(stderr, "sync_test: shard %u of %u does not exist\n", shard, shards);
+            return 2;
+        }
+        sharded = true;
+    }
     std::size_t ran = 0;
+    std::size_t index = 0;
     for (const Case& c : kCases) {
-        if (argc == 2 && std::strcmp(argv[1], c.name) != 0)
+        const std::size_t at = index++;
+        if (sharded) {
+            if (c.heavy || at % shards != shard)
+                continue;
+        } else if (heavyOnly) {
+            if (!c.heavy)
+                continue;
+        } else if (argc == 2 && std::strcmp(argv[1], c.name) != 0) {
             continue;
+        }
         const int before = failures;
         try {
             c.fn();
@@ -3744,7 +3806,8 @@ int main(int argc, char** argv) {
         ++ran;
     }
     if (ran == 0) {
-        std::fprintf(stderr, "sync_test: no case named %s (--list lists them)\n", argc == 2 ? argv[1] : "");
+        // A shard or the heavy set with no case in it is as loud as a name that matches none: nothing ran.
+        std::fprintf(stderr, "sync_test: no case for %s (--list lists them)\n", argc == 2 ? argv[1] : "");
         return 2;
     }
     return failures == 0 ? 0 : 1;

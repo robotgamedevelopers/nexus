@@ -6,6 +6,10 @@ package main
 // network.
 
 import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -30,7 +34,6 @@ var registryReads = [][]string{
 	{"history"}, {"history", "machine", "studio", "--since", "24h", "--max", "20", "--json"}, {"history", "--max=5"},
 	{"machine", "list"}, {"machine", "list", "--json"}, {"service", "show", "bus"}, {"rented", "show", "box", "--json"},
 	{"model", "show", "anthropic/claude"},
-	{"friend", "watch"},
 }
 
 // What an AI with neither the admin mark nor a capability may no longer run.
@@ -43,8 +46,6 @@ var registryRefused = [][]string{
 	{"machine", "list", "--pg", "postgres://elsewhere/nova"},
 	{"--pg=postgres://elsewhere/nova", "machine", "list"},
 	{"machine", "list", "-pg", "postgres://elsewhere/nova"},
-	{"friend", "watch", "--output", "/tmp/friends.json"},
-	{"friend", "watch", "--output=/tmp/x"},
 	{"machine", "show", "studio", "--extra"},
 	{"inventory", "--host", "-x"},
 	{"history", "a", "b", "c"},
@@ -111,4 +112,54 @@ func TestRegistryAdminRunsEveryCallAsGiven(t *testing.T) {
 		assert.Equal(t, args, s.runs[0].argv[5:], "%v runs as given", args)
 		assert.Equal(t, "rowan", envMap(s.runs[0].env)["NOVA_ACTOR"])
 	}
+}
+
+// friend watch streams until it is stopped: a tool call returns once, so it hung to its timeout (120 s) and came back
+// as nexus_secrets exec's stop line (Emma, 2026-12-02). It is refused for every AI, the admin too, before anything
+// runs, with the calls that answer at once.
+func TestRegistryRefusesTheStreamingWatchForEveryAI(t *testing.T) {
+	s := registryServer(t)
+	for _, ai := range []string{"stella", "rowan"} {
+		for _, args := range [][]string{{"friend", "watch"}, {"friend", "watch", "--output", "/tmp/x"}, {"friend", "watch", "--output=/tmp/x"}} {
+			s.runs = nil
+			_, err := registryCall(t, s, ai, "work", args)
+			require.Error(t, err, "%s %v", ai, args)
+			assert.Contains(t, err.Error(), "friend watch streams", "%s %v", ai, args)
+			assert.Contains(t, err.Error(), `["friend", "list"]`, "%s %v", ai, args)
+			assert.NotContains(t, err.Error(), "nexus_secrets", "%s %v", ai, args)
+			assert.Empty(t, s.runs, "%s %v ran", ai, args)
+		}
+	}
+}
+
+// The registry's cases of the shared refusals (tests/policy/refusal_cases.json): a write an AI lacks the admin mark and
+// the capability for names who grants it and how to ask, in one line; <server> in a case's line is the server
+// directory. Every site the corpus names is one an answerer knows.
+func TestRegistryRefusalCases(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "tests", "policy", "refusal_cases.json"))
+	require.NoError(t, err)
+	var corpus struct {
+		Sites []string `json:"sites"`
+		Cases []struct {
+			Name, Site, Principal, Line string
+			Args                        []string
+		} `json:"cases"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &corpus))
+	require.Equal(t, []string{"way-out", "tool-grants", "registry", "credentials", "secret-ask"}, corpus.Sites)
+	s := registryServer(t)
+	answered := 0
+	for _, c := range corpus.Cases {
+		require.Contains(t, corpus.Sites, c.Site, c.Name)
+		if c.Site != "registry" {
+			continue
+		}
+		answered++
+		s.runs = nil
+		_, err := registryCall(t, s, c.Principal, "work", c.Args)
+		require.Error(t, err, c.Name)
+		assert.Equal(t, strings.ReplaceAll(c.Line, "<server>", s.root), err.Error(), c.Name)
+		assert.Empty(t, s.runs, "%s ran", c.Name)
+	}
+	assert.NotZero(t, answered, "no registry case")
 }

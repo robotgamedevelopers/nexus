@@ -3,7 +3,6 @@ package main
 import (
 	"encoding/json"
 	"os"
-	"regexp"
 	"strings"
 	"testing"
 )
@@ -43,7 +42,7 @@ func TestKitRefusesUnsupportedOperations(t *testing.T) {
 		out, err := call(raw)
 		if err == nil {
 			t.Errorf("accepted %v: %q", c.request, out)
-		} else if err.Error() != c.want {
+		} else if !strings.HasPrefix(err.Error(), c.want) {
 			t.Errorf("%v: refused with %q, not %q", c.request, err, c.want)
 		}
 	}
@@ -94,29 +93,62 @@ func TestHelpAnswersEveryCatalogTopic(t *testing.T) {
 	}
 }
 
-// Every family the nexus_tools tool offers an AI (its tool enum, in the Claude driver and the rpc driver alike) has a
-// help answer, and so does help with no family: an AI that picks any value the schema allows gets the manual, never
-// "unknown upstream help topic" (Emma, 2026-12-01: help with tool sprint, and bare help, both failed).
+// Every family the nexus_tools tool offers an AI (its tool enum, in drivers/rpc/nexus_rpc/tools.json, the one
+// definition both drivers serve) has a help answer, and so does help with no family: an AI that picks any value the
+// schema allows gets the manual, never "unknown upstream help topic" (Emma, 2026-12-01: help with tool sprint, and bare
+// help, both failed).
 func TestHelpAnswersEveryValueTheToolOffers(t *testing.T) {
-	enum := regexp.MustCompile(`tool['"]?\s*[:=]\s*(?:z\.enum\(\[|\{"type": "string", "enum": \[)([^\]]*)\]`)
-	for _, file := range []string{"../../drivers/claude/src/toolkit.ts", "../../drivers/rpc/nexus_rpc/toolkit.py"} {
-		raw, err := os.ReadFile(file)
-		if err != nil {
-			t.Fatal(err)
+	const file = "../../drivers/rpc/nexus_rpc/tools.json"
+	raw, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var served map[string]struct {
+		InputSchema struct {
+			Properties struct {
+				Tool struct {
+					Enum []string `json:"enum"`
+				} `json:"tool"`
+			} `json:"properties"`
+		} `json:"inputSchema"`
+	}
+	if err := json.Unmarshal(raw, &served); err != nil {
+		t.Fatal(err)
+	}
+	values := served["nexus_tools"].InputSchema.Properties.Tool.Enum
+	if len(values) == 0 {
+		t.Fatalf("%s: nexus_tools has no tool enum", file)
+	}
+	for _, v := range append([]string{""}, values...) {
+		raw, _ := json.Marshal(map[string]string{"action": "help", "tool": v})
+		if out, err := call(raw); err != nil || out == "" {
+			t.Errorf("%s: help tool=%q: %v", file, v, err)
 		}
-		m := enum.FindSubmatch(raw)
-		if m == nil {
-			t.Fatalf("%s: no tool enum found", file)
+	}
+}
+
+// A refused call names every operation, schema's tool among them (Emma, 2026-12-02: schema without tool="config" got a
+// bare "unsupported toolkit operation"); and every help line closes the parentheses it opens (the inventory line was
+// cut at a ";" inside them).
+func TestRefusalsNameTheOperationsAndHelpLinesAreWhole(t *testing.T) {
+	for _, req := range []map[string]string{{"action": "schema"}, {}} {
+		raw, _ := json.Marshal(req)
+		_, err := call(raw)
+		if err == nil || !strings.Contains(err.Error(), "schema with tool config") || !strings.Contains(err.Error(), "help [tool] [name]") {
+			t.Errorf("%v: %v", req, err)
 		}
-		values := regexp.MustCompile(`['"]([a-z-]+)['"]`).FindAllSubmatch(m[1], -1)
-		if len(values) == 0 {
-			t.Fatalf("%s: an empty tool enum", file)
+	}
+	raw, _ := json.Marshal(map[string]string{"action": "help"})
+	out, err := call(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range strings.Split(out, "\n") {
+		if strings.Count(line, "(") != strings.Count(line, ")") {
+			t.Errorf("unbalanced: %q", line)
 		}
-		for _, v := range append([][][]byte{{nil, nil}}, values...) {
-			raw, _ := json.Marshal(map[string]string{"action": "help", "tool": string(v[1])})
-			if out, err := call(raw); err != nil || out == "" {
-				t.Errorf("%s: help tool=%q: %v", file, v[1], err)
-			}
-		}
+	}
+	if !strings.Contains(out, `schema: nexus_tools schema with tool config`) {
+		t.Errorf("schema's help line does not name its tool")
 	}
 }

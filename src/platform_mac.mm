@@ -1,5 +1,7 @@
 #include "platform.h"
+#include "notice_look.h"
 #include <algorithm>
+#include <atomic>
 #include <mutex>
 #include <utility>
 #include <vector>
@@ -20,6 +22,14 @@
 @property(nonatomic) pthread_override_t qosOverride;
 @property(nonatomic) task_role_t previousRole;
 @property(nonatomic, strong) id quitMonitor;
+// The app switcher (platform.h watchAppSwitcher): the flagsChanged monitor, the read of Tab while Command is held, and
+// what to call on the switch.
+@property(nonatomic, strong) id switcherMonitor;
+@property(nonatomic, strong) NSTimer* switcherRead;
+@property(nonatomic, copy) void (^appSwitched)(void);
+- (void)readSwitcher;
+- (void)startSwitcherRead;
+- (void)stopSwitcherRead;
 @property(nonatomic) BOOL yieldFocus;
 @property(nonatomic, weak) NSWindow* overlay;
 @property(nonatomic, copy) void (^hideOverlay)(void);
@@ -31,17 +41,102 @@
 - (void)otherAppActivated:(NSNotification*)notification;
 - (void)suspendFocus:(NSNotification*)notification;
 - (void)update:(NSNotification*)notification;
+// A launcher opening over the overlay (platform.h watchLaunchers): what to call, and the check at a loss.
+@property(nonatomic, copy) void (^launcherOpened)(void);
+- (void)setLauncherList:(std::function<std::vector<std::string>()>)list;
+- (void)launcherKeyed;
+- (BOOL)launcherCheck;
 @end
 
-@implementation NexusForegroundActivity
+namespace {
+std::function<std::vector<nexus::ScreenWindow>()>& screenWindowSource() {
+    static std::function<std::vector<nexus::ScreenWindow>()> source;
+    return source;
+}
+
+std::function<nexus::HeldInput()>& heldInputSource() {
+    static std::function<nexus::HeldInput()> source;
+    return source;
+}
+
+nexus::HeldInput heldInput() {
+    if (heldInputSource()) return heldInputSource()();
+    nexus::HeldInput held;
+    held.command = (NSEvent.modifierFlags & NSEventModifierFlagCommand) != 0;
+    held.tab = CGEventSourceKeyState(kCGEventSourceStateCombinedSessionState, kVK_Tab);
+    held.mouseButton = NSEvent.pressedMouseButtons != 0;
+    const NSPoint at = NSEvent.mouseLocation;
+    held.mouseX = at.x;
+    held.mouseY = at.y;
+    return held;
+}
+
+// The windows on screen, front to back: the owner's bundle id and the layer only. CGWindowListCopyWindowInfo gives these
+// with no permission; only kCGWindowName needs Screen Recording, and it is never read.
+std::vector<nexus::ScreenWindow> screenWindows() {
+    if (screenWindowSource()) return screenWindowSource()();
+    std::vector<nexus::ScreenWindow> out;
+    CFArrayRef list = CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
+        kCGNullWindowID);
+    if (!list) return out;
+    NSArray* windows = CFBridgingRelease(list);
+    const pid_t me = NSRunningApplication.currentApplication.processIdentifier;
+    for (NSDictionary* w in windows) {
+        const pid_t pid = [w[(id)kCGWindowOwnerPID] intValue];
+        if (pid == me) continue;
+        NSRunningApplication* app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+        nexus::ScreenWindow each;
+        each.id = [w[(id)kCGWindowNumber] unsignedIntValue];
+        each.layer = [w[(id)kCGWindowLayer] intValue];
+        if (app.bundleIdentifier) each.bundle = app.bundleIdentifier.UTF8String;
+        out.push_back(std::move(each));
+    }
+    return out;
+}
+} // namespace
+
+@implementation NexusForegroundActivity {
+    nexus::LauncherWatch _launchers;
+    std::function<std::vector<std::string>()> _launcherList;
+}
+- (void)setLauncherList:(std::function<std::vector<std::string>()>)list {
+    _launcherList = std::move(list);
+}
+- (void)launcherKeyed {
+    if (!self.launcherOpened || !_launcherList) return;
+    _launchers.keyed(screenWindows(), _launcherList());
+}
+// At a loss of the keyboard: a listed launcher's new window means it opened over the overlay. The loss is a yield (no
+// focus recovery takes the keyboard back from it), the launcher is where a hand-back would go, and main.cpp hides.
+- (BOOL)launcherCheck {
+    NSWindow* window = self.overlay;
+    if (!self.launcherOpened || !_launcherList || !window) return NO;
+    if (window.isKeyWindow || !window.isVisible || window.alphaValue <= 0) return NO;
+    if (!_launchers.keyLost(screenWindows(), _launcherList())) return NO;
+    self.yieldFocus = YES;
+    self.launcherOpened();
+    return YES;
+}
 - (void)update:(NSNotification*)notification {
     NSWindow* window = notification.object;
-    if ([notification.name isEqualToString:NSWindowDidBecomeKeyNotification]) self.yieldFocus = NO;
+    if ([notification.name isEqualToString:NSWindowDidBecomeKeyNotification]) {
+        self.yieldFocus = NO;
+        [self startSwitcherRead];
+        [self launcherKeyed];
+    }
     if ([notification.name isEqualToString:NSWindowDidResignKeyNotification]) {
+        // A launcher's panel (Quicksilver's Control-Space) is ordered in as it takes the keyboard: looked for now, and
+        // once more a moment after, before a frame's focus protection could take the keyboard back.
+        if (![self launcherCheck] && self.launcherOpened) {
+            __weak NexusForegroundActivity* weakSelf = self;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, int64_t(0.05 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                [weakSelf launcherCheck];
+            });
+        }
         // Snapshot explicit switching before the next frame: Cmd-Tab can be released by then.
-        const bool switching = (NSEvent.modifierFlags & NSEventModifierFlagCommand) &&
-            CGEventSourceKeyState(kCGEventSourceStateCombinedSessionState, kVK_Tab);
-        const bool outsideClick = NSEvent.pressedMouseButtons && !NSPointInRect(NSEvent.mouseLocation, window.frame);
+        const nexus::HeldInput held = heldInput();
+        const bool switching = held.command && held.tab;
+        const bool outsideClick = held.mouseButton && !NSPointInRect(NSMakePoint(held.mouseX, held.mouseY), window.frame);
         self.yieldFocus = self.yieldFocus || switching || outsideClick || NSApp.modalWindow || window.attachedSheet;
     }
     const bool foreground = window.isKeyWindow && window.isVisible && !window.isMiniaturized &&
@@ -105,7 +200,44 @@
     NSRunningApplication* app = notification.userInfo[NSWorkspaceApplicationKey];
     if (app && ![app isEqual:NSRunningApplication.currentApplication]) self.lastOtherApp = app;
 }
+- (void)stopSwitcherRead {
+    [self.switcherRead invalidate];
+    self.switcherRead = nil;
+}
+// While the overlay has the keyboard and Command is held: from Command's press (the flagsChanged monitor), or from the
+// overlay taking the keyboard with Command already held (the hotkey is Command-backtick).
+- (void)startSwitcherRead {
+    if (self.switcherRead || !self.appSwitched || !self.overlay.isKeyWindow ||
+        !(NSEvent.modifierFlags & NSEventModifierFlagCommand)) return;
+    __weak NexusForegroundActivity* weakSelf = self;
+    NSTimer* read = [NSTimer timerWithTimeInterval:0.008 repeats:YES block:^(NSTimer*) {
+        [weakSelf readSwitcher];
+    }];
+    [NSRunLoop.mainRunLoop addTimer:read forMode:NSRunLoopCommonModes];
+    self.switcherRead = read;
+}
+// Command-Tab is the system's: nexus gets no event for its Tab, and the switch completes on Command's release, after Tab
+// is up. So while the overlay has the keyboard with Command held, Tab's key state is read, and the press itself is the
+// switch: the overlay hides while the switcher is up (overlay.h appSwitcherHeld, SwitcherOs::Mac).
+- (void)readSwitcher {
+    NSWindow* window = self.overlay;
+    const bool command = (NSEvent.modifierFlags & NSEventModifierFlagCommand) != 0;
+    if (!window || !window.isKeyWindow || !window.isVisible || !command) {
+        [self stopSwitcherRead];
+        return;
+    }
+    nexus::HeldKeys held;
+    held.command = command;
+    held.tab = CGEventSourceKeyState(kCGEventSourceStateCombinedSessionState, kVK_Tab);
+    if (!nexus::appSwitcherHeld(nexus::SwitcherOs::Mac, held)) return;
+    [self stopSwitcherRead];
+    // A deliberate yield: no focus recovery follows (protectOverlayFocus).
+    self.yieldFocus = YES;
+    if (self.appSwitched) self.appSwitched();
+}
 - (void)dealloc {
+    if (_switcherRead) [_switcherRead invalidate];
+    if (_switcherMonitor) [NSEvent removeMonitor:_switcherMonitor];
     [NSWorkspace.sharedWorkspace.notificationCenter removeObserver:self];
     [NSNotificationCenter.defaultCenter removeObserver:self];
     if (_quitMonitor) [NSEvent removeMonitor:_quitMonitor];
@@ -212,6 +344,44 @@ NexusForegroundActivity* overlayObserver(const PrSurface& surface) {
 }
 } // namespace
 
+void watchAppSwitcher(const PrSurface& surface, std::function<void()> switched) {
+    NexusForegroundActivity* observer = overlayObserver(surface);
+    if (!observer || observer.switcherMonitor) return;
+    NSWindow* window = ((__bridge NSView*)surface.handle).window;
+    observer.overlay = window;
+    auto call = std::move(switched);
+    observer.appSwitched = ^{ if (call) call(); };
+    __weak NexusForegroundActivity* weakObserver = observer;
+    observer.switcherMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskFlagsChanged
+        handler:^NSEvent*(NSEvent* event) {
+            NexusForegroundActivity* o = weakObserver;
+            if (!o) return event;
+            const bool command = (event.modifierFlags & NSEventModifierFlagCommand) != 0;
+            if (!command || !o.overlay.isKeyWindow) [o stopSwitcherRead];
+            else [o startSwitcherRead];
+            return event;
+        }];
+}
+
+void watchLaunchers(const PrSurface& surface, std::function<std::vector<std::string>()> listed,
+                    std::function<void()> opened) {
+    NexusForegroundActivity* observer = overlayObserver(surface);
+    if (!observer || observer.launcherOpened) return;
+    observer.overlay = ((__bridge NSView*)surface.handle).window;
+    [observer setLauncherList:std::move(listed)];
+    auto call = std::move(opened);
+    observer.launcherOpened = ^{ if (call) call(); };
+    if (observer.overlay.isKeyWindow) [observer launcherKeyed];
+}
+
+void setScreenWindowSource(std::function<std::vector<ScreenWindow>()> source) {
+    screenWindowSource() = std::move(source);
+}
+
+void setHeldInputSource(std::function<HeldInput()> source) {
+    heldInputSource() = std::move(source);
+}
+
 void rememberOverlayFocusOwner(const PrSurface& surface) {
     NexusForegroundActivity* observer = overlayObserver(surface);
     if (!observer) return;
@@ -271,6 +441,14 @@ PrRect displayNotch(const PrSurface& surface) {
     return {};
 }
 
+void prepareOverlayPanel(const PrSurface& surface) {
+    if (surface.kind != PrSurfaceKind_NsView || surface.handle == nullptr) return;
+    NSWindow* window = ((__bridge NSView*)surface.handle).window;
+    if (window == nil) return;
+    window.animationBehavior = NSWindowAnimationBehaviorNone;
+    window.restorable = NO;
+}
+
 bool coverScreen(const PrSurface& surface) {
     if (surface.kind != PrSurfaceKind_NsView) {
         return false;
@@ -301,6 +479,7 @@ std::mutex gNotifyMutex;
 std::vector<std::uint64_t> gNotifyClicks;
 std::function<void()> gNotifyWake;
 bool gNotifyAsked = false;
+std::atomic<bool> gNotifyWhenActive{true};     // the latest post's ui_flags.notification_when_active
 }
 
 @interface NexusNotificationDelegate : NSObject <UNUserNotificationCenterDelegate>
@@ -322,14 +501,17 @@ bool gNotifyAsked = false;
     completionHandler();
 }
 
-// Shown even while nexus is the active app: its window may be hidden, or on another tab.
+// Shown even while nexus is the active app: its window may be hidden, or on another tab (ui_flags
+// notification_when_active, on by default; off, the centre keeps it in its list without a banner or a sound).
 - (void)userNotificationCenter:(UNUserNotificationCenter*)center
        willPresentNotification:(UNNotification*)notification
          withCompletionHandler:(void (^)(UNNotificationPresentationOptions))completionHandler {
     (void)center;
     (void)notification;
-    completionHandler(UNNotificationPresentationOptionBanner | UNNotificationPresentationOptionList |
-                      UNNotificationPresentationOptionSound);
+    // Asked only while nexus is the active app; the sound itself is the content's (notification_sound).
+    completionHandler(nexus::noticeLook(true, gNotifyWhenActive.load(), true).banner ? (UNNotificationPresentationOptionBanner |
+                          UNNotificationPresentationOptionList | UNNotificationPresentationOptionSound)
+                      : UNNotificationPresentationOptionList);
 }
 @end
 
@@ -360,9 +542,11 @@ void notificationsStart(std::function<void()> wake) {
     center.delegate = gNotifyDelegate;
 }
 
-void postNotification(std::uint64_t session, const std::string& title, const std::string& body) {
+void postNotification(std::uint64_t session, const std::string& title, const std::string& body, bool sound,
+                      bool whenActive, bool) {
     UNUserNotificationCenter* center = notificationCenter();
     if (center == nil) return;
+    gNotifyWhenActive.store(whenActive);
     if (!gNotifyAsked) {
         gNotifyAsked = true;
         [center requestAuthorizationWithOptions:(UNAuthorizationOptionAlert | UNAuthorizationOptionSound)
@@ -378,7 +562,7 @@ void postNotification(std::uint64_t session, const std::string& title, const std
     NSString* bodyText = [NSString stringWithUTF8String:body.c_str()];
     content.title = titleText != nil ? titleText : @"nexus";
     content.body = bodyText != nil ? bodyText : @"";
-    content.sound = UNNotificationSound.defaultSound;
+    content.sound = sound ? UNNotificationSound.defaultSound : nil;
     content.threadIdentifier = identifierOf(session);
     content.userInfo = @{@"session": @(session)};
     UNNotificationRequest* request = [UNNotificationRequest requestWithIdentifier:identifierOf(session) content:content

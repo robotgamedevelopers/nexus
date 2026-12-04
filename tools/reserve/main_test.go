@@ -25,15 +25,15 @@ func TestExpiryAndStaleToken(t *testing.T) {
 		t.Fatal(again, changed, err)
 	}
 	next, _, err := transition(acquire, "1", leases, 1, time.Unix(first.Held.Until, 0))
-	if err != nil || next.Held.Token == first.Held.Token {
+	if err != nil || next.Held.Lease == first.Held.Lease {
 		t.Fatal(next, err)
 	}
 	for _, action := range []string{"renew", "release"} {
-		if _, mutated, err := transition(request{Action: action, Lease: first.Held.Token}, "1", leases, 1, time.Unix(first.Held.Until, 0)); err == nil || mutated {
+		if _, mutated, err := transition(request{Action: action, Lease: first.Held.Lease}, "1", leases, 1, time.Unix(first.Held.Until, 0)); err == nil || mutated {
 			t.Fatal("stale lease accepted", action)
 		}
 	}
-	if leases["1"] != *next.Held {
+	if leases["1"].Token != next.Held.Lease || leases["1"].Until != next.Held.Until {
 		t.Fatal("stale call changed active lease")
 	}
 }
@@ -83,7 +83,7 @@ func TestConcurrentCapacityAndOwnership(t *testing.T) {
 	}
 	other := filepath.Join(dir, "50")
 	for i, a := range held {
-		args := fmt.Sprintf("{\"action\":\"release\",\"lease\":%q}", a.r.Held.Token)
+		args := fmt.Sprintf("{\"action\":\"release\",\"lease\":%q}", a.r.Held.Lease)
 		// A session with its own hold also cannot release a different owner's lease.
 		if i == 0 {
 			if _, err := invoke(held[1].ctx, args); err == nil {
@@ -107,9 +107,9 @@ func TestConcurrentCapacityAndOwnership(t *testing.T) {
 	if r, err := invoke(held[0].ctx, "{\"action\":\"acquire\"}"); err != nil || r.State != "busy" {
 		t.Fatal(r, err)
 	}
-	args := fmt.Sprintf("{\"action\":\"renew\",\"lease\":%q,\"minutes\":120}", r.Held.Token)
+	args := fmt.Sprintf("{\"action\":\"renew\",\"lease\":%q,\"minutes\":120}", r.Held.Lease)
 	renewed, err := invoke(other, args)
-	if err != nil || renewed.Held.Token != r.Held.Token || renewed.Held.Until <= r.Held.Until {
+	if err != nil || renewed.Held.Lease != r.Held.Lease || renewed.Held.Until <= r.Held.Until {
 		t.Fatal(renewed, err)
 	}
 }
@@ -289,5 +289,32 @@ func TestRunNeedsNoGrant(t *testing.T) {
 		if err == nil || err.Error() != "packaged sandbox unavailable" {
 			t.Fatalf("%s without a grant: %v, want it to reach the wall (packaged sandbox unavailable)", action, err)
 		}
+	}
+}
+
+// The handle an acquire answers comes back under the name renew and release take it in, "lease", and every answer
+// says whose pool this is (Emma, 2026-12-02: "token" out and "lease" in; capacity 1 here and 8 in the shell's
+// nova-reserve, with nothing to say they were two pools). The answer is read as raw JSON, as an AI reads it.
+func TestTheLeaseComesBackUnderTheNameItIsGivenBackIn(t *testing.T) {
+	ctx := filepath.Join(t.TempDir(), "7")
+	var out bytes.Buffer
+	if err := call(ctx, strings.NewReader(`{"action":"acquire"}`), &out); err != nil {
+		t.Fatal(err)
+	}
+	var raw map[string]any
+	if err := json.Unmarshal(out.Bytes(), &raw); err != nil {
+		t.Fatal(err)
+	}
+	mine, _ := raw["your_lease"].(map[string]any)
+	handle, _ := mine["lease"].(string)
+	if handle == "" || mine["token"] != nil {
+		t.Fatalf("your_lease: %v", raw["your_lease"])
+	}
+	if pool, _ := raw["pool"].(string); !strings.Contains(pool, "nova-reserve") {
+		t.Fatalf("pool: %q", raw["pool"])
+	}
+	out.Reset()
+	if err := call(ctx, strings.NewReader(`{"action":"release","lease":"`+handle+`"}`), &out); err != nil || !strings.Contains(out.String(), `"state":"released"`) {
+		t.Fatalf("release with your_lease.lease: %q, %v", out.String(), err)
 	}
 }

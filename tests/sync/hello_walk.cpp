@@ -8,12 +8,13 @@
 //
 // The releases are this build's own Hellos (sync::kWindowHello, the window's; sync::kHello, the server's) after those
 // of the builds before it as they were: format 3 (from before Hello: its format alone, statedFormat), 4, 5 and 6 from
-// before Hello.schema (no build version, a window's floor still 1), each end working with every older one. The walk deploys a release on either end or both, and the window asks; each
-// record is the state after one step: the releases, and from the code the outcome, the end sideToUpdate names, the end
-// the refusal's line names (the server's line through refusalIn when the server refused, the window's own otherwise),
-// and the link's format. No clock, no process, no socket.
+// before Hello.schema (no build version, a window's floor still 1), each end working with every older one; this
+// build's server refuses the windows of the first three (below kMinPeer). The walk deploys a release on either end
+// or both, and the window asks; each record is the state after one step: the releases, and from the code the
+// outcome, the end sideToUpdate names, the end the refusal's line names (the server's line through refusalIn when
+// the server refused, the window's own otherwise), and the link's format. No clock, no process, no socket.
 //
-// --faulty-floor gives this build's window the server's floor (kMinPeer), as before t-wire-version;
+// --faulty-floor gives this build's window a floor of 1, as before t-wire-version;
 // --faulty-side names the window where sideToUpdate names the server. TLC must reject both.
 
 #include "sync/formats.h"
@@ -95,11 +96,11 @@ int main(int argc, char** argv) {
         return 2;
     }
     Hello window = kWindowHello;
-    if (faultyFloor) window.minPeer = kMinPeer;
+    if (faultyFloor) window.minPeer = 1;
     const std::vector<Release> releases = {
         {statedFormat(3), statedFormat(3)},
-        {Hello{kTablesFormat, 1, 0}, Hello{kTablesFormat, 1, 0}},
-        {Hello{kSignInFormat, 1, 0}, Hello{kSignInFormat, 1, 0}},
+        {Hello{4, 1, 0}, Hello{4, 1, 0}},
+        {Hello{5, 1, 0}, Hello{5, 1, 0}},
         {Hello{kActsFormat, 1, 0}, Hello{kActsFormat, 1, 0}},
         {window, kHello},
     };

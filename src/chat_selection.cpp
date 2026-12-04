@@ -1,4 +1,5 @@
 #include "chat_selection.h"
+#include "edit_keys.h"
 #include "style.h"
 #include "pr/layout_frame.h"
 #include "pr/layout_query.h"
@@ -174,11 +175,11 @@ std::string ChatSelection::linkAt(PrVec2 point, PrLayoutNode leaf) const {
 }
 
 bool ChatSelection::event(const PrAppEvent& e, PrLayoutNode viewport, const std::function<bool(const std::string&)>& copy,
-                          const std::function<void(const std::string&)>& open) {
+                          const std::function<void(const std::string&)>& open, bool macMode) {
     if (paragraphs_.empty()) return false;
-    const auto mods = e.modifiers & ~PrAppModifierFlag_CapsLock;
+    const auto mods = PrAppModifierFlags(e.modifiers & ~PrAppModifierFlag_CapsLock);
     if (e.kind == PrAppEventKind_KeyDown && e.keyboard.key == PrAppKey('C') &&
-        (mods == PrAppModifierFlag_Control || mods == PrAppModifierFlag_Super || mods == style::kCommand) && !text_.empty() && copy) {
+        outputCopyModifiers(style::kKeyboardPlatform, macMode, mods) && !text_.empty() && copy) {
         if (copy(text_)) {
             ranges_.clear();
             text_.clear();
@@ -191,8 +192,22 @@ bool ChatSelection::event(const PrAppEvent& e, PrLayoutNode viewport, const std:
         text_.clear();
         dragging_ = false;
     }
-    if (e.kind == PrAppEventKind_PointerCancel) { dragging_ = false; return false; }
+    if (e.kind == PrAppEventKind_PointerCancel) { dragging_ = false; touching_ = false; return false; }
     const bool down = e.kind == PrAppEventKind_PointerDown && e.pointer.button == 0;
+    if (down) touching_ = e.pointer.type == PrAppPointerType_Touch;
+    // A finger never selects by dragging, on any touch screen (phone or tablet, iOS or Android): its moves are the
+    // scroll's, and its lift only opens the link it was pressed on.
+    if (touching_ && dragging_ && (e.kind == PrAppEventKind_PointerMove || e.kind == PrAppEventKind_PointerUp)) {
+        const auto pos = e.pointer.position;
+        if (std::abs(pos.x - pressedAt_.x) > 3 || std::abs(pos.y - pressedAt_.y) > 3) pressedLink_.clear();
+        if (e.kind == PrAppEventKind_PointerUp) {
+            dragging_ = false;
+            touching_ = false;
+            if (open && !pressedLink_.empty()) open(pressedLink_);
+            pressedLink_.clear();
+        }
+        return true;
+    }
     if (!down && !(dragging_ && (e.kind == PrAppEventKind_PointerMove || e.kind == PrAppEventKind_PointerUp))) return false;
     if (down) clear();
     const auto pos = e.pointer.position;

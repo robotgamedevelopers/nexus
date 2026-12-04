@@ -4,7 +4,8 @@
 #include "server/supervision.h"
 
 #include "launch_mode.h"
-#include "server/migration.h"
+#include "server/home.h"
+#include "server/log_stamp.h"
 #include "server/sha256.h"
 
 #include <algorithm>
@@ -76,27 +77,28 @@ std::string trimTrailingSlash(std::string s) {
     return s;
 }
 
-// Appends one line to server.log (`nexus-server: supervise: <text>`), best effort.
-void appendServerLog(const std::string& logPath, const std::string& text) {
+// Appends one line to server.log (`<time> nexus-server: supervise: <text>`), its time from `wall`
+// (server/log_stamp.h), best effort.
+void appendServerLog(const std::string& logPath, const std::string& text, const logstamp::WallClock& wall) {
     if (std::FILE* f = std::fopen(logPath.c_str(), "a")) {
-        std::fprintf(f, "nexus-server: supervise: %s\n", text.c_str());
+        std::fprintf(f, "%snexus-server: supervise: %s\n", logstamp::stamp(wall()).c_str(), text.c_str());
         std::fclose(f);
     }
 }
 
 // A supervisor ending without a server serving says why in server.log: stopped (supervise/stopped), halted, refused,
 // or failed.
-void logOutcome(const std::string& logPath, const Result& r) {
+void logOutcome(const std::string& logPath, const Result& r, const logstamp::WallClock& wall) {
     for (const std::string& line : r.out) {
         if (line == "stopped") {
             appendServerLog(logPath, "not starting a server: it was stopped (supervise/stopped, `nexus-server stop`); "
-                                     "`nexus-server supervise --start` or a handover starts it again");
+                                     "`nexus-server supervise --start` or a handover starts it again", wall);
         } else if (line.rfind("a handover is unfinished", 0) == 0) {
-            appendServerLog(logPath, line);
+            appendServerLog(logPath, line, wall);
         }
     }
     for (const std::string& line : r.err) {
-        appendServerLog(logPath, line);
+        appendServerLog(logPath, line, wall);
     }
 }
 
@@ -558,7 +560,7 @@ public:
 
         std::string spawnWhy;
         if (!spawnDirect(&spawnWhy)) {
-            appendServerLog(logPath_, spawnWhy);
+            appendServerLog(logPath_, spawnWhy, logstamp::systemWallMs);
             hasExited_ = true;
             exitedBuild_ = expectedBuild;
             lastExit_ = 1;
@@ -700,7 +702,7 @@ public:
             appendServerLog(logPath_, "the drain of the server (build " +
                                           (seen.build.empty() ? std::string("unknown") : seen.build) +
                                           ") passed its deadline with work still running: it serves on, nothing was "
-                                          "ended, and it hands over at a quiet point");
+                                          "ended, and it hands over at a quiet point", logstamp::systemWallMs);
             drainWithdrawn_ = true;
             if (!seen.legacy && !seen.build.empty()) {
                 activeBuild_ = seen.build;
@@ -2116,25 +2118,16 @@ int command(const std::string& serverDir, const std::string& home, const std::ve
     fsOpts.test_locks_ignored = runOpts.test_locks_ignored;
     std::unique_ptr<store::Fs> fs = store::make_posix_fs(fsOpts);
 
+    // The layout from before ~/.nexus/server is refused before anything starts, so no build is blamed for it (as the
+    // server itself refuses it: server/home.h oldLayoutRefusal). Under launchd the exit is 0, so launchd does not
+    // restart a refusal only a person can clear.
     if (!statusOnly && !home.empty()) {
         const std::string top = trimTrailingSlash(home) + "/.nexus";
         const std::string sdir = trimTrailingSlash(serverDir);
-        ServerSeen liveSeen;
-        const bool newServerServing = probeControlSocket(sdir + "/server.sock", &liveSeen).is_ok() && liveSeen.serving;
-        if (sdir == top + "/server" && !newServerServing) {
-            migration::Options mopts;
-            mopts.old_server_live = [&] { return migration::probeOldServerSocket(top + "/server.sock"); };
-            migration::Report rep;
-            const Status ms = migration::migrateOldLayout(*fs, top, sdir, mopts, &rep);
-            if (!ms.is_ok()) {
-                r.err.push_back(ms.message());
-                if (rep.conflict) {
-                    r.exit = runOpts.launchd_mode ? kExitOk : kExitRefused;
-                } else if (ms.code() == Status::Code::Busy) {
-                    r.exit = kExitBusy;
-                } else {
-                    r.exit = kExitFailed;
-                }
+        if (sdir == top + "/server") {
+            if (const std::string old = oldLayoutRefusal(top, sdir); !old.empty()) {
+                r.err.push_back(old);
+                r.exit = runOpts.launchd_mode ? kExitOk : kExitRefused;
                 return r.exit;
             }
         }
@@ -2204,7 +2197,7 @@ int command(const std::string& serverDir, const std::string& home, const std::ve
     const int rc = loop.run(r);
     // What kept the supervisor from serving goes to server.log too, beside the servers' own lines: the agent's
     // stdout is elsewhere, and a start that never came must say why where the person looks (nothing fails silently).
-    logOutcome(trimTrailingSlash(serverDir) + "/server.log", r);
+    logOutcome(trimTrailingSlash(serverDir) + "/server.log", r, runOpts.wall_ms ? runOpts.wall_ms : logstamp::WallClock(logstamp::systemWallMs));
     return rc;
 }
 

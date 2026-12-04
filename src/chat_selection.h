@@ -51,8 +51,10 @@ public:
     // What a double-click on a paragraph asked to quote, given once: an AI's block (read by its place) or the text shown.
     struct Quote { std::optional<Block> block; std::string text; };
     std::optional<Quote> takeQuote();
+    // C with the copy key (edit_keys.h outputCopyModifiers: Command or Control on a Mac; on a PC keyboard Alt with
+    // `macMode`, Control without) copies the selection.
     bool event(const PrAppEvent& event, PrLayoutNode viewport, const std::function<bool(const std::string&)>& copy,
-               const std::function<void(const std::string&)>& open = {});
+               const std::function<void(const std::string&)>& open = {}, bool macMode = true);
 private:
     struct Link { PrLayoutNode leaf; std::string url; };
     std::vector<Link> links_;
@@ -70,6 +72,10 @@ private:
     std::vector<Range> ranges_;
     PrLayoutTextPosition anchor_{};
     bool dragging_ = false;
+    // A finger's press on a touch screen (PrAppPointerType_Touch): its drag scrolls and selects nothing; it may still
+    // open a link it lifts on, and a double tap quotes (owner, 2026-12-03: "the touch and drag in the output window is
+    // scroll", "not select.", "double tap can select paragraph etc. that's fine -- and then quote.").
+    bool touching_ = false;
     std::string text_;
     std::optional<Quote> quote_;
     void select(PrLayoutTextPosition end);

@@ -79,12 +79,14 @@ public:
     // Every line the drivers were told, in order: a send or a stop by its turn (and prompt), any other line by its
     // kind, so a line a swap adds or drops shows in the comparisons below.
     std::vector<std::string> events;
+    std::vector<std::vector<std::string>> spawned;   // the command of each driver started, in order
 
     pid_t spawn(const std::vector<std::string>& argv, int* in, int* out, std::string* why) override {
         if (argv.empty()) {
             *why = "no program";
             return -1;
         }
+        spawned.push_back(argv);
         const pid_t pid = next_++;
         *in = fd_++;
         *out = fd_++;
@@ -198,6 +200,8 @@ struct Image {
     BusRelay::Runner busRun;     // nova-bus, for a send to an AI outside Nexus: none unless a test gives one
     BusRelay::Spawn busSpawn;
     std::string build;           // the build this image runs (Options::build)
+    std::string harness = "claude";
+    std::string driverLine;      // the drivers file's `driver` line for `harness`; "/fake/driver" when empty
     std::string toolkit;         // its helper, told to each driver at its hello (Options::toolkit)
     std::string from;            // the build the swap adopts from (Drivers::adopt)
     std::vector<std::string> logged;   // the drivers' log lines (Options::logged)
@@ -221,8 +225,9 @@ struct Image {
         o.clock = [] { return kNow; };
         o.machine = "box";
         o.host = &host;
-        o.readTable = [](std::string* text, std::string*) {
-            *text = "driver claude /fake/driver\nai ada claude /work\n";
+        o.readTable = [this](std::string* text, std::string*) {
+            *text = "driver " + harness + " " + (driverLine.empty() ? "/fake/driver" : driverLine) + "\nai ada " + harness +
+                    " /work\n";
             return true;
         };
         o.quiet = true;
@@ -272,10 +277,10 @@ struct Run {
 
     FakeHost::Proc& proc() { return *host.find(pid); }
 
-    void send(const std::string& text) {
+    void send(const std::string& text, sync::ActionKind kind = sync::ActionKind::Send) {
         sync::Action a;
         a.num = ++num;
-        a.kind = sync::ActionKind::Send;
+        a.kind = kind;
         a.session = id;
         a.text = text;
         std::string why;
@@ -285,7 +290,7 @@ struct Run {
 
     // Boot, a session for ada, its driver's hello (naming native-bus, with nativeBus), and a prompt sent: the driver is
     // in a turn.
-    void begin(bool nativeBus = false) {
+    void begin(bool nativeBus = false, bool canSteer = false) {
         std::string why;
         CHECK(image.open(fs, host, nullptr, &why));
         sync::Action ensure;
@@ -309,7 +314,8 @@ struct Run {
         CHECK(contains(starting, "is starting"));
         std::vector<std::string> features{"limit"};
         if (nativeBus) features.push_back("native-bus");
-        proc().out += driver::encode(driver::Hello{1, "claude", features}).line;
+        if (canSteer) features.insert(features.end(), {"steer", "settled"});
+        proc().out += driver::encode(driver::Hello{1, image.harness, features}).line;
         proc().out += driver::encode(driver::Credential{driver::Billing::Subscription, "max"}).line;
         CHECK(image.serve());
         CHECK(image.drivers->supervisor(id)->phase() == Phase::Working);
@@ -335,12 +341,6 @@ struct Run {
         CHECK(image.serve());
     }
 
-    // Then a second prompt sent and answered by the same driver.
-    void outputAfterCut() {
-        finishTurn();
-        CHECK(image.drivers->supervisor(id)->phase() == Phase::Idle);
-        secondTurn();
-    }
     void secondTurn() {
         send("second prompt");
         const std::uint64_t t2 = image.drivers->supervisor(id)->state().openTurn;
@@ -554,7 +554,7 @@ void testRelay() {
     busSend(second, "stranger");
     told = results();
     CHECK(told.size() == 2 && told.back().nonce == second && told.back().receipt.empty() &&
-          contains(told.back().error, "stranger is not an AI of this Nexus and not in your message bus roster"));
+          contains(told.back().error, "stranger is not an AI of this nexus and not in your message bus roster"));
     CHECK(held.empty() && runs.size() == 1);
 
     // nova-bus refuses it: the AI is told why, and the message sent again (a new nonce) goes.
@@ -690,9 +690,76 @@ void testStaleIdle() {
     CHECK(sup->phase() == Phase::Working && !sup->staleBuild());
 }
 
+// Follow a held goal through the window action, policy, store, supervisor and driver protocol.
+void testQueuedGoal() {
+    for (bool intoTurn : {false, true}) {
+        Run codex;
+        codex.image.harness = "codex";
+        codex.begin(false, intoTurn);
+        if (codex.pid <= 0) return;
+        const auto written = codex.proc().got.size();
+        codex.send("/goal held objective", sync::ActionKind::Queue);
+        const auto* held = codex.image.store->find(codex.id);
+        CHECK(held && held->driver.queuedGoals == std::vector<std::uint64_t>{0});
+        CHECK(codex.proc().got.size() == written);
+        if (intoTurn) codex.send("", sync::ActionKind::TakeQueue);
+        else {
+            codex.proc().out += driver::encode(driver::Done{codex.turn, driver::Outcome::Ok, {}, {}}).line;
+            CHECK(codex.image.serve());
+        }
+        auto& messages = codex.proc().got;
+        CHECK(messages.size() == written + 1);
+        if (messages.size() != written + 1) continue;
+        if (intoTurn) {
+            const auto* m = std::get_if<driver::Steer>(&messages.back());
+            CHECK(m && m->goalCommand && m->text == "/goal held objective");
+        } else {
+            const auto* m = std::get_if<driver::Send>(&messages.back());
+            CHECK(m && m->goalCommand && m->prompt == "/goal held objective");
+        }
+        const auto* delivered = codex.image.store->find(codex.id);
+        CHECK(delivered && delivered->queue.empty() && delivered->driver.queuedGoals.empty() && delivered->info.goal.empty());
+    }
+}
+
 // A driver adopted mid-turn from the build before runs its turn to the done, every word, nothing written to it; then,
 // idle, it is retired, and a prompt queued while it ends starts the new build's driver.
 void testStaleWorking() {
+    // A working Codex driver from the earlier build may ignore the new field. The person's
+    // command is refused with a visible notice until the replacement can receive it intact.
+    {
+        Run codex;
+        codex.image.harness = "codex";
+        codex.image.build = "a";
+        codex.begin();
+        auto sessions = swapToB(codex);
+        std::string why;
+        CHECK(codex.image.open(codex.fs, codex.host, &sessions, &why));
+        auto before = codex.host.events;
+        codex.send("/goal clear");
+        CHECK(codex.host.events == before);
+        auto* tab = codex.image.store->find(codex.id);
+        CHECK(tab && tab->transcript.size() >= 2);
+        if (tab && tab->transcript.size() >= 2)
+            CHECK(contains(tab->transcript[tab->transcript.size() - 2]->text, "older build"));
+        codex.proc().out += driver::encode(driver::Done{codex.turn, driver::Outcome::Ok, {}, {}}).line;
+        CHECK(codex.image.serve());
+        CHECK(codex.image.serve());  // collect the retiring process
+        CHECK(codex.image.drivers->pid(codex.id) == -1);
+        const auto oldPid = codex.pid;
+        codex.send("/goal clear");
+        codex.pid = codex.image.drivers->pid(codex.id);
+        CHECK(codex.pid > 0 && codex.pid != oldPid);
+        if (codex.pid > 0) {
+            codex.proc().out += driver::encode(driver::Hello{1, "codex", {"limit"}}).line;
+            CHECK(codex.image.serve());
+            auto& lines = codex.proc().got;
+            CHECK(std::any_of(lines.begin(), lines.end(), [](const auto& m) {
+                const auto* send = std::get_if<driver::Send>(&m);
+                return send && send->goalCommand && send->prompt == "/goal clear";
+            }));
+        }
+    }
     Run r;
     r.image.retireAtIdle = std::set<std::string>{"claude"};
     r.image.build = "a";
@@ -786,6 +853,62 @@ void testStaleHeld() {
 
 } // namespace
 
+// ---- pinned_claude: a harness update holds a Claude line that names no --claude (harness_update.h pinHolds) ----------
+// A drivers file from before setup wrote `--claude <path>` has a Claude line that finds its own claude, so a start during
+// a Claude update would run the version being tried: the update waited for a hand edit of that file, on every live
+// install. While the update pins claude, each start names the pinned file itself (Drivers::resolve); a line that
+// already names it is not given a second; another harness is never given one; and with no pin a start runs the line as
+// it is.
+
+// The command of the first driver a prompt starts, under `line` as the harness's `driver` line, with `pin` applied (the
+// real file of the program a Claude update pinned) for `pinFor`; empty `pin`: none.
+std::vector<std::string> startedCommand(const std::string& harness, const std::string& line, const std::string& pin,
+                                        const std::string& pinFor) {
+    Run r;
+    r.image.harness = harness;
+    r.image.driverLine = line;
+    std::string why;
+    CHECK(r.image.open(r.fs, r.host, nullptr, &why));
+    if (!pin.empty()) r.image.drivers->pinPrograms({{"/x/claude", pin}}, pinFor);
+    sync::Action ensure;
+    ensure.num = ++r.num;
+    ensure.kind = sync::ActionKind::Ensure;
+    ensure.aiName = "ada";
+    CHECK(r.image.hub->apply(ensure, &why, "window"));
+    CHECK(r.image.serve());
+    const std::vector<sync::SessionId> ids = r.image.store->ids();
+    CHECK(ids.size() == 1);
+    if (ids.empty()) return {};
+    r.id = ids[0];
+    r.send("first prompt");
+    CHECK(r.host.spawned.size() == 1);
+    return r.host.spawned.empty() ? std::vector<std::string>{} : r.host.spawned.back();
+}
+
+bool hasPair(const std::vector<std::string>& c, const std::string& a, const std::string& b) {
+    for (std::size_t i = 0; i + 1 < c.size(); ++i)
+        if (c[i] == a && c[i + 1] == b) return true;
+    return false;
+}
+
+void testPinnedClaude() {
+    const std::string real = "/real/versions/2.1.300";
+    // A line from before setup named the person's claude: the pinned file is named for the start.
+    const auto bare = startedCommand("claude", "/n/node /d/main.js", real, "claude");
+    CHECK(hasPair(bare, "--claude", real));
+    CHECK(std::count(bare.begin(), bare.end(), "--claude") == 1);
+    // With no update running, the line is run as it is (the driver finds its own claude).
+    const auto unpinned = startedCommand("claude", "/n/node /d/main.js", "", "");
+    CHECK(std::find(unpinned.begin(), unpinned.end(), "--claude") == unpinned.end());
+    // A line that names the program: the word is the real file, and no second --claude is added.
+    const auto named = startedCommand("claude", "/n/node /d/main.js --claude /x/claude", real, "claude");
+    CHECK(hasPair(named, "--claude", real));
+    CHECK(std::count(named.begin(), named.end(), "--claude") == 1);
+    // A pin for another harness never gives a Claude line one.
+    const auto other = startedCommand("claude", "/n/node /d/main.js", real, "codex");
+    CHECK(std::find(other.begin(), other.end(), "--claude") == other.end());
+}
+
 int main(int argc, char** argv) {
     struct Group {
         const char* name;
@@ -793,8 +916,9 @@ int main(int argc, char** argv) {
     };
     const Group groups[] = {{"midturn", testMidturn}, {"refusals", testRefusals},
                             {"presentfirst", testPresentFirst}, {"relay", testRelay}, {"newconfig", testNewConfig},
-                            {"stale_idle", testStaleIdle}, {"stale_working", testStaleWorking},
-                            {"stale_kept_claude", testStaleKeptClaude}, {"stale_held", testStaleHeld}};
+                            {"stale_idle", testStaleIdle}, {"stale_working", testStaleWorking}, {"queued_goal", testQueuedGoal},
+                            {"stale_kept_claude", testStaleKeptClaude}, {"stale_held", testStaleHeld},
+                            {"pinned_claude", testPinnedClaude}};
     bool ran = false;
     for (const Group& g : groups) {
         if (argc > 1 && std::strcmp(argv[1], g.name) != 0) continue;

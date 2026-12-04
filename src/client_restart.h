@@ -5,12 +5,17 @@
 // The handshake (models/ClientRestart.tla). The old window saves what a quit would lose, starts the new one and waits;
 // it ends only once the new one says it is up, so there is never a moment with no window:
 //
-//   1. save      the unsent drafts (and held messages) of every AI tab go into the kept drafts (tab_order.h
-//                KeptDraftsStore), and into restart.txt in the window's home with whether the overlay showed and
-//                where a normal window stood; the selected tab, the layout and the terminals are already saved as
-//                they change. Every waiting write is made, then the old window's writer holds the rest.
+//   1. save      every AI tab's held message and draft go into the composers' file (tab_order.h ComposerKeeper),
+//                which the new window gives back held as held and the draft as the draft, as a launch does (only
+//                where that file cannot be written are they joined into one draft through the kept drafts,
+//                KeptDraftsStore, and restart.txt); restart.txt in the window's home says whether the overlay showed
+//                and where a normal window stood; the selected tab, the layout and the terminals are already saved
+//                as they change. Every waiting write is made, then the old window's writer holds the rest.
 //   2. spawn     the same executable (inside the same app bundle), with the same arguments but --tab, a new process
 //                group, and one end of a socket pair as NEXUS_RESTART_FD. The old window's hotkey is released.
+//                On Windows the socket pair is an anonymous pipe and a handle to the old window's process, both
+//                inherited by the new one alone (its handle list) and named in NEXUS_RESTART_FD as "<pipe>,<process>"
+//                (restartHandles): "R" goes up the pipe, and the old window's end is its process handle signalled.
 //   3. release   the old window lets go of the client home's lock (client_home.h claimClientHome), which the new
 //                one waits for (a launch without NEXUS_RESTART_FD that finds it held exits, as before).
 //   4. wait      the new window takes the lock, reads restart.txt, opens and writes one byte, "R", on its socket.
@@ -27,6 +32,7 @@
 
 #pragma once
 
+#include <cstdint>
 #include <functional>
 #include <map>
 #include <optional>
@@ -84,6 +90,16 @@ std::vector<std::string> restartArguments(const std::vector<std::string>& args);
 // The descriptor a new window was handed, from NEXUS_RESTART_FD's value: a whole number from 3 to 1023, else none.
 // Pure.
 std::optional<int> restartFd(const char* value);
+
+// Windows: the new window's two inherited handles, from NEXUS_RESTART_FD's value "<pipe>,<process>", each a whole
+// number from 1 to 2^32 - 1 (a handle's value fits in 32 bits, even in a 64-bit process), else none. Pure.
+struct RestartHandles {
+    std::uint64_t pipe = 0;     // the pipe's write end: "R" goes up it
+    std::uint64_t process = 0;  // the old window's process, signalled once it has ended
+    bool operator==(const RestartHandles&) const = default;
+};
+std::optional<RestartHandles> restartHandles(const char* value);
+std::string formatRestartHandles(const RestartHandles& handles);
 
 // What the new window's socket said since the last poll.
 enum class RestartSignal {
@@ -145,14 +161,18 @@ private:
     std::string why_;
 };
 
-// The OS's part, on macOS and Linux; on Windows none of it (/restart says it is not supported there).
-#if !defined(_WIN32)
-// The executable this process runs, as it was started: inside the app bundle on macOS. Empty if unknown.
+// The OS's part. macOS and Linux: a socket pair, posix_spawn, signals and waitpid. Windows: an anonymous pipe, the old
+// window's process handle, CreateProcessW with a handle list, and TerminateProcess; the handshake's rules are the same
+// (ClientRestart, models/ClientRestart.tla). Windows has no request to end that a window honours (its overlay hides on a
+// close, AGENTS.md), so there stop is the kill either way: the model's OldKills, taken at once.
+// The executable this process runs, as it was started: inside the app bundle on macOS. UTF-8. Empty if unknown.
 std::string currentExecutable();
 
 // A new window started from `program` with `args`, with one end of a socket pair as NEXUS_RESTART_FD, in a process
 // group of its own (so that the end of the old window's launchd job does not end it), and only stdin, stdout and stderr
-// open besides. The other end stays here, non-blocking.
+// open besides. The other end stays here, non-blocking. On Windows `program` is UTF-8 and `args` are as main's argv
+// read them (the ANSI code page); the new window inherits the pipe's write end and a handle to this process and nothing
+// else, breaks away from this process's job where the job allows it, and may take the foreground.
 class RestartChild {
 public:
     RestartChild() = default;
@@ -164,9 +184,14 @@ public:
     void stop(bool force);
     bool ended();
 private:
+#if defined(_WIN32)
+    void* process_ = nullptr;   // HANDLE
+    void* pipe_ = nullptr;      // HANDLE: the read end
+#else
     int pid_ = -1;
     int fd_ = -1;
     bool reaped_ = false;
+#endif
 };
 
 // The new window's end: the descriptor from NEXUS_RESTART_FD, taken from the environment (so the window's own
@@ -175,15 +200,30 @@ class RestartParent {
 public:
     // Takes NEXUS_RESTART_FD from the environment. False if there is none: a launch that is no restart.
     bool take();
+#if defined(_WIN32)
+    bool restarting() const { return pipe_ != nullptr; }
+#else
     bool restarting() const { return fd_ >= 0; }
+#endif
     // Step 4: "R".
     void ready();
     // Whether the old window has ended (its end of the socket closed), after ready.
     bool parentGone();
     void close();
+#if defined(_WIN32)
+    RestartParent() = default;
+    ~RestartParent() { close(); }
+    RestartParent(RestartParent&& other) noexcept;
+    RestartParent& operator=(RestartParent&& other) noexcept;
+    RestartParent(const RestartParent&) = delete;
+    RestartParent& operator=(const RestartParent&) = delete;
+private:
+    void* pipe_ = nullptr;      // HANDLE: the write end
+    void* parent_ = nullptr;    // HANDLE: the old window's process
+#else
 private:
     int fd_ = -1;
-};
 #endif
+};
 
 } // namespace nexus

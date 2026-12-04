@@ -1,0 +1,660 @@
+// nexus on Android: the window as a NativeActivity (Prax's Android backend through its Studio app), filling the
+// activity. The iOS app again (main_ios.cpp), with the same view, frame host, board and link: a client of nexus-server,
+// a thin portal as the desktop window is (AGENTS.md). What an Android app cannot run is left out of this build
+// (build_parts.h NEXUS_PROCESSES): no terminal tabs and no attachment upload.
+//
+// The activity's native_app_glue calls android_main on a thread of its own, which hands the activity to Prax
+// (pr/app_android.h) and runs on it what main_ios.cpp's main runs: the arguments, read from the launch intent's extras
+// (android_launch.h), then the window. It reaches nexus-server as the iOS app does, over mosh's transport after
+// `nexus-server new` over the ssh inside the app (link/inapp_ssh.h): the server is the `server` extra, the client
+// config's `server user@host` (client_home.h), or the one the person gives the window, which asks at first launch and
+// keeps it (server_choice.h).
+//
+// Where it keeps its files (android_launch.h appDirs): the client home is HOME/.nexus/client with HOME the app's files
+// directory, set in this process before anything reads it (client_home.h resolves the home in one place, from HOME);
+// the device's ssh key (0600 SEC1 PEM, as iOS makes it) and known_hosts are in no_backup, the directory beside it that
+// no backup copies, and the manifest turns backups off besides (docs/android.md).
+//
+// Launched with the `state` extra, the window shows a server's state file as the desktop's `--screenshot --state` draws
+// it (state_window.h), live; `lost` with it shows it as once the server is lost.
+//
+// What goes to stderr and stdout here goes to the system's log, tag `nexus` (`adb logcat -s nexus`): an app's standard
+// streams go nowhere on Android.
+//
+// The client lock (client_lock.h) is a later layer. Its seam is where main_ios.cpp calls into IosLock: open() starts
+// the lock, closeWindow() stops it, appEvent() feeds it the lifecycle, beginFrame() its answers and time, and event()
+// lets input through only while it is unlocked. Here none of these is called, View::lockScreen stays empty and every
+// input reaches the frame host.
+
+#include <android/log.h>
+#include <android/native_activity.h>
+#include <android_native_app_glue.h>
+#include <jni.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <atomic>
+#include <cerrno>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "pr/app_android.h"
+#include "pr/app_device.h"
+#include "pr/app_select.h"
+#include "pr/draw_select.h"
+#include "pr/font_set.h"
+#include "pr/gpu_select.h"
+#include "pr/kit.h"
+#include "pr/kit_theme.h"
+#include "pr/studio_app.h"
+#include "pr/studio_window.h"
+#include "pr/text_font.h"
+#include "pr/time.h"
+#include "pr/ui.h"
+
+#include "android_launch.h"
+#include "board.h"
+#include "client_home.h"
+#include "frame_host.h"
+#include "frame_trace.h"
+#include "hitch.h"
+#include "keyboard_room.h"
+#include "link/bootstrap.h"
+#include "link/client_port.h"
+#include "link/inapp_ssh.h"
+#include "model.h"
+#include "platform.h"
+#include "server_choice.h"
+#include "state_window.h"
+#include "style.h"
+#include "tab_order.h"
+#include "ui_sounds.h"
+#include "url_opener.h"
+#include "view.h"
+#include "window_app.h"
+
+#if NEXUS_PROCESSES || !defined(__ANDROID__)
+#error "src/main_android.cpp is the Android app's: build it for Android only (cmake/android.cmake)"
+#endif
+
+namespace {
+
+using namespace nexus;
+
+// The system log's tag for nexus's own lines (Prax's are `prax`).
+constexpr const char* kLogTag = "nexus";
+
+// stdout and stderr, which go nowhere in an app, to the system's log: each line read off a pipe on a thread of its own.
+// Once per process (the activity may be made again in the same process, and android_main run again).
+void logStandardStreams() {
+    static std::once_flag once;
+    std::call_once(once, [] {
+        int fds[2];
+        if (pipe(fds) != 0) {
+            __android_log_print(ANDROID_LOG_ERROR, kLogTag, "no pipe for stderr (%s): nexus's lines are lost",
+                std::strerror(errno));
+            return;
+        }
+        std::setvbuf(stdout, nullptr, _IOLBF, 0);
+        std::setvbuf(stderr, nullptr, _IONBF, 0);
+        dup2(fds[1], STDOUT_FILENO);
+        dup2(fds[1], STDERR_FILENO);
+        close(fds[1]);
+        std::thread([fd = fds[0]] {
+            std::string line;
+            char buffer[512];
+            for (;;) {
+                const ssize_t n = read(fd, buffer, sizeof buffer);
+                if (n < 0 && errno == EINTR) continue;
+                if (n <= 0) break;
+                for (ssize_t i = 0; i < n; ++i) {
+                    if (buffer[i] != '\n') {
+                        line += buffer[i];
+                        continue;
+                    }
+                    __android_log_write(ANDROID_LOG_INFO, kLogTag, line.c_str());
+                    line.clear();
+                }
+            }
+        }).detach();
+    });
+}
+
+// The launch intent's extras (android_launch.h Extra), through JNI on this thread: Activity.getIntent().getExtras(),
+// each key of its keySet() with String.valueOf of its value. None when the intent has no extras. False, with why, when
+// a call throws.
+bool intentExtras(ANativeActivity* activity, std::vector<android::Extra>* out, std::string* why) {
+    JavaVM* vm = activity->vm;
+    JNIEnv* env = nullptr;
+    bool attached = false;
+    if (vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) == JNI_EDETACHED) {
+        if (vm->AttachCurrentThread(&env, nullptr) != JNI_OK) {
+            *why = "this thread could not attach to Java to read the launch's extras";
+            return false;
+        }
+        attached = true;
+    }
+    bool ok = env->PushLocalFrame(32) == JNI_OK;
+    const auto threw = [&](const char* what) {
+        if (!env->ExceptionCheck()) return false;
+        env->ExceptionClear();
+        *why = std::string("reading the launch's extras: ") + what + " threw";
+        return true;
+    };
+    if (ok) {
+        jclass activityClass = env->GetObjectClass(activity->clazz);
+        jmethodID getIntent = env->GetMethodID(activityClass, "getIntent", "()Landroid/content/Intent;");
+        jobject intent = getIntent != nullptr ? env->CallObjectMethod(activity->clazz, getIntent) : nullptr;
+        ok = !threw("Activity.getIntent") && getIntent != nullptr;
+        jobject bundle = nullptr;
+        if (ok && intent != nullptr) {
+            jclass intentClass = env->GetObjectClass(intent);
+            jmethodID getExtras = env->GetMethodID(intentClass, "getExtras", "()Landroid/os/Bundle;");
+            bundle = getExtras != nullptr ? env->CallObjectMethod(intent, getExtras) : nullptr;
+            ok = !threw("Intent.getExtras") && getExtras != nullptr;
+        }
+        if (ok && bundle != nullptr) {
+            jclass bundleClass = env->GetObjectClass(bundle);
+            jclass setClass = env->FindClass("java/util/Set");
+            jclass stringClass = env->FindClass("java/lang/String");
+            jmethodID keySet = env->GetMethodID(bundleClass, "keySet", "()Ljava/util/Set;");
+            jmethodID get = env->GetMethodID(bundleClass, "get", "(Ljava/lang/String;)Ljava/lang/Object;");
+            jmethodID toArray = env->GetMethodID(setClass, "toArray", "()[Ljava/lang/Object;");
+            jmethodID valueOf = env->GetStaticMethodID(stringClass, "valueOf", "(Ljava/lang/Object;)Ljava/lang/String;");
+            ok = !threw("looking up Bundle's methods") && keySet && get && toArray && valueOf;
+            jobjectArray keys = nullptr;
+            if (ok) {
+                jobject set = env->CallObjectMethod(bundle, keySet);
+                keys = set != nullptr ? static_cast<jobjectArray>(env->CallObjectMethod(set, toArray)) : nullptr;
+                ok = !threw("Bundle.keySet");
+            }
+            const jsize count = ok && keys != nullptr ? env->GetArrayLength(keys) : 0;
+            const auto text = [&](jstring s) {
+                std::string t;
+                if (s == nullptr) return t;
+                const char* chars = env->GetStringUTFChars(s, nullptr);
+                if (chars != nullptr) {
+                    t = chars;
+                    env->ReleaseStringUTFChars(s, chars);
+                }
+                return t;
+            };
+            for (jsize i = 0; ok && i < count; ++i) {
+                auto key = static_cast<jstring>(env->GetObjectArrayElement(keys, i));
+                jobject value = env->CallObjectMethod(bundle, get, key);
+                auto shown = static_cast<jstring>(env->CallStaticObjectMethod(stringClass, valueOf, value));
+                ok = !threw("Bundle.get");
+                if (ok) out->push_back({text(key), text(shown)});
+                env->DeleteLocalRef(key);
+                env->DeleteLocalRef(value);
+                env->DeleteLocalRef(shown);
+            }
+        }
+        env->PopLocalFrame(nullptr);
+    } else {
+        *why = "no room for Java's local references to read the launch's extras";
+    }
+    if (attached) vm->DetachCurrentThread();
+    return ok;
+}
+
+// A directory of the app's own, made 0700 if missing and set to 0700.
+bool ownDirectory(const std::string& dir, std::string* why) {
+    if (mkdir(dir.c_str(), 0700) != 0 && errno != EEXIST) {
+        *why = "cannot make " + dir + ": " + std::strerror(errno);
+        return false;
+    }
+    if (chmod(dir.c_str(), 0700) != 0) {
+        *why = "cannot set " + dir + " to mode 0700: " + std::strerror(errno);
+        return false;
+    }
+    return true;
+}
+
+struct App {
+    Model* model = nullptr;
+    View view;
+    UiSounds sounds;    // the window's sounds, the path every client shares (ui_sounds.h)
+    FrameTrace frameTrace;
+    Look look;
+    PrFontSet* fonts = nullptr;
+    PrStudioWindow* window = nullptr;
+    std::unique_ptr<UrlOpener> urls;
+    FrameHost host;
+    std::atomic<PrApp*> wakeApp{nullptr};   // while the window is open: for the link's thread to wake it
+    std::unique_ptr<link::ClientPort> link;
+    bool linked = false;                    // the window reaches a server (not a state file): it has the sprint tab
+    std::string home;                       // the client home, for the board's storage
+    std::unique_ptr<PraxBoard> board;       // the sprint tab's page, while the window is open
+    PrAppInsets safeArea{};                 // the frame's safe area (the content rect the system's bars leave)
+    float keyboardRoom = 0;                 // px of content above the on-screen keyboard this frame; 0: none covers it
+    bool framed = false;                    // a frame has begun: the first is said in the log
+    HitchDetector hitch{HitchClock{[](void*) { return prTimeMonotonicMilliseconds(); }, nullptr},
+        HitchLog{[](void*, const char* line) { std::fprintf(stderr, "%s\n", line); }, nullptr}};
+};
+
+// The server the window asks for when nothing names one (server_choice.h), kept in its home's server.txt: as on iOS
+// (main_ios.cpp AskedServer), the first one kept starts the link, and a change made while linked is kept for the next
+// launch.
+struct AskedServer : ServerChoice {
+    TabOrderStore store;
+    std::string kept;
+    std::string field;
+    std::string why;
+    bool open = false;
+    bool linked = false;
+    std::function<void(const std::string&)> start;
+
+    bool asking() override { return open; }
+    std::string_view current() override { return kept; }
+    std::string_view typed() override { return field; }
+    std::string_view problem() override { return why; }
+    void type(std::string_view text) override {
+        field = std::string(text);
+        why.clear();
+    }
+    void submit() override {
+        std::string address;
+        std::string reason;
+        if (!parseServerAddress(field, true, &address, &reason)) {
+            why = reason;
+            return;
+        }
+        if (address != kept && !store.write(formatServerFile(address), &reason)) {
+            why = reason;
+            return;
+        }
+        const bool changed = address != kept;
+        kept = address;
+        field = address;
+        if (linked && changed) {
+            why = "Kept. nexus connects to " + address + " the next time it opens.";
+            return;
+        }
+        why.clear();
+        open = false;
+        if (!linked && start) {
+            linked = true;
+            start(address);
+        }
+    }
+    void change() override {
+        field = kept;
+        why.clear();
+        open = true;
+    }
+    void cancel() override {
+        if (!kept.empty()) open = false;
+    }
+};
+
+App& appOf(void* context) {
+    return *static_cast<App*>(context);
+}
+
+// The app's own events (PrStudioAppDesc::event): the local clock's timer.
+void appEvent(void* context, PrStudioApp*, const PrAppEvent* e) {
+    App& a = appOf(context);
+    if (e->kind == PrAppEventKind_Timer && e->tag == 5) {
+        if (updateLocalCalendar(a.view.calendar) && a.window) prAppWindowRequestFrame(prStudioWindowAppWindow(a.window));
+    }
+}
+
+bool open(void* context, PrStudioWindow* window) {
+    App& a = appOf(context);
+    updateLocalCalendar(a.view.calendar);
+    prAppTimerSet(prStudioWindowApp(window), 5, 1, 1);
+    a.window = window;
+    a.wakeApp = prStudioWindowApp(window);
+    PrKitTheme theme = windowTheme(a.fonts, false);
+    prKitSetTheme(prStudioWindowKit(window), &theme);
+    a.urls = std::make_unique<UrlOpener>(systemBrowser(prStudioWindowApp(window)));
+    a.view.openLink = a.urls->handle();
+    a.host.signIn.openUrl = a.urls->handle();
+    a.host.signIn.shown();
+    a.host.ui = prStudioWindowUi(window);
+    a.view.copy = [&a](const std::string& text) {
+        return a.window && prAppDataWriteText(prStudioWindowApp(a.window), kPrAppDataSourceClipboard,
+            {text.data(), text.size()}) == PrStatus_Ok;
+    };
+    // The sprint tab's page, the board at the address the server sends (board.h offer): this build looks none up.
+    if (a.linked) {
+        PraxBoard::Desc board;
+        board.kit = prStudioWindowKit(window);
+        board.fonts = a.fonts;
+        board.app = prStudioWindowApp(window);
+        board.window = prStudioWindowAppWindow(window);
+        if (!a.home.empty()) board.storageDirectory = a.home + "/dashboard-storage";
+        board.initialExtent = {1000, 780};
+        board.open = a.urls->handle();
+        a.board = std::make_unique<PraxBoard>(board);
+        a.view.board = a.board.get();
+        a.host.board = a.board.get();
+    }
+    PrAppDisplayInfo info{};
+    a.hitch.setRefreshRate(prAppDisplays(prStudioWindowApp(window), &info, 1) != 0 ? double(info.refreshRate) : 0);
+    std::fprintf(stderr, "nexus: the window opened (display %.0fx%.0f at %.0f Hz, ratio %.2f, headroom %.2f)\n",
+        double(info.extent.x), double(info.extent.y), double(info.refreshRate), double(info.display.pixelRatio),
+        double(info.display.headroom));
+    return true;
+}
+
+void closeWindow(void* context, PrStudioWindow*, PrStatus) {
+    App& a = appOf(context);
+    a.frameTrace.flush();
+    a.window = nullptr;
+    a.wakeApp = nullptr;
+    a.view.openLink = nullptr;
+    a.view.copy = nullptr;
+    a.host.signIn.openUrl = nullptr;
+    a.host.ui = nullptr;
+    a.host.board = nullptr;
+    a.view.board = nullptr;
+    a.board.reset();
+    a.urls.reset();
+}
+
+// When the window stops drawing (no device, no swap chain), with why, and when it draws again: said in the log, as
+// nothing else would say it.
+void drawStatus(void*, PrStudioWindow*, PrStatus status) {
+    if (status == PrStatus_Ok)
+        std::fprintf(stderr, "nexus: the window draws\n");
+    else
+        std::fprintf(stderr, "nexus: the window cannot draw (status %d); it tries again at each frame\n", int(status));
+}
+
+// The kit's own palette, so that Studio keeps the window's theme (main.cpp palette says why).
+void palette(void*, PrStudioWindow* window, const PrAppUserPreferences*, PrKitPalette* out) {
+    *out = prStudioWindowKit(window)->theme.palette;
+}
+
+void beginFrame(void* context, PrStudioWindow* window, const PrAppFrame* f) {
+    App& a = appOf(context);
+    if (!a.framed) {
+        a.framed = true;
+        std::fprintf(stderr, "nexus: the first frame, %.0fx%.0f, safe area %.0f %.0f %.0f %.0f (top left bottom right)\n",
+            double(f->extent.x), double(f->extent.y), double(f->safeArea.top), double(f->safeArea.left),
+            double(f->safeArea.bottom), double(f->safeArea.right));
+    }
+    updateLocalCalendar(a.view.calendar);
+    a.hitch.begin();
+    a.safeArea = f->safeArea;
+    a.keyboardRoom = roomAboveKeyboard(f->extent, f->safeArea, f->keyboard);
+    // A tablet's width takes the iPad's regular-width column (android_launch.h regularWidthAt), and on every Android
+    // window, as on iPad and iPhone, the AI's replies and the person's messages take the column's whole width
+    // (View::fullWidthMessages).
+    a.view.columnScale = android::regularWidthAt(f->extent.x) ? a.view.windowApp.surface.ui.regular_width_column : 1;
+    a.view.fullWidthMessages = a.view.windowApp.surface.flags.mobile_full_width_replies;
+    a.view.dialogsAtTop = a.view.windowApp.surface.flags.mobile_top_dialogs;
+    a.view.tapEndsEditing = a.view.windowApp.surface.flags.mobile_tap_ends_editing;
+    a.host.beginFrame(prStudioWindowKit(window), a.fonts, f->time, f->display);
+}
+
+bool event(void* context, PrStudioWindow*, const PrAppEvent* e) {
+    auto& a = appOf(context);
+    if (e->kind == PrAppEventKind_KeyDown || e->kind == PrAppEventKind_Text || e->kind == PrAppEventKind_PointerDown)
+        a.view.lastInput = e->time;
+    return a.host.event(*e);
+}
+
+// The window in the part of the viewport the system's bars and the on-screen keyboard leave (keyboard_room.h), as on
+// iOS (main_ios.cpp build).
+void build(void* context, PrStudioWindow* window, PrLayoutNode root, PrVec2 extent) {
+    App& a = appOf(context);
+    a.host.buildAbove(prStudioWindowKit(window), root, contentBox(extent, a.safeArea, a.keyboardRoom));
+}
+
+bool laidOut(void* context, PrStudioWindow*) {
+    return windowWantsFrame(appOf(context).view);
+}
+
+void trace(void* context, const PrStudioWindowFrameTimes* t) {
+    App& a = appOf(context);
+    if (a.view.windowApp.surface.flags.performance_recording)
+        a.frameTrace.record(prTimeSystemToUnixMilliseconds(prTimeSystemNow()), prTimeMonotonicMilliseconds(),
+            {t->total, t->wait, t->build, t->scene, t->play, t->render, t->gap, t->inputWait, t->extent.x, t->extent.y});
+    HitchDetector& hitch = a.hitch;
+    if (hitch.inFrame()) {
+        hitch.add(Phase::Layout, t->build);
+        hitch.add(Phase::Draw, t->scene + t->play);
+        hitch.add(Phase::Present, t->render);
+        hitch.end();
+    }
+}
+
+// The client home's files, as the iOS app keeps them (main_ios.cpp keepHome): the applied client policy, the AIs'
+// saved order, the tab layout, the selected tab, the text scale and hide mode.
+void keepHome(App& a, const std::string& home) {
+    static StoreWriter writer;
+    static TabOrderStore order;
+    static TabOrderStore selection;
+    static TabOrderStore scale;
+    static TabOrderStore hideStore;
+    static TabOrderStore layoutStore;
+    if (home.empty()) return;
+    const auto traceStore = writer.wrap(frameTraceStore(home + "/performance.jsonl"));
+    a.frameTrace.write = [traceStore](const std::string& batch) { std::string why; traceStore.write(batch, &why); };
+    a.view.application->watch(home + "/policy.bundle.json");
+    order = writer.wrap(fileTabOrderStore());
+    selection = writer.wrap(fileSelectedTabStore());
+    scale = writer.wrap(fileTextScaleStore());
+    hideStore = writer.wrap(fileHideModeStore());
+    layoutStore = writer.wrap(fileLayoutStore());
+    std::string warning;
+    std::vector<std::string> savedOrder = loadTabOrderNames(order, &warning);
+    if (!warning.empty()) std::fprintf(stderr, "nexus: %s\n", warning.c_str());
+
+    SavedLayout savedLayout;
+    bool haveLayout = false;
+    bool layoutReadable = true;
+    std::string text, error;
+    if (layoutStore.read(&text, &error)) {
+        haveLayout = parseLayout(text, &savedLayout);
+        if (!haveLayout) error = "unrecognized or malformed layout";
+    }
+    if (!error.empty()) {
+        layoutReadable = false;
+        std::fprintf(stderr, "nexus: %s could not be restored (%s); leaving the file in place\n",
+            layoutStore.where.c_str(), error.c_str());
+    }
+    a.host.layout = TabLayout(std::move(savedLayout));
+    a.host.layoutStore = layoutReadable ? &layoutStore : nullptr;
+    a.view.restoreTabLayout = [&a] {
+        if (!a.view.windowApp.layoutGeneration) return;
+        a.host.groupPolicyReady = true;
+        a.host.restoreLayout();
+    };
+
+    SavedTab savedTab;
+    bool savedSelection = haveLayout && !a.host.layout.saved().selected.empty();
+    if (!haveLayout) {
+        warning.clear();
+        savedTab = loadSavedTab(selection, &warning, &savedSelection);
+        if (!warning.empty()) std::fprintf(stderr, "nexus: %s\n", warning.c_str());
+    }
+    const bool waitForSaved = savedTab.kind == TabKind::AI;
+    a.host.strip = sync::AIStrip(std::move(savedOrder), waitForSaved ? savedTab.name : std::string(), {});
+    if (savedSelection && !waitForSaved) a.host.strip.personSelected();
+    a.view.moved = [&a] {
+        if (!a.host.strip.taken()) return;
+        std::string why;
+        if (!saveTabOrder(order, *a.model, &why)) std::fprintf(stderr, "nexus: %s\n", why.c_str());
+    };
+    a.host.keep = true;
+    a.host.selectionStore = &selection;
+    a.view.selected = [&a] { a.host.personSelected(); };
+    warning.clear();
+    a.view.askedTextSteps = loadTextScale(scale, -a.view.windowApp.surface.ui.stepsDown(),
+        a.view.windowApp.surface.ui.stepsUp(), &warning, a.view.windowApp.surface.ui.defaultSteps(true));
+    if (!warning.empty()) std::fprintf(stderr, "nexus: %s\n", warning.c_str());
+    a.view.scaled = [&a] {
+        std::string why;
+        if (!saveTextScale(scale, a.look.textSteps, &why)) std::fprintf(stderr, "nexus: %s\n", why.c_str());
+    };
+    warning.clear();
+    a.view.hideMode = loadHideMode(hideStore, &warning);
+    if (!warning.empty()) std::fprintf(stderr, "nexus: %s\n", warning.c_str());
+    a.view.hideModeChanged = [&a] {
+        std::string why;
+        if (!saveHideMode(hideStore, a.view.hideMode, &why)) std::fprintf(stderr, "nexus: %s\n", why.c_str());
+    };
+}
+
+// What main_ios.cpp's main runs, from the arguments on: 0 once the window has run, else what stopped it before.
+int run(const android::LaunchArgs& args, const android::AppDirs& dirs) {
+    // --server-command, else the client config's server-command: the words the link runs in place of nexus-server new.
+    std::vector<std::string> serverWords;
+    {
+        const std::string command = !args.serverCommand.empty() ? args.serverCommand : clientConfig().serverCommand;
+        std::string why;
+        if (!command.empty() && !link::serverCommandWords(command, &serverWords, &why)) {
+            std::fprintf(stderr, "nexus: --server-command: %s\n", why.c_str());
+            return 2;
+        }
+    }
+    Model model({});   // no dashboards and no AIs yet: both are the server's, as on the desktop
+    App a;
+    a.model = &model;
+    a.view.model = &model;
+    a.view.dialogsAtTop = true;
+    a.view.tapEndsEditing = true;
+    a.view.look = &a.look;
+    a.host.model = &model;
+    a.host.view = &a.view;
+    a.host.hitch = &a.hitch;
+    // Every `sounds` cue through the voice, as on the desktop and iOS (ui_sounds.h): an AAudio stream of the system's
+    // own sounds, so the system's volume for them and its silent modes apply (ui_audio_aaudio.h).
+    a.sounds.attach(a.view, [&a] { return a.host.soundScope(); });
+    if (!args.state.empty()) {
+        sync::Sessions held;
+        std::string why;
+        if (!readStateAt(args.state, &held, &why) || !showHeldState(held, args.lost, 0, model, a.view, a.host, &why)) {
+            std::fprintf(stderr, "nexus: %s\n", why.c_str());
+            return 2;
+        }
+    }
+    // The link, unless the window shows a state file: to --server, the client config's server, or the server the
+    // person gave the window (server_choice.h), which it asks for when none is kept.
+    AskedServer asked;
+    if (args.state.empty()) {
+        std::string home;
+        std::string why;
+        if (!clientHome(&home, &why) || !makeClientHome(home, &why))
+            std::fprintf(stderr, "nexus: %s\n", why.c_str());
+        if (!ownDirectory(dirs.noBackup, &why)) std::fprintf(stderr, "nexus: %s\n", why.c_str());
+        const int sshPort = args.sshPort;
+        auto startLink = [&a, dirs, serverWords, sshPort, home](const std::string& serverHost) {
+            if (!home.empty()) a.sounds.keep(home, serverHost);     // each conversation's /quiet, kept for this server
+            link::InAppSshOptions ssh;
+            ssh.dir = dirs.noBackup;
+            ssh.port = sshPort;
+            ssh.publicCopy = dirs.publicCopy;
+            ssh.comment = "nexus-android";
+            link::ClientLink::Options options;
+            options.bootstrap.host = serverHost;
+            if (!serverWords.empty()) options.bootstrap.command = serverWords;
+            options.run = link::inAppSsh(ssh);
+            options.wake = [&a] {
+                if (PrApp* app = a.wakeApp.load())
+                    prAppWake(app);
+            };
+            a.link = std::make_unique<link::ClientPort>(std::move(options));
+            a.host.connect(a.link.get(), serverHost);
+        };
+        a.linked = true;
+        a.home = home;
+        keepHome(a, home);
+        if (!args.server.empty() || clientConfig().serverSet) {
+            startLink(!args.server.empty() ? args.server : clientConfig().serverHost);
+        } else {
+            asked.store = fileServerStore(home);
+            asked.kept = loadServerAddress(asked.store, true, &why);
+            if (!why.empty()) std::fprintf(stderr, "nexus: %s\n", why.c_str());
+            asked.start = startLink;
+            a.view.serverChoice = &asked;
+            if (asked.kept.empty()) {
+                asked.open = true;
+            } else {
+                asked.linked = true;
+                startLink(asked.kept);
+            }
+        }
+    }
+
+    a.fonts = prFontSetCreate(nullptr);
+    PrFontSystem* system = prFontSystemCreate(PrFontSystemBackend_Default);
+    if (system == nullptr) std::fprintf(stderr, "nexus: the system's fonts could not be read (Prax's font system)\n");
+    prFontSetSetSystem(a.fonts, system);
+    prFontSetSetDefaultFamily(a.fonts, prFontFamilyGeneric(PrFontGeneric_SystemUi));
+
+    PrStudioWindowDesc window{
+        .title = "nexus",
+        .extent = {1000, 780},
+        .role = PrAppWindowRole(PrAppWindowRole_Normal),
+        .backdrop = PrAppWindowBackdrop(PrAppWindowBackdrop_Opaque),
+        .intent = PrGpuSwapChainIntent_Hdr,
+        .open = open,
+        .palette = palette,
+        .beginFrame = beginFrame,
+        .event = event,
+        .build = build,
+        .laidOut = laidOut,
+        .drawStatus = drawStatus,
+        .close = closeWindow,
+        .trace = trace,
+        .context = &a,
+    };
+    PrAppOptions options = prAppOptionsDefault();
+    options.windowModel = PrAppWindowModel_Single;
+    PrStudioAppDesc desc{.fonts = a.fonts, .options = &options, .window = &window,
+        .lastWindow = PrStudioAppLastWindow_Stop, .event = appEvent, .context = &a};
+    const PrStatus status = prStudioAppRun(&desc);
+    if (status != PrStatus_Ok)
+        std::fprintf(stderr, "nexus: the window could not open or the run could not start (status %d)\n", int(status));
+    if (a.link) a.link->close();
+    prFontSetDestroy(a.fonts);
+    if (system != nullptr) prFontSystemDestroy(system);
+    return status == PrStatus_Ok ? 0 : 1;
+}
+
+} // namespace
+
+// native_app_glue's entry, on the activity's own thread. The arguments come from the launch intent's extras, the
+// directories from the activity; then the window runs until the activity ends. A launch that cannot start says why in
+// the log and finishes the activity, rather than leave it standing empty.
+extern "C" void android_main(struct android_app* activity) {
+    logStandardStreams();
+    ANativeActivity* native = activity->activity;
+    std::vector<android::Extra> extras;
+    std::vector<std::string> argv;
+    android::LaunchArgs args;
+    android::AppDirs dirs;
+    std::string why;
+    const bool ready = intentExtras(native, &extras, &why) && android::argsFromExtras(extras, &argv, &why) &&
+        android::parseLaunchArgs(argv, &args, &why) &&
+        android::appDirs(native->internalDataPath, native->externalDataPath, &dirs, &why);
+    if (!ready) {
+        std::fprintf(stderr, "nexus: %s\n", why.c_str());
+        ANativeActivity_finish(native);
+        return;
+    }
+    std::string line = "nexus: launched";
+    for (const std::string& arg : argv) line += " " + arg;
+    std::fprintf(stderr, "%s\n", line.c_str());
+    // The client home (client_home.h) is HOME's: the app's files directory, before anything reads it.
+    setenv("HOME", dirs.home.c_str(), 1);
+    prAppAndroidSetActivity(activity);
+    const int status = run(args, dirs);
+    prAppAndroidSetActivity(nullptr);
+    if (status != 0) {
+        std::fprintf(stderr, "nexus: stopped (status %d)\n", status);
+        ANativeActivity_finish(native);
+    }
+}

@@ -46,7 +46,7 @@ namespace {
 
 class MacAuthenticator final : public LockAuthenticator {
 public:
-    std::string method() const override { return "Touch ID or your password"; }
+    std::string method(const UiText& words) const override { return words.lock_method_macos; }
 
     void request(std::uint64_t attempt, const PrSurface&, LockPost post) override {
         LAContext* context = [LAContext new];

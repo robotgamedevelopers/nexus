@@ -3,15 +3,25 @@
 // prepare), and Claude's environment: the account's login and no inherited one (src/env.ts).
 
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, fstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, fstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 
 import {
     accountsDir, isAccount, kAccountsUnderHome, openConfigDir, readAccount, type Account, type AccountRefusal,
 } from '../../src/account.js';
-import { harnessEnv, isCredentialVariable, scrub, withoutCredentials } from '../../src/env.js';
-import { prepare } from '../../src/run.js';
+import { cacheEnv, claudeTmpOf, harnessEnv, isCredentialVariable, makeClaudeTmp, scrub, withoutCredentials } from '../../src/env.js';
+import { kMeasuredClaude, type VersionRun } from '../../src/claude.js';
+import { prepare as prepareStart } from '../../src/run.js';
+
+/** A Claude that answers its version as the measured one: no process runs. */
+const measured = (): VersionRun => ({ status: 0, out: `${kMeasuredClaude} (Claude Code)\n` });
+
+/** The driver's start (run.ts prepare) with a --claude that answers as `measured` (one in `argv` wins). */
+function prepare(...[argv, ...rest]: Parameters<typeof prepareStart>): ReturnType<typeof prepareStart> {
+    const [isDir, find, openConfig, tools, place, version] = rest;
+    return prepareStart(['--claude', '/opt/claude', ...argv], isDir, find, openConfig, tools, place, version ?? measured);
+}
 
 const home = mkdtempSync(join(process.cwd(), '.account-test-'));
 after(() => { rmSync(home, { recursive: true, force: true }); });
@@ -215,13 +225,13 @@ void test('a limited AI starts only where the limit holds, else it is refused be
     assert.match(refused(start('/h/.ssh')), /inside ~\/.ssh/);
     assert.match(refused(start('/h/.nexus')), /holds ~\/.nexus/);
     assert.match(refused(start('/h/w', { ...linux, platform: 'win32' })), /cannot limit it on win32/);
-    assert.match(refused(start('/h/w', linux, ['--claude', '/bin/claude'])), /--claude \/bin\/claude/);
     assert.match(refused(start('/h/w', { ...linux, home: '' })), /HOME is not set/);
     assert.equal(looked, false, 'no account is read for a limited session that cannot start');
     // Its own directory, anywhere else: under HOME, or beside it.
     assert.ok('account' in start('/h/w'));
     assert.ok('account' in start('/srv/proj'));
     assert.ok('account' in start('/h/w', { ...linux, platform: 'darwin' }));
+    assert.ok('account' in start('/h/w', linux, ['--claude', '/bin/claude']), 'the person\'s own Claude keeps the limit');
     // Unlimited, the same places start as before.
     assert.ok('account' in prepare(['--account', 'ready', '--cwd', '/h'], () => true, findAny, () => undefined, undefined, linux));
     // The directory is resolved once: the path checked is the path the session works in (and limitOf is given). A
@@ -266,4 +276,40 @@ void test('a walled AI\'s commands get no credential from the server\'s environm
     assert.deepEqual(kept.removed, ['GH_TOKEN', 'HCLOUD_TOKEN']);
     assert.deepEqual(Object.keys(kept.env).sort(), ['GIT_CONFIG_COUNT', 'GIT_CONFIG_KEY_0', 'GIT_CONFIG_VALUE_0', 'GOPATH', 'HOME',
         'LANG', 'NEXUS_BUS_AI', 'PATH', 'TMPDIR']);
+});
+
+void test('a walled AI\'s temporary files and caches are in its own temporary directory, the ones it set kept', () => {
+    const out = cacheEnv({ PATH: '/usr/bin', XDG_CACHE_HOME: '/home/person/.cache', GOCACHE: '/w/go' }, '/t/ai');
+    assert.deepEqual(out, {
+        PATH: '/usr/bin', TMPDIR: '/t/ai', CLAUDE_CODE_TMPDIR: claudeTmpOf('/t/ai'), TMPPREFIX: '/t/ai/zsh',
+        PYTHONPYCACHEPREFIX: '/t/ai/pycache', XDG_CACHE_HOME: '/t/ai/cache', GOCACHE: '/w/go', npm_config_cache: '/t/ai/npm',
+    });
+    assert.equal(cacheEnv({}, '/t/ai')['GOCACHE'], '/t/ai/go-build');
+    // Claude's own directory is named by the temporary directory the driver was given, not the one it makes in it.
+    assert.equal(cacheEnv({ TMPDIR: '/t/server-ai' }, '/t/server-ai/nexus-ai-x')['CLAUDE_CODE_TMPDIR'], claudeTmpOf('/t/server-ai'));
+});
+
+void test('Claude\'s temporary directory is short, by the real /tmp, and one per AI', () => {
+    // The server's per-AI directory on macOS: Claude's per-login directory under it would be far past 44 bytes.
+    const tmp = '/var/folders/1j/34tdcgdn6474rw4l1964vdlr0000gn/T/nexus-ai-a-project-with-a-long-name-0123abcd';
+    const dir = claudeTmpOf(tmp, '/private/tmp');
+    assert.match(dir, /^\/private\/tmp\/nx-[0-9a-f]{8}$/);
+    // Claude takes it only when <dir>/claude-<uid> fits its 44 bytes, for any uid up to 10 digits.
+    assert.ok(Buffer.byteLength(`${dir}/claude-4294967295`) <= 44, dir);
+    assert.equal(claudeTmpOf(tmp, '/private/tmp'), dir);
+    assert.equal(claudeTmpOf(`${tmp}/`, '/private/tmp'), dir);
+    assert.notEqual(claudeTmpOf(`${tmp}x`, '/private/tmp'), dir);
+    // By default under /tmp's real path, never through the link the wall does not read.
+    assert.ok(claudeTmpOf(tmp).startsWith(`${realpathSync('/tmp')}/nx-`));
+    // Made private to the login; a folder others could write or a link is refused.
+    const made = join(home, 'claude-tmp');
+    makeClaudeTmp(made);
+    assert.equal(statSync(made).mode & 0o777, 0o700);
+    const open = join(home, 'claude-tmp-open');
+    mkdirSync(open, { mode: 0o755 });
+    chmodSync(open, 0o755);
+    assert.throws(() => { makeClaudeTmp(open); }, /not a private directory/);
+    const link = join(home, 'claude-tmp-link');
+    symlinkSync(made, link);
+    assert.throws(() => { makeClaudeTmp(link); }, /not a private directory/);
 });

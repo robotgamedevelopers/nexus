@@ -1,6 +1,8 @@
 // The environment the harness runs in: the server's, without anything that would make Claude bill an API key or
 // another provider, or use a login other than the account's (account.ts), which is then added. Pure.
 
+import { lstatSync, mkdirSync, realpathSync } from 'node:fs';
+
 import type { Account } from './account.js';
 
 /**
@@ -71,4 +73,58 @@ export function withoutCredentials(env: Readonly<Record<string, string>>): { env
         }
     }
     return { env: kept, removed: removed.sort() };
+}
+
+/**
+ * `env` with the temporary and cache variables pointed into `tmp`, the AI's own temporary directory, which the wall
+ * writes (owner, 2026-11-30: file access by allow-list): a tool then never reaches for a cache outside the list, as
+ * Apple's python3 did writing its bytecode under HOME's Library/Caches. TMPDIR, TMPPREFIX (zsh's here-documents),
+ * PYTHONPYCACHEPREFIX and XDG_CACHE_HOME always; Go's and npm's caches only where none is set. CLAUDE_CODE_TMPDIR at
+ * the AI's own short directory (claudeTmpOf the TMPDIR the driver was given, or `tmp`).
+ */
+export function cacheEnv(env: Readonly<Record<string, string>>, tmp: string): Record<string, string> {
+    const out: Record<string, string> = {
+        ...env, TMPDIR: tmp, CLAUDE_CODE_TMPDIR: claudeTmpOf(env['TMPDIR'] ?? tmp), TMPPREFIX: `${tmp}/zsh`, PYTHONPYCACHEPREFIX: `${tmp}/pycache`,
+        XDG_CACHE_HOME: `${tmp}/cache`,
+    };
+    out['GOCACHE'] ??= `${tmp}/go-build`;
+    if (out['npm_config_cache'] === undefined && out['NPM_CONFIG_CACHE'] === undefined) out['npm_config_cache'] = `${tmp}/npm`;
+    return out;
+}
+
+/**
+ * Claude's own temporary directory for a walled AI whose temporary directory is `tmp`: where Claude keeps, per login, each
+ * command's working-directory file, its output and the sandbox's TMPDIR. Claude takes CLAUDE_CODE_TMPDIR only when its
+ * per-login directory there (claude-<uid>) is at most 44 bytes, for its sockets; else, and with none set, it uses
+ * /tmp/claude-<uid>, one directory every AI of the login shares, which the wall does not write, so every shell command
+ * of a walled AI on macOS exited 1 (nightly 47096329650: the server's per-AI TMPDIR is under /var/folders). So: short
+ * (/private/tmp/nx-<8 hex>/claude-<uid> is 35 bytes), in /tmp by its real path, and one per AI, named by its temporary
+ * directory (FNV-1a, as the server names that one, policy::aiTemp).
+ */
+export function claudeTmpOf(tmp: string, tmpRoot: string = realTmp()): string {
+    let h = 2166136261;
+    for (const b of Buffer.from(tmp.replace(/\/+$/, ''))) h = Math.imul(h ^ b, 16777619) >>> 0;
+    return `${tmpRoot}/nx-${h.toString(16).padStart(8, '0')}`;
+}
+
+/**
+ * /tmp by its real path (macOS: /private/tmp). The wall reads no /tmp link (its reads are an allow-list), so a path
+ * through it is refused even where the folder it names is allowed.
+ */
+function realTmp(): string {
+    try {
+        return realpathSync('/tmp');
+    } catch {
+        return '/tmp';
+    }
+}
+
+/** Makes `dir` (claudeTmpOf) private to this login, or throws: a directory, not a link, owned by it, mode 0700. */
+export function makeClaudeTmp(dir: string): void {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const st = lstatSync(dir);
+    const uid = process.getuid?.();
+    if (!st.isDirectory() || (uid !== undefined && st.uid !== uid) || (st.mode & 0o077) !== 0) {
+        throw new Error(`${dir} is not a private directory of this login (mode ${(st.mode & 0o777).toString(8)}): Claude's temporary directory must be`);
+    }
 }

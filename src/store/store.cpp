@@ -20,15 +20,28 @@ void put_entry(Writer& w, const Entry& e) {
     frame.u8(e.kind);
     frame.u8(e.closed ? 1 : 0);
     frame.str(e.text);
-    if (e.account_email_end != 0 || e.detail_start != 0 || e.answer) {
+    if (e.account_email_end != 0 || e.detail_start != 0 || e.answer || e.compaction) {
         // A notice's tail: where its highlighted email ends, then (when set) where its technical detail starts, then
-        // (when set) a byte 1 saying it answers the person's own command (docs/formats.md). A reader from before
-        // detail_start or answer takes what it knows and counts the rest as skipped.
+        // (when set) a byte 1 saying it answers the person's own command, then (when set) a byte 1 saying it is a
+        // compaction (docs/formats.md). A reader from before detail_start, answer or compaction takes what it knows
+        // and counts the rest as skipped.
         frame.u32(e.account_email_end);
-        if (e.detail_start != 0 || e.answer) frame.u32(e.detail_start);
-        if (e.answer) frame.u8(1);
-    } else if (e.kind == 5 && !e.bus_prompt.empty()) {
+        if (e.detail_start != 0 || e.answer || e.compaction) frame.u32(e.detail_start);
+        if (e.answer || e.compaction) frame.u8(e.answer ? 1 : 0);
+        if (e.compaction) frame.u8(1);
+    } else if (e.kind == 5 && (!e.bus_prompt.empty() || e.peer)) {
+        // A bus message's tail: its original envelope, then (when set) a byte 1 saying it is peer talk.
         frame.str(e.bus_prompt);
+        if (e.peer) frame.u8(1);
+    } else if (e.kind == 1 && (e.continues || e.peer)) {
+        // An AI entry's tail: 1 when its text goes on the block before it (else 0), then (when set) a byte 1 saying it
+        // is peer talk (docs/formats.md). A reader from before either counts what it does not know as skipped.
+        frame.u8(e.continues ? 1 : 0);
+        if (e.peer) frame.u8(1);
+    } else if (e.kind == 3 && e.peer) {
+        // A tool line's tail: a byte 1 saying it is peer talk (docs/formats.md). A reader from before it counts the
+        // byte as skipped.
+        frame.u8(1);
     }
     w.bytes(frame.out());
 }
@@ -45,8 +58,15 @@ bool get_entry(Reader& r, Entry& e, std::uint64_t* skipped) {
         e.account_email_end = in.u32();
         if (in.ok() && !in.done()) e.detail_start = in.u32();
         if (in.ok() && !in.done()) e.answer = in.u8() == 1;
+        if (in.ok() && !in.done()) e.compaction = in.u8() == 1;
     } else if (e.kind == 5 && in.ok() && !in.done()) {
         e.bus_prompt = in.str();
+        if (in.ok() && !in.done()) e.peer = in.u8() == 1;
+    } else if (e.kind == 1 && in.ok() && !in.done()) {
+        e.continues = in.u8() == 1;
+        if (in.ok() && !in.done()) e.peer = in.u8() == 1;
+    } else if (e.kind == 3 && in.ok() && !in.done()) {
+        e.peer = in.u8() == 1;
     }
     if (in.ok() && !in.done() && skipped != nullptr) {
         ++*skipped;
@@ -198,6 +218,46 @@ void get_working(Reader& r, Driver& d) {
     }
 }
 
+// Native goal provenance is independent of prompt text, including identical neighboring prompts.
+constexpr std::uint8_t kGoalCommands = 0xA7;
+constexpr std::uint8_t kQueuedGoals = 0xA8;
+void put_goal_commands(Writer& w, const Driver& d) {
+    if (d.waiting_goals.empty() && !d.goal_turn && d.queued_goals.empty()) return;
+    w.u8(kGoalCommands);
+    w.u8(d.goal_turn);
+    w.u32(std::uint32_t(d.waiting_goals.size()));
+    for (auto pos : d.waiting_goals) w.u32(std::uint32_t(pos));
+    if (!d.queued_goals.empty()) {
+        w.u8(kQueuedGoals);
+        w.u32(std::uint32_t(d.queued_goals.size()));
+        for (auto pos : d.queued_goals) w.u32(std::uint32_t(pos));
+    }
+}
+
+bool get_goal_commands(Reader& r, Driver& d) {
+    Reader extension = r;
+    if (r.done() || extension.u8() != kGoalCommands) return true;
+    const auto turn = extension.u8();
+    const auto count = extension.u32();
+    if (turn > 1 || count > d.waiting.size()) return false;
+    d.goal_turn = turn != 0;
+    for (std::uint32_t i = 0; i < count; ++i) {
+        const auto pos = extension.u32();
+        if (pos >= d.waiting.size() || (i && pos <= d.waiting_goals.back())) return false;
+        d.waiting_goals.push_back(pos);
+    }
+    r = extension;
+    if (!r.ok() || extension.done() || extension.u8() != kQueuedGoals) return r.ok();
+    const auto queued = extension.u32();
+    for (std::uint32_t i = 0; i < queued && extension.ok(); ++i) {
+        const auto pos = extension.u32();
+        if (i && pos <= d.queued_goals.back()) return false;
+        d.queued_goals.push_back(pos);
+    }
+    r = extension;
+    return r.ok();
+}
+
 // Optional trailing tag. Older records and snapshots retain their named account as a pin.
 constexpr std::uint8_t kAutoAccount = 0xA2;
 
@@ -256,6 +316,7 @@ void put_change(Writer& w, const Change& c) {
         put_session_account(w, c.driver);
         put_continuation(w, c.driver);
         put_working(w, c.driver);
+        put_goal_commands(w, c.driver);
     } else if (c.kind == Change::Kind::SetInfo) {
         put_info(w, c.info);
         put_info_tail(w, c.info);
@@ -521,6 +582,13 @@ std::uint64_t Store::applied(const std::string& client) const {
     return it == applied_.end() ? 0 : it->second;
 }
 
+std::vector<std::pair<std::string, std::uint64_t>> Store::applied_from(const std::string& prefix) const {
+    std::vector<std::pair<std::string, std::uint64_t>> out;
+    for (auto it = applied_.lower_bound(prefix); it != applied_.end() && it->first.starts_with(prefix); ++it)
+        out.emplace_back(it->first, it->second);
+    return out;
+}
+
 void Store::apply(std::uint64_t session, std::span<const Change> changes, const std::string& client,
                   std::uint64_t num) {
     if (!changes.empty()) {
@@ -573,6 +641,9 @@ std::string Store::refusal(std::uint64_t session, std::span<const Change> change
                 return "session " + std::to_string(session) + ": a dequeue from a queue with nothing left in it";
             }
             --queued;
+        } else if (c.kind == Change::Kind::SetDriver && !c.driver.queued_goals.empty() &&
+                   c.driver.queued_goals.back() >= queued) {
+            return "a native goal position lies outside the held queue";
         }
     }
     return std::string();
@@ -731,6 +802,7 @@ Status Store::replay_record(std::span<const std::uint8_t> rec, std::uint64_t seq
                 get_session_account(in, c.driver);
                 get_continuation(in, c.driver);
                 get_working(in, c.driver);
+                if (!get_goal_commands(in, c.driver)) return unreadable(dir_, what, "invalid native goal positions");
             }
         } else if (kind == std::uint8_t(Change::Kind::Dequeue)) {
             c.kind = Change::Kind::Dequeue;
@@ -820,7 +892,8 @@ Bytes Store::encode_snapshot() const {
         put_auto_account(frame, t.info);
         put_goal(frame, t.info);
         put_closed(frame, t.info);
-        put_working(frame, t.driver);   // last: an older reader skips it without losing the tags before it
+        put_working(frame, t.driver);
+        put_goal_commands(frame, t.driver);
         w.bytes(frame.out());
     }
     w.u32(std::uint32_t(applied_.size()));
@@ -908,6 +981,9 @@ Status Store::replay_snapshot(std::span<const std::uint8_t> snap) {
             get_goal(in, t.info);
             get_closed(in, t.info);
             get_working(in, t.driver);
+            if (!get_goal_commands(in, t.driver) ||
+                (!t.driver.queued_goals.empty() && t.driver.queued_goals.back() >= t.queue.size()))
+                return unreadable(dir_, what, "invalid native goal positions");
         }
         // A framed session may go on with what a later format adds, which is skipped.
         if (framed && !framedIn.ok()) {

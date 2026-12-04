@@ -3,8 +3,11 @@
 #include <cstdio>
 #include <cmath>
 #include <cstdlib>
+#include <string>
+#include <vector>
 #include <mach/mach.h>
 #include <mach/task_policy.h>
+#include <unistd.h>
 #import <AppKit/AppKit.h>
 #import <objc/runtime.h>
 
@@ -140,6 +143,65 @@ static int focusHandBack() {
     return 0;
 }
 
+// A launcher the client policy lists opening over the overlay (platform.h watchLaunchers), with the window list given by
+// the test: the overlay's loss of the keyboard to a new window of a listed bundle id hides it, once, and marks the loss
+// a yield so the focus protection takes nothing back; another id's window, or the listed app's status item, does not.
+// Nothing is shown or activated on the desktop the test runs on. Returns 0, or the failing check's code.
+static int launcherOpens() {
+    std::vector<nexus::ScreenWindow> onScreen;
+    nexus::setScreenWindowSource([&] { return onScreen; });
+    auto* window = [[PriorityTestWindow alloc] initWithContentRect:NSMakeRect(0, 0, 100, 100)
+        styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:YES];
+    window.releasedWhenClosed = NO;
+    const PrSurface surface{.kind = PrSurfaceKind_NsView, .handle = (__bridge void*)window.contentView};
+    nexus::trackForegroundPriority(surface, {}, false);
+    std::vector<std::string> listed{"com.blacktree.Quicksilver"};
+    int opened = 0;
+    nexus::watchLaunchers(surface, [&] { return listed; }, [&] { ++opened; });
+    auto center = NSNotificationCenter.defaultCenter;
+    auto key = [&] {
+        window.pretendForeground = YES;
+        [center postNotificationName:NSWindowDidBecomeKeyNotification object:window];
+    };
+    auto lose = [&] {
+        window.pretendForeground = NO;
+        window.pretendVisible = YES;
+        [center postNotificationName:NSWindowDidResignKeyNotification object:window];
+    };
+    // Shown with the keyboard; Safari and Quicksilver's status item on screen.
+    onScreen = {{11, "com.apple.Safari", 0}, {12, "com.blacktree.Quicksilver", 25}};
+    key();
+    // Another id's panel takes the keyboard: no launcher's hide.
+    onScreen.insert(onScreen.begin(), {14, "com.example.OtherLauncher", 8});
+    lose();
+    if (opened != 0) return 50;
+    // Back, then Quicksilver's Control-Space panel takes the keyboard: hidden, and no focus recovery follows.
+    onScreen = {{11, "com.apple.Safari", 0}, {12, "com.blacktree.Quicksilver", 25}};
+    key();
+    onScreen.insert(onScreen.begin(), {13, "com.blacktree.Quicksilver", 8});
+    lose();
+    if (opened != 1) return 51;
+    const int before = window.focusRequests;
+    nexus::protectOverlayFocus(surface, true, true);
+    if (window.focusRequests != before) return 52;
+    // A hidden overlay is never hidden again.
+    window.pretendVisible = NO;
+    onScreen.insert(onScreen.begin(), {15, "com.blacktree.Quicksilver", 8});
+    [center postNotificationName:NSWindowDidResignKeyNotification object:window];
+    if (opened != 1) return 53;
+    // Shown again by the hotkey: Quicksilver closed, and an empty list hides for nothing.
+    onScreen = {{11, "com.apple.Safari", 0}, {12, "com.blacktree.Quicksilver", 25}};
+    key();
+    listed.clear();
+    onScreen.insert(onScreen.begin(), {13, "com.blacktree.Quicksilver", 8});
+    lose();
+    if (opened != 1) return 54;
+    nexus::setScreenWindowSource({});
+    window.pretendVisible = NO;
+    [window close];
+    return 0;
+}
+
 static task_role_t role() {
     task_category_policy_data_t category{};
     mach_msg_type_number_t count = TASK_CATEGORY_POLICY_COUNT;
@@ -149,15 +211,36 @@ static task_role_t role() {
     return category.role;
 }
 
-int main() {
+// setActivationPolicy hands the process to the system, which writes its scheduling role a moment after the call
+// returns: on a desktop session TASK_NONUI_APPLICATION, then TASK_DEFAULT_APPLICATION about 1 ms later, over any role the
+// process set itself (over ssh, with no desktop session, it stays TASK_UNSPECIFIED). Read before that write, the role
+// the checks below compare against is overwritten under them; on a loaded runner the write landed between them (the
+// red of 2026-12-03, check 1 to 4 or 13 to 14 by timing). Waits for the write, at most 5 s.
+static task_role_t settledRole() {
+    for (int waited = 0; waited < 5000 && role() == TASK_NONUI_APPLICATION; ++waited) usleep(1000);
+    return role();
+}
+
+static int run() {
     @autoreleasepool {
         [NSApplication sharedApplication];
+        // Nothing held: a loss of the keyboard reads the held keys and mouse (Command-Tab, a click outside the overlay)
+        // to decide whether it was a yield, and the session's own were whatever the person at the runner's desktop held
+        // (studio-1, check 10, intermittent: a held click or Command-Tab made the loss before it a yield, and the
+        // overlay rightly took nothing back).
+        nexus::setHeldInputSource([] { return nexus::HeldInput{}; });
         [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+        const auto before = settledRole();
         auto* window = [[PriorityTestWindow alloc] initWithContentRect:NSMakeRect(0, 0, 100, 100)
             styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:YES];
         window.releasedWhenClosed = NO;
         window.pretendForeground = YES;
-        const auto before = role();
+        // The role compared against is the settled one, the window made: nothing writes it under the test.
+        usleep(200000);
+        if (role() != before) {
+            std::fprintf(stderr, "the scheduling role changed under the test, from %d to %d\n", int(before), int(role()));
+            return 15;
+        }
         const auto boosted = before == TASK_FOREGROUND_APPLICATION || before == TASK_BACKGROUND_APPLICATION ||
             before == TASK_DEFAULT_APPLICATION ? TASK_FOREGROUND_APPLICATION : before;
         const PrSurface surface{.kind = PrSurfaceKind_NsView, .handle = (__bridge void*)window.contentView};
@@ -210,7 +293,7 @@ int main() {
         [NSWorkspace.sharedWorkspace.notificationCenter postNotificationName:NSWorkspaceSessionDidResignActiveNotification object:nil];
         window.pretendForeground = NO;
         nexus::protectOverlayFocus(surface, true, true);
-        if (window.focusRequests != 1) return 12;
+        if (window.focusRequests != 1) return 16;
         window.pretendVisible = NO;
         // Screen coordinates can be negative on a secondary display. The same notch must map correctly in both
         // AppKit view orientations, and disappear when the content is entirely below the camera housing.
@@ -244,6 +327,31 @@ int main() {
         if (unobstructed.bottom != 0 || nexus::displayNotch({}).bottom != 0) return 7;
         [window close];
         if (const int failed = focusHandBack()) return failed;
+        if (const int failed = launcherOpens()) return failed;
+        // The overlay's panel as Prax makes it (borderless, non-activating), never shown here: prepareOverlayPanel
+        // turns off AppKit's order in and order out animation (the zoom and fade that drew the panel after a hide and
+        // before a show's frame, 2026-11-30) and its restoration.
+        auto* panel = [[NSPanel alloc] initWithContentRect:NSMakeRect(0, 0, 100, 100)
+            styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel backing:NSBackingStoreBuffered
+            defer:YES];
+        panel.releasedWhenClosed = NO;
+        if (panel.animationBehavior == NSWindowAnimationBehaviorNone) return 30;   // the default animates
+        const PrSurface overlay{.kind = PrSurfaceKind_NsView, .handle = (__bridge void*)panel.contentView};
+        nexus::prepareOverlayPanel(overlay);
+        if (panel.animationBehavior != NSWindowAnimationBehaviorNone) return 31;
+        if (panel.restorable) return 32;
+        if (panel.isVisible) return 33;   // it changes nothing on screen
+        nexus::prepareOverlayPanel({});   // no surface: nothing
+        [panel close];
     }
-    std::puts("foreground scheduling, notch coordinate conversion and the focus hand-back passed");
+    std::puts("foreground scheduling, notch coordinate conversion, the focus hand-back, a listed launcher's hide and "
+              "the overlay panel's "
+              "animation passed");
+    return 0;
+}
+
+int main() {
+    const int failed = run();
+    if (failed) std::fprintf(stderr, "nexus_platform_priority_tests: check %d failed\n", failed);
+    return failed;
 }

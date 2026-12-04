@@ -34,8 +34,10 @@
 #include "style.h"
 #include "tab_order.h"
 #include "offscreen.h"
+#include "frame_host.h"
 #include "view.h"
 #include "bus_line.h"
+#include "peer_talk.h"
 #include "credits_bubble.h"
 #ifdef NEXUS_TAKE_QUEUE_SHOT
 #include "policy/host.h"
@@ -244,6 +246,9 @@ struct Harness {
         view.stop = [this] { ++stops; };
         view.quit = [this] { ++quits; };
         view.moved = [this] { ++saves; };
+        // Pictures load at once, inside the round that wants them, so that a test that is not about loads sees each
+        // one by its next frame; the tests of loads keep them (HandPictures).
+        view.pictureLoads.runner = [](std::function<void()> job) { job(); };
         frame();
         frame();
     }
@@ -281,9 +286,11 @@ struct Harness {
         }, this);
     }
 
-    // Queues an event as the window does: to the context's main viewport, as it arrives (Caps Lock and all).
+    // Queues an event as the window does: to the context's main viewport, as it arrives (Caps Lock and all), a key for a
+    // focused text field read as mac mode has it first (frame_host.h editKeyTaken, FrameHost::event's last step).
     void push(PrAppEvent e) {
         e.time = time;
+        if (editKeyTaken(view, ui, e)) return;
         prUiPushEvent(ui, kPrUiViewportMain, &e);
     }
 
@@ -347,11 +354,6 @@ struct Harness {
         return e.empty() ? 0 : height(e.front());
     }
 
-    // The tab strip, the window's first child, and its tabs in order, at the last layout. Outside a drag the strip holds
-    // only its tabs.
-    PrLayoutNode strip() const {
-        return prLayoutNodeFirstChild(tree, window());
-    }
     // The window: the surface's one child (frame).
     PrLayoutNode window() const {
         return prLayoutNodeFirstChild(tree, prLayoutTreeRoot(tree));
@@ -498,41 +500,92 @@ void enterHoldsAndEmptyEnterSendsExactlyTheText() {
     CHECK(h.active().held.empty() && h.active().draft.empty());
 }
 
-// An empty Enter while the AI works with prompts queued, and nothing held, asks the server to stop the turn and read the
-// queue (View::takeQueue; Glenn, 2026-11-30: "stop what you are doing and read any queued up prompts"). Idle, with
-// nothing queued, or with something held (which the empty Enter releases), it asks nothing; text in the prompt is held.
-// The take's sound, the nudge, is the frame host's (frame_host.cpp takeQueue, test_frame_host.cpp): the view plays none
-// of its own for it, and the hold keeps its own sound.
+// An empty Enter while the AI works (Glenn, 2026-12-02, in steps: "When I press enter, and messages are queued up in
+// the bubble with the orange dashed outline. send them.", "enter again, NUDGES IT", "If there is NOTHING to interrupt
+// the AI for. play the fucking sound and thing and make it cosmetic. but doen't interrupt the AI"). With prompts sent
+// and waiting on the server, nothing held, it is the interrupt: the take (View::takeQueue), with the nudge's sound,
+// the beep-boop, and the scanner's flash (its merged prompt makes no blip: test_frame_host.cpp). With nothing waiting,
+// the nudge as feedback only: its sound and flash, nothing sent, nothing stopped, every press again (three presses,
+// three nudges). Each is one press: holding Enter (the key's repeats) does it once ("it should correspond to a press,
+// not a hold of enter"). Something held: the empty Enter sends it, and no more. Idle: nothing.
 void emptyEnterWhileWorkingTakesTheQueue() {
     Harness h;
     int takes = 0;
     h.view.takeQueue = [&] { ++takes; };
-    std::vector<const Chirp*> played;
-    h.view.playChirp = [&](const Chirp& cue) { played.push_back(&cue); };
+    const auto& sounds = h.view.windowApp.surface;
+    std::vector<std::string> played;
+    h.view.playChirp = [&](const Chirp& cue) {
+        played.push_back(&cue == &sounds.nudgeChirp ? "nudge" : &cue == &sounds.sendChirp ? "send" :
+            &cue == &sounds.holdChirp ? "hold" : "other");
+    };
     CursorState cursor = CursorState::Working;
     h.view.cursor = [&](std::size_t) { return cursor; };
-    h.enter();                                      // working, nothing queued: nothing
-    CHECK(takes == 0 && h.stops == 0 && h.active().transcript.empty());
+    // Enter held down: its press, then the key's repeats, then its release.
+    const auto holdEnter = [&](int repeats) {
+        h.push(keyEvent(PrAppEventKind_KeyDown, PrAppKey_Enter, PrAppKeyCode_Enter));
+        h.frame();
+        for (int i = 0; i < repeats; ++i) {
+            auto repeat = keyEvent(PrAppEventKind_KeyDown, PrAppKey_Enter, PrAppKeyCode_Enter);
+            repeat.keyboard.repeat = true;
+            h.push(repeat);
+            h.frame();
+        }
+        h.push(keyEvent(PrAppEventKind_KeyUp, PrAppKey_Enter, PrAppKeyCode_Enter));
+        h.frame();
+    };
+    const auto tab = h.active().id;
+    h.view.scanners[tab].started = 1;
+    for (int press = 0; press < 3; ++press) {       // working, nothing waiting: the nudge, every press, nothing else
+        played.clear();
+        const double before = h.view.scanners[tab].nudged;
+        for (int i = 0; i < 3; ++i) h.frame();
+        h.enter();
+        CHECK(takes == 0 && h.stops == 0 && h.active().transcript.empty());
+        CHECK((played == std::vector<std::string>{"nudge"}));
+        CHECK(h.view.scanners[tab].nudged > before);    // the scanner flashes again, its sweep from the left
+    }
+    played.clear();
+    holdEnter(4);                                   // held: one nudge, however long
+    CHECK(takes == 0 && h.stops == 0 && (played == std::vector<std::string>{"nudge"}));
+    played.clear();
     h.model.set_draft(0, "q1");
     CHECK(h.model.queue(0));
     h.model.set_draft(0, "q2");
     CHECK(h.model.queue(0));
     CHECK(h.active().queue.size() == 2 && h.active().draft.empty());
-    h.enter();                                      // working, two queued: the take
+    for (int i = 0; i < 3; ++i) h.frame();
+    double nudgedBefore = h.view.scanners[tab].nudged;
+    h.enter();                                      // working, two waiting: the take, with the nudge's sound and flash
+    CHECK(h.view.scanners[tab].nudged > nudgedBefore);
     CHECK(takes == 1 && h.stops == 0 && h.active().transcript.empty() && h.active().held.empty());
-    CHECK(played.empty());
+    CHECK((played == std::vector<std::string>{"nudge"}));
+    played.clear();
+    holdEnter(4);                                   // held: one take, however long
+    CHECK(takes == 2 && h.stops == 0 && (played == std::vector<std::string>{"nudge"}));
+    played.clear();
     h.type("   ");
     h.enter();                                      // whitespace only is empty
-    CHECK(takes == 2 && h.active().draft.empty() && h.active().held.empty());
+    CHECK(takes == 3 && h.active().draft.empty() && h.active().held.empty() &&
+          (played == std::vector<std::string>{"nudge"}));
+    played.clear();
     h.type("later");
-    h.enter();                                      // text is held, as ever
-    CHECK(takes == 2 && h.active().held == "later");
-    CHECK(played.size() == 1 && played[0] == &h.view.windowApp.surface.holdChirp);
-    h.enter();                                      // something held: the empty Enter releases it
-    CHECK(takes == 2 && h.active().held.empty());
+    h.enter();                                      // text is held, as ever: the orange dashed bubble
+    CHECK(takes == 3 && h.active().held == "later");
+    CHECK((played == std::vector<std::string>{"hold"}));
+    for (int i = 0; i < 3; ++i) h.frame();
+    nudgedBefore = h.view.scanners[tab].nudged;
+    h.enter();                                      // something held: the empty Enter sends it, its blip on the press
+    CHECK(takes == 3 && h.stops == 0 && h.active().held.empty() &&
+          (played == std::vector<std::string>{"hold", "send"}));
+    CHECK(h.view.scanners[tab].nudged == nudgedBefore);
     cursor = CursorState::Idle;
-    h.enter();                                      // idle, queue or not: nothing
-    CHECK(takes == 2);
+    played.clear();
+    h.enter();                                      // idle: the cosmetic nudge, no take ("ai is not working")
+    CHECK(takes == 3 && h.stops == 0 && (played == std::vector<std::string>{"nudge"}));
+    while (!h.active().queue.empty()) h.model.take_queued(0);
+    played.clear();
+    h.enter();
+    CHECK(takes == 3 && h.stops == 0 && (played == std::vector<std::string>{"nudge"}));
 }
 
 void logoutRequiresAnExplicitEnterAndNeverBecomesChat() {
@@ -640,11 +693,31 @@ void blankDraftsSendNothing() {
     h.enter();
     CHECK(h.active().transcript.empty());
     h.type("   ");
+    // A plain Enter on a blank draft is the empty Enter (window.star prompt_key, LOCKED: AGENTS.md, Stopping): the
+    // nudge, cosmetic here, which sends and queues nothing and leaves the blank draft cleared (FrameHost promptKey).
     h.enter();
+    CHECK(h.active().transcript.empty());
+    CHECK(h.active().queue.empty());
+    CHECK(h.active().draft.empty());
+    // Command-Enter on a blank draft, nothing held, is the cosmetic nudge, never a take or an interrupt (LOCKED:
+    // AGENTS.md "Prompts and sending", the row "empty | no | any | Command-Enter"; Glenn, 2026-12-03: "cmd-enter on
+    // nothing." "--> cosmetic nudge."): the nudge's sound alone, nothing sent, queued, held or stopped, and the blank
+    // draft cleared as the empty Enter's nudge clears it.
+    std::vector<std::string> played;
+    const auto& sounds = h.view.windowApp.surface;
+    h.view.playChirp = [&](const Chirp& cue) {
+        played.push_back(&cue == &sounds.nudgeChirp ? "nudge" : &cue == &sounds.sendChirp ? "send" : "other");
+    };
+    int takes = 0;
+    h.view.takeQueue = [&] { ++takes; };
+    h.type("   ");
     h.enter(style::kCommand);
     CHECK(h.active().transcript.empty());
     CHECK(h.active().queue.empty());
-    CHECK(h.active().draft == "   ");
+    CHECK(h.active().held.empty());
+    CHECK(h.active().draft.empty());
+    CHECK(takes == 0 && h.stops == 0);
+    CHECK((played == std::vector<std::string>{"nudge"}));
 }
 
 void commandDigitSelectsATabAndTypesNothing() {
@@ -854,7 +927,7 @@ void quitCommandQuitsTheClientOnly() {
     h.type("/help");
     h.enter();
     h.frame();
-    CHECK(h.view.help.open && helpText(h.view.help.sheet).find("/quit") != std::string::npos);
+    CHECK(h.view.help.open && helpText(h.view.help.sheet).find("/quit") == std::string::npos);   // off the sheet: "just ESC"
     CHECK(h.quits == 2);
 }
 
@@ -921,6 +994,183 @@ void escapeWindowedHidesNothing() {
     CHECK(h.hides == 0 && h.stops == 0);
     CHECK(h.active().draft == "draft");
     CHECK(h.model.active() == 0);
+}
+
+void hideModeTranscript(Model& model, std::size_t tab);
+
+// A key binding fires on the physical press only (Glenn, 2026-12-04: "holding cmd-H toggles rapidly between hide and
+// not hide AI stuffs", then "it really should be keyed only on PRESS"): for every chord of the shipped key table, one
+// press, a dozen of the platform's repeats (PrAppKeyboardEvent::repeat, NSEvent isARepeat), each in a frame of its own
+// as a held key's arrive, and the release run the binding exactly once; a second press runs it again. The one
+// exception is tab switching ("for tab switching, it's OK to let them race"): the policy's repeating_keys, by default
+// every chord bound to select_tab, run at each repeat. The key table is policy, so whatever chord a person binds holds
+// the same. Plant: drop `&& (binding.repeats || !prUiKeyRepeated(ui))` in captureShortcuts and every binding runs
+// thirteen times; drop repeating_keys from window.star and tab switching runs once.
+void heldKey(Harness& h, PrAppKey key, PrAppModifierFlags modifiers, int repeats,
+             const std::function<void()>& eachFrame = {}) {
+    h.push(keyEvent(PrAppEventKind_KeyDown, key, 0, modifiers));
+    h.frame();
+    if (eachFrame) eachFrame();
+    for (int i = 0; i < repeats; ++i) {
+        PrAppEvent repeat = keyEvent(PrAppEventKind_KeyDown, key, 0, modifiers);
+        repeat.keyboard.repeat = true;
+        h.push(repeat);
+        h.frame();
+        if (eachFrame) eachFrame();
+    }
+    h.push(keyEvent(PrAppEventKind_KeyUp, key, 0, modifiers));
+    h.frame();
+    if (eachFrame) eachFrame();
+}
+
+const Shortcut* bindingOf(const Harness& h, WindowCommand command, std::string_view type = {}) {
+    for (const auto& s : h.view.windowApp.shortcuts)
+        if (s.command == command && (type.empty() || s.type == type)) return &s;
+    return nullptr;
+}
+
+void everyBindingRunsOncePerPress() {
+    std::vector<Shortcut> table;
+    {
+        Harness h;
+        table = h.view.windowApp.shortcuts;
+        // The keys Glenn named are press-only: Command-W, Command-T, Command-Escape, Command-H; tab switching repeats.
+        for (const auto command : {WindowCommand::CloseTab, WindowCommand::OpenTerminal, WindowCommand::Stop,
+                 WindowCommand::HideMode, WindowCommand::Help, WindowCommand::Zoom}) {
+            const Shortcut* s = bindingOf(h, command);
+            CHECK(s != nullptr && !s->repeats);
+        }
+        std::size_t tabKeys = 0;
+        for (const auto& s : table) {
+            CHECK(s.repeats == (s.command == WindowCommand::SelectTab));
+            tabKeys += s.command == WindowCommand::SelectTab ? 1 : 0;
+        }
+        CHECK(tabKeys >= 12);   // Command-1 to Command-0, Command-Left and Command-Right
+    }
+    CHECK(table.size() > 10);
+    std::size_t tried = 0;
+    constexpr int kRepeats = 12;
+    for (const auto& binding : table) {
+        if (binding.key == PrAppKey(0)) continue;
+        Harness h;
+        h.frame();
+        const auto before = h.view.bindingsRun;
+        heldKey(h, binding.key, binding.modifiers, kRepeats);
+        const auto held = h.view.bindingsRun - before;
+        if (held == 0) continue;    // not bound in this state (the tab, a picker): nothing to repeat
+        ++tried;
+        const std::uint64_t want = binding.repeats ? 1 + kRepeats : 1;
+        if (held != want)
+            std::fprintf(stderr, "binding key %d modifiers %u ran %llu times for one held press, not %llu\n",
+                int(binding.key), unsigned(binding.modifiers), static_cast<unsigned long long>(held),
+                static_cast<unsigned long long>(want));
+        CHECK(held == want);
+    }
+    // The table's bindings in an AI's tab: the hide key, the tab keys, find, zoom and the rest all ran.
+    CHECK(tried * 2 > table.size());
+    {
+        // A second press is a press: it runs again.
+        Harness h;
+        const Shortcut* hide = bindingOf(h, WindowCommand::HideMode);
+        CHECK(hide != nullptr);
+        if (hide == nullptr) return;
+        const auto [key, modifiers] = std::pair{hide->key, hide->modifiers};
+        const auto before = h.view.bindingsRun;
+        heldKey(h, key, modifiers, 5);
+        heldKey(h, key, modifiers, 5);
+        CHECK(h.view.bindingsRun - before == 2);
+    }
+    {
+        // Tab switching races: a held Command-Right steps a tab at each repeat, to the last.
+        Harness h(std::vector<AIInfo>{{"a", "m"}, {"b", "m"}, {"c", "m"}, {"d", "m"}, {"e", "m"}});
+        CHECK(h.model.active() == 0);
+        heldKey(h, PrAppKey_Right, style::kCommand, 2);
+        CHECK(h.model.active() == 3);
+        heldKey(h, PrAppKey_Right, style::kCommand, 6);
+        CHECK(h.model.active() == 4);
+        heldKey(h, PrAppKey_Left, style::kCommand, 1);
+        CHECK(h.model.active() == 2);
+    }
+    {
+        // Command-W held closes one tab, not one per repeat; Command-T held opens one terminal.
+        Harness h;
+        const auto tabs = h.model.tab_count();
+        heldKey(h, PrAppKey('T'), style::kCommand, 8);
+        CHECK(h.model.tab_count() == tabs + 1);
+        heldKey(h, PrAppKey('T'), style::kCommand, 8);
+        CHECK(h.model.tab_count() == tabs + 2);
+        heldKey(h, PrAppKey('W'), style::kCommand, 8);
+        CHECK(h.model.tab_count() == tabs + 1);
+    }
+    // The prompt's own keys and the pickers' (ui_keys, model_effort_keys): a held key does what one tap does, in a
+    // twin window given the same draft. Enter (send or hold), Command-Enter (queue), Command-Shift-Enter (the nudge),
+    // Escape (hide), Command-M and Command-E (the model and effort pickers, whose own key steps a choice per press).
+    struct Seen {
+        std::string draft, held, choice;
+        std::size_t queue = 0, transcript = 0, active = 0, tabs = 0;
+        int hides = 0, stops = 0;
+        bool hideMode = false;
+        bool operator==(const Seen&) const = default;
+    };
+    const auto seen = [](const Harness& h) {
+        return Seen{h.active().draft, h.active().held, h.view.choiceKind, h.active().queue.size(),
+            h.active().transcript.size(), h.model.active(), h.model.tab_count(), h.hides, h.stops, h.view.hideMode};
+    };
+    const std::pair<PrAppKey, PrAppModifierFlags> keys[] = {
+        {PrAppKey_Enter, 0}, {PrAppKey_Enter, style::kCommand},
+        {PrAppKey_Enter, PrAppModifierFlags(style::kCommand | PrAppModifierFlag_Shift)}, {PrAppKey_Escape, 0},
+        {PrAppKey('M'), style::kCommand}, {PrAppKey('E'), style::kCommand}};
+    for (const auto& [key, modifiers] : keys) {
+        for (const char* draft : {"hello", ""}) {
+            Harness tapped, held;
+            for (Harness* h : {&tapped, &held}) {
+                if (*draft) h->type(draft);
+            }
+            tapped.key(key, 0, modifiers);
+            heldKey(held, key, modifiers, 10);
+            for (Harness* h : {&tapped, &held}) {
+                h->frame();
+                h->frame();
+            }
+            if (!(seen(tapped) == seen(held)))
+                std::fprintf(stderr, "held key %d modifiers %u with draft \"%s\" did more than one press\n", int(key),
+                    unsigned(modifiers), draft);
+            CHECK(seen(tapped) == seen(held));
+        }
+    }
+}
+
+// Still frames over a held hide key: hide mode turns once at the press and every frame after draws the same mode,
+// through the repeats and the release; nothing alternates (Glenn's rule: no flicker, ever). Each frame's drawn
+// transcript is read, not only the flag. The same for Escape, which hides the overlay once however long it is held.
+void heldHideKeyNeverFlickers() {
+    Harness h;
+    hideModeTranscript(h.model, 0);
+    for (int i = 0; i < 3; ++i) h.frame();
+    const Shortcut* hide = bindingOf(h, WindowCommand::HideMode);
+    CHECK(hide != nullptr);
+    if (hide == nullptr) return;
+    const auto [key, modifiers] = std::pair{hide->key, hide->modifiers};
+    int saved = 0;
+    h.view.hideModeChanged = [&] { ++saved; };
+    const bool was = h.view.hideMode;
+    const std::size_t drawnBefore = h.entries().size();
+    std::vector<std::pair<bool, std::size_t>> frames;   // each frame's mode and the transcript entries it drew
+    heldKey(h, key, modifiers, 20, [&] { frames.emplace_back(h.view.hideMode, h.entries().size()); });
+    h.frame();
+    frames.emplace_back(h.view.hideMode, h.entries().size());
+    CHECK(saved == 1 && h.view.hideMode != was);
+    // The two modes draw differently, so a frame that went back would show.
+    CHECK(frames.back().second != drawnBefore);
+    std::size_t changes = 0;
+    for (std::size_t i = 1; i < frames.size(); ++i) changes += frames[i] != frames[i - 1] ? 1 : 0;
+    CHECK(changes <= 1);
+    for (const auto& frame : frames) CHECK(frame.first != was);
+    // Escape held: the overlay is asked to hide once.
+    Harness e;
+    e.type("draft");
+    heldKey(e, PrAppKey_Escape, 0, 12);
+    CHECK(e.hides == 1 && e.active().draft == "draft");
 }
 
 // While an input method composes, Escape is the input method's (it cancels the composition): no hide.
@@ -1479,6 +1729,144 @@ void switchRunIsOneBubble() {
     }
 }
 
+// Peer talk (docs/peer-talk.md): in hide mode what the server marked peer talk (another AI's message that opened a
+// turn, and the AI's text and tool lines in it) shows nothing at all: no line, no count, no Show, no space (Glenn,
+// 2026-12-02: "i don't need or want to see 3 messages with stella"). The transcript lays out exactly as it would with
+// the peer entries absent: the same items, the person's next message at the same place. With hide mode off everything
+// shows as before; a turn the person started is never hidden; the AI's text that ends a peer turn with a question
+// shows once the turn is over; peer text still growing is never drawn.
+// Plant: put back the quiet line (any item for a run of peer talk); the items differ and the next message moves.
+void peerTalkHiddenShowsNothing() {
+    const auto peer = [](EntryKind kind, std::string text) {
+        Entry e{kind, std::move(text)};
+        e.peer = true;
+        return e;
+    };
+    const auto contains = [](Harness& h, const std::string& part) {
+        std::vector<std::string> texts;
+        textsUnder(h, h.window(), texts);
+        for (const auto& t : texts) if (t.find(part) != std::string::npos) return true;
+        return false;
+    };
+    const auto frames = [](Harness& h) { for (int i = 0; i < 3; ++i) h.frame(); };
+    const auto table = [&](Model& model, bool withPeer) {
+        model.append(0, Entry{EntryKind::Person, "hello"});
+        model.append(0, Entry{EntryKind::AI, "Hi there."});
+        if (withPeer) {
+            model.append(0, peer(EntryKind::Bus, "stella\nCan you check the ring test?"));
+            model.append(0, peer(EntryKind::AI, "Noted, checking."));
+            model.append(0, peer(EntryKind::Tool, "nexus_bus_send: to stella"));
+            model.append(0, peer(EntryKind::Bus, "nexus/emma\nAlso the queue."));
+            model.append(0, peer(EntryKind::AI, "Done with both."));
+        }
+        model.append(0, Entry{EntryKind::Person, "what are you two doing?"});
+    };
+    {
+        // Hidden: nothing of it, and the layout is the one without it.
+        Harness with, without;
+        with.view.hideMode = without.view.hideMode = true;
+        table(with.model, true);
+        table(without.model, false);
+        frames(with);
+        frames(without);
+        CHECK(contains(with, "Hi there.") && contains(with, "hello") && contains(with, "what are you two doing?"));
+        CHECK(!contains(with, "Noted, checking.") && !contains(with, "Done with both.") && !contains(with, "ring test"));
+        CHECK(!contains(with, "messages with") && !contains(with, "message with") && !contains(with, "Stella"));
+        CHECK(with.findText(with.window(), "Show") == kPrLayoutNodeNone);
+        CHECK(with.view.hiddenItems.size() > 0 && without.view.hiddenItems.size() > 0);
+        if (with.view.hiddenItems.empty() || without.view.hiddenItems.empty()) return;
+        CHECK(with.view.hiddenItems[0].first.size() == without.view.hiddenItems[0].first.size());
+        // No space: from the AI's reply to the person's next message is the same distance with the peer talk as
+        // without it, wherever the transcript is scrolled.
+        const auto gap = [](Harness& h) {
+            const auto above = h.findText(h.window(), "Hi there.");
+            const auto below = h.findText(h.window(), "what are you two doing?");
+            CHECK(above != kPrLayoutNodeNone && below != kPrLayoutNodeNone);
+            if (above == kPrLayoutNodeNone || below == kPrLayoutNodeNone) return -1.0f;
+            return h.bounds(below).top - h.bounds(above).bottom;
+        };
+        const float withGap = gap(with), withoutGap = gap(without);
+        CHECK(withoutGap > 0 && std::abs(withGap - withoutGap) < 0.5f);
+    }
+    {
+        // Hide mode off: every entry as before.
+        Harness h;
+        h.view.hideMode = false;
+        table(h.model, true);
+        frames(h);
+        CHECK(contains(h, "Noted, checking.") && contains(h, "Done with both.") && contains(h, "ring test"));
+        CHECK(!contains(h, "messages with"));
+    }
+    {
+        // A turn the person started is never hidden: another AI's message steered into it is not peer talk.
+        Harness h;
+        h.view.hideMode = true;
+        h.model.append(0, Entry{EntryKind::Person, "fix it"});
+        h.model.append(0, Entry{EntryKind::Bus, "stella\nI can help"});
+        h.model.append(0, Entry{EntryKind::AI, "Working on it with Stella."});
+        frames(h);
+        CHECK(contains(h, "Working on it with Stella."));
+    }
+    {
+        // A question that ends a peer turn shows once the turn is over, not while it runs; a question mid-turn (a
+        // tool line of the turn follows) never does.
+        Harness h;
+        h.view.hideMode = true;
+        CursorState cursor = CursorState::Busy;
+        h.view.cursor = [&](std::size_t) { return cursor; };
+        h.model.append(0, peer(EntryKind::Bus, "stella\nShall we merge?"));
+        h.model.append(0, peer(EntryKind::AI, "Which branch, Stella?"));
+        h.model.append(0, peer(EntryKind::Tool, "nexus_bus_send: to stella"));
+        h.model.append(0, peer(EntryKind::AI, "Should I merge Stella's branch now?"));
+        frames(h);
+        CHECK(!contains(h, "Should I merge") && !contains(h, "Which branch") && !contains(h, "message with"));
+        cursor = CursorState::Idle;
+        frames(h);
+        CHECK(contains(h, "Should I merge Stella's branch now?") && !contains(h, "Which branch"));
+        CHECK(!contains(h, "message with") && !contains(h, "Shall we merge"));
+    }
+    {
+        // Peer text still growing shows nothing; the person's reply growing shows as ever.
+        Harness h;
+        h.view.hideMode = true;
+        std::string live = "Streaming to Stella";
+        bool growingPeer = true;
+        h.view.growing = [&](std::size_t) { return &live; };
+        h.view.growingPeer = [&](std::size_t) { return growingPeer; };
+        h.model.append(0, peer(EntryKind::Bus, "stella\nping"));
+        frames(h);
+        CHECK(!contains(h, "Streaming to Stella") && !contains(h, "message with"));
+        growingPeer = false;
+        frames(h);
+        CHECK(contains(h, "Streaming to Stella"));
+    }
+}
+
+// Which peer entries hide mode shows (src/peer_talk.h): only the AI's question that ends its turn, and that one
+// undecided while it is the last entry and the turn still runs.
+void peerShownDecides() {
+    std::vector<Entry> t;
+    const auto add = [&](EntryKind kind, std::string text) {
+        Entry e{kind, std::move(text)};
+        e.peer = true;
+        t.push_back(std::move(e));
+    };
+    add(EntryKind::Bus, "nexus/stella\nhi");
+    add(EntryKind::AI, "Which one, Stella?");       // a question to Stella, mid-turn: a tool follows
+    add(EntryKind::Tool, "nexus_bus_send: to stella");
+    add(EntryKind::AI, "Glenn, may I deploy?");     // ends the turn: another message follows
+    add(EntryKind::Bus, "stella\nagain");
+    add(EntryKind::AI, "Fine?");                    // the last entry: ends the turn only when not busy
+    CHECK(peerShown(t, 0, false, false) == PeerShown::Hidden);
+    CHECK(peerShown(t, 1, false, false) == PeerShown::Hidden);
+    CHECK(peerShown(t, 2, false, false) == PeerShown::Hidden);
+    CHECK(peerShown(t, 3, false, false) == PeerShown::Ask);
+    CHECK(peerShown(t, 4, false, false) == PeerShown::Hidden);
+    CHECK(peerShown(t, 5, false, false) == PeerShown::Ask);
+    CHECK(peerShown(t, 5, true, false) == PeerShown::Undecided);
+    CHECK(peerShown(t, 5, false, true) == PeerShown::Undecided);
+}
+
 void copyMarkdownConversation() {
     Harness h;
     h.model.append(0, Entry{EntryKind::Person, "**Hello**"});
@@ -1535,6 +1923,66 @@ void copyMarkdownConversation() {
     copied.clear();
     CHECK(event(keyEvent(PrAppEventKind_KeyDown, 'C', PrAppKeyCode_KeyC, style::kCommand)));
     CHECK(copied == "Hello\n\nworld");
+}
+
+// On every touch screen a finger's drag over the transcript scrolls and selects nothing; a double tap still quotes the
+// paragraph into the prompt, as a double-click does; a mouse's drag (an iPad's trackpad, a desktop) still selects
+// (owner, 2026-12-03: "the touch and drag in the output window is scroll", "not select.", "double tap can select
+// paragraph etc. that's fine -- and then quote."). Plant: let a finger's press drag a selection as a mouse's does.
+void aFingerDragSelectsNothing() {
+    Harness h;
+    h.model.append(0, Entry{EntryKind::Person, "Hello there"});
+    h.model.append(0, Entry{EntryKind::AI, "The quick brown fox jumps over the lazy dog."});
+    h.frame(); h.frame();
+    // The reply's first text leaf: on macOS the whole sentence, on Linux's faces its first run of it; either is the
+    // paragraph's text, and a drag across it is a drag over the transcript.
+    const auto quick = h.findTextStarting(h.window(), "The");
+    CHECK(quick);
+    if (!quick) return;
+    const auto r = h.bounds(quick);
+    const PrVec2 from{r.left + 1, (r.top + r.bottom) / 2}, to{r.right - 1, (r.top + r.bottom) / 2};
+    std::string copied;
+    FrameHost host;
+    host.view = &h.view;
+    host.model = &h.model;
+    h.view.copy = [&](const std::string& s) { copied = s; return true; };
+    const auto press = [&](PrAppEventKind kind, PrVec2 at, PrAppPointerType type, uint32_t clicks = 1) {
+        auto e = pointerEvent(kind, at);
+        e.pointer.type = type;
+        e.pointer.clicks = kind == PrAppEventKind_PointerDown ? clicks : 0;
+        return host.event(e);
+    };
+    const auto copy = [&] {
+        copied.clear();
+        host.event(keyEvent(PrAppEventKind_KeyDown, 'C', PrAppKeyCode_KeyC, style::kCommand));
+        return copied;
+    };
+    for (const bool cancelled : {false, true}) {
+        // A finger pressed on the text and dragged across it, then lifted, or cancelled as the system's pan takes it.
+        press(PrAppEventKind_PointerDown, from, PrAppPointerType_Touch);
+        for (int step = 1; step <= 4; ++step)
+            press(PrAppEventKind_PointerMove, {from.x + (to.x - from.x) * float(step) / 4, from.y}, PrAppPointerType_Touch);
+        // The cast: a conditional of two of the kit's enumerators is the enum's underlying type (MSVC /W4: C4244).
+        press(static_cast<PrAppEventKind>(cancelled ? PrAppEventKind_PointerCancel : PrAppEventKind_PointerUp), to,
+            PrAppPointerType_Touch);
+        h.frame();
+        CHECK(copy().empty());
+        CHECK(prLayoutNodeHighlights(h.tree, quick, nullptr, 0) == 0);
+    }
+    // The same drag with a mouse selects the text, as it always has.
+    press(PrAppEventKind_PointerDown, from, PrAppPointerType_Mouse);
+    press(PrAppEventKind_PointerMove, to, PrAppPointerType_Mouse);
+    press(PrAppEventKind_PointerUp, to, PrAppPointerType_Mouse);
+    h.frame();
+    CHECK(!copy().empty());
+    // A double tap quotes the paragraph into the prompt.
+    CHECK(h.model.tab(0).draft.empty());
+    press(PrAppEventKind_PointerDown, from, PrAppPointerType_Touch, 1);
+    press(PrAppEventKind_PointerUp, from, PrAppPointerType_Touch);
+    press(PrAppEventKind_PointerDown, from, PrAppPointerType_Touch, 2);
+    press(PrAppEventKind_PointerUp, from, PrAppPointerType_Touch);
+    h.frame();
+    CHECK(h.model.tab(0).draft == "> The quick brown fox jumps over the lazy dog.\n\n");
 }
 
 void namedBusBubbles() {
@@ -1663,7 +2111,8 @@ Edges transcriptEdges(Harness& h, bool held) {
     // The reply's parts by name: a heading, paragraphs and the code block start on the edge.
     for (const auto* text : {"The roadmap", "The paper is on the roadmap as a new row in the Width area.",
              "The roadmap page is regenerated and its check passes.", "nova-roadmap check"}) {
-        const auto found = h.findTextStarting(h.window(), text);
+        // By its first words: an orphan break draws a paragraph as two leaves, the first of them its opening.
+        const auto found = h.findTextStarting(h.window(), std::string(text).substr(0, 24));
         CHECK(found);
         if (found) {
             const float at = h.bounds(found).left;
@@ -1677,7 +2126,11 @@ Edges transcriptEdges(Harness& h, bool held) {
     const auto marker = [&](PrLayoutNode text) { return prLayoutNodeFirstChild(h.tree, prLayoutNodeParent(h.tree, text)); };
     const auto first = itemText("The source:");
     const auto questions = itemText("The open questions:");
-    const auto nested = itemText("whether the loops can draft usefully;");
+    // By its start: with a wider system font (DejaVu Sans, Linux's default) the item wraps, and its text is a leaf per
+    // line ("whether the loops can ", then the rest).
+    const auto nestedLeaf = h.findTextStarting(h.window(), "whether the loops");
+    CHECK(nestedLeaf);
+    const auto nested = prLayoutNodeParent(h.tree, prLayoutNodeParent(h.tree, nestedLeaf));
     CHECK(near(h.bounds(marker(first)).left, e.left));
     CHECK(h.bounds(first).left > h.bounds(marker(first)).right - 0.5f);
     CHECK(near(h.bounds(marker(questions)).left, e.left));
@@ -1754,10 +2207,175 @@ int promptShot(const char* path) {
     return shot.write(path, false) ? 0 : 1;
 }
 
+// `nexus_input_tests --queue-shot FILE [before]`: a sent bubble, a bubble the server holds in its queue, and a held
+// bubble, at 2x as the window draws them (offscreen.h), the AI at work. With `before`, the queued bubble as it was
+// drawn before it had a look of its own (queued_outline_width 0: as a sent one).
+int queueShot(const char* path, bool before) {
+    Harness h;
+    h.extent = h.view.extent = {1000, 720};
+    (void)before;
+    h.view.cursor = [](std::size_t) { return CursorState::Working; };
+    h.model.append(0, {EntryKind::Person, "Sent: the AI has this one."});
+    h.model.append(0, {EntryKind::AI, "Working on it."});
+    h.model.set_draft(0, "Queued: sent, waiting for the AI to take it.");
+    h.model.queue(0);
+    h.model.set_draft(0, "Held: not sent yet.");
+    h.model.hold_draft(0);
+    h.frame();
+    h.frame();
+    OffscreenFrame shot(h.view, h.fonts, h.extent, 2, false);
+    for (int i = 0; i < 4; ++i) shot.frame();
+    return shot.write(path, false) ? 0 : 1;
+}
+
+// The owner's sentence (Glenn, 2026-12-01), then a line of every other inline style.
+const std::string kItalicSentence = "This is testing markdown *cursive*. Notice how it doesn't work in prompt.";
+const std::string kInlineStyles = "_under_, **strong**, ***both***, `code`, ~~strike~~ and https://example.com";
+
+// `nexus_input_tests --prompt-markdown-shot FILE`: the person's sent bubble and, under it, the prompt holding the same
+// Markdown as it is typed, at 2x as the window draws them (offscreen.h): what the bubble shows, the prompt shows.
+// With CARET, the prompt's caret stands at that offset, as a person editing there puts it.
+int promptMarkdownShot(const char* path, int caret = -1) {
+    Harness h;
+    h.extent = h.view.extent = {1200, 520};
+    const std::string text = kItalicSentence + "\n" + kInlineStyles;
+    h.model.append(0, {EntryKind::Person, text});
+    h.model.set_draft(0, text);
+    h.frame();
+    h.frame();
+    h.view.prompted = ~std::size_t(0);
+    OffscreenFrame shot(h.view, h.fonts, h.extent, 2, false);
+    for (int i = 0; i < 2; ++i) shot.frame();
+    // The shot draws its own ui: the caret is set in it, between its frames, where its prompt reads it.
+    if (caret >= 0)
+        prUiTextEditSetSelection(shot.ui(), h.view.prompt, PrUiTextSelection{uint32_t(caret), uint32_t(caret)});
+    for (int i = 0; i < 4; ++i) shot.frame();
+    return shot.write(path, false) ? 0 : 1;
+}
+
+// `nexus_input_tests --draft-shot FILE TEXT`: the prompt holding TEXT with the caret at its end, at 2x as the window draws it.
+int draftShot(const char* path, const char* text, float headroom = 0) {
+    Harness h;
+    if (headroom > 0) h.display.headroom = h.display.potentialHeadroom = headroom;
+    h.extent = h.view.extent = {1200, 300};
+    h.model.set_draft(0, text);
+    h.frame();
+    h.frame();
+    h.view.prompted = ~std::size_t(0);
+    OffscreenFrame shot(h.view, h.fonts, h.extent, 2, false);
+    if (headroom > 0) shot.setHeadroom(headroom);
+    for (int i = 0; i < 2; ++i) shot.frame();
+    const auto end = uint32_t(std::strlen(text));
+    prUiTextEditSetSelection(shot.ui(), h.view.prompt, PrUiTextSelection{end, end});
+    for (int i = 0; i < 4; ++i) shot.frame();
+    if (headroom > 0) {
+        // With headroom, the brightest red of the text's first 40 characters (linear half floats), as a display of that
+        // headroom draws them: the number the person's eye sees as the white of the text.
+        std::vector<uint8_t> bytes;
+        if (!shot.pixelsHdr(bytes, false)) return 1;
+        const auto half = [](uint16_t v) {
+            const int e = (v >> 10) & 31;
+            const float m = float(v & 1023);
+            return e == 0 ? m / 1024 * std::ldexp(1.f, -14) : (1 + m / 1024) * std::ldexp(1.f, e - 15);
+        };
+        float best = 0;
+        for (uint32_t y = 420; y < 500; ++y)
+            for (uint32_t x = 70; x < 600; ++x) {
+                uint16_t v;
+                std::memcpy(&v, &bytes[(size_t(y) * 2400 + x) * 8], 2);
+                best = std::max(best, half(v));
+            }
+        std::printf("text peak red %g at headroom %g\n", double(best), double(headroom));
+    }
+    return shot.write(path, false) ? 0 : 1;
+}
+
 PrLayoutDecorationStyle decorationOf(const Harness& h, PrLayoutNode node) {
     if (prLayoutNodeKind(h.tree, node) == PrLayoutNodeKind_Text) return prLayoutDecorationStyleDefault();
     const auto record = prLayoutStyleRecord(h.tree, prLayoutNodeStyle(h.tree, node));
     return prLayoutDecorationStyleRecord(h.tree, record.groups[PrLayoutGroup_Decoration]);
+}
+
+// The scanner's lamps as the last frame drew them, left to right: each lamp's core lightness (the sum of its fill's
+// channels), from the row the strip is (the transcript column's last child, as nudgeShot finds it).
+std::vector<double> scannerLamps(const Harness& h) {
+    PrLayoutNode row = kPrLayoutNodeNone;
+    for (auto n = prLayoutNodeFirstChild(h.tree, h.view.conversation); n != kPrLayoutNodeNone; n = prLayoutNodeNextSibling(h.tree, n))
+        row = n;
+    std::vector<double> out;
+    for (auto n = prLayoutNodeFirstChild(h.tree, row); row != kPrLayoutNodeNone && n != kPrLayoutNodeNone;
+            n = prLayoutNodeNextSibling(h.tree, n)) {
+        const PrColor c = prColorFromColor16(decorationOf(h, n).background);
+        out.push_back(double(c.r) + c.g + c.b);
+    }
+    return out;
+}
+
+// The nudge as the person makes it (Glenn, 2026-12-02: "It seems to be that the nudge flash on the knight rider bar is
+// not reliable, or has gone away." and "extend the nudge so it flashes, then goes dark, before restarting the knight
+// rider sweep left to right (after the sound finishes basically)."): an empty Enter pressed while the AI works with
+// nothing queued, through the prompt as the window takes it, on made-up time, with one lamp and with four. On the frame
+// after the press every lamp is lit alike, brighter than the sweep ever drew any lamp in the cycle before; the flash
+// only falls, every lamp alike, to dark at scanner_nudge_seconds; the strip stays dark, every lamp unlit, until
+// scanner_nudge_dark_seconds more have passed; then the sweep restarts with its first lamp, on the left, the lit one.
+void emptyEnterNudgeFlashesTheScanner() {
+    for (unsigned agents : {1u, 4u}) {
+        Harness h;
+        h.model.append(0, Entry{EntryKind::AI, "Working."});
+        h.view.cursor = [](std::size_t) { return CursorState::Working; };
+        h.view.activeAgents = [agents](std::size_t) { return agents; };
+        const auto& style = h.view.windowApp.transcriptStyle;
+        const auto tab = h.active().id;
+        for (int i = 0; i < 120; ++i) h.frame();             // the sweep well under way
+        double brightest = 0, dimmest = 1e9;                  // over a whole cycle of the sweep
+        for (int i = 0; i < int(style.scannerSeconds * 60) + 2; ++i) {
+            h.frame();
+            const auto lamps = scannerLamps(h);
+            CHECK(lamps.size() == agents);
+            for (double v : lamps) brightest = std::max(brightest, v), dimmest = std::min(dimmest, v);
+        }
+        CHECK(h.view.scanners[tab].nudged == -100);
+        h.enter();                                            // the nudge: working, nothing queued, nothing held
+        const double nudged = h.view.scanners[tab].nudged;
+        CHECK(nudged > 1000);
+        const double fade = style.scannerNudgeSeconds, dark = style.scannerNudgeDarkSeconds;
+        CHECK(fade > 0 && dark > 0);
+        h.frame();
+        const auto at = scannerLamps(h);
+        CHECK(at.size() == agents);
+        if (at.size() != agents) continue;
+        for (double v : at) CHECK(v == at[0]);
+        // The flash: every lamp near the head's full light, less the one frame of its fade since the press (with the
+        // shipped 0.3 s fade, eased out, about a tenth of it; ScannerNudge::left).
+        const double since = h.time - nudged, rest = 1 - since / fade;
+        CHECK(since > 0 && since < fade);
+        CHECK(at[0] > brightest * rest * rest * 0.95);
+        double last = at[0], unlit = -1;
+        bool sawDark = false;
+        while (h.time + 1.0 / 60 < nudged + fade + dark) {
+            h.frame();
+            const double sinceNudge = h.time - nudged;
+            const auto lamps = scannerLamps(h);
+            if (lamps.size() != agents) { CHECK(lamps.size() == agents); break; }
+            for (double v : lamps) CHECK(v == lamps[0]);      // no sweep: every lamp alike
+            CHECK(lamps[0] <= last);                          // the flash only falls
+            last = lamps[0];
+            if (sinceNudge >= fade) {                         // the dark: every lamp as unlit as the sweep's darkest
+                if (unlit < 0) unlit = lamps[0];
+                CHECK(lamps[0] == unlit && unlit <= dimmest);
+                sawDark = true;
+            }
+        }
+        CHECK(sawDark);
+        h.frame();                                            // the restart: the sweep from the left
+        const auto restarted = scannerLamps(h);
+        CHECK(restarted.size() == agents);
+        if (restarted.size() != agents) continue;
+        CHECK(h.time - nudged >= fade + dark);
+        CHECK(restarted[0] > unlit);
+        CHECK(restarted[0] == *std::max_element(restarted.begin(), restarted.end()));
+        if (agents > 1) CHECK(restarted.back() < restarted[0]);
+    }
 }
 
 PrColor16 inkOf(const Harness& h, PrLayoutNode node) {
@@ -1780,13 +2398,47 @@ DrawnQuote transcriptQuote(const Harness& h, PrLayoutNode leaf) {
 
 PrLayoutNode transcriptQuoteRow(const Harness& h, PrLayoutNode leaf) { return transcriptQuote(h, leaf).row; }
 
+// The text leaves under `root` that together hold `text`, in order: one leaf, or more where the layout split the
+// paragraph (an AI reply's orphan break, replyOrphanBreak, ends a leaf at the line it forces, and whether a paragraph
+// takes one depends on the face's widths: DejaVu Sans on Linux, SF on macOS). Empty when no run of leaves is `text`.
+std::vector<PrLayoutNode> paragraphLeaves(const Harness& h, PrLayoutNode root, std::string_view text) {
+    std::vector<PrLayoutNode> leaves;
+    std::vector<std::string_view> texts;
+    textNodes(h.tree, root, [&](PrLayoutNode leaf) {
+        const auto t = prLayoutNodeText(h.tree, leaf);
+        leaves.push_back(leaf);
+        texts.emplace_back(t.data ? t.data : "", t.size);
+    });
+    for (std::size_t i = 0; i < leaves.size(); ++i) {
+        std::size_t at = 0;
+        for (std::size_t j = i; j < leaves.size() && !texts[j].empty() && text.substr(at).starts_with(texts[j]); ++j) {
+            at += texts[j].size();
+            if (at == text.size()) return {leaves.begin() + std::ptrdiff_t(i), leaves.begin() + std::ptrdiff_t(j + 1)};
+        }
+    }
+    return {};
+}
+
+// The text boxes of a paragraph's leaves (paragraphLeaves), in order, at most `capacity`.
+uint32_t paragraphBoxes(const Harness& h, const std::vector<PrLayoutNode>& leaves, PrLayoutRect* boxes, uint32_t capacity) {
+    uint32_t count = 0;
+    for (const auto leaf : leaves) {
+        const auto size = prLayoutNodeText(h.tree, leaf).size;
+        count += prLayoutNodeTextRangeBoxes(h.tree, leaf, 0, uint32_t(size), PrLayoutCoordinates_Viewport, boxes + count,
+                                            capacity - count);
+        if (count >= capacity) return capacity;
+    }
+    return count;
+}
+
 void checkMarkdownQuote(Harness& h, bool marks) {
     const std::string words = "iW This quote wraps within the bubble when the available width is used up. "
                               "The following line stays inside the same bubble.";
     h.model.append(0, {EntryKind::AI, "> " + words + "\n>\n> Second paragraph\n\n│ Literal bar"});
     h.frame();
     h.frame();
-    const auto first = h.findText(h.window(), words);
+    const auto paragraph = paragraphLeaves(h, h.window(), words);
+    const auto first = paragraph.empty() ? kPrLayoutNodeNone : paragraph.front();
     const auto second = h.findText(h.window(), "Second paragraph");
     const auto literal = h.findText(h.window(), "│ Literal bar");
     CHECK(first && second && literal);
@@ -1807,8 +2459,8 @@ void checkMarkdownQuote(Harness& h, bool marks) {
     CHECK(content == container(second) && content != container(literal));
     CHECK(near(h.bounds(second).left, h.bounds(first).left));
     PrLayoutRect lines[16]{};
-    const auto count = prLayoutNodeTextRangeBoxes(h.tree, first, 0, static_cast<uint32_t>(words.size()),
-                                                 PrLayoutCoordinates_Viewport, lines, 16);
+    for (const auto leaf : paragraph) CHECK(container(leaf) == content);
+    const auto count = paragraphBoxes(h, paragraph, lines, 16);
     CHECK(count >= 2 && count <= 16);
     if (count < 2 || count > 16) return;
     const auto nextLine = std::find_if(lines + 1, lines + count, [&](const auto& box) {
@@ -2196,19 +2848,42 @@ void usageReportBubble() {
     checkTextPaint(h, "Normal reply", theme.ink, *theme.panelFill);
 }
 
+PrLayoutNode tableCellOf(const Harness& h, PrLayoutNode leaf);
+
+// A table's rows meet and its cells wrap, and a long column keeps its share of a squeezed table. The squeezed case is a
+// table at a quarter of its natural width (every column at its max-content), measured in the faces this machine draws
+// with: automatic table layout shares the room by the columns' content widths, so a window width in pixels squeezes a
+// table harder where the face is wider (DejaVu Sans on Linux sets this table 21% wider than SF on macOS, where a
+// quarter of it is the 680-pixel window this test used to take).
 void markdownTableRowsMeetAndWrap() {
     const std::string next = "Keep investigating the quality threshold and confirm the result before merging.";
     const std::string md = "Before the table\n\n| Item | State | Next |\n| --- | --- | --- |\n"
         "| Sparse top-K | Fixed, quality gate **red** again | " + next + " |\n"
         "| Follow-up | | Verify |\n\nAfter the table";
-    for (float width : {680.f, 1200.f}) {
-        Harness h;
+    const auto layOut = [&](Harness& h, float width) {
         h.extent = h.view.extent = {width, 1100};
         h.model.append(0, {EntryKind::AI, md});
         for (int i = 0; i < 3; ++i) {
             h.view.windowApp.transcriptStyle.replyWidth = 60;
             h.frame();
         }
+    };
+    // The table's width in a window `width` wide, from its first column's start to its last column's end.
+    const auto tableWidth = [&](float width) {
+        Harness h;
+        layOut(h, width);
+        const auto first = tableCellOf(h, h.findText(h.window(), "Item")), last = tableCellOf(h, h.findText(h.window(), "Next"));
+        return first && last ? h.bounds(last).right - h.bounds(first).left : 0.f;
+    };
+    // Its natural width, in a window wide enough to hold it; and two widths at which it fills the reply, which grows
+    // in step with the window, to find the window that holds a quarter of the natural width.
+    const float natural = tableWidth(4000), at680 = tableWidth(680), at1200 = tableWidth(1200);
+    CHECK(natural > 0 && natural < 0.5f * 4000 && at680 > 0 && at1200 > at680 && at1200 < natural);
+    if (!(natural > 0 && at1200 > at680)) return;
+    const float quarter = 680 + (natural / 4 - at680) * (1200 - 680) / (at1200 - at680);
+    for (float width : {quarter, 1200.f}) {
+        Harness h;
+        layOut(h, width);
         auto cell = [&](const std::string& content) {
             const auto leaf = h.findText(h.window(), content);
             auto node = leaf ? prLayoutNodeParent(h.tree, leaf) : kPrLayoutNodeNone;
@@ -2231,6 +2906,9 @@ void markdownTableRowsMeetAndWrap() {
         CHECK(near(c.left, d.left) && near(d.left, e.left) && near(c.right, e.right));
         CHECK(c.right <= h.extent.x && c.right - a.left <= 0.60f * width);
         CHECK(c.right - a.left > 0.50f * width);
+        if (!(c.right - c.left >= (c.right - a.left) * 0.29f))
+            std::fprintf(stderr, "table at %g: columns %g %g %g of %g\n", double(width), double(a.right - a.left),
+                         double(b.right - b.left), double(c.right - c.left), double(c.right - a.left));
         CHECK(c.right - c.left >= (c.right - a.left) * 0.29f);
         PrLayoutRect lines[32]{};
         const auto leaf = h.findText(detail, next);
@@ -2371,16 +3049,16 @@ void markdownListsAndLinks() {
     h.model.append(0, {EntryKind::AI, "9. " + words + "\n10. Second  \n    continuation\n    - Nested [web link](https://example.org/path) "});
     h.frame();
     h.frame();
-    auto first = h.findText(h.window(), words);
+    const auto paragraph = paragraphLeaves(h, h.window(), words);
     auto second = h.findText(h.window(), "Second\ncontinuation");
     auto nested = h.findText(h.window(), "web link");
-    CHECK(first && second && nested);
-    if (!first || !second || !nested) return;
+    CHECK(!paragraph.empty() && second && nested);
+    if (paragraph.empty() || !second || !nested) return;
     PrLayoutRect lines[16]{};
     auto boxes = [&](PrLayoutNode node, size_t size) {
         return prLayoutNodeTextRangeBoxes(h.tree, node, 0, static_cast<uint32_t>(size), PrLayoutCoordinates_Viewport, lines, 16);
     };
-    CHECK(boxes(first, words.size()) >= 2);
+    CHECK(paragraphBoxes(h, paragraph, lines, 16) >= 2);
     float x = prLayoutUnitToPx(lines[0].left);
     CHECK(near(x, prLayoutUnitToPx(lines[1].left)));
     CHECK(boxes(second, 19) >= 2);
@@ -2405,19 +3083,35 @@ void markdownListsAndLinks() {
     checkTextPaint(h, "web link", h.look.tabs.selectedFill, *h.look.transcriptStyle.panelFill);
 }
 
-// The prompt's text leaf and its highlights at the last layout.
+// The prompt's text and its highlights at the last layout: all its leaves (a leaf for each style run of a styled
+// prompt, promptStyledBuffer) as one text, a highlight cut at a leaf's edge joined again.
 struct PromptPaint { std::string text; std::vector<PrLayoutHighlight> highlights; PrRect bounds; };
 PromptPaint promptPaint(const Harness& h) {
     PromptPaint out{};
-    PrLayoutNode leaf = kPrLayoutNodeNone;
-    textNodes(h.tree, h.view.prompt, [&](PrLayoutNode node) { if (!leaf) leaf = node; });
-    CHECK(leaf != kPrLayoutNodeNone);
-    if (!leaf) return out;
-    const auto raw = prLayoutNodeText(h.tree, leaf);
-    out.text.assign(raw.data, raw.size);
-    out.highlights.resize(prLayoutNodeHighlights(h.tree, leaf, nullptr, 0));
-    prLayoutNodeHighlights(h.tree, leaf, out.highlights.data(), uint32_t(out.highlights.size()));
-    out.bounds = h.bounds(leaf);
+    bool any = false;
+    textNodes(h.tree, h.view.prompt, [&](PrLayoutNode leaf) {
+        const auto base = uint32_t(out.text.size());
+        const auto raw = prLayoutNodeText(h.tree, leaf);
+        out.text.append(raw.data, raw.size);
+        std::vector<PrLayoutHighlight> mine(prLayoutNodeHighlights(h.tree, leaf, nullptr, 0));
+        prLayoutNodeHighlights(h.tree, leaf, mine.data(), uint32_t(mine.size()));
+        for (auto x : mine) {
+            x.start += base;
+            x.end += base;
+            auto joins = std::find_if(out.highlights.begin(), out.highlights.end(), [&](const PrLayoutHighlight& y) {
+                return y.end == x.start && std::memcmp(&y.color, &x.color, sizeof x.color) == 0 &&
+                       std::memcmp(&y.background, &x.background, sizeof x.background) == 0 &&
+                       std::memcmp(&y.underline, &x.underline, sizeof x.underline) == 0;
+            });
+            if (joins != out.highlights.end()) joins->end = x.end;
+            else out.highlights.push_back(x);
+        }
+        const auto b = h.bounds(leaf);
+        out.bounds = any ? PrRect{std::min(out.bounds.left, b.left), std::min(out.bounds.top, b.top),
+                                  std::max(out.bounds.right, b.right), std::max(out.bounds.bottom, b.bottom)} : b;
+        any = true;
+    });
+    CHECK(any);
     return out;
 }
 
@@ -2563,13 +3257,29 @@ std::vector<std::string> markupRanges(const Harness& h, const PromptPaint& p) {
     }
     return out;
 }
+// The prompt's text on the code fill: inline code is a box of its own on the fill, as in the bubble (inlineCodeLook).
+// None of it is a highlight's background.
+PrLayoutDecorationStyle decorationOf(const Harness& h, PrLayoutNode node);
 std::vector<std::string> codeRanges(const Harness& h, const PromptPaint& p) {
-    std::vector<std::string> out;
     for (const auto& x : p.highlights)
-        if (x.background.a != 0 && colorMatches(prColorFromColor16(x.background), h.look.transcriptStyle.codeFill))
-            out.push_back(p.text.substr(x.start, x.end - x.start));
+        CHECK(x.background.a == 0 || !colorMatches(prColorFromColor16(x.background), h.look.transcriptStyle.codeFill));
+    std::vector<std::string> out;
+    textNodes(h.tree, h.view.prompt, [&](PrLayoutNode leaf) {
+        const auto fill = decorationOf(h, prLayoutNodeParent(h.tree, leaf)).background;
+        if (fill.a == 0 || !colorMatches(prColorFromColor16(fill), h.look.transcriptStyle.codeFill)) return;
+        const auto t = prLayoutNodeText(h.tree, leaf);
+        out.emplace_back(t.data, t.size);
+    });
     return out;
 }
+
+// The modifier that takes Home and End to the whole text's start and end, as each keyboard's text fields do: Command on
+// a Mac, Control on a PC (Alt-End, Command by key position there, is no text key on Linux or Windows).
+#if defined(__APPLE__)
+constexpr PrAppModifierFlags kWholeText = style::kCommand;
+#else
+constexpr PrAppModifierFlags kWholeText = PrAppModifierFlag_Control;
+#endif
 
 // Markdown in the prompt reads as the bubble will read it: the markup the bubble does not show dimmed (never hidden,
 // so the text is the text sent), inline code on the code fill, and a marker that does not pair yet left as text.
@@ -2628,6 +3338,542 @@ void promptShowsMarkdownAsTyped() {
     CHECK(inkedRanges(mixed, h.look.tabs.selectedFill) == List{"https://example.com/a"});
     // Prose: nothing.
     CHECK(paint("Note: plain words, 2 * 3 = 6").highlights.empty());
+}
+
+// Each text leaf of the prompt with the face it is set in, where it lies, and where its text starts in the prompt's, at
+// the last layout.
+struct LeafFace { std::string text; PrTextFont* font = nullptr; PrFontStyle style{}; PrRect box{}; PrLayoutNode node{}; uint32_t base = 0; };
+LeafFace leafFace(const Harness& h, PrLayoutNode leaf) {
+    LeafFace f;
+    const auto t = prLayoutNodeText(h.tree, leaf);
+    f.text.assign(t.data, t.size);
+    f.node = leaf;
+    for (auto n = prLayoutNodeParent(h.tree, leaf); n != kPrLayoutNodeNone; n = prLayoutNodeParent(h.tree, n)) {
+        const auto record = prLayoutStyleRecord(h.tree, prLayoutNodeStyle(h.tree, n));
+        if (PrTextFont* font = prLayoutFontStyleRecord(h.tree, record.groups[PrLayoutGroup_Font]).font) {
+            f.font = font;
+            f.style = prTextFontStyle(font);
+            break;
+        }
+    }
+    f.box = h.bounds(leaf);
+    return f;
+}
+std::vector<LeafFace> promptFaces(const Harness& h) {
+    std::vector<LeafFace> out;
+    uint32_t base = 0;
+    textNodes(h.tree, h.view.prompt, [&](PrLayoutNode leaf) {
+        out.push_back(leafFace(h, leaf));
+        out.back().base = base;
+        base += uint32_t(out.back().text.size());
+    });
+    return out;
+}
+std::optional<LeafFace> faceFor(const std::vector<LeafFace>& faces, std::string_view text) {
+    for (const auto& f : faces)
+        if (f.text == text) return f;
+    return std::nullopt;
+}
+bool italic(const std::optional<LeafFace>& f) { return f && f->style.slope == PrFontSlope_Italic; }
+bool upright(const std::optional<LeafFace>& f) { return f && f->style.slope == PrFontSlope_Normal; }
+// A span's markers out of sight (kPromptHidden): set in a face too small to take room.
+bool outOfSight(const LeafFace& f) { return f.font && f.style.size < 0.1f; }
+std::vector<std::string> hiddenTexts(const std::vector<LeafFace>& faces) {
+    std::vector<std::string> out;
+    for (const auto& f : faces)
+        if (outOfSight(f)) out.push_back(f.text);
+    return out;
+}
+std::string promptText(const std::vector<LeafFace>& faces) {
+    std::string out;
+    for (const auto& f : faces) out += f.text;
+    return out;
+}
+// Where the prompt draws its caret, as the edit places it: on the leaf that holds its offset (the later one at a leaf's
+// edge, as text typed there goes), in viewport px.
+float caretX(const Harness& h) {
+    const auto at = prUiTextEditSelection(h.ui, h.view.prompt).caret;
+    const auto faces = promptFaces(h);
+    for (size_t i = 0; i < faces.size(); ++i) {
+        const auto& f = faces[i];
+        const bool last = i + 1 == faces.size();
+        if (at < f.base || (at >= f.base + f.text.size() && !last)) continue;
+        PrLayoutRect r{};
+        if (prLayoutNodeTextCaret(h.tree, f.node, at - f.base, PrLayoutTextAffinity_Downstream, PrLayoutCoordinates_Viewport, &r))
+            return prLayoutRectToPx(r).left;
+    }
+    return -1;
+}
+
+// The owner's sentence typed into the prompt (Glenn, 2026-12-01: "This is testing markdown *cursive*. Notice how it
+// doesn't work in prompt.", "Can you fix this please.", "the idea is that markdown renders as it's typed" and "I thought
+// you would just remove or hide the extra characters and just render the markdown"): from the very frame the closing
+// marker is typed, "cursive" is italic at the prompt's own weight (the regular weight) and both asterisks are out of sight;
+// nothing on the line moves up or down, the text before the word does not move, and the prompt keeps its height. The
+// draft, and so what is sent, is what was typed, the asterisks in it.
+void promptDrawsEmphasisAsTyped() {
+    Harness h;
+    h.frame();
+    h.frame();
+    using List = std::vector<std::string>;
+    CHECK(!h.look.prompt.bold && h.look.transcriptStyle.markdown);
+    const float regular = h.look.ui.normal_weight;
+    const std::string upTo = "This is testing markdown *cursive";
+    h.type(upTo.c_str());
+    auto faces = promptFaces(h);
+    // Unclosed, the asterisk is text, in sight, and nothing is italic.
+    CHECK(faces.size() == 1 && upright(faces.front()) && faces.front().style.weight == regular);
+    CHECK(markupRanges(h, promptPaint(h)).empty());
+    const auto line = faces.front().box;
+    const auto prompt = h.bounds(h.view.prompt);
+    h.type("*");
+    faces = promptFaces(h);
+    CHECK(promptText(faces) == upTo + "*");
+    CHECK((hiddenTexts(faces) == List{"*", "*"}));
+    const auto lead = faceFor(faces, "This is testing markdown "), word = faceFor(faces, "cursive");
+    CHECK(upright(lead) && lead->style.weight == regular);
+    CHECK(italic(word) && word->style.weight == regular);
+    if (!lead || !word) return;
+    for (const auto& f : faces) {
+        if (outOfSight(f)) continue;
+        if (!near(f.box.top, line.top) || !near(f.box.bottom, line.bottom))
+            std::fprintf(stderr, "  line %g..%g, [%s] %g..%g\n", double(line.top), double(line.bottom), f.text.c_str(),
+                         double(f.box.top), double(f.box.bottom));
+        CHECK(near(f.box.top, line.top) && near(f.box.bottom, line.bottom));
+    }
+    CHECK(near(lead->box.left, line.left));
+    // The hidden asterisk takes no room: the word starts where "markdown " ends.
+    CHECK(std::abs(word->box.left - lead->box.right) < 0.5f);
+    const auto now = h.bounds(h.view.prompt);
+    CHECK(near(now.top, prompt.top) && near(now.bottom, prompt.bottom));
+    auto at = prUiTextEditSelection(h.ui, h.view.prompt);
+    CHECK(at.anchor == at.caret && at.caret == upTo.size() + 1);
+    h.type(". Notice how it doesn't work in prompt.");
+    CHECK(h.active().draft == kItalicSentence);
+    faces = promptFaces(h);
+    CHECK(italic(faceFor(faces, "cursive")) && (hiddenTexts(faces) == List{"*", "*"}));
+    CHECK(upright(faceFor(faces, ". Notice how it doesn't work in prompt.")));
+    at = prUiTextEditSelection(h.ui, h.view.prompt);
+    CHECK(at.anchor == at.caret && at.caret == kItalicSentence.size());
+    // Drawn as it is in frames that follow: nothing changes once typed.
+    const auto still = promptFaces(h);
+    h.frame();
+    const auto again = promptFaces(h);
+    CHECK(again.size() == still.size());
+    for (size_t i = 0; i < std::min(again.size(), still.size()); ++i)
+        CHECK(again[i].text == still[i].text && again[i].font == still[i].font && near(again[i].box.top, still[i].box.top) &&
+              near(again[i].box.left, still[i].box.left) && near(again[i].box.right, still[i].box.right));
+    // What is sent is what was typed.
+    h.enter();
+    h.enter();
+    CHECK(!h.active().transcript.empty() && h.active().transcript.back().text == kItalicSentence);
+}
+
+// The caret stands at the same height after a span's hidden closing marker as after plain text (the marker's leaf has no
+// height of its own: Glenn, 2026-12-03, the caret sat lower after an italic word).
+void promptCaretStaysOnTheLineAfterASpan() {
+    const auto drawn = [&](const char* text) {
+        Harness h({AIInfo{"alex", "m1"}}, true);
+        h.frame();
+        h.frame();
+        h.type(text);
+        h.frame();
+        h.frame();
+        const auto cell = prLayoutNodeNextSibling(h.tree, h.view.prompt);
+        CHECK(cell != kPrLayoutNodeNone);
+        return h.bounds(cell);
+    };
+    const auto plain = drawn("Where as here it is before italic. italic");
+    for (const char* text : {"Where as here it is before italic. *italic*", "Where as here it is before italic. _italic_",
+                             "Where as here it is before italic. **italic**", "Where as here it is before italic. ***italic***"}) {
+        const auto spanned = drawn(text);
+        if (!near(spanned.top, plain.top) || !near(spanned.bottom, plain.bottom))
+            std::fprintf(stderr, "  [%s] caret %g..%g, plain %g..%g\n", text, double(spanned.top), double(spanned.bottom),
+                         double(plain.top), double(plain.bottom));
+        CHECK(near(spanned.top, plain.top) && near(spanned.bottom, plain.bottom));
+    }
+}
+
+// The ink a text leaf is drawn in: the nearest ancestor's color that sets one, then the leaf's own highlights over it.
+PrColor16 leafInk(const Harness& h, PrLayoutNode leaf) {
+    for (auto n = prLayoutNodeParent(h.tree, leaf); n != kPrLayoutNodeNone; n = prLayoutNodeParent(h.tree, n)) {
+        const auto record = prLayoutStyleRecord(h.tree, prLayoutNodeStyle(h.tree, n));
+        const auto color = prLayoutColorStyleRecord(h.tree, record.groups[PrLayoutGroup_Color]).color;
+        if (color.a != 0) return color;
+    }
+    return PrColor16{};
+}
+
+// Glenn, 2026-12-03, on 1.0.13: the prompt held "... We stand *here* now what is next." and the whole line drew in one
+// light grey. Every character outside a span's own markers is drawn in the prompt's normal ink (no highlight over it,
+// the same leaf ink as the same sentence with no Markdown), whichever way the span is written, wherever it lies, and
+// whether the text was typed or set.
+void promptEmphasisLeavesTheRestInTheNormalInk() {
+    Harness h;
+    // A display with headroom: the prompt's text is drawn past SDR white (prompt_style.text_peak) on it.
+    h.display.headroom = h.display.potentialHeadroom = 4;
+    CHECK(h.look.prompt.textPeak > 1);
+    h.frame();
+    h.frame();
+    const std::string plain = "This is a very good step. I think having this solid foundation, and then we can go. OK. We stand here now what is next.";
+    const auto normal = [&](const std::string& text, bool typed) {
+        h.model.set_draft(0, "");
+        h.frame();
+        if (typed) h.type(text.c_str());
+        else h.model.set_draft(0, text);
+        h.frame();
+        h.frame();
+        CHECK(h.active().draft == text);
+        return promptPaint(h);
+    };
+    const auto base = normal(plain, true);
+    CHECK(base.highlights.empty());
+    const auto inkOf = [&](const Harness& hh) {
+        std::vector<PrColor16> inks;
+        textNodes(hh.tree, hh.view.prompt, [&](PrLayoutNode leaf) {
+            const auto face = leafFace(hh, leaf);
+            if (!outOfSight(face)) inks.push_back(leafInk(hh, leaf));
+        });
+        return inks;
+    };
+    const auto normalInk = inkOf(h).front();
+    const std::vector<std::string> forms = {
+        "This is a very good step. I think having this solid foundation, and then we can go. OK. We stand *here* now what is next.",
+        "This is a very good step. I think having this solid foundation, and then we can go. OK. We stand _here_ now what is next.",
+        "*This* is a very good step. I think having this solid foundation, and then we can go. OK. We stand here now what is next.",
+        "This is a very good step. I think having this solid foundation, and then we can go. OK. We stand here now what is *next.*",
+        "This is a very good step. I think having this solid foundation, and then we can go. OK. We stand here now what is next. *here*",
+        "This is a very good step. I think having this *solid* foundation,\nand then we can go. OK. We stand here now what is next.",
+        "This is *a very good step. I think having this solid foundation, and then we can go. OK. We stand here now what is next.",
+        "This is **strong** and `code` and ***both*** then plain words to the end of the line.",
+    };
+    for (const bool typed : {true, false}) {
+        for (const auto& text : forms) {
+            if (typed && text.find('\n') != std::string::npos) continue;     // Enter sends: a line break is set, not typed
+            const auto p = normal(text, typed);
+            // Highlights: only the span's own markers may be dimmed; nothing else on the line is in any other ink.
+            for (const auto& x : p.highlights) {
+                const auto shown = p.text.substr(x.start, x.end - x.start);
+                const bool marker = shown.find_first_not_of("*_`\\") == std::string::npos;
+                const bool code = shown == "code";      // an inline code span's own text is on the code fill
+                if (!(marker || code)) std::fprintf(stderr, "  [%s] in a highlight of %s\n", shown.c_str(), text.c_str());
+                CHECK(marker || code);
+                if (marker) CHECK(x.color.a != 0 && x.background.a == 0);
+            }
+            for (const auto& ink : inkOf(h))
+                CHECK(std::memcmp(&ink, &normalInk, sizeof ink) == 0);
+        }
+    }
+}
+
+// What the person's bubble draws once sent, the prompt draws while it is typed: emphasis both ways and strong emphasis
+// italic at the text's weight, strong at the strong weight, inline code in the bubble's monospace face on its fill, each
+// with its markers out of sight while the caret is elsewhere; a marker that does not pair yet styles and hides nothing.
+// The face is the bubble's own, the same font.
+void promptFacesMatchTheBubble() {
+    Harness h;
+    h.extent = h.view.extent = {1400, 1600};
+    h.frame();
+    h.frame();
+    using List = std::vector<std::string>;
+    const float bold = h.look.ui.bold_weight;
+    const float regular = h.look.ui.normal_weight;
+    const auto paint = [&](const std::string& text) {
+        h.model.set_draft(0, text);
+        h.frame();
+        prUiTextEditSetSelection(h.ui, h.view.prompt, PrUiTextSelection{uint32_t(text.size()), uint32_t(text.size())});
+        h.frame();
+        CHECK(h.active().draft == text);
+        return promptFaces(h);
+    };
+    const auto sent = [&](EntryKind kind, const std::string& text, std::string_view piece) {
+        h.model.append(0, {kind, text});
+        h.frame();
+        h.frame();
+        const auto leaf = h.findText(h.view.transcript, std::string(piece));
+        CHECK(leaf != kPrLayoutNodeNone);
+        return leaf ? std::optional<LeafFace>(leafFace(h, leaf)) : std::nullopt;
+    };
+    auto faces = paint("an _italic_ word");
+    CHECK(italic(faceFor(faces, "italic")) && faceFor(faces, "italic")->style.weight == regular);
+    CHECK((hiddenTexts(faces) == List{"_", "_"}));
+    auto bubble = sent(EntryKind::Person, "an _italic_ word", "italic");
+    CHECK(italic(bubble) && bubble->style.weight == regular);
+    faces = paint("a *half");
+    CHECK(!h.view.promptBuffer && faces.size() == 1 && upright(faces.front()));
+    faces = paint("a _half and a **half");
+    CHECK(!h.view.promptBuffer && faces.size() == 1 && upright(faces.front()));
+    faces = paint("a **bold** word");
+    CHECK(upright(faceFor(faces, "bold")) && faceFor(faces, "bold")->style.weight == bold);
+    CHECK((hiddenTexts(faces) == List{"**", "**"}));
+    faces = paint("***both*** and **bold _in_ it** ok");
+    CHECK(italic(faceFor(faces, "both")) && faceFor(faces, "both")->style.weight == bold);
+    CHECK(italic(faceFor(faces, "in")) && upright(faceFor(faces, "bold ")) && upright(faceFor(faces, " it")));
+    CHECK((hiddenTexts(faces) == List{"***", "***", "**", "_", "_", "**"}));
+    bubble = sent(EntryKind::Person, "***both*** said", "both");
+    CHECK(italic(bubble) && bubble->style.weight == bold);
+    // An AI's strong emphasis is bold italic too; its emphasis stays the regular weight of its text.
+    bubble = sent(EntryKind::AI, "Say ***loud*** and *soft*.", "loud");
+    CHECK(italic(bubble) && bubble->style.weight == bold);
+    bubble = sent(EntryKind::AI, "Say ***loud*** and *soft*.", "soft");
+    CHECK(italic(bubble) && bubble->style.weight == h.look.ui.normal_weight);
+    faces = paint("run `ls -la` now");
+    const auto code = faceFor(faces, "ls -la");
+    CHECK(upright(code) && codeRanges(h, promptPaint(h)) == List{"ls -la"});
+    CHECK((hiddenTexts(faces) == List{"`", "`"}));
+    bubble = sent(EntryKind::Person, "run `ls -la` now", "ls -la");
+    CHECK(code && bubble && code->font == bubble->font);
+    // A link keeps the link ink with its source in sight; the emphasis around it renders.
+    faces = paint("*see https://example.com/a* ok");
+    CHECK(italic(faceFor(faces, "see https://example.com/a")) && (hiddenTexts(faces) == List{"*", "*"}));
+    CHECK(inkedRanges(promptPaint(h), h.look.tabs.selectedFill) == List{"https://example.com/a"});
+    faces = paint("read [the log](https://example.com/log) now");
+    CHECK(hiddenTexts(faces).empty() && promptText(faces) == "read [the log](https://example.com/log) now");
+    CHECK(inkedRanges(promptPaint(h), h.look.tabs.selectedFill) == List{"the log"});
+    // Strikethrough is not one of the bubble's extensions: the tildes stay text there and here, nothing styled.
+    faces = paint("~~strike~~");
+    CHECK(!h.view.promptBuffer && faces.size() == 1 && upright(faces.front()));
+}
+
+// The prompt hides a marker only where the bubble's own parse makes a span of it, so it never shows what the bubble
+// would not: asterisks, underscores and backticks typed for other reasons stay in sight, and draw in the bubble as typed.
+void promptHidesOnlyWhatTheBubbleParses() {
+    Harness h;
+    h.extent = h.view.extent = {1400, 1600};
+    h.frame();
+    h.frame();
+    using List = std::vector<std::string>;
+    struct Case { std::string text; List hidden; std::string italicPiece; };
+    const Case cases[] = {
+        {"*.cpp and *.h", {}, ""},
+        {"snake_case_name", {}, ""},
+        {"keep a_b and _c", {}, ""},
+        {"2 * 3 * 4", {}, ""},
+        {"for (int i = 0; i < n; ++i) a[i] = b[i] * c[i];", {}, ""},
+        {"```\nlet a = *b*;\n```", {}, ""},
+        {"not \\*italic\\*", {}, ""},
+        {"# Heading", {}, ""},
+        {"- one\n- two", {}, ""},
+        // The bubble's own parse makes a span here (intraword `*` may open and close emphasis): 3 is italic, there
+        // and in the prompt alike.
+        {"2*3*4", {"*", "*"}, "3"},
+    };
+    for (const auto& c : cases) {
+        h.model.set_draft(0, c.text);
+        h.frame();
+        prUiTextEditSetSelection(h.ui, h.view.prompt, PrUiTextSelection{uint32_t(c.text.size()), uint32_t(c.text.size())});
+        h.frame();
+        const auto faces = promptFaces(h);
+        if (hiddenTexts(faces) != c.hidden) std::fprintf(stderr, "  hidden wrong for [%s]\n", c.text.c_str());
+        CHECK(hiddenTexts(faces) == c.hidden);
+        CHECK(promptText(faces).starts_with(c.text));
+        if (!c.italicPiece.empty()) {
+            CHECK(italic(faceFor(faces, c.italicPiece)));
+            h.model.append(0, {EntryKind::Person, c.text});
+            h.frame();
+            h.frame();
+            const auto leaf = h.findText(h.view.transcript, c.italicPiece);
+            CHECK(leaf && italic(leafFace(h, leaf)));
+        } else {
+            CHECK(std::none_of(faces.begin(), faces.end(), [](const LeafFace& f) { return f.style.slope == PrFontSlope_Italic; }));
+        }
+    }
+    // The bubble draws the plain ones as typed, their stars in sight.
+    h.model.append(0, {EntryKind::Person, "*.cpp and *.h"});
+    h.frame();
+    h.frame();
+    CHECK(h.findText(h.view.transcript, "*.cpp and *.h") != kPrLayoutNodeNone);
+}
+
+// Inline code completed by its closing backtick moves nothing on its line up or down, and keeps the prompt's height.
+void promptCodeDoesNotJump() {
+    Harness h;
+    h.frame();
+    h.frame();
+    h.type("run `ls -la");
+    const auto line = promptFaces(h).front().box;
+    const auto prompt = h.bounds(h.view.prompt);
+    h.type("`");
+    const auto faces = promptFaces(h);
+    const auto lead = faceFor(faces, "run ");
+    CHECK(lead && faceFor(faces, "ls -la"));
+    if (lead) CHECK(near(lead->box.top, line.top) && near(lead->box.bottom, line.bottom) && near(lead->box.left, line.left));
+    const auto now = h.bounds(h.view.prompt);
+    CHECK(near(now.top, prompt.top) && near(now.bottom, prompt.bottom));
+}
+
+// A span's markers come back, dimmed, while the person edits there (Glenn, 2026-12-01: "yes, the markers coming back
+// when I edited there is what I had in mind"): the caret in the span or on either edge of it, or a selection over it.
+// They go again when the caret leaves, in the same frame. Every step of an arrow moves the caret on the screen (a
+// hidden marker is never a stop where it seems not to move), Backspace and Delete at a span's edge take its marker,
+// a selection holds exactly the bytes it spans, markers too, and a click lands on the character under it.
+void promptMarkersShowWhileEditingThere() {
+    Harness h;
+    h.frame();
+    h.frame();
+    using List = std::vector<std::string>;
+    h.type(kItalicSentence.c_str());
+    const auto caret = [&] { return prUiTextEditSelection(h.ui, h.view.prompt); };
+    const uint32_t opening = uint32_t(kItalicSentence.find('*')), closing = uint32_t(kItalicSentence.rfind('*'));
+    const auto shows = [&] { return hiddenTexts(promptFaces(h)).empty(); };
+    CHECK(caret().caret == kItalicSentence.size() && !shows());
+    // Left from the end to the start: hidden until the caret touches the span's right edge, in sight through it, hidden
+    // again past its left edge; and every step moves the caret on the screen, never a stop where it seems to stay (where
+    // the markers come back, the line under the caret moves by their width).
+    float x = caretX(h);
+    for (uint32_t at = uint32_t(kItalicSentence.size()); at > 0; --at) {
+        h.key(PrAppKey_Left, PrAppKeyCode_ArrowLeft);
+        const uint32_t now = at - 1;
+        CHECK(caret().caret == now && caret().anchor == now);
+        const bool inSpan = now >= opening && now <= closing + 1;
+        if (shows() != inSpan) std::fprintf(stderr, "  caret %u: markers %s\n", now, shows() ? "shown" : "hidden");
+        CHECK(shows() == inSpan);
+        const float nx = caretX(h);
+        if (!(std::abs(nx - x) > 0.5f)) std::fprintf(stderr, "  caret %u: x %g after %g\n", now, double(nx), double(x));
+        CHECK(std::abs(nx - x) > 0.5f);
+        x = nx;
+    }
+    // Right across the opening edge: in sight from the edge on.
+    for (uint32_t at = 0; at < opening; ++at) h.key(PrAppKey_Right, PrAppKeyCode_ArrowRight);
+    CHECK(caret().caret == opening && shows());
+    // Delete at the left edge takes the opening marker: the span is gone, the text plain, the bytes exact.
+    h.key(PrAppKey_Delete, PrAppKeyCode_Delete);
+    std::string want = kItalicSentence;
+    want.erase(opening, 1);
+    CHECK(h.active().draft == want && hiddenTexts(promptFaces(h)).empty() && !italic(faceFor(promptFaces(h), "cursive")));
+    h.type("*");
+    CHECK(h.active().draft == kItalicSentence && caret().caret == opening + 1);
+    // Typed inside the span: in sight.
+    CHECK(shows());
+    // Backspace at the right edge takes the closing marker.
+    for (uint32_t at = opening + 1; at < closing + 1; ++at) h.key(PrAppKey_Right, PrAppKeyCode_ArrowRight);
+    CHECK(caret().caret == closing + 1 && shows());
+    h.key(PrAppKey_Backspace, PrAppKeyCode_Backspace);
+    want = kItalicSentence;
+    want.erase(closing, 1);
+    CHECK(h.active().draft == want && !italic(faceFor(promptFaces(h), "cursive")));
+    // Typing the closing marker renders the span at once, the caret on its edge.
+    h.type("*");
+    CHECK(h.active().draft == kItalicSentence && caret().caret == closing + 1);
+    CHECK((hiddenTexts(promptFaces(h)) == List{"*", "*"}) && italic(faceFor(promptFaces(h), "cursive")));
+    // A move away and back to that edge shows them.
+    h.key(PrAppKey_Right, PrAppKeyCode_ArrowRight);
+    CHECK(!shows());
+    h.key(PrAppKey_Left, PrAppKeyCode_ArrowLeft);
+    CHECK(shows());
+    // Away to the end: hidden. A selection over part of the span shows them, and holds exactly the bytes it spans.
+    h.key(PrAppKey_Right, PrAppKeyCode_ArrowRight);
+    h.key(PrAppKey_Right, PrAppKeyCode_ArrowRight);
+    CHECK(!shows());
+    for (uint32_t at = closing + 2; at > closing - 2; --at) h.key(PrAppKey_Left, PrAppKeyCode_ArrowLeft, PrAppModifierFlag_Shift);
+    CHECK(caret().anchor == closing + 3 && caret().caret == closing - 1 && shows());
+    // Select all: what the edit copies is the draft's bytes, markers and all, and they show.
+    h.key(PrAppKey('A'), PrAppKeyCode_KeyA, style::kCommand);
+    const auto all = caret();
+    CHECK(std::min(all.anchor, all.caret) == 0 && std::max(all.anchor, all.caret) == kItalicSentence.size() && shows());
+    CHECK(h.active().draft.substr(0, kItalicSentence.size()) == kItalicSentence);
+    h.key(PrAppKey_End, PrAppKeyCode_End, kWholeText);
+    CHECK(caret().caret == kItalicSentence.size() && !shows());
+    // A click on a character with the markers out of sight lands on it: the middle of "Notice"'s "o".
+    const auto rest = faceFor(promptFaces(h), ". Notice how it doesn't work in prompt.");
+    CHECK(rest.has_value());
+    if (rest) {
+        const uint32_t o = uint32_t(std::string_view(rest->text).find("Notice") + 1);
+        PrLayoutRect box{};
+        CHECK(prLayoutNodeTextRangeBoxes(h.tree, rest->node, o, o + 1, PrLayoutCoordinates_Viewport, &box, 1) == 1);
+        const auto r = prLayoutRectToPx(box);
+        FrameHost host;
+        host.ui = h.ui; host.model = &h.model; host.view = &h.view;
+        const PrVec2 at{r.left + (r.right - r.left) * 0.3f, (r.top + r.bottom) / 2};
+        for (const PrAppEventKind kind : {PrAppEventKind(PrAppEventKind_PointerDown), PrAppEventKind(PrAppEventKind_PointerUp)}) {
+            const auto e = pointerEvent(kind, at);
+            if (!host.event(e)) h.push(e);
+            h.frame();
+        }
+        CHECK(caret().caret == rest->base + o && !shows());
+        // A click on the italic word puts the caret in the span, and the markers show; the caret stays on the
+        // character it landed on, though the line moves under it.
+        const auto word = faceFor(promptFaces(h), "cursive");
+        CHECK(word.has_value());
+        if (word) {
+            CHECK(prLayoutNodeTextRangeBoxes(h.tree, word->node, 3, 4, PrLayoutCoordinates_Viewport, &box, 1) == 1);
+            const auto w = prLayoutRectToPx(box);
+            const PrVec2 on{w.left + (w.right - w.left) * 0.3f, (w.top + w.bottom) / 2};
+            for (const PrAppEventKind kind : {PrAppEventKind(PrAppEventKind_PointerDown), PrAppEventKind(PrAppEventKind_PointerUp)}) {
+                const auto e = pointerEvent(kind, on);
+                if (!host.event(e)) h.push(e);
+                h.frame();
+            }
+            CHECK(caret().caret == word->base + 3 && shows());
+        }
+    }
+    // Paste into the span and what is sent: the bytes typed and pasted, in order.
+    h.key(PrAppKey_End, PrAppKeyCode_End, kWholeText);
+    const std::string more = " **bold** too";
+    h.push(textEvent(PrAppEventKind_Paste, PrStringView{more.data(), more.size()}));
+    h.frame();
+    CHECK(h.active().draft == kItalicSentence + more);
+    CHECK((hiddenTexts(promptFaces(h)) == List{"*", "*", "**", "**"}) && upright(faceFor(promptFaces(h), "bold")));
+    h.enter();
+    h.enter();
+    CHECK(!h.active().transcript.empty() && h.active().transcript.back().text == kItalicSentence + more);
+}
+
+// The styling costs one parse for each text the prompt shows, never one for each round or caret move; a draft is at
+// most kPromptBytes (32 KB: a paste of 4 KB or more is an attachment), so a parse is of at most that.
+// The prompt draws the faces of its first 64 spans (kPromptStyledSpans in src/view.cpp): each face is a text leaf, and
+// the edit's cost per frame grows with the square of their number. Spans after them show as typed, their markers
+// dimmed and code on its fill, so a draft full of Markdown stays as quick to edit as plain text.
+void promptStylesAtMostItsSpanBound() {
+    Harness h;
+    h.frame();
+    h.frame();
+    std::string draft = "x ";
+    for (int i = 0; i < 70; ++i) draft += "*w* ";
+    draft += "`late` *last* ok";
+    h.model.set_draft(0, draft);
+    h.frame();
+    h.frame();
+    h.key(PrAppKey_Home, PrAppKeyCode_Home, kWholeText);
+    const auto faces = promptFaces(h);
+    CHECK(hiddenTexts(faces).size() == 128);
+    CHECK(faces.size() <= 64 * 4 + 4);
+    // Everything after the 64th span is one leaf of the prompt's own face, its markers in sight.
+    const auto tail = faces.empty() ? std::optional<LeafFace>{} : std::optional<LeafFace>{faces.back()};
+    CHECK(tail && tail->text.size() > 20 && tail->text.ends_with("*w* `late` *last* ok") && upright(tail));
+    const auto paint = promptPaint(h);
+    bool lateOnFill = false;
+    for (const auto& x : paint.highlights)
+        if (x.background.a != 0 && colorMatches(prColorFromColor16(x.background), h.look.transcriptStyle.codeFill) &&
+            paint.text.substr(x.start, x.end - x.start).find("late") != std::string::npos)
+            lateOnFill = true;
+    CHECK(lateOnFill);
+    // The largest draft full of spans: the buffer holds the faces of the first 64 only.
+    std::string full;
+    while (full.size() + 12 < kPromptBytes) full += "*a* **b** c ";
+    h.model.set_draft(0, full);
+    h.frame();
+    h.frame();
+    CHECK(promptFaces(h).size() <= 64 * 4 + 4);
+}
+
+void promptParsesOncePerText() {
+    Harness h;
+    h.frame();
+    h.frame();
+    std::string draft;
+    while (draft.size() + 12 < kPromptBytes) draft += "*a* **b** c ";
+    h.model.set_draft(0, draft);
+    h.frame();
+    h.frame();
+    const auto parsed = h.view.promptParses;
+    for (int i = 0; i < 20; ++i) h.key(PrAppKey_Left, PrAppKeyCode_ArrowLeft);
+    CHECK(h.view.promptParses == parsed);
+    h.key(PrAppKey_End, PrAppKeyCode_End, kWholeText);
+    const auto before = h.view.promptParses;
+    h.type("xy");
+    // One parse for each text: "…x" and "…xy" (the frame's rounds and the caret's reveal read the kept parse).
+    CHECK(h.view.promptParses - before <= 2);
 }
 
 // A tool line's URLs are links as a bubble's are: the bubbles' finder, the link ink, and a press opens the whole URL
@@ -2690,6 +3936,71 @@ void toolLinesShowLinks() {
     CHECK(opened.size() == 3);
 }
 
+// A long AI reply's first line sits on the bubble's content top: no empty band above it.
+void longReplyFirstLineSitsOnTheBubble() {
+    Harness h;
+    h.extent = h.view.extent = {1200, 900};
+    const std::string shortReply = "Hi";
+    const std::string longReply =
+        "Alpha starts this long reply and keeps going with enough words that the paragraph wraps inside the bubble.\n\n"
+        "Beta is the second paragraph, still in the same bubble.";
+    h.model.append(0, {EntryKind::AI, shortReply});
+    h.model.append(0, {EntryKind::AI, longReply});
+    h.frame();
+    const auto entries = h.entries();
+    CHECK(entries.size() == 2);
+    if (entries.size() != 2) return;
+    const auto gapOf = [&](PrLayoutNode entry, const std::string& prefix) {
+        const PrLayoutNode bubble = prLayoutNodeFirstChild(h.tree, entry);
+        const PrLayoutNode leaf = h.findTextStarting(entry, prefix);
+        CHECK(bubble != kPrLayoutNodeNone && leaf != kPrLayoutNodeNone);
+        if (bubble == kPrLayoutNodeNone || leaf == kPrLayoutNodeNone) return 0.f;
+        const PrStringView whole = prLayoutNodeText(h.tree, leaf);
+        PrLayoutRect lines[8]{};
+        const uint32_t count = prLayoutNodeTextRangeBoxes(h.tree, leaf, 0, static_cast<uint32_t>(whole.size),
+            PrLayoutCoordinates_Viewport, lines, 8);
+        CHECK(count >= 1);
+        if (count < 1) return 0.f;
+        const float bubbleTop = h.bounds(bubble).top;
+        const float lineTop = prLayoutUnitToPx(lines[0].top);
+        return lineTop - bubbleTop;
+    };
+    const float shortGap = gapOf(entries[0], shortReply);
+    const float longGap = gapOf(entries[1], "Alpha");
+    CHECK(near(shortGap, 0));
+    CHECK(near(longGap, 0));
+    // A long reply that is one plain paragraph (one label at the measure) sits on the top as well, broken before an
+    // orphan or not (replyOrphansInTheWindow). Which count of words leaves "end." an orphan at 2400 wide depends on the
+    // face's widths (16 words then "end." with SF on macOS, other counts with DejaVu Sans on Linux), so the counts are
+    // walked until both have been drawn: the first that takes the orphan break and the first after it that does not.
+    bool orphaned = false, plainAfter = false;
+    for (int words = 8; words <= 48 && !plainAfter; ++words) {
+        Harness p;
+        p.extent = p.view.extent = {2400, 1600};
+        std::string plain;
+        for (int i = 0; i < words; ++i) plain += "word ";
+        plain += "end.";
+        p.model.append(0, {EntryKind::AI, plain});
+        p.frame();
+        const auto plainEntries = p.entries();
+        CHECK(plainEntries.size() == 1);
+        if (plainEntries.size() != 1) continue;
+        const PrLayoutNode bubble = prLayoutNodeFirstChild(p.tree, plainEntries[0]);
+        const PrLayoutNode leaf = p.findTextStarting(plainEntries[0], "word");
+        PrLayoutRect lines[8]{};
+        const uint32_t count = leaf ? prLayoutNodeTextRangeBoxes(p.tree, leaf, 0, 4, PrLayoutCoordinates_Viewport, lines, 8) : 0;
+        CHECK(count >= 1);
+        if (count < 1) continue;
+        const float gap = prLayoutUnitToPx(lines[0].top) - p.bounds(bubble).top;
+        if (!near(gap, 0)) std::fprintf(stderr, "reply band: plain reply of %d words starts %g below its bubble\n", words, gap);
+        CHECK(near(gap, 0));
+        const bool broken = p.findText(plainEntries[0], "word end.") != kPrLayoutNodeNone;
+        if (broken) orphaned = true;
+        else if (orphaned) plainAfter = true;
+    }
+    CHECK(orphaned && plainAfter);
+}
+
 void longInlineCommandWrapsInTheReply() {
     const std::string lead = "The hook works.";
     const std::string prose = " I started it under Monitor with the full stream, using the new build's wrapper:";
@@ -2701,7 +4012,10 @@ void longInlineCommandWrapsInTheReply() {
         Harness h;
         h.extent = h.view.extent = {layout.width, 1400};
         h.view.askedTextSteps = layout.zoom;
-        h.model.append(0, {EntryKind::AI, intro});
+        // The reference runs on past "wrapper:" for lines more, so its last line (where the orphan rule may move a
+        // word) is far from it in both; up to "wrapper:" the two wrap word for word alike.
+        h.model.append(0, {EntryKind::AI, intro + " and then it ran on for a good while longer than anyone thought it would, "
+            "line after line of the same words, until it stopped at last on its own."});
         // A single LF before the backtick is a Markdown soft break. The paragraph's last word still fits
         // exactly where it would have appeared without the following inline command.
         h.model.append(0, {EntryKind::AI, intro + "\n`" + command + "`"});
@@ -2714,7 +4028,7 @@ void longInlineCommandWrapsInTheReply() {
         CHECK(entries.size() == 2);
         if (entries.size() != 2) continue;
         const auto wrapperPosition = [&](PrLayoutNode entry, const std::string& text) {
-            const auto body = h.findText(entry, text);
+            const auto body = h.findTextStarting(entry, text);
             const auto heading = h.findText(entry, lead);
             PrLayoutRect word{};
             CHECK(body && heading);
@@ -2735,17 +4049,29 @@ void longInlineCommandWrapsInTheReply() {
             PrLayoutCoordinates_Viewport, lines, 64);
         CHECK(count > 1 && count < 64);
         const auto reply = h.bounds(prLayoutNodeFirstChild(h.tree, entries[1]));
+        // Inline code sits in the paragraph, so it wraps at reply_measure, inside reply_width.
+        const float scale = h.look.ui.scale(h.look.textSteps);
+        const float edge = std::min(reply.right, reply.left + replyMeasurePx(h.look.transcriptStyle.replyMeasure, h.look.ui.body_size, scale));
         for (unsigned i = 0; i < count && i < 64; ++i) {
             const auto line = prLayoutRectToPx(lines[i]);
-            CHECK(line.left >= reply.left - 1 && line.right <= reply.right + 1);
+            CHECK(line.left >= reply.left - 1 && line.right <= edge + 1);
         }
     }
 }
 
+// A person's message, sent, queued or held, is right aligned and at most half the conversation's width on a desktop
+// (ui_style.person_bubble_max_percent), whatever the window's width (Glenn, 2026-12-02: "The human text bubble is limited
+// to 50%"; 2026-12-03: "max for human bubble is 50% on desktop/laptop."); the AI's reply keeps two thirds
+// (desktopRepliesWrapAtTwoThirds). On an iPad and an iPhone (View::fullWidthMessages) it takes the conversation's whole
+// width (Glenn, 2026-12-02: "Both limits collapse when we are on smaller platforms like ipad and phone."). Red with the
+// two thirds of 2026-12-02 back.
 void personBubblesWrapFromTheRight() {
-    for (const float viewport : {1000.0f, 1600.0f}) {
+    for (const bool mobile : {false, true})
+    for (const float viewport : {1000.0f, 1600.0f, 2560.0f}) {
         Harness h;
         h.extent = h.view.extent = {viewport, 1400};
+        h.view.fullWidthMessages = mobile;
+        const float share = mobile ? 1.f : 0.5f;
         std::string text;
         for (int i = 0; i < 30; ++i) text += "A message long enough to wrap across several lines. ";
         h.model.append(0, {EntryKind::Person, text});
@@ -2756,7 +4082,15 @@ void personBubblesWrapFromTheRight() {
         const auto row = h.bounds(entries.front());
         const auto bubble = h.bounds(prLayoutNodeFirstChild(h.tree, entries.front()));
         CHECK(near(bubble.right, row.right));
-        CHECK(near(bubble.right - bubble.left, std::min(viewport / 2, (row.right - row.left) * 2 / 3)));
+        // At the cap, or a little inside it where the balance ends the long message's last line well (longRunsEndWell).
+        const auto capped = [&](float width, float rowWidth) {
+            return width <= rowWidth * share + 1 && width >= rowWidth * share * 0.85f;
+        };
+        CHECK(capped(bubble.right - bubble.left, row.right - row.left));
+        CHECK(mobile ? bubble.right - bubble.left > viewport * 0.8f : bubble.right - bubble.left <= viewport * 0.5f);
+        if (!capped(bubble.right - bubble.left, row.right - row.left))
+            std::fprintf(stderr, "person bubble %g of row %g in a %g window (mobile %d)\n", bubble.right - bubble.left,
+                row.right - row.left, viewport, int(mobile));
         CHECK(bubble.bottom - bubble.top > h.look.ui.line_pitch * 2);
         h.model.set_draft(0, text);
         h.model.hold_draft(0);
@@ -2764,8 +4098,706 @@ void personBubblesWrapFromTheRight() {
         const auto heldRow = h.bounds(h.entries().back());
         const auto held = h.bounds(prLayoutNodeFirstChild(h.tree, h.entries().back()));
         CHECK(near(held.right, heldRow.right));
-        CHECK(near(held.right - held.left, std::min(viewport / 2, (heldRow.right - heldRow.left) * 2 / 3)));
+        CHECK(capped(held.right - held.left, heldRow.right - heldRow.left));
     }
+}
+
+// The line boxes of the text `text` in `entry` at the last layout, one for each line it wraps to, each its first box.
+std::vector<PrRect> textLines(const Harness& h, PrLayoutNode entry, const std::string& text) {
+    std::vector<PrRect> out;
+    const auto leaves = paragraphLeaves(h, entry, text);
+    if (leaves.empty()) return out;
+    PrLayoutRect boxes[16]{};
+    const auto count = paragraphBoxes(h, leaves, boxes, 16);
+    for (uint32_t i = 0; i < count && i < 16; ++i) {
+        const auto box = prLayoutRectToPx(boxes[i]);
+        // A space a line breaks after hangs past it in a box of its own on the same line: not a line, nor its width.
+        if (!out.empty() && near(box.top, out.back().top)) continue;
+        out.push_back(box);
+    }
+    return out;
+}
+
+// The first start of a sentence, a word at a time, that a sent bubble in a window `extent` wide wraps: one word
+// past the bubble's widest line.
+std::string justPastTheWidest(float extent) {
+    const std::string words[] = {"When", "I", "type", "a", "line", "just", "over", "the", "widest", "bubble,", "it",
+        "should", "sit", "as", "a", "nice", "balanced", "two", "liner", "rather", "than", "one", "full", "line",
+        "and", "a", "short", "tail", "under", "it,", "the", "way", "a", "headline", "is", "set", "in", "print",
+        "when", "the", "page", "is", "laid", "out", "with", "care", "by", "hand."};
+    Harness h;
+    h.extent = h.view.extent = {extent, 1400};
+    std::string text;
+    for (const auto& word : words) {
+        text += (text.empty() ? "" : " ") + word;
+        h.model.append(0, {EntryKind::Person, text});
+        h.frame(); h.frame();
+        if (textLines(h, h.entries().back(), text).size() > 1) return text;
+    }
+    return {};
+}
+
+void sentParagraphsBalanceTogether();
+void sentWrappedParagraphsBalanceTogether();
+
+// A sent line just past the bubble's widest wraps to two lines of near-equal width, as CSS's text-wrap: balance does,
+// and its bubble is as wide as they are; a one-liner is as it was (Glenn, 2026-12-02: "When I type a line just over the
+// max bubble size, it would be much nice if it were split more evenly (or close to it) so it sits as a nice balanced 2
+// liner."). Near-equal: the shorter line at least 80% of the longer; unbalanced, the tail is one word.
+void sentBubblesBalanceTheirLines() {
+    for (const float viewport : {1000.0f, 1600.0f}) {
+        const std::string text = justPastTheWidest(viewport);
+        CHECK(!text.empty());
+        if (text.empty()) continue;
+        Harness h;
+        h.extent = h.view.extent = {viewport, 1400};
+        const std::string shortLine = "Thanks, that works.";
+        h.model.append(0, {EntryKind::Person, shortLine});
+        h.model.append(0, {EntryKind::Person, text});
+        h.frame(); h.frame();
+        const auto entries = h.entries();
+        CHECK(entries.size() == 2);
+        if (entries.size() != 2) continue;
+        const float pad = h.look.ui.bubble_padding_x * h.look.ui.scale(h.look.textSteps);
+
+        // The one-liner: one line, its bubble its text and padding wide, at the row's right.
+        const auto one = textLines(h, entries[0], shortLine);
+        const auto oneBubble = h.bounds(prLayoutNodeFirstChild(h.tree, entries[0]));
+        CHECK(one.size() == 1);
+        if (one.size() == 1) CHECK(std::abs((oneBubble.right - oneBubble.left) - (one[0].right - one[0].left + 2 * pad)) <= 1);
+        CHECK(near(oneBubble.right, h.bounds(entries[0]).right));
+
+        // The line just past the widest: two lines of near-equal width, inside a bubble as wide as the longer.
+        const auto two = textLines(h, entries[1], text);
+        const auto bubble = h.bounds(prLayoutNodeFirstChild(h.tree, entries[1]));
+        CHECK(two.size() == 2);
+        if (two.size() != 2) continue;
+        const float first = two[0].right - two[0].left, second = two[1].right - two[1].left;
+        CHECK(std::min(first, second) >= 0.8f * std::max(first, second));
+        CHECK((bubble.right - bubble.left) <= std::max(first, second) + 2 * pad + 2);
+        CHECK(near(bubble.right, h.bounds(entries[1]).right));
+        for (const auto& line : two) CHECK(line.left >= bubble.left + pad - 1 && line.right <= bubble.right - pad + 1);
+    }
+    sentParagraphsBalanceTogether();
+    sentWrappedParagraphsBalanceTogether();
+}
+
+// The three prompts of Glenn's merged bubble (2026-12-02), queued one at a time, and the one prompt the take-queue makes
+// of them, joined by the server's take_queue join (policy/rules/config.json, a blank line).
+const std::string kMergedPrompts[] = {"you can comment", "I allow it.",
+    "My friend Chad says \"Doing 8-bit attention is what got me back intelligence that erisinky seemed to nerf\""};
+std::string mergedPrompt() { return kMergedPrompts[0] + "\n\n" + kMergedPrompts[1] + "\n\n" + kMergedPrompts[2]; }
+
+// The bubble of `entry` holding the paragraphs of `kMergedPrompts`: the lines of each paragraph and the bubble's box.
+struct ParagraphBubble { std::vector<PrRect> lines[3]; PrRect bubble{}; PrRect row{}; };
+ParagraphBubble paragraphBubble(const Harness& h, PrLayoutNode entry) {
+    ParagraphBubble out;
+    for (int i = 0; i < 3; ++i) out.lines[i] = textLines(h, entry, kMergedPrompts[i]);
+    out.bubble = h.bounds(prLayoutNodeFirstChild(h.tree, entry));
+    out.row = h.bounds(entry);
+    return out;
+}
+
+// The entry of the transcript column whose bubble holds `text` as one of its leaves.
+PrLayoutNode entryWith(const Harness& h, const std::string& text) {
+    for (const auto entry : h.entries())
+        if (h.hasText(entry, text)) return entry;
+    return kPrLayoutNodeNone;
+}
+
+// A wrapped paragraph's lines are near equal: its last line, the one a greedy wrap leaves short, at least 80% of its
+// longest. Printed, so a failure shows the widths.
+bool evenLines(const std::vector<PrRect>& lines) {
+    if (lines.size() < 2) return false;
+    float longest = 0;
+    std::printf("  lines");
+    for (const auto& line : lines) {
+        longest = std::max(longest, line.right - line.left);
+        std::printf(" %.1f", line.right - line.left);
+    }
+    std::printf("\n");
+    return lines.back().right - lines.back().left >= 0.8f * longest;
+}
+
+// A sent bubble of several paragraphs is balanced over all its lines at once: one width for the bubble, the one that
+// balances all its lines best, so a paragraph that wraps comes out as near-equal lines rather than a full line and a
+// short tail (Glenn, 2026-12-02: "It's the long last line not being balanced into
+// two closer sized lines.", "Basically, the idea is to present the most aesthetically pleasing wrap", "considering all
+// lines"). His bubble was three queued prompts merged by the empty-Enter take-queue (the nudge): the merged text is
+// balanced afresh at that merge, as a fresh bubble of the same text would be, never at a width of the three before it.
+void sentParagraphsBalanceTogether() {
+    const std::string merged = mergedPrompt();
+    for (const float viewport : {1000.0f, 1600.0f}) {
+        // A fresh bubble of the merged text, as typed.
+        Harness fresh;
+        fresh.extent = fresh.view.extent = {viewport, 1400};
+        fresh.model.append(0, {EntryKind::Person, merged});
+        fresh.frame(); fresh.frame();
+        CHECK(fresh.entries().size() == 1);
+        if (fresh.entries().size() != 1) continue;
+        const auto typed = paragraphBubble(fresh, fresh.entries().front());
+        const float pad = fresh.look.ui.bubble_padding_x * fresh.look.ui.scale(fresh.look.textSteps);
+        std::printf("viewport %.0f: lines %zu %zu %zu, bubble %.1f\n", viewport, typed.lines[0].size(),
+            typed.lines[1].size(), typed.lines[2].size(), typed.bubble.right - typed.bubble.left);
+        // The short paragraphs stay one line; the long one wraps to near-equal lines; the bubble sits at the right.
+        CHECK(typed.lines[0].size() == 1 && typed.lines[1].size() == 1);
+        CHECK(typed.lines[2].size() >= 2);
+        CHECK(evenLines(typed.lines[2]));
+        float longest = 0;
+        for (const auto& line : typed.lines[2]) longest = std::max(longest, line.right - line.left);
+        CHECK((typed.bubble.right - typed.bubble.left) <= longest + 2 * pad + 2);
+        CHECK(near(typed.bubble.right, typed.row.right));
+
+        // The same three prompts queued while the AI works, each a bubble balanced on its own, then the nudge.
+        Harness h;
+        h.extent = h.view.extent = {viewport, 1400};
+        CursorState cursor = CursorState::Working;
+        h.view.cursor = [&](std::size_t) { return cursor; };
+        // The take as the window sees it (src/sync/mirror.cpp): the queued prompts leave the queue and the server's one
+        // prompt, joined, comes back as the transcript's sent entry.
+        h.view.takeQueue = [&] {
+            const auto taken = h.active().queue.size();
+            for (std::size_t i = 0; i < taken; ++i) h.model.take_queued(0);
+            h.model.append(0, {EntryKind::Person, merged});
+        };
+        for (const auto& prompt : kMergedPrompts) {
+            h.model.set_draft(0, prompt);
+            CHECK(h.model.queue(0));
+        }
+        h.frame(); h.frame();
+        // Each queued prompt is a bubble of its own (the working AI's scanner follows them); the long one balanced alone.
+        const auto queuedLong = entryWith(h, kMergedPrompts[2]);
+        CHECK(entryWith(h, kMergedPrompts[0]) != kPrLayoutNodeNone && entryWith(h, kMergedPrompts[1]) != kPrLayoutNodeNone);
+        CHECK(queuedLong != kPrLayoutNodeNone);
+        if (queuedLong != kPrLayoutNodeNone) CHECK(evenLines(textLines(h, queuedLong, kMergedPrompts[2])));
+        h.enter();                                  // the nudge: the empty Enter takes the queue
+        h.frame(); h.frame();
+        CHECK(h.active().queue.empty() && h.active().transcript.size() == 1);
+        const auto after = entryWith(h, kMergedPrompts[2]);
+        CHECK(after != kPrLayoutNodeNone && after == entryWith(h, kMergedPrompts[0]));
+        if (after == kPrLayoutNodeNone) continue;
+        const auto taken = paragraphBubble(h, after);
+        const auto settled = h.view.typesetLayouts;          // a still frame reshapes nothing: the balance is cached
+        for (int i = 0; i < 3; ++i) h.frame();
+        CHECK(h.view.typesetLayouts == settled);
+        CHECK(near(taken.bubble.left, typed.bubble.left) && near(taken.bubble.right, typed.bubble.right));
+        for (int i = 0; i < 3; ++i) {
+            CHECK(taken.lines[i].size() == typed.lines[i].size());
+            for (std::size_t j = 0; j < std::min(taken.lines[i].size(), typed.lines[i].size()); ++j)
+                CHECK(near(taken.lines[i][j].right - taken.lines[i][j].left, typed.lines[i][j].right - typed.lines[i][j].left));
+        }
+        cursor = CursorState::Idle;
+    }
+}
+
+// The second paragraph of a bubble whose two paragraphs both wrap (sentWrappedParagraphsBalanceTogether, the render).
+const std::string kSecondParagraph =
+    "A second paragraph that wraps as well, so the one width of the bubble is chosen over the lines of both of them together.";
+
+// Balanced over all the bubble's lines (Glenn, 2026-12-02: "what width balances all paras best", "considering all
+// lines", "Just balance the text out nicely. the end!"): against the widest line of the bubble, each line of a
+// paragraph that wraps is near it (0.8 of it) and no paragraph ends in a short tail (its last line at least 0.6 of it).
+// Judged on the lines as drawn, in the platform's face, whatever count of lines that takes.
+bool balancedOverAllLines(const Harness& h, PrLayoutNode entry, const std::vector<std::string>& paragraphs) {
+    std::vector<std::vector<PrRect>> wrapped;
+    float widest = 0;
+    for (const auto& paragraph : paragraphs) {
+        auto lines = textLines(h, entry, paragraph);
+        if (lines.empty()) return false;
+        for (const auto& line : lines) widest = std::max(widest, line.right - line.left);
+        if (lines.size() > 1) wrapped.push_back(std::move(lines));
+    }
+    bool balanced = !wrapped.empty();
+    for (const auto& lines : wrapped) {
+        std::printf("  paragraph of %zu lines:", lines.size());
+        for (std::size_t i = 0; i < lines.size(); ++i) {
+            const float share = (lines[i].right - lines[i].left) / widest;
+            std::printf(" %.2f", share);
+            if (share < (i + 1 == lines.size() ? 0.6f : 0.8f)) balanced = false;
+        }
+        std::printf(" of %.1f\n", widest);
+    }
+    return balanced;
+}
+
+// Two paragraphs that both wrap share the bubble's one width, the width that balances all their lines best: a short
+// first paragraph just past the widest bubble, split near its middle, and a longer second that takes as many lines as
+// that width gives it. Before 2026-12-02 the measure kept each paragraph's line count at the cap, which left the
+// first paragraph a tail of a quarter of its line (0.24 with SF, 0.21 with DejaVu).
+void sentWrappedParagraphsBalanceTogether() {
+    constexpr float viewport = 1200;
+    const std::string first = justPastTheWidest(viewport);
+    CHECK(!first.empty());
+    if (first.empty()) return;
+    Harness h;
+    h.extent = h.view.extent = {viewport, 1400};
+    h.model.append(0, {EntryKind::Person, first + "\n\n" + kSecondParagraph});
+    h.frame(); h.frame();
+    const auto entries = h.entries();
+    CHECK(entries.size() == 1);
+    if (entries.size() != 1) return;
+    std::printf("two wrapped paragraphs at %.0f:\n", viewport);
+    CHECK(balancedOverAllLines(h, entries[0], {first, kSecondParagraph}));
+    const auto bubble = h.bounds(prLayoutNodeFirstChild(h.tree, entries[0]));
+    CHECK(near(bubble.right, h.bounds(entries[0]).right));
+}
+
+// `nexus_input_tests --balanced-shot FILE`: sent bubbles at 2x as the window draws them (offscreen.h): a one-liner, a
+// line just past the widest bubble (two balanced lines), Glenn's merged bubble of three paragraphs (kMergedPrompts), two
+// paragraphs that both wrap, and a longer message that keeps the widest bubble.
+int balancedShot(const char* path) {
+    const float width = 1200;
+    const std::string text = justPastTheWidest(width);
+    Harness h;
+    h.extent = h.view.extent = {width, 1500};
+    h.model.append(0, {EntryKind::Person, "Thanks, that works."});
+    h.model.append(0, {EntryKind::Person, text});
+    h.model.append(0, {EntryKind::Person, mergedPrompt()});
+    h.model.append(0, {EntryKind::Person, text + "\n\n" + kSecondParagraph});
+    std::string longer;
+    for (int i = 0; i < 4; ++i) longer += text + " ";
+    h.model.append(0, {EntryKind::Person, longer});
+    h.frame();
+    h.frame();
+    OffscreenFrame shot(h.view, h.fonts, h.extent, 2, false);
+    for (int i = 0; i < 4; ++i) shot.frame();
+    return shot.write(path, false) ? 0 : 1;
+}
+
+// Glenn's bubble of 2026-12-03: a quote of one of Rowan's lines and his short reply under it, and the bubble above it.
+const std::string kQuoted = "I'm checking what the two lost agents (sparse prefill and the softmax restructure) pushed to "
+    "GitHub before they were stopped.";
+const std::string kQuoteReply = "agents should always push wip";
+const std::string kWideNow = "You have a new account, so you can go back to doing work yourself too. Please go wide now.";
+// A quote that fits one line with a long reply of several lines, and a quote of several lines, captured with the line
+// breaks of how its source wrapped on screen, with a one-word reply.
+const std::string kShortQuote = "Going wide.";
+const std::string kLongReply = "Good. Keep each agent on its own bench and have every one of them push its work in "
+    "progress to a branch early and often, so that a session that ends never takes unpushed work with it again. "
+    "Tell me when the first of them lands.";
+const std::string kWrappedQuote = "The softmax restructure is on hold for now. Its brief went with the old\n"
+    "session, and I'd rather rebuild it properly than guess. Sparse prompt reading has\n"
+    "been restarted, and the new brief tells the agent to push early and often. It still\n"
+    "includes the exactness test and the timing commands for Stella.";
+const std::string kOneWord = "good";
+// A paragraph of an AI's reply as a double-click captures it (selectedReplyParts): the paragraph as its bubble draws it,
+// each line break where its source happened to wrap a space.
+std::string asCaptured(std::string text) {
+    std::replace(text.begin(), text.end(), '\n', ' ');
+    return text;
+}
+
+// `nexus_input_tests --quote-shot FILE [WIDTH]`: Glenn's two bubbles of 2026-12-03 (the quote with its short reply
+// under it, and the one-liner above it), then a one-line quote with a long reply and a quote of four captured lines
+// with a one-word reply, at 2x as the window draws them (offscreen.h).
+int quoteShot(const char* path, float width) {
+    Harness h;
+    h.extent = h.view.extent = {width, 1500};
+    h.model.append(0, {EntryKind::AI, "I've noted all of this in my cairn."});
+    h.model.append(0, {EntryKind::Person, kWideNow});
+    h.model.append(0, {EntryKind::AI, "Going wide. I'm starting four more agents alongside sparse prefill, each on an "
+        "independent thread."});
+    h.model.append(0, {EntryKind::Person, quoteForPrompt(kQuoted, "") + kQuoteReply});
+    h.model.append(0, {EntryKind::Person, quoteForPrompt(kShortQuote, "") + kLongReply});
+    h.model.append(0, {EntryKind::Person, quoteForPrompt(asCaptured(kWrappedQuote), "") + kOneWord});
+    h.frame();
+    h.frame();
+    OffscreenFrame shot(h.view, h.fonts, h.extent, 2, false);
+    for (int i = 0; i < 4; ++i) shot.frame();
+    return shot.write(path, false) ? 0 : 1;
+}
+
+// The quote's lines take part in the bubble's one balanced width, as its other lines do (Glenn, 2026-12-03, of his
+// bubble whose quote wrapped to a full line and "stopped." alone: "I have no problem if you reformat a quote so it fits,
+// balances whatever."). His bubble, at the window width where the cap left that tail (2230) and at 1600: the quote
+// wraps to near-equal lines whose last is more than one word, the bubble no wider than its widest line and its padding,
+// and inside half the row (ui_style.person_bubble_max_percent). Red when a quote is left out of the balance (the bubble
+// kept the cap and the tail).
+void sentQuoteBalancesWithItsReply() {
+    for (const float viewport : {1600.f, 2230.f}) {
+        Harness h;
+        h.extent = h.view.extent = {viewport, 1400};
+        h.model.append(0, {EntryKind::Person, quoteForPrompt(kQuoted, "") + kQuoteReply});
+        h.frame(); h.frame();
+        const auto entries = h.entries();
+        CHECK(entries.size() == 1);
+        if (entries.size() != 1) continue;
+        const auto quote = textLines(h, entries[0], kQuoted);
+        const auto reply = textLines(h, entries[0], kQuoteReply);
+        const auto bubble = h.bounds(prLayoutNodeFirstChild(h.tree, entries[0]));
+        const auto row = h.bounds(entries[0]);
+        const float pad = h.look.ui.bubble_padding_x * h.look.ui.scale(h.look.textSteps);
+        std::printf("quote at %.0f: %zu lines, bubble %.1f of row %.1f\n", viewport, quote.size(),
+            bubble.right - bubble.left, row.right - row.left);
+        CHECK(reply.size() == 1);
+        CHECK(quote.size() >= 2 && quote.size() <= 3);
+        CHECK(evenLines(quote));
+        CHECK(bubble.right - bubble.left <= (row.right - row.left) / 2 + 1);
+        float widest = 0;
+        for (const auto& line : quote) widest = std::max(widest, line.right - line.left);
+        for (const auto& line : reply) widest = std::max(widest, line.right - line.left);
+        const auto bar = transcriptQuote(h, paragraphLeaves(h, entries[0], kQuoted).front()).bar;
+        const float barToText = bar ? quote[0].left - h.bounds(bar).left : 0;
+        CHECK(bubble.right - bubble.left <= widest + barToText + 2 * pad + 3);
+        // The last line is more than the one word the cap left alone.
+        CHECK(quote.back().right - quote.back().left > 0.5f * widest);
+    }
+}
+
+// A bubble of any length is balanced, a quote's lines with the rest (Glenn, 2026-12-02: "you should wholistically balance
+// the whole thing.", "what width balances all paras best."): no paragraph or quote ends in a short last line where a
+// width inside the cap ends it well. Until 2026-12-03 a paragraph of five lines or more kept the cap, and the six-line
+// quote at 1600 ended in "Stella." alone (red with that limit back). A long run's last line is at least three fifths of
+// the bubble's widest line, at every length from about eight to sixteen lines, and the bubble stays inside the cap.
+// Every line of `text` in `entry`, one box per line as textLines gives them, for texts of up to 64 lines.
+std::vector<PrRect> manyLines(const Harness& h, PrLayoutNode entry, const std::string& text) {
+    std::vector<PrRect> out;
+    const auto leaves = paragraphLeaves(h, entry, text);
+    if (leaves.empty()) return out;
+    std::vector<PrLayoutRect> boxes(512);
+    const auto count = paragraphBoxes(h, leaves, boxes.data(), uint32_t(boxes.size()));
+    for (uint32_t i = 0; i < count; ++i) {
+        const auto box = prLayoutRectToPx(boxes[i]);
+        if (!out.empty() && near(box.top, out.back().top)) continue;     // a space hanging past the line
+        out.push_back(box);
+    }
+    return out;
+}
+
+void longRunsEndWell() {
+    {
+        Harness h;
+        h.extent = h.view.extent = {1600, 1600};
+        const std::string quote = asCaptured(kWrappedQuote);
+        h.model.append(0, {EntryKind::Person, quoteForPrompt(quote, "") + kOneWord});
+        h.frame(); h.frame();
+        const auto entries = h.entries();
+        CHECK(entries.size() == 1);
+        if (entries.size() == 1) {
+            const auto lines = manyLines(h, entries[0], quote);
+            float widest = 0;
+            for (const auto& line : lines) widest = std::max(widest, line.right - line.left);
+            std::printf("six-line quote: %zu lines, last %.1f of %.1f\n", lines.size(),
+                lines.empty() ? 0.f : lines.back().right - lines.back().left, widest);
+            CHECK(lines.size() >= 5);
+            CHECK(!lines.empty() && lines.back().right - lines.back().left >= 0.6f * widest);
+        }
+    }
+    const std::string words[] = {"the", "layout", "of", "a", "long", "message", "wraps", "across", "the", "bubble,", "and",
+        "every", "line", "of", "it", "should", "read", "as", "part", "of", "one", "even", "block", "with", "no", "word", "left",
+        "alone", "at", "its", "end."};
+    int most = 0;
+    for (int length = 90; length <= 200; length += 5) {
+        std::string text;
+        for (int i = 0; i < length; ++i) text += (i ? " " : "") + std::string(words[i % std::size(words)]);
+        Harness h;
+        h.extent = h.view.extent = {1600, 2400};
+        h.model.append(0, {EntryKind::Person, text});
+        h.frame(); h.frame();
+        const auto entries = h.entries();
+        CHECK(entries.size() == 1);
+        if (entries.size() != 1) continue;
+        const auto lines = manyLines(h, entries[0], text);
+        const auto bubble = h.bounds(prLayoutNodeFirstChild(h.tree, entries[0]));
+        const auto row = h.bounds(entries[0]);
+        float widest = 0;
+        for (const auto& line : lines) widest = std::max(widest, line.right - line.left);
+        most = std::max(most, int(lines.size()));
+        const float last = lines.empty() ? 0.f : lines.back().right - lines.back().left;
+        if (last < 0.6f * widest) std::printf("  %d words: %zu lines, last %.1f of %.1f\n", length, lines.size(), last, widest);
+        CHECK(lines.size() >= 2 && last >= 0.6f * widest);
+        CHECK(bubble.right - bubble.left <= (row.right - row.left) / 2 + 1);
+    }
+    std::printf("long runs: up to %d lines\n", most);
+    CHECK(most >= 12);
+}
+
+// A quote in a sent bubble stands on the bubble's one left edge and in the bubble's own padding (Glenn, 2026-11-30:
+// "align left with left edge of cursor", everything on one edge; 2026-12-01, of the space under a quote: "This is too
+// much vertical space"): its bar on the edge the reply's text starts on, a bubble padding (bubble_padding_x) in from the
+// bubble's left, the quoted text after the bar and its gap only (quoteLook indent); the reply one quote gap
+// (bubble_padding_y) under the quote; the same space above the quote as under the reply and between them (quoteMargins:
+// a quote at the bubble's edge takes the half leading its closer lines lack), and the balanced width leaving the
+// bubble's right padding past its widest line (within the measure's spare pixel). Red before 2026-12-03: the quote
+// stood 3.8 px tighter to the bubble's top than the reply to its bottom.
+void sentQuoteGeometry() {
+    struct Case { std::string text, quoted, reply; };
+    for (const auto& c : {Case{quoteForPrompt(kQuoted, "") + kQuoteReply, kQuoted, kQuoteReply},
+                          Case{quoteForPrompt(kShortQuote, "") + kLongReply, kShortQuote, kLongReply},
+                          Case{quoteForPrompt(asCaptured(kWrappedQuote), "") + kOneWord, asCaptured(kWrappedQuote), kOneWord}})
+    for (const float viewport : {1600.f, 2230.f}) {
+        Harness h;
+        h.extent = h.view.extent = {viewport, 1600};
+        h.model.append(0, {EntryKind::Person, c.text});
+        h.frame(); h.frame();
+        const auto entries = h.entries();
+        CHECK(entries.size() == 1);
+        if (entries.size() != 1) continue;
+        const float k = h.look.ui.scale(h.look.textSteps);
+        const float padX = h.look.ui.bubble_padding_x * k, padY = h.look.ui.bubble_padding_y * k;
+        const auto bubble = h.bounds(prLayoutNodeFirstChild(h.tree, entries[0]));
+        const auto quoteLeaves = paragraphLeaves(h, entries[0], c.quoted);
+        const auto quote = textLines(h, entries[0], c.quoted);
+        const auto reply = textLines(h, entries[0], c.reply);
+        CHECK(!quoteLeaves.empty() && !quote.empty() && !reply.empty());
+        if (quoteLeaves.empty() || quote.empty() || reply.empty()) continue;
+        const auto drawn = transcriptQuote(h, quoteLeaves.front());
+        CHECK(drawn.bar);
+        if (!drawn.bar) continue;
+        const auto bar = h.bounds(drawn.bar);
+        const auto row = h.bounds(drawn.row);
+        float right = 0;
+        for (const auto& line : quote) right = std::max(right, line.right);
+        for (const auto& line : reply) right = std::max(right, line.right);
+        std::printf("quote geometry at %.0f: left %.1f bar %.1f text %.1f reply %.1f | top %.1f bottom %.1f gap %.1f "
+            "right %.1f (pad %.1f, %.1f)\n", viewport, bar.left - bubble.left, quote[0].left - bar.left,
+            quote[0].left - bubble.left, reply[0].left - bubble.left, quote[0].top - bubble.top,
+            bubble.bottom - reply.back().bottom, reply[0].top - row.bottom, bubble.right - right, padX, padY);
+        // One left edge: the bar where the reply's text starts, a bubble padding in from the bubble's left.
+        CHECK(std::abs(bar.left - reply[0].left) <= 1);
+        CHECK(std::abs(bar.left - bubble.left - padX) <= 1);
+        for (const auto& line : quote) CHECK(std::abs(line.left - quote[0].left) <= 1);
+        CHECK(quote[0].left - bar.left > 0 && quote[0].left - bar.left <= padX);
+        // The bar is as tall as the quote's lines.
+        CHECK(bar.top <= quote.front().top + 1 && bar.bottom >= quote.back().bottom - 1);
+        // The same space above the quote, between the quote and the reply, and under the reply: the bubble's padding
+        // (bubble_padding_y) and one quote gap (the same length), each to a line's box and its half leading. Not a
+        // paragraph's blank line under the quote, and the quote not tighter to the bubble's top than the reply is to its
+        // bottom.
+        const float top = quote[0].top - bubble.top, gap = reply[0].top - row.bottom, bottom = bubble.bottom - reply.back().bottom;
+        CHECK(top >= padY - 1 && gap >= padY - 1 && bottom >= padY - 1);
+        CHECK(std::abs(top - bottom) <= 1.5f && std::abs(gap - bottom) <= 1.5f);
+        // A balanced bubble (narrower than its cap) is as wide as its widest line and its padding.
+        if (bubble.right - bubble.left < (h.bounds(entries[0]).right - h.bounds(entries[0]).left) / 2 - 1)
+            CHECK(bubble.right - right >= padX - 1 && bubble.right - right <= padX + 3);
+    }
+}
+
+// A quote that a double-click takes from an AI's paragraph is prose: the line breaks its Markdown source happened to wrap
+// at are not in it, as the AI's bubble never drew them (selectedReplyParts: the paragraph as drawn), so the quote reflows
+// at the width it is shown in and is balanced there (Glenn, 2026-12-03: "it's not actually fixed width pre-formatted.
+// it's just being shown that way."). The prompt holds it as one "> " line; sent, its lines are near equal.
+void capturedQuoteReflowsAndBalances() {
+    Harness h;
+    h.extent = h.view.extent = {2230, 1400};
+    h.model.append(0, {EntryKind::AI, kWrappedQuote});
+    h.frame(); h.frame();
+    FrameHost host;
+    host.ui = h.ui; host.view = &h.view; host.model = &h.model;
+    const auto leaf = h.findTextStarting(h.window(), "The softmax restructure");
+    CHECK(leaf);
+    if (!leaf) return;
+    const auto rect = h.bounds(leaf);
+    auto e = pointerEvent(PrAppEventKind_PointerDown, {rect.left + 40, rect.top + 4});
+    e.pointer.clicks = 2;
+    CHECK(host.event(e)); e.kind = PrAppEventKind_PointerUp; host.event(e); h.frame();
+    const std::string expected = quoteForPrompt(asCaptured(kWrappedQuote), "");
+    if (h.model.tab(0).draft != expected) std::fprintf(stderr, "captured %s\n", h.model.tab(0).draft.c_str());
+    CHECK(h.model.tab(0).draft == expected);
+    CHECK(std::count(expected.begin(), expected.end(), '>') == 1);
+    h.model.append(0, {EntryKind::Person, h.model.tab(0).draft + kOneWord});
+    h.model.set_draft(0, "");
+    h.frame(); h.frame();
+    const auto sent = entryWith(h, kOneWord);
+    CHECK(sent != kPrLayoutNodeNone);
+    if (sent == kPrLayoutNodeNone) return;
+    std::printf("captured quote:\n");
+    CHECK(balancedOverAllLines(h, sent, {asCaptured(kWrappedQuote), kOneWord}));
+    CHECK(textLines(h, sent, asCaptured(kWrappedQuote)).size() >= 2);
+}
+
+// The bubble draws the person's text and nothing else: Glenn's bubble of 2026-12-03 ended "Please go wide now. ||", and
+// the "||" is not nexus's. The same words typed key by key and sent by each way a prompt goes (a held message released
+// by the empty Enter; Command-Enter, the held message and the draft together) are the transcript's text byte for byte,
+// and the bubble's drawn text is that text exactly, with no bar, caret, marker or join of its own.
+void sentTextDrawsNothingOfItsOwn() {
+    for (const bool command : {false, true}) {
+        Harness h;
+        h.extent = h.view.extent = {1600, 1400};
+        h.type(kWideNow.c_str());
+        h.enter();                                  // held
+        h.frame();
+        if (command) h.enter(style::kCommand);      // the held message and the empty draft, at once
+        else h.enter();                             // the empty Enter releases what is held
+        h.frame(); h.frame();
+        CHECK(h.active().transcript.size() == 1);
+        if (h.active().transcript.size() != 1) continue;
+        CHECK(h.active().transcript.front().text == kWideNow);
+        const auto entry = entryWith(h, kWideNow);
+        CHECK(entry != kPrLayoutNodeNone);
+        if (entry == kPrLayoutNodeNone) continue;
+        std::vector<std::string> texts;
+        textsUnder(h, entry, texts);
+        std::string drawn;
+        for (const auto& t : texts) drawn += t;
+        if (drawn != kWideNow) std::fprintf(stderr, "drew \"%s\"\n", drawn.c_str());
+        CHECK(drawn == kWideNow);
+        CHECK(drawn.find('|') == std::string::npos);
+    }
+}
+
+// Line boxes of the first text under `entry`: one line per distinct top, its width the span of its boxes.
+struct BubbleWrap {
+    int lines = 0;
+    float bubble = 0;
+    float row = 0;
+    float bubbleRight = 0;
+    float rowRight = 0;
+    float widest = 0;
+    float last = 0;
+};
+
+BubbleWrap bubbleWrap(const Harness& h, PrLayoutNode entry) {
+    BubbleWrap w;
+    const auto row = h.bounds(entry);
+    const auto bubble = h.bounds(prLayoutNodeFirstChild(h.tree, entry));
+    w.bubble = bubble.right - bubble.left;
+    w.row = row.right - row.left;
+    w.bubbleRight = bubble.right;
+    w.rowRight = row.right;
+    const auto leaf = h.findTextStarting(entry, "");
+    if (!leaf) return w;
+    const auto raw = prLayoutNodeText(h.tree, leaf);
+    PrLayoutRect boxes[64]{};
+    const auto count = std::min<uint32_t>(64, prLayoutNodeTextRangeBoxes(h.tree, leaf, 0, uint32_t(raw.size),
+        PrLayoutCoordinates_Viewport, boxes, 64));
+    float top[64]{};
+    float left[64]{};
+    float right[64]{};
+    for (uint32_t i = 0; i < count; ++i) {
+        const float t = prLayoutUnitToPx(boxes[i].top);
+        const float l = prLayoutUnitToPx(boxes[i].left);
+        const float r = prLayoutUnitToPx(boxes[i].right);
+        int line = -1;
+        for (int j = 0; j < w.lines; ++j)
+            if (std::abs(top[j] - t) < 0.5f) { line = j; break; }
+        if (line < 0) {
+            line = w.lines;
+            top[w.lines] = t;
+            left[w.lines] = l;
+            right[w.lines] = r;
+            ++w.lines;
+        } else {
+            left[line] = std::min(left[line], l);
+            right[line] = std::max(right[line], r);
+        }
+    }
+    for (int j = 0; j < w.lines; ++j) {
+        const float span = right[j] - left[j];
+        w.widest = std::max(w.widest, span);
+        w.last = span;
+    }
+    return w;
+}
+
+// A sent bubble that wraps is balanced at any length: the width whose lines are the most even, as many lines as that
+// takes, with no stub (its last line most of the widest) and inside the cap. One that wraps to five lines or more and
+// ends well at the cap keeps the cap (longRunsEndWell). An AI reply of the same words stays at the reply width. Both
+// kinds occur for n from 1 to 16 at 1200.
+void sentBubblesBalanceShortWraps() {
+    constexpr float viewport = 1200.f;
+    bool seen[6]{};
+    const std::string unit = "alpha bravo charlie delta ";
+    for (int n = 1; n <= 16; ++n) {
+        Harness h;
+        h.extent = h.view.extent = {viewport, 2000};
+        std::string text;
+        for (int i = 0; i < n; ++i) text += unit;
+        text += "zz";
+        h.model.append(0, {EntryKind::Person, text});
+        h.model.append(0, {EntryKind::AI, text});
+        h.frame();
+        h.frame();
+        const auto entries = h.entries();
+        CHECK(entries.size() == 2);
+        if (entries.size() != 2) continue;
+        const auto person = bubbleWrap(h, entries[0]);
+        const auto ai = bubbleWrap(h, entries[1]);
+        const float cap = person.row / 2;     // ui_style.person_bubble_max_percent (50)
+        std::printf("n=%d person lines=%d bubble=%.1f cap=%.1f widest=%.1f last=%.1f ai lines=%d bubble=%.1f row=%.1f\n",
+            n, person.lines, person.bubble, cap, person.widest, person.last, ai.lines, ai.bubble, ai.row);
+        CHECK(near(person.bubbleRight, person.rowRight));
+        CHECK(std::abs(ai.bubble - ai.row * 2.f / 3.f) < 1.f);
+        // Which n gives which count depends on the face, so the checks go by what is drawn: every bubble that wraps
+        // ends with no stub (the last line most of the widest) inside the cap; one on the cap holds five lines or more
+        // (a shorter one at the cap would have been balanced); one line is its own width.
+        if (person.lines >= 2) {
+            seen[near(person.bubble, cap) ? 0 : 1] = true;
+            CHECK(person.bubble <= cap + 1.f);
+            CHECK(person.last >= person.widest * 0.6f);
+            if (near(person.bubble, cap)) CHECK(person.lines >= 5);
+        }
+        if (n == 1) CHECK(person.lines == 1 && person.bubble < cap - 24);
+    }
+    CHECK(seen[1]);
+    // The same text as a sent bubble (n = 3 above), for the held one below.
+    Harness sentThree;
+    sentThree.extent = sentThree.view.extent = {viewport, 800};
+    std::string threeText;
+    for (int i = 0; i < 3; ++i) threeText += unit;
+    threeText += "zz";
+    sentThree.model.append(0, {EntryKind::Person, threeText});
+    sentThree.frame();
+    sentThree.frame();
+    const auto sent = bubbleWrap(sentThree, sentThree.entries().front());
+    Harness one;
+    one.extent = one.view.extent = {viewport, 800};
+    one.model.append(0, {EntryKind::Person, "Hi"});
+    one.frame();
+    one.frame();
+    const auto hi = bubbleWrap(one, one.entries().front());
+    const float hiCap = hi.row / 2;
+    std::printf("hi lines=%d bubble=%.1f cap=%.1f\n", hi.lines, hi.bubble, hiCap);
+    CHECK(hi.lines == 1);
+    CHECK(hi.bubble < hiCap - 24);
+    CHECK(near(hi.bubbleRight, hi.rowRight));
+    Harness held;
+    held.extent = held.view.extent = {viewport, 800};
+    std::string shortText;
+    for (int i = 0; i < 3; ++i) shortText += unit;
+    shortText += "zz";
+    held.model.set_draft(0, shortText);
+    held.model.hold_draft(0);
+    held.frame();
+    held.frame();
+    const auto waiting = bubbleWrap(held, held.entries().back());
+    const float heldCap = waiting.row / 2;
+    std::printf("held lines=%d bubble=%.1f cap=%.1f\n", waiting.lines, waiting.bubble, heldCap);
+    // A held bubble wraps as the same text sent does: as many lines, the same width (two lines with SF Pro, three with
+    // DejaVu Sans, whose three units cannot share two lines under the cap), and it wraps, inside the cap.
+    std::printf("sent lines=%d bubble=%.1f\n", sent.lines, sent.bubble);
+    CHECK(waiting.lines >= 2);
+    CHECK(waiting.lines == sent.lines && near(waiting.bubble, sent.bubble));
+    CHECK(waiting.bubble < heldCap - 24);
+    CHECK(near(waiting.bubbleRight, waiting.rowRight));
+}
+
+// A balanced bubble is measured once: the rounds after the first that draw the same bubbles at the same width make no
+// text layout for the balance (View::balancedWidths). A new width measures again, once. Red when the balance measures per
+// round (its binary search lays the text out about ten times a bubble).
+void sentBalanceMeasuresOnce() {
+    Harness h;
+    h.extent = h.view.extent = {1200, 2000};
+    std::string text;
+    for (int i = 0; i < 3; ++i) text += "alpha bravo charlie delta ";
+    text += "zz";
+    for (int i = 0; i < 6; ++i) h.model.append(0, {EntryKind::Person, text + " " + std::to_string(i)});
+    h.frame();
+    h.frame();
+    const auto first = h.view.typesetLayouts;
+    for (int i = 0; i < 4; ++i) h.frame();
+    const auto again = h.view.typesetLayouts;
+    std::fprintf(stderr, "balance layouts: first frames %zu, four more frames %zu\n", first, again - first);
+    CHECK(first > 0);
+    CHECK(again == first);
+    // A width the harness's first frame (at its default 1000) has not already measured.
+    h.extent = h.view.extent = {900, 2000};
+    h.frame();
+    h.frame();
+    const auto resized = h.view.typesetLayouts;
+    for (int i = 0; i < 4; ++i) h.frame();
+    CHECK(resized > again);
+    CHECK(h.view.typesetLayouts == resized);
 }
 
 void workLinesClipAtReplyWidth() {
@@ -2808,7 +4840,7 @@ void warningsUseReplyWidthFromTheLeft() {
     for (int i = 0; i < 20; ++i) text += warning;
     h.model.append(0, {EntryKind::Notice, text});
     for (bool mobile : {false, true}) {
-        h.view.fullWidthReplies = mobile;
+        h.view.fullWidthMessages = mobile;
         h.frame(); h.frame();
         const auto entry = h.entries().front();
         const auto row = h.bounds(entry);
@@ -2969,7 +5001,10 @@ void signInCardInTheShippedMenu() {
     CHECK(h.view.transcript != kPrLayoutNodeNone);
     CHECK(h.view.accountMenu != kPrLayoutNodeNone && h.view.accountAnchor == kPrLayoutNodeNone);
     if (h.view.accountMenu == kPrLayoutNodeNone) return;
-    CHECK(h.hasText(h.view.accountMenu, "Please sign in to codex") && h.hasText(h.view.accountMenu, email));
+    // The card is the /select picker itself (Glenn, 2026-12-03: "it's the same as \"/select\" innit"): its "Account"
+    // title and the accounts by their emails, never a "Please sign in to <harness>" card of its own.
+    CHECK(h.hasText(h.view.accountMenu, "Account") && h.hasText(h.view.accountMenu, email));
+    CHECK(!h.hasText(h.window(), "Please sign in"));
     CHECK(h.view.accountRows.size() == 2 && h.view.signInAccount().name == "work" && link.sent.empty());
     CHECK(colorMatches(fillOf(h, h.view.accountMenu), h.look.messageCard.fill));
     CHECK(h.look.messageCard.fill == 0x303030 && h.look.messageCard.ink == 0xffffff);
@@ -3003,7 +5038,43 @@ void signInCardInTheShippedMenu() {
     // Signed in, the conversation is back and the card is gone.
     publish(false);
     CHECK(h.view.accountMenu == kPrLayoutNodeNone && h.view.transcript != kPrLayoutNodeNone);
-    CHECK(h.hasText(h.window(), "A reply.") && !h.hasText(h.window(), "Please sign in to codex"));
+    CHECK(h.hasText(h.window(), "A reply.") && !h.hasText(h.window(), "Please sign in"));
+}
+
+// A machine with one account (as Terra's, with Cairn's one Claude login): the signed-out card is the /select picker with
+// exactly one row, that account's email, and it is the selected one; Enter signs in to it.
+void signInCardWithOneAccount() {
+    Harness h(aisNamed(1), true, true);
+    test::FakeLink link;
+    FrameHost host;
+    host.model = &h.model;
+    host.view = &h.view;
+    host.connect(&link, "test");
+    h.view.selected = [&] { host.personSelected(); };
+    auto session = std::make_shared<sync::SessionView>();
+    session->id = 31;
+    session->info = {"f1", "claude", "main", "", ""};
+    link.state.phase = sync::LinkPhase::Connected;
+    link.state.loopback = true;
+    link.state.sessions = sync::Sessions({session});
+    link.state.sessions.setAIs({{"f1", {{"main", "", true, "user@example.com"}}}});
+    link.changed = true;
+    host.pollLink();
+    h.frame();
+    h.frame();
+    CHECK(h.view.accountMenu != kPrLayoutNodeNone);
+    if (h.view.accountMenu == kPrLayoutNodeNone) return;
+    CHECK(h.hasText(h.view.accountMenu, "Account") && !h.hasText(h.window(), "Please sign in"));
+    CHECK(h.view.accountRows.size() == 1);
+    if (h.view.accountRows.size() != 1) return;
+    CHECK(h.hasText(h.view.accountRows[0], "user@example.com") && !h.hasText(h.view.accountMenu, "main"));
+    CHECK(h.view.signInAccount().name == "main");
+    const float opacity = fillOf(h, h.view.accountRows[0]).a;
+    CHECK(opacity > 0.4f);   // the selected row's accent fill
+    h.enter();
+    h.frame();
+    CHECK(link.sent.size() == 1 && link.sent[0].kind == sync::ActionKind::SignInClaim && link.sent[0].account == "main" &&
+          link.sent[0].session == 31);
 }
 void overlayKeepsAllButTheBackgroundOpaque() {
     Harness h(std::vector<AIInfo>{AIInfo{"alex", "m1"}, AIInfo{"emma", "m2"}}, true);
@@ -3140,11 +5211,13 @@ void primaryChatUsesTheOrdinaryComposer() {
     CHECK(h.view.prompt == kPrLayoutNodeNone);
     CHECK(link.sent.empty());
 
+    std::string primaryName;   // the name the AI goes by (setup --name), as the server projects it
     const auto publish = [&](std::vector<sync::EntryRef> entries) {
         auto session = std::make_shared<sync::SessionView>();
         session->id = 41;
         session->info.aiName = kPrimaryChat;
         session->info.harness = "codex";
+        session->info.primaryName = primaryName;
         session->entries = std::move(entries);
         sync::Sessions state({session});
         state.setAIs({});
@@ -3153,7 +5226,9 @@ void primaryChatUsesTheOrdinaryComposer() {
         h.frame();
     };
     publish({});
-    CHECK(h.labels() == std::vector<std::string>({"Chat"}));
+    // A fresh install's one tab, on Codex: "ChatGPT" (Glenn, 2026-12-01: "the default tab name when somebody installs
+    // nexus"), never "Chat".
+    CHECK(h.labels() == std::vector<std::string>({"ChatGPT"}));
     if (h.model.tab_count() != 1) return;
     CHECK(h.view.prompt != kPrLayoutNodeNone && prUiFocus(h.ui) == h.view.prompt);
     h.frame();
@@ -3176,6 +5251,12 @@ void primaryChatUsesTheOrdinaryComposer() {
     publish({question, std::make_shared<const sync::SessionEntry>(sync::SessionEntry{EntryKind::AI, "Right here.", true})});
     CHECK(h.active().transcript.size() == 2 && h.hasText(h.window(), "Right here."));
     CHECK(!h.hasText(h.window(), "Right") && link.sent.size() == 1);
+
+    // Its AI named at setup (or renamed later): the same tab, its transcript kept, labelled with the name.
+    primaryName = "Rowan";
+    publish({question, std::make_shared<const sync::SessionEntry>(sync::SessionEntry{EntryKind::AI, "Right here.", true})});
+    CHECK(h.labels() == std::vector<std::string>({"Rowan"}));
+    CHECK(h.active().transcript.size() == 2 && h.hasText(h.window(), "Right here."));
 }
 
 // The server as `nexus-server reply-image` answers (server/reply_image.h): an image for some paths, a refusal with its
@@ -3202,6 +5283,377 @@ void imageNodes(const Harness& h, PrLayoutNode node, std::vector<PrLayoutNode>& 
         out.push_back(node);
     for (PrLayoutNode n = prLayoutNodeFirstChild(h.tree, node); n != kPrLayoutNodeNone; n = prLayoutNodeNextSibling(h.tree, n))
         imageNodes(h, n, out);
+}
+
+// Glenn's rule (2026-12-02), step by step through the frame host and the link, with the shipped keys: "When I press
+// enter, and messages are queued up in the bubble with the orange dashed outline. send them." ... "if the ai is busy,
+// and hasn't read the stuff i have sent to it." ... "enter again, NUDGES IT". Enter holds the typed line (the orange
+// dashed bubble); the empty Enter sends it, a queue action, and the server holds it, sent but unread: no interrupt,
+// no nudge, and its bubble shows queued (the still, quieter outline: transcript_style queued_outline_width). The
+// next empty Enter is the interrupt: the take, with the nudge's sound and the scanner's flash, one sound (the merged
+// prompt makes no send blip). Once the AI has it, the bubble shows sent, in every frame between. With nothing left
+// unread, the empty Enter is feedback only ("If there is NOTHING to interrupt the AI for. play the fucking sound and
+// thing and make it cosmetic. but doen't interrupt the AI"): the nudge's sound and flash, nothing sent. Plant: drop
+// the queued outline (view.cpp, view.queuedBubbles), or the nudge on the take (window.star), and this fails.
+void sentWhileWorkingShowsQueuedThenTheSecondEnterNudges() {
+    Harness h(std::vector<AIInfo>{});
+    test::FakeLink link;
+    FrameHost host;
+    host.model = &h.model;
+    host.view = &h.view;
+    host.connect(&link, "test");
+    std::vector<std::string> played;
+    h.view.playChirp = [&](const Chirp& cue) {
+        const auto& s = h.view.windowApp.surface;
+        played.push_back(&cue == &s.nudgeChirp ? "nudge" : &cue == &s.sendChirp ? "send" :
+            &cue == &s.holdChirp ? "hold" : "other");
+    };
+    std::vector<sync::EntryRef> entries;
+    std::vector<std::string> queue;
+    const auto publish = [&] {
+        auto session = std::make_shared<sync::SessionView>();
+        session->id = 7;
+        session->info.aiName = "ada";
+        session->activity = sync::Activity::Working;
+        session->entries = entries;
+        session->queue = queue;
+        link.state.phase = sync::LinkPhase::Connected;
+        link.state.sessions = sync::Sessions({session});
+        link.state.sessions.setAIs({sync::ServerAI{"ada"}});
+        link.changed = true;
+        host.pollLink();
+    };
+    publish();
+    h.frame();
+    h.frame();
+    CHECK(h.model.tab_count() == 1);
+    if (h.model.tab_count() != 1) return;
+    for (int i = 0; i < 60; ++i) h.frame();              // ada at work, the scanner sweeping
+    const auto tab = h.active().id;
+    CHECK(h.view.scanners.count(tab) == 1 && h.view.scanners[tab].nudged == -100);
+    link.sent.clear();
+    h.type("look at this");
+    h.enter();                                            // held
+    CHECK(h.active().held == "look at this");
+    played.clear();
+    h.enter();                                            // dashed + Enter: sent, waiting unread, no interrupt
+    CHECK(h.active().held.empty() && h.active().draft.empty());
+    CHECK(link.sent.size() == 1 && link.sent.back().kind == sync::ActionKind::Queue && link.sent.back().text == "look at this");
+    // The send blip plays on the press itself, first, before any frame or server state (Glenn, 2026-12-02: "it should
+    // immediately correspond (as with all sound effects) to the input event" / "play it *first*").
+    CHECK((played == std::vector<std::string>{"send"}));
+    CHECK(h.view.scanners[tab].nudged == -100);           // no flash
+    queue.push_back("look at this");                      // the server holds it, unread
+    publish();
+    h.frame();
+    CHECK(h.hasText(h.window(), "look at this"));
+    for (int i = 0; i < 30; ++i) h.frame();
+    played.clear();
+    h.enter();                                            // Enter again: the interrupt, with the nudge
+    CHECK(link.sent.size() == 2 && link.sent.back().kind == sync::ActionKind::TakeQueue);
+    CHECK((played == std::vector<std::string>{"nudge"}));
+    CHECK(h.view.scanners[tab].nudged > 1000);            // the flash
+    // The AI takes it: the queue empties and the prompt is in the turn, in one state. The bubble shows sent, and its
+    // arrival makes no send blip: the take's one sound was the nudge.
+    queue.clear();
+    entries.push_back(std::make_shared<const sync::SessionEntry>(sync::SessionEntry{EntryKind::Person, "look at this", true}));
+    publish();
+    for (int i = 0; i < 4; ++i) {
+        h.frame();
+        CHECK(h.hasText(h.window(), "look at this"));
+    }
+    CHECK((played == std::vector<std::string>{"nudge"}));
+    for (int i = 0; i < 30; ++i) h.frame();
+    played.clear();
+    const double flashed = h.view.scanners[tab].nudged;
+    h.enter();                                            // nothing unread: feedback only
+    CHECK((played == std::vector<std::string>{"nudge"}));
+    CHECK(h.view.scanners[tab].nudged > flashed);
+    CHECK(link.sent.size() == 2);                         // nothing sent, nothing stopped
+}
+
+// Everything the person's input drives changes on the press, never after the server's round trip (Glenn, 2026-12-02:
+// "everything driven by the user from input, must have immediate change (visuals, sounds...)"). One AI, ada, through
+// the frame host and the link with the shipped keys, and a server whose state the test hands over when it chooses: no
+// real time, no socket. `next` is the server's next action not yet applied (Sessions::nextAction): left alone, nothing
+// the window sends has reached it.
+struct PressWindow {
+    Harness h{std::vector<AIInfo>{}};
+    test::FakeLink link;
+    FrameHost host;
+    std::vector<std::string> played;
+    std::vector<sync::EntryRef> entries;
+    sync::Activity activity = sync::Activity::Idle;
+    std::string goal;
+    sync::SessionId session = 7;      // 0: the server holds no session of ada's yet
+    std::uint64_t next = 1;
+    std::size_t tab = 0;
+
+    explicit PressWindow(sync::SessionId first = 7) : session(first) {
+        host.model = &h.model;
+        host.view = &h.view;
+        host.connect(&link, "test");
+        h.view.playChirp = [this](const Chirp& cue) {
+            const auto& s = h.view.windowApp.surface;
+            played.push_back(&cue == &s.nudgeChirp ? "nudge" : &cue == &s.sendChirp ? "send" :
+                &cue == &s.holdChirp ? "hold" : &cue == &s.copyChirp ? "copy" : "other");
+        };
+        publish();
+        h.frame();
+        h.frame();
+        CHECK(h.model.tab_count() == 1);
+        if (h.model.tab_count() == 1) tab = h.active().id;
+        applied();          // the window's own actions at the start (the ensure of ada's session), applied
+        base = link.sent.size();
+        played.clear();
+    }
+    std::size_t base = 0;   // the actions the window sent before the test's presses
+    std::size_t sent() const { return link.sent.size() - base; }
+    std::string sounds() const {
+        std::string out;
+        for (const auto& p : played) out += (out.empty() ? "" : " ") + p;
+        return "[" + out + "]";
+    }
+    void publish() {
+        std::vector<sync::SessionRef> sessions;
+        if (session != 0) {
+            auto s = std::make_shared<sync::SessionView>();
+            s->id = session;
+            s->info.aiName = "ada";
+            s->info.goal = goal;
+            s->activity = activity;
+            s->entries = entries;
+            sessions.push_back(s);
+        }
+        link.state.phase = sync::LinkPhase::Connected;
+        link.state.sessions = sync::Sessions(sessions);
+        link.state.sessions.setAIs({sync::ServerAI{"ada"}});
+        link.state.sessions.setNextAction(next);
+        link.changed = true;
+        host.pollLink();
+    }
+    void applied() { next = link.sent.size() + 1; publish(); }      // every action sent so far reached the server
+    void add(EntryKind kind, const std::string& text, bool answer = false) {
+        entries.push_back(std::make_shared<const sync::SessionEntry>(sync::SessionEntry{kind, text, true, 0, 0, answer}));
+    }
+    CursorState cursor() const { return h.view.cursor(tab); }
+    bool scannerBusy() { return h.view.scanners.count(tab) != 0 && h.view.scanners[tab].busy; }
+};
+
+// "/goal <text>" is a send: the sent bubble and the send blip on the press, and the gold goal overlay with them, before
+// any server state. The server taking it is silent and the overlay stays; a goal the server refuses goes. "/goal" alone
+// and "/goal clear" are commands: no bubble, no blip. Plant: drop the goal from the blip's test in view.cpp promptKey, or
+// pressedGoals_ from View::goal, and this fails.
+void goalShowsOnThePress() {
+    PressWindow w;
+    auto& h = w.h;
+    h.type("/goal ship the release");
+    h.enter();
+    CHECK((w.played == std::vector<std::string>{"send"}));
+    CHECK(!w.link.sent.empty() && w.link.sent.back().kind == sync::ActionKind::Send &&
+          w.link.sent.back().text == "/goal ship the release");
+    CHECK(h.active().draft.empty());
+    CHECK(h.view.goal(w.tab) == "ship the release");
+    h.frame();
+    CHECK(h.view.goalBox != kPrLayoutNodeNone);                     // the overlay, from the press
+    CHECK(h.hasText(h.window(), "/goal ship the release"));         // the sent bubble, from the press
+    CHECK(w.cursor() == CursorState::Busy);                         // and the AI at work
+    // The server takes it: its goal, the prompt in the transcript, the AI at work. Silent, and the overlay stays.
+    w.goal = "ship the release";
+    w.activity = sync::Activity::Busy;
+    w.add(EntryKind::Person, "ship the release");
+    w.applied();
+    h.frame();
+    CHECK((w.played == std::vector<std::string>{"send"}));
+    CHECK(h.view.goal(w.tab) == "ship the release" && h.view.goalBox != kPrLayoutNodeNone);
+    // Another goal the server refuses (an answer saying why, the AI left idle): it shows from the press, then goes, and
+    // the server's goal shows again.
+    w.activity = sync::Activity::Idle;
+    w.applied();
+    w.played.clear();
+    h.type("/goal another");
+    h.enter();
+    CHECK((w.played == std::vector<std::string>{"send"}));
+    CHECK(h.view.goal(w.tab) == "another");
+    w.add(EntryKind::Notice, "The goal was not set.", true);
+    w.applied();
+    CHECK(h.view.goal(w.tab) == "ship the release");
+    // A native goal: taken, the AI at work, and shown by the server only once its harness says so. The overlay holds
+    // from the press through the wait, with no gap.
+    w.goal.clear();
+    w.applied();
+    h.type("/goal native one");
+    h.enter();
+    w.activity = sync::Activity::Busy;
+    w.add(EntryKind::Person, "/goal native one");
+    w.applied();
+    CHECK(h.view.goal(w.tab) == "native one");
+    w.goal = "native one";
+    w.applied();
+    CHECK(h.view.goal(w.tab) == "native one");
+    w.goal.clear();
+    w.activity = sync::Activity::Idle;
+    w.applied();
+    CHECK(h.view.goal(w.tab).empty());
+    // The commands: no bubble, no blip.
+    for (const char* command : {"/goal", "/goal clear"}) {
+        w.played.clear();
+        const auto bubbles = h.view.outgoing.size();
+        h.type(command);
+        h.enter();
+        CHECK(w.played.empty());
+        CHECK(h.view.outgoing.size() == bubbles);
+        w.applied();
+    }
+}
+
+// A stop never shows grey ahead of the server (Glenn, 2026-11-30: "It's vitally important that I can trust the grey
+// prompt literally means 'This AI is stopped and waiting for input'"; models/PressedLook.tla GreyFromServerIdle): the
+// AI shows at work after Command-Escape and /stop until the server's state says it stopped. Plant: show the stop as
+// idle from the press (PressedLook's "stop-grey" fault), and this fails.
+void stopShowsNoGreyAheadOfTheServer() {
+    PressWindow w;
+    auto& h = w.h;
+    w.activity = sync::Activity::Working;
+    w.applied();
+    for (int i = 0; i < 10; ++i) h.frame();
+    CHECK(w.cursor() == CursorState::Working && w.scannerBusy());
+    h.key(PrAppKey_Escape, PrAppKeyCode_Escape, style::kCommand);
+    CHECK(!w.link.sent.empty() && w.link.sent.back().kind == sync::ActionKind::Stop);
+    h.frame();
+    CHECK(w.cursor() == CursorState::Working && w.scannerBusy());
+    w.activity = sync::Activity::Busy;                      // applied: the turn stopping
+    w.applied();
+    CHECK(w.cursor() == CursorState::Busy);
+    w.activity = sync::Activity::Idle;                      // the server says it stopped: grey, from the server
+    w.applied();
+    CHECK(w.cursor() == CursorState::Idle);
+    w.activity = sync::Activity::Working;
+    w.applied();
+    h.type("/stop");
+    h.enter();
+    CHECK(w.link.sent.back().kind == sync::ActionKind::Stop && w.cursor() == CursorState::Working);
+}
+
+// A copy sounds once, on the press, whichever path copied: a selection in the transcript (Command-C) and the last
+// reply (Command-Shift-C). View::copy writes the clipboard only (main.cpp played the sound there too: twice a copy).
+// Plant: drop the copy's sound from FrameHost::event, or add it back to View::copy, and this fails.
+void copySoundsOncePerPress() {
+    Harness h;
+    h.model.append(0, Entry{EntryKind::AI, "Copy this reply."});
+    h.frame();
+    h.frame();
+    std::string copied;
+    std::vector<std::string> played;
+    FrameHost host;
+    host.view = &h.view;
+    host.model = &h.model;
+    h.view.copy = [&](const std::string& s) { copied = s; return true; };
+    h.view.playChirp = [&](const Chirp& cue) {
+        played.push_back(&cue == &h.view.windowApp.surface.copyChirp ? "copy" : "other");
+    };
+    const auto leaf = h.findText(h.window(), "Copy this reply.");
+    CHECK(leaf);
+    if (!leaf) return;
+    const auto r = h.bounds(leaf);
+    CHECK(host.event(pointerEvent(PrAppEventKind_PointerDown, {r.left + 0.1f, (r.top + r.bottom) / 2})));
+    CHECK(host.event(pointerEvent(PrAppEventKind_PointerMove, {r.right - 0.1f, (r.top + r.bottom) / 2})));
+    CHECK(host.event(pointerEvent(PrAppEventKind_PointerUp, {r.right - 0.1f, (r.top + r.bottom) / 2})));
+    h.frame();
+    CHECK(host.event(keyEvent(PrAppEventKind_KeyDown, 'C', PrAppKeyCode_KeyC, style::kCommand)));
+    CHECK(copied == "Copy this reply.");
+    if (played.size() != 1) for (const auto& p : played) std::fprintf(stderr, "  Command-C played %s\n", p.c_str());
+    CHECK((played == std::vector<std::string>{"copy"}));
+    h.frame();
+    played.clear();
+    copied.clear();
+    h.key(PrAppKey('C'), PrAppKeyCode_KeyC, PrAppModifierFlags(style::kCommand | PrAppModifierFlag_Shift));
+    CHECK(copied == "Copy this reply.");
+    if (played.size() != 1) for (const auto& p : played) std::fprintf(stderr, "  Command-Shift-C played %s\n", p.c_str());
+    CHECK((played == std::vector<std::string>{"copy"}));
+}
+
+// A send this window refuses (no session of the AI's yet: the prompt is kept) makes no send blip: the refusal is local
+// and instant, so it is decided before the sound. A send that goes blips once. Plant: chirp before sendRefused in
+// view.cpp promptKey, and this fails.
+void refusedSendMakesNoBlip() {
+    PressWindow w(0);
+    auto& h = w.h;
+    h.type("hello");
+    h.enter();                                              // held
+    CHECK((w.played == std::vector<std::string>{"hold"}));
+    w.played.clear();
+    h.enter();                                              // the held bubble's send: refused here
+    if (!w.played.empty()) std::fprintf(stderr, "  refused send played %s\n", w.sounds().c_str());
+    CHECK(w.played.empty());
+    CHECK(w.sent() == 0);
+    h.type("/goal refused too");
+    h.enter();
+    CHECK(w.played.empty());
+    CHECK(w.sent() == 0);
+    h.model.set_draft(h.model.active(), "");
+    // The session arrives: the same held bubble now goes, with its blip.
+    w.session = 7;
+    w.publish();
+    w.played.clear();
+    CHECK(!h.active().held.empty());
+    h.enter();
+    CHECK((w.played == std::vector<std::string>{"send"}));
+    CHECK(w.sent() == 1 && w.link.sent.back().kind == sync::ActionKind::Queue);
+}
+
+// The AI's working look starts on the press of a send, not on the server's echo: the working cursor and the scanner
+// from the press, through the server's state that has not yet applied it, into the server's own. A send this window
+// refuses starts nothing; one the server applied with the AI still idle (refused there) shows idle. Plant: drop the
+// outgoing bubble's test from FrameHost::cursorShown, and this fails.
+void busyStartsOnThePress() {
+    PressWindow w;
+    auto& h = w.h;
+    for (int i = 0; i < 5; ++i) h.frame();
+    CHECK(w.cursor() == CursorState::Idle && !w.scannerBusy());
+    h.type("start working");
+    h.enter();                                              // held: nothing sent, nothing starts
+    CHECK(w.cursor() == CursorState::Idle);
+    h.enter();                                              // sent
+    CHECK(w.sent() == 1);
+    CHECK(w.cursor() == CursorState::Busy);
+    h.frame();
+    CHECK(w.scannerBusy());
+    // The keys read the server's state, never the look (AGENTS.md "Prompts and sending", LOCKED): Command-Enter on a
+    // bubble before the server has the send is the idle row's full send, the cosmetic one (nothing taken, nothing
+    // interrupted; the nudge sound and no send sound, #724), never the working row's take and interrupt.
+    w.played.clear();
+    h.type("more");
+    h.enter();
+    h.enter(style::kCommand);
+    CHECK(w.sent() == 2 && w.link.sent.back().kind == sync::ActionKind::Queue);
+    CHECK((w.played == std::vector<std::string>{"hold", "nudge"}));
+    w.publish();                                            // a state from before the server applied it
+    CHECK(w.cursor() == CursorState::Busy);
+    h.frame();
+    CHECK(w.scannerBusy());
+    w.activity = sync::Activity::Busy;                      // applied: the server's own
+    w.add(EntryKind::Person, "start working");
+    w.applied();
+    CHECK(w.cursor() == CursorState::Busy);
+    w.activity = sync::Activity::Idle;                      // the turn ends
+    w.applied();
+    CHECK(w.cursor() == CursorState::Idle);
+    // Applied and left idle (the server refused it): idle.
+    h.type("refused there");
+    h.enter();
+    h.enter();
+    CHECK(w.cursor() == CursorState::Busy);
+    w.add(EntryKind::Notice, "Not sent.", true);
+    w.applied();
+    CHECK(w.cursor() == CursorState::Idle);
+    // Refused here (no session of ada's yet): nothing starts, nothing is sent.
+    PressWindow none(0);
+    none.h.type("no session");
+    none.h.enter();
+    none.h.enter();
+    CHECK(none.sent() == 0 && none.h.view.outgoing.empty());
+    CHECK(none.cursor() != CursorState::Busy);
 }
 
 // An image an AI's reply names by its path shows in the transcript as the server sent it (docs/policy.md "Images in
@@ -3321,7 +5773,7 @@ void hideModeKeepsOnlyProseKinds() {
         CHECK(keeps(EntryKind::Notice, "**Session info**\n\n- **AI:** ada", hide, true));
         CHECK(keeps(EntryKind::Notice, "Unknown model ` gpt `. The choices: ` opus `.", hide, true));
         CHECK(keeps(EntryKind::Notice, "Ada's driver reports: the harness exited.", hide));
-        CHECK(keeps(EntryKind::Notice, "Sign in to ada@example.test in Nexus before sending a prompt.", hide));
+        CHECK(keeps(EntryKind::Notice, "Sign in to ada@example.test in nexus before sending a prompt.", hide));
         CHECK(keeps(EntryKind::Notice, "Switched to ada@example.test (work)", hide));
         CHECK(keeps(EntryKind::Notice, "Switched to model claude-sonnet-5", hide));
     }
@@ -3358,6 +5810,134 @@ void hideModeClassificationIsPolicy() {
     }
 }
 
+// The compaction bubble (Glenn, 2026-12-01: "Can we have compacting as a green bubble?", "bold white text", "a new
+// color -- not used yet."; docs/compaction.md): while the AI's harness compacts its context, one bubble at the foot of
+// its transcript, light blue with bold white words, "Compacting…"; when it ends, the same bubble, where it stood, reads
+// "Compacted" (the compaction's entry). In hide mode as with it off; one bubble however many frames. Plant: the foot
+// bubble left out of the view, hideModeKeeps without its compaction exception, or the words not swapped, and this fails.
+void compactionBubble() {
+    const auto count = [](Harness& h, const std::string& text) {
+        int n = 0;
+        std::vector<PrLayoutNode> stack{h.window()};
+        while (!stack.empty()) {
+            const PrLayoutNode node = stack.back();
+            stack.pop_back();
+            if (prLayoutNodeKind(h.tree, node) == PrLayoutNodeKind_Text) {
+                const PrStringView t = prLayoutNodeText(h.tree, node);
+                n += t.data && std::string_view(t.data, t.size) == text;
+            }
+            for (PrLayoutNode c = prLayoutNodeFirstChild(h.tree, node); c != kPrLayoutNodeNone; c = prLayoutNodeNextSibling(h.tree, c))
+                stack.push_back(c);
+        }
+        return n;
+    };
+    for (const bool hide : {true, false}) {
+        Harness h;
+        hideModeTranscript(h.model, 0);
+        h.view.hideMode = hide;
+        bool compacting = false;
+        const std::size_t id = h.model.tab(0).id;
+        h.view.compacting = [&](std::size_t tab) { return compacting && tab == id; };
+        const auto frames = [&] { for (int i = 0; i < 3; ++i) h.frame(); };
+        frames();
+        CHECK(count(h, "Compacting…") == 0 && count(h, "Compacted") == 0);
+        compacting = true;
+        frames();
+        CHECK(count(h, "Compacting…") == 1 && count(h, "Compacted") == 0);
+        const auto running = h.findText(h.window(), "Compacting…");
+        const PrRect at = h.bounds(running);
+        // Bold white on the switch bubble's light blue, #1479b0 (Glenn, 2026-12-04).
+        checkTextPaint(h, "Compacting…", 0xffffff, 0x1479b0);
+        CHECK(prTextFontStyle(prLayoutFontStyleRecord(h.tree, prLayoutStyleRecord(h.tree,
+            prLayoutNodeStyle(h.tree, prLayoutNodeParent(h.tree, running))).groups[PrLayoutGroup_Font]).font).weight >= 600);
+        CHECK(h.look.transcriptStyle.compaction.fill == 0x1479b0 && h.look.transcriptStyle.compaction.outline == 0x5cb4ef);
+        // It ends: the server's entry, and the bubble reads "Compacted" in the same place.
+        Entry done{EntryKind::Notice, "Context compacted."};
+        done.compaction = true;
+        h.model.append(0, done);
+        compacting = false;
+        frames();
+        CHECK(count(h, "Compacting…") == 0 && count(h, "Compacted") == 1);
+        CHECK(!h.hasText(h.window(), "Context compacted."));
+        const PrRect after = h.bounds(h.findText(h.window(), "Compacted"));
+        CHECK(near(after.left, at.left) && near(after.top, at.top));
+        checkTextPaint(h, "Compacted", 0xffffff, 0x1479b0);
+        // The person and the AI go on: the compaction stays in the history, as one bubble.
+        h.model.append(0, Entry{EntryKind::Person, "go on"});
+        h.model.append(0, Entry{EntryKind::AI, "Going on."});
+        frames();
+        CHECK(count(h, "Compacted") == 1 && count(h, "Compacting…") == 0);
+        // Nexus's own /compact answer: the same light blue bubble.
+        Entry own{EntryKind::Notice, "Context compacted for the next turn."};
+        own.answer = true;
+        own.compaction = true;
+        h.model.append(0, Entry{EntryKind::Person, "/compact"});
+        h.model.append(0, own);
+        frames();
+        CHECK(count(h, "Compacted") == 2 && !h.hasText(h.window(), "Context compacted for the next turn."));
+        // A profile that hides every notice in hide mode (hide_mode kinds "notice") still shows a compaction: it is
+        // aimed at the person. The view hides an entry by hideModeKeeps alone (hiddenEntry).
+        TranscriptStyle notices;
+        notices.hideModeKinds = {EntryKind::Notice};
+        CHECK(hideModeKeeps(notices, own, true) && hideModeKeeps(notices, done, true));
+        CHECK(!hideModeKeeps(notices, Entry{EntryKind::Notice, "Context compacted."}, true));
+    }
+}
+
+// Compactions in a row with nothing shown between them are one bubble (as account switches are, switchRunIsOneBubble):
+// a second compaction that starts right after the first shows that one bubble as "Compacting…" again, and its end
+// "Compacted"; never two bubbles stacked. Plant: drop the compaction run in itemsOf, or draw the foot bubble beside a
+// compaction that is the last item, and two show.
+void compactionRunIsOneBubble() {
+    for (const bool hide : {true, false}) {
+        Harness h;
+        h.view.hideMode = hide;
+        bool compacting = false;
+        h.view.compacting = [&](std::size_t) { return compacting; };
+        const auto frames = [&] { for (int i = 0; i < 3; ++i) h.frame(); };
+        Entry done{EntryKind::Notice, "Context compacted."};
+        done.compaction = true;
+        h.model.append(0, Entry{EntryKind::Person, "hello"});
+        h.model.append(0, Entry{EntryKind::AI, "Working on it."});
+        compacting = true;
+        frames();
+        CHECK(h.hasText(h.window(), "Compacting…") && !h.hasText(h.window(), "Compacted"));
+        h.model.append(0, done);
+        compacting = false;
+        frames();
+        const PrRect first = h.bounds(h.findText(h.window(), "Compacted"));
+        compacting = true;      // the second, at once
+        frames();
+        CHECK(h.hasText(h.window(), "Compacting…") && !h.hasText(h.window(), "Compacted"));
+        CHECK(near(h.bounds(h.findText(h.window(), "Compacting…")).top, first.top));
+        h.model.append(0, done);
+        compacting = false;
+        frames();
+        CHECK(h.hasText(h.window(), "Compacted") && !h.hasText(h.window(), "Compacting…"));
+        CHECK(near(h.bounds(h.findText(h.window(), "Compacted")).top, first.top));
+        CHECK(h.hasText(h.window(), "Working on it."));
+    }
+}
+
+// transcript_style.compaction is read from the profile: its colours (oklch or #rrggbb) and its two lines of words; a
+// field left out keeps the default, and a malformed one is refused with the reason.
+void compactionStyleIsPolicy() {
+    TranscriptStyle style;
+    std::string why;
+    CHECK(readTranscriptStyleJson(R"({"compaction": {"fill": "#102030", "running": "Squeezing…"}})", style, why));
+    CHECK(style.compaction.fill == 0x102030 && style.compaction.outline == 0x5cb4ef);
+    CHECK(style.compaction.running == "Squeezing…" && style.compaction.done == "Compacted");
+    CHECK(readTranscriptStyleJson(R"j({"compaction": {"outline": "oklch(0.72 0.15 150)"}})j", style, why));
+    CHECK(style.compaction.outline == 0x53be70);
+    CHECK(readTranscriptStyleJson(R"j({"compaction": {"ink": "oklch(1 0 0)"}})j", style, why) && style.compaction.ink == 0xffffff);
+    CHECK(readTranscriptStyleJson(R"({"compaction": {"ink": "#eeeeee"}})", style, why) && style.compaction.ink == 0xeeeeee);
+    for (const char* bad : {R"({"compaction": []})", R"({"compaction": {"fill": "green"}})",
+                            R"({"compaction": {"done": ""}})", R"({"compaction": {"running": "a\nb"}})",
+                            R"({"compaction": {"done": 1}})", R"({"compaction": {"colour": "#000000"}})"}) {
+        why.clear();
+        CHECK(!readTranscriptStyleJson(bad, style, why) && why.find("compaction") != std::string::npos);
+    }
+}
 // The cause of "/info didn't work" (Glenn, 2026-11-30: "while i was stuck in out of credits, /info didn't work"): the
 // server answers /info, /usage, /model, /effort, /goal and a setting's change as a notice, and hide mode, on by default,
 // hid every notice, so the answer never showed and the command looked dead. An answer to the person's own command is no
@@ -3432,11 +6012,11 @@ void outOfCreditsBubbleShowsInHideMode() {
     const PrRect notice = h.bounds(h.findText(h.window(), "Usage limit reached."));
     CHECK(count("Out of credits") == 0);
     const std::uint64_t at = 1796090400;
-    const std::string resets = resetsAtLine(at);
+    const std::string resets = resetsAtLine(at, UiText{}.credits_resets_at, UiClockNames{});
     // Three lines (Glenn, 2026-11-30: "Please make the email address the second line in the middle, not bold."):
     // "Out of credits" bold, the account that ran out regular, the reset regular.
     const std::string account = "ada@example.com";
-    const std::string first(kOutOfCredits);
+    const std::string first(UiText{}.credits_out);
     // The rows the window draws under the transcript with no cursor: a cursor drawn adds one (cursorLook).
     const auto rowsWith = [&](CursorState s) {
         const CursorState was = state;
@@ -3539,10 +6119,11 @@ void switchChecksCreditsFrameByFrame() {
         };
         return walk(h.window());
     };
-    const std::string first(kOutOfCredits);
+    const std::string first(UiText{}.credits_out);
     const std::string a = "work@example.com", b = "home@example.com", c = "spare@example.com";
     const std::uint64_t atA = 1796090400, atB = 1796176800;
-    const std::string resetsA = resetsAtLine(atA), resetsB = resetsAtLine(atB);
+    const std::string resetsA = resetsAtLine(atA, UiText{}.credits_resets_at, UiClockNames{}),
+        resetsB = resetsAtLine(atB, UiText{}.credits_resets_at, UiClockNames{});
     CHECK(!resetsA.empty() && !resetsB.empty() && resetsA != resetsB);
     // One state of the server's, drawn for a few frames: each frame shows that state and nothing of any other.
     const auto shows = [&](const std::optional<CreditsShown>& now) {
@@ -3679,7 +6260,8 @@ void hideModeKeepsTheTopEntryInPlace() {
     }
     h.frame();
     h.frame();
-    // The text of the item at the top of the view: the first that reaches below the view's top.
+    // The text of the item at the top of the view: the first that reaches below the view's top. Hide mode shows
+    // notices, so the entry there may be one.
     const auto topText = [&] {
         for (PrLayoutNode n : h.entries()) {
             const PrRect b = h.bounds(n);
@@ -3687,7 +6269,8 @@ void hideModeKeepsTheTopEntryInPlace() {
             for (int i = 0; i < 60; ++i) {
                 const std::string reply = "Reply " + std::to_string(i) + ": a few words from the AI about it.";
                 const std::string question = "Question " + std::to_string(i) + "?";
-                for (const auto& text : {reply, question})
+                const std::string notice = "Notice " + std::to_string(i) + ".";
+                for (const auto& text : {reply, question, notice})
                     if (const auto leaf = h.findText(n, text)) return std::pair{text, h.bounds(leaf).top};
             }
             return std::pair{std::string(), 0.0f};
@@ -3770,6 +6353,234 @@ void hideModeChangesWithoutFlicker() {
             CHECK(moved == 0);
         }
         CHECK(scrolled || transcriptRows(shot, h.view, h.extent) == before);
+    }
+}
+
+// A reply the server cut where a message was taken into the turn (its block closed there, the message below it, and
+// the text after it marked as going on that block, Entry::continues): in hide mode, where the message is hidden, the
+// pieces draw as one text, so a link the cut fell inside draws whole, in its paragraph, with no `[` or `](` of its
+// Markdown on screen (2026-11-30: an Antigravity reply drew `... in [board-trial-set.sh` and `](file:///...), all 100%
+// proven` two paragraphs apart). A link to a local file shows its text alone and opens nothing; a web address is a
+// link. With hide mode off the message stands between the pieces, where it was taken in, as before. A double-click
+// quotes the paragraph whole.
+void aReplyCutByATakenMessageDrawsWhole() {
+    const std::string head = "Cards staged off-board in [board-trial-set.sh";
+    for (const bool web : {false, true}) {
+        const std::string url = web ? "https://example.test/scratch/board-trial-set.sh" :
+            "file:///Users/someone/scratch/trial-set-v1/board-trial-set.sh";
+        Harness h;
+        h.view.hideMode = true;
+        h.model.append(0, Entry{EntryKind::Person, "Stage the trial set."});
+        h.model.append(0, Entry{EntryKind::AI, head});
+        h.model.append(0, Entry{EntryKind::Bus, "sage\nCard 12 is yours."});
+        Entry rest{EntryKind::AI, "](" + url + "), all 100% proven."};
+        rest.continues = true;
+        h.model.append(0, rest);
+        h.frame();
+        h.frame();
+        CHECK(h.entries().size() == 2);     // the person's message, and one reply
+        CHECK(!h.findTextStarting(h.window(), "Cards staged off-board in [") && !h.findTextStarting(h.window(), "]("));
+        if (web) {
+            const auto before = h.findText(h.window(), "Cards staged off-board in ");
+            const auto link = h.findText(h.window(), "board-trial-set.sh");
+            const auto after = h.findText(h.window(), ", all 100% proven.");
+            CHECK(before && link && after);
+            if (before && link && after) {
+                CHECK(near(h.bounds(before).top, h.bounds(link).top) && near(h.bounds(link).top, h.bounds(after).top));
+            }
+        } else {
+            CHECK(h.hasText(h.window(), "Cards staged off-board in board-trial-set.sh, all 100% proven."));
+        }
+        // A double-click quotes the paragraph, whole.
+        FrameHost host;
+        host.ui = h.ui; host.view = &h.view; host.model = &h.model;
+        const auto leaf = h.findTextStarting(h.window(), "Cards staged off-board in ");
+        CHECK(leaf);
+        if (leaf) {
+            const auto rect = h.bounds(leaf);
+            auto e = pointerEvent(PrAppEventKind_PointerDown, {rect.left + 4, (rect.top + rect.bottom) / 2});
+            e.pointer.clicks = 2;
+            CHECK(host.event(e)); e.kind = PrAppEventKind_PointerUp; host.event(e); h.frame();
+            CHECK(h.model.tab(0).draft == "> Cards staged off-board in board-trial-set.sh, all 100% proven.\n\n");
+        }
+        // Hide mode off: the message stands where it was taken in, between the pieces.
+        h.model.set_draft(0, "");
+        h.key(PrAppKey('H'), PrAppKeyCode_KeyH, style::kCommand);
+        h.frame();
+        CHECK(!h.view.hideMode && h.entries().size() == 4);
+        CHECK(h.hasText(h.window(), "Card 12 is yours.") && h.hasText(h.window(), head));
+    }
+    // Pieces cut at the entry limit stand side by side: one text in both modes.
+    for (const bool hide : {false, true}) {
+        Harness h;
+        h.view.hideMode = hide;
+        h.model.append(0, Entry{EntryKind::AI, "Cards staged in [board-trial-"});
+        Entry rest{EntryKind::AI, "set.sh](https://example.test/b.sh), all proven."};
+        rest.continues = true;
+        h.model.append(0, rest);
+        h.frame();
+        h.frame();
+        CHECK(h.entries().size() == 1 && h.hasText(h.window(), "board-trial-set.sh") &&
+              !h.findTextStarting(h.window(), "Cards staged in [") && !h.findTextStarting(h.window(), "set.sh]("));
+    }
+    // A long reply already laid out by its pieces (EntryPiece), then a text that goes on its block: the item is made
+    // whole again and draws the joined text, the link whole, the reply's first paragraph still in its place.
+    for (const bool hide : {false, true}) {
+        Harness h;
+        h.view.hideMode = hide;
+        std::string longHead;
+        for (int p = 0; p < 60; ++p)
+            longHead += "Paragraph " + std::to_string(p) + " of the long reply, long enough to fill a line or two of the "
+                "transcript at the harness's width, and then a little more.\n\n";
+        longHead += head;
+        h.model.append(0, Entry{EntryKind::AI, longHead});
+        h.frame();
+        h.frame();
+        CHECK((hide ? h.view.hiddenItems : h.view.items).size() > 0);
+        const auto& cut = hide ? h.view.hiddenItems[0] : h.view.items[0];
+        CHECK(cut.first.size() > 1);      // laid out by its pieces
+        h.model.append(0, Entry{EntryKind::Bus, "sage\nCard 12 is yours."});
+        Entry rest{EntryKind::AI, "](https://example.test/b.sh), all 100% proven."};
+        rest.continues = true;
+        h.model.append(0, rest);
+        h.frame();
+        h.frame();
+        if (hide) {
+            CHECK(!h.findTextStarting(h.window(), "Cards staged off-board in [") && !h.findTextStarting(h.window(), "]("));
+            CHECK(h.hasText(h.window(), "board-trial-set.sh") && h.hasText(h.window(), ", all 100% proven."));
+            const auto& items = h.view.hiddenItems[0];
+            CHECK(items.first.size() == 1 && items.pieces.size() == 1 && items.pieces[0].count == 1);
+        } else {
+            CHECK(h.hasText(h.window(), "Card 12 is yours."));
+        }
+    }
+    // An AI text that does not go on the block before it (a block of its own) stands a paragraph below it, as before.
+    {
+        Harness h;
+        h.view.hideMode = true;
+        h.model.append(0, Entry{EntryKind::AI, "Let me look."});
+        h.model.append(0, Entry{EntryKind::Tool, "Bash: uptime"});
+        h.model.append(0, Entry{EntryKind::AI, "It is up."});
+        h.frame();
+        h.frame();
+        CHECK(h.entries().size() == 2 && h.hasText(h.window(), "Let me look.") && h.hasText(h.window(), "It is up."));
+    }
+}
+
+// Bold, a code span and a code block cut the same way draw whole too: none leaves its markers on screen.
+void markupCutByATakenMessageDrawsWhole() {
+    struct Cut { std::string first, rest, shown; std::vector<std::string> notShown; };
+    const std::vector<Cut> cuts = {
+        {"A **bo", "ld** word.", "bold", {"A **bo", "ld** word.", "**"}},
+        {"Run `ls -", "la` now.", "ls -la", {"Run `ls -", "la` now.", "`"}},
+        {"Then:\n\n```\nlet a = 1;\n", "let b = 2;\n```\n\nDone.", "let a = 1;\nlet b = 2;", {"```", "let b = 2;\n```"}},
+    };
+    for (const auto& cut : cuts) {
+        Harness h;
+        h.view.hideMode = true;
+        h.model.append(0, Entry{EntryKind::AI, cut.first});
+        h.model.append(0, Entry{EntryKind::Bus, "sage\nA note."});
+        Entry rest{EntryKind::AI, cut.rest};
+        rest.continues = true;
+        h.model.append(0, rest);
+        h.frame();
+        h.frame();
+        CHECK(h.entries().size() == 1);
+        CHECK(h.findTextStarting(h.window(), cut.shown));
+        for (const auto& text : cut.notShown) CHECK(!h.findTextStarting(h.window(), text));
+    }
+}
+
+// The rest of a cut link arriving late, as the AI's text still growing: the link draws whole as soon as its `)` is in,
+// in the reply it goes on (not a reply of its own under it), and nothing jumps: the paragraph keeps its top and left
+// edge while the rest streams in, and the frames as the growing text closes into its entry, and after, are the same
+// frame (drawn offscreen at 2x). Text streamed in pieces within one block draws the same way: no raw brackets once
+// the link is whole.
+void aLinkCompletingLateDoesNotJump() {
+    for (const bool cut : {true, false}) {
+        Harness h;
+        // One line on every desktop's face, so a line added would move the text up a line. At 1200 DejaVu Sans (Linux),
+        // wider than SF Pro, wrapped the reply to two lines: growth moved it up, and the close took the paragraph's orphan
+        // break the growing text leaves alone (the reply-orphan rule), so neither said anything about the link.
+        h.extent = h.view.extent = {1600, 900};
+        h.view.hideMode = true;
+        std::string growing;
+        bool continues = cut;
+        h.view.growing = [&](std::size_t id) -> const std::string* {
+            return id == h.model.tab(0).id && !growing.empty() ? &growing : nullptr;
+        };
+        h.view.growingContinues = [&](std::size_t id) { return id == h.model.tab(0).id && continues; };
+        h.model.append(0, Entry{EntryKind::Person, "Stage the trial set."});
+        const std::string head = "Cards staged off-board in [board-trial-set.sh";
+        const std::string tail = "](https://example.test/b.sh), all 100% proven.";
+        if (cut) {
+            h.model.append(0, Entry{EntryKind::AI, head});
+            h.model.append(0, Entry{EntryKind::Bus, "sage\nCard 12 is yours."});
+        }
+        h.frame();
+        OffscreenFrame shot(h.view, h.fonts, h.extent, 2, false);
+        for (int i = 0; i < 4; ++i) shot.frame();
+        // The text's top and left edge as it first shows.
+        std::optional<PrRect> first;
+        const auto textEdge = [&]() -> std::optional<PrRect> {
+            PrLayoutTree* tree = prUiTree(shot.ui());
+            std::function<PrLayoutNode(PrLayoutNode)> find = [&](PrLayoutNode n) -> PrLayoutNode {
+                if (prLayoutNodeKind(tree, n) == PrLayoutNodeKind_Text) {
+                    const PrStringView t = prLayoutNodeText(tree, n);
+                    return t.data && std::string_view(t.data, t.size).starts_with("Cards staged") ? n : kPrLayoutNodeNone;
+                }
+                for (auto c = prLayoutNodeFirstChild(tree, n); c != kPrLayoutNodeNone; c = prLayoutNodeNextSibling(tree, c))
+                    if (const auto f = find(c)) return f;
+                return kPrLayoutNodeNone;
+            };
+            const auto leaf = find(prLayoutTreeRoot(tree));
+            if (!leaf) return std::nullopt;
+            return prLayoutRectToPx(prLayoutNodeBounds(tree, leaf, PrLayoutCoordinates_Viewport));
+        };
+        const auto shows = [&](const std::string& prefix) {
+            PrLayoutTree* tree = prUiTree(shot.ui());
+            std::function<bool(PrLayoutNode)> walk = [&](PrLayoutNode n) {
+                if (prLayoutNodeKind(tree, n) == PrLayoutNodeKind_Text) {
+                    const PrStringView t = prLayoutNodeText(tree, n);
+                    return t.data && std::string_view(t.data, t.size).find(prefix) != std::string_view::npos;
+                }
+                for (auto c = prLayoutNodeFirstChild(tree, n); c != kPrLayoutNodeNone; c = prLayoutNodeNextSibling(tree, c))
+                    if (walk(c)) return true;
+                return false;
+            };
+            return walk(prLayoutTreeRoot(tree));
+        };
+        const std::string all = cut ? tail : head + tail;
+        const std::size_t whole = all.find(')') + 1;    // the link is whole from here on
+        for (std::size_t n = cut ? 1 : 13; n <= all.size(); n += 3) {
+            growing = all.substr(0, n);
+            shot.frame();
+            if (!first) first = textEdge();
+            const auto now = textEdge();
+            CHECK(first && now);
+            if (first && now && !(near(now->top, first->top) && near(now->left, first->left)))
+                std::fprintf(stderr, "  %s, %zu bytes: text at %.1f,%.1f, was %.1f,%.1f\n", cut ? "cut" : "one block", n,
+                    double(now->left), double(now->top), double(first->left), double(first->top));
+            if (first && now) CHECK(near(now->top, first->top) && near(now->left, first->left));
+            if (n >= whole) CHECK(!shows("[board") && !shows("](") && shows("board-trial-set.sh"));
+        }
+        growing = all;
+        for (int i = 0; i < 4; ++i) shot.frame();
+        CHECK(!shows("[board") && !shows("]("));
+        const auto settled = transcriptRows(shot, h.view, h.extent);
+        CHECK(!settled.empty());
+        // It closes: the growing text is now the entry, marked as going on the block when it was cut.
+        growing.clear();
+        Entry closed{EntryKind::AI, all};
+        closed.continues = cut;
+        h.model.append(0, closed);
+        int moved = 0;
+        for (int still = 0; still < 6; ++still) {
+            shot.frame();
+            moved += transcriptRows(shot, h.view, h.extent) != settled;
+        }
+        if (moved) std::fprintf(stderr, "  %s: %d of 6 frames after the close differ\n", cut ? "cut" : "one block", moved);
+        CHECK(moved == 0);
     }
 }
 
@@ -4319,7 +7130,7 @@ void leavesUnder(const Harness& h, PrLayoutNode node, std::vector<PrLayoutNode>&
 
 // Quoted text is the regular weight, in the prompt and in the person's sent bubble, as in the AI's (Glenn, 2026-11-30:
 // "Please do not do quoted text in bold when i double click in my prompt window, nor in my bubble after i go enter");
-// what the person types outside the quote stays bold. One style (view.cpp quoteLook) gives it to all three.
+// what the person types outside the quote is the regular weight too. One style (view.cpp quoteLook) gives the quote to all three.
 void quoteTextIsTheRegularWeight() {
     QuoteHarness q;
     auto& h = q.h;
@@ -4339,13 +7150,81 @@ void quoteTextIsTheRegularWeight() {
     CHECK(sent && sentReply && ai);
     if (!sent || !sentReply || !ai) return;
     const auto inBubble = weightOf(h, sent), reply = weightOf(h, sentReply), inAI = weightOf(h, ai);
-    if (!(inPrompt < typed && inBubble < reply && inBubble == inAI && inPrompt == inAI))
+    if (!(inPrompt == typed && inBubble == reply && inBubble == inAI && inPrompt == inAI))
         std::fprintf(stderr, "  weights: prompt quote %g, typed %g, sent quote %g, sent reply %g, AI quote %g\n",
                      double(inPrompt), double(typed), double(inBubble), double(reply), double(inAI));
-    CHECK(inPrompt < typed);        // the typed text is bold, the quote is not
-    CHECK(inBubble < reply);        // so in the sent bubble
+    CHECK(inPrompt == typed);       // the typed text is the regular weight, as the quote is
+    CHECK(inBubble == reply);       // so in the sent bubble
     CHECK(inBubble == inAI);        // and the AI's quote and the person's are one weight
     CHECK(inPrompt == inAI);        // as is the prompt's
+}
+
+// The person's own text is the regular weight in the prompt and in the sent bubble. A markdown strong span in each
+// stays bold. A quote stays the regular weight (quoteRole).
+void personTextIsTheRegularWeight() {
+    QuoteHarness q;
+    auto& h = q.h;
+    q.doubleClick("First paragraph of words.");
+    h.type("plain **strong** tail");
+    h.frame();
+    h.frame();
+    const float regular = h.look.ui.normal_weight;
+    const float bold = h.look.ui.bold_weight;
+    const auto faces = promptFaces(h);
+    const auto quoted = faceFor(faces, "First paragraph of words.");
+    const auto plain = faceFor(faces, "\nplain ");
+    const auto strong = faceFor(faces, "strong");
+    const auto tail = faceFor(faces, " tail");
+    auto say = [&](const char* where, const std::optional<LeafFace>& face) {
+        if (!face) std::fprintf(stderr, "  %s missing\n", where);
+        else std::fprintf(stderr, "  %s weight %g slope %d\n", where, double(face->style.weight), int(face->style.slope));
+    };
+    if (!(quoted && plain && strong && tail &&
+          quoted->style.weight == regular && upright(quoted) &&
+          plain->style.weight == regular && upright(plain) &&
+          strong->style.weight == bold && upright(strong) &&
+          tail->style.weight == regular && upright(tail))) {
+        say("prompt quote", quoted);
+        say("prompt plain", plain);
+        say("prompt strong", strong);
+        say("prompt tail", tail);
+        std::fprintf(stderr, "  prompt leaves:");
+        for (const auto& f : faces) std::fprintf(stderr, " [%s]", f.text.c_str());
+        std::fprintf(stderr, "\n");
+    }
+    CHECK(quoted && quoted->style.weight == regular && upright(quoted));
+    CHECK(plain && plain->style.weight == regular && upright(plain));
+    CHECK(strong && strong->style.weight == bold && upright(strong));
+    CHECK(tail && tail->style.weight == regular && upright(tail));
+    h.model.append(0, {EntryKind::Person, "> Quoted line.\n\nplain **strong** tail"});
+    h.frame();
+    h.frame();
+    const auto sentQuote = h.findText(h.view.transcript, "Quoted line.");
+    const auto sentPlain = h.findText(h.view.transcript, "plain ");
+    const auto sentStrong = h.findText(h.view.transcript, "strong");
+    const auto sentTail = h.findText(h.view.transcript, " tail");
+    auto sayNode = [&](const char* where, PrLayoutNode node) {
+        if (!node) std::fprintf(stderr, "  %s missing\n", where);
+        else {
+            const auto face = leafFace(h, node);
+            std::fprintf(stderr, "  %s weight %g slope %d\n", where, double(face.style.weight), int(face.style.slope));
+        }
+    };
+    const bool sentOk = sentQuote && sentPlain && sentStrong && sentTail &&
+        weightOf(h, sentQuote) == regular && upright(leafFace(h, sentQuote)) &&
+        weightOf(h, sentPlain) == regular && upright(leafFace(h, sentPlain)) &&
+        weightOf(h, sentStrong) == bold && upright(leafFace(h, sentStrong)) &&
+        weightOf(h, sentTail) == regular && upright(leafFace(h, sentTail));
+    if (!sentOk) {
+        sayNode("sent quote", sentQuote);
+        sayNode("sent plain", sentPlain);
+        sayNode("sent strong", sentStrong);
+        sayNode("sent tail", sentTail);
+    }
+    CHECK(sentQuote && weightOf(h, sentQuote) == regular && upright(leafFace(h, sentQuote)));
+    CHECK(sentPlain && weightOf(h, sentPlain) == regular && upright(leafFace(h, sentPlain)));
+    CHECK(sentStrong && weightOf(h, sentStrong) == bold && upright(leafFace(h, sentStrong)));
+    CHECK(sentTail && weightOf(h, sentTail) == regular && upright(leafFace(h, sentTail)));
 }
 
 // The quote's bar stands on the prompt's one left edge, the caret's, and nothing sits in the padding left of it; the
@@ -4374,16 +7253,23 @@ void quoteBarStandsOnTheTextEdge() {
     const auto cursorLeft = prLayoutRectToPx(caret).left;
     if (!near(bar.left, cursorLeft)) std::fprintf(stderr, "  the bar is at %g, the cursor at %g\n", double(bar.left), double(cursorLeft));
     CHECK(near(bar.left, cursorLeft));
-    // Every line of the quote starts past the bar, at the one indent.
-    PrLayoutRect lines[16]{};
+    // Every line of the quote starts past the bar, at the one indent. A line can be more than one box (the space a line
+    // wraps at is a box of its own past the last word, as DejaVu Sans's widths showed): a line starts at its leftmost.
+    PrLayoutRect boxes[16]{};
     const auto count = std::min<uint32_t>(prLayoutNodeTextRangeBoxes(h.tree, leaves[0], 0,
-        uint32_t(prLayoutNodeText(h.tree, leaves[0]).size), PrLayoutCoordinates_Viewport, lines, 16), 16);
-    CHECK(count >= 2);
+        uint32_t(prLayoutNodeText(h.tree, leaves[0]).size), PrLayoutCoordinates_Viewport, boxes, 16), 16);
+    std::vector<PrRect> lines;
     for (uint32_t i = 0; i < count; ++i) {
-        const auto left = prLayoutRectToPx(lines[i]).left;
-        if (!(left >= bar.right && near(left, prLayoutRectToPx(lines[0]).left)))
-            std::fprintf(stderr, "  line %u starts at %g, the bar ends at %g\n", i, double(left), double(bar.right));
-        CHECK(left >= bar.right && near(left, prLayoutRectToPx(lines[0]).left));
+        const auto r = prLayoutRectToPx(boxes[i]);
+        if (!lines.empty() && std::fabs(lines.back().top - r.top) < 1) lines.back().left = std::min(lines.back().left, r.left);
+        else lines.push_back(r);
+    }
+    CHECK(lines.size() >= 2);
+    for (std::size_t i = 0; i < lines.size(); ++i) {
+        const auto left = lines[i].left;
+        if (!(left >= bar.right && near(left, lines[0].left)))
+            std::fprintf(stderr, "  line %zu starts at %g, the bar ends at %g\n", i, double(left), double(bar.right));
+        CHECK(left >= bar.right && near(left, lines[0].left));
     }
     // Sent, the bar is on the left edge of the bubble's text: the reply under it starts where the bar does.
     h.model.append(0, {EntryKind::Person, "> Picked line.\n\nWhy that one?"});
@@ -4450,7 +7336,10 @@ void quoteLinesAreSpacedAsBodyText() {
     int seen = 0;
     for (const auto leaf : all) {
         const auto t = prLayoutNodeText(h.tree, leaf);
-        if (std::string_view(t.data, t.size) != words) continue;
+        // The quoted words, or their opening when an orphan break draws the AI's quote as two leaves (its first holds
+        // every line but the last, more than enough to measure the pitch).
+        const std::string_view text(t.data, t.size);
+        if (text.size() < words.size() / 2 || !std::string_view(words).starts_with(text)) continue;
         ++seen;
         const auto pitch = linePitch(h, leaf), want = fontSizeOf(h, leaf) * h.look.ui.quote_line_pitch;
         if (!near(pitch, want)) std::fprintf(stderr, "  a quote's line pitch is %g, quote_line_pitch makes it %g\n", double(pitch), double(want));
@@ -4467,6 +7356,324 @@ void quoteLinesAreSpacedAsBodyText() {
     const auto inPrompt = linePitch(h, leaves[0]), want = fontSizeOf(h, leaves[0]) * h.look.ui.quote_line_pitch;
     if (!near(inPrompt, want)) std::fprintf(stderr, "  the prompt's quote line pitch is %g, quote_line_pitch makes it %g\n", double(inPrompt), double(want));
     CHECK(near(inPrompt, want) && inPrompt < body);
+}
+
+// The line boxes of a text leaf, in px, one per line (the boxes of one line merged).
+std::vector<PrRect> lineRects(const Harness& h, PrLayoutNode text) {
+    PrLayoutRect boxes[64]{};
+    const auto count = std::min<uint32_t>(prLayoutNodeTextRangeBoxes(h.tree, text, 0,
+        uint32_t(prLayoutNodeText(h.tree, text).size), PrLayoutCoordinates_Viewport, boxes, 64), 64);
+    std::vector<PrRect> lines;
+    for (uint32_t i = 0; i < count; ++i) {
+        const auto r = prLayoutRectToPx(boxes[i]);
+        if (!lines.empty() && std::fabs(lines.back().top - r.top) < 1) {
+            lines.back().left = std::min(lines.back().left, r.left);
+            lines.back().right = std::max(lines.back().right, r.right);
+            lines.back().bottom = std::max(lines.back().bottom, r.bottom);
+        } else {
+            lines.push_back(r);
+        }
+    }
+    return lines;
+}
+
+// The ancestor of `leaf` that stands beside `row` (a child of the same parent): the block a paragraph after or before a
+// quote makes in its message's paragraphs.
+PrLayoutNode besideRow(const Harness& h, PrLayoutNode row, PrLayoutNode leaf) {
+    const auto parent = prLayoutNodeParent(h.tree, row);
+    for (auto n = leaf; n != kPrLayoutNodeNone; n = prLayoutNodeParent(h.tree, n))
+        if (prLayoutNodeParent(h.tree, n) == parent) return n;
+    return kPrLayoutNodeNone;
+}
+
+// A quote stands one quote gap (ui_style bubble_padding_y, the space a person's bubble leaves above a quote that starts
+// it) from the text above and below it, never a paragraph's whole blank line (line_pitch), in a person's sent and
+// queued bubbles and an AI's reply alike; a bubble holding only a quote has it as far from its bottom as from its top;
+// two quotes in a row stay one quote, its inner spacing its own. The prompt holding a quote a double-click put there
+// leaves the same gap under it, the caret's line right after it with no empty line, the area tall enough to show the
+// line typed there, and the bubble it is sent as shows the gap the prompt showed (Glenn, 2026-12-01: "This is too much
+// vertical space", and "Can you also have the same spacing, in the prompt window, under the quote. When I double click
+// to paste."). Plant: Part::Paragraphs' line_pitch around a quote (a blank line under it), or the prompt's quote with no
+// gap under it.
+void quoteStandsOneGapFromItsText() {
+    const auto close = [](float a, float b) { return std::fabs(a - b) <= 1.f; };
+    {
+        Harness h;
+        h.extent = h.view.extent = {900, 2400};
+        const float k = h.look.ui.scale(h.look.textSteps);
+        const float gap = h.look.ui.bubble_padding_y * k;
+        h.model.append(0, {EntryKind::Person, "> Lanes: 24 beats 32.\n\nWhy?"});
+        h.model.append(0, {EntryKind::Person, "> Only the quote."});
+        h.model.append(0, {EntryKind::Person, "Before the quote.\n\n> Quoted after text."});
+        h.model.append(0, {EntryKind::Person, "> First quote.\n\n> Second quote."});
+        h.model.append(0, {EntryKind::AI, "> The AI's quoted line.\n\nThe AI's paragraph after it."});
+        h.model.set_draft(0, "> Queued quote.\n\nQueued reply.");
+        CHECK(h.model.queue(0));
+        for (int i = 0; i < 4; ++i) h.frame();
+        // The space from a quote's row to the paragraph below it, or from the paragraph above it.
+        const auto below = [&](const char* quoted, const char* text) {
+            const auto row = transcriptQuoteRow(h, h.findTextStarting(h.view.transcript, quoted));
+            const auto block = row ? besideRow(h, row, h.findTextStarting(h.view.transcript, text)) : kPrLayoutNodeNone;
+            CHECK(row && block);
+            return row && block ? h.bounds(block).top - h.bounds(row).bottom : -1.f;
+        };
+        for (const auto& [quoted, text] : {std::pair{"Lanes: 24", "Why?"}, std::pair{"The AI's quoted", "The AI's paragraph"},
+                std::pair{"Queued quote", "Queued reply"}}) {
+            const float measured = below(quoted, text);
+            if (!close(measured, gap)) std::fprintf(stderr, "  %s: %g under the quote, one quote gap is %g\n", text, double(measured), double(gap));
+            CHECK(close(measured, gap));
+        }
+        {
+            const auto row = transcriptQuoteRow(h, h.findTextStarting(h.view.transcript, "Quoted after text"));
+            const auto block = row ? besideRow(h, row, h.findTextStarting(h.view.transcript, "Before the quote")) : kPrLayoutNodeNone;
+            CHECK(row && block);
+            if (row && block) {
+                const float measured = h.bounds(row).top - h.bounds(block).bottom;
+                if (!close(measured, gap)) std::fprintf(stderr, "  %g over the quote, one quote gap is %g\n", double(measured), double(gap));
+                CHECK(close(measured, gap));
+            }
+        }
+        {
+            const auto leaf = h.findTextStarting(h.view.transcript, "Only the quote");
+            const auto row = transcriptQuoteRow(h, leaf);
+            PrLayoutNode bubble = kPrLayoutNodeNone;
+            for (const auto entry : h.entries())
+                if (h.findTextStarting(entry, "Only the quote")) bubble = prLayoutNodeFirstChild(h.tree, entry);
+            CHECK(row && bubble);
+            if (row && bubble) {
+                const auto r = h.bounds(row), b = h.bounds(bubble);
+                if (!close(r.top - b.top, b.bottom - r.bottom))
+                    std::fprintf(stderr, "  a quote alone: %g above it, %g below\n", double(r.top - b.top), double(b.bottom - r.bottom));
+                CHECK(close(r.top - b.top, b.bottom - r.bottom));
+            }
+        }
+        // Two quotes in a row are one quote: one row, one bar.
+        const auto first = transcriptQuoteRow(h, h.findTextStarting(h.view.transcript, "First quote"));
+        CHECK(first && first == transcriptQuoteRow(h, h.findTextStarting(h.view.transcript, "Second quote")));
+    }
+    {
+        QuoteHarness q;
+        auto& h = q.h;
+        h.extent = h.view.extent = {900, 1400};
+        h.frame(); h.frame();
+        q.doubleClick("First paragraph of words.");
+        CHECK(h.model.tab(0).draft == "> First paragraph of words.\n\n");
+        CHECK(q.shown() == "First paragraph of words.\n");     // the caret's line right under it: no empty line
+        h.type("Because");
+        h.frame(); h.frame();
+        CHECK(q.shown() == "First paragraph of words.\nBecause");
+        // The line bottom of the quote and top of the typed line, in the prompt and then in the bubble it is sent as.
+        const auto lineGap = [&](PrLayoutNode root) {
+            const auto quoted = textStarting(h.tree, root, "First paragraph of words.");
+            const auto typed = h.findText(root, "\nBecause") ? h.findText(root, "\nBecause") : h.findText(root, "Because");
+            CHECK(quoted && typed);
+            if (!quoted || !typed) return -1.f;
+            const auto a = lineRects(h, quoted), b = lineRects(h, typed);
+            CHECK(!a.empty() && !b.empty());
+            return a.empty() || b.empty() ? -1.f : b.back().top - a.back().bottom;
+        };
+        const float prompt = lineGap(h.view.prompt);
+        // The area shows the typed line whole: the text ends inside it.
+        const auto text = prLayoutNodeFirstChild(h.tree, h.view.prompt);
+        CHECK(text && h.bounds(text).bottom <= h.bounds(h.view.prompt).bottom + 0.5f);
+        h.enter(); h.enter();
+        CHECK(h.active().transcript.size() == 2);
+        CHECK(h.active().transcript.back().text == "> First paragraph of words.\n\nBecause");
+        h.frame(); h.frame();
+        PrLayoutNode sent = kPrLayoutNodeNone;
+        for (const auto entry : h.entries()) if (h.findText(entry, "Because")) sent = entry;
+        CHECK(sent);
+        const float bubble = sent ? lineGap(sent) : -1.f;
+        if (!close(prompt, bubble)) std::fprintf(stderr, "  under the quote: %g in the prompt, %g in the bubble sent\n", double(prompt), double(bubble));
+        CHECK(prompt > 0 && close(prompt, bubble));
+    }
+}
+
+// A reply as Rowan writes one: a heading, a paragraph, a list with a nested item, a paragraph after it, a bold lead-in
+// over a table, and a code block; and the /info card (policy/rules/server/conversation.star, its shape today).
+constexpr const char* kSpacingReply =
+    "Intro line before the heading.\n\n"
+    "## Findings\n\n"
+    "The ring keeps four slots.\n\n"
+    "- First item in the list\n"
+    "- Second item in the list\n"
+    "  - Nested item under it\n"
+    "- Third item in the list\n\n"
+    "Paragraph after the list.\n\n"
+    "**Bold lead-in**\n\n"
+    "| Cell head | Other head |\n|---|---|\n| Cell one | Cell two |\n\n"
+    "```\ncode line one\n```";
+constexpr const char* kSpacingInfo =
+    "**Session info**\n\n- **AI:** ada\n- **Pronouns:** she/her\n- **Harness:** claude\n"
+    "- **Account:** ada@example.com (signed in)\n- **Model:** `opus` → `claude-opus-5-5`\n- **Effort:** medium\n"
+    "- **Repository:** [https://github.com/example/ring](https://github.com/example/ring)\n\n"
+    "**Working directories**\n\n- `/work/ring`\n- `/work/ring-tools`";
+
+struct MarkdownGaps {
+    float aboveHeading = -1, belowHeading = -1, leadIntoList = -1, item = -1, nested = -1, nestedIndent = -1,
+        afterList = -1, belowBoldLeadIn = -1, tableCellTop = -1, aboveCode = -1;
+    float infoBelowTitle = -1, infoRow = -1, infoAboveSection = -1, infoBelowSection = -1;
+};
+
+// Each gap of kSpacingReply and kSpacingInfo as drawn: from the bottom of one text's line box to the top of the next.
+// `before` sets the spacing of the window before 2026-12-03 (every block a line apart, list items 0.4 lines).
+MarkdownGaps markdownGaps(Harness& h, bool before) {
+    // The policy's style, as config.json gives it (the window takes its look from it each frame).
+    auto& style = h.view.windowApp.transcriptStyle;
+    if (before) {
+        style.headingGapLines = style.leadGapLines = 1;
+        style.listItemGapLines = 0.4f;
+    }
+    h.extent = h.view.extent = {1400, 2600};
+    h.model.append(0, {EntryKind::Person, "/info"});
+    h.model.append(0, {EntryKind::Notice, kSpacingInfo});
+    h.model.append(0, {EntryKind::AI, kSpacingReply});
+    for (int i = 0; i < 4; ++i) h.frame();
+    const auto t = h.view.transcript;
+    const auto box = [&](const char* text) {
+        const auto leaf = h.findTextStarting(t, text);
+        CHECK(leaf);
+        return leaf ? h.bounds(leaf) : PrRect{};
+    };
+    const auto gap = [&](const char* a, const char* b) { return box(b).top - box(a).bottom; };
+    MarkdownGaps g;
+    g.aboveHeading = gap("Intro line", "Findings");
+    g.belowHeading = gap("Findings", "The ring keeps");
+    g.leadIntoList = gap("The ring keeps", "First item");
+    g.item = gap("First item", "Second item");
+    g.nested = gap("Second item", "Nested item");
+    g.nestedIndent = box("Nested item").left - box("Second item").left;
+    g.afterList = gap("Third item", "Paragraph after");
+    g.belowBoldLeadIn = gap("Bold lead-in", "Cell head");
+    g.tableCellTop = box("Cell one").top - box("Cell head").bottom;
+    g.aboveCode = gap("Cell one", "code line one");
+    g.infoBelowTitle = gap("Session info", "AI") ;
+    g.infoRow = gap("AI", "Pronouns");
+    g.infoAboveSection = gap("https://github", "Working directories");
+    g.infoBelowSection = gap("Working directories", "/work/ring");
+    return g;
+}
+
+void printGaps(const char* name, const MarkdownGaps& g) {
+    std::printf("%s: above heading %.1f, below heading %.1f, paragraph to list %.1f, item to item %.1f, item to nested %.1f, "
+        "nested indent %.1f, list to paragraph %.1f, bold lead-in to table %.1f, table header to row %.1f, table to code %.1f; "
+        "/info: title to first row %.1f, row to row %.1f, above a section %.1f, section title to its first row %.1f\n", name,
+        double(g.aboveHeading), double(g.belowHeading), double(g.leadIntoList), double(g.item), double(g.nested),
+        double(g.nestedIndent), double(g.afterList), double(g.belowBoldLeadIn), double(g.tableCellTop), double(g.aboveCode),
+        double(g.infoBelowTitle), double(g.infoRow), double(g.infoAboveSection), double(g.infoBelowSection));
+}
+
+// A heading belongs to what is under it (Glenn, 2026-12-03: "I dislike the big spaces between the headings and the
+// bulleted lists", "they don't feel \"connected\""): in an AI's reply and in the /info card alike, the space under a
+// heading (a `#` line or a line bold throughout) is well under the space above it, a paragraph leads into its list
+// closer than a paragraph's blank line, list items are evenly and tightly spaced, a list stands a blank line from the
+// paragraph after it, and every other block keeps the blank line. The /info card is a grid: its labels share one left
+// edge, its values another, right of every label. Plant: Part::Paragraphs' line_pitch under a heading (spaceAbove
+// gone), or /info drawn as Markdown again.
+void markdownHeadingsHoldTheirContent() {
+    Harness old;
+    const auto was = markdownGaps(old, true);
+    printGaps("before", was);
+    Harness h;
+    const auto g = markdownGaps(h, false);
+    printGaps("after", g);
+    const float k = h.look.ui.scale(h.look.textSteps), pitch = h.look.ui.line_pitch * k;
+    const auto near = [](float a, float b) { return std::fabs(a - b) <= 1.5f; };
+    CHECK(g.belowHeading < g.aboveHeading / 2);
+    CHECK(g.belowBoldLeadIn < g.aboveHeading * 0.75f);     // the table's cell padding is under it too
+    CHECK(g.leadIntoList < pitch && g.leadIntoList > g.belowHeading);
+    CHECK(near(g.item, g.nested) && g.item < pitch / 2);
+    CHECK(g.nestedIndent > 0);
+    // Every other gap as it was: above a heading, after a list, a table's rows, the code block, the nested indent.
+    CHECK(near(g.afterList, was.afterList) && near(g.aboveHeading, was.aboveHeading) && near(g.aboveCode, was.aboveCode));
+    CHECK(near(g.tableCellTop, was.tableCellTop) && near(g.nestedIndent, was.nestedIndent));
+    CHECK(g.belowHeading < was.belowHeading && g.leadIntoList < was.leadIntoList && g.item < was.item);
+    CHECK(g.infoBelowTitle < g.infoAboveSection / 2 && g.infoBelowSection < g.infoAboveSection / 2);
+    CHECK(g.infoRow >= 0 && g.infoRow < pitch / 2);
+    // The /info grid: no bullets, every label at one left edge, every value at one left edge right of all labels.
+    for (const auto entry : h.entries())
+        if (h.findTextStarting(entry, "Session info")) CHECK(!h.findTextStarting(entry, "•"));
+    // Glenn's live reply (nexus 1.0.6): a bold label ending in a colon sits close over its list, as a heading does,
+    // and the paragraph after the list keeps a paragraph's blank line, before and after.
+    for (const bool before : {true, false}) {
+        Harness l;
+        if (before) l.view.windowApp.transcriptStyle.headingGapLines = 1;
+        l.extent = l.view.extent = {1400, 1200};
+        l.model.append(0, {EntryKind::AI, "**Likely outcomes:**\n\n* item one\n* item two\n\nNothing changes."});
+        for (int i = 0; i < 4; ++i) l.frame();
+        const auto at = [&](const char* text) {
+            const auto leaf = l.findTextStarting(l.view.transcript, text);
+            CHECK(leaf);
+            return leaf ? l.bounds(leaf) : PrRect{};
+        };
+        const float into = at("item one").top - at("Likely outcomes").bottom;
+        const float after = at("Nothing changes").top - at("item two").bottom;
+        std::printf("%s: bold label to its list %.1f, list to the next paragraph %.1f\n", before ? "before" : "after",
+            double(into), double(after));
+        if (!before) CHECK(into < after / 2 && near(after, g.afterList));
+    }
+    const auto& labels = h.view.sessionInfoLabels;
+    const auto& values = h.view.sessionInfoValues;
+    CHECK(labels.size() == 7 && values.size() == 9);
+    float labelsRight = 0;
+    for (const auto node : labels) {
+        CHECK(near(h.bounds(node).left, h.bounds(labels.front()).left));
+        labelsRight = std::max(labelsRight, h.bounds(node).right);
+    }
+    for (size_t i = 0; i < labels.size() && i < values.size(); ++i) {
+        CHECK(near(h.bounds(values[i]).left, h.bounds(values.front()).left));
+        CHECK(h.bounds(values[i]).left > labelsRight);
+        CHECK(near(h.bounds(values[i]).top, h.bounds(labels[i]).top));      // a label on its value's line
+    }
+    for (const char* label : {"AI", "Pronouns", "Harness", "Account", "Model", "Effort", "Repository"})
+        CHECK(h.findText(h.view.transcript, label));
+    for (const char* value : {"ada", "she/her", "claude", "ada@example.com", "opus", "claude-opus-5-5", "medium", "/work/ring"})
+        CHECK(h.findTextStarting(h.view.transcript, value));
+    // The facts the Markdown showed are all there: "(signed in)" and the arrow too.
+    CHECK(h.findTextStarting(h.view.transcript, " (signed in)") || h.findTextStarting(h.view.transcript, "ada@example.com (signed in)"));
+}
+
+// kSpacingReply and the /info card drawn offscreen at 2x, at the spacing before and after 2026-12-03
+// (`--markdown-spacing-shot <before.png> <after.png>`).
+int markdownSpacingShot(const char* beforePng, const char* afterPng) {
+    int failed = 0;
+    for (const bool before : {true, false}) {
+        Harness h;
+        markdownGaps(h, before);
+        h.extent = h.view.extent = {1100, 1500};
+        for (int i = 0; i < 4; ++i) h.frame();
+        OffscreenFrame frame(h.view, h.fonts, h.extent, 2, false);
+        for (int i = 0; i < 4; ++i) frame.frame();
+        failed += frame.write(before ? beforePng : afterPng, false) ? 0 : 1;
+    }
+    return failed ? 1 : 0;
+}
+
+// Glenn's case (2026-12-01: "This is too much vertical space"): an AI's line, the person's message quoting it with the
+// reply under it, a quote alone, and the prompt holding the same line quoted by a double-click with one word typed under
+// it, drawn offscreen at 2x (`--quote-gap-shot <out.png>`).
+int quoteGapShot(const char* out) {
+    Harness h;
+    h.extent = h.view.extent = {900, 760};
+    h.model.append(0, {EntryKind::AI, "Lanes: 24 beats 32."});
+    h.model.append(0, {EntryKind::Person, "> Lanes: 24 beats 32.\n\nWhy?"});
+    h.model.append(0, {EntryKind::Person, "> Only the quote."});
+    h.frame(); h.frame();
+    FrameHost host;
+    host.ui = h.ui; host.view = &h.view; host.model = &h.model;
+    const auto leaf = h.findText(h.view.transcript, "Lanes: 24 beats 32.");
+    if (!leaf) return 1;
+    const auto rect = h.bounds(leaf);
+    auto e = pointerEvent(PrAppEventKind_PointerDown, {rect.right - 4, (rect.top + rect.bottom) / 2});
+    e.pointer.clicks = 2;
+    host.event(e); e.kind = PrAppEventKind_PointerUp; host.event(e);
+    h.frame(); h.frame();
+    h.type("Why?");
+    h.frame(); h.frame();
+    h.view.prompted = ~std::size_t(0);
+    OffscreenFrame frame(h.view, h.fonts, h.extent, 2, false);
+    for (int i = 0; i < 4; ++i) frame.frame();
+    return frame.write(out, false) ? 0 : 1;
 }
 
 // A sent message with a quote and the reply typed under it, and an AI's reply holding a quote, drawn offscreen at 2x
@@ -4927,7 +8134,7 @@ int alignShot(const char* dir) {
     int status = 0;
     for (const float width : {1000.f, 1700.f}) {
         Harness h;
-        h.extent = h.view.extent = {width, 640};
+        h.extent = h.view.extent = {width, 900};
         h.model.append(0, Entry{EntryKind::AI, "Finished."});
         h.view.cursor = [](std::size_t) { return CursorState::Working; };
         h.view.activeAgents = [](std::size_t) { return 4u; };
@@ -5117,6 +8324,50 @@ void scannerPipsComeAndGoWhole() {
         std::printf("next cycle, head at the far end: lamp 0 %d, added lamp %d\n", blue(next.lamps[0]), blue(next.lamps[3]));
         CHECK(blue(next.lamps[3]) > blue(next.lamps[0]) + 60);
     }
+}
+
+// The sign-in code's ask card as a shot draws it, from a look that has not yet taken the policy's (as
+// `nexus --screenshot --ask-code` found it, running no window frame): its fill is message_card's dark one, the window's dark cards', and its line
+// reads light on it (Glenn, 2026-12-03: "Uh, the background should not be white man.").
+void askCardFillIsDark() {
+    const PrVec2 extent{1000, 600};
+    const float ratio = 2;
+    Harness h;
+    h.extent = h.view.extent = extent;
+    struct Asking final : Secrets {
+        SecretAsk ask{LinkSecrets::kCodeAsk | 1, "a@example.com", "Sign-in code", "", "Paste the code here"};
+        const SecretAsk* showing() override { return &ask; }
+        std::string_view typed() override { return {}; }
+        void type(std::string_view) override {}
+        void submit() override {}
+        void cancel() override {}
+    } asking;
+    h.view.secrets = &asking;
+    // The look as a shot finds it, before it takes the policy's (`--screenshot` runs no window frame): the defaults.
+    h.look.messageCard = MessageCardStyle{};
+    OffscreenFrame shot(h.view, h.fonts, extent, ratio, false);
+    for (int i = 0; i < 4; ++i) shot.frame();
+    std::vector<uint8_t> bytes;
+    CHECK(shot.pixels(bytes, false));
+    CHECK(h.view.secretField != kPrLayoutNodeNone);
+    if (bytes.empty() || h.view.secretField == kPrLayoutNodeNone) return;
+    const PrRect pill = prLayoutRectToPx(prLayoutNodeBounds(prUiTree(shot.ui()), h.view.secretField, PrLayoutCoordinates_Viewport));
+    const uint32_t width = uint32_t(extent.x * ratio);
+    auto luma = [&](float x, float y) {
+        const std::size_t at = (std::size_t(y * ratio) * width + std::size_t(x * ratio)) * 4;
+        return (0.2126 * bytes[at] + 0.7152 * bytes[at + 1] + 0.0722 * bytes[at + 2]) / 255;
+    };
+    // The card's own fill: in its padding, beside the field's left end, and between the line and the field.
+    const double beside = luma(pill.left - 6, (pill.top + pill.bottom) / 2);
+    const double above = luma((pill.left + pill.right) / 2, pill.top - 6);
+    std::printf("ask card fill luma: beside the field %.2f, above it %.2f\n", beside, above);
+    CHECK(beside < 0.35 && above < 0.35);
+    // The line over the field reads light on that fill: its brightest pixel is near white.
+    double brightest = 0;
+    for (float y = pill.top - 70; y < pill.top - 8; y += 0.5f)
+        for (float x = pill.left; x < pill.right; x += 0.5f) brightest = std::max(brightest, luma(x, y));
+    std::printf("ask card line's brightest luma %.2f\n", brightest);
+    CHECK(brightest > 0.8);
 }
 
 // The working scanner of an AI with `agents(frame)` agents drawn frame by frame at `hz` from the moment it starts
@@ -5815,12 +9066,14 @@ int scannerFrames(int argc, char** argv) {
     return 0;
 }
 
-// `nexus_input_tests --nudge-shot DIR`: the scanner at the nudge (the empty Enter that interrupts a working AI; Glenn,
-// 2026-12-01: "make the whole knight rider display flash bright then quickly fade on the nudge too" and "reset it to
-// left of sweep."), drawn at 2x through the window's offscreen frame on made-up time: one frame before the nudge (the
-// head mid-sweep), at it (every lamp at the peak), half way through the fade, and at its end (the sweep from the left
-// edge). Writes DIR/nudge-0-before.png, nudge-1-at.png, nudge-2-mid.png, nudge-3-end.png, each the strip cropped, and
-// DIR/nudge-strip.png with the four stacked top to bottom in that order.
+// `nexus_input_tests --nudge-shot DIR`: the scanner through a nudge (an empty Enter pressed while the AI works with
+// nothing queued; Glenn, 2026-12-01: "make the whole knight rider display flash bright then quickly fade on the nudge
+// too"; 2026-12-02: "extend the nudge so it flashes, then goes dark, before restarting the knight rider sweep left to
+// right"), drawn at 2x through the window's offscreen frame on made-up time, the Enter pressed through the prompt as the
+// window takes it: one frame before the press (the head mid-sweep), the frame after it (every lamp flashing), half way
+// through the fade, in the dark, the frame the sweep restarts (its first lamp lit, on the left), and 0.4 s on. Writes
+// DIR/nudge-0-before.png, nudge-1-flash.png, nudge-2-fade.png, nudge-3-dark.png, nudge-4-restart.png,
+// nudge-5-sweep.png, each the strip cropped, and DIR/nudge-strip.png with the six stacked top to bottom in that order.
 int nudgeShot(const char* dir) {
     const PrVec2 extent{520, 260};
     const float ratio = 2;
@@ -5840,17 +9093,26 @@ int nudgeShot(const char* dir) {
         const char* name;
         double time;
     };
-    const Still stills[] = {{"nudge-0-before", nudged - 1.0 / 60}, {"nudge-1-at", nudged},
-        {"nudge-2-mid", nudged + style.scannerNudgeSeconds / 2}, {"nudge-3-end", nudged + style.scannerNudgeSeconds}};
+    const double fade = style.scannerNudgeSeconds, dark = style.scannerNudgeDarkSeconds, step = 1.0 / 60;
+    const double restart = nudged + std::ceil((fade + dark) * 60) / 60;     // the first frame at or after the restart
+    const Still stills[] = {{"nudge-0-before", nudged - step}, {"nudge-1-flash", nudged + step},
+        {"nudge-2-fade", nudged + std::round(fade * 30) / 60}, {"nudge-3-dark", nudged + std::round((fade + dark / 2) * 60) / 60},
+        {"nudge-4-restart", restart}, {"nudge-5-sweep", restart + 0.4}};
     uint32_t x0 = 0, y0 = 0, cw = 0, ch = 0;
     std::vector<uint8_t> strip;
     double last = nudged - 2.0 / 60;
     for (const Still& still : stills) {
-        if (still.time == nudged) {
-            h.view.time = nudged;
-            h.view.nudgeScanner(h.model.tab(h.model.active()).id);
+        for (double t = last + 1.0 / 60; t < still.time - 1e-9; t += 1.0 / 60) {
+            if (std::abs(t - nudged) < 1e-6) {
+                // The press: Enter down and up into the window's UI, as the window takes keys (Harness::push).
+                for (PrAppEventKind kind : {PrAppEventKind(PrAppEventKind_KeyDown), PrAppEventKind(PrAppEventKind_KeyUp)}) {
+                    auto e = keyEvent(kind, PrAppKey_Enter, PrAppKeyCode_Enter);
+                    e.time = t;
+                    if (!editKeyTaken(h.view, shot.ui(), e)) prUiPushEvent(shot.ui(), kPrUiViewportMain, &e);
+                }
+            }
+            shot.frameAt(t, 1.0 / 60);
         }
-        for (double t = last + 1.0 / 60; t < still.time - 1e-9; t += 1.0 / 60) shot.frameAt(t, 1.0 / 60);
         shot.frameAt(still.time, 1.0 / 60);
         last = still.time;
         PrLayoutTree* tree = prUiTree(shot.ui());
@@ -5877,11 +9139,15 @@ int nudgeShot(const char* dir) {
         strip.insert(strip.end(), crop.begin(), crop.end());
         const std::string path = std::string(dir) + "/" + still.name + ".png";
         if (!writePng(crop, {cw, ch}, path.c_str())) return 1;
-        std::printf("wrote %s (%.3f s after the nudge)\n", path.c_str(), still.time - nudged);
+        std::printf("wrote %s (%.3f s after the press)\n", path.c_str(), still.time - nudged);
+        if (still.time > nudged && std::abs(h.view.scanners[h.active().id].nudged - nudged) > 1e-6) {
+            std::fprintf(stderr, "the Enter did not nudge\n");
+            return 1;
+        }
     }
     const std::string path = std::string(dir) + "/nudge-strip.png";
-    if (!writePng(strip, {cw, ch * 4}, path.c_str())) return 1;
-    std::printf("wrote %s: before, at, mid-fade, end, top to bottom\n", path.c_str());
+    if (!writePng(strip, {cw, uint32_t(ch * std::size(stills))}, path.c_str())) return 1;
+    std::printf("wrote %s: before, flash, fade, dark, restart, sweep, top to bottom\n", path.c_str());
     return 0;
 }
 
@@ -6625,14 +9891,12 @@ void accountPickerIsAnExplicitChoice() {
     h.type("keep my draft");
     arrow(true, style::kCommand);
     CHECK(!h.view.accountPicker && link.sent.empty() && h.active().draft == "keep my draft");
+    // An empty prompt: Up and Down switch no account and open nothing (Glenn, 2026-12-02: no fast up/down switching).
     h.key(PrAppKey('A'), PrAppKeyCode_KeyA, style::kCommand);
     h.key(PrAppKey_Backspace, PrAppKeyCode_Backspace);
-    arrow(true, 0); // c is unsigned, wrap to the other enrolled slot.
-    CHECK(link.sent.size() == 1 && link.sent.back().kind == sync::ActionKind::SetAccount &&
-          link.sent.back().session == 17 && link.sent.back().text == "a" && link.sent.back().account == "b");
-    publish("a");
+    arrow(true, 0);
     arrow(false, 0);
-    CHECK(link.sent.size() == 2 && link.sent.back().text == "b" && !h.view.accountPicker);
+    CHECK(link.sent.empty() && !h.view.accountPicker);
     CHECK(signIns == 0 && h.active().id == tabId);
 
 }
@@ -6666,6 +9930,16 @@ void fableLimitOffersKeyboardAndMouseChoices() {
     link.sent.clear();
     publish(87, "second", "opus");
     CHECK(h.hasText(h.window(), "Out of Fable. Switch to another account or drop to Opus?"));
+    // The offer names its own keys as the keyboard prints them, so the help sheet need not (Glenn, 2026-12-02: "i have no
+    // idea about the at a limit ones"). Plant: the chord's config spelling, "(Command+Shift+O)".
+#if defined(__APPLE__)
+    CHECK(h.hasText(h.window(), "Use Opus  ⌘⇧O") && h.view.windowApp.limitAccountLabel == "Switch to second  ⌘⇧A");
+#else
+    // On Linux and Windows the PC keyboard's words (style.h kKeyboardPlatform). Plant: drop "platform" from the
+    // window event's state (the Mac's ⌘⇧ comes back).
+    CHECK(h.hasText(h.window(), "Use Opus  Alt+Shift+O") &&
+          h.view.windowApp.limitAccountLabel == "Switch to second  Alt+Shift+A");
+#endif
     CHECK(h.view.promptBox == kPrLayoutNodeNone && h.active().draft == "unsent draft");
     h.enter();
     CHECK(link.sent.empty());
@@ -6678,7 +9952,8 @@ void fableLimitOffersKeyboardAndMouseChoices() {
     const auto& first = link.sent.front();
     CHECK(first.kind == sync::ActionKind::ResolveLimit && first.session == 19 && first.request == 87);
     CHECK(first.account == "first" && first.text == "model" && first.aiName == "opus");
-    CHECK(h.hasText(h.window(), "Waiting for the server to resume the conversation…"));
+    // The choice made, the card is gone and the prompt back, never waiting for the server (fableChoiceNeverWaits).
+    CHECK(h.findTextStarting(h.window(), "Out of Fable") == kPrLayoutNodeNone && h.view.promptBox != kPrLayoutNodeNone);
     h.key(PrAppKey('A'), PrAppKeyCode_KeyA, mods);
     CHECK(link.sent.size() == 1);
 
@@ -6707,6 +9982,117 @@ void fableLimitOffersKeyboardAndMouseChoices() {
     h.commandDigit(2);
     publish(0, "", "");
     CHECK(h.active().draft == "unsent draft" && h.view.promptBox != kPrLayoutNodeNone);
+}
+
+// The Out of Fable card goes in the frame its choice is made, with a link that never answers (Glenn, 2026-12-03:
+// "There should not be things where we sit and wait for a RTT before closing a dialog on some input."): the prompt is
+// back at once; a send meanwhile is held in the window and goes once the server has taken the choice; a choice the
+// server refuses (the session still at that limit once the choice is applied) puts it back in the held bubble and says
+// so. Plants: show the card while `waiting` (window.star); refuse a send while the choice is on its way (submit); send
+// it before the choice lands.
+void fableChoiceNeverWaits() {
+    Harness h(aisNamed(2), true, true);
+    test::FakeLink link;
+    FrameHost host;
+    host.model = &h.model;
+    host.view = &h.view;
+    host.connect(&link, "test");
+    h.view.selected = [&] { host.personSelected(); };
+    // The server's state: at limit `request` (0: none), having applied every action before `next` (0: says nothing).
+    const auto publish = [&](std::uint64_t request, std::uint64_t next) {
+        auto session = std::make_shared<sync::SessionView>();
+        session->id = 19;
+        session->info = {"f1", "claude", "first", "fable", ""};
+        session->info.limitRequest = request;
+        session->info.limitAccount = request ? "second" : "";
+        session->info.limitModel = request ? "opus" : "";
+        link.state.phase = sync::LinkPhase::Connected;
+        link.state.sessions = sync::Sessions({session});
+        link.state.sessions.setDashboards({{"Dashboard", "http://dashboard.test/"}});
+        link.state.sessions.setAIs({{"f1", {{"first"}, {"second"}}}, {"f2"}});
+        link.state.sessions.setNextAction(next);
+        link.changed = true;
+        host.pollLink();
+        h.frame();
+    };
+    publish(0, 0);
+    h.commandDigit(2);
+    publish(87, link.sent.size() + 1);
+    CHECK(h.hasText(h.window(), "Out of Fable. Switch to another account or drop to Opus?"));
+    const auto mods = style::kCommand | PrAppModifierFlag_Shift;
+    std::size_t sent = link.sent.size();
+    h.key(PrAppKey('O'), PrAppKeyCode_KeyO, mods);      // one frame
+    CHECK(link.sent.size() == sent + 1 && link.sent.back().kind == sync::ActionKind::ResolveLimit);
+    CHECK(h.findTextStarting(h.window(), "Out of Fable") == kPrLayoutNodeNone && h.view.promptBox != kPrLayoutNodeNone);
+    // Typed and sent with the choice still on its way: shown sending, nothing more on the link yet.
+    h.type("after the choice");
+    h.enter(style::kCommand);
+    CHECK(link.sent.size() == sent + 1 && h.active().draft.empty() && h.active().held.empty());
+    CHECK(std::any_of(h.view.outgoing.begin(), h.view.outgoing.end(), [](const auto& b) {
+        return b.action == 0 && b.text.find("after the choice") != std::string::npos; }));
+    // The server takes the choice: the limit is gone, and the prompt goes.
+    publish(0, link.sent.size() + 1);
+    CHECK(link.sent.size() == sent + 2 && link.sent.back().kind != sync::ActionKind::ResolveLimit &&
+          link.sent.back().text.find("after the choice") != std::string::npos);
+    // A choice the server refuses: applied, the limit still there. What was sent meanwhile comes back, unsent.
+    publish(88, link.sent.size() + 1);
+    sent = link.sent.size();
+    h.key(PrAppKey('O'), PrAppKeyCode_KeyO, mods);
+    CHECK(link.sent.size() == sent + 1 && h.view.promptBox != kPrLayoutNodeNone);
+    h.type("not yet");
+    h.enter(style::kCommand);
+    CHECK(link.sent.size() == sent + 1);
+    publish(88, link.sent.size() + 1);
+    h.frame();
+    CHECK(link.sent.size() == sent + 1 && h.active().held.find("not yet") != std::string::npos);
+    CHECK(h.view.problem.find("did not happen") != std::string::npos);
+    CHECK(h.findTextStarting(h.window(), "Out of Fable") != kPrLayoutNodeNone);
+}
+
+// An account switch never waits for the server (Glenn, 2026-12-03: "There should not be things where we sit and wait
+// for a RTT before closing a dialog on some input."), with a link that never answers: the picker goes in the frame of
+// the choice, and the prompt is the person's again at once: what is sent goes on the link after the switch, in order,
+// and nothing says to wait ("Press Enter when the selected account appears" is gone). Plant: let a switch on its way
+// take Enter again (signInTakesEnter, activateSignIn).
+void accountSwitchNeverWaits() {
+    Harness h(aisNamed(2), true, true);
+    test::FakeLink link;
+    FrameHost host;
+    host.model = &h.model;
+    host.view = &h.view;
+    host.connect(&link, "test");
+    h.view.selected = [&] { host.personSelected(); };
+    // The server's state, its next action number the link's next: a link that never answers publishes it no more.
+    auto publish = [&](const std::string& account) {
+        auto session = std::make_shared<sync::SessionView>();
+        session->id = 19;
+        session->info = {"f1", "claude", account, "", ""};
+        link.state.phase = sync::LinkPhase::Connected;
+        link.state.sessions = sync::Sessions({session});
+        link.state.sessions.setAIs({{"f1", {{"first", "First", false}, {"second", "Second", false}}}, {"f2"}});
+        link.state.sessions.setNextAction(link.sent.size() + 1);
+        link.changed = true;
+        host.pollLink();
+    };
+    publish("first");
+    for (std::size_t i = 0; i < h.model.tab_count(); ++i)
+        if (h.model.tab(i).name == "f1") h.model.select_tab(i);
+    h.frame();
+    h.view.accountAction("focus:second");
+    h.frame();
+    CHECK(h.view.accountPicker.has_value());
+    const std::size_t sent = link.sent.size();
+    // The choice: the card goes in this frame, the switch on its way, and nothing waits for the server.
+    h.view.accountAction("select:second");
+    h.frame();
+    CHECK(!h.view.accountPicker && link.sent.size() == sent + 1 && link.sent.back().kind == sync::ActionKind::SetAccount);
+    CHECK(h.view.promptBox != kPrLayoutNodeNone);
+    h.type("on the new account");
+    h.enter(style::kCommand);
+    CHECK(link.sent.size() == sent + 2 && link.sent.back().kind != sync::ActionKind::SetAccount &&
+          link.sent.back().text.find("on the new account") != std::string::npos);
+    CHECK(h.view.problem.find("Switching accounts") == std::string::npos &&
+          h.findTextStarting(h.window(), "Switching accounts") == kPrLayoutNodeNone);
 }
 
 void arrowsFollowTheActiveTab() {
@@ -6978,11 +10364,11 @@ void severalPastesInFlight() {
     CHECK(anyTextHas(allTexts(h), "Attachment failed: The clipboard image could not be read"));
     CHECK(!anyTextHas(allTexts(h), "pasted-image.png") && !anyTextHas(allTexts(h), "a.txt"));
     {
-        // They lie over one another, each a little to the right of and below the one beneath, the newest on top.
+        // One row in paste order, each to the right of the one before, one spacing apart, on one line.
         const auto stamps = stampsOf(h);
         const auto first = h.bounds(stamps[0]), second = h.bounds(stamps[1]), third = h.bounds(stamps[2]);
-        CHECK(second.left > first.left && third.left > second.left && second.left < first.right);
-        CHECK(second.top > first.top && third.top > second.top);
+        CHECK(second.left >= first.right && third.left >= second.right);
+        CHECK(near(second.top, first.top) && near(third.top, second.top));
     }
     // The remove key with the caret at the start removes the last one; with text before the caret it edits the text.
     h.type("x");
@@ -6990,21 +10376,21 @@ void severalPastesInFlight() {
     CHECK(h.active().draft.empty() && host.attachments().of(h.active().id).size() == 3);
     h.key(PrAppKey_Backspace, PrAppKeyCode_Backspace);
     CHECK(host.attachments().of(h.active().id).size() == 2);
-    // A click on the top stamp, the failed one now, removes it.
+    // A click on a stamp removes nothing (Glenn, 2026-12-03: "eh... clicking on it removed it. please don't do
+    // that."). Plant: remove the stamp clicked.
     h.frame();
     const auto stamps = stampsOf(h);
     CHECK(stamps.size() == 2);
     if (stamps.size() == 2) {
         h.pointer(PrAppEventKind_PointerDown, h.centre(stamps[1]));
         h.pointer(PrAppEventKind_PointerUp, h.centre(stamps[1]));
-        const auto left = host.attachments().of(h.active().id);
-        CHECK(left.size() == 1 && left[0]->name == "a.txt");
+        CHECK(host.attachments().of(h.active().id).size() == 2);
     }
 }
 
 // An image is a thumbnail in its stamp, a text file a glyph; the tray is still from one frame to the next with none, one
-// and three attachments (no flicker), and a tray of none is no tray. Plants: draw no tray; offset no stamp; show the
-// name; redo the layout every frame.
+// and three attachments (no flicker), and a tray of none is no tray. Plants: draw no tray; show the name; redo the
+// layout every frame.
 void trayStampsAreStillAndShowNoNames() {
     Harness h;
     FrameHost host;
@@ -7045,9 +10431,9 @@ void trayStampsAreStillAndShowNoNames() {
     // The image stamp holds a decoded picture, the text file's none.
     const auto list = host.attachments().of(h.active().id);
     CHECK(list.size() == 3 && h.view.trayStamps.size() == 3);
-    CHECK(h.view.trayStamps.at(list[0]->id).image && h.view.trayStamps.at(list[0]->id).picture.source != nullptr);
-    CHECK(!h.view.trayStamps.at(list[1]->id).image && h.view.trayStamps.at(list[1]->id).picture.source == nullptr);
-    // Removing one gives its picture back, and the pile shrinks.
+    CHECK(h.view.trayStamps.at(list[0]->id).image && h.view.trayStamps.at(list[0]->id).picture && h.view.trayStamps.at(list[0]->id).picture->source != nullptr);
+    CHECK(!h.view.trayStamps.at(list[1]->id).image && !h.view.trayStamps.at(list[1]->id).picture);
+    // Removing one gives its picture back, and the row shrinks.
     host.removeAttachment(list[0]->id);
     still(2);
     CHECK(h.view.trayStamps.size() == 2);
@@ -7253,7 +10639,7 @@ void sendCarriesTheLoadingOnesOver() {
     h.frame();
     h.frame();
     const auto shown = h.view.sentPictures.find({h.active().id, "incoming/u1/shot.png"});
-    CHECK(shown != h.view.sentPictures.end() && shown->second.picture.source != nullptr);
+    CHECK(shown != h.view.sentPictures.end() && shown->second.picture && shown->second.picture->source != nullptr);
     {
         // The bubble holds the image first, then the text, and no line naming the file, its size or its path. Plant:
         // draw the image after the text, or leave the line in.
@@ -7318,19 +10704,60 @@ std::string greyPng(int width, int height) {
     return png;
 }
 
-// An image in a person's bubble stands in from the bubble's top as far as from its left, the text's inset
-// (bubble_padding_x), and from its bottom too when nothing follows it; text below it starts one paragraph gap
-// (line_pitch) under it, from the image to its paragraph's line box, as an AI's reply spaces its images. An image larger than the bubble's room fills the bubble's
-// text width, its ratio kept; a small one keeps its own size (Glenn, 2026-12-01: "Please get proper spacing in the top
-// left for the image, and please make it so there is a clear vertical spacing between the image and the text below it."
-// and "no point having an image smaller than the space available, if it is actualyl larger than that... use it").
-// Plant: the bubble's padding alone (top inset bubble_padding_y, the text touching the image), or the 640 cap.
+// What draws behind an image, from the image up to `top` (not included): each box on the way, with no fill and no
+// outline, so that nothing makes a bubble around it (Glenn, 2026-12-03: "I don't want the image surrounded by a bubble.
+// Just make the image the bubble (no grey). rounded edges are good."). False at the first box that paints.
+bool nothingBehind(const Harness& h, PrLayoutNode image, PrLayoutNode top) {
+    for (auto n = image; n != kPrLayoutNodeNone && n != top; n = prLayoutNodeParent(h.tree, n)) {
+        const auto style = prLayoutStyleRecord(h.tree, prLayoutNodeStyle(h.tree, n));
+        const auto d = prLayoutDecorationStyleRecord(h.tree, style.groups[PrLayoutGroup_Decoration]);
+        if (prColorFromColor16(d.background).a != 0) return false;
+        if (d.outlineStyle != PrDrawBorderStyle_None && d.outlineWidth.raw != 0) return false;
+        const auto box = prLayoutBoxStyleRecord(h.tree, style.groups[PrLayoutGroup_Box]);
+        for (int side = 0; side < PrRectSide_Count; ++side)
+            if (d.borderStyle[side] != PrDrawBorderStyle_None && box.border[side].raw != 0) return false;
+    }
+    return true;
+}
+
+// An image's corner, as the window rounds it: the text bubbles' radius, at most a quarter of its shorter side.
+float imageCorner(const Harness& h, float width, float height) {
+    return std::min(h.look.transcriptStyle.radius * h.look.ui.scale(h.look.textSteps), std::min(width, height) / 4);
+}
+
+// Whether `node` is rounded to `corner` at every corner (its own decoration's radii).
+bool roundedTo(const Harness& h, PrLayoutNode node, float corner) {
+    const auto style = prLayoutStyleRecord(h.tree, prLayoutNodeStyle(h.tree, node));
+    const auto d = prLayoutDecorationStyleRecord(h.tree, style.groups[PrLayoutGroup_Decoration]);
+    for (const auto& r : d.radii)
+        if (r.bits != prLayoutLengthPx(corner).bits) return false;
+    return true;
+}
+
+// The replaced nodes (images) under `node` at the last layout.
+std::vector<PrLayoutNode> imageNodesUnder(const Harness& h, PrLayoutNode node) {
+    std::vector<PrLayoutNode> out;
+    const std::function<void(PrLayoutNode)> walk = [&](PrLayoutNode n) {
+        if (prLayoutNodeKind(h.tree, n) == PrLayoutNodeKind_Replaced) out.push_back(n);
+        for (auto c = prLayoutNodeFirstChild(h.tree, n); c != kPrLayoutNodeNone; c = prLayoutNodeNextSibling(h.tree, c))
+            walk(c);
+    };
+    walk(node);
+    return out;
+}
+
+// An image in a person's message is its own bubble (Glenn, 2026-12-03: "I don't want the image surrounded by a bubble.
+// Just make the image the bubble (no grey). rounded edges are good."): in the message's entry, never inside the text's
+// bubble, with nothing painted behind it, its corners the bubbles' radius (a quarter of its shorter side at most), on
+// the edge the text's bubble stands on, and one attachmentSpacing (footer_padding) above the text's bubble. An image
+// alone makes no text bubble. An image larger than a person's bubble at its widest fills that width, its ratio kept;
+// a small one keeps its own size. Plants: the old grey bubble round the image (an image inside the text's bubble).
 void sentImageStandsInFromTheCorner() {
     Harness h;
     const std::size_t tab = h.active().id;
+    const float k = h.look.ui.scale(h.look.textSteps);
     const float ratio = std::max(1.f, h.display.pixelRatio);
-    const float inset = h.look.ui.bubble_padding_x;
-    const float gap = h.look.ui.line_pitch;
+    const float spacing = h.look.ui.footer_padding * k;
     h.view.keepSentPicture(tab, "incoming/u1/wide.png", std::make_shared<const std::string>(greyPng(2000, 1000)));
     h.view.keepSentPicture(tab, "incoming/u2/small.png", std::make_shared<const std::string>(greyPng(100, 50)));
     h.view.keepSentPicture(tab, "incoming/u3/alone.png", std::make_shared<const std::string>(greyPng(100, 50)));
@@ -7339,46 +10766,370 @@ void sentImageStandsInFromTheCorner() {
     h.model.append(h.model.active(), Entry{EntryKind::Person, "incoming/u2/small.png\nSmall one."});
     h.model.append(h.model.active(), Entry{EntryKind::Person, "incoming/u3/alone.png"});
     for (int i = 0; i < 4; ++i) h.frame();
-    const auto near = [](float a, float b) { return std::fabs(a - b) <= 1.0f; };
+    const auto close = [](float a, float b) { return std::fabs(a - b) <= 1.0f; };
     const auto entries = h.entries();
     CHECK(entries.size() >= 3);
     if (entries.size() < 3) return;
-    // Each entry's bubble, its pictures' box first in it, the picture first in that box.
-    const auto parts = [&](PrLayoutNode entry) {
-        const auto bubble = prLayoutNodeFirstChild(h.tree, entry);
-        const auto box = bubble ? prLayoutNodeFirstChild(h.tree, bubble) : kPrLayoutNodeNone;
-        const auto image = box ? prLayoutNodeFirstChild(h.tree, box) : kPrLayoutNodeNone;
-        return std::pair{h.bounds(bubble), image ? h.bounds(image) : PrRect{}};
+    // The entry's image and the bubble its text is in (none for an image alone).
+    const auto parts = [&](PrLayoutNode entry, const char* text) {
+        const auto images = imageNodesUnder(h, entry);
+        CHECK(images.size() == 1);
+        const auto image = images.empty() ? kPrLayoutNodeNone : images.front();
+        const auto leaf = text ? h.findTextStarting(entry, text) : kPrLayoutNodeNone;
+        PrLayoutNode bubble = kPrLayoutNodeNone;
+        for (auto n = leaf; n != kPrLayoutNodeNone && n != entry; n = prLayoutNodeParent(h.tree, n))
+            if (prLayoutNodeParent(h.tree, n) == entry) bubble = n;
+        // The frame that clips the image is the image's parent; nothing behind it up to the entry.
+        const auto frame = image ? prLayoutNodeParent(h.tree, image) : kPrLayoutNodeNone;
+        CHECK(image != kPrLayoutNodeNone && nothingBehind(h, image, entry));
+        if (frame != kPrLayoutNodeNone) {
+            const auto b = h.bounds(frame);
+            CHECK(roundedTo(h, frame, imageCorner(h, b.right - b.left, b.bottom - b.top)));
+        }
+        return std::pair{frame != kPrLayoutNodeNone ? h.bounds(frame) : PrRect{}, bubble};
     };
     {
         const auto entry = entries[entries.size() - 3];
-        const auto [bubble, image] = parts(entry);
-        const auto text = h.findTextStarting(entry, "Here are benchmarks");
-        CHECK(text != kPrLayoutNodeNone);
-        CHECK(near(image.top - bubble.top, inset));
-        CHECK(near(image.left - bubble.left, inset));
-        CHECK(near(image.top - bubble.top, image.left - bubble.left));
-        CHECK(near(h.bounds(prLayoutNodeParent(h.tree, text)).top - image.bottom, gap));
-        // 2000 px is more than the bubble has: the image fills its text width, ratio kept.
-        CHECK(near(image.right - image.left, bubble.right - bubble.left - 2 * inset));
-        CHECK(near((image.bottom - image.top) * 2, image.right - image.left));
+        const auto [image, bubble] = parts(entry, "Here are benchmarks");
+        CHECK(bubble != kPrLayoutNodeNone);
+        if (bubble != kPrLayoutNodeNone) {
+            const auto text = h.bounds(bubble);
+            // Its own bubble above the text's, one spacing apart, on the text bubble's edge, as wide as it.
+            CHECK(close(text.top - image.bottom, spacing));
+            CHECK(close(image.right, text.right));
+            CHECK(close(image.right - image.left, text.right - text.left));
+            CHECK(close((image.bottom - image.top) * 2, image.right - image.left));
+            CHECK(image.bottom <= text.top);
+        }
     }
     {
         const auto entry = entries[entries.size() - 2];
-        const auto [bubble, image] = parts(entry);
-        const auto text = h.findTextStarting(entry, "Small one.");
-        CHECK(text != kPrLayoutNodeNone);
-        CHECK(near(image.top - bubble.top, inset) && near(image.left - bubble.left, inset));
-        CHECK(near(h.bounds(prLayoutNodeParent(h.tree, text)).top - image.bottom, gap));
-        // 100 px stays its own size: never drawn larger than it is.
-        CHECK(near(image.right - image.left, 100 / ratio) && near(image.bottom - image.top, 50 / ratio));
+        const auto [image, bubble] = parts(entry, "Small one.");
+        CHECK(bubble != kPrLayoutNodeNone);
+        if (bubble != kPrLayoutNodeNone) {
+            CHECK(close(h.bounds(bubble).top - image.bottom, spacing));
+            CHECK(close(image.right, h.bounds(bubble).right));
+        }
+        // 100 px stays its own size: never drawn larger than it is; its corner a quarter of its height.
+        CHECK(close(image.right - image.left, 100 / ratio) && close(image.bottom - image.top, 50 / ratio));
     }
     {
-        // An image alone: the same inset on every side.
-        const auto [bubble, image] = parts(entries.back());
-        CHECK(near(image.top - bubble.top, inset) && near(image.left - bubble.left, inset));
-        CHECK(near(bubble.bottom - image.bottom, inset) && near(bubble.right - image.right, inset));
+        // An image alone: the entry holds the image and no text bubble.
+        const auto entry = entries.back();
+        const auto [image, bubble] = parts(entry, nullptr);
+        std::size_t children = 0;
+        for (auto c = prLayoutNodeFirstChild(h.tree, entry); c != kPrLayoutNodeNone; c = prLayoutNodeNextSibling(h.tree, c))
+            ++children;
+        CHECK(children == 1);
+        CHECK(close(image.right, h.bounds(entry).right));
     }
+}
+
+// The pending attachments above the prompt (View::attachmentStrip), as Glenn asked for them on 2026-12-03:
+// - each image its own rounded bubble, nothing painted behind it ("Just make the image the bubble (no grey). rounded
+//   edges are good."), its corner the bubbles' radius at most a quarter of the stamp;
+// - the row on the left edge the prompt and the output card share ("align with the left of the prompt and output
+//   windows.");
+// - one spacing above it to the output card, below it to the prompt, and between stamps ("add a nice spacing
+//   vertically between it and the prompt/output windows below/above", "same spacing if i paste a second image, it goes
+//   to the right."), at least double the 6 points the row once had above the prompt ("verticla gap shoudl be at least
+//   double this.");
+// - a click on a stamp removes nothing and keeps the prompt's focus ("eh... clicking on it removed it. please don't do
+//   that.", "no need for mouse only UI :)");
+// - Command-Delete takes every one of them with the draft, text or none ("obviously if i go cmd-delete the images /
+//   files queued up are removed."), the layout back to the empty prompt's, and the server's queue untouched.
+// Plants: the grey tray back (a fill behind the stamps); the row at the footer's start; the old 6-point gap; the click
+// that removes; Command-Delete that leaves the attachments.
+void pendingImagesAreTheirOwnBubbles() {
+    Harness h;
+    FrameHost host;
+    HandLoader loader;
+    bareHost(h, host, loader);
+    h.frame();
+    h.frame();
+    const float k = h.look.ui.scale(h.look.textSteps);
+    const float size = h.look.ui.attachment_stamp_size * k;
+    const float spacing = h.look.ui.footer_padding * k;
+    const float corner = imageCorner(h, size, size);
+    const float oldGap = 6 * k;     // the row's margin above the prompt before 2026-12-03
+    CHECK(spacing >= 2 * oldGap);
+    CHECK(corner < size / 2);       // never a circle
+    const auto empty = h.bounds(h.view.promptBox);
+    const auto emptyCard = h.bounds(h.view.transcript);
+    // The checks of the row with n images.
+    const auto row = [&](std::size_t n) {
+        for (int i = 0; i < 3; ++i) h.frame();
+        const auto stamps = stampsOf(h);
+        CHECK(stamps.size() == n);
+        CHECK(h.view.attachmentTray != kPrLayoutNodeNone);
+        if (stamps.size() != n || h.view.attachmentTray == kPrLayoutNodeNone) return;
+        const auto card = h.bounds(h.view.transcript);
+        const auto prompt = h.bounds(h.view.promptBox);
+        const auto first = h.bounds(stamps.front());
+        // One left edge: the prompt's and the output card's.
+        CHECK(near(first.left, prompt.left));
+        CHECK(near(first.left, card.left));
+        CHECK(near(prompt.left, empty.left));
+        // The same spacing above, below and between.
+        CHECK(near(first.top - card.bottom, spacing));
+        CHECK(near(prompt.top - first.bottom, spacing));
+        CHECK(near(first.top - card.bottom, prompt.top - first.bottom));
+        for (std::size_t i = 1; i < n; ++i) {
+            const auto a = h.bounds(stamps[i - 1]), b = h.bounds(stamps[i]);
+            CHECK(near(b.left - a.right, spacing));
+            CHECK(near(b.top, a.top));
+        }
+        for (const auto stamp : stamps) {
+            const auto images = imageNodesUnder(h, stamp);
+            CHECK(images.size() == 1);
+            CHECK(roundedTo(h, stamp, corner));
+            // Nothing painted behind the image, up to the footer that holds the prompt.
+            if (!images.empty()) CHECK(nothingBehind(h, images.front(), prLayoutNodeParent(h.tree, h.view.promptBox)));
+        }
+        // The prompt stays where it was; the card gives up the row and one spacing, no more.
+        CHECK(near(prompt.top, empty.top));
+        CHECK(near(emptyCard.bottom - card.bottom, size + spacing));
+    };
+    const auto paste = [&](int w, int hgt) {
+        const std::string png = greyPng(w, hgt);
+        const auto id = host.beginAttachment("pasted-image.png");
+        CHECK(id != 0);
+        host.loadAttachment(id, [png](std::string*) { return png; });
+        loader.run(host);
+    };
+    paste(300, 200);
+    row(1);
+    paste(200, 300);
+    row(2);
+    paste(64, 32);
+    row(3);
+    // Still frames: the row does not move or change while nothing happens (no flicker).
+    {
+        const auto before = trayShape(h);
+        int moved = 0;
+        for (int i = 0; i < 60; ++i) {
+            h.frame();
+            moved += trayShape(h) != before;
+        }
+        CHECK(moved == 0);
+    }
+    // A click on a stamp: nothing removed, the draft as it was, the prompt keeps the focus.
+    h.type("words");
+    CHECK(prUiFocus(h.ui) == h.view.prompt);
+    {
+        const auto stamps = stampsOf(h);
+        CHECK(stamps.size() == 3);
+        if (!stamps.empty()) {
+            h.pointer(PrAppEventKind_PointerDown, h.centre(stamps[1 % stamps.size()]));
+            h.pointer(PrAppEventKind_PointerUp, h.centre(stamps[1 % stamps.size()]));
+        }
+        h.frame();
+        CHECK(host.attachments().of(h.active().id).size() == 3);
+        CHECK(stampsOf(h).size() == 3);
+        CHECK(h.active().draft == "words");
+        CHECK(prUiFocus(h.ui) == h.view.prompt);
+    }
+    // And a file beside the images; a prompt already queued on the server stays as it is.
+    CHECK(host.stageFile("notes.txt", "words"));
+    loader.run(host);
+    h.model.set_draft(h.model.active(), "queued");
+    h.model.queue(h.model.active());
+    const auto queued = h.active().queue;
+    h.model.set_draft(h.model.active(), "words");
+    h.frame();
+    h.frame();
+    CHECK(host.attachments().of(h.active().id).size() == 4);
+    // Command-Delete: every attachment gone on the key, the draft too, the row's room given back at once.
+    h.key(PrAppKey_Backspace, PrAppKeyCode_Backspace, style::kCommand);
+    CHECK(host.attachments().of(h.active().id).empty());
+    CHECK(h.active().draft.empty());
+    CHECK(h.active().queue == queued);
+    h.frame();
+    CHECK(stampsOf(h).empty() && h.view.attachmentTray == kPrLayoutNodeNone);
+    CHECK(h.view.trayStamps.empty());
+    CHECK(near(h.bounds(h.view.promptBox).top, empty.top) && near(h.bounds(h.view.transcript).bottom, emptyCard.bottom));
+    // With no text at all, only images waiting: Command-Delete takes them too.
+    paste(300, 200);
+    paste(200, 300);
+    row(2);
+    CHECK(h.active().draft.empty());
+    h.key(PrAppKey_Backspace, PrAppKeyCode_Backspace, style::kCommand);
+    CHECK(host.attachments().of(h.active().id).empty());
+    h.frame();
+    CHECK(stampsOf(h).empty() && near(h.bounds(h.view.promptBox).top, empty.top));
+}
+
+// The picture loads the test runs by hand (View::pictureLoads.runner): kept until the test says, so that "no frame
+// waits on a load" is a fact of the frames drawn while it has not run, on the test's thread, with no real time.
+struct HandPictures {
+    std::vector<std::function<void()>> jobs;
+    explicit HandPictures(View& view) {
+        view.pictureLoads.runner = [this](std::function<void()> job) { jobs.push_back(std::move(job)); };
+    }
+    void runAll() {
+        auto now = std::move(jobs);
+        jobs.clear();
+        for (auto& job : now) job();
+    }
+};
+
+// The replaced nodes (images) under `node` at the last layout, with their bounds.
+std::vector<PrRect> imagesUnder(const Harness& h, PrLayoutNode node) {
+    std::vector<PrRect> out;
+    const std::function<void(PrLayoutNode)> walk = [&](PrLayoutNode n) {
+        if (prLayoutNodeKind(h.tree, n) == PrLayoutNodeKind_Replaced) out.push_back(h.bounds(n));
+        for (auto c = prLayoutNodeFirstChild(h.tree, n); c != kPrLayoutNodeNone; c = prLayoutNodeNextSibling(h.tree, c))
+            walk(c);
+    };
+    walk(node);
+    return out;
+}
+
+// A pasted image, a large pasted text and a large dropped file, each sent with Enter (Glenn, 2026-12-02: "I got two big
+// hangs, when i pasted a screenshot, and then when I pressed enter on it", "please these must both be in the
+// background, and don't load the same image twice pls!", "same for large attachments, text files etc."):
+// - the paste returns at once (its bytes load off the frame thread) and so does the send (its upload runs off it);
+// - the image's picture (its decode and upload, PictureLoads) is never made on the frame thread: while its load has not
+//   run, frame after frame draws the stamp's loading glyph and, in the bubble, a box of the image's size, and the frames
+//   go on;
+// - each attachment is loaded once: one read per attachment, and the image's one picture serves the stamp, the sending
+//   bubble (by its marker) and the sent bubble (by its path in incoming/). The text and the file load no picture.
+// Plants: open the picture in the draw (the stamp shows the image before its load runs); load the bubble's picture
+// apart from the stamp's (a second load); drop the placeholder box (the bubble's text moves when the picture comes).
+void attachmentsNeverWaitAndLoadOnce() {
+    Harness h(aisNamed(2), true, true);
+    HandPictures pictures(h.view);
+    test::FakeLink link;
+    FrameHost host;
+    HandLoader loader;
+    host.model = &h.model;
+    host.view = &h.view;
+    host.ui = h.ui;
+    host.connect(&link, "test");
+    loader.attach(host);
+    h.view.selected = [&] { host.personSelected(); };
+    std::vector<std::string> uploaded;
+    host.uploadCommand = [&](const Command&, int, std::string_view input) {
+        CommandResult reply;
+        reply.end = CommandResult::End::Exited;
+        std::string header(input.substr(0, 256));
+        std::vector<std::string> lines;
+        for (std::size_t at = 0, next; lines.size() < 3 && (next = header.find('\n', at)) != std::string::npos; at = next + 1)
+            lines.push_back(header.substr(at, next - at));
+        uploaded.push_back(lines.size() == 3 ? lines[2] : "");
+        reply.out = "incoming/u" + std::to_string(uploaded.size()) + "/" + uploaded.back() + "\n";
+        return reply;
+    };
+    auto session = std::make_shared<sync::SessionView>();
+    session->id = 17;
+    session->info = {"f1", "codex", "a", "", ""};
+    link.state.phase = sync::LinkPhase::Connected;
+    link.state.loopback = true;
+    link.state.sessions = sync::Sessions({session});
+    link.state.sessions.setDashboards({{"Dashboard", "http://dashboard.test/"}});
+    link.state.sessions.setAIs({{"f1", {{"a", "Personal"}}}, {"f2"}});
+    link.state.sessions.setNextAction(1);
+    link.changed = true;
+    host.pollLink();
+    h.frame();
+    h.commandDigit(2);
+    host.pollAttachments();
+    link.sent.clear();
+    const std::size_t tab = h.active().id;
+    // The loads before the attachments (the help banner's, from the window's first frame).
+    const auto base = h.view.pictureLoads.started();
+    const auto loads = [&] { return h.view.pictureLoads.started() - base; };
+
+    // The screenshot: pasted as the clipboard's PNG (main.cpp imagePng), its bytes loaded off the frame thread.
+    const std::string png = greyPng(1200, 600);
+    const auto shot = host.beginAttachment("pasted-image.png");
+    CHECK(shot != 0);
+    host.loadAttachment(shot, [png](std::string*) { return png; });
+    CHECK(loader.jobs.size() == 1 && host.attachments().find(shot)->state == AttachmentState::Loading);
+    loader.run(host);
+    CHECK(host.attachments().find(shot)->state == AttachmentState::Ready);
+    // Its picture: one load asked for, not run. Frame after frame goes on without it, the stamp loading. Plant: open
+    // the picture in the draw, and the stamp holds the image now.
+    for (int i = 0; i < 5; ++i) h.frame();
+    CHECK(loads() == 1 && pictures.jobs.size() == 1);
+    const float stamp = h.look.ui.attachment_stamp_size * h.look.ui.scale(h.look.textSteps);
+    const auto stampImages = [&] {
+        int n = 0;
+        for (const auto node : stampsOf(h))
+            for (const auto& b : imagesUnder(h, node))
+                n += std::abs((b.right - b.left) - stamp) < 0.6f && std::abs((b.bottom - b.top) - stamp) < 0.6f;
+        return n;
+    };
+    CHECK(stampsOf(h).size() == 1 && stampImages() == 0);
+    CHECK(h.view.trayStamps.at(shot).picture && !h.view.trayStamps.at(shot).picture->done);
+    pictures.runAll();
+    h.frame();
+    CHECK(stampImages() == 1 && h.view.trayStamps.at(shot).picture->source != nullptr);
+    const auto stampPicture = h.view.trayStamps.at(shot).picture;
+
+    // Enter: the send returns at once, its upload still to run, and the sending bubble draws the stamp's own picture by
+    // its marker: no second load. Plant: a picture of its own for the bubble (two loads).
+    h.type("look");
+    h.enter(style::kCommand);
+    CHECK(h.active().draft.empty() && loader.jobs.size() == 1);
+    for (int i = 0; i < 3; ++i) h.frame();
+    CHECK(loads() == 1 && pictures.jobs.empty());
+    CHECK(!h.entries().empty() && imagesUnder(h, h.entries().back()).size() == 1);
+    loader.run(host);
+    host.finishUpload();
+    CHECK(uploaded == std::vector<std::string>{"pasted-image.png"});
+    CHECK(!link.sent.empty() && link.sent.back().text == "incoming/u1/pasted-image.png\nlook");
+    // The server's entry, by the path in incoming/: still the same picture, still one load.
+    h.model.append(h.model.active(), Entry{EntryKind::Person, link.sent.back().text});
+    for (int i = 0; i < 3; ++i) h.frame();
+    CHECK(loads() == 1 && pictures.jobs.empty());
+    const auto sent = h.view.sentPictures.find({tab, "incoming/u1/pasted-image.png"});
+    CHECK(sent != h.view.sentPictures.end() && sent->second.picture == stampPicture);
+    CHECK(imagesUnder(h, h.entries().back()).size() == 1);
+
+    // An image sent before its picture loaded: the bubble holds a box of the image's size, the text under it, and
+    // neither moves when the picture comes. Plant: no box (the text starts at the top and moves down).
+    const std::string second = greyPng(800, 400);
+    const auto other = host.beginAttachment("pasted-image.png");
+    host.loadAttachment(other, [second](std::string*) { return second; });
+    loader.run(host);
+    h.type("early");
+    h.enter(style::kCommand);
+    for (int i = 0; i < 3; ++i) h.frame();
+    CHECK(loads() == 2 && pictures.jobs.size() == 1);
+    const auto entry = h.entries().back();
+    const auto text = h.findTextStarting(entry, "early");
+    CHECK(text != kPrLayoutNodeNone);
+    CHECK(imagesUnder(h, entry).empty());
+    const PrRect before = text != kPrLayoutNodeNone ? h.bounds(text) : PrRect{};
+    CHECK(before.top - h.bounds(entry).top >= 32);
+    pictures.runAll();
+    h.frame();
+    CHECK(imagesUnder(h, h.entries().back()).size() == 1);
+    const auto after = h.findTextStarting(h.entries().back(), "early");
+    CHECK(after != kPrLayoutNodeNone && h.bounds(after).top == before.top && h.bounds(after).left == before.left);
+    loader.run(host);
+    host.finishUpload();
+
+    // A large pasted text and a large dropped file: one read each, off the frame thread; no picture; the send uploads the
+    // bytes that read loaded (no second read), and returns at once.
+    pasteText(h, host, std::string(256 * 1024, 't'));
+    const std::string file(2 * 1024 * 1024, 'f');
+    const auto dropped = host.beginAttachment("notes.txt", file.size());
+    host.loadAttachment(dropped, [file](std::string*) { return file; });
+    CHECK(loader.jobs.size() == 2);
+    for (int i = 0; i < 3; ++i) h.frame();
+    loader.run(host);
+    loader.run(host);
+    for (int i = 0; i < 3; ++i) h.frame();
+    CHECK(loader.jobs.empty() && pictures.jobs.empty() && loads() == 2);
+    h.enter(style::kCommand);
+    CHECK(loader.jobs.size() == 1);     // the upload, and nothing read again
+    for (int i = 0; i < 3; ++i) h.frame();
+    loader.run(host);
+    host.finishUpload();
+    CHECK(uploaded.size() == 4 && uploaded[2] == "pasted.txt" && uploaded[3] == "notes.txt");
+    CHECK(pictures.jobs.empty() && loads() == 2);
 }
 
 // Session isolation (roadmap session-isolation): an error belongs to the session of the tab it was written for. An
@@ -7531,7 +11282,8 @@ void commandWClosesTheTerminal() {
     CHECK(h.ids() == "0 1 5");  // a new terminal takes a new id
 }
 
-// Repeated Command-W walks left, then right, then returns to the AI visited before the consoles.
+// Repeated Command-W walks left, then right, then returns to the AI visited before the consoles. Each press closes one
+// tab; a held Command-W's repeats close nothing more (Glenn, 2026-12-04: "it really should be keyed only on PRESS").
 void commandWDrainsTheConsoleGroup() {
     Harness h;
     for (int i = 0; i < 5; ++i) h.commandT();
@@ -7545,13 +11297,19 @@ void commandWDrainsTheConsoleGroup() {
     clickTab(4); // middle console
     for (const auto id : {4u, 3u, 2u, 5u, 6u}) {
         CHECK(h.active().id == id);
-        auto event = keyEvent(PrAppEventKind_KeyDown, 'W', PrAppKeyCode_KeyW, style::kCommand);
-        event.keyboard.repeat = id != 4;
-        h.push(event);
+        h.push(keyEvent(PrAppEventKind_KeyDown, 'W', PrAppKeyCode_KeyW, style::kCommand));
+        h.frame();
+        const std::string after = h.ids();
+        for (int i = 0; i < 3; ++i) {
+            auto repeat = keyEvent(PrAppEventKind_KeyDown, 'W', PrAppKeyCode_KeyW, style::kCommand);
+            repeat.keyboard.repeat = true;
+            h.push(repeat);
+            h.frame();
+            CHECK(h.ids() == after);
+        }
+        h.push(keyEvent(PrAppEventKind_KeyUp, 'W', PrAppKeyCode_KeyW, style::kCommand));
         h.frame();
     }
-    h.push(keyEvent(PrAppEventKind_KeyUp, 'W', PrAppKeyCode_KeyW, style::kCommand));
-    h.frame();
     h.commandW();
     CHECK(h.ids() == "0 1" && h.active().id == 1);
     CHECK((h.terminals.closed == std::vector<std::size_t>{4, 3, 2, 5, 6}));
@@ -7724,8 +11482,8 @@ void helpIsASheet() {
     h.frame();
     CHECK(h.view.help.open && h.active().draft.empty());
     const auto& sheet = h.view.help.sheet;
-    CHECK(sheet.sections.size() == 2 && sheet.sections[0].title == "Slash commands" &&
-          sheet.sections[1].title == "Keyboard");
+    CHECK(sheet.sections.size() == 1 && sheet.sections[0].title.empty() &&   // no heading: the groups flow
+          sheet.sections[0].groups.at(0).title == "Essentials");
     CHECK(sheet.ungrouped.empty());
     std::size_t rows = 0;
     for (const auto& section : sheet.sections)
@@ -7737,14 +11495,16 @@ void helpIsASheet() {
                 CHECK(!row.text.empty() && row.text.size() <= 36 && row.text.find('\n') == std::string::npos);
             }
         }
-    CHECK(rows >= 40);
+    CHECK(rows >= 30);
     const std::string help = helpText(sheet);
-    for (const char* word : {"/goal <text>", "/login", "/restart", "Command+Escape", "Shift+Enter", "PageUp",
-                             "Command+Shift+ArrowLeft", "double-click", "Quote it in your prompt"})
+    for (const char* word : {"/goal <text>", "/select <email>", "/loud", "Command+Escape", "Shift+Enter",
+                             "Command+Backspace", "double-click", "Quote in prompt"})
         CHECK(help.find(word) != std::string::npos);
+    // Click-drag is off the sheet (Glenn, 2026-12-02: "Remove click drag from help. that's obvious."; 2afa4f0a).
+    CHECK(help.find("click-drag") == std::string::npos);
     CHECK(h.view.help.layer != kPrLayoutNodeNone);
-    CHECK(h.hasText(h.view.help.layer, "Slash commands") && h.hasText(h.view.help.layer, "Editing the prompt"));
-    CHECK(h.hasText(h.view.help.layer, "/restart"));
+    CHECK(h.hasText(h.view.help.layer, "Conversation") && h.hasText(h.view.help.layer, "Essentials"));
+    CHECK(h.hasText(h.view.help.layer, "/loud"));
 }
 
 void dragsStayInTheirZone() {
@@ -7797,12 +11557,29 @@ void sprintTabIsFirstAndCommandOne() {
     CHECK(h.active().kind == TabKind::Dashboard);
 }
 
-// Command-R on a dashboard tab reloads its page (the policy's reload_dashboard; Glenn, 2026-11-30: "add this
-// functionality for any dashboard with cmd-r"), once per press. On an AI's tab and a terminal's it is not bound: no
-// reload, the AI's draft as it was, no tab change. /help lists it.
+// The dashboard reload has no key by default (Glenn, 2026-12-02: "Remove the \"reload this dashboard' it's not really
+// necessary."): Command-R on the dashboard does nothing, and /help has no such row. A person who binds it
+// (reload_dashboard_keys, Glenn, 2026-11-30: "add this functionality for any dashboard with cmd-r") reloads the page
+// once per press, on the dashboard only: on an AI's tab and a terminal's it is not bound: no reload, the AI's draft as
+// it was, no tab change. /help lists it then.
 void commandRReloadsOnlyTheDashboard() {
     Harness h = withSprint();
     CHECK(h.active().kind == TabKind::Dashboard && h.board.reloads == 0);
+    h.key(PrAppKey('R'), PrAppKeyCode_KeyR, style::kCommand);
+    h.frame();
+    CHECK(h.board.reloads == 0);
+    {
+        HelpSheet sheet;
+        std::string why;
+        policy::Host shipped("client");
+        CHECK(helpSheetOf(shipped, sheet, why) && helpText(sheet).find("Reload") == std::string::npos);
+    }
+    auto host = std::make_shared<policy::Host>("client");
+    std::string why;
+    CHECK(host->adoptLayer("./input-test.bundle.json", R"({"version":1,"settings":{"reload_dashboard_keys":["Command+R"]}})",
+        why) != 0 && why.empty());
+    h.view.application = host;
+    h.frame();
     h.key(PrAppKey('R'), PrAppKeyCode_KeyR, style::kCommand);
     CHECK(h.board.reloads == 1 && h.active().kind == TabKind::Dashboard);
     h.key(PrAppKey('R'), PrAppKeyCode_KeyR, style::kCommand);
@@ -7828,7 +11605,7 @@ void commandRReloadsOnlyTheDashboard() {
     h.enter();
     h.frame();
     h.frame();
-    CHECK(helpText(h.view.help.sheet).find("Reload the dashboard  (Command+R)") != std::string::npos);
+    CHECK(helpText(h.view.help.sheet).find("Reload dashboard  (Command+R)") != std::string::npos);
 }
 
 // Choosing the sprint tab takes its page back to the board: Command-1 from another tab and on the sprint tab itself, and
@@ -7857,21 +11634,23 @@ void choosingTheSprintTabGoesHome() {
     h.pointer(PrAppEventKind_PointerUp, at);
     h.frame();
     CHECK(h.board.homes == 4 && h.active().kind == TabKind::Dashboard);
+    // The selection shows on the key, whether or not the page has prepared its frame (Glenn, 2026-12-02: every visual
+    // change driven by input happens on the input event); the preparation goes on behind it and ends once ready, and a
+    // key to another tab meanwhile selects that one at once and ends it. Plant: return from view.cpp select while the
+    // board is not prepared (the old wait); the dashboard is not selected and the first check below fails.
     h.commandDigit(2);
     h.board.ready = false;
     h.commandDigit(1);
+    CHECK(h.active().kind == TabKind::Dashboard && h.view.pendingBoardId);
     h.frame();
-    CHECK(h.active().name == "f1" && h.view.transcript != kPrLayoutNodeNone);
+    CHECK(h.active().kind == TabKind::Dashboard && h.view.pendingBoardId);
     h.commandDigit(3);
-    h.board.ready = true;
-    h.frame();
-    CHECK(h.active().name == "f2");
-    h.board.ready = false;
+    CHECK(h.active().name == "f2" && !h.view.pendingBoardId);
     h.commandDigit(1);
-    CHECK(h.active().name == "f2");
+    CHECK(h.active().kind == TabKind::Dashboard && h.view.pendingBoardId);
     h.board.ready = true;
     h.frame();
-    CHECK(h.active().kind == TabKind::Dashboard);
+    CHECK(h.active().kind == TabKind::Dashboard && !h.view.pendingBoardId);
 }
 
 // Command-digit selects by strip position from the sprint tab and from an AI's, at launch and after coming back to
@@ -8167,7 +11946,251 @@ void regularWidthNarrowsThePromptAndTheColumn() {
             narrow.right, column.left, column.right, narrowColumn.left, narrowColumn.right);
 }
 
-// An iPhone's compact width (View::fullWidthReplies): an AI's reply takes the transcript column's whole width, where
+// An AI reply's paragraphs and its bullets wrap at transcript_style.reply_measure (default 160 characters, so that on
+// a desktop two thirds binds first: desktopRepliesWrapAtTwoThirds), the same width. Set to 75 here, where it binds. A paragraph that still runs near the column, or a bullet that still wraps at reply_width, fails.
+void replyParagraphsAndBulletsShareTheMeasure() {
+    CHECK(TranscriptStyle{}.replyMeasure == 160.f);
+    TranscriptStyle style;
+    std::string why;
+    CHECK(readTranscriptStyleJson("{}", style, why) && style.replyMeasure == 160.f);
+    CHECK(readTranscriptStyleJson(R"({"reply_measure":40})", style, why) && style.replyMeasure == 40.f);
+    why.clear();
+    CHECK(!readTranscriptStyleJson(R"({"reply_measure":0})", style, why));
+    why.clear();
+    CHECK(!readTranscriptStyleJson(R"({"reply_measure":401})", style, why));
+    why.clear();
+    CHECK(!readTranscriptStyleJson(R"({"reply_line":75})", style, why));
+
+    std::string paragraph, bullet;
+    for (int i = 0; i < 40; ++i) {
+        paragraph += "nana ";
+        bullet += "item ";
+    }
+    const std::string source = paragraph + "\n\n- " + bullet;
+    auto lineWidth = [](Harness& h, const char* prefix) {
+        const auto leaf = h.findTextStarting(h.window(), prefix);
+        const auto raw = leaf ? prLayoutNodeText(h.tree, leaf) : PrStringView{};
+        PrLayoutRect lines[8]{};
+        const auto n = leaf ? prLayoutNodeTextRangeBoxes(h.tree, leaf, 0, static_cast<uint32_t>(raw.size),
+                                                         PrLayoutCoordinates_Viewport, lines, 8)
+                            : 0u;
+        if (!leaf || n < 2) {
+            std::fprintf(stderr, "reply measure: no wrap for %s (lines %u)\n", prefix, n);
+            return -1.f;
+        }
+        return prLayoutUnitToPx(lines[0].right) - prLayoutUnitToPx(lines[0].left);
+    };
+
+    Harness h;
+    h.extent = h.view.extent = {2400, 1600};
+    h.view.windowApp.transcriptStyle.replyMeasure = 75.f;
+    h.model.append(0, {EntryKind::AI, source});
+    h.frame();
+    h.frame();
+    const float para = lineWidth(h, "nana");
+    const float bull = lineWidth(h, "item");
+    const PrRect columnBox = h.bounds(h.view.items[h.active().id].column);
+    const float column = columnBox.right - columnBox.left;
+    const float k = h.look.ui.scale(h.look.textSteps);
+    const float measure = replyMeasurePx(h.look.transcriptStyle.replyMeasure, h.look.ui.body_size, k);
+    const float oldBullet = column * (100.f / 1.5f) / 100.f;
+    const float word = h.look.ui.body_size * k * 3.f;
+    std::fprintf(stderr, "reply measure default: para %g bullet %g measure %g column %g oldBullet %g word %g\n",
+        para, bull, measure, column, oldBullet, word);
+    CHECK(para > 0 && bull > 0);
+    CHECK(std::fabs(para - bull) <= word);
+    CHECK(std::fabs(para - measure) <= word && std::fabs(bull - measure) <= word);
+    CHECK(std::fabs(para - column) > 200.f);
+    CHECK(std::fabs(bull - oldBullet) > 200.f && std::fabs(para - oldBullet) > 200.f);
+
+    h.view.windowApp.transcriptStyle.replyMeasure = 40.f;
+    h.frame();
+    h.frame();
+    const float para40 = lineWidth(h, "nana");
+    const float bull40 = lineWidth(h, "item");
+    const float measure40 = replyMeasurePx(40.f, h.look.ui.body_size, h.look.ui.scale(h.look.textSteps));
+    std::fprintf(stderr, "reply measure 40: para %g bullet %g measure %g\n", para40, bull40, measure40);
+    CHECK(std::fabs(para40 - bull40) <= word);
+    CHECK(std::fabs(para40 - measure40) <= word && std::fabs(bull40 - measure40) <= word);
+    CHECK(para40 < para - 200.f && bull40 < bull - 200.f);
+}
+
+// The measure (75 characters here, where it binds) is the prose's alone. A fenced code block in the same reply keeps the reply's whole width (reply_width),
+// as it had before the measure, and wraps there; a reply that is one plain paragraph (no Markdown, drawn as one label)
+// takes the measure as a Markdown paragraph does. Red when the measure narrows the code or misses the plain reply.
+void replyMeasureLeavesCodeWholeAndTakesPlainReplies() {
+    std::string prose, code, plain;
+    for (int i = 0; i < 40; ++i) {
+        prose += "nana ";
+        code += "code_" + std::to_string(i) + " = 1; ";
+        plain += "plain ";
+    }
+    const auto firstLine = [](Harness& h, const char* prefix) {
+        const auto leaf = h.findTextStarting(h.window(), prefix);
+        const auto raw = leaf ? prLayoutNodeText(h.tree, leaf) : PrStringView{};
+        PrLayoutRect lines[16]{};
+        const auto n = leaf ? prLayoutNodeTextRangeBoxes(h.tree, leaf, 0, static_cast<uint32_t>(raw.size),
+                                                         PrLayoutCoordinates_Viewport, lines, 16)
+                            : 0u;
+        if (!leaf || n < 2) {
+            std::fprintf(stderr, "reply measure: no wrap for %s (lines %u)\n", prefix, n);
+            return -1.f;
+        }
+        return prLayoutUnitToPx(lines[0].right) - prLayoutUnitToPx(lines[0].left);
+    };
+    Harness h;
+    h.extent = h.view.extent = {2400, 1600};
+    h.view.windowApp.transcriptStyle.replyMeasure = 75.f;
+    h.model.append(0, {EntryKind::AI, prose + "\n\n```\n" + code + "\n```"});
+    h.frame();
+    h.frame();
+    const float k = h.look.ui.scale(h.look.textSteps);
+    const float measure = replyMeasurePx(h.look.transcriptStyle.replyMeasure, h.look.ui.body_size, k);
+    const float word = h.look.ui.body_size * k * 3.f;
+    const auto entries = h.entries();
+    CHECK(entries.size() == 1);
+    if (entries.size() != 1) return;
+    const auto reply = h.bounds(prLayoutNodeFirstChild(h.tree, entries[0]));
+    const float replyWidth = reply.right - reply.left;
+    const float para = firstLine(h, "nana");
+    const float codeLine = firstLine(h, "code_0");
+    std::fprintf(stderr, "reply measure code: para %g code %g measure %g reply %g\n", para, codeLine, measure, replyWidth);
+    CHECK(para > 0 && std::fabs(para - measure) <= word);
+    // The code's first line runs to the reply's own width, well past the measure.
+    CHECK(codeLine > measure + 200.f);
+    CHECK(codeLine <= replyWidth + 1.f && codeLine > replyWidth - word * 2);
+
+    Harness one;
+    one.extent = one.view.extent = {2400, 1600};
+    one.view.windowApp.transcriptStyle.replyMeasure = 75.f;
+    plain.pop_back();   // no trailing space: the source is the one plain paragraph, drawn as one label
+    one.model.append(0, {EntryKind::AI, plain});
+    one.frame();
+    one.frame();
+    const float plainLine = firstLine(one, "plain");
+    std::fprintf(stderr, "reply measure plain: line %g measure %g\n", plainLine, measure);
+    CHECK(plainLine > 0 && std::fabs(plainLine - measure) <= word);
+}
+
+// The orphan rule in the window: a closed AI reply paragraph at the measure never ends on one short word alone. Words
+// run on "word word ... end." for every count from 8 to 40, more than two lines' worth, so some counts leave "end." alone
+// in the greedy wrap; there the break puts "word end." on the last line, as a leaf of its own. Both paths are covered:
+// a reply that is one plain label and a Markdown paragraph. The open (streaming) entry keeps the greedy wrap, so no word
+// moves down and back up as the text grows. Each break is found once: further rounds make no text layout. Red when an
+// orphan is left, when the growing text breaks, or when a round shapes again.
+void replyOrphansInTheWindow() {
+    const auto lastTwoOnOneLine = [](Harness& h, PrLayoutNode under) {
+        PrLayoutNode leaf = h.findText(under, "word end.");
+        if (!leaf) {
+            // No break: the paragraph is one leaf, ending in "word end.".
+            leaf = h.findTextStarting(under, "word");
+        }
+        if (!leaf) return false;
+        const auto raw = prLayoutNodeText(h.tree, leaf);
+        if (raw.size < 9) return false;
+        PrLayoutRect boxes[8]{};
+        const auto n = prLayoutNodeTextRangeBoxes(h.tree, leaf, uint32_t(raw.size - 9), uint32_t(raw.size),
+            PrLayoutCoordinates_Viewport, boxes, 8);
+        if (n == 0) return false;
+        for (uint32_t i = 1; i < n && i < 8; ++i)
+            if (std::abs(prLayoutUnitToPx(boxes[i].top) - prLayoutUnitToPx(boxes[0].top)) > 0.5f) return false;
+        return true;
+    };
+    int broken = 0, brokenMarkdown = 0;
+    std::vector<int> orphaned;
+    for (int words = 8; words <= 40; ++words) {
+        std::string paragraph;
+        for (int i = 0; i < words; ++i) paragraph += "word ";
+        paragraph += "end.";
+        for (const bool markdown : {false, true}) {
+            Harness h;
+            h.extent = h.view.extent = {2400, 1600};
+            h.model.append(0, {EntryKind::AI, markdown ? paragraph + "\n\nA *second* paragraph." : paragraph});
+            h.frame();
+            h.frame();
+            const auto entries = h.entries();
+            CHECK(entries.size() == 1);
+            if (entries.size() != 1) continue;
+            const bool split = h.findText(entries[0], "word end.") != kPrLayoutNodeNone;
+            if (split) (markdown ? brokenMarkdown : broken) += 1;
+            if (!lastTwoOnOneLine(h, entries[0])) {
+                std::fprintf(stderr, "reply orphan: %d words (%s) end on one word alone\n", words, markdown ? "markdown" : "plain");
+                CHECK(false);
+            }
+            const auto layouts = h.view.typesetLayouts;
+            for (int i = 0; i < 3; ++i) h.frame();
+            CHECK(h.view.typesetLayouts == layouts);
+            if (split && !markdown) orphaned.push_back(words);
+        }
+    }
+    std::fprintf(stderr, "reply orphan: %d plain and %d Markdown paragraphs took the break\n", broken, brokenMarkdown);
+    CHECK(broken > 0 && brokenMarkdown > 0);
+    // The same words still streaming: greedy, no break, so nothing moves as the next word arrives.
+    for (const int words : orphaned) {
+        std::string live;
+        for (int i = 0; i < words; ++i) live += "word ";
+        live += "end.";
+        Harness h;
+        h.extent = h.view.extent = {2400, 1600};
+        h.view.growing = [&](std::size_t id) -> const std::string* { return id == h.model.tab(0).id ? &live : nullptr; };
+        h.model.append(0, {EntryKind::Person, "go"});
+        h.frame();
+        h.frame();
+        CHECK(h.findText(h.window(), "word end.") == kPrLayoutNodeNone);
+        CHECK(h.findTextStarting(h.window(), "word word") != kPrLayoutNodeNone);
+    }
+}
+
+// On a desktop an AI reply's prose wraps at two thirds of the conversation's width (transcript_style.reply_width), at
+// every common window width up to a 6K display's full screen: the measure (transcript_style.reply_measure) never binds
+// first and holds a reply to under half the window (Glenn, 2026-12-02: "It seems you have set the AI to have a 50% width
+// limit on text, but it's supposed to be 2/3rds"). On an iPad and an iPhone (View::fullWidthMessages) it takes the
+// column's whole width.
+void desktopRepliesWrapAtTwoThirds() {
+    struct Case { bool mobile; float viewport; };
+    // Desktop windows from the shipped default to a 6K display's full screen; an iPhone, and an iPad's widths.
+    for (const auto [mobile, viewport] : {Case{false, 1000.f}, Case{false, 1600.f}, Case{false, 2560.f}, Case{false, 3008.f},
+             Case{true, 402.f}, Case{true, 1024.f}, Case{true, 1366.f}}) {
+        Harness h;
+        h.extent = h.view.extent = {viewport, 1400};
+        h.view.fullWidthMessages = mobile;
+        std::string reply;
+        for (int i = 0; i < 12; ++i) reply += "The nightly went red in the link walk when the window reconnected early. ";
+        h.model.append(0, {EntryKind::AI, reply});
+        h.frame();
+        h.frame();
+        const auto entries = h.entries();
+        CHECK(!entries.empty());
+        if (entries.empty()) continue;
+        float left = 1e9f, right = -1e9f;
+        std::vector<PrLayoutNode> stack{entries.back()};
+        while (!stack.empty()) {
+            const auto node = stack.back();
+            stack.pop_back();
+            if (prLayoutNodeKind(h.tree, node) == PrLayoutNodeKind_Text) {
+                const auto raw = prLayoutNodeText(h.tree, node);
+                PrLayoutRect lines[64]{};
+                const auto n = prLayoutNodeTextRangeBoxes(h.tree, node, 0, uint32_t(raw.size), PrLayoutCoordinates_Viewport, lines, 64);
+                for (uint32_t i = 0; i < n && i < 64; ++i) {
+                    left = std::min(left, prLayoutUnitToPx(lines[i].left));
+                    right = std::max(right, prLayoutUnitToPx(lines[i].right));
+                }
+            }
+            for (auto c = prLayoutNodeFirstChild(h.tree, node); c != kPrLayoutNodeNone; c = prLayoutNodeNextSibling(h.tree, c))
+                stack.push_back(c);
+        }
+        const PrRect column = h.bounds(h.view.items[h.active().id].column);
+        const float text = right - left, share = text / (column.right - column.left);
+        // Two thirds of the column less the panel's padding, and a word's slack at a line's end; on a phone the padding and
+        // that slack are a larger part of the column, and two thirds would still leave it under 0.67.
+        const bool ok = mobile ? share > 0.75f : share > 0.58f && share < 2.f / 3.f + 0.01f;
+        CHECK(ok);
+        if (!ok) std::fprintf(stderr, "reply text %g of column %g (%g) in a %g window (mobile %d)\n", text,
+            column.right - column.left, share, viewport, int(mobile));
+    }
+}
+
+// An iPhone's compact width (View::fullWidthMessages): an AI's reply takes the transcript column's whole width, where
 // the policy's reply_width (two thirds by default) wraps it at about half the screen. The column holds the panel's
 // padding, so the whole width is the panel's inside: a reply half as wide again, and most of the column.
 void compactWidthRepliesTakeTheWholeColumn() {
@@ -8180,19 +12203,36 @@ void compactWidthRepliesTakeTheWholeColumn() {
     h.frame();
     const auto near = [](float a, float b) { return std::fabs(a - b) <= 1.f; };
     const auto widths = [&](float* text, float* column) {
+        // The reply's lines, across every leaf it is drawn in (an orphan break draws a paragraph as two leaves).
         const auto entries = h.entries();
-        const PrLayoutNode body = entries.empty() ? kPrLayoutNodeNone : h.findText(entries.back(), reply);
-        CHECK(body != kPrLayoutNodeNone);
-        if (body == kPrLayoutNodeNone) return;
-        const PrRect r = h.bounds(body);
+        const PrLayoutNode first = entries.empty() ? kPrLayoutNodeNone : h.findTextStarting(entries.back(), "The nightly");
+        CHECK(first != kPrLayoutNodeNone);
+        if (first == kPrLayoutNodeNone) return;
+        float left = 1e9f, right = -1e9f;
+        std::vector<PrLayoutNode> stack{entries.back()};
+        while (!stack.empty()) {
+            const auto node = stack.back();
+            stack.pop_back();
+            if (prLayoutNodeKind(h.tree, node) == PrLayoutNodeKind_Text) {
+                const auto raw = prLayoutNodeText(h.tree, node);
+                PrLayoutRect lines[16]{};
+                const auto n = prLayoutNodeTextRangeBoxes(h.tree, node, 0, uint32_t(raw.size), PrLayoutCoordinates_Viewport, lines, 16);
+                for (uint32_t i = 0; i < n && i < 16; ++i) {
+                    left = std::min(left, prLayoutUnitToPx(lines[i].left));
+                    right = std::max(right, prLayoutUnitToPx(lines[i].right));
+                }
+            }
+            for (auto c = prLayoutNodeFirstChild(h.tree, node); c != kPrLayoutNodeNone; c = prLayoutNodeNextSibling(h.tree, c))
+                stack.push_back(c);
+        }
         const PrRect c = h.bounds(h.view.items[h.active().id].column);
-        *text = r.right - r.left;
+        *text = right - left;
         *column = c.right - c.left;
     };
     float text = 0, column = 0;
     widths(&text, &column);
     CHECK(column > 100 && text < column * 0.7f);
-    h.view.fullWidthReplies = true;
+    h.view.fullWidthMessages = true;
     h.frame();
     h.frame();
     float fullText = 0, fullColumn = 0;
@@ -8274,58 +12314,156 @@ void cleanNoticePresentation() {
     CHECK(h.view.help.open && helpText(h.view.help.sheet).find("/goal <text>") != std::string::npos);
 }
 
-void activeGoalBubble() {
-    Harness h({AIInfo{"test", "m1"}}, true);
+// The active goal (Builder::goalOverlay; Glenn, 2026-12-02: "It should be a visual outline, of ONLY THE GOAL TEXT",
+// "put the goal TOP center", "inside the output window.", "bold.", "white.", "outline is the glowing prompt color.
+// (orange)." and "it can be at most 1/3rd of the display."): only the goal's text, its outline hugging it, centred at
+// the output area's top, over the transcript and taking no layout space. Plant: the label back, the box back in the
+// footer, the outline round a wider box, or the box in the transcript's flow, and this goes red.
+void activeGoalOverlay() {
+    Harness h({AIInfo{"test", "m1"}, AIInfo{"other", "m2"}}, true);
     h.display.headroom = h.display.potentialHeadroom = 4;
     h.view.savingPower = true; // The laptop is idle on battery for every pulse check below.
     std::string goal = "Keep improving the client.";
     int cancels = 0;
-    h.view.goal = [&](std::size_t) { return goal; };
+    h.view.goal = [&](std::size_t id) { return id == h.model.tab(0).id ? goal : std::string(); };
     h.view.cancelGoal = [&] { ++cancels; goal.clear(); };
-    h.type("held message"); h.enter(); h.type("draft"); h.frame();
-    const auto goalText = h.findText(h.window(), goal);
+    for (int n = 0; n < 3; ++n) h.model.append(0, {EntryKind::AI, "A reply."});
+    h.type("held message"); h.enter(); h.type("draft");
+    // The transcript's layout with no goal, then with one: the same, to the pixel.
+    std::string shown = goal;
+    goal.clear(); h.frame(); h.frame();
+    CHECK(h.view.goalBox == kPrLayoutNodeNone);
     const auto held = h.findText(h.window(), "held message");
-    CHECK(goalText != kPrLayoutNodeNone);
     CHECK(held != kPrLayoutNodeNone);
-    CHECK(h.hasText(h.window(), "Active goal · every 5 minutes"));
-    if (!goalText || !held) return;
-    CHECK(h.bounds(held).bottom <= h.bounds(goalText).top);
-    CHECK(h.bounds(goalText).bottom <= h.bounds(h.view.promptBox).top);
-    const auto findBubble = [&]() -> PrLayoutNode {
-        const auto text = h.findText(h.window(), goal);
-        auto node = text ? prLayoutNodeParent(h.tree, text) : kPrLayoutNodeNone;
-        while (node != kPrLayoutNodeNone) {
-            const auto r = prLayoutStyleRecord(h.tree, prLayoutNodeStyle(h.tree, node));
-            const auto d = prLayoutDecorationStyleRecord(h.tree, r.groups[PrLayoutGroup_Decoration]);
-            if (d.borderStyle[0] == PrDrawBorderStyle_Solid) return node;
-            node = prLayoutNodeParent(h.tree, node);
-        }
-        return kPrLayoutNodeNone;
+    if (!held) return;
+    const PrRect before[] = {h.bounds(h.view.transcript), h.bounds(h.view.conversation), h.bounds(held),
+                             h.bounds(h.view.promptBox)};
+    goal = shown; h.frame(); h.frame();
+    const PrRect after[] = {h.bounds(h.view.transcript), h.bounds(h.view.conversation), h.bounds(held),
+                            h.bounds(h.view.promptBox)};
+    for (int i = 0; i < 4; ++i)
+        CHECK(near(before[i].left, after[i].left) && near(before[i].top, after[i].top) &&
+              near(before[i].right, after[i].right) && near(before[i].bottom, after[i].bottom));
+    const auto box = h.view.goalBox;
+    CHECK(box != kPrLayoutNodeNone);
+    if (!box) return;
+    // Nothing but the text: one child, the goal's own text, and no label.
+    CHECK(h.findText(box, goal) != kPrLayoutNodeNone && !h.hasText(h.window(), "Active goal · every 5 minutes"));
+    const auto text = h.findText(box, goal);
+    if (!text) return;
+    const auto& s = h.look.transcriptStyle;
+    float k = h.look.ui.scale(h.look.textSteps);
+    const auto checkPlace = [&] {
+        k = h.look.ui.scale(h.look.textSteps);
+        // The panel's top at rest: where it stands, or, overflowing (its column taller than it), footer_padding under the
+        // line it then meets (the panel's top less its outline).
+        const auto column = h.bounds(prLayoutNodeParent(h.tree, h.view.conversation)), panel = h.bounds(h.view.transcript);
+        const bool flush = column.bottom - column.top > panel.bottom - panel.top + 0.5f;
+        const float rest = flush ? panel.top + h.look.ui.output_border_width + h.look.ui.footer_padding * k : panel.top;
+        const auto leaf = h.findText(h.view.goalBox, h.view.goal(h.model.tab(0).id));
+        const auto b = h.bounds(h.view.goalBox), t = h.bounds(prLayoutNodeParent(h.tree, leaf)), line = h.bounds(leaf);
+        const auto area = h.bounds(h.view.transcript);
+        const float inset = (s.goalOutlineWidth + s.goalPadding) * k;
+        // The outline hugs the text: its bounds are the text's plus the padding and the outline, evenly, and the text's
+        // box is as wide as its widest line (to the pixel the measure spares).
+        CHECK(near(b.left, t.left - inset) && near(b.right, t.right + inset));
+        CHECK(near(b.top, t.top - inset) && near(b.bottom, t.bottom + inset));
+        CHECK((t.right - t.left) - (line.right - line.left) < 2.5f);
+        // Centred across the output area, inside it, footer_padding below its top edge.
+        CHECK(near((b.left + b.right) / 2, (area.left + area.right) / 2));
+        // footer_padding under the panel's top at rest, which is where it stands until the transcript overflows.
+        CHECK(near(b.top, rest + h.look.ui.footer_padding * k));
+        if (!near(b.left, t.left - inset) || !near(b.top, t.top - inset) || !near(b.top, rest + h.look.ui.footer_padding * k))
+            std::fprintf(stderr, "goal box %g %g %g %g text %g %g %g %g line %g %g area %g %g %g %g rest %g inset %g k %g\n",
+                b.left, b.top, b.right, b.bottom, t.left, t.top, t.right, t.bottom, line.left, line.right,
+                area.left, area.top, area.right, area.bottom, rest, inset, k);
+        CHECK(b.right - b.left <= (area.right - area.left) * s.goalMaxWidthFraction + 0.5f);
+        CHECK(b.bottom - b.top <= (area.bottom - area.top) * s.goalMaxHeightFraction + 0.5f);
     };
-    CHECK(findBubble() != kPrLayoutNodeNone);
-    if (!findBubble()) return;
+    checkPlace();
+    // Bold, in goal_ink.
+    {
+        const auto r = prLayoutStyleRecord(h.tree, prLayoutNodeStyle(h.tree, prLayoutNodeParent(h.tree, text)));
+        const auto font = prLayoutFontStyleRecord(h.tree, r.groups[PrLayoutGroup_Font]).font;
+        CHECK(font && near(prTextFontStyle(font).weight, h.look.ui.bold_weight));
+        CHECK(colorMatches(prColorFromColor16(prLayoutColorStyleRecord(h.tree, r.groups[PrLayoutGroup_Color]).color), s.goalInk));
+    }
+    // Drawn over the transcript: fixed (no layout space), stacked over the bubbles, and after the transcript in the tree.
+    {
+        const auto layer = prLayoutNodeParent(h.tree, box);
+        const auto r = prLayoutStyleRecord(h.tree, prLayoutNodeStyle(h.tree, layer));
+        CHECK(prLayoutBoxStyleRecord(h.tree, r.groups[PrLayoutGroup_Box]).position == PrLayoutPosition_Fixed);
+        CHECK(prLayoutEffectStyleRecord(h.tree, r.groups[PrLayoutGroup_Effect]).zIndex >= 2);
+        CHECK(prLayoutColorStyleRecord(h.tree, r.groups[PrLayoutGroup_Color]).pointerEvents == PrLayoutPointerEvents_None);
+        // After the transcript among the window's children.
+        auto branch = h.view.transcript;
+        while (branch != kPrLayoutNodeNone && prLayoutNodeParent(h.tree, branch) != prLayoutNodeParent(h.tree, layer))
+            branch = prLayoutNodeParent(h.tree, branch);
+        bool layerAfter = false;   // not `after`, a name the test already has (MSVC C4456)
+        for (auto n = branch; n != kPrLayoutNodeNone && !layerAfter; n = prLayoutNodeNextSibling(h.tree, n))
+            layerAfter = n == layer;
+        CHECK(branch != kPrLayoutNodeNone && layerAfter);
+    }
+    // The outline is the prompt caret's orange, pulsing, past SDR on a display with headroom.
     auto borderColor = [&] {
-        const auto r = prLayoutStyleRecord(h.tree, prLayoutNodeStyle(h.tree, findBubble()));
+        const auto r = prLayoutStyleRecord(h.tree, prLayoutNodeStyle(h.tree, h.view.goalBox));
         const auto b = prLayoutBoxStyleRecord(h.tree, r.groups[PrLayoutGroup_Box]);
-        CHECK(prLayoutUnitToPx(b.border[0]) >= 4);
+        CHECK(near(prLayoutUnitToPx(b.border[0]), s.goalOutlineWidth * k));
         return prColorFromColor16(prLayoutDecorationStyleRecord(h.tree, r.groups[PrLayoutGroup_Decoration]).borderColor[0]);
     };
-    h.time = -1.0 / 60; h.frame(); const auto low = borderColor();
-    h.time = 0.8 - 1.0 / 60; h.frame(); const auto high = borderColor();
-    CHECK(low.r < 1 && high.r > 1 && high.r > high.g && high.g > high.b);
-    // The outline keeps the prompt's orange pulse (promptPulse); the caret itself is now a one-pip scanner lamp
-    // (caretIsTheBluePipOutOfPhase), so the two are no longer compared.
-    h.time = 90 - 1.0 / 60; h.frame(); const auto laterLow = borderColor();
-    h.time = 90.8 - 1.0 / 60; h.frame(); const auto laterHigh = borderColor();
-    CHECK(std::abs(laterLow.r - low.r) < 0.01 && std::abs(laterHigh.r - high.r) < 0.01);
+    h.time = 1000.0; h.frame(); const auto one = borderColor();
+    h.time = 1000.0 + s.scannerSeconds / 2; h.frame(); const auto two = borderColor();
+    const auto high = one.r > two.r ? one : two, low = one.r > two.r ? two : one;
+    CHECK(high.r > 1 && high.r > high.g && high.g > high.b && low.r < high.r);
     CHECK(h.view.energyAnimating && windowWantsFrame(h.view));
-    const auto top = h.bounds(findBubble()).top;
+    // It does not move as the transcript grows and scrolls under it.
+    const auto top = h.bounds(box);
     for (int n = 0; n < 30; ++n) h.model.append(0, {EntryKind::AI, "Another reply."});
+    h.frame(); h.frame();
+    CHECK(near(h.bounds(h.view.goalBox).top, top.top) && near(h.bounds(h.view.goalBox).left, top.left));
+    prLayoutNodeSetScroll(h.tree, h.view.transcript, PrLayoutVec{prLayoutUnitFromPx(0), prLayoutUnitFromPx(40)});
     h.frame();
-    CHECK(near(h.bounds(findBubble()).top, top));
+    CHECK(near(h.bounds(h.view.goalBox).top, top.top));
+    // Hide mode, on and off, shows it.
+    for (const bool hide : {true, false}) {
+        h.view.hideMode = hide; h.frame(); h.frame();
+        CHECK(h.view.goalBox != kPrLayoutNodeNone);
+    }
+    // Larger text: the same placement rules at the new scale.
+    h.larger(); h.frame(); h.frame();
+    checkPlace();
+    h.smaller(); h.frame(); h.frame();
+    // A long goal wraps inside a third of the area's width, and past a third of its height ends with "…".
+    goal.clear();
+    for (int n = 0; n < 60; ++n) goal += "Keep improving the client and verify each change. ";
+    h.frame(); h.frame();
+    {
+        std::string drawn;
+        const std::function<void(PrLayoutNode)> collect = [&](PrLayoutNode n) {
+            if (prLayoutNodeKind(h.tree, n) == PrLayoutNodeKind_Text) {
+                const PrStringView t = prLayoutNodeText(h.tree, n);
+                if (t.data) drawn.append(t.data, t.size);
+            }
+            for (auto c = prLayoutNodeFirstChild(h.tree, n); c != kPrLayoutNodeNone; c = prLayoutNodeNextSibling(h.tree, c)) collect(c);
+        };
+        collect(h.view.goalBox);
+        CHECK(drawn.size() < goal.size() && drawn.ends_with("…") && goal.starts_with(drawn.substr(0, drawn.size() - 3)));
+        const auto b = h.bounds(h.view.goalBox), area = h.bounds(h.view.transcript);
+        CHECK(b.right - b.left <= (area.right - area.left) * s.goalMaxWidthFraction + 0.5f);
+        CHECK(b.bottom - b.top <= (area.bottom - area.top) * s.goalMaxHeightFraction + 0.5f);
+        CHECK(b.bottom - b.top > (area.bottom - area.top) * s.goalMaxHeightFraction / 2);
+    }
+    goal = shown;
+    // Only in the tab whose session has a goal.
+    h.model.select_tab(1); h.frame(); h.frame();
+    CHECK(h.view.goalBox == kPrLayoutNodeNone);
+    h.model.select_tab(0); h.frame(); h.frame();
+    CHECK(h.view.goalBox != kPrLayoutNodeNone);
+    // Command-Delete asks the server to stop it; it goes when the state says it went.
     h.key(PrAppKey_Backspace, PrAppKeyCode_Backspace, style::kCommand); h.frame();
     CHECK(cancels == 1 && h.active().held.empty() && h.active().draft.empty());
-    CHECK(!h.hasText(h.window(), "Active goal · every 5 minutes"));
+    h.frame();
+    CHECK(h.view.goalBox == kPrLayoutNodeNone);
 }
 
 void promptReturnsToLatest() {
@@ -8391,6 +12529,33 @@ void notchAwareHeader() {
     h.frame(); h.frame();
     CHECK(h.view.headerTabs == kPrLayoutNodeNone);
     CHECK(h.bounds(h.view.tabNodes.front()).top < 38);
+}
+
+// The header's clock on a device whose system shows the time (DeviceFacts::systemShowsClock: iOS, iPadOS and Android,
+// phone and tablet alike): none, and the tabs keep the room; a desktop keeps its clock (owner, 2026-12-03, of the iPad:
+// "on ipad there is no reason to show the time/date, because ipad does that already"; and "OK please remove the time
+// from the android too"). Plant: draw the clock whatever the fact says.
+void noClockWhereTheSystemShowsIt() {
+    const std::string clockText = "Fri 27 Nov 10:45 AM";
+    // The desktop and the tablet draw the header strip, the clock in it unless the system shows one. The phone's form
+    // (its menu of AIs, an AI's page) has no clock of its own in either case.
+    for (const bool systemShows : {false, true}) {
+        for (const char* idiom : {"desktop", "pad", "phone"}) {
+            Harness h(aisNamed(3), true, true);
+            h.view.idiom = idiom;
+            h.view.device.systemShowsClock = systemShows;
+            h.view.calendar = {5, 27, 11, 2026, 10, 45, 0, true};
+            h.frame(); h.frame();
+            const bool strip = std::string_view(idiom) != "phone";
+            CHECK(h.hasText(h.window(), clockText) == (strip && !systemShows));
+        }
+    }
+    // This build's own fact: a desktop build shows the clock, an iOS or Android build does not.
+#if (defined(__APPLE__) && TARGET_OS_IPHONE) || defined(__ANDROID__)
+    CHECK(buildDeviceFacts().systemShowsClock);
+#else
+    CHECK(!buildDeviceFacts().systemShowsClock);
+#endif
 }
 
 // The compact header (t-compact-header): the strip is six points shorter than it was (3.1 u = 86.8 points, now 80.8),
@@ -8544,7 +12709,8 @@ void idlePulseAndConfiguration(const char* active, const char* disabled) {
     CHECK(near(fillOf(h, h.window()).a, 0.9f));
     CHECK(near(h.kit->theme.types[PrKitTextRole_Body].size, 30));
     CHECK(h.look.ui.bubble_padding_x == 12 && h.look.ui.entry_gap == 22);
-    CHECK(h.look.words.server_title == "Choose a host" && h.look.transcriptStyle.goalLabel == "Persistent task");
+    CHECK(h.look.words.server_title == "Choose a host" && h.look.transcriptStyle.goalInk == 0x123456 &&
+        h.look.transcriptStyle.goalMaxWidthFraction == 0.5f);   // and the retired goal_label is still read, not refused
     CHECK(h.look.transcriptStyle.goalOutlineWidth == 6 && !h.look.transcriptStyle.toolChevron);
     CHECK(h.look.transcriptStyle.toolInks.at("Edit") == 0x9876ab);
     h.model.pop_held(h.model.active()); h.type("custom send key");
@@ -8635,12 +12801,649 @@ void headerSeparatorIsOneUniformLine(const char* png) {
     }
 }
 
+// Quotes, pasted images and large pastes are as they were (Glenn, 2026-12-01: "quotes are already handled the way you
+// do it just fine." "and images." "and pastes of large text files etc."): a quote in the prompt stays one quote block in
+// the regular weight with its bar, the Markdown typed after it rendering; an image and a large paste (Markdown in it or
+// not) are stamps in the tray above the prompt, the draft untouched, and the tray still.
+void promptMarkdownLeavesQuotesImagesAndPastesAlone() {
+    {
+        QuoteHarness q;
+        auto& h = q.h;
+        q.doubleClick("First paragraph of words.");
+        h.type("Why *that* one?");
+        h.frame();
+        CHECK(h.view.promptQuoteBars.size() == 1);
+        const auto faces = promptFaces(h);
+        const auto quoted = faceFor(faces, "First paragraph of words.");
+        CHECK(quoted && quoted->style.weight == h.look.ui.normal_weight && upright(quoted));
+        CHECK(italic(faceFor(faces, "that")) && (hiddenTexts(faces) == std::vector<std::string>{"*", "*"}));
+        h.enter();
+        h.enter();
+        CHECK(!h.active().transcript.empty() &&
+              h.active().transcript.back().text == "> First paragraph of words.\n\nWhy *that* one?");
+    }
+    Harness h;
+    FrameHost host;
+    HandLoader loader;
+    bareHost(h, host, loader);
+    h.type("see *this* ");
+    std::vector<uint8_t> pixels(64 * 32 * 4, 0x80);
+    std::unique_ptr<PrCompressCodecSet, decltype(&prCompressCodecSetDestroy)> codecs(prCompressCodecSetCreateDefault(),
+        prCompressCodecSetDestroy);
+    const PrPixelView image{pixels.data(), 64 * 4, {64, 32}};
+    std::string png(prPngEncode(image, 0, codecs.get(), nullptr, 0), '\0');
+    prPngEncode(image, 0, codecs.get(), reinterpret_cast<uint8_t*>(png.data()), png.size());
+    CHECK(host.stageFile("shot.png", png));
+    loader.run(host);
+    std::string big;
+    while (big.size() < 8192) big += "*x* **y** `z` ";
+    pasteText(h, host, big);
+    loader.run(host);
+    h.frame();
+    h.frame();
+    CHECK(h.active().draft == "see *this* ");
+    const auto list = host.attachments().of(h.active().id);
+    CHECK(list.size() == 2 && stampsOf(h).size() == 2);
+    if (list.size() == 2) CHECK(h.view.trayStamps.at(list[0]->id).image && !h.view.trayStamps.at(list[1]->id).image);
+    CHECK(italic(faceFor(promptFaces(h), "this")));
+    const auto tray = trayShape(h);
+    int moved = 0;
+    for (int i = 0; i < 30; ++i) {
+        h.frame();
+        moved += trayShape(h) != tray;
+    }
+    CHECK(moved == 0);
+}
+
+// nexus_input_tests --prompt-markdown-cost: how long the prompt's parse takes (chatSourceRuns and chatInlineSpans) for
+// the largest draft (kPromptBytes) and for 1 MB, printed. A measurement to read, not a test: it reads the clock.
+
+
+int promptMarkdownCost() {
+    for (std::size_t size : {std::size_t(kPromptBytes), std::size_t(1024 * 1024)}) {
+        std::string text;
+        while (text.size() + 40 < size) text += "Some *words* and **more** with `code`, 2*3.\n";
+        const auto start = std::chrono::steady_clock::now();
+        const int times = 10;
+        std::size_t spans = 0;
+        for (int i = 0; i < times; ++i) spans += chatInlineSpans(chatSourceRuns(text, true), text).size();
+        const auto ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count() / times;
+        std::printf("%zu bytes: %.2f ms a parse (%zu spans)\n", text.size(), ms, spans / times);
+    }
+    // A whole frame of the open prompt holding the largest draft: plain text, and text full of spans.
+    for (const char* unit : {"plain words and more words here. ", "Some *words* and **more** with `code`, 2*3.\n"}) {
+        Harness h;
+        h.frame();
+        h.frame();
+        std::string draft;
+        while (draft.size() + 64 < kPromptBytes) draft += unit;
+        h.model.set_draft(0, draft);
+        h.frame();
+        h.frame();
+        auto start = std::chrono::steady_clock::now();
+        for (int i = 0; i < 5; ++i) h.frame();
+        const auto idle = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count() / 5;
+        h.key(PrAppKey_End, PrAppKeyCode_End, style::kCommand);
+        start = std::chrono::steady_clock::now();
+        h.type("x");
+        const auto typed = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+        start = std::chrono::steady_clock::now();
+        h.key(PrAppKey_Left, PrAppKeyCode_ArrowLeft);
+        const auto moved = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+        std::printf("%zu bytes of \"%.12s\": %.1f ms a frame, %.1f ms a key typed, %.1f ms a caret move (%llu restyles)\n",
+                    draft.size(), unit, idle, typed, moved, (unsigned long long)h.view.promptRestyles);
+    }
+    return 0;
+}
+
+
+// Stella's reply as the store holds it (2026-12-02, one entry, no line feed in its last paragraph): inline code chips
+// mid-paragraph and a link to a file path at its end. The orphan rule counted the paragraph's lines short of the drawn
+// ones (a chip's padding, and the space ending the words before a chip, were not on its line), so its break landed in
+// the middle of a drawn line, and "Initial" / "request" / "overlap record" each stood alone. The break only ever moves
+// a word onto the last line: closed, the reply has as many lines as the same text still streaming (no break). Red when
+// the break adds a line at any of the widths.
+const std::string kStellaReply =
+    "**I marked the current omega‑0 run as incident-affected and excluded it from LoopCD selection.** It will finish "
+    "normally so all four card outcomes are preserved. A clean repeat will use the same cards, hosts, seeds and two-hour "
+    "deadlines.\n\nThe build times were reported to the minute, so I used **18:40:00–18:42:00 UTC** as the conservative "
+    "overlap window. Among the first 103 terminal records, requests `103` and `112` on rank 23 and `111` on rank 4 "
+    "overlapped it. All three returned HTTP 200. That establishes successful delivery; it doesn’t tell us how much of "
+    "each card’s deadline the competing build consumed. The final count awaits streams that were still open. "
+    "[Initial request overlap record](/Volumes/nova/ai/stella/working/stella/work/inky-baseline-174/reports/"
+    "loopcd-mini-w4/omega0-build-incident-initial.json)";
+
+// The reply's drawn lines: its text boxes' tops, a chip's (a few pixels lower) on the line it sits in.
+int replyLineCount(Harness& h, PrLayoutNode under) {
+    std::vector<float> tops;
+    std::vector<PrLayoutNode> stack{under};
+    while (!stack.empty()) {
+        const auto node = stack.back();
+        stack.pop_back();
+        if (prLayoutNodeKind(h.tree, node) == PrLayoutNodeKind_Text) {
+            const auto raw = prLayoutNodeText(h.tree, node);
+            PrLayoutRect lines[32]{};
+            const auto n = prLayoutNodeTextRangeBoxes(h.tree, node, 0, uint32_t(raw.size), PrLayoutCoordinates_Viewport, lines, 32);
+            for (uint32_t i = 0; i < n && i < 32; ++i) tops.push_back(prLayoutUnitToPx(lines[i].top));
+        }
+        for (auto c = prLayoutNodeFirstChild(h.tree, node); c != kPrLayoutNodeNone; c = prLayoutNodeNextSibling(h.tree, c))
+            stack.push_back(c);
+    }
+    std::sort(tops.begin(), tops.end());
+    int count = 0;
+    float last = -1e9f;
+    for (const float top : tops) {
+        if (top - last > 12.f) ++count;
+        last = top;
+    }
+    return count;
+}
+
+int stellaReplyLines(float width, bool streaming, const char* shot = nullptr) {
+    std::string live = kStellaReply;
+    Harness h;
+    h.extent = h.view.extent = {width, 1600};
+    h.model.append(0, {EntryKind::Person, "go"});
+    if (streaming) h.view.growing = [&](std::size_t id) -> const std::string* { return id == h.model.tab(0).id ? &live : nullptr; };
+    else h.model.append(0, {EntryKind::AI, live});
+    h.frame();
+    h.frame();
+    const auto entries = h.entries();
+    CHECK(entries.size() >= 2 && h.findTextStarting(entries.back(), "**") == kPrLayoutNodeNone &&
+        h.hasText(entries.back(), "18:40:00–18:42:00 UTC"));
+    if (entries.size() < 2) return -1;
+    if (shot) {
+        OffscreenFrame frame(h.view, h.fonts, h.extent, 2, false);
+        for (int i = 0; i < 6; ++i) frame.frame();
+        if (frame.write(shot, false)) std::printf("%s\n", shot);
+    }
+    return replyLineCount(h, entries.back());
+}
+
+void replyOrphanBreakAddsNoLine() {
+    int added = 0, widths = 0;
+    for (float width = 1000; width <= 1600; width += 40) {
+        const int closed = stellaReplyLines(width, false), streaming = stellaReplyLines(width, true);
+        ++widths;
+        if (closed != streaming) {
+            std::fprintf(stderr, "reply orphan: at width %g the closed reply has %d lines, streaming %d\n", width, closed, streaming);
+            ++added;
+        }
+    }
+    std::fprintf(stderr, "reply orphan: %d of %d widths added a line\n", added, widths);
+    CHECK(added == 0);
+}
+
+// `nexus_input_tests --stella-shot PATH`: Stella's reply, closed, drawn at 2x at the width of the report.
+int stellaShot(const char* path) {
+    stellaReplyLines(1400, false, path);
+    return failures ? 1 : 0;
+}
+
+// The profile's knobs reach what the window draws (Glenn: "The more minimal the binary is on client and server, the
+// more customizable we can be, without having to redeploy it."): with nothing set it draws today's words, colours and
+// hidden tools (the shipped profile, config.json); a profile's ui_text, ui_colors, ui_style and
+// transcript_style.hidden_tool_prefixes replace them. Plant: put back any of the literals (kOutOfCredits, the bubble's
+// OKLCH fill, 0xffffff, the C++ day names, the four tool prefixes, an image notice); its check here fails.
+void profileKnobsReachTheWindow() {
+    Harness h;
+    h.model.append(0, Entry{EntryKind::Notice, "Usage limit reached."});
+    h.model.append(0, Entry{EntryKind::Tool, "Agent: scout the bench"});
+    h.model.append(0, Entry{EntryKind::Tool, "Custom: hidden by the profile"});
+    std::optional<CreditsShown> credits = CreditsShown{1796090400, "ada@example.com"};
+    h.view.outOfCredits = [&](std::size_t id) { return id == h.model.tab(0).id ? credits : std::nullopt; };
+    h.view.cursor = [](std::size_t) { return CursorState::None; };
+    const auto frames = [&] { for (int i = 0; i < 3; ++i) h.frame(); };
+    const auto fillAround = [&](PrLayoutNode text) {
+        PrColor fill{};
+        for (auto n = prLayoutNodeParent(h.tree, text); n != h.window() && fill.a == 0; n = prLayoutNodeParent(h.tree, n))
+            fill = fillOf(h, n);
+        return fill;
+    };
+    const auto near8 = [](PrColor c, unsigned hex) {
+        const PrColor want = style::rgb(hex);
+        return std::abs(c.r - want.r) < 0.004f && std::abs(c.g - want.g) < 0.004f && std::abs(c.b - want.b) < 0.004f;
+    };
+    frames();
+    // Shipped: today's words and colours.
+    const UiText shipped;
+    const auto out = h.findText(h.window(), shipped.credits_out);
+    CHECK(out != kPrLayoutNodeNone && shipped.credits_out == "Out of credits");
+    CHECK(h.findTextStarting(h.window(), "Resets at "));
+    CHECK(near8(fillAround(out), 0x831a18));
+    CHECK(prColorFromColor16(inkOf(h, prLayoutNodeParent(h.tree, out))).r == 1);
+    CHECK(!h.findTextStarting(h.window(), "Agent: "));
+    CHECK(h.findTextStarting(h.window(), "Custom: "));
+
+    // A profile's own.
+    auto& surface = h.view.windowApp.surface;
+    surface.words.credits_out = "Plus de crédits";
+    surface.words.credits_resets_at = "Retour {weekday}|{month}";
+    surface.clockNames.weekdays.fill("jour");
+    surface.clockNames.months.fill("mois");
+    surface.colors.credits_fill = 0x203040;
+    surface.colors.credits_ink = 0x00ff00;
+    h.view.windowApp.transcriptStyle.hiddenToolPrefixes = {"Custom:"};
+    frames();
+    const auto mine = h.findText(h.window(), "Plus de crédits");
+    CHECK(mine != kPrLayoutNodeNone && h.findText(h.window(), shipped.credits_out) == kPrLayoutNodeNone);
+    CHECK(h.findText(h.window(), "Retour jour|mois") != kPrLayoutNodeNone);
+    CHECK(!h.findTextStarting(h.window(), "Resets at "));
+    CHECK(mine != kPrLayoutNodeNone && near8(fillAround(mine), 0x203040));
+    if (mine != kPrLayoutNodeNone) {
+        const PrColor ink = prColorFromColor16(inkOf(h, prLayoutNodeParent(h.tree, mine)));
+        CHECK(ink.r == 0 && ink.g == 1 && ink.b == 0);
+    }
+    CHECK(h.findTextStarting(h.window(), "Agent: "));
+    CHECK(!h.findTextStarting(h.window(), "Custom: "));
+    // An image notice is the profile's too (a reply's image, in a tab with no session).
+    h.model.append(0, Entry{EntryKind::AI, "The chart:\n\n![chart](/ai/alex/c.png)"});
+    frames();
+    CHECK(h.hasText(h.window(), "[Image not shown: chart (/ai/alex/c.png): this tab has no session yet.]"));
+    surface.words.image_named = "{alt} @ {path}";
+    surface.words.image_no_session = "<{image}: pas de session>";
+    frames();
+    CHECK(h.hasText(h.window(), "<chart @ /ai/alex/c.png: pas de session>"));
+}
+
+
+// A long AI entry is laid out by its pieces (EntryPiece, docs/frame-budget.md "Long entries"), each piece an item of the
+// transcript: every word of it stands where the whole entry, laid out as one item (View::wholeEntries), sets it. Its
+// paragraphs, lists and headings; a code block cut between lines; a table cut between rows, whose pieces take the
+// whole table's columns. Each entry is long enough to be cut into several pieces, in a window tall enough to show all
+// of it.
+void longEntriesLayOutAsWhole() {
+    struct Word { std::string text; float left, top; };
+    const auto words = [](Harness& h, std::size_t& items) {
+        std::vector<Word> out;
+        const auto column = h.entries();
+        items = column.size();
+        std::vector<PrLayoutNode> stack(column.rbegin(), column.rend());
+        float origin = 0;
+        bool first = true;
+        while (!stack.empty()) {
+            const auto node = stack.back();
+            stack.pop_back();
+            const PrRect b = h.bounds(node);
+            if (b.bottom - b.top <= 0 && prLayoutNodeKind(h.tree, node) != PrLayoutNodeKind_Text) continue;   // sizing rows
+            if (prLayoutNodeKind(h.tree, node) == PrLayoutNodeKind_Text) {
+                const auto raw = prLayoutNodeText(h.tree, node);
+                const std::string_view text(raw.data, raw.size);
+                for (std::size_t at = 0; at < text.size();) {
+                    if (text[at] == ' ' || text[at] == '\n') { ++at; continue; }
+                    std::size_t end = at;
+                    while (end < text.size() && text[end] != ' ' && text[end] != '\n') ++end;
+                    PrLayoutRect box[2]{};
+                    if (prLayoutNodeTextRangeBoxes(h.tree, node, uint32_t(at), uint32_t(end), PrLayoutCoordinates_Viewport, box, 2) > 0) {
+                        const float top = prLayoutUnitToPx(box[0].top);
+                        if (first) { origin = top; first = false; }
+                        out.push_back(Word{std::string(text.substr(at, end - at)), prLayoutUnitToPx(box[0].left), top - origin});
+                    }
+                    at = end;
+                }
+            }
+            std::vector<PrLayoutNode> children;
+            for (auto c = prLayoutNodeFirstChild(h.tree, node); c != kPrLayoutNodeNone; c = prLayoutNodeNextSibling(h.tree, c))
+                children.push_back(c);
+            stack.insert(stack.end(), children.rbegin(), children.rend());
+        }
+        return out;
+    };
+    std::string prose, code = "Before the code.\n\n```cpp\n", table = "| card | state | owner | title |\n| --- | :---: | --- | --- |\n";
+    for (int i = 0; i < 120; ++i) {
+        if (i % 10 == 0) prose += "## Part " + std::to_string(i / 10) + "\n\n";
+        prose += i % 3 == 0 ? "- an item about line " + std::to_string(i) + ", with `code` and **bold** words in it\n" :
+            "Line " + std::to_string(i) + " of the report says what changed and why, in a sentence long enough to wrap "
+            "across the reply's measure at least once.\n\n";
+    }
+    for (int i = 0; i < 300; ++i) code += "    const auto value" + std::to_string(i) + " = compute(input[" + std::to_string(i) + "]);\n";
+    code += "```\n\nAfter the code.";
+    for (int i = 0; i < 300; ++i)
+        table += "| card " + std::to_string(i * 37) + " | " + (i % 7 ? "landed" : "in review, waiting") + " | rowan | a title " +
+            std::string(std::size_t(i % 23), 'w') + " long enough to wrap |\n";
+    for (const auto& [name, text] : {std::pair{"prose", prose}, std::pair{"code", code}, std::pair{"table", table}}) {
+        CHECK(text.size() > kPieceEntryBytes);
+        std::vector<Word> laid[2];
+        std::size_t items[2]{};
+        for (const bool whole : {false, true}) {
+            Harness h;
+            h.extent = h.view.extent = {2400, 60000};
+            h.view.wholeEntries = whole;
+            h.model.append(0, {EntryKind::Person, "go"});
+            h.model.append(0, {EntryKind::AI, text});
+            for (int i = 0; i < 4; ++i) h.frame();
+            laid[whole] = words(h, items[whole]);
+        }
+        std::fprintf(stderr, "long entries: %s: %zu words, %zu items in pieces, %zu whole\n", name, laid[0].size(), items[0], items[1]);
+        CHECK(items[0] > items[1] + 2);     // cut into pieces
+        CHECK(laid[0].size() == laid[1].size());
+        if (laid[0].size() != laid[1].size()) continue;
+        int moved = 0;
+        for (std::size_t i = 0; i < laid[0].size(); ++i) {
+            const auto& a = laid[0][i];
+            const auto& b = laid[1][i];
+            if (a.text != b.text || std::abs(a.left - b.left) > 0.5f || std::abs(a.top - b.top) > 0.5f) {
+                if (moved++ < 5)
+                    std::fprintf(stderr, "long entries: %s: word %zu \"%s\" at (%.1f, %.1f) in pieces, \"%s\" at (%.1f, %.1f) whole\n",
+                        name, i, a.text.c_str(), a.left, a.top, b.text.c_str(), b.left, b.top);
+            }
+        }
+        CHECK(moved == 0);
+    }
+}
+
+// The default run: every case below, in order. The pull request runs the fast ones as shards side by side, each well
+// inside its 2 minutes: `--shard K/N` runs the fast cases whose place among them modulo N is K (ctest
+// window_input_shard_K, tests/window/CMakeLists.txt; tier_pr in tests/tiers.txt). `--slow` runs the cases marked slow,
+// each over 5 s alone on a Mac at -O0 (2026-12-03: 81 s, 14 s, 13 s and 8 s), in the nightly (window_input_slow). The
+// shards and the slow run are every case, each once. `--list` names each one, "slow" after the slow ones.
+struct InputCase { const char* name; void (*run)(); bool slow = false; };
+const InputCase kInputCases[] = {
+    {"sprintTabIsFirstAndCommandOne", [] { sprintTabIsFirstAndCommandOne(); }},
+    {"askCardFillIsDark", [] { askCardFillIsDark(); }},
+    {"choosingTheSprintTabGoesHome", [] { choosingTheSprintTabGoesHome(); }},
+    {"commandRReloadsOnlyTheDashboard", [] { commandRReloadsOnlyTheDashboard(); }},
+    {"commandDigitsWorkFromTheSprintTab", [] { commandDigitsWorkFromTheSprintTab(); }},
+    {"commandOneWithCapsLockSelectsTheSprintTab", [] { commandOneWithCapsLockSelectsTheSprintTab(); }},
+    {"arrowsFollowTheActiveTab", [] { arrowsFollowTheActiveTab(); }},
+    {"accountPickerIsAnExplicitChoice", [] { accountPickerIsAnExplicitChoice(); }},
+    {"fableLimitOffersKeyboardAndMouseChoices", [] { fableLimitOffersKeyboardAndMouseChoices(); }},
+    {"fableChoiceNeverWaits", [] { fableChoiceNeverWaits(); }},
+    {"accountSwitchNeverWaits", [] { accountSwitchNeverWaits(); }},
+    {"onlyTheActiveTabShowsSelected", [] { onlyTheActiveTabShowsSelected(); }},
+    {"sprintTabTakesNoText", [] { sprintTabTakesNoText(); }},
+    {"sprintTabNeverMoves", [] { sprintTabNeverMoves(); }},
+    {"hideAndShowKeepTheSelectedTab", [] { hideAndShowKeepTheSelectedTab(); }},
+    {"launchWithAlexLastShowsTheSprintTab", [] { launchWithAlexLastShowsTheSprintTab(); }},
+    {"selectionChangesAreSaved", [] { selectionChangesAreSaved(); }},
+    {"sprintTabKeysCloseNothing", [] { sprintTabKeysCloseNothing(); }},
+    {"sprintTabSaysWhyThereIsNoPage", [] { sprintTabSaysWhyThereIsNoPage(); }},
+    {"connectingUsesWhiteCursorPulse", [] { connectingUsesWhiteCursorPulse(); }},
+    {"textKeysZoomTheBoard", [] { textKeysZoomTheBoard(); }},
+    {"dashboardKeepsRosterDiagnosticsOffscreen", [] { dashboardKeepsRosterDiagnosticsOffscreen(); }},
+    {"regularWidthNarrowsThePromptAndTheColumn", [] { regularWidthNarrowsThePromptAndTheColumn(); }},
+    {"compactWidthRepliesTakeTheWholeColumn", [] { compactWidthRepliesTakeTheWholeColumn(); }},
+    {"desktopRepliesWrapAtTwoThirds", [] { desktopRepliesWrapAtTwoThirds(); }},
+    {"aFailedLinkShowsOnTheDashboard", [] { aFailedLinkShowsOnTheDashboard(); }},
+    {"typingFillsTheActiveDraft", [] { typingFillsTheActiveDraft(); }},
+    {"enterHoldsAndEmptyEnterSendsExactlyTheText", [] { enterHoldsAndEmptyEnterSendsExactlyTheText(); }},
+    {"emptyEnterWhileWorkingTakesTheQueue", [] { emptyEnterWhileWorkingTakesTheQueue(); }},
+    {"emptyEnterNudgeFlashesTheScanner", [] { emptyEnterNudgeFlashesTheScanner(); }},
+    {"logoutRequiresAnExplicitEnterAndNeverBecomesChat", [] { logoutRequiresAnExplicitEnterAndNeverBecomesChat(); }},
+    {"enterInThePromptLeavesSignInToTheAccountMenu", [] { enterInThePromptLeavesSignInToTheAccountMenu(); }},
+    {"commandEnterSendsTheHeldAndTheDraft", [] { commandEnterSendsTheHeldAndTheDraft(); }},
+    {"commandShiftArrowsSelectPromptEdges", [] { commandShiftArrowsSelectPromptEdges(); }},
+    {"shiftEnterInsertsOneLineFeed", [] { shiftEnterInsertsOneLineFeed(); }},
+    {"blankDraftsSendNothing", [] { blankDraftsSendNothing(); }},
+    {"commandDigitSelectsATabAndTypesNothing", [] { commandDigitSelectsATabAndTypesNothing(); }},
+    {"commandZeroSelectsTheTenthTab", [] { commandZeroSelectsTheTenthTab(); }},
+    {"capsLockKeepsTheBindings", [] { capsLockKeepsTheBindings(); }},
+    {"eachTabKeepsItsDraft", [] { eachTabKeepsItsDraft(); }},
+    {"enterWhileComposingCommitsOnly", [] { enterWhileComposingCommitsOnly(); }},
+    {"textKeysScaleTheTranscriptAndThePrompt", [] { textKeysScaleTheTranscriptAndThePrompt(); }},
+    {"textScaleIsClamped", [] { textScaleIsClamped(); }},
+    {"textScaleChangesAreSaved", [] { textScaleChangesAreSaved(); }},
+    {"textKeysWorkWithCapsLock", [] { textKeysWorkWithCapsLock(); }},
+    {"lockedWindowDrawsOnlyTheLockScreen", [] { lockedWindowDrawsOnlyTheLockScreen(); }},
+    {"nothingStagedOnceLocked", [] { nothingStagedOnceLocked(); }},
+    {"stagingStaysInsideTheBudget", [] { stagingStaysInsideTheBudget(); }},
+    {"pasteReturnsBeforeItsLoad", [] { pasteReturnsBeforeItsLoad(); }},
+    {"noPlusInThePrompt", [] { noPlusInThePrompt(); }},
+    {"typingDuringALoadKeepsTheDraft", [] { typingDuringALoadKeepsTheDraft(); }},
+    {"severalPastesInFlight", [] { severalPastesInFlight(); }},
+    {"trayStampsAreStillAndShowNoNames", [] { trayStampsAreStillAndShowNoNames(); }},
+    {"sendCarriesTheLoadingOnesOver", [] { sendCarriesTheLoadingOnesOver(); }},
+    {"sentImageStandsInFromTheCorner", [] { sentImageStandsInFromTheCorner(); }},
+    {"pendingImagesAreTheirOwnBubbles", [] { pendingImagesAreTheirOwnBubbles(); }},
+    {"attachmentsNeverWaitAndLoadOnce", [] { attachmentsNeverWaitAndLoadOnce(); }},
+    {"problemStaysWithItsTab", [] { problemStaysWithItsTab(); }},
+    {"escapeHidesAndCommandEscapeStops", [] { escapeHidesAndCommandEscapeStops(); }},
+    {"forwardedCommandEscapeStops", [] { forwardedCommandEscapeStops(); }},
+    {"typedStopTargetsActiveTurn", [] { typedStopTargetsActiveTurn(); }},
+    {"quitCommandQuitsTheClientOnly", [] { quitCommandQuitsTheClientOnly(); }},
+    {"escapeWindowedHidesNothing", [] { escapeWindowedHidesNothing(); }},
+    {"escapeWhileComposingDoesNotHide", [] { escapeWhileComposingDoesNotHide(); }},
+    {"everyBindingRunsOncePerPress", [] { everyBindingRunsOncePerPress(); }},
+    {"heldHideKeyNeverFlickers", [] { heldHideKeyNeverFlickers(); }},
+    {"dragMovesATab", [] { dragMovesATab(); }},
+    {"clickBelowThresholdSelects", [] { clickBelowThresholdSelects(); }},
+    {"clickSelectsATab", [] { clickSelectsATab(); }},
+    {"savedOrderOnRelaunch", [] { savedOrderOnRelaunch(); }},
+    {"escapeCancelsADrag", [] { escapeCancelsADrag(); }},
+    {"draftAndScrollStayWithTheirAI", [] { draftAndScrollStayWithTheirAI(); }},
+    {"dragWithOneTabDoesNothing", [] { dragWithOneTabDoesNothing(); }},
+    {"insertionCaretAndPromptMargins", [] { insertionCaretAndPromptMargins(); }},
+    {"emptyPromptAndTranscriptShowNoText", [] { emptyPromptAndTranscriptShowNoText(); }},
+    {"promptIsARoundedBoxHoldingThePlus", [] { promptIsARoundedBoxHoldingThePlus(); }},
+    {"promptSegmentTracksInsertionAndUsesHeadroom", [] { promptSegmentTracksInsertionAndUsesHeadroom(); }},
+    {"newGlyphsFadeWithoutRelightingOldText", [] { newGlyphsFadeWithoutRelightingOldText(); }},
+    {"aPromptShownFirstIsBoldInItsFirstFrame", [] { aPromptShownFirstIsBoldInItsFirstFrame(); }},
+    {"noModelUnderThePrompt", [] { noModelUnderThePrompt(); }},
+    {"switchNoticeBubble", [] { switchNoticeBubble(); }},
+    {"switchRunIsOneBubble", [] { switchRunIsOneBubble(); }},
+    {"compactionBubble", [] { compactionBubble(); }},
+    {"compactionRunIsOneBubble", [] { compactionRunIsOneBubble(); }},
+    {"compactionStyleIsPolicy", [] { compactionStyleIsPolicy(); }},
+    {"noAttentionDotOnTabs", [] { noAttentionDotOnTabs(); }},
+    {"driverErrorShowsItsDetailOneClickAway", [] { driverErrorShowsItsDetailOneClickAway(); }},
+    {"namedBusBubbles", [] { namedBusBubbles(); }},
+    {"transcriptEdgesAreShared", [] { transcriptEdgesAreShared(); }},
+    {"copyMarkdownConversation", [] { copyMarkdownConversation(); }},
+    {"aFingerDragSelectsNothing", [] { aFingerDragSelectsNothing(); }},
+    {"checkMarkdownQuote", [] { Harness h; checkMarkdownQuote(h, false); }},
+    {"outputParagraphSelection", [] { outputParagraphSelection(); }},
+    {"quoteSelectionIntoPrompt", [] { quoteSelectionIntoPrompt(); }},
+    {"busMessagesShowWhole", [] { busMessagesShowWhole(); }},
+    {"copyButtons", [] { copyButtons(); }},
+    {"findInTranscript", [] { findInTranscript(); }},
+    {"listItemSelectionLeavesOutTheMarker", [] { listItemSelectionLeavesOutTheMarker(); }},
+    {"markdownTablesKeepColumns", [] { markdownTablesKeepColumns(); }},
+    {"markdownTableRowsMeetAndWrap", [] { markdownTableRowsMeetAndWrap(); }},
+    {"markdownTablesSizeColumnsToContent", [] { markdownTablesSizeColumnsToContent(); }},
+    {"markdownTablesKeepFormattingAndCopy", [] { markdownTablesKeepFormattingAndCopy(); }},
+    {"markdownTablesFitANarrowWindow", [] { markdownTablesFitANarrowWindow(); }},
+    {"usageReportBubble", [] { usageReportBubble(); }},
+    {"markdownListsAndLinks", [] { markdownListsAndLinks(); }},
+    {"replyParagraphsAndBulletsShareTheMeasure", [] { replyParagraphsAndBulletsShareTheMeasure(); }},
+    {"replyMeasureLeavesCodeWholeAndTakesPlainReplies", [] { replyMeasureLeavesCodeWholeAndTakesPlainReplies(); }},
+    {"replyOrphansInTheWindow", [] { replyOrphansInTheWindow(); }},
+    {"replyOrphanBreakAddsNoLine", [] { replyOrphanBreakAddsNoLine(); }},
+    {"longEntriesLayOutAsWhole", [] { longEntriesLayOutAsWhole(); }},
+    {"promptShowsLinksAsTyped", [] { promptShowsLinksAsTyped(); }},
+    {"toolLinesShowLinks", [] { toolLinesShowLinks(); }},
+    {"longReplyFirstLineSitsOnTheBubble", [] { longReplyFirstLineSitsOnTheBubble(); }},
+    {"longInlineCommandWrapsInTheReply", [] { longInlineCommandWrapsInTheReply(); }},
+    {"personBubblesWrapFromTheRight", [] { personBubblesWrapFromTheRight(); }},
+    {"sentBubblesBalanceTheirLines", [] { sentBubblesBalanceTheirLines(); }},
+    {"sentQuoteBalancesWithItsReply", [] { sentQuoteBalancesWithItsReply(); }},
+    {"longRunsEndWell", [] { longRunsEndWell(); }},
+    {"sentQuoteGeometry", [] { sentQuoteGeometry(); }},
+    {"capturedQuoteReflowsAndBalances", [] { capturedQuoteReflowsAndBalances(); }},
+    {"sentTextDrawsNothingOfItsOwn", [] { sentTextDrawsNothingOfItsOwn(); }},
+    {"sentBubblesBalanceShortWraps", [] { sentBubblesBalanceShortWraps(); }},
+    {"sentBalanceMeasuresOnce", [] { sentBalanceMeasuresOnce(); }},
+    {"workLinesClipAtReplyWidth", [] { workLinesClipAtReplyWidth(); }},
+    {"warningsUseReplyWidthFromTheLeft", [] { warningsUseReplyWidthFromTheLeft(); }},
+    {"conversationBubblesAndSignInCard", [] { conversationBubblesAndSignInCard(); }},
+    {"signInCardInTheShippedMenu", [] { signInCardInTheShippedMenu(); }},
+    {"signInCardWithOneAccount", [] { signInCardWithOneAccount(); }},
+    {"overlayKeepsAllButTheBackgroundOpaque", [] { overlayKeepsAllButTheBackgroundOpaque(); }},
+    {"longUnbrokenTextWraps", [] { longUnbrokenTextWraps(); }},
+    {"noAIsShowsTheNotice", [] { noAIsShowsTheNotice(); }},
+    {"primaryChatUsesTheOrdinaryComposer", [] { primaryChatUsesTheOrdinaryComposer(); }},
+    {"sentWhileWorkingShowsQueuedThenTheSecondEnterNudges", [] { sentWhileWorkingShowsQueuedThenTheSecondEnterNudges(); }},
+    {"goalShowsOnThePress", [] { goalShowsOnThePress(); }},
+    {"stopShowsNoGreyAheadOfTheServer", [] { stopShowsNoGreyAheadOfTheServer(); }},
+    {"copySoundsOncePerPress", [] { copySoundsOncePerPress(); }},
+    {"refusedSendMakesNoBlip", [] { refusedSendMakesNoBlip(); }},
+    {"busyStartsOnThePress", [] { busyStartsOnThePress(); }},
+    {"replyImagesShowThroughTheServer", [] { replyImagesShowThroughTheServer(); }},
+    {"longTranscriptDeclaresWhatIsInSight", [] { longTranscriptDeclaresWhatIsInSight(); }},
+    {"promptCutKeepsWholeCharacters", [] { promptCutKeepsWholeCharacters(); }},
+    {"promptRoomCountsTheSelection", [] { promptRoomCountsTheSelection(); }},
+    {"cutLineStaysWithItsTabAndDraft", [] { cutLineStaysWithItsTabAndDraft(); }},
+    {"scrollPastTheEndCountsTheLastItemOnce", [] { scrollPastTheEndCountsTheLastItemOnce(); }},
+    {"scrolledUpKeepsItsPlaceAsHeightsAreMeasured", [] { scrolledUpKeepsItsPlaceAsHeightsAreMeasured(); }},
+    {"appendsFollowAtTheBottomAndHoldAViewScrolledUp(0)", [] { appendsFollowAtTheBottomAndHoldAViewScrolledUp(0); }},
+    {"appendsFollowAtTheBottomAndHoldAViewScrolledUp(3)", [] { appendsFollowAtTheBottomAndHoldAViewScrolledUp(3); }},
+    {"toolLinesAreOneCompactLine", [] { toolLinesAreOneCompactLine(); }},
+    {"workGroupsShowTheLatestThreeLines", [] { workGroupsShowTheLatestThreeLines(); }},
+    {"aDoubleClickOnAWorkGroupQuotesEveryLine", [] { aDoubleClickOnAWorkGroupQuotesEveryLine(); }},
+    {"aDoubleClickOnAWorkGroupDrawsNoPopup", [] { aDoubleClickOnAWorkGroupDrawsNoPopup(); }},
+    {"aDoubleClickQuotesEveryKindOfBlock", [] { aDoubleClickQuotesEveryKindOfBlock(); }},
+    {"hideModeKeepsOnlyProseKinds", [] { hideModeKeepsOnlyProseKinds(); }},
+    {"hideModeClassificationIsPolicy", [] { hideModeClassificationIsPolicy(); }},
+    {"commandAnswersShowInHideMode", [] { commandAnswersShowInHideMode(); }},
+    {"commandHTogglesHideMode", [] { commandHTogglesHideMode(); }},
+    {"hideModeKeepsTheTopEntryInPlace", [] { hideModeKeepsTheTopEntryInPlace(); }},
+    {"hideModeChangesWithoutFlicker", [] { hideModeChangesWithoutFlicker(); }, true},
+    {"aReplyCutByATakenMessageDrawsWhole", [] { aReplyCutByATakenMessageDrawsWhole(); }},
+    {"markupCutByATakenMessageDrawsWhole", [] { markupCutByATakenMessageDrawsWhole(); }},
+    {"aLinkCompletingLateDoesNotJump", [] { aLinkCompletingLateDoesNotJump(); }, true},
+    {"growingTextShowsAfterTheTranscript", [] { growingTextShowsAfterTheTranscript(); }},
+    {"stateCursorUnderTheLastText", [] { stateCursorUnderTheLastText(); }},
+    {"lostDrawsTheOutlineNotTheIdleSquare", [] { lostDrawsTheOutlineNotTheIdleSquare(); }},
+    {"stateCursorChangesNeverFlicker", [] { stateCursorChangesNeverFlicker(); }},
+    {"scannerDecaySettingIsDrawn", [] { scannerDecaySettingIsDrawn(); }},
+    {"scannerPipsComeAndGoWhole", [] { scannerPipsComeAndGoWhole(); }, true},
+    {"scannerCountThatComesAndGoesDrawsNothing", [] { scannerCountThatComesAndGoesDrawsNothing(); }, true},
+    {"scannerAwayKeepsTheHold", [] { scannerAwayKeepsTheHold(); }},
+    {"scannerKeepsItsTimeAcrossTabs", [] { scannerKeepsItsTimeAcrossTabs(); }},
+    {"scannerLampsGlowWithTheirLight", [] { scannerLampsGlowWithTheirLight(); }},
+    {"scannerGlowPixelsAroundTheLitLamps", [] { scannerGlowPixelsAroundTheLitLamps(); }},
+    {"glowMovesNothing", [] { glowMovesNothing(); }},
+    {"cursorsGlow", [] { cursorsGlow(); }},
+    {"caretIsTheBluePipOutOfPhase", [] { caretIsTheBluePipOutOfPhase(); }},
+    {"caretPixelsAreOutOfPhase", [] { caretPixelsAreOutOfPhase(); }},
+    {"glowSettingsAreDrawn", [] { glowSettingsAreDrawn(); }},
+    {"compactToolLabelsKeepTheirSourceEntries", [] { compactToolLabelsKeepTheirSourceEntries(); }},
+    {"nativeBusSendIsPrivateInHistory", [] { nativeBusSendIsPrivateInHistory(); }},
+    {"scannerHasPromptPadding", [] { scannerHasPromptPadding(); }},
+    {"promptTextStartsOnTheAIEdge", [] { promptTextStartsOnTheAIEdge(); }},
+    {"sendingKeepsBubbleOnScannerRow", [] { sendingKeepsBubbleOnScannerRow(); }},
+    {"nothingAroundTheOpenPrompt", [] { nothingAroundTheOpenPrompt(); }},
+    {"commandTAddsAndShowsATerminal", [] { commandTAddsAndShowsATerminal(); }},
+    {"commandWOnAAIDoesNothing", [] { commandWOnAAIDoesNothing(); }},
+    {"commandWClosesTheTerminal", [] { commandWClosesTheTerminal(); }},
+    {"commandWDrainsTheConsoleGroup", [] { commandWDrainsTheConsoleGroup(); }},
+    {"anEndedTerminalElsewhereKeepsTheSelection", [] { anEndedTerminalElsewhereKeepsTheSelection(); }},
+    {"escapeOnATerminalHidesNothing", [] { escapeOnATerminalHidesNothing(); }},
+    {"hiddenTerminalsAreServiced", [] { hiddenTerminalsAreServiced(); }},
+    {"aTerminalTakesTheFocusFromTheAITabBefore", [] { aTerminalTakesTheFocusFromTheAITabBefore(); }},
+    {"anEndedTerminalCloses", [] { anEndedTerminalCloses(); }},
+    {"aTerminalThatCannotStartLeavesNoTab", [] { aTerminalThatCannotStartLeavesNoTab(); }},
+    {"aTerminalWithNoShellShowsItsLine", [] { aTerminalWithNoShellShowsItsLine(); }},
+    {"dragsStayInTheirZone", [] { dragsStayInTheirZone(); }},
+    {"slashRestartRestartsTheWindowOnly", [] { slashRestartRestartsTheWindowOnly(); }},
+    {"helpIsASheet", [] { helpIsASheet(); }},
+};
+constexpr std::size_t kInputCaseCount = sizeof(kInputCases) / sizeof(kInputCases[0]);
+
+// Which cases a run takes: every one, the fast ones of a shard, or the slow ones.
+enum class CaseRun { All, Shard, Slow };
+
+int runCases(CaseRun which, std::size_t shard = 0, std::size_t shards = 1) {
+    std::size_t ran = 0, fast = 0;
+    for (const auto& c : kInputCases) {
+        const bool take = which == CaseRun::All || (which == CaseRun::Slow && c.slow) ||
+            (which == CaseRun::Shard && !c.slow && fast % shards == shard);
+        if (!c.slow) ++fast;
+        if (!take) continue;
+        c.run();
+        ++ran;
+    }
+    if (failures != 0) {
+        std::fprintf(stderr, "%d checks failed\n", failures);
+        return 1;
+    }
+    if (ran == 0) {
+        std::fprintf(stderr, "no case ran\n");
+        return 1;
+    }
+    std::printf("window input tests passed: %zu cases\n", ran);
+    return 0;
+}
+
 int main(int argc, char** argv) {
-    if (argc == 2 && std::string(argv[1]) == "--bubble-widths") { personBubblesWrapFromTheRight(); return failures ? 1 : 0; }
+    if (argc == 2 && std::string(argv[1]) == "--list") {
+        for (const auto& c : kInputCases) std::printf("%s%s\n", c.name, c.slow ? " slow" : "");
+        return 0;
+    }
+    if (argc == 2 && std::string(argv[1]) == "--slow") return runCases(CaseRun::Slow);
+    // One case by its name (--list), for a run by hand.
+    if (argc == 3 && std::string(argv[1]) == "--case") {
+        for (const auto& c : kInputCases) {
+            if (std::string(c.name) != argv[2]) continue;
+            c.run();
+            if (failures) std::fprintf(stderr, "%d checks failed\n", failures);
+            return failures ? 1 : 0;
+        }
+        std::fprintf(stderr, "--case %s: no such case (--list)\n", argv[2]);
+        return 2;
+    }
+    if (argc == 3 && std::string(argv[1]) == "--shard") {
+        unsigned k = 0, n = 0;
+        char rest = 0;
+        if (std::sscanf(argv[2], "%u/%u%c", &k, &n, &rest) != 2 || n == 0 || k >= n || n > kInputCaseCount) {
+            std::fprintf(stderr, "--shard %s: give K/N, 0 <= K < N <= %zu\n", argv[2], kInputCaseCount);
+            return 2;
+        }
+        return runCases(CaseRun::Shard, k, n);
+    }
+    if (argc == 3 && std::string(argv[1]) == "--stella-shot") return stellaShot(argv[2]);
+    if (argc == 2 && std::string(argv[1]) == "--long-entries") { longEntriesLayOutAsWhole(); if (failures) std::fprintf(stderr, "%d checks failed\n", failures); return failures ? 1 : 0; }
+    if (argc == 2 && std::string(argv[1]) == "--reply-orphans") { replyOrphansInTheWindow(); replyOrphanBreakAddsNoLine(); if (failures) std::fprintf(stderr, "%d checks failed\n", failures); return failures ? 1 : 0; }
+    if (argc == 2 && std::string(argv[1]) == "--bubble-widths") { personBubblesWrapFromTheRight(); desktopRepliesWrapAtTwoThirds(); return failures ? 1 : 0; }
+    if (argc == 2 && std::string(argv[1]) == "--balanced-bubbles") { sentBubblesBalanceTheirLines(); return failures ? 1 : 0; }
+    if (argc == 2 && std::string(argv[1]) == "--quote-bubbles") { sentQuoteBalancesWithItsReply(); longRunsEndWell(); sentQuoteGeometry(); capturedQuoteReflowsAndBalances(); sentTextDrawsNothingOfItsOwn(); if (failures) std::fprintf(stderr, "%d checks failed\n", failures); return failures ? 1 : 0; }
+    if (argc == 3 && std::string(argv[1]) == "--balanced-shot") return balancedShot(argv[2]);
+    if ((argc == 3 || argc == 4) && std::string(argv[1]) == "--quote-shot")
+        return quoteShot(argv[2], argc == 4 ? std::strtof(argv[3], nullptr) : 1600.f);
+    if (argc == 2 && std::string(argv[1]) == "--reply-measure") { replyParagraphsAndBulletsShareTheMeasure(); replyMeasureLeavesCodeWholeAndTakesPlainReplies(); if (failures) std::fprintf(stderr, "%d checks failed\n", failures); return failures ? 1 : 0; }
+    if (argc == 2 && std::string(argv[1]) == "--balance") { sentBubblesBalanceShortWraps(); sentBalanceMeasuresOnce(); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--sent-image") { sentImageStandsInFromTheCorner(); return failures ? 1 : 0; }
+    if (argc == 2 && std::string(argv[1]) == "--image-bubbles") {
+        sentImageStandsInFromTheCorner();
+        pendingImagesAreTheirOwnBubbles();
+        if (failures) std::fprintf(stderr, "%d checks failed\n", failures);
+        return failures ? 1 : 0;
+    }
+    if (argc == 2 && std::string(argv[1]) == "--attachments-once") { attachmentsNeverWaitAndLoadOnce(); if (failures) std::fprintf(stderr, "%d checks failed\n", failures); return failures ? 1 : 0; }
     if (argc == 3 && std::string(argv[1]) == "--prompt-shot") return promptShot(argv[2]);
+    if (argc == 3 && std::string(argv[1]) == "--quote-gap-shot") return quoteGapShot(argv[2]);
+    if (argc == 4 && std::string(argv[1]) == "--markdown-spacing-shot") return markdownSpacingShot(argv[2], argv[3]);
+    if (argc == 2 && std::string(argv[1]) == "--markdown-spacing") {
+        markdownHeadingsHoldTheirContent();
+        if (failures) std::fprintf(stderr, "%d checks failed\n", failures);
+        return failures ? 1 : 0;
+    }
+    if (argc == 3 && std::string(argv[1]) == "--prompt-markdown-shot") return promptMarkdownShot(argv[2]);
+    if (argc == 4 && std::string(argv[1]) == "--prompt-markdown-shot") return promptMarkdownShot(argv[2], std::atoi(argv[3]));
+    if (argc == 4 && std::string(argv[1]) == "--draft-shot") return draftShot(argv[2], argv[3]);
+    if (argc == 5 && std::string(argv[1]) == "--draft-shot") return draftShot(argv[2], argv[3], std::strtof(argv[4], nullptr));
+    if (argc == 2 && std::string(argv[1]) == "--prompt-markdown-cost") return promptMarkdownCost();
+    if (argc == 2 && std::string(argv[1]) == "--prompt-markdown") {
+        promptShowsMarkdownAsTyped();
+        promptDrawsEmphasisAsTyped();
+        promptEmphasisLeavesTheRestInTheNormalInk();
+        promptCaretStaysOnTheLineAfterASpan();
+        promptFacesMatchTheBubble();
+        promptHidesOnlyWhatTheBubbleParses();
+        promptCodeDoesNotJump();
+        promptMarkersShowWhileEditingThere();
+        promptParsesOncePerText();
+        promptStylesAtMostItsSpanBound();
+        promptMarkdownLeavesQuotesImagesAndPastesAlone();
+        if (failures) std::fprintf(stderr, "%d checks failed\n", failures);
+        return failures ? 1 : 0;
+    }
     if (argc == 4 && std::string(argv[1]) == "--prompt-quote-shot") return promptQuoteShot(argv[2], argv[3]);
     if (argc == 4 && std::string(argv[1]) == "--transcript-quote-shot") return transcriptQuoteShot(argv[2], argv[3]);
+    if (argc == 2 && std::string(argv[1]) == "--sent-weight") {
+        personTextIsTheRegularWeight();
+        if (failures) std::fprintf(stderr, "%d checks failed\n", failures);
+        return failures ? 1 : 0;
+    }
     if (argc == 2 && std::string(argv[1]) == "--prompt-quotes") {
         promptQuoteRendersAsAQuote();
         promptQuoteDeletesWhole();
@@ -8652,6 +13455,7 @@ int main(int argc, char** argv) {
         quoteTextIsTheRegularWeight();
         quoteBarStandsOnTheTextEdge();
         quoteLinesAreSpacedAsBodyText();
+        quoteStandsOneGapFromItsText();
         if (failures) std::fprintf(stderr, "%d checks failed\n", failures);
         return failures ? 1 : 0;
     }
@@ -8663,6 +13467,17 @@ int main(int argc, char** argv) {
     if (argc == 3 && std::string(argv[1]) == "--scanner-shot") return scannerShot(argv[2]);
     if (argc >= 3 && std::string(argv[1]) == "--scanner-frames") return scannerFrames(argc, argv);
     if (argc == 3 && std::string(argv[1]) == "--nudge-shot") return nudgeShot(argv[2]);
+    if ((argc == 3 || argc == 4) && std::string(argv[1]) == "--queue-shot") return queueShot(argv[2], argc == 4);
+    if (argc == 2 && std::string(argv[1]) == "--nudge") { emptyEnterWhileWorkingTakesTheQueue(); emptyEnterNudgeFlashesTheScanner(); sentWhileWorkingShowsQueuedThenTheSecondEnterNudges(); if (failures) std::fprintf(stderr, "%d checks failed\n", failures); return failures ? 1 : 0; }
+    if (argc == 2 && std::string(argv[1]) == "--immediate") {
+        goalShowsOnThePress();
+        stopShowsNoGreyAheadOfTheServer();
+        copySoundsOncePerPress();
+        refusedSendMakesNoBlip();
+        busyStartsOnThePress();
+        if (failures) std::fprintf(stderr, "%d checks failed\n", failures);
+        return failures ? 1 : 0;
+    }
     if (argc == 3 && std::string(argv[1]) == "--scanner-blip-shot") return scannerBlipShot(argv[2]);
     if (argc == 2 && std::string(argv[1]) == "--glow") {
         scannerLampsGlowWithTheirLight();
@@ -8684,6 +13499,10 @@ int main(int argc, char** argv) {
         return failures ? 1 : 0;
     }
     if (argc == 3 && std::string(argv[1]) == "--pips-shot") return pipsShot(argv[2]);
+    if (argc == 2 && std::string(argv[1]) == "--profile-knobs") {
+        profileKnobsReachTheWindow();
+        return failures ? 1 : 0;
+    }
     if (argc == 2 && std::string(argv[1]) == "--out-of-credits") {
         outOfCreditsBubbleShowsInHideMode();
         switchChecksCreditsFrameByFrame();
@@ -8715,6 +13534,17 @@ int main(int argc, char** argv) {
         aDoubleClickQuotesEveryKindOfBlock();
         return failures ? 1 : 0;
     }
+    if (argc == 2 && std::string(argv[1]) == "--cut-replies") {
+        aReplyCutByATakenMessageDrawsWhole();
+        markupCutByATakenMessageDrawsWhole();
+        aLinkCompletingLateDoesNotJump();
+        return failures ? 1 : 0;
+    }
+    if (argc == 2 && std::string(argv[1]) == "--peer") {
+        peerTalkHiddenShowsNothing();
+        peerShownDecides();
+        return failures ? 1 : 0;
+    }
     if (argc == 2 && std::string(argv[1]) == "--hide") {
         hideModeKeepsOnlyProseKinds();
         hideModeClassificationIsPolicy();
@@ -8726,6 +13556,7 @@ int main(int argc, char** argv) {
     }
     if (argc == 2 && std::string(argv[1]) == "--reload") { commandRReloadsOnlyTheDashboard(); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--align") { promptTextStartsOnTheAIEdge(); return failures ? 1 : 0; }
+    if (argc == 2 && std::string(argv[1]) == "--reply-band") { longReplyFirstLineSitsOnTheBubble(); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--edges") { transcriptEdgesAreShared(); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--notch") { notchAwareHeader(); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--no-ais") { noAIsShowsTheNotice(); return failures ? 1 : 0; }
@@ -8735,9 +13566,10 @@ int main(int argc, char** argv) {
         return failures ? 1 : 0;
     }
     if (argc == 2 && std::string(argv[1]) == "--compact-header") { compactHeader(); return failures ? 1 : 0; }
+    if (argc == 2 && std::string(argv[1]) == "--system-clock") { noClockWhereTheSystemShowsIt(); return failures ? 1 : 0; }
     if (argc == 4 && std::string(argv[1]) == "--ui-config") { idlePulseAndConfiguration(argv[2], argv[3]); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--list-select") { listItemSelectionLeavesOutTheMarker(); return failures ? 1 : 0; }
-    if (argc == 2 && std::string(argv[1]) == "--goal") { activeGoalBubble(); return failures ? 1 : 0; }
+    if (argc == 2 && std::string(argv[1]) == "--goal") { activeGoalOverlay(); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--clean-notices") { cleanNoticePresentation(); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--prompt-follow") { promptReturnsToLatest(); return failures ? 1 : 0; }
     if ((argc == 3 || argc == 4) && std::string(argv[1]) == "--centered-accounts") {
@@ -8754,7 +13586,7 @@ int main(int argc, char** argv) {
             session->info = {"f1", "codex", name, "model-a", ""};
             session->info.catalog = R"({"default":"model-a","models":{"model-a":["low","high"],"model-b":["high"]}})";
             if (signedOut) session->entries.push_back(std::make_shared<sync::SessionEntry>(
-                EntryKind::Notice, "Signed out of b in Nexus."));
+                EntryKind::Notice, "Signed out of b in nexus."));
             link.state.phase = sync::LinkPhase::Connected;
             link.state.loopback = true;
             link.state.sessions = sync::Sessions({session});
@@ -8786,7 +13618,9 @@ int main(int argc, char** argv) {
         h.type("/effort");
         h.enter();
         h.frame();
-        CHECK(h.view.choiceKind == "effort" && h.view.accountRows.size() == 2);
+        // The /model sent shows from its press (ac50e98d), before the server takes it: the effort picker offers
+        // model-b's efforts, "high" alone.
+        CHECK(h.view.choiceKind == "effort" && h.view.accountRows.size() == 1);
         CHECK(near(fillOf(h, prLayoutNodePreviousSibling(h.tree, prLayoutNodeParent(h.tree, h.view.accountMenu))).a, 0.5f));
         CHECK(prUiFocus(h.ui) == h.view.accountRows.front());
         CHECK(host.event(textEvent(PrAppEventKind_Paste, {"stray text", 10})));
@@ -8817,12 +13651,13 @@ int main(int argc, char** argv) {
         h.key('M', PrAppKeyCode_KeyM, style::kCommand);
         h.frame();
         CHECK(h.view.choiceKind == "model" && h.active().draft == "keep this");
+        // The picker opens on model-b, the model sent (shown from its press); a repeat steps on, wrapping to model-a.
         h.key('M', PrAppKeyCode_KeyM, style::kCommand);
         h.frame();
-        CHECK(h.view.choiceValue == "model-b");
+        CHECK(h.view.choiceValue == "model-a");
         h.enter();
         h.frame();
-        CHECK(h.view.choiceKind.empty() && !link.sent.empty() && link.sent.back().text == "/model model-b");
+        CHECK(h.view.choiceKind.empty() && !link.sent.empty() && link.sent.back().text == "/model model-a");
         CHECK(h.active().draft == "keep this");
         h.key('E', PrAppKeyCode_KeyE, style::kCommand);
         h.frame();
@@ -8913,7 +13748,7 @@ int main(int argc, char** argv) {
               link.sent[0].account == "c" && link.sent[0].session == 17);
         publish("c", link.sent.size() + 1, true);
         CHECK(!h.view.accountPicker && h.view.accountRows.size() == 3);
-        CHECK(h.hasText(h.view.accountMenu, "Please sign in to ChatGPT"));
+        CHECK(h.hasText(h.view.accountMenu, "Account") && !h.hasText(h.view.accountMenu, "Please sign in"));
         CHECK(h.view.transcript != kPrLayoutNodeNone);
         CHECK(h.hasText(h.view.accountMenu, "c@example.test"));
         h.view.askedTextSteps = 3;
@@ -8936,15 +13771,20 @@ int main(int argc, char** argv) {
         CHECK(std::abs(backdrop.right - card.right - extension) < 2);
 
         const auto otherAI = h.centre(h.tabs()[2]);
+        // The menu's layer is the whole window (centreOverWholeWindow: every modal centred over the entire window) and
+        // passes the pointer through to the strip; the dim behind it starts below the strip, so the other AI's tab
+        // stays in sight and takes the click below.
         const auto layer = h.bounds(prLayoutNodeParent(h.tree, h.view.accountMenu));
-        CHECK(layer.top >= h.bounds(h.tabs()[2]).bottom);
+        const auto dim = h.bounds(prLayoutNodePreviousSibling(h.tree, prLayoutNodeParent(h.tree, h.view.accountMenu)));
+        CHECK(layer.top <= 0.5f && layer.left <= 0.5f && layer.bottom >= h.extent.y - 0.5f && layer.right >= h.extent.x - 0.5f);
+        CHECK(dim.top >= h.bounds(h.tabs()[2]).bottom);
         h.pointer(PrAppEventKind_PointerDown, otherAI);
         h.pointer(PrAppEventKind_PointerUp, otherAI);
         h.frame();
         CHECK(h.active().name == "f2" && h.view.accountMenu == kPrLayoutNodeNone);
         h.commandDigit(2);
         h.frame();
-        auto previous = h.bounds(h.findText(h.view.accountMenu, "Please sign in to ChatGPT"));
+        auto previous = h.bounds(h.findText(h.view.accountMenu, "Account"));
         for (auto row : h.view.accountRows) {
             const auto bounds = h.bounds(row);
             CHECK(bounds.bottom - bounds.top >= 1.4f * lineHeight);
@@ -8958,7 +13798,7 @@ int main(int argc, char** argv) {
         h.type(" again");
         h.enter();
         h.frame();
-        CHECK(h.hasText(h.view.accountMenu, "Please sign in to ChatGPT"));
+        CHECK(h.hasText(h.view.accountMenu, "Account") && !h.hasText(h.view.accountMenu, "Please sign in"));
         CHECK(h.view.transcript != kPrLayoutNodeNone);
         CHECK(link.sent.size() == sent && h.active().draft == "draft kept again");
         // The card carries no status text (Glenn, 2026-12-01: "Stop showing me status text in the popup"): a sign-in's
@@ -8977,12 +13817,12 @@ int main(int argc, char** argv) {
         h.frame();
         h.key(PrAppKey_Backspace, PrAppKeyCode_Backspace, style::kCommand);
         h.frame();
-        h.type("/login");
+        h.type("/select");
         h.enter();
         h.frame();
-        // /login opens the sign-in dialog of the account menu, never the account picker.
+        // /select opens the account card of the account menu, never the account picker.
         CHECK(h.active().draft.empty() && !h.view.accountPicker);
-        CHECK(h.view.accounts.dialog == AccountMenuView::Dialog::Login);
+        CHECK(h.view.accounts.dialog == AccountMenuView::Dialog::Select);
         CHECK(link.sent.size() == sent);
         const int hidesBeforeEscape = h.hides;
         h.key(PrAppKey_Escape, PrAppKeyCode_Escape);
@@ -8996,10 +13836,10 @@ int main(int argc, char** argv) {
         CHECK(h.active().draft.empty() && link.sent.size() == sent);
         CHECK(h.view.transcript != kPrLayoutNodeNone && h.view.accountMenu == kPrLayoutNodeNone);
         CHECK(h.view.help.open);
-        CHECK(helpText(h.view.help.sheet).find("Scroll a page") != std::string::npos);
-        CHECK(helpText(h.view.help.sheet).find("Larger text") != std::string::npos);
-        CHECK(helpText(h.view.help.sheet).find("/login") != std::string::npos);
-        CHECK(h.hasText(h.view.help.layer, "Slash commands") && h.hasText(h.view.help.layer, "/goal <text>"));
+        CHECK(helpText(h.view.help.sheet).find("Hide or show AI chatter") != std::string::npos);
+        CHECK(helpText(h.view.help.sheet).find("Open terminal") != std::string::npos);
+        CHECK(helpText(h.view.help.sheet).find("/select <email>") != std::string::npos);
+        CHECK(h.hasText(h.view.help.layer, "Essentials") && h.hasText(h.view.help.layer, "/goal <text>"));
         closeHelp(h.view);   // as Escape does (FrameHost: test_help_overlay.cpp)
         h.frame();
         h.model.append(h.model.active(), {EntryKind::Notice, "local history"});
@@ -9253,171 +14093,5 @@ int main(int argc, char** argv) {
         }
         return failures ? 1 : 0;
     }
-    sprintTabIsFirstAndCommandOne();
-    choosingTheSprintTabGoesHome();
-    commandRReloadsOnlyTheDashboard();
-    commandDigitsWorkFromTheSprintTab();
-    commandOneWithCapsLockSelectsTheSprintTab();
-    arrowsFollowTheActiveTab();
-    accountPickerIsAnExplicitChoice();
-    fableLimitOffersKeyboardAndMouseChoices();
-    onlyTheActiveTabShowsSelected();
-    sprintTabTakesNoText();
-    sprintTabNeverMoves();
-    hideAndShowKeepTheSelectedTab();
-    launchWithAlexLastShowsTheSprintTab();
-    selectionChangesAreSaved();
-    sprintTabKeysCloseNothing();
-    sprintTabSaysWhyThereIsNoPage();
-    connectingUsesWhiteCursorPulse();
-    textKeysZoomTheBoard();
-    dashboardKeepsRosterDiagnosticsOffscreen();
-    regularWidthNarrowsThePromptAndTheColumn();
-    compactWidthRepliesTakeTheWholeColumn();
-    aFailedLinkShowsOnTheDashboard();
-    typingFillsTheActiveDraft();
-    enterHoldsAndEmptyEnterSendsExactlyTheText();
-    emptyEnterWhileWorkingTakesTheQueue();
-    logoutRequiresAnExplicitEnterAndNeverBecomesChat();
-    enterInThePromptLeavesSignInToTheAccountMenu();
-    commandEnterSendsTheHeldAndTheDraft();
-    commandShiftArrowsSelectPromptEdges();
-    shiftEnterInsertsOneLineFeed();
-    blankDraftsSendNothing();
-    commandDigitSelectsATabAndTypesNothing();
-    commandZeroSelectsTheTenthTab();
-    capsLockKeepsTheBindings();
-    eachTabKeepsItsDraft();
-    enterWhileComposingCommitsOnly();
-    textKeysScaleTheTranscriptAndThePrompt();
-    textScaleIsClamped();
-    textScaleChangesAreSaved();
-    textKeysWorkWithCapsLock();
-    lockedWindowDrawsOnlyTheLockScreen();
-    nothingStagedOnceLocked();
-    stagingStaysInsideTheBudget();
-    pasteReturnsBeforeItsLoad();
-    noPlusInThePrompt();
-    typingDuringALoadKeepsTheDraft();
-    severalPastesInFlight();
-    trayStampsAreStillAndShowNoNames();
-    sendCarriesTheLoadingOnesOver();
-    sentImageStandsInFromTheCorner();
-    problemStaysWithItsTab();
-    escapeHidesAndCommandEscapeStops();
-    forwardedCommandEscapeStops();
-    typedStopTargetsActiveTurn();
-    quitCommandQuitsTheClientOnly();
-    escapeWindowedHidesNothing();
-    escapeWhileComposingDoesNotHide();
-    dragMovesATab();
-    clickBelowThresholdSelects();
-    clickSelectsATab();
-    savedOrderOnRelaunch();
-    escapeCancelsADrag();
-    draftAndScrollStayWithTheirAI();
-    dragWithOneTabDoesNothing();
-    insertionCaretAndPromptMargins();
-    emptyPromptAndTranscriptShowNoText();
-    promptIsARoundedBoxHoldingThePlus();
-    promptSegmentTracksInsertionAndUsesHeadroom();
-    newGlyphsFadeWithoutRelightingOldText();
-    aPromptShownFirstIsBoldInItsFirstFrame();
-    noModelUnderThePrompt();
-    switchNoticeBubble();
-    switchRunIsOneBubble();
-    noAttentionDotOnTabs();
-    driverErrorShowsItsDetailOneClickAway();
-    namedBusBubbles();
-    transcriptEdgesAreShared();
-    copyMarkdownConversation();
-    { Harness h; checkMarkdownQuote(h, false); }
-    outputParagraphSelection();
-    quoteSelectionIntoPrompt();
-    busMessagesShowWhole();
-    copyButtons();
-    findInTranscript();
-    listItemSelectionLeavesOutTheMarker();
-    markdownTablesKeepColumns();
-    markdownTableRowsMeetAndWrap();
-    markdownTablesSizeColumnsToContent();
-    markdownTablesKeepFormattingAndCopy();
-    markdownTablesFitANarrowWindow();
-    usageReportBubble();
-    markdownListsAndLinks();
-    promptShowsLinksAsTyped();
-    promptShowsMarkdownAsTyped();
-    toolLinesShowLinks();
-    longInlineCommandWrapsInTheReply();
-    personBubblesWrapFromTheRight();
-    workLinesClipAtReplyWidth();
-    warningsUseReplyWidthFromTheLeft();
-    conversationBubblesAndSignInCard();
-    signInCardInTheShippedMenu();
-    overlayKeepsAllButTheBackgroundOpaque();
-    longUnbrokenTextWraps();
-    noAIsShowsTheNotice();
-    primaryChatUsesTheOrdinaryComposer();
-    replyImagesShowThroughTheServer();
-    longTranscriptDeclaresWhatIsInSight();
-    promptCutKeepsWholeCharacters();
-    promptRoomCountsTheSelection();
-    cutLineStaysWithItsTabAndDraft();
-    scrollPastTheEndCountsTheLastItemOnce();
-    scrolledUpKeepsItsPlaceAsHeightsAreMeasured();
-    appendsFollowAtTheBottomAndHoldAViewScrolledUp(0);
-    appendsFollowAtTheBottomAndHoldAViewScrolledUp(3);
-    toolLinesAreOneCompactLine();
-    workGroupsShowTheLatestThreeLines();
-    aDoubleClickOnAWorkGroupQuotesEveryLine();
-    aDoubleClickOnAWorkGroupDrawsNoPopup();
-    aDoubleClickQuotesEveryKindOfBlock();
-    hideModeKeepsOnlyProseKinds();
-    hideModeClassificationIsPolicy();
-    commandAnswersShowInHideMode();
-    commandHTogglesHideMode();
-    hideModeKeepsTheTopEntryInPlace();
-    hideModeChangesWithoutFlicker();
-    growingTextShowsAfterTheTranscript();
-    stateCursorUnderTheLastText();
-    lostDrawsTheOutlineNotTheIdleSquare();
-    stateCursorChangesNeverFlicker();
-    scannerDecaySettingIsDrawn();
-    scannerPipsComeAndGoWhole();
-    scannerCountThatComesAndGoesDrawsNothing();
-    scannerAwayKeepsTheHold();
-    scannerKeepsItsTimeAcrossTabs();
-    scannerLampsGlowWithTheirLight();
-    scannerGlowPixelsAroundTheLitLamps();
-    glowMovesNothing();
-    cursorsGlow();
-    caretIsTheBluePipOutOfPhase();
-    caretPixelsAreOutOfPhase();
-    glowSettingsAreDrawn();
-    compactToolLabelsKeepTheirSourceEntries();
-    nativeBusSendIsPrivateInHistory();
-    scannerHasPromptPadding();
-    promptTextStartsOnTheAIEdge();
-    sendingKeepsBubbleOnScannerRow();
-    nothingAroundTheOpenPrompt();
-    commandTAddsAndShowsATerminal();
-    commandWOnAAIDoesNothing();
-    commandWClosesTheTerminal();
-    commandWDrainsTheConsoleGroup();
-    anEndedTerminalElsewhereKeepsTheSelection();
-    escapeOnATerminalHidesNothing();
-    hiddenTerminalsAreServiced();
-    aTerminalTakesTheFocusFromTheAITabBefore();
-    anEndedTerminalCloses();
-    aTerminalThatCannotStartLeavesNoTab();
-    aTerminalWithNoShellShowsItsLine();
-    dragsStayInTheirZone();
-    slashRestartRestartsTheWindowOnly();
-    helpIsASheet();
-    if (failures != 0) {
-        std::fprintf(stderr, "%d checks failed\n", failures);
-        return 1;
-    }
-    std::printf("window input tests passed\n");
-    return 0;
+    return runCases(CaseRun::All);
 }

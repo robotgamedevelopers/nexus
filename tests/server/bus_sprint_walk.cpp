@@ -115,18 +115,20 @@ BusMessage messageOf(int m, const Mail& mail) {
     return {idOf(m), std::string(nexus::server::kSprintBusName), "", subject, body};
 }
 
-// What the AI is shown of message m, in the model's words, read from what it is shown.
-std::set<std::string> shownOf(int m, const std::string& body) {
+// What the AI is shown of message m, in the model's words, read from what it is shown: the sender's text, and Nexus's
+// note after it (server/bus_inbox.cpp frames the two apart, sync/bus_envelope.h).
+std::set<std::string> shownOf(int m, const nexus::server::SprintShown& shown) {
     std::set<std::string> s;
     bool deal = false;
-    for (const std::string& line : linesOf(body)) {
+    for (const std::string& line : linesOf(shown.text)) {
         if (line.starts_with("TAKEN c" + std::to_string(m) + " ")) s.insert("receipt");
         if (line.starts_with("WITHDRAWN ") || line.starts_with("a note from ")) s.insert("note");
         if (line.starts_with("NUDGE ") || line.starts_with("MERGING ")) s.insert("nag");
         if (line.starts_with("DEAL ")) deal = true;
     }
-    if (contains(body, "nova-sprint's answer is in its place above")) s.insert("refused");
-    if (contains(body, "Nexus could not take this deal for you (") || contains(body, "nova-sprint's wake had no time left"))
+    if (contains(shown.note, "nova-sprint's answer is in its place")) s.insert("refused");
+    if (contains(shown.note, "nexus could not take this deal for you (") ||
+        contains(shown.note, "nova-sprint's wake had no time left"))
         s.insert("reason");
     if (deal && !s.contains("refused") && !s.contains("reason")) s.insert("deal");
     return s;
@@ -299,7 +301,7 @@ struct Walk {
         const bool listed = admit == BusAdmit::Roster && message.from == "ada"; // the roster lists ada alone
         if (admit == BusAdmit::Filter || (admit == BusAdmit::Roster && !listed)) {
             if (faulty == "admit-other" && admit == BusAdmit::Roster) {
-                show(m, shownOf(m, message.body));
+                show(m, shownOf(m, {message.body, ""}));
                 return emit();
             }
             s.retained.insert(m);
@@ -311,14 +313,14 @@ struct Walk {
             return emit();
         }
         if (admit == BusAdmit::Roster) {
-            show(m, shownOf(m, message.body));
+            show(m, shownOf(m, {message.body, ""}));
             return emit();
         }
-        std::string body;
+        nexus::server::SprintShown shown;
         const std::size_t before = held.size();
-        switch (desk->receive(kAI, kDir, message, &body)) {
+        switch (desk->receive(kAI, kDir, message, &shown)) {
         case SprintDesk::Step::Quiet:
-            if (faulty == "nag-turn") show(m, shownOf(m, message.body));
+            if (faulty == "nag-turn") show(m, shownOf(m, {message.body, ""}));
             else s.ready.insert(m);
             return emit();
         case SprintDesk::Step::Wait:
@@ -328,12 +330,12 @@ struct Walk {
                 s.out = "none";
             }
             if (faulty == "show-early" && s.deskId == m && s.run == "running")
-                show(m, shownOf(m, nexus::server::sortSprintMail(message.subject, message.body).body));
+                show(m, shownOf(m, {nexus::server::sortSprintMail(message.subject, message.body).body, ""}));
             return emit();
         case SprintDesk::Step::Show:
             require(held.size() == before, "a take started for a message shown at once");
-            if (faulty == "drop-failed" && contains(body, "could not take")) s.ready.insert(m);
-            else show(m, shownOf(m, body));
+            if (faulty == "drop-failed" && contains(shown.note, "could not take")) s.ready.insert(m);
+            else show(m, shownOf(m, shown));
             return emit();
         }
     }

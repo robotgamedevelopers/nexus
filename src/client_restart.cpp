@@ -6,7 +6,19 @@
 
 #include "tab_order.h"
 
-#if !defined(_WIN32)
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+
+#include <cwchar>
+
+#include "relay/relay_words.h"
+#else
 #include <cerrno>
 #include <climits>
 #include <csignal>
@@ -159,6 +171,24 @@ std::optional<int> restartFd(const char* value) {
     return fd;
 }
 
+std::optional<RestartHandles> restartHandles(const char* value) {
+    if (value == nullptr) return std::nullopt;
+    const std::string_view text(value);
+    const auto comma = text.find(',');
+    if (comma == text.npos) return std::nullopt;
+    RestartHandles handles;
+    constexpr std::uint64_t kMost = 0xFFFFFFFFull;
+    if (!number(text.substr(0, comma), &handles.pipe) || !number(text.substr(comma + 1), &handles.process) ||
+            handles.pipe == 0 || handles.process == 0 || handles.pipe > kMost || handles.process > kMost ||
+            handles.pipe == handles.process)
+        return std::nullopt;
+    return handles;
+}
+
+std::string formatRestartHandles(const RestartHandles& handles) {
+    return std::to_string(handles.pipe) + "," + std::to_string(handles.process);
+}
+
 bool ClientRestart::begin(double now) {
     if (phase_ != RestartPhase::Idle) return false;
     std::string why;
@@ -219,7 +249,223 @@ void ClientRestart::tick(double now) {
     }
 }
 
-#if !defined(_WIN32)
+#if defined(_WIN32)
+
+namespace {
+
+std::wstring widen(const std::string& text, UINT codePage) {
+    if (text.empty()) return {};
+    const int n = MultiByteToWideChar(codePage, 0, text.data(), int(text.size()), nullptr, 0);
+    std::wstring out(std::size_t(n > 0 ? n : 0), L'\0');
+    if (n > 0) MultiByteToWideChar(codePage, 0, text.data(), int(text.size()), out.data(), n);
+    return out;
+}
+
+std::string narrow(const std::wstring& text) {
+    if (text.empty()) return {};
+    const int n = WideCharToMultiByte(CP_UTF8, 0, text.data(), int(text.size()), nullptr, 0, nullptr, nullptr);
+    std::string out(std::size_t(n > 0 ? n : 0), '\0');
+    if (n > 0) WideCharToMultiByte(CP_UTF8, 0, text.data(), int(text.size()), out.data(), n, nullptr, nullptr);
+    return out;
+}
+
+std::string lastError(const char* what) {
+    return std::string(what) + ": Windows error " + std::to_string(GetLastError());
+}
+
+// This process's environment without NEXUS_RESTART_FD, with it set to `value`: a CreateProcessW block (each
+// "NAME=value" ended by a NUL, the block by another).
+std::wstring restartEnvironment(const std::wstring& value) {
+    const std::wstring variable = widen(kRestartFdVariable, CP_UTF8) + L"=";
+    std::wstring block;
+    if (wchar_t* all = GetEnvironmentStringsW()) {
+        for (const wchar_t* e = all; *e != L'\0'; e += wcslen(e) + 1) {
+            const std::wstring entry(e);
+            if (_wcsnicmp(entry.c_str(), variable.c_str(), variable.size()) == 0) continue;
+            block += entry;
+            block += L'\0';
+        }
+        FreeEnvironmentStringsW(all);
+    }
+    block += variable + value;
+    block += L'\0';
+    block += L'\0';
+    return block;
+}
+
+} // namespace
+
+std::string currentExecutable() {
+    std::wstring path(MAX_PATH, L'\0');
+    for (;;) {
+        const DWORD n = GetModuleFileNameW(nullptr, path.data(), DWORD(path.size()));
+        if (n == 0) return {};
+        if (n < path.size()) {
+            path.resize(n);
+            return narrow(path);
+        }
+        if (path.size() >= 32768) return {};
+        path.resize(path.size() * 2);
+    }
+}
+
+RestartChild::~RestartChild() {
+    if (pipe_) CloseHandle(pipe_);
+    if (process_) CloseHandle(process_);
+}
+
+bool RestartChild::start(const std::string& program, const std::vector<std::string>& args, std::string* why) {
+    if (program.empty()) {
+        *why = "this process's executable is unknown";
+        return false;
+    }
+    // The pipe: its read end stays here and is never inherited; its write end and a handle to this process are the new
+    // window's, inherited by it alone (the handle list below), never by anything else this process starts meanwhile.
+    SECURITY_ATTRIBUTES inherit{sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
+    HANDLE readEnd = nullptr, writeEnd = nullptr;
+    if (!CreatePipe(&readEnd, &writeEnd, &inherit, 0)) {
+        *why = lastError("CreatePipe");
+        return false;
+    }
+    SetHandleInformation(readEnd, HANDLE_FLAG_INHERIT, 0);
+    HANDLE self = nullptr;
+    if (!DuplicateHandle(GetCurrentProcess(), GetCurrentProcess(), GetCurrentProcess(), &self,
+            SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, TRUE, 0)) {
+        *why = lastError("DuplicateHandle");
+        CloseHandle(readEnd);
+        CloseHandle(writeEnd);
+        return false;
+    }
+    const std::string value = formatRestartHandles(RestartHandles{
+        std::uint64_t(reinterpret_cast<std::uintptr_t>(writeEnd)), std::uint64_t(reinterpret_cast<std::uintptr_t>(self))});
+    std::wstring environment = restartEnvironment(widen(value, CP_UTF8));
+
+    std::wstring line = widen(relay::windowsCommandLine({program}), CP_UTF8);
+    if (!args.empty()) line += L" " + widen(relay::windowsCommandLine(args), CP_ACP);
+
+    HANDLE handles[2] = {writeEnd, self};
+    SIZE_T size = 0;
+    InitializeProcThreadAttributeList(nullptr, 1, 0, &size);
+    std::vector<unsigned char> storage(size);
+    auto* attributes = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(storage.data());
+    bool made = InitializeProcThreadAttributeList(attributes, 1, 0, &size) &&
+        UpdateProcThreadAttribute(attributes, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, handles, sizeof handles, nullptr,
+            nullptr);
+    PROCESS_INFORMATION info{};
+    bool started = false;
+    if (made) {
+        STARTUPINFOEXW startup{};
+        startup.StartupInfo.cb = sizeof startup;
+        startup.lpAttributeList = attributes;
+        const std::wstring exe = widen(program, CP_UTF8);
+        // Out of this process's job where the job lets it (as a new process group is on macOS: the end of whatever
+        // started the old window does not end the new one); a job that forbids breaking away keeps it.
+        const DWORD flags = EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | CREATE_NEW_PROCESS_GROUP;
+        for (const DWORD breakaway : {DWORD(CREATE_BREAKAWAY_FROM_JOB), DWORD(0)}) {
+            std::wstring mutableLine = line;
+            started = CreateProcessW(exe.c_str(), mutableLine.data(), nullptr, nullptr, TRUE, flags | breakaway,
+                environment.data(), nullptr, &startup.StartupInfo, &info) != 0;
+            if (started || GetLastError() != ERROR_ACCESS_DENIED) break;
+        }
+        if (!started) *why = program + ": Windows error " + std::to_string(GetLastError());
+        DeleteProcThreadAttributeList(attributes);
+    } else {
+        *why = lastError("the handle list");
+    }
+    CloseHandle(writeEnd);
+    CloseHandle(self);
+    if (!started) {
+        CloseHandle(readEnd);
+        return false;
+    }
+    // Windows gives the foreground only to the program the person last used: the new window may take it, as the old
+    // one had it.
+    AllowSetForegroundWindow(info.dwProcessId);
+    CloseHandle(info.hThread);
+    process_ = info.hProcess;
+    pipe_ = readEnd;
+    return true;
+}
+
+RestartSignal RestartChild::poll() {
+    if (!pipe_) return RestartSignal::Gone;
+    DWORD waiting = 0;
+    if (!PeekNamedPipe(pipe_, nullptr, 0, nullptr, &waiting, nullptr)) return RestartSignal::Gone;  // broken: it ended
+    if (waiting > 0) {
+        char byte = 0;
+        DWORD read = 0;
+        if (ReadFile(pipe_, &byte, 1, &read, nullptr) && read == 1 && byte == 'R') return RestartSignal::Ready;
+        return RestartSignal::Gone;
+    }
+    return ended() ? RestartSignal::Gone : RestartSignal::None;
+}
+
+void RestartChild::stop(bool) {
+    if (process_ && !ended()) TerminateProcess(process_, 1);
+}
+
+bool RestartChild::ended() {
+    return !process_ || WaitForSingleObject(process_, 0) == WAIT_OBJECT_0;
+}
+
+bool RestartParent::take() {
+    const DWORD n = GetEnvironmentVariableA(kRestartFdVariable, nullptr, 0);
+    std::string value(n, '\0');
+    if (n > 0) value.resize(GetEnvironmentVariableA(kRestartFdVariable, value.data(), n));
+    SetEnvironmentVariableA(kRestartFdVariable, nullptr);
+    if (n == 0) return false;
+    const auto handles = restartHandles(value.c_str());
+    if (!handles) return false;
+    HANDLE pipe = reinterpret_cast<HANDLE>(std::uintptr_t(handles->pipe));
+    HANDLE parent = reinterpret_cast<HANDLE>(std::uintptr_t(handles->process));
+    DWORD flags = 0;
+    // Only what an old window hands over: a pipe, and a process (a stray variable names nothing of the kind).
+    if (!GetHandleInformation(pipe, &flags) || GetFileType(pipe) != FILE_TYPE_PIPE ||
+            !GetHandleInformation(parent, &flags) || GetProcessId(parent) == 0)
+        return false;
+    // Never handed on to this window's own children.
+    SetHandleInformation(pipe, HANDLE_FLAG_INHERIT, 0);
+    SetHandleInformation(parent, HANDLE_FLAG_INHERIT, 0);
+    pipe_ = pipe;
+    parent_ = parent;
+    return true;
+}
+
+void RestartParent::ready() {
+    if (!pipe_) return;
+    const char byte = 'R';
+    DWORD written = 0;
+    WriteFile(pipe_, &byte, 1, &written, nullptr);
+}
+
+bool RestartParent::parentGone() {
+    return !parent_ || WaitForSingleObject(parent_, 0) == WAIT_OBJECT_0;
+}
+
+void RestartParent::close() {
+    if (pipe_) CloseHandle(pipe_);
+    if (parent_) CloseHandle(parent_);
+    pipe_ = nullptr;
+    parent_ = nullptr;
+}
+
+RestartParent::RestartParent(RestartParent&& other) noexcept : pipe_(other.pipe_), parent_(other.parent_) {
+    other.pipe_ = nullptr;
+    other.parent_ = nullptr;
+}
+
+RestartParent& RestartParent::operator=(RestartParent&& other) noexcept {
+    if (this != &other) {
+        close();
+        pipe_ = other.pipe_;
+        parent_ = other.parent_;
+        other.pipe_ = nullptr;
+        other.parent_ = nullptr;
+    }
+    return *this;
+}
+
+#else
 
 std::string currentExecutable() {
 #if defined(__APPLE__)

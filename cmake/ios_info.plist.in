@@ -26,6 +26,33 @@
     <string>${MACOSX_BUNDLE_SHORT_VERSION_STRING}</string>
     <key>CFBundleVersion</key>
     <string>${MACOSX_BUNDLE_BUNDLE_VERSION}</string>
+    <key>CFBundleIcons</key>
+    <dict>
+        <key>CFBundlePrimaryIcon</key>
+        <dict>
+            <key>CFBundleIconFiles</key>
+            <array>
+                <string>AppIcon20x20</string>
+                <string>AppIcon29x29</string>
+                <string>AppIcon40x40</string>
+                <string>AppIcon60x60</string>
+            </array>
+        </dict>
+    </dict>
+    <key>CFBundleIcons~ipad</key>
+    <dict>
+        <key>CFBundlePrimaryIcon</key>
+        <dict>
+            <key>CFBundleIconFiles</key>
+            <array>
+                <string>AppIcon20x20</string>
+                <string>AppIcon29x29</string>
+                <string>AppIcon40x40</string>
+                <string>AppIcon76x76</string>
+                <string>AppIcon83.5x83.5</string>
+            </array>
+        </dict>
+    </dict>
     <key>MinimumOSVersion</key>
     <string>${CMAKE_OSX_DEPLOYMENT_TARGET}</string>
     <key>LSRequiresIPhoneOS</key>
@@ -57,7 +84,13 @@
     <true/>
     <key>NexusCommit</key>
     <string>${NEXUS_IOS_COMMIT}</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>nexus listens while you hold a conversation by voice, and sends what you say to the AI you name.</string>
+    <key>NSSpeechRecognitionUsageDescription</key>
+    <string>nexus turns what you say into a prompt on this device: your speech never leaves it.</string>
     <key>NSLocalNetworkUsageDescription</key>
     <string>nexus reaches your nexus-server over ssh and mosh when the server is on your local network.</string>
+    <key>NSFaceIDUsageDescription</key>
+    <string>nexus shows nothing until you unlock it with Face ID or your passcode.</string>
 </dict>
 </plist>

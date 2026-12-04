@@ -1,5 +1,7 @@
 #include "terminal_launch.h"
 
+#include "wsl_foreground.h"
+
 #include <cstddef>
 #include <cstdint>
 
@@ -80,17 +82,22 @@ bool isLinuxPath(std::string_view dir) {
     return !dir.empty() && dir.front() == '/';
 }
 
-TerminalLaunch terminalLaunch(ShellHost host, const std::string& program, const std::string& dir) {
+TerminalLaunch terminalLaunch(ShellHost host, const std::string& program, const std::string& dir,
+        const std::string& mark) {
     TerminalLaunch launch;
     if (host == ShellHost::Posix || !program.empty()) {
         launch.program = program;
         launch.directory = host == ShellHost::Posix ? dir : std::string();
         return launch;
     }
-    launch.program = kWslProgram;
+    launch.program = systemWsl();
     launch.arguments = {"--cd", isLinuxPath(dir) ? dir : std::string("~")};
     for (const char* a : kWsl2Shell) {
         launch.arguments.emplace_back(a);
+        // The mark goes to env beside TERM, so that bash starts with it in its environment.
+        if (!mark.empty() && std::string_view(a) == "TERM=xterm-256color") {
+            launch.arguments.push_back(std::string(kWslMarkVariable) + "=" + mark);
+        }
     }
     return launch;
 }
@@ -103,7 +110,7 @@ Command wsl2Probe(const std::string& dir) {
     for (const std::string& a : arguments) {
         shown += " " + a;
     }
-    return Command{kWslProgram, arguments, shown};
+    return Command{systemWsl(), arguments, shown};
 }
 
 std::string wslMessage(std::string_view bytes) {
@@ -150,7 +157,9 @@ Wsl2Verdict wsl2Verdict(const Command& probe, const CommandResult& result, const
     switch (result.end) {
         case CommandResult::End::NotFound:
         case CommandResult::End::NotStarted:
-            verdict.problem = "WSL2 is not installed: " + probe.program + " was not found. Install it with `wsl "
+            verdict.problem = "WSL2 is not installed: " + (probe.program.empty()
+                ? std::string("Windows gave no system directory to find wsl.exe in")
+                : probe.program + " was not found") + ". Install it with `wsl "
                 "--install` in PowerShell and restart Windows, " + again;
             return verdict;
         case CommandResult::End::TimedOut:

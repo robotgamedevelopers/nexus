@@ -1,11 +1,14 @@
 // The link's ssh inside the app, for iOS and iPadOS, where an app cannot run /usr/bin/ssh (build_parts.h): a
 // CommandRunner (command.h) that answers the two commands the link runs through ssh (link/bootstrap.h), over libssh2
-// and mbedTLS (cmake/ios_link.cmake) in this process:
+// and OpenSSL's libcrypto (cmake/ios_link.cmake) in this process:
 //
 // - `ssh -G <host>` (resolveHost): ssh's own config is the Mac's, and the app has none, so it prints only
 //   `hostname <host>`, the host as the client config names it, without its user.
 // - `ssh -T -o ... <user@host> -- <line>` (bootstrapCommand, and the history pages): connects to port 22, checks the
 //   server's host key, signs in with this device's key, runs <line>, and gives back what it printed and its exit status.
+//
+// The key exchange is post-quantum and nothing else (kInAppSshKex): a server that does not offer it is refused at the
+// handshake, never met with a classical exchange (docs/ios.md, "Post-quantum key exchange").
 //
 // The device's key is an ECDSA P-256 key the app makes on first use and keeps in its client home (`ssh-key`, mode 0600,
 // never copied anywhere); its public line is `ssh-key.pub` there, and a copy in the app's Documents, which the Files app
@@ -58,6 +61,22 @@ struct DeviceKey {
     std::string publicLine;
 };
 bool deviceKey(const std::string& dir, const std::string& comment, DeviceKey* out, std::string* why);
+
+// What the runner offers the server, as libssh2's comma-separated lists: the key exchange, ML-KEM-768 with X25519
+// (the hybrid OpenSSH 10 prefers), alone; and the host keys, ECDSA first, as this device has always asked for them, so
+// that a host key kept in known_hosts is the one the server shows again. sntrup761x25519-sha512@openssh.com, the other
+// hybrid, is not in libssh2.
+extern const char kInAppSshKex[];
+extern const char kInAppSshHostKeys[];
+
+// The link's one line for a handshake that failed, from libssh2's error code and message: the key exchange is named
+// only when that step failed (LIBSSH2_ERROR_KEX_FAILURE), so that a server that never answered (an sshd still starting,
+// a port with no sshd) is not blamed on it.
+std::string handshakeFailure(const std::string& where, int code, const std::string& message);
+
+// True if this build's libssh2 takes both lists whole: a session made and freed, with no connection. False, with why
+// (the library was built without the post-quantum exchange, or names a host key it lacks).
+bool inAppSshOffers(std::string* why);
 
 struct InAppSshOptions {
     std::string dir;            // the client home: the device's key and known_hosts

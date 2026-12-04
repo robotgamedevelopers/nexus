@@ -3,7 +3,7 @@
 // processes, no clock: the walk plays the driver and the person, keeps the time itself, and commits each step's
 // durable state as the server's store does, so that a restart starts from exactly what was committed.
 //
-//   supervisor_walk <seed> <steps> [--ais-churn] [--reports] [--swaps] [--faulty-turn | --faulty-resume | --faulty-queue |
+//   supervisor_walk <seed> <steps> [--ais-churn] [--reports] [--swaps] [--compactions] [--faulty-turn | --faulty-resume | --faulty-queue |
 //                                   --faulty-setting | --faulty-account | --faulty-activity | --faulty-dir |
 //                                   --faulty-limit | --faulty-interrupt | --faulty-recover | --faulty-remove |
 //                                   --faulty-unknown | --faulty-continue] <out.tla>
@@ -21,6 +21,8 @@
 //             harness's own work (Busy), and a usage or model limit (an error of code usage-limit or model-limit) for
 //             the open turn, for none, or for another; a limit that hands the work on makes the prompt the session's
 //             continuation, written again by the next driver with the continuation's prefix
+//             with --compactions, also its harness's compactions: a start, or an end, ok or failed, in a turn or between
+//             turns (an ok end appends the one compaction entry, "C"; models/Compaction.tla has their own rules)
 //   broken    a line the server refuses, or the driver's output closing
 //   exit      the driver exits
 //   timeout   the clock reaches the supervisor's deadline (hello, a stop's done, a grace period); before each, the
@@ -170,6 +172,7 @@ const char* effectKind(Effect::What w) {
         case Effect::What::Error: return "E";
         case Effect::What::Stopped: return "K";
         case Effect::What::Cut: return "X";
+        case Effect::What::Compacted: return "C";
         case Effect::What::Notice: return "N";
     }
     return "?";
@@ -216,8 +219,8 @@ Config config() {
 
 class Walk {
 public:
-    Walk(Fault fault, bool churn, bool reports, bool swaps)
-        : fault_(fault), churn_(churn), reports_(reports), swaps_(swaps) {
+    Walk(Fault fault, bool churn, bool reports, bool swaps, bool compactions = false)
+        : fault_(fault), churn_(churn), reports_(reports), swaps_(swaps), compactions_(compactions) {
         Output out;
         sup_.emplace(configured(), committed_, now_, &out);
         carryOut(out);
@@ -304,6 +307,12 @@ public:
         // While starting is held back, the account's login may arrive (the secret dialog): it lifts the hold.
         if (r < 400 && s.held() && switches_ < kMaxSwitches) {
             return signin();
+        }
+        // While it shows down for a reason a start mends, an AI with fleet admin may start it again (nexus_bus_status
+        // start; Supervisor.tla AdminStart): never past a hold for a sign-in (adminStartable). Not in the walks with
+        // swaps, whose seeds are chosen for the stale drivers they retire.
+        if (r < 460 && !swaps_ && s.adminStartable() && switches_ < kMaxSwitches) {
+            return admin();
         }
         if (alive) {
             return message(rng);
@@ -425,6 +434,12 @@ private:
         return take("signin", "", 0, "", sup_->signedIn(now_));
     }
 
+    // An AI with fleet admin asks nexus to start the driver again (Drivers::adminStart).
+    bool admin() {
+        ++switches_;
+        return take("admin", "", 0, "", sup_->adminStart(now_));
+    }
+
     bool place(Rng& rng) {
         ++switches_;
         dir_ = rng.chance(2) ? kWork : kWorkD;
@@ -433,11 +448,17 @@ private:
     }
 
     // The session's limit changes (its AI's "limit", or its account's billing, on a reload): tightened, an open
-    // turn on a driver started without it is stopped; loosened, the turn finishes as it started.
+    // turn on a driver started without it is stopped, and the server's prompt to go on put first, the model's
+    // LimitStopOf(switches); loosened, the turn finishes as it started.
     bool limit() {
         ++switches_;
         limited_ = !limited_;
-        return take("limit", "", 0, limited_ ? "on" : "off", sup_->setLimited(limited_, now_));
+        const std::size_t before = resumesWaiting(sup_->state());
+        Output out = sup_->setLimited(limited_, now_);
+        if (resumesWaiting(sup_->state()) > before) {
+            resumeId = -static_cast<long long>(kMaxRestarts + switches_);
+        }
+        return take("limit", "", 0, limited_ ? "on" : "off", std::move(out));
     }
 
     bool setting(Rng& rng) {
@@ -489,7 +510,7 @@ private:
         Output out = sup_->tick(now_);
         ++recovered_;
         if (resumesWaiting(sup_->state()) > before) {
-            resumeId = -static_cast<long long>(kMaxRestarts + recovered_);
+            resumeId = -static_cast<long long>(kMaxRestarts + kMaxSwitches + recovered_);
             ++told_;
         }
         return take("recover", "", 0, "", std::move(out));
@@ -604,6 +625,12 @@ private:
         if (reports_ && rng.below(4) == 0) {
             return report(rng, open);
         }
+        // With --compactions: a compaction's start, or its end, ok or failed (models/Compaction.tla), in a turn or between
+        // turns. Drawn only with the flag, so every other walk keeps its seeds' steps.
+        if (compactions_ && rng.below(5) == 0) {
+            const std::size_t c = rng.below(4);
+            return say(Compaction{c < 2, c != 3}, rng);
+        }
         const std::size_t r = rng.below(100);
         if (phase == Phase::Starting) {
             if (r < 82) {
@@ -627,8 +654,12 @@ private:
             if (r < 12) {
                 return say(Credential{Billing::Subscription, "max"}, rng);
             }
-            if (r < 14) {
+            if (r < 13) {
                 return say(Error{"it failed", "try again", open, ErrorCode::Harness}, rng);
+            }
+            if (r < 14) {
+                // A rate limit or an overload: shown down, and owed no recovery (Supervisor.tla thr).
+                return say(Error{"too many requests", "wait", open, ErrorCode::RateLimit}, rng);
             }
             if (r < 15) {
                 return say(Error{"not signed in", "sign in", open, ErrorCode::NoCredential}, rng);
@@ -714,13 +745,17 @@ private:
             kind = limit ? "limit" : "error";
             t = e2->turn.value_or(0);
             v = limit ? (e2->code == ErrorCode::UsageLimit ? "usage" : "model")
-                : e2->code == ErrorCode::NoCredential ? "no-credential" : "";
+                : e2->code == ErrorCode::NoCredential ? "no-credential"
+                : e2->code == ErrorCode::RateLimit ? "rate-limit" : "";
         } else if (const ChildAgents* a = std::get_if<ChildAgents>(&m)) {
             kind = "agents";
             v = a->count != 0 ? "1" : "0";
         } else if (const Busy* busy = std::get_if<Busy>(&m)) {
             kind = "busy";
             v = busy->busy ? "1" : "0";
+        } else if (const Compaction* c = std::get_if<Compaction>(&m)) {
+            kind = "compaction";
+            v = c->start ? "start" : c->ok ? "ok" : "failed";
         }
         return take("message", kind, t, v, sup_->message(m, now_));
     }
@@ -754,7 +789,11 @@ private:
             fail("the supervisor's queue is not the store's");
         }
         for (const Effect& e : out.effects) {
-            ++counts_[static_cast<int>(e.what)];
+            const auto what = static_cast<std::size_t>(e.what);
+            if (what >= kEffectKinds) {
+                fail("an effect of a kind the walk does not count: add it to kEffectKinds");
+            }
+            ++counts_[what];
         }
         for (const Command& c : out.commands) {
             if (c.kind == Command::Kind::Start) {
@@ -867,6 +906,7 @@ private:
           << ", lim |-> " << (s.limited() ? "TRUE" : "FALSE") << ", dlim |-> " << (s.driverLimited() ? "TRUE" : "FALSE")
           << ", errored |-> " << (s.turnErrored() ? "TRUE" : "FALSE") << ", owe |-> " << (s.owed() ? "TRUE" : "FALSE")
           << ", owework |-> " << (s.owedWork() ? "TRUE" : "FALSE") << ", rec |-> " << s.recoveries()
+          << ", sh |-> " << (s.signInHeld() ? "TRUE" : "FALSE")
           << ", switches |-> " << switches_;
         const Supervisor::Snapshot snap = s.snapshot();
         o << ", agents |-> " << (snap.childAgents != 0 ? "TRUE" : "FALSE") << ", busy |-> "
@@ -895,6 +935,7 @@ private:
     bool churn_ = false;        // the AI is taken out of ais.json and put back
     bool reports_ = false;      // the driver reports child agents, its harness's own work and limits
     bool swaps_ = false;        // swaps adopt the driver alive, and a stale one is retired at its idle point
+    bool compactions_ = false;  // the driver reports its harness's compactions
     std::size_t holds_ = 0;
     std::size_t adopts_ = 0;
     std::size_t retiredStale_ = 0;
@@ -939,7 +980,10 @@ private:
     std::string resumed_;
     std::string toldModel_;     // what the driver alive was told, from the settings lines written to it
     std::string toldEffort_;
-    std::size_t counts_[7] = {};
+    // One count per Effect::What, Compacted the last: a kind past the array wrote into records_ beside it and broke the
+    // heap (the compactions walks, from when Compacted was added).
+    static constexpr std::size_t kEffectKinds = static_cast<std::size_t>(Effect::What::Compacted) + 1;
+    std::size_t counts_[kEffectKinds] = {};
     std::vector<std::string> records_;
 };
 
@@ -949,9 +993,10 @@ bool parse(const char* s, std::uint64_t& v) {
     return end != s && *end == '\0';
 }
 
-int walk(std::uint64_t seed, std::uint64_t steps, Fault fault, bool churn, bool reports, bool swaps, const char* path) {
+int walk(std::uint64_t seed, std::uint64_t steps, Fault fault, bool churn, bool reports, bool swaps, bool compactions,
+         const char* path) {
     Rng rng{seed};
-    Walk w(fault, churn, reports, swaps);
+    Walk w(fault, churn, reports, swaps, compactions);
     for (std::uint64_t i = 0; i < steps && w.step(rng); ++i) {
     }
     std::ofstream out(path);
@@ -1040,6 +1085,7 @@ int main(int argc, char** argv) {
     bool churn = false;
     bool reports = false;
     bool swaps = false;
+    bool compactions = false;
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
         if (a == "--ais-churn") {
@@ -1048,6 +1094,8 @@ int main(int argc, char** argv) {
             reports = true;
         } else if (a == "--swaps") {
             swaps = true;
+        } else if (a == "--compactions") {
+            compactions = true;
         } else if (a == "--faulty-continue") {
             fault = Fault::Continue;
             ++faults;
@@ -1094,7 +1142,7 @@ int main(int argc, char** argv) {
     std::uint64_t seed = 0, steps = 0;
     if (rest.size() != 3 || !parse(rest[0].c_str(), seed) || !parse(rest[1].c_str(), steps) || faults > 1 ||
         ((fault == Fault::Remove || fault == Fault::Unknown) && !churn) || (fault == Fault::Continue && !reports)) {
-        std::fprintf(stderr, "usage: supervisor_walk <seed> <steps> [--ais-churn] [--reports] [--swaps] [--faulty-turn | "
+        std::fprintf(stderr, "usage: supervisor_walk <seed> <steps> [--ais-churn] [--reports] [--swaps] [--compactions] [--faulty-turn | "
                      "--faulty-resume | --faulty-queue | --faulty-setting | --faulty-account | --faulty-activity | "
                      "--faulty-dir | --faulty-limit | --faulty-interrupt | --faulty-recover | --faulty-remove | "
                      "--faulty-unknown (both "
@@ -1102,5 +1150,5 @@ int main(int argc, char** argv) {
                      "<out.tla>\n");
         return 2;
     }
-    return walk(seed, steps, fault, churn, reports, swaps, rest[2].c_str());
+    return walk(seed, steps, fault, churn, reports, swaps, compactions, rest[2].c_str());
 }

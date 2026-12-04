@@ -15,19 +15,24 @@
 (* OutOfCredits' Next from the one before, or no change; a record whose    *)
 (* look is not the spec's, or whose bubble's reset time is not the known   *)
 (* answer's, is no step (a deadlock). Every invariant of OutOfCredits is   *)
-(* checked on the trace.                                                   *)
+(* checked on the trace. The model limit too: the session's model, the   *)
+(* hold a model limit puts on its work, and the server's and the person's *)
+(* switch of model that ends it (Hub::switchModelAfterLimit, Hub::set).    *)
+(* And a provider's stated wait: turns ended in a rate limit with or      *)
+(* without one (waits), and what came during it, kept and sent after it   *)
+(* (due: a wake the supervisor keeps, a bus message left in its inbox).   *)
 (***************************************************************************)
 EXTENDS Integers, Sequences, TLC, OutOfCreditsTraceData
 
 VARIABLES credits, held, open, errored, bubbles, said, sent, reset, given, account, outOn, blockedOn,
-          known, kreset, fresh, watch, shownOn, flying, l
+          known, kreset, fresh, watch, shownOn, flying, model, pending, modelOut, waits, due, l
 
 C == INSTANCE OutOfCredits
 
 specVars == <<credits, held, open, errored, bubbles, said, sent, reset, given, account, outOn, blockedOn,
-              known, kreset, fresh, watch, shownOn, flying>>
+              known, kreset, fresh, watch, shownOn, flying, model, pending, modelOut, waits, due>>
 traceVars == <<credits, held, open, errored, bubbles, said, sent, reset, given, account, outOn, blockedOn,
-               known, kreset, fresh, watch, shownOn, flying, l>>
+               known, kreset, fresh, watch, shownOn, flying, model, pending, modelOut, waits, due, l>>
 
 \* The walk writes what the hub knows of each account as a record by account name.
 ByAccount(rec) == [a \in C!Accounts |-> rec[a]]
@@ -46,6 +51,7 @@ Is(k) ==
     /\ outOn = r.outOn /\ blockedOn = r.blockedOn
     /\ known = ByAccount(r.known) /\ kreset = ByAccount(r.kreset) /\ fresh = r.fresh /\ watch = r.watch
     /\ shownOn = r.shownOn /\ flying = r.flying
+    /\ model = r.model /\ pending = r.pending /\ modelOut = r.modelOut /\ waits = r.waits /\ due = r.due
     /\ Sound(r)
 
 Becomes(k) ==
@@ -55,6 +61,7 @@ Becomes(k) ==
     /\ outOn' = r.outOn /\ blockedOn' = r.blockedOn
     /\ known' = ByAccount(r.known) /\ kreset' = ByAccount(r.kreset) /\ fresh' = r.fresh /\ watch' = r.watch
     /\ shownOn' = r.shownOn /\ flying' = r.flying
+    /\ model' = r.model /\ pending' = r.pending /\ modelOut' = r.modelOut /\ waits' = r.waits /\ due' = r.due
     /\ Sound(r)
 
 TraceMatches == Is(l)
@@ -95,5 +102,8 @@ NoReusePastReset == C!NoReusePastReset
 FreshOutIsShown == C!FreshOutIsShown
 OneBubbleInAll == C!OneBubbleInAll
 FreshIsKnown == C!FreshIsKnown
+NoAccountOutForModel == C!NoAccountOutForModel
+HoldOnItsModel == C!HoldOnItsModel
+HeldRunsNothing == C!HeldRunsNothing
 
 =============================================================================

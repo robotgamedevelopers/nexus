@@ -95,6 +95,8 @@ bubbles retain independently configurable fills. An ordinary window remains opaq
 
 App information is a compact left-aligned Markdown bubble with white text. Routine account/sign-in chatter is hidden
 by `transcript_style.hidden_notice_fragments`, without removing durable history. Actionable failures remain visible.
+`transcript_style.hidden_tool_prefixes` (`["Agent:", "SendMessage:", "mcp__nexus__nexus_bus_send:", "nexus_bus_send:"]`,
+at most 32) leaves out every tool line starting with one of them: sub-agent and bus traffic, which shows as its replies.
 File tools use `#aa79dd`, with almost the same OKLCH lightness as shell orange `#dc7334` (approximately 0.666).
 `tool_previews` maps tool names to compact labels. A label can end in `{filename}` for a path, `{selection}` for a tool lookup, or `{tail_file}` for the file watched by a tail command. A literal label omits arguments. Tools without a preview use `tool_prompts` for prefix replacement. `tool_inks` sets their colors. Work bubbles have a
 noninteractive top-left chevron; `tool_chevron` turns it off and the size, gap and ink fields style it.
@@ -104,9 +106,29 @@ lines (3; 1 to 20), each one line cut at the last whole character that fits, wit
 hides work groups altogether; this is how they show with it off. A click on a group does nothing (there is no popup), and
 a double-click on any of its lines quotes the whole group, every line of it, into the prompt.
 
-The active goal has its own pinned bubble below the held message and above the prompt. Its label, outline width,
-gap and height limits are in `transcript_style`. Its orange outline uses the cursor's pulse curve and HDR headroom.
-Both `/goal clear` and `/goal off` stop it; Command–Delete also clears the composer. See [goals](goals.md).
+The active goal shows as its text alone, bold, centred at the top of the output area and drawn over it, inside an
+outline in the prompt caret's orange lamp (its pulse, glow and HDR headroom). Its look is in `transcript_style`:
+`goal_outline_width` (4), `goal_padding` (8, between the text and the outline), `goal_ink` (`#ffffff`), `goal_fill`
+(the box's fill, the panel's fill when unset), and `goal_max_width_fraction` and `goal_max_height_fraction` (each
+0.3333 of the output area; a longer goal wraps inside the width and, past the height, ends with "…"). The older
+`goal_label`, `goal_gap`, `goal_max_height_percent` and `goal_min_height` are still read and no longer used.
+`/goal clear` stops it; Command–Delete also clears the composer. See [goals](goals.md).
+
+## Prompt controls
+
+In the shipped profile, ordinary text typed on an AI tab can be held on the client before it reaches the server. A queued message has already reached the server and is waiting for the AI. This distinction matters while the AI is working.
+
+| In the composer | Press | Result |
+|---|---|---|
+| Ordinary text | Enter | Hold the text locally. You can add another line before sending. |
+| Empty, with text held locally | Enter | Release the held message. |
+| A draft, with nothing held locally | Command-Enter | Send the draft normally. |
+| Text held locally, with or without a new draft | Command-Enter | Release the combined message. If the AI is working, interrupt for it. |
+| A draft for immediate attention | Command-Shift-Enter | Send the draft and any held text, interrupting if the AI is working. |
+| Empty, nothing held locally | Enter | If the AI is busy with unread messages in its server queue, interrupt and take the queue. Otherwise give the visual and sound nudge. |
+| Empty, nothing held locally | Command-Enter | Give the nudge only, even when messages are queued. |
+
+Use Shift-Enter for a newline. On a PC, see [Mac mode](#mac-mode) for the modifier mapping. Slash commands have their own handlers. Type `/help` in an AI tab for the active keyboard reference. [Client window policy](../policy/rules/client/window.star)
 
 ## Clock
 
@@ -114,7 +136,7 @@ Both `/goal clear` and `/goal off` stop it; Command–Delete also clears the com
 `{weekday} {day} {month} {hour12}:{minute} {ampm}`, for example **Fri 27 Nov 10:45 AM**. It uses the client's local
 calendar, including timezone and daylight-saving changes. `{year}`, `{hour24}` and `{second}` are also supported.
 Weekday labels start on Sunday; supply seven `weekdays` and twelve `months` labels to localize them, with `am` and
-`pm`. The host samples time once a second and when drawing; it does not request frames while the desktop is hidden.
+`pm`; the same names write the out-of-credits bubble's reset time (`ui_text.credits_resets_at`). The host samples time once a second and when drawing; it does not request frames while the desktop is hidden.
 Clock size/margins/vertical offset are in `ui_style`; `ui_colors.clock_ink` sets its color. `show_tabs: false` hides the
 whole header, including the clock.
 
@@ -165,7 +187,7 @@ process. Compile and test jobs should run at low priority (`nice -n 15`) so inte
 
 `ui_palette` accepts `accent`, `accentWeak`, `textSelection`, `accentText`, `accentHover`, `accentPress`, `success`,
 `warning`, `danger`, `bg0`…`bg4`, `bgViewport`, `line1`…`line3`, `text1`…`text4`, `textInverse`, `hudFill`, `hudBorder`,
-and `axisX`…`axisW`. Overrides apply after the Nexus theme. Terminal fonts use `ui_fonts.mono` and
+and `axisX`…`axisW`. Overrides apply after the nexus theme. Terminal fonts use `ui_fonts.mono` and
 `ui_style.terminal_size`; terminal application escape sequences still control their own colors.
 
 Sizes are logical points before zoom unless the name says percent, em, lines, scale, ratio or fraction. Font weights
@@ -191,6 +213,14 @@ The higher-level binding maps (`tab_navigation`, `tab_reorder`, `account_picker_
 command descriptions with `command_help`.
 Prax's ordinary text-editing keys and OS-reserved shortcuts remain platform behavior.
 
+Every binding runs once for each press of its key: the repeats of a held key run nothing, on every platform (Prax's
+key repeat flag: macOS `isARepeat`, Windows' previous-state bit, Android's repeat count, the Linux backends' repeat).
+Holding Command-H hides once; holding Enter sends once. The one exception is tab switching: the chords in
+`repeating_keys` run again at each repeat. By default it is every chord bound to `select_tab` (`tab_navigation` and
+the `tab_1` to `tab_10` keys of `window_keys`), whatever chord a person binds there; a client `config.json` that sets
+`repeating_keys` (a list of chords) replaces the list, and `[]` makes tab switching press-only too. Typing and editing
+inside a text field are the field's, not bindings, and repeat as the platform does.
+
 Native code retains rendering algorithms, protocol/resource limits, privacy filtering and state validation.
 These are implementation invariants, not presentation defaults. CMake generates `nexus_ui_defaults.inc` from the
 shipped JSON; do not edit the generated file. The following tables inventory the new profile fields; the JSON is
@@ -209,11 +239,10 @@ canonical, and `docs/policy.md` documents the existing style groups.
 | `bubble_padding_x` | `29.96` |
 | `bubble_padding_y` | `21` |
 | `bubble_max_percent` | `83` |
-| `person_bubble_max_percent` | `66.666667` |
-| `desktop_person_viewport_percent` | `50` |
+| `person_bubble_max_percent` | `50` |
 | `attachment_stamp_size` | `72` (a pending attachment's stamp, a square) |
-| `attachment_stamp_offset` | `14` (how far each stamp lies from the one beneath) |
-| `attachment_stamp_stack` | `4` (how many stamps show in the pile; a count says how many lie beneath) |
+| `attachment_stamp_offset` | `14` (no longer drawn: pending attachments stand in a row, `footer_padding` apart, since 2026-12-03) |
+| `attachment_stamp_stack` | `4` (how many stamps show in the row, the newest; a count says how many more there are) |
 | `column_inset` | `16.8` |
 | `tool_size` | `21.84` |
 | `tool_pitch` | `28.392` |
@@ -301,6 +330,8 @@ canonical, and `docs/policy.md` documents the existing style groups.
 | `cursor_lost_chroma` | `0` |
 | `cursor_lost_hue` | `0` |
 | `notification_interval_seconds` | `60` |
+| `credits_outline_width` | `1` (the out-of-credits and account-switch bubbles' outline, in points; at most 16) |
+| `dashboard_retry_seconds` | `10` (how long after a failed load the dashboard tries again; at least 1) |
 
 ## ui_colors
 
@@ -315,6 +346,8 @@ canonical, and `docs/policy.md` documents the existing style groups.
 | `clock_ink` | `"#f3f3f3"` |
 | `find_match` | `"#5c4a12"` (the background of each find-bar match) |
 | `find_current` | `"#c77a1a"` (the background of the current match) |
+| `credits_fill` / `credits_outline` / `credits_ink` | `"#831a18"` / `"#ea3d38"` / `"#ffffff"` (the out-of-credits bubble) |
+| `switch_fill` / `switch_outline` / `switch_ink` | `"#1479b0"` / `"#5cb4ef"` / `"#ffffff"` (the account-switch bubble) |
 
 ## ui_keys
 
@@ -323,7 +356,7 @@ canonical, and `docs/policy.md` documents the existing style groups.
 | `submit` | `"Enter"` |
 | `queue` | `"Command+Enter"` |
 | `paste` | `"Command+V"` |
-| `copy` | `"Command+C"`: in the prompt, a selection holding a quote copies as its Markdown (`> ` lines) |
+| `copy` | `"Command+C"`: in the prompt, a selection holding a quote copies as its Markdown (`> ` lines). On a PC with mac mode off, copy, cut and paste on `Command` are Control's ("Mac mode" below) |
 | `cut` | `"Command+X"`: the same, and the quote goes whole |
 | `remove_attachment` | `"Backspace"` |
 | `confirm` | `"Enter"` |
@@ -339,15 +372,56 @@ canonical, and `docs/policy.md` documents the existing style groups.
 | `notch_aware` | `true` |
 | `performance_recording` | `true` |
 | `notifications` | `true` |
+| `notification_sound` | `true` (the system's notification sound with each notification on macOS, Windows and Linux; `false` keeps it quiet) |
+| `notification_when_active` | `true` (a banner and sound while nexus is the active app too; off, a notice posted while nexus is active shows no banner and plays no sound, and waits in macOS's notification list, the Linux desktop's history, or behind the Windows notification-area icon) |
 | `overlay_blur` | `false` |
 | `overlay_accessory` | `true` |
-| `hide_on_blur` | `true` |
 | `protect_overlay_focus` | `true` |
 | `dashboard_background_updates` | `true` |
 | `opaque_history_backdrop` | `true` |
 | `mobile_top_dialogs` | `true` |
 | `mobile_tap_ends_editing` | `true` |
-| `mobile_full_width_replies` | `true` |
+| `mobile_full_width_replies` | `true`: on iPad and iPhone the AI's replies and the person's messages take the conversation's whole width, where a desktop holds the AI's replies to two thirds and the person's messages to half |
+| `mac_mode` | `true`: on Linux and Windows, text fields edit as on a Mac by key position (below); no effect on macOS |
+
+### Mac mode
+
+On Linux and Windows the window's text fields (the prompt, the find bar, a dialog's field, a native tab's text area)
+edit as on a Mac, by key position: Alt, just left of space, is the Mac's Command, and the Windows (Super) key left of
+it is Option (Glenn, 2026-12-02: "I would like a mode personally (mac mode), where on windows and PC, all editing uses
+ALT instead of CTRL", "so it feels the same", "Make it on by default."). It is `ui_flags.mac_mode`, on in the shipped
+config; with it off the fields edit as a PC's do, on Control. A person changes it by asking their AI, live at the
+next frame: `nexus ui set ui_flags.mac_mode false --who <person> --ai <name>` (and `nexus ui unset
+ui_flags.mac_mode ...` to go back). Setup asks (`docs/setup.md`). It changes nothing on macOS or iPad, and nothing in a
+terminal tab, whose Control and Alt are the shell's.
+
+nexus's own chords are on Alt in both modes and come first, exactly as Command's do on macOS, so where a chord is both
+nexus's and a Mac editing key, nexus's wins on every platform. "Elsewhere" is a field where no window chord binds
+the key (the find bar or a dialog with no tabs open, a native tab's text area). The prompt's copy, cut and paste keys
+are `ui_keys` (`copy`, `cut`, `paste`): on `Command` they follow the mode on a PC, Alt's with it and Control's
+without (`_ui_keys` in `client/window.star`).
+
+| Keys on a PC keyboard | Mac mode on (Linux, Windows) | Mac mode off | macOS, the reference |
+|---|---|---|---|
+| Alt+A | select all | nothing | ⌘A select all |
+| Alt+C, Alt+X | copy, cut (a quote as its Markdown) | nothing | ⌘C, ⌘X |
+| Alt+V | paste: text, images, files | nothing | ⌘V |
+| Alt+Z, Alt+Shift+Z | undo, redo | nothing | ⌘Z, ⌘⇧Z |
+| Alt+Left/Right | previous or next tab; elsewhere line start or end | previous or next tab | ⌘←/→ previous or next tab |
+| Alt+Shift+Left/Right | select to the prompt's start or end; elsewhere to the line's | the same in the prompt | ⌘⇧←/→ the same |
+| Alt+Up/Down | the transcript's top or bottom; elsewhere the text's start or end | the transcript's top or bottom | ⌘↑/↓ the same |
+| Alt+Backspace, Alt+Delete | clear the prompt and queue; elsewhere delete a character | clear the prompt and queue | ⌘⌫ the same |
+| Super+Left/Right (+Shift) | move (select) by word | nothing | ⌥←/→ |
+| Super+Backspace, Super+Delete | delete a word | nothing | ⌥⌫ |
+| Ctrl+A, C, X, V, Z, Shift+Z | nothing | select all, copy, cut, paste, undo, redo | ⌃: as ⌘ (Prax) |
+| Ctrl+Y | nothing | redo | nothing |
+| Ctrl+Left/Right, Ctrl+Backspace/Delete | by word | by word | ⌃: by word (Prax) |
+| Ctrl+Up/Down | the transcript's top or bottom | the same | ⌃↑/↓ the same |
+| Home, End; Ctrl+Home, Ctrl+End | line's start, end; text's start, end | the same | the same |
+
+The Windows key's arrows are the desktop's on Windows (snapping) and on GNOME (tiling), which take them before any
+window sees them; Ctrl's arrows step by word in both modes. `src/edit_keys.h` reads each key, and `edit_keys_unit`
+checks every row of this table with the setting on and off for Linux and Windows, and macOS unchanged.
 
 ## ui_fonts
 
@@ -377,43 +451,35 @@ canonical, and `docs/policy.md` documents the existing style groups.
 |---|---|
 | `sign_in_action` | `"Sign in to {account}"` |
 | `sign_in_hint` | `"Press Enter or click to sign in."` |
-| `dashboard_title` | `"Dashboard"` |
 | `dashboard_unavailable` | `"this build has no dashboard"` |
 | `dashboard_failed` | `"Dashboard unavailable"` (the one short line a dashboard that failed to load shows, centred; the address, cause and retry go to the log, and the load is tried again every 10 s until it works) |
 | `disconnected_label` | `"Disconnected"`: the card over every dashboard and AI tab while the server is lost (terminal tabs show none) |
 | `prompt_failure` | `"Prompt application: {reason}"` |
 | `prompt_limit` | `"draft exceeds the prompt limit"` |
-| `connect_sign_out` | `"Connect to the Nexus server to sign out."` |
+| `connect_sign_out` | `"Connect to the nexus server to sign out."` |
 | `enable_sign_out` | `"Enable the sign_out operation in the client prompt policy to use /logout."` |
 | `combined_message_limit` | `"The combined message exceeds 32 KB. Shorten the current line before adding it."` |
 | `logout_needs_sign_in` | `"{ai} will ask you to sign in."` |
-| `logout_next_account` | `"{ai} moves to {account}."` |
 | `account_switch_pending` | `"{ai} has no accounts on this server, or a switch is on its way."` |
 | `secret_requested_by_app` | `"asked by nexus"` |
 | `secret_requested_by` | `"asked by {asker}"` |
 | `account_title` | `"Account"` |
 | `sign_in_title` | `"Sign in"` |
-| `browser_logout_title` | `"Sign out in your browser"` |
 | `sign_out_title` | `"Sign out"` |
-| `browser_logout_instruction` | `"Sign out of Claude in the browser page that opened. Then return here to continue with the selected account."` |
-| `browser_logout_hint` | `"If the browser already shows a sign-in page, continue. Nexus waits for your confirmation."` |
-| `browser_open` | `"Open Claude"` |
 | `cancel` | `"Cancel"` |
-| `browser_logout_continue` | `"I’ve signed out — Continue"` |
 | `logout_confirmation` | `"Sign {ai} out of {account}? This deletes its saved login."` |
 | `logout_failed` | `"Could not sign out. Your account is unchanged."` |
 | `no_linked_accounts` | `"No accounts are linked to this AI."` |
 | `no_signed_in_account` | `"{ai} has no signed-in account."` |
 | `sign_in_another` | `"Sign in to another account…"` |
 | `server_title` | `"Server"` |
-| `server_description` | `"The nexus-server this device connects to, as user@host."` |
-| `connect_configured_account` | `"Connect to an AI with a configured account to sign in."` |
+| `server_description` | `"Your login on the machine that runs nexus-server, then @ and its name: on a tailnet, its Tailscale name."` |
+| `server_placeholder` | `"you@your-mac.your-tailnet.ts.net"` |
 | `service_required` | `"Connect to a server and configure a service for this tab type."` |
 | `renderer_unavailable` | `"The native renderer for this tab is unavailable. Check its registration."` |
 | `change_server` | `"Change server"` |
 | `open_ai_account` | `"Open an AI's tab to choose its account."` |
-| `connect_choose_account` | `"Connect to the Nexus server to choose an account."` |
-| `connect_sign_in` | `"Connect to the Nexus server to sign in."` |
+| `connect_choose_account` | `"Connect to the nexus server to choose an account."` |
 | `cut_prompt` | `"{omitted} of {given} bytes were left out: the prompt holds 32 KB."` |
 | `clipboard_file_failed` | `"Could not read {file} from the clipboard."` |
 | `clipboard_failed` | `"Could not read the clipboard."` |
@@ -427,47 +493,174 @@ canonical, and `docs/policy.md` documents the existing style groups.
 | `find_previous` / `find_next` | `"↑"` / `"↓"` (the find bar's buttons) |
 | `attachment_more` | `"+{count}"` (stamps beneath the pile's visible ones) |
 | `attachment_failed` | `"Attachment failed: {reason}"` |
-| `attachment_read_failed` | `"Could not read {file}: {reason}"` |
+| `secrets_usage` | `"Use /secrets, /secrets NAME or /secrets set NAME."` |
+| `secrets_needs_account` | `"Select a connected AI account to open its vault."` |
+| `stop_needs_ai` | `"Select an AI conversation to stop its current turn."` |
+| `close_needs_ai` | `"Select an AI conversation connected to its server to close its session."` |
+| `restart_unsupported` | `"/restart is not supported here yet: quit nexus and start it again. The server and the AIs keep running either way."` |
+| `quit_unsupported` | `"This window cannot quit itself."` |
+| `select_usage` | `"Use {command} followed by one account email."` (`{command}`: the command typed) |
+| `help_failed` | `"/help: {reason}"` (`{reason}`: why there is no sheet) |
+| `help_missing` | `"the client policy gives no help sheet"` |
+| `image_more` | `"[More images not shown: one reply shows at most {count}.]"` (`{count}`: the most a reply shows) |
+| `image_named` | `"{alt} ({path})"` (an image named with alt text) |
+| `image_no_session` | `"[Image not shown: {image}: this tab has no session yet.]"` |
+| `image_waiting` | `"[Image {image}: asking the server for it.]"` |
+| `image_not_shown` | `"[Image not shown: {image}: {reason}.]"` (`{image}`; `{reason}`: why) |
+| `image_undecodable` | `"it did not decode ({status})"` (`{status}`: the decoder's) |
+| `credits_out` | `"Out of credits"` |
+| `credits_resets_at` | `"Resets at {weekday} {day} {month}, {hour12}:{minute} {ampm}"` (`{weekday}`, `{day}`, `{month}`, `{year}`, `{hour12}`, `{hour24}`, `{minute}`, `{ampm}`, with `clock`'s names) |
+| `lock_title` | `"nexus is locked"` |
+| `lock_title_prompting` | `"nexus is waiting for you"` |
+| `lock_prompting` | `"Confirm it is you with {method}."` |
+| `lock_again_key` | `"Press Return or click here to unlock with {method}."` |
+| `lock_again_tap` | `"Tap to unlock with {method}."` |
+| `lock_sleep` | `"Locked when this computer went to sleep. {again}"` |
+| `lock_screen_lock` | `"Locked when the screen locked. {again}"` |
+| `lock_session_switch` | `"Locked when another user session took the screen. {again}"` |
+| `lock_background` | `"Locked when nexus went to the background. {again}"` |
+| `lock_idle` | `"Locked after a while without use. {again}"` |
+| `lock_detail` | `" ({detail})"` (the system's words, as `{detail}` in the lock lines) |
+| `lock_failed` | `"Not unlocked: {method} did not confirm you{detail}. {again}"` (lock lines also take `{method}`, `{again}`, `{retry}`) |
+| `lock_cancelled` | `"Not unlocked: the prompt was cancelled{detail}. {again}"` |
+| `lock_unavailable` | `"Not unlocked: {method} is not available{detail}. Set it up in the system's settings, then {retry}"` |
+| `lock_retry_key` | `"press Return or click here."` |
+| `lock_retry_tap` | `"tap here."` |
+| `lock_method_macos` | `"Touch ID or your password"` (`{method}` on macOS) |
+| `lock_method_windows` | `"Windows Hello"` |
+| `lock_method_linux` | `"your desktop's own screen lock"` |
+| `lock_method_ios_face_id` | `"Face ID or your passcode"` (`{method}` on an iPhone or iPad with Face ID) |
+| `lock_method_ios_touch_id` | `"Touch ID or your passcode"` (with Touch ID) |
+| `lock_method_ios_passcode` | `"your passcode"` (with neither) |
+| `sign_in_locked` | `"Unlock nexus to sign in."` |
+| `sign_in_other_tab` | `"Continue this sign-in in the tab that started it."` |
+| `sign_in_other_window` | `"This sign-in is open in another nexus window."` |
+| `sign_in_opening` | `"Opening the sign-in page…"` |
+| `sign_in_bad_address` | `"The sign-in address failed validation."` |
+| `sign_in_server_machine` | `"Open nexus on the server machine to sign in."` |
+| `sign_in_callback_gone` | `"The sign-in callback is no longer waiting. Retry when this attempt ends."` |
+| `sign_in_code_name` | `"sign-in code"` |
+| `sign_in_code_hint` | `"Paste the code here"` |
+| `vault_title` | `"Secrets"` |
+| `vault_enter_value` | `"Enter the value, then press Return to save."` |
+| `vault_saving` | `"Saving…"` |
+| `vault_opening` | `"Opening…"` |
+| `vault_save_failed` | `"Could not save. Press Return to retry."` |
+| `vault_unavailable` | `"The vault is unavailable. Close and try again."` |
+| `vault_failed` | `"The vault request failed."` |
+| `vault_saved` | `"Saved."` |
+| `vault_empty` | `"No stored secrets. Use /secrets set NAME to add one."` |
 
 A paste of 4 KiB of text or more, a clipboard image, a clipboard file, and a
-file dropped on the window each become an attachment: a stamp in one small bubble above the prompt's text, in paste
-order, lying over the one before it like a pile of files (up to `attachment_stamp_stack` show, `attachment_more` counts
-the rest). An image is a postage-stamp thumbnail; any other file is an abstract document glyph; one still loading is a
+file dropped on the window each become an attachment: a stamp in one row above the prompt, in paste order, on the
+prompt's left edge, `footer_padding` from the output card above, from the prompt below and from each other (up to
+`attachment_stamp_stack` show, `attachment_more` counts the rest). An image is a postage-stamp thumbnail that is its own
+bubble, its corners rounded to `transcript_style.radius` (at most a quarter of the stamp), with nothing around it; any other file is an abstract document glyph; one still loading is a
 dotted glyph, drawn at once while its bytes are read, converted and checked off the frame thread; a failed one is a
-warning glyph, with `attachment_failed` (`{reason}` what went wrong) in a line under the bubble. No name and no size is
+warning glyph, with `attachment_failed` (`{reason}` what went wrong) in a line under the row. No name and no size is
 shown. The draft below is never
 touched, so typing goes on during a load. Enter and Command-Enter send the ready attachments, each as a line naming its
 path in the AI's `incoming/` ahead of the text; a loading one is not sent and stays above the now-empty prompt for the
-next message, as does a failed one until removed. Clicking a stamp removes it; so does `ui_keys.remove_attachment` with
-the caret at the start of the prompt and nothing selected (the newest stamp). Nothing is attached while the window is
+next message, as does a failed one until removed. A click on a stamp does nothing; the clear-prompt key
+(`clear_draft_keys`, Command-Delete) removes every one of them with the draft, and `ui_keys.remove_attachment` with
+the caret at the start of the prompt and nothing selected removes the newest. Nothing is attached while the window is
 locked: the lock cancels every load in flight (`models/PromptAttachments.tla`).
 
 ## The help sheet
 
-`/help`, or Command-? on any tab (`help_keys`, default `["Command+Shift+?", "Command+Shift+/"]`: macOS reports the key
-as "?"), opens a full-window sheet over the whole page; Escape or the same key closes it, the draft untouched. It shows
-the slash commands and the keyboard, each in groups, made from the live command table and key bindings
+`/help`, or Command-? on any tab (Alt+Shift+/ on Linux and Windows; `help_keys`, default `["Command+Shift+?",
+"Command+Shift+/"]`: macOS and Windows report the key as "?", Linux as "/"), opens a popup card in the window's
+middle; only Escape closes it, the draft untouched. While it is open it
+is fully modal: no other key or click (the help key, a click outside the card) does anything but scroll it, and the
+whole window behind it, the tab strip included, is darkened by `help.dim` (Glenn, 2026-12-02: "fully model. nothing
+until you esc.", "so greys out everything, even tabs"). It shows
+the slash commands and the keys in groups, made from the live command table and key bindings
 (`policy/rules/client/window.star`, `_help_sheet`). It lays itself out for the window: as many columns as fit, measured
-from the widest key and description, the two sections side by side from two columns and stacked below that, the type
-scaled with the window; a resize lays it out again at once. It scrolls when it does not fit.
+from each group's widest key and description, its groups flowing down them in order, one column below that, the type
+scaled with the window; a resize lays it out again at once. The card is as wide and tall as what it holds, the margin
+inside it and the same again around it; it scrolls inside when it does not fit.
 
 Everything it shows is config under `help`, read the next time it opens, with no rebuild:
 
 | Key | Default | What it sets |
 |---|---|---|
-| `help.groups` | `_HELP_GROUPS` | The groups, in order: `{"section": "commands" or "keys", "title": ..., "items": [row ids]}`. A row id is a command (`/clear`) or a key row (`send_now`, `stop`, `find_open`, ...). Rows no group names show in a last group, `more_title`. |
-| `help.sections` | Slash commands, Keyboard | Each section's `id` and `title`, in order. |
-| `help.banner` | `true` | The Nexus banner (`docs/nexus-banner.png`, carried in the program) at the top in place of the title; `false` shows the title text. |
+| `help.groups` | `_HELP_GROUPS` | The groups, in order: `{"title": ..., "items": [row ids], "section": id}` (`section` optional: the first section). A row id is a command (`/clear`) or a key row (`send_now`, `stop`, `find_open`, ...), and a group may mix them. Rows no group names show in a last group, `more_title`. |
+| `help.sections` | one, untitled | Each section's `id` and `title`, in order; a section with an empty title draws no heading. |
+| `help.dim` | `0.5` | How dark the window goes behind the popup, 0 (none) to 1 (black). |
+| `help.banner` | `false` | The nexus banner (`docs/nexus-banner.png`, carried in the program) at the top in place of the title; `false` shows the title text. |
 | `help.title`, `help.intro`, `help.close_text`, `help.more_title` | | The words. An empty intro is made from the send key. |
+| `help.version_format` | `"nexus v{version}"` | The running version, one line in the card's bottom right in the text colour; `{version}` is the program's (`1.0.3`). `""` shows none. |
 | `help.layout` | `_HELP_LAYOUT` | Type sizes at a reference window, weights, gaps in ems, `margin`, `column_gap`, `key_gap`, `max_columns`, and `min_scale`/`max_scale`: these set the breakpoints. The banner's: `banner_max_height` (a share of the window's height, 0.2), `banner_min_height` (ems kept before a narrow window shrinks it: it crops from the right first), `banner_word_left`/`banner_word_right` (where the word is across the image), `banner_keep`, the four `banner_fade_*` and `banner_gap`. |
 | `help.colors` | `_HELP_COLORS` | `"oklch(L C H)"` or `"#rrggbb"`: background, title, intro, section, heading, key, key_fill, text, rule. |
-| `help.key_names` | | How a key is drawn (`{"Command": "⌘", "Enter": "↩", ...}`). |
-| `help_keys` | Command-? | The keys that open and close it; `[]` unbinds them. |
+| `help.key_names` | | How a key is drawn, over the platform's table: `_HELP_KEY_NAMES` on macOS and iPad (`{"Command": "⌘", "Enter": "return", ...}`), `_HELP_KEY_NAMES_PC` on Linux and Windows (`{"Command": "Alt", "Enter": "Enter", ...}`). |
+| `help_keys` | Command-? | The keys that open it (only Escape closes it); `[]` unbinds them. |
+
+What the sheet lists, and how it names keys:
+
+- **What a person uses.** Slash commands and keys are for using nexus; configuring it is done by talking with your AI
+  (Glenn, 2026-12-02: "I want to make the way we configure nexus to be TALKING WITH YOUR AI", "using nexus via slash
+  and hotkeys is great", "but we don't configure it that way, TALKING WITH YOUR AI is the UI"; "Secrets are handled by
+  talking with you. That's configuration." "Same with fleet."). `/account` and `/secrets` work when typed and are not
+  listed (`_UNLISTED_COMMANDS`). A secret is still entered only in the vault's own field, never in the chat. One row a
+  command, its argument shown: `/model <model> <effort>` (the effort optional: `/model fable high` or `/model fable`;
+  Glenn, 2026-12-02: "since that will be common path"), `/select <email>`. `/switch` and `/login` are gone (`/login`:
+  Glenn, 2026-12-02, "Maybe there is no need to have two separate commands"): typed, each answers "Use /select
+  <email>." and is never sent. `/help`, `/restart`, `/close` and `/quit` work typed and are
+  left off (Glenn, 2026-12-02: "like closing session, quit window -- these are just ESC"); the one row that closes
+  anything is ⌘W "Close terminal", with the terminal's rows (Glenn: "there is no close tab!", "only the fucking
+  terminal", "cmd-w").
+- **Seven groups in one section, no section heading** (Glenn, 2026-12-02: "OK so maybe essentials are just window
+  things then. hotkey and ESC and show help.", "So maybe \"Prompt\" and \"AI\" is better.", "Yeah the balance is
+  challenging"). Essentials: `` ⌘` `` show or hide nexus, esc, ⌘⇧? show help. AI: ⌘M, ⌘E, ⌘ esc stop, ⌘H hide or show
+  AI chatter, ↑↓ switch account while it is bound. Sound: `/quiet`, `/loud`. Prompt: return, ⌘ return, ⇧ return,
+  ⌘ delete, double-click quotes a paragraph in the prompt, click-drag selects text (across paragraphs; ⌘C copies it).
+  Tabs. Conversation and Model and account (the slash commands). In that order they flow into three columns of nearly
+  one height at the default size (`max_columns` 3): Essentials, AI and Sound; Prompt and Tabs; Conversation and Model
+  and account. Each group lines its rows up on its own key column, so one long key widens only its group. The output
+  selection keys (`output_selection_keys`) and `copy_message_keys` stay bound and are left off (`help.unlisted`).
+- **Keys as the keyboard prints them** (Glenn, 2026-12-02: "When you are on a mac, you should show keys as on a mac.",
+  "or on mac, shift-return :)", "again cmd-delete", "i have to whatever that key is on the left on my mac keyboard
+  mate"). On a Mac a modifier is its key's symbol (⌘ ⇧ ⌥ ⌃) and any other key the word on its keycap: `⌘ return`,
+  `⇧ return`, `⌘ delete`, `⌘ esc`; never a menu glyph (↩ ⌫ ⌦ ⎋ ⇥). A Mac's delete key is Backspace and forward
+  delete has no key of its own, so a row bound to both shows one `delete`. A key with no name in the table shows its
+  own name (`F5`, `Insert`), never a blank. The intro says which keys send in this mode (`⌘ return sends, return
+  holds.` with `hold_on_enter`; `return sends.` without).
+  On Linux and Windows the sheet names keys as a PC keyboard prints them (Glenn, 2026-12-02: "Make sure the windows
+  help and linux help are translated to the actual typical PC keyboards, not mac."): words joined by "+", never a Mac
+  symbol, with Command as Alt and Option as Super by key position (`src/style.h`): `` Alt+` `` show or hide nexus, `Esc`,
+  `Alt+Shift+/` show help (the key with "?" on it), `Alt+Esc` stop, `Enter` and `Alt+Enter`, `Shift+Enter`,
+  `Alt+Backspace` and `Alt+Del` clear the prompt, `Alt+1 … Alt+0`, `Alt+Shift+PgUp`. The text area's word keys are
+  `Ctrl+←`, `Ctrl+→`, `Ctrl+Backspace` and `Ctrl+Del` there (Alt's arrows and Backspace are the window's), and the
+  Mac's Command-Q row is not shown (nothing binds Alt+Q). The window names its platform in the help and window
+  events' state (`platform`: `macos`, `ios`, `linux`, `windows`; `src/style.h` `kKeyboardPlatform`), and the limit
+  card's buttons name their keys the same way. macOS and iPad read exactly as above.
+- **Made from what is bound.** Every key row reads the same config the window binds from: `ui_keys`, `overlay_hotkey`
+  (its code shown as the key it types: `KeyK` reads `K`), `window_keys`, and the maps above. A row with no key bound
+  is not shown. Every command row comes from the command table (`_COMMANDS` and `_COMMAND_HELP`); a command taken out
+  of the table leaves the sheet with it, and one added with no line shows bare, which the help test refuses.
+- **Every character draws.** `help_overlay_unit` (`everyCharacterDraws`) sets every string the sheet holds, in both
+  send modes and with every key a person may bind, in the fonts the window uses, and fails on a character with no glyph
+  or one that only a colour emoji face draws.
+
+`window_keys` is the window's own keys on every tab, by action (the whole map; default below). Actions: `tab_1` to
+`tab_10`, `zoom_in`, `zoom_out`, `open_terminal`, `close_tab` (closes the front tab where its group can be closed: a
+terminal, or a tab type that declares `close`; nothing on the dashboard or an AI's tab), `stop`.
+
+```
+{"Command+1": "tab_1", ..., "Command+0": "tab_10", "Command+=": "zoom_in", "Command+Shift++": "zoom_in",
+ "Command+-": "zoom_out", "Command+T": "open_terminal", "Command+W": "close_tab", "Command+Escape": "stop"}
+```
+
+Not configurable today, and listed as fixed: the prompt's own editing keys (Shift-Return for a new line, Option-arrows,
+Option-delete, Up and Down, Command-C/X/V: Prax's text editing), Tab completing a model, effort or email,
+double-click to quote, and Command-Q (macOS's own Quit, which nexus turns into hide). Slash commands are renamed,
+added or taken out by editing the rules (`_COMMANDS`, `_COMMAND_HELP` in `policy/rules/client/window.star`), not by a
+setting; `command_help` adds or rewords a line.
 
 For example, to put the find keys first:
 
 ```
-Nexus ui set help.groups '[{"section":"keys","title":"Find","items":["find_open","find_next","find_previous"]}]'
+Nexus ui set help.groups '[{"title":"Find","items":["find_open","find_next","find_previous"]}]'
 ```
 
 `help.groups` replaces the whole list: the rows of groups not named fall into the last group, `More`. The shipped
@@ -475,8 +668,8 @@ list to start from is `_HELP_GROUPS` in `policy/rules/client/window.star`; `Nexu
 
 ## Reading the transcript
 
-These keys are client policy (`policy/rules/client/window.star`, defaults in `policy/rules/config.json`), and `/help`
-lists them. Every one uses Command, as the overlay's keys do.
+These keys are client policy (`policy/rules/client/window.star`, defaults in `policy/rules/config.json`); `/help`
+leaves them off (above). Every one uses Command, as the overlay's keys do.
 
 | Config | Shipped keys | What it does |
 |---|---|---|
@@ -485,17 +678,29 @@ lists them. Every one uses Command, as the overlay's keys do.
 | `find_keys` | `Command+F` (`open`), `Command+G` (`next`), `Command+Shift+G` (`previous`) | Opens the find bar over this tab's transcript and focuses its field; the stepping keys are taken only while it is open. |
 | `find_bar_keys` | `Enter` (`next`), `Shift+Enter` (`previous`), `Escape` (`close`) | While the find bar is open. |
 
-How the keys fit with the others: plain `ArrowUp`/`ArrowDown` keep switching accounts on an empty prompt or a focused
-selection, except while the find bar is open, when they are taken from account switching. `Shift`+arrows stay the
-output selection's. A focused selection's `Enter` (quote) is bound after `/select`'s, so it wins while a selection is
+How the keys fit with the others: plain `ArrowUp`/`ArrowDown` are the prompt's and switch no account (below).
+`Command`+`ArrowUp`/`ArrowDown` scroll to the transcript's top and bottom. `Shift`+arrows stay the output selection's. A focused selection's `Enter` (quote) is bound after `/select`'s, so it wins while a selection is
 focused; `Command+Enter` stays `/select`'s. While the find bar is open its `Enter`, `Shift+Enter` and `Escape` are bound
 last: Enter steps instead of holding or sending, and Escape closes the bar before it would hide the overlay. Terminal and
 dashboard tabs bind none of these.
 
+**Keys for the previous and next account.** None by default (Glenn, 2026-12-02: "I want to remove the fast up/down switching. It's too easy for a casual user to accidentally do it, unintended."; and "we cant use cmd-up/down because that top/bottom of output window"). Switching is `/select <email>` and the picker. A person who wants keys for it binds them in their layer, a chord to `-1` (previous) or `1` (next):
+
+```
+Nexus ui set account_switch_keys '{"Control+Alt+ArrowUp": -1, "Control+Alt+ArrowDown": 1}'
+```
+
+They switch the conversation to the previous or next signed-in account, wrapping, on an empty prompt only: while the
+draft holds any text they are not bound, whatever has the focus, so a key that edits text never switches. Pick chords
+nothing else uses: a chord bound here takes the place of its other binding on an AI tab (`Command+ArrowUp` would no longer
+scroll to the top). `/help` lists them under "Model and account" once bound. `Nexus ui unset account_switch_keys` removes them.
+
 **Bus messages.** A bus (AI-to-AI) message always shows whole in the conversation (Glenn, 2026-11-29: "I would like AI
 messages sent between them just to show up in full. I don't want to see the expandable summary OK?"), under one short
 line, `ui_text.bus_label` ("message from nexus/stella"), both in `transcript_style.bus_ink` (blue). Nothing folds or
-expands. The AI receives the message exactly as before; only the display is this.
+expands. The AI receives the message exactly as before; only the display is this. In hide mode, a turn another AI
+opened shows nothing at all, no line and no space; with hide mode off, or `transcript_style.hide_mode.peer_talk`
+`"show"`, each bus message in it is whole as above (docs/peer-talk.md; docs/policy.md "Hide mode").
 
 **Copying.** There are no copy buttons (Glenn, 2026-11-29: "I don't like this new "copy" feature with a button to click.
 please remove it."). Select text and press Command+C; Command+C on a selected code block copies its lines without the
@@ -526,8 +731,13 @@ name (Glenn, 2026-11-29: "I don't like the dot near an AIs name when they have s
 "I don't need it."). Viewing the tab (it is selected in a shown window that has the keyboard) clears the mark on every
 window, which withdraws its notification.
 
-On macOS a "needs you" mark also posts a system notification when the window is hidden, lacks the keyboard, or shows
-another tab; clicking it shows nexus on that AI's tab, and reading the tab anywhere withdraws it. `ui_flags.notifications`
+On macOS, Windows and Linux a "needs you" mark also posts a system notification when the window is hidden, lacks the
+keyboard, or shows another tab; clicking it shows nexus on that AI's tab, and reading the tab anywhere withdraws it. On Windows it
+is a balloon on a nexus icon in the notification area, which Windows shows as a toast: a build from source has no
+installer to register the AppUserModelID a WinRT toast needs. The balloon shows the latest notice; the icon stands while
+any AI's notice is outstanding, and clicking it shows the newest one's tab (`src/notice_tray.h`,
+`models/NoticeTray.tla`). On Linux it is the desktop's notification service (org.freedesktop.Notifications),
+reached over the session bus. `ui_flags.notifications`
 turns them off; the top-level `notification_quiet_ais` (a list of AI names) turns them off per AI; each AI gets at most one
 in `ui_style.notification_interval_seconds`. The title is `ui_text.notification_<reason>_title` and the body the AI's
 own last line (its question, or the error's plain sentence), or `notification_<reason>_body` when it has none; reasons
@@ -553,13 +763,31 @@ marks a new client run. The last partial batch is flushed on normal shutdown. Re
 reported to inspect the preceding frames, rather than starting a profiler after it has passed. The native limits
 bound diagnostic memory/disk usage. Set the flag to false to stop collecting; existing recordings remain available.
 
-User messages, including held and sending messages, are right aligned and wrap at two-thirds of the conversation width. On desktop and laptop their additional maximum is half the window width (`ui_style.desktop_person_viewport_percent`). `ui_style.person_bubble_max_percent` controls this independently of tool and information bubbles. AI replies use `transcript_style.reply_width` from the left.
+User messages, including held, queued and sending messages, are right aligned and at most half the conversation width on a desktop or laptop (Glenn, 2026-12-03: "max for human bubble is 50% on desktop/laptop."). `ui_style.person_bubble_max_percent` controls this independently of tool and information bubbles. A user message whose paragraphs wrap is balanced over all its lines at once, as CSS's `text-wrap: balance`: its bubble takes the one width that balances all its lines best, however many lines that takes, so each paragraph that wraps comes out as near-equal lines rather than full lines and a short last one. A quote's lines take part like any other: each paragraph is measured as the bubble draws it, a quote's in its face and in the room its bar and gap leave, so a quote wraps to near-equal lines with the rest of the bubble. This applies whenever some paragraph wraps, however long: a paragraph of five lines or more keeps the widest width whose last line is at least three fifths of the bubble, so a long message is never drawn in further than it needs to end well and never ends in one word alone. It is worked out afresh for the text a bubble shows, so prompts merged by taking the queue are balanced as one; a message with a picture, a code block or a table, or a word wider than the bubble keeps the width above. AI replies use `transcript_style.reply_width` (two thirds) from the left. On iPad and iPhone both limits collapse: the person's messages and the AI's replies take the conversation's whole width (`ui_flags.mobile_full_width_replies`).
+
+The overlay hides when you switch to another app. This is not a setting (Glenn, 2026-12-02: "i would settle for just
+hide"); an older config's `ui_flags.hide_on_blur` is ignored. The OS's app switcher hides it at once, on the switch:
+Command-Tab on macOS (on the press, while the switcher is up), Alt-Tab and Win-Tab on Windows, Alt-Tab and Super-Tab on
+Linux; the keyboard goes where the switcher sends it (`OverlayRules::switchedAway`, `models/Overlay.tla` `Switch`).
+
+On macOS a launcher opening over the overlay hides it the same way (Glenn, 2026-12-03: "whenever I launch quicksilver
+via control-space, can you please hide the nexus window."). The launchers are the top-level `hide_when_apps_open`, a
+list of bundle ids compared without case (stock `["com.blacktree.Quicksilver"]`; an empty list turns it off), so another
+launcher is added in the profile with no change of code. Quicksilver's Control-Space interface is a non-activating
+panel: it takes the keyboard without activating Quicksilver, so macOS reports no app activation. nexus sees its overlay
+lose the keyboard and, at that moment, a window of a listed app on screen that was not there when the overlay took
+the keyboard (its menu bar status item aside): that is the launcher opening. The windows' owners come from the window
+list (`CGWindowListCopyWindowInfo`, owner and layer only), which asks no permission: no Accessibility, Input
+Monitoring or Screen Recording prompt, and nexus registers or intercepts no key of the launcher's. The hide is the
+hotkey's, and the keyboard stays with the launcher, so the next Command-backtick shows the overlay as it was, its tab
+and drafts kept (`OverlayRules::switchedAway`, `LauncherWatch` in `src/overlay.h`, `watchLaunchers` in
+`src/platform.h`). A launcher inside nexus is to replace Quicksilver (`docs/roadmap.sexp` `launcher-in-nexus`).
 
 `ui_flags.protect_overlay_focus` protects an open desktop overlay against unsolicited focus changes. macOS attempts
-keyboard recovery before hide-on-blur; observed Command–Tab, clicks outside the overlay, sleep/session switching and
-requested browser/sign-in handoffs yield normally. Recovery uses public AppKit APIs and the OS can refuse it. Windows
-uses `LockSetForegroundWindow` while foreground; explicit Alt switching and clicks retain the OS escape behavior.
-Protection never opens a hidden overlay. Turn it off to restore the previous immediate hide-on-blur behavior.
+keyboard recovery before the overlay would hide for the loss; the app switcher, clicks outside the overlay,
+sleep/session switching and requested browser/sign-in handoffs yield normally. Recovery uses public AppKit APIs and the
+OS can refuse it. Windows uses `LockSetForegroundWindow` while foreground; explicit Alt switching and clicks retain the
+OS escape behavior. Protection never opens a hidden overlay. Turn it off to hide at once on any loss of the keyboard.
 On macOS, dismissing the overlay while it has the keyboard (Escape, Command-Q, the hotkey) activates again the app
 that was frontmost when it showed, so its key window takes typing at once; a hide after Command-Tab or a click on
 another app, and a browser/sign-in handoff, leave the keyboard where it went. This is not a flag.
@@ -573,8 +801,9 @@ usable, and new replies paint when they arrive. `dashboard_background_updates: f
 The dashboard page owns its polling cadence; no additional poll is triggered by selection. Hidden updates do not
 request window frames. Security lock screens retain their protected reveal.
 
-Command-R on a dashboard tab reloads its page, as a browser's reload does (`reload_dashboard_keys` in the client's
-config, default `["Command+R"]`; `[]` unbinds it; `/help` lists it). The board navigates to its address again, so the
+A key a person binds with `reload_dashboard_keys` in the client's config reloads a dashboard tab's page, as a
+browser's reload does. None is bound by default (Glenn, 2026-12-02: "Remove the \"reload this dashboard' it's not
+really necessary."): a page that failed to load tries again on its own every 10 seconds; bound, `/help` lists it. The board navigates to its address again, so the
 document and every script and sheet it loads (index.html, app.js) are fetched from the server afresh: the board keeps
 no HTTP cache, and a new document starts with no modules, so a new build of the page shows. Its local storage (folds,
 the scroll) is kept. The page on screen stays until the new one has loaded and settled, then the new one replaces it in

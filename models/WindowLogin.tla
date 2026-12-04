@@ -44,6 +44,9 @@
 (*   LostHoldsNothing  a lost link leaves no sign-in or claim pending       *)
 (*   SelectionSettles  with the link up and every action answered or cut,  *)
 (*                     the window waits for no switch                      *)
+(*   ChoiceSwitches    a pick on the card of another account the server    *)
+(*                     says is signed in sends the switch to it, unless    *)
+(*                     one is in flight already                            *)
 (*                                                                         *)
 (* Fault names a reversed witness (models/witnesses/WLogin*.cfg):          *)
 (*   "reopen"     the window before 2026-12-01: a sign-in that reopened a  *)
@@ -60,6 +63,10 @@
 (*                in; SwitchOnTruth must fail                              *)
 (*   "keep"       a lost link that keeps the pending sign-in;              *)
 (*                LostHoldsNothing must fail                               *)
+(*   "card-login" the window before 2026-12-04: every row of the card was  *)
+(*                a sign-in alone, so a signed-in row sent nothing and a   *)
+(*                conversation on a signed-out account could not be taken  *)
+(*                back from the card; ChoiceSwitches must fail             *)
 (*                                                                         *)
 (* WindowLoginTrace.tla binds FrameHost to it: tests/window/               *)
 (* window_login_walk.cpp.                                                  *)
@@ -191,10 +198,10 @@ Back ==
 ----------------------------------------------------------------------------
 \* The person's steps in the tab, on the state the window holds (the server's latest), link up.
 
-\* /select (sl) or /login of account x: FrameHost::startLogin.
-Start(x, sl) ==
+\* /select (sl) or /login of account x: FrameHost::startLogin, the step named `name`.
+StartAs(x, sl, name) ==
     /\ link = "up" /\ UNCHANGED <<acct, need, offer, flows, applied, link>>
-    /\ op' = IF sl THEN "select" ELSE "login"
+    /\ op' = name
     /\ IF sl /\ sel # 0 THEN UNCHANGED <<window, queue, sent>> /\ out' = NoOut
        ELSE IF ~need[x] THEN
             IF sl /\ acct # x THEN Send("set", x, acct, 0) /\ sel' = sent + 1 /\ UNCHANGED <<login, claim, owned>>
@@ -216,6 +223,17 @@ Start(x, sl) ==
                     /\ claim' = [C1 EXCEPT ![x] = [on |-> TRUE, flow |-> 0, act |-> sent + 1]]
                     /\ owned' = O1 \cup {x} /\ UNCHANGED sel
 
+Start(x, sl) == StartAs(x, sl, IF sl THEN "select" ELSE "login")
+
+\* A pick on the sign-in card or the /select picker, a row or its Enter (FrameHost::accountAction "sign_in:",
+\* chooseAccount): /select of x, but for the conversation's own account, which is its sign-in alone. Nothing while a
+\* switch is in flight (FrameHost::previewAccounts offers no picker then).
+Choose(x) ==
+    IF sel # 0
+    THEN /\ link = "up" /\ UNCHANGED <<server, applied, link, window, queue, sent>> /\ out' = NoOut
+         /\ op' = "choose-" \o x
+    ELSE StartAs(x, x # acct /\ Fault # "card-login", "choose-" \o x)
+
 \* Enter on the sign-in card of the conversation's own account: FrameHost::activateSignIn.
 Card ==
     /\ link = "up" /\ UNCHANGED <<acct, need, offer, flows, applied, link>> /\ op' = "card"
@@ -235,7 +253,7 @@ Pick(x) ==
 
 Next ==
     \/ Apply \/ Back \/ \E how \in {"resend", "cut"} : Lost(how)
-    \/ \E x \in Accts : SignedIn(x) \/ FlowEnds(x) \/ OtherTakes(x) \/ SignOut(x) \/ Pick(x)
+    \/ \E x \in Accts : SignedIn(x) \/ FlowEnds(x) \/ OtherTakes(x) \/ SignOut(x) \/ Pick(x) \/ Choose(x)
                         \/ \E sl \in BOOLEAN : Start(x, sl)
     \/ Card
 
@@ -257,4 +275,5 @@ OneSwitchInFlight == \A i \in DOMAIN queue : queue[i].k = "set" => queue[i].n = 
 FlowLive == login # NoLogin /\ need[login.x] => (login.act # 0 /\ applied < login.act) \/ offer[login.x].by = "mine"
 LostHoldsNothing == link = "down" => login = NoLogin /\ \A x \in Accts : ~claim[x].on
 SelectionSettles == link = "up" /\ queue = <<>> => sel = 0
+ChoiceSwitches == \A x \in Accts : op = "choose-" \o x /\ x # acct /\ ~need[x] => out.k = "set" \/ sel # 0
 =============================================================================

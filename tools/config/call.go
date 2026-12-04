@@ -35,7 +35,7 @@ type request struct {
 
 func command(q request, actor string) ([]string, string, error) {
 	args := strings.Fields(q.Action)
-	invalid := errors.New("invalid config arguments")
+	invalid := errors.New(configActions)
 	grant := ""
 	switch q.Action {
 	case "inventory":
@@ -119,7 +119,7 @@ func call(args []string, in io.Reader, out io.Writer) error {
 	dec.DisallowUnknownFields()
 	var q request
 	if err = dec.Decode(&q); err != nil {
-		return errors.New("invalid config fields")
+		return fmt.Errorf("invalid config fields (%v): nexus_config takes action, kind, name, fields, reason, since, limit, after, waitSeconds, dryRun and runId; nova-config's own command line goes to nexus_registry as args", err)
 	}
 	if q.WaitSeconds < 0 || q.WaitSeconds > 8 || q.After != nil && *q.After < 0 || (q.After != nil || q.WaitSeconds != 0) && q.Action != "friend watch" {
 		return errors.New("invalid watch cursor")
@@ -171,16 +171,11 @@ func call(args []string, in io.Reader, out io.Writer) error {
 			return err
 		}
 		if !allowed() {
-			return errors.New("capability revoked")
+			// Taken away while this call waited for the store: said as any other refusal, with who grants it again.
+			return capabilities.Refusal(root, actor, grant)
 		}
-		st := localStore{dir: dir, Rows: map[string]map[string]Row{}}
-		raw, err := capabilities.ReadOwned(filepath.Join(dir, "state.json"), 256<<20)
-		if err == nil {
-			err = json.NewDecoder(bytes.NewReader(raw)).Decode(&st)
-			if err != nil || st.Rows == nil {
-				return errors.New("invalid config store")
-			}
-		} else if !errors.Is(err, os.ErrNotExist) {
+		st, err := openLocal(dir)
+		if err != nil {
 			return err
 		}
 		if q.Action == "fleet targets" {
@@ -203,13 +198,9 @@ func call(args []string, in io.Reader, out io.Writer) error {
 			return rentReport(&st, time.Now(), out)
 		}
 		if q.Action == "friend watch" {
-			var cursor int64
-			for i := len(st.Entries) - 1; i >= 0; i-- {
-				h := st.Entries[i]
-				if h.Kind == "friend" || h.Kind == "harness" {
-					cursor = h.ID
-					break
-				}
+			cursor, err := st.friendCursor()
+			if err != nil {
+				return err
 			}
 			if q.After == nil || *q.After != cursor {
 				return st.WatchFriends(context.Background(), func(snapshot any) error {
@@ -224,6 +215,9 @@ func call(args []string, in io.Reader, out io.Writer) error {
 			}
 			time.Sleep(100 * time.Millisecond)
 			continue
+		}
+		if q.Action == "inventory" && len(st.Rows["machine"]) == 0 {
+			return errors.New(noInventory)
 		}
 		deps := deps{getenv: func(string) string { return "" }, hostname: os.Hostname, now: time.Now, store: &st}
 		var diagnostics bytes.Buffer
@@ -261,3 +255,15 @@ func main() {
 		os.Exit(1)
 	}
 }
+
+// configActions is the refusal of a call nexus_config does not take: every action it does, so the next call is right.
+const configActions = "invalid config arguments: action is <kind> list|show|add|set|remove (kind machine, service, " +
+	"friend, harness, model, provider or rented; name the row in name, a write's fields in fields), history (kind and " +
+	"name narrow it), inventory (name: one host), friend watch, or fleet targets|rented|commit-guard|apply|status|cancel; " +
+	"fields, reason and dryRun go only with add, set or remove"
+
+// noInventory answers an inventory of Nexus's own records when they hold no machine: an empty inventory read as "the
+// fleet has no hosts" while the registry held all fourteen (Emma, 2026-12-02).
+const noInventory = `nexus's own records hold no machines, so nexus_config has no inventory to give; the fleet's ` +
+	`inventory is the registry's: nexus_registry ["inventory"] (a summary), ["inventory", "--host", <name>] or ` +
+	`["inventory", "--list"]`

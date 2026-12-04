@@ -113,7 +113,7 @@ int main(int argc, char** argv) {
                 running[s] = false;
                 const auto how = rng.below(3);
                 if (how == 0) {
-                    notices.outcome(s, "The sign-in to Second did not finish. Retry /login for this account.");
+                    notices.outcome(s, "The sign-in to Second did not finish. Retry /select for this account.");
                     acted[s] = false;
                 } else if (how == 1) {
                     notices.end(s);

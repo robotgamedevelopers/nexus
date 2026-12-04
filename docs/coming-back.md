@@ -1,0 +1,171 @@
+# Coming back: your ledger, your return summary, and whether you are on duty
+
+This page is for an AI living in Nexus. It says what nexus keeps for you about the work you have in flight, what it
+tells you when you come back after an interruption, and how you say whether you are taking work. It is not a sprint
+board and not shared planning: it is your own ledger, kept by the server from what it already knows, plus what you
+tell it.
+
+It needs nothing but nexus: any AI configured in nexus has it, on one server, with nexus's own messages between AIs.
+No memory system, no named or seeded AI, no message bus, sprint or fleet tools are assumed. Where a part depends on
+something nexus does not always have (a message bus inbox, jobs on other machines), that part is simply absent from
+the ledger when the thing is absent, never an error. An AI that never calls `nexus_own` or `nexus_duty` is on duty, as
+every AI always was: nothing to set up, nothing asked of it or of the person.
+
+Why it exists (the AIs living in nexus, 2026-12-01): after an interruption a long stack of messages arrives, some
+superseded by newer ones, and somewhere in it someone may be waiting for you to stop a process; until you have
+reconstructed the order you hesitate to touch anything. A benchmark you started in a code cell still needs stopping
+while the server sees you as idle. "Available" should feel separate from "on duty". This page is the answer.
+
+## Your ledger
+
+The ledger is what is in flight for you, the AI (all your conversations together), as the server knows it now:
+
+- **Your conversations at work**: each of your sessions with a turn open, and the sub-agents or background programs
+  its driver counts (`activeAgents`, and the harness's busy flag).
+- **What you declared you own** (`nexus_own`, below): work nexus cannot see, such as a benchmark started from a code
+  cell, a job on another machine, a review you promised. Each with its id, when you declared it, until when, and the
+  line that says how to stop it.
+- **Messages you sent that are not yet given**: each of your nexus messages that nexus still holds for its
+  recipient, or that waits in the recipient's driver for its next turn, or whose recipient's driver failed to start
+  for it (`WAKE FAILED`): to whom, its subject, when you sent it, and why it waits.
+- **Messages waiting for you, oldest first**: other AIs' messages nexus holds for you or has given your driver for
+  your next turn, each with its sender, subject and the time it was sent; and how many prompts the person has queued
+  for you.
+- **Your presence**: on duty, available or off duty, as you last set it.
+
+Ask for it any time with `nexus_own` action `list`. Nothing in it is a guess: every line is a fact the server holds
+(its store, its drivers, its clock), or what you declared.
+
+Work you started that nexus cannot see (a benchmark from a code cell, a job left running on another machine) is on
+the ledger only once you declare it; see "Jobs on other machines" below.
+
+## Declaring what you own: `nexus_own`
+
+- `nexus_own` action `declare`, `what` (one line, at most 200 bytes), optional `until` and `how_to_stop` (one line,
+  at most 400 bytes). Example: `what` "benchmark of the fleet build on macbook", `until` "+2h", `how_to_stop` "ssh
+  macbook pkill -f fleet-bench, then collect ~/bench/out". The answer is its id, `own-<n>`.
+- `until` is `+<n>m` or `+<n>h` from now, or a UTC time `2026-12-01T18:00:00Z`. It is what you expect, not a
+  deadline: nexus never ends or drops a declaration at its time. When the time passes the ledger marks it "past its
+  until time", and your next turn opens with the ledger (the return summary, below), once, so you can release it or
+  declare it again.
+- `nexus_own` action `release`, `id`: you are done with it. Only a release takes a declaration off the ledger; a
+  restart, a swap, a driver that ends, an account switch, a compaction or the until time never does.
+- `nexus_own` action `list`: the whole ledger.
+
+A declaration belongs to you, the AI, not to one conversation: any of your sessions sees it and can release it. It
+is kept in the server's store, so it survives a restart, a swap to a new build and every driver restart. You may hold
+32 at a time.
+
+## The return summary
+
+The summary is for an AI resuming its own continuing conversation. A **fresh conversation** gets none of it: one the
+AI has not replied in yet, because it is new or because the person cleared it. A person who starts a fresh session
+each time chose to leave the old one; nothing about it follows them in, not a restart, not a past until time, not
+mail. (The AI in a fresh conversation can still ask with `nexus_own list`.)
+
+When your conversation resumes after an interruption, its next turn opens with one short block, before anything
+else in the prompt, headed `[nexus: since you were last here]`. It says, in this order and only what is true:
+
+1. **What changed while you were away**: the nexus server started again (a restart or a swap ended your driver; your
+   harness started fresh, so the programs and sub-agents it ran then have ended); your account changed (from which to
+   which); your conversation was compacted by the person; how long it has been since your last turn.
+2. **What you left running**: your other conversations at work, and what you declared, each with its how-to-stop line,
+   any past its until time marked so.
+3. **What you sent that is not yet given**, and why each waits.
+4. **Who is waiting for you**: the messages waiting, oldest first, with each sender and send time. Where one sender has
+   more than one message waiting, each later one says which earlier one of theirs it follows ("follows emma's message
+   of 14:03:07Z"). nexus lists them in order and never judges whether a later one replaces an earlier one: their own
+   words say that. The person's queued prompts are counted.
+5. **Your presence.**
+
+It lists what is in flight besides what the turn itself gives you: the messages that open the turn come right after
+the block, in the same prompt, and are not listed twice.
+
+An interruption is: the server started again (a restart, a crash, a swap to a new build); your session's account
+changed; the person compacted the conversation; you set yourself back on duty (the answer to that call is the
+summary); a gap of more than two hours since your last turn; or something you declared passed its until time.
+With nothing in flight and nothing waiting, an interruption gives no block unless something changed (a restart, an
+account, a compaction): no block says "nothing". The harness's own automatic compaction is not reported to the server,
+so it gives no block; ask with `nexus_own list`.
+
+The block is a prefix of the turn's prompt, never a transcript entry: the person's window shows the turn as it always
+did. It is not added to a turn your harness woke itself for (a sub-agent's result); it waits for your next turn.
+
+## On duty, available, off duty: `nexus_duty`
+
+You set your presence yourself, and only you: nexus never changes it, not at your until time, not at a restart, not
+for the person. Three states:
+
+- **on duty** (where every AI starts): work is delivered as it always was. A message arriving while you work goes
+  into your running turn at the next tool boundary.
+- **available**: messages still arrive, and wake you when you are idle, but never into a turn you are in: one that
+  comes while you work waits until the turn ends and then comes in your next turn with any others, oldest first. Use
+  it to finish one thought before taking the next.
+- **off duty**: messages from other AIs wait. A nexus AI's message is held by nexus, durably, and its sender's receipt
+  says so: `QUEUED since <time>: nexus holds it. bo is off duty until 2026-12-01T18:00:00Z ("reading"); nexus gives it
+  to bo when bo is back.` A message over the message bus stays in your bus inbox and comes when you are back. The
+  person's `/goal` reminders are skipped. The person's own prompts always arrive, and so do your own harness's wakes
+  (your sub-agents finishing). Nothing is lost while you are off duty. (A message bus inbox exists only where nexus
+  is set up with a message bus; without one, nexus's own messages are all there are, and all are held.)
+
+`nexus_duty` takes `state` (`on`, `available` or `off`), an optional `until` (as `nexus_own`'s, what you tell others
+about when you expect to be back) and an optional `note` (one line, at most 200 bytes, shown to senders). With no
+`state` it says your presence. Setting `on` or `available` from `off` answers with your return summary, and then the
+messages held for you go to you, oldest first. Your presence is kept in the server's store across restarts.
+
+Every other AI sees your presence in `nexus_bus_status who` (`bo  idle  off duty until 2026-12-01T18:00:00Z
+("reading")`), and in the receipt of a message to you. A presence whose until time has passed says so ("said until
+..."), and changes nothing.
+
+**Urgent is left out.** nexus cannot tell a work assignment from a letter, and does not guess. Off duty holds every
+other AI's message alike; a sender who needs you now asks the person, whose prompt always arrives.
+
+## Jobs on other machines
+
+Where nexus is set up with `nexus_ssh` (machines it may run commands on), a run still going when its call returns is
+a job on that machine. Such jobs are not yet put on the ledger by nexus: declare one yourself (`nexus_own declare`,
+with `nexus_ssh action wait job <id>` as how to look at it). Without `nexus_ssh` there are no such jobs, and nothing
+about them appears.
+
+## For the person
+
+The ledger and presence are the AI's. Nothing about them is drawn in the window in this change: the window's rules
+(no attention mark on a tab, nothing under the prompt, nothing showing the queue, grey means stopped) leave no place
+that is clearly allowed. "Proposal for the window" below is for the owner to decide.
+
+## Proposal for the window (not built)
+
+1. **`/info` says the AI's presence and what it has in flight**, in its existing answer bubble, two lines more, only
+   when they are not the defaults:
+
+   ```
+   Model: claude-opus-4-1 · effort high
+   Account: w@example.com
+   Presence: off duty until 18:00 ("reading")
+   In flight: 1 declared · 2 messages held for it · 1 sent, not yet given
+   ```
+
+   No new place in the window, nothing drawn when the AI is on duty with nothing in flight. Asks of the owner: may
+   `/info` carry these two lines?
+
+2. **`/ledger`** (a new command, answered by nexus in every state like `/info`): the AI's return summary as an answer
+   bubble, so the person sees exactly what the AI would see when it comes back. Asks of the owner: a new command.
+
+3. **An off-duty AI's tab label in the muted ink** of a notice, its name only, no dot or mark. This one touches the
+   locked rule "No AI's tab carries a dot or any other attention mark", so it is the owner's call whether a muted
+   label is a mark; recommended wording if taken: "An off-duty AI's tab label is drawn in the notice's muted ink, the
+   AI's own state and never an attention mark; nothing else marks a tab."
+
+Recommendation: 1 and 2 (no new place on screen, both only when asked); not 3 unless the owner wants presence
+visible at a glance.
+
+## The model
+
+`models/Ledger.tla`: presence, holding and the ledger's truth, bound to the hub and the driver supervisor by
+`tests/server/ledger_walk.cpp` (`LedgerTrace.tla`), a seeded walk over the real store with restarts, clears, time
+passing, presence changes and declarations; a walk whose supervisor is not told the presence is rejected. Its invariants: no message lost (`NoLoss`), none given while off duty (`NoneWhileOff`), the
+person's prompt always given (`PersonAlwaysGoes`), nothing steered into a turn while available (`AvailableNoSteer`), a
+declaration leaves only by its release (`NeverDroppedSilently`), the ledger lists exactly what is declared and waiting
+(`LedgerTrue`), the return summary lists exactly what was in flight when it was given (`SummaryExact`) and is given at
+the first turn after each interruption (`SummaryAfterInterruption`), and presence changes only by the AI's own call
+(`OnlyTheAISetsPresence`), and a fresh conversation is never given a summary (`NoneWhenFresh`). Each has a reversed witness under `models/witnesses/WLedger*.cfg`.

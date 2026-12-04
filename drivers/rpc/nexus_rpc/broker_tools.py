@@ -1,4 +1,4 @@
-"""GitHub and ssh for an AI as Nexus tools: run by the driver, outside the AI's sandbox, on the person's own logins.
+"""GitHub and ssh for an AI as nexus tools: run by the driver, outside the AI's sandbox, on the person's own logins.
 
 nexus_github runs `gh` with the person's GitHub login (pull requests, issues, checks, the API); nexus_ssh runs a command
 on a fleet machine, or copies a file between the AI's home and one, with the person's ssh setup. The AI never reads the
@@ -6,12 +6,14 @@ token or a key: gh runs only the commands, subcommands and API endpoints on its 
 requests, issues, reviews, runs and releases; never a credential, a key, a hook, a secret or a setting), and reads no
 local file but a release's files from the AI's home, copied first. Each call is one plain line in the server log
 (git_grant.log)."""
+from . import served
 import asyncio
 import ipaddress
 import json
 import os
 import posixpath
 import re
+import secrets
 import shlex
 import shutil
 import signal
@@ -30,28 +32,9 @@ from .git_grant import log
 
 GITHUB = "nexus_github"
 SSH = "nexus_ssh"
-TOOLS = [
-    {"name": GITHUB,
-     "description": "Run the GitHub CLI (gh) on the person's GitHub login: pull requests, issues, Actions runs and "
-                    "checks, repositories, releases, search and the API. Give gh's arguments without 'gh', the "
-                    "subcommand right after the command, and name the repository with --repo owner/name. A "
-                    "release's files are paths in your home; a body goes inline. Plain git pull and git push in your "
-                    "home already work.",
-     "inputSchema": {"type": "object", "required": ["args"], "additionalProperties": False, "properties": {
-         "args": {"type": "array", "minItems": 1, "items": {"type": "string"}}}}},
-    {"name": SSH,
-     "description": "Run a command on a fleet machine by its ssh name (run), or copy a file to one (copy_to) or "
-                    "from one (copy_from). The local file is in your work directory or your tmp (TMPDIR or /tmp); a "
-                    "relative path is taken from your work directory. copy_to makes the remote folder if it is missing.",
-     "inputSchema": {"type": "object", "required": ["action", "host"], "additionalProperties": False, "properties": {
-         "action": {"type": "string", "enum": ["run", "copy_to", "copy_from"]},
-         "host": {"type": "string"},
-         "command": {"type": "string", "description": "For run: the shell command on the machine"},
-         "path": {"type": "string", "description": "For copy_to: the file to send. For copy_from: where it lands, a file "
-                                                   "or a folder (ending in / or existing) that keeps the remote name"},
-         "remote": {"type": "string", "description": "For copy_to and copy_from: the path on the machine"}}}},
-]
+TOOLS = [served.tool(GITHUB), served.tool(SSH)]
 NAMES = {tool["name"] for tool in TOOLS}
+SCHEMAS = {tool["name"]: tool["inputSchema"] for tool in TOOLS}
 
 # gh's commands an AI may run, each with the subcommands it may run (named right after the command). Left out: auth,
 # config, secret, variable, ssh-key, gpg-key, codespace, extension, alias, gist and the rest, which print, change or hold
@@ -343,7 +326,7 @@ def home_root(home):
 def places(home, tmp=()):
     """Where an AI's copy may read or write, each as the kernel names it: its work directory (the home, first) and its
     temporary directories (`tmp`: its TMPDIR and /tmp, the process wall's tmp), each that exists. Glenn, 2026-11-30:
-    Nexus AIs are confined to their work directory and tmp."""
+    nexus AIs are confined to their work directory and tmp."""
     roots = [home_root(home)]
     for folder in tmp:
         try:
@@ -551,14 +534,12 @@ def ssh_argv(arguments, home, cwd, *, machines=(), local=this_machine, tmp=()):
     if local(host):
         raise ValueError(f"{host} is this machine: nexus_ssh reaches only the fleet's other machines.")
     options = SSH_OPTIONS
-    if action == "run":
-        command = arguments.get("command")
-        if not isinstance(command, str) or not command.strip():
-            raise ValueError("Give the command to run.")
-        return ["/usr/bin/ssh", *options, "--", host, command], None
+    if action in ("run", "wait"):
+        verb, job, seconds, command = job_call(arguments)
+        return ["/usr/bin/ssh", *options, "--", host, job_command(verb, job, seconds, command)], None
     remote = arguments.get("remote")
     if not isinstance(remote, str) or not remote or remote.startswith("-") or "\n" in remote:
-        raise ValueError("Give the path on the machine.")
+        raise ValueError("Give remote, the path on the machine (and path, the file in your work directory or tmp).")
     if action == "copy_to":
         return ["/usr/bin/scp", "-q", *options, "--", str(copy_out_of_home(home, arguments.get("path"), cwd, tmp)),
                 f"{host}:{remote}"], None
@@ -568,29 +549,164 @@ def ssh_argv(arguments, home, cwd, *, machines=(), local=this_machine, tmp=()):
         incoming = Path(cwd) / "incoming"
         return (["/usr/bin/scp", "-q", *options, "--", f"{host}:{remote}", str(incoming)],
                 lambda: write_target(home, path, remote, incoming, tmp))
-    raise ValueError("The action is run, copy_to or copy_from.")
+    raise ValueError("The action is run, wait, copy_to or copy_from.")
+
+
+# A run on a fleet machine is a job there (models/SshJob.tla): the command runs detached from the ssh connection, under
+# nohup in a session of its own (setsid, or perl's on a Mac), its output and then its exit code written into
+# ~/.nexus-jobs/<job>/ on the machine. So a call that ends, whatever ends it (its own timeoutSeconds, the harness's
+# deadline, a dropped connection, the driver stopping), never ends the command (Johnny, 2026-12-01: a multi-minute
+# cmake build over nexus_ssh came back "The call did not finish." with the remote make gone and its link half done).
+# The same script waits for the exit file up to the call's seconds and prints one line saying what it found, then the
+# end of the output: `nexus-job-exit <job> <code> <bytes>`, `nexus-job-running <job> <bytes>` or `nexus-job-unknown
+# <job>`. An exit once reported marks the job collected; a job collected more than a day before goes at the next run.
+# It is POSIX sh, run by the login shell ssh starts (bash or zsh on the fleet); the command itself runs in that login
+# shell ($SHELL -c), in the home directory, as a plain ssh command did.
+# A run claims its job with a file made by the shell with O_EXCL (set -C), <job>.claim beside the job's directory, so
+# one run of a job id starts it however many arrive at once (a retried call overlapping the first). It used to be
+# `mkdir "$d"`, but mkdir is not atomic everywhere: on Ubuntu 26.04 it is uutils', and two concurrent calls both
+# succeed. The claim goes with the directory when a collected job is removed.
+JOB_SCRIPT = r"""set -u
+base="$HOME/.nexus-jobs"
+d="$base/$2"
+umask 077
+case $1 in
+run)
+  mkdir -p "$base" && ( set -C; : > "$d.claim" ) 2>/dev/null && mkdir -p "$d" \
+    || { echo "nexus-job-refused $2 could not make $d"; exit 0; }
+  find "$base" -mindepth 2 -maxdepth 2 -name collected -mtime +0 2>/dev/null | while IFS= read -r f; do
+    rm -rf "${f%/collected}" "${f%/collected}.claim"
+  done
+  printf '%s\n' "$4" > "$d/command"
+  : > "$d/out"
+  if command -v setsid >/dev/null 2>&1; then s=setsid
+  elif command -v perl >/dev/null 2>&1; then s="perl -MPOSIX -e POSIX::setsid();exec(@ARGV)||exit(127)"
+  else s=; fi
+  set -m 2>/dev/null
+  $s nohup /bin/sh -c '"$1" -c "$2" > "$3/out" 2>&1 < /dev/null; echo $? > "$3/exit.tmp"; mv -f "$3/exit.tmp" "$3/exit"' \
+    nexus-job "${SHELL:-/bin/sh}" "$4" "$d" > /dev/null 2>&1 < /dev/null &
+  echo $! > "$d/pid"
+  set +m 2>/dev/null
+  echo "nexus-job-started $2"
+  ;;
+*)
+  [ -d "$d" ] || { echo "nexus-job-unknown $2"; exit 0; }
+  ;;
+esac
+i=0
+while [ ! -e "$d/exit" ]; do
+  if [ "$i" -ge "$3" ]; then
+    echo "nexus-job-running $2 $(wc -c < "$d/out" 2>/dev/null || echo 0)"
+    tail -c 131072 "$d/out" 2>/dev/null
+    exit 0
+  fi
+  sleep 1
+  i=$((i + 1))
+done
+: > "$d/collected"
+echo "nexus-job-exit $2 $(cat "$d/exit") $(wc -c < "$d/out")"
+tail -c 131072 "$d/out"
+"""
+JOB = re.compile(r"[0-9a-f]{16}")
+JOB_SECONDS = 150
+JOB_MAX_SECONDS = 3600
+# How much longer than its seconds the driver lets a job call's ssh run: connecting, and the script's own last poll.
+JOB_SLACK = 60
+
+
+def new_job():
+    return secrets.token_hex(8)
+
+
+def job_call(arguments):
+    """(verb, job, seconds, command) of a run or a wait, or ValueError. A run carries the job id call() gave it."""
+    action, job = arguments.get("action"), arguments.get("job")
+    seconds = arguments.get("timeoutSeconds", JOB_SECONDS)
+    if isinstance(seconds, bool) or not isinstance(seconds, int) or not 0 <= seconds <= JOB_MAX_SECONDS:
+        raise ValueError(f"timeoutSeconds is a whole number of seconds from 0 to {JOB_MAX_SECONDS}.")
+    if not isinstance(job, str) or not JOB.fullmatch(job):
+        raise ValueError("Give the job id a run returned (16 hex digits)." if action == "wait" else
+                         "The run has no job id.")
+    if action == "wait":
+        return "wait", job, seconds, None
+    command = arguments.get("command")
+    if not isinstance(command, str) or not command.strip():
+        raise ValueError("Give the command to run.")
+    return "run", job, seconds, command
+
+
+def job_command(verb, job, seconds, command=None):
+    """The remote command line for a job's run or wait: JOB_SCRIPT with its arguments, for the login shell ssh starts."""
+    words = ["sh", "-c", JOB_SCRIPT, "nexus-job", verb, job, str(seconds), *([command] if verb == "run" else [])]
+    return " ".join(shlex.quote(w) for w in words)
+
+
+def job_reply(host, job, seconds, code, output, truncated=False):
+    """What a job's run or wait tells the AI, from what the remote script printed (job_command) and ssh's exit `code`
+    (None: the call's own deadline cut it). (result, log word)."""
+    lines = output.split(b"\n")
+    # The script's own lines come before the command's output; a shell may say something first (dash, set -m).
+    started = any(line == f"nexus-job-started {job}".encode() for line in lines[:8])
+    head = next((i for i, line in enumerate(lines[:8]) if line.startswith((b"nexus-job-exit ", b"nexus-job-running ",
+                                                                          b"nexus-job-unknown ",
+                                                                          b"nexus-job-refused "))), None)
+    wait_again = (f"Wait for it with nexus_ssh action wait, host {host}, job {job} (timeoutSeconds 0 only looks). "
+                  f"Nothing was stopped.")
+    if head is None:
+        if code is None:
+            if started:
+                return {"content": [{"type": "text", "text": f"Running on {host} as job {job}: the call stopped "
+                                                            f"waiting before the machine answered. {wait_again}"}],
+                        "isError": False}, "running"
+            return refused(f"ssh to {host} did not answer within {seconds + JOB_SLACK} s. The command may or may not "
+                           f"have started there: look with nexus_ssh action wait, host {host}, job {job}, "
+                           f"timeoutSeconds 0."), "failed: timeout"
+        # ssh's own failure (connection, login), before the script ran: its words, as a plain command's were.
+        return text(code, output, truncated), f"exit {code}"
+    words = lines[head].decode(errors="replace").split()
+    rest = b"\n".join(lines[head + 1:])
+    if words[0] == "nexus-job-unknown":
+        return refused(f"{host} has no job {job}: it never started there, or it finished and its exit code was "
+                       "returned more than a day ago."), "refused"
+    if words[0] == "nexus-job-refused":
+        return refused(f"The job could not start on {host}: {' '.join(words[2:])}."), "refused"
+    total = int(words[-1]) if words[-1].isdigit() else len(rest)
+    cut = (f"[earlier output cut: {total} bytes in all, the whole in ~/.nexus-jobs/{job}/out on {host}]\n"
+           if total > len(rest) else "")
+    body = cut + rest.decode(errors="replace")
+    if words[0] == "nexus-job-running":
+        return {"content": [{"type": "text", "text": f"Running on {host} as job {job} after {seconds} s. {wait_again} "
+                                                    f"Its output so far ends:\n{body}"}],
+                "isError": False}, "running"
+    exit_code = int(words[2]) if len(words) > 2 and words[2].lstrip("-").isdigit() else -1
+    return {"content": [{"type": "text", "text": f"Exit {exit_code}\n{body}"}], "isError": exit_code != 0}, \
+        f"exit {exit_code}"
 
 
 async def run(argv, cwd, timeout=600):
+    """Run argv: (exit code, the first LIMIT bytes of its output, whether more came). On `timeout` the process group is
+    ended and the exit code is None."""
     proc = await asyncio.create_subprocess_exec(*argv, cwd=cwd, stdin=asyncio.subprocess.DEVNULL,
                                                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
                                                 start_new_session=True,
                                                 env={**os.environ, "GH_PROMPT_DISABLED": "1", "NO_COLOR": "1"})
-    output, truncated = bytearray(), False
+    output, truncated, timed_out = bytearray(), False, False
     try:
         async with asyncio.timeout(timeout):
             while chunk := await proc.stdout.read(32768):
-                room = LIMIT - len(output)
+                room = LIMIT * 2 - len(output)
                 output.extend(chunk[:room])
                 truncated |= len(chunk) > room
             await proc.wait()
+    except TimeoutError:
+        timed_out = True
     finally:
         try:
             os.killpg(proc.pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
         await proc.wait()
-    return proc.returncode, bytes(output), truncated
+    return (None if timed_out else proc.returncode), bytes(output), truncated
 
 
 async def ssh_checked(arguments, home, cwd, registry, tmp=()):
@@ -599,11 +715,19 @@ async def ssh_checked(arguments, home, cwd, registry, tmp=()):
     return await asyncio.to_thread(ssh_argv, arguments, home, cwd, machines=machines, local=this_machine, tmp=tmp)
 
 
-async def call(name, arguments, *, ai, home, registry=None, tmp=(), runner=run, ssh=ssh_checked):
+async def call(name, arguments, *, ai, home, registry=None, tmp=(), runner=run, ssh=ssh_checked, job=new_job):
     """One tool call: the result for the AI, and one line in the server log. `registry` is the vault binding the
     fleet's machine list is read through (registry_tool); `tmp` the AI's temporary directories, which a copy may read
-    from or land in besides its home."""
+    from or land in besides its home. `job` names a new run's job (tests give a fixed one)."""
     arguments = arguments if isinstance(arguments, dict) else {}
+    unknown = sorted(set(arguments) - set(SCHEMAS[name]["properties"]))
+    if unknown:
+        # A field the tool does not take is named with the ones it does, not left to a failure further on (Emma,
+        # 2026-12-02: localPath and remotePath for path and remote got a bare refusal).
+        log(ai, name, "-", "-", "refused")
+        return refused(f"{name} takes {', '.join(SCHEMAS[name]['properties'])}; not {', '.join(unknown)}.")
+    if name == SSH and arguments.get("action") == "run":
+        arguments = {**arguments, "job": job()}
     with tempfile.TemporaryDirectory(prefix="nexus-broker-") as cwd:
         try:
             finish = None
@@ -620,6 +744,12 @@ async def call(name, arguments, *, ai, home, registry=None, tmp=(), runner=run, 
             log(ai, name, "-", "-", "refused")
             return refused(str(error))
         try:
+            if name == SSH and command in ("run", "wait"):
+                _, job_id, seconds, _ = job_call(arguments)
+                code, output, truncated = await runner(argv, cwd, timeout=seconds + JOB_SLACK)
+                result, said = job_reply(target, job_id, seconds, code, output, truncated)
+                log(ai, name, target, command, said)
+                return result
             code, output, truncated = await runner(argv, cwd)
             mkdir = mkdir_argv(target, arguments["remote"]) if name == SSH and command == "copy_to" else None
             if code and mkdir and no_folder(output):
@@ -630,6 +760,8 @@ async def call(name, arguments, *, ai, home, registry=None, tmp=(), runner=run, 
                     return refused(f"The folder for {arguments['remote']} does not exist on {target} and could not be "
                                    f"made: {said.decode(errors='replace').strip() or 'mkdir -p failed'}")
                 code, output, truncated = await runner(argv, cwd)
+            if code is None:
+                raise TimeoutError(f"{command} was stopped after 600 s")
             if code == 0 and finish:
                 finish()
         except ValueError as error:
@@ -639,4 +771,43 @@ async def call(name, arguments, *, ai, home, registry=None, tmp=(), runner=run, 
             log(ai, name, target, command, f"failed: {type(error).__name__}")
             return refused(f"The call did not finish: {error}")
     log(ai, name, target, command, f"exit {code}")
+    output, truncated = output[:LIMIT], truncated or len(output) > LIMIT
     return text(code, output, truncated)
+
+
+# The Claude driver's way in (drivers/claude/src/broker.ts): one call, as a JSON object on standard input
+# ({"name", "arguments", "ai", "home", "registry": [helper, store, project] or null}), its result as a JSON object on
+# standard output, and the call's one line for the server log on standard error, which the driver passes on.
+CALL_LIMIT = 1024 * 1024
+
+
+def mcp_call(stdin=None, stdout=None, *, call_tool=None):
+    stdin, stdout = stdin or sys.stdin.buffer, stdout or sys.stdout
+    data = stdin.read(CALL_LIMIT + 1)
+    try:
+        if len(data) > CALL_LIMIT:
+            raise ValueError("The tool request exceeds 1 MiB.")
+        request = json.loads(data)
+        if not isinstance(request, dict) or request.get("name") not in NAMES:
+            raise ValueError("Name nexus_github or nexus_ssh.")
+        ai, home, registry = request.get("ai"), request.get("home"), request.get("registry")
+        if not isinstance(ai, str) or not isinstance(home, str) or not (home == "" or os.path.isabs(home)):
+            raise ValueError("The call's AI and home are invalid.")
+        if registry is not None and (not isinstance(registry, list) or not registry
+                                     or not all(isinstance(p, str) and os.path.isabs(p) for p in registry)):
+            raise ValueError("The call's registry binding is invalid.")
+    except ValueError as error:
+        result = refused(str(error))
+    else:
+        result = asyncio.run((call_tool or call)(request["name"], request.get("arguments"), ai=ai, home=home or None,
+                                                 registry=tuple(registry) if registry else None))
+    json.dump(result, stdout)
+    stdout.flush()
+    return 0
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] != ["mcp-call"]:
+        print("usage: python -I -m nexus_rpc.broker_tools mcp-call < request.json", file=sys.stderr)
+        sys.exit(2)
+    sys.exit(mcp_call())

@@ -38,6 +38,7 @@
 #include "server/durable.h"
 #include "server/login_life.h"
 #include "leak_scan.h"
+#include "refusal_cases.h"
 #include "server/secret_files.h"
 #include "server/secret_lines.h"
 #include "store/fs.h"
@@ -446,42 +447,24 @@ void prompt() {
 void codecs() {
     const sync::Action a = answer(7, kValue);
     CHECK(!leaks(sync::describe(a)) && holds(sync::describe(a), "7"));
-    // Format 3: the answer and the cancel both cross, the value only in the answer.
+    // The answer and the cancel both cross, the value only in the answer.
     sync::Actions mine(1);
-    mine.setFormat(sync::kSecretsFormat);
     sync::Actions base(1);
-    base.setFormat(sync::kSecretsFormat);
     mine.add(a);
     mine.add(cancel(8));
-    const std::vector<sync::Action> got = sync::Actions::parse(mine.diff_from(base), sync::kSecretsFormat);
+    const std::vector<sync::Action> got = sync::Actions::parse(mine.diff_from(base));
     CHECK(got.size() == 2);
     if (got.size() == 2) {
         CHECK(got[0].kind == sync::ActionKind::SecretAnswer && got[0].request == 7 && got[0].secret.bytes() == kValue);
         CHECK(got[1].kind == sync::ActionKind::SecretCancel && got[1].request == 8 && got[1].secret.empty());
     }
-    // Format 2, which cannot carry it: a stop naming session 0, which every server refuses; the value never leaves.
-    sync::Actions old(1);
-    old.setFormat(2);
-    sync::Actions oldBase(1);
-    oldBase.setFormat(2);
-    old.add(a);
-    const std::string wire2 = old.diff_from(oldBase);
-    CHECK(!leaks(wire2));
-    const std::vector<sync::Action> got2 = sync::Actions::parse(wire2, 2);
-    CHECK(got2.size() == 1 && got2[0].kind == sync::ActionKind::Stop && got2[0].session == 0 && got2[0].secret.empty());
-    // The requests down: in format 3 with the state, in format 2 not at all.
+    // The requests down, with the state.
     sync::Sessions s;
     s.setRequests({sync::SecretRequest{4, "a1", kToken, 1, "f", "the login expired"}});
-    sync::Sessions three;
-    three.apply_string(s.init_diff());
-    CHECK(three.requests() == s.requests() && three == s);
-    sync::Sessions s2 = s;
-    s2.setFormat(2);
-    sync::Sessions two;
-    two.setFormat(2);
-    two.apply_string(s2.init_diff());
-    CHECK(two.requests().empty());
-    // A format 3 state cut anywhere is refused, unchanged.
+    sync::Sessions read;
+    read.apply_string(s.init_diff());
+    CHECK(read.requests() == s.requests() && read == s);
+    // A state cut anywhere is refused, unchanged.
     const std::string d = s.init_diff();
     for (std::size_t n = 1; n < d.size(); ++n) {
         sync::Sessions t;
@@ -496,6 +479,29 @@ void codecs() {
 }
 
 // ---- the hub over the server's store ----
+
+// The hub's cases of the shared refusals (tests/policy/refusal_cases.json, site secret-ask): an AI asking for an
+// account it is not linked to is told, in one line, who links it and how to ask. The fixture's session 1 is the AI f,
+// linked to a1 and not a4.
+void refusal_cases() {
+    const test::RefusalCorpus corpus = test::readRefusalCases(NEXUS_REFUSAL_CASES);
+    CHECK(corpus.error.empty());
+    store::MemFs fs;
+    Keeper k;
+    Server s(fs, k);
+    int answered = 0;
+    for (const auto& c : corpus.cases) {
+        CHECK(std::find(corpus.sites.begin(), corpus.sites.end(), c.at("site")) != corpus.sites.end());
+        if (c.at("site") != "secret-ask") continue;
+        ++answered;
+        std::string why;
+        CHECK(!s.hub->askSecret(asker(1, 1), c.at("account"), kToken, "", &why));
+        if (why != c.at("line"))
+            std::fprintf(stderr, "%s:\n got %s\nwant %s\n", c.at("name").c_str(), why.c_str(), c.at("line").c_str());
+        CHECK(why == c.at("line"));
+    }
+    CHECK(answered > 0);
+}
 
 void hub() {
     store::MemFs fs;
@@ -533,7 +539,8 @@ void hub() {
         CHECK(sync::isSecretWhy(std::string(sync::kSecretWhyBytes, 'w')) && sync::isSecretWhy(""));
         // An AI asks only for an account it is linked to; nexus itself for any.
         why.clear();
-        CHECK(!s.hub->askSecret(asker(1, 1), "a4", kToken, "", &why) && holds(why, "is not linked"));
+        CHECK(!s.hub->askSecret(asker(1, 1), "a4", kToken, "", &why) && holds(why, "is not linked") &&
+              holds(why, "nexus_bus_send"));
         CHECK(s.store.applied(sync::kSecretIdsClient) == 0 && s.events.replies.empty());
         // An ask: id 1, durable; in the state every window receives; a line in the asker's session.
         CHECK(s.hub->askSecret(asker(1, 1), "a1", kToken, "the login expired", &why));
@@ -830,22 +837,18 @@ void flush(Server& s, std::vector<Window>& windows, Outputs& out) {
         out.add("the state sent to " + w.name, diff);
         out.add("the state sent to " + w.name + " from nothing", state.init_diff());
         w.got.apply_string(diff);
-        if (w.got.format() >= sync::kSecretsFormat) {
-            w.prompt.received(w.got.requests());
-        }
+        w.prompt.received(w.got.requests());
     }
 }
 
-// The window sends its action as the link does: encoded in its format, parsed by the server and applied.
+// The window sends its action as the link does: encoded, parsed by the server and applied.
 void send(Server& s, const Window& w, sync::Action action, std::uint64_t num, Outputs& out) {
     out.add("an action's description", sync::describe(action));
     sync::Actions mine(num);
-    mine.setFormat(w.got.format());
     sync::Actions base(num);
-    base.setFormat(w.got.format());
     mine.add(std::move(action));
     std::string wire = mine.diff_from(base);
-    for (const sync::Action& a : sync::Actions::parse(wire, w.got.format())) {
+    for (const sync::Action& a : sync::Actions::parse(wire)) {
         std::string why;
         s.hub->apply(a, &why, w.name);
         out.add("the hub's reason", why);
@@ -858,13 +861,9 @@ void leak() {
     store::MemFs accountsFs;
     server::AccountFiles keeper(accountsFs, "accounts");
     Outputs out;
-    std::vector<Window> windows(3);
+    std::vector<Window> windows(2);
     windows[0].name = "c1";
     windows[1].name = "c2";
-    windows[2].name = "c3";
-    windows[0].got.setFormat(sync::kSecretsFormat);
-    windows[1].got.setFormat(sync::kSecretsFormat);
-    windows[2].got.setFormat(2);   // a window from before secret requests
     {
         Server s(storeFs, keeper);
         std::string why;
@@ -898,9 +897,6 @@ void leak() {
         flush(s, windows, out);
         send(s, windows[0], answer(2, kOther), 2, out);
         flush(s, windows, out);
-        // The old window's own answer, which its format cannot carry: refused as a stop of session 0.
-        send(s, windows[2], answer(1, kOther), 1, out);
-        flush(s, windows, out);
         // One left open at the end.
         CHECK(s.hub->askSecret(asker(1, 12), "a2", kToken, "once more", &why));
         flush(s, windows, out);
@@ -909,10 +905,6 @@ void leak() {
         flush(s, windows, out);
         out.add("the asker's session", s.transcript(1));
         CHECK(holds(s.transcript(1), "was stored"));
-    }
-    // The old window never received a request.
-    for (const std::string& diff : windows[2].received) {
-        CHECK(!holds(diff, "the login expired"));
     }
     // The store's files on disk, every byte, and the account files beside the one written.
     std::vector<std::string> storeFiles = names(storeFs, "store");
@@ -1071,6 +1063,22 @@ void files_disk() {
 void logins() {
     using server::LoginSeen;
     using server::kDayMs;
+    // This machine's own Claude login's email, read from Claude Code's global config (claudeOwnEmailIn): the address
+    // alone, and only one that looks like one.
+    CHECK(server::claudeOwnEmailIn(R"({"numStartups":3,"oauthAccount":{"accountUuid":"u","emailAddress":"user@example.com",)"
+                                   R"("organizationName":"o"},"projects":{}})") == "user@example.com");
+    CHECK(server::claudeOwnEmailIn(R"({"numStartups":3})").empty());                          // never signed in
+    CHECK(server::claudeOwnEmailIn(R"({"oauthAccount":{"emailAddress":""}})").empty());
+    CHECK(server::claudeOwnEmailIn(R"({"oauthAccount":{"emailAddress":"no-at-sign"}})").empty());
+    CHECK(server::claudeOwnEmailIn(R"({"oauthAccount":{"emailAddress":"a b@example.com"}})").empty());
+    CHECK(server::claudeOwnEmailIn(R"({"oauthAccount":{"emailAddress":"@example.com"}})").empty());
+    CHECK(server::claudeOwnEmailIn(R"({"oauthAccount":{"emailAddress":7}})").empty());
+    CHECK(server::claudeOwnEmailIn(R"({"emailAddress":"user@example.com"})").empty());       // not the login's
+    CHECK(server::claudeOwnEmailIn("{not json").empty() && server::claudeOwnEmailIn("").empty());
+    CHECK(server::claudeOwnEmailIn(R"({"oauthAccount":{"emailAddress":")" + std::string(250, 'a') +
+                                   R"(@b.c"}})").size() == 254);                               // 254 bytes: kept
+    CHECK(server::claudeOwnEmailIn(R"({"oauthAccount":{"emailAddress":")" + std::string(251, 'a') +
+                                   R"(@b.c"}})").empty());                                     // past 254 bytes
     const server::LoginTerm claude = server::loginTerm("claude");
     CHECK(claude.lifetimeMs == 365 * kDayMs && !claude.renewable && holds(claude.makeNew, "claude setup-token"));
     CHECK(server::loginTerm("other").lifetimeMs == 0);
@@ -1316,6 +1324,23 @@ void login_files() {
     std::filesystem::create_symlink(dir / "elsewhere", path);
     seen = server::inspectLogin(path);
     CHECK(seen.file == LoginSeen::File::Unusable && holds(seen.problem, "symbolic link") && !leaks(seen.problem));
+    // This machine's own Claude login's email: Claude Code's global config in the home, or in CLAUDE_CONFIG_DIR.
+    const auto own = dir / "own-home";
+    std::filesystem::create_directories(own / "config");
+    const auto writeConfig = [&](const std::filesystem::path& file, std::string_view body) {
+        const int fd = ::open(file.c_str(), O_CREAT | O_TRUNC | O_WRONLY, 0600);
+        CHECK(fd >= 0 && ::write(fd, body.data(), body.size()) == static_cast<ssize_t>(body.size()));
+        CHECK(::close(fd) == 0);
+    };
+    CHECK(server::claudeOwnEmail(own.string(), "").empty());                    // no Claude Code here
+    writeConfig(own / ".claude.json", R"({"oauthAccount":{"emailAddress":"home@example.test"}})");
+    CHECK(server::claudeOwnEmail(own.string(), "") == "home@example.test");
+    writeConfig(own / "config" / ".claude.json", R"({"oauthAccount":{"emailAddress":"dir@example.test"}})");
+    CHECK(server::claudeOwnEmail(own.string(), (own / "config").string()) == "dir@example.test");
+    CHECK(server::claudeOwnEmail("relative", "").empty() && server::claudeOwnEmail("", "").empty());
+    std::filesystem::rename(own / ".claude.json", own / "real.json");
+    std::filesystem::create_symlink(own / "real.json", own / ".claude.json");
+    CHECK(server::claudeOwnEmail(own.string(), "").empty());                    // a link is not Claude Code's file
     std::filesystem::remove_all(dir);
 }
 #endif
@@ -1331,6 +1356,7 @@ const Group kGroups[] = {
     {"prompt", prompt, true},
     {"codecs", codecs, true},
     {"hub", hub, true},
+    {"refusal_cases", refusal_cases, true},
     {"files", files, true},
     {"files_crash", files_crash, true},
     {"leak", leak, true},

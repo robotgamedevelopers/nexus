@@ -1,7 +1,7 @@
 // The versions of what the window and nexus-server send each other, and how a window and a server of different
-// versions agree on one (docs/formats.md says the whole scheme). A window and a server never have to be the same
-// version: each reads every older format, a format from 2 on frames each session and entry so that a reader skips the
-// fields it does not know, and a link uses the newer format both ends read.
+// versions agree on one (docs/formats.md says the whole scheme). A window and a server of neighbouring builds link and
+// read each other through (the link speaks the older of the two formats, and schema's tables skip and count what a
+// reader does not know); an end below the other's floor is refused in one plain line.
 
 #pragma once
 
@@ -10,55 +10,35 @@
 
 namespace nexus::sync {
 
-// The sessions state (sync/sessions.h), down from the server to the window, and the actions (sync/actions.h), up.
-//   1  the first: no activity, entry kinds Person, AI and Notice; nothing framed, so a reader of 1 reads exactly 1.
-//      A server that states no format (one before formats were stated) sends 1, and a window that states none reads 1.
-//   2  each changed session and each entry framed by its length, the session's activity after its settings, and entry
-//      kind Tool. A reader of 2 reads any later format, skipping what it does not know.
-//   3  the open secret requests after the sessions (sync/secrets.h), each framed by its length; and the actions, up,
-//      framed too (sync/actions.h), with the secret dialog's answer and cancel. A window of format 2 receives no
-//      requests, and the server counts it as unable to take one.
-//   4  the state and the actions as schema's variable tables (schema/Nexus.schema: SessionsDiff and ActionsDiff), where
-//      every field, enum value and list rides under the hash of its name: a reader skips and counts what it does not
-//      know, reads what an older writer left out as its declared default, and reads an enum value it does not know as
-//      None (an entry kind as a notice, an activity as busy, an action kind as unknown). From 4 a later version adds
-//      fields and values in the .schema file and does not raise the format; a new format number is for a change an
-//      older reader cannot read through. Formats 1 to 3 are the hand-written codecs, kept for windows and servers from
-//      before 4 and never extended.
-//   5  format 4's tables with the in-app sign-in (sync/signin.h): SessionsDiff.signins, the live flows as each window
-//      sees them, and the action kinds SignInClaim, SignInOpened and SignInCallback. A format 4 reader reads through
-//      them (the field skipped, the kinds unknown and refused alone) but would never act on a flow, so the server
-//      must know which windows do, and that is the link's format, from the Hello: it writes the flows and takes the
-//      sign-in actions only on a link of 5 or later, and while no linked window is, it asks for a login by a paste.
-//   6  format 5 without bus message folds (a bus message shows whole): SessionChange.folds, the table Fold and the
-//      action kind SetFold are out of the schema. Each end of 5 and 6 reads the other through (a SetFold from a window
-//      of 5 reads as an unknown kind, counted and refused alone; a server of 5's folds are skipped and counted), so a
-//      server's floor (kMinPeer) stays 1; the number marks where folds left the wire (docs/formats.md). Every server of
-//      6 was built after the last action kind (TakeQueue) and carries out every kind a window sends; a server of 5
-//      may predate one (SignOut's account, ResolveLimit, SignInCancel, SignInCode, Close, View, TakeQueue, each added
-//      within 5), read it as unknown, count it and drop it while the window goes on as if it took. So 6 is also the
-//      first format whose server acts on all a window sends (kActsFormat), and a window states it as its Hello's
-//      min_peer (kOldestServer): a server of 5 is refused in one line that says to update nexus-server. No number
-//      moved for that, nor for Hello.schema (below): both read through.
+// The sessions state (sync/sessions.h), down from the server to the window, and the actions (sync/actions.h), up, as
+// schema's variable tables (schema/Nexus.schema: SessionsDiff and ActionsDiff), where every field, enum value and list
+// rides under the hash of its name: a reader skips and counts what it does not know, reads what an older writer left
+// out as its declared default, and reads an enum value it does not know as None (an entry kind as a notice, an
+// activity as busy, an action kind as unknown). A later version adds fields and values in the .schema file and does
+// not raise the format; a new format number is for a change an older reader cannot read through.
+//   1-5 gone (2026-12-01): the hand-written codecs of 1 to 3, format 4's tables before the in-app sign-in, and 5's,
+//      whose server may drop an action kind a window sends. No window or server below 6 is served or linked to:
+//      each end's floor is 6 (kMinPeer, kOldestServer), and docs/formats.md keeps their history.
+//   6  the floor: every server of 6 carries out every action kind a window sends (kActsFormat), so no window's
+//      action is dropped unread (models/Hello.tla NoSilentDrop).
 //   7  a changed queue sends what changed: SessionChange.queue_skip and queue_keep name the run of the queue the window
 //      holds that the new one keeps, and `queue` carries only the prompts after it. A reader of 6 would skip the two
 //      and take the rest for the whole queue, so the server writes them only on a link of 7 or later; on an older link
 //      a queue goes whole, as before. A diff of 7 that keeps no run (both 0) is one a reader of 6 reads the same, so
 //      no floor moves: each end of 6 and 7 links, at 6. It is what lets a queue of any length reach a window over
 //      several frames (sync/pacer.h, models/QueueFrames.tla).
-//   From here on, every edit of schema/Nexus.schema moves schema's build version (kSchemaBuild, below), and the build
-//   fails until kSchemaBuild is set to the new one: the author of the edit decides, there, whether an older peer must
-//   be refused (a kind or a field the other end must act on: raise kStateFormat and the floor of the end that must act,
-//   so a new action kind raises kActsFormat with it) or reads through (the default: the number stays).
+//   Every edit of schema/Nexus.schema moves schema's build version (kSchemaBuild, below), and the build fails until
+//   kSchemaBuild is set to the new one: the author of the edit decides, there, whether an older peer must be refused
+//   (a kind or a field the other end must act on: raise kStateFormat and the floor of the end that must act, so a new
+//   action kind raises kActsFormat with it) or reads through (the default: the number stays).
 constexpr std::uint32_t kStateFormat = 7;
 
-// The first format that carries secret requests down and secret answers up.
-constexpr std::uint32_t kSecretsFormat = 3;
+// The first format whose ends state a Hello (below). An end below it states its format alone, and is refused at once
+// by its proto, which is below every floor.
+constexpr std::uint32_t kHelloFormat = 4;
 
-// The first format written as schema's tables.
-constexpr std::uint32_t kTablesFormat = 4;
-
-// The first format that carries sign-ins down and the sign-in actions up.
+// The first format that carries sign-ins down and the sign-in actions up. Every link today is at or above it (the
+// floor is 6); SignInHooks::takers (sync/hub.h) still asks it of each link.
 constexpr std::uint32_t kSignInFormat = 5;
 
 // The first format whose queue diffs keep a run of the queue the window holds (SessionChange.queue_skip, queue_keep).
@@ -68,8 +48,8 @@ constexpr std::uint32_t kQueueRunFormat = 7;
 constexpr std::uint32_t kActsFormat = 6;
 
 // The oldest format this build reads, and the oldest window a server of this build serves: the server's Hello's
-// min_peer. Every format is, today.
-constexpr std::uint32_t kMinPeer = 1;
+// min_peer. A window below it is refused in one plain line that says to update nexus (windowRefusal).
+constexpr std::uint32_t kMinPeer = kActsFormat;
 
 // The oldest server a window of this build works with: the window's Hello's min_peer. A server below it would read
 // an action kind this window sends as unknown and drop it, so the window refuses it, and the server (from Hello on)
@@ -82,12 +62,25 @@ constexpr std::uint32_t kOldestServer = kActsFormat;
 // decide). schema's tables carry no order between build versions and no mark of what a peer must act on, so the
 // refusal itself is decided on the formats; two ends of the same format whose build versions differ are compatible
 // (schema's read rule: a name a reader does not know is skipped and counted), and each end logs the two.
-// AI.readiness, ready_reason and ready_fix (the health check) read through: an older window skips them.
+// AI.readiness, ready_reason and ready_fix (the health check) read through: an older window skips them, as it does
+// EntryChange.continues (an AI text that goes on its block: it draws the pieces apart, as before).
 // SessionChange.credits_account (the "Out of credits" bubble names the account) reads through: an older window skips it
 // and its bubble says "Out of credits" alone.
 // EntryChange.answer (an answer to the person's own command, shown in hide mode) reads through: an older window skips
 // it and shows the answer as the notice it was.
-constexpr std::uint64_t kSchemaBuild = 0x458e44eeba7606acull;
+// SessionChange.primary_name (the primary conversation's AI's own name, on its tab) reads through: an older window
+// skips it and labels the tab with its harness's product, or "Chat" before that.
+// EntryChange.peer (peer talk, shown as nothing in hide mode) reads through: an older window skips it and shows the entry
+// as it always did.
+// EntryChange.compaction and SessionChange.compacting (the compaction bubble, docs/compaction.md) read through: an older
+// window skips both, draws a compaction's entry as the notice it is, and shows no "Compacting…" while it runs.
+// SessionsDiff.terminals_served, terminal_epoch and terminals, and the actions TerminalCreate, TerminalInput,
+// TerminalResize and TerminalClose with Action.terminal, columns and rows, read through: an older window skips the
+// terminals and shows none, and a window sends a terminal action only to a server that says terminals_served.
+// Action.off_machine reads through: an older server ignores it and starts Codex's browser flow (a window off its
+// machine then waits for a device page and says to sign in from the server machine), and an older window leaves it
+// false, which is the browser flow it always had.
+constexpr std::uint64_t kSchemaBuild = 0x6d87aa123df66f34ull;
 
 // What each end says first on a link (schema/Nexus.schema table Hello): the format it speaks (proto), the oldest of
 // the other end it works with (minPeer), and schema's build version of the tables it speaks (schema; 0: an end from

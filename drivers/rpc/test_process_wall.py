@@ -1,4 +1,4 @@
-"""The process wall end to end on macOS (docs/policy.md "The process wall"): a command launched the way Nexus launches
+"""The process wall end to end on macOS (docs/policy.md "The process wall"): a command launched the way nexus launches
 an AI's commands (nexus_sandbox through nexus-nova, and project_shell through nexus-sandbox) reads and writes the
 work directory and its TMPDIR, and is refused the home directory, Music and Documents. A functional test: it builds
 nexus-sandbox and nexus-nova with Go and runs them under Seatbelt. Its home is a stand-in made inside the working
@@ -28,15 +28,19 @@ def go():
 class ProcessWall(unittest.IsolatedAsyncioTestCase):
     @classmethod
     def setUpClass(cls):
-        # Everything inside the working directory: the stand-in home is not under TMPDIR, which the wall writes.
-        cls.root = Path(tempfile.mkdtemp(prefix=".process-wall-", dir=os.getcwd())).resolve()
+        # Everything inside the working directory, wherever the checkout is: the stand-in home is not under TMPDIR or
+        # the machine's /tmp, which the wall writes; each command is given a TMPDIR and a machine /tmp of its own below
+        # the root instead (a checkout under /private/tmp on the Studio, 2026-12-03, put the home inside the wall).
+        cwd = Path(os.getcwd()).resolve()
+        cls.root = Path(tempfile.mkdtemp(prefix=".process-wall-", dir=cwd)).resolve()
         cls.bin = cls.root / "bin"
         env = {**os.environ, "CGO_ENABLED": "0", "GOTOOLCHAIN": "local", "GOFLAGS": "-buildvcs=false"}
         for tool, name in (("sandbox", "nexus-sandbox"), ("nova", "nexus-nova")):
             subprocess.run([go(), "build", "-trimpath", "-o", str(cls.bin / name), "."], cwd=REPO / "tools" / tool,
                            env=env, check=True, timeout=300)
         cls.home, cls.work, cls.tmp = cls.root / "home", cls.root / "home/NexusWorkspaces/ai", cls.root / "tmp"
-        for folder in (cls.work, cls.tmp, cls.home / "Music", cls.home / "Documents"):
+        cls.machine_tmp = cls.root / "machine-tmp"
+        for folder in (cls.work, cls.tmp, cls.machine_tmp, cls.home / "Music", cls.home / "Documents"):
             folder.mkdir(parents=True)
         (cls.home / "Music/song.m4a").write_text("music\n")
         (cls.home / "Documents/letter.txt").write_text("letter\n")
@@ -80,8 +84,15 @@ class ProcessWall(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("outside the process wall", res.stdout)
 
     def test_nexus_sandbox_inside_the_wall_reads_and_writes_work_and_tmp_only(self):
-        res = self.nova({"action": "run", "read": [str(self.work)], "write": [str(self.work), str(self.tmp)],
-                         "env": ["TMPDIR"], "argv": ["/bin/sh", "-c", self.probe()]})
+        grants = {"action": "run", "read": [str(self.work)], "write": [str(self.work), str(self.tmp)], "env": ["TMPDIR"]}
+        # The probe lists the directory above the work directory, which the root rule refuses before it runs
+        # (tools/nova/roots.go); without that listing the wall answers for the rest.
+        res = self.nova({**grants, "argv": ["/bin/sh", "-c", self.probe()]})
+        self.assertEqual(res.returncode, 2, res.stdout + res.stderr)
+        self.assertIn("nexus forbids any command that acts on the root directory", res.stdout)
+        unlisted = self.probe().replace(f"ls {self.home} >/dev/null 2>&1 && echo HOME-LISTED; ", "")
+        self.assertNotEqual(unlisted, self.probe())
+        res = self.nova({**grants, "argv": ["/bin/sh", "-c", unlisted]})
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assert_walled(res.stdout)
 
@@ -114,8 +125,20 @@ class ProcessWall(unittest.IsolatedAsyncioTestCase):
             self.assertIn("SHM-OK", res.stdout)
 
     async def test_project_shell_reads_and_writes_work_and_tmp_only(self):
+        from unittest import mock
+        from nexus_rpc import project_tools, roots
         from nexus_rpc.project_tools import shell
-        result = await asyncio.wait_for(shell(self.bin / "nexus-sandbox", self.work, self.tmp, self.probe()), 60)
+        # The machine's /tmp the wall writes: the root's own, so the stand-in home is outside it wherever the checkout is.
+        patcher = mock.patch.object(project_tools, "MACHINE_TMP", self.machine_tmp)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        # The probe lists the directory above the work directory, which the root rule refuses before it runs (roots.py).
+        refused = await asyncio.wait_for(shell(self.bin / "nexus-sandbox", self.work, self.tmp, self.probe()), 60)
+        self.assertTrue(refused["isError"])
+        self.assertTrue(refused["content"][0]["text"].startswith(roots.RULE))
+        # The wall alone, under the rule: what such a command would reach if the rule let it run.
+        with mock.patch.object(roots, "refusal", return_value=None):
+            result = await asyncio.wait_for(shell(self.bin / "nexus-sandbox", self.work, self.tmp, self.probe()), 60)
         text = result["content"][0]["text"]
         self.assertFalse(result["isError"], text)
         self.assert_walled(text)

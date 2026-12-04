@@ -37,7 +37,8 @@ void UiAudio::play(const Chirp& cue) {
 static void report(UiAudioSession::Note note) {
     switch (note) {
     case UiAudioSession::Note::Refused:
-        std::fprintf(stderr, "nexus: ui audio: the output did not start; cues are dropped until it does\n");
+        std::fprintf(stderr, "nexus: ui audio: the output (%s) did not start; cues are dropped until it does\n",
+                     uiAudioOutputBackend());
         break;
     case UiAudioSession::Note::Recovered:
         std::fprintf(stderr, "nexus: ui audio: the output starts again\n");
@@ -81,11 +82,15 @@ void UiAudio::run() {
             lock.lock();
         }
         auto why = UiAudioSession::Check::Drained;
+        // The output stays open, so every press sounds at once: opening a device takes longer than a press can wait
+        // (Glenn, 2026-12-02: "keep the stuff open." / "don't close it every time you play a sound. dumb."). It closes
+        // only when it goes quiet or is lost (a device change), and opens again on the next cue.
         while (started && !quitting_) {
             if (const auto cue = session_.take()) pending_.store(cue);
             const bool woke = wake_.wait_for(lock, 150ms, [&] { return quitting_ || session_.quiet() || session_.waiting(); });
             if (quitting_) break;
             why = session_.check(renders_.load(), !idle_.load() || pending_.load(), !woke, now());
+            if (why == UiAudioSession::Check::Drained) continue;   // kept open (Glenn: "keep the stuff open.")
             if (why != UiAudioSession::Check::Keep) break;
         }
         const uint64_t untaken = pending_.exchange(0);
@@ -104,21 +109,43 @@ void UiAudio::run() {
 void UiAudio::render(void* context, float* samples, uint32_t frames) {
     auto& voice = *static_cast<UiAudio*>(context);
     voice.renders_.fetch_add(1, std::memory_order_relaxed);  // the session's sign that the output is alive
+    const auto start = [&](uint64_t next) {
+        const bool sounding = voice.position_ < voice.length_;
+        if (sounding) {
+            // The one playing fades out under the new one, 5 ms, from where it is.
+            voice.fading_ = voice.tone_;
+            voice.fadingPosition_ = voice.position_;
+            voice.fadingPhase_ = voice.phase_;
+            voice.fadeLength_ = voice.fadeLeft_ = std::max<uint32_t>(1, voice.rate_ / 200);
+        }
+        voice.duck_ = sounding ? std::max(0.35f, voice.duck_ * 0.7f) : 1.0f;
+        voice.idle_.store(false);
+        voice.tone_ = unpackCue(next, voice.rate_);
+        voice.length_ = voice.tone_.length;
+        voice.position_ = 0;
+        voice.phase_ = 0;
+    };
+    // A new cue starts now, never waiting for the last press's sound to end.
+    if (const uint64_t next = voice.pending_.exchange(0)) start(next);
     for (uint32_t i = 0; i < frames; ++i) {
-        if (voice.position_ == voice.length_) {
+        if (voice.position_ == voice.length_ && voice.fadeLeft_ == 0) {
             const uint64_t next = voice.pending_.exchange(0);
             if (!next) {
                 std::fill_n(samples, (frames - i) * voice.channels_, 0.f);
                 voice.idle_.store(true);
                 return;
             }
-            voice.idle_.store(false);
-            voice.tone_ = unpackCue(next, voice.rate_);
-            voice.length_ = voice.tone_.length;
-            voice.position_ = 0;
-            voice.phase_ = 0;
+            start(next);
         }
-        const float value = cueSample(voice.tone_, voice.position_++, voice.phase_, voice.rate_);
+        float value = 0;
+        if (voice.position_ < voice.length_)
+            value = voice.duck_ * cueSample(voice.tone_, voice.position_++, voice.phase_, voice.rate_);
+        if (voice.fadeLeft_ > 0) {
+            const float gain = float(voice.fadeLeft_--) / float(voice.fadeLength_);
+            if (voice.fadingPosition_ < voice.fading_.length)
+                value += gain * cueSample(voice.fading_, voice.fadingPosition_++, voice.fadingPhase_, voice.rate_);
+        }
+        value = std::clamp(value, -1.0f, 1.0f);
         std::fill_n(samples, voice.channels_, value);
         samples += voice.channels_;
     }

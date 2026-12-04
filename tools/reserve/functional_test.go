@@ -80,7 +80,9 @@ func (h host) call(session string, args map[string]any) (int, map[string]any, st
 		h.t.Fatal(err)
 	}
 	cmd := exec.Command(built(h.t), "mcp-call", filepath.Join(h.state, "reserve", session), "test-ai", h.project)
-	cmd.Env = []string{}
+	// Nothing of the test's environment but TMPDIR, where the run's own directory is made (os.MkdirTemp): a fleet
+	// runner's job cannot write /tmp (Glenn, 2026-12-03: "jobs write only their own work dir"), its TMPDIR is its own.
+	cmd.Env = []string{"TMPDIR=" + os.TempDir()}
 	cmd.Stdin = bytes.NewReader(body)
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb

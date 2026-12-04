@@ -1,4 +1,4 @@
-// Format 4 on (sync/formats.h, docs/formats.md): the state and the actions as schema's variable tables, SessionsDiff and
+// The state and the actions as schema's variable tables (sync/formats.h, docs/formats.md), SessionsDiff and
 // ActionsDiff of schema/Nexus.schema, through the generated code (schema/gen, src/wire/tables.h). Nothing here encodes
 // a byte by hand: this file and tables_actions.cpp copy between nexus's own types and the generated ones. This file
 // holds the sessions and the text rule, tables_actions.cpp the actions, tables_shared.h what they share; two files so
@@ -110,14 +110,12 @@ void checkReadSize(std::size_t diffBytes, std::int64_t need, const char* what) {
     }
 }
 
-std::string writeTables(const SessionsChange& change, std::uint32_t format) {
-    // The flows only on a link of 5 or later (sync/formats.h). A URL is in an offer only in the state of the window
-    // that holds it (Hub::stateFor), and it is the one sign-in secret this writer ever puts in a table: the builder
-    // then wipes its memory as an actions diff with a value does.
-    const bool signIns = format >= kSignInFormat;
+std::string writeTables(const SessionsChange& change) {
+    // A URL is in an offer only in the state of the window that holds it (Hub::stateFor), and it is the one sign-in
+    // secret this writer ever puts in a table: the builder then wipes its memory as an actions diff with a value does.
     bool url = false;
     for (const SignInOffer& o : change.offers) {
-        url = url || (signIns && !o.url.empty());
+        url = url || !o.url.empty();
     }
     const wire::TableAllocator wipes = wiping();
     wire::SessionsDiffBuilder b(url ? wipes : wire::TableDefaultAllocator());
@@ -148,6 +146,7 @@ std::string writeTables(const SessionsChange& change, std::uint32_t format) {
         x->info.goal_next_ms = s.info.goalNextMs;
         putText(b.main, x->info.limit_model, s.info.limitModel, scratch);
         x->info.auto_account = s.info.autoAccount;
+        putText(b.main, x->primary_name, s.info.primaryName, scratch);
         if (s.info.primaryAccount) {
             auto* choice = added(wire::AccountChoiceEmplace(b.main, x->primary_account));
             const auto& account = *s.info.primaryAccount;
@@ -161,6 +160,7 @@ std::string writeTables(const SessionsChange& change, std::uint32_t format) {
         x->out_of_credits = s.credits.out;
         x->credits_reset_at = s.credits.out ? s.credits.resetAt : 0;
         if (s.credits.out) putText(b.main, x->credits_account, s.credits.account, scratch);
+        x->compacting = s.compacting;
         if (s.attention.level != AttentionLevel::None) {
             x->attention.level = static_cast<wire::Attention>(s.attention.level);
             x->attention.reason = static_cast<wire::AttentionReason>(s.attention.reason);
@@ -184,6 +184,9 @@ std::string writeTables(const SessionsChange& change, std::uint32_t format) {
             y->account_email_end = e.accountEmailEnd;
             y->detail_start = e.detailStart;
             y->answer = e.answer;
+            y->continues = e.continues;
+            y->peer = e.peer;
+            y->compaction = e.compaction;
             putText(b.main, y->tail, e.tail, scratch);
         }
         x->queue_changed = s.queueChanged;
@@ -231,18 +234,41 @@ std::string writeTables(const SessionsChange& change, std::uint32_t format) {
         putText(b.main, w->name, x.name, scratch);
         putText(b.main, w->url, x.url, scratch);
     }
-    if (signIns) {
-        d->next_action = change.nextAction;
-        for (const SignInOffer& o : change.offers) {
-            wire::SignInOffer* x = added(wire::SessionsDiffSigninsAdd(b.main, d->signins));
-            x->id = o.id;
-            x->code_wanted = o.codeWanted;
-            x->cancel_supported = o.cancelSupported;
-            putText(b.main, x->account, o.account, scratch);
-            putText(b.main, x->provider, o.provider, scratch);
-            putText(b.main, x->opener, o.opener, scratch);
-            putText(b.main, x->host, o.host, scratch);
-            putBytes(b.main, x->url, o.url.bytes());
+    d->next_action = change.nextAction;
+    for (const SignInOffer& o : change.offers) {
+        wire::SignInOffer* x = added(wire::SessionsDiffSigninsAdd(b.main, d->signins));
+        x->id = o.id;
+        x->code_wanted = o.codeWanted;
+        x->cancel_supported = o.cancelSupported;
+        putText(b.main, x->account, o.account, scratch);
+        putText(b.main, x->provider, o.provider, scratch);
+        putText(b.main, x->opener, o.opener, scratch);
+        putText(b.main, x->host, o.host, scratch);
+        putBytes(b.main, x->url, o.url.bytes());
+        putBytes(b.main, x->paste_url, o.pasteUrl.bytes());
+    }
+    d->terminals_served = change.terminalsServed;
+    d->terminal_epoch = change.terminalEpoch;
+    for (const TerminalChange& t : change.terminals) {
+        wire::TerminalChange* x = added(wire::SessionsDiffTerminalsAdd(b.main, d->terminals));
+        x->id = t.id;
+        if (!t.changed) {
+            continue;
+        }
+        x->changed = true;
+        putText(b.main, x->opener, t.opener, scratch);
+        putText(b.main, x->title, t.title, scratch);
+        x->columns = t.columns;
+        x->rows = t.rows;
+        x->cursor_column = t.cursorColumn;
+        x->cursor_row = t.cursorRow;
+        x->cursor_hidden = t.cursorHidden;
+        putText(b.main, x->modes, t.modes, scratch);
+        putText(b.main, x->ended, t.ended, scratch);
+        for (const auto& [row, text] : t.lines) {
+            wire::TerminalLine* y = added(wire::TerminalChangeLinesAdd(b.main, x->lines));
+            y->row = row;
+            putText(b.main, y->text, text, scratch);
         }
     }
     return saved(b, [](const wire::SessionsDiffBuilder& x) { return wire::SessionsDiffMeasure(x); },
@@ -255,7 +281,7 @@ bool rosterFits(std::vector<ServerAI> ais) {
     state.aisSent = true;
     state.aisKnown = true;
     state.ais = std::move(ais);
-    const std::string bytes = writeTables(state, kStateFormat);
+    const std::string bytes = writeTables(state);
     if (bytes.size() > kRosterWireBytes) {
         return false;
     }
@@ -304,6 +330,7 @@ SessionsChange readTables(const std::string& diff, int* unknown) {
             s.info.goalNextMs = x.info.goal_next_ms;
             s.info.limitModel = textOf(x.info.limit_model);
             s.info.autoAccount = x.info.auto_account;
+            s.info.primaryName = textOf(x.primary_name);
             if (const auto* choice = wire::AccountChoiceAt(x.primary_account))
                 s.info.primaryAccount = AccountChoice{textOf(choice->name), textOf(choice->label), choice->needs_sign_in,
                                                       textOf(choice->email)};
@@ -311,6 +338,7 @@ SessionsChange readTables(const std::string& diff, int* unknown) {
             s.activeAgents = x.active_agents;
             s.credits = Credits{x.out_of_credits, x.out_of_credits ? x.credits_reset_at : 0,
                                 x.out_of_credits ? textOf(x.credits_account) : std::string()};
+            s.compacting = x.compacting;
             // A level or reason this build does not know reads None (schema's rule): no mark, or a mark of no reason.
             if (x.attention.level == wire::Attention::NeedsYou) {      // an Unread from an older server is no mark
                 s.attention.level = AttentionLevel::NeedsYou;
@@ -336,7 +364,7 @@ SessionsChange readTables(const std::string& diff, int* unknown) {
             s.entries.reserve(static_cast<std::size_t>(x.entries.size()));
             for (const wire::EntryChange& y : x.entries) {
                 s.entries.push_back(EntryChange{kindIn(y.kind), y.closed, y.offset, textOf(y.tail), y.account_email_end,
-                                                y.detail_start, y.answer});
+                                                y.detail_start, y.answer, y.continues, y.peer, y.compaction});
             }
             s.queueChanged = x.queue_changed;
             s.queueSkip = x.queue_skip;
@@ -389,7 +417,31 @@ SessionsChange readTables(const std::string& diff, int* unknown) {
         o.opener = textOf(x.opener);
         o.host = textOf(x.host);
         o.url = bytesOf(x.url);
+        o.pasteUrl = bytesOf(x.paste_url);
         out.offers.push_back(std::move(o));
+    }
+    out.terminalsServed = d->terminals_served;
+    out.terminalEpoch = d->terminal_epoch;
+    for (const wire::TerminalChange& x : d->terminals) {
+        TerminalChange t;
+        t.id = x.id;
+        t.changed = x.changed;
+        if (t.changed) {
+            t.opener = textOf(x.opener);
+            t.title = textOf(x.title);
+            t.columns = x.columns;
+            t.rows = x.rows;
+            t.cursorColumn = x.cursor_column;
+            t.cursorRow = x.cursor_row;
+            t.cursorHidden = x.cursor_hidden;
+            t.modes = textOf(x.modes);
+            t.ended = textOf(x.ended);
+            t.lines.reserve(static_cast<std::size_t>(x.lines.size()));
+            for (const wire::TerminalLine& y : x.lines) {
+                t.lines.emplace_back(y.row, textOf(y.text));
+            }
+        }
+        out.terminals.push_back(std::move(t));
     }
     return out;
 }

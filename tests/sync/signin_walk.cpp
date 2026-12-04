@@ -25,9 +25,13 @@
 // variables (all but `log`, which the model
 // keeps per step; every log line is searched for every made-up value instead, and one found fails the walk).
 //
-// The server mints a fresh flow in the same call that ends one (Hub::signInEffects needAgain) and for every account
-// with no login at a start, where the model takes a Need step after: the walk writes such a step as two records, the
-// step with the new flows not yet minted (their ids unused, `next` before them), then a `need` record for each.
+// The server mints a fresh flow in the same call that ends one (Hub::signInEffects needAgain) and in the call that
+// tells it an account with no login was refused (Hub::reportSignedIn: the walk refuses each such account right after
+// the first start, a `refuse` record each, since an account not heard from counts as signed in and only a refusal asks;
+// after a restart nothing is refused until a later `refuse` step, so the person's `select` meets accounts the server
+// has not heard from, and asks for none of them), where
+// the model takes a Need step after: the walk writes such a step as two records, the step with the new flows not yet
+// minted (their ids unused, `next` before them), then a `need` record for each.
 //
 // The faults show the binding can fail:
 //   --faulty-claim     a takeover claim starts a second process (SignInDesk::injectClaimFault)
@@ -39,6 +43,9 @@
 //                      callback's state (SignInDesk::callback) against that gate: it must pass
 //   --faulty-stray-replay  that gate, and a server that replays a callback whatever its state
 //                      (SignInDesk::injectCallbackFault, with no resend): SignInTraceHostile.cfg must reject it
+//   --faulty-select    the person's choice of an account asks for its sign-in whatever its vendor said
+//                      (Hub::injectSignInSelectFault; the card on stella's codex-main, 2026-12-04): its `need` record
+//                      for an account nothing refused is no step of SignIn's Need, and the trace is rejected
 
 #include <algorithm>
 #include <cstdint>
@@ -75,6 +82,7 @@ constexpr std::uint64_t kMaxRestarts = 2;
 constexpr std::uint64_t kMaxFailures = 6;
 constexpr std::uint64_t kMaxLosses = 12;
 const char* const kNone = "none";
+constexpr sync::SessionId kSession = 1;
 
 // A made-up login of a subscription's length: `head`, filled out with `fill` (a letter each login has alone).
 std::string fakeLogin(std::string head, char fill) {
@@ -217,6 +225,7 @@ struct Walk {
     std::uint64_t failures = 0;
     std::uint64_t losses = 0;
     std::uint64_t num = 0;
+    std::uint64_t selects = 0;                      // the person's choices, under their own client
     std::string faulty;
     std::size_t faults = 0;
 
@@ -244,14 +253,28 @@ struct Walk {
         for (const std::string& a : kAccts) {
             r.accounts.push_back(accounts::Account{a, "claude"});
         }
+        // One AI on both accounts, and its one session, whose account the person chooses (the walk's "select").
+        r.ais.push_back(accounts::AI{"f", kAccts, kAccts.front()});
         hub->probeSignInWith([this](const accounts::Account& a) { return signedBefore.count(a.name) != 0; });
         hub->useAccounts(r, nullptr);
+        if (store.find(kSession) == nullptr) {
+            sync::Action ensure;
+            ensure.kind = sync::ActionKind::Ensure;
+            ensure.aiName = "f";
+            std::string why;
+            if (!hub->apply(ensure, &why) || store.find(kSession) == nullptr) {
+                fail("the walk's session was not made: " + why);
+            }
+        }
         hub->secretsWith(&keeper, &events, [] { return true; }, [this] { return now; });
         if (faulty == "claim") {
             hub->injectSignInClaimFault();
         }
         if (faulty == "callback" || faulty == "stray-replay") {
             hub->injectSignInCallbackFault();
+        }
+        if (faulty == "select") {
+            hub->injectSignInSelectFault();
         }
         if (hooks) {
             wire();
@@ -459,6 +482,7 @@ struct Walk {
         });
         o << ", badcb |-> " << ids(badcb);
         o << ", signedin |-> " << byAcct([&](const std::string& a) { return b(hub->signedIn().count(a) != 0); });
+        o << ", refused |-> " << byAcct([&](const std::string& a) { return b(hub->refused().count(a) != 0); });
         o << ", losses |-> " << losses;
         o << ", conn |-> " << byClient([](const Window& w) { return b(w.conn); });
         o << ", armed |-> " << byClient([](const Window& w) { return b(w.opener.armed()); });
@@ -523,21 +547,10 @@ struct Walk {
         // which one client's counter would refuse; the counter is the link's, not sign-in's.
         ++num;
         sync::Actions mine(1);
-        mine.setFormat(sync::kStateFormat);
         sync::Actions base(1);
-        base.setFormat(sync::kStateFormat);
         const std::uint64_t id = action.request;
         mine.add(std::move(action));
         up.push_back(Flight{mine.diff_from(base), kind, id, w.name, match, ok, w.name + "-" + std::to_string(num)});
-    }
-
-    Window& window(const std::string& name) {
-        for (Window& w : windows) {
-            if (w.name == name) {
-                return w;
-            }
-        }
-        fail("no window " + name);
     }
 };
 
@@ -559,13 +572,15 @@ int main(int argc, char** argv) {
             faulty = "stray";
         } else if (std::strcmp(argv[i], "--faulty-stray-replay") == 0) {
             faulty = "stray-replay";
+        } else if (std::strcmp(argv[i], "--faulty-select") == 0) {
+            faulty = "select";
         } else {
             args.emplace_back(argv[i]);
         }
     }
     if (args.size() != 3) {
         std::fprintf(stderr, "usage: signin_walk <seed> <steps> [--faulty-claim | --faulty-callback | --faulty-stray | "
-                             "--faulty-stray-replay] "
+                             "--faulty-stray-replay | --faulty-select] "
                              "<out.tla>\n");
         return 2;
     }
@@ -595,11 +610,25 @@ int main(int argc, char** argv) {
         }
     };
 
-    // The first start's needs: one flow for each account with no login.
+    // The vendor refuses a turn of each account the probe did not find signed in, after a start: only that asks for a
+    // sign-in (Hub::refused; the owner, 2026-11-30: "Stop false signing in please"). Each is the model's Refuse, then
+    // its Need.
+    auto refuseUnsigned = [&] {
+        for (const std::string& a : kAccts) {
+            if (w.hub->signedIn().count(a) == 0) {
+                const std::uint64_t before = w.nextId();
+                w.hub->reportSignedIn(a, false);
+                emit("refuse", "a |-> " + q(a), before);
+            }
+        }
+    };
+
+    // The first start: nothing is needed until a refusal (a "need" record here would be a flow minted at the start).
     {
         const std::uint64_t before = w.nextId();
         w.wire();
         emit("need", "", before);
+        refuseUnsigned();
     }
 
     for (long step = 0; step < steps; ++step) {
@@ -775,7 +804,7 @@ int main(int argc, char** argv) {
             const std::size_t i = pick(w.up.size());
             Flight m = w.up[i];
             w.up.erase(w.up.begin() + static_cast<std::ptrdiff_t>(i));
-            const std::vector<sync::Action> actions = sync::Actions::parse(m.wire, sync::kStateFormat);
+            const std::vector<sync::Action> actions = sync::Actions::parse(m.wire);
             sync::wipeBytes(m.wire);
             if (actions.size() != 1) {
                 fail("an action in flight read back as " + std::to_string(actions.size()));
@@ -987,10 +1016,32 @@ int main(int argc, char** argv) {
             }
             op = "diskheal";
             w.keeper.failing = false;
-        } else {
-            if (w.restarts >= kMaxRestarts || step < steps / 3) {
-                continue;
+        } else if (w.restarts >= kMaxRestarts || step < steps / 3) {
+            // No restart due: the vendor refuses a turn on an account the server has not heard from since the
+            // restart (the model's Refuse, then its Need), or the person chooses an account for the session (Select:
+            // it asks for no sign-in of its own; only a refused account's Need may follow).
+            const bool unknown = w.hub->signedIn().count(a) == 0 && !w.hub->refused().contains(a);
+            if (unknown && c.name == kClients.front()) {
+                op = "refuse";
+                w.hub->reportSignedIn(a, false);
+            } else {
+                op = "select";
+                const bool live = w.hub->signIns().live(a);
+                sync::Action select;
+                select.kind = sync::ActionKind::SetAccount;
+                select.session = kSession;
+                select.text = a;
+                select.num = ++w.selects;
+                std::string why;
+                if (!w.hub->apply(select, &why, "walk-select")) {
+                    fail("the hub refused the person's choice of " + a + ": " + why);
+                }
+                if (unknown && !live && w.nextId() != nextBefore) {
+                    ++w.faults;     // a flow minted for an account nothing refused: the bug, played
+                }
             }
+            fields = "a |-> " + q(a);
+        } else {
             op = "restart";
             for (const auto& [id, t] : w.taken) {
                 if (w.heldOf(w.flows[id].acct) == t) {

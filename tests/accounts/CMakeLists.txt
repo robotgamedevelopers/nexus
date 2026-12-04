@@ -13,6 +13,9 @@ set(warnings ${NEXUS_WARNINGS})
 add_executable(accounts_test accounts_test.cpp)
 target_link_libraries(accounts_test PRIVATE nexus_sync)
 target_compile_options(accounts_test PRIVATE ${warnings})
+target_include_directories(accounts_test PRIVATE ${CMAKE_SOURCE_DIR}/tests)
+# The shared refusal cases (tests/policy/refusal_cases.json): way_out answers the way out's words (src/accounts/way_out.h).
+target_compile_definitions(accounts_test PRIVATE NEXUS_REFUSAL_CASES="${CMAKE_SOURCE_DIR}/tests/policy/refusal_cases.json")
 
 add_dependencies(model_checks accounts_test)
 
@@ -24,8 +27,9 @@ if(NEXUS_SERVER_PARTS)
     add_dependencies(model_checks accounts_walk)
 endif()
 
-foreach(group layout refusals versions consistency picks hub_actions hub_reload_rotate hub_auto_subscriptions hub_store_fails
-              hub_adopt_defaults hub_probe instances hub_instances limits keeps_out hub_ais ais_cap retire_at_idle memory)
+foreach(group layout refusals versions consistency picks hub_actions hub_mock hub_unnamed_ais hub_primary_name hub_reload_rotate hub_auto_subscriptions hub_store_fails
+              hub_adopt_defaults hub_probe instances hub_instances limits keeps_out hub_ais ais_cap retire_at_idle memory one_home no_memory
+              way_out)
     add_test(NAME accounts_unit_${group} COMMAND accounts_test ${group})
     set_tests_properties(accounts_unit_${group} PROPERTIES LABELS unit TIMEOUT 30)
 endforeach()

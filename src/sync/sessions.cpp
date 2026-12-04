@@ -33,37 +33,36 @@ std::string named(SessionId id) {
 }
 
 // One entry of the diff: its kind, closed flag, the length of text `had` holds of it (non-zero only for an entry `had`
-// holds open that only grew) and the rest of its text. In schema's tables (`tables`) an entry whose text is not a
-// table's text goes whole, offset 0: the window holds such text with U+FFFD in place of the bytes it could not carry
+// holds open that only grew) and the rest of its text. An entry whose text is not a schema table's text goes
+// whole, offset 0: the window holds such text with U+FFFD in place of the bytes it could not carry
 // (codec::tableText), so an offset into it would not be where the server's is. Both texts are checked: the one held can
 // be cut inside a character that the new one completes ("ab\xC3" growing to "ab\xC3\xA9"), and the window holds the cut
 // text with U+FFFD, three bytes where the server's had one, so a growth from it would be refused on every later diff.
-codec::EntryChange entryChange(const SessionEntry& e, const EntryRef* had, bool tables) {
+codec::EntryChange entryChange(const SessionEntry& e, const EntryRef* had) {
     std::size_t offset = 0;
     if (had != nullptr && !(*had)->closed && (*had)->kind == e.kind && (*had)->text.size() <= e.text.size() &&
             e.text.compare(0, (*had)->text.size(), (*had)->text) == 0 &&
-            (!tables || (codec::tableText((*had)->text) && codec::tableText(e.text)))) {
+            codec::tableText((*had)->text) && codec::tableText(e.text)) {
         offset = (*had)->text.size();
     }
     return codec::EntryChange{e.kind, e.closed, offset, e.text.substr(offset), e.accountEmailEnd, e.detailStart,
-        e.answer};
+        e.answer, e.continues, e.peer, e.compaction};
 }
 
 // One changed session: what it is, its activity, its first index, the index k of the first entry `a` does not hold as
 // it is, the entries from k to the end, and its queue if that changed: on a link of format 7 or later (`runs`) the run of
 // `a`'s queue it keeps and the prompts after it (queueRun), so a queue sends what changed; before 7, whole.
-codec::SessionChange sessionChange(const SessionView& b, const SessionView* a, bool tables, bool runs) {
+codec::SessionChange sessionChange(const SessionView& b, const SessionView* a, bool runs) {
     codec::SessionChange c;
     c.id = b.id;
     c.changed = true;
     c.info = b.info;
     c.activity = b.activity;
     c.activeAgents = b.activeAgents;
-    if (tables) {
-        c.busSenders = b.busSenders;
-        c.attention = b.attention;
-        c.credits = b.credits;
-    }
+    c.busSenders = b.busSenders;
+    c.attention = b.attention;
+    c.credits = b.credits;
+    c.compacting = b.compacting;
     c.first = b.first;
     std::uint64_t k = b.first;
     while (k < b.total()) {
@@ -76,7 +75,7 @@ codec::SessionChange sessionChange(const SessionView& b, const SessionView* a, b
     c.keepFrom = k;
     c.entries.reserve(static_cast<std::size_t>(b.total() - k));
     for (std::uint64_t i = k; i < b.total(); ++i) {
-        c.entries.push_back(entryChange(*b.entries[static_cast<std::size_t>(i - b.first)], entryAt(a, i), tables));
+        c.entries.push_back(entryChange(*b.entries[static_cast<std::size_t>(i - b.first)], entryAt(a, i)));
     }
     c.queueChanged = a == nullptr || a->queue != b.queue;
     if (c.queueChanged) {
@@ -100,6 +99,7 @@ SessionRef applySession(codec::SessionChange&& c, const SessionView* a) {
     t->busSenders = std::move(c.busSenders);
     t->attention = std::move(c.attention);
     t->credits = c.credits;
+    t->compacting = c.compacting;
     t->first = c.first;
     const std::uint64_t k = c.keepFrom;
     const std::uint64_t count = c.entries.size();
@@ -135,7 +135,7 @@ SessionRef applySession(codec::SessionChange&& c, const SessionView* a) {
             text = (*had)->text + text;
         }
         t->entries.push_back(std::make_shared<const SessionEntry>(SessionEntry{e.kind, std::move(text), e.closed, e.accountEmailEnd, e.detailStart,
-            e.answer}));
+            e.answer, e.continues, e.peer, e.compaction}));
         ++i;
     }
     if (!c.queueChanged) {
@@ -180,6 +180,85 @@ const std::shared_ptr<const std::vector<SignInOffer>>& noOffers() {
     return none;
 }
 
+const std::shared_ptr<const std::vector<TerminalRef>>& noTerminals() {
+    static const auto none = std::make_shared<const std::vector<TerminalRef>>();
+    return none;
+}
+
+// One changed terminal: all of it, and the rows `a` does not hold as they are (all of them when `a` has another
+// number of rows).
+codec::TerminalChange terminalChange(const TerminalView& b, const TerminalView* a) {
+    codec::TerminalChange c;
+    c.id = b.id;
+    c.changed = true;
+    c.opener = b.opener;
+    c.title = b.title;
+    c.columns = b.columns;
+    c.rows = b.rows;
+    c.cursorColumn = b.cursorColumn;
+    c.cursorRow = b.cursorRow;
+    c.cursorHidden = b.cursorHidden;
+    c.modes = b.modes;
+    c.ended = b.ended;
+    const bool same = a != nullptr && a->lines.size() == b.lines.size();
+    for (std::size_t i = 0; i < b.lines.size(); ++i) {
+        if (same && (a->lines[i] == b.lines[i] || *a->lines[i] == *b.lines[i])) {
+            continue;
+        }
+        c.lines.emplace_back(static_cast<std::uint32_t>(i), *b.lines[i]);
+    }
+    return c;
+}
+
+// A terminal read from a diff, against `a`, the one the state held (null: none). Throws BadDiff for a terminal whose
+// screen is out of bounds or whose rows the diff and `a` do not make whole.
+TerminalRef applyTerminal(codec::TerminalChange&& c, const TerminalView* a) {
+    const std::string name = "terminal " + std::to_string(c.id);
+    if (c.columns == 0 || c.rows == 0 || c.columns > kMaxTerminalColumns || c.rows > kMaxTerminalRows) {
+        throw BadDiff("sessions diff gives " + name + " a screen of " + std::to_string(c.columns) + " by " +
+            std::to_string(c.rows));
+    }
+    auto t = std::make_shared<TerminalView>();
+    t->id = c.id;
+    t->opener = std::move(c.opener);
+    t->title = std::move(c.title);
+    t->columns = c.columns;
+    t->rows = c.rows;
+    t->cursorColumn = c.cursorColumn;
+    t->cursorRow = c.cursorRow;
+    t->cursorHidden = c.cursorHidden;
+    t->modes = std::move(c.modes);
+    t->ended = std::move(c.ended);
+    t->lines.resize(c.rows);
+    const bool same = a != nullptr && a->lines.size() == c.rows;
+    std::uint32_t last = 0;
+    bool any = false;
+    for (auto& [row, text] : c.lines) {
+        if (row >= c.rows || (any && row <= last)) {
+            throw BadDiff("sessions diff names row " + std::to_string(row) + " of " + name + " out of order or past "
+                "its screen");
+        }
+        if (text.size() > kMaxTerminalLine) {
+            throw BadDiff("sessions diff gives row " + std::to_string(row) + " of " + name + " " +
+                std::to_string(text.size()) + " bytes");
+        }
+        t->lines[row] = std::make_shared<const std::string>(std::move(text));
+        last = row;
+        any = true;
+    }
+    static const LineRef blank = std::make_shared<const std::string>();
+    for (std::uint32_t i = 0; i < c.rows; ++i) {
+        if (t->lines[i]) {
+            continue;
+        }
+        if (!same) {
+            throw BadDiff("sessions diff keeps row " + std::to_string(i) + " of " + name + ", which this state lacks");
+        }
+        t->lines[i] = a->lines[i] ? a->lines[i] : blank;
+    }
+    return t;
+}
+
 } // namespace
 
 // At most four starts are tried, so a queue of many equal prompts costs a few passes rather than its square.
@@ -206,6 +285,27 @@ QueueRun queueRun(const std::vector<std::string>& had, const std::vector<std::st
         }
     }
     return best;
+}
+
+void Sessions::setTerminals(bool served, std::uint64_t epoch, std::vector<TerminalRef> terminals) {
+    for (std::size_t i = 0; i < terminals.size(); ++i) {
+        if (terminals[i]->id == 0 || (i > 0 && !(terminals[i - 1]->id < terminals[i]->id))) {
+            throw std::logic_error("Sessions: terminals out of id order, twice, or with id 0");
+        }
+    }
+    terminalsServed_ = served;
+    terminalEpoch_ = epoch;
+    terminals_ = terminals.empty() ? noTerminals() :
+        std::make_shared<const std::vector<TerminalRef>>(std::move(terminals));
+}
+
+const TerminalView* Sessions::findTerminal(TerminalId id) const {
+    for (const TerminalRef& t : *terminals_) {
+        if (t->id == id) {
+            return t.get();
+        }
+    }
+    return nullptr;
 }
 
 void Sessions::setRequests(std::vector<SecretRequest> requests) {
@@ -235,7 +335,7 @@ void Sessions::setOffers(std::vector<SignInOffer> offers) {
 bool SessionView::operator==(const SessionView& x) const {
     if (id != x.id || !(info == x.info) || activity != x.activity || activeAgents != x.activeAgents || first != x.first ||
             entries.size() != x.entries.size() || queue != x.queue || busSenders != x.busSenders ||
-            !(attention == x.attention) || !(credits == x.credits)) {
+            !(attention == x.attention) || !(credits == x.credits) || compacting != x.compacting) {
         return false;
     }
     for (std::size_t i = 0; i < entries.size(); ++i) {
@@ -295,10 +395,10 @@ SessionView tailOf(SessionId id, SessionInfo info, const std::vector<EntryRef>& 
 
 Sessions::Sessions()
     : sessions_(std::make_shared<const std::vector<SessionRef>>()), requests_(noRequests()), ais_(noAIs()),
-      offers_(noOffers()) {}
+      offers_(noOffers()), terminals_(noTerminals()) {}
 
 Sessions::Sessions(std::vector<SessionRef> sessions)
-    : requests_(noRequests()), ais_(noAIs()), offers_(noOffers()) {
+    : requests_(noRequests()), ais_(noAIs()), offers_(noOffers()), terminals_(noTerminals()) {
     for (std::size_t i = 0; i < sessions.size(); ++i) {
         if (sessions[i]->id == 0) {
             throw std::logic_error("Sessions: a session with id 0");
@@ -328,13 +428,11 @@ const SessionView* Sessions::first(const std::string& aiName) const {
 
 // A diff: for each session in id order, its id and whether `existing` holds it as it is; if not, the session
 // (sessionChange). A session `existing` holds and this state lacks is not named, which removes it. Then the open secret
-// requests, and the server's AIs when it set them (a format before 4 carries none). Written in this state's format
-// (sync/codec.h).
+// requests, the server's AIs when it set them, and the sign-in flows. Written in this state's format (sync/codec.h).
 std::string Sessions::diff_from(const Sessions& existing) const {
     if (*this == existing) {
         return std::string();
     }
-    const bool tables = format_ >= kTablesFormat;
     codec::SessionsChange change;
     change.sessions.reserve(sessions_->size());
     for (const SessionRef& b : *sessions_) {
@@ -345,7 +443,7 @@ std::string Sessions::diff_from(const Sessions& existing) const {
             change.sessions.push_back(std::move(kept));
             continue;
         }
-        change.sessions.push_back(sessionChange(*b, a, tables, format_ >= kQueueRunFormat));
+        change.sessions.push_back(sessionChange(*b, a, format_ >= kQueueRunFormat));
     }
     change.requests = *requests_;
     // The AIs only when they changed: the reader keeps the list it holds otherwise, so an unchanged list costs no
@@ -357,14 +455,23 @@ std::string Sessions::diff_from(const Sessions& existing) const {
         change.aisKnown = aisKnown_;
         change.ais = *ais_;
     }
-    // The sign-in flows ride only on a link of 5 or later (sync/formats.h); a window below it gets none.
-    if (format_ >= kSignInFormat) {
-        change.offers = *offers_;
-        change.nextAction = nextAction_;
+    change.offers = *offers_;
+    change.nextAction = nextAction_;
+    change.dashboards = dashboards_;    // whole in every diff
+    change.viewing = viewing_;
+    change.terminalsServed = terminalsServed_;
+    change.terminalEpoch = terminalEpoch_;
+    for (const TerminalRef& b : *terminals_) {
+        const TerminalView* a = existing.findTerminal(b->id);
+        if (a != nullptr && (a == b.get() || *a == *b)) {
+            codec::TerminalChange kept;
+            kept.id = b->id;
+            change.terminals.push_back(std::move(kept));
+            continue;
+        }
+        change.terminals.push_back(terminalChange(*b, a));
     }
-    change.dashboards = dashboards_;    // whole in every diff; the tables carry them (format 4 on), the legacy codecs do not
-    change.viewing = viewing_;          // likewise
-    return tables ? codec::writeTables(change, format_) : codec::writeLegacy(change, format_);
+    return codec::writeTables(change);
 }
 
 std::string Sessions::init_diff() const {
@@ -376,11 +483,7 @@ void Sessions::apply_string(const std::string& diff) {
         return;
     }
     int unknown = 0;
-    codec::SessionsChange change = format_ >= kTablesFormat ? codec::readTables(diff, &unknown) :
-        codec::readLegacy(diff, format_);
-    if (format_ < kSignInFormat) {
-        change.offers.clear();      // taken only on a link of 5 or later (sync/formats.h)
-    }
+    codec::SessionsChange change = codec::readTables(diff, &unknown);
     std::vector<SessionRef> sessions;
     sessions.reserve(change.sessions.size());
     SessionId primary = 0;
@@ -416,8 +519,34 @@ void Sessions::apply_string(const std::string& diff) {
             throw BadDiff("sessions diff names sign-in " + std::to_string(o.id) + " out of order or twice");
         }
     }
+    std::vector<TerminalRef> terminals;
+    terminals.reserve(change.terminals.size());
+    if (change.terminals.size() > kMaxTerminals) {
+        throw BadDiff("sessions diff holds " + std::to_string(change.terminals.size()) + " terminals, more than " +
+            std::to_string(kMaxTerminals));
+    }
+    for (codec::TerminalChange& c : change.terminals) {
+        const TerminalId id = c.id;
+        if (id == 0 || (!terminals.empty() && !(terminals.back()->id < id))) {
+            throw BadDiff("sessions diff names terminal " + std::to_string(id) + " out of order, twice, or as 0");
+        }
+        const TerminalView* a = findTerminal(id);
+        if (!c.changed) {
+            if (a == nullptr) {
+                throw BadDiff("sessions diff keeps terminal " + std::to_string(id) + ", which this state lacks");
+            }
+            for (const TerminalRef& t : *terminals_) {
+                if (t->id == id) {
+                    terminals.push_back(t);
+                }
+            }
+        } else {
+            terminals.push_back(applyTerminal(std::move(c), a));
+        }
+    }
     sessions_ = std::make_shared<const std::vector<SessionRef>>(std::move(sessions));
     primaryChat_ = primary;
+    setTerminals(change.terminalsServed, change.terminalEpoch, std::move(terminals));
     setRequests(std::move(change.requests));
     if (change.aisSent && change.aisKnown) {
         setAIs(std::move(change.ais));
@@ -441,6 +570,17 @@ bool Sessions::operator==(const Sessions& x) const {
     }
     if (offers_ != x.offers_ && *offers_ != *x.offers_) {
         return false;
+    }
+    if (terminalsServed_ != x.terminalsServed_ || terminalEpoch_ != x.terminalEpoch_ ||
+            terminals_->size() != x.terminals_->size()) {
+        return false;
+    }
+    for (std::size_t i = 0; i < terminals_->size(); ++i) {
+        const TerminalRef& a = (*terminals_)[i];
+        const TerminalRef& b = (*x.terminals_)[i];
+        if (a != b && !(*a == *b)) {
+            return false;
+        }
     }
     if (sessions_ == x.sessions_) {
         return true;
@@ -468,6 +608,8 @@ std::string stateFile(const Sessions& state) {
     kept.setOffers({});
     kept.setNextAction(0);
     kept.setViewing(0);
+    // Nor any terminal's screen: what a shell shows is the person's, never a file's (docs/terminals.md, security).
+    kept.setTerminals(state.terminalsServed(), state.terminalEpoch(), {});
     return kStateFileTag + std::to_string(state.format()) + "\n" + kept.init_diff();
 }
 

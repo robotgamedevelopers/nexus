@@ -16,6 +16,18 @@
 # desktop takes from the machine built here (cmake/ios_link.cmake).
 
 set(NEXUS_IOS ON)
+
+# A host include path in the environment (CPATH and its kin, which a Homebrew shell setup may set) is searched before
+# -isystem, so the Mac's own libssh2.h and OpenSSL headers would stand in for the pinned ones this build compiles
+# (cmake/ios_link.cmake): libssh2 then fails to compile, or worse, the link's code compiles against another version's
+# headers. Refused here, with what to do, rather than built against the wrong headers.
+foreach(nexus_include_var CPATH C_INCLUDE_PATH CPLUS_INCLUDE_PATH OBJC_INCLUDE_PATH)
+    if(NOT "$ENV{${nexus_include_var}}" STREQUAL "")
+        message(FATAL_ERROR "nexus: ${nexus_include_var} is set ($ENV{${nexus_include_var}}); its headers are searched "
+            "before the iOS build's pinned libssh2 and OpenSSL and would stand in for them. Configure and build with it "
+            "unset: env -u ${nexus_include_var} cmake ...")
+    endif()
+endforeach()
 if(NOT CMAKE_OSX_ARCHITECTURES STREQUAL "arm64")
     message(FATAL_ERROR "nexus: iOS builds are arm64 only (devices and Apple Silicon's simulator); configure with "
         "-DCMAKE_OSX_ARCHITECTURES=arm64")
@@ -77,7 +89,7 @@ if(NEXUS_IOS_SIMULATOR)
     set(CMAKE_CROSSCOMPILING_EMULATOR "${Python3_EXECUTABLE};${prax_SOURCE_DIR}/tools/build/simulator.py;--platform;ios")
 endif()
 
-# The link's libraries (mbedTLS, libssh2), then mosh's transport over them. Made here, not in
+# The link's libraries (OpenSSL's libcrypto, libssh2), then mosh's transport over them. Made here, not in
 # the deferred function below: they are subdirectories, which deferred code cannot add.
 include(${CMAKE_CURRENT_LIST_DIR}/ios_link.cmake)
 include(${CMAKE_CURRENT_LIST_DIR}/mosh.cmake)
@@ -95,17 +107,32 @@ function(nexus_ios_targets)
     # The window's logic that starts no process: its home and config (client_home.h) and the preferences it keeps
     # (tab_order.h). The same sources as the desktop's nexus_window_logic, less command.cpp, remote.cpp and sprint.cpp.
     add_library(nexus_ios_logic STATIC src/tab_order.cpp src/client_home.cpp src/server_choice.cpp src/frame_trace.cpp
-        src/transcript_find.cpp src/bus_line.cpp)
+        src/transcript_find.cpp src/bus_line.cpp src/peer_talk.cpp)
     target_include_directories(nexus_ios_logic PUBLIC src)
     target_compile_options(nexus_ios_logic PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_ios_logic PUBLIC nexus_config nexus_model nexus_accounts prax::json prax::core_cpp)
 
-    # The window's tree: the same sources as the desktop's nexus_view.
+    # The client lock's iOS part (src/ios_lock.h): what the app's lifecycle, the screen lock, input and time mean to
+    # nexus::ClientLock. Apart from the app, for its unit test.
+    add_library(nexus_ios_lock STATIC src/ios_lock.cpp)
+    target_include_directories(nexus_ios_lock PUBLIC src)
+    target_compile_options(nexus_ios_lock PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(nexus_ios_lock PUBLIC nexus_model prax::surface)
+
+    # The window's tree: the same sources as the desktop's nexus_view, the help sheet and its banner
+    # (docs/nexus-banner.png, carried in the program as bytes) included.
+    add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/generated/help_banner.cpp
+        COMMAND ${CMAKE_COMMAND} -DIN=${PROJECT_SOURCE_DIR}/docs/nexus-banner.png
+            -DOUT=${CMAKE_CURRENT_BINARY_DIR}/generated/help_banner.cpp -DNAME=kHelpBanner
+            -P ${PROJECT_SOURCE_DIR}/cmake/embed_file.cmake
+        DEPENDS ${PROJECT_SOURCE_DIR}/docs/nexus-banner.png ${PROJECT_SOURCE_DIR}/cmake/embed_file.cmake
+        COMMENT "Embedding the help sheet's banner" VERBATIM)
     add_library(nexus_ios_view STATIC src/view.cpp src/chat_markdown.cpp src/chat_selection.cpp src/window_app.cpp
-        src/native_tabs.cpp src/font_prefetch.cpp src/ui_layer.cpp)
+        src/native_tabs.cpp src/font_prefetch.cpp src/help_sheet.cpp src/ui_layer.cpp
+        ${CMAKE_CURRENT_BINARY_DIR}/generated/help_banner.cpp)
     target_include_directories(nexus_ios_view PUBLIC src "${CMAKE_CURRENT_BINARY_DIR}/generated")
     target_compile_options(nexus_ios_view PRIVATE ${NEXUS_WARNINGS})
-    target_link_libraries(nexus_ios_view PUBLIC nexus_policy nexus_ios_logic nexus_sync nexus_hitch nexus_reply_images
+    target_link_libraries(nexus_ios_view PUBLIC nexus_policy nexus_ios_logic nexus_sync nexus_hitch nexus_reply_images nexus_scroll
         prax::image_select prax::compress_select prax::markdown prax::studio_kit prax::ui prax::ui_cpp prax::layout
         prax::font prax::text prax::draw prax::app prax::core_cpp)
 
@@ -119,13 +146,15 @@ function(nexus_ios_targets)
         prax::url_quickjs prax::dom prax::fetch prax::net prax::tls prax::http prax::image_select prax::compress_select
         prax::text prax::font prax::draw prax::layout prax::ui prax::studio_kit prax::app prax::core_cpp)
 
-    # What the window does around the view each frame (frame_host.h), with the board and without terminals or uploads
-    # (NEXUS_PROCESSES is 0 here, platform.h), and its offscreen frame (offscreen.h).
-    add_library(nexus_ios_frame STATIC src/frame_host.cpp src/url_opener.cpp src/offscreen.cpp src/state_window.cpp)
+    # What the window does around the view each frame (frame_host.h), with the board, without uploads or terminals of
+    # its own (NEXUS_PROCESSES is 0 here, platform.h), with the server's terminals (remote_terminals.h, Prax's terminal
+    # view with no program), and its offscreen frame (offscreen.h).
+    add_library(nexus_ios_frame STATIC src/frame_host.cpp src/url_opener.cpp src/offscreen.cpp src/state_window.cpp
+        src/remote_terminals.cpp)
     target_include_directories(nexus_ios_frame PUBLIC src)
     target_compile_options(nexus_ios_frame PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_ios_frame PUBLIC nexus_ios_view nexus_ios_board nexus_sync nexus_hitch nexus_signin_gate
-        prax::image_select prax::compress_select prax::gpu_select prax::draw_select Threads::Threads)
+        prax::studio_terminal prax::vterm prax::image_select prax::compress_select prax::gpu_select prax::draw_select Threads::Threads)
 
     # The link to nexus-server (src/link/client.h), the desktop's sources, with the in-app ssh in place of
     # /usr/bin/ssh. Apart from the window, so that another front (a watch's, say) links it alone.
@@ -134,15 +163,39 @@ function(nexus_ios_targets)
     target_include_directories(nexus_ios_link PUBLIC src)
     target_compile_options(nexus_ios_link PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_ios_link PUBLIC nexus_sync mosh_transport Threads::Threads PRIVATE nexus_libssh2
-        mbedcrypto)
+        nexus_libcrypto)
 
     # The app: one window filling its scene, on iPhone and iPad (cmake/ios_info.plist.in), signed ad hoc as the
     # simulator requires. A device needs the developer's signature (NEXUS_IOS_TEAM below, docs/ios.md).
-    add_executable(nexus_ios MACOSX_BUNDLE src/main_ios.cpp src/platform_ios.mm)
-    set_source_files_properties(src/platform_ios.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+    # Voice (docs/voice.md): the matcher and the voice turn (nexus_voice, pure C++), the OS's speech behind its seam
+    # (src/voice/speech.h, Apple's Speech and AVFoundation), and the window's glue (src/voice_window.h). The first two
+    # take no Prax and no window, so that a watch client links them alone.
+    add_library(nexus_ios_speech STATIC src/voice/speech_apple.mm)
+    set_source_files_properties(src/voice/speech_apple.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+    target_include_directories(nexus_ios_speech PUBLIC src)
+    target_compile_options(nexus_ios_speech PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(nexus_ios_speech PUBLIC nexus_voice "-framework Speech" "-framework AVFoundation"
+        "-framework Foundation")
+    add_library(nexus_ios_voice STATIC src/voice_window.cpp)
+    target_compile_options(nexus_ios_voice PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(nexus_ios_voice PUBLIC nexus_ios_view nexus_voice)
+
+    # The window's sounds, as the desktop's (src/ui_sounds.h): the voice over an AudioQueue (src/ui_audio_queue.cpp), and
+    # the audio session set to mix with other apps (platform_ios.mm mixSoundsWithOthers, AVFoundation).
+    add_executable(nexus_ios MACOSX_BUNDLE src/main_ios.cpp src/platform_ios.mm src/lock_ios.mm
+        src/ui_sounds.cpp src/ui_audio.cpp src/ui_audio_queue.cpp)
+    set_source_files_properties(src/platform_ios.mm src/lock_ios.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
     target_compile_options(nexus_ios PRIVATE ${NEXUS_WARNINGS})
-    target_link_libraries(nexus_ios PRIVATE nexus_ios_frame nexus_ios_view nexus_ios_link prax::studio_app prax::app_select
-        prax::gpu_select prax::draw_select prax::image_select prax::compress_select "-framework UIKit")
+    target_link_libraries(nexus_ios PRIVATE nexus_ios_frame nexus_ios_view nexus_ios_link nexus_ios_lock nexus_ios_voice nexus_ios_speech
+        nexus_sound_choices nexus_ui_audio_session nexus_ui_audio_cue
+        prax::studio_app
+        prax::app_select prax::gpu_select prax::draw_select prax::image_select prax::compress_select "-framework UIKit"
+        "-framework LocalAuthentication" "-framework AudioToolbox" "-framework AVFoundation")
+    # The app icon (docs/icon/ios, Stella's, made from docs/icon/nexus-1024.png without alpha), at the bundle's top level
+    # where cmake/ios_info.plist.in's CFBundleIcons names it.
+    file(GLOB nexus_ios_icons "${PROJECT_SOURCE_DIR}/docs/icon/ios/AppIcon*@*.png")
+    target_sources(nexus_ios PRIVATE ${nexus_ios_icons})
+    set_source_files_properties(${nexus_ios_icons} PROPERTIES MACOSX_PACKAGE_LOCATION "")
     set_target_properties(nexus_ios PROPERTIES
         OUTPUT_NAME nexus
         MACOSX_BUNDLE_INFO_PLIST ${PROJECT_SOURCE_DIR}/cmake/ios_info.plist.in
@@ -150,6 +203,13 @@ function(nexus_ios_targets)
         MACOSX_BUNDLE_BUNDLE_NAME nexus
         MACOSX_BUNDLE_SHORT_VERSION_STRING ${PROJECT_VERSION}
         MACOSX_BUNDLE_BUNDLE_VERSION ${PROJECT_VERSION})
+    # The app plays the window's sounds: its binary holds the voice over an AudioQueue (cmake/ui_audio_packaged.cmake).
+    add_custom_command(TARGET nexus_ios POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -DBINARY=$<TARGET_FILE:nexus_ios> -P ${PROJECT_SOURCE_DIR}/cmake/ui_audio_packaged.cmake
+        VERBATIM)
+    add_test(NAME build_unit_ui_audio_packaged_ios
+        COMMAND ${CMAKE_COMMAND} -DBINARY=$<TARGET_FILE:nexus_ios> -P ${PROJECT_SOURCE_DIR}/cmake/ui_audio_packaged.cmake)
+    set_tests_properties(build_unit_ui_audio_packaged_ios PROPERTIES LABELS unit TIMEOUT 30)
     add_custom_command(TARGET nexus_ios POST_BUILD
         COMMAND codesign --force --sign - $<TARGET_BUNDLE_DIR:nexus_ios> VERBATIM)
 

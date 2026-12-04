@@ -12,5 +12,8 @@ namespace synctest {
 std::string craftedOverflowDiff();
 // Session 1 changed, one closed entry whose writer set no kind (as a later version's kind reads), text "a later kind".
 std::string craftedUnsetKindDiff();
+// The bytes a read of the sessions diff `bytes` allocates for its tables (the generated LoadMeasure, which
+// codec::readTables checks against kMaxReadBytes); negative when they do not load.
+long long sessionsLoadBytes(const std::string& bytes);
 
 } // namespace synctest

@@ -1,4 +1,5 @@
 #include "sync/mirror.h"
+#include "sync/signin.h"
 
 #include <algorithm>
 #include <vector>
@@ -52,6 +53,11 @@ Credits Mirror::credits(std::size_t id) const {
     return it == seen_.end() || !it->second.held ? Credits{} : it->second.credits;
 }
 
+bool Mirror::compacting(std::size_t id) const {
+    auto it = seen_.find(id);
+    return it != seen_.end() && it->second.held && it->second.compacting;
+}
+
 const Activity* Mirror::activity(std::size_t id) const {
     auto it = seen_.find(id);
     return it == seen_.end() || !it->second.held ? nullptr : &it->second.activity;
@@ -92,7 +98,7 @@ bool Mirror::reconcileBus(Model& model, std::size_t tab, Shown& seen, const Sess
         if (visible == slot.visible && (!visible || !tail || tail->text == transcript[at].text)) continue;
         TranscriptEdit edit{at, slot.visible, std::nullopt};
         if (visible) {
-            if (tail) edit.replacement = Entry{EntryKind::Bus, tail->text, tail->accountEmailEnd, slot.rawIndex + 1};
+            if (tail) edit.replacement = Entry{EntryKind::Bus, tail->text, tail->accountEmailEnd, slot.rawIndex + 1, 0, false, false, tail->peer};
             else edit.replacement = std::move(*slot.withdrawn);
             slot.withdrawn.reset();
         } else {
@@ -147,7 +153,9 @@ bool Mirror::apply(Model& model, const Sessions& state) {
         }
         Shown& seen = seen_[tab.id];
         if (seen.epoch != view->info.contextEpoch || (seen.missingHistory && view->first == 0)) {
-            model.clear_transcript(i);
+            // The transcript only: the held bubble is the person's and stays (Glenn, 2026-12-02: "the fisrt time i do a
+            // bubble queue when i reconnect after restart, sometimems the bubble gets eaten").
+            model.clear_output(i);
             seen = {};
             seen.epoch = view->info.contextEpoch;
             changed = true;
@@ -160,11 +168,12 @@ bool Mirror::apply(Model& model, const Sessions& state) {
         }
         seen.tailFirst = view->first;
         if (!seen.held || seen.activity != view->activity || seen.agents != view->activeAgents ||
-                !(seen.credits == view->credits)) {
+                !(seen.credits == view->credits) || seen.compacting != view->compacting) {
             seen.held = true;
             seen.activity = view->activity;
             seen.agents = view->activeAgents;
             seen.credits = view->credits;
+            seen.compacting = view->compacting;
             changed = true;
         }
         if (view->first > seen.next) {
@@ -179,7 +188,7 @@ bool Mirror::apply(Model& model, const Sessions& state) {
                 break;
             }
             if (e.kind == EntryKind::Notice && !view->info.account.empty() &&
-                    e.text == "Signed out of " + view->info.account + " in Nexus.") {
+                    e.text == "Signed out of " + view->info.account + " in nexus.") {
                 model.clear_output(i);
                 seen.bus.clear();
                 seen.visibleBus = 0;
@@ -189,8 +198,7 @@ bool Mirror::apply(Model& model, const Sessions& state) {
                 continue;
             }
             // The account picker already explains how to sign in.
-            if (e.kind == EntryKind::Notice && e.text == view->info.account +
-                    " needs signing in: show nexus's window (its hotkey) to sign in in the browser") {
+            if (e.kind == EntryKind::Notice && e.text == signInNeededNotice(view->info.account)) {
                 ++seen.next;
                 continue;
             }
@@ -208,7 +216,8 @@ bool Mirror::apply(Model& model, const Sessions& state) {
                 ++seen.next;
                 continue;
             }
-            model.append(i, Entry{e.kind, e.text, e.accountEmailEnd, seen.next + 1, e.detailStart, e.answer});
+            model.append(i, Entry{e.kind, e.text, e.accountEmailEnd, seen.next + 1, e.detailStart, e.answer, e.continues, e.peer,
+                                  e.compaction});
             ++seen.next;
             changed = true;
         }

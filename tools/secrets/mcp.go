@@ -193,7 +193,8 @@ func mcpVaultOn(machine func() (storeExecHost, error), args []string, in io.Read
 		grant = "secrets." + strings.ReplaceAll(q.Action, " ", ".")
 	case "registry":
 		// Checked before anything else, as exec is: who may run what (registry.go registryPermit).
-		who := registryPermit{adminAI(root, ai, account), func(grant string) bool { return capabilities.Granted(root, ai, grant) }}
+		who := registryPermit{adminAI(root, ai, account), func(grant string) bool { return capabilities.Granted(root, ai, grant) },
+			func(grant string) error { return capabilities.Refusal(root, ai, grant) }}
 		if err := who.allows(q.Args); err != nil {
 			return err
 		}
@@ -236,7 +237,7 @@ func mcpVaultOn(machine func() (storeExecHost, error), args []string, in io.Read
 		if !envName.MatchString(q.Name) || len(q.Name) > 128 {
 			return errors.New("provide a secret name")
 		}
-		_, err = fmt.Fprintf(out, "The account owner can enter the value in Nexus with /secrets set %s.", q.Name)
+		_, err = fmt.Fprintf(out, "The account owner can enter the value in nexus with /secrets set %s.", q.Name)
 		return err
 	default:
 		return errors.New("unknown vault operation")

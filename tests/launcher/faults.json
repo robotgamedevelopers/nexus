@@ -53,7 +53,7 @@
       "name": "fault: the policy's time is up",
       "like": "check: the example profile",
       "covers": [
-        "decision: policy.star did not answer within 3 seconds"
+        "decision: driver_start did not finish within 3 seconds (the policy evaluator was stopped)"
       ],
       "setup": {},
       "argv": null,
@@ -61,7 +61,7 @@
       "expect": {
         "status": 1,
         "stdout": "",
-        "stderr": "Nexus driver policy: policy.star did not answer within 3 seconds\n",
+        "stderr": "Nexus driver policy: driver_start did not finish within 3 seconds (the policy evaluator was stopped)\n",
         "driver": null
       }
     },
@@ -73,7 +73,7 @@
       "fault": "evaluator-timeout",
       "expect": {
         "status": 1,
-        "stdout": "{\"kind\": \"hello\", \"protocol\": 1, \"harness\": \"codex\", \"features\": [\"limit\"]}\n{\"kind\": \"error\", \"code\": \"other\", \"cause\": \"Nexus driver policy: policy.star did not answer within 3 seconds\", \"fix\": \"Check the server profile with the launcher's check command and retry.\"}\n",
+        "stdout": "{\"kind\": \"hello\", \"protocol\": 1, \"harness\": \"codex\", \"features\": [\"limit\"]}\n{\"kind\": \"error\", \"code\": \"other\", \"cause\": \"Nexus driver policy: driver_start did not finish within 3 seconds (the policy evaluator was stopped)\", \"fix\": \"Check the server profile with the launcher's check command and retry.\"}\n",
         "stderr": "",
         "driver": null,
         "registry_calls": [
@@ -85,7 +85,7 @@
       "name": "fault: the evaluator ends and says nothing",
       "like": "check: the example profile",
       "covers": [
-        "decision: policy evaluator exited N, with nothing on standard error"
+        "decision: policy evaluator exited N without an answer"
       ],
       "setup": {},
       "argv": null,
@@ -93,7 +93,7 @@
       "expect": {
         "status": 1,
         "stdout": "",
-        "stderr": "Nexus driver policy: policy evaluator exited 3\n",
+        "stderr": "Nexus driver policy: policy evaluator exited 3 without an answer\n",
         "driver": null
       }
     },

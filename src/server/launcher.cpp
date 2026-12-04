@@ -1623,16 +1623,22 @@ Problem decision(const std::string& profile, const Json& context, Json& answer) 
     int ws = 0;
     while (::waitpid(pid, &ws, 0) < 0 && errno == EINTR) {
     }
-    // The launcher's own words (the reference's exception names its interpreter's path): docs/launcher.md.
-    if (timedOut) return valueError("policy.star did not answer within 3 seconds");
+    // The reference's words (policy/nexus_policy.py decision): docs/launcher.md.
+    if (timedOut) return valueError("driver_start did not finish within 3 seconds (the policy evaluator was stopped)");
     const int status = WIFEXITED(ws) ? WEXITSTATUS(ws) : -WTERMSIG(ws);
     // Past its memory: stopped here (macOS), or its allocation refused by the address-space limit (Linux), where the
     // engine's runtime says so and aborts. One refusal in the launcher's words on both (docs/launcher.md).
     if (tooBig || (status == -SIGABRT && launcher::strip(err).rfind("memory allocation of ", 0) == 0))
         return valueError(kEvaluatorMemoryText);
+    // Stopped by a signal: past its CPU limit, or by the system; the cause is said, as the reference says it.
+    if (WIFSIGNALED(ws)) {
+        const int sig = WTERMSIG(ws);
+        return valueError("policy evaluator exited " + std::to_string(status) +
+                          (sig == SIGKILL || sig == SIGXCPU ? " (stopped at its 2 s CPU limit, or by the system)" : ""));
+    }
     if (status != 0) {
         const std::string said = launcher::prefix(launcher::strip(err), 500);
-        return valueError(!said.empty() ? said : "policy evaluator exited " + std::to_string(status));
+        return valueError(!said.empty() ? said : "policy evaluator exited " + std::to_string(status) + " without an answer");
     }
     // The evaluator's only other stderr is its old-name notices: passed on to the server's log.
     std::vector<std::string> lines = launcher::splitLines(err);
