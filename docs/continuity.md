@@ -25,7 +25,7 @@ When the driver ends (`Drivers::endTree`), the server:
    first look's verdict kept for good, and shows the shell running on after the driver). Nothing
    else in the tree is signalled.
 3. Never signals nexus's own program (`nexus`, `nexus`, `nexus-server`) or anything below it. An AI that runs
-   `nexus install --interrupt` or a stop from its shell is ending its own driver, and its installer must outlive it. A
+   `nexus install --interrupt` or a stop from its shell is ending its own driver, and that command must outlive it. A
    job group that holds one is ended member by member around it.
 4. Never signals a program that left its job's group (`setsid`): a daemon, an ssh ControlMaster, a build server that
    other AIs may share. A `nohup` program stays in its job's group and ends with it.
@@ -35,7 +35,7 @@ When the driver ends (`Drivers::endTree`), the server:
    (SIGTERM, then SIGKILL after N ms)`, or `no background job it started was still running`.
 
 The model's `Spared` invariant states rules 3 and 4; the witness `WDriverEndWholeTree.cfg` puts back the end of the
-whole tree and shows the installer killed.
+whole tree and shows that command killed.
 
 If any of those processes were background jobs, the window gets a notice. The AI's next prompt also begins with one
 line saying what was ended, so it can start again whatever it still needs.

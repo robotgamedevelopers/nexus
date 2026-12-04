@@ -1,6 +1,6 @@
 # AGENTS.md
 
-When the human asks you to install or set up nexus, follow [the AI setup instructions](docs/setup.md) in this checkout.
+nexus is installed by talking with your AI, which follows [docs/setup.md](docs/setup.md) in this checkout; there is no installer.
 
 The rules for an AI working in this repository. Each one holds on every change.
 
@@ -310,9 +310,8 @@ cross-platform support.
 
 Each of these moves into the owner's rules above, with its test or model, in the pull request that builds it. Until then it is the design to build, not a thing to redecide.
 
-Installing
-- There is no installer. nexus is installed through an AI: a person, in their own AI on their own subscription, points it at this repository, and the AI builds nexus from source by the README and sets it up. The README is the installer; every step says how to check it worked and what to do when it did not, and it is proven by a cold run on a clean Mac by an AI with no other context.
-- A default install has one AI: the installing AI's own harness and account, so the person talks to that harness through nexus. No sprint tab and no fleet. AIs are configured in nexus itself; the fleet's AI list is an extra source, not a requirement.
+First run
+- A fresh nexus has one AI: the harness and account of the person's own AI that set it up, so the person talks to that harness through nexus. No sprint tab and no fleet. AIs are configured in nexus itself; the fleet's AI list is an extra source, not a requirement.
 - The first experience is: talk with my AI, and a quake-style terminal overlay. Nothing about sprints, fleets or boards shows until the person asks for it.
 - Once the one AI works, the AI teaches the next steps, in this order and each only when the person wants it: running terminals in the overlay; adding more AIs (more subscriptions); setting up a fleet over Tailscale; and last, a sprint, for API-rate work or going really wide.
 - A dashboard tab exists only for a `dashboard <url> <name>` line in nexus-server's config, and the default config has none; the dashboard tabs come first, in that order, and never move or close.

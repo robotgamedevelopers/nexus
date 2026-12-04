@@ -58,7 +58,7 @@ its email ([policy.md](policy.md)).
 
 - **A fresh install's tab.** The one tab setup makes, the primary conversation, is called the name its AI gave setup
   (`--name`, [setup](setup.md)), else its harness's product: "Claude" on a Claude install, "ChatGPT" on Codex. It was
-  "Chat" before 2026-12-01. The installing AI is asked, and answers from what it knows about itself or asks you.
+  "Chat" before 2026-12-01. The AI setting nexus up is asked, and answers from what it knows about itself or asks you.
 - **An AI added with no name** is called by its product, and a second of the same product `Claude-2`, whose tab shows
   "Claude 2" (then `-3`, the first number free). With a primary conversation on Claude, the first Claude added is
   `Claude-2`, as that tab is "Claude". A name that differs from another AI's only in case counts as taken, since a
