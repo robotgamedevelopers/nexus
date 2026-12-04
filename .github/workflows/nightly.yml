@@ -787,7 +787,7 @@ jobs:
           done
           # Seed 7 has late answers in it (tests/sync/CMakeLists.txt); seed 9 had them until formats 1 to 5 were cut.
           walk build/tests/sync/secrets_walk 7 2000 --faulty-store-late
-          for fault in --faulty-echo --faulty-driver --faulty-driver-echo; do
+          for fault in --faulty-echo --faulty-driver --faulty-driver-echo --faulty-retire-silent; do
             walk build/tests/sync/secrets_walk 1 2000 "$fault"
           done
           for seed in 1 2 3 4 5 6 7 8; do
@@ -1713,7 +1713,7 @@ jobs:
           done
           # Seed 7 has late answers in it (tests/sync/CMakeLists.txt); seed 9 had them until formats 1 to 5 were cut.
           walk build/tests/sync/secrets_walk 7 2000 --faulty-store-late
-          for fault in --faulty-echo --faulty-driver --faulty-driver-echo; do
+          for fault in --faulty-echo --faulty-driver --faulty-driver-echo --faulty-retire-silent; do
             walk build/tests/sync/secrets_walk 1 2000 "$fault"
           done
           # in-app sign-in's walks, each failing if a log line holds a URL, a state, a code or a login
