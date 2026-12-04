@@ -144,26 +144,49 @@ caught as broken traces: facts frozen at claim, every clone reported clean, and 
 
 ## Across the fleet
 
-**Reachable today.** Each machine that runs a nexus server cleans itself. That covers its AIs' directories, its
-temp dirs and its own `~/.nexus-jobs`. The Studio and every machine where AIs live in nexus do this from this
-release.
+A machine that runs a nexus server cleans itself: its AIs' directories, its temp dirs and its own `~/.nexus-jobs`.
+A bench runs commands for the AIs (`nexus_ssh` jobs, CI runners, bench folders) and may run no server. It keeps house
+with the same run, started by the fleet. The fleet is changed only by changing the record and running a play; ssh only
+reads.
 
-**Not reachable from the server.** Benches run commands for the AIs (`nexus_ssh` jobs, CI runners, bench folders)
-but run no nexus server. The server has no ssh path of its own and should not get one for this. A `nova-fleet`
-play is the right hand:
+**A bench keeps house through the services play.** `nexus-server housekeep-run` takes everything a run needs on its
+command line, so a bench needs only the program and a timer. The program is the bench's own nexus build, made as
+[setup.md](setup.md) steps 1 and 2 say for a server, in a folder the hourly clean leaves alone (`~/nexus`). No
+server has to run. The timer is one `services` row per bench, every 6 hours. The row's `argv` holds the bench's
+folders as `--root`, so the roots are the record's. The `services` play writes the unit:
 
-- Install the placed `nexus-server` on each bench.
-- Add a timer (launchd or systemd) that runs `nexus-server housekeep-run` with that bench's folders as `--root`
-  and its `~/.nexus-jobs` as `--jobs`.
-- Write the log to the bench's home.
+```sh
+nova-config service add housekeep-bench-1 --machine bench-1 --every 21600 --actor <you> \
+  --argv '["/home/nova/nexus/build/nexus-server","housekeep-run","--home","/home/nova","--jobs","/home/nova/.nexus-jobs","--temp","/tmp","--root","/home/nova/bench","--root","/home/nova/cards","--reason","timer"]'
+nova-secrets exec --only NOVA_PG_PASSWORD -- nova-fleet services -- -l bench-1 -e nova_service_only=housekeep-bench-1
+```
 
-The run is the same code with the same checks. Only the roots differ, and they come from the inventory record, so
-changing them is a record change and a play run. These are roadmap rows `fa-hk-benches` and
-`fa-hk-status`.
+The run is the same code with the same checks. It is niced, removes only the classes above, and only lists whole
+clones. Its lines go to `~/.nexus/server/housekeeping.log` on the bench, and its last run to
+`~/.nexus/server/housekeeping.status`. A home cannot be a root (`rootFloor`). The login's top-level work clones are
+the health play's hourly clean (nova-tools cmd/nova-fleet/README.md, "health"). On amd-2, a dry run over
+`~/bench`, `~/cards`, `/tmp` and `~/.nexus-jobs` took 4 minutes and said `would remove 1 (11.5 MiB), listed 4
+(822.7 MiB)`. A bench that later serves nexus (roadmap row `fn-l1`) keeps house on the server's own timer instead,
+with its folders in `config.json` `housekeeping.roots`. Then the row is removed.
 
-**Rented machines and orphan volumes (design only).** These cost money, so deleting them is not housekeeping. The
-fleet's rules already cover them: a rented machine past its return date is ended, and an unattached volume is
-deleted, by the fleet admin through `nova-fleet`. The housekeeping run should only report. One step, to be built
-later, reads `nova-fleet rented` and the provider's unattached volumes on the same timer, and writes a `listed`
-line for each machine past its return date and each orphan volume. The admin is told from those lines. nexus never
-calls a cloud API to delete anything (roadmap row `fa-hk-rented`).
+**Every machine's last run, in one place.** nova-fleet's `health` play reads the first line of each machine's
+`housekeeping.status` into a `HOUSEKEEPING <machine> ...` line, or `HOUSEKEEPING <machine> none: no <file>` where no
+run has happened yet. With `--check` and the `housekeeping` tag it changes nothing, and it reads the whole fleet from
+the control node:
+
+```sh
+nova-secrets exec --only NOVA_PG_PASSWORD,AWS_ACCESS_KEY_ID,AWS_SECRET_ACCESS_KEY -- nova-fleet health -- --check --tags housekeeping
+```
+
+**Rented machines past their date, and unattached volumes, reported only.** These cost money, so ending or deleting
+them is not housekeeping: the fleet admin does that by name. The same run of the health play reads, on the control
+node:
+
+- the record (`nova-fleet rented`): a `RENTED-PAST` line for each rented machine past its `return_by`;
+- AWS, in every region the account has: a `VOLUME-UNATTACHED provider=aws region=<r> id=<vol> size=<n>GiB
+  created=<time>` line for each volume in the `available` state, and a `VOLUME-UNREAD` line for a region that does
+  not answer;
+- then `COST past=<n> unattached=<n>`.
+
+A read that cannot run shows `?` in the COST line, with why and the command that can. nexus never calls a cloud API
+to delete anything. Latitude's volumes are not read: no fleet tool reads its storage API.

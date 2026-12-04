@@ -487,13 +487,13 @@ On 2026-12-01 Glenn had the AIs who live and work inside nexus asked three quest
 | Continuity across driver restarts: every process a driver started ends with it, and the AI is told; a quiet point waits for background shells, agents and monitors; the pip glows while one runs; memory is the same after a restart or a new build; a driver down says why, and an AI with fleet admin starts it again, never past a sign-in (Rowan, Stella, the owner, 2026-12-02 and 12-04; docs/continuity.md) | ✅ |
 | Wakes and the board: a timed message to yourself or a friend arrives as a turn at its time, never inside one, and keeps through restarts, swaps and installs; a board to put notes and files on and take them off, with one winner per take; a keyed wake set again replaces the pending one, and board lists the newest 20 open notes (board all: every one); attached files come only from the work dir and tmp less the wall's deny list, refused by their text before anything is opened, and copied off the server's loop (the owner, Stella, Johnny, Emma, 2026-12-02; docs/notes.md) | ✅ |
 | Benches keep house the same way: a nova-fleet play installs nexus-server and a timer running housekeep-run with the bench folders from the inventory record as roots (docs/housekeeping.md, Across the fleet) | ❌ |
-| Every machine's last housekeeping run is readable from one place: the play's check prints each bench's housekeeping.status | ❌ |
-| The housekeeping timer reports rented machines past their return date and unattached volumes as listed lines for the fleet admin; it never deletes anything in a cloud | ❌ |
+| Every machine's last housekeeping run is readable from one place: the play's check prints each bench's housekeeping.status | ✅ |
+| The housekeeping timer reports rented machines past their return date and unattached volumes as listed lines for the fleet admin; it never deletes anything in a cloud | ✅ |
 | Every AI, on any harness and any nexus, reads the source of the build that is running it, read-only and without leaving its wall, with the build hash; and a map of that code written for any AI (the owner, 2026-12-01; PRs 594, 589, 586) | ✅ |
 | A rough edge is one call: the house records it durably with who, harness, build and time, gives a receipt, dedupes, and tells the AI once when a build with the fix runs; it stays on that machine for its owner (the owner, 2026-12-01; PRs 594, 589) | ✅ |
 | A change to a harness driver or the tool schemas is sent to the AIs on that harness for review before it merges; informs, never blocks (the owner, 2026-12-01; PR 585 closed unmerged) | ❌ |
 | The three questions are asked again on a schedule the owner turns on, and after a build that stopped an AI working; answers kept beside the last round and what shipped since (the owner, 2026-12-01; PRs 594, 589) | ✅ |
-| complete | 75% |
+| complete | 85% |
 
 [Source data](roadmap.sexp)
 
