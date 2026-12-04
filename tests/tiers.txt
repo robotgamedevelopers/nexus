@@ -5,7 +5,7 @@
 
 # Unit tests run on every pull request only when they are fast. These took 1 s or more on a hosted runner (PR #114's
 # runs, 2026-11-25), so they run in the nightly.
-sync_unit                                   nightly  ALWAYS              # 12.7 s macOS Debug, 3.0 s Linux, 2.4 s Windows
+sync_unit_heavy                             nightly  ALWAYS              # format4_read_fuzz: 3.0 s macOS Debug (Studio, 2026-12-03); the rest of sync_test runs per PR in 12 shards
 accounts_unit_ais_cap                       nightly  ALWAYS              # 1.05 s macOS Debug
 
 # Android's unit tests run through qemu's user mode (cmake/android.cmake), several times slower than on the machine:

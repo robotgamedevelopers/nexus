@@ -50,4 +50,9 @@ std::string craftedUnsetKindDiff() {
     return saved(w);
 }
 
+long long sessionsLoadBytes(const std::string& bytes) {
+    const auto* data = reinterpret_cast<const std::uint8_t*>(bytes.data());
+    return static_cast<long long>(nexuswire::SessionsDiffLoadMeasure(data, static_cast<std::int64_t>(bytes.size())));
+}
+
 } // namespace synctest
