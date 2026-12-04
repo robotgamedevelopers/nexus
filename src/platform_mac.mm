@@ -54,6 +54,23 @@ std::function<std::vector<nexus::ScreenWindow>()>& screenWindowSource() {
     return source;
 }
 
+std::function<nexus::HeldInput()>& heldInputSource() {
+    static std::function<nexus::HeldInput()> source;
+    return source;
+}
+
+nexus::HeldInput heldInput() {
+    if (heldInputSource()) return heldInputSource()();
+    nexus::HeldInput held;
+    held.command = (NSEvent.modifierFlags & NSEventModifierFlagCommand) != 0;
+    held.tab = CGEventSourceKeyState(kCGEventSourceStateCombinedSessionState, kVK_Tab);
+    held.mouseButton = NSEvent.pressedMouseButtons != 0;
+    const NSPoint at = NSEvent.mouseLocation;
+    held.mouseX = at.x;
+    held.mouseY = at.y;
+    return held;
+}
+
 // The windows on screen, front to back: the owner's bundle id and the layer only. CGWindowListCopyWindowInfo gives these
 // with no permission; only kCGWindowName needs Screen Recording, and it is never read.
 std::vector<nexus::ScreenWindow> screenWindows() {
@@ -117,9 +134,9 @@ std::vector<nexus::ScreenWindow> screenWindows() {
             });
         }
         // Snapshot explicit switching before the next frame: Cmd-Tab can be released by then.
-        const bool switching = (NSEvent.modifierFlags & NSEventModifierFlagCommand) &&
-            CGEventSourceKeyState(kCGEventSourceStateCombinedSessionState, kVK_Tab);
-        const bool outsideClick = NSEvent.pressedMouseButtons && !NSPointInRect(NSEvent.mouseLocation, window.frame);
+        const nexus::HeldInput held = heldInput();
+        const bool switching = held.command && held.tab;
+        const bool outsideClick = held.mouseButton && !NSPointInRect(NSMakePoint(held.mouseX, held.mouseY), window.frame);
         self.yieldFocus = self.yieldFocus || switching || outsideClick || NSApp.modalWindow || window.attachedSheet;
     }
     const bool foreground = window.isKeyWindow && window.isVisible && !window.isMiniaturized &&
@@ -359,6 +376,10 @@ void watchLaunchers(const PrSurface& surface, std::function<std::vector<std::str
 
 void setScreenWindowSource(std::function<std::vector<ScreenWindow>()> source) {
     screenWindowSource() = std::move(source);
+}
+
+void setHeldInputSource(std::function<HeldInput()> source) {
+    heldInputSource() = std::move(source);
 }
 
 void rememberOverlayFocusOwner(const PrSurface& surface) {

@@ -224,6 +224,11 @@ static task_role_t settledRole() {
 static int run() {
     @autoreleasepool {
         [NSApplication sharedApplication];
+        // Nothing held: a loss of the keyboard reads the held keys and mouse (Command-Tab, a click outside the overlay)
+        // to decide whether it was a yield, and the session's own were whatever the person at the runner's desktop held
+        // (studio-1, check 10, intermittent: a held click or Command-Tab made the loss before it a yield, and the
+        // overlay rightly took nothing back).
+        nexus::setHeldInputSource([] { return nexus::HeldInput{}; });
         [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
         const auto before = settledRole();
         auto* window = [[PriorityTestWindow alloc] initWithContentRect:NSMakeRect(0, 0, 100, 100)
