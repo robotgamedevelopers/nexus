@@ -545,12 +545,12 @@ func TestTheSecretsExecLineGoesToTheLogNotTheAI(t *testing.T) {
 	}
 }
 
-// capOutput holds nova-sprint's output to the drivers' shared cap on every nexus_* result (64 KiB, the notice included),
-// cut between characters, with the drivers' notice word for word: so the driver passes it unchanged and the notice
-// carries nova-sprint's own full size.
-func TestOutputIsHeldToTheDriversSharedCap(t *testing.T) {
-	if kMaxOutput != 65536 {
-		t.Fatalf("kMaxOutput = %d, want the drivers' 65536", kMaxOutput)
+// capOutput holds nova-sprint's output to what a driver keeps of one answer in its spill file (64 MiB, the notice
+// included), cut between characters, with a notice that carries nova-sprint's own full size: anything up to it reaches
+// the driver whole, which gives the AI its head and the whole in a file in its work dir (result-cap.ts, result_cap.py).
+func TestOutputIsHeldToTheDriversSpillFile(t *testing.T) {
+	if kMaxOutput != 64<<20 {
+		t.Fatalf("kMaxOutput = %d, want the drivers' spill file's 67108864", kMaxOutput)
 	}
 	for _, n := range []int{0, 10, kMaxOutput} {
 		in := bytes.Repeat([]byte("q"), n)
@@ -558,8 +558,11 @@ func TestOutputIsHeldToTheDriversSharedCap(t *testing.T) {
 			t.Fatalf("output of %d bytes was changed", n)
 		}
 	}
-	got := capOutput(bytes.Repeat([]byte("a"), 1<<20))
-	notice := "\n\n[Result truncated: the full result is 1048576 bytes; only its start is shown, 64 KiB with this note. " +
+	if got := capOutput(bytes.Repeat([]byte("b"), 1<<20)); len(got) != 1<<20 {
+		t.Fatalf("a 1 MiB output, past the drivers' 64 KiB answer, was cut here to %d bytes", len(got))
+	}
+	got := capOutput(bytes.Repeat([]byte("a"), 65<<20))
+	notice := "\n\n[Result truncated: the full result is 68157440 bytes; only its start is kept, 64 MiB with this note. " +
 		`Name one record: action show with args [<name>]; for the queue, action queue with args ["--state", <state>] ` +
 		`or ["--json"] (nova-sprint help show, help queue).]`
 	if want := strings.Repeat("a", kMaxOutput-len(notice)) + notice; string(got) != want {
@@ -567,7 +570,7 @@ func TestOutputIsHeldToTheDriversSharedCap(t *testing.T) {
 	}
 	for _, ch := range []string{"é", "€", "😀"} {
 		for shift := range 4 {
-			in := []byte(strings.Repeat("x", shift) + strings.Repeat(ch, kMaxOutput))
+			in := []byte(strings.Repeat("x", shift) + strings.Repeat(ch, kMaxOutput/2+1))
 			out := capOutput(in)
 			if len(out) > kMaxOutput || !utf8.Valid(out) || !bytes.Contains(out, []byte(fmt.Sprintf("full result is %d bytes", len(in)))) {
 				t.Fatalf("%s shift %d: %d bytes, valid %v", ch, shift, len(out), utf8.Valid(out))

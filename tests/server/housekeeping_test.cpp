@@ -115,7 +115,22 @@ void rules() {
     recent.collectedAt = kNow - 3600;
     fs.add(kHome + "/.nexus-jobs/1123456789abcdef", recent);
     fs.add(kHome + "/.nexus-jobs/2123456789abcdef", old());
+    // A driver's spilled tool answers, in an AI's work dir that is a clone, and one a driver wrote to an hour ago.
+    fs.add(kRoot + "/ada/work", clone(false, false));
+    fs.add(kRoot + "/ada/work/.nexus-spill-a1b2c3", old());
+    Facts fresh = old();
+    fresh.newest = kNow - 3600;
+    fs.add(kRoot + "/ada/work/.nexus-spill-d4e5f6", fresh);
+    fs.add(kRoot + "/ada/work/nexus-spill-not-ours", old());
     const auto lines = runAll(fs, settings());
+    check(outcomeOf(lines, kRoot + "/ada/work/.nexus-spill-a1b2c3") == "removed",
+        "a driver's spill folder untouched for 3 days goes, from inside a dirty clone",
+        outcomeOf(lines, kRoot + "/ada/work/.nexus-spill-a1b2c3"));
+    check(fs.has(kRoot + "/ada/work/.nexus-spill-d4e5f6"), "a spill folder written an hour ago stays");
+    check(fs.has(kRoot + "/ada/work/nexus-spill-not-ours"), "a folder without the dot prefix is not a spill");
+    check(fs.has(kRoot + "/ada/work"), "the clone stays");
+    const Line* spill = lineOf(lines, kRoot + "/ada/work/.nexus-spill-a1b2c3");
+    check(spill && std::string(kindName(spill->kind)) == "tool output spill", "the line names the class");
     check(outcomeOf(lines, a + "/build") == "removed", "a build tree untouched for 3 days goes",
         outcomeOf(lines, a + "/build"));
     check(!fs.has(a + "/build"), "and is gone");
@@ -295,6 +310,7 @@ void args() {
     Settings s = settings();
     s.keep = {"/k"};
     s.cache = false;
+    s.spill = false;
     s.clones = true;
     s.quietSeconds = 7200;
     const auto a = runArgs(s, true, "pressure: x", {"/busy"});
@@ -306,7 +322,7 @@ void args() {
     back.enabled = s.enabled;
     back.dryRun = s.dryRun;
     check(back.roots == s.roots && back.temps == s.temps && back.jobsDir == s.jobsDir && back.keep == s.keep &&
-        back.tempPrefixes == s.tempPrefixes && !back.cache && back.build && back.clones && back.quietSeconds == 7200,
+        back.tempPrefixes == s.tempPrefixes && !back.cache && !back.spill && back.build && back.clones && back.quietSeconds == 7200,
         "the same settings");
     check(dryRun && reason == "pressure: x" && busy == std::vector<std::string>{"/busy"}, "dry run, reason, busy");
     check(!parseArgs({"--home", "/h", "--quiet", "-1"}, &back, &dryRun, &reason, &busy, &why) &&
@@ -439,7 +455,7 @@ void policy() {
         s.cacheMaxBytes == d.cacheMaxBytes && s.lowFreeBytes == d.lowFreeBytes && s.lowFreePercent == d.lowFreePercent &&
         s.cloneQuietSeconds == d.cloneQuietSeconds && s.jobKeepSeconds == d.jobKeepSeconds,
         "the defaults are the code's");
-    check(s.build && s.nodeModules && s.cache && s.temp && s.tlc && s.jobs && !s.clones,
+    check(s.build && s.nodeModules && s.cache && s.temp && s.tlc && s.spill && s.jobs && !s.clones,
         "on for what is made again; clones listed only");
     check(!fromPolicy("[1]", kHome, &s, &why), "an answer that is not an object is refused");
     check(!fromPolicy("{\"quiet_hours\": -1}", kHome, &s, &why) && why.find("quiet_hours") != std::string::npos,
@@ -447,6 +463,8 @@ void policy() {
     check(!fromPolicy("{\"remove\": {\"build\": 1}}", kHome, &s, &why), "a class that is not true or false is refused");
     check(fromPolicy("{\"remove\": {\"clones\": true}, \"every_hours\": 0}", kHome, &s, &why) && s.clones &&
         s.everySeconds == 60, "clones can be turned on; the timer is at least a minute");
+    check(fromPolicy("{\"remove\": {\"spill\": false}}", kHome, &s, &why) && !s.spill && s.temp,
+        "spilled tool answers can be listed only", why);
 }
 
 } // namespace

@@ -203,6 +203,10 @@ public:
         // Runs a board file copy (in or out) off the loop. Empty: a thread of its own (std::async), joined before
         // Drivers goes. A test's: held, and run when the test chooses (no thread, no time).
         std::function<void(std::function<void()>)> runFiles{};
+        // How a nexus_* tool's answer too large for one turn is given (policy server_limits tool_answer_bytes and the
+        // rest, docs/policy.md): the NEXUS_TOOL_ANSWER value each driver is started with (toolAnswerEnv). Empty: the
+        // defaults' value (policy::ServerLimits{}).
+        std::string toolAnswer{};
     };
 
     // Over the sessions in `store`; attach() the hub that commits to it before anything else.

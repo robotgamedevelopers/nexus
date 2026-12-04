@@ -121,7 +121,8 @@ bool fromPolicy(const std::string& answer, const std::string& home, Settings* ou
         }
         if (!r.boolean(remove, "build", &s.build) || !r.boolean(remove, "node_modules", &s.nodeModules) ||
             !r.boolean(remove, "cache", &s.cache) || !r.boolean(remove, "temp", &s.temp) ||
-            !r.boolean(remove, "tlc", &s.tlc) || !r.boolean(remove, "jobs", &s.jobs) ||
+            !r.boolean(remove, "tlc", &s.tlc) || !r.boolean(remove, "spill", &s.spill) ||
+            !r.boolean(remove, "jobs", &s.jobs) ||
             !r.boolean(remove, "clones", &s.clones))
             return false;
     }

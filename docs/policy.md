@@ -507,6 +507,26 @@ the same keys once and, on a refusal, says so and uses the built-in values. Time
 | `end_grace_ms` | 2000 | 0 to 60000 | closing a driver's input to SIGTERM |
 | `term_grace_ms` | 2000 | 0 to 60000 | SIGTERM to SIGKILL |
 | `limit_refusal_grace_ms` | 1000 | 0 to 60000 | a limited start whose hello lacks `limit`: the wait for the line that says why |
+| `tool_answer_bytes` | 65536 | 4096 to 98304 | the largest `nexus_*` tool answer given whole; a larger one is given as its head, the path of a file holding all of it, and how to read it (below, "A tool answer too large for one turn") |
+| `tool_head_bytes` | 8192 | 512 to 98304, at most `tool_answer_bytes` | the head of a larger answer shown in the turn |
+| `tool_spill_file_bytes` | 67108864 | 65536 to 1073741824 | the most of one answer a spill file holds (its start; the answer says when it was cut) |
+| `tool_spill_keep` | 32 | 1 to 1000 | spill files a driver keeps; it removes its oldest past this |
+
+The four `tool_*` keys reach each driver as `NEXUS_TOOL_ANSWER` when it starts, so a change applies to drivers started
+after it.
+
+### A tool answer too large for one turn
+
+Every harness's driver gives a `nexus_*` tool's answer the same way (`drivers/claude/src/result-cap.ts`,
+`drivers/rpc/nexus_rpc/result_cap.py`). An answer up to `tool_answer_bytes` is given whole. A larger one is given as its
+first `tool_head_bytes`, then one note: the full size, the path of a file holding the whole answer, a line saying how
+to read it (the AI's file tool, or `sed -n` and `grep` in its shell), and how to ask the tool for less. The file is in
+the AI's own work dir, which every harness's wall reads (its TMPDIR is not inside Codex's wall), in a folder
+`.nexus-spill-*` of that driver's own, private to the login, holding a `.gitignore` of `*` so git never shows it. The
+wall is not widened for it. A nexus tool helper's output reaches the driver whole up to `tool_spill_file_bytes`'s
+default (nexus-sprint no longer cuts at 64 KiB itself). A driver keeps its newest `tool_spill_keep` files; housekeeping removes a quiet spill folder
+(`docs/housekeeping.md`). When the file cannot be written, the answer is cut at `tool_answer_bytes` and the note says
+why the whole answer could not be kept: never silently.
 
 The driver's `long_turn_seconds` (above) and the text of the interrupted prompt are separate policy. What stays in the
 binary is not a policy choice: the lock and handover waits of `nexus-server`'s own start, stop and swap (they bound

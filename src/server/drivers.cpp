@@ -758,6 +758,10 @@ std::vector<std::string> Drivers::wallEnv(const std::vector<std::string>& argv) 
             std::string(policy::kWallWriteVariable) + "=" + policy::joinWall(wall.write),
             std::string(policy::kWallDenyVariable) + "=" + policy::joinWall(wall.deny)};
     env.insert(env.end(), extra.begin(), extra.end());
+    // A nexus_* answer too large for one turn: a head, and the whole of it in a file the AI's wall reads (its work
+    // dir), which housekeeping removes (docs/housekeeping.md, "tool output"). Every harness's driver, admin or not.
+    env.push_back(std::string(policy::kToolAnswerVariable) + "=" +
+        (options_.toolAnswer.empty() ? policy::toolAnswerEnv(policy::ServerLimits{}) : options_.toolAnswer));
     return env;
 }
 
@@ -946,6 +950,7 @@ void Drivers::setLimits(const policy::ServerLimits& l) {
     options_.maxRecoveries = static_cast<int>(l.maxRecoveries);
     options_.recoveryWindow = l.recoveryWindowMs;
     options_.recoveryBackoff.assign(l.recoveryBackoffMs.begin(), l.recoveryBackoffMs.end());
+    options_.toolAnswer = policy::toolAnswerEnv(l);
     for (auto& [id, slot] : slots_) {
         slot.sup.adopt(options_.timing, options_.maxFailedStarts, options_.maxRecoveries, options_.recoveryWindow,
                        options_.recoveryBackoff);

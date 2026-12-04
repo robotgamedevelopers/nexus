@@ -68,7 +68,7 @@ log.
 A `nexus_ssh` run is a job on the machine (`models/SshJob.tla`): the command runs there detached from the ssh
 connection, in a session of its own under `nohup`, and writes its output and then its exit code into
 `~/.nexus-jobs/<job>/` in the remote login's home. The call waits up to its `timeoutSeconds` (default 150, at most 3600)
-and returns the exit code and output when the command finishes in time, or a job ID if it is still running. Use `wait` with that ID to wait again and collect its exit status. The remote job reader takes the last 128 KiB of output. The driver then caps the text shown in a tool result at 64 KiB, including its truncation notice. For a long listing, narrow the command on the remote host or write its result to a file you can retrieve with `copy_from`. Nothing that ends a call (its own seconds, the harness's deadline, a dropped connection, the driver
+and returns the exit code and output when the command finishes in time, or a job ID if it is still running. Use `wait` with that ID to wait again and collect its exit status. The remote job reader takes the last 128 KiB of output. A result past 64 KiB is shown as its head and the path of a file in your work dir holding all of it (docs/policy.md, "A tool answer too large for one turn"). For a long listing, narrow the command on the remote host or write its result to a file you can retrieve with `copy_from`. Nothing that ends a call (its own seconds, the harness's deadline, a dropped connection, the driver
 stopping) ends the command. A job is removed a day after its exit code was returned, when the next run starts on that
 machine; one whose exit was never returned stays.
 
