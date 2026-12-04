@@ -255,6 +255,18 @@ class Check(unittest.TestCase):
                     self.assertEqual((line["check"], line["path"], line["errno"], status),
                                      ("harness", "/usr/bin/sandbox-exec", "ENOENT", 1))
 
+    def test_no_sandbox_is_said_before_a_missing_login(self):
+        # A harness that runs only inside the macOS sandbox, on a machine without it (a Linux server, WSL2 on Windows),
+        # with no login yet: the check names the sandbox, not a sign-in that could never let it run.
+        for harness in HARNESSES:
+            with self.subTest(harness=harness):
+                _, line, status = self.check(harness, receipt=False, env={"NEXUS_TEST_REAL_SANDBOX": "1"})
+                if harness == "muse" or MACOS_SANDBOX:
+                    self.assertEqual((line["code"], line["check"], status), ("no-credential", "account", 1))
+                else:
+                    self.assertEqual((line["code"], line["check"], line["path"], status),
+                                     ("other", "harness", "/usr/bin/sandbox-exec", 1))
+
     def test_a_cwd_that_cannot_be_listed(self):
         def locked(root):
             folder = root / "locked"
