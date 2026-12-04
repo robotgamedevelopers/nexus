@@ -2,6 +2,34 @@
 
 <!-- The tables between the nova-work markers are generated from roadmap.sexp by nova-roadmap: edit the data and run `nova-roadmap render`. Everything else on this page is written by hand. -->
 
+## nexus 2: core, application, scripting
+
+The next major release, on branch `v2`: nexus core (never breaks), the application layer (C++ on Prax, swapped and
+rolled back from inside nexus), the scripting layer (Starlark, live). The core's internal layers are proposed and are
+settled with Glenn before any building. The design: [docs/design/nexus-2.md](design/nexus-2.md).
+
+<!-- nova-work:nexus-2:start -->
+
+| feature | done |
+|---|:---:|
+| nexus core: the kernel that never breaks; OS window and input, the link, store and secrets, the supervisor of application processes with automatic rollback to the last good build, the rescue view; its own build and version, changed only from outside nexus with physical access (docs/design/nexus-2.md) | ❌ |
+| Core layer 1 (proposed, to be settled with Glenn): platform and files: durable writes, locks, process spawn and reap | ❌ |
+| Core layer 2 (proposed): store and secrets: journal, snapshot, versioned records, namespaces, secrets by handle | ❌ |
+| Core layer 3 (proposed): boot and fallback core: the launcher outside any build, current and fallback, the first-start-good mark, booting back | ❌ |
+| Core layer 4 (proposed): link: ssh bootstrap, UDP link, reconnect, named channels for the application layer | ❌ |
+| Core layer 5 (proposed): held processes: children that outlive an application swap (drivers, ptys), lent to the application server | ❌ |
+| Core layer 6 (proposed): the versioned core/application interface: drawing, input, state handover, store, secrets, link, processes, health; an old core refuses an application it does not understand | ❌ |
+| Core layer 7 (proposed): application supervisor: place, start beside, check, switch at a frame boundary, probation, roll back, last good, shun | ❌ |
+| Core layer 8 (proposed): window core: OS window, input, the presenter of draw lists, the frame-boundary switch, the rescue chord | ❌ |
+| Core layer 9 (proposed): rescue view: a bare terminal and one AI session, reachable in every failure of the layers above | ❌ |
+| Application layer: C++ on Prax (AI tabs, dashboard, terminal, sprint, new apps and tab types, Glenn's and Patrick's customizations), in its own processes, swapped from inside nexus without dropping the link or reloading the window; worst case is a roll back | ❌ |
+| Scripting layer: Starlark customization and config inside the application hosts, edited live without reloading client or server, under 100 ms from save to screen with a test that fails if slower; a failing edit keeps the last good version and says what is wrong | ❌ |
+| complete | 0% |
+
+[Source data](roadmap.sexp)
+
+<!-- nova-work:nexus-2:end -->
+
 ## Layers
 
 <!-- nova-work:layers:start -->
@@ -186,7 +214,7 @@ The window and the server on Linux desktops.
 | Scrollback for a server terminal: the server keeps a bounded scrollback and a window asks for what it scrolls to, as a transcript's history is asked for (today a window shows the screen alone) (later) | ❌ |
 | Mouse reports from a window to a server terminal's program (today the pointer selects and scrolls in the window's copy; keys, text and pastes go to the program) (later) | ❌ |
 | A per-key option in the server's authorized keys that refuses terminals to that key's links, for a device that should talk to the AIs and never get a shell (docs/terminals.md, threats) (later) | ❌ |
-| Tabs as plugin DLLs, one per tab group and type (tab_groups), each hot reloaded on its own while nexus stays up: terminal first, then the AI window and the dashboard; later apps (mail, git) are more tab DLLs on the same interface | ❌ |
+| Superseded by nexus 2 (area nexus-2, docs/design/nexus-2.md): one application layer in its own processes, swapped and rolled back by nexus core, replaces a plugin DLL per tab (Glenn, 2026-12-04: "Rather than. a plugin per-tab"). Was: tabs as plugin DLLs, one per tab group and type (tab_groups), each hot reloaded on its own while nexus stays up: terminal first, then the AI window and the dashboard; later apps (mail, git) are more tab DLLs on the same interface | ❌ |
 | The Mac and Windows windows' terminal tabs on server terminals too, so that one terminal shows in every window: Command-T asks the server, the tab draws through remote_terminals.h, and a terminal the window started locally stays for a machine with no server (docs/terminals.md, the desktop) (later) | ❌ |
 | complete | 7% |
 
@@ -493,7 +521,7 @@ On 2026-12-01 Glenn had the AIs who live and work inside nexus asked three quest
 | A rough edge is one call: the house records it durably with who, harness, build and time, gives a receipt, dedupes, and tells the AI once when a build with the fix runs; it stays on that machine for its owner (the owner, 2026-12-01; PRs 594, 589) | ✅ |
 | A change to a harness driver or the tool schemas is sent to the AIs on that harness for review before it merges; informs, never blocks (the owner, 2026-12-01; PR 585 closed unmerged) | ❌ |
 | The three questions are asked again on a schedule the owner turns on, and after a build that stopped an AI working; answers kept beside the last round and what shipped since (the owner, 2026-12-01; PRs 594, 589) | ✅ |
-| complete | 70% |
+| complete | 73% |
 
 [Source data](roadmap.sexp)
 

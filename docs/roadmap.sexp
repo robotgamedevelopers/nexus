@@ -2,9 +2,53 @@
 ; The layers of nexus, bottom up. Each is secured before the next starts.
 (:schema 1
  :root "goal"
- :page (:roadmaps ("layers" "takeover" "linux" "window-features" "configuration" "tab-kinds" "tailscale" "lessons-from-pi" "lessons-from-freehand" "client-lock" "ios-parity" "meta-harness" "provider-load" "fleet-nexus" "minimal-nexus" "friends-asked" "swap-lows" "parked" "watch-voice"))
+ :page (:roadmaps ("nexus-2" "layers" "takeover" "linux" "window-features" "configuration" "tab-kinds" "tailscale" "lessons-from-pi" "lessons-from-freehand" "client-lock" "ios-parity" "meta-harness" "provider-load" "fleet-nexus" "minimal-nexus" "friends-asked" "swap-lows" "parked" "watch-voice"))
  :nodes
- ((:id "goal" :type :work-set :children ("layers" "takeover" "linux" "window-features" "configuration" "tab-kinds" "tailscale" "lessons-from-pi" "lessons-from-freehand" "client-lock" "ios-parity" "meta-harness" "provider-load" "fleet-nexus" "minimal-nexus" "friends-asked" "swap-lows" "parked" "watch-voice"))
+ ((:id "goal" :type :work-set :children ("nexus-2" "layers" "takeover" "linux" "window-features" "configuration" "tab-kinds" "tailscale" "lessons-from-pi" "lessons-from-freehand" "client-lock" "ios-parity" "meta-harness" "provider-load" "fleet-nexus" "minimal-nexus" "friends-asked" "swap-lows" "parked" "watch-voice"))
+  ; nexus 2, the next major release, on branch v2 (Glenn, 2026-12-04): nexus core -> application layer -> scripting layer.
+  ; The core's internal layers are proposed and settled with Glenn before any building (docs/design/nexus-2.md).
+  (:id "nexus-2" :type :roadmap :title "nexus 2: core, application, scripting"
+   :rows (
+     ("n2-core" "nexus core: the kernel that never breaks; OS window and input, the link, store and secrets, the supervisor of application processes with automatic rollback to the last good build, the rescue view; its own build and version, changed only from outside nexus with physical access (docs/design/nexus-2.md)")
+     ("n2-core-1-platform" "Core layer 1 (proposed, to be settled with Glenn): platform and files: durable writes, locks, process spawn and reap")
+     ("n2-core-2-store" "Core layer 2 (proposed): store and secrets: journal, snapshot, versioned records, namespaces, secrets by handle")
+     ("n2-core-3-boot" "Core layer 3 (proposed): boot and fallback core: the launcher outside any build, current and fallback, the first-start-good mark, booting back")
+     ("n2-core-4-link" "Core layer 4 (proposed): link: ssh bootstrap, UDP link, reconnect, named channels for the application layer")
+     ("n2-core-5-held" "Core layer 5 (proposed): held processes: children that outlive an application swap (drivers, ptys), lent to the application server")
+     ("n2-core-6-interface" "Core layer 6 (proposed): the versioned core/application interface: drawing, input, state handover, store, secrets, link, processes, health; an old core refuses an application it does not understand")
+     ("n2-core-7-supervisor" "Core layer 7 (proposed): application supervisor: place, start beside, check, switch at a frame boundary, probation, roll back, last good, shun")
+     ("n2-core-8-window" "Core layer 8 (proposed): window core: OS window, input, the presenter of draw lists, the frame-boundary switch, the rescue chord")
+     ("n2-core-9-rescue" "Core layer 9 (proposed): rescue view: a bare terminal and one AI session, reachable in every failure of the layers above")
+     ("n2-application" "Application layer: C++ on Prax (AI tabs, dashboard, terminal, sprint, new apps and tab types, Glenn's and Patrick's customizations), in its own processes, swapped from inside nexus without dropping the link or reloading the window; worst case is a roll back")
+     ("n2-scripting" "Scripting layer: Starlark customization and config inside the application hosts, edited live without reloading client or server, under 100 ms from save to screen with a test that fails if slower; a failing edit keeps the last good version and says what is wrong")
+     )
+   :columns (("done" "done"))
+   :cells (
+     ("n2-core" "done" "t-n2-core")
+     ("n2-core-1-platform" "done" "t-n2-core-1-platform")
+     ("n2-core-2-store" "done" "t-n2-core-2-store")
+     ("n2-core-3-boot" "done" "t-n2-core-3-boot")
+     ("n2-core-4-link" "done" "t-n2-core-4-link")
+     ("n2-core-5-held" "done" "t-n2-core-5-held")
+     ("n2-core-6-interface" "done" "t-n2-core-6-interface")
+     ("n2-core-7-supervisor" "done" "t-n2-core-7-supervisor")
+     ("n2-core-8-window" "done" "t-n2-core-8-window")
+     ("n2-core-9-rescue" "done" "t-n2-core-9-rescue")
+     ("n2-application" "done" "t-n2-application")
+     ("n2-scripting" "done" "t-n2-scripting")
+     ))
+  (:id "t-n2-core" :type :task :title "nexus 2: nexus core" :state :todo :doc ("docs/design/nexus-2.md"))
+  (:id "t-n2-core-1-platform" :type :task :title "nexus 2: Core layer 1 (proposed, to be settled with Glenn): platform and files" :state :todo :doc ("docs/design/nexus-2.md"))
+  (:id "t-n2-core-2-store" :type :task :title "nexus 2: Core layer 2 (proposed): store and secrets" :state :todo :doc ("docs/design/nexus-2.md"))
+  (:id "t-n2-core-3-boot" :type :task :title "nexus 2: Core layer 3 (proposed): boot and fallback core" :state :todo :doc ("docs/design/nexus-2.md"))
+  (:id "t-n2-core-4-link" :type :task :title "nexus 2: Core layer 4 (proposed): link" :state :todo :doc ("docs/design/nexus-2.md"))
+  (:id "t-n2-core-5-held" :type :task :title "nexus 2: Core layer 5 (proposed): held processes" :state :todo :doc ("docs/design/nexus-2.md"))
+  (:id "t-n2-core-6-interface" :type :task :title "nexus 2: Core layer 6 (proposed): the versioned core/application interface" :state :todo :doc ("docs/design/nexus-2.md"))
+  (:id "t-n2-core-7-supervisor" :type :task :title "nexus 2: Core layer 7 (proposed): application supervisor" :state :todo :doc ("docs/design/nexus-2.md"))
+  (:id "t-n2-core-8-window" :type :task :title "nexus 2: Core layer 8 (proposed): window core" :state :todo :doc ("docs/design/nexus-2.md"))
+  (:id "t-n2-core-9-rescue" :type :task :title "nexus 2: Core layer 9 (proposed): rescue view" :state :todo :doc ("docs/design/nexus-2.md"))
+  (:id "t-n2-application" :type :task :title "nexus 2: Application layer" :state :todo :doc ("docs/design/nexus-2.md"))
+  (:id "t-n2-scripting" :type :task :title "nexus 2: Scripting layer" :state :todo :doc ("docs/design/nexus-2.md"))
   ; What the AIs living in nexus asked for, 2026-12-01, when the owner had them asked: "Is nexus a good harness for an AI
   ; to work inside of?", "Is nexus comfortable for you?", "Do you love nexus? If not, what is needed before you can truly
   ; love it". Each row names who asked. They love the table and do not yet trust the house: trust first.
@@ -772,7 +816,7 @@
      ("server-terminal-scrollback" "Scrollback for a server terminal: the server keeps a bounded scrollback and a window asks for what it scrolls to, as a transcript's history is asked for (today a window shows the screen alone)" :later t)
      ("server-terminal-pointer" "Mouse reports from a window to a server terminal's program (today the pointer selects and scrolls in the window's copy; keys, text and pastes go to the program)" :later t)
      ("server-terminal-key-option" "A per-key option in the server's authorized keys that refuses terminals to that key's links, for a device that should talk to the AIs and never get a shell (docs/terminals.md, threats)" :later t)
-     ("tab-dlls" "Tabs as plugin DLLs, one per tab group and type (tab_groups), each hot reloaded on its own while nexus stays up: terminal first, then the AI window and the dashboard; later apps (mail, git) are more tab DLLs on the same interface")
+     ("tab-dlls" "Superseded by nexus 2 (area nexus-2, docs/design/nexus-2.md): one application layer in its own processes, swapped and rolled back by nexus core, replaces a plugin DLL per tab (Glenn, 2026-12-04: \"Rather than. a plugin per-tab\"). Was: tabs as plugin DLLs, one per tab group and type (tab_groups), each hot reloaded on its own while nexus stays up: terminal first, then the AI window and the dashboard; later apps (mail, git) are more tab DLLs on the same interface")
      ("desktop-server-terminals" "The Mac and Windows windows' terminal tabs on server terminals too, so that one terminal shows in every window: Command-T asks the server, the tab draws through remote_terminals.h, and a terminal the window started locally stays for a machine with no server (docs/terminals.md, the desktop)" :later t)
      )
    :columns (("done" "done"))
@@ -1382,7 +1426,9 @@
    :note "Glenn, 2026-11-30: \"Also, do dead code removal and clean up passes.\" After each move above lands (a table to Starlark, a helper folded, a driver ported), the code it replaced is deleted in the same area, and a clean-up pass follows: unused files, tests, flags, dependencies and docs. Goes with the dependency removal Glenn asked for on 2026-11-29: \"Let's aggressively reduce our dependencies, where we can.\"")
   (:id "t-mh-freeze-nova" :type :task :title "nova-sprint and nova-tools frozen and archived once parity is proven inside nexus" :state :todo
    :note "Glenn, 2026-11-29: \"I don't want to maintain nova-sprint or nova-tools after we complete the merge into nexus. I think nexus is the only way I want to work now.\" Parity is proven by the schema benchmark running entirely inside nexus (nova-sprint's width benchmark) at no worse a score than standalone. Then: no further maintenance, each README points to nexus, the repositories set read-only. Archiving is Glenn's org-level action, his step. Before nova-tools is archived, the public Nova seed docs that reference it get an honest pointer to nexus (nova-tools' roadmap, t-nexus-seed-pointer). Matching entries: nova-sprint's and nova-tools' roadmaps.")
-  (:id "t-tab-dlls" :type :task :title "Tabs as plugin DLLs, each hot reloaded while nexus stays up" :state :todo
+  (:id "t-tab-dlls" :type :task :title "Superseded by nexus 2: tabs as plugin DLLs, each hot reloaded while nexus stays up" :state :todo
+   :superseded-by "nexus-2"
+   :superseded "Glenn, 2026-12-04: \"Rather than. a plugin per-tab, got it?\" The per-tab DLL is replaced by one application layer (C++ on Prax) in its own processes, started, swapped and rolled back by nexus core, with Starlark inside it (docs/design/nexus-2.md). Kept as a record; not to be built."
    :said "maybe tabs become plugin dlls / we need the hot reload / taking nexus down and bakc up = super bad mojo / i would suggest, we should consider terminal as a dll / ai window support as a dll / dashboard as a dll / corresponding to tab groups / types / yeah there is a heirarchy / nexus core -> nexus dll -> tab dll / and then there is starlark, on the client for ui / and on teh server for policy/glue"
    :note "Glenn, 2026-12-04, while scoping nexus so it is finished ('it's just that i want to scope nexus so we don't work on it FOREVER'); a plugin is a whole app like the terminal tab ('a whole email app, like our current terminal app'), native first ('that's more native than anything else'), the layering of replicant on schema. Hot reload and nexus staying up are firm; the rest is a leaning ('yep. again. maybe.'). Today the window already hot reloads its whole client as one signed module through dyld (src/client_reload.mm, t-client-module-load); this splits that one module into a module per tab group and type, as tab_groups already names them (dashboards, AIs, terminals; later editor, files, chat, mail, social), behind one stable C interface, the terminal first because it already works. The hierarchy, his: nexus core -> nexus dll -> tab dll. Nexus core is the host that never goes down; the nexus dll is the one client module it already hot reloads; tab dlls are loaded by the nexus dll, one per tab group and type, each reloaded alone. Above them, Starlark on the client for the UI: what a tab shows and how it behaves is data and Starlark, changed live by asking an AI, with no DLL rebuilt (as the configuration roadmap already has it). And Starlark on the server for policy and glue: tools, sprint and the bus policy (minimal-nexus). Open: how a tab that crashes is kept from taking nexus with it, and how a tab's state crosses a reload (the space game's module pattern)."
    :doc ("docs/plugins.md" "src/client_reload.mm"))))
