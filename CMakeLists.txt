@@ -443,6 +443,10 @@ if(NEXUS_SERVER_PARTS)
     target_include_directories(nexus_ai_health PUBLIC src)
     target_compile_options(nexus_ai_health PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_ai_health PUBLIC nexus_supervisor nexus_durable nexus_one_home)
+    if(APPLE)
+        # macOS privacy's preflight (ai_health.cpp RealFiles::privacy) takes CoreFoundation strings.
+        target_link_libraries(nexus_ai_health PRIVATE "-framework CoreFoundation")
+    endif()
 
     # nexus_github in the server (src/server/github_call.h): the server policy's decision of a gh call
     # (policy/rules/server/github.star) and the command that runs it with GH_TOKEN from nova-secrets. No OS, no time.

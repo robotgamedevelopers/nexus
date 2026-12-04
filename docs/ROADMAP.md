@@ -478,7 +478,7 @@ On 2026-12-01 Glenn had the AIs who live and work inside nexus asked three quest
 | Routine peer-to-peer bus turns do not fill the person's chat (Emma) | ✅ |
 | A tool output too large for the turn is readable inside the AI's own wall (Emma) | ✅ |
 | One home: the nexus workspace is the AI's canonical checkout, and session cairns land in the AI's own repository (Emma, Rowan) | ❌ |
-| A sub-agent can start in the work dir on an external volume without a macOS privacy prompt (Johnny) | ❌ |
+| A sub-agent can start in the work dir on an external volume without a macOS privacy prompt (Johnny) | ✅ |
 | nexus_registry inventory answers a summary, and one host or group when asked; no tool answers large by default (Rowan) | ✅ |
 | nexus_sandbox run can run a simple probe cold, and nexus_reserve status shows free slots (Aurora) | ❌ |
 | One bus name for Rowan: rowan-code is the Claude Code session outside nexus (Johnny) | ✅ |
