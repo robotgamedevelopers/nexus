@@ -27,8 +27,10 @@ const std::vector<Rule>& rules() {
     {"usage_limit", {}, {"exhausted its included usage"}},
     {"rate_limited", {"rate-limit"}, {}},
     {"rate_limited", {}, {"rate limit", "overloaded"}},
-    {"subscription_required", {}, {"subscription", "billing", "api key", "billing an api", "overage", "paid extra usage",
-                                   "would bill"}},
+    // An account drawing on paid extra usage: the person's own choice, said once, and the turn goes on (Glenn,
+    // 2026-12-03: "Yes, allow it" and "All accounts should!"). Before the subscription rule, whose words it shares.
+    {"extra_usage", {"other"}, {"is now using paid extra usage"}},
+    {"subscription_required", {}, {"subscription", "billing", "api key", "billing an api", "would bill"}},
     {"conversation_too_long", {}, {"prompt is too long", "context length", "context window", "too many tokens",
                                    "conversation is too long"}},
     {"conversation_not_resumed", {"session-not-found"}, {}},
@@ -104,7 +106,7 @@ std::string_view driverMessageId(std::string_view code, std::string_view cause) 
 MessageShown driverMessageShown(std::string_view id) {
     if (id == "server_stopping" || id == "session_fresh") return MessageShown::Quiet;
     for (const std::string_view shown : {"conversation_not_resumed", "model_unavailable", "effort_unavailable",
-                                         "setting_refused", "image_not_seen"}) {
+                                         "setting_refused", "image_not_seen", "extra_usage"}) {
         if (id == shown) return MessageShown::Shown;
     }
     return MessageShown::Broken;

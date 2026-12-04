@@ -85,6 +85,7 @@
 #include "model.h"
 #include "platform.h"
 #include "server_choice.h"
+#include "ui_sounds.h"
 #include "state_window.h"
 #include "style.h"
 #include "tab_order.h"
@@ -106,6 +107,7 @@ using namespace nexus;
 struct App {
     Model* model = nullptr;
     View view;
+    UiSounds sounds;    // the window's sounds, the path every client shares (ui_sounds.h)
     FrameTrace frameTrace;
     Look look;
     PrFontSet* fonts = nullptr;
@@ -302,6 +304,7 @@ void stopLock(App& a) {
 // every AI tab's held message and draft (tab_order.h ServerKept), each change then saved for that server. Before the
 // link starts no state has come, so the strip has taken nothing and is made again from what keepHome read.
 void keepServer(App& a, const std::string& server) {
+    if (!a.home.empty()) a.sounds.keep(a.home, server);     // each conversation's /quiet, kept for this server
     if (!a.host.keep || a.host.strip.taken()) return;
     std::vector<std::string> warnings;
     ServerKept kept = loadServerKept(a.keptDrafts, a.composerStore, server, &warnings);
@@ -381,6 +384,7 @@ bool open(void* context, PrStudioWindow* window) {
         board.initialExtent = {1000, 780};
         board.open = openWhileUnlocked(*a.lock, a.urls->handle(), logLine);
         a.board = std::make_unique<PraxBoard>(board);
+        a.board->setTouchPans(true);
         a.view.board = a.board.get();
         a.host.board = a.board.get();
         a.terminals = std::make_unique<RemoteTerminals>(prStudioWindowApp(window), a.fonts, windowToken());
@@ -476,6 +480,7 @@ bool event(void* context, PrStudioWindow*, const PrAppEvent* e) {
 // keyboard and without it (FrameHost::buildAbove).
 void build(void* context, PrStudioWindow* window, PrLayoutNode root, PrVec2 extent) {
     App& a = appOf(context);
+    a.view.menuShown = false;
     a.host.buildAbove(prStudioWindowKit(window), root, contentBox(extent, a.safeArea, a.keyboardRoom));
 }
 
@@ -483,6 +488,9 @@ void build(void* context, PrStudioWindow* window, PrLayoutNode root, PrVec2 exte
 // editing text lets the view go as the first responder first, so the keyboard rises with its keys (keyboard_start.h).
 bool laidOut(void* context, PrStudioWindow* window) {
     App& a = appOf(context);
+    // A finger's drag pans (Prax's touch pans: Scroll events with UIKit's coast, which the transcript and the
+    // Dashboard scroll by; scroll_glide.h pan), unless the phone's list of AIs shows, which a finger scrolls itself.
+    prUiSetTouchPans(prStudioWindowUi(window), a.view.touchPans());
     if (a.textInput.frameEnds(prUiOutput(prStudioWindowUi(window)).hasTextInput) == KeyboardStart::Present) {
         PrSurface surface{};
         if (prAppWindowSurface(prStudioWindowAppWindow(window), &surface) == PrStatus_Ok)
@@ -737,6 +745,9 @@ int main(int argc, char** argv) {
     a.host.view = &a.view;
     a.host.hitch = &a.hitch;
     a.view.idiom = idiom != nullptr ? idiom : deviceIdiom();
+    // Every `sounds` cue through the voice, as on the desktop (ui_sounds.h); quiet while locked (View::chirp).
+    mixSoundsWithOthers();
+    a.sounds.attach(a.view, [&a] { return a.host.soundScope(); });
     a.voice = std::make_unique<VoiceWindow>(model, a.view);
     a.voice->setSpeech(voiceFile != nullptr ? std::make_unique<FileSpeech>(a.voice->inbox(), voiceFile)
                                             : voice::makeAppleSpeech(a.voice->inbox()));

@@ -1,4 +1,5 @@
 #include "platform.h"
+#include "notice_look.h"
 #include <algorithm>
 #include <atomic>
 #include <mutex>
@@ -486,7 +487,8 @@ std::atomic<bool> gNotifyWhenActive{true};     // the latest post's ui_flags.not
          withCompletionHandler:(void (^)(UNNotificationPresentationOptions))completionHandler {
     (void)center;
     (void)notification;
-    completionHandler(gNotifyWhenActive.load() ? (UNNotificationPresentationOptionBanner |
+    // Asked only while nexus is the active app; the sound itself is the content's (notification_sound).
+    completionHandler(nexus::noticeLook(true, gNotifyWhenActive.load(), true).banner ? (UNNotificationPresentationOptionBanner |
                           UNNotificationPresentationOptionList | UNNotificationPresentationOptionSound)
                       : UNNotificationPresentationOptionList);
 }
@@ -520,7 +522,7 @@ void notificationsStart(std::function<void()> wake) {
 }
 
 void postNotification(std::uint64_t session, const std::string& title, const std::string& body, bool sound,
-                      bool whenActive) {
+                      bool whenActive, bool) {
     UNUserNotificationCenter* center = notificationCenter();
     if (center == nil) return;
     gNotifyWhenActive.store(whenActive);

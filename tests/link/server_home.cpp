@@ -17,6 +17,8 @@
 #include <string>
 #include <vector>
 
+#include "sync/formats.h"
+
 namespace {
 
 int failures = 0;
@@ -96,6 +98,9 @@ int main(int argc, char** argv) {
     const std::string top = home + "/.nexus";
     const std::string dir = top + "/server";
     std::string out;
+    // Every `new` here is a window of this build, and says so as one does (sync/formats.h kStateFormatVariable): a
+    // `new` that states no format reads format 1, which the server refuses from its floor (kMinPeer) on.
+    CHECK(setenv(nexus::sync::kStateFormatVariable, std::to_string(nexus::sync::kStateFormat).c_str(), 1) == 0);
     // What an earlier run left: its server stopped, its home removed.
     CHECK(setenv("HOME", home.c_str(), 1) == 0);
     run("'" + server + "' stop", &out);

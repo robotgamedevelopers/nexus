@@ -404,8 +404,12 @@ slot in the host's one ledger, counted with every other build on the machine, an
   directory>` inside the server's TMPDIR as resolved (`policy::aiTemp`), made 0700 by the server and refused unless it
   is the login's own directory, not a link, that no one else can enter (`ownTemp` in `src/server/drivers.cpp`). The
   server passes it as the driver's `TMPDIR` and `TMPPREFIX` and as the wall's only temporary directory, so
-  `NEXUS_WALL_READ` and `NEXUS_WALL_WRITE` hold no shared one. The Claude driver grants `TMPDIR` alone (never `/tmp`
-  or `/private/tmp`); the Codex driver sets `/tmp`, `/private/tmp` and the login's temporary directory (and its
+  `NEXUS_WALL_READ` and `NEXUS_WALL_WRITE` hold no shared one. The Claude driver grants `TMPDIR` and Claude's own
+  short directory beside it (never `/tmp` or `/private/tmp`): `nx-<8 hex of TMPDIR>` in `/tmp` by its real path, made
+  0700 by the driver and given as `CLAUDE_CODE_TMPDIR` (`env.ts` `claudeTmpOf`). Claude keeps each command's
+  directory file and output there, and with none it falls back to `/tmp/claude-<uid>`, shared by every AI of the
+  login; a path through the `/tmp` link is refused by the allow-list even where its folder is granted, so every
+  command of a walled AI on macOS exited 1 (nightly 47096329650). The Codex driver sets `/tmp`, `/private/tmp` and the login's temporary directory (and its
   parent) to `none` in the permission profile, which Codex's own seatbelt would otherwise grant, the AI's own
   temporary directory staying `write` as the more specific rule, and reads no file of `~/.ssh`. The admin keeps the
   server's temporary directories.
@@ -939,6 +943,13 @@ prompt does. None of nexus's own needs the model. A line starting with `/` that 
 any prompt does, with no notice. The table is `_COMMANDS` in `policy/rules/client/window.star`: the
 window's `prompt_command` (which keeps the account reminder's Enter and the window's sign-in off a command) is its
 names, and the server's `server/conversation.star` `_command` answers its server rows, changed together. `/help` stays the reference for what each command does.
+
+nexus uses the paid extra usage or credits an account already has, and never buys them (Glenn, 2026-12-03: "Just don't
+allow *buying it* from inside nexus OK"). A harness's own command that would buy usage, change a plan or turn extra
+usage on (`/upgrade`, `/extra-usage`, `/buy`, `/billing`, `/subscribe`, `/purchase`, `/top-up`, `/topup`; any case,
+any words after; `_PURCHASE_COMMANDS` in `server/conversation.star`) is answered by the server in every state with one
+notice, "nexus never buys usage, changes a plan or turns extra usage on. Do that in the provider's own settings,
+outside nexus.", and is never sent to the AI or its harness (`sync_unit`).
 
 A window row is never sent, in any state (Glenn, 2026-12-01: a typed account switch with an email went to the AI). The
 account commands (`/select`, `/account`) bind Enter and Command-Enter whenever the prompt is open

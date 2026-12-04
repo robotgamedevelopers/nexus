@@ -23,6 +23,19 @@
 // wherever it shows. Rubber-banding a trackpad needs the gesture's phases, which Prax now reports
 // (PrAppScrollEvent::phase) and this does not use yet.
 //
+// A finger's pan on a touch screen (pan: Prax's touch pans, a Scroll event's phases and pixels, as UIKit's own pan
+// recognizer gives them) scrolls as Safari does on an iPad (the owner 2026-12-02: "on finger, hold and drag should
+// mimic the ipad safari drag"):
+//   Begin   the finger catches the page where it shows, stopping any motion (a coast, a spring) there.
+//   Drag    the page follows the finger; past an end it is drawn rubber-banded, as above, of how far the finger
+//           took it past.
+//   End     the finger lifts. Past an end the spring takes it back, and the coast UIKit sends after is let go; inside
+//           the range UIKit's coast follows (UIScrollView's deceleration, as Coast).
+//   Coast   UIKit's coast moves the page by its pixels until it reaches an end; there the spring carries it out at the
+//           coast's speed and back, and the rest of the coast is let go. Its End ends the pan.
+// A key, a notch, a trackpad's scroll, a press, the page scrolling itself and the page leaving the screen each end a
+// pan: what comes of it later is let go until the next Begin.
+//
 // Pure: time is an argument, in seconds; nothing here reads a clock. GlideScroller acts on the page through GlidePage.
 
 #pragma once
@@ -71,6 +84,19 @@ double springSpeed(double e0, double v0, double t, const UiScroll& tuning = {});
 double rubberBand(double x, double d, const UiScroll& tuning = {});
 
 // --- The motion -----------------------------------------------------------------------------------------------------
+
+// Where a finger's pan is: the finger down (Drag), its coast (Coast), or neither.
+enum class PanPhase {
+    Begin,
+    Drag,
+    End,
+    Coast,
+};
+enum class Pan {
+    None,
+    Drag,
+    Coast,
+};
 
 enum class GlideKind {
     Idle,
@@ -133,6 +159,9 @@ public:
     // A held arrow's hold ends as its key's release ends it: a tap comes to rest one line on, a hold coasts to rest.
     // Another key, a press, the window's own keys and the window losing focus all end it.
     void release(double now);
+    // A finger's pan (above): its phase and how far it scrolls the page, px, down positive.
+    void pan(GlidePage& page, double now, PanPhase phase, double dy);
+    Pan panning() const { return pan_; }
 
     const Glide& glide() const { return glide_; }
     bool held() const { return held_; }
@@ -152,12 +181,17 @@ protected:
     // with where it went in `*landed`.
     bool through(GlidePage& page, double now, int dir, const std::function<void()>& apply, double* landed);
     void coastTo(double now, double y, double target, int dir);
+    // A key or a notch ends a finger's pan; a drag's band goes with it (the page stays at the end).
+    void endPan();
 
     Glide glide_;
     double applied_ = 0;
     double over_ = 0;
     bool held_ = false;         // an arrow is down and its hold has not ended (it may be parked at an end)
     int heldDir_ = 0;
+    Pan pan_ = Pan::None;
+    double raw_ = 0;            // where a pan has the page, before the rubber band (past an end, the finger took it)
+    double panAt_ = 0;          // when the pan last moved the page, s
 };
 
 } // namespace nexus

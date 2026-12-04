@@ -4,7 +4,7 @@
 // against the real Claude, is the functional test (test/functional/wall.test.ts).
 
 import assert from 'node:assert/strict';
-import { withoutCredentials } from '../../src/env.js';
+import { claudeTmpOf, withoutCredentials } from '../../src/env.js';
 import { existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -538,7 +538,15 @@ void test('a limited AI\'s sandbox reads none of HOME and the data roots but its
     const l = limitOf('/var/h', '/private/var/h/w', '/var/h/.nexus/server/harness/claude/main', ['/d/driver'], 'linux', env,
         '/opt/node/bin/node', realpath, exists);
     // HOME and every data root that exists, in both forms.
-    assert.deepEqual(l.denyRead, ['/home', '/root', '/mnt', '/media', '/run/media', '/var/h', '/private/var/h']);
+    // Linux reads are an allow-list (kSystemReads): / is denied, and so are HOME and every data root that exists, in
+    // both forms, so they stay denied where an allowed system root (here /var) holds them.
+    assert.deepEqual(l.denyRead, ['/', '/home', '/root', '/mnt', '/media', '/run/media', '/var/h', '/private/var/h']);
+    for (const p of ['/usr', '/etc', '/opt', '/var', '/run/systemd/resolve']) {
+        assert.ok(l.allowRead.includes(p), p);
+    }
+    for (const p of ['/', '/home', '/root', '/mnt', '/media', '/srv', '/run', '/run/user', '/boot', '/tmp']) {
+        assert.ok(!l.allowRead.includes(p), p);
+    }
     for (const p of ['/private/var/h/w', '/d/driver', '/opt/node', '/var/h/.local/bin', '/home/linuxbrew/.linuxbrew/bin',
         '/home/linuxbrew/.linuxbrew', '/var/h/.gitconfig', '/var/h/.config/git/config', '/var/h/.config/git/ignore',
         '/var/h/.config/git/attributes', '/var/h/.bashrc',
@@ -554,7 +562,8 @@ void test('a limited AI\'s sandbox reads none of HOME and the data roots but its
     }
     assert.ok(!l.allowRead.some((p) => p.startsWith('/var/h/.ssh') || p.startsWith('/private/var/h/.ssh')));
     // Writes: its directory and its own temporary directory only, never /tmp or /private/tmp (owner's sweep, 2026-11-30).
-    assert.deepEqual(l.allowWrite, ['/private/var/h/w', '/var/t', '/private/var/t']);
+    // ... and Claude's own short one for its commands' files (env.ts claudeTmpOf), named by that directory.
+    assert.deepEqual(l.allowWrite, ['/private/var/h/w', '/var/t', '/private/var/t', claudeTmpOf('/var/t/')]);
     for (const shared of ['/tmp', '/private/tmp', '/var/folders', '/private/var/folders']) {
         assert.ok(!l.allowWrite.includes(shared) && !l.allowRead.includes(shared), shared);
     }
@@ -566,7 +575,7 @@ void test('a limited AI\'s sandbox reads none of HOME and the data roots but its
     assert.equal(projectStateOf('/c', '/Users/me/my proj.x'), '/c/projects/-Users-me-my-proj-x');
     // A temporary directory that holds HOME is not written (a test's HOME in /tmp).
     const inTmp = limitOf('/tmp/run/h', '/tmp/run/h/w', '/tmp/run/h/.nexus/c', [], 'darwin', { TMPDIR: '/tmp/run/t' }, '/n/node', (p) => p, () => true);
-    assert.deepEqual(inTmp.allowWrite, ['/tmp/run/h/w', '/tmp/run/t']);
+    assert.deepEqual(inTmp.allowWrite, ['/tmp/run/h/w', '/tmp/run/t', claudeTmpOf('/tmp/run/t')]);
     // On macOS the reads are an allow-list: everything under / is denied but what allowRead names (kSystemReads).
     assert.deepEqual(inTmp.denyRead, ['/']);
     assert.ok(!inTmp.allowRead.includes('/tmp/run/h') && !inTmp.allowRead.includes('/Users') && !inTmp.allowRead.includes('/System'));
@@ -609,7 +618,12 @@ void test('a PATH folder under a denied root is allowed as that folder only; its
     // folder. The environment names none: a variable of the old name changes nothing.
     const more = limitOf('/home/me', '/home/me/w', '/home/me/.nexus/c', [], 'linux',
         { PATH: '/data/x/bin' }, '/usr/bin/node', id, yes, ['/data/x', 'relative', '/']);
-    assert.ok(more.denyRead.includes('/data/x') && !more.denyRead.includes('relative') && !more.denyRead.includes('/'));
+    assert.ok(more.denyRead.includes('/data/x') && !more.denyRead.includes('relative'));
+    assert.equal(more.denyRead.filter((p) => p === '/').length, 1);
+    // A platform without an allow-list row denies by roots, and a --keep-out of / never becomes one.
+    const rowless = limitOf('/home/me', '/home/me/w', '/home/me/.nexus/c', [], 'freebsd',
+        { PATH: '/data/x/bin' }, '/usr/bin/node', id, yes, ['/data/x', 'relative', '/']);
+    assert.ok(rowless.denyRead.includes('/data/x') && !rowless.denyRead.includes('relative') && !rowless.denyRead.includes('/'));
     assert.ok(more.allowRead.includes('/data/x/bin') && !more.allowRead.includes('/data/x'));
     const fromEnv = limitOf('/home/me', '/home/me/w', '/home/me/.nexus/c', [], 'linux',
         { NEXUS_LIMIT_DENY_ROOTS: '/data/x', PATH: '/data/x/bin' }, '/usr/bin/node', id, yes);
@@ -744,10 +758,17 @@ void test('a walled AI writes nothing in ~/.nexus, even working in HOME', async 
     // Run by hand, with no wall named and not limited, it is walled all the same (the allow-list, fail closed).
     const free = wallOptions(account, home, home, () => undefined, 1, { PATH: '/usr/bin:/bin' });
     assert.ok(free.sandbox.filesystem?.denyWrite?.includes(realpathSync(join(home, '.nexus'))));
-    // macOS reads by allow-list (everything under / denied but what allowRead names); a platform with no allow-list
-    // (Linux: bubblewrap cannot deny / and grant inside it) denies the data roots and HOME, HOME last.
-    assert.deepEqual(free.sandbox.filesystem?.denyRead?.slice(-1),
-        kSystemReads[process.platform] === undefined ? [realpathSync(home)] : ['/']);
+    // macOS and Linux read by allow-list (everything under / denied but what allowRead names; Linux denies the data roots
+    // and HOME as well, HOME last); a platform with no allow-list denies the data roots and HOME, HOME last.
+    const denied = free.sandbox.filesystem?.denyRead ?? [];
+    if (kSystemReads[process.platform] === undefined) {
+        assert.deepEqual(denied.slice(-1), [realpathSync(home)]);
+    } else if (process.platform === 'darwin') {
+        assert.deepEqual(denied, ['/']);
+    } else {
+        assert.ok(denied.includes('/'));
+        assert.deepEqual(denied.slice(-1), [realpathSync(home)]);
+    }
 });
 
 // Git outside the sandbox (Claude's own git status at a session's start, the person's) reads the config of the

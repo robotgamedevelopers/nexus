@@ -142,15 +142,17 @@ bool coverScreen(const PrSurface& surface);
 // process with no bundle identifier (a test binary), which the notification centre refuses. `sound`
 // (ui_flags.notification_sound) plays the system's notification sound with it on macOS, Windows (the balloon without
 // NIIF_NOSOUND, notice_tray.h balloonFlags) and Linux (the desktop's message-new-instant sound, desktop_notify.h), and
-// keeps each quiet without it. On macOS `whenActive` shows it while nexus is the active app too
-// (ui_flags.notification_when_active); Windows' balloon and Linux's desktop notice do not take it.
+// keeps each quiet without it. `whenActive` (ui_flags.notification_when_active) shows it, banner and sound, while nexus
+// is the active app too; off, a notice posted while nexus is active is kept without either (notice_look.h): in macOS's
+// list, in the Linux desktop's history (low urgency), or behind Windows' notification-area icon. `active` is whether
+// nexus's window has the keyboard now (main.cpp); macOS's centre knows that for itself and ignores it.
 // On Linux the desktop's notification service over the session bus (desktop_notify.h), connected at the first post:
 // no permission is asked (the desktop has none to ask), a click is the notice's default action, and a desktop with no
 // notification server is said once on stderr.
 #if NEXUS_MACOS || defined(_WIN32) || defined(__linux__)
 void notificationsStart(std::function<void()> wake);
 void postNotification(std::uint64_t session, const std::string& title, const std::string& body, bool sound = true,
-                      bool whenActive = true);
+                      bool whenActive = true, bool active = false);
 void withdrawNotification(std::uint64_t session);
 std::vector<std::uint64_t> takeNotificationClicks();
 #endif
@@ -163,6 +165,11 @@ bool regularWidth(const PrSurface& surface);
 // frame, makes it the first responder afresh and the system presents its keyboard whole (keyboard_start.h). Nothing
 // for any other surface.
 void releaseFirstResponder(const PrSurface& surface);
+// Lets the window's sounds (ui_sounds.h) mix with what other apps play and keep to the Ring/Silent switch, as a
+// keyboard's clicks do (AVAudioSessionCategoryAmbient). Without it the app's audio session is the system's default, solo
+// ambient, and the first cue would stop the person's music. Called once at launch; the voice (voice/speech_apple.mm)
+// sets a category of its own while it listens or speaks.
+void mixSoundsWithOthers();
 #endif
 
 } // namespace nexus

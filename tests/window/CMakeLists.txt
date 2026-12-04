@@ -336,6 +336,13 @@ target_link_libraries(nexus_ui_audio_session_tests PRIVATE nexus_ui_audio_sessio
 add_test(NAME ui_audio_session_unit COMMAND nexus_ui_audio_session_tests)
 set_tests_properties(ui_audio_session_unit PROPERTIES LABELS unit)
 
+# Which conversations are quiet (src/sound_choices.h), for every client's sounds (src/ui_sounds.h). Pure logic.
+add_executable(nexus_sound_choices_tests test_sound_choices.cpp)
+target_compile_options(nexus_sound_choices_tests PRIVATE ${NEXUS_WARNINGS})
+target_link_libraries(nexus_sound_choices_tests PRIVATE nexus_sound_choices)
+add_test(NAME sound_choices_unit COMMAND nexus_sound_choices_tests)
+set_tests_properties(sound_choices_unit PROPERTIES LABELS unit)
+
 # The Linux UI output's stream (src/ui_audio_pcm.h): PulseAudio, else ALSA, over fake libraries that hear every sample.
 add_executable(nexus_ui_audio_pcm_tests test_ui_audio_pcm.cpp)
 target_compile_options(nexus_ui_audio_pcm_tests PRIVATE ${NEXUS_WARNINGS})
@@ -401,11 +408,16 @@ if(NEXUS_WINDOW)
     target_compile_options(nexus_input_tests PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_input_tests PRIVATE nexus_frame prax::png prax::gpu_select prax::draw_select
         prax::image_select prax::compress_select)
-    # With the server's supervisor where it is built, --take-queue-shot DIR draws an empty Enter taking the queue,
-    # through the window and the server's own state machine, before and after.
+    # `nexus_input_queue_shot --take-queue-shot DIR`, where the server's supervisor is built, draws an empty Enter taking
+    # the queue, through the window and the server's own state machine, before and after. A program of its own, run by
+    # hand and by no test: linked into nexus_input_tests it made the window's tests build the server, so that a change
+    # to a header both include rebuilt the server in ci.yml's linux-window job, past its 2 minutes (#832).
     if(TARGET nexus_supervisor)
-        target_link_libraries(nexus_input_tests PRIVATE nexus_supervisor)
-        target_compile_definitions(nexus_input_tests PRIVATE NEXUS_TAKE_QUEUE_SHOT)
+        add_executable(nexus_input_queue_shot test_input.cpp ${PROJECT_SOURCE_DIR}/src/offscreen.cpp)
+        target_compile_options(nexus_input_queue_shot PRIVATE ${NEXUS_WARNINGS})
+        target_link_libraries(nexus_input_queue_shot PRIVATE nexus_frame prax::png prax::gpu_select prax::draw_select
+            prax::image_select prax::compress_select nexus_supervisor)
+        target_compile_definitions(nexus_input_queue_shot PRIVATE NEXUS_TAKE_QUEUE_SHOT)
     endif()
     add_test(NAME window_application COMMAND ${CMAKE_COMMAND} "-DTOOL=${policy_tool}" "-DCHECK=$<TARGET_FILE:nexus_input_tests>"
         "-DROOT=${CMAKE_CURRENT_BINARY_DIR}/window-application" "-DRULES=${PROJECT_SOURCE_DIR}/policy/rules"

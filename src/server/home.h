@@ -48,8 +48,11 @@ namespace nexus::server {
 // idle point (server/drivers.h kRetireAtIdleHarnesses by default; `none` for no harness), each one whose driver
 // reports every kind of live work its harness runs between turns. And asked-every, how many days apart the three
 // questions are asked of every AI again (docs/house.md; 0, the default, for never: the owner turns it on).
+// And mock-provider, on or off (the default): whether the server serves the Mock provider, the scripted AI for testing
+// nexus itself (docs/mock.md, "The Mock provider"; sync::Hub::serveMock). `nexus server setup --harness mock` writes it
+// on; a person's server never has it, and shows no Mock however its files came to name one.
 inline const std::vector<std::string> kServerConfigKeys{"machine", "claude", "bus-launcher", "bus-names",
-                                                         "retire-at-idle", "asked-every"};
+                                                         "retire-at-idle", "asked-every", "mock-provider"};
 
 // The bus-names default: bare (each AI on the message bus by its own name, as before), until nova-tools after v2.0.93
 // and nova-sprint after v2.0.64 are on the fleet; then a later change makes it prefixed, nexus/<name> (owner,
@@ -69,6 +72,7 @@ struct ServerSettings {
     std::optional<std::vector<std::string>> retireAtIdle;   // not given: the default harnesses
     std::vector<sync::Dashboard> dashboards;
     std::uint64_t askedEvery = 0;                           // asked-every, in days; 0: never (docs/house.md)
+    bool mockProvider = false;                              // mock-provider on: the Mock provider is served
 };
 
 // The machine this server runs on, by the name an AI's instance gives it: `configured` (the config's machine) when

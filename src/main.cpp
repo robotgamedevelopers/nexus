@@ -135,7 +135,7 @@
 #include "terminal_launch.h"
 #include "url_opener.h"
 #include "view.h"
-#include "ui_audio.h"
+#include "ui_sounds.h"
 #include "policy/stale.h"
 
 // The window's live link to nexus-server: over mosh from this process (NEXUS_LINK, macOS and Linux), or on Windows
@@ -182,20 +182,8 @@ struct FrameStats {
 struct App {
     Model* model = nullptr;
     View view;
-    UiAudio audio;
-    std::map<std::string, bool> sessionQuiet;
-    std::string soundServer;
-    bool defaultQuiet = false;
-    std::string soundKey() const {
-        const auto scope = host.soundScope();
-        return scope.empty() ? std::string{} : soundServer + " " + scope;
-    }
-    void play(const Chirp& cue) {
-        if (restart && restart->phase() != RestartPhase::Idle) return;  // the new window plays from here on
-        const auto it = sessionQuiet.find(soundKey());
-        audio.setQuiet(it == sessionQuiet.end() ? defaultQuiet : it->second);
-        audio.play(cue);
-    }
+    UiSounds sounds;    // the window's sounds, the path every client shares (ui_sounds.h)
+    void play(const Chirp& cue) { sounds.play(cue); }
     Look look;
     PrFontSet* fonts = nullptr;
     bool overlay = true;            // the overlay window; --windowed gives a normal window
@@ -826,7 +814,9 @@ bool open(void* context, PrStudioWindow* window) {
     // the system cannot open is the flow's to end at its deadline, and is never printed. A window that is not an overlay
     // shows from the start, so it may claim now.
     a.view.openLink = openUnlessLocked(openExternal, lockedNow, logLine);
-    a.view.playChirp = [&a](const Chirp& cue) { a.play(cue); };
+    // The new window plays from a restart's hand-over on (restart.h).
+    a.sounds.attach(a.view, [&a] { return a.host.soundScope(); },
+                    [&a] { return a.restart && a.restart->phase() != RestartPhase::Idle; });
     a.host.signIn.openUrl = openExternal;
 #if NEXUS_LINK
     a.host.signIn.forwardPage = [](const std::string& host, std::uint16_t port, bool codex, std::function<void()> wake) {
@@ -1792,27 +1782,7 @@ int nexusClientMain(int argc, char** argv) {
     a.view.model = &model;
     a.view.look = &a.look;
     if (live && !home.empty()) {
-        a.soundServer = server ? server : "";
-        std::string saved, error;
-        if (fileTabOrderStore(home + "/quiet.txt").read(&saved, &error)) a.defaultQuiet = saved == "on\n";
-        const auto store = fileTabOrderStore(home + "/session-quiet.txt");
-        if (store.read(&saved, &error)) {
-            std::istringstream rows(saved);
-            std::string key;
-            bool quiet;
-            while (rows >> std::quoted(key) >> quiet) a.sessionQuiet[key] = quiet;
-        }
-        a.view.setQuiet = [&a, store](bool quiet) {
-            const auto key = a.soundKey();
-            if (key.empty()) { a.view.problem = "Select a connected AI conversation to change its sound."; return; }
-            if (quiet == a.defaultQuiet) a.sessionQuiet.erase(key);
-            else a.sessionQuiet[key] = quiet;
-            a.audio.setQuiet(quiet);
-            std::ostringstream rows;
-            for (const auto& [slot, value] : a.sessionQuiet) rows << std::quoted(slot) << ' ' << value << '\n';
-            std::string why;
-            if (!store.write(rows.str(), &why)) a.view.problem = why;
-        };
+        a.sounds.keep(home, server ? server : "");
     }
     // /quit ends this window only: the loop stops as Command-Q's does, and no message goes to the server or any AI.
     a.view.quit = [&a] { if (a.window) prAppStop(prStudioWindowApp(a.window)); };
@@ -2109,8 +2079,9 @@ int nexusClientMain(int argc, char** argv) {
         a.host.attending = [&a] { return a.window != nullptr && overlayVisible(a) && overlayActive(a); };
 #if NEXUS_MACOS || defined(_WIN32) || defined(__linux__)
         notificationsStart(options.wake);
-        a.host.notify = [](const FrameHost::Notice& n) {
-            postNotification(n.session, n.title, n.body, n.sound, n.whenActive);
+        // `active`: whether nexus's window has the keyboard as the notice is posted (notice_look.h).
+        a.host.notify = [&a](const FrameHost::Notice& n) {
+            postNotification(n.session, n.title, n.body, n.sound, n.whenActive, a.window != nullptr && overlayActive(a));
         };
         a.host.withdrawNotice = [](sync::SessionId session) { withdrawNotification(session); };
 #endif

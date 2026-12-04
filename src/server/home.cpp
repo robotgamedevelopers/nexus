@@ -253,6 +253,14 @@ bool readServerConfig(const std::string& text, const std::string& path, ServerSe
             errors.push_back(path + ": asked-every " + v + " is not a whole number of days (0 for never; docs/house.md)");
         }
     }
+    if (const auto mock = c.values.find("mock-provider"); mock != c.values.end()) {
+        if (mock->second == "on" || mock->second == "off") {
+            out->mockProvider = mock->second == "on";
+        } else {
+            errors.push_back(path + ": mock-provider " + mock->second + " is neither on (the Mock provider, for testing "
+                "nexus itself, is served: docs/mock.md) nor off (the default)");
+        }
+    }
     if (const auto retire = c.values.find("retire-at-idle"); retire != c.values.end()) {
         std::vector<std::string> harnesses;
         std::istringstream words(retire->second);

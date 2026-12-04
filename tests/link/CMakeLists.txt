@@ -161,6 +161,7 @@ set_tests_properties(link_e2e_stop_servers PROPERTIES LABELS functional TIMEOUT 
 # nexus-server's own home with no --dir (src/server/home.h): HOME is a directory of the test's own under NEXUS_SOCKET_TEMP,
 # named for this build tree like the servers above.
 add_executable(server_home server_home.cpp)
+target_link_libraries(server_home PRIVATE nexus_sync)
 target_compile_options(server_home PRIVATE ${warnings})
 add_dependencies(server_home nexus-server)
 add_test(NAME server_home_functional COMMAND server_home ${server} ${NEXUS_SOCKET_TEMP}/nexus-home-${build_hash})

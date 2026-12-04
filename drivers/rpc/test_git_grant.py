@@ -947,18 +947,22 @@ class SshJobs(unittest.TestCase):
     def test_one_run_of_a_job_id_starts_it_however_many_arrive_at_once(self):
         # The real script under /bin/sh, in a home of its own: eight runs of one job id at once, as a retried call
         # overlapping the first. Exactly one starts the job; the others are refused. Its command only writes a file.
+        # The run that starts it waits for the job's exit (it is instant), so the job, detached in a session of its
+        # own, has stopped writing in the home before the next round and before the home is removed.
         home = Path(tempfile.mkdtemp()).resolve()
         self.addCleanup(shutil.rmtree, home)
         env = {"HOME": str(home), "SHELL": "/bin/sh", "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "C"}
         for round in range(5):
             job = f"{round + 1:016x}"
-            line = broker_tools.job_command("run", job, 0, f'echo ran >> "{home}/ran-{job}"')
+            line = broker_tools.job_command("run", job, 20, f'echo ran >> "{home}/ran-{job}"')
             runs = [subprocess.Popen(["/bin/sh", "-c", line], env=env, cwd=home, stdin=subprocess.DEVNULL,
                                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT) for _ in range(8)]
             said = [run.communicate(timeout=30)[0].decode() for run in runs]
             started = [s for s in said if s.startswith(f"nexus-job-started {job}")]
             refused = [s for s in said if s.startswith(f"nexus-job-refused {job}")]
             self.assertEqual((len(started), len(refused)), (1, 7), said)
+            self.assertIn(f"nexus-job-exit {job} 0 ", started[0])
+            self.assertEqual((home / f"ran-{job}").read_text(), "ran\n")
 
     def test_a_run_that_outlives_its_call_is_a_job_and_is_never_stopped(self):
         build = "nova-reserve run -- cmake --build build --parallel"

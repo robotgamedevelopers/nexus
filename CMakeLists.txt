@@ -124,19 +124,22 @@ FetchContent_Declare(prax
     # toplevel. Tested headless on sway 1.11 and labwc 0.9.3, Ubuntu 26.04. And a fifth (the fork's slang-stamp,
     # d428e1a3): pr_slang's command outputs a stamp it touches on every run, with the shader header its byproduct, so a
     # build tool that compares times (MSBuild on Windows) stops compiling the shaders on every build once an input is
-    # newer than an unchanged header. And the Android client's five (the fork's nexus-android, aa58bc07: d428e1a3
-    # merged with each, a branch of its own offered to Prax): android-surface, a PrSurfaceKind_AndroidWindow surface
-    # (the activity's ANativeWindow) that the Vulkan backend presents through VK_KHR_android_surface; android-app,
-    # lib/app's Android backend over NativeActivity and the NDK's native_app_glue (pr/app_android.h: android_main hands
-    # the glue's activity over with prAppAndroidSetActivity, then prAppCreate's default backend is Android's; the
-    # program's Java side gives the insets and the hardware keyboard), its lifecycle a TLA+ module of its own;
-    # android-font, lib/font's Android backend (PrFontSystemBackend_Android, the default there), the system's fonts as
-    # /system/etc/fonts.xml lists them; vulkan-vertex-stores-optional, vertexPipelineStoresAndAtomics asked for only
-    # where the device has it (the Mali-G1-Ultra has not, and Prax fell back to drawing nothing); and
-    # studio-surface-change, a window's swap chain follows its surface (Android gives a new window on every resume).
-    # Prax is not patched here: the pin is a commit.
-    URL https://codeload.github.com/robotgamedevelopers/prax/tar.gz/aa58bc073ee1b1e287fc89c67225cb22155c125b
-    URL_HASH SHA256=0d1253480a6dd06a5e21e8b95006f2bb22d80fca26b5d525d42c93e3a64c61c6
+    # newer than an unchanged header. And two for iOS on top (the fork's nexus-uikit-touch-2, fd8a9cdc): a finger's drag
+    # pans, as Scroll events with UIKit's own coast, where the ui context asks for it (prUiSetTouchPans); and no shortcuts
+    # bar over the keyboard while nothing is edited. Tested on the iOS 27.2 simulator beside Safari. And the Android
+    # client's six (the fork's nexus-android, fd5c91c6: d428e1a3 merged with each, then with fd8a9cdc; each a branch of
+    # its own offered to Prax): android-surface, a PrSurfaceKind_AndroidWindow surface (the activity's ANativeWindow)
+    # that the Vulkan backend presents through VK_KHR_android_surface; android-app, lib/app's Android backend over
+    # NativeActivity and the NDK's native_app_glue (pr/app_android.h: android_main hands the glue's activity over with
+    # prAppAndroidSetActivity, then prAppCreate's default backend is Android's; the program's Java side gives the insets
+    # and the hardware keyboard), its lifecycle a TLA+ module of its own; android-font, lib/font's Android backend
+    # (PrFontSystemBackend_Android, the default there), the system's fonts as /system/etc/fonts.xml lists them;
+    # vulkan-vertex-stores-optional, vertexPipelineStoresAndAtomics asked for only where the device has it (the
+    # Mali-G1-Ultra has not, and Prax fell back to drawing nothing); studio-surface-change, a window's swap chain follows
+    # its surface (Android gives a new window on every resume); and android-audio, lib/audio's AAudio backend, Android's
+    # output. Prax is not patched here: the pin is a commit.
+    URL https://codeload.github.com/robotgamedevelopers/prax/tar.gz/fd5c91c6d677d03f9888ea942d96af699e067f9e
+    URL_HASH SHA256=01d14feacb2b18127b1347c86bd0f8e40783071fdf0ce8a92e29d5914133647f
     # SYSTEM: Prax's headers use Clang nullability, which -Wpedantic rejects in our code otherwise.
     SYSTEM
     EXCLUDE_FROM_ALL)
@@ -477,7 +480,7 @@ if(NEXUS_SERVER_PARTS)
     target_include_directories(nexus_signin_open PUBLIC src)
     target_compile_options(nexus_signin_open PRIVATE ${NEXUS_WARNINGS})
 
-    # The Mock provider (docs/setup.md, "Testing without an AI account"): its driver, the scripted driver the server's
+    # The Mock provider (docs/mock.md, "The Mock provider"): its driver, the scripted driver the server's
     # tests start too (src/driver/scripted.h, tests/driver nexus-fake-driver), and its sign-in helper
     # (src/server/mock_signin.h). Verbs of the one program: `nexus server mock-driver`, `nexus server mock-signin`.
     add_library(nexus_mock_provider STATIC src/driver/scripted.cpp src/server/mock_signin.cpp)
@@ -598,6 +601,12 @@ target_compile_options(nexus_ui_audio_session PRIVATE ${NEXUS_WARNINGS})
 add_library(nexus_ui_audio_cue STATIC src/ui_audio_cue.cpp)
 target_include_directories(nexus_ui_audio_cue PUBLIC src)
 target_compile_options(nexus_ui_audio_cue PRIVATE ${NEXUS_WARNINGS})
+
+# Which conversations are quiet (src/sound_choices.h): the person's /quiet and /loud, per conversation of a server, for
+# the window's sounds on every client (src/ui_sounds.h). No OS, no time, no Prax.
+add_library(nexus_sound_choices STATIC src/sound_choices.cpp)
+target_include_directories(nexus_sound_choices PUBLIC src)
+target_compile_options(nexus_sound_choices PRIVATE ${NEXUS_WARNINGS})
 
 # The Linux UI output's stream (src/ui_audio_pcm.h): PulseAudio's simple API, else ALSA, reached through a seam of
 # dlopen and dlsym, and the pump that feeds it. No OS, no time, no Prax, so its unit test drives each library's stream
@@ -975,7 +984,7 @@ if(NEXUS_PROGRAM_CLIENT)
     # default-output unit, which asks macOS for the microphone; Prax's WASAPI backend on Windows; and on Linux a
     # PulseAudio or ALSA stream of nexus's own (src/ui_audio_pcm.h), since Prax has no Linux backend and its default
     # there plays nothing.
-    target_sources(nexus PRIVATE src/ui_audio.cpp src/offscreen.cpp)
+    target_sources(nexus PRIVATE src/ui_sounds.cpp src/ui_audio.cpp src/offscreen.cpp)
     # `nexus ui ...`: the person's customization layer of this machine's window (src/ui_tool.cpp, src/ui_layer.h), a verb
     # of the one program (launch_mode.h).
     target_sources(nexus PRIVATE src/ui_tool.cpp)
@@ -993,7 +1002,7 @@ if(NEXUS_PROGRAM_CLIENT)
     add_custom_command(TARGET nexus POST_BUILD
         COMMAND ${CMAKE_COMMAND} -DBINARY=$<TARGET_FILE:nexus> -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/ui_audio_packaged.cmake
         VERBATIM)
-    target_link_libraries(nexus PRIVATE prax::png nexus_ui_audio_session nexus_ui_audio_cue)
+    target_link_libraries(nexus PRIVATE prax::png nexus_ui_audio_session nexus_ui_audio_cue nexus_sound_choices)
     target_compile_options(nexus PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus PRIVATE nexus_policy nexus_frame nexus_view nexus_terminals nexus_board
         prax::studio_app prax::app_select prax::gpu_select prax::draw_select prax::image_select prax::compress_select)

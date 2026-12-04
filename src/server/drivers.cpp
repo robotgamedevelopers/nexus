@@ -2530,7 +2530,7 @@ NoteStore* Drivers::noteBook() {
     if (!notesTried_) {
         notesTried_ = true;
         if (!options_.notesDir.empty()) {
-            auto book = std::make_unique<NoteStore>(options_.notesDir);
+            auto book = std::make_unique<NoteStore>(options_.notesDirNow ? options_.notesDirNow() : options_.notesDir);
             std::string why;
             const bool opened = book->open(&why);
             if (!why.empty()) log(0, "notes: " + why);

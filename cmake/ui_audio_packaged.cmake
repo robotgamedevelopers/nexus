@@ -17,7 +17,7 @@ file(STRINGS "${BINARY}" output REGEX "nexus ui audio output: (apple audioqueue|
 if(NOT voice OR NOT output)
     # The first word is one token, so that CMake's wrapping of the message never splits what the test looks for.
     message(FATAL_ERROR "ui_audio_packaged:MISSING ${BINARY} has no UI voice over a real output (voice: "
-        "${voice}; output: ${output}), so its window plays no sound. Wire View::playChirp to a UiAudio (src/ui_audio.h) "
+        "${voice}; output: ${output}), so its window plays no sound. Attach the window's View to UiSounds (src/ui_sounds.h) "
         "and link the platform's output (src/ui_audio_output.h)")
 endif()
 message(STATUS "ui_audio_packaged: ${BINARY} has its voice and its output (${output})")

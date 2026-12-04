@@ -934,6 +934,30 @@ std::string_view billingName(Billing billing) {
     return billing == Billing::Api ? "api" : "subscription";
 }
 
+std::vector<std::string> withoutMock(Registry* registry) {
+    std::vector<std::string> out;
+    std::set<std::string> mock;
+    for (const Account& a : registry->accounts) {
+        if (a.provider == kMockHarness) {
+            mock.insert(a.name);
+            out.push_back("the account " + a.name + " of the Mock provider");
+        }
+    }
+    if (mock.empty()) return out;
+    std::erase_if(registry->accounts, [&](const Account& a) { return mock.contains(a.name); });
+    std::erase_if(registry->ais, [&](AI& ai) {
+        const bool linked = !ai.accounts.empty();
+        std::erase_if(ai.accounts, [&](const std::string& name) { return mock.contains(name); });
+        if (mock.contains(ai.preferred)) ai.preferred.clear();
+        if (linked && ai.accounts.empty()) {
+            out.push_back("the AI " + ai.name + ", which ran on the Mock provider alone");
+            return true;
+        }
+        return false;
+    });
+    return out;
+}
+
 bool limitedFor(const Registry* registry, std::string_view aiName, std::string_view account) {
     if (registry == nullptr) {
         return true;

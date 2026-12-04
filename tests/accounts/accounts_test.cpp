@@ -614,6 +614,73 @@ void hubPrimaryName() {
     CHECK(hub.accounts()->ais.size() == 1 && hub.accounts()->ais[0].name == "Claude-2");
 }
 
+// The Mock provider is for testing nexus itself and never shown to a person (Glenn, 2026-12-03: "A new user you should
+// NEVER see that"; docs/mock.md). A server serves it only when its config says mock-provider on (Hub::serveMock); off,
+// as every person's server is, a registry that names it (saved by an older build, or a hand edit) loses its Mock
+// accounts and the AIs on them alone at the start, committed with why, and at a reload; and a window cannot add one.
+void hubMock() {
+    // The pure step: Mock accounts out, unlinked everywhere, an AI on them alone out, an AI with another account kept.
+    Registry r;
+    r.accounts = {accounts::Account{"main", "claude"}, accounts::Account{"mock", "mock"}, accounts::Account{"mock2", "mock"}};
+    r.ais.push_back(accounts::AI{"Cairn", {"main"}, "main"});
+    r.ais.push_back(accounts::AI{"Mock", {"mock"}, "mock"});
+    r.ais.push_back(accounts::AI{"Both", {"mock2", "main"}, "mock2"});
+    r.ais.push_back(accounts::AI{"Bare", {}, ""});
+    Registry stripped = r;
+    const std::vector<std::string> out = accounts::withoutMock(&stripped);
+    CHECK(out.size() == 3 && has(out, "the account mock of the Mock provider") && has(out, "the AI Mock"));
+    CHECK(stripped.accounts.size() == 1 && stripped.account("main") != nullptr);
+    CHECK(stripped.aiNamed("Mock") == nullptr && stripped.aiNamed("Cairn") != nullptr && stripped.aiNamed("Bare") != nullptr);
+    CHECK(stripped.aiNamed("Both") != nullptr && stripped.aiNamed("Both")->accounts == std::vector<std::string>{"main"} &&
+          stripped.aiNamed("Both")->preferred.empty());
+    CHECK(accounts::problems(stripped).empty());
+    Registry none = stripped;
+    CHECK(accounts::withoutMock(&none).empty() && none == stripped);
+
+    // A person's server (the default): the start takes the Mock out and commits it, and no tab of it is listed.
+    {
+        sync::MemoryStore store;
+        sync::Hub hub(store);
+        Keeper keeper;
+        CHECK(!hub.servesMock());
+        const std::vector<std::string> report = hub.useAccounts(r, &keeper);
+        CHECK(has(report, "took out the AI Mock") && has(report, "mock-provider on"));
+        CHECK(hub.accounts() != nullptr && *hub.accounts() == stripped);
+        CHECK(keeper.kept.size() == 1 && keeper.kept.back() == stripped && has(keeper.messages, "testing nexus itself"));
+        for (const sync::ServerAI& ai : hub.state().ais()) CHECK(ai.name != "Mock");
+        // A window cannot add a Mock account; a real one is set up as ever.
+        std::string why;
+        CHECK(!hub.apply(act(1, sync::ActionKind::AddAccount, "", "mock3", "mock"), &why, "w"));
+        CHECK(has({why}, "does not serve it") && hub.accounts()->account("mock3") == nullptr);
+        CHECK(hub.apply(act(2, sync::ActionKind::AddAccount, "", "work", "claude"), &why, "w"));
+        // A hand edit that names it again: applied without it, and said.
+        std::vector<std::string> lines;
+        CHECK(hub.applyAccounts(r, "reload", &lines));
+        CHECK(has(lines, "left out the AI Mock") && *hub.accounts() == stripped && keeper.kept.back() == stripped);
+    }
+    // A keeper that cannot commit yet: the Mock is still not shown, and the start says why.
+    {
+        sync::MemoryStore store;
+        sync::Hub hub(store);
+        Keeper keeper;
+        keeper.refuse = "hand edits pending";
+        const std::vector<std::string> report = hub.useAccounts(r, &keeper);
+        CHECK(has(report, "was not committed (hand edits pending)") && *hub.accounts() == stripped);
+    }
+    // A server whose config says mock-provider on (setup --harness mock, for testing nexus): served as it is.
+    {
+        sync::MemoryStore store;
+        sync::Hub hub(store);
+        Keeper keeper;
+        hub.serveMock(true);
+        CHECK(!has(hub.useAccounts(r, &keeper), "took out"));
+        CHECK(*hub.accounts() == r && keeper.kept.empty());
+        std::string why;
+        CHECK(hub.apply(act(1, sync::ActionKind::AddAccount, "", "mock3", "mock"), &why, "w"));
+        CHECK(hub.accounts()->account("mock3") != nullptr && hub.accounts()->account("mock3")->email == "mock3@localhost");
+    }
+}
+
 void hubReloadAndRotate() {
     sync::MemoryStore store;
     sync::Hub hub(store);
@@ -1303,6 +1370,7 @@ const Group kGroups[] = {
     {"consistency", consistency},
     {"picks", picks},
     {"hub_actions", hubActions},
+    {"hub_mock", hubMock},
     {"hub_unnamed_ais", hubUnnamedAIs},
     {"hub_primary_name", hubPrimaryName},
     {"hub_reload_rotate", hubReloadAndRotate},

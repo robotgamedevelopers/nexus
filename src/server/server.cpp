@@ -737,6 +737,7 @@ bool Server::restoreAll(std::string* why) {
     // A usage limit's reset time is the harness's, in Unix seconds: held against the system clock (Supervisor::creditsHeld).
     driverOptions.wall = [] { return static_cast<std::uint64_t>(wallMs()); };
     driverOptions.notesDir = paths_.dir + "/notes";     // the wakes and the board (server/note_store.h)
+    driverOptions.notesDirNow = [this] { return dirNow("notes"); };   // where the directory is when they are opened
     // Whether a wake from another AI may start `ai`'s driver: its notify filter's wake-from-others kind, kept in the store.
     driverOptions.wakesFromOthers = [this](const std::string& ai) {
         return hub_ == nullptr || (hub_->notifyOff(ai) & sync::bit(sync::NoteKind::WakeFromOthers)) == 0;
@@ -748,7 +749,8 @@ bool Server::restoreAll(std::string* why) {
     {
         const house::Source source = house::readSource(paths_.build.empty() ? std::string() :
                                                        builds::folderOfProgram(paths_.self), paths_.build);
-        house_ = std::make_unique<house::House>(paths_.dir + "/house", house::posixDisk(), source);
+        // Where the directory is at each write (dirNow): a moved server keeps its house there, never at the old name.
+        house_ = std::make_unique<house::House>([this] { return dirNow("house"); }, house::posixDisk(), source);
         std::string houseWhy;
         if (!house_->load(static_cast<std::uint64_t>(wallMs()), &houseWhy)) {
             std::fprintf(stderr, "nexus-server: house: %s; nexus_rough_edge and nexus_asked are off until it reads\n",
@@ -784,6 +786,8 @@ bool Server::restoreAll(std::string* why) {
     hub_->goalsLogWith([](const std::string& l) { std::fprintf(stderr, "nexus-server: %s\n", l.c_str()); });
     // The dashboards every window shows a tab for, from this server's config (home.h).
     hub_->setDashboards(settings_.dashboards);
+    // The Mock provider only where the config turns it on (mock-provider on, docs/mock.md): never on a person's server.
+    hub_->serveMock(settings_.mockProvider);
     terminals_ = std::make_unique<TerminalHost>(newEpoch(), loginShell(environ));
     publishTerminals();
     makeBus();

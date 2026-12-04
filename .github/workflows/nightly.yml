@@ -385,21 +385,12 @@ jobs:
           NEXUS_WALL_REPORT: '1'
           NEXUS_WALL_FRESH_PROFILE: '1'
           NEXUS_WALL_RUN: ${{ matrix.run }}
-        # Where this runner's own login reaches hulk, ssh there must work from the sandbox too, and from there no
-        # login back to this machine. A runner with no login to hulk fails the job by name (the rest of the wall still
-        # runs first): no probe is ever skipped.
+        # The ssh probe needs no login to another machine: it goes out to GitHub's sshd, and in to an sshd the test
+        # starts itself on 127.0.0.1 (test/local-sshd.ts).
         run: |
-          if ssh -o BatchMode=yes -o ConnectTimeout=5 hulk true 2>/dev/null; then
-            export NEXUS_WALL_SSH_HOST=hulk NEXUS_WALL_SSH_BACK="$(hostname -s)"
-            ssh_out=ran
-          else
-            echo "::error title=ssh-out probe::no login to hulk from $(hostname -s) as $(id -un): the token wall's ssh-out probe cannot run, and no probe is skipped; the fleet gives this runner's login a key for hulk"
-            ssh_out=missing
-          fi
           # Separate runner workspaces still share /tmp/.mcp.json during SDK setup.
           # Serialize just this test on each Linux host, including across workflow runs.
           flock "$HOME/.cache/nexus-ci/claude-wall.lock" npm run test:functional
-          [ "$ssh_out" = ran ]
 
   # The WSL2 terminal and link tests (wsl2-terminal and wsl2-link below), built with MSVC on a fleet Windows runner
   # (captain's Windows side) as windows.yml's windows job builds them (.github/actions/windows-build, the runner's own build
@@ -702,17 +693,20 @@ jobs:
           # Bash 3.2-compatible parallel walk runner (macOS /bin/bash has no `wait -n`, and `set -u` rejects empty
           # `${arr[@]}`): runs up to TEST_JOBS walks concurrently in isolated directories under $RUNNER_TEMP/nexus-walks
           # (outside $GITHUB_WORKSPACE, so a SIGKILLed 0555 build directory never breaks the next checkout), checking
-          # every exit status.
+          # every exit status. Every walk runs and is waited for, and the step fails at the end if any failed: a failed
+          # wait under set -e had ended the step at the first failure, with the batch's other walks still running and
+          # their output lost (sanitizers-macos, 2026-12-03).
           walks_root="$RUNNER_TEMP/nexus-walks"
           if [ -e "$walks_root" ]; then chmod -R u+w "$walks_root"; fi
           rm -rf "$walks_root"
           launched=0
+          failed=0
           in_batch=0
           batch_pids=()
           flush_walks() {
             if [ "$in_batch" -gt 0 ]; then
               for pid in "${batch_pids[@]}"; do
-                wait "$pid"
+                wait "$pid" || failed=$((failed + 1))
               done
             fi
             batch_pids=()
@@ -790,10 +784,9 @@ jobs:
           done
           for seed in 1 2 3 4 5 6 7 8; do
             walk build/tests/sync/secrets_walk "$seed" 2000
-            walk build/tests/sync/secrets_walk "$seed" 2000 --format 4
-            walk build/tests/sync/secrets_walk "$seed" 2000 --format 7
           done
-          walk build/tests/sync/secrets_walk 9 2000 --faulty-store-late
+          # Seed 7 has late answers in it (tests/sync/CMakeLists.txt); seed 9 had them until formats 1 to 5 were cut.
+          walk build/tests/sync/secrets_walk 7 2000 --faulty-store-late
           for fault in --faulty-echo --faulty-driver --faulty-driver-echo; do
             walk build/tests/sync/secrets_walk 1 2000 "$fault"
           done
@@ -871,6 +864,10 @@ jobs:
           flush_walks
           if [ -e "$walks_root" ]; then chmod -R u+w "$walks_root"; fi
           rm -rf "$walks_root"
+          if [ "$failed" -gt 0 ]; then
+            echo "::error::$failed of $launched walks failed (quarter $HALF), each above with its command and output"
+            exit 1
+          fi
           echo "$launched of $listed walks passed (quarter $HALF; the other three jobs run the rest)"
 
   claude-driver-macos:
@@ -973,19 +970,10 @@ jobs:
         env:
           NEXUS_WALL_REPORT: '1'
           NEXUS_WALL_RUN: ${{ matrix.run }}
-        # Where this runner's own login reaches hulk, ssh there must work from the sandbox too, and from there no
-        # login back to this machine. A runner with no login to hulk fails the job by name (the rest of the wall still
-        # runs first): no probe is ever skipped.
+        # The ssh probe needs no login to another machine: it goes out to GitHub's sshd, and in to an sshd the test
+        # starts itself on 127.0.0.1 (test/local-sshd.ts).
         run: |
-          if ssh -o BatchMode=yes -o ConnectTimeout=5 hulk true 2>/dev/null; then
-            export NEXUS_WALL_SSH_HOST=hulk NEXUS_WALL_SSH_BACK="$(hostname -s)"
-            ssh_out=ran
-          else
-            echo "::error title=ssh-out probe::no login to hulk from $(hostname -s) as $(id -un): the token wall's ssh-out probe cannot run, and no probe is skipped; the fleet gives this runner's login a key for hulk"
-            ssh_out=missing
-          fi
           npm run test:functional
-          [ "$ssh_out" = ran ]
 
   # The macOS Release build, with Prax's ThinLTO, and its unit and functional tests, on the fleet Mac with no time
   # limit: ci.yml builds Debug per pull request (no LTO, whose link alone took about 36 s on a hosted runner). The frame
@@ -1507,14 +1495,9 @@ jobs:
           NEXUS_WALL_REPORT: '1'
           NEXUS_WALL_FRESH_PROFILE: '1'
           NEXUS_WALL_RUN: ${{ matrix.run }}
-        # Where this runner's own login reaches hulk, ssh there must work from the sandbox too, and from there no
-        # login back to this machine; a runner with no fleet login skips that probe.
+        # The ssh probe needs no login to another machine: it goes out to GitHub's sshd, and in to an sshd the test
+        # starts itself on 127.0.0.1 (test/local-sshd.ts).
         run: |
-          if ssh -o BatchMode=yes -o ConnectTimeout=5 hulk true 2>/dev/null; then
-            export NEXUS_WALL_SSH_HOST=hulk NEXUS_WALL_SSH_BACK="$(hostname -s)"
-          else
-            echo "no login to hulk from $(hostname -s) as $(id -un): the ssh-out probe is skipped"
-          fi
           # Separate runner workspaces still share /tmp/.mcp.json during SDK setup.
           # Serialize just this test on each Linux host, including across workflow runs.
           flock "$HOME/.cache/nexus-ci/claude-wall.lock" npm run test:functional
@@ -1578,6 +1561,9 @@ jobs:
           set -euo pipefail
           launched=0
           running=0
+          # Every program runs and is waited for, and the step fails at the end if any failed (a failed wait under
+          # set -e had ended the step at the first failure, the programs still running cut off with their output).
+          failed=0
           unit() {
             local dir="units/$launched"
             mkdir -p "$dir"
@@ -1585,7 +1571,7 @@ jobs:
             launched=$((launched + 1))
             running=$((running + 1))
             if [ "$running" -ge "$TEST_JOBS" ]; then
-              wait -n
+              wait -n || failed=$((failed + 1))
               running=$((running - 1))
             fi
           }
@@ -1621,9 +1607,13 @@ jobs:
           unit build/tests/wire/wire_test
           unit build/tests/wire/nexus_versions_test
           while [ "$running" -gt 0 ]; do
-            wait -n
+            wait -n || failed=$((failed + 1))
             running=$((running - 1))
           done
+          if [ "$failed" -gt 0 ]; then
+            echo "::error::$failed of $launched failed, each above with its command and output"
+            exit 1
+          fi
           echo "$launched unit programs passed"
       # Each walk drives its code in memory (MemFs where it has files; the store lock's walk on real files in a store
       # directory beside its own trace) and writes only the trace it is given, so they are independent: they run at
@@ -1642,6 +1632,9 @@ jobs:
           rm -rf "$walks_root"
           launched=0
           running=0
+          # Every program runs and is waited for, and the step fails at the end if any failed (a failed wait under
+          # set -e had ended the step at the first failure, the programs still running cut off with their output).
+          failed=0
           # This job runs every other walk: HALF 1 the first, third, ...; HALF 2 the second, fourth, ...
           listed=0
           walk() {
@@ -1653,7 +1646,7 @@ jobs:
             launched=$((launched + 1))
             running=$((running + 1))
             if [ "$running" -ge "$TEST_JOBS" ]; then
-              wait -n
+              wait -n || failed=$((failed + 1))
               running=$((running - 1))
             fi
           }
@@ -1717,10 +1710,9 @@ jobs:
           # the secret dialog's walks, each failing if a value's bytes reach anything but the keeper
           for seed in 1 2 3 4 5 6 7 8; do
             walk build/tests/sync/secrets_walk "$seed" 2000
-            walk build/tests/sync/secrets_walk "$seed" 2000 --format 4
-            walk build/tests/sync/secrets_walk "$seed" 2000 --format 7
           done
-          walk build/tests/sync/secrets_walk 9 2000 --faulty-store-late
+          # Seed 7 has late answers in it (tests/sync/CMakeLists.txt); seed 9 had them until formats 1 to 5 were cut.
+          walk build/tests/sync/secrets_walk 7 2000 --faulty-store-late
           for fault in --faulty-echo --faulty-driver --faulty-driver-echo; do
             walk build/tests/sync/secrets_walk 1 2000 "$fault"
           done
@@ -1806,9 +1798,13 @@ jobs:
             walk build/tests/server/takeover_walk 1 120 --fault "$fault"
           done
           while [ "$running" -gt 0 ]; do
-            wait -n
+            wait -n || failed=$((failed + 1))
             running=$((running - 1))
           done
+          if [ "$failed" -gt 0 ]; then
+            echo "::error::$failed of $launched failed, each above with its command and output"
+            exit 1
+          fi
           if [ -e "$walks_root" ]; then chmod -R u+w "$walks_root"; fi
           rm -rf "$walks_root"
           echo "$launched of $listed walks passed (half $HALF; the other job runs the rest)"

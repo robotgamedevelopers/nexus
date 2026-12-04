@@ -1239,7 +1239,10 @@ std::vector<std::string> aiTabs(const Model& m) {
 // ais.json at the first start). A window that knows no AI connects: its strip shows ada's tab alone, a prompt
 // typed there starts ada's session on the server and its driver, and the reply comes back. Then ais.json is
 // edited as a person would and `nexus-server config reload` run: bo's tab appears in the open window, and once bo is
-// taken out again and the config reloaded, bo's tab goes, ada's staying as it was.
+// taken out again and the config reloaded, bo's tab goes, ada's staying as it was. bo joining wakes ada, idle, with its
+// friend note in a turn of its own (Hub::wakeFriends), so ada answers every send: the test waits for that turn after
+// bo is first added, and reads the later replies as entries of the transcript, since a second joined note (bo added
+// again) comes or not as the server's once-a-second reading of the AIs happens to fall.
 int aisFromServer(const std::string& binary, const std::string& dir, const std::string& fake) {
     Server server(binary, dir);
     CHECK(::mkdir(dir.c_str(), 0700) == 0);
@@ -1249,7 +1252,8 @@ int aisFromServer(const std::string& binary, const std::string& dir, const std::
     const std::string reply = "send\nemit {\"kind\":\"session\",\"id\":\"s-1\"}\n"
         "emit {\"kind\":\"text\",\"delta\":\"hello back\"}\nemit {\"kind\":\"text-end\"}\n"
         "emit {\"kind\":\"done\",\"outcome\":\"ok\"}\n";
-    CHECK(writeFile(dir + "/ada.script", "emit {\"kind\":\"hello\",\"protocol\":1,\"harness\":\"fake\"}\n"
+    CHECK(writeFile(dir + "/ada.script", "option cycle\ncount-starts " + dir + "/ada.starts\n"
+        "emit {\"kind\":\"hello\",\"protocol\":1,\"harness\":\"fake\"}\n"
         "emit {\"kind\":\"credential\",\"billing\":\"subscription\",\"plan\":\"max\"}\n" + reply));
     CHECK(writeFile(dir + "/drivers", "driver fake " + fake + " --script " + dir + "/ada.script\nai ada fake " + aiDir(dir) +
         "\n"));
@@ -1337,6 +1341,24 @@ int aisFromServer(const std::string& binary, const std::string& dir, const std::
     CHECK(settle([&] { return aiTabs(w.model).size() == 2; }));
     CHECK((aiTabs(w.model) == std::vector<std::string>{"ada", "bo"}));
 
+    // bo joining wakes ada, idle, with its friend note in a turn of its own; ada answers it and stays up.
+    const auto joinedAnswered = [&] {
+        const sync::SessionView* s = w.session->state().find(adaSession);
+        if (s == nullptr || s->activity != sync::Activity::Idle || s->entries.empty() ||
+                s->entries.back()->text != "hello back")
+            return false;
+        for (const auto& e : s->entries)
+            if (e->text.find("New AI joined: bo") != std::string::npos) return true;
+        return false;
+    };
+    CHECK(settle(joinedAnswered));
+    // Answered by ada's first driver, not by one restarted after the session broke on it (a harness error is no
+    // transcript entry: the fake counts its starts).
+    const auto unbroken = [&] { return readFile(dir + "/ada.starts") == "1\n"; };
+    CHECK(unbroken());
+    const std::size_t noted = w.model.tab(tabOf(w.model, "ada")).transcript.size();
+    CHECK(noted > 2);
+
     // bo taken out and the config reloaded: bo's tab goes, what the person typed to bo kept by name; ada's tab is the
     // same tab, its transcript kept.
     CHECK(w.model.set_draft(tabOf(w.model, "bo"), "half a prompt for bo"));
@@ -1349,7 +1371,7 @@ int aisFromServer(const std::string& binary, const std::string& dir, const std::
     CHECK(settle([&] { return aiTabs(w.model).size() == 1; }));
     CHECK((aiTabs(w.model) == std::vector<std::string>{"ada"}));
     CHECK(w.model.tab(tabOf(w.model, "ada")).id == adaId);
-    CHECK(w.model.tab(tabOf(w.model, "ada")).transcript.size() == 2);
+    CHECK(w.model.tab(tabOf(w.model, "ada")).transcript.size() == noted);
     CHECK(w.strip.kept().count("bo") == 1 && w.strip.kept().at("bo") == "half a prompt for bo");
 
     // bo back in ais.json: a new tab for bo, with the draft the person left in the old one.
@@ -1372,11 +1394,14 @@ int aisFromServer(const std::string& binary, const std::string& dir, const std::
     const auto cli = (std::filesystem::path(binary).parent_path() / "nexus-policy").string();
     const auto applied = runCommand(Command{cli, {"apply", "server", rules, dir}, "apply message application"}, 20);
     CHECK(applied.end == CommandResult::End::Exited && applied.code == 0);
-    w.session->add(act(sync::ActionKind::Send, adaSession, "after edit"));
-    CHECK(settle([&] {
+    // ada's answer to a second joined note may land after what is waited for here, so the transcript is searched.
+    const auto shows = [&](const std::string& text) {
         const auto& transcript = w.model.tab(tabOf(w.model, "ada")).transcript;
-        return w.session->allAcknowledged() && !transcript.empty() && transcript.back().text == "handled: after edit";
-    }));
+        return w.session->allAcknowledged() &&
+            std::any_of(transcript.begin(), transcript.end(), [&](const Entry& e) { return e.text == text; });
+    };
+    w.session->add(act(sync::ActionKind::Send, adaSession, "after edit"));
+    CHECK(settle([&] { return shows("handled: after edit"); }));
 
     // Asking the production server for a test-only plugin reports a missing registration over the link.
     CHECK(writeFile(rules + "/server.star", "def handle(event, state, config):\n"
@@ -1384,11 +1409,7 @@ int aisFromServer(const std::string& binary, const std::string& dir, const std::
     const auto rebound = runCommand(Command{cli, {"apply", "server", rules, dir}, "bind native service"}, 20);
     CHECK(rebound.end == CommandResult::End::Exited && rebound.code == 0);
     w.session->add(act(sync::ActionKind::Send, adaSession, "abc"));
-    CHECK(settle([&] {
-        const auto& transcript = w.model.tab(tabOf(w.model, "ada")).transcript;
-        return w.session->allAcknowledged() && !transcript.empty() &&
-            transcript.back().text == "No native service registered as text.sha256.";
-    }));
+    CHECK(settle([&] { return shows("No native service registered as text.sha256."); }));
 
     // The test host registers its own implementation against the same applied application.
     sync::MemoryStore pluginStore;
@@ -1401,6 +1422,7 @@ int aisFromServer(const std::string& binary, const std::string& dir, const std::
     const auto* result = pluginHub.state().find(sid("ada"));
     CHECK(result && !result->entries.empty() &&
         result->entries.back()->text == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    CHECK(unbroken());
 
     w.session->shutdown();
     const auto end = Clock::now() + std::chrono::seconds(3);

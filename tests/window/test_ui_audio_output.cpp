@@ -76,6 +76,13 @@ int main() {
     CHECK(cmake.find("src/ui_audio_linux.cpp") != std::string::npos);
     CHECK(read("src/ui_audio_linux.cpp").find("pr/audio.h") == std::string::npos);
 
+    // Every client's window plays its sounds through the one shared path (src/ui_sounds.h): the desktop's and the iOS and
+    // iPadOS app's mains attach their View to it, which sets View::playChirp. A main that does not plays nothing (iOS
+    // until 2026-12-03); cmake/ui_audio_packaged.cmake checks that each app's binary holds the voice.
+    for (const char* main : {"src/main.cpp", "src/main_ios.cpp"})
+        check(read(main).find("a.sounds.attach(a.view") != std::string::npos,
+              std::string(main) + " does not attach its View to UiSounds: its window plays no sound", __LINE__);
+
     uint32_t frames = 0;
     FakeOutput output;
     CHECK(output.format().channels == 2);
