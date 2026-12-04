@@ -1663,6 +1663,15 @@ tlc_terminals_witness_input_after_end 0.9
 tlc_terminals_witness_replay 0.9
 tlc_terminals_witness_restart_kept 2.3
 tlc_terminals_witness_restart_silent 0.8
+tlc_touch_pan_spec 0.9
+tlc_touch_pan_trace_faulty_cancel_rejected 0.5
+tlc_touch_pan_trace_faulty_caught_rejected 0.5
+tlc_touch_pan_trace_seed_1 0.5
+tlc_touch_pan_trace_seed_2 0.5
+tlc_touch_pan_trace_seed_3 0.5
+tlc_touch_pan_witness_caught_leaks 0.5
+tlc_touch_pan_witness_coast_forever 0.5
+tlc_touch_pan_witness_no_cancel 0.5
 tlc_trace_ais_churn 2.4
 tlc_trace_ais_fresh 1.8
 tlc_trace_all_fresh 1.9

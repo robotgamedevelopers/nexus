@@ -73,6 +73,14 @@ if(NEXUS_WINDOW_LOGIC)
         add_test(NAME model_effort_keys_unit COMMAND nexus_model_effort_keys_tests)
         set_tests_properties(model_effort_keys_unit PROPERTIES LABELS unit)
 
+        # The touch forms of the keys (touch_keys_test.cpp): each account menu row runs its key's binding in the
+        # shipped profile (Command-H, Command-M, Command-E). Pure logic.
+        add_executable(nexus_touch_keys_tests touch_keys_test.cpp)
+        target_compile_options(nexus_touch_keys_tests PRIVATE ${NEXUS_WARNINGS})
+        target_link_libraries(nexus_touch_keys_tests PRIVATE nexus_view)
+        add_test(NAME touch_keys_unit COMMAND nexus_touch_keys_tests)
+        set_tests_properties(touch_keys_unit PROPERTIES LABELS unit)
+
         # Typing never waits on the client rules (keystroke_rules_test.cpp): a plain keystroke runs no Starlark, a
         # command draft and Enter's chords are decided as before. Pure logic.
         add_executable(nexus_keystroke_rules_tests keystroke_rules_test.cpp)
