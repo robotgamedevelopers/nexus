@@ -2634,9 +2634,11 @@ struct ThisProcessJob final : server::install::Manager {
     }
 };
 
-// A build tree of `binary` in `stage`: bin/nexus-server, its formats, and a driver tree told apart by `marker` (so two
-// stages are two builds), with its test evidence beside it. Its hash, or empty.
-std::string stageBuild(const std::string& binary, const std::string& stage, const std::string& marker) {
+// A build tree of `binary` in `stage`: bin/nexus-server, its formats (`formats`, what `builds formats` printed), and a
+// driver tree told apart by `marker` (so two stages are two builds), with its test evidence beside it. Its hash, or
+// empty.
+std::string stageBuild(const std::string& binary, const std::string& stage, const std::string& marker,
+                       const std::string& formats) {
     for (const std::string& d : {stage, stage + "/bin", stage + "/drivers"}) {
         if (::mkdir(d.c_str(), 0755) != 0 && errno != EEXIST) return {};
     }
@@ -2644,7 +2646,10 @@ std::string stageBuild(const std::string& binary, const std::string& stage, cons
     // Info.plist and resources: a bare copy of the executable fails its signature and the kernel kills it at exec (the
     // studio, 2026-12-01: every install test's server SIGKILLed, an empty server log). So the stage holds the bundle
     // whole with bin/nexus-server a link into it, as docs/builds.md "Staging a build of the one program" stages one.
-    // Elsewhere (Linux) the program is copied as it is.
+    // Elsewhere (Linux) the program is copied without its symbols (`strip -o`): the same code, half the bytes, and every
+    // step of an install reads the build whole (this stage's hash, `builds place`'s copy and hash, `builds current`'s
+    // and the install's checks). At -O0 the symbols are half of the program's 43 MB, and those reads were most of
+    // each run's CPU (the linux job, 2026-12-04).
     char resolved[PATH_MAX];
     if (::realpath(binary.c_str(), resolved) == nullptr) return {};
     const std::string program = resolved;
@@ -2655,16 +2660,14 @@ std::string stageBuild(const std::string& binary, const std::string& stage, cons
         const std::string exe = program.substr(at + inBundle.size());
         if (runCommand(Command{"/usr/bin/ditto", {bundle, stage + "/Nexus.app"}, "ditto"}, 60).code != 0) return {};
         if (::symlink(("../Nexus.app/Contents/MacOS/" + exe).c_str(), (stage + "/bin/nexus-server").c_str()) != 0) return {};
-    } else if (runCommand(Command{"/bin/cp", {program, stage + "/bin/nexus-server"}, "cp"}, 30).code != 0) {
+    } else if (const CommandResult stripped =
+                   runCommand(Command{"/usr/bin/strip", {"-o", stage + "/bin/nexus-server", program}, "strip"}, 30);
+               stripped.end != CommandResult::End::Exited || stripped.code != 0) {
+        std::fprintf(stderr, "link_e2e: strip -o %s/bin/nexus-server %s failed: %s%s\n", stage.c_str(), program.c_str(),
+                     stripped.out.c_str(), stripped.err.c_str());
         return {};
     }
-    const CommandResult formats = runCommand(Command{binary, {"builds", "formats"}, "builds formats"}, 30);
-    if (formats.end != CommandResult::End::Exited || formats.code != 0 ||
-        formats.out.find("format server-swap ") == std::string::npos) {
-        std::fprintf(stderr, "link_e2e: `builds formats` states no server-swap: %s\n", formats.out.c_str());
-        return {};
-    }
-    if (!writeFile(stage + "/formats", formats.out) || !writeFile(stage + "/drivers/marker", marker + "\n")) return {};
+    if (!writeFile(stage + "/formats", formats) || !writeFile(stage + "/drivers/marker", marker + "\n")) return {};
     // A helper of the build's own, so a driver's ServerInfo names this build's folder (`toolkit`).
     const std::string helper = stage + "/bin/nexus-tools";
     if (!writeFile(helper, "#!/bin/sh\nexit 0\n") || ::chmod(helper.c_str(), 0755) != 0) return {};
@@ -2702,14 +2705,14 @@ bool handoverFree(const std::string& dir) {
 // (build 89af07c1): it judges its child by the build it spawned, so a child it finds serving another build with no
 // handover holding the lock is stale, and it drains it; a child the drain has not ended by the drain's deadline and a
 // second more it kills, and every driver with it. This process plays that supervisor too, on a thread, with a drain of
-// 1.5 s (NEXUS_DRAIN_MS) under a turn of 4 s. Then the install never swaps: it asks a drain, the turn outlasts it, and
+// 0.5 s (NEXUS_DRAIN_MS) under a turn held open until the install has ended. Then the install never swaps: it asks a drain, the turn outlasts it, and
 // it defers (exit 6) with nothing ended: the same server process of the first build, the same driver, the turn done
 // with every word, sent once, and the supervisor never drains or kills anything. Before the fix the install swapped,
 // that supervisor drained the swapped server, the confirm refused a server serving the target ("and is draining"),
 // the rollback asked a swap back, and the supervisor killed the server with the turn at its deadline.
 //
 // `interrupt` (install_interrupt): `install --interrupt` mid-turn, where a swap would be taken. Never a swap: the
-// server is asked to drain, the turn outlasts the drain (NEXUS_DRAIN_MS 1.5 s under a turn of 4 s), and the operator's
+// server is asked to drain, the turn outlasts the drain (NEXUS_DRAIN_MS 0.5 s under a turn held open until the install has ended), and the operator's
 // override stops it; the job (this process) starts the target, a new process of the second build, and the confirm
 // passes. The server before ends with 75 (a handover's stop), nothing says it swapped, and the person's entries in the
 // transcript are still only the one prompt. Before the fix --interrupt asked a swap, and the swap rested on the running
@@ -2726,8 +2729,23 @@ int installSwap(const std::string& binary, const std::string& dir, const std::st
     CHECK(::mkdir(dir.c_str(), 0700) == 0);
     CHECK(::mkdir((dir + "/home").c_str(), 0700) == 0);
     CHECK(::mkdir((dir + "/logs").c_str(), 0700) == 0);
-    const std::string hashA = stageBuild(binary, dir + "/stage-a", "a");
-    const std::string hashB = stageBuild(binary, dir + "/stage-b", "b");
+    const auto began = std::chrono::steady_clock::now();
+    // Each phase's time on standard output, so a slow run says where its time went (CI shows a failing test's output).
+    auto mark = [&](const char* phase) {
+        std::printf("link_e2e: %s at %.2f s\n", phase,
+                    std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count());
+        std::fflush(stdout);
+    };
+    // The two stages are the same program: its formats are read once.
+    const CommandResult formats = runCommand(Command{binary, {"builds", "formats"}, "builds formats"}, 30);
+    CHECK(formats.end == CommandResult::End::Exited && formats.code == 0 &&
+          formats.out.find("format server-swap ") != std::string::npos);
+    if (failures != 0) {
+        std::fprintf(stderr, "link_e2e: `builds formats` states no server-swap: %s\n", formats.out.c_str());
+        return 1;
+    }
+    const std::string hashA = stageBuild(binary, dir + "/stage-a", "a", formats.out);
+    const std::string hashB = stageBuild(binary, dir + "/stage-b", "b", formats.out);
     CHECK(!hashA.empty() && !hashB.empty() && hashA != hashB);
     if (failures != 0) return 1;
     for (const auto& [stage, hash] : {std::pair{dir + "/stage-a", hashA}, std::pair{dir + "/stage-b", hashB}}) {
@@ -2736,9 +2754,15 @@ int installSwap(const std::string& binary, const std::string& dir, const std::st
         CHECK(placed.code == 0 && placed.out.find("tested") != std::string::npos);
     }
     CHECK(runCommand(Command{binary, {"builds", "current", hashA, "--dir", dir}, "builds current"}, 60).code == 0);
+    mark("two builds staged and placed");
 
-    // ada streams one long answer: 30 words, 150 ms apart (40, 100 ms apart, under the stale supervisor), and holds it open
-    // halfway until the install has ended (go-on), so the turn is open at the swap however long the install takes.
+    // ada's prompt "go" opens one long answer: its first half 100 ms a word (30 words; 40, 50 ms a word, under the stale
+    // supervisor and --interrupt), so words are still coming while the install runs, then it holds the turn open until
+    // the install has ended (go-on), so the turn is open at the swap however long the install takes, then the second
+    // half 10 ms a word. Any other prompt (the fresh driver's "again", or the note a restarted server sends) is answered
+    // with every word at once: what those turns check is who answers and what is shown, not the pace. Before
+    // 2026-12-04 the second half went at the first's pace and the fresh driver replayed the whole long turn, about half
+    // of each run's time (link_e2e_install_* took ~20 s each in the linux job at -O0).
     const std::string sent = dir + "/sent";
     const bool longTurn = stale || interrupt;
     const int wordCount = longTurn ? 40 : 30;
@@ -2751,14 +2775,15 @@ int installSwap(const std::string& binary, const std::string& dir, const std::st
     }
     const std::string secondHalf = words.substr(firstHalf.size());
     const std::string goOn = dir + "/go-on";
-    constexpr std::uint64_t kStaleDrainMs = 1500;
+    constexpr std::uint64_t kStaleDrainMs = 500;
     if (longTurn) ::setenv("NEXUS_DRAIN_MS", std::to_string(kStaleDrainMs).c_str(), 1);
     CHECK(writeFile(dir + "/ada.script",
         "option echo-input\n"
         "emit {\"kind\":\"hello\",\"protocol\":1,\"harness\":\"fake\",\"features\":[\"limit\"]}\n"
         "emit {\"kind\":\"credential\",\"billing\":\"subscription\",\"plan\":\"max\"}\n"
-        "send\nrecord-send " + sent + "\nstream " + std::string(longTurn ? "100" : "150") + " \"" + firstHalf + "\"\nawait-file " +
-        goOn + "\nstream " + std::string(longTurn ? "100" : "150") + " \"" + secondHalf + "\"\nemit {\"kind\":\"done\",\"outcome\":\"ok\"}\n"
+        "prompt go\nrecord-send " + sent + "\nstream " + std::string(longTurn ? "50" : "100") + " \"" + firstHalf +
+        "\"\nawait-file " + goOn + "\nstream 10 \"" + secondHalf + "\"\nemit {\"kind\":\"done\",\"outcome\":\"ok\"}\n"
+        "send\nstream 0 \"" + words + "\"\nemit {\"kind\":\"done\",\"outcome\":\"ok\"}\n"
         // bo's prompt (idle): answered at once, the driver left running and idle.
         "prompt hi\nstream 0 \"hello \"\nemit {\"kind\":\"done\",\"outcome\":\"ok\"}\n"));
     std::string boLine;
@@ -2849,6 +2874,7 @@ int installSwap(const std::string& binary, const std::string& dir, const std::st
     link.send(act(sync::ActionKind::Send, sid("ada"), "go"));
     // The turn open, a few words in.
     CHECK(until([&] { return adaText().find("w3 ") != std::string::npos; }));
+    mark("ada's turn open");
 
     server::install::Processes before;
     bool known = false;
@@ -2946,6 +2972,7 @@ int installSwap(const std::string& binary, const std::string& dir, const std::st
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
     installer.join();
+    mark("install ended");
     if (released.joinable()) released.join();
     // Swapped, its turn still open: `nexus-server stale` names the adopted driver and why it is kept.
     if (!interrupt && rc == server::install::kExitOk &&
@@ -2987,6 +3014,7 @@ int installSwap(const std::string& binary, const std::string& dir, const std::st
                 if (e->kind == EntryKind::Person) persons.push_back(e->text);
         }
         CHECK(persons == std::vector<std::string>{"go"});
+        mark("checked");
         std::printf("install_interrupt: %s\n", failures == 0 ? "ok" : "FAILED");
         return failures == 0 ? 0 : 1;
     }
@@ -3031,6 +3059,7 @@ int installSwap(const std::string& binary, const std::string& dir, const std::st
             ::kill(supervisor, SIGKILL);
             (void)::waitpid(supervisor, &status, 0);
         }
+        mark("checked");
         std::printf("install_rollback_supervised: %s\n", failures == 0 ? "ok" : "FAILED");
         return failures == 0 ? 0 : 1;
     }
@@ -3066,6 +3095,7 @@ int installSwap(const std::string& binary, const std::string& dir, const std::st
         CHECK(persons == std::vector<std::string>{"go"});
         const std::string log = readFile(dir + "/server.log");
         CHECK(log.find("swapped from") == std::string::npos && log.find("turn cut short") == std::string::npos);
+        mark("checked");
         std::printf("install_stale_supervisor: %s\n", failures == 0 ? "ok" : "FAILED");
         return failures == 0 ? 0 : 1;
     }
@@ -3205,6 +3235,7 @@ int installSwap(const std::string& binary, const std::string& dir, const std::st
     std::printf("ada's driver %d retired at idle; the fresh driver %d runs %s\n", static_cast<int>(driver),
                 fresh.drivers.count(sid("ada")) == 1 ? static_cast<int>(fresh.drivers.at(sid("ada"))) : -1, hashB.c_str());
 
+    mark("checked");
     std::printf("%s: %s\n", idle ? "install_swap_idle" : "install_swap", failures == 0 ? "ok" : "FAILED");
     return failures == 0 ? 0 : 1;   // the link shuts down, then the Server stops the swapped server
 }
