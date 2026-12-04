@@ -323,7 +323,7 @@ _HELP_GROUPS = [
                "word_delete", "line_move", "clipboard", "remove_attachment", "select_message", "quote_selected",
                "copy_message"]},
     {"title": "Tabs",
-     "items": ["tab_select", "tab_step", "session_new", "terminal_open", "tab_close", "tab_move", "dashboard_reload", "tab_type"]},
+     "items": ["tab_select", "tab_step", "session_new", "session_step", "terminal_open", "tab_close", "tab_move", "dashboard_reload", "tab_type"]},
     {"title": "Conversation", "items": ["/clear", "/compact", "/goal", "/stop"]},
     # The account command first: "It's the first thing you should know about." (Glenn, 2026-12-02, of it as /select)
     {"title": "Model and account", "items": ["/account", "/model", "/effort", "/logout", "/usage", "/info"]},
@@ -496,6 +496,8 @@ def _help_key_rows(config, names, pc = False, platform = "macos"):
     step = _by_value(config.get("tab_navigation", {"Command+ArrowLeft": -1, "Command+ArrowRight": 1}))
     row("tab_step", step.get("-1", []) + step.get("1", []), "Previous or next tab")
     row("session_new", window_keys.get("new_session", []), "New session with this AI")
+    row("session_step", window_keys.get("previous_session", []) + window_keys.get("next_session", []),
+        "Previous or next session")
     row("terminal_open", window_keys.get("open_terminal", []), "Open terminal")
     # The one row that closes anything: the window's close key closes a terminal's tab, and does nothing on an AI's or
     # the sprint's (their groups are not closable, _BUILTINS). Glenn, 2026-12-02: "there is no close tab!", "only the
@@ -510,8 +512,8 @@ def _help_key_rows(config, names, pc = False, platform = "macos"):
                 row("tab_type", [plugin[key]], verb + " " + plugin.get("title", plugin["id"]))
     # Reading the conversation.
     scroll = _by_value(config.get("transcript_scroll_keys", {
-        "Command+ArrowUp": "top", "Command+ArrowDown": "bottom", "Control+ArrowUp": "top", "Control+ArrowDown": "bottom",
-        "PageUp": "page_up", "PageDown": "page_down"}))
+        "Command+Option+ArrowUp": "top", "Command+Option+ArrowDown": "bottom", "Control+ArrowUp": "top",
+        "Control+ArrowDown": "bottom", "PageUp": "page_up", "PageDown": "page_down"}))
     row("scroll_page", scroll.get("page_up", []) + scroll.get("page_down", []), "Scroll page")
     row("scroll_top", scroll.get("top", []), "Go to oldest")
     row("scroll_bottom", scroll.get("bottom", []), "Go to newest")
@@ -561,9 +563,10 @@ def _help_key_rows(config, names, pc = False, platform = "macos"):
 # sir."). In the output only ⌘H, double-click and click-drag are listed (Glenn, 2026-12-02: "Remove the shift up/down,
 # return/esc, copy message. all dumb.", "cmd-H and double click are the only real things to do in output window mate",
 # "and click drag."); the window commands are left out ("like closing session, quit window -- these are just ESC").
-# help.unlisted replaces the list.
+# help.unlisted replaces the list. The transcript's top and bottom are listed again since they moved from Command-Up/Down
+# (which step through the AI's sessions now) to Command-Option-Up/Down, a chord nobody would guess.
 _HELP_UNLISTED = [
-    "picker", "complete", "limit_account", "limit_model", "scroll_page", "scroll_top", "scroll_bottom", "find_open",
+    "picker", "complete", "limit_account", "limit_model", "scroll_page", "find_open",
     "find_next", "find_previous", "find_bar_step", "find_bar_close", "select_edge", "word_move", "word_delete",
     "line_move", "clipboard", "remove_attachment", "zoom_in", "zoom_out", "hide_app", "select_message",
     "quote_selected", "copy_message", "/help", "/restart", "/close", "/quit",
@@ -663,6 +666,11 @@ _WINDOW_KEYS = dict([("Command+" + digit, "tab_" + str(pos + 1)) for pos, digit 
     # A new session of the AI whose tab is in front, shown in that tab (Glenn, 2026-12-04; AGENTS.md "Sessions";
     # src/sync/tab_sessions.h newSession). Nothing was bound to it before.
     ("Command+N", "new_session"),
+    # The previous or next of the AI's live sessions in its tab's list (newest at the top: src/sync/tab_sessions.h
+    # stepSession), no wrap; one step a press (not in repeating_keys). They scrolled the transcript to its top and bottom
+    # before, which moved to Command-Option-Up and Down (transcript_scroll_keys).
+    ("Command+ArrowUp", "previous_session"),
+    ("Command+ArrowDown", "next_session"),
     ("Command+W", "close_tab"),
     ("Command+Escape", "stop"),
 ])
@@ -673,6 +681,7 @@ def _window_command(action):
         return ["select_tab", int(action[4:]) - 1]
     return {"zoom_in": ["zoom", 1], "zoom_out": ["zoom", -1], "open_terminal": ["open_terminal"],
             "new_session": ["new_session"],
+            "previous_session": ["step_session", -1], "next_session": ["step_session", 1],
             "close_tab": ["close_tab"], "stop": ["stop"]}.get(action)
 
 def _shortcuts(config):
@@ -1016,7 +1025,7 @@ def handle(event, state, config):
                     window["shortcuts"] = _bind(window["shortcuts"], "Tab", ["replace_draft", command + next_value])
         if state["tab"] == "ai" and state["prompt_open"]:
             for chord, direction in config.get("transcript_scroll_keys", {
-                    "Command+ArrowUp": "top", "Command+ArrowDown": "bottom",
+                    "Command+Option+ArrowUp": "top", "Command+Option+ArrowDown": "bottom",
                     "Control+ArrowUp": "top", "Control+ArrowDown": "bottom",
                     "PageUp": "page_up", "PageDown": "page_down"}).items():
                 if not any([b[0] == chord and b[1] in ["account_picker", "account_action", "account_command"] for b in window["shortcuts"]]):
@@ -1080,9 +1089,10 @@ def handle(event, state, config):
         if state.get("ui", {}).get("idiom") == "phone":
             window = _phone(window, state, config)
         # A binding runs once for each press of its key: a held key's repeats run nothing (Glenn, 2026-12-04: "it really
-        # should be keyed only on PRESS"; a held Command-H flickered hide mode). Tab switching is the one exception ("for
+        # should be keyed only on PRESS"; a held Command-H flickered hide mode). Tab switching is an exception ("for
         # tab switching, it's OK to let them race"): the chords listed here run again at each repeat of a held key. A
         # fork replaces the list with repeating_keys in its config; by default it is every chord that selects a tab.
+        # Command-Up and Down, which step through an AI's sessions, are press-only: one step a press.
         window["repeating_keys"] = config.get("repeating_keys", [b[0] for b in window["shortcuts"] if b[1] == "select_tab"])
         return window
     if event == "prompt_key":
