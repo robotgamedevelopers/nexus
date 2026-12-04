@@ -508,6 +508,9 @@ void LinkSignIn::step() {
         action.pastesCode = true;
         action.request = next.id;
         action.text = opener.token();
+        const auto claimed = std::find_if(opener.view().begin(), opener.view().end(),
+                                          [&](const auto& o) { return o.id == next.id; });
+        action.offMachine = claimed != opener.view().end() && offMachine(claimed->provider);
         if (activeTab) claimSessions[next.account] = activeTab().first;
         port->send(std::move(action));
     } else if (next.kind == sync::SignInOpener::Step::Kind::Refused) {
@@ -1121,6 +1124,7 @@ bool FrameHost::activateSignIn() {
     sync::Action action;
     action.kind = sync::ActionKind::SignInClaim;
     action.pastesCode = true;
+    action.offMachine = signIn.offMachine(current->info.harness);
     action.account = choice->name;
     action.session = session;
     action.request = offer ? offer->id : 0;
@@ -1244,11 +1248,13 @@ const sync::ServerAI* FrameHost::rosterOf(sync::SessionId id) const {
 }
 
 // Claim enrollment for the selected account, or request the server's saved-account switch from /account.
-std::uint64_t FrameHost::claimAccount(sync::SessionId session, const std::string& account, const std::string& ai) {
+std::uint64_t FrameHost::claimAccount(sync::SessionId session, const std::string& account, const std::string& ai,
+                                      bool offMachine) {
     if (!link) return 0;
     sync::Action action;
     action.kind = sync::ActionKind::SignInClaim;
     action.pastesCode = true;
+    action.offMachine = offMachine;
     action.account = account;
     action.aiName = ai;
     action.session = session;
@@ -1312,7 +1318,7 @@ void FrameHost::startLogin(const std::string& account, bool select) {
         signInFeedback_.progress(selectedSession(), signIn.reopen(*offer));
         return;
     }
-    login.action = claimAccount(session, account, current->info.aiName);
+    login.action = claimAccount(session, account, current->info.aiName, signIn.offMachine(current->info.harness));
     pendingClaims_[account] = {0, login.action};
 }
 

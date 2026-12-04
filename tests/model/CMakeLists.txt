@@ -1115,6 +1115,17 @@ tlc_test(tlc_signin_paste_device_remote_signs_in SignInPaste MCSignInPasteDevice
          PROPERTY NeverSignedIn)
 tlc_test(tlc_signin_paste_device_witness_local_only WSignInPasteLocalOnly witnesses/WSignInPasteDeviceLocalOnly.cfg
          pass)
+# Codex's sign-in from any window (SignInPaste.tla with DeviceOff): MCSignInPasteCodex.cfg, a window on the server's
+# machine and one on another, every property and DeviceOnlyOffMachine (nightly); MCSignInPasteCodexRemote.cfg, a remote
+# window signs the account in (NeverSignedIn violated), where the reversed witness WSignInPasteCodexNoFlag (a server
+# that ignores the claim's flag, the browser flow always) never does; WSignInPasteCodexAlwaysOff (a window that always
+# says it is off) must break DeviceOnlyOffMachine.
+tlc_test(tlc_signin_paste_codex_spec SignInPaste MCSignInPasteCodex.cfg pass WORKERS 4 NIGHTLY)
+tlc_test(tlc_signin_paste_codex_remote_signs_in SignInPaste MCSignInPasteCodexRemote.cfg invariant
+         PROPERTY NeverSignedIn)
+tlc_test(tlc_signin_paste_codex_witness_no_flag WSignInPasteCodexNoFlag witnesses/WSignInPasteCodexNoFlag.cfg pass)
+tlc_test(tlc_signin_paste_codex_witness_always_off WSignInPasteCodexAlwaysOff witnesses/WSignInPasteCodexAlwaysOff.cfg
+         invariant PROPERTY DeviceOnlyOffMachine)
 tlc_test(tlc_signin_paste_witness_any_window WSignInPasteAnyWindow witnesses/WSignInPasteAnyWindow.cfg invariant
          PROPERTY CodeOnlyFromHolder)
 tlc_test(tlc_signin_paste_witness_twice WSignInPasteTwice witnesses/WSignInPasteTwice.cfg invariant

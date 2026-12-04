@@ -3218,7 +3218,7 @@ bool Hub::signInAction(const Action& action, std::string* why, const std::string
                 if (why) *why = refusal;
                 return false;
             }
-            signInEffects(signIns_.claim(id, action.text, clock_ ? clock_() : 0));
+            signInEffects(signIns_.claim(id, action.text, clock_ ? clock_() : 0, action.offMachine));
             break;
         }
         case ActionKind::SignInCancel:

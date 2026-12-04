@@ -16,6 +16,11 @@
 // once a window opened the page the person approves there (the model's Approve) and the CLI enrolls. It never asks for
 // a code, and no code from any window reaches it.
 //
+// --codex walks a Codex account (models/SignInPaste.tla with DeviceOff): each claim says whether its window is off the
+// server's machine (c2 is), and the flow a claim starts is Codex's device flow exactly then (SignInDesk::claim's
+// offMachine): its private page and OpenAI's device page, approved there (Approve). A flow c1 started is the browser
+// flow: its private page alone, which c1's browser opens and whose callback reaches Codex's own listener (Browse).
+//
 // The desk is the real one, called as nexus-server calls it (src/server/server.cpp, through src/sync/hub.cpp): a
 // window's claim, opened and code actions by its claim token, the process's URL and "code asked" by account and id,
 // its enrollment saved (printed) or its end (exited), the deadline (expire), a window's link ending (windowGone) and a
@@ -36,6 +41,8 @@
 //                   (SignInDesk::injectAnswerFault): TLC must reject the trace by CodeOneAnswerPerFlow
 //   --faulty-device (with --device) the desk takes a code from the holder of a device flow, which asked for none
 //                   (SignInDesk::injectDeviceFault): TLC must reject the trace by CodeNoCodeToDevice
+//   --faulty-off    (with --codex) the desk ignores the starting claim's flag, the browser flow always
+//                   (SignInDesk::injectOffFault): TLC must reject the trace by CodeDeviceOnlyOffMachine
 
 #include <algorithm>
 #include <cstdint>
@@ -64,6 +71,7 @@ const std::string kAccount = "g1";
 std::string kProvider = "antigravity";
 bool claudeWalk = false;
 bool deviceWalk = false;
+bool codexWalk = false;
 const std::vector<std::string> kClients{"c1", "c2"};
 // Each window's claim token (isClaimToken: letters and digits).
 const std::map<std::string, std::string> kTokens{{"c1", "walkTokenOneQx7Lm2"}, {"c2", "walkTokenTwoWp4Hn8"}};
@@ -80,6 +88,8 @@ const std::string kClaudePastePage = "https://claude.ai/oauth/authorize?z-fakeWa
 // Grok's: the private page on the server's loopback, and the vendor's device page with its code (devicePage).
 const std::string kPortal = "http://127.0.0.1:5000/nexus-signin/" + std::string(64, 'a');
 const std::string kDevicePage = "https://accounts.x.ai/device?user_code=FKWK-0001";
+// Codex's device page (a flow a window off the server's machine started), its code of letters found nowhere else.
+const std::string kCodexDevicePage = "https://auth.openai.com/codex/device?user_code=FKWC-0002";
 const std::string kRedirectQuery = "code=fakeWalkRedirectCodeQz&state=fakeWalkStQzXv";
 constexpr std::uint64_t kMaxFlows = 12;
 constexpr std::uint64_t kMaxStrays = 16;
@@ -98,7 +108,9 @@ std::size_t pick(std::size_t n) { return static_cast<std::size_t>(rnd() % n); }
 std::string q(const std::string& s) { return "\"" + s + "\""; }
 std::string b(bool x) { return x ? "TRUE" : "FALSE"; }
 // A code is a model value (k1, k2); "none" and "redirect" are strings, as in the model.
-std::string val(const std::string& v) { return v == kNone || v == "redirect" || v == "approved" ? q(v) : v; }
+std::string val(const std::string& v) {
+    return v == kNone || v == "redirect" || v == "approved" || v == "browsed" || v == "off" ? q(v) : v;
+}
 
 [[noreturn]] void fail(const std::string& what) {
     std::fprintf(stderr, "signin_paste_walk: %s\n", what.c_str());
@@ -117,6 +129,7 @@ void clean(const std::string& text) {
             text.find("walkToken") != std::string::npos || text.find("claude.ai") != std::string::npos ||
             text.find("claude.com") != std::string::npos || text.find("localhost") != std::string::npos ||
             text.find("x.ai") != std::string::npos || text.find("FKWK") != std::string::npos ||
+            text.find("openai.com") != std::string::npos || text.find("FKWC") != std::string::npos ||
             text.find("nexus-signin") != std::string::npos) {
         fail("a log line or notice gives a value away: " + text);
     }
@@ -152,6 +165,8 @@ struct FlowRec {
     bool asked = false;
     bool sent = false;
     bool replayed = false;      // its redirect went to the listener: the code's callback-forwarded, ever
+    bool device = false;        // its process runs the vendor's device flow (SignInDesk::startOf)
+    std::string starter = kNone;    // the window whose claim started it
 };
 
 struct Proc {
@@ -195,6 +210,8 @@ struct Walk {
                 desk->injectAnswerFault();
             } else if (deviceWalk) {
                 desk->injectDeviceFault();
+            } else if (codexWalk) {
+                desk->injectOffFault();
             } else {
                 desk->injectCodeFault();
             }
@@ -259,6 +276,10 @@ struct Walk {
                 f.st = "waiting";
                 f.replayed = true;
             }
+            if (const auto started = desk->startOf(i); started && !started->second.empty()) {
+                f.device = started->first;
+                f.starter = clientOf(started->second);
+            }
             const auto cs = desk->codeStateOf(i);
             if (cs) {
                 f.opener = holder.count(std::to_string(i)) != 0 ? holder[std::to_string(i)] : std::string(kNone);
@@ -308,7 +329,8 @@ struct Walk {
         for (std::uint64_t i = 1; i <= kMaxFlows; ++i) {
             const FlowRec& f = flow.at(i);
             r << (i > 1 ? ", " : "") << "[st |-> " << q(f.st) << ", opener |-> " << q(f.opener) << ", asked |-> "
-              << b(f.asked) << ", sent |-> " << b(f.sent) << ", replayed |-> " << b(f.replayed) << "]";
+              << b(f.asked) << ", sent |-> " << b(f.sent) << ", replayed |-> " << b(f.replayed) << ", device |-> "
+              << b(f.device) << ", starter |-> " << q(f.starter) << "]";
         }
         r << ">>, proc |-> [st |-> " << q(proc.st) << ", id |-> " << proc.id << ", code |-> " << val(proc.code) << "]";
         auto perClient = [&](const char* name, const std::function<std::string(const std::string&)>& f) {
@@ -363,8 +385,11 @@ int main(int argc, char** argv) {
     bool faulty = false;
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
-        if (a == "--faulty-code" || a == "--faulty-answer" || a == "--faulty-device") {
+        if (a == "--faulty-code" || a == "--faulty-answer" || a == "--faulty-device" || a == "--faulty-off") {
             faulty = true;
+        } else if (a == "--codex") {
+            codexWalk = true;
+            kProvider = "codex";
         } else if (a == "--device") {
             deviceWalk = true;
             kProvider = "grok";
@@ -376,8 +401,8 @@ int main(int argc, char** argv) {
         }
     }
     if (args.size() != 3) {
-        std::fprintf(stderr, "usage: signin_paste_walk <seed> <steps> [--claude | --device] [--faulty-code | "
-                     "--faulty-answer | --faulty-device] <out.tla>\n");
+        std::fprintf(stderr, "usage: signin_paste_walk <seed> <steps> [--claude | --device | --codex] [--faulty-code | "
+                     "--faulty-answer | --faulty-device | --faulty-off] <out.tla>\n");
         return 2;
     }
     rngState = std::strtoull(args[0].c_str(), nullptr, 10) * 0x9E3779B97F4A7C15ULL + 1;
@@ -408,7 +433,15 @@ int main(int argc, char** argv) {
                 w.up.erase(m);
                 const std::string& token = kTokens.at(m.c);
                 if (m.kind == "claim") {
-                    w.take(w.desk->claim(m.id, token, w.clock));
+                    const bool starts = m.id <= kMaxFlows && w.flow.at(m.id).st == "needed";
+                    w.take(w.desk->claim(m.id, token, w.clock, m.v == "off"));
+                    if (codexWalk && starts) {
+                        // The fault: a claim's flag that does not decide the flow's kind.
+                        const auto started = w.desk->startOf(m.id);
+                        if (started && started->first != (m.v == "off")) {
+                            ++w.faults;
+                        }
+                    }
                 } else if (m.kind == "opened") {
                     w.take(w.desk->opened(m.id, token));
                 } else if (m.kind == "callback") {
@@ -469,10 +502,14 @@ int main(int argc, char** argv) {
         }
         if (w.proc.st == "running" && w.flow.at(w.proc.id).st == "started") {
             choices.push_back({16, [&] {
-                if (deviceWalk) {
+                if (deviceWalk || (codexWalk && w.flow.at(w.proc.id).device)) {
                     // The helper's two messages, one step: its private page, then the vendor's device page.
                     w.take(w.desk->url(kAccount, w.proc.id, SecretValue(kPortal)));
-                    w.take(w.desk->pastePage(kAccount, w.proc.id, SecretValue(kDevicePage)));
+                    w.take(w.desk->pastePage(kAccount, w.proc.id,
+                                             SecretValue(codexWalk ? kCodexDevicePage : kDevicePage)));
+                } else if (codexWalk) {
+                    // Codex's browser flow: its private page alone, whose callback reaches Codex's own listener.
+                    w.take(w.desk->url(kAccount, w.proc.id, SecretValue(kPortal)));
                 } else {
                     w.take(w.desk->url(kAccount, w.proc.id, SecretValue(claudeWalk ? kClaudeUrl : kUrl)));
                 }
@@ -480,7 +517,17 @@ int main(int argc, char** argv) {
                 return std::string();
             }, "url"});
         }
-        if (deviceWalk && w.proc.st == "url" && w.flow.at(w.proc.id).st == "waiting" &&
+        if (codexWalk && !w.flow.at(w.proc.id == 0 ? 1 : w.proc.id).device && w.proc.st == "url" &&
+                w.flow.at(w.proc.id).st == "waiting" && w.opened["c1"].count(w.proc.id) != 0) {
+            choices.push_back({8, [&] {
+                // The browser on the server's machine (c1's) reached Codex's listener. Nothing reaches the desk.
+                w.proc.st = "got-code";
+                w.proc.code = "browsed";
+                return std::string();
+            }, "browse"});
+        }
+        if ((deviceWalk || (codexWalk && w.flow.at(w.proc.id == 0 ? 1 : w.proc.id).device)) && w.proc.st == "url" &&
+                w.flow.at(w.proc.id).st == "waiting" &&
                 std::any_of(kClients.begin(), kClients.end(),
                             [&](const std::string& c) { return w.opened[c].count(w.proc.id) != 0; })) {
             choices.push_back({8, [&] {
@@ -490,7 +537,7 @@ int main(int argc, char** argv) {
                 return std::string();
             }, "approve"});
         }
-        if (!deviceWalk && w.proc.st == "url" && w.running(w.proc.id)) {
+        if (!deviceWalk && !codexWalk && w.proc.st == "url" && w.running(w.proc.id)) {
             choices.push_back({16, [&] {
                 w.take(claudeWalk ? w.desk->pastePage(kAccount, w.proc.id, SecretValue(kClaudePastePage))
                                   : w.desk->codeWanted(kAccount, w.proc.id));
@@ -555,7 +602,9 @@ int main(int argc, char** argv) {
                         // needs a holder whose code went and whose browser's redirect comes back too.
                         const std::uint64_t weight = faulty && claudeWalk ? (c == "c1" ? 64u : 1u) : 16u;
                         choices.push_back({weight, [&, c, o] {
-                            w.up.insert({"claim", o.id, c, kNone});
+                            // The claim says where its window is (models/SignInPaste.tla SaysOff): c2 is off the
+                            // server's machine.
+                            w.up.insert({"claim", o.id, c, c == "c2" ? std::string("off") : std::string(kNone)});
                             w.claimed[c].insert(o.id);
                             return ", c |-> " + q(c) + ", i |-> " + std::to_string(o.id);
                         }, "claim"});
@@ -655,7 +704,7 @@ int main(int argc, char** argv) {
     std::ofstream out(args[2]);
     out << "---- MODULE SignInPasteTraceData ----\n"
            "\\* Written by tests/sync/signin_paste_walk: seed " << args[0] << ", " << steps << " steps"
-        << (claudeWalk ? ", claude" : "") << (deviceWalk ? ", device" : "") << (faulty ? ", faulty" : "") << ".\n"
+        << (claudeWalk ? ", claude" : "") << (deviceWalk ? ", device" : "") << (codexWalk ? ", codex" : "") << (faulty ? ", faulty" : "") << ".\n"
         << "EXTENDS TLC\n"
         << "CONSTANTS k1, k2\n"
         << "TraceClients == {\"c1\", \"c2\"}\n"
@@ -666,6 +715,7 @@ int main(int argc, char** argv) {
         << "TraceMaxRestarts == " << kMaxRestarts << "\n"
         << "TraceListens == " << b(claudeWalk) << "\n"
         << "TraceDevice == " << b(deviceWalk) << "\n"
+        << "TraceDeviceOff == " << b(codexWalk) << "\n"
         << "Trace == <<\n";
     for (std::size_t i = 0; i < records.size(); ++i) {
         out << "  " << records[i] << (i + 1 < records.size() ? ",\n" : "\n");
@@ -689,7 +739,12 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "signin_paste_walk: the device walk never approved a page; try more steps or another seed\n");
         return 1;
     }
-    if (!faulty && !deviceWalk && counts["enroll"] == 0 && counts["paste"] == 0) {
+    if (!faulty && codexWalk && (counts["approve"] == 0 || counts["browse"] == 0)) {
+        std::fprintf(stderr, "signin_paste_walk: the codex walk did not both approve a device page and browse; try more "
+                     "steps or another seed\n");
+        return 1;
+    }
+    if (!faulty && !deviceWalk && !codexWalk && counts["enroll"] == 0 && counts["paste"] == 0) {
         std::fprintf(stderr, "signin_paste_walk: the walk never pasted a code; try more steps or another seed\n");
         return 1;
     }

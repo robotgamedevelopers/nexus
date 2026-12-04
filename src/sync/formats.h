@@ -77,7 +77,10 @@ constexpr std::uint32_t kOldestServer = kActsFormat;
 // SessionsDiff.terminals_served, terminal_epoch and terminals, and the actions TerminalCreate, TerminalInput,
 // TerminalResize and TerminalClose with Action.terminal, columns and rows, read through: an older window skips the
 // terminals and shows none, and a window sends a terminal action only to a server that says terminals_served.
-constexpr std::uint64_t kSchemaBuild = 0xe78bab2fc3ef9a42ull;
+// Action.off_machine reads through: an older server ignores it and starts Codex's browser flow (a window off its
+// machine then waits for a device page and says to sign in from the server machine), and an older window leaves it
+// false, which is the browser flow it always had.
+constexpr std::uint64_t kSchemaBuild = 0x6d87aa123df66f34ull;
 
 // What each end says first on a link (schema/Nexus.schema table Hello): the format it speaks (proto), the oldest of
 // the other end it works with (minPeer), and schema's build version of the tables it speaks (schema; 0: an end from

@@ -92,9 +92,11 @@ def secrets_paths(env=None):
     return [Path(p) for p in named if p and os.path.isabs(p) and p != "/"]
 
 
-def login_command(binary, home):
-    # The launcher supplies the account's private HOME and CODEX_HOME to both processes.
-    return [binary, "login", *_AUTH]
+def login_command(binary, home, device=False):
+    # The launcher supplies the account's private HOME and CODEX_HOME to both processes. `device`: the flow was started
+    # by a window off the server's machine (enroll.py --device), whose browser cannot reach the callback on this
+    # machine's loopback: Codex's own device flow, its page https://auth.openai.com/codex/device and a one-time code.
+    return [binary, "login", *(["--device-auth"] if device else []), *_AUTH]
 
 
 # Codex reads no AGENTS.md itself (it would cut it at 32 KiB): the launcher gives every AI its project's AGENTS.md

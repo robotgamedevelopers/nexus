@@ -311,7 +311,18 @@ machine opens the vendor's page and says "Enter the code ... on the Grok page th
 is no code to paste back, so no ask card appears, and the CLI finishes by itself when its poll sees the approval. A
 window on the server's machine opens the private page as before. No code from any window reaches a device flow
 (`models/SignInPaste.tla` with `Device`, `NoCodeToDevice`; bound by `signin_paste_walk --device`). A helper from before
-this sends no page, and a remote window is refused as before.
+this sends no page: a remote window then waits and says, once, to sign in from nexus on the server machine.
+
+Codex keeps its normal browser flow wherever a window's browser can reach the server's loopback (a window on the
+server's machine, or a desktop window with its ssh forward), and runs its own device flow only for a window that
+cannot: every sign-in claim says so (`Action.off_machine`, `LinkSignIn::offMachine`), and the claim that starts a
+Codex flow decides its kind (`SignInDesk::claim`). The server then starts the helper with `--device`, which runs
+`codex login --device-auth`, and hands OpenAI's page (`https://auth.openai.com/codex/device`, the code as `user_code`)
+to that window as Grok's is handed. A later claim never changes a running flow's kind. Where Codex refuses its device
+flow ("device code login is not enabled"), the helper ends with status 24 and the account's tab says so, with the way
+that still works: sign in from nexus on the server machine (`models/SignInPaste.tla` with `DeviceOff`,
+`DeviceOnlyOffMachine`; bound by `signin_paste_walk --codex`). A server from before this ignores the flag and starts
+the browser flow, which a remote window waits on as above.
 
 ### Verified Claude sign-in
 

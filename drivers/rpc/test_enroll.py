@@ -62,12 +62,13 @@ class DevicePageFromAnotherMachine(unittest.TestCase):
         self.assertEqual(device_page("https://accounts.x.ai/device", ""), "")
         self.assertEqual(device_page("", "FXTR-0001"), "")
 
-    def run_once(self, provider, url, code):
+    def run_once(self, provider, url, code, device=False):
         said = []
 
         class FakeLogin:
             def __init__(self):
                 self.provider = provider
+                self.device = device
                 self.url = ""
                 self.code = ""
                 self.finished = None
@@ -119,6 +120,88 @@ class DevicePageFromAnotherMachine(unittest.TestCase):
     def test_other_providers_hand_over_the_private_page_alone(self):
         said = self.run_once("codex", "https://auth.openai.com/oauth/authorize?x=1", "FXTR-0001")
         self.assertEqual(said, ["http://127.0.0.1:1/nexus-signin/" + "a" * 64])
+
+
+# Codex from a window off the server's machine (enroll.py --device, SignInDesk::claim's offMachine): Codex's own device
+# flow, its page and one-time code handed over as Grok's are. Without --device, f484b8b8's browser flow, unchanged.
+CODEX_DEVICE_OUTPUT = (
+    "Follow these steps to sign in with ChatGPT using device code authorization:\r\n\r\n"
+    "1. Open this link in your browser and sign in\r\n   \x1b[94mhttps://auth.openai.com/codex/device\x1b[0m\r\n\r\n"
+    "2. Enter this one-time code after you are signed in (expires in 15 minutes)\r\n   \x1b[94mQX7P-4JK2N\x1b[0m\r\n"
+)
+
+
+class CodexDeviceFromAnotherMachine(unittest.TestCase):
+    def test_device_auth_only_when_asked(self):
+        self.assertEqual(codex_account.login_command("/c", "/h")[:2], ["/c", "login"])
+        self.assertNotIn("--device-auth", codex_account.login_command("/c", "/h"))
+        self.assertEqual(codex_account.login_command("/c", "/h", device=True)[:3], ["/c", "login", "--device-auth"])
+
+    def test_the_browser_flow_takes_only_its_authorize_page(self):
+        page = "https://auth.openai.com/codex/device\n"
+        self.assertEqual(link_from(page, "codex"), "")
+        self.assertEqual(link_from(page, "codex", True), "https://auth.openai.com/codex/device")
+        authorize = "https://auth.openai.com/oauth/authorize?x=1\n"
+        self.assertEqual(link_from(authorize, "codex"), authorize.strip())
+        self.assertEqual(link_from(authorize, "codex", True), "")
+
+    def run_cli(self, output, status, device=True):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            cmd = [sys.executable, "-c", "import sys,time; sys.stdout.write(sys.argv[1]); sys.stdout.flush(); "
+                   "time.sleep(0.3); sys.exit(int(sys.argv[2]))", output, str(status)]
+            login = Login("codex", "test", home, cmd, process_env("codex", home), device=device)
+            try:
+                login.start()
+                seen = {}
+                deadline = time.monotonic() + 5
+                while login.finished is None and time.monotonic() < deadline:
+                    state = login.state()
+                    if state["code"]:
+                        seen = dict(state)
+                    time.sleep(0.02)
+                return login, seen
+            finally:
+                login.close()
+
+    def test_device_flow_publishes_the_page_and_code(self):
+        _, seen = self.run_cli(CODEX_DEVICE_OUTPUT, 1)
+        self.assertEqual(seen.get("url"), "https://auth.openai.com/codex/device")
+        self.assertEqual(seen.get("code"), "QX7P-4JK2N")
+        self.assertEqual(device_page(seen["url"], seen["code"]),
+                         "https://auth.openai.com/codex/device?user_code=QX7P-4JK2N")
+
+    def test_device_flow_hands_over_the_page_once(self):
+        said = self.run_once_codex()
+        self.assertEqual(said[1:], ["?page https://auth.openai.com/codex/device?user_code=QX7P-4JK2N"])
+
+    def run_once_codex(self):
+        return DevicePageFromAnotherMachine.run_once(
+            self, "codex", "https://auth.openai.com/codex/device", "QX7P-4JK2N", device=True)
+
+    def test_refused_device_flow_says_so(self):
+        login, _ = self.run_cli(
+            "Error logging in with device code: device code login is not enabled for this Codex server. Use the "
+            "browser login or verify the server URL.\r\n", 1)
+        self.assertEqual(login.result, 24)
+        self.assertTrue(login.state().get("refused"))
+        self.assertEqual(login.state()["phase"], "failed")
+
+    def test_a_browser_flow_is_never_taken_for_a_refusal(self):
+        login, _ = self.run_cli("device code login is not enabled\r\n", 1, device=False)
+        self.assertNotEqual(login.result, 24)
+        self.assertNotIn("refused", login.state())
+
+    def test_device_is_codex_only(self):
+        # Refused before anything is made: no account home, no login started.
+        with tempfile.TemporaryDirectory() as directory:
+            result = subprocess.run(
+                [sys.executable, "-m", "nexus_rpc.enroll", "grok", "--binary", "/bin/false", "--account", "x",
+                 "--device"],
+                cwd=Path(__file__).resolve().parent, env={"PATH": os.defpath, "HOME": directory},
+                capture_output=True, timeout=20)
+            self.assertEqual(result.returncode, 1)
+            self.assertEqual(list(Path(directory).iterdir()), [])
 
 
 class BrowserFlow(unittest.TestCase):

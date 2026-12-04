@@ -27,6 +27,7 @@
 #include "server/secret_lines.h"
 #include "store/fs.h"
 #include "sync/actions.h"
+#include "sync/codec.h"
 #include "sync/formats.h"
 #include "sync/hub.h"
 #include "sync/secrets.h"
@@ -2346,10 +2347,15 @@ void claude_paste_runner() {
 const std::string kPortal = "http://127.0.0.1:5000/nexus-signin/" + std::string(64, 'a');
 const std::string kGrokPage = "https://accounts.x.ai/device?user_code=FXTR-0001";
 const std::string kMusePage = "https://auth.meta.com/oauth/device/?user_code=WXYZ-7890";
+const std::string kCodexPage = "https://auth.openai.com/codex/device?user_code=QX7P-4JK2N";
 
 void device_urls() {
-    CHECK(sync::signsInOnDevicePage("grok") && sync::signsInOnDevicePage("muse") && !sync::signsInOnDevicePage("codex") &&
+    CHECK(sync::signsInOnDevicePage("grok") && sync::signsInOnDevicePage("muse") && sync::signsInOnDevicePage("codex") &&
           !sync::signsInOnDevicePage("claude") && !sync::signsInOnDevicePage("antigravity"));
+    CHECK(sync::alwaysOnDevicePage("grok") && sync::alwaysOnDevicePage("muse") && !sync::alwaysOnDevicePage("codex"));
+    CHECK(sync::devicePage("codex", kCodexPage) && !sync::devicePage("grok", kCodexPage) &&
+          !sync::devicePage("codex", "https://auth.openai.com/oauth/authorize?user_code=QX7P-4JK2N") &&
+          !sync::devicePage("codex", "https://auth.openai.com/codex/devices?user_code=QX7P-4JK2N"));
     CHECK(sync::devicePage("grok", kGrokPage) && sync::devicePage("muse", kMusePage));
     CHECK(sync::deviceCode(kGrokPage) == "FXTR-0001" && sync::deviceCode(kMusePage) == "WXYZ-7890");
     // Another vendor's host, another provider, no code, a bad code, a fragment, plain http: refused.
@@ -2395,12 +2401,112 @@ void device_desk() {
     m.url("m1", 2, secret(kPortal));
     CHECK(m.pastePage("m1", 2, secret(kMusePage)).changed && m.offersFor("w1")[0].pasteUrl.bytes() == kMusePage &&
           !m.offersFor("w1")[0].codeWanted);
-    // Codex has no device page here.
+    // Codex started from the server's machine: its browser flow (f484b8b8), no device page taken.
     sync::SignInDesk c;
     c.need(3, "c1", "codex");
     c.claim(3, "w1", 0);
+    CHECK(c.startOf(3) && !c.startOf(3)->first && c.startOf(3)->second == "w1");
     c.url("c1", 3, secret(kPortal));
-    CHECK(!c.pastePage("c1", 3, secret(kGrokPage)).changed && c.offersFor("w1")[0].pasteUrl.empty());
+    CHECK(!c.pastePage("c1", 3, secret(kCodexPage)).changed && c.offersFor("w1")[0].pasteUrl.empty());
+    CHECK(!c.pastePage("c1", 3, secret(kGrokPage)).changed);
+}
+
+// Codex from a window off the server's machine (models/SignInPaste.tla DeviceOff): the claim that starts the flow says
+// so, the flow runs Codex's device flow (server.cpp: enroll.py --device), and OpenAI's page is offered as Grok's is.
+void codex_device_desk() {
+    sync::SignInDesk d;
+    std::string why;
+    d.need(1, "c1", "codex");
+    d.claim(1, "w2", 0, true);
+    CHECK(d.startOf(1) && d.startOf(1)->first && d.startOf(1)->second == "w2");
+    d.url("c1", 1, secret(kPortal));
+    CHECK(!d.pastePage("c1", 1, secret(kGrokPage)).changed);
+    CHECK(d.pastePage("c1", 1, secret(kCodexPage)).changed && d.offersFor("w2")[0].pasteUrl.bytes() == kCodexPage &&
+          !d.offersFor("w2")[0].codeWanted && d.offersFor("w1")[0].pasteUrl.empty());
+    CHECK(d.code(1, "w2", secret(kPasted), &why).codes.empty() && !why.empty());
+    // A later claim's flag changes nothing: the flow's kind is its starter's.
+    sync::SignInDesk later;
+    later.need(2, "c1", "codex");
+    later.claim(2, "w1", 0, false);
+    later.windowGone("w1");
+    later.claim(2, "w2", 0, true);
+    CHECK(later.startOf(2) && !later.startOf(2)->first);
+    // Grok and Muse are device flows whatever the claim says.
+    sync::SignInDesk g;
+    g.need(3, "g1", "grok");
+    g.claim(3, "w1", 0, false);
+    CHECK(g.startOf(3) && g.startOf(3)->first);
+    // Codex's refusal of its device flow (enroll.py's status 24) is said plainly; a browser flow's 24 is not taken for it.
+    const sync::SignInEffects refused = d.exited("c1", 1, "it exited 24");
+    CHECK(refused.notes.size() == 1 && holds(refused.notes[0].text, "device code login is not enabled"));
+    sync::SignInDesk b;
+    b.need(4, "c1", "codex");
+    b.claim(4, "w1", 0, false);
+    const sync::SignInEffects plain = b.exited("c1", 4, "it exited 24");
+    CHECK(plain.notes.size() == 1 && !holds(plain.notes[0].text, "device code"));
+}
+
+// The hub hands a claim's offMachine to the desk (Hub::apply, SignInClaim): the Codex flow it starts is the device flow
+// only when the claim says so, which the server's start hook reads (server.cpp: enroll.py --device).
+void codex_device_hub() {
+    CHECK(sync::helperFlags("codex", true) == std::vector<std::string>{"--device"});
+    CHECK(sync::helperFlags("codex", false).empty() && sync::helperFlags("grok", true).empty());
+    // The flag crosses the link (Action.off_machine, schema/Nexus.schema).
+    for (const bool off : {false, true}) {
+        sync::Action a;
+        a.num = 7;
+        a.kind = sync::ActionKind::SignInClaim;
+        a.text = "w1";
+        a.pastesCode = true;
+        a.offMachine = off;
+        int unknown = 0;
+        const auto back = sync::codec::readActionsTables(sync::codec::writeActionsTables(7, {a}, 0), &unknown);
+        CHECK(back.size() == 1 && back.front().offMachine == off && back.front() == a);
+    }
+    for (const bool off : {false, true}) {
+        store::MemFs fs;
+        Keeper keeper;
+        Server s(fs, keeper);
+        auto registry = *s.hub->accounts();
+        accounts::Account c{"cx1", "codex"};
+        c.signInOnUse = true;
+        registry.accounts.push_back(c);
+        registry.ais.push_back(accounts::AI{"cdx", {c.name}, c.name});
+        s.hub->useAccounts(registry, nullptr);
+        sync::Action ensure;
+        ensure.kind = sync::ActionKind::Ensure;
+        ensure.aiName = "cdx";
+        std::string why;
+        CHECK(s.hub->apply(ensure, &why));
+        sync::Action claim;
+        claim.num = ++s.num;
+        claim.kind = sync::ActionKind::SignInClaim;
+        claim.text = "w1";
+        claim.session = 2;
+        claim.account = c.name;
+        claim.pastesCode = true;
+        claim.offMachine = off;
+        CHECK(s.hub->apply(claim, &why, "c1") && s.runner.started.size() == 1);
+        const auto flow = s.hub->signIns().flowOf(c.name);
+        CHECK(flow && s.hub->signIns().startOf(flow->first) && s.hub->signIns().startOf(flow->first)->first == off);
+    }
+}
+
+void codex_device_opener() {
+    const std::string account = "c1";
+    sync::SignInOffer o{1, "c1", "codex", "", "studio", {}, false, true, {}};
+    // Off the machine: claimed (the window says it is off: LinkSignIn::offMachine), then OpenAI's page opens.
+    sync::SignInOpener remote("w2");
+    remote.received({o});
+    remote.showAccount("c1");
+    sync::SignInOpener::Step s = remote.next(sameNever, nullptr, nullptr);
+    CHECK(s.kind == sync::SignInOpener::Step::Kind::Claim && s.id == 1);
+    o.opener = "w2";
+    o.url = secret(kPortal);
+    o.pasteUrl = secret(kCodexPage);
+    remote.received({o});
+    s = remote.next(sameNever, nullptr, &account);
+    CHECK(s.kind == sync::SignInOpener::Step::Kind::Open && s.devicePage && s.url.bytes() == kCodexPage && !s.gate);
 }
 
 void device_opener() {
@@ -2455,6 +2561,9 @@ void paste() {
     device_desk();
     device_opener();
     device_runner();
+    codex_device_desk();
+    codex_device_opener();
+    codex_device_hub();
     paste_urls();
     paste_desk();
     paste_opener();

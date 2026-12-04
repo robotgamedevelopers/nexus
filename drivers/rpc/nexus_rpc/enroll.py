@@ -62,6 +62,13 @@ CODE_ASK = "?code"
 # the vendor's page with the code as its user_code, which a window on another machine opens instead (an iPhone, an
 # Android tablet, a window over the tailnet: src/sync/signin.h devicePage, models/SignInPaste.tla Device).
 DEVICE_PAGE = {"grok", "muse"}
+# Codex's one-time code in its device flow (--device): the first word on the line after "Enter this one-time code".
+# Its format is OpenAI's to choose; capital letters, digits and dashes are taken (src/sync/signin.h deviceCode).
+CODEX_CODE = re.compile(r"one-time code[^\r\n]*[\r\n]+\s*([A-Z0-9]{2,16}(?:-[A-Z0-9]{2,16}){0,3})(?![A-Za-z0-9-])")
+# Codex refuses its device flow where its server has it off; the helper then ends with its own status (the server's
+# notice names it: SignInDesk::exited), and its page says so.
+CODEX_NO_DEVICE = b"device code login is not enabled"
+CODEX_NO_DEVICE_STATUS = 24
 PAGE_SAY = "?page "
 
 
@@ -84,7 +91,7 @@ def notify_runner(url):
         )
 
 
-def link_from(text, provider):
+def link_from(text, provider, device=False):
     for match in URL.finditer(text):
         candidate = match.group().rstrip(".,;)")
         if "\\" in candidate or len(candidate) > 4096 or not candidate.isascii():
@@ -93,7 +100,7 @@ def link_from(text, provider):
             url = urlsplit(candidate)
         except ValueError:
             continue
-        if provider == "codex" and url.path != "/oauth/authorize":
+        if provider == "codex" and url.path != ("/codex/device" if device else "/oauth/authorize"):
             continue
         if url.netloc in PROVIDERS[provider][1] and url.path.startswith("/"):
             return candidate
@@ -383,8 +390,11 @@ class Login:
         module=None,
         binary=None,
         prior=None,
+        device=False,
     ):
         self.provider = provider
+        self.device = device
+        self.refused = False
         self.account = account
         self.home = home
         self.login_home = login_home or home
@@ -463,7 +473,7 @@ class Login:
         # Keep partial lines private until a delimiter proves the URL complete.
         terminal = ANSI.sub("", self.tail.decode("utf-8", "replace"))
         complete = re.sub(r"\S+$", "", terminal)
-        self.url = link_from(complete, self.provider) or self.url
+        self.url = link_from(complete, self.provider, self.device) or self.url
         if self.provider == "antigravity":
             self.prompt |= bool(
                 re.search(
@@ -471,6 +481,10 @@ class Login:
                     terminal,
                 )
             )
+        elif self.provider == "codex" and self.device:
+            code = CODEX_CODE.search(complete)
+            if code:
+                self.code = code[1]
         else:
             code = DEVICE_CODE.search(complete)
             if code:
@@ -539,10 +553,13 @@ class Login:
                 self.result = 21  # Google rejected the authorization code.
             else:
                 self.result = 22  # Vendor login failed.
+        elif self.provider == "codex" and self.device and CODEX_NO_DEVICE in self.tail:
+            self.result = CODEX_NO_DEVICE_STATUS
+            self.refused = True
         self.tail.clear()
-        if status == 0 or (
+        if not self.refused and (status == 0 or (
             self.login_home != self.home and hasattr(self.module, "check_grant")
-        ):
+        )):
             try:
                 self.commit()
                 self.result = 0
@@ -583,6 +600,7 @@ class Login:
             "url": self.url,
             "code": self.code,
             "input": self.prompt,
+            **({"refused": True} if self.refused else {}),
         }
 
 
@@ -644,7 +662,7 @@ async function refresh() {{
   find('link').hidden = !s.url;
   if (s.url) {{
    find('link').href = s.url;
-   if ('{provider}' === 'Codex' && !offeredLink) {{
+   if ('{provider}' === 'Codex' && !s.code && !{device} && !offeredLink) {{
     location.replace(s.url);
     return;
    }}
@@ -656,6 +674,7 @@ async function refresh() {{
   find('reply').hidden = !s.input;
   complete = s.phase === 'signed-in' || s.phase === 'failed';
   status(s.phase === 'signed-in' ? 'Signed in. Return to nexus.' :
+    s.refused ? 'Codex refused: device code login is not enabled for its server. Sign in from nexus on the server machine.' :
     s.phase === 'failed' ? 'Sign-in ended. Return to nexus to try again.' :
     s.phase === 'saving' ? 'Finishing sign-in…' :
     s.url ? 'Complete sign-in with {provider}.' : 'Waiting for {provider}…');
@@ -740,6 +759,7 @@ class Handler(BaseHTTPRequestHandler):
             account=html.escape(app.login.account),
             csrf=app.csrf,
             nonce=app.csp_nonce,
+            device="true" if app.login.device else "false",
         )
         self.reply(200, page.encode(), "text/html; charset=utf-8", claim=claim)
 
@@ -854,7 +874,7 @@ def run(login):
         notify_runner("http://" + portal.authority + portal.route)
         portal.timeout = 0.1
         deadline = time.monotonic() + 600
-        page_sent = login.provider not in DEVICE_PAGE
+        page_sent = login.provider not in DEVICE_PAGE and not login.device
         while time.monotonic() < deadline:
             portal.handle_request()
             login.poll()
@@ -875,8 +895,11 @@ def main():
     parser.add_argument("provider", choices=PROVIDERS)
     parser.add_argument("--binary", required=True, type=Path)
     parser.add_argument("--account", required=True)
+    # A Codex flow started by a window off the server's machine (src/server/server.cpp, SignInDesk::claim): its device
+    # flow, whose page any browser reaches.
+    parser.add_argument("--device", action="store_true")
     args = parser.parse_args()
-    if not args.binary.is_absolute():
+    if not args.binary.is_absolute() or (args.device and args.provider != "codex"):
         return 1
     os.umask(0o077)
     home = home_for(args.provider, args.account, create=True)
@@ -896,7 +919,11 @@ def main():
             staging as (login_home, promote),
             tempfile.TemporaryDirectory(prefix=".login-bin-", dir=home) as directory,
         ):
-            command = module.login_command(str(args.binary), login_home)
+            command = (
+                module.login_command(str(args.binary), login_home, device=True)
+                if args.device
+                else module.login_command(str(args.binary), login_home)
+            )
             env = process_env(args.provider, login_home)
             for binary in ("open", "xdg-open", "sensible-browser", "wslview"):
                 (Path(directory) / binary).symlink_to("/usr/bin/false")
@@ -912,6 +939,7 @@ def main():
                 module=module,
                 binary=str(args.binary),
                 prior=prior,
+                device=args.device,
             )
             try:
                 result = run_paste(login) if args.provider in PASTE_CODE else run(login)

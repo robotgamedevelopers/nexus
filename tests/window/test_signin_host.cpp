@@ -117,7 +117,8 @@ void devicePageFromAnotherMachine() {
     for (const auto& [provider, page, code, name] :
          std::vector<std::tuple<std::string, std::string, std::string, std::string>>{
              {"grok", "https://accounts.x.ai/device?user_code=FXHO-0001", "FXHO-0001", "Grok"},
-             {"muse", "https://auth.meta.com/oauth/device/?user_code=WXHO-7890", "WXHO-7890", "Muse"}}) {
+             {"muse", "https://auth.meta.com/oauth/device/?user_code=WXHO-7890", "WXHO-7890", "Muse"},
+             {"codex", "https://auth.openai.com/codex/device?user_code=QXHO-4JK2N", "QXHO-4JK2N", "Codex"}}) {
         Fixture f("studio.local", "iphone");
         std::pair<sync::SessionId, std::string> tab{9, provider + "-main"};
         f.signIn.activeTab = [&] { return tab; };
@@ -142,6 +143,28 @@ void devicePageFromAnotherMachine() {
         const std::string said = f.signIn.reopen(f.signIn.opener.view().front());
         CHECK(f.opened.size() == 2 && f.opened.back() == page && said.find(code) != std::string::npos);
     }
+}
+
+// What a claim says of its window (Action::offMachine, LinkSignIn::offMachine): a window whose browser cannot reach the
+// server's loopback says it is off the machine, so a Codex flow it starts is Codex's device flow; a window on the
+// server's machine, or one with a forward to it, keeps Codex's browser flow (f484b8b8).
+void claimSaysOffMachine() {
+    for (const bool loopback : {false, true}) {
+        Fixture f(loopback ? "studio" : "localhost", "studio");
+        f.signIn.loopback = loopback;
+        f.signIn.opener.showAccount("codex-main");
+        f.signIn.received(offering("", "", "studio", "codex"));
+        f.signIn.step();
+        CHECK(f.port.sent.size() == 1 && f.port.sent.back().kind == sync::ActionKind::SignInClaim);
+        CHECK(!f.port.sent.empty() && f.port.sent.back().offMachine == !loopback);
+    }
+    // A forward to the server reaches its loopback: not off the machine, for Codex; Grok's page never needs one.
+    Fixture forwarded("localhost", "studio");
+    forwarded.signIn.forwardPage = [](const std::string&, std::uint16_t, bool, std::function<void()>) {
+        return std::unique_ptr<SignInForward>();
+    };
+    CHECK(!forwarded.signIn.offMachine("codex") && forwarded.signIn.offMachine("grok") &&
+          !forwarded.signIn.offMachine("claude"));
 }
 
 void cancelsOwnedEnrollmentBeforeUrl() {
@@ -539,6 +562,7 @@ int main() {
     pastedCodeAnywhere();
     claudePasteFromAnotherMachine();
     devicePageFromAnotherMachine();
+    claimSaysOffMachine();
     unrelatedSessionCannotCancelEnrollment();
     privateSignInPages();
     deliberateSwitchOnly();
