@@ -844,20 +844,24 @@ std::string stateWord(Readiness r) {
 }
 
 std::string table(const std::vector<Row>& rows) {
-    std::size_t nameW = 2, harnessW = 7, stateW = 5;
+    std::size_t nameW = 2, harnessW = 7, stateW = 5, userW = 0;
     for (const Row& r : rows) {
         nameW = std::max(nameW, r.name.size());
         harnessW = std::max(harnessW, r.harness.size());
         stateW = std::max(stateW, r.state.size());
+        if (!r.user.empty()) userW = std::max<std::size_t>(std::max<std::size_t>(userW, 7), r.user.size());
     }
     auto pad = [](const std::string& s, std::size_t w) { return s + std::string(w > s.size() ? w - s.size() : 0, ' '); };
-    std::string out = pad("AI", nameW) + "  " + pad("harness", harnessW) + "  " + pad("state", stateW) + "  why / fix\n";
+    // The column of the user each AI runs as, when any row says it (docs/ai-users.md).
+    const std::size_t userCol = userW == 0 ? 0 : userW + 2;
+    std::string out = pad("AI", nameW) + "  " + pad("harness", harnessW) + "  " +
+        (userW == 0 ? std::string() : pad("runs as", userW) + "  ") + pad("state", stateW) + "  why / fix\n";
     for (const Row& r : rows) {
         out += pad(r.name, nameW) + "  " + pad(r.harness.empty() ? "-" : r.harness, harnessW) + "  " +
-            pad(r.state, stateW);
+            (userW == 0 ? std::string() : pad(r.user.empty() ? "-" : r.user, userW) + "  ") + pad(r.state, stateW);
         if (!r.reason.empty()) out += "  " + r.reason;
         out += "\n";
-        if (!r.fix.empty()) out += std::string(nameW + harnessW + stateW + 6, ' ') + "fix: " + r.fix + "\n";
+        if (!r.fix.empty()) out += std::string(nameW + harnessW + stateW + 6 + userCol, ' ') + "fix: " + r.fix + "\n";
     }
     return out;
 }

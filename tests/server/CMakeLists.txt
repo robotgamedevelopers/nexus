@@ -1944,6 +1944,28 @@ target_compile_options(github_call_test PRIVATE ${warnings})
 add_test(NAME server_unit_github_call COMMAND github_call_test)
 set_tests_properties(server_unit_github_call PROPERTIES LABELS unit TIMEOUT 30)
 
+# Each AI as its own Unix user (src/server/ai_user.h, docs/ai-users.md): the launch's argv, the environment's
+# allow-list, the spec and the launcher's refusals, the runtime's rewrite, the login's seeding, the switch-over's plan
+# and refusals, the sudo rule and ais.json's "unix_user" (unit). The launcher run as another user through real sudo is
+# the bench test below.
+add_executable(ai_user_test ai_user_test.cpp)
+target_link_libraries(ai_user_test PRIVATE nexus_ai_user nexus_ai_health)
+target_compile_options(ai_user_test PRIVATE ${warnings})
+target_compile_definitions(ai_user_test PRIVATE NEXUS_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+add_test(NAME server_unit_ai_user COMMAND ai_user_test)
+set_tests_properties(server_unit_ai_user PROPERTIES LABELS unit TIMEOUT 30)
+# The bench test (docs/ai-users.md, "Tests"): the launcher run by real sudo as a real AI user, on a machine where that
+# user exists and the person's own sudo may start programs as it (mini-m5: stella). Configured only with
+# -DNEXUS_AI_USER_BENCH=<user>; labelled bench, never in a CI tier (no runner may make users), and a run where the user
+# or sudo is missing fails, never skips.
+if(NEXUS_AI_USER_BENCH)
+    add_executable(ai_user_bench ai_user_bench.cpp)
+    target_link_libraries(ai_user_bench PRIVATE nexus_drivers)
+    target_compile_options(ai_user_bench PRIVATE ${warnings})
+    add_test(NAME server_bench_ai_user COMMAND ai_user_bench $<TARGET_FILE:nexus> ${NEXUS_AI_USER_BENCH})
+    set_tests_properties(server_bench_ai_user PROPERTIES LABELS bench TIMEOUT 120)
+endif()
+
 # One home (src/server/one_home.h, docs/one-home.md): the plan `nexus-server home` follows through a fake disk (unit),
 # and `home make`, `moved` and `plan` on a real disk in the test's own directory, with git on a local repository
 # (functional: no network).

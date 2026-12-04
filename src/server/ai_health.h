@@ -236,6 +236,7 @@ inline constexpr char kAdminNote[] = "admin: no sandbox";
 // One row of `nexus-server check-ais`: the AI, its harness, what shows and, when not ready, why and the fix.
 struct Row {
     std::string name, harness, state, reason, fix, check;
+    std::string user{};   // the Unix user the AI runs as (docs/ai-users.md); empty: not said
 };
 std::string stateWord(sync::Readiness r);
 // The table, as the command prints it: one line a row, a header first.

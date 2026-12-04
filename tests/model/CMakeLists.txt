@@ -1466,6 +1466,32 @@ foreach(fault keep-read memory)
     tlc_test(tlc_one_home_trace_faulty_${name}_rejected OneHomeTrace OneHomeTrace.cfg deadlock
              SIMPLEWALK one_home_walk DATA OneHomeTraceData SEED 1 STEPS 400 FAULTY ${fault})
 endforeach()
+# An AI run as its own Unix user (models/AIUser.tla, docs/ai-users.md): the switch-over never takes the AI's folders
+# from the person or from a turn that runs, and a launch never spends a login token; its reversed witnesses, the owner
+# changed before the person's ACL, back taking the folders before the driver is retired, a switch begun under a turn,
+# and a launch writing the server's copy over a renewal a cut launch left.
+tlc_test(tlc_ai_user_spec AIUser AIUser.cfg pass)
+tlc_test(tlc_ai_user_chown_first_rejected AIUser witnesses/WAIUserChownFirst.cfg invariant PROPERTY PersonKeeps)
+tlc_test(tlc_ai_user_back_chown_first_rejected AIUser witnesses/WAIUserBackChownFirst.cfg invariant PROPERTY TurnCanWrite)
+tlc_test(tlc_ai_user_no_busy_check_rejected AIUser witnesses/WAIUserNoBusyCheck.cfg action PROPERTY SwitchOnlyQuiet)
+tlc_test(tlc_ai_user_always_take_rejected AIUser witnesses/WAIUserAlwaysTake.cfg invariant PROPERTY NeverSpent)
+# Bound to the code: ai_user_walk (planSwitch and planBack, their stages in order, seedDecision, takeAway), each a
+# behaviour of the spec; the owner first, and the server's copy always taken, rejected.
+if(NEXUS_SERVER_PARTS)
+    add_executable(ai_user_walk ai_user_walk.cpp)
+    target_link_libraries(ai_user_walk PRIVATE nexus_ai_user)
+    target_compile_options(ai_user_walk PRIVATE ${warnings})
+    add_dependencies(model_checks ai_user_walk)
+endif()
+foreach(seed 1 2 3)
+    tlc_test(tlc_ai_user_trace_seed_${seed} AIUserTrace AIUserTrace.cfg pass
+             SIMPLEWALK ai_user_walk DATA AIUserTraceData SEED ${seed} STEPS 400)
+endforeach()
+foreach(fault chown-first always-take)
+    string(REPLACE "-" "_" name "${fault}")
+    tlc_test(tlc_ai_user_trace_faulty_${name}_rejected AIUserTrace AIUserTrace.cfg deadlock
+             SIMPLEWALK ai_user_walk DATA AIUserTraceData SEED 1 STEPS 400 FAULTY ${fault})
+endforeach()
 # nexus keeps house (src/server/housekeeping.h, models/Housekeeping.tla): the spec with whole clones on and with clones
 # listed only (the default), its reversed witnesses (a listed directory removed without judging it again, so one in use
 # goes; a clone's unpushed work removed; a directory outside the managed roots removed; a dry run that removes; a low

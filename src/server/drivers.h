@@ -42,6 +42,7 @@
 #include <vector>
 
 #include "driver/protocol.h"
+#include "server/ai_user.h"
 #include "server/bus_relay.h"
 #include "server/credits_book.h"
 #include "server/driver_table.h"
@@ -105,6 +106,14 @@ public:
             int* out, std::string* why) {
             (void)env;
             return spawn(argv, in, out, why);
+        }
+        // Start a driver as an AI's own Unix user (server/ai_launch.h spawnAsUser). A host that starts no real
+        // processes refuses it.
+        virtual pid_t spawnAs(const aiuser::Spec& spec, const std::string& root, const std::string& storeHarness,
+            int* in, int* out, std::string* why) {
+            (void)spec, (void)root, (void)storeHarness, (void)in, (void)out;
+            *why = "this host cannot start a driver as another user";
+            return -1;
         }
         virtual ssize_t write(int fd, const char* data, std::size_t size, int* err) = 0;
         virtual ssize_t read(int fd, char* data, std::size_t size, int* err) = 0;
@@ -269,6 +278,12 @@ public:
     // is held back goes on (Supervisor::signedIn), without a restart.
     void signedIn(const std::string& account) override;
     std::string retireForSignOut(const std::string& account);
+    // The AI's sessions at work (a turn open, a driver starting, a prompt waiting, a sign-in its driver waits on),
+    // each said as "session <id>": the switch of the AI's Unix user waits for none (docs/ai-users.md).
+    std::vector<std::string> aiAtWork(const std::string& ai) const;
+    // The AI's idle drivers retired, so each next turn starts afresh (as the Unix user ais.json now names); refused,
+    // with why, while one of its sessions is at work.
+    std::string retireAI(const std::string& ai);
     // Whether a driver runs on `account` (its login is in use, so the server's renewer keeps it renewed), and whether
     // one holds work (busy: a turn, a start, a background agent; a renewal would end the access token it holds;
     // models/Renewal.tla).
@@ -422,6 +437,12 @@ private:
     // the server policy's lists for this machine's AIs, narrowed to the session's own directory for every driver, limited or not
     // (policy::limitedWall). Empty lists, never wider ones, when the policy fails.
     std::vector<std::string> wallEnv(const std::vector<std::string>& argv) const;
+    // The Unix user the session's AI runs as (ais.json "unix_user"), or empty: the server's own (docs/ai-users.md).
+    std::string unixUserOf(sync::SessionId id) const;
+    // Start the session's driver as that user (server/ai_launch.h): its argv rewritten to the published runtime, its
+    // environment the allow-listed part of wallEnv, its account's login on the launch channel.
+    pid_t spawnAsAIUser(sync::SessionId id, const std::string& user, const std::vector<std::string>& argv, int* in,
+        int* out, std::string* why);
     DriverTable readDriverTable(std::string& problem) const;
     ResolvedDriver resolveAI(const std::string& aiName, DriverTable* table = nullptr,
                              const std::string& account = std::string()) const;

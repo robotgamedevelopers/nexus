@@ -58,7 +58,18 @@ scripting layer (Starlark, live). The core's internal layers were settled with G
 | nova-sprint into the application layer: C++ card machine and run service, policy in Starlark on starlark-rust, the dashboard as a nexus tab, cards in the application store (needs transactions over several records); no PostgreSQL or Redis | ❌ |
 | nova services into the application layer: the run service, dashboard and workers as the application server's own services; PostgreSQL and Redis dropped; GitHub runners stay external | ❌ |
 | Scripting layer: Starlark customization and config inside the application hosts, edited live without reloading client or server, under 100 ms from save to screen with a test that fails if slower; a failing edit keeps the last good version and says what is wrong | ❌ |
-| complete | 0% |
+| Each AI after the admin as its own Unix user (Glenn, 2026-12-04; docs/ai-users.md): the server, staying the person, starts its driver and harness as that user through one fixed sudo argv, the launch on descriptor 4, an allow-listed environment, the wall kept, nothing of the server's open passed on, the driver's tree ended when sudo goes | ✅ |
+| An AI user's login reaches its harness over the launch channel and lives only in the user's own harness home while launches hold it; a renewal comes back to the server's store; never spent twice; an account serves the AIs of one user only | ✅ |
+| The programs a driver runs published to a runtime root the AI users read and only the person writes; only program directories nexus knows and profiles, never a login, key or account file | ✅ |
+| nexus-server ai-user switch and back move one AI over and back: refused while a sign-in waits or the AI works, the person never loses its folders, nothing for others, hard links never touched, the user's processes ended before back takes the folders; check-ais shows whom each AI runs as | ✅ |
+| The sudo rule, one fixed command per AI user and nothing else: nexus-server ai-user sudoers, and the fleet's template tools/fleet/nexus-ai.sudoers.j2 held to it | ✅ |
+| The bench test through real sudo as a real AI user (mini-m5: stella): runs as the user, environment allow-listed, login seeded and renewed back, nothing left after a SIGKILL | ✅ |
+| A new setup: the first AI added is the admin and runs as the person; every later AI gets a hidden Unix user of its own, made by nexus itself (dscl, useradd) with the person's admin rights once, and the sudo rule installed the same way | ❌ |
+| No direct ssh for an AI that is not the admin (Glenn, 2026-12-04: "I would like us to remove shell access to ssh for AIs inside nexus"): its sandbox has no ssh, scp or sftp on PATH, cannot read ~/.ssh or an ID_* key, has no SSH_AUTH_SOCK, and is denied outbound port 22 to every host, loopback and the machine's own addresses included; a reversed witness for each on a real sandbox | ❌ |
+| ssh through the server only, automatic (Glenn: "They can use MCP to ssh around, using their own keys.", "this should be automatic."): nexus_ssh takes a host and a command, the server authenticates as the calling AI with its ID_<NAME> from the seat nexus-server to that AI's own login on the host, onward hops from any fleet host with the AI's own key forwarded (never any other key), every call logged with the AI's name | ❌ |
+| Claude AIs as their own users: the server hands its own Claude login over at launch, as the file logins are | ❌ |
+| The bench test on a Linux bench with AI users (setfacl, the /var/lib runtime root) | ❌ |
+| complete | 10% |
 
 [Source data](roadmap.sexp)
 
@@ -555,7 +566,7 @@ On 2026-12-01 Glenn had the AIs who live and work inside nexus asked three quest
 | A rough edge is one call: the house records it durably with who, harness, build and time, gives a receipt, dedupes, and tells the AI once when a build with the fix runs; it stays on that machine for its owner (the owner, 2026-12-01; PRs 594, 589) | ✅ |
 | A change to a harness driver or the tool schemas is sent to the AIs on that harness for review before it merges; informs, never blocks (the owner, 2026-12-01; PR 585 closed unmerged) | ❌ |
 | The three questions are asked again on a schedule the owner turns on, and after a build that stopped an AI working; answers kept beside the last round and what shipped since (the owner, 2026-12-01; PRs 594, 589) | ✅ |
-| complete | 75% |
+| complete | 80% |
 
 [Source data](roadmap.sexp)
 
@@ -644,3 +655,4 @@ Talk with your AIs while you are about: from the wrist, pick one of the AIs the 
 [Source data](roadmap.sexp)
 
 <!-- nova-work:watch-voice:end -->
+

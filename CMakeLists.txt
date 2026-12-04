@@ -423,11 +423,21 @@ if(NEXUS_SERVER_PARTS)
     # The AIs' driver processes in nexus-server's poll loop (src/server/drivers.h), over the supervisor. POSIX
     # (poll, process ids), like the rest of nexus-server.
     # With the reading of the images a reply names (src/server/reply_image.h), from where its session's AI reads.
+    # With the launch of an AI's driver as the AI's own Unix user (src/server/ai_launch.h, docs/ai-users.md).
     add_library(nexus_drivers STATIC src/server/drivers.cpp src/server/reply_image.cpp src/server/bus_relay.cpp
-        src/server/note_store.cpp)
+        src/server/note_store.cpp src/server/ai_launch.cpp)
     target_include_directories(nexus_drivers PUBLIC src)
     target_compile_options(nexus_drivers PRIVATE ${NEXUS_WARNINGS})
-    target_link_libraries(nexus_drivers PUBLIC nexus_supervisor nexus_reply_images nexus_one_home nexus_ai_health)
+    find_package(Threads REQUIRED)
+    target_link_libraries(nexus_drivers PUBLIC nexus_supervisor nexus_reply_images nexus_one_home nexus_ai_health
+        nexus_ai_user Threads::Threads)
+
+    # Each AI as its own Unix user (src/server/ai_user.h, docs/ai-users.md, models/AIUser.tla): the launch's argv,
+    # environment, spec and login seeding, the runtime's rewrite, the switch-over's plan and the sudo rule. Pure.
+    add_library(nexus_ai_user STATIC src/server/ai_user.cpp)
+    target_include_directories(nexus_ai_user PUBLIC src)
+    target_compile_options(nexus_ai_user PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(nexus_ai_user PUBLIC nexus_supervisor nexus_accounts)
 
     # One home (src/server/one_home.h, docs/one-home.md): each AI's home, its old homes and the plan that makes a home.
     # Reads the file system; the command that makes one is nexus_server's (one_home_command.cpp).
@@ -794,7 +804,8 @@ if(NEXUS_LINK)
     target_include_directories(nexus_test_seams_off PUBLIC src)
     target_compile_options(nexus_test_seams_off PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_test_seams_off PUBLIC nexus_store)
-    add_library(nexus_server STATIC src/server/server.cpp src/server/one_home_command.cpp)
+    add_library(nexus_server STATIC src/server/server.cpp src/server/one_home_command.cpp
+        src/server/ai_user_command.cpp)
     target_compile_options(nexus_server PRIVATE ${NEXUS_WARNINGS})
     target_compile_definitions(nexus_server PRIVATE NEXUS_CLAUDE_AUTH_SHA256="${NEXUS_CLAUDE_AUTH_SHA256}")
     target_link_libraries(nexus_server PUBLIC nexus_bus nexus_policy nexus_link nexus_durable nexus_drivers nexus_config_repo nexus_builds
@@ -873,7 +884,8 @@ if(NEXUS_LINK)
     # A test's alone, never shipped: nexus-server built to write each forwarded sign-in callback's query to its log, the
     # reversed witness that link_e2e_signin's search of server.log finds such a leak (link_e2e_signin_leaky). Built
     # only as link_e2e's dependency.
-    add_library(nexus_server_leaky STATIC EXCLUDE_FROM_ALL src/server/server.cpp src/server/one_home_command.cpp)
+    add_library(nexus_server_leaky STATIC EXCLUDE_FROM_ALL src/server/server.cpp src/server/one_home_command.cpp
+        src/server/ai_user_command.cpp)
     target_compile_options(nexus_server_leaky PRIVATE ${NEXUS_WARNINGS})
     target_compile_definitions(nexus_server_leaky PRIVATE NEXUS_LEAKY_SIGNIN_WITNESS=1
         NEXUS_CLAUDE_AUTH_SHA256="${NEXUS_CLAUDE_AUTH_SHA256}")

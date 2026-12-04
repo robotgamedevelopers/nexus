@@ -25,6 +25,7 @@
 #include <sstream>
 
 #include "server/ai_health.h"
+#include "server/ai_launch.h"
 #include "server/driver_messages.h"
 #include "sync/bus_peer.h"
 #include "sync/notes.h"
@@ -328,6 +329,8 @@ std::string summaryOf(const std::string& aiName, const sync::StoredSession& sess
     return text + (busRequest ? "[nexus: the bus message follows.]\n\n" : "[nexus: the person's prompt follows.]\n\n");
 }
 
+} // namespace
+
 // This user's processes (server/driver_jobs.h ProcRow): macOS from libproc (proc_listallpids, PROC_PIDTBSDINFO), Linux
 // from /proc/<pid>/stat. A process that ends while it is read is left out. Its start time tells a reused pid apart.
 std::vector<ProcRow> userProcesses() {
@@ -383,6 +386,8 @@ std::vector<ProcRow> userProcesses() {
     return rows;
 }
 
+namespace {
+
 class PosixHost : public Drivers::Host {
 public:
     int hold = -1;  // Options::buildHold
@@ -392,6 +397,10 @@ public:
     pid_t spawn(const std::vector<std::string>& argv, const std::vector<std::string>& env, int* in, int* out,
         std::string* why) override {
         return spawnDriver(argv, env, in, out, why, hold);
+    }
+    pid_t spawnAs(const aiuser::Spec& spec, const std::string& root, const std::string& storeHarness, int* in,
+        int* out, std::string* why) override {
+        return aiuser::spawnAsUser(spec, root, storeHarness, hold, in, out, why);
     }
     ssize_t write(int fd, const char* data, std::size_t size, int* err) override {
         const ssize_t n = ::write(fd, data, size);
@@ -704,6 +713,66 @@ std::vector<std::string> Drivers::readsOf(const std::string& aiName, const std::
                      aiName.c_str(), m.c_str());
     }
     return out;
+}
+
+std::string Drivers::unixUserOf(sync::SessionId id) const {
+    const accounts::Registry* registry = hub_ != nullptr ? hub_->accounts() : nullptr;
+    const accounts::AI* ai = registry != nullptr ? registry->aiNamed(aiOf(id)) : nullptr;
+    return ai != nullptr ? ai->unixUser : std::string();
+}
+
+pid_t Drivers::spawnAsAIUser(sync::SessionId id, const std::string& user, const std::vector<std::string>& argv,
+    int* in, int* out, std::string* why) {
+#if defined(__APPLE__)
+    constexpr bool macos = true;
+#else
+    constexpr bool macos = false;
+#endif
+    const std::string root = aiuser::runtimeRoot(aiuser::personName(), macos);
+    if (root.empty()) {
+        *why = "the person running nexus-server has no Unix user name nexus can publish a runtime for";
+        return -1;
+    }
+    const aiuser::Look look{
+        [](const std::string& p) { std::error_code ec; return std::filesystem::is_directory(p, ec); },
+        [](const std::string& p) { std::error_code ec; return std::filesystem::exists(p, ec); },
+        [](const std::string& p) {
+            std::error_code ec;
+            const auto real = std::filesystem::canonical(p, ec);
+            return ec ? p : real.string();
+        }};
+    const aiuser::Rewrite rw = aiuser::rewriteArgv(argv, options_.home, root, look);
+    if (!rw.refusals.empty()) {
+        *why = aiOf(id) + " runs as " + user + ", and " + rw.refusals.front();
+        return -1;
+    }
+    std::vector<std::string> published;
+    if (!aiuser::publish(root, aiuser::thisProgram(), rw.units, false, why, &published)) {
+        *why = aiOf(id) + "'s runtime could not be published for " + user + ": " + *why;
+        return -1;
+    }
+    for (const std::string& p : published) log(id, "published " + p + " for " + user);
+    const sync::StoredSession* stored = store_.find(id);
+    const accounts::Registry* registry = hub_ != nullptr ? hub_->accounts() : nullptr;
+    aiuser::Spec spec;
+    spec.user = user;
+    spec.argv = rw.argv;
+    std::vector<std::string> dropped;
+    spec.env = aiuser::allowedEnv(wallEnv(argv), &dropped);
+    for (std::size_t i = 1; i + 1 < argv.size(); ++i) {
+        if (argv[i] == "--cwd") spec.cwd = argv[i + 1];
+        if (argv[i] == "--account") spec.account = argv[i + 1];
+    }
+    if (spec.account.empty() && stored != nullptr) spec.account = stored->info.account;
+    const accounts::Account* account = registry != nullptr ? registry->account(spec.account) : nullptr;
+    spec.provider = account != nullptr ? account->provider : std::string();
+    if (spec.cwd.empty()) spec.cwd = "/";
+    const std::string storeHarness = options_.home + "/.nexus/server/harness/" + spec.provider + "/" + spec.account;
+    spec.logins = aiuser::readLogins(spec.provider, storeHarness);
+    const pid_t pid = host_->spawnAs(spec, root, storeHarness, in, out, why);
+    for (aiuser::LoginFile& l : spec.logins) std::fill(l.content.begin(), l.content.end(), '\0');
+    if (pid >= 0) log(id, "driver started as the Unix user " + user + " (sudo pid " + std::to_string(pid) + ")");
+    return pid;
 }
 
 std::vector<std::string> Drivers::wallEnv(const std::vector<std::string>& argv) const {
@@ -1387,6 +1456,30 @@ std::string Drivers::retireForSignOut(const std::string& account) {
     return {};
 }
 
+std::vector<std::string> Drivers::aiAtWork(const std::string& ai) const {
+    std::vector<std::string> out;
+    for (const auto& [id, slot] : slots_) {
+        if (aiOf(id) != ai) continue;
+        const auto& sup = slot.sup;
+        if (sup.phase() == Phase::Starting || sup.state().openTurn != 0 || !sup.state().waiting.empty() ||
+                sup.signInHeld() || (sup.alive() && sup.holdsWork()))
+            out.push_back("session " + std::to_string(id));
+    }
+    return out;
+}
+
+std::string Drivers::retireAI(const std::string& ai) {
+    if (const auto busy = aiAtWork(ai); !busy.empty()) {
+        return ai + " is at work (" + busy.front() + "): wait for the turn to end, or stop it, then run this again";
+    }
+    const auto now = options_.clock();
+    for (auto& [id, slot] : slots_)
+        if (aiOf(id) == ai && slot.sup.alive() && slot.sup.phase() == Phase::Idle &&
+                !run(id, slot.sup.retireIdleLogin(now, "retired at idle: its AI's Unix user changed"), now, false))
+            return "nexus could not retire " + ai + "'s driver of session " + std::to_string(id);
+    return {};
+}
+
 Drivers::AccountUse Drivers::accountUse(const std::string& account) const {
     AccountUse use;
     for (const auto& [id, slot] : slots_) {
@@ -1916,7 +2009,13 @@ void Drivers::carryOut(sync::SessionId id, Slot& t, const Command& c, std::vecto
             }
             auto proc = std::make_unique<Process>();
             std::string why;
-            proc->pid = host_->spawn(c.argv, wallEnv(c.argv), &proc->in, &proc->out, &why);
+            if (const std::string user = unixUserOf(id); !user.empty()) {
+                // The AI runs as its own Unix user (docs/ai-users.md): through the one sudo rule, its programs
+                // published where that user can read them, its login handed over on the launch channel.
+                proc->pid = spawnAsAIUser(id, user, c.argv, &proc->in, &proc->out, &why);
+            } else {
+                proc->pid = host_->spawn(c.argv, wallEnv(c.argv), &proc->in, &proc->out, &why);
+            }
             if (proc->pid < 0) {
                 more.push_back(t.sup.exited("could not be started: " + why, now));
                 return;
