@@ -904,6 +904,8 @@
      ("fh-own-timeout" "3. The AI sets its own timeout on long-running tools (nexus_ssh and any tool with a fixed wait cap), up to a high ceiling")
      ("fh-status-meter" "4. A status meter for each AI: one line of context size, tokens and cost or credits used, so compaction and spend are the AI's own decisions")
      ("fh-safety-in-walls" "5. Safety stays in the environment; audit prompt text for rules that only restate those walls, and cut them")
+     ("t-fh-model-context" "Model-managed context: let the model prune its own context, with auto-compaction off by default, measured per harness")
+     ("t-fh-tier-check" "Check every nexus default taken from FreeHand per model tier (frontier, heavy, pro), never assumed")
      )
    :columns (("done" "done"))
    :cells (
@@ -912,6 +914,8 @@
      ("fh-own-timeout" "done" "t-fh-own-timeout")
      ("fh-status-meter" "done" "t-fh-status-meter")
      ("fh-safety-in-walls" "done" "t-fh-safety-in-walls")
+     ("t-fh-model-context" "done" "t-fh-model-context")
+     ("t-fh-tier-check" "done" "t-fh-tier-check")
      ))
   (:id "t-fh-prefix" :type :task :title "Measure the fixed prompt and tool prefix each AI starts with, in tokens per driver, then trim" :state :todo
    :note "Paper arXiv 2612.02442 (2026-12-01): Freehand's prefix is about 0.35K tokens, Claude Code's 8.5K, Codex's 15.1K, and the smaller prefix scored better at lower cost. Count what each driver sends before the first user word: harness text, nexus startup text, bus and sprint prompts, MCP tool schemas. Measure: tokens per driver before and after each cut.")
@@ -923,6 +927,8 @@
    :note "Paper arXiv 2612.02442 (2026-12-01): removing context self-management kept accuracy flat but raised cost 7 to 19 percent. With the meter the AI decides when to compact and when to stop spending, instead of fixed thresholds. The person-facing compaction bubble stays. Measure: cost per finished task with and without the meter.")
   (:id "t-fh-safety-in-walls" :type :task :title "Safety stays in the environment; cut prompt rules that only restate the walls" :state :todo
    :note "Paper arXiv 2612.02442 (2026-12-01): safety belongs in the environment, not in a long prompt. The walls are the sandbox, the lockdown wall, the allow-list and the budgets. Audit prompt text for rules that only say what a wall already enforces, and cut them without loosening any wall. Measure: prompt tokens cut, and the wall tests unchanged.")
+  (:id "t-fh-model-context" :type :task :title "Model-managed context: let the model prune its own context, with auto-compaction off by default, measured per harness" :state :todo :note "2026-12-04. FreeHand lets the model prune its own context and leaves auto-compaction off by default. inky's W24 profile found compaction cost about 10% of GPU (forced summaries, then re-prefill after them), so wherever nexus shapes context, try letting the model manage it, measured per harness. Source: in-nexus Rowan's read of arXiv 2612.02442, 2026-12-04.")
+  (:id "t-fh-tier-check" :type :task :title "Check every nexus default taken from FreeHand per model tier (frontier, heavy, pro), never assumed" :state :todo :note "2026-12-04. FreeHand's advantage reverses with smaller models: on Terminal-Bench 4 with a smaller GPT it scored 29.2%, against Codex's 34.9%. So any nexus default taken from FreeHand is checked per model tier (frontier, heavy, pro), not assumed. Source: in-nexus Rowan's read of arXiv 2612.02442, 2026-12-04.")
   (:id "lessons-from-pi" :type :roadmap :title "Lessons from pi, bottom up"
    :rows (
      ("pi-protocol" "1. Driver protocol additions: steer (taken in after the current turn's tool calls, before the next model call) and follow-up (taken in only when the run would otherwise end) as their own kinds beside send; an explicit settled event, since the end of one model run is not done while retries, compaction or queued messages can follow; the full queue sent on each change; each driver says in hello which native features its harness has, so a harness's own features keep working and the server offers only what the driver can do. TLA+ model and fake driver first")
