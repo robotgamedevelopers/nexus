@@ -309,6 +309,10 @@ void refusals() {
 #if defined(_WIN32)
     o.handles = {{3, a.get()}};
     CHECK_REFUSED(Process::spawn(o, p), Code::invalid);
+    // local_pair's `a` is overlapped: a child's runtime cannot use it.
+    o.argv = {self, "child", "exit", "0"};
+    o.handles = {{1, a.get()}};
+    CHECK_REFUSED(Process::spawn(o, p), Code::invalid);
     // An image the OS cannot load is refused at once. (The OS's message box for it once held this call until the
     // test's time ran out, under ctest.)
     std::ofstream("work/not-a-program.exe") << "text";

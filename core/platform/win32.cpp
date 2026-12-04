@@ -151,12 +151,22 @@ void Handle::reset(native_handle h) {
 
 namespace internal {
 
-// The directory a path is in, for flushing: what precedes the last separator, or "." for a bare name.
+// The directory a path is in, for flushing: what precedes the last separator; empty when the OS cannot say.
+// The path is made full first (GetFullPathNameW: a drive-relative "C:x" is that drive's directory, not ours). A root
+// keeps its separator, as CreateFileW needs: "C:\\", "\\\\server\\share\\".
 std::wstring parent_of(const std::wstring& path) {
-    std::size_t cut = path.find_last_of(L"\\/");
-    if (cut == std::wstring::npos) return L".";
-    if (cut == 0 || (cut == 2 && path[1] == L':')) return path.substr(0, cut + 1);  // a root: "\\x" or "C:\\x"
-    return path.substr(0, cut);
+    std::wstring full(32768, L'\0');
+    DWORD n = GetFullPathNameW(path.c_str(), static_cast<DWORD>(full.size()), &full[0], nullptr);
+    if (n == 0 || n >= full.size()) return std::wstring();  // the caller refuses
+    full.resize(n);
+    std::size_t cut = full.find_last_of(L"\\/");
+    if (cut == std::wstring::npos) return std::wstring();
+    std::wstring dir = full.substr(0, cut);
+    bool drive_root = dir.size() == 2 && dir[1] == L':';
+    bool share_root = dir.size() > 2 && dir.compare(0, 2, L"\\\\") == 0 &&
+                      std::count(dir.begin() + 2, dir.end(), L'\\') == 1;
+    if (drive_root || share_root) dir += L'\\';
+    return dir;
 }
 
 // FlushFileBuffers puts the temporary's bytes on stable storage. MoveFileExW's MOVEFILE_WRITE_THROUGH is documented
@@ -211,6 +221,7 @@ Status durable_replace_until(const std::string& path, const void* data, std::siz
     }
     if (reached(rename_temp)) return stopped(rename_temp);
     const std::wstring wdir = parent_of(wpath);
+    if (wdir.empty()) return from_last(call + ": the directory it is in");
     Handle dir(as_native(CreateFileW(wdir.c_str(), GENERIC_READ | GENERIC_WRITE,
                                      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
                                      FILE_FLAG_BACKUP_SEMANTICS, nullptr)));
@@ -347,6 +358,35 @@ bool absolute(const std::string& p) {
 // The child is created suspended, put in a job object of its own (which kills every process in it when the job is
 // closed), and only then started, so nothing it starts escapes the group. It inherits exactly the handles named:
 // inheritable copies listed in PROC_THREAD_ATTRIBUTE_HANDLE_LIST.
+namespace {
+// Whether a handle was opened for overlapped I/O: a child's C runtime reads and writes its standard handles with no
+// OVERLAPPED, which on an overlapped handle can report a wrong count, so spawn refuses one. The OS says so through
+// NtQueryInformationFile's FileModeInformation (ntdll, always loaded; found by name, so no import is added). A handle
+// that is not a file (a console) cannot be asked, and is not overlapped.
+bool is_overlapped(HANDLE h) {
+    struct IoStatus {
+        void* pointer;
+        ULONG_PTR information;
+    };
+    using Query = LONG(WINAPI*)(HANDLE, IoStatus*, void*, ULONG, int);
+    static const Query query = [] {
+        Query q = nullptr;
+        HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+        FARPROC found = ntdll != nullptr ? GetProcAddress(ntdll, "NtQueryInformationFile") : nullptr;
+        static_assert(sizeof found == sizeof q, "function pointers of one size");
+        if (found != nullptr) std::memcpy(&q, &found, sizeof q);
+        return q;
+    }();
+    if (query == nullptr) return false;
+    IoStatus io = {};
+    ULONG mode = 0;
+    const int file_mode_information = 16;
+    if (query(h, &io, &mode, sizeof mode, file_mode_information) < 0) return false;
+    const ULONG synchronous = 0x10 | 0x20;  // FILE_SYNCHRONOUS_IO_ALERT, FILE_SYNCHRONOUS_IO_NONALERT
+    return (mode & synchronous) == 0;
+}
+}  // namespace
+
 Status Process::spawn(const SpawnOptions& options, Process& out) {
     const std::string call = "spawn " + (options.argv.empty() ? std::string("(nothing)") : options.argv[0]);
     if (options.argv.empty()) return refuse(Code::invalid, 0, call + ": no program");
@@ -390,6 +430,10 @@ Status Process::spawn(const SpawnOptions& options, Process& out) {
             return refuse(Code::invalid, GetLastError(), call + ": descriptor " + std::to_string(target) + " is given no open handle");
         }
         copies.emplace_back(as_native(copy));
+        if (is_overlapped(copy)) {
+            return refuse(Code::invalid, 0, call + ": descriptor " + std::to_string(target) +
+                                                " is an overlapped handle (a child's runtime needs a synchronous one: local_pair's b)");
+        }
         standard[target] = copy;
         inherit.push_back(copy);
     }
@@ -704,9 +748,10 @@ Status connect_local(const std::string& name, Handle& out) {
     Handle process(as_native(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, server)));
     std::vector<unsigned char> theirs, ours;
     if (!process.valid() || !token_user(as_handle(process.get()), theirs)) {
+        // Not proof of another user: an elevated server of the same user also keeps its token from a client that is
+        // not elevated. Refused all the same (os), and said as it is.
         DWORD err = GetLastError();
-        if (err == ERROR_ACCESS_DENIED) return refuse(Code::exists, err, call + ": the server runs as another user");
-        return refuse(code_for(err), err, call + ": the server's user");
+        return refuse(Code::os, err, call + ": cannot read the server's user (another user, or a server running elevated)");
     }
     if (!token_user(GetCurrentProcess(), ours)) return from_last(call + ": our user");
     if (!EqualSid(user_sid(theirs), user_sid(ours))) return refuse(Code::exists, 0, call + ": the server runs as another user");
@@ -783,9 +828,14 @@ Status send_handle(const Handle& connection, native_handle handle) {
     if (peer == GetCurrentProcessId() && !GetNamedPipeServerProcessId(pipe, &peer)) {
         return from_last("send_handle: the other end's process");
     }
-    Handle target(as_native(OpenProcess(PROCESS_DUP_HANDLE, FALSE, peer)));
+    Handle target(as_native(OpenProcess(PROCESS_DUP_HANDLE | SYNCHRONIZE, FALSE, peer)));
     if (!target.valid()) return from_last("send_handle: open process " + std::to_string(peer));
     if (!PeekNamedPipe(pipe, nullptr, 0, nullptr, nullptr, nullptr)) return from_last("send_handle: the other end");
+    // The process the pipe names as its other end has ended (its end may live on in a process it handed it to): its
+    // id may be another's by now, so nothing is sent.
+    if (WaitForSingleObject(as_handle(target.get()), 0) != WAIT_TIMEOUT) {
+        return refuse(Code::closed, 0, "send_handle: the process at the other end has ended");
+    }
     HANDLE copy = nullptr;
     if (!DuplicateHandle(GetCurrentProcess(), as_handle(handle), as_handle(target.get()), &copy, 0, FALSE,
                          DUPLICATE_SAME_ACCESS)) {

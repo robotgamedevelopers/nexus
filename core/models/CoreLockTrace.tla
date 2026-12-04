@@ -8,6 +8,9 @@
 (* a try_acquire as two (open, then flock with its outcome), each with      *)
 (* what every Lock said after it (held()). Each record takes the action it  *)
 (* names; Matches requires the spec's belief to be the code's.              *)
+(* What the trace does not reach: the walk spawns no child, so a lock     *)
+(* never inherited is checked by the model and by core_process_test        *)
+(* (lock_across_processes), not by this trace.                             *)
 (***************************************************************************)
 EXTENDS CoreLock, CoreLockTraceData, TLC
 

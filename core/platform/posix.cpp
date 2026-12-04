@@ -295,7 +295,8 @@ Status Process::spawn(const SpawnOptions& options, Process& out) {
     struct sigaction chld;
     if (::sigaction(SIGCHLD, nullptr, &chld) != 0) return from_errno(call + ": read SIGCHLD's disposition");
     if (chld.sa_handler == SIG_IGN || (chld.sa_flags & SA_NOCLDWAIT) != 0) {
-        return refuse(Code::invalid, 0, call + ": SIGCHLD is ignored or SA_NOCLDWAIT is set, so the OS would reap the child for us");
+        return refuse(Code::invalid, 0, call + ": SIGCHLD is ignored or SA_NOCLDWAIT is set (an ignored SIGCHLD is also inherited from "
+                                             "whatever started this program), so the OS would reap the child for us");
     }
     int max_target = 2;
     for (std::size_t i = 0; i < options.handles.size(); ++i) {
@@ -383,6 +384,11 @@ Status Process::spawn(const SpawnOptions& options, Process& out) {
 
     // Every signal is blocked across fork, so none runs the parent's handler in the child before exec; the child sets
     // every disposition to its default (as the Apple path's POSIX_SPAWN_SETSIGDEF does) and only then unblocks.
+    // The last signal number: realtime signals run past NSIG on some systems (FreeBSD's NSIG is 32).
+    int last_signal = NSIG - 1;
+#if defined(SIGRTMAX)
+    last_signal = std::max(last_signal, static_cast<int>(SIGRTMAX));
+#endif
     sigset_t all, before;
     sigfillset(&all);
     int mask_err = ::pthread_sigmask(SIG_SETMASK, &all, &before);
@@ -410,7 +416,7 @@ Status Process::spawn(const SpawnOptions& options, Process& out) {
         std::memset(&defaults, 0, sizeof defaults);
         defaults.sa_handler = SIG_DFL;
         sigemptyset(&defaults.sa_mask);
-        for (int sig = 1; sig < NSIG; ++sig) ::sigaction(sig, &defaults, nullptr);  // SIGKILL and SIGSTOP refuse: theirs
+        for (int sig = 1; sig <= last_signal; ++sig) ::sigaction(sig, &defaults, nullptr);  // SIGKILL, SIGSTOP refuse
         sigset_t none;
         sigemptyset(&none);
         ::sigprocmask(SIG_SETMASK, &none, nullptr);

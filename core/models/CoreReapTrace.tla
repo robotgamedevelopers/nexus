@@ -9,6 +9,12 @@
 (* Trace[1] the start, then one record per action with what the code saw  *)
 (* (a reap's status: "exit" for the child's own code, "killed" for the     *)
 (* group's kill) and every slot's state after it.                          *)
+(* What the trace does not reach: no walk child leaves its group, so      *)
+(* NoHang holds here trivially; core_process_test (left_group) runs that   *)
+(* case on the code. The faulty walk writes a kill after the reap as done  *)
+(* without sending one (the id may be a stranger's by then): it shows the  *)
+(* check rejects such a trace, not that the code refuses (the walk checks  *)
+(* that the code's refusal is closed on every such step).                  *)
 (***************************************************************************)
 EXTENDS CoreReap, CoreReapTraceData, TLC
 
