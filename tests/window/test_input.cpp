@@ -262,6 +262,29 @@ struct Harness {
         prFontSystemDestroy(system);
     }
 
+    // Writes `from` over the watched policy file `to`, waits on the clock for the watcher to adopt it (its thread reads
+    // every 250 ms), then runs one frame, which reads it; false when the watcher did not adopt it in time. No frames
+    // while it waits: the window's clock is the frames' (1/60 s each), and a wait that drew frames as fast as the host
+    // ran them moved it by a different amount each run, by minutes on an idle host, so what the test did next met a
+    // different window each time (window_group_drag, 2026-12-03: at 1434 s on the window's clock the first of four
+    // shortcuts opened no tab, 1 run in 2 on a Linux bench with the wait's sleep taken out, 1 in 3 on captain at -j 32).
+    bool rewriteWatched(const std::string& from, const std::string& to,
+        std::chrono::milliseconds limit = std::chrono::seconds(3)) {
+        const auto before = view.application->refresh();
+        std::filesystem::copy_file(from, to, std::filesystem::copy_options::overwrite_existing);
+        const auto until = std::chrono::steady_clock::now() + limit;
+        while (view.application->refresh() == before) {
+            if (std::chrono::steady_clock::now() >= until) {
+                std::fprintf(stderr, "  the policy watcher did not adopt %s within %lld ms\n", from.c_str(),
+                    static_cast<long long>(limit.count()));
+                return false;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        frame();
+        return true;
+    }
+
     void frame() {
         beginWindowFrame(view, kit, fonts);
         time += 1.0 / 60;
@@ -12719,7 +12742,7 @@ void idlePulseAndConfiguration(const char* active, const char* disabled) {
     // Restore the text measured above, then reload just the animation switch.
     h.model.pop_held(h.model.active());
     h.model.restore_held(h.model.active(), "held pulse");
-    std::filesystem::copy_file(disabled, live, std::filesystem::copy_options::overwrite_existing);
+    CHECK(h.rewriteWatched(disabled, live));
     wait(false);
     CHECK(!h.hasText(h.window(), "Fri 27 Nov 12:46 PM"));
     h.view.headerNotch = {440, 0, 560, 38}; h.frame(); h.frame();
@@ -13852,12 +13875,7 @@ int main(int argc, char** argv) {
         down(style::kCommand);
         CHECK(h.view.accountPicker && h.view.accountPicker->highlighted == 2);
         if (argc == 4) {
-            std::filesystem::copy_file(argv[3], argv[2], std::filesystem::copy_options::overwrite_existing);
-            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
-            while (!h.hasText(h.tabs()[h.model.active()], "Session") && std::chrono::steady_clock::now() < deadline) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(10));
-                h.frame();
-            }
+            CHECK(h.rewriteWatched(argv[3], argv[2]));
             CHECK(h.hasText(h.tabs()[h.model.active()], "Session"));
             h.frame();
             CHECK(h.look.tabs.fill == 0x112233 && h.look.tabs.selectedWeight == 500);
@@ -13886,12 +13904,7 @@ int main(int argc, char** argv) {
         h.view.application->watch(argv[2]);
         const auto activate = [&](const char* bundle) {
             auto before = h.view.windowApp.layoutGeneration;
-            std::filesystem::copy_file(bundle, argv[2], std::filesystem::copy_options::overwrite_existing);
-            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
-            while (h.view.windowApp.layoutGeneration == before && std::chrono::steady_clock::now() < deadline) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(10));
-                h.frame();
-            }
+            CHECK(h.rewriteWatched(bundle, argv[2]));
             CHECK(h.view.windowApp.layoutGeneration != before);
         };
         activate(argv[3]);
@@ -13952,12 +13965,8 @@ int main(int argc, char** argv) {
         h.commandW();
         CHECK(h.active().id == first && h.model.tab_count() == 4);
         CHECK(h.terminals.closed.size() == 1);
-        std::filesystem::copy_file(argv[3], argv[2]);
-        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(3);
-        while (h.view.windowApp.closable.value_or(true) && std::chrono::steady_clock::now() < until) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
-            h.frame();
-        }
+        CHECK(h.rewriteWatched(argv[3], argv[2]));
+        CHECK(!h.view.windowApp.closable.value_or(true));
         h.commandW();
         CHECK(h.active().id == first && h.terminals.running.count(first) && h.terminals.closed.size() == 1);
         h.commandDigit(1);
@@ -13984,13 +13993,9 @@ int main(int argc, char** argv) {
         CHECK(h.active().held == "before" && h.active().transcript.empty());
         h.enter();
         CHECK(h.active().transcript.size() == 1 && h.active().held.empty());
-        std::filesystem::copy_file(argv[2], argv[1]);
-        // Wait for the running window to observe the atomic activation.
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
-        while (!h.view.windowApp.types.count("editor") && std::chrono::steady_clock::now() < deadline) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
-            h.frame();
-        }
+        // The running window observes the activation.
+        CHECK(h.rewriteWatched(argv[2], argv[1], std::chrono::seconds(2)));
+        CHECK(h.view.windowApp.types.count("editor"));
         CHECK(near(h.view.windowApp.overlayOpacity * 100, 35.0f));
         h.frame();
         CHECK(h.look.messageCard.fill == 0xedf2ea && h.look.messageCard.ink == 0x192218);
@@ -14056,29 +14061,21 @@ int main(int argc, char** argv) {
             CHECK(!styled.hasText(styled.window(), "Bash: git status"));
             const std::string styleFile = std::string(argv[1]) + ".styles";
             styled.view.application->watch(styleFile);
-            std::filesystem::copy_file(argv[2], styleFile);
-            const auto waitForStyle = [&](bool notices) {
-                const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(3);
-                do {
-                    styled.frame();
-                    const auto& colors = styled.view.windowApp.transcriptStyle;
-                    if (colors.fill == 0x102030 && colors.showNotices == notices && colors.showTools == notices) break;
-                    std::this_thread::sleep_for(std::chrono::milliseconds(10));
-                } while (std::chrono::steady_clock::now() < until);
+            const auto restyle = [&](const char* bundle, bool notices) {
+                CHECK(styled.rewriteWatched(bundle, styleFile));
                 styled.frame();
                 styled.frame();
                 const auto& colors = styled.view.windowApp.transcriptStyle;
                 CHECK(colors.fill == 0x102030 && colors.showNotices == notices && colors.showTools == notices);
             };
-            waitForStyle(false);
+            restyle(argv[2], false);
             checkTextPaint(styled, "Fixture question", 0x9a9a9a, 0x102030);
             checkTextPaint(styled, "Fixture queued", 0x9a9a9a, 0x102030);
             checkTextPaint(styled, "Fixture chat", 0xf0e0d0, styled.look.tabs.fill);
             CHECK(styled.view.accountAnchor && styled.hasText(styled.view.accountAnchor, "Fixture account"));
             checkTextPaint(styled, "Fixture account", 0xcfdfa0, 0x102030);
             CHECK(!styled.hasText(styled.window(), "Fixture notice") && !styled.hasText(styled.window(), "Bash: git status"));
-            std::filesystem::copy_file(argv[3], styleFile, std::filesystem::copy_options::overwrite_existing);
-            waitForStyle(true);
+            restyle(argv[3], true);
             CHECK(styled.hasText(styled.window(), "Fixture notice") && !styled.hasText(styled.window(), "Bash: git status"));
             checkTextPaint(styled, "$ git status", 0xdc7334, 0x102030);
             checkTextPaint(styled, "Fixture notice", 0xffa0a0, 0x102030);
