@@ -1,13 +1,13 @@
-# Since 2026-12-03 these shards are the nightly's (nightly.yml, model) and a run by hand's; a pull request runs ci.yml's
-# models jobs, packed by measured time (.github/model-bins.py, .github/model-times.txt), and the pr and nightly tiers
-# below say only which of the nightly's jobs a by-hand run with prime false picks.
+# These shards are the nightly's (nightly.yml, model) and a run by hand's; no pull request starts TLC (Glenn,
+# 2026-12-04: "There is no need to run TLC in each PR. We run them nightly only."), and the pr and nightly tiers below
+# say only which of the nightly's jobs a by-hand run with prime false picks.
 #
 # The model shards: every test labelled `model` (TLA+ specs, reversed witnesses and the code's trace checks), split so
 # each job fits 2 minutes (.github/workflows/models.yml runs one job per row, or per pack of rows, each in its
 # slices: the pack and slices lines at the end, .github/model-jobs.sh). The largest instances (label model_nightly)
 # and the macOS-only traces run in the nightly alone (nightly.yml model-large and model-window).
 #
-# A row is `<shard> <tier> <run> <node> <skip>`: tier is pr (every pull request and push to main, through ci.yml, and
+# A row is `<shard> <tier> <run> <node> <skip>`: tier is pr (a run by hand with prime false, and
 # the nightly) or nightly (the nightly alone); run and skip are ctest regexes (-R and -E over the model label; `-` for
 # none); node is `node` for a shard whose traces run the Claude driver under Node, `-` otherwise. The programs come
 # from models.yml's build job, which builds what the model tests run (.github/build-tests.sh). A model test no row

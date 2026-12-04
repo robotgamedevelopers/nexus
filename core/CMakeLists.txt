@@ -24,6 +24,8 @@ else()
 endif()
 option(NEXUS_CORE_TESTS "Build and register core's unit and functional tests" ${tests_default})
 option(NEXUS_CORE_MODELS "Register core's TLA+ model checks (needs java and TLA2TOOLS_JAR)" OFF)
+# The nightly (core-models-v2 in main's nightly.yml) has no time limit: with this on, no model check has a ctest TIMEOUT.
+option(NEXUS_TLC_UNCAPPED "No ctest TIMEOUT on a model check (the nightly)" OFF)
 
 if(MSVC)
     set(core_warnings /W4 /WX /permissive-)
