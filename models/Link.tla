@@ -449,7 +449,8 @@ ViewMatches ==
 QueueMatches ==
     \A c \in Clients : \A f \in AIs :
         vq[c][f] = IF shown[c][f] = 0 THEN <<>> ELSE snaps[last[c]][shown[c][f]].queue
-\* A tab shows its AI's first session, and only that one, once it has seen it: the window's choice never moves.
+\* A tab shows its AI's first session, and only that one, once it has seen it: here the window's choice never moves (the
+\* person's choice of another session of the AI, Command-N, is TabSessions.tla's).
 ShowsFirst ==
     \A c \in Clients : \A f \in AIs :
         shown[c][f] # 0 => /\ ses[shown[c][f]].ai = f

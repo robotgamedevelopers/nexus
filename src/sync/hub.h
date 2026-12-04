@@ -461,8 +461,14 @@ public:
     // asks again. Delivered also when it was already (its receipt is in the store, so a crash between the delivery and
     // the notes' write never delivers it twice; models/Notes.tla FiresOnce).
     enum class NoteDelivery { Delivered, NotNow, Refused };
+    // `set`: the session a wake was set in (Wake::session; 0 for none or one from before): an AI's wake for itself
+    // goes back to it while it is open (wakeSession), not to the AI's first session.
     NoteDelivery deliverNote(const std::string& recipient, const std::string& id, const std::string& author,
-                             const std::string& display, const std::string& prompt, std::string* why);
+                             const std::string& display, const std::string& prompt, std::string* why,
+                             SessionId set = 0);
+    // The session a wake to `to` set in session `set` goes to: `set` while it is open and `to`'s (a wake an AI set for
+    // itself, with several of its sessions open); else noteSession(to).
+    SessionId wakeSession(const std::string& to, SessionId set) const;
     // The session a wake to `ai` is delivered in (0: none yet; one is made at delivery).
     SessionId noteSession(const std::string& ai) const;
     // Held messages go on: each recipient that can take mail now is given its oldest held message first, each in turn,

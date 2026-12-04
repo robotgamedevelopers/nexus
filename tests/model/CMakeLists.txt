@@ -136,6 +136,12 @@ if(NEXUS_SERVER_PARTS)
     target_link_libraries(watch_walk PRIVATE nexus_terminal_watch)
     target_compile_options(watch_walk PRIVATE ${warnings})
 
+    # Several sessions of one AI in its tab (src/sync/tab_sessions.h, src/sync/mirror.h), for TabSessionsTrace.tla.
+    add_executable(tab_sessions_walk tab_sessions_walk.cpp)
+    target_link_libraries(tab_sessions_walk PRIVATE nexus_sync)
+    target_compile_options(tab_sessions_walk PRIVATE ${warnings})
+    add_dependencies(model_checks tab_sessions_walk)
+
     # The WSL2 foreground helper's life (src/wsl_foreground.h), for WslForegroundTrace.tla.
     add_executable(wsl_foreground_walk wsl_foreground_walk.cpp)
     target_link_libraries(wsl_foreground_walk PRIVATE nexus_foreground)
@@ -942,6 +948,22 @@ tlc_test(tlc_watch_trace_faulty_stale_rejected TerminalWatchTrace TerminalWatchT
          WATCHWALK SEED 1 STEPS 1000 FAULTY stale)
 tlc_test(tlc_watch_trace_faulty_exec_rejected TerminalWatchTrace TerminalWatchTrace.cfg invariant PROPERTY TraceMatches
          WATCHWALK SEED 1 STEPS 1000 FAULTY exec)
+
+# Several sessions of one AI (src/sync/tab_sessions.h, Mirror::show and awaitNew): TabSessions.tla on four session ids,
+# a witness per property (a receive that shows the AI's first session again, whatever was chosen; one that forgets the
+# new session Command-N asked for), code traces, and two faulty walks rejected (a deadlock each).
+tlc_test(tlc_tab_sessions_spec TabSessions TabSessions.cfg pass)
+tlc_test(tlc_tab_sessions_witness_first TabSessions witnesses/WTabSessionsFirst.cfg action PROPERTY ChoiceStays)
+tlc_test(tlc_tab_sessions_witness_lost TabSessions witnesses/WTabSessionsLost.cfg action PROPERTY NewIsShown)
+tlc_test(tlc_tab_sessions_witness_stuck TabSessions witnesses/WTabSessionsStuck.cfg action PROPERTY WaitEnds)
+foreach(seed 1 2 3)
+    tlc_test(tlc_tab_sessions_trace_seed_${seed} TabSessionsTrace TabSessionsTrace.cfg pass
+             SIMPLEWALK tab_sessions_walk DATA TabSessionsTraceData SEED ${seed} STEPS 400)
+endforeach()
+foreach(fault new first)
+    tlc_test(tlc_tab_sessions_trace_faulty_${fault}_rejected TabSessionsTrace TabSessionsTrace.cfg deadlock
+             SIMPLEWALK tab_sessions_walk DATA TabSessionsTraceData SEED 1 STEPS 400 FAULTY ${fault})
+endforeach()
 
 # The helper that reads a Windows terminal tab's foreground process inside WSL2 (src/wsl_foreground.h,
 # WslForeground.tla): the spec on three requests across three launches, a witness per property (a helper kept past its

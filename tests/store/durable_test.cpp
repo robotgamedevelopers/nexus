@@ -1963,6 +1963,72 @@ void test_close_batch() {
     CHECK(ds.closed(1) && ds.size() == 1 && ds.applied("w") == 3 && ds.nextId() == 3);
 }
 
+// Several sessions of one AI (AGENTS.md "Sessions"): messages go to the AI's first session, and the second is told so;
+// a wake an AI sets for itself comes back to the session it was set in while that is open; a session holding messages
+// is not closed (they would have nowhere to go), and is once they went.
+void test_several_sessions() {
+    class Driver final : public Responder {
+    public:
+        SessionInfo defaults(const std::string& name) const override { return {name, "driver", {}, {}, {}}; }
+        std::vector<SessionChange> prepareBus(SessionId id, const std::string& prompt, std::string&) override {
+            given.emplace_back(id, prompt);
+            return {};
+        }
+        std::vector<SessionChange> send(SessionId, const std::string&) override { return {}; }
+        std::vector<SessionChange> stop(SessionId) override { return {}; }
+        void sent(SessionId, bool) override {}
+        void configured(SessionId, const SessionInfo&) override {}
+        std::vector<SessionChange> queue(SessionId, const std::string& text) override { return {SessionChange{nullptr, text}}; }
+        std::vector<std::pair<SessionId, std::string>> given;
+    } driver;
+    store::MemFs fs;
+    accounts::Registry registry;
+    registry.ais.push_back({"ada", {}, {}, {}});
+    registry.ais.push_back({"bo", {}, {}, {}});
+    std::uint64_t clock = 1764590587123;
+    const auto has = [](const std::string& s, const std::string& part) { return s.find(part) != std::string::npos; };
+    std::string why;
+    server::DurableStore ds;
+    CHECK(openOn(fs, ds));
+    Hub hub(ds, Limits{}, &driver);
+    hub.useAccounts(registry, nullptr);
+    hub.goalsWith([&] { return clock; });
+    CHECK(hub.apply(ensure(1, "ada"), &why, "w"));      // session 1
+    CHECK(hub.apply(ensure(2, "bo"), &why, "w"));       // session 2
+    CHECK(hub.apply(create(3, "bo", 2), &why, "w"));    // session 3: bo's second, beside its first
+    CHECK(hub.state().find(3) && hub.state().find(3)->info.aiName == "bo");
+    // Peer messages go to bo's first session; its second is told where they go.
+    CHECK(hub.noteSession("bo") == 2);
+    CHECK(has(hub.busStatus(2, "show agents"), "to this conversation"));
+    CHECK(has(hub.busStatus(3, "show agents"), "to bo's session 2, not to this one"));
+    // A wake bo set for itself in session 3 comes back to 3; one from ada, or one set in no session, goes to 2; one
+    // naming another AI's session, or a session not held, goes where bo's messages go.
+    CHECK(hub.wakeSession("bo", 3) == 3);
+    CHECK(hub.wakeSession("bo", 0) == 2);
+    CHECK(hub.wakeSession("bo", 1) == 2);
+    CHECK(hub.wakeSession("bo", 99) == 2);
+    // A message held for bo's first session (bo off duty) keeps it from being closed; bo's second closes.
+    Hub::LedgerAsk off;
+    off.action = "duty";
+    off.state = "off";
+    CHECK(!hub.ledgerAsk(2, off, why).empty() && why.empty());
+    const auto held = hub.sendBus(1, std::string(32, 'a'), "bo", "Review", "Please review.", {}, why);
+    CHECK(!held.empty() && why.empty() && driver.given.empty());
+    CHECK(!hub.apply(closeOf(4, 2), &why, "w") && has(why, "held for it"));
+    CHECK(hub.state().find(2) != nullptr);
+    CHECK(hub.apply(closeOf(5, 3), &why, "w") && hub.state().find(3) == nullptr);
+    // Back on duty, the message goes to session 2, and then it closes.
+    Hub::LedgerAsk on;
+    on.action = "duty";
+    on.state = "on";
+    CHECK(!hub.ledgerAsk(2, on, why).empty());
+    CHECK(hub.deliverHeld());
+    CHECK(driver.given.size() == 1 && driver.given[0].first == 2 && has(driver.given[0].second, "Please review."));
+    CHECK(hub.apply(closeOf(6, 2), &why, "w"));
+    // A closed session is no wake's target.
+    CHECK(hub.wakeSession("bo", 3) == 0);
+}
+
 const Group kGroups[] = {{"restart", test_restart}, {"resend", test_resend}, {"crash", test_crash},
                          {"batch", test_batch}, {"batch_flush", test_batch_flush}, {"take", test_take},
                          {"migrate", test_migrate}, {"kinds", test_kinds}, {"switch_notice_reconnect", test_switch_notice_reconnect},
@@ -1973,7 +2039,8 @@ const Group kGroups[] = {{"restart", test_restart}, {"resend", test_resend}, {"c
                          {"native_bus_outside_session", test_native_bus_outside_session}, {"friend_status", test_friend_status},
                          {"friend_notes", test_friend_notes}, {"friend_notes_hub", test_friend_notes_hub},
                          {"native_bus_envelope", test_native_bus_envelope},
-                         {"close", test_close}, {"close_batch", test_close_batch}};
+                         {"close", test_close}, {"close_batch", test_close_batch},
+                         {"several_sessions", test_several_sessions}};
 
 } // namespace
 
