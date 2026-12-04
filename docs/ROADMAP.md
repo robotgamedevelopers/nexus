@@ -522,6 +522,7 @@ Parked until nexus is feature complete on macOS (Glenn, 2026-11-30). The client 
 | Watch depth: speak recorder failures aloud, and validate the audio format; the model tests are too slow under load (later) | ❌ |
 | Watch depth: a fleet Mac with Xcode (mini-m5) for the nightly speech test (later) | ❌ |
 | Android client (tablet first, then phone): the iOS client's sources with the in-app ssh (libssh2 over OpenSSL 3.5, mlkem768x25519-sha256 only), in layers bottom up: L0 the core builds for arm64-v8a with NDK r30 at API 33 and its unit tests run in CI; L1 the link and the device key, proven against an sshd that allows only the post-quantum exchange; L2 one frame on a tablet over a Prax Android backend (window, input, Vulkan surface, fonts) in a NativeActivity APK; L3 touch, finger scroll shared with iOS, the soft keyboard with a real IME, the keyboard cover; L4 sound (AAudio), pause, resume and reconnect, modelled; L5 the tablet form shared with iPad; L6 the phone form shared with iPhone; L7 release | ❌ |
+| Android: the window's sound cues, as on every client: the shared voice (src/ui_sounds.h) over an AAudio playback stream of the system's own sounds, so its volume and silent modes apply; libnexus.so checked for the voice after every link | ✅ |
 | iOS client (one universal app for iPhone and iPad), what is left: the phone's own form (a menu of tabs) and voice in and out; it already builds, draws and links in the simulator and on an iPad (docs/ios.md, tests/ios) (later) | ❌ |
 | iPhone depth: a TLA+ layout model and trace check for the momentum list scroll (finger_scroll), as the rules for index arithmetic ask (later) | ❌ |
 | iOS lock depth: a trace check binding the iOS lock glue to ClientLock.tla, so the lock the phone shows is the lock the model proves (later) | ❌ |
@@ -535,7 +536,7 @@ Parked until nexus is feature complete on macOS (Glenn, 2026-11-30). The client 
 | iOS depth: four findings from the 2026-11-30 audit, parked with the platform and not fixed: the in-app ssh's host key pinning, the test gate, and where and how the device's ssh key is kept (one task each) (later) | ❌ |
 | Bring Windows, iOS and watch back to per-pull-request CI and main pushes once nexus is feature complete on macOS, not right after the first release (Glenn, 2026-11-30: "Please punt on all platforms for the moment. We focus on releasing first with MacOS only."); parked to by-hand runs in ci.yml, ios.yml and cache-warm.yml, each job back inside the 2 minutes before it gates (docs/ci-tiers.md "Parked platforms"). The macOS app and the Linux server are always supported and never parked. (later) | ❌ |
 | Windows: windows.yml back on every pull request inside its 2 minutes, warm on captain; the shaders no longer rebuild (#822), and the tests' first run after a link takes 35 to 57 s | ❌ |
-| complete | 21% |
+| complete | 24% |
 
 [Source data](roadmap.sexp)
 

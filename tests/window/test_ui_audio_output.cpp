@@ -50,7 +50,8 @@ void render(void* context, float*, uint32_t frames) { *static_cast<uint32_t*>(co
 
 int main() {
     for (const char* file : {"src/ui_audio_output.h", "src/ui_audio_queue.cpp", "src/ui_audio_prax.cpp", "src/ui_audio.cpp",
-                             "src/ui_audio.h", "src/ui_audio_pcm.h", "src/ui_audio_pcm.cpp", "src/ui_audio_linux.cpp"}) {
+                             "src/ui_audio.h", "src/ui_audio_pcm.h", "src/ui_audio_pcm.cpp", "src/ui_audio_linux.cpp",
+                             "src/ui_audio_aaudio.h", "src/ui_audio_aaudio.cpp", "src/ui_audio_android.cpp"}) {
         const auto text = read(file);
         CHECK(!text.empty());
         for (const auto& word : kInputSurface) {
@@ -75,11 +76,16 @@ int main() {
     CHECK(prax.find("PrAudioOutputBackend_Default") == std::string::npos);
     CHECK(cmake.find("src/ui_audio_linux.cpp") != std::string::npos);
     CHECK(read("src/ui_audio_linux.cpp").find("pr/audio.h") == std::string::npos);
+    // Android plays through nexus's own AAudio stream, made for output, and never through Prax's audio.
+    CHECK(read("src/ui_audio_aaudio.cpp").find("aaudio::kDirectionOutput") != std::string::npos);
+    CHECK(read("src/ui_audio_android.cpp").find("pr/audio.h") == std::string::npos);
+    CHECK(read("cmake/android.cmake").find("src/ui_audio_android.cpp") != std::string::npos);
 
-    // Every client's window plays its sounds through the one shared path (src/ui_sounds.h): the desktop's and the iOS and
-    // iPadOS app's mains attach their View to it, which sets View::playChirp. A main that does not plays nothing (iOS
-    // until 2026-12-03); cmake/ui_audio_packaged.cmake checks that each app's binary holds the voice.
-    for (const char* main : {"src/main.cpp", "src/main_ios.cpp"})
+    // Every client's window plays its sounds through the one shared path (src/ui_sounds.h): the desktop's, the iOS and
+    // iPadOS app's and the Android app's mains attach their View to it, which sets View::playChirp. A main that does not
+    // plays nothing (iOS and Android until 2026-12-03); cmake/ui_audio_packaged.cmake checks that each app's binary holds
+    // the voice.
+    for (const char* main : {"src/main.cpp", "src/main_ios.cpp", "src/main_android.cpp"})
         check(read(main).find("a.sounds.attach(a.view") != std::string::npos,
               std::string(main) + " does not attach its View to UiSounds: its window plays no sound", __LINE__);
 

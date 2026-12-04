@@ -350,6 +350,14 @@ target_link_libraries(nexus_ui_audio_pcm_tests PRIVATE nexus_ui_audio_pcm)
 add_test(NAME ui_audio_pcm_unit COMMAND nexus_ui_audio_pcm_tests)
 set_tests_properties(ui_audio_pcm_unit PROPERTIES LABELS unit)
 
+# The Android UI output's stream (src/ui_audio_aaudio.h): an AAudio playback stream of the system's sounds, over a fake
+# AAudio that records what it is asked. Built and run in every tree, the Android one (through qemu) included.
+add_executable(nexus_ui_audio_aaudio_tests test_ui_audio_aaudio.cpp)
+target_compile_options(nexus_ui_audio_aaudio_tests PRIVATE ${NEXUS_WARNINGS})
+target_link_libraries(nexus_ui_audio_aaudio_tests PRIVATE nexus_ui_audio_aaudio)
+add_test(NAME ui_audio_aaudio_unit COMMAND nexus_ui_audio_aaudio_tests)
+set_tests_properties(ui_audio_aaudio_unit PROPERTIES LABELS unit)
+
 # The UI voice's output is playback only (src/ui_audio_output.h): no input surface in the sources that open it.
 add_executable(nexus_ui_audio_output_tests test_ui_audio_output.cpp)
 target_compile_options(nexus_ui_audio_output_tests PRIVATE ${NEXUS_WARNINGS})

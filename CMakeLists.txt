@@ -617,6 +617,13 @@ target_compile_options(nexus_ui_audio_pcm PRIVATE ${NEXUS_WARNINGS})
 find_package(Threads REQUIRED)
 target_link_libraries(nexus_ui_audio_pcm PUBLIC Threads::Threads)
 
+# The Android UI output's stream (src/ui_audio_aaudio.h): an AAudio playback stream of the system's own sounds, reached
+# through a seam of AAudio's functions. No OS, no time, no Prax, so its unit test drives it with fakes on every platform;
+# src/ui_audio_android.cpp hands it the NDK's AAudio in the Android app (cmake/android.cmake).
+add_library(nexus_ui_audio_aaudio STATIC src/ui_audio_aaudio.cpp)
+target_include_directories(nexus_ui_audio_aaudio PUBLIC src)
+target_compile_options(nexus_ui_audio_aaudio PRIVATE ${NEXUS_WARNINGS})
+
 # The sprint board's scrolling (src/scroll_glide.h), and the phone list's under the finger (src/finger_scroll.h): the
 # curves and the scrollers. No OS, no time, no Prax, so that the model job builds their trace walks alone.
 add_library(nexus_scroll STATIC src/scroll_glide.cpp src/finger_scroll.cpp)

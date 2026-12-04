@@ -107,6 +107,21 @@ to its author rather than worked around here:
   status bar and the prompt under the taskbar: NativeActivity's content rect is the whole window there, and the system
   bars' insets come only from `WindowInsets`.
 
+## Sounds
+
+The window plays the same cues as the desktop's and the iOS app's (`sounds` in `docs/policy.md`: send, hold, nudge,
+copy, tab, dialog, confirm, cancel, discard, step, ready), through the same voice (`src/ui_sounds.h`). Its output is an
+AAudio stream of nexus's own (`src/ui_audio_aaudio.h`, `src/ui_audio_android.cpp`), playback only: float frames, shared
+with other apps and never exclusive, low latency, opened when a cue comes and kept open while cues follow. The stream
+is the system's own sounds (usage `ASSISTANCE_SONIFICATION`, content `SONIFICATION`, as a key's click), so the system's
+volume for them sets the level, and silent and vibrate modes and Do Not Disturb mute it; it asks for no audio focus, so
+a cue plays over music rather than stopping it. A device that goes away (headphones out) stops the stream, and the
+next cue opens a fresh one. `/quiet` and `/loud` set the selected conversation's sound and are kept per server, as on
+the desktop. The log says once which stream plays, or why none does (`adb logcat -s nexus`).
+
+`ui_audio_aaudio_unit` drives the stream over a fake AAudio. `build_unit_ui_audio_packaged_android`, and a check after
+every link, fail a `libnexus.so` that holds no voice over AAudio (`cmake/ui_audio_packaged.cmake`).
+
 ## Tests
 
 Every test of an Android build runs on the build machine through `qemu-aarch64`, as a static program (bionic's
