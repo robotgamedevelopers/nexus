@@ -246,7 +246,7 @@ canonical, and `docs/policy.md` documents the existing style groups.
 | `zoom_max` | `2` |
 | `default_zoom_desktop` | `1` |
 | `default_zoom_mobile` | `0.8` |
-| `regular_width_column` | `0.9` |
+| `tablet_edge` | `20` |
 | `title_scale` | `1.35` |
 | `heading_scale` | `1.15` |
 | `small_line_height` | `1.2` |
