@@ -238,6 +238,25 @@ Mechanisms taken from pi (earendil-works/pi, MIT), bottom up, each secured befor
 
 <!-- nova-work:lessons-from-pi:end -->
 
+## Lessons from Freehand
+
+From the paper "Freehand: The Bitter Lesson Comes to Agent Harnesses" (arXiv 2612.02442, 2026-12-01): a smaller prefix, levers handed to the AI, safety in the walls.
+
+<!-- nova-work:lessons-from-freehand:start -->
+
+| feature | done |
+|---|:---:|
+| 1. Measure the fixed prompt and tool prefix each AI starts with, in tokens, per driver: harness text, nexus startup text, bus and sprint prompts, MCP tool schemas. Then trim | ❌ |
+| 2. Measure polling: wait and poll loops per task, counted in driver and tool logs | ❌ |
+| 3. The AI sets its own timeout on long-running tools (nexus_ssh and any tool with a fixed wait cap), up to a high ceiling | ❌ |
+| 4. A status meter for each AI: one line of context size, tokens and cost or credits used, so compaction and spend are the AI's own decisions | ❌ |
+| 5. Safety stays in the environment; audit prompt text for rules that only restate those walls, and cut them | ❌ |
+| complete | 0% |
+
+[Source data](roadmap.sexp)
+
+<!-- nova-work:lessons-from-freehand:end -->
+
 ## Client lock
 
 <!-- nova-work:client-lock:start -->
