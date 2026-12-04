@@ -2,6 +2,56 @@
 
 <!-- The tables between the nova-work markers are generated from roadmap.sexp by nova-roadmap: edit the data and run `nova-roadmap render`. Everything else on this page is written by hand. -->
 
+## Milestone v2: nexus 2.0
+
+What nexus 2.0 ships (Glenn, 2026-12-04: "We do our whole security roadmap, in v2."): (a) the layer rework, nexus core,
+the application layer and the scripting layer ([docs/design/nexus-2-layers.md](design/nexus-2-layers.md)); (b) the
+items of the security roadmap (mas-bandwidth/security) whose fix lives in nexus code, by their table/row ids; (c) per-AI
+Unix users and the MCP ssh tool; (d) nova-tools and nova-sprint reimplemented from scratch in nexus, as much as
+possible in Starlark.
+
+<!-- nova-work:v2:start -->
+
+| feature | done |
+|---|:---:|
+| (a) Layer rework: nexus core, its nine layers (settled with Glenn, 2026-12-04; docs/design/nexus-2.md) | ❌ |
+| (a) Layer rework: the application layer, A1 to A13 (proposed, to be settled with Glenn; docs/design/nexus-2-layers.md) | ❌ |
+| (a) Layer rework: the scripting layer, S1 to S9 (proposed, to be settled with Glenn; docs/design/nexus-2-layers.md) | ❌ |
+| (b) security secrets/pq-rekey and pqc/pq-rekey: the nexus vault seals to post-quantum recipients only (A3) | ❌ |
+| (b) security secrets/no-env-print: key shapes and environment dumps redacted from tool results before they are recorded (A3) | ❌ |
+| (b) security secrets/scanner: a secret scan on every bus message (A9) | ❌ |
+| (b) security practice/push-guard: the push guard for AI sessions in nexus, on every driver (A5) | ❌ |
+| (b) security practice/nexus-lock: the desktop client lock (Touch ID, Windows Hello, idle relock) kept in the 2.0 window (A11) | ❌ |
+| (b) security github/nexus-own-login: AI GitHub work through the broker's central login config, never Glenn's login (A7) | ❌ |
+| (b) security identity/id-keys: per-AI ssh and signing keys minted into that AI's seat of the vault (A3) | ❌ |
+| (b) security identity/id-children: children walled, agent socket and credential helpers stripped (A5) | ❌ |
+| (b) security identity/id-studio-seat: a seat survives reboots and key changes, or fails loudly naming the fix (A3) | ❌ |
+| (b) security identity2/id-main-seat: the main session is the admin seat and is not walled; every child is, decided by nexus (A4, A5) | ❌ |
+| (b) security identity2/id-remote-exec: remote exec built into nexus, the server holding the credential, by policy, audited (A7) | ❌ |
+| (b) security fleet-workers/fw-wall: every worker on a bench walled to its own work dir and tmp (A5, A12) | ❌ |
+| (b) security fleet-workers/fw-user: a unix user per worker on each bench (A4, A12) | ❌ |
+| (b) security fleet-workers/fw-no-keys: no long-lived keys on benches; git, GitHub and ssh through the broker (A7) | ❌ |
+| (b) security fleet-workers/fw-egress: an egress allow-list per worker (A5) | ❌ |
+| (b) security fleet-workers/fw-env: no secret in a worker's environment or argv (A3, A5) | ❌ |
+| (b) security fleet-workers/fw-isolation: a microVM or container per untrusted job (A12) | ❌ |
+| (b) security fleet-workers/fw-audit: every worker command and broker call in one audit log (A6, A7) | ❌ |
+| (b) security fleet-workers/fw-tools-pinned: every tool nexus runs is our own pinned build, run by exact path (A12) | ❌ |
+| (b) security pqc/pq-mosh: the link to AES-256 and a hybrid ML-KEM key exchange (core layer 4: changes a settled core layer, Glenn's call) | ❌ |
+| (b) security pqc/pq-software: nexus's key exchange and key sizes reviewed against CNSA 2.0 | ❌ |
+| (b) security pqc/pq-tls: every TLS connection nexus makes or serves negotiates X25519MLKEM768 | ❌ |
+| (c) A Unix user per AI: the first AI is the admin seat, nexus creates every other AI's user (A4) | ❌ |
+| (c) The server launches each AI as its own user, through one privileged verb, held by core with no core change (A4) | ❌ |
+| (c) The wall blocks an AI's own ssh and shell: no ssh program, keys, agent socket or credential helpers inside it (A5) | ❌ |
+| (c) The MCP ssh tool logs in as the calling AI with its own key, and onward hops go as the same AI (A7) | ❌ |
+| (d) nova-tools reimplemented from scratch: cairn, roadmap, reserve, bus routing, config and fleet in Starlark (S4 to S6) over the C++ vault, wall, jobs, bus and work edges | ❌ |
+| (d) nova-sprint reimplemented from scratch: card machine, run, landing and merge queue, verbs and dashboard in Starlark (S7 to S9) over store transactions, ticks and work edges; not a line-by-line port, keeping what v1 taught | ❌ |
+| (d) Every state machine of nova-tools and nova-sprint (card states, judgements, hooks and rows, the run, landing and the merge queue, setup, bus delivery, reserve slots) has TLA+ bound to the code by trace checks in CI | ❌ |
+| complete | 0% |
+
+[Source data](roadmap.sexp)
+
+<!-- nova-work:v2:end -->
+
 ## nexus 2: core, application, scripting
 
 The next major release, on branch `v2`: nexus core (never breaks; as small as possible, minimal dependencies,
@@ -45,17 +95,17 @@ scripting layer (Starlark, live). The core's internal layers were settled with G
 | Fold: nexus-cairn (Go, tools/cairn) into a verb | ❌ |
 | Fold: nexus-reserve (Go, tools/reserve) into a verb | ❌ |
 | Vendor CLIs kept up to date (Glenn; details proposed): checked on the official channel on a schedule, fetched from the vendor only and verified by signature or published checksum, placed beside the current one in harness-binaries, canaried with each AI's --check, switched at a turn boundary, rolled back automatically on a failed canary or first turns, one line to the person and the AIs, a pin per harness; nexus's own copies fetched into its folder only for harnesses in use, never a global install or system runtime; builds on docs/harness-updates.md and models/HarnessUpdate.tla | ❌ |
-| nova-bus into the application layer: C++, extending nexus's bus; messages in the application store; no Redis | ❌ |
+| nova-bus from scratch (proposed placement, docs/design/nexus-2-layers.md): delivery in C++ over the application store (A9), roles and routing in Starlark (S4); no Redis | ❌ |
 | nova-bus hooks dropped as replaced: an AI in nexus is woken by its driver | ❌ |
-| nova-cairn into the application layer: a C++ verb and MCP tool over the same files | ❌ |
-| nova-config into the application layer: C++, rows with history in the application store; no PostgreSQL | ❌ |
-| nova-fleet into the application layer: C++ orchestration and records; Ansible needs Glenn's decision (recommended: an external program with its own pinned runtime, never linked) | ❌ |
-| nova-reserve into the application layer: a C++ verb | ❌ |
+| nova-cairn from scratch in Starlark (S4), notes as store records | ❌ |
+| nova-config from scratch in Starlark (S5): records with history in the application store (A2); no PostgreSQL | ❌ |
+| nova-fleet from scratch: verbs and checks in Starlark (S6) over nexus_ssh exec (A7) and the plays runner (A12); Ansible needs Glenn's decision (recommended: an external program with its own pinned runtime, never linked) | ❌ |
+| nova-reserve from scratch: slots in C++ (A6), policy in Starlark (S4) | ❌ |
 | nova-sandbox into the application layer: C++, merged into nexus's process wall | ❌ |
 | nova-secrets into the application layer: the C++ vault, no sops or age | ❌ |
-| nova-roadmap into the application layer: a C++ verb | ❌ |
-| nova-worker into the application layer: C++ in the application server of the bench's own headless nexus | ❌ |
-| nova-sprint into the application layer: C++ card machine and run service, policy in Starlark on starlark-rust, the dashboard as a nexus tab, cards in the application store (needs transactions over several records); no PostgreSQL or Redis | ❌ |
+| nova-roadmap from scratch in Starlark (S4) | ❌ |
+| nova-worker from scratch: the headless application server on each bench runs dealt work in a wall (A12), the playbook in Starlark (S8) | ❌ |
+| nova-sprint from scratch, as much as possible in Starlark: card machine (S7), run, landing and merge queue (S8), verbs and dashboard (S9), over store transactions over several records (A2), ticks (A6) and git and forge edges (A12); no PostgreSQL or Redis | ❌ |
 | nova services into the application layer: the run service, dashboard and workers as the application server's own services; PostgreSQL and Redis dropped; GitHub runners stay external | ❌ |
 | Scripting layer: Starlark customization and config inside the application hosts, edited live without reloading client or server, under 100 ms from save to screen with a test that fails if slower; a failing edit keeps the last good version and says what is wrong | ❌ |
 | complete | 0% |
