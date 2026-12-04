@@ -14,6 +14,23 @@ import unittest
 HELPER = Path(sys.argv.pop(1)).resolve()
 EMAIL = "work@example.test"
 
+# The fake Claude's interpreter. On macOS the helper runs Claude in a wall that hides the person's home directory
+# (nexus-claude-auth cli_command: REALHOME), as it must; a Python installed under it (a build configured with
+# ~/sdk/bin/python3) cannot be read there, so the fake fails to start ("execvp() ... Operation not permitted") and
+# every sign-in in this file ends 13. The system's Python stands in for one under the home directory: the interpreter
+# /usr/bin/python3 runs, not that stub itself, which writes xcrun's cache, and the wall lets nothing write but the stage.
+def _cli_python():
+    here = Path(sys.executable).resolve()
+    if sys.platform != "darwin" or not here.is_relative_to(Path.home().resolve()):
+        return sys.executable
+    found = subprocess.run(["/usr/bin/python3", "-I", "-c", "import sys; print(sys.executable)"],
+                           capture_output=True, text=True, check=True).stdout.strip()
+    if not found or Path(found).resolve().is_relative_to(Path.home().resolve()):
+        raise SystemExit("claude_auth_helper_test: no Python outside the home directory for the fake Claude")
+    return found
+
+CLI_PYTHON = _cli_python()
+
 CLI = '''#!/usr/bin/python3 -I
 import json, os, subprocess, sys, time
 from pathlib import Path
@@ -81,7 +98,7 @@ class Helper(unittest.TestCase):
 
     def call(self, op, mode="match", email=EMAIL, account=None, timeout=30, file=()):
         cli = self.root / mode
-        cli.write_text(CLI.replace("/usr/bin/python3", sys.executable, 1))
+        cli.write_text(CLI.replace("/usr/bin/python3", CLI_PYTHON, 1))
         cli.chmod(0o700)
         filed = [x for pair in file for x in ("--file", pair)]
         return subprocess.run([str(HELPER),op,"--claude",str(cli),"--account-dir",str(account or self.account),
@@ -207,7 +224,7 @@ class Helper(unittest.TestCase):
         # Place the opener and socket beside accounts/, like the sign-in runner. Capture its handoff locally.
         target = self.root / "signin-bin" / "open"
         target.parent.mkdir()
-        target.write_text("#!" + sys.executable + " -I\n" +
+        target.write_text("#!" + CLI_PYTHON + " -I\n" +
                           "import os, socket, sys\n" +
                           "with socket.socket(socket.AF_UNIX) as sock:\n" +
                           "    sock.connect(os.environ['NEXUS_SIGNIN_SOCKET'])\n" +
