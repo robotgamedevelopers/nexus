@@ -67,6 +67,13 @@ target_include_directories(peer_talk_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..
 target_compile_options(peer_talk_walk PRIVATE ${warnings})
 add_dependencies(supervisor_walk peer_talk_walk)
 
+# The accounts out of credits kept across a start (src/server/credits_book.h): its text, its expiry and its file.
+add_executable(credits_book_test credits_book_test.cpp)
+target_link_libraries(credits_book_test PRIVATE nexus_supervisor)
+target_compile_options(credits_book_test PRIVATE ${warnings})
+add_test(NAME credits_book_unit COMMAND credits_book_test)
+set_tests_properties(credits_book_unit PROPERTIES LABELS unit TIMEOUT 30)
+
 add_executable(supervisor_test supervisor_test.cpp)
 target_link_libraries(supervisor_test PRIVATE nexus_supervisor)
 target_compile_options(supervisor_test PRIVATE ${warnings})
@@ -165,7 +172,7 @@ add_dependencies(model_checks resume_walk)
 
 foreach(group start turns waiting waiting_unbounded bus_backlog coming_back protocol deadlines text failed_starts credential stop stop_hammered ai_removed
               hub_ai_removed queue take_queue take_queue_keeps_agents steer_place peer_talk shutdown restart continuation settings account place limit activity
-              holds_work wake busy interrupted recover recover_limits recover_restart recover_ending_restart throttle_not_recovered throttle_held system_prompts server_stops signin steering out_of_credits credits_held fable_only_limit
+              holds_work wake busy interrupted recover recover_limits recover_restart recover_ending_restart throttle_not_recovered throttle_held system_prompts server_stops signin steering out_of_credits credits_held credits_at_start unreachable fable_only_limit
               credits_kept credits_switch credits_cursor stale_build stale_kept compaction admin_start)
     add_test(NAME supervisor_unit_${group} COMMAND supervisor_test ${group})
     set_tests_properties(supervisor_unit_${group} PROPERTIES LABELS unit TIMEOUT 30)
@@ -1491,12 +1498,12 @@ tlc_test(tlc_grey_cursor_trace_faulty_lost_solid_rejected GreyCursorTrace GreyCu
 # limit taken as the account's (modelout), and a /model to another model that kept the model limit's hold (modelkept),
 # and a turn the person did not type opened before a wait a provider stated with a rate limit (waitsent); the walks
 # keep what comes during that wait and send it after (a wake, a bus message).
-# Seeds whose walks reach every part, the model limit's too (the walk fails one that does not).
-foreach(seed 2 107 150 157)
+# Seeds whose walks reach every part, the model limit's and a restart while held too (the walk fails one that does not).
+foreach(seed 2 107 198 215)
     tlc_test(tlc_out_of_credits_trace_seed_${seed} OutOfCreditsTrace OutOfCreditsTrace.cfg pass
              SIMPLEWALK credits_walk DATA OutOfCreditsTraceData SEED ${seed} STEPS 1000)
 endforeach()
-foreach(fault stack said stays sent lost switch red stale blind reset modelout modelkept waitsent)
+foreach(fault stack said stays sent lost switch red stale blind reset modelout modelkept waitsent forget)
     tlc_test(tlc_out_of_credits_trace_faulty_${fault}_rejected OutOfCreditsTrace OutOfCreditsTrace.cfg deadlock
              SIMPLEWALK credits_walk DATA OutOfCreditsTraceData SEED 2 STEPS 1000 FAULTY ${fault})
 endforeach()

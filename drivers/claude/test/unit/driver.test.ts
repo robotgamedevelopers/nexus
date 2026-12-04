@@ -817,6 +817,23 @@ void test('a login that fails ends the turn and the driver with no-credential', 
     assert.equal(host.exitCode, 1);
 });
 
+void test('a login that fails for want of a network is no lost login: unreachable, and the driver goes on', async () => {
+    // The Studio, 2026-12-03, at boot: DNS not up. A refused login with a network cause beside it is "can't reach
+    // Anthropic" (reach.ts): the server retries the turn, and the login stays.
+    const { host, driver } = await started();
+    driver.feed(line({ kind: 'send', turn: 1, prompt: 'a' }));
+    await settle();
+    const said = 'OAuth token refresh failed: getaddrinfo ENOTFOUND console.anthropic.com';
+    host.harness.emit(assistant(S, 'm1', [{ type: 'text', text: said }], 'authentication_failed'),
+        result(S, { isError: true, result: said }));
+    await settle();
+    const out = host.take();
+    assert.deepEqual(out.map((m) => m.kind), ['error', 'done']);
+    assert.equal(errorOf(out).code, 'unreachable');
+    assert.match(errorOf(out).cause, /^Can't reach Anthropic \(no DNS answer\)/);
+    assert.equal(host.exitCode, undefined);
+});
+
 void test('an error result: its cause, then done error; the session cost stays at its last known value', async () => {
     const { host, driver } = await started();
     driver.feed(line({ kind: 'send', turn: 1, prompt: 'a' }));

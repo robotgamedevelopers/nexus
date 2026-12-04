@@ -369,6 +369,38 @@ void before() {
     CHECK(v && v->check == "account" && has(v->reason, "grok-main is not signed in"));
     CHECK(v && has(v->fix, "nexus-server config sign-in grok-main"));
 
+    // Out of credits until a reset time the harness gave (the credits book; Studio, 2026-12-03: emma's account read as
+    // signed out after a restart while it was out until 2026-12-08 06:04 UTC): said as that, with the time, before a
+    // sign-in it may seem to need; ready (no red), its driver not started to check it.
+    out.outUntil = {{"grok-main", 1796710000}};
+    const health::Subject spent = health::subjects(out)[0];
+    CHECK(spent.outUntil == 1796710000 && !spent.accountSignedIn);
+    v = health::before(spent, files, "/Users/me", w.tablePath, "");
+    CHECK(v && v->state == Readiness::Ready && v->check == "credits");
+    CHECK(v && has(v->reason, "juno's account grok-main is out of credits until 2026-12-08 06:06 UTC."));
+    CHECK(v && !has(v->reason, "signed in") && !has(v->fix, "sign-in"));
+    CHECK(health::fingerprint(spent) != health::fingerprint(health::subjects(w)[0]));
+    // Another account's entry is not its: signed in, nothing stands in the way.
+    health::World other = w;
+    other.outUntil = {{"claude-next", 1796710000}};
+    CHECK(health::subjects(other)[0].outUntil == 0 && !health::before(health::subjects(other)[0], files, "/Users/me",
+                                                                       w.tablePath, ""));
+
+    // Its harness could not reach its provider on its last turn (Studio, 2026-12-03, at boot: no DNS yet): "can't
+    // reach", the login kept, never a sign-in, whether the account is counted signed in or not.
+    for (const bool in : {true, false}) {
+        health::World cut = w;
+        if (!in) cut.signedIn = {"claude-main"};
+        cut.unreachable = {{"grok-main", "Can't reach xAI (auth.x.ai: no DNS answer), so the login could not be "
+                                         "checked."}};
+        const health::Subject far = health::subjects(cut)[0];
+        v = health::before(far, files, "/Users/me", w.tablePath, "");
+        CHECK(v && v->check == "network" && has(v->reason, "juno can't reach its provider") &&
+              has(v->reason, "auth.x.ai: no DNS answer") && has(v->reason, "login is kept"));
+        CHECK(v && !has(v->reason, "not signed in") && !has(v->fix, "sign-in"));
+        CHECK(health::fingerprint(far) != health::fingerprint(health::subjects(w)[0]));
+    }
+
     // The harness binary gone, the driver program gone.
     files.programs["/bin/grok"] = ENOENT;
     v = health::before(s[0], files, "/Users/me", w.tablePath, "");
@@ -466,6 +498,11 @@ void judge() {
     // A missing login, a harness that dies, a slow harness, a driver that says nothing, one that cannot start.
     v = j(juno, output({hello, R"({"kind":"error","code":"no-credential","cause":"needs sign-in","fix":"Sign in.","account":"grok-main"})"}));
     CHECK(v.check == "account" && has(v.fix, "sign-in"));
+    // A login that could not be checked because the provider could not be reached (Studio, 2026-12-03, at boot): no
+    // missing login, whatever step it came at; "can't reach", and the login is kept.
+    v = j(juno, output({hello, R"({"kind":"error","code":"unreachable","cause":"Can't reach Meta (api.meta.ai: no DNS answer), so the login could not be checked.","fix":"Nothing to do.","check":"account","account":"muse-main"})"}));
+    CHECK(v.check == "network" && has(v.reason, "can't reach its provider") && has(v.reason, "login is kept") &&
+          has(v.reason, "api.meta.ai: no DNS answer") && !has(v.reason, "no usable login") && !has(v.fix, "sign-in"));
     v = j(juno, output({hello, R"({"kind":"error","code":"other","cause":"grok ended by signal 9","fix":"Reinstall grok.","check":"harness","signal":9})"}));
     CHECK(v.check == "harness" && v.fix == "Reinstall grok.");
     // An AI whose sandbox keeps it from its checkout's .git cannot commit (2026-11-29: index.lock refused).

@@ -36,6 +36,7 @@
 #include "policy/limits.h"
 #include "policy/stale.h"
 #include "server/ai_health.h"
+#include "server/credits_book.h"
 #include "server/one_home.h"
 #include "server/ai_readiness.h"
 #include "server/builds.h"
@@ -739,6 +740,7 @@ bool Server::restoreAll(std::string* why) {
     driverOptions.wall = [] { return static_cast<std::uint64_t>(wallMs()); };
     driverOptions.notesDir = paths_.dir + "/notes";     // the wakes and the board (server/note_store.h)
     driverOptions.notesDirNow = [this] { return dirNow("notes"); };   // where the directory is when they are opened
+    driverOptions.creditsBook = paths_.dir + "/credits";   // accounts out of credits, across a start (credits_book.h)
     // Whether a wake from another AI may start `ai`'s driver: its notify filter's wake-from-others kind, kept in the store.
     driverOptions.wakesFromOthers = [this](const std::string& ai) {
         return hub_ == nullptr || (hub_->notifyOff(ai) & sync::bit(sync::NoteKind::WakeFromOthers)) == 0;
@@ -1754,6 +1756,10 @@ void Server::healthScan(Millis now) {
     world.home = paths_.home;
     world.verifiedHelper = verifiedHelper_;
     world.authClaude = authClaude_;
+    if (drivers_) {
+        world.outUntil = drivers_->outUntil();
+        world.unreachable = drivers_->unreachable();
+    }
     std::vector<health::Subject> subjects = health::subjects(world);
     std::vector<std::string> names;
     for (const health::Subject& s : subjects) names.push_back(s.name);
@@ -3944,6 +3950,8 @@ std::vector<health::Row> checkWith(const Paths& p, const std::string& drivers, c
     world.machine = serverMachine(settings.machine, host);
     world.hostName = host;
     world.home = p.home;
+    // The accounts out of credits as the server last wrote them (server/credits_book.h), as its health check takes them.
+    world.outUntil = loadCreditsBook(p.dir + "/credits", static_cast<std::uint64_t>(wallMs()) / 1000).entries();
     if (!self.empty()) world.verifiedHelper = helperOfThisBuild(store::dir_of(self));
     const char* path = std::getenv("PATH");
     world.authClaude = settings.claude.empty() ? claudeOnPath(path ? path : "/usr/bin:/bin") : settings.claude;

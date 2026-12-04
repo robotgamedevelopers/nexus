@@ -184,6 +184,15 @@ Supervisor::Supervisor(Config config, sync::DriverState state, Millis now, Outpu
         state_.working = false;     // in this step, with the prompt: never told twice for one stop
         out_.durable = true;
     }
+    // Out of credits before the restart (Config::outAtStart): out now, before anything starts, so that nothing but the
+    // person's own prompt goes to the account until its reset time. The start is held as after the limit itself
+    // (rotationExhausted): work the server owes (the prompt that tells the AI to go on) waits, and the person's prompt,
+    // a sign-in or a switch of account lifts it, as do the credits' reset (the next message then goes: prompt).
+    if (config_.outAtStart.out && !config_.outAtStart.account.empty() && config_.outAtStart.account == config_.account) {
+        credits_.limitReported(config_.outAtStart.resetAt, config_.outAtStart.account);
+        credits_.exhausted();
+        if (outHeld()) held_ = true;
+    }
     advance(now);
     *out = finish();
 }
@@ -1007,6 +1016,12 @@ void Supervisor::receive(const DriverMessage& message, Millis now) {
         if (e->code == ErrorCode::RateLimit && current && phase_ != Phase::Stopping) {
             credits_.throttled(e->resetsAt);
         }
+        // The provider not reached, so the login not checked (the drivers' reach.py and reach.ts): no lost login. Not
+        // held, never signed out, never noCredential_: the turn's error is one more harness failure, owed a recovery
+        // with its backoff (close, owe; Supervisor.tla, an error of code ""), and the health check says "can't reach".
+        if (e->code == ErrorCode::Unreachable) {
+            unreachable_ = lastCause_;
+        }
         if (e->code == ErrorCode::NoCredential) {
             out_.account = driverAccount_;
             out_.signedIn = false;
@@ -1561,6 +1576,7 @@ void Supervisor::close(Millis now) {
     if (turnErrored_ && turnErrorRecovers_) {
         owe(phase_ == Phase::Working, now);
     }
+    if (!turnErrored_) unreachable_.clear();    // a turn that went well reached the provider
     giveBack();
     compactionCleared("its turn ended");
     state_.openTurn = 0;

@@ -172,6 +172,10 @@ struct Config {
     // The time now in milliseconds since 1970, for the reset time a harness gives with a usage limit (creditsHeld):
     // unset, no reset time is ever known to lie ahead, and nothing is held for one.
     std::function<std::uint64_t()> wallMs{};
+    // Out of credits on this session's account when the server started (server/credits_book.h, Drivers::config): out
+    // from the start, with the reset time the harness gave before the restart, so that the hold holds from the start
+    // (OutOfCredits.tla Held) and the window shows the bubble. Taken only for the session's own account.
+    sync::Credits outAtStart{};
 };
 
 // The model's phases: no driver; started, waiting for its hello; idle; a turn open; a stop written for the open turn,
@@ -416,6 +420,9 @@ public:
     bool turnErrored() const { return turnErrored_; }   // the last turn that opened ended in an error the driver reported
     bool limitErrored() const { return limitErrored_; }  // and that error was the account's usage limit
     bool crashed() const { return crashed_; }   // the last driver failed, and none has said hello since
+    // Its harness could not reach its provider to check the login (ErrorCode::Unreachable): the driver's cause, until a
+    // turn ends with no error. Never a lost login: the health check says "can't reach" (health::World::unreachable).
+    const std::string& unreachable() const { return unreachable_; }
     bool unconfigured() const { return config_.command.empty(); }  // no driver configured
     bool shuttingDown() const { return down_; }
     const std::string& model() const { return config_.model; }
@@ -741,6 +748,7 @@ private:
     int failed_ = 0;
     bool held_ = false;
     bool noCredential_ = false;
+    std::string unreachable_;           // unreachable(); in memory only, learned again from the next start's turn
     bool turnErrored_ = false;          // the last turn opened has had an error reported for it; a new turn clears it
     bool limitErrored_ = false;         // that error was the account's usage limit (shownActivity: no break)
     Credits credits_;                   // out of credits (server/credits.h); in memory only

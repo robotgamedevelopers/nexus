@@ -43,6 +43,7 @@
 
 #include "driver/protocol.h"
 #include "server/bus_relay.h"
+#include "server/credits_book.h"
 #include "server/driver_table.h"
 #include "server/note_store.h"
 #include "server/reply_image.h"
@@ -207,6 +208,10 @@ public:
         // rest, docs/policy.md): the NEXUS_TOOL_ANSWER value each driver is started with (toolAnswerEnv). Empty: the
         // defaults' value (policy::ServerLimits{}).
         std::string toolAnswer{};
+        // The accounts out of credits with a reset time ahead, kept across a start (server/credits_book.h; the server's
+        // <dir>/credits). Read at start(), each session's supervisor taking its account's entry (Config::outAtStart),
+        // and written as a session's credits run out with a reset time and come back (keepBook). Empty: in memory only.
+        std::string creditsBook{};
     };
 
     // Over the sessions in `store`; attach() the hub that commits to it before anything else.
@@ -216,6 +221,12 @@ public:
     Drivers& operator=(const Drivers&) = delete;
 
     void attach(sync::Hub& hub) { hub_ = &hub; }
+    // Each account out of credits with a reset time still ahead (the credits book; Unix seconds), for the health check
+    // (health::World::outUntil): an AI on one is out of credits until then, not signed out.
+    std::map<std::string, std::uint64_t> outUntil() const;
+    // Each account whose harness could not reach its provider on its last turn (Supervisor::unreachable), with the
+    // driver's cause, for the health check (health::World::unreachable): "can't reach", never signed out.
+    std::map<std::string, std::string> unreachable() const;
     // The policy's timers and limits (policy/limits.h) for every session, running or started later: a driver's steps,
     // its failed starts and its recoveries. Takes effect from the next decision; writes and starts nothing.
     void setLimits(const policy::ServerLimits& limits);
@@ -391,6 +402,7 @@ private:
         mutable int recoveries = 0;   // the supervisor's recoveries the hub was told of (showOpen, Hub::noteRestart)
         // An admin AI asked to start this session's driver again (adminStart): who, run at the slot's next serve.
         std::string startAskedBy;
+        mutable std::string booked;   // the account this session put in the credits book as out (keepBook), or ""
     };
 
     std::string aiOf(sync::SessionId id) const;
@@ -429,6 +441,7 @@ private:
     bool hiddenFailure(sync::SessionId id, const Effect& e) const;
     sync::EntryRef plainEntry(sync::SessionId id, const Effect& e) const;
     bool showOpen(sync::SessionId id, const Slot& t);
+    void keepBook(const Slot& t);   // the session's credits into the credits book, written when it changed
     bool showResolved(sync::SessionId id, const ResolvedDriver& driver);
     bool commit(sync::SessionId id, const Output& out, bool* changed = nullptr);
     void carryOut(sync::SessionId id, Slot& t, const Command& c, std::vector<Output>& more, Millis now);
@@ -449,6 +462,8 @@ private:
     Host* host_ = nullptr;
     sync::Hub* hub_ = nullptr;
     std::map<sync::SessionId, Slot> slots_;
+    CreditsBook creditsBook_;       // Options::creditsBook as read at start() and kept since
+    std::string creditsBookSaid_;   // the book's last write failure logged, so that it is said once
     // A send between send() and sent().
     std::optional<Supervisor> pendingSup_;
     Output pendingOut_;
