@@ -241,6 +241,21 @@ struct Window {
         }
         return taken;
     }
+    // A finger's tap: down and up by a touch pointer at one place; `cancel` ends it as a pan would (the system took it).
+    bool tap(PrVec2 at, bool cancel = false) {
+        PrAppEvent e{};
+        e.kind = PrAppEventKind_PointerDown;
+        e.pointer.position = at;
+        e.pointer.type = PrAppPointerType_Touch;
+        e.pointer.primary = true;
+        e.pointer.clicks = 1;
+        bool taken = input(e);
+        frame();
+        e.kind = cancel ? PrAppEventKind_PointerCancel : PrAppEventKind_PointerUp;
+        taken = input(e) && taken;
+        frame();
+        return taken;
+    }
     bool enter(PrAppModifierFlags modifiers = 0) { return key(PrAppKey_Enter, PrAppKeyCode_Enter, modifiers); }
     bool escape() { return key(PrAppKey_Escape, PrAppKeyCode_Escape); }
     // Command-? as macOS reports it: "?" with Command and Shift held.
@@ -396,6 +411,37 @@ void modal() {
     CHECK(!w.view.help.open);
     w.frame();
     CHECK(w.promptFocused() && w.ai().draft == "keep");
+}
+
+// A touch screen with no keyboard has no Escape: there the esc key in the card's corner is Escape, a finger's tap on it
+// closing the sheet. Fully modal otherwise (Glenn, 2026-12-02: "fully model. nothing until you esc."): a tap outside the
+// card or on it elsewhere, a press taken for a pan, a mouse's click on the key, and a tap on the key while a keyboard
+// is attached close nothing. Plants: the key closes on a mouse's click; it closes with a keyboard attached; a tap
+// outside closes; the key never closes.
+void theEscKeyIsATouchScreensEscape() {
+    Window w;
+    w.commandQuestion();
+    w.frame();
+    CHECK(w.view.help.open && w.valid(w.view.help.card) && w.valid(w.view.help.closeKey));
+    const PrRect card = w.bounds(w.view.help.card), key = w.bounds(w.view.help.closeKey);
+    const PrVec2 onKey{(key.left + key.right) / 2, (key.top + key.bottom) / 2};
+    CHECK(key.left >= card.left && key.right <= card.right && key.top >= card.top && key.bottom <= card.bottom);
+    CHECK(w.tap(PrVec2{4, w.extent.y - 4}));
+    CHECK(w.view.help.open);                                                   // outside: nothing
+    CHECK(w.tap(PrVec2{(card.left + card.right) / 2, (card.top + card.bottom) / 2}));
+    CHECK(w.view.help.open);                                                   // on the card elsewhere: nothing
+    CHECK(w.click(onKey));
+    CHECK(w.view.help.open);                                                   // a mouse: nothing
+    CHECK(w.tap(onKey, true));
+    CHECK(w.view.help.open);                                                   // a pan: nothing
+    w.view.device.hardwareKeyboard = true;
+    CHECK(w.tap(onKey));
+    CHECK(w.view.help.open);                                                   // a keyboard attached: Escape is its own
+    w.view.device.hardwareKeyboard = false;
+    CHECK(w.tap(onKey));
+    CHECK(!w.view.help.open);                                                  // no keyboard: the key is Escape
+    w.frame();
+    CHECK(w.promptFocused());
 }
 
 // The popup (Glenn, 2026-12-02: "Maybe just fit it in as a popup over the overlay?", "it does 50% darken the rest of
@@ -1355,6 +1401,7 @@ int main(int argc, char** argv) {
     }
     opensAndCloses();
     modal();
+    theEscKeyIsATouchScreensEscape();
     popupOverADimmedWindow();
     stillFrames();
     scrolling();
