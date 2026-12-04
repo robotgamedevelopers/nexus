@@ -191,6 +191,8 @@ returns to the draft. The tab strip stays available while a selector is open.
 The returned `message_card` controls heading size, card fill, radius, `selected_fill`, `selected_ink`
 and `email_weight`. Set `row_height`, `row_gap` and `heading_gap` in multiples of the active body
 line height. `selector_width_em` fixes the selector width in body-font units (default 16).
+`ask_width_em` fixes the ask card's width (the sign-in code, a secret) the same way (default 40: a whole
+75-character code, masked, on one line), never wider than the window less `dialog_margin` each side.
 `vertical_extension` adds a percentage of the content height above and below the card (default 10).
 `selected_opacity` sets the highlight alpha (default 0.5). `selected_radius` sets its corner radius.
 `unselected_weight` sets the ordinary account font weight.

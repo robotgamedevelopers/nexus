@@ -58,11 +58,13 @@ constexpr double kFrame = 1.0 / 120;
 struct FakeSecrets final : Secrets {
     SecretAsk ask{1, "a1", "oauth-token", "rowan", "to sign in", VaultPage::None, {}};
     bool on = false;
+    std::string text;                   // what the field holds
+    std::vector<std::string> given;     // each value submitted: it goes nowhere, and nothing ever answers
     const SecretAsk* showing() override { return on ? &ask : nullptr; }
-    std::string_view typed() override { return {}; }
-    void type(std::string_view) override {}
-    void submit() override { on = false; }
-    void cancel() override { on = false; }
+    std::string_view typed() override { return text; }
+    void type(std::string_view t) override { text = t; }
+    void submit() override { given.push_back(text); text.clear(); on = false; }
+    void cancel() override { text.clear(); on = false; }
 };
 
 struct FakeServerChoice final : ServerChoice {
@@ -181,6 +183,50 @@ struct Window {
     }
     void frames(int n) {
         for (int i = 0; i < n; ++i) frame();
+    }
+
+    void push(PrAppEvent e) {
+        e.time = time;
+        if (!host.event(e)) prUiPushEvent(ui, kPrUiViewportMain, &e);
+    }
+    void paste(const std::string& text) {
+        PrAppEvent e{};
+        e.kind = PrAppEventKind_Paste;
+        e.input.text = PrStringView{text.data(), text.size()};
+        push(e);
+    }
+    void typeText(const std::string& text) {
+        PrAppEvent e{};
+        e.kind = PrAppEventKind_Text;
+        e.input.text = PrStringView{text.data(), text.size()};
+        push(e);
+    }
+    void key(PrAppKey k, PrAppKeyCode code) {
+        PrAppEvent e{};
+        e.kind = PrAppEventKind_KeyDown;
+        e.keyboard.key = k;
+        e.keyboard.code = code;
+        push(e);
+        e.kind = PrAppEventKind_KeyUp;
+        push(e);
+    }
+    // A text node anywhere in the tree holds `text`.
+    bool holds(PrLayoutNode node, const std::string& text) const {
+        if (prLayoutNodeKind(tree, node) == PrLayoutNodeKind_Text) {
+            const PrStringView t = prLayoutNodeText(tree, node);
+            if (std::string_view(t.data, t.size).find(text) != std::string_view::npos) return true;
+        }
+        for (PrLayoutNode c = prLayoutNodeFirstChild(tree, node); c != kPrLayoutNodeNone; c = prLayoutNodeNextSibling(tree, c))
+            if (holds(c, text)) return true;
+        return false;
+    }
+    // Under the viewport's root, and under the top of the ask card's field (the kit places a modal in a layer of its own).
+    bool holdsText(const std::string& text) const {
+        if (holds(prLayoutTreeRoot(tree), text)) return true;
+        PrLayoutNode top = view.secretField;
+        if (top == kPrLayoutNodeNone || !prLayoutNodeIsValid(tree, top)) return false;
+        while (prLayoutNodeParent(tree, top) != kPrLayoutNodeNone) top = prLayoutNodeParent(tree, top);
+        return holds(top, text);
     }
 
     PrRect bounds(PrLayoutNode node) const {
@@ -306,6 +352,163 @@ void dialogs() {
             w.frames(4);
             CHECK(w.centred("server"));
         }
+    }
+}
+
+// The ask card (view.cpp askCard; Glenn, 2026-12-03: "It could be just a simple wide rounded box with one text and a big
+// entry dialog.", "you actually HIDE the select/sign in dialog, then immediately show this as a full model with bright
+// orange pulsing outline", "as soon as you paste the code in, the modal disappears", "There should not be things where
+// we sit and wait for a RTT before closing a dialog on some input"), for the sign-in code over a signed-out account's
+// selector. The secrets here never answer: nothing the card does waits for a reply. The code is made up: "4/0A" and 71
+// x's, the length and shape of a real one.
+// A length in pixels (a px word: 26.6 fixed point above its low bit).
+float lengthPx(PrLayoutLength l) { return float(int32_t(l.bits) >> 1) / 64; }
+
+const std::string kFakeCode = "4/0A" + std::string(71, 'x');
+
+void askOverSelector(Window& w) {
+    w.current = "a3";
+    w.publish();
+    w.frames(4);
+    w.secrets.ask = SecretAsk{LinkSecrets::kCodeAsk | 3, "a3", "sign-in code", "", "Paste the code here", VaultPage::None, {}};
+}
+
+// The selector goes in the very frame the card comes. Plant: draw the selector or the sign-in card while a value is
+// asked (accountPanel without `asking != nullptr`).
+void askHidesTheSelector() {
+    for (const auto size : kSizes) {
+        Window w(size);
+        askOverSelector(w);
+        CHECK(w.popup("account_selector") != kPrLayoutNodeNone || w.popup("sign_in") != kPrLayoutNodeNone);
+        w.secrets.on = true;
+        w.frame();
+        CHECK(w.popup("secret") != kPrLayoutNodeNone);
+        CHECK(w.popup("account_selector") == kPrLayoutNodeNone && w.popup("sign_in") == kPrLayoutNodeNone);
+        CHECK(w.centred("secret"));
+    }
+}
+
+// The card is the /select card's (Part::SelectorCard: its fill and corners), wide, one centred line and one pill, and
+// nothing else: no title bar, no close button, no "asked by", no reveal, no quote marks. Plants: draw it as Prax's
+// dialog (typedDialogStyle) again; put back the reveal or the "asked by" line; quote the line.
+void askCardLook() {
+    for (const auto size : kSizes) {
+        Window w(size);
+        askOverSelector(w);
+        w.secrets.on = true;
+        w.frames(3);
+        const PrLayoutNode card = w.popup("secret");
+        CHECK(card != kPrLayoutNodeNone);
+        if (card == kPrLayoutNodeNone) continue;
+        const float k = w.look.ui.scale(w.view.askedTextSteps);
+        const PrLayoutStyle record = prLayoutStyleRecord(w.tree, prLayoutNodeStyle(w.tree, card));
+        const auto d = prLayoutDecorationStyleRecord(w.tree, record.groups[PrLayoutGroup_Decoration]);
+        const PrColor fill = prColor16FromColor(PrColor{((w.look.messageCard.fill >> 16) & 255) / 255.0f,
+            ((w.look.messageCard.fill >> 8) & 255) / 255.0f, (w.look.messageCard.fill & 255) / 255.0f, 1});
+        const PrColor got = d.background;
+        CHECK(got.r == fill.r && got.g == fill.g && got.b == fill.b && got.a == fill.a);
+        CHECK(std::fabs(lengthPx(d.radii[0]) - w.look.messageCard.radius * k) < 0.5f);
+        // Wide: the ask width, or the window less its margins.
+        const PrRect b = w.bounds(card);
+        const float wide = std::min(w.look.messageCard.askWidthEm * w.look.ui.body_size * k,
+                                    size.x - 2 * w.look.ui.dialog_margin * k);
+        CHECK(std::fabs((b.right - b.left) - wide) < 1);
+        CHECK(w.holdsText("Paste the code here"));
+        CHECK(!w.holdsText("\xe2\x80\x9c") && !w.holdsText("Hold to reveal") && !w.holdsText("asked by") &&
+              !w.holdsText("sign-in code"));
+        // One pill: the field spans the card's content, its ends round.
+        const PrLayoutNode field = w.view.secretField;
+        CHECK(field != kPrLayoutNodeNone);
+        if (field == kPrLayoutNodeNone) continue;
+        const PrRect f = w.bounds(field);
+        const auto fd = prLayoutDecorationStyleRecord(w.tree,
+            prLayoutStyleRecord(w.tree, prLayoutNodeStyle(w.tree, field)).groups[PrLayoutGroup_Decoration]);
+        CHECK(std::fabs(lengthPx(fd.radii[0]) - (f.bottom - f.top) / 2) < 1);
+        CHECK((f.right - f.left) > 0.8f * (b.right - b.left));
+    }
+}
+
+// The card takes every input: what is typed goes to its field and nowhere else (the prompt keeps its draft), and the
+// window's own keys do nothing behind it. Plant: let the window's shortcuts or the prompt take keys while it shows.
+void askTakesAllInput() {
+    Window w(kSizes[0]);
+    askOverSelector(w);
+    w.secrets.on = true;
+    w.frames(3);
+    const std::string draft = w.model.tab(w.model.active()).draft;
+    const std::size_t tabs = w.model.tab_count(), active = w.model.active();
+    w.typeText("abc");
+    w.frame();
+    CHECK(w.secrets.text == "abc" && w.model.tab(w.model.active()).draft == draft);
+    // The window's own chord for another tab, as the profile binds it: the tab stays as it was behind the card; once
+    // the card is gone the same chord moves (so the check is not empty).
+    const Shortcut* other = nullptr;
+    for (const auto& binding : w.view.windowApp.shortcuts)
+        if (binding.command == WindowCommand::SelectTab && std::size_t(binding.argument) < tabs &&
+                std::size_t(binding.argument) != active && other == nullptr)
+            other = &binding;
+    CHECK(other != nullptr);
+    if (other == nullptr) return;
+    const Shortcut chord = *other;
+    const auto press = [&] {
+        PrAppEvent t{};
+        t.kind = PrAppEventKind_KeyDown;
+        t.keyboard.key = chord.key;
+        t.modifiers = chord.modifiers;
+        w.push(t);
+        t.kind = PrAppEventKind_KeyUp;
+        w.push(t);
+        w.frame();
+    };
+    press();
+    CHECK(w.model.tab_count() == tabs && w.model.active() == active && w.popup("secret") != kPrLayoutNodeNone);
+    CHECK(w.secrets.given.empty());
+    w.secrets.on = false;
+    w.frames(2);
+    press();
+    CHECK(w.model.active() == std::size_t(chord.argument));
+}
+
+// A paste gives itself at once, cut of the spaces, line breaks and quote marks around it, and the card is gone in that
+// same frame, with nothing answering; a paste of nothing (spaces and quotes alone) gives nothing and the card stays;
+// Enter gives what is typed, the card gone in that frame. Plants: no paste submit (askCard ignores secretPasted); close
+// only on the secrets' reply (keep the card until showing() is null at the next frame's start); submit an empty paste.
+void askPasteGivesAtOnce() {
+    for (const std::string& pasted : {"  \"" + kFakeCode + "\"\n", kFakeCode, "\xe2\x80\x9c" + kFakeCode + "\xe2\x80\x9d"}) {
+        Window w(kSizes[0]);
+        askOverSelector(w);
+        w.secrets.on = true;
+        w.frames(3);
+        const std::uint64_t shown = w.view.secretShown;
+        CHECK(shown != 0);
+        w.paste(pasted);
+        w.frame();
+        CHECK(w.secrets.given.size() == 1 && askValue(w.secrets.given.empty() ? "" : w.secrets.given[0]) == kFakeCode);
+        CHECK(w.view.secretShown == 0 && w.popup("secret") == kPrLayoutNodeNone);
+    }
+    {
+        Window w(kSizes[0]);
+        askOverSelector(w);
+        w.secrets.on = true;
+        w.frames(3);
+        w.paste("  \"\" \n");
+        w.frame();
+        CHECK(w.secrets.given.empty() && w.popup("secret") != kPrLayoutNodeNone);
+    }
+    {
+        // A secret that never closes itself: the card goes on its own, in the frame of the Enter.
+        Window w(kSizes[0]);
+        askOverSelector(w);
+        w.secrets.on = true;
+        w.frames(3);
+        w.typeText(kFakeCode);
+        w.frame();
+        CHECK(w.secrets.given.empty());
+        w.secrets.on = true;
+        w.key(PrAppKey_Enter, PrAppKeyCode_Enter);
+        w.frame();
+        CHECK(w.secrets.given.size() == 1 && w.secrets.given[0] == kFakeCode);
+        CHECK(w.view.secretShown == 0);
     }
 }
 
@@ -512,6 +715,7 @@ void goldenOutlines() {
     const auto select = [](Window& w) { CHECK(openAccountDialog(w.view, AccountMenuView::Dialog::Select)); };
     const auto account = [](Window& w) { CHECK(openAccountDialog(w.view, AccountMenuView::Dialog::Account)); };
     const auto signedOut = [](Window& w) { w.current = "a3"; w.publish(); };
+    const auto ask = [](Window& w) { askOverSelector(w); w.secrets.on = true; };
     const auto choice = [](const char* kind) {
         return [kind](Window& w) {
             w.catalog = R"({"default":"model-a","models":{"model-a":["low","high"],"model-b":["high"]}})";
@@ -530,6 +734,7 @@ void goldenOutlines() {
             pageAt("account_selector", at, signedOut),
             pageAt("account_selector", at, choice("model")),
             pageAt("account_selector", at, choice("effort")),
+            pageAt("secret", at, ask),
         };
         for (const auto& page : pages) {
             CHECK(page.drawn);
@@ -541,7 +746,8 @@ void goldenOutlines() {
     // No idle animation (reduced motion: view.cpp idleAnimation): every page holds the lamp lit, at any time.
     for (const double at : {1000.0, 1000.375}) {
         for (const auto& page : {pageAt("help", at, help, true), pageAt("account_modal", at, select, true),
-                                 pageAt("account_selector", at, signedOut, true), pageAt("account_dialog", at, account, true)}) {
+                                 pageAt("account_selector", at, signedOut, true), pageAt("account_dialog", at, account, true),
+                                 pageAt("secret", at, ask, true)}) {
             CHECK(page.drawn);
             CHECK(page.level == 255);
         }
@@ -568,6 +774,10 @@ int main() {
     refusal();
     signIn();
     dialogs();
+    askHidesTheSelector();
+    askCardLook();
+    askTakesAllInput();
+    askPasteGivesAtOnce();
     lock();
     help();
     lines();

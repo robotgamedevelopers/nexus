@@ -532,7 +532,7 @@ checks every row of this table with the setting on and off for Linux and Windows
 | `sign_in_server_machine` | `"Open nexus on the server machine to sign in."` |
 | `sign_in_callback_gone` | `"The sign-in callback is no longer waiting. Retry when this attempt ends."` |
 | `sign_in_code_name` | `"sign-in code"` |
-| `sign_in_code_hint` | `"Paste the code the sign-in page showed after you signed in, then press Enter."` |
+| `sign_in_code_hint` | `"Paste the code here"` |
 | `vault_title` | `"Secrets"` |
 | `vault_enter_value` | `"Enter the value, then press Return to save."` |
 | `vault_saving` | `"Saving…"` |

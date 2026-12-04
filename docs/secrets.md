@@ -28,10 +28,14 @@ below says what the binding covers, and what it does not yet.
    such as `api-key`), and who asks.
 3. Every connected window that can take requests receives it in its state. The server knows no tabs (AGENTS.md), so
    it offers the request to every such window, not to the one showing the asker's session.
-4. A window shows a dialog for the oldest open request it has not answered, one at a time. A person pastes the value
-   into one window and presses Enter, or presses Escape to cancel. The field stays masked. Holding **Hold to reveal** previews the current entry inside the dialog until the person releases it.
-5. Enter sends the value up that window's actions to the server, once, and closes that window's dialog. Escape sends
-   a cancel. Nothing is ever sent to another window.
+4. A window shows the ask card for the oldest open request it has not answered, one at a time: a full modal in the
+   window's middle, the /select card's look with the pulsing orange outline, one centred line (who asks and why, or
+   for the sign-in code "Paste the code here") and one long masked field. A person pastes the value into one window, or
+   types it and presses Enter, or presses Escape to cancel. There is no reveal: the field stays masked.
+5. A paste gives itself at once (spaces and line breaks around it are cut, and the sign-in code's quote marks too; a
+   paste of nothing gives nothing), as Enter gives what is typed: the value goes up that window's actions to the server, once, and the card
+   closes in that same frame, never waiting for the server's reply. Escape sends a cancel. Nothing is ever sent to
+   another window.
 6. The server takes the first answer for an open request, against the request's state when it processes it. A value
    not of a token's shape (nothing, more than 16 KiB, or anything but printable ASCII without spaces: two words, a
    line break inside it, a pasted sentence) is refused `malformed`, saying why and never what. Otherwise it writes the

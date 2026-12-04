@@ -261,9 +261,11 @@ void pastedCodeAnywhere() {
     CHECK(f.port.sent.size() == 3 && f.signIn.typedCode().empty() && secrets.showing() != nullptr);
     CHECK(f.signIn.problem.find("not a sign-in code") != std::string::npos);
     f.signIn.problem.clear();
-    secrets.type(code);
+    // Copied with its quote marks (curly, as a page or a chat brings them) and a line break: sent without them.
+    const std::string quoted = "4/0A" + std::string(71, 'x');
+    secrets.type(" \xe2\x80\x9c" + quoted + "\xe2\x80\x9d\n");
     secrets.submit();
-    CHECK(f.port.sent.size() == 4 && f.port.sent.back().secret.bytes() == code && f.signIn.codeSent(3));
+    CHECK(f.port.sent.size() == 4 && f.port.sent.back().secret.bytes() == quoted && f.signIn.codeSent(3));
     // Taken: the state that acknowledges it no longer wants a code, and nothing asks again.
     sync::Sessions taken = offering("tokWindowA1", google, "studio", "antigravity", false);
     taken.setNextAction(5);

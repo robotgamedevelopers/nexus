@@ -261,14 +261,8 @@ void LinkSignIn::submitCode() {
         wipeCode();
         return;
     }
-    // A paste brings spaces and line breaks at its ends: cut, as the secret dialog cuts them.
-    std::string_view v = typed_.bytes();
-    while (!v.empty() && (v.front() == ' ' || v.front() == '\t' || v.front() == '\r' || v.front() == '\n')) {
-        v.remove_prefix(1);
-    }
-    while (!v.empty() && (v.back() == ' ' || v.back() == '\t' || v.back() == '\r' || v.back() == '\n')) {
-        v.remove_suffix(1);
-    }
+    // A paste brings spaces, line breaks and quote marks at its ends: cut (askValue).
+    const std::string_view v = askValue(typed_.bytes());
     if (v.empty()) {
         return;
     }
@@ -2477,6 +2471,10 @@ bool FrameHost::route(const PrAppEvent& e) {
     // While the secret dialog shows, every event is the window's tree's, where the dialog's field has the focus: none
     // reaches the sprint tab's page or a terminal's shell, so a value typed or pasted goes only to the field.
     if (view->secrets != nullptr && view->secrets->showing() != nullptr) {
+        // A paste into the ask card's field gives itself once the field has it (view.cpp askCard).
+        if (e.kind == PrAppEventKind_Paste && ui != nullptr && view->secretField != kPrLayoutNodeNone &&
+                prUiFocus(ui) == view->secretField)
+            view->secretPasted = true;
         return false;
     }
     if (view->selectorVisible() && isInputEvent(e)) {

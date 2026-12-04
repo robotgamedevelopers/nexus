@@ -1442,6 +1442,7 @@ int nexusClientMain(int argc, char** argv) {
     bool hideShot = false;
     bool lockedShot = false;
     bool helpShot = false;          // --help-sheet: the screenshot shows the help sheet open (help_sheet.h)
+    bool askShot = false;           // --ask-code: the screenshot shows the sign-in code's ask card (view.cpp askCard)
     float helpScroll = 0;           // --help-scroll PX: scrolled that far down
     float shotWidth = 0, shotHeight = 0;    // --size WxH: the screenshot's size in points
     bool usage = false;
@@ -1471,6 +1472,8 @@ int nexusClientMain(int argc, char** argv) {
             hideShot = true;
         } else if (std::strcmp(argv[i], "--locked") == 0) {
             lockedShot = true;
+        } else if (std::strcmp(argv[i], "--ask-code") == 0) {
+            askShot = true;
         } else if (std::strcmp(argv[i], "--help-sheet") == 0) {
             helpShot = true;
         } else if (std::strcmp(argv[i], "--help-scroll") == 0 && i + 1 < argc) {
@@ -1546,7 +1549,7 @@ int nexusClientMain(int argc, char** argv) {
     if (usage) {
         std::fprintf(stderr, "usage: nexus [--windowed] [--tab N] [--demo] [--demo-terminal] [--demo-image FILE.png] [--demo-image-alone FILE.png] "
             "[--demo-pending FILE] [--demo-held TEXT] [--screenshot PATH.png "
-            "[--backdrop] [--locked] [--size WxH] [--state FILE [--lost] [--hide-mode] [--help-sheet [--help-scroll PX]]]] [--bench FRAMES] [--print-window-config] [--server HOST]\n"
+            "[--backdrop] [--locked] [--size WxH] [--state FILE [--lost] [--hide-mode] [--help-sheet [--help-scroll PX]] [--ask-code]]] [--bench FRAMES] [--print-window-config] [--server HOST]\n"
             "             [--server-command WORDS]\n");
         return 2;
     }
@@ -1566,7 +1569,7 @@ int nexusClientMain(int argc, char** argv) {
         return 2;
     }
     if ((state != nullptr && (shot == nullptr || server != nullptr)) ||
-            ((lost || hideShot || helpShot) && state == nullptr) || ((shotWidth > 0) && shot == nullptr)) {
+            ((lost || hideShot || helpShot || askShot) && state == nullptr) || ((shotWidth > 0) && shot == nullptr)) {
         std::fprintf(stderr, "nexus: --state draws a screenshot only, without --server; --lost and --hide-mode need "
             "--state\n");
         return 2;
@@ -2119,6 +2122,25 @@ int nexusClientMain(int argc, char** argv) {
         a.view.hideMode = hideShot;
         // --help-sheet: the sheet over the whole window, as /help opens it, scrolled --help-scroll px down.
         if (helpShot && openHelp(a.view) && helpScroll > 0) a.view.help.scrollTo = helpScroll;
+        // --ask-code: the sign-in code's ask card over the page, as it opens: an empty field with the caret in it.
+        if (askShot) {
+            struct ShotAsk final : Secrets {
+                SecretAsk ask;
+                std::string text;               // the card as it opens: an empty field, the caret in it
+                const SecretAsk* showing() override { return &ask; }
+                std::string_view typed() override { return text; }
+                void type(std::string_view) override {}
+                void submit() override {}
+                void cancel() override {}
+            };
+            static ShotAsk shotAsk;
+            shotAsk.ask = SecretAsk{LinkSecrets::kCodeAsk | 1, "antigravity-main", a.view.windowApp.surface.words.sign_in_code_name,
+                                    std::string(), a.view.windowApp.surface.words.sign_in_code_hint};
+            a.view.secrets = &shotAsk;
+            // The outline held lit, as with idle animation off: the bright end of its pulse, not wherever the shot's
+            // clock falls in it.
+            a.view.stillModalOutline = true;
+        }
     }
 #endif
     // --demo: sample entries after what the state file holds, in the active tab if it is an AI's.

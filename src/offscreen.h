@@ -63,6 +63,7 @@ public:
 private:
     bool render(std::vector<uint8_t>& bytes, bool stripes, PrPixelFormat format, size_t pixelBytes);
     View& view_;
+    PrFontSet* fonts_;
     PrVec2 extent_;
     float ratio_;
     PrTextShaper* shaper_ = nullptr;

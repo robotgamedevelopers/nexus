@@ -1105,10 +1105,11 @@ void scrollingUpALongHistory(Window& w) {
     w.frames(10);
 }
 
-// The secret dialog (docs/secrets.md) over an AI's tab with a long history: a request arrives in the server's state
-// and the dialog opens; the person types a few characters, takes them back, pastes a token, and presses Enter: the
-// value goes to the link in one action and the dialog closes, and the next state, without the request, keeps it
-// closed. A second request is cancelled with Escape. Every frame within the budget. The values are made up here.
+// The secret dialog (docs/secrets.md: the ask card) over an AI's tab with a long history: a request arrives in the
+// server's state and the card opens; the person types a few characters and takes them back, then pastes a token, which
+// gives itself at once: the value goes to the link in one action and the card closes in that frame, the link never
+// answering, and the next state, without the request, keeps it closed. A second request is cancelled with Escape; a
+// third is typed and given with Enter. Every frame within the budget. The values are made up here.
 std::string bullets(std::size_t n) {
     std::string out;
     for (std::size_t i = 0; i < n; ++i) {
@@ -1128,55 +1129,31 @@ void secretDialog(Window& w) {
     w.frames(5);
     CHECK(w.view.secretShown == 7 && w.view.secretField != kPrLayoutNodeNone);
     CHECK(w.prUiFocusIsField());
-    // The dialog names the account, what is asked, who asks and why; the empty field shows no text (no placeholder).
-    CHECK(w.holdsText("work: oauth-token") && w.holdsText("alex") && w.holdsText("the login expired"));
+    // One line: who asks and why, no quote marks; no reveal; the empty field shows no text (no placeholder).
+    CHECK(w.holdsText("alex: the login expired") && !w.holdsText("\xe2\x80\x9c") && !w.holdsText("Hold to reveal"));
     CHECK(w.fieldShows() == " ");
     w.type("abc");
     CHECK(w.fieldShows() == bullets(3) && !w.holdsText("abc"));
-    auto dialogRoot = w.view.secretField;
-    while (prLayoutNodeParent(w.tree, dialogRoot) != kPrLayoutNodeNone)
-        dialogRoot = prLayoutNodeParent(w.tree, dialogRoot);
-    const auto reveal = w.findPart(dialogRoot, "Hold to reveal");
-    CHECK(reveal != kPrLayoutNodeNone);
-    if (reveal != kPrLayoutNodeNone) {
-        const auto box = prLayoutRectToPx(prLayoutNodeBounds(w.tree, reveal, PrLayoutCoordinates_Viewport));
-        PrAppEvent press{};
-        press.pointer.position = {(box.left + box.right) / 2, (box.top + box.bottom) / 2};
-        press.pointer.primary = true;
-        press.pointer.type = PrAppPointerType_Mouse;
-        press.kind = PrAppEventKind_PointerDown;
-        w.push(press);
-        w.frames(2);
-        CHECK(w.holdsText("abc") && w.fieldShows() == bullets(3));
-        press.kind = PrAppEventKind_PointerUp;
-        w.push(press);
-        w.frames(2);
-        CHECK(!w.holdsText("abc") && w.prUiFocusIsField());
-    }
     for (int i = 0; i < 3; ++i) {
         w.key(PrAppKey_Backspace, PrAppKeyCode_Backspace);
     }
     CHECK(w.host.secrets.typed().empty());
+    const std::size_t sent = w.link.sent.size();
     PrAppEvent paste{};
     paste.kind = PrAppEventKind_Paste;
     const std::string pasted = token + "\n";
     paste.input.text = PrStringView{pasted.data(), pasted.size()};
     w.push(paste);
     w.frame();
-    // A one-line field: the paste's line break does not go in.
-    CHECK(w.host.secrets.typed() == token);
-    // Drawn masked, a bullet for each byte of it (all ASCII): no node of the window holds the value's text.
-    CHECK(w.fieldShows() == bullets(token.size()) && !w.holdsText(token));
-    // Nothing of it reached the prompt.
-    CHECK(w.model.tab(1).draft.empty());
-    const std::size_t sent = w.link.sent.size();
-    w.key(PrAppKey_Enter, PrAppKeyCode_Enter);
+    // Given at once, the line break left out, and the card gone in that frame; nothing of it reached the prompt or
+    // any node of the window.
     CHECK(w.link.sent.size() == sent + 1);
     if (w.link.sent.size() == sent + 1) {
         const sync::Action& a = w.link.sent.back();
         CHECK(a.kind == sync::ActionKind::SecretAnswer && a.request == 7 && a.secret.bytes() == token);
     }
-    CHECK(w.view.secretShown == 0 && w.host.secrets.typed().empty());
+    CHECK(w.view.secretShown == 0 && w.host.secrets.typed().empty() && !w.holdsText(token));
+    CHECK(w.model.tab(1).draft.empty());
     w.frames(5);
     // The server's next state still holds the request (the answer is on its way): the dialog stays closed.
     CHECK(w.view.secretShown == 0);
@@ -1195,6 +1172,20 @@ void secretDialog(Window& w) {
     if (w.link.sent.size() == sent + 2) {
         const sync::Action& a = w.link.sent.back();
         CHECK(a.kind == sync::ActionKind::SecretCancel && a.request == 8 && a.secret.empty());
+    }
+    CHECK(w.view.secretShown == 0);
+    // A third, typed and given with Enter: gone in that frame.
+    state.setRequests({sync::SecretRequest{9, "work", "oauth-token", 0, "", ""}});
+    w.link.set(connected(state));
+    w.frames(5);
+    CHECK(w.view.secretShown == 9);
+    w.type("typed-value");
+    CHECK(w.fieldShows() == bullets(11));
+    w.key(PrAppKey_Enter, PrAppKeyCode_Enter);
+    CHECK(w.link.sent.size() == sent + 3);
+    if (w.link.sent.size() == sent + 3) {
+        const sync::Action& a = w.link.sent.back();
+        CHECK(a.kind == sync::ActionKind::SecretAnswer && a.request == 9 && a.secret.bytes() == "typed-value");
     }
     CHECK(w.view.secretShown == 0);
     w.frames(30);

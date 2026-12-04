@@ -34,6 +34,7 @@
 #include "style.h"
 #include "tab_order.h"
 #include "offscreen.h"
+#include "frame_host.h"
 #include "view.h"
 #include "bus_line.h"
 #include "peer_talk.h"
@@ -8146,6 +8147,50 @@ void scannerPipsComeAndGoWhole() {
     }
 }
 
+// The sign-in code's ask card as a shot draws it, from a look that has not yet taken the policy's (as
+// `nexus --screenshot --ask-code` found it, running no window frame): its fill is message_card's dark one, the window's dark cards', and its line
+// reads light on it (Glenn, 2026-12-03: "Uh, the background should not be white man.").
+void askCardFillIsDark() {
+    const PrVec2 extent{1000, 600};
+    const float ratio = 2;
+    Harness h;
+    h.extent = h.view.extent = extent;
+    struct Asking final : Secrets {
+        SecretAsk ask{LinkSecrets::kCodeAsk | 1, "a@example.com", "Sign-in code", "", "Paste the code here"};
+        const SecretAsk* showing() override { return &ask; }
+        std::string_view typed() override { return {}; }
+        void type(std::string_view) override {}
+        void submit() override {}
+        void cancel() override {}
+    } asking;
+    h.view.secrets = &asking;
+    // The look as a shot finds it, before it takes the policy's (`--screenshot` runs no window frame): the defaults.
+    h.look.messageCard = MessageCardStyle{};
+    OffscreenFrame shot(h.view, h.fonts, extent, ratio, false);
+    for (int i = 0; i < 4; ++i) shot.frame();
+    std::vector<uint8_t> bytes;
+    CHECK(shot.pixels(bytes, false));
+    CHECK(h.view.secretField != kPrLayoutNodeNone);
+    if (bytes.empty() || h.view.secretField == kPrLayoutNodeNone) return;
+    const PrRect pill = prLayoutRectToPx(prLayoutNodeBounds(prUiTree(shot.ui()), h.view.secretField, PrLayoutCoordinates_Viewport));
+    const uint32_t width = uint32_t(extent.x * ratio);
+    auto luma = [&](float x, float y) {
+        const std::size_t at = (std::size_t(y * ratio) * width + std::size_t(x * ratio)) * 4;
+        return (0.2126 * bytes[at] + 0.7152 * bytes[at + 1] + 0.0722 * bytes[at + 2]) / 255;
+    };
+    // The card's own fill: in its padding, beside the field's left end, and between the line and the field.
+    const double beside = luma(pill.left - 6, (pill.top + pill.bottom) / 2);
+    const double above = luma((pill.left + pill.right) / 2, pill.top - 6);
+    std::printf("ask card fill luma: beside the field %.2f, above it %.2f\n", beside, above);
+    CHECK(beside < 0.35 && above < 0.35);
+    // The line over the field reads light on that fill: its brightest pixel is near white.
+    double brightest = 0;
+    for (float y = pill.top - 70; y < pill.top - 8; y += 0.5f)
+        for (float x = pill.left; x < pill.right; x += 0.5f) brightest = std::max(brightest, luma(x, y));
+    std::printf("ask card line's brightest luma %.2f\n", brightest);
+    CHECK(brightest > 0.8);
+}
+
 // The working scanner of an AI with `agents(frame)` agents drawn frame by frame at `hz` from the moment it starts
 // working, `frames` frames, and the pixels of frames `from` on read back, each with its lamps. `hold` is
 // transcript_style scanner_count_hold where it is given (the shipped one otherwise).
@@ -12909,6 +12954,7 @@ void longEntriesLayOutAsWhole() {
 struct InputCase { const char* name; void (*run)(); bool slow = false; };
 const InputCase kInputCases[] = {
     {"sprintTabIsFirstAndCommandOne", [] { sprintTabIsFirstAndCommandOne(); }},
+    {"askCardFillIsDark", [] { askCardFillIsDark(); }},
     {"choosingTheSprintTabGoesHome", [] { choosingTheSprintTabGoesHome(); }},
     {"commandRReloadsOnlyTheDashboard", [] { commandRReloadsOnlyTheDashboard(); }},
     {"commandDigitsWorkFromTheSprintTab", [] { commandDigitsWorkFromTheSprintTab(); }},
