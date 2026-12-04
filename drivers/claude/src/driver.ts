@@ -139,7 +139,7 @@ export interface DriverState {
     stage: 'none' | 'waiting' | 'applying' | 'pushed' | 'taken';
     stopping: boolean;
     textOpen: boolean;
-    failure: 'none' | 'harness' | 'no-credential' | 'rate-limit' | 'usage-limit' | 'model-limit';
+    failure: 'none' | 'harness' | 'unreachable' | 'no-credential' | 'rate-limit' | 'usage-limit' | 'model-limit';
     interrupting: number;               // the turn whose interrupt has not answered yet, 0 for none
     pending: Changes;                   // settings for the next send
     carry: Changes;                     // the open turn's settings, not yet applied
@@ -2217,7 +2217,7 @@ function tokenFix(args: Arguments): string {
 
 function traceFailure(f: Failure | undefined): DriverState['failure'] {
     if (!f) return 'none';
-    if (f.code === 'usage-limit' || f.code === 'model-limit' || f.code === 'no-credential') return f.code;
+    if (f.code === 'usage-limit' || f.code === 'model-limit' || f.code === 'no-credential' || f.code === 'unreachable') return f.code;
     return f.rateLimited ? 'rate-limit' : 'harness';
 }
 
