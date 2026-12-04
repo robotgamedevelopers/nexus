@@ -35,7 +35,8 @@ namespace {
 using nexus::server::SeatDriver;
 using nexus::sync::SessionId;
 
-constexpr SessionId kMaxId = 5;
+// Enough ids that the continuing session closes, with another session's driver running, many times in a walk.
+constexpr SessionId kMaxId = 12;
 enum Driver { None = 0, Plain = 1, Holding = 2 };
 
 class Walk {
@@ -177,8 +178,8 @@ private:
     bool moved_ = false;
     std::set<SessionId> open_;
     SessionId next_ = 2;
-    std::map<SessionId, Driver> drv_{{1, None}, {2, None}, {3, None}, {4, None}, {5, None}};
-    std::map<SessionId, bool> busy_{{1, false}, {2, false}, {3, false}, {4, false}, {5, false}};
+    std::map<SessionId, Driver> drv_;   // every id's, None until a start (operator[] makes it)
+    std::map<SessionId, bool> busy_;
     std::vector<std::string> trace_;
 };
 

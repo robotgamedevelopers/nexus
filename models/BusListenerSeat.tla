@@ -124,8 +124,12 @@ Retire(s) ==
     /\ drv' = [drv EXCEPT ![s] = "none"]
     /\ UNCHANGED <<open, nextId, busy>>
 
+\* Every id made and every session closed: nothing left to do (no deadlock).
+Done == nextId > MaxId /\ open = {} /\ UNCHANGED vars
+
 Next ==
     \/ Make
+    \/ Done
     \/ \E s \in Ids : Start(s) \/ Begin(s) \/ Finish(s) \/ Exit(s) \/ Close(s) \/ Retire(s)
 
 \* A turn ends; the listener's retire, enabled at each idle moment, is taken.
