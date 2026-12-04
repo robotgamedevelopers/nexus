@@ -62,7 +62,9 @@ class DevicePageFromAnotherMachine(unittest.TestCase):
         self.assertEqual(device_page("https://accounts.x.ai/device", ""), "")
         self.assertEqual(device_page("", "FXTR-0001"), "")
 
-    def run_once(self, provider, url, code, device=False):
+    def run_once(self, provider, url, code, device=False, visit=False):
+        """run() over a fake CLI. `visit`: a browser opens the private page (a window on the server's machine);
+        without it, as from a window off the server's machine, nothing ever does."""
         said = []
 
         class FakeLogin:
@@ -75,8 +77,19 @@ class DevicePageFromAnotherMachine(unittest.TestCase):
                 self.last_seen = True
                 self.result = 0
                 self.polls = 0
+                self.started = False
+
+            def start(self):
+                self.started = True
 
             def poll(self):
+                # As Login: nothing is read before its CLI is started, and only start() starts it. A CLI never started
+                # ends the run here as the helper's 600 s deadline would, with no login (the test, at once).
+                if not self.started:
+                    self.idle = getattr(self, "idle", 0) + 1
+                    if self.idle > 50:
+                        self.finished, self.result = 1.0, 1
+                    return
                 self.polls += 1
                 if self.polls == 2:
                     self.url, self.code = url, code
@@ -98,13 +111,15 @@ class DevicePageFromAnotherMachine(unittest.TestCase):
                 return False
 
             def handle_request(self):
-                pass
+                if visit:
+                    login.start()   # Handler.do_GET of the private page starts the CLI
 
+        login = FakeLogin()
         with (
             patch("nexus_rpc.enroll.Portal", FakePortal),
             patch("nexus_rpc.enroll.notify_runner", said.append),
         ):
-            self.assertEqual(run(FakeLogin()), 0)
+            self.assertEqual(run(login), 0)
         return said
 
     def test_grok_and_muse_hand_over_the_vendor_page_once(self):
@@ -118,7 +133,7 @@ class DevicePageFromAnotherMachine(unittest.TestCase):
                 self.assertEqual(said[1:], ["?page " + url + "?user_code=FXTR-0001"])
 
     def test_other_providers_hand_over_the_private_page_alone(self):
-        said = self.run_once("codex", "https://auth.openai.com/oauth/authorize?x=1", "FXTR-0001")
+        said = self.run_once("codex", "https://auth.openai.com/oauth/authorize?x=1", "FXTR-0001", visit=True)
         self.assertEqual(said, ["http://127.0.0.1:1/nexus-signin/" + "a" * 64])
 
 

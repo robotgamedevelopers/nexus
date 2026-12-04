@@ -1,7 +1,9 @@
 // The window's side of the down state: brings the window's model (model.h) up to the sessions nexus-server sends
 // (sync/sessions.h). Which session an AI's tab shows is the window's own, kept here and nowhere on the server or the
 // wire: the AI's first session (the lowest id) in the first state that holds one, and that one from then on, until
-// the server holds it no more (the person closed it): then the AI's first session in the state, from its start. The
+// the person chooses another of the AI's sessions from the tab's list (show; sync/tab_sessions.h), makes a new one in
+// the tab (awaitNew: the tab shows it once a state holds it), or the server holds it no more (the person closed it):
+// then the AI's first session in the state, from its start (models/TabSessions.tla). The
 // mirror appends the session's closed entries in order, each once. Changes to the server's bus sender list can hide
 // or reveal bus rows within those entries. An entry still open (the AI's text as it grows) is not
 // appended: the mirror holds it (open()) for the window to show after the transcript, and appends it once it is
@@ -61,6 +63,20 @@ public:
     // Whether that AI's harness is compacting its context now, as the last state applied that held the session says.
     bool compacting(std::size_t id) const;
 
+    // The person chose session `id` for the AI tab at index `i` (sync/tab_sessions.h): from now on the tab shows it,
+    // from its start, as a new tab does; the draft and the held message stay. The next apply brings its entries. Any new
+    // session the tab awaited is no longer awaited: the person's choice wins. False, and the transcript as it was,
+    // unless `id` is a session of the tab's AI in `state` other than the one it shows (one that is not the AI's
+    // changes nothing at all).
+    bool show(Model& model, std::size_t i, SessionId id, const Sessions& state);
+    // Command-N on the AI tab `tabId`: the window sent a create of a session with its AI, as action number `action`.
+    // The tab shows the AI's first session with an id above `above` (the highest id of the AI's the window holds, or
+    // the one it shows) once a state holds it, as show would; a state past `action` (Sessions::nextAction) that holds
+    // none ends the wait: the create was refused, or its session closed already.
+    void awaitNew(std::size_t tabId, SessionId above, std::uint64_t action);
+    // The id above which the tab (by Tab::id) awaits a new session; 0 when it awaits none.
+    SessionId awaiting(std::size_t tabId) const;
+
     // Forgets the tab (by Tab::id) whose AI left the server's list (sync/client.h applyAIs): the session it
     // showed and what it showed of it. Ids are never reused, so an AI that comes back has a new tab, which starts
     // from the session's first entries as any new tab does.
@@ -90,7 +106,14 @@ private:
         std::uint64_t tailFirst = 0;
     };
     static bool reconcileBus(Model& model, std::size_t tab, Shown& seen, const SessionView& view);
-    std::map<std::size_t, SessionId> session_;  // tab id -> the session it shows: the window's own, never sent
+    // The tab at index i shows `view` from its start: the transcript only goes, what the person holds to send stays.
+    void restart(Model& model, std::size_t i, const SessionView& view);
+    std::map<std::size_t, SessionId> session_;   // tab id -> the session it shows: the window's own, never sent
+    struct Awaited {
+        SessionId above = 0;        // the tab awaits the AI's first session above this id (Command-N)
+        std::uint64_t action = 0;   // the create's action number; 0 when not known
+    };
+    std::map<std::size_t, Awaited> awaiting_;  // tab id -> the new session it awaits
     std::map<std::size_t, Shown> seen_;
 };
 

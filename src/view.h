@@ -690,6 +690,9 @@ struct View {
                                                 // server, a stop action for the server to decide); unset, nothing
     std::function<void()> takeQueue;            // an empty Enter on an AI's tab while it works with prompts queued:
                                                 // a take-queue action for the server to decide; unset, nothing
+    std::function<void()> newSession;           // Command-N on an AI's tab: a create of a session with its AI, which
+                                                // the tab shows once the server makes it (sync/tab_sessions.h); unset,
+                                                // none
     std::function<void()> closeSession;         // /close confirmed on an AI's tab: a close of the session it shows,
                                                 // for the server to decide (sync/client.h closeActions); unset, none
     // With a server: the AI's text still growing in the session an AI's tab (by Tab::id) shows, the open entry
@@ -698,8 +701,12 @@ struct View {
     // (key_forward.h: macOS never gives the view a keyDown for Command-Escape). Matched against the shortcuts like a
     // captured key, under the same modal rules, and cleared each round.
     std::vector<std::pair<PrAppKey, PrAppModifierFlags>> forwardedChords;
-    // The key bindings run so far (captureShortcuts), one for each press of a bound chord: a held key's repeats add none.
+    // The key bindings run so far (captureShortcuts, and a touched key's row), one for each press of a bound chord or tap
+    // of its row: a held key's repeats add none.
     std::uint64_t bindingsRun = 0;
+    // The shortcuts a touch control outside the round chose (a key's row of the account menu, routeAccountMenu;
+    // touch_keys.h), run by the next round as its key's binding is, through the same path, then cleared.
+    std::vector<Shortcut> touchShortcuts;
     std::function<const std::string*(std::size_t id)> growing;
     // Whether that growing text goes on the AI's text block of the AI entry before it (sync::SessionEntry::continues):
     // then the transcript draws it as one text with that entry's item (TranscriptItems). Unset: it does not.

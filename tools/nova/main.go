@@ -1,7 +1,7 @@
 // nexus-nova runs a nova-tools command for a Nexus MCP tool: nexus_fleet (nova-fleet), nexus_sandbox (nova-sandbox,
 // the build packaged beside the server as nexus-sandbox) and nexus_go_cache_clean (nova-go-cache-clean).
 //
-//	nexus-nova mcp-call <tool> [<nexus-sandbox path>]
+//	nexus-nova mcp-call <tool> [<nexus-sandbox path> [<the AI's work directory>]]
 //
 // The tool's arguments are a JSON object on standard input. The command's standard output and standard error go to
 // this program's standard output as they come, so the driver can stream a long play back to the AI, and this program
@@ -184,11 +184,23 @@ func mcpCall(ctx context.Context, tool string, context []string, raw []byte, sel
 	}
 	var path string
 	if tool == "sandbox" {
-		// The sandbox the server packaged (tools/sandbox, nova-sandbox's code), the one its project walls use.
-		if len(context) != 1 || !filepath.IsAbs(context[0]) {
+		// The sandbox the server packaged (tools/sandbox, nova-sandbox's code), the one its project walls use, then the
+		// AI's work directory, which the driver gives (never the AI).
+		if len(context) < 1 || len(context) > 2 || !filepath.IsAbs(context[0]) {
 			return refuse(errors.New("this server has no packaged nexus-sandbox"))
 		}
 		path = context[0]
+		// A run that names no directory runs cold in the AI's work directory, read only (t-fa-sandbox-probe, Aurora):
+		// uname, ls or a one-line python need no grant to be known first. The grant is checked against the wall as
+		// any other, so the default reaches nothing a named read could not.
+		if cmd.Run && len(cmd.Reads) == 0 && len(cmd.Writes) == 0 {
+			if len(context) != 2 || !filepath.IsAbs(context[1]) {
+				return refuse(errors.New(`run needs a directory to run in: give "read": ["<a directory inside your ` +
+					`wall, such as your work directory>"]`))
+			}
+			cmd.Reads = []string{context[1]}
+			cmd.Args = append([]string{"--read", context[1]}, cmd.Args...)
+		}
 		if err := wallHolds(cmd.Reads, cmd.Writes, env); err != nil {
 			return refuse(err)
 		}
@@ -251,7 +263,7 @@ func mcpCall(ctx context.Context, tool string, context []string, raw []byte, sel
 
 func main() {
 	if len(os.Args) < 3 || os.Args[1] != "mcp-call" {
-		fmt.Fprintln(os.Stderr, "usage: nexus-nova mcp-call <fleet|sandbox|go-cache-clean> [<nexus-sandbox>] < arguments.json")
+		fmt.Fprintln(os.Stderr, "usage: nexus-nova mcp-call <fleet|sandbox|go-cache-clean> [<nexus-sandbox> [<work dir>]] < arguments.json")
 		os.Exit(2)
 	}
 	raw, err := io.ReadAll(io.LimitReader(os.Stdin, 1<<20+1))

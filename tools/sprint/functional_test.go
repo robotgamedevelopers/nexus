@@ -347,3 +347,88 @@ func TestFunctionalAnAITakesAndFinishesThroughTheTool(t *testing.T) {
 		t.Fatalf("the card does not hold the finished head %s:\n%s", head, show)
 	}
 }
+
+// hookedNow is a take of a card that does not exist, as ai: nova-sprint refuses it either way, and says "hook in
+// first" only when ai's sprint hook is not current, so its words say whether ai is hooked in now.
+func (s *scratch) hookedNow(ai string) bool {
+	s.t.Helper()
+	r := s.mcp(ai, map[string]any{"action": "take", "args": []string{"nothing@1"}})
+	out := string(r.Output)
+	if r.Code == 0 {
+		s.t.Fatalf("a take of no card as %s succeeded:\n%s", ai, out)
+	}
+	return !strings.Contains(out, "hook in first")
+}
+
+// rehookNow is the server's rehook for ai (nexus-sprint rehook, run at its bus hook's HOOK OK), on the scratch sprint.
+func (s *scratch) rehookNow(ai string) result {
+	s.t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), kRehookDeadline)
+	defer cancel()
+	r, err := rehook(ctx, ai, s.l, execRun)
+	if err != nil {
+		s.t.Fatalf("rehook %s: %v", ai, err)
+	}
+	return r
+}
+
+// The AI's own hook kept across a new bus hook, on a real nova-sprint store and real nova-bus hooks
+// (models/SprintHook.tla HookSurvivesRestart; tests/server/bus_chat_functional.py sprint-rehook runs the same across
+// a real server restart): each AI's bus hook is started again, as a server restart or handover does, which leaves
+// every sprint hook stale; the rehook then hooks stella in again as a worker and carol as coordinator, each in the
+// role it took, and leaves dave, who unhooked (nova-sprint's unhook clears the row's role and session), unhooked.
+func TestFunctionalRehookKeepsEachAIsOwnHook(t *testing.T) {
+	s := &scratch{t: t}
+	s.setUp()
+	// dave, a second friend, beside stella.
+	for _, kv := range s.env {
+		if dsn, ok := strings.CutPrefix(kv, "NOVA_PG_DSN="); ok {
+			s.sh("psql", dsn, "-v", "ON_ERROR_STOP=1", "-q", "-c", `INSERT INTO config.friends (name, harness, model, width, tiers, enabled) VALUES ('dave', 'claude', 'm-dave', 1, 'flash,frontier,heavy,pro', true)`)
+		}
+	}
+	stopCarol := s.busHook("carol")
+	s.must("hook", "--as", "carol", "--role", "coordinator")
+	s.must("start", "--reason", "scratch", "--as", "carol")
+	s.must("identity", "--name", "scratch", "--email", "scratch@sprint.test", "--reason", "scratch", "--as", "carol")
+	stops := map[string]func(){"carol": stopCarol}
+	for _, ai := range []string{"stella", "dave"} {
+		stops[ai] = s.busHook(ai)
+		if r := s.mcp(ai, map[string]any{"action": "hook", "args": []string{"--role", "worker"}}); r.Code != 0 || !strings.Contains(string(r.Output), "HOOKED "+ai+" role=worker") {
+			t.Fatalf("hook %s through the tool: exit %d\n%s", ai, r.Code, r.Output)
+		}
+	}
+	if r := s.mcp("dave", map[string]any{"action": "unhook"}); r.Code != 0 {
+		t.Fatalf("unhook dave through the tool: exit %d\n%s", r.Code, r.Output)
+	}
+	if !s.hookedNow("stella") || s.hookedNow("dave") {
+		t.Fatal("before the new bus hooks: stella should be hooked in and dave not")
+	}
+
+	// Every bus hook starts again: nova-sprint now holds each sprint hook stale.
+	for _, ai := range []string{"carol", "stella", "dave"} {
+		stops[ai]()
+		stops[ai] = s.busHook(ai)
+	}
+	if s.hookedNow("stella") {
+		t.Fatal("stella's sprint hook outlived her bus hook with no rehook: the test no longer shows a restart")
+	}
+
+	for ai, want := range map[string]string{"stella": "REHOOKED stella role=worker", "carol": "REHOOKED carol role=coordinator", "dave": "REHOOK NONE dave: "} {
+		if r := s.rehookNow(ai); r.Code != 0 || !strings.HasPrefix(string(r.Output), want) {
+			t.Fatalf("rehook %s: exit %d\n%s", ai, r.Code, r.Output)
+		}
+	}
+	if !s.hookedNow("stella") || s.hookedNow("dave") {
+		t.Fatal("after the rehook: stella should be hooked in again and dave still not")
+	}
+	// Each in its own role: the store's rows, read by carol.
+	for ai, role := range map[string]string{"stella": "worker", "carol": "coordinator"} {
+		if show := s.must("show", ai, "--as", "carol"); !strings.Contains(show, `"role": "`+role+`"`) {
+			t.Fatalf("%s's row does not hold the role %s:\n%s", ai, role, show)
+		}
+	}
+	// A second claim on the same bus hook changes nothing: the hook is current, and nova-sprint says so.
+	if r := s.rehookNow("stella"); !strings.HasPrefix(string(r.Output), "REHOOK") || !s.hookedNow("stella") {
+		t.Fatalf("a rehook on a current hook: exit %d\n%s", r.Code, r.Output)
+	}
+}

@@ -75,3 +75,31 @@ target_include_directories(android_form_unit PRIVATE ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(android_form_unit PRIVATE nexus_android_prax_input)
 add_test(NAME android_form_unit COMMAND android_form_unit)
 set_tests_properties(android_form_unit PROPERTIES LABELS "unit;android" TIMEOUT 30)
+
+# android_keys_unit: the tablet's keys and soft keyboard (tests/android/keys_unit.cpp): a hardware key's code and meta
+# through Prax's own key table (androidKeyOf, androidModifiersOf, compiled from the pinned source) to the key and
+# modifiers nexus's shared rules read (the queue keys, Alt as Command, edit_keys.h); the input connection's edits as the
+# window's events (src/android_ime.h); a key's character as text.
+add_executable(android_keys_unit ${PROJECT_SOURCE_DIR}/tests/android/keys_unit.cpp)
+target_compile_options(android_keys_unit PRIVATE ${NEXUS_WARNINGS})
+target_include_directories(android_keys_unit PRIVATE ${PROJECT_SOURCE_DIR}/src "${CMAKE_BINARY_DIR}/generated")
+target_link_libraries(android_keys_unit PRIVATE nexus_android_prax_input nexus_android_ime)
+add_test(NAME android_keys_unit COMMAND android_keys_unit)
+set_tests_properties(android_keys_unit PROPERTIES LABELS "unit;android" TIMEOUT 30)
+
+# android_touch_pan_unit: a finger's drag as the pan iOS makes of it (src/touch_pan.h): a tap passes, a drag past the
+# slop cancels its pointer and scrolls 1:1, a flick coasts with UIScrollView's decay, a press stops a coast and is no
+# press, and what must not pan does not.
+add_executable(android_touch_pan_unit ${PROJECT_SOURCE_DIR}/tests/android/touch_pan_unit.cpp)
+target_compile_options(android_touch_pan_unit PRIVATE ${NEXUS_WARNINGS})
+target_link_libraries(android_touch_pan_unit PRIVATE nexus_touch_pan)
+add_test(NAME android_touch_pan_unit COMMAND android_touch_pan_unit)
+set_tests_properties(android_touch_pan_unit PROPERTIES LABELS "unit;android" TIMEOUT 30)
+
+# android_soft_keyboard_unit: when the soft keyboard comes up (src/soft_keyboard.h): only a tap on the prompt brings
+# it, with no hardware keyboard; never the app starting or coming back, nor a tab switch focusing the prompt.
+add_executable(android_soft_keyboard_unit ${PROJECT_SOURCE_DIR}/tests/android/soft_keyboard_unit.cpp)
+target_compile_options(android_soft_keyboard_unit PRIVATE ${NEXUS_WARNINGS})
+target_link_libraries(android_soft_keyboard_unit PRIVATE nexus_touch_pan)
+add_test(NAME android_soft_keyboard_unit COMMAND android_soft_keyboard_unit)
+set_tests_properties(android_soft_keyboard_unit PROPERTIES LABELS "unit;android" TIMEOUT 30)

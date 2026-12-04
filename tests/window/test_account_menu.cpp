@@ -46,6 +46,8 @@ int failures = 0;
     } while (0)
 
 constexpr sync::SessionId kRowan = 7, kStella = 8;
+// The menu's rows: a1, a2, Log in to a new account…, then Hide mode, Model and Effort (touch_keys.h).
+constexpr std::size_t kMenuRows = 6;
 const std::string kLong = "a.person.with.a.really.long.work.address.for.the.menu@robotgamedevelopers-example.test";
 
 PrAppEvent pointerEvent(PrAppEventKind kind, PrVec2 at) {
@@ -277,7 +279,8 @@ void pressOnTheActiveTabOpensTheMenu() {
     w.lift(w.centre(w.tabNode("rowan")));
     w.doublePress(w.centre(w.tabNode("rowan")));
     CHECK(w.menuShows());
-    CHECK(w.view.accounts.rowNodes.size() == 3);    // a1, a2, Log in to a new account…
+    // a1, a2, Log in to a new account…, then the touch forms of Command-H, Command-M and Command-E
+    CHECK(w.view.accounts.rowNodes.size() == kMenuRows);
     w.lift(w.centre(w.tabNode("rowan")));
 }
 
@@ -287,8 +290,8 @@ void pressSlideAndLiftSwitches() {
     Window w;
     const PrVec2 at = w.centre(w.tabNode("rowan"));
     w.doublePress(at);
-    CHECK(w.view.accounts.rowNodes.size() == 3);
-    if (w.view.accounts.rowNodes.size() != 3) return;
+    CHECK(w.view.accounts.rowNodes.size() == kMenuRows);
+    if (w.view.accounts.rowNodes.size() != kMenuRows) return;
     const PrVec2 row2 = w.below(at, 1);
     w.slide(PrVec2{row2.x, row2.y - 10});
     w.slide(row2);
@@ -326,8 +329,8 @@ void downThenAcrossStaysTheMenu() {
     const PrVec2 at = w.centre(w.tabNode("rowan"));
     const auto order = w.tabOf("rowan");
     w.doublePress(at);
-    if (w.view.accounts.rowNodes.size() != 3) {
-        CHECK(w.view.accounts.rowNodes.size() == 3);
+    if (w.view.accounts.rowNodes.size() != kMenuRows) {
+        CHECK(w.view.accounts.rowNodes.size() == kMenuRows);
         return;
     }
     const PrVec2 down = w.below(at, 1);
@@ -377,11 +380,15 @@ void theCurrentAccountIsMarked() {
     Window w;
     w.doublePress(w.centre(w.tabNode("rowan")));
     const auto& rows = w.view.accounts.rows;
-    CHECK(rows.size() == 3);
-    if (rows.size() != 3) return;
+    CHECK(rows.size() == kMenuRows);
+    if (rows.size() != kMenuRows) return;
     CHECK(rows[0].account == "a1" && rows[0].current);
     CHECK(rows[1].account == "a2" && !rows[1].current);
     CHECK(rows[2].signIn && !rows[2].current && rows[2].text == std::string(kSignInAnotherRow));
+    // The keys' rows: hide mode, off here, so unmarked; the model and effort name the session's.
+    CHECK(rows[3].action == "hide_mode" && !rows[3].current && rows[3].account.empty() && !rows[3].signIn);
+    CHECK(rows[4].action == "picker:model" && !rows[4].current);
+    CHECK(rows[5].action == "picker:effort" && !rows[5].current);
     // The mark is drawn in the current row alone: its row holds its text and the mark.
     const auto children = [&](PrLayoutNode n) {
         int count = 0;
@@ -392,7 +399,61 @@ void theCurrentAccountIsMarked() {
     CHECK(children(w.view.accounts.rowNodes[0]) == 2);
     CHECK(children(w.view.accounts.rowNodes[1]) == 1);
     CHECK(children(w.view.accounts.rowNodes[2]) == 1);
+    for (std::size_t i = 3; i < kMenuRows; ++i) CHECK(children(w.view.accounts.rowNodes[i]) == 1);
     w.lift(w.centre(w.tabNode("rowan")));
+    // With hide mode on, its row is marked as the current account is. Plant: never mark a key's row.
+    w.view.hideMode = true;
+    w.frame();
+    w.doublePress(w.centre(w.tabNode("rowan")));
+    CHECK(w.view.accounts.rows.size() == kMenuRows && w.view.accounts.rows[3].current);
+    CHECK(w.view.accounts.rowNodes.size() == kMenuRows && children(w.view.accounts.rowNodes[3]) == 2);
+    w.lift(w.centre(w.tabNode("rowan")));
+}
+
+// Each key's row of the menu does what its key does (docs/policy.md "Touch forms of the keys"): lifting on Hide mode
+// toggles hide mode as Command-H does, on Model opens the model picker as Command-M does, on Effort the effort picker as
+// Command-E does, with the draft kept. One window takes the key, another the row; both end the same. Plants: a row
+// mapped to another key's command (touch_keys.h kTouchMenuKeys), or the chosen row's action dropped (routeAccountMenu).
+void keyRowsDoWhatTheirKeysDo() {
+    struct Case { std::size_t row; PrAppKey key; PrAppKeyCode code; };
+    const Case cases[] = {{3, PrAppKey('H'), PrAppKeyCode_KeyH}, {4, PrAppKey('M'), PrAppKeyCode_KeyM},
+                          {5, PrAppKey('E'), PrAppKeyCode_KeyE}};
+    for (const auto& c : cases) {
+        Window byKey, byTouch;
+        for (Window* w : {&byKey, &byTouch}) {
+            w->model.set_draft(w->model.active(), "half a thought");
+            w->view.prompted = ~std::size_t(0);
+            w->frame();
+        }
+        auto down = keyEvent(PrAppEventKind_KeyDown, c.key, c.code);
+        down.modifiers = style::kCommand;
+        auto up = keyEvent(PrAppEventKind_KeyUp, c.key, c.code);
+        up.modifiers = style::kCommand;
+        byKey.send(down);
+        byKey.send(up);
+        byKey.frame();
+        byKey.frame();
+        const PrVec2 at = byTouch.centre(byTouch.tabNode("rowan"));
+        byTouch.doublePress(at);
+        CHECK(byTouch.view.accounts.rowNodes.size() == kMenuRows);
+        if (byTouch.view.accounts.rowNodes.size() != kMenuRows) continue;
+        const PrVec2 row = byTouch.below(at, c.row);
+        byTouch.slide(PrVec2{row.x, row.y - 10});
+        byTouch.slide(row);
+        byTouch.lift(row);
+        byTouch.frame();
+        CHECK(!byTouch.menuShows());
+        if (byKey.view.hideMode != byTouch.view.hideMode || byKey.view.choiceKind != byTouch.view.choiceKind)
+            std::fprintf(stderr, "row %zu: key hide %d picker '%s', touch hide %d picker '%s'\n", c.row,
+                         int(byKey.view.hideMode), byKey.view.choiceKind.c_str(), int(byTouch.view.hideMode),
+                         byTouch.view.choiceKind.c_str());
+        CHECK(byKey.view.hideMode == byTouch.view.hideMode);
+        CHECK(byKey.view.choiceKind == byTouch.view.choiceKind);
+        CHECK(byKey.model.tab(byKey.model.active()).draft == byTouch.model.tab(byTouch.model.active()).draft);
+        CHECK(byTouch.switches().empty());
+        // The key did something: hide mode turned on, or its picker opened.
+        CHECK(c.row == 3 ? byTouch.view.hideMode : byTouch.view.choiceKind == (c.row == 4 ? "model" : "effort"));
+    }
 }
 
 // The menu's layout: its top just below the tab's highlight and its left edge on the highlight's; no part of it over the
@@ -1143,6 +1204,7 @@ int main() {
     pressThenSidewaysDragMovesTheTab();
     pressOnAnotherTabNeverOpens();
     theCurrentAccountIsMarked();
+    keyRowsDoWhatTheirKeysDo();
     theMenuSitsUnderTheHighlight(PrVec2{1376, 1032}, "iPad 13-inch");
     theMenuSitsUnderTheHighlight(PrVec2{402, 874}, "iPhone 17 Pro");
     theLabelNeverChanges();

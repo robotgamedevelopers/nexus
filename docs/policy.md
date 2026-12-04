@@ -287,8 +287,9 @@ voice, `ui.voice` (`listening` and `speaking`, booleans). On a phone the stock `
 - `menu_tabs`: a list of at most 1024 tab indexes (whole numbers from 0 to 1023), the menu's rows in order. An index
   past the last tab is skipped. Absent, every tab is listed in the strip's order. The stock policy sorts by kind in the
   order of `menu_kinds`, each kind in the strip's order, with kinds not listed last.
-- `menu_rows` (the stock policy sets a New terminal row while `ui.terminals` holds): rows after the tabs, each
-  running a window command as its keyboard shortcut does. Absent means none. The shape is
+- `menu_rows` (the stock policy sets a New terminal row while `ui.terminals` holds, then a Hide mode row): rows after
+  the tabs, each running a window command as its keyboard shortcut does. A `hide_mode` row is a setting: it shows the
+  account menu's `mark` while hide mode is on, and the list stays after a tap; every other row leaves the list. Absent means none. The shape is
   `"menu_rows": [{"title": "New terminal", "command": "open_terminal"}]`, and a malformed list is refused with its
   reason:
   - not a list, or more than 8 rows;
@@ -298,6 +299,26 @@ voice, `ui.voice` (`listening` and `speaking`, booleans). On a phone the stock `
     `invoke_service`, `clear_composer`, `stop`, `copy_message`, `hide_mode`, `reload_dashboard` or `help`.
 
   `open_terminal` is Command-T's command: on iOS it opens a terminal on the server (docs/terminals.md).
+
+An AI's name at the top of its page is where the phone's account menu drops from, as the active tab is elsewhere: the
+second press of a double tap on it opens the menu (Touch forms of the keys, below).
+
+## Touch forms of the keys
+
+On a touch screen with no keyboard, the keys that open or change something have a touch form that runs exactly what the
+key runs: the binding the policy gives the key, through the same path (`src/touch_keys.h`). A touch form shows only
+while its key is bound, so a fork that unbinds a key takes its touch form away too.
+
+| Key | Touch form | Runs |
+| --- | --- | --- |
+| Command-H | the account menu's "Hide mode" row, checked while hide mode is on; on the phone also its list's Hide mode row | `hide_mode` |
+| Command-M | the account menu's "Model: <model>" row | `account_action` `picker:model` |
+| Command-E | the account menu's "Effort: <effort>" row | `account_action` `picker:effort` |
+
+The rows follow the accounts and the sign-in row, in that order; lifting on one runs its key's binding in the next
+round, as the key's press is run. The words are `hide_mode_item`, `model_item`, `model_item_unknown`, `effort_item`
+and `effort_item_unknown` (docs/ui-configuration.md). The account menu shows the same rows on macOS, under the mouse.
+`touch_keys_unit` checks that each row runs the binding of its key.
 
 A refused window answer is logged with its reason (`nexus: window application: ...`) and the window falls back to the
 stock policy's answer. The client config's `phone` object sets the stock policy's choices:
@@ -358,7 +379,11 @@ The server computes the wall each time it starts a driver and puts it in the dri
 
 - `nexus_sandbox` (`tools/nova` `wall.go`): every `read` must be inside `NEXUS_WALL_READ` and every `write` inside
   `NEXUS_WALL_WRITE`, as given and as the file system resolves it (a link out is refused). A grant outside is
-  refused before nova-sandbox runs, with exit 2 and the allowed list. Without the variables no grant is made. A wall
+  refused before nova-sandbox runs, with exit 2 and the allowed list. Without the variables no grant is made. A `run`
+  that names no `read` and no `write` is given one: the AI's work directory, read only, which the driver passes to
+  nexus-nova after the sandbox (never the AI), checked as any grant, and the command runs there; a probe such as
+  `uname -a`, `ls` or a one-line python runs cold. With no work directory from the driver the run is refused in one
+  line naming `read`. A wall
   root that is, or has since become a link to, the root, the home directory or a directory above it holds nothing.
   nexus-nova passes each grant resolved and the wall itself to nova-sandbox, which checks every grant again on the
   resolution it builds the wall from (on Linux, on the descriptor each rule is added by): a directory a link replaced
