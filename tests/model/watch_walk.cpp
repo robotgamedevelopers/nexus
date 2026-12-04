@@ -1,11 +1,12 @@
 // Drives the real foreground-watch synchronization functions (src/terminal_watch.h) with a seeded random walk across
 // background-poll and frame-thread interleavings and writes TerminalWatchTraceData.tla for models/TerminalWatchTrace.tla.
 //
-//   watch_walk <seed> <steps> [--faulty-aba | --faulty-stale] <out.tla>
+//   watch_walk <seed> <steps> [--faulty-aba | --faulty-stale | --faulty-exec] <out.tla>
 //
 // --faulty-aba reproduces the pre-fix one-way bug where a frame's title observation updates `seen` without updating
-// `shared`; --faulty-stale lets an overtaken background poll overwrite `shared` instead of asking for a recheck. TLC
-// must reject both traces.
+// `shared`; --faulty-stale lets an overtaken background poll overwrite `shared` instead of asking for a recheck;
+// --faulty-exec reads a group's arguments only when the group is new, so a group read before its exec keeps the
+// shell's answer (window_terminal on the nightly, 2026-12-03). TLC must reject all three traces.
 
 #include "terminal_watch.h"
 
@@ -33,7 +34,9 @@ struct Rng {
     std::size_t below(std::size_t n) { return std::size_t(next() % n); }
 };
 
-enum class Fault { None, Aba, Stale };
+enum class Fault { None, Aba, Stale, Exec };
+
+constexpr int kShell = 1;
 
 // Groups 1 (shell, remote "") and 2, 3 (ssh sessions, remotes "2" and "3").
 int remoteNumber(const std::string& remote) {
@@ -58,10 +61,11 @@ std::string seenRecord(const ForegroundSeen& s) {
     return o.str();
 }
 
-std::string stepRecord(const char* op, int osGroup, const ForegroundSeen& shared, const ForegroundSeen& seen,
+std::string stepRecord(const char* op, int osGroup, bool execd, const ForegroundSeen& shared, const ForegroundSeen& seen,
         bool recheck, bool pollActive, bool frameActive, bool changed, bool askedRecheck) {
     std::ostringstream o;
-    o << "[op |-> \"" << op << "\", osGroup |-> " << osGroup << ", shared |-> " << seenRecord(shared)
+    o << "[op |-> \"" << op << "\", osGroup |-> " << osGroup << ", execd |-> " << (execd ? "TRUE" : "FALSE")
+      << ", shared |-> " << seenRecord(shared)
       << ", seen |-> " << seenRecord(seen) << ", recheck |-> " << (recheck ? "TRUE" : "FALSE")
       << ", pollActive |-> " << (pollActive ? "TRUE" : "FALSE")
       << ", frameActive |-> " << (frameActive ? "TRUE" : "FALSE")
@@ -80,11 +84,13 @@ int main(int argc, char** argv) {
             fault = Fault::Aba;
         else if (std::strcmp(argv[i], "--faulty-stale") == 0)
             fault = Fault::Stale;
+        else if (std::strcmp(argv[i], "--faulty-exec") == 0)
+            fault = Fault::Exec;
         else
             args.push_back(argv[i]);
     }
     if (args.size() != 3) {
-        std::fprintf(stderr, "usage: watch_walk <seed> <steps> [--faulty-aba | --faulty-stale] <out.tla>\n");
+        std::fprintf(stderr, "usage: watch_walk <seed> <steps> [--faulty-aba | --faulty-stale | --faulty-exec] <out.tla>\n");
         return 2;
     }
     const std::uint64_t seed = std::strtoull(args[0], nullptr, 10);
@@ -96,6 +102,7 @@ int main(int argc, char** argv) {
 
     Rng rng{seed};
     int osGroup = 1;
+    bool execd = true;
     ForegroundSeen shared;
     ForegroundSeen seen;
     bool recheck = false;
@@ -110,13 +117,33 @@ int main(int argc, char** argv) {
     std::string frameRemote;
 
     std::vector<std::string> trace{
-        stepRecord("init", osGroup, shared, seen, recheck, pollActive, frameActive, false, false)};
+        stepRecord("init", osGroup, execd, shared, seen, recheck, pollActive, frameActive, false, false)};
     int overlaps = 0;
     int faults = 0;
+    int rereads = 0;
+    // What processArguments of the foreground group reads now, as a remote label: the shell's arguments (no session)
+    // before its leader's exec.
+    const auto readRemote = [&] { return execd ? remoteString(osGroup) : std::string(); };
+    // Whether a look at `group` against `s` reads its arguments: the code's rule, or under --faulty-exec only a new
+    // group's, counting each look where the two differ.
+    const auto needs = [&](const ForegroundSeen& s, int group, bool poll) {
+        const bool real = poll ? pollNeedsArguments(s, group, kShell) : foregroundNeedsArguments(s, group, kShell);
+        const bool once = s.seq == 0 || group != s.group;
+        if (real && !once)
+            ++rereads;
+        if (fault == Fault::Exec) {
+            if (real != once)
+                ++faults;
+            return once;
+        }
+        return real;
+    };
 
     for (long k = 0; k < steps; ++k) {
         std::vector<int> enabled;
         enabled.push_back(0); // env change
+        if (!execd)
+            enabled.push_back(6); // exec
         if (!frameActive && shared.seq > seen.seq)
             enabled.push_back(1); // frame-take
         if (!frameActive)
@@ -137,9 +164,14 @@ int main(int argc, char** argv) {
         case 0: {
             const int others[2] = {osGroup == 1 ? 2 : 1, osGroup == 3 ? 2 : 3};
             osGroup = others[rng.below(2)];
+            execd = osGroup == kShell;
             op = "env";
             break;
         }
+        case 6:
+            execd = true;
+            op = "exec";
+            break;
         case 1:
             takeForegroundWatch(shared, seen);
             op = "frame-take";
@@ -147,7 +179,7 @@ int main(int argc, char** argv) {
         case 2:
             takeForegroundWatch(shared, seen);
             frameGroup = osGroup;
-            frameRemote = foregroundNeedsArguments(seen, frameGroup) ? remoteString(frameGroup) : seen.remote;
+            frameRemote = needs(seen, frameGroup, false) ? readRemote() : seen.remote;
             frameActive = true;
             op = "frame-start";
             break;
@@ -175,12 +207,12 @@ int main(int argc, char** argv) {
             recheck = false;
             pollSnap = shared;
             pollGroup = osGroup;
-            pollRemote = pollNeedsArguments(pollSnap, pollGroup) ? remoteString(pollGroup) : pollSnap.remote;
+            pollRemote = needs(pollSnap, pollGroup, true) ? readRemote() : pollSnap.remote;
             pollActive = true;
             op = "poll-start";
             break;
         case 5:
-            if (fault == Fault::Stale && shared.seq != pollSnap.seq && pollNeedsArguments(pollSnap, pollGroup)) {
+            if (fault == Fault::Stale && shared.seq != pollSnap.seq && pollNeedsArguments(pollSnap, pollGroup, kShell)) {
                 shared = ForegroundSeen{shared.seq + 1, pollGroup, pollRemote};
                 changed = true;
                 askedRecheck = false;
@@ -203,7 +235,7 @@ int main(int argc, char** argv) {
             break;
         }
         trace.push_back(
-            stepRecord(op, osGroup, shared, seen, recheck, pollActive, frameActive, changed, askedRecheck));
+            stepRecord(op, osGroup, execd, shared, seen, recheck, pollActive, frameActive, changed, askedRecheck));
     }
 
     std::ofstream out(args[2]);
@@ -220,9 +252,10 @@ int main(int argc, char** argv) {
     for (std::size_t i = 0; i < trace.size(); ++i)
         out << "  " << trace[i] << (i + 1 < trace.size() ? ",\n" : "\n");
     out << ">>\n====\n";
-    std::printf("watch_walk: %zu records, %d overlapped commits, %d faults\n", trace.size(), overlaps, faults);
-    if (fault == Fault::None && overlaps == 0) {
-        std::fprintf(stderr, "watch_walk: walk never exercised an overlapped commit; try more steps\n");
+    std::printf("watch_walk: %zu records, %d overlapped commits, %d re-reads of an unsettled group, %d faults\n",
+        trace.size(), overlaps, rereads, faults);
+    if (fault == Fault::None && (overlaps == 0 || rereads == 0)) {
+        std::fprintf(stderr, "watch_walk: walk never exercised an overlapped commit or a re-read; try more steps\n");
         return 1;
     }
     if (fault != Fault::None && faults == 0) {
