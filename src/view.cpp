@@ -4766,7 +4766,9 @@ struct Builder {
                     auto runStyle = textStyle(static_cast<PrKitTextRole>(role), tone);
                     // Keep Markdown in the paragraph's line flow. The kit's default monospace role is nonwrapping.
                     // A code line's indent is kept whole on its line (codeLines): no break after it.
-                    runStyle.wrap = kept ? PrKitWrap_Nowrap : PrKitWrap_Wrap;
+                    // The cast: a conditional of two of the kit's enumerators is the enum's underlying type, which
+                    // MSVC's /W4 reports as a narrowing (C4244) and /WX fails (nightly windows-from-source).
+                    runStyle.wrap = static_cast<PrKitWrap>(kept ? PrKitWrap_Nowrap : PrKitWrap_Wrap);
                     const auto span = prKitText(kit, text, {}, runStyle);
                     const auto ordinary = run.inlineCode ? style.codeInk.value_or(plain) : plain;
                     const auto color = speaker == EntryKind::Bus ? style.busInk :
