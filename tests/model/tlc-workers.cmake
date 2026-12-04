@@ -34,7 +34,7 @@ else()
     set(tlc_jvm -Xss16m -XX:+UseSerialGC -XX:TieredStopAtLevel=1 -Xmx2g)
 endif()
 # NEXUS_TLC_CDS, when set, is a class-data archive of TLC's classes (a JVM's dynamic archive, made by one check run with
-# NEXUS_TLC_CDS_DUMP set to its path: ci.yml's models job makes one per job): each JVM maps TLC's classes from it rather
+# NEXUS_TLC_CDS_DUMP set to its path; a job of many checks makes one, by hand or in a workflow): each JVM maps TLC's classes from it rather
 # than loading them from the jar, about 0.08 s of a check's 0.69 (hetzner2, 2026-12-04). A JVM that cannot map it says
 # so and loads from the jar; a path that names no file is refused.
 if(NOT "$ENV{NEXUS_TLC_CDS_DUMP}" STREQUAL "")

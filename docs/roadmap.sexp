@@ -257,7 +257,8 @@
      ("fn-no-privacy-prompt" "Never a macOS privacy prompt, Local Network included: the local server is reached over loopback only and the embedded Tailscale never touches the LAN")
      ("fn-supervisor-reexec" "A supervisor that re-execs itself in place")
      ("fn-ci-install-traces" "Per-PR models: the 182 install_walk traces checked in four TLC runs, not 182 (PR 956)")
-     ("fn-ci-supervisor-rest" "Per-PR models: tlc_supervisor_rest killed at 31 s on a models job; find why"))
+     ("fn-ci-supervisor-rest" "tlc_supervisor_rest killed at 31 s on a models job; find why")
+     ("fn-ci-tlc-nightly" "No pull request starts TLC: every model check runs in the nightly alone"))
    :columns (("done" "done"))
    :cells (
      ("fn-l0" "done" "t-fn-l0") ("fn-l1" "done" "t-fn-l1") ("fn-l2" "done" "t-fn-l2") ("fn-l3" "done" "t-fn-l3")
@@ -273,7 +274,8 @@
      ("fn-no-interrupt" "done" "t-fn-no-interrupt") ("fn-cmd-never-eaten" "done" "t-fn-cmd-never-eaten")
      ("fn-schema-re2" "done" "t-fn-schema-re2") ("fn-toolbox-loud" "done" "t-fn-toolbox-loud")
      ("fn-no-privacy-prompt" "done" "t-fn-no-privacy-prompt") ("fn-supervisor-reexec" "done" "t-fn-supervisor-reexec")
-     ("fn-ci-install-traces" "done" "t-fn-ci-install-traces") ("fn-ci-supervisor-rest" "done" "t-fn-ci-supervisor-rest")))
+     ("fn-ci-install-traces" "done" "t-fn-ci-install-traces") ("fn-ci-supervisor-rest" "done" "t-fn-ci-supervisor-rest")
+     ("fn-ci-tlc-nightly" "done" "t-fn-ci-tlc-nightly")))
   (:id "minimal-nexus" :type :roadmap :title "Nexus.app as small as possible: one binary, everything in Starlark and data"
    :note "Glenn, live 2026-11-30: \"Ideally we make Nexus.app as small as possible, with everything in starlark and data\", \"Nexus.app by default runs a client\", \"And with args, runs the server\", \"ONE BINARY\", \"(MacOS you get it... but same idea everywhere)\", \"The data driven win.\" Earlier: \"if we can do work in starlark vs. C++, it's better, faster, easier to change.\" The rule: one executable per platform (Nexus.app on macOS, nexus on Linux, nexus.exe on Windows) runs the client by default and the server or a tool when given arguments. The binary holds only primitives: window, render and input; processes and sandbox enforcement; files, sockets, TLS and the ssh/mosh link; store and journal; secrets and crypto; timers and logging; wire validation; and the Starlark engine with hot reload. Every behaviour, table, text, threshold and per-AI choice lives in Starlark or data. Vendor harnesses (claude, codex, agy, grok, muse) stay outside and are driven over their protocols. File:line references are on origin/main fd007082, 2026-11-30. Items 14 to 17 refine and do not replace t-fn-one-exe and t-mh-tools-verbs; item 18 is the same goal as t-mh-claude-no-node; item 20 continues t-look-settings-sweep; item 6 coordinates with t-fn-ssh-gh-mcp and t-fn-l2."
    :rows (
@@ -365,7 +367,10 @@
    :note "PR 956 (stacked on PR 953): models/InstallTraceSet.tla and tlc.cmake SEEDS; tlc_install_traces_planted must name its planted faulty trace; a passing check with no initial state is refused. hetzner2: 112 to 131 s for the 182 seed tests, 4.7 to 4.9 s for the five that replace them."
    :evidence ("models/InstallTraceSet.tla, tests/model/tlc.cmake SEEDS: ctest tlc_install_traces_start tlc_install_traces_other tlc_install_traces_stop tlc_install_traces_force" "planted: ctest tlc_install_traces_planted (red unless it names 2:no-confirm)"))
   (:id "t-fn-ci-supervisor-rest" :type :task :title "tlc_supervisor_rest killed at 31 s on a per-PR models job" :state :todo
-   :note "PR 605's run 47384426606, models (5/80) on amd-1-2: tlc_supervisor_rest (labelled nightly, MCSupervisor.cfg SPLIT rest:Settles, 8 workers cut to 2, CAP 300) ended 'Subprocess killed' at 31.6 s, far below its cap, so not a time limit: a signal from outside TLC (the OOM killer is the first suspect: its JVM had a 6.9 GB default heap beside the job's other JVMs). .github/model-bins.py picks it per PR because model-times.txt measures it at 28.9 s, under SPEC_LIMIT 30. Find the cause on the runner (dmesg on amd-1 at 18:38 UTC), then fix it or move it to the nightly with its measured time.")
+   :note "PR 605's run 47384426606, models (5/80) on amd-1-2: tlc_supervisor_rest (labelled nightly, MCSupervisor.cfg SPLIT rest:Settles, 8 workers cut to 2, CAP 300) ended 'Subprocess killed' at 31.6 s, far below its cap, so not a time limit: a signal from outside TLC (the OOM killer is the first suspect: its JVM had a 6.9 GB default heap beside the job's other JVMs). .github/model-bins.py picks it per PR because model-times.txt measures it at 28.9 s, under SPEC_LIMIT 30. Find the cause on the runner (dmesg on amd-1 at 18:38 UTC), then fix it or move it to the nightly with its measured time. Since t-fn-ci-tlc-nightly no pull request runs it; it runs in the nightly (label model_nightly, model-large), which is where to look for a repeat.")
+  (:id "t-fn-ci-tlc-nightly" :type :task :title "No pull request starts TLC: every model check runs in the nightly alone" :state :done
+   :note "Glenn, 2026-12-04: \"There is no need to run TLC in each PR. We run them nightly only.\" ci.yml's models (71 jobs) and models-macos jobs are gone, with .github/model-bins.py, .github/model-times.txt and cache-warm.yml's models-pr warming; the nightly's model (every shard of .github/model-shards.txt: every test labelled model, the witnesses and trace checks included), model-large (label model_nightly) and model-window (the macOS-only traces) run every one of them, uncapped. No branch protection or ruleset names a required check on main."
+   :evidence (".github/workflows/ci.yml: no job starts TLC" ".github/workflows/nightly.yml: model, model-large, model-window"))
   ; What the 2026-11-30 audit left of the swap's low findings once SWAP-13, -16, -20, -22 and -23 were fixed: each
   ; checked on main, each real or not yet settled, none small.
   (:id "swap-lows" :type :roadmap :title "Swap, handover and supervision: low findings the audit left"

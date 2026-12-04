@@ -29,7 +29,7 @@ on:
   workflow_dispatch:
     inputs:
       only:
-        description: "warm this job alone (linux, linux-window, android, models, macos, watch, ios, windows, tailscale); empty for all"
+        description: "warm this job alone (linux, linux-window, android, macos, watch, ios, windows, tailscale); empty for all"
         required: false
         default: ""
 
@@ -174,55 +174,6 @@ jobs:
           dir: ${{ env.NEXUS_BUILD }}
           # As the pull requests build it: no whole-program optimisation (CMakeLists.txt NEXUS_LTO).
           lto: "OFF"
-
-  # The per-PR models jobs' build directory (models-pr): every program a model test runs, with their configure, so a pull
-  # request's model job compiles only what it changed, and no runner's first model job compiles cold inside its
-  # 2 minutes. It lands ahead of the jobs themselves, so every runner is warm when they arrive.
-  models:
-    if: inputs.only == '' || inputs.only == 'models'
-    name: models-pr (${{ matrix.runner }})
-    # By its name alone: a runner joining the pool is warmed before it carries nexus-pr and takes pull requests.
-    runs-on: [self-hosted, Linux, X64, "${{ matrix.runner }}"]
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        runner: [amd-1-1, amd-1-2, amd-2-1, amd-2-2, amd-3-1, amd-3-2, vision-1, vision-2, vision-3, vision-4, vision-5, vision-6, vision-7, vision-8,
-                 intel-1, intel-2, captain-1, captain-2, captain-3]
-    env:
-      CC: clang
-      CXX: clang++
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-          submodules: recursive
-      - name: The runner this entry names
-        env:
-          WANTED: ${{ matrix.runner }}
-        run: |
-          if [ "$RUNNER_NAME" != "$WANTED" ]; then
-            echo "::error::this entry warms $WANTED, but ran on $RUNNER_NAME: a runner carries another's name label"
-            exit 1
-          fi
-      - name: Build directory and caches
-        uses: ./.github/actions/fleet-build
-        with:
-          name: models-pr
-      - name: Configure and build what the model tests run
-        shell: bash
-        run: |
-          set -euo pipefail
-          jar=""
-          for c in "$HOME/sdk/tla/tla2tools.jar" /opt/tla/tla2tools.jar; do
-            if [ -f "$c" ]; then jar=$c; break; fi
-          done
-          generator=()
-          if [ ! -f "$NEXUS_BUILD/CMakeCache.txt" ]; then generator=(-G Ninja); fi
-          cmake -S . -B "$NEXUS_BUILD" ${generator[@]+"${generator[@]}"} -DCMAKE_BUILD_TYPE=Release -DNEXUS_LINK=OFF \
-            -DNEXUS_WINDOW=OFF -DNEXUS_WINDOW_LOGIC=OFF -DCMAKE_LINKER_TYPE=LLD -DNEXUS_TLC_UNCAPPED=OFF \
-            "-DNEXUS_WATCH_TLC_JAR=$jar" -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
-          bash .github/build-tests.sh "$NEXUS_BUILD" -L '^model(_nightly)?$'
 
   macos:
     if: inputs.only == '' || inputs.only == 'macos'

@@ -78,8 +78,10 @@ jobs:
       - name: The largest instances
         run: bash .github/ctest.sh --test-dir build -L '^model_nightly$' -j "$TEST_JOBS" --output-on-failure
 
-  # Every model shard (.github/model-shards.txt), with no time limit and TLC uncapped: the pr shards every pull request
-  # runs with its 2 minutes (ci.yml, models).
+  # Every model shard (.github/model-shards.txt), with no time limit and TLC uncapped: every test labelled `model`, the
+  # reversed witnesses and the code's trace checks included. No pull request starts TLC (Glenn, 2026-12-04: "There is
+  # no need to run TLC in each PR. We run them nightly only."), so this, model-large and model-window are where every
+  # model check runs.
   model:
     if: (!inputs.only || contains(format(' {0} ', inputs.only), ' model '))
     uses: ./.github/workflows/models.yml
