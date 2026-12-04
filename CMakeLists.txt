@@ -145,6 +145,26 @@ FetchContent_Declare(prax
     EXCLUDE_FROM_ALL)
 FetchContent_MakeAvailable(prax)
 
+# NEXUS_OWN_OPTIMIZATION: an optimisation flag (say -O0) for nexus's own code alone in a Release build, in place of the
+# one CMAKE_<LANG>_FLAGS_RELEASE gives; empty (the default) changes nothing. ci.yml's linux job (nexus-build linux-pr)
+# gives -O0: a pull request that edits a widely included header recompiles about 90 of nexus's translation units, half
+# the CPU time at -O0 (230 s to 114 s for PR #885's, on hetzner1), while Prax, configured above with the flags as they
+# were, keeps -O3: it is rarely recompiled, and the tests that run its hashing and compression took twice as long with
+# it at -O0 too. A directory's targets take its flags as they stand at its end, so this changes the flags of this
+# directory and those added below it, and not Prax's. NDEBUG stays as Release has it.
+set(NEXUS_OWN_OPTIMIZATION "" CACHE STRING "An optimisation flag for nexus's own code in a Release build (empty: the default)")
+if(NEXUS_OWN_OPTIMIZATION)
+    if(NOT NEXUS_OWN_OPTIMIZATION MATCHES "^-O[0-3sz]$")
+        message(FATAL_ERROR "NEXUS_OWN_OPTIMIZATION is '${NEXUS_OWN_OPTIMIZATION}', not an optimisation flag such as -O0")
+    endif()
+    foreach(lang C CXX)
+        string(REGEX REPLACE "(^| )-O[0-3sz]( |$)" "\\1${NEXUS_OWN_OPTIMIZATION}\\2" CMAKE_${lang}_FLAGS_RELEASE "${CMAKE_${lang}_FLAGS_RELEASE}")
+        if(NOT CMAKE_${lang}_FLAGS_RELEASE MATCHES "(^| )${NEXUS_OWN_OPTIMIZATION}( |$)")
+            message(FATAL_ERROR "NEXUS_OWN_OPTIMIZATION: CMAKE_${lang}_FLAGS_RELEASE ('${CMAKE_${lang}_FLAGS_RELEASE}') names no -O flag to replace")
+        endif()
+    endforeach()
+endif()
+
 # Whole-program optimisation in Release (NEXUS_LTO). Prax turns it on for its own libraries
 # (CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE in its CMakeLists.txt): MSVC's /GL and /LTCG, LLVM bitcode with clang. It is
 # a shipping optimisation: the nightly and shipped builds keep it, and the per-pull-request builds turn it off

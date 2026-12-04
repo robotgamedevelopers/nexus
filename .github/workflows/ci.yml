@@ -437,7 +437,8 @@ jobs:
             echo "$rc" > "$RUNNER_TEMP/configure-plain.rc.part" && mv "$RUNNER_TEMP/configure-plain.rc.part" "$RUNNER_TEMP/configure-plain.rc"
           ) < /dev/null > /dev/null 2>&1 &
           echo $! > "$RUNNER_TEMP/configure-plain.pid"
-      # At -O0 (linux-pr: NDEBUG kept, as in Release): the optimised build with LTO is the nightly's (nexus-build says why).
+      # nexus's own code at -O0 (linux-pr: NDEBUG kept, as in Release; Prax at -O3): the optimised build with LTO is the
+      # nightly's (nexus-build says why).
       - name: Configure and build
         uses: ./.github/actions/nexus-build
         with:
