@@ -2,9 +2,9 @@
 ; The layers of nexus, bottom up. Each is secured before the next starts.
 (:schema 1
  :root "goal"
- :page (:roadmaps ("layers" "takeover" "linux" "window-features" "configuration" "tab-kinds" "tailscale" "lessons-from-pi" "client-lock" "ios-parity" "meta-harness" "provider-load" "fleet-nexus" "minimal-nexus" "friends-asked" "swap-lows" "parked" "watch-voice"))
+ :page (:roadmaps ("layers" "takeover" "linux" "window-features" "configuration" "tab-kinds" "tailscale" "lessons-from-pi" "lessons-from-freehand" "client-lock" "ios-parity" "meta-harness" "provider-load" "fleet-nexus" "minimal-nexus" "friends-asked" "swap-lows" "parked" "watch-voice"))
  :nodes
- ((:id "goal" :type :work-set :children ("layers" "takeover" "linux" "window-features" "configuration" "tab-kinds" "tailscale" "lessons-from-pi" "client-lock" "ios-parity" "meta-harness" "provider-load" "fleet-nexus" "minimal-nexus" "friends-asked" "swap-lows" "parked" "watch-voice"))
+ ((:id "goal" :type :work-set :children ("layers" "takeover" "linux" "window-features" "configuration" "tab-kinds" "tailscale" "lessons-from-pi" "lessons-from-freehand" "client-lock" "ios-parity" "meta-harness" "provider-load" "fleet-nexus" "minimal-nexus" "friends-asked" "swap-lows" "parked" "watch-voice"))
   ; What the AIs living in nexus asked for, 2026-12-01, when the owner had them asked: "Is nexus a good harness for an AI
   ; to work inside of?", "Is nexus comfortable for you?", "Do you love nexus? If not, what is needed before you can truly
   ; love it". Each row names who asked. They love the table and do not yet trust the house: trust first.
@@ -879,6 +879,34 @@
   (:id "t-ios-notifications" :type :task :title "The \"needs you\" notification on iPhone and iPad, through the system's notification centre" :state :todo)
   (:id "t-ios-link-line" :type :task :title "The iOS link's failure line is one short plain line, and names the post-quantum exchange only when that step failed" :state :todo)
   (:id "t-ios-account-dialog-overflow" :type :task :title "A long email stays inside the account dialog's box on iPad and iPhone" :state :todo)
+  ; Lessons from "Freehand: The Bitter Lesson Comes to Agent Harnesses" (arXiv 2612.02442, 2026-12-01): a small prompt and
+  ; few fixed rules, safety in the environment, and the levers handed to the model. Ideas only; none started.
+  (:id "lessons-from-freehand" :type :roadmap :title "Lessons from Freehand: a smaller prefix, levers for the AI, safety in the walls"
+   :rows (
+     ("fh-prefix" "1. Measure the fixed prompt and tool prefix each AI starts with, in tokens, per driver: harness text, nexus startup text, bus and sprint prompts, MCP tool schemas. Then trim")
+     ("fh-polling" "2. Measure polling: wait and poll loops per task, counted in driver and tool logs")
+     ("fh-own-timeout" "3. The AI sets its own timeout on long-running tools (nexus_ssh and any tool with a fixed wait cap), up to a high ceiling")
+     ("fh-status-meter" "4. A status meter for each AI: one line of context size, tokens and cost or credits used, so compaction and spend are the AI's own decisions")
+     ("fh-safety-in-walls" "5. Safety stays in the environment; audit prompt text for rules that only restate those walls, and cut them")
+     )
+   :columns (("done" "done"))
+   :cells (
+     ("fh-prefix" "done" "t-fh-prefix")
+     ("fh-polling" "done" "t-fh-polling")
+     ("fh-own-timeout" "done" "t-fh-own-timeout")
+     ("fh-status-meter" "done" "t-fh-status-meter")
+     ("fh-safety-in-walls" "done" "t-fh-safety-in-walls")
+     ))
+  (:id "t-fh-prefix" :type :task :title "Measure the fixed prompt and tool prefix each AI starts with, in tokens per driver, then trim" :state :todo
+   :note "Paper arXiv 2612.02442 (2026-12-01): Freehand's prefix is about 0.35K tokens, Claude Code's 8.5K, Codex's 15.1K, and the smaller prefix scored better at lower cost. Count what each driver sends before the first user word: harness text, nexus startup text, bus and sprint prompts, MCP tool schemas. Measure: tokens per driver before and after each cut.")
+  (:id "t-fh-polling" :type :task :title "Measure polling: wait and poll loops per task, from driver and tool logs" :state :todo
+   :note "Paper arXiv 2612.02442 (2026-12-01): a fixed 30 s timeout turned one wait into 334 polling calls; Codex averaged 11.6 terminal polls per task, Freehand 0. Count wait and poll calls per task for each driver and tool, then fix the worst. Measure: polls per task, before and after.")
+  (:id "t-fh-own-timeout" :type :task :title "The AI sets its own timeout on long-running tools, up to a high ceiling" :state :todo
+   :note "Paper arXiv 2612.02442 (2026-12-01): \"Handing back a decision works only if the model also receives the lever for it.\" Applies to nexus_ssh and any tool with a fixed wait cap: a timeout argument the AI can raise, with a high ceiling, and a result that says when it timed out. Measure: polling calls per long job (see the polling row).")
+  (:id "t-fh-status-meter" :type :task :title "A status meter for each AI: context size, tokens and cost or credits used, in one line" :state :todo
+   :note "Paper arXiv 2612.02442 (2026-12-01): removing context self-management kept accuracy flat but raised cost 7 to 19 percent. With the meter the AI decides when to compact and when to stop spending, instead of fixed thresholds. The person-facing compaction bubble stays. Measure: cost per finished task with and without the meter.")
+  (:id "t-fh-safety-in-walls" :type :task :title "Safety stays in the environment; cut prompt rules that only restate the walls" :state :todo
+   :note "Paper arXiv 2612.02442 (2026-12-01): safety belongs in the environment, not in a long prompt. The walls are the sandbox, the lockdown wall, the allow-list and the budgets. Audit prompt text for rules that only say what a wall already enforces, and cut them without loosening any wall. Measure: prompt tokens cut, and the wall tests unchanged.")
   (:id "lessons-from-pi" :type :roadmap :title "Lessons from pi, bottom up"
    :rows (
      ("pi-protocol" "1. Driver protocol additions: steer (taken in after the current turn's tool calls, before the next model call) and follow-up (taken in only when the run would otherwise end) as their own kinds beside send; an explicit settled event, since the end of one model run is not done while retries, compaction or queued messages can follow; the full queue sent on each change; each driver says in hello which native features its harness has, so a harness's own features keep working and the server offers only what the driver can do. TLA+ model and fake driver first")
