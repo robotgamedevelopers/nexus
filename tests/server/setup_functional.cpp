@@ -730,6 +730,16 @@ int docs(const std::string& program, const std::string& page, const std::string&
             ++nexusLines;
             std::vector<std::string> args(w.begin() + static_cast<long>(verb), w.end());
             const bool setupVerb = args[0] == "setup";
+            // --window names the Windows build's nexus.exe, which inside WSL setup requires to exist (a usage error
+            // when it does not). The page's path is where a person's Windows build sits, never on a CI runner: a
+            // stand-in file of the test's own takes its place, so the command is checked the same on every host. Before
+            // 2026-12-04 every linux job that landed on captain (Linux inside WSL2) failed here, exit 2.
+            for (std::size_t i = 1; i + 1 < args.size(); ++i) {
+                if (args[i] != "--window") continue;
+                const std::string standIn = root + "/window/" + fs::path(args[i + 1]).filename().string();
+                write(standIn, "a stand-in for the Windows build's nexus.exe\n");
+                args[i + 1] = standIn;
+            }
             if (setupVerb) args.push_back("--dry-run");
             args.insert(args.end(), {"--dir", root + "/srv"});
             std::string cmd = "'" + program + "' server";
