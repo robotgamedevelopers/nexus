@@ -621,23 +621,31 @@ class MuseAgents:
 # (agents.execution_capacity, 8 with the root's own unless configured): Muse 1.4.25 refuses a spawn with
 # root_capacity_exhausted while they are full.
 MUSE_ENDED = {"resultReady", "closed"}
-MUSE_CLOSE_REASON = ("nexus closed this sub-agent: its runtime ended when the Muse host it ran on stopped (a restart). "
-                     "Spawn it again to run its work.")
+def muse_close_reason(ended=None):
+    """What a closed child's reason tells the AI (subagent/close): its host ended, and why, as this driver knows it
+    (Turn.host_ended); with none, the host was this driver's first, and before it nexus or this AI's driver was started
+    again: a real restart, and the only one that says so."""
+    why = f"nexus ended it because {ended}" if ended else "nexus or this AI's driver was started again"
+    return (f"nexus closed this sub-agent: its runtime ended when the Muse host it ran on stopped ({why}). "
+            "Spawn it again to run its work.")
 
 
-async def muse_close(rpc, sid, child):
+MUSE_CLOSE_REASON = muse_close_reason()
+
+
+async def muse_close(rpc, sid, child, reason=MUSE_CLOSE_REASON):
     """Owner-closes the child (subagent/close): its slot in the root's pool is freed and its item ends. A refusal is
     logged with its cause and the next host start tries again (muse_sweep); it never fails the AI's turn."""
     try:
         await rpc.call("subagent/close", {"commandId": uuid7(), "sessionId": sid, "subagentId": child,
-                                          "reason": MUSE_CLOSE_REASON})
+                                          "reason": reason})
     except Failure as error:
         logging.warning("muse: could not close the sub-agent %s, whose runtime ended with its host: %s", child, error)
         return False
     return True
 
 
-async def muse_sweep(rpc, sid, slots=None):
+async def muse_sweep(rpc, sid, slots=None, ended=None):
     """Run at every start of a Muse host, before any turn: closes each child the session's roster holds that has not
     ended (models/MuseRoster.tla Sweep). Muse runs its sub-agents in the host's own process, so at a host's start none
     is running, whatever the roster says. Muse 1.4.25 keeps holding a root slot for each of them: one still
@@ -659,7 +667,7 @@ async def muse_sweep(rpc, sid, slots=None):
     for row in rows:
         child = row.get("subagentId") if isinstance(row, dict) else None
         if isinstance(child, str) and row.get("controlStatus") not in MUSE_ENDED:
-            if await muse_close(rpc, sid, child):
+            if await muse_close(rpc, sid, child, muse_close_reason(ended)):
                 closed.append(child)
             elif slots is not None:
                 slots.update("item/updated", {"item": {**row, "kind": "subagent"}})
@@ -669,14 +677,14 @@ async def muse_sweep(rpc, sid, slots=None):
     return closed
 
 
-async def muse_recovered(rpc, sid, method, params):
+async def muse_recovered(rpc, sid, method, params, ended=None):
     """A child Muse reports recoveryPending is one whose host stopped under it (its recovery scan, which may come after
     muse_sweep read the roster): the driver closes it at once, so its slot is free for the next spawn
     (models/MuseRoster.tla NoticeClose). Returns whether it closed one."""
     item = params.get("item") if method in MuseAgents.METHODS else None
     if (isinstance(item, dict) and item.get("kind") == "subagent" and item.get("controlStatus") == "recoveryPending"
             and isinstance(item.get("subagentId"), str)):
-        return await muse_close(rpc, sid, item["subagentId"])
+        return await muse_close(rpc, sid, item["subagentId"], muse_close_reason(ended))
     return False
 
 
@@ -1124,13 +1132,19 @@ async def acp(rpc, turn):
     async def replaying(method, params):
         return await rpc.call(method, params, handle=lambda *_: None)
 
+    owed, opened = owe_instructions(turn), []
+
+    def began():
+        opened.append(True)
+        owed()
+
     result = await session(
         replaying,
         ("session/new", options),
         ("session/load", {**options, "sessionId": turn.resume}),
         turn.resume,
         turn.missing,
-        owe_instructions(turn),
+        began,
     )
     # Antigravity's catalog is written below, once each model's effort levels are known.
     try:
@@ -1174,7 +1188,31 @@ async def acp(rpc, turn):
     await acp_select(rpc, turn, sid, configs, known)
     turn.sid, turn.caps = sid, caps
     turn.agents = GrokAgents(sid) if turn.harness == "grok" else AntigravityAgents(sid)
+    note = reload_note(turn, loaded=not opened)
+    if note:
+        turn.prompt = note + "\n\n" + turn.prompt
     await acp_prompt(rpc, turn)
+
+
+def host_ended(turn):
+    """Why the last host of this driver ended (driver.ENDED_*), or None: none has, in this driver's life."""
+    return getattr(getattr(turn, "args", None), "host_ended", None)
+
+
+def reload_note(turn, loaded):
+    """What the driver tells the AI with the first prompt of a new host, when its harness tells it, on loading the
+    conversation into a new process, that a server restart stopped its work (agy 1.5.20, driver.RELOAD_NOTICE: every
+    load of a conversation with a step), and there was none: the old host ended within this driver's life, for the reason it
+    keeps (Turn.host_ended). None on the first host of a driver's life, which follows a real restart (the server's, or
+    this AI's driver's), on a new conversation (no load, no notice), and on every harness that says no such thing.
+    models/RpcChildAgents.tla NoteOwed, NoFalseNotice; docs/driver-protocol.md, "Antigravity's parked host"."""
+    from .driver import RELOAD_NOTICE
+    ended = host_ended(turn)
+    if turn.harness not in RELOAD_NOTICE or not loaded or not ended:
+        return None
+    return (f"(nexus: if Antigravity told you just now that your subagents and background tasks were stopped due to a "
+            f"server restart, there was no restart. nexus started Antigravity again for this conversation because "
+            f"{ended}; what ran in its old process ended with it.)")
 
 
 async def acp_select(rpc, turn, sid, configs, known, model=True):
@@ -1482,7 +1520,7 @@ async def muse(rpc, turn):
     # The slots outlive a host: a refused AI's are all free once the sweep has closed its sub-agents (restart).
     turn.slots = getattr(turn, "slots", None) or SpawnSlots()
     turn.slots.restart()
-    await muse_sweep(rpc, sid, turn.slots)
+    await muse_sweep(rpc, sid, turn.slots, host_ended(turn))
     turn.sid = sid
     turn.agents = MuseAgents()
     await muse_prompt(rpc, turn)
@@ -1505,7 +1543,7 @@ async def muse_turn(rpc, turn, tid):
         if method == "session/tokenUsage" and params.get("turnId") == tid:
             muse_usage(turn, params)
         turn.child_agents(agents.update(method, params))
-        await muse_recovered(rpc, sid, method, params)
+        await muse_recovered(rpc, sid, method, params, host_ended(turn))
         await muse_slots(rpc, turn, method, params, tid)
         if method == "item/completed":
             item = params["item"]
@@ -1581,7 +1619,7 @@ async def muse_idle(rpc, turn):
         if params.get("sessionId") != sid:
             continue
         turn.child_agents(agents.update(method, params))
-        await muse_recovered(rpc, sid, method, params)
+        await muse_recovered(rpc, sid, method, params, host_ended(turn))
         await muse_slots(rpc, turn, method, params)
         item = params.get("item") if isinstance(params.get("item"), dict) else {}
         if item.get("kind") == "subagent" and item.get("controlStatus") == "resultReady":

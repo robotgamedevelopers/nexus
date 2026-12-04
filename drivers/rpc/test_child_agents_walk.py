@@ -51,9 +51,11 @@ class ChildAgentsWalk(unittest.TestCase):
                 self.assertIn(f"TraceKeeps == {'FALSE' if harness == 'antigravity' else 'TRUE'}", trace)
                 self.assertIn(f"TraceParks == {'TRUE' if harness == 'antigravity' else 'FALSE'}", trace)
                 self.assertEqual("keep |-> TRUE" in trace, harness != "antigravity", harness)
+                # Antigravity's new host after a stop, a failure or its own work carries the note; no other's ever does.
+                self.assertEqual("noted |-> TRUE" in trace, harness == "antigravity", harness)
 
     def test_a_fault_changes_the_trace(self):
-        faults = (("zero-on-success", 1), ("blind", 1), ("park-reap", 4))
+        faults = (("zero-on-success", 1), ("blind", 1), ("park-reap", 4), ("no-note", 4))
         with tempfile.TemporaryDirectory(dir=HERE) as folder:
             done = self.walks(folder, [("good-1", 1), ("good-4", 4)]
                               + [(fault, seed, f"--faulty-{fault}") for fault, seed in faults])
