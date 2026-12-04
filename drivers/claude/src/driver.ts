@@ -1287,7 +1287,7 @@ export class Driver {
                     this.toolkit = m.toolkit;
                     this.toolPrincipal = m.toolPrincipal;
                     const fleet = [...(this.args.noSandbox ? ['--admin'] : []), ...(m.fleetStore && m.toolPrincipal ? [m.fleetStore, m.toolPrincipal] : [])];
-                    this.nova = m.nova ? {helper: m.nova, ...(m.sandbox ? {sandbox: m.sandbox} : {}), ...(fleet.length ? {fleet} : {})} : undefined;
+                    this.nova = m.nova ? {helper: m.nova, ...(m.sandbox ? {sandbox: m.sandbox, workDir: this.args.cwd} : {}), ...(fleet.length ? {fleet} : {})} : undefined;
                     this.roadmap = m.roadmap;
                     this.nativeBus = m.features.includes('native-bus');
                     this.busStatus = m.features.includes('bus-status');

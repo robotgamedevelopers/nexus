@@ -358,7 +358,11 @@ The server computes the wall each time it starts a driver and puts it in the dri
 
 - `nexus_sandbox` (`tools/nova` `wall.go`): every `read` must be inside `NEXUS_WALL_READ` and every `write` inside
   `NEXUS_WALL_WRITE`, as given and as the file system resolves it (a link out is refused). A grant outside is
-  refused before nova-sandbox runs, with exit 2 and the allowed list. Without the variables no grant is made. A wall
+  refused before nova-sandbox runs, with exit 2 and the allowed list. Without the variables no grant is made. A `run`
+  that names no `read` and no `write` is given one: the AI's work directory, read only, which the driver passes to
+  nexus-nova after the sandbox (never the AI), checked as any grant, and the command runs there; a probe such as
+  `uname -a`, `ls` or a one-line python runs cold. With no work directory from the driver the run is refused in one
+  line naming `read`. A wall
   root that is, or has since become a link to, the root, the home directory or a directory above it holds nothing.
   nexus-nova passes each grant resolved and the wall itself to nova-sandbox, which checks every grant again on the
   resolution it builds the wall from (on Linux, on the descriptor each rule is added by): a directory a link replaced
