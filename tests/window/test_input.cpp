@@ -996,6 +996,183 @@ void escapeWindowedHidesNothing() {
     CHECK(h.model.active() == 0);
 }
 
+void hideModeTranscript(Model& model, std::size_t tab);
+
+// A key binding fires on the physical press only (Glenn, 2026-12-04: "holding cmd-H toggles rapidly between hide and
+// not hide AI stuffs", then "it really should be keyed only on PRESS"): for every chord of the shipped key table, one
+// press, a dozen of the platform's repeats (PrAppKeyboardEvent::repeat, NSEvent isARepeat), each in a frame of its own
+// as a held key's arrive, and the release run the binding exactly once; a second press runs it again. The one
+// exception is tab switching ("for tab switching, it's OK to let them race"): the policy's repeating_keys, by default
+// every chord bound to select_tab, run at each repeat. The key table is policy, so whatever chord a person binds holds
+// the same. Plant: drop `&& (binding.repeats || !prUiKeyRepeated(ui))` in captureShortcuts and every binding runs
+// thirteen times; drop repeating_keys from window.star and tab switching runs once.
+void heldKey(Harness& h, PrAppKey key, PrAppModifierFlags modifiers, int repeats,
+             const std::function<void()>& eachFrame = {}) {
+    h.push(keyEvent(PrAppEventKind_KeyDown, key, 0, modifiers));
+    h.frame();
+    if (eachFrame) eachFrame();
+    for (int i = 0; i < repeats; ++i) {
+        PrAppEvent repeat = keyEvent(PrAppEventKind_KeyDown, key, 0, modifiers);
+        repeat.keyboard.repeat = true;
+        h.push(repeat);
+        h.frame();
+        if (eachFrame) eachFrame();
+    }
+    h.push(keyEvent(PrAppEventKind_KeyUp, key, 0, modifiers));
+    h.frame();
+    if (eachFrame) eachFrame();
+}
+
+const Shortcut* bindingOf(const Harness& h, WindowCommand command, std::string_view type = {}) {
+    for (const auto& s : h.view.windowApp.shortcuts)
+        if (s.command == command && (type.empty() || s.type == type)) return &s;
+    return nullptr;
+}
+
+void everyBindingRunsOncePerPress() {
+    std::vector<Shortcut> table;
+    {
+        Harness h;
+        table = h.view.windowApp.shortcuts;
+        // The keys Glenn named are press-only: Command-W, Command-T, Command-Escape, Command-H; tab switching repeats.
+        for (const auto command : {WindowCommand::CloseTab, WindowCommand::OpenTerminal, WindowCommand::Stop,
+                 WindowCommand::HideMode, WindowCommand::Help, WindowCommand::Zoom}) {
+            const Shortcut* s = bindingOf(h, command);
+            CHECK(s != nullptr && !s->repeats);
+        }
+        std::size_t tabKeys = 0;
+        for (const auto& s : table) {
+            CHECK(s.repeats == (s.command == WindowCommand::SelectTab));
+            tabKeys += s.command == WindowCommand::SelectTab ? 1 : 0;
+        }
+        CHECK(tabKeys >= 12);   // Command-1 to Command-0, Command-Left and Command-Right
+    }
+    CHECK(table.size() > 10);
+    std::size_t tried = 0;
+    constexpr int kRepeats = 12;
+    for (const auto& binding : table) {
+        if (binding.key == PrAppKey(0)) continue;
+        Harness h;
+        h.frame();
+        const auto before = h.view.bindingsRun;
+        heldKey(h, binding.key, binding.modifiers, kRepeats);
+        const auto held = h.view.bindingsRun - before;
+        if (held == 0) continue;    // not bound in this state (the tab, a picker): nothing to repeat
+        ++tried;
+        const std::uint64_t want = binding.repeats ? 1 + kRepeats : 1;
+        if (held != want)
+            std::fprintf(stderr, "binding key %d modifiers %u ran %llu times for one held press, not %llu\n",
+                int(binding.key), unsigned(binding.modifiers), static_cast<unsigned long long>(held),
+                static_cast<unsigned long long>(want));
+        CHECK(held == want);
+    }
+    // The table's bindings in an AI's tab: the hide key, the tab keys, find, zoom and the rest all ran.
+    CHECK(tried * 2 > table.size());
+    {
+        // A second press is a press: it runs again.
+        Harness h;
+        const Shortcut* hide = bindingOf(h, WindowCommand::HideMode);
+        CHECK(hide != nullptr);
+        if (hide == nullptr) return;
+        const auto [key, modifiers] = std::pair{hide->key, hide->modifiers};
+        const auto before = h.view.bindingsRun;
+        heldKey(h, key, modifiers, 5);
+        heldKey(h, key, modifiers, 5);
+        CHECK(h.view.bindingsRun - before == 2);
+    }
+    {
+        // Tab switching races: a held Command-Right steps a tab at each repeat, to the last.
+        Harness h(std::vector<AIInfo>{{"a", "m"}, {"b", "m"}, {"c", "m"}, {"d", "m"}, {"e", "m"}});
+        CHECK(h.model.active() == 0);
+        heldKey(h, PrAppKey_Right, style::kCommand, 2);
+        CHECK(h.model.active() == 3);
+        heldKey(h, PrAppKey_Right, style::kCommand, 6);
+        CHECK(h.model.active() == 4);
+        heldKey(h, PrAppKey_Left, style::kCommand, 1);
+        CHECK(h.model.active() == 2);
+    }
+    {
+        // Command-W held closes one tab, not one per repeat; Command-T held opens one terminal.
+        Harness h;
+        const auto tabs = h.model.tab_count();
+        heldKey(h, PrAppKey('T'), style::kCommand, 8);
+        CHECK(h.model.tab_count() == tabs + 1);
+        heldKey(h, PrAppKey('T'), style::kCommand, 8);
+        CHECK(h.model.tab_count() == tabs + 2);
+        heldKey(h, PrAppKey('W'), style::kCommand, 8);
+        CHECK(h.model.tab_count() == tabs + 1);
+    }
+    // The prompt's own keys and the pickers' (ui_keys, model_effort_keys): a held key does what one tap does, in a
+    // twin window given the same draft. Enter (send or hold), Command-Enter (queue), Command-Shift-Enter (the nudge),
+    // Escape (hide), Command-M and Command-E (the model and effort pickers, whose own key steps a choice per press).
+    struct Seen {
+        std::string draft, held, choice;
+        std::size_t queue = 0, transcript = 0, active = 0, tabs = 0;
+        int hides = 0, stops = 0;
+        bool hideMode = false;
+        bool operator==(const Seen&) const = default;
+    };
+    const auto seen = [](const Harness& h) {
+        return Seen{h.active().draft, h.active().held, h.view.choiceKind, h.active().queue.size(),
+            h.active().transcript.size(), h.model.active(), h.model.tab_count(), h.hides, h.stops, h.view.hideMode};
+    };
+    const std::pair<PrAppKey, PrAppModifierFlags> keys[] = {
+        {PrAppKey_Enter, 0}, {PrAppKey_Enter, style::kCommand},
+        {PrAppKey_Enter, PrAppModifierFlags(style::kCommand | PrAppModifierFlag_Shift)}, {PrAppKey_Escape, 0},
+        {PrAppKey('M'), style::kCommand}, {PrAppKey('E'), style::kCommand}};
+    for (const auto& [key, modifiers] : keys) {
+        for (const char* draft : {"hello", ""}) {
+            Harness tapped, held;
+            for (Harness* h : {&tapped, &held}) {
+                if (*draft) h->type(draft);
+            }
+            tapped.key(key, 0, modifiers);
+            heldKey(held, key, modifiers, 10);
+            for (Harness* h : {&tapped, &held}) {
+                h->frame();
+                h->frame();
+            }
+            if (!(seen(tapped) == seen(held)))
+                std::fprintf(stderr, "held key %d modifiers %u with draft \"%s\" did more than one press\n", int(key),
+                    unsigned(modifiers), draft);
+            CHECK(seen(tapped) == seen(held));
+        }
+    }
+}
+
+// Still frames over a held hide key: hide mode turns once at the press and every frame after draws the same mode,
+// through the repeats and the release; nothing alternates (Glenn's rule: no flicker, ever). Each frame's drawn
+// transcript is read, not only the flag. The same for Escape, which hides the overlay once however long it is held.
+void heldHideKeyNeverFlickers() {
+    Harness h;
+    hideModeTranscript(h.model, 0);
+    for (int i = 0; i < 3; ++i) h.frame();
+    const Shortcut* hide = bindingOf(h, WindowCommand::HideMode);
+    CHECK(hide != nullptr);
+    if (hide == nullptr) return;
+    const auto [key, modifiers] = std::pair{hide->key, hide->modifiers};
+    int saved = 0;
+    h.view.hideModeChanged = [&] { ++saved; };
+    const bool was = h.view.hideMode;
+    const std::size_t drawnBefore = h.entries().size();
+    std::vector<std::pair<bool, std::size_t>> frames;   // each frame's mode and the transcript entries it drew
+    heldKey(h, key, modifiers, 20, [&] { frames.emplace_back(h.view.hideMode, h.entries().size()); });
+    h.frame();
+    frames.emplace_back(h.view.hideMode, h.entries().size());
+    CHECK(saved == 1 && h.view.hideMode != was);
+    // The two modes draw differently, so a frame that went back would show.
+    CHECK(frames.back().second != drawnBefore);
+    std::size_t changes = 0;
+    for (std::size_t i = 1; i < frames.size(); ++i) changes += frames[i] != frames[i - 1] ? 1 : 0;
+    CHECK(changes <= 1);
+    for (const auto& frame : frames) CHECK(frame.first != was);
+    // Escape held: the overlay is asked to hide once.
+    Harness e;
+    e.type("draft");
+    heldKey(e, PrAppKey_Escape, 0, 12);
+    CHECK(e.hides == 1 && e.active().draft == "draft");
+}
+
 // While an input method composes, Escape is the input method's (it cancels the composition): no hide.
 void escapeWhileComposingDoesNotHide() {
     Harness h;
@@ -11103,7 +11280,8 @@ void commandWClosesTheTerminal() {
     CHECK(h.ids() == "0 1 5");  // a new terminal takes a new id
 }
 
-// Repeated Command-W walks left, then right, then returns to the AI visited before the consoles.
+// Repeated Command-W walks left, then right, then returns to the AI visited before the consoles. Each press closes one
+// tab; a held Command-W's repeats close nothing more (Glenn, 2026-12-04: "it really should be keyed only on PRESS").
 void commandWDrainsTheConsoleGroup() {
     Harness h;
     for (int i = 0; i < 5; ++i) h.commandT();
@@ -11117,13 +11295,19 @@ void commandWDrainsTheConsoleGroup() {
     clickTab(4); // middle console
     for (const auto id : {4u, 3u, 2u, 5u, 6u}) {
         CHECK(h.active().id == id);
-        auto event = keyEvent(PrAppEventKind_KeyDown, 'W', PrAppKeyCode_KeyW, style::kCommand);
-        event.keyboard.repeat = id != 4;
-        h.push(event);
+        h.push(keyEvent(PrAppEventKind_KeyDown, 'W', PrAppKeyCode_KeyW, style::kCommand));
+        h.frame();
+        const std::string after = h.ids();
+        for (int i = 0; i < 3; ++i) {
+            auto repeat = keyEvent(PrAppEventKind_KeyDown, 'W', PrAppKeyCode_KeyW, style::kCommand);
+            repeat.keyboard.repeat = true;
+            h.push(repeat);
+            h.frame();
+            CHECK(h.ids() == after);
+        }
+        h.push(keyEvent(PrAppEventKind_KeyUp, 'W', PrAppKeyCode_KeyW, style::kCommand));
         h.frame();
     }
-    h.push(keyEvent(PrAppEventKind_KeyUp, 'W', PrAppKeyCode_KeyW, style::kCommand));
-    h.frame();
     h.commandW();
     CHECK(h.ids() == "0 1" && h.active().id == 1);
     CHECK((h.terminals.closed == std::vector<std::size_t>{4, 3, 2, 5, 6}));
@@ -13017,6 +13201,8 @@ const InputCase kInputCases[] = {
     {"quitCommandQuitsTheClientOnly", [] { quitCommandQuitsTheClientOnly(); }},
     {"escapeWindowedHidesNothing", [] { escapeWindowedHidesNothing(); }},
     {"escapeWhileComposingDoesNotHide", [] { escapeWhileComposingDoesNotHide(); }},
+    {"everyBindingRunsOncePerPress", [] { everyBindingRunsOncePerPress(); }},
+    {"heldHideKeyNeverFlickers", [] { heldHideKeyNeverFlickers(); }},
     {"dragMovesATab", [] { dragMovesATab(); }},
     {"clickBelowThresholdSelects", [] { clickBelowThresholdSelects(); }},
     {"clickSelectsATab", [] { clickSelectsATab(); }},

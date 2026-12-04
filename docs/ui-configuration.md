@@ -213,6 +213,14 @@ The higher-level binding maps (`tab_navigation`, `tab_reorder`, `account_picker_
 command descriptions with `command_help`.
 Prax's ordinary text-editing keys and OS-reserved shortcuts remain platform behavior.
 
+Every binding runs once for each press of its key: the repeats of a held key run nothing, on every platform (Prax's
+key repeat flag: macOS `isARepeat`, Windows' previous-state bit, Android's repeat count, the Linux backends' repeat).
+Holding Command-H hides once; holding Enter sends once. The one exception is tab switching: the chords in
+`repeating_keys` run again at each repeat. By default it is every chord bound to `select_tab` (`tab_navigation` and
+the `tab_1` to `tab_10` keys of `window_keys`), whatever chord a person binds there; a client `config.json` that sets
+`repeating_keys` (a list of chords) replaces the list, and `[]` makes tab switching press-only too. Typing and editing
+inside a text field are the field's, not bindings, and repeat as the platform does.
+
 Native code retains rendering algorithms, protocol/resource limits, privacy filtering and state validation.
 These are implementation invariants, not presentation defaults. CMake generates `nexus_ui_defaults.inc` from the
 shipped JSON; do not edit the generated file. The following tables inventory the new profile fields; the JSON is
