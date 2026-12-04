@@ -9728,7 +9728,8 @@ void fableLimitOffersKeyboardAndMouseChoices() {
     const auto& first = link.sent.front();
     CHECK(first.kind == sync::ActionKind::ResolveLimit && first.session == 19 && first.request == 87);
     CHECK(first.account == "first" && first.text == "model" && first.aiName == "opus");
-    CHECK(h.hasText(h.window(), "Waiting for the server to resume the conversation…"));
+    // The choice made, the card is gone and the prompt back, never waiting for the server (fableChoiceNeverWaits).
+    CHECK(h.findTextStarting(h.window(), "Out of Fable") == kPrLayoutNodeNone && h.view.promptBox != kPrLayoutNodeNone);
     h.key(PrAppKey('A'), PrAppKeyCode_KeyA, mods);
     CHECK(link.sent.size() == 1);
 
@@ -9757,6 +9758,117 @@ void fableLimitOffersKeyboardAndMouseChoices() {
     h.commandDigit(2);
     publish(0, "", "");
     CHECK(h.active().draft == "unsent draft" && h.view.promptBox != kPrLayoutNodeNone);
+}
+
+// The Out of Fable card goes in the frame its choice is made, with a link that never answers (Glenn, 2026-12-03:
+// "There should not be things where we sit and wait for a RTT before closing a dialog on some input."): the prompt is
+// back at once; a send meanwhile is held in the window and goes once the server has taken the choice; a choice the
+// server refuses (the session still at that limit once the choice is applied) puts it back in the held bubble and says
+// so. Plants: show the card while `waiting` (window.star); refuse a send while the choice is on its way (submit); send
+// it before the choice lands.
+void fableChoiceNeverWaits() {
+    Harness h(aisNamed(2), true, true);
+    test::FakeLink link;
+    FrameHost host;
+    host.model = &h.model;
+    host.view = &h.view;
+    host.connect(&link, "test");
+    h.view.selected = [&] { host.personSelected(); };
+    // The server's state: at limit `request` (0: none), having applied every action before `next` (0: says nothing).
+    const auto publish = [&](std::uint64_t request, std::uint64_t next) {
+        auto session = std::make_shared<sync::SessionView>();
+        session->id = 19;
+        session->info = {"f1", "claude", "first", "fable", ""};
+        session->info.limitRequest = request;
+        session->info.limitAccount = request ? "second" : "";
+        session->info.limitModel = request ? "opus" : "";
+        link.state.phase = sync::LinkPhase::Connected;
+        link.state.sessions = sync::Sessions({session});
+        link.state.sessions.setDashboards({{"Dashboard", "http://dashboard.test/"}});
+        link.state.sessions.setAIs({{"f1", {{"first"}, {"second"}}}, {"f2"}});
+        link.state.sessions.setNextAction(next);
+        link.changed = true;
+        host.pollLink();
+        h.frame();
+    };
+    publish(0, 0);
+    h.commandDigit(2);
+    publish(87, link.sent.size() + 1);
+    CHECK(h.hasText(h.window(), "Out of Fable. Switch to another account or drop to Opus?"));
+    const auto mods = style::kCommand | PrAppModifierFlag_Shift;
+    std::size_t sent = link.sent.size();
+    h.key(PrAppKey('O'), PrAppKeyCode_KeyO, mods);      // one frame
+    CHECK(link.sent.size() == sent + 1 && link.sent.back().kind == sync::ActionKind::ResolveLimit);
+    CHECK(h.findTextStarting(h.window(), "Out of Fable") == kPrLayoutNodeNone && h.view.promptBox != kPrLayoutNodeNone);
+    // Typed and sent with the choice still on its way: shown sending, nothing more on the link yet.
+    h.type("after the choice");
+    h.enter(style::kCommand);
+    CHECK(link.sent.size() == sent + 1 && h.active().draft.empty() && h.active().held.empty());
+    CHECK(std::any_of(h.view.outgoing.begin(), h.view.outgoing.end(), [](const auto& b) {
+        return b.action == 0 && b.text.find("after the choice") != std::string::npos; }));
+    // The server takes the choice: the limit is gone, and the prompt goes.
+    publish(0, link.sent.size() + 1);
+    CHECK(link.sent.size() == sent + 2 && link.sent.back().kind != sync::ActionKind::ResolveLimit &&
+          link.sent.back().text.find("after the choice") != std::string::npos);
+    // A choice the server refuses: applied, the limit still there. What was sent meanwhile comes back, unsent.
+    publish(88, link.sent.size() + 1);
+    sent = link.sent.size();
+    h.key(PrAppKey('O'), PrAppKeyCode_KeyO, mods);
+    CHECK(link.sent.size() == sent + 1 && h.view.promptBox != kPrLayoutNodeNone);
+    h.type("not yet");
+    h.enter(style::kCommand);
+    CHECK(link.sent.size() == sent + 1);
+    publish(88, link.sent.size() + 1);
+    h.frame();
+    CHECK(link.sent.size() == sent + 1 && h.active().held.find("not yet") != std::string::npos);
+    CHECK(h.view.problem.find("did not happen") != std::string::npos);
+    CHECK(h.findTextStarting(h.window(), "Out of Fable") != kPrLayoutNodeNone);
+}
+
+// An account switch never waits for the server (Glenn, 2026-12-03: "There should not be things where we sit and wait
+// for a RTT before closing a dialog on some input."), with a link that never answers: the picker goes in the frame of
+// the choice, and the prompt is the person's again at once: what is sent goes on the link after the switch, in order,
+// and nothing says to wait ("Press Enter when the selected account appears" is gone). Plant: let a switch on its way
+// take Enter again (signInTakesEnter, activateSignIn).
+void accountSwitchNeverWaits() {
+    Harness h(aisNamed(2), true, true);
+    test::FakeLink link;
+    FrameHost host;
+    host.model = &h.model;
+    host.view = &h.view;
+    host.connect(&link, "test");
+    h.view.selected = [&] { host.personSelected(); };
+    // The server's state, its next action number the link's next: a link that never answers publishes it no more.
+    auto publish = [&](const std::string& account) {
+        auto session = std::make_shared<sync::SessionView>();
+        session->id = 19;
+        session->info = {"f1", "claude", account, "", ""};
+        link.state.phase = sync::LinkPhase::Connected;
+        link.state.sessions = sync::Sessions({session});
+        link.state.sessions.setAIs({{"f1", {{"first", "First", false}, {"second", "Second", false}}}, {"f2"}});
+        link.state.sessions.setNextAction(link.sent.size() + 1);
+        link.changed = true;
+        host.pollLink();
+    };
+    publish("first");
+    for (std::size_t i = 0; i < h.model.tab_count(); ++i)
+        if (h.model.tab(i).name == "f1") h.model.select_tab(i);
+    h.frame();
+    h.view.accountAction("focus:second");
+    h.frame();
+    CHECK(h.view.accountPicker.has_value());
+    const std::size_t sent = link.sent.size();
+    // The choice: the card goes in this frame, the switch on its way, and nothing waits for the server.
+    h.view.accountAction("select:second");
+    h.frame();
+    CHECK(!h.view.accountPicker && link.sent.size() == sent + 1 && link.sent.back().kind == sync::ActionKind::SetAccount);
+    CHECK(h.view.promptBox != kPrLayoutNodeNone);
+    h.type("on the new account");
+    h.enter(style::kCommand);
+    CHECK(link.sent.size() == sent + 2 && link.sent.back().kind != sync::ActionKind::SetAccount &&
+          link.sent.back().text.find("on the new account") != std::string::npos);
+    CHECK(h.view.problem.find("Switching accounts") == std::string::npos &&
+          h.findTextStarting(h.window(), "Switching accounts") == kPrLayoutNodeNone);
 }
 
 void arrowsFollowTheActiveTab() {
@@ -12812,6 +12924,8 @@ const InputCase kInputCases[] = {
     {"arrowsFollowTheActiveTab", [] { arrowsFollowTheActiveTab(); }},
     {"accountPickerIsAnExplicitChoice", [] { accountPickerIsAnExplicitChoice(); }},
     {"fableLimitOffersKeyboardAndMouseChoices", [] { fableLimitOffersKeyboardAndMouseChoices(); }},
+    {"fableChoiceNeverWaits", [] { fableChoiceNeverWaits(); }},
+    {"accountSwitchNeverWaits", [] { accountSwitchNeverWaits(); }},
     {"onlyTheActiveTabShowsSelected", [] { onlyTheActiveTabShowsSelected(); }},
     {"sprintTabTakesNoText", [] { sprintTabTakesNoText(); }},
     {"sprintTabNeverMoves", [] { sprintTabNeverMoves(); }},

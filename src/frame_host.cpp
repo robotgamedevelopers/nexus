@@ -661,6 +661,7 @@ void FrameHost::pollLink() {
             return !session || session->info.limitRequest != pending.second.request ||
                 s.sessions.nextAction() > pending.second.action;
         });
+        sendAfterChoice(s.sessions);
         takeAIs(s.sessions);
         takeDashboards(s.sessions);
     }
@@ -928,12 +929,49 @@ bool FrameHost::signInTakesEnter() const {
     // activateSignIn's own conditions, in its order, each answered as it answers it.
     if (view->accountPicker) return true;
     if (!link) return false;
-    if (model->tab_count() && accountSelections_.contains(mirror.session(model->tab(model->active()).id))) return true;
+    // A switch to a named account on its way takes no Enter: the card went on the choice, and the prompt is the
+    // person's again (Glenn, 2026-12-03: "There should not be things where we sit and wait for a RTT before closing a
+    // dialog on some input."); what is sent follows the switch on the link. A relative command or a sign-out names no
+    // account ahead of the server, which may yet ask for a sign-in: Enter keeps the draft until it answers.
+    if (model->tab_count()) {
+        const auto pending = accountSelections_.find(mirror.session(model->tab(model->active()).id));
+        if (pending != accountSelections_.end()) return pending->second.target.empty();
+    }
     const auto* choice = activeChoice();
     if (!choice) return false;
     if (!choice->needsSignIn && !offerFor(choice->name)) return false;
     if (phase != sync::LinkPhase::Connected) return true;
     return accountState_.find(mirror.session(model->tab(model->active()).id)) != nullptr;
+}
+
+// What was sent while this window's model-limit choice was on its way (submit): once the server has taken the choice,
+// sent, in order, and each sending bubble given its action; if the session is still at the same limit (the choice was
+// refused: the server's reason is in the tab, and the card is back), each goes back to the tab's held bubble, and the
+// window says so. Never sent behind a limit the choice did not lift.
+void FrameHost::sendAfterChoice(const sync::Sessions& state) {
+    for (auto it = afterChoice_.begin(); it != afterChoice_.end();) {
+        if (limitSelections_.contains(it->first)) {
+            ++it;
+            continue;
+        }
+        const auto* session = state.find(it->first);
+        const bool landed = session && !session->info.limitRequest;
+        for (auto& [tabId, action] : it->second) {
+            auto bubble = std::find_if(view->outgoing.begin(), view->outgoing.end(), [&](const auto& b) {
+                return b.tab == tabId && b.action == 0 && b.text == action.text;
+            });
+            if (landed && link) {
+                const auto number = link->send(sync::Action(action));
+                if (bubble != view->outgoing.end()) bubble->action = number;
+                continue;
+            }
+            if (bubble != view->outgoing.end()) view->outgoing.erase(bubble);
+            for (std::size_t i = 0; i < model->tab_count(); ++i)
+                if (model->tab(i).id == tabId) model->restore_held(i, action.text);
+            view->problem = "The switch did not happen: the message is back in its queue.";
+        }
+        it = afterChoice_.erase(it);
+    }
 }
 
 bool FrameHost::sendRefused(std::size_t i, const std::string& text) const {
@@ -942,7 +980,10 @@ bool FrameHost::sendRefused(std::size_t i, const std::string& text) const {
     const sync::SessionId session = sync::sessionOf(*model, i, mirror);
     const auto* current = accountState_.find(session);
     const bool command = i == model->active() && view->windowApp.surface.promptCommand;
-    if (!command && current && current->info.limitRequest) return true;
+    // At a model limit nothing is sent, unless this window's choice is on its way: then it goes once the choice lands
+    // (submit, afterChoice_), but for attachments, which wait for the next send.
+    if (!command && current && current->info.limitRequest &&
+            (!limitSelections_.contains(current->id) || attachments_.readyIn(model->tab(i).id))) return true;
     if (!command && i == model->active() && signInTakesEnter()) return true;
     if (upload_.valid()) return true;
     if (model->tab(i).kind != TabKind::AI || session == 0) return true;
@@ -993,7 +1034,7 @@ bool FrameHost::activateSignIn() {
     if (view->accountPicker) return true;
     if (!link) return false;
     if (model->tab_count() && accountSelections_.contains(mirror.session(model->tab(model->active()).id))) {
-        signInFeedback_.progress(selectedSession(), "Switching accounts. Your draft is kept. Press Enter when the selected account appears.");
+        signInFeedback_.progress(selectedSession(), "Switching accounts. Your draft is kept.");
         return true;
     }
     const auto* choice = activeChoice();
@@ -1620,7 +1661,11 @@ void FrameHost::connect(LinkPort* port, const std::string& serverHost) {
         }
         const auto* current = accountState_.find(sync::sessionOf(*model, i, mirror));
         const bool command = i == model->active() && view->windowApp.surface.promptCommand;
-        if (!command && current && current->info.limitRequest) return;
+        // At a model limit with this window's choice on its way, the prompt is taken now and goes once the choice
+        // lands (afterChoice_, pollLink): the choice never waits for the server, nor does what is typed after it.
+        const bool afterChoice = !command && current && current->info.limitRequest &&
+            limitSelections_.contains(current->id) && !attachments_.readyIn(model->tab(i).id);
+        if (!command && current && current->info.limitRequest && !afterChoice) return;
         if (!command && i == model->active() && activateSignIn()) return;
         if (upload_.valid()) {
             view->problem = "An attachment is uploading. Send this bubble when it finishes.";
@@ -1669,7 +1714,11 @@ void FrameHost::connect(LinkPort* port, const std::string& serverHost) {
             if (files.empty()) {
                 // The sent bubble shows on the press, and with it the AI at work (cursorShown), until the server's
                 // state holds the prompt; a goal set shows its overlay from the press too (View::goal).
-                if ((!command || !goal.empty()) && accountState_.nextAction()) {
+                if (afterChoice) {
+                    // Shown sending from the press; sent once the choice lands.
+                    view->outgoing.push_back({tabId, 0, action.text});
+                    afterChoice_[session].push_back({tabId, std::move(action)});
+                } else if ((!command || !goal.empty()) && accountState_.nextAction()) {
                     auto shown = action.text;
                     const auto* before = accountState_.find(session);
                     const std::uint64_t total = before ? before->total() : 0;

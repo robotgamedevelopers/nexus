@@ -520,6 +520,9 @@ private:
     CursorState cursorShown(std::size_t tabId) const;
     // Whether submit would refuse a send of `text` from tab `i` before anything reaches the link (View::sendRefused).
     bool sendRefused(std::size_t i, const std::string& text) const;
+    void sendAfterChoice(const sync::Sessions& state);
+    struct AfterChoice { std::size_t tab; sync::Action action; };
+    std::map<sync::SessionId, std::vector<AfterChoice>> afterChoice_;   // sent while a limit choice is on its way
     // Whether an Enter in the active tab would go to sign-in rather than send (activateSignIn's answer, without acting).
     bool signInTakesEnter() const;
     struct LimitSelection { uint64_t request, action; };

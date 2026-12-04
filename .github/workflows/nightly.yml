@@ -1840,6 +1840,8 @@ jobs:
           set -euo pipefail
           runtime=$(mktemp -d "$RUNNER_TEMP/nexus-native.XXXXXX")
           trap 'rm -rf "$runtime"' EXIT
-          python3 -m venv "$runtime"
+          # The fleet's pinned CPython (sdk-toolchain, ~/sdk/bin), never whatever python3 the Mac has: on mini-m5 that is
+          # Apple's 3.9, below the packages' requires-python (>=3.11), and pip found no starlark (nightly 47096329650).
+          python3.15 -m venv "$runtime"
           "$runtime/bin/python" -I -m pip --disable-pip-version-check install ./policy ./drivers/rpc
           "$runtime/bin/python" .github/python-tests.py --tier native --start drivers/rpc --list .github/python-vendor-tests.txt
