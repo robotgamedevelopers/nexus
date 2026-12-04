@@ -8,6 +8,8 @@
 //
 // The real drivers' own --check is tested in drivers/rpc/test_check.py and drivers/claude/test/unit/check.test.ts.
 
+#include "socket_temp.h"
+
 #include <poll.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -199,8 +201,11 @@ void defaults() {
 } // namespace
 
 int main() {
-    char dir[] = "/tmp/nexus-ai-health-XXXXXX";
-    if (::mkdtemp(dir) == nullptr) return 2;
+    std::string dir = nexus::socketTempRoot() + "/nexus-ai-health-XXXXXX";
+    if (::mkdtemp(dir.data()) == nullptr) {
+        std::fprintf(stderr, "ai_health_functional: cannot make a directory under %s\n", nexus::socketTempRoot().c_str());
+        return 2;
+    }
     root = dir;
     for (const char* h : {"claude", "codex", "antigravity", "grok", "muse"}) harness(h);
     defaults();

@@ -37,8 +37,9 @@ void require(bool condition, const char* why) {
 class Temp {
 public:
     Temp() {
-        char pattern[] = "/tmp/nexus-service-test-XXXXXX";
-        require(::mkdtemp(pattern), "could not make temporary directory");
+        const char* root = std::getenv("TMPDIR"); // a runner's own job temp; /tmp is unwritable in its sandbox
+        std::string pattern = std::string(root != nullptr && root[0] == '/' ? root : "/tmp") + "/nexus-service-test-XXXXXX";
+        require(::mkdtemp(pattern.data()), "could not make temporary directory");
         path = fs::canonical(pattern);
     }
     std::function<std::string()> leasePath() const {

@@ -858,7 +858,10 @@ void Supervisor::receive(const DriverMessage& message, Millis now) {
             driverQuota_[window] = q->usedPercent;
     } else if (const Credential* c = std::get_if<Credential>(&message)) {
         out_.account = driverAccount_;
-        out_.signedIn = c->billing == Billing::Subscription;
+        // An API key the harness found is no login fault: signing in again cannot take it away, so the account is not
+        // reported signed out (no renewal, no sign-in asked; the driver is held until the person's next prompt). No
+        // credential at all is one: the account needs sign-in.
+        if (c->billing != Billing::ApiKey) out_.signedIn = c->billing == Billing::Subscription;
         if (c->billing == Billing::Subscription) {
             out_.credential = *c;
         } else {

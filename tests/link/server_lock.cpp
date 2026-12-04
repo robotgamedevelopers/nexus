@@ -54,6 +54,7 @@
 
 #include "store/fs.h"
 #include "store/store.h"
+#include "sync/formats.h"
 
 extern char** environ;
 
@@ -653,6 +654,10 @@ int main(int argc, char** argv) {
     const std::string home = top + "/home";
     CHECK(mkdir(home.c_str(), 0700) == 0);
     CHECK(setenv("HOME", home.c_str(), 1) == 0);
+    // Every `new` here is a window of this build, and says so as one does (sync/formats.h kStateFormatVariable): a
+    // `new` that states no format reads format 1, which a server refuses once its floor (kMinPeer) is past it, as
+    // every `new` of this test was refused from format 6 on ("This window is too old for nexus-server").
+    CHECK(setenv(nexus::sync::kStateFormatVariable, std::to_string(nexus::sync::kStateFormat).c_str(), 1) == 0);
     signal(SIGPIPE, SIG_IGN);
 
     races(server, top);

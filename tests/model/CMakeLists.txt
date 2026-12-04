@@ -1013,14 +1013,16 @@ tlc_test(tlc_reserve_witness_one_slot Reserve witnesses/WReserveOneSlot.cfg inva
 tlc_test(tlc_reserve_witness_count_holders Reserve witnesses/WReserveCountHolders.cfg invariant PROPERTY SaidTrue)
 
 # nexus_sprint never acts as an AI without the AI asking, and keeps the hook the AI made across a new bus hook
-# (tools/sprint/main.go call and rehook.go, models/SprintHook.tla): the spec; the three reversed witnesses, the helper
+# (tools/sprint/main.go call and rehook.go, models/SprintHook.tla): the spec; the four reversed witnesses, the helper
 # before 2026-12-01 that hooked the AI in on "hook in first" (OnlyTheAIHooks, and UnhookStays: it hooked an AI in again
 # after its own unhook) and the server before 2026-12-01 that lost the AI's hook with every new bus hook
-# (HookSurvivesRestart); the code's walk checked against the spec over several seeds; and both faulty walks rejected.
+# (HookSurvivesRestart), and the server before 2026-12-03 that ran the rehook at each claim of a refused inbox
+# (RehookOnlyOnLiveHook); the code's walk checked against the spec over several seeds; and both faulty walks rejected.
 tlc_test(tlc_sprint_hook_spec SprintHook SprintHook.cfg pass)
 tlc_test(tlc_sprint_hook_witness_auto SprintHook witnesses/WSprintHookAuto.cfg action PROPERTY OnlyTheAIHooks)
 tlc_test(tlc_sprint_hook_witness_unhook SprintHook witnesses/WSprintHookUnhook.cfg action PROPERTY UnhookStays)
 tlc_test(tlc_sprint_hook_witness_norehook SprintHook witnesses/WSprintHookNoRehook.cfg invariant PROPERTY HookSurvivesRestart)
+tlc_test(tlc_sprint_hook_witness_loop SprintHook witnesses/WSprintHookLoop.cfg action PROPERTY RehookOnlyOnLiveHook)
 foreach(seed 1 2 3)
     tlc_test(tlc_sprint_hook_trace_seed_${seed} SprintHookTrace SprintHookTrace.cfg pass SEED ${seed} STEPS 600 SPRINTWALK)
 endforeach()

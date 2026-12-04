@@ -117,6 +117,14 @@ the shell as typed
 
 What a terminal tab keeps on the device: the screen, in memory, while the tab is open. Nothing in a file or a log.
 
+## Sounds
+
+The window plays the same cues as the desktop's (`sounds` in `docs/policy.md`: send, hold, nudge, copy, tab, dialog,
+cancel and the rest), through the same voice (`src/ui_sounds.h`) over an AudioQueue. The app's audio session is
+ambient: a cue mixes with what another app plays rather than stopping it, and the Ring/Silent switch silences it, as it
+does the keyboard's clicks. `/quiet` and `/loud` set the selected conversation's sound and are kept per server, as on the
+desktop; nothing sounds while the app is locked.
+
 ## Where it keeps things
 
 The app's home is `Library/Application Support/.nexus/client` inside its own container (`src/client_home.h`): HOME on

@@ -280,7 +280,7 @@ std::string driversText(const Options& o, const std::string& workspace, const Dr
     out += "primary " + o.harness + " " + o.account + " " + workspace + "\n";
     if (!o.name.empty()) out += "primary-name " + o.name + "\n";
     if (o.harness == accounts::kMockHarness) {
-        // The Mock provider (docs/setup.md, "Testing without an AI account"): its driver and its sign-in are verbs of
+        // The Mock provider (docs/mock.md, "The Mock provider"): its driver and its sign-in are verbs of
         // the placed program itself, with no launcher, harness or Python. Its replies name the AI they speak as.
         const std::string shown = !o.name.empty() ? o.name : std::string(accounts::productName(o.harness));
         out += "primary-driver mock " + jsonArray({p.binary, "mock-driver", "--ai", shown}) + "\n";
@@ -757,7 +757,7 @@ int run(const Context& ctx, const Options& given, Ports& ports, Result& r) {
 
     // check: the options.
     if (std::find(kHarnesses.begin(), kHarnesses.end(), o.harness) == kHarnesses.end())
-        return s.fail(kExitUsage, "unknown harness `" + o.harness + "`: claude, codex, antigravity, grok, muse or mock");
+        return s.fail(kExitUsage, "unknown harness `" + o.harness + "`: claude, codex, antigravity, grok or muse");
     if (!accounts::isName(o.account))
         return s.fail(kExitUsage, "the account `" + o.account + "` is not a name: 1 to 64 letters, digits, '-', '_' "
                                   "or '.'");
@@ -1106,6 +1106,19 @@ int run(const Context& ctx, const Options& given, Ports& ports, Result& r) {
                 s.note("its Claude driver lines name no claude, so the driver runs the configured claude or the one on its "
                        "PATH; to name it, add --claude " + binary + " to each (in a primary-driver line, \"--claude\",\"" +
                        binary + "\" after main.js)");
+        }
+        // The Mock provider is served only where the server's config turns it on (docs/mock.md): its line, kept with
+        // what the config already says.
+        if (o.harness == accounts::kMockHarness) {
+            std::string config;
+            const bool hadConfig = readFile(dir + "/config", &config);
+            if (config.find("mock-provider on\n") == std::string::npos) {
+                if (hadConfig && !config.empty() && config.back() != '\n') config += "\n";
+                config += "mock-provider on\n";
+                if (o.dryRun) s.did("write " + dir + "/config: mock-provider on");
+                else if (!writeFile(dir + "/config", config, 0600, &why)) return s.fail(kExitFailed, why);
+                else s.did("wrote " + dir + "/config: mock-provider on (the Mock provider is served)");
+            }
         }
         if (o.harness == "claude" && !exists(dir + "/config")) {
             if (o.dryRun) s.did("write " + dir + "/config: claude " + binary);
@@ -1618,9 +1631,10 @@ Ports realPorts(const Context& ctx) {
 }
 
 std::string help() {
-    return "nexus server setup [--harness claude|codex|antigravity|grok|muse|mock] [--name NAME] [--account NAME]\n"
+    // The Mock provider (--harness mock, --auto-sign-in) is for testing nexus itself and is not offered here: an AI
+    // installing nexus for a person reads this help, and a person never sees the Mock (docs/mock.md).
+    return "nexus server setup [--harness claude|codex|antigravity|grok|muse] [--name NAME] [--account NAME]\n"
            "                   [--workspace DIR] [--binary PATH] [--window PATH] [--no-login-item] [--dry-run]\n"
-           "                   [--auto-sign-in]\n"
            "                   [--dir DIR]\n"
            "  the first install of nexus on this machine, from the build tree you just built (build/nexus-server\n"
            "  setup in the checkout), in one command; a second run changes nothing:\n"
@@ -1640,9 +1654,6 @@ std::string help() {
            "     inside WSL: no systemd, no login item for the server (the window's relay starts it); and the\n"
            "     Windows window (--window, its build's nexus.exe) put in the person's Run key and started\n"
            "  7. confirm SERVING, and print the person's one step: the sign-in in nexus's window\n"
-           "  --harness mock: the Mock provider, a scripted AI for testing with no AI account, no network and no cost\n"
-           "     (docs/setup.md, \"Testing without an AI account\"); its account defaults to mock (mock@localhost), and\n"
-           "     --auto-sign-in makes its sign-in complete with no click, for unattended runs\n"
            "  --dry-run says each step it would take and changes nothing\n"
            "exit statuses: 0 set up, 1 failed, 2 usage, 3 refused, 4 a program it needs is missing\n";
 }

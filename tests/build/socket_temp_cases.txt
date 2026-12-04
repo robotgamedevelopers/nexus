@@ -1,0 +1,17 @@
+# Cases of the socket directory's root on Linux (src/socket_temp.h, cmake/socket_temp.cmake): TMPDIR as given, then the
+# root, split by " => ". "<unset>" is no TMPDIR at all, "<empty>" an empty one. Both rules answer every case
+# (tests/server/socket_temp_unit.cpp, tests/build/socket_temp_check.cmake); Apple answers /tmp for every one.
+<unset> => /tmp
+<empty> => /tmp
+relative/tmp => /tmp
+/ => /tmp
+/// => /tmp
+/srv/runner-tmp => /srv/runner-tmp
+/srv/runner-tmp/ => /srv/runner-tmp
+/srv/runner-tmp// => /srv/runner-tmp
+/tmp => /tmp
+/home/ghrunner/.cache/runner-tmp => /tmp
+/home/ghrunner/actions-runner/robotgamedevelopers-nexus-2/_work/_temp => /tmp
+/aaaaaaaaaaaaaaaaaaa => /aaaaaaaaaaaaaaaaaaa
+/aaaaaaaaaaaaaaaaaaa/ => /aaaaaaaaaaaaaaaaaaa
+/aaaaaaaaaaaaaaaaaaaa => /tmp

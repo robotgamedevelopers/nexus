@@ -1,4 +1,4 @@
-// Unit tests of the Mock provider (docs/setup.md, "Testing without an AI account"): its driver's script
+// Unit tests of the Mock provider (docs/mock.md, "The Mock provider"): its driver's script
 // (src/driver/scripted.h mockScript, mockFillIn), its sign-in page (src/server/mock_signin.h mockSignInPage), and its
 // names (accounts/product_names.h). Pure: no files, processes, sockets or time. The driver's process is
 // driver_fake_mock's (fake_driver_test.cpp); the whole path, setup to a reply, is setup_functional_mock's.

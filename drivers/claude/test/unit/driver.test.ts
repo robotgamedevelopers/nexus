@@ -409,20 +409,43 @@ void test('an init that names an API key ends the turn and the driver', async ()
     assert.ok(host.harness.calls.includes('close'));
 });
 
-void test('paid extra usage (overage) ends the turn and the driver', async () => {
+void test('paid extra usage (overage) is the account owner\'s choice: the turn goes on, with one notice', async () => {
     const { host, driver } = await started();
     driver.feed(line({ kind: 'send', turn: 1, prompt: 'hi' }));
     await settle();
     host.harness.emit(rateLimit(S, { isUsingOverage: false }));
     await settle();
-    assert.equal(host.exitCode, undefined);
-    host.harness.emit(rateLimit(S, { isUsingOverage: true }));
+    assert.equal(host.take().filter((m) => m.kind === 'error').length, 0);
+    host.harness.emit(rateLimit(S, { isUsingOverage: true }), ...streamedText(S, 'm1', ['still here']), result(S));
     await settle();
     const out = host.take();
-    assert.match(errorOf(out).cause, /extra usage/);
-    assert.equal(errorOf(out).code, 'no-credential');
-    assert.deepEqual(out[out.length - 1], { kind: 'done', turn: 1, outcome: 'error' });
-    assert.equal(host.exitCode, 1);
+    const errors = out.filter((m) => m.kind === 'error');
+    assert.equal(errors.length, 1);
+    assert.deepEqual(errors[0], { kind: 'error', cause: 'main is now using paid extra usage',
+        fix: 'nothing to do: nexus carries on; to stop it, turn extra usage off in the Claude settings of this account',
+        code: 'other' });
+    assert.ok(out.some((m) => m.kind === 'text' && m.delta === 'still here'));
+    const last = out[out.length - 1];
+    assert.ok(last?.kind === 'done' && last.turn === 1 && last.outcome === 'ok');
+    assert.equal(host.exitCode, undefined);
+    assert.ok(!host.harness.calls.includes('close'));
+});
+
+void test('paid extra usage is said once per driver process, not per message or per turn', async () => {
+    const { host, driver } = await started();
+    driver.feed(line({ kind: 'send', turn: 1, prompt: 'a' }));
+    await settle();
+    host.harness.emit(rateLimit(S, { isUsingOverage: true }), rateLimit(S, { overageInUse: true }),
+        rateLimit(S, { isUsingOverage: true }), result(S));
+    await settle();
+    driver.feed(line({ kind: 'send', turn: 2, prompt: 'b' }));
+    await settle();
+    host.harness.emit(rateLimit(S, { isUsingOverage: true }), result(S));
+    await settle();
+    const out = host.take();
+    assert.equal(out.filter((m) => m.kind === 'error').length, 1);
+    assert.deepEqual(out.flatMap((m) => m.kind === 'done' ? [[m.turn, m.outcome]] : []), [[1, 'ok'], [2, 'ok']]);
+    assert.equal(host.exitCode, undefined);
 });
 
 void test('--resume resumes that session and reports it', async () => {
@@ -913,9 +936,9 @@ void test('a refusal mid-turn closes the open text block before its done', async
     const { host, driver } = await started();
     driver.feed(line({ kind: 'send', turn: 1, prompt: 'a' }));
     await settle();
-    host.harness.emit(...openText(S, 'm1', 'partial'), rateLimit(S, { isUsingOverage: true }));
+    host.harness.emit(...openText(S, 'm1', 'partial'), init(S, 'apiKeyHelper'));
     await settle();
-    assert.deepEqual(host.take().map((m) => m.kind), ['text', 'text-end', 'error', 'done']);
+    assert.deepEqual(host.take().map((m) => m.kind), ['text', 'credential', 'text-end', 'error', 'done']);
     assert.equal(host.exitCode, 1);
 });
 
@@ -1551,13 +1574,13 @@ void test('a lost --resume id, a credential refusal, a crash or EOF cancels an o
     lostHost.harness.emit(result('session-1'));
     await settle();
 
-    // Overage refusal mid-ask.
+    // API-key refusal mid-ask.
     const over = await started();
     over.driver.feed(line({ kind: 'server', features: ['secrets'] }));
     over.driver.feed(line({ kind: 'send', turn: 1, prompt: 'ask' }));
     await settle();
     const overAsk = over.host.harness.start.askSecret('work', 'oauth-token', 'expired');
-    over.host.harness.emit(rateLimit(S, { isUsingOverage: true }));
+    over.host.harness.emit(init(S, 'apiKeyHelper'));
     assert.equal(await overAsk, 'refused: cancelled');
 
     // EOF mid-ask.

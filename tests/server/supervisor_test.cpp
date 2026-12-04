@@ -1444,6 +1444,10 @@ void testCredentialAndErrors() {
         Output o = s.message(Credential{b, ""}, kStart + 3);
         CHECK(ended(s, o) && s.held() && (whats(o) == std::vector<What>{What::Notice, What::Cut}));
         CHECK(contains(o.effects[0].text, b == Billing::ApiKey ? "API key" : "no credential"));
+        // An API key the harness found is no login fault: the account is not reported signed out, so no renewal and no
+        // sign-in is asked for it (the 2026-12-03 loop: a refusal sign-in cannot fix taken as a refused token). No
+        // credential at all is one.
+        CHECK(b == Billing::ApiKey ? !o.signedIn.has_value() : o.signedIn == std::optional<bool>(false));
         o = s.exited("exited with status 0", kStart + 4);
         CHECK(o.commands.empty() && s.state().waiting.size() == 1 && s.failedStarts() == 0);  // held, not counted
         o = s.prompt("again", kStart + 5);

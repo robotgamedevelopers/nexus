@@ -159,7 +159,7 @@ int mockSigninMain(int argc, char** argv) {
     const char* home = std::getenv("HOME");
     if (bad || !accounts::isName(account) || home == nullptr || *home != '/') {
         std::fprintf(stderr, "usage: nexus server mock-signin --account NAME [--auto], with HOME set (the server's "
-                             "sign-in runner starts it: docs/setup.md, \"Testing without an AI account\")\n");
+                             "sign-in runner starts it: docs/mock.md, \"The Mock provider\")\n");
         return 2;
     }
     ::signal(SIGPIPE, SIG_IGN);

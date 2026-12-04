@@ -1,6 +1,6 @@
 // A driver from a script (src/driver/scripted.cpp, whose top lists the script's steps): the fake driver the server's
-// tests start, and the Mock provider's driver, a verb of the one program (docs/setup.md, "Testing without an AI
-// account"). POSIX, like nexus-server.
+// tests start, and the Mock provider's driver, a verb of the one program (docs/mock.md, "The Mock
+// provider"). POSIX, like nexus-server.
 
 #pragma once
 

@@ -886,6 +886,8 @@ PrKitTextStyle textStyle(PrKitTextRole role, PrKitTone tone, PrKitTextAlign alig
 }
 
 // Dedicated theme slots keep transcript colors independent of controls and the sign-in card.
+// The hanging indent of a code line's next lines when it wraps, in the body's em.
+constexpr float kCodeHangingEm = 2;
 constexpr PrKitTone kChatTone = PrKitTone_AxisX;
 constexpr PrKitTone kPersonTone = PrKitTone_AxisW;
 constexpr PrKitTone kNoticeTone = PrKitTone_AxisY;
@@ -1005,7 +1007,7 @@ struct Builder {
         view.menuViewport = clip;
         PrKitBoxStyle column{};
         column.justify = PrKitJustify_Center;
-        column.align = PrKitAlign_Center;
+        column.align = PrKitAlign_Start;  // one left edge, as everything in nexus aligns left
         column.gap = 0.25f * kLinePitch * k();
         column.padding = {0.5f * kLinePitch * k(), kLinePitch * k(), 0.5f * kLinePitch * k(), kLinePitch * k()};
         column.place.minHeight = prKitPercent(100);
@@ -1015,7 +1017,7 @@ struct Builder {
         view.menuContent = list;
         if (model.tab_count() == 0) {
             caption(list, "No AIs yet: the server sends them once it is reached.",
-                textStyle(PrKitTextRole_Body, kStatusTone, PrKitTextAlign_Center));
+                textStyle(PrKitTextRole_Body, kStatusTone));
         }
         const auto& titles = view.windowApp.surface.tabTitles;
         std::vector<std::size_t> rows;
@@ -4730,10 +4732,11 @@ struct Builder {
             }
             std::size_t drawnAt = 0;
             size_t runAt = 0;
+            bool codeLineStart = true;   // a code block's next run starts a line (codeLines); a piece is cut at a line feed
             for (const auto& run : paragraph.runs) {
                 const std::string_view content = clipped(run, runAt);
                 if (content.empty()) continue;
-                const auto emit = [&](std::string_view piece) {
+                const auto emit = [&](std::string_view piece, bool kept = false) {
                     if (piece.empty()) return;
                     // A quote's text is the prompt's quote (quoteLook): the regular weight, the person's bubble and the AI's
                     // alike (Glenn, 2026-11-30: "Please do not do quoted text in bold when i double click in my prompt
@@ -4742,7 +4745,8 @@ struct Builder {
                         bold && run.role == PrKitTextRole_Body ? PrKitTextRole_Strong : run.role;
                     auto runStyle = textStyle(static_cast<PrKitTextRole>(role), tone);
                     // Keep Markdown in the paragraph's line flow. The kit's default monospace role is nonwrapping.
-                    runStyle.wrap = PrKitWrap_Wrap;
+                    // A code line's indent is kept whole on its line (codeLines): no break after it.
+                    runStyle.wrap = kept ? PrKitWrap_Nowrap : PrKitWrap_Wrap;
                     const auto span = prKitText(kit, text, {}, runStyle);
                     const auto ordinary = run.inlineCode ? style.codeInk.value_or(plain) : plain;
                     const auto color = speaker == EntryKind::Bus ? style.busInk :
@@ -4774,7 +4778,35 @@ struct Builder {
                 const std::size_t start = drawnAt;
                 const bool split = orphanAt != std::string_view::npos && orphanAt >= start &&
                     orphanAt < start + content.size();
-                if (split && orphanAt > start) {
+                // A code block's lines, each line's indent (its leading spaces and tabs) its own span that does not
+                // wrap: a line too long for the width wraps inside its code, never after its indent, which would
+                // leave a line of spaces alone and the code at the left edge. The bytes are the source's.
+                const auto codeLines = [&](std::string_view piece, bool lineStart) {
+                    // Lines with no indent stay in one span with the lines around them; a span ends only at an indent.
+                    std::string_view pending = piece.substr(0, 0);
+                    while (!piece.empty()) {
+                        if (lineStart) {
+                            const auto indent = std::min(piece.find_first_not_of(" \t"), piece.size());
+                            const auto feed = piece.find('\n');
+                            if (indent > 0 && !(feed != std::string_view::npos && feed < indent)) {
+                                emit(pending);
+                                emit(piece.substr(0, indent), true);
+                                piece.remove_prefix(indent);
+                                pending = piece.substr(0, 0);
+                            }
+                        }
+                        const auto feed = piece.find('\n');
+                        const auto line = feed == std::string_view::npos ? piece.size() : feed + 1;
+                        pending = std::string_view(pending.empty() ? piece.data() : pending.data(), pending.size() + line);
+                        piece.remove_prefix(line);
+                        lineStart = feed != std::string_view::npos;
+                    }
+                    emit(pending);
+                };
+                if (paragraph.codeBlock && !split) {
+                    codeLines(content, codeLineStart);
+                    codeLineStart = content.ends_with('\n');
+                } else if (split && orphanAt > start) {
                     emit(content.substr(0, orphanAt - start));
                     forceLineBreak(text);
                     emit(content.substr(orphanAt - start));
@@ -4788,6 +4820,16 @@ struct Builder {
             }
 
             if (quoted && !isQuote(i + 1) && quoteStyle().marks) punctuation(text, "”");
+            // A code line too long for the width goes on under a hanging indent, so its next line reads as its own and
+            // not as the next line of the code.
+            if (paragraph.codeBlock) {
+                auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, text));
+                auto font = prLayoutFontStyleRecord(tree, record.groups[PrLayoutGroup_Font]);
+                font.textIndent = px(kCodeHangingEm * em);
+                font.textIndentFlags = PrLayoutTextIndentFlag_Hanging | PrLayoutTextIndentFlag_EachLine;
+                record.groups[PrLayoutGroup_Font] = prLayoutFontStyleIntern(tree, &font);
+                prLayoutTreeFrameSetStyle(tree, text, prLayoutStyleIntern(tree, &record));
+            }
             // A code block keeps the reply's whole width, as before the measure: its lines are never wrapped by the
             // prose measure (Rowan's review of the measure, 2026-12-02).
             if (speaker == EntryKind::AI && !paragraph.codeBlock)
@@ -7178,7 +7220,7 @@ struct Builder {
         if (menu.slotPicker()) {
             const auto count = menu.dialogRows.size();
             if (count) menu.loginHighlighted = std::min(menu.loginHighlighted, count - 1);
-            std::vector<AccountItem> items{{menu.dialog == Dialog::Select ? look.words.account_title : view.windowApp.signInHeading, "", false}};
+            std::vector<AccountItem> items{{look.words.account_title, "", false}};
             if (!count) items.push_back({look.words.no_linked_accounts, "", false});
             for (std::size_t i = 0; i < count; ++i) {
                 const auto& row = menu.dialogRows[i];

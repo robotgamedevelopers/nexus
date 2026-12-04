@@ -10,7 +10,7 @@ from pathlib import Path
 
 
 def test(wrapper):
-    with tempfile.TemporaryDirectory(dir="/tmp") as temp, socket.socket(socket.AF_UNIX) as server:
+    with tempfile.TemporaryDirectory(dir=tempfile.gettempdir()) as temp, socket.socket(socket.AF_UNIX) as server:
         path = str(Path(temp) / "listen")
         server.bind(path)
         server.listen(1)

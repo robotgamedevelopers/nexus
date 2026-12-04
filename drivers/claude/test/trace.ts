@@ -8,7 +8,8 @@ import type { Changes, DriverState, StepArgs } from '../src/driver.js';
 import type { DriverMessage } from '../src/protocol.js';
 
 /** What a step wrote, as the model names it: a kind and the turn or ask number (0 for none). The hello, credential
- * and session lines are not the model's; a run of text pieces is one `text`. */
+ * and session lines are not the model's, nor is a notice (an `other` error with no turn: paid extra usage, a pasted
+ * image not seen), which changes nothing of the turn; a run of text pieces is one `text`. */
 interface Wire {
     k: string;
     t: number;
@@ -59,6 +60,9 @@ export class Trace {
                 w = { k: `done-${m.outcome}`, t: m.turn };
                 break;
             case 'error':
+                if (m.code === 'other' && m.turn === undefined) {
+                    return;
+                }
                 w = { k: `error-${m.code}`, t: m.turn ?? 0 };
                 break;
             default:
