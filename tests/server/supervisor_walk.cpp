@@ -789,7 +789,11 @@ private:
             fail("the supervisor's queue is not the store's");
         }
         for (const Effect& e : out.effects) {
-            ++counts_[static_cast<int>(e.what)];
+            const auto what = static_cast<std::size_t>(e.what);
+            if (what >= kEffectKinds) {
+                fail("an effect of a kind the walk does not count: add it to kEffectKinds");
+            }
+            ++counts_[what];
         }
         for (const Command& c : out.commands) {
             if (c.kind == Command::Kind::Start) {
@@ -976,7 +980,10 @@ private:
     std::string resumed_;
     std::string toldModel_;     // what the driver alive was told, from the settings lines written to it
     std::string toldEffort_;
-    std::size_t counts_[7] = {};
+    // One count per Effect::What, Compacted the last: a kind past the array wrote into records_ beside it and broke the
+    // heap (the compactions walks, from when Compacted was added).
+    static constexpr std::size_t kEffectKinds = static_cast<std::size_t>(Effect::What::Compacted) + 1;
+    std::size_t counts_[kEffectKinds] = {};
     std::vector<std::string> records_;
 };
 

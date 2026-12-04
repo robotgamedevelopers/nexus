@@ -868,7 +868,6 @@ void theBoard() {
     std::uint64_t num = 1;
     std::string b1, b2;
     writeFile(root / "work-ada" / "build.log", "red at step 4");
-    writeFile(root / "outside" / "x.txt", "no");
     fs::create_directories(root / "work-bo");
     fs::create_directories(root / "work-cy");
     {
@@ -881,7 +880,11 @@ void theBoard() {
         b1 = idAfter(posted, "Posted");
         CHECK(storeId(b1, "nb-", "1") && has(posted, "Posted " + b1 + " on the shared board, with 1 file(s)"));
         driver::BusQuery away = post;
-        away.attach = {(root / "outside" / "x.txt").string()};
+        // A path outside the work directory and the temporary directory, wherever the checkout is: a folder beside
+        // the work directory is inside /tmp when the checkout is (macOS /tmp is /private/tmp), and attach takes /tmp.
+        // It is refused by its text alone, never opened (storeOutsideUnopened), so it need not exist.
+        const fs::path outside = "/nexus-notes-test-outside/x.txt";
+        away.attach = {outside.string()};
         CHECK(has(g.query("ada", away), "outside your work directory"));
         driver::BusQuery priv{0, {}, "board post"};
         priv.to = "ada";
