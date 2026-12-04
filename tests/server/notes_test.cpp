@@ -232,16 +232,31 @@ void stored() {
     CHECK(sync::postWake(e, "ada", "ada", "s", "b", kT0 + kMin, kT0, false, &why) == "nw-0123456789abcdef-1");
     CHECK(sync::postNote(e, "ada", "", "t", {}, kT0, false, &why) == "nb-0123456789abcdef-2");
     CHECK(sync::decodeNotes(sync::encodeNotes(e)) == e);
-    // A wake set for oneself keeps the session it was set in (a "wake-session" record after it); one for another AI
-    // keeps none; a wake-session with no wake before it is not read.
+    // A wake set for oneself keeps the session it was set in, in the file beside the notes (encodeWakeSessions); one
+    // for another AI keeps none. The notes hold only the kinds every older build reads, so a server rolled back reads
+    // them whole. Plant: write a "wake-session" record in encodeNotes again; the first check fails.
     sync::Notes s;
     sync::postWake(s, "ada", "ada", "s", "b", kT0 + kMin, kT0, false, &why, {}, nullptr, 7);
     sync::postWake(s, "ada", "bo", "s", "b", kT0 + kMin, kT0, true, &why, {}, nullptr, 7);
     CHECK(s.wakes.size() == 2 && s.wakes[0].session == 7 && s.wakes[1].session == 0);
     const std::string withSession = sync::encodeNotes(s);
-    CHECK(has(withSession, "wake-session"));
-    CHECK(sync::decodeNotes(withSession) == s);
-    CHECK(!has(text, "wake-session"));
+    CHECK(!has(withSession, "wake-session"));
+    auto read = sync::decodeNotes(withSession);
+    CHECK(read && read->wakes.size() == 2 && read->wakes[0].session == 0);   // what an older build reads
+    CHECK(read && sync::applyWakeSessions(*read, sync::encodeWakeSessions(s)) && *read == s);
+    CHECK(read && !sync::applyWakeSessions(*read, "junk"));
+    // A pair for a wake that is gone names nothing.
+    sync::Notes gone = s;
+    gone.wakes.erase(gone.wakes.begin());
+    auto partial = sync::decodeNotes(sync::encodeNotes(gone));
+    CHECK(partial && sync::applyWakeSessions(*partial, sync::encodeWakeSessions(s)) && *partial == gone);
+    // The build of 2026-12-04 before the sidecar wrote it inside the notes, after its wake: still read.
+    sync::Notes one;
+    sync::postWake(one, "ada", "ada", "s", "b", kT0 + kMin, kT0, false, &why, {}, nullptr, 7);
+    const std::string id = one.wakes[0].id;
+    const std::string inside = sync::encodeNotes(one) + "12:wake-session" + std::to_string(id.size()) + ":" + id + "1:7";
+    auto oldRead = sync::decodeNotes(inside);
+    CHECK(oldRead && oldRead->wakes.size() == 1 && oldRead->wakes[0].session == 7);
     // A key names one wake per session it comes back to: ada's "ci" timer in session 7 and in session 8 are two; set
     // again in 7, it replaces 7's only.
     sync::Notes k;
@@ -343,9 +358,15 @@ void storeFiles() {
     // Saved and read again; a file it cannot read is put aside, said, and the notes start empty.
     std::string w;
     sync::postWake(book.notes(), "ada", "ada", "s", "b", kT0 + kMin, kT0, false, &w);
+    sync::postWake(book.notes(), "ada", "ada", "s2", "b", kT0 + kMin, kT0, false, &w, {}, nullptr, 7);
     CHECK(book.save(&why));
+    CHECK(fs::exists(here / "notes" / "notes.sessions"));
     NoteStore again((here / "notes").string());
-    CHECK(again.open(&why) && again.notes() == book.notes());
+    CHECK(again.open(&why) && again.notes() == book.notes() && again.notes().wakes.back().session == 7);
+    // Without the file beside them (as an older build reads them), the notes read whole; the wake has no session.
+    fs::remove(here / "notes" / "notes.sessions");
+    NoteStore older((here / "notes").string());
+    CHECK(older.open(&why) && older.notes().wakes.size() == 2 && older.notes().wakes.back().session == 0);
     writeFile(here / "notes" / "notes", "not notes");
     NoteStore broken((here / "notes").string());
     why.clear();

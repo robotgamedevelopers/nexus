@@ -405,11 +405,6 @@ std::string encodeNotes(const Notes& notes) {
         field(out, w.subject);
         field(out, w.body);
         field(out, w.key);
-        if (w.session != 0) {
-            field(out, "wake-session");
-            field(out, w.id);
-            field(out, w.session);
-        }
     }
     for (const BoardNote& n : notes.board) {
         field(out, "note");
@@ -425,6 +420,37 @@ std::string encodeNotes(const Notes& notes) {
         }
     }
     return out;
+}
+
+// The sessions the wakes come back to, beside the notes (note_store.h notes.sessions): a server from before them never
+// opens this file, so it reads the notes as it always did and sends such a wake to the AI's continuing session.
+constexpr const char* kSessionsHeader = "nexus-notes-sessions 1\n";
+
+std::string encodeWakeSessions(const Notes& notes) {
+    std::string out = kSessionsHeader;
+    for (const Wake& w : notes.wakes) {
+        if (w.session == 0) continue;
+        field(out, w.id);
+        field(out, w.session);
+    }
+    return out;
+}
+
+bool applyWakeSessions(Notes& notes, const std::string& text) {
+    if (!text.starts_with(kSessionsHeader)) return false;
+    Fields f{text, std::string(kSessionsHeader).size()};
+    std::vector<std::pair<std::string, std::uint64_t>> pairs;
+    while (f.ok && !f.done()) {
+        std::string id = f.str();
+        const std::uint64_t session = f.num();
+        pairs.emplace_back(std::move(id), session);
+    }
+    if (!f.ok) return false;
+    // A pair for a wake that is gone (a crash between the two writes, or a wake fired since) names nothing.
+    for (const auto& [id, session] : pairs)
+        for (Wake& w : notes.wakes)
+            if (w.id == id) w.session = session;
+    return true;
 }
 
 std::optional<Notes> decodeNotes(const std::string& text) {
@@ -449,6 +475,7 @@ std::optional<Notes> decodeNotes(const std::string& text) {
             w.key = f.str();
             notes.wakes.push_back(std::move(w));
         } else if (kind == "wake-session") {
+            // Written inside the notes by the build of 2026-12-04 before the sidecar (encodeWakeSessions); still read.
             const std::string id = f.str();
             const std::uint64_t session = f.num();
             if (notes.wakes.empty() || notes.wakes.back().id != id) return std::nullopt;   // follows its wake

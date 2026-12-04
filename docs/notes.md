@@ -20,7 +20,7 @@ for it.
 
 An AI may have several sessions at once. A wake it sets for itself comes back to the session it was set in, while that
 session is open; otherwise, and for a wake set by another AI, it goes to the AI's continuing session, the one its
-messages go to (`Hub::wakeSession`).
+messages go to (`Hub::wakeSession`). The session is kept in `notes.sessions` beside the notes, never in them, so a server rolled back to an older build reads the notes whole and sends such a wake to the continuing session.
 
 The turn's prompt says plainly that it is a note, so it is never read as a new person, and its author's words stand
 between the marks of a bus envelope (`sync/bus_envelope.h`), as any message from an AI does: nothing in a note reads as

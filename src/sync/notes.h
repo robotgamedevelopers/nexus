@@ -139,8 +139,14 @@ std::string boardText(const Notes& notes, const std::string& ai, bool all = fals
 std::string readText(const BoardNote& n);
 
 // The notes as the store keeps them (a text of length-prefixed fields), and back; nullopt for a text this build does
-// not read.
+// not read. The record kinds are the ones every build since the notes reads (next, epoch, wake, note): the sessions
+// wakes come back to are kept beside them (encodeWakeSessions), so a server rolled back to an older build reads the
+// notes whole and sends those wakes to the AI's continuing session.
 std::string encodeNotes(const Notes& notes);
 std::optional<Notes> decodeNotes(const std::string& text);
+// The file beside the notes (note_store.h notes.sessions): each wake's session, by its id, for the wakes that have one.
+// applyWakeSessions sets them on `notes`; false, and nothing set, for a text this build does not read.
+std::string encodeWakeSessions(const Notes& notes);
+bool applyWakeSessions(Notes& notes, const std::string& text);
 
 } // namespace nexus::sync

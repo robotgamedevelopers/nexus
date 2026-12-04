@@ -2,6 +2,8 @@
 //
 //   notes          the wakes and the board (sync::encodeNotes), replaced whole by a write to notes.tmp, fsync and
 //                  rename, so that a crash leaves the old or the new, never half of one
+//   notes.sessions the session each wake an AI set for itself comes back to (sync::encodeWakeSessions), written the
+//                  same way just before the notes; a server from before it never opens it and reads the notes whole
 //   files/<id>/    the files a board note carries, copied in when it is posted, removed when it is taken
 //
 // The server's own: it outlives every driver, swap and install, as the session store does. Files come in only from

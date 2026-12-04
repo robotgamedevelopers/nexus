@@ -96,6 +96,13 @@ bool NoteStore::open(std::string* why) {
     if (auto decoded = sync::decodeNotes(text.str())) {
         notes_ = std::move(*decoded);
         if (notes_.epoch.empty()) notes_.epoch = drawEpoch();
+        // The sessions the wakes come back to: missing or unreadable, they go to the continuing session, as before.
+        if (std::ifstream sessions(dir_ + "/notes.sessions", std::ios::binary); sessions) {
+            std::stringstream pairs;
+            pairs << sessions.rdbuf();
+            if (!sync::applyWakeSessions(notes_, pairs.str()) && why)
+                *why = dir_ + "/notes.sessions is not one this build reads; its wakes come back to the continuing session";
+        }
         return true;
     }
     std::error_code ec;
@@ -107,6 +114,14 @@ bool NoteStore::open(std::string* why) {
 }
 
 bool NoteStore::save(std::string* why) {
+    // The sessions first: a crash between the two writes leaves a pair for a wake not yet written (it names nothing),
+    // never a new wake without its session.
+    const std::string sessionsTmp = dir_ + "/notes.sessions.tmp";
+    if (!writeSynced(sessionsTmp, sync::encodeWakeSessions(notes_), why)) return false;
+    if (::rename(sessionsTmp.c_str(), (dir_ + "/notes.sessions").c_str()) != 0) {
+        if (why) *why = "cannot replace " + dir_ + "/notes.sessions";
+        return false;
+    }
     const std::string tmp = dir_ + "/notes.tmp";
     if (!writeSynced(tmp, sync::encodeNotes(notes_), why)) return false;
     if (::rename(tmp.c_str(), (dir_ + "/notes").c_str()) != 0) {
