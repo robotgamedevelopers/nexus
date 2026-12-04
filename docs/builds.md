@@ -305,12 +305,24 @@ volume under `/Volumes`, only under a privacy grant: **Full Disk Access** (or **
 one grant nexus asks for: the window and the server are one program with one identity, so a grant to Nexus.app (Full
 Disk Access, notifications, anything else macOS asks for) is a grant to both.
 
+nexus never puts up the prompt itself. Before it opens an AI's directory (or an old home it reads) on another
+volume, a network volume or in Documents, Desktop or Downloads, the server asks macOS privacy what is recorded for it,
+without a prompt (TCC's preflight: Full Disk Access, then the place's own grant). Until the answer is granted it opens
+nothing there and starts no driver: the AI is not ready, with this grant as the fix (`nexus-server check-ais` says
+the same). The first access with nothing recorded is what puts up the prompt, whether from the server's check, the
+driver, its shell or a sub-agent (t-fa-subagent-cwd, Johnny): all of them are the server's responsibility, below, so
+once the grant is made none of them asks again. Measured on mini-m5, 2026-12-04, with a disk image attached at
+`/Volumes`: `check-ais` run as its own responsible process (launchctl submit) said not ready with the grant to make,
+and tccd logged no prompt.
+
 Whose grant it is: launchd makes an agent's own process responsible for everything it starts, and children inherit
 that unless they disclaim it, so the server's supervisor (`nexus server supervise --launchd`, the launch agent's job)
 is responsible for `serve`, every `service-child`, the bus hooks, in-app sign-in's helper, the Go helpers and every
 driver: all are Nexus.app's executable or plain child processes of it, none an application of its own. Measured on a
 Mac with `responsibility_get_pid_responsible_for_pid` (before the one program): every one of them names the
-supervisor, and the supervisor's own path is the resolved one. Nothing in nexus disclaims responsibility. The window,
+supervisor, and the supervisor's own path is the resolved one. Measured again on the Studio, 2026-12-04, with a Grok
+AI whose directory is on `/Volumes`: its driver (Python.app), grok, grok's `nc` to the tool socket and the git its
+shell ran all name the supervisor, Nexus.app. Nothing in nexus disclaims responsibility. The window,
 started by its own launch agent or from Finder, is the same program, so the same grant covers what it reads.
 
 Why the grant lasts across builds: TCC (macOS privacy) records a grant with the program's designated requirement and
