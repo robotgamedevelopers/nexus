@@ -11280,7 +11280,8 @@ void commandWClosesTheTerminal() {
     CHECK(h.ids() == "0 1 5");  // a new terminal takes a new id
 }
 
-// Repeated Command-W walks left, then right, then returns to the AI visited before the consoles.
+// Repeated Command-W walks left, then right, then returns to the AI visited before the consoles. Each press closes one
+// tab; a held Command-W's repeats close nothing more (Glenn, 2026-12-04: "it really should be keyed only on PRESS").
 void commandWDrainsTheConsoleGroup() {
     Harness h;
     for (int i = 0; i < 5; ++i) h.commandT();
@@ -11294,13 +11295,19 @@ void commandWDrainsTheConsoleGroup() {
     clickTab(4); // middle console
     for (const auto id : {4u, 3u, 2u, 5u, 6u}) {
         CHECK(h.active().id == id);
-        auto event = keyEvent(PrAppEventKind_KeyDown, 'W', PrAppKeyCode_KeyW, style::kCommand);
-        event.keyboard.repeat = id != 4;
-        h.push(event);
+        h.push(keyEvent(PrAppEventKind_KeyDown, 'W', PrAppKeyCode_KeyW, style::kCommand));
+        h.frame();
+        const std::string after = h.ids();
+        for (int i = 0; i < 3; ++i) {
+            auto repeat = keyEvent(PrAppEventKind_KeyDown, 'W', PrAppKeyCode_KeyW, style::kCommand);
+            repeat.keyboard.repeat = true;
+            h.push(repeat);
+            h.frame();
+            CHECK(h.ids() == after);
+        }
+        h.push(keyEvent(PrAppEventKind_KeyUp, 'W', PrAppKeyCode_KeyW, style::kCommand));
         h.frame();
     }
-    h.push(keyEvent(PrAppEventKind_KeyUp, 'W', PrAppKeyCode_KeyW, style::kCommand));
-    h.frame();
     h.commandW();
     CHECK(h.ids() == "0 1" && h.active().id == 1);
     CHECK((h.terminals.closed == std::vector<std::size_t>{4, 3, 2, 5, 6}));
