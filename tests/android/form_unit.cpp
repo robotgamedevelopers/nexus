@@ -64,7 +64,7 @@ Laid lay(PrVec2 px, pr_impl::AndroidInsets insets) {
     Laid l;
     l.extent = PrVec2{px.x / kRatio, px.y / kRatio};
     l.frame = pr_impl::androidFrameInsets(insets, px, kRatio);
-    l.room = nexus::roomAboveKeyboard(l.extent, l.frame.safeArea, l.frame.keyboard);
+    l.room = nexus::roomAboveKeyboard(l.extent, l.frame.safeArea, l.frame.keyboard, false);
     l.box = nexus::contentBox(l.extent, l.frame.safeArea, l.room);
     return l;
 }

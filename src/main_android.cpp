@@ -440,7 +440,7 @@ void beginFrame(void* context, PrStudioWindow* window, const PrAppFrame* f) {
             double(f->safeArea.bottom), double(f->safeArea.right), double(f->keyboard.top), double(f->keyboard.bottom));
     a.safeArea = f->safeArea;
     a.keyboard = f->keyboard;
-    a.keyboardRoom = roomAboveKeyboard(f->extent, f->safeArea, f->keyboard);
+    a.keyboardRoom = roomAboveKeyboard(f->extent, f->safeArea, f->keyboard, a.view.device.hardwareKeyboard);
     // The form factor (idiom.h): a tablet's from a smaller side of 600 logical pixels, as Android draws the line, else a
     // phone's. Every phone and tablet rule follows from it in shared code, as on iPad and iPhone: a tablet's content
     // stands ui_style.tablet_edge from its sides (promptWidthFor), and on both the AI's replies and the person's messages

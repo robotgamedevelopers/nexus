@@ -2273,7 +2273,8 @@ bool inside(PrLayoutTree* tree, PrLayoutNode node, PrVec2 p) {
 } // namespace
 
 void FrameHost::watchTap(const PrAppEvent& e) {
-    if (!view->tapEndsEditing || ui == nullptr) return;
+    // With a hardware keyboard the keys follow the desktop's rules: a tap elsewhere keeps the prompt editing.
+    if (!view->tapEndsEditing || view->device.hardwareKeyboard || ui == nullptr) return;
     PrLayoutTree* tree = prUiTree(ui);
     switch (e.kind) {
     case PrAppEventKind_PointerDown:
