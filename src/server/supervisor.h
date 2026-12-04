@@ -286,6 +286,14 @@ public:
     // The session's AI became ais.json's admin, or stopped being it (config.admin).
     Output setAdmin(bool admin, Millis now);
     Output retireIdleLogin(Millis now);
+    // An idle driver ended quietly for `why` (as an account's change ends one: never counted as a failed start, nothing
+    // in the transcript); nothing while it is not idle. One bus listener per AI (Drivers::followListener) calls it only
+    // when quiet() holds.
+    Output retireIdle(const std::string& why, Millis now);
+    // At an idle point where it can be ended with no work cut, as staleQuiet is for a stale driver: idle, no turn
+    // open, nothing waiting to be written, no continuation owed, no child agent and no work of its harness's own
+    // running, and not shown down.
+    bool quiet() const;
     // The person wrote `text` into the turn that runs: a steer (taken in after the tool calls running, before the next
     // model call) or a follow-up (taken in only when the turn would otherwise settle). Written to the driver when it
     // takes that kind and the turn is open, not stopping and not settled; otherwise it is a prompt (prompt()), waiting

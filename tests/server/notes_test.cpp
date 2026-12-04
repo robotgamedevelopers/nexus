@@ -465,14 +465,15 @@ public:
         int in = 0, out = 0;
         bool alive = true, inOpen = true;
         std::string toDriver, fromDriver;
+        std::vector<std::string> argv;  // as the server started it
     };
     std::map<pid_t, Proc> procs;
     pid_t next = 100;
-    pid_t spawn(const std::vector<std::string>&, int* in, int* out, std::string*) override {
+    pid_t spawn(const std::vector<std::string>& argv, int* in, int* out, std::string*) override {
         const pid_t pid = next++;
         *in = 2 * pid;
         *out = 2 * pid + 1;
-        procs[pid] = Proc{*in, *out, true, true, {}, {}};
+        procs[pid] = Proc{*in, *out, true, true, {}, {}, argv};
         return pid;
     }
     Proc* byFd(int fd) {
@@ -541,7 +542,7 @@ struct Rig {
     std::string lastNonce;
 
     Rig(store::MemFs& shared, const fs::path& r, std::uint64_t& counter,
-        const std::function<void(accounts::Registry&)>& setup = {})
+        const std::function<void(accounts::Registry&)>& setup = {}, const std::string& driverArgs = {})
         : fs(shared), num(counter), root(r) {
         std::string why;
         CHECK(store.open(fs, "/store", &why));
@@ -559,7 +560,7 @@ struct Rig {
         o.notesDir = (root / "notes").string();
         o.wakesFromOthers = [this](const std::string& ai) { return !noWakes.contains(ai); };
         o.runFiles = [this](std::function<void()> work) { heldFiles.push_back(std::move(work)); };
-        const std::string table = "driver claude /fake/driver\nai ada claude " + (root / "work-ada").string() +
+        const std::string table = "driver claude /fake/driver" + driverArgs + "\nai ada claude " + (root / "work-ada").string() +
                                   "\nai bo claude " + (root / "work-bo").string() + "\nai cy claude " +
                                   (root / "work-cy").string() + "\n";
         o.readTable = [table](std::string* text, std::string*) {
@@ -1150,6 +1151,83 @@ void wakeBackToItsSession() {
     fs::remove_all(root);
 }
 
+bool holds(const std::vector<std::string>& argv) {
+    return std::find(argv.begin(), argv.end(), "--bus-listener") != argv.end();
+}
+
+// One bus listener per AI (src/server/bus_listener_seat.h; models/BusListenerSeat.tla): of two sessions of an AI
+// whose driver line gives a listener, only the continuing one's driver is started with it; closed, the other's driver,
+// now the continuing session's, is ended at idle, and its next start holds the listener.
+void oneBusListenerPerAI() {
+    const fs::path root = fs::current_path() / "bus-listener-seat";
+    fs::remove_all(root);
+    store::MemFs shared;
+    std::uint64_t num = 1;
+    {
+        Rig g(shared, root, num, {}, " --bus-listener ada@127.0.0.1:6379");
+        const sync::SessionId first = g.ids["ada"];
+        // A start as the Claude driver says it with --bus-listener (driver.ts start): "bus-listener" in its hello.
+        const auto start = [&](const std::string& text, bool listener) {
+            std::string why;
+            sync::Action a;
+            a.num = num++;
+            a.kind = sync::ActionKind::Send;
+            a.session = g.ids["ada"];
+            a.text = text;
+            CHECK(g.hub->apply(a, &why, "window"));
+            g.serve();
+            std::vector<std::string> features{"limit", "native-bus", "steer", "settled"};
+            if (listener) features.push_back("bus-listener");
+            g.says("ada", driver::Hello{1, "claude", features});
+            g.says("ada", driver::Credential{driver::Billing::Subscription, "max"});
+        };
+        start("in the first", true);
+        CHECK(g.proc("ada") != nullptr && holds(g.proc("ada")->argv));
+        g.done("ada");
+        std::string why;
+        sync::Action create;
+        create.num = num++;
+        create.kind = sync::ActionKind::Create;
+        create.aiName = "ada";
+        create.session = first;
+        CHECK(g.hub->apply(create, &why, "window"));
+        g.serve();
+        sync::SessionId second = 0;
+        for (const auto& s : g.hub->state().sessions())
+            if (s->info.aiName == "ada" && s->id != first) second = s->id;
+        CHECK(second != 0 && g.hub->noteSession("ada") == first);
+        g.ids["ada"] = second;
+        start("in the second", false);
+        CHECK(g.proc("ada") != nullptr && !holds(g.proc("ada")->argv));
+        g.done("ada");
+        const pid_t plain = g.drivers->pid(second);
+        CHECK(plain > 0);
+        // Another AI's drivers are their own: bo's continuing session holds bo's listener.
+        g.prompt("bo", "hello");
+        CHECK(g.proc("bo") != nullptr && holds(g.proc("bo")->argv));
+        g.done("bo");
+        // The first closed: its driver ends, and the second's, idle and now the continuing session's, is ended so
+        // that its next start holds the listener.
+        sync::Action close;
+        close.num = num++;
+        close.kind = sync::ActionKind::Close;
+        close.session = first;
+        CHECK(g.hub->apply(close, &why, "window"));
+        for (int i = 0; i < 4; ++i) g.serve();
+        CHECK(g.hub->noteSession("ada") == second);
+        CHECK(g.drivers->pid(second) != plain);
+        CHECK(!g.host.procs[plain].alive);
+        start("the second again", true);
+        CHECK(g.proc("ada") != nullptr && g.drivers->pid(second) != plain && holds(g.proc("ada")->argv));
+        g.done("ada");
+        // In place, nothing more is ended.
+        const pid_t holder = g.drivers->pid(second);
+        for (int i = 0; i < 3; ++i) g.serve();
+        CHECK(g.drivers->pid(second) == holder);
+    }
+    fs::remove_all(root);
+}
+
 int main() {
     times();
     wakes();
@@ -1172,6 +1250,7 @@ int main() {
     boardAttachScope();
     boardCopiesOffTheLoop();
     adminStartsAFriend();
+    oneBusListenerPerAI();
     if (failures != 0) {
         for (const std::string& l : lastLog) std::fprintf(stderr, "log: %s\n", l.c_str());
         std::fprintf(stderr, "notes_test: %d check(s) failed\n", failures);

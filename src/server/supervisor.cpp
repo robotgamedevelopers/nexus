@@ -509,12 +509,21 @@ Output Supervisor::setAdmin(bool admin, Millis now) {
 }
 
 Output Supervisor::retireIdleLogin(Millis now) {
+    return retireIdle("retired at idle to renew its account's login", now);
+}
+
+Output Supervisor::retireIdle(const std::string& why, Millis now) {
     if (phase_ == Phase::Idle) {
         retiring_ = true;
-        ending_ = "retired at idle to renew its account's login";
+        ending_ = why;
         endQuietly(now);
     }
     return finish();
+}
+
+bool Supervisor::quiet() const {
+    return phase_ == Phase::Idle && state_.openTurn == 0 && state_.waiting.empty() &&
+        state_.continuationPrompt.empty() && childAgents_ == 0 && !harnessBusy_ && !down_;
 }
 
 Output Supervisor::setAccount(std::string account, Millis now, bool automatic,

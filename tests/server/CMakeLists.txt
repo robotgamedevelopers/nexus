@@ -1829,6 +1829,13 @@ set(driver_jobs_unit_dir "${CMAKE_CURRENT_BINARY_DIR}/unit_driver_jobs")
 file(MAKE_DIRECTORY "${driver_jobs_unit_dir}")
 add_test(NAME drivers_unit_jobs COMMAND driver_jobs_test WORKING_DIRECTORY "${driver_jobs_unit_dir}")
 set_tests_properties(drivers_unit_jobs PROPERTIES LABELS unit TIMEOUT 30)
+# One bus listener per AI (src/server/bus_listener_seat.h; models/BusListenerSeat.tla): pure, no OS, no clock.
+add_executable(bus_listener_seat_test bus_listener_seat_test.cpp)
+target_link_libraries(bus_listener_seat_test PRIVATE nexus_supervisor)
+target_compile_options(bus_listener_seat_test PRIVATE ${warnings})
+add_test(NAME bus_listener_seat_unit COMMAND bus_listener_seat_test)
+set_tests_properties(bus_listener_seat_unit PROPERTIES LABELS unit TIMEOUT 30)
+
 # Notes (docs/notes.md): wakes delivered once, at a turn boundary, after restarts; the board's posts, files and
 # atomic take. Time is an argument; drivers a fake host's; files only under its working directory.
 add_executable(notes_test notes_test.cpp)

@@ -401,6 +401,11 @@ def cli():
             if args.command == "identity":
                 print(json.dumps(identity))
                 return 0
+            # One bus listener per AI: the server gives --no-bus-listener to the driver of every session of the AI but
+            # its continuing session (src/server/bus_listener_seat.h listenerArgv; models/BusListenerSeat.tla). It
+            # goes no further than here.
+            listening = "--no-bus-listener" not in args.arguments
+            args.arguments = [word for word in args.arguments if word != "--no-bus-listener"]
             # Driver programs may have leading arguments (e.g. a Node entry point).
             def option(key):
                 for pos in range(len(args.arguments) - 2, -1, -1):
@@ -423,11 +428,13 @@ def cli():
                 extra.extend(["--limit", "cwd"])
             for path in ([] if admin else identity["writable_dirs"]):
                 extra.extend(["--write-dir", path])
-            # Existing registry rows keep their driver listener until the inbox owner transfers it.
+            # Existing registry rows keep their driver listener until the inbox owner transfers it. One listener per
+            # AI: its continuing session's driver (listening, above).
             if identity["bus_listener"] and not identity["bus_owner"]:
                 if args.harness != "claude":
                     raise ValueError("a driver-owned bus_listener requires a Claude AI")
-                extra.extend(["--bus-listener", args.ai + "@" + identity["bus_listener"]])
+                if listening:
+                    extra.extend(["--bus-listener", args.ai + "@" + identity["bus_listener"]])
             project_bus = (args.harness == "antigravity" and option("--limit") == "cwd"
                            and option("--project-root") and option("--project-root") == option("--cwd"))
             if identity["bus_owner"] == "nexus-server" and (args.harness in ("claude", "codex") or project_bus):

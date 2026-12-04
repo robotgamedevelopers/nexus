@@ -525,6 +525,41 @@ std::string Drivers::aiOf(sync::SessionId id) const {
     return stored == nullptr ? std::string() : stored->info.aiName;
 }
 
+sync::SessionId Drivers::continuingOf(const std::string& ai) const {
+    if (hub_ == nullptr || ai.empty()) return 0;
+    if (const sync::SessionId s = hub_->noteSession(ai); s != 0) return s;
+    for (const auto& s : hub_->state().sessions())
+        if (s->info.aiName == ai) return s->id;
+    return 0;
+}
+
+std::vector<SeatDriver> Drivers::seatOf(const std::string& ai) const {
+    std::vector<SeatDriver> out;
+    for (const auto& [id, t] : slots_)
+        if (t.proc && aiOf(id) == ai) out.push_back(SeatDriver{id, t.proc->listener, t.sup.quiet()});
+    return out;
+}
+
+bool Drivers::followListener(Millis now, bool* changed) {
+    for (const std::string& ai : listens_) {
+        for (const sync::SessionId id : listenerRetires(continuingOf(ai), seatOf(ai), true)) {
+            auto it = slots_.find(id);
+            if (it == slots_.end()) continue;
+            const bool held = it->second.proc->listener;
+            log(id, held ? "its driver holds " + ai + "'s bus listener and the session is no longer " + ai +
+                           "'s continuing one: ended at idle, for the continuing session's to hold it" :
+                           "the session is now " + ai + "'s continuing one and its driver was started without the "
+                           "bus listener: ended at idle, so that its next start holds it");
+            if (!run(id, it->second.sup.retireIdle(held ? "retired at idle: the bus listener moves to " + ai +
+                                                              "'s continuing session" :
+                                                          "retired at idle to take " + ai + "'s bus listener", now),
+                     now, false, changed))
+                return false;
+        }
+    }
+    return true;
+}
+
 // With no registry held (the committed files did not read at the start) no AI is known to be in ais.json, so
 // none is listed: the deny direction, as limitedFor reads no registry as limited (models/Supervisor.tla NoSendUnknown).
 bool Drivers::listed(sync::SessionId id) const {
@@ -1550,7 +1585,7 @@ std::vector<SwapSession> Drivers::swapSessions() const {
         if (t.proc) {
             const Process& p = *t.proc;
             s.process = SwapProcess{p.pid, p.in, p.out, p.nativeBus, p.pending, p.closeInput, p.reader.state(),
-                                    p.brokenSince, p.broken, p.brokenTold};
+                                    p.brokenSince, p.broken, p.brokenTold, p.listener, p.listens};
         }
         out.push_back(std::move(s));
     }
@@ -1580,6 +1615,9 @@ bool Drivers::adopt(const std::vector<SwapSession>& sessions, std::string* why, 
             p->brokenSince = s.process->brokenSince;
             p->broken = s.process->broken;
             p->brokenTold = s.process->brokenTold;
+            p->listener = s.process->busListener;
+            p->listens = s.process->busListens;
+            if (p->listens) listens_.insert(aiOf(s.id));
             slot.proc = std::move(p);
         }
         slots.emplace(s.id, std::move(slot));
@@ -1916,12 +1954,19 @@ void Drivers::carryOut(sync::SessionId id, Slot& t, const Command& c, std::vecto
             }
             auto proc = std::make_unique<Process>();
             std::string why;
-            proc->pid = host_->spawn(c.argv, wallEnv(c.argv), &proc->in, &proc->out, &why);
+            // One bus listener per AI: only its continuing session's driver holds it, and only while no other driver
+            // of the AI does (server/bus_listener_seat.h; models/BusListenerSeat.tla).
+            const std::string ai = aiOf(id);
+            proc->listener = hub_ == nullptr || takesListener(id, continuingOf(ai), seatOf(ai));
+            const std::vector<std::string> argv = listenerArgv(c.argv, proc->listener);
+            proc->pid = host_->spawn(argv, wallEnv(argv), &proc->in, &proc->out, &why);
             if (proc->pid < 0) {
                 more.push_back(t.sup.exited("could not be started: " + why, now));
                 return;
             }
-            log(id, "driver " + std::to_string(proc->pid) + " started: " + c.argv[0]);
+            log(id, "driver " + std::to_string(proc->pid) + " started: " + c.argv[0] +
+                    (proc->listener || !listens_.contains(ai) ? "" :
+                     " (" + ai + "'s bus listener is its continuing session's)"));
             t.proc = std::move(proc);
             return;
         }
@@ -2169,6 +2214,9 @@ void Drivers::readSome(sync::SessionId id, Slot& t, Output& out, Millis now, std
             const auto* hello = std::get_if<driver::Hello>(&*item.message);
             p.nativeBus = hello && std::find(hello->features.begin(), hello->features.end(), "native-bus") != hello->features.end();
             if (hello) p.harness = hello->harness;
+            p.listens = hello && std::find(hello->features.begin(), hello->features.end(), "bus-listener") !=
+                hello->features.end();
+            if (p.listens) listens_.insert(aiOf(id));
             driver::ServerInfo info;
             if (options_.secrets) info.features.push_back("secrets");
             if (p.nativeBus) {
@@ -2464,6 +2512,8 @@ bool Drivers::serve(Millis now, bool* changed) {
             *changed = true;    // text that only grew changes nothing durable: it shows as the open entry
         }
     }
+    // The listener follows the continuing session, once every slot is served (followListener).
+    if (!listens_.empty() && !followListener(now, changed)) return false;
     // What the drivers said of their accounts, once every slot is served: the hub's sign-in state, and a session
     // whose account reached its usage limit moved to its AI's next signed-in account (a rotation changes the
     // session's settings, which reach its supervisor through configured()).

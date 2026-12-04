@@ -138,7 +138,7 @@ SwapRecord fullRecord() {
     a.id = 1;
     a.sup = fullSnapshot();
     a.process = SwapProcess{4242, 11, 12, true, "{\"kind\":\"send\"}\n" + awkward(), true,
-                            LineReader::State{"{\"kind\":\"te", false, 31}, 99887766ull, "output", true};
+                            LineReader::State{"{\"kind\":\"te", false, 31}, 99887766ull, "output", true, true, true};
     SwapSession b;   // a session with no driver alive
     b.id = 2;
     SwapProcess dropping;

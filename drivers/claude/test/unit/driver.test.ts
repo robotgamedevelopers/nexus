@@ -53,6 +53,14 @@ void test('start: hello first, then the credential and the session, before any p
     assert.equal(host.exitCode, undefined);
 });
 
+void test('start: a driver holding its AI\'s bus listener says so in its hello', () => {
+    const host = new TestHost();
+    const driver = new Driver(host, { account: 'main', cwd: '/work', settingSources: [], busListener: 'ada@127.0.0.1:6379' });
+    driver.start();
+    assert.deepEqual(host.out[0], { kind: 'hello', protocol: 1, harness: 'claude',
+        features: ['limit', 'native-bus', 'steer', 'settled', 'check', 'bus-listener'] });
+});
+
 void test('child agent counts follow starts and finishes independently of ordinary tools', async () => {
     const { host } = await started();
     const base = {type: 'system', uuid: '00000000-0000-0000-0000-000000000000', session_id: S} as const;

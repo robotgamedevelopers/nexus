@@ -473,6 +473,8 @@ void putProcess(Writer& w, const SwapProcess& p) {
     w.opt("broken-since", p.brokenSince);
     w.put("broken", p.broken);
     w.flag("broken-told", p.brokenTold);
+    if (p.busListener) w.flag("bus-listener", true);
+    if (p.busListens) w.flag("bus-listens", true);
 }
 
 bool getProcess(Reader& r, SwapProcess* p) {
@@ -480,7 +482,8 @@ bool getProcess(Reader& r, SwapProcess* p) {
           r.str("pending", &p->pending) && r.flag("close-input", &p->closeInput) &&
           r.str("reader-partial", &p->reader.partial) && r.flag("reader-dropping", &p->reader.dropping) &&
           r.num("reader-line", &p->reader.lineNumber) && r.opt("broken-since", &p->brokenSince) &&
-          r.str("broken", &p->broken) && r.flag("broken-told", &p->brokenTold)))
+          r.str("broken", &p->broken) && r.flag("broken-told", &p->brokenTold) &&
+          r.flagIfThere("bus-listener", &p->busListener) && r.flagIfThere("bus-listens", &p->busListens)))
         return false;
     driver::LineReader check;
     if (!check.restore(p->reader)) return r.fail("line " + std::to_string(r.line()) + ": a reader state no reader is "

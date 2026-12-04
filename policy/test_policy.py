@@ -374,6 +374,12 @@ class PersonalPolicy(unittest.TestCase):
         claude[claude.index("codex")] = "claude"
         flags, _ = json.loads(subprocess.check_output(claude, text=True))
         self.assertEqual(flags[flags.index("--bus-listener") + 1], "review@127.0.0.1:6379")
+        # One listener per AI: a session that is not the AI's continuing one is started with --no-bus-listener by
+        # the server (src/server/bus_listener_seat.h); its driver gets no listener, and never sees the word.
+        flags, _ = json.loads(subprocess.check_output([*claude, "--no-bus-listener"], text=True))
+        self.assertNotIn("--bus-listener", flags)
+        self.assertNotIn("--no-bus-listener", flags)
+        self.assertNotIn("review@127.0.0.1:6379", flags)
         startup["bus_owner"] = "nexus-server"
         publish()
         flags, _ = json.loads(subprocess.check_output(claude, text=True))

@@ -43,6 +43,10 @@ struct SwapProcess {
     std::optional<std::uint64_t> brokenSince;
     std::string broken;
     bool brokenTold = false;
+    // One bus listener per AI (server/bus_listener_seat.h): it was started holding its AI's listener, and its hello
+    // said it holds one. Written only when set; a record from before them reads both false.
+    bool busListener = false;
+    bool busListens = false;
     bool operator==(const SwapProcess&) const = default;
 };
 

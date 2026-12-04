@@ -51,6 +51,7 @@ add_custom_target(model_checks DEPENDS model_test overlay_test client_lock_test 
 if(NEXUS_SERVER_PARTS)
     # BusGrants uses an injected registry runner in this headless walk, including on the model-only CI build.
     add_executable(bus_delivery_trace bus_delivery_trace.cpp bus_peer_trace.cpp ${PROJECT_SOURCE_DIR}/src/server/bus_grants.cpp
+        ${PROJECT_SOURCE_DIR}/src/server/bus_listener_seat.cpp
         ${PROJECT_SOURCE_DIR}/src/server/bus_attachment.cpp ${PROJECT_SOURCE_DIR}/src/server/sha256.cpp)
     target_link_libraries(bus_delivery_trace PRIVATE nexus_durable)
     target_compile_options(bus_delivery_trace PRIVATE ${warnings})
@@ -146,6 +147,12 @@ if(NEXUS_SERVER_PARTS)
     target_link_libraries(tab_sessions_walk PRIVATE nexus_sync)
     target_compile_options(tab_sessions_walk PRIVATE ${warnings})
     add_dependencies(model_checks tab_sessions_walk)
+
+    # One bus listener per AI (src/server/bus_listener_seat.h), for BusListenerSeatTrace.tla.
+    add_executable(bus_listener_seat_walk bus_listener_seat_walk.cpp)
+    target_link_libraries(bus_listener_seat_walk PRIVATE nexus_supervisor)
+    target_compile_options(bus_listener_seat_walk PRIVATE ${warnings})
+    add_dependencies(model_checks bus_listener_seat_walk)
 
     # The WSL2 foreground helper's life (src/wsl_foreground.h), for WslForegroundTrace.tla.
     add_executable(wsl_foreground_walk wsl_foreground_walk.cpp)
@@ -989,6 +996,22 @@ endforeach()
 foreach(fault new first)
     tlc_test(tlc_tab_sessions_trace_faulty_${fault}_rejected TabSessionsTrace TabSessionsTrace.cfg deadlock
              SIMPLEWALK tab_sessions_walk DATA TabSessionsTraceData SEED 1 STEPS 400 FAULTY ${fault})
+endforeach()
+
+# One bus listener per AI (src/server/bus_listener_seat.h, Drivers::followListener): BusListenerSeat.tla on four
+# session ids, a witness per property (a listener per session; one lost when the session that held it closes), code
+# traces, and two faulty walks rejected (a deadlock each).
+tlc_test(tlc_bus_listener_seat_spec BusListenerSeat BusListenerSeat.cfg pass)
+tlc_test(tlc_bus_listener_seat_witness_per_session BusListenerSeat witnesses/WBusListenerPerSession.cfg invariant
+         PROPERTY AtMostOne)
+tlc_test(tlc_bus_listener_seat_witness_lost BusListenerSeat witnesses/WBusListenerLost.cfg liveness)
+foreach(seed 1 2 3)
+    tlc_test(tlc_bus_listener_seat_trace_seed_${seed} BusListenerSeatTrace BusListenerSeatTrace.cfg pass
+             SIMPLEWALK bus_listener_seat_walk DATA BusListenerSeatTraceData SEED ${seed} STEPS 400)
+endforeach()
+foreach(fault per-session lost)
+    tlc_test(tlc_bus_listener_seat_trace_faulty_${fault}_rejected BusListenerSeatTrace BusListenerSeatTrace.cfg deadlock
+             SIMPLEWALK bus_listener_seat_walk DATA BusListenerSeatTraceData SEED 1 STEPS 400 FAULTY ${fault})
 endforeach()
 
 # The helper that reads a Windows terminal tab's foreground process inside WSL2 (src/wsl_foreground.h,

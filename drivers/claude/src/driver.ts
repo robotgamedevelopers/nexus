@@ -641,7 +641,11 @@ export class Driver {
 
     /** Writes the hello and starts the harness; nothing reaches it before the credential check passes. */
     start(): void {
-        this.write({ kind: 'hello', protocol: kProtocolVersion, harness: 'claude', features: [...kFeatures] });
+        // "bus-listener": started holding its AI's message bus listener (--bus-listener), so that the server keeps one
+        // per AI and moves it to the AI's continuing session (src/server/bus_listener_seat.h).
+        const features: string[] = [...kFeatures];
+        if (this.args.busListener) features.push('bus-listener');
+        this.write({ kind: 'hello', protocol: kProtocolVersion, harness: 'claude', features });
         if (this.args.verified) {
             this.starting = this.refreshCredential().then(() => {
                 if (!this.ended) this.launch(this.args.resume);

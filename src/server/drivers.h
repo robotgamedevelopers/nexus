@@ -42,6 +42,7 @@
 #include <vector>
 
 #include "driver/protocol.h"
+#include "server/bus_listener_seat.h"
 #include "server/bus_relay.h"
 #include "server/credits_book.h"
 #include "server/driver_table.h"
@@ -394,6 +395,11 @@ private:
         std::string broken;             // which: "output" or "input"
         bool brokenTold = false;        // the supervisor was told
         Tracked tracked;                // every process it started, seen so far (server/driver_jobs.h track)
+        // One bus listener per AI (server/bus_listener_seat.h): it was started holding its AI's listener (its
+        // session was the continuing one, and no other driver of the AI held it), and its hello said it holds one
+        // ("bus-listener": its AI's registry row gives its driver a listener).
+        bool listener = false;
+        bool listens = false;
     };
     struct Slot {
         explicit Slot(Supervisor s) : sup(std::move(s)) {}
@@ -406,6 +412,15 @@ private:
     };
 
     std::string aiOf(sync::SessionId id) const;
+    // One bus listener per AI (server/bus_listener_seat.h; models/BusListenerSeat.tla). The AI's continuing session
+    // (Hub::noteSession; with no registry held, its first open session), the one messages to it go to.
+    sync::SessionId continuingOf(const std::string& ai) const;
+    // The running drivers of `ai`, as the seat sees them.
+    std::vector<SeatDriver> seatOf(const std::string& ai) const;
+    // The listener follows the continuing session: each idle driver of an AI in listens_ whose listener is not where it
+    // should be (listenerRetires) is ended quietly; the next start of the continuing session's driver holds it.
+    bool followListener(Millis now, bool* changed);
+    std::set<std::string> listens_;     // AIs a driver of which said in its hello that it holds a bus listener
     bool busPeer_ = false;      // the bus message prepareBus admitted last is peer talk (Supervisor's Prompt effect)
     bool listed(sync::SessionId id) const;     // its AI is in ais.json (false while the hub holds no registry)
     ResolvedDriver resolve(sync::SessionId id) const;           // resolveUnpinned with pins_ applied
