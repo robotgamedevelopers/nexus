@@ -168,6 +168,11 @@ if(NEXUS_OWN_OPTIMIZATION)
     # SHA-256 that hashes builds of nexus (installs, swaps, the supervisor) is 6 times slower at -O0 (64 MiB in 171 ms
     # at -O3, 1053 ms at -O0, hetzner1), and the link's install tests took twice as long with it at -O0.
     set_source_files_properties(src/server/sha256.cpp PROPERTIES COMPILE_OPTIONS "${nexus_release_optimization}")
+elseif(CMAKE_BUILD_TYPE STREQUAL "Debug" AND NOT MSVC)
+    # The same in a Debug build (ci.yml's macOS jobs, mac-debug at -O0): the SHA-256 at -O2, asserts kept. At -O0 it
+    # read 71 MB (Nexus.app) at about 50 MB/s on mini-m5, and every install a test makes reads the build whole several
+    # times: link_e2e_install_swap spent 11 of its 20 s staging and placing two builds (2026-12-04).
+    set_source_files_properties(src/server/sha256.cpp PROPERTIES COMPILE_OPTIONS "-O2")
 endif()
 
 # Whole-program optimisation in Release (NEXUS_LTO). Prax turns it on for its own libraries
