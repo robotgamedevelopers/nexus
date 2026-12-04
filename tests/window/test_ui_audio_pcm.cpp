@@ -35,6 +35,9 @@ struct World {
     unsigned alsaRate = 0, alsaChannels = 0, alsaLatency = 0;
     int alsaFormat = -1, alsaAccess = -1, alsaStream = -1;
     std::string alsaDevice;
+    bool alsaHasErrorHandler = true;    // libasound exports snd_lib_error_set_handler
+    void* alsaErrorHandler = nullptr;   // the handler set, when one was, before the device opened
+    bool handlerBeforeOpen = false;
 };
 World* w = nullptr;
 
@@ -72,6 +75,7 @@ void paFree(void* stream) {
 }
 
 int alsaOpen(void** pcm, const char* name, int stream, int) {
+    w->handlerBeforeOpen = w->alsaErrorHandler != nullptr;
     w->alsaDevice = name;
     w->alsaStream = stream;
     *pcm = &alsaPcm;
@@ -104,6 +108,12 @@ int alsaRecover(void*, int, int) {
     ++w->recovers;
     return w->alsaRecoverFails ? -1 : 0;
 }
+using AlsaErrorHandler = void (*)(const char*, int, const char*, int, const char*, ...);
+int alsaSetErrorHandler(AlsaErrorHandler handler) {
+    w->alsaErrorHandler = reinterpret_cast<void*>(handler);
+    if (handler) handler("confmisc.c", 855, "parse_card", -2, "cannot find card '%s'", "0");   // says nothing
+    return 0;
+}
 int alsaClose(void*) {
     ++w->streamsFreed;
     return 0;
@@ -115,7 +125,8 @@ const std::map<std::string, void*> kPulse = {{"pa_simple_new", reinterpret_cast<
 const std::map<std::string, void*> kAlsa = {{"snd_pcm_open", reinterpret_cast<void*>(&alsaOpen)},
     {"snd_pcm_set_params", reinterpret_cast<void*>(&alsaSetParams)},
     {"snd_pcm_writei", reinterpret_cast<void*>(&alsaWrite)}, {"snd_pcm_recover", reinterpret_cast<void*>(&alsaRecover)},
-    {"snd_pcm_close", reinterpret_cast<void*>(&alsaClose)}};
+    {"snd_pcm_close", reinterpret_cast<void*>(&alsaClose)},
+    {"snd_lib_error_set_handler", reinterpret_cast<void*>(&alsaSetErrorHandler)}};
 
 nexus::PcmLibrary fakes() {
     return {
@@ -127,6 +138,8 @@ nexus::PcmLibrary fakes() {
         },
         [](void* library, const char* symbol) -> void* {
             const auto& table = library == &pulseLibrary ? kPulse : kAlsa;
+            if (library == &alsaLibrary && !w->alsaHasErrorHandler && std::string(symbol) == "snd_lib_error_set_handler")
+                return nullptr;
             const auto it = table.find(symbol);
             return it == table.end() ? nullptr : it->second;
         },
@@ -247,6 +260,26 @@ int main() {
         world.alsaThere = false;
         CHECK(!nexus::openPcmSink(fakes(), kFormat, &why));
         CHECK(why.find("libasound.so.2 is not installed") != std::string::npos);
+    }
+
+    // ALSA's own error lines are silenced before its device opens: with no sound card libasound printed eight lines to
+    // stderr (nexus.log) at every open, and the voice opens at every cue. The refusal is still said, with ALSA's code.
+    {
+        World world;
+        world.pulseThere = false;
+        world.alsaRefuses = true;
+        w = &world;
+        std::string why;
+        CHECK(!nexus::openPcmSink(fakes(), kFormat, &why));
+        CHECK(world.alsaErrorHandler != nullptr && world.handlerBeforeOpen);
+        CHECK(why.find("did not open for playback, error -2") != std::string::npos);
+        // A libasound without the call still opens and plays.
+        World old;
+        old.pulseThere = false;
+        old.alsaHasErrorHandler = false;
+        w = &old;
+        auto sink = nexus::openPcmSink(fakes(), kFormat, nullptr);
+        CHECK(sink && std::strcmp(sink->name(), "alsa") == 0 && old.alsaErrorHandler == nullptr);
     }
 
     if (failures) return 1;
