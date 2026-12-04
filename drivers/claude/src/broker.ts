@@ -90,7 +90,7 @@ export async function callBroker(context: BrokerContext | undefined, name: strin
         }
     });
     const r = await run(JSON.stringify({name, arguments: args, ai: context.ai, home: context.home,
-        registry: context.registry ?? null, ...(serve ? {server: true} : {})}), serve || undefined);
+        registry: context.registry ?? null, ...(serve ? {server: true} : {})}), serve);
     // broker_tools writes the call's one line for the server log ("nexus broker: ..."); never an argument's value.
     for (const line of r.stderr.split('\n')) if (line.startsWith('nexus broker: ')) log(line + '\n');
     if (r.code === 0) {

@@ -136,6 +136,8 @@ void test('an AI that is not the admin has nexus_ssh run by the server: one ssh 
 
 void test('in serve mode each ssh line broker_tools writes is answered by the server, and only nexus_ssh is served', async () => {
     const asked: unknown[] = [];
+    const logged: string[] = [];
+    const quiet = (t: string) => { logged.push(t); };
     const server = (request: unknown, waitMs: number) => {
         asked.push([request, waitMs]);
         return Promise.resolve({receipt: '0 0\nok', error: ''});
@@ -148,7 +150,7 @@ void test('in serve mode each ssh line broker_tools writes is answered by the se
         if (serve) answers.push(await serve(JSON.stringify({ssh: {action: 'run', host: 'h', command: 'c'}, wait: 70})));
         return {code: 0, stdout: '{"content":[{"type":"text","text":"Exit 0\\nok"}],"isError":false}', stderr: ''};
     };
-    const ssh = await callBroker(context, 'nexus_ssh', {action: 'run', host: 'h', command: 'c'}, run, () => {});
+    const ssh = await callBroker(context, 'nexus_ssh', {action: 'run', host: 'h', command: 'c'}, run, quiet);
     assert.deepEqual(ssh, {isError: false, content: [{type: 'text', text: 'Exit 0\nok'}]});
     assert.deepEqual(bodies, [{name: 'nexus_ssh', arguments: {action: 'run', host: 'h', command: 'c'}, ai: 'stella',
         home: '/work', registry: null, server: true}]);
@@ -157,15 +159,16 @@ void test('in serve mode each ssh line broker_tools writes is answered by the se
     // nexus_github never goes to the server.
     bodies.length = 0;
     answers.length = 0;
-    await callBroker(context, 'nexus_github', {args: ['pr', 'list']}, run, () => {});
+    await callBroker(context, 'nexus_github', {args: ['pr', 'list']}, run, quiet);
     assert.deepEqual(bodies, [{name: 'nexus_github', arguments: {args: ['pr', 'list']}, ai: 'stella', home: '/work', registry: null}]);
     assert.deepEqual(answers, []);
     // A line that does not read, or a server that fails, is answered with an error, never left waiting.
     const failing: BrokerContext = {ai: 'stella', home: '/work', server: () => Promise.reject(new Error('gone'))};
     const said: string[] = [];
     await callBroker(failing, 'nexus_ssh', {}, async (_body, serve) => {
-        said.push(await serve!('{"ssh":'), await serve!('{"ssh":{},"wait":1}'));
+        assert.ok(serve);
+        said.push(await serve('{"ssh":'), await serve('{"ssh":{},"wait":1}'));
         return {code: 0, stdout: '{"content":[],"isError":true}', stderr: ''};
-    }, () => {});
+    }, quiet);
     for (const s of said) assert.match((JSON.parse(s) as {error: string}).error, /could not be sent/);
 });
