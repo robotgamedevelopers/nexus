@@ -149,20 +149,25 @@ FetchContent_MakeAvailable(prax)
 # one CMAKE_<LANG>_FLAGS_RELEASE gives; empty (the default) changes nothing. ci.yml's linux job (nexus-build linux-pr)
 # gives -O0: a pull request that edits a widely included header recompiles about 90 of nexus's translation units, half
 # the CPU time at -O0 (230 s to 114 s for PR #885's, on hetzner1), while Prax, configured above with the flags as they
-# were, keeps -O3: it is rarely recompiled, and the tests that run its hashing and compression took twice as long with
-# it at -O0 too. A directory's targets take its flags as they stand at its end, so this changes the flags of this
+# were, keeps -O3: a pull request rarely recompiles it, and its code runs as fast as in Release. A directory's targets take its flags as they stand at its end, so this changes the flags of this
 # directory and those added below it, and not Prax's. NDEBUG stays as Release has it.
 set(NEXUS_OWN_OPTIMIZATION "" CACHE STRING "An optimisation flag for nexus's own code in a Release build (empty: the default)")
 if(NEXUS_OWN_OPTIMIZATION)
     if(NOT NEXUS_OWN_OPTIMIZATION MATCHES "^-O[0-3sz]$")
         message(FATAL_ERROR "NEXUS_OWN_OPTIMIZATION is '${NEXUS_OWN_OPTIMIZATION}', not an optimisation flag such as -O0")
     endif()
+    # The flag Release gave, for the hot code below.
+    string(REGEX MATCH "-O[0-3sz]" nexus_release_optimization "${CMAKE_CXX_FLAGS_RELEASE}")
     foreach(lang C CXX)
         string(REGEX REPLACE "(^| )-O[0-3sz]( |$)" "\\1${NEXUS_OWN_OPTIMIZATION}\\2" CMAKE_${lang}_FLAGS_RELEASE "${CMAKE_${lang}_FLAGS_RELEASE}")
         if(NOT CMAKE_${lang}_FLAGS_RELEASE MATCHES "(^| )${NEXUS_OWN_OPTIMIZATION}( |$)")
             message(FATAL_ERROR "NEXUS_OWN_OPTIMIZATION: CMAKE_${lang}_FLAGS_RELEASE ('${CMAKE_${lang}_FLAGS_RELEASE}') names no -O flag to replace")
         endif()
     endforeach()
+    # Hot code keeps Release's flag (the source's own option comes after the configuration's flags, so it wins): the
+    # SHA-256 that hashes builds of nexus (installs, swaps, the supervisor) is 6 times slower at -O0 (64 MiB in 171 ms
+    # at -O3, 1053 ms at -O0, hetzner1), and the link's install tests took twice as long with it at -O0.
+    set_source_files_properties(src/server/sha256.cpp PROPERTIES COMPILE_OPTIONS "${nexus_release_optimization}")
 endif()
 
 # Whole-program optimisation in Release (NEXUS_LTO). Prax turns it on for its own libraries
