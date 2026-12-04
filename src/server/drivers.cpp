@@ -24,6 +24,7 @@
 #include <memory>
 #include <sstream>
 
+#include "server/ai_health.h"
 #include "server/driver_messages.h"
 #include "sync/bus_peer.h"
 #include "sync/notes.h"
@@ -1839,6 +1840,18 @@ void Drivers::carryOut(sync::SessionId id, Slot& t, const Command& c, std::vecto
                 log(id, "the driver was not started: " + refused);
                 more.push_back(t.sup.exited("could not be started: " + refused, now));
                 return;
+            }
+            // The default home of an AI added with every default (health::defaultHome) is made here too, as the health
+            // pass makes it (Server's health tick): a driver started before that pass's next look (an AI added and
+            // signed in within the same second) found no directory, failed to start three times ("cannot work in")
+            // and was held (setup_functional_mock, 2026-12-04, once its sign-in no longer waited 3 s).
+            for (std::size_t i = 1; i + 1 < c.argv.size(); ++i) {
+                if (c.argv[i] != "--cwd") continue;
+                health::Subject home;
+                home.cwd = c.argv[i + 1];
+                home.defaultDir = !options_.home.empty() && home.cwd == health::defaultHome(options_.home, aiOf(id));
+                home.here = true;   // a driver this server starts works on this machine
+                if (health::makeDefaultHome(home)) log(id, "made " + home.cwd + ", " + aiOf(id) + "'s home as added");
             }
             auto proc = std::make_unique<Process>();
             std::string why;

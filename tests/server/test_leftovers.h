@@ -68,6 +68,29 @@ inline std::vector<Tagged> processesTagged(const std::string& tag, const std::se
     return found;
 }
 
+// What the tag names, given time to finish a stop: once the processes are listed, each is watched by pid (no second
+// listing) until all have exited, or until none has exited for `stallMs` (a process that is ending ends within it; one
+// left serving never does), or `limitMs` has passed. The ones still alive, which endProcessesTagged then ends. Until
+// 2026-12-04 supervision_functional listed the processes every 100 ms for 5 s whatever happened, and each listing ran `ps`: a run
+// that left a process (supervision_functional_abandoned_leaks_detected) spent 8 s there on a busy bench.
+inline std::vector<Tagged> awaitTaggedGone(const std::string& tag, const std::set<pid_t>& excluded = {},
+                                           int stallMs = 1000, int limitMs = 5000) {
+    std::vector<Tagged> alive = processesTagged(tag, excluded);
+    const auto now = [] { return std::chrono::steady_clock::now(); };
+    const auto start = now();
+    auto lastExit = start;
+    while (!alive.empty()) {
+        const std::size_t before = alive.size();
+        std::erase_if(alive, [](const Tagged& t) { return ::kill(t.pid, 0) != 0 && errno == ESRCH; });
+        if (alive.size() != before) lastExit = now();
+        if (alive.empty() || now() - lastExit >= std::chrono::milliseconds(stallMs) ||
+            now() - start >= std::chrono::milliseconds(limitMs))
+            break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    return alive;
+}
+
 // TERM, a few seconds' grace, then KILL, each by exact pid. Returns what it found; says each on stderr.
 inline std::vector<Tagged> endProcessesTagged(const std::string& tag, const std::set<pid_t>& excluded = {}) {
     const std::vector<Tagged> first = processesTagged(tag, excluded);

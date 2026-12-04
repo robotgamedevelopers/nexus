@@ -985,6 +985,14 @@ if(NOT WIN32)
     add_executable(nexus_fake_build_server fake_build_server.cpp)
     target_link_libraries(nexus_fake_build_server PRIVATE nexus_supervision nexus_handover nexus_builds nexus_store)
     target_compile_options(nexus_fake_build_server PRIVATE ${warnings})
+    # Linked without what it never runs or reads (unreferenced code, symbols): every case places it as a build, which
+    # copies and hashes it several times (stage, place, current, each server's hold), and starts it once per server.
+    # At -O0 it was 31 MB on Linux, 25 MB on macOS (2026-12-04).
+    if(APPLE)
+        target_link_options(nexus_fake_build_server PRIVATE -Wl,-dead_strip -Wl,-x -Wl,-S)
+    else()
+        target_link_options(nexus_fake_build_server PRIVATE -Wl,--gc-sections -s)
+    endif()
 
     add_executable(nexus_fake_launchd fake_launchd.cpp)
     target_compile_options(nexus_fake_launchd PRIVATE ${warnings})
@@ -1753,7 +1761,9 @@ endif()
 #               and started; without --window nothing is done; a second run adds and starts nothing.
 #               setup_functional_mock: setup with --harness mock --auto-sign-in, then a client over the real link: the
 #               primary Mock AI signs in through the real sign-in path and answers; a second Mock AI on a second Mock
-#               account (mock2@localhost) signs in and answers in its own session, each reply naming its AI.
+#               account (mock2@localhost) signs in (the window opening the page the flow hands it) and answers in its
+#               own session, each reply naming its AI. setup_functional_mock_unattended: the same with nothing opening
+#               the page, the helper signing in by itself (--auto's fallback).
 add_executable(setup_test setup_test.cpp)
 target_link_libraries(setup_test PRIVATE nexus_setup nexus_supervisor)
 target_compile_options(setup_test PRIVATE ${warnings})
@@ -1790,6 +1800,11 @@ if(NEXUS_LINK AND NOT WIN32 AND TARGET nexus)
     target_include_directories(setup_functional PRIVATE ${CMAKE_SOURCE_DIR}/tests/mock)
     add_test(NAME setup_functional_mock COMMAND setup_functional mock $<TARGET_FILE:nexus> ${CMAKE_CURRENT_BINARY_DIR}/setup-mock)
     set_tests_properties(setup_functional_mock PROPERTIES LABELS functional TIMEOUT 120)
+    # The same with nothing fetching the sign-in page (an unattended run): the helper signs in by itself after
+    # kMockAutoMs (3 s), which setup_functional_mock's window, opening the page, never waits for.
+    add_test(NAME setup_functional_mock_unattended COMMAND setup_functional mock_unattended $<TARGET_FILE:nexus>
+             ${CMAKE_CURRENT_BINARY_DIR}/setup-mock-unattended)
+    set_tests_properties(setup_functional_mock_unattended PROPERTIES LABELS functional TIMEOUT 120)
     if(NOT APPLE)   # setup inside WSL is the Linux program's
         add_test(NAME setup_functional_wsl COMMAND setup_functional wsl $<TARGET_FILE:nexus> ${CMAKE_CURRENT_BINARY_DIR}/setup-wsl)
         set_tests_properties(setup_functional_wsl PROPERTIES LABELS functional TIMEOUT 120)

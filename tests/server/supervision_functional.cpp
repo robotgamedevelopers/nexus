@@ -53,6 +53,13 @@ void sleepMs(std::uint64_t ms) {
     std::this_thread::sleep_for(std::chrono::milliseconds(ms));
 }
 
+// Each phase's time on standard output, so a slow run says where its time went (CI shows a failing test's output).
+const std::uint64_t gBegan = nowMs();
+void mark(const char* phase) {
+    std::printf("supervision_functional: %s at %.2f s\n", phase, static_cast<double>(nowMs() - gBegan) / 1000.0);
+    std::fflush(stdout);
+}
+
 void makeWritableTree(const fs::path& p) {
     std::error_code ec;
     const fs::file_status st = fs::symlink_status(p, ec);
@@ -480,6 +487,7 @@ void caseSwapKeepsCurrent(const std::string& fakeBin, const fs::path& work) {
         builds::Result br;
         CHECK(b.makeCurrent(b1, br, false) == builds::kExitOk);
     }
+    mark("two builds placed");
     const std::string supExe = (sdir / "current/bin/nexus-server").string();
     const std::string sock = (sdir / "server.sock").string();
     const std::string supLog = (work / "sup.log").string();
@@ -487,6 +495,7 @@ void caseSwapKeepsCurrent(const std::string& fakeBin, const fs::path& work) {
     ChildProc sup;
     sup.spawn(supExe, {"supervise", "--dir", sdir.string()}, home.string(), supLog);
     CHECK(waitForServingBuild(sock, b1, 15000));
+    mark("serving the first");
     auto seen = [&](ServerSeen* out) {
         std::string l1;
         std::string l2;
@@ -507,6 +516,7 @@ void caseSwapKeepsCurrent(const std::string& fakeBin, const fs::path& work) {
         std::fprintf(stderr, "handover: %s\n", e.c_str());
     }
     CHECK(waitForServingBuild(sock, b2, 15000));
+    mark("swapped");
 
     // Fifty of the supervisor's polls: never drained, never restarted.
     const std::uint64_t until = nowMs() + 50 * supervision::kPollMs;
@@ -522,8 +532,10 @@ void caseSwapKeepsCurrent(const std::string& fakeBin, const fs::path& work) {
     CHECK(askSocket(sock, "turn end", &reply) && reply == "OK");  // the turn the swap carried on ends as any does
     int code = -1;
     CHECK(!sup.waitExit(&code, 50));
+    mark("watched");
     sup.terminateCleanly(&code);
     CHECK(code == kExitOk);
+    mark("stopped");
 }
 
 // A swap that comes before the supervisor's start has seen its child serve the build it spawned (the linux CI runs of
@@ -544,6 +556,7 @@ void caseSpawnSeesSwapped(const std::string& fakeBin, const fs::path& work) {
         builds::Result br;
         CHECK(b.makeCurrent(b1, br, false) == builds::kExitOk);
     }
+    mark("two builds placed");
     const std::string supExe = (sdir / "current/bin/nexus-server").string();
     const std::string sock = (sdir / "server.sock").string();
     const std::string supLog = (work / "sup.log").string();
@@ -551,6 +564,7 @@ void caseSpawnSeesSwapped(const std::string& fakeBin, const fs::path& work) {
     ChildProc sup;
     sup.spawn(supExe, {"supervise", "--dir", sdir.string()}, home.string(), supLog);
     CHECK(waitForServingBuild(sock, b2, 15000));
+    mark("serving the second");
     auto seen = [&](ServerSeen* out) {
         std::string l1;
         std::string l2;
@@ -573,6 +587,7 @@ void caseSpawnSeesSwapped(const std::string& fakeBin, const fs::path& work) {
         sleepMs(supervision::kPollMs);
     }
     CHECK(askSocket(sock, "turn end", &reply) && reply == "OK");
+    mark("watched");
     // A stop is answered at once (well inside the start's 30 s wait), not when the wait gives up.
     int code = -1;
     CHECK(!sup.waitExit(&code, 50));
@@ -581,6 +596,7 @@ void caseSpawnSeesSwapped(const std::string& fakeBin, const fs::path& work) {
     CHECK(sup.waitExit(&code, 10000));
     CHECK(code == kExitOk);
     CHECK(nowMs() - asked < 10000);
+    mark("stopped");
 }
 
 // A case that ends with its supervisor and its server running, as one does that fails a check or is cut at its limit: the
@@ -600,8 +616,10 @@ void caseAbandoned(const std::string& fakeBin, const fs::path& work) {
     const std::string supExe = (sdir / "current/bin/nexus-server").string();
     const std::string sock = (sdir / "server.sock").string();
     ChildProc sup;
+    mark("one build placed");
     sup.spawn(supExe, {"supervise", "--dir", sdir.string()}, home.string(), (work / "sup.log").string());
     CHECK(waitForServingBuild(sock, b1, 15000));
+    mark("serving");
 }
 
 void caseDrainHandover(const std::string& fakeBin, const fs::path& work) {
@@ -1001,9 +1019,11 @@ int main(int argc, char** argv) {
         rc = 1;
     }
     // Nothing this test started is alive now (a stop is given a moment to finish); what is, is ended and fails the test.
-    for (int i = 0; i < 50 && !nexus::test::processesTagged(gTag, {gWatchdog}).empty(); ++i) sleepMs(100);
+    mark("the case ended");
+    (void)nexus::test::awaitTaggedGone(gTag, {gWatchdog});
     const auto leftover = nexus::test::endProcessesTagged(gTag, {gWatchdog});
     nexus::test::endWatchdog(gWatchdog);
+    mark("leftovers looked for");
     if (!leftover.empty()) {
         std::fprintf(stderr, "supervision_functional (%s): %zu process(es) the test started are still alive (ended now)\n",
                      which.c_str(), leftover.size());

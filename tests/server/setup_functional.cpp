@@ -9,6 +9,7 @@
 //        setup_functional wsl <program> <dir>
 //        setup_functional macwindow <program> <dir>
 //        setup_functional mock <program> <dir>
+//        setup_functional mock_unattended <program> <dir>
 
 #include "socket_temp.h"
 
@@ -25,11 +26,16 @@
 #include <sstream>
 #include <string>
 #include <signal.h>
+#include <arpa/inet.h>
+#include <chrono>
+#include <netinet/in.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #include <vector>
 
+#include "accounts/product_names.h"
 #include "server/install.h"
 #include "server/setup.h"
 #include "server/supervision.h"
@@ -37,6 +43,7 @@
 #include "model.h"
 #include "sync/actions.h"
 #include "sync/sessions.h"
+#include "sync/signin.h"
 
 namespace fs = std::filesystem;
 using namespace nexus::server;
@@ -139,7 +146,20 @@ std::string makeTree(const std::string& program, const std::string& root) {
         fs::copy(app, build + "/Nexus.app", fs::copy_options::recursive | fs::copy_options::copy_symlinks);
         return build + tail;
     }
-    fs::copy_file(real, build + "/nexus");
+    // The program without its symbols (`strip -o`): the same code, under half the bytes, and setup reads it whole several
+    // times (its stage's copy and hash, `builds place`'s copy and hash, the checks of `builds current`): at -O0 the
+    // program is 43 MB, half of it symbols (link_e2e's stageBuild does the same, #919).
+    const pid_t pid = ::fork();
+    if (pid == 0) {
+        ::execl("/usr/bin/strip", "strip", "-o", (build + "/nexus").c_str(), real.c_str(), static_cast<char*>(nullptr));
+        _exit(127);
+    }
+    int status = 0;
+    if (pid < 0 || ::waitpid(pid, &status, 0) != pid || !WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+        std::fprintf(stderr, "setup_functional: strip -o %s/nexus %s failed\n", build.c_str(), real.c_str());
+        CHECK(false);
+        fs::copy_file(real, build + "/nexus");
+    }
     return build + "/nexus";
 }
 
@@ -569,10 +589,40 @@ bool needsSignIn(mock::Client& c, const std::string& ai, const std::string& acco
            v->info.primaryAccount->needsSignIn;
 }
 
+// The page's answer to one GET of `url` (http://127.0.0.1:<port>/<path>), as the person's browser fetches it: the
+// whole response, or empty when it could not be had.
+std::string fetchPage(const std::string& url) {
+    const std::string scheme = "http://127.0.0.1:";
+    if (!url.starts_with(scheme)) return {};
+    const std::size_t slash = url.find('/', scheme.size());
+    if (slash == std::string::npos) return {};
+    const int port = std::atoi(url.substr(scheme.size(), slash - scheme.size()).c_str());
+    const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) return {};
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(static_cast<std::uint16_t>(port));
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    std::string answer;
+    if (::connect(fd, reinterpret_cast<const sockaddr*>(&addr), sizeof addr) == 0) {
+        const std::string request = "GET " + url.substr(slash) + " HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n";
+        if (::send(fd, request.data(), request.size(), 0) == static_cast<ssize_t>(request.size())) {
+            char buf[4096];
+            for (ssize_t n; (n = ::read(fd, buf, sizeof buf)) > 0;) answer.append(buf, static_cast<std::size_t>(n));
+        }
+    }
+    ::close(fd);
+    return answer;
+}
+
 // An account no provider refused counts as signed in (Hub::refused_; the owner, 2026-11-30: "Stop false signing in
 // please. That's the bug."), and the Mock's driver never refuses: no card asks. The person signs in all the same by
 // choosing the account (the claim names the session and the account), and the hub's receipt says it is enrolled.
-void signIn(mock::Client& c, const std::string& ai, const std::string& account, const std::string& receipt) {
+// `browse`: this window opens the page the flow hands it, as a window's browser on the server's machine does, and the
+// first fetch signs in (--auto); without it nothing fetches the page and the helper signs in by itself after
+// kMockAutoMs (an unattended run: setup_functional_mock_unattended).
+void signIn(mock::Client& c, const std::string& ai, const std::string& account, const std::string& receipt,
+            bool browse) {
     const sync::SessionView* v = sessionOf(c, ai);
     CHECK(v != nullptr && !needsSignIn(c, ai, account));
     if (v == nullptr) return;
@@ -583,6 +633,29 @@ void signIn(mock::Client& c, const std::string& ai, const std::string& account, 
     claim.text = "mocktest" + account;
     c.session->add(claim);
     std::string why;
+    if (browse) {
+        // The flow's URL, handed to this window alone (the claim's), and the page it opens: signed in, as mock2@localhost.
+        std::string url;
+        std::uint64_t flow = 0;
+        const bool offered = c.until([&] {
+            for (const sync::SignInOffer& o : c.session->state().offers())
+                if (o.account == account && o.opener == claim.text && !o.url.empty()) {
+                    url = std::string(o.url.bytes());
+                    flow = o.id;
+                }
+            return !url.empty();
+        }, 30, &why);
+        if (!offered) std::fprintf(stderr, "mock: no sign-in page offered for %s: %s\n", account.c_str(), why.c_str());
+        CHECK(offered);
+        CHECK(url.starts_with("http://127.0.0.1:") && has(url, "/nexus-signin/"));
+        sync::Action opened;
+        opened.kind = sync::ActionKind::SignInOpened;
+        opened.request = flow;
+        opened.text = claim.text;
+        c.session->add(opened);
+        const std::string page = fetchPage(url);
+        CHECK(page.starts_with("HTTP/1.1 200") && has(page, nexus::accounts::mockAddress(account)));
+    }
     const bool in = c.until([&] { return read(receipt) == "mock\n" && !needsSignIn(c, ai, account); }, 30, &why);
     if (!in) std::fprintf(stderr, "mock: %s did not sign in to %s: %s\n", ai.c_str(), account.c_str(), why.c_str());
     CHECK(in);
@@ -599,7 +672,14 @@ void prompt(mock::Client& c, const std::string& ai, const std::string& text) {
     c.session->add(send);
 }
 
-int mockRun(const std::string& program, const std::string& root) {
+int mockRun(const std::string& program, const std::string& root, bool browse) {
+    const auto began = std::chrono::steady_clock::now();
+    // Each phase's time on standard output, so a slow run says where its time went (CI shows a failing test's output).
+    const auto mark = [&](const char* phase) {
+        std::printf("setup_functional mock: %s at %.2f s\n", phase,
+                    std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count());
+        std::fflush(stdout);
+    };
     removeAll(root);
     fs::create_directories(root);
     const std::string home = root + "/home";
@@ -621,7 +701,9 @@ int mockRun(const std::string& program, const std::string& root) {
     o.autoSignIn = true;
     o.workspace = root + "/work";
     Result r;
+    mark("tree made");
     const int code = run(ctx, o, ports, r);
+    mark("setup ran");
     std::fprintf(stderr, "mock run:\n%s%s", joined(r.out).c_str(), joined(r.err).c_str());
     CHECK(code == kExitOk);
     CHECK(has(joined(r.out), "tab: Mock (no name given)"));
@@ -643,10 +725,12 @@ int mockRun(const std::string& program, const std::string& root) {
     }
     const std::string primary = "@primary";
     CHECK(c.until([&] { return c.session->state().aisKnown() && sessionOf(c, primary) != nullptr; }, 30, &why));
-    // The primary Mock AI: no card (its driver has its login), a prompt, its reply naming it and the prompt.
+    mark("connected");
+    // The primary Mock AI: no card (its driver has its login), a prompt, its reply naming it and the prompt. A Mock
+    // reply streams for about 3 s (mockScript: a word every 20 ms), so the second AI is added, signed in and prompted
+    // while it streams, and the two replies are waited for together (until 2026-12-04 one after the other: 6 s).
     CHECK(!needsSignIn(c, primary, "mock"));
     prompt(c, primary, "hello mock");
-    CHECK(c.until([&] { return replied(c, primary, "**Mock** (Mock) heard: hello mock\n\n"); }, 30, &why));
 
     // A second Mock account and a second Mock AI on it: its own sign-in, its own session, its own reply.
     const auto act = [&](sync::ActionKind kind, const std::string& ai, const std::string& text, const std::string& account) {
@@ -669,16 +753,23 @@ int mockRun(const std::string& program, const std::string& root) {
         for (const sync::AccountChoice& a : ai.accounts)
             shown = shown || (ai.name == "Ada" && a.name == "mock2" && a.email == "mock2@localhost");
     CHECK(shown);
-    signIn(c, "Ada", "mock2", home + "/.nexus/server/harness/mock/mock2/.nexus-enrolled");
+    mark("Ada added");
+    signIn(c, "Ada", "mock2", home + "/.nexus/server/harness/mock/mock2/.nexus-enrolled", browse);
+    mark("Ada signed in");
     prompt(c, "Ada", "hello Ada");
+    CHECK(c.until([&] { return replied(c, primary, "**Mock** (Mock) heard: hello mock\n\n"); }, 30, &why));
+    mark("the primary answered");
     CHECK(c.until([&] { return replied(c, "Ada", "**Ada** (Mock) heard: hello Ada\n\n"); }, 30, &why));
+    mark("Ada answered");
     // Each reply in its own session alone.
     CHECK(!replied(c, primary, "**Ada**") && !replied(c, "Ada", "**Mock**"));
     // The receipts the hub checks, and nothing more: no credential anywhere.
     CHECK(read(home + "/.nexus/server/harness/mock/mock2/.nexus-enrolled") == "mock\n");
     if (failures != 0) std::fprintf(stderr, "--- server log ---\n%s\n", read(ctx.serverDir + "/server.log").c_str());
     c.close();
+    mark("closed");
     stopServer(bin, ctx.serverDir, f);
+    mark("stopped");
     if (failures == 0) removeAll(root);
     return failures ? 1 : 0;
 }
@@ -1071,8 +1162,10 @@ int main(int argc, char** argv) {
     if (which == "window" && argc == 4) return window(argv[2], pattern);
     if (which == "wsl" && argc == 4) return wslRun(argv[2], pattern);
     if (which == "macwindow" && argc == 4) return macWindow(argv[2], pattern);
-    if (which == "mock" && argc == 4) return mockRun(argv[2], pattern);
+    if (which == "mock" && argc == 4) return mockRun(argv[2], pattern, true);
+    if (which == "mock_unattended" && argc == 4) return mockRun(argv[2], pattern, false);
     std::fprintf(stderr, "usage: setup_functional first <program> <dir> | window <program> <dir> | wsl <program> <dir> | mock <program> <dir> | "
+                         "mock_unattended <program> <dir> | "
                          "macwindow <program> <dir> | docs <program> <setup.md> <dir>\n");
     return 2;
 }
