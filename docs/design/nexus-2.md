@@ -392,6 +392,22 @@ the canary of PR #588, the Claude self-update of #596 and #795, codex placed in 
 7. **Tell** the person and the AIs in one line what changed (today it is a server log line only).
 8. **Pin**: a pin per harness stops its updates (today's `pins`, in Starlark config).
 
+**nexus's own copies, only of harnesses in use.** Glenn: "assume somebody using nexus is simply not running the other
+harnesses". nexus never relies on a CLI the person installed globally, nor on its config, login directory or updater.
+It fetches each vendor CLI itself into its own folder (`harness-binaries` under the server's directory) the first time
+an AI on that harness is added, and keeps it current; a harness no AI uses is never fetched or updated. The runtime a
+CLI needs comes with the vendor's own distribution where the vendor ships one (a standalone binary); otherwise nexus
+fetches the vendor-pinned runtime into the same folder, never a system install. Sign-in data stays per AI account
+inside nexus's folder, as today. What each vendor ships today (read from docs/harness-updates.md):
+
+| harness | the vendor ships | runtime nexus fetches |
+|---|---|---|
+| Claude Code (`claude`) | a native standalone binary per version (`claude-code-releases`) | none |
+| Codex (`codex`) | a standalone binary per release and target (GitHub releases) | none |
+| Grok (`grok`) | a binary per version and target (`grok-<version>-<target>`) | none |
+| Antigravity (`agy`) | one binary | none |
+| Muse (`muse`) | one binary; no update channel known | none; its source and channel to be found before it is fetched |
+
 ## The scripting layer
 
 Starlark carries customization and config, in both application hosts, from the `nexus-config` repository.

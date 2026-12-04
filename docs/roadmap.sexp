@@ -41,7 +41,7 @@
      ("n2-fold-roadmap" "Fold: nexus-roadmap (Go, tools/roadmap) into a verb")
      ("n2-fold-cairn" "Fold: nexus-cairn (Go, tools/cairn) into a verb")
      ("n2-fold-reserve" "Fold: nexus-reserve (Go, tools/reserve) into a verb")
-     ("n2-vendor-cli-updates" "Vendor CLIs kept up to date (Glenn; details proposed): checked on the official channel on a schedule, fetched from the vendor only and verified by signature or published checksum, placed beside the current one in harness-binaries, canaried with each AI's --check, switched at a turn boundary, rolled back automatically on a failed canary or first turns, one line to the person and the AIs, a pin per harness; builds on docs/harness-updates.md and models/HarnessUpdate.tla")
+     ("n2-vendor-cli-updates" "Vendor CLIs kept up to date (Glenn; details proposed): checked on the official channel on a schedule, fetched from the vendor only and verified by signature or published checksum, placed beside the current one in harness-binaries, canaried with each AI's --check, switched at a turn boundary, rolled back automatically on a failed canary or first turns, one line to the person and the AIs, a pin per harness; nexus's own copies fetched into its folder only for harnesses in use, never a global install or system runtime; builds on docs/harness-updates.md and models/HarnessUpdate.tla")
      ("n2-scripting" "Scripting layer: Starlark customization and config inside the application hosts, edited live without reloading client or server, under 100 ms from save to screen with a test that fails if slower; a failing edit keeps the last good version and says what is wrong")
      )
    :columns (("done" "done"))
