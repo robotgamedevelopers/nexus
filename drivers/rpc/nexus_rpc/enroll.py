@@ -875,6 +875,12 @@ def run(login):
         portal.timeout = 0.1
         deadline = time.monotonic() + 600
         page_sent = login.provider not in DEVICE_PAGE and not login.device
+        if not page_sent:
+            # A device flow's vendor page and code come from its CLI, which must run before any page is visited: a
+            # window off the server's machine opens the vendor's page and never this private one, so a CLI started
+            # only by its visit (Handler.do_GET) never printed the code, and the window waited for a page that never
+            # came (found on captain, 2026-12-04, with codex 0.174.0 --device-auth). start() is once only.
+            login.start()
         while time.monotonic() < deadline:
             portal.handle_request()
             login.poll()
