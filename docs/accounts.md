@@ -670,7 +670,9 @@ Why the harness itself does not start in the work directory:
   grant"), which nexus never makes you give by surprise. The room is always in the home directory on the machine's own
   disk, so no harness process ever needs it. The project shell reads the work directory where it is: a home on the
   machine's own disk (`~/nexus/<name>`, `~/NexusWorkspaces/<name>`) needs no grant at all, and a home on another
-  volume needs the one grant the AI's check already names, never a second prompt for a sub-agent.
+  volume needs the one grant the AI's check already names, never a second prompt for a sub-agent. Until that grant
+  is there the server opens nothing in the directory and starts no driver, so no prompt comes up at all: it asks
+  macOS without one ([builds.md](builds.md), "The privacy grant").
 
 ## limit: an AI kept to its directory
 
