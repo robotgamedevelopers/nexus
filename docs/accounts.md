@@ -263,6 +263,11 @@ stays in the composer through sign-in. If the browser page closes or reports an 
 again in the window that opened it to reopen the active sign-in page. After the attempt expires, selecting the
 account starts a fresh attempt. Press **Enter** again after sign-in to send your draft.
 
+The card is the `/select` card: another account on it is chosen as with `/select`. A signed-in one moves the
+conversation to it at once, so a conversation left on a signed-out account is never stuck there while another of its
+AI's accounts works (stella, 2026-12-04, on a signed-out codex-main with codex-space signed in); a signed-out one signs in
+and then moves it. Only the conversation's own account is a sign-in alone (`models/WindowLogin.tla` Choose).
+
 An Antigravity account signs in from any window, on any machine. When Google's page shows a code to paste into
 your application, the tab that started the sign-in asks for it in a masked field: paste it and press **Enter**. It is
 sent once, to that sign-in alone, and the field is cleared. **Esc** puts the field away; selecting the account again
