@@ -1406,22 +1406,6 @@ std::string parentOf(const std::string& p) {
     return p.substr(0, slash);
 }
 
-// Path.mkdir(mode, parents=True, exist_ok=True).
-Problem makeDirectories(const std::string& path, mode_t mode) {
-    if (::mkdir(path.c_str(), mode) == 0) return std::nullopt;
-    int err = errno;
-    if (err == ENOENT) {
-        const std::string parent = parentOf(path);
-        if (parent == path) return osErrorAt(err, path);
-        TRY(makeDirectories(parent, 0777));
-        if (::mkdir(path.c_str(), mode) == 0) return std::nullopt;
-        err = errno;
-    }
-    struct stat info{};
-    if (::stat(path.c_str(), &info) == 0 && S_ISDIR(info.st_mode)) return std::nullopt;
-    return osErrorAt(err, path);
-}
-
 // private_dirs: `path` and each missing folder above it made owner only (0700), whatever the umask: Path.mkdir's mode
 // applies to the last folder alone, and the RPC driver refuses a group-writable ~/.nexus or ~/.nexus/server.
 Problem privateDirectories(const std::string& path) {
