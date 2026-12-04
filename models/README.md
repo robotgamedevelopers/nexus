@@ -496,6 +496,33 @@ What the model abstracts: a repository's grant is one level per repository, wher
 
 The binding: `tests/model/glide_walk.cpp` (`glide_walk <seed> <steps> [--faulty-keyup] <out.tla>`) drives the real `GlideScroller` over a fake page in whole px (2000 of scroll, 800 high, lines of 40) with a seeded walk of presses, repeats, releases, page and end keys, notches, trackpad scrolls, clicks, the page's own scrolls, hides and frames of 4 to 33 ms, in time it counts itself. `GlideTrace.tla` pins each step's next state to the record (scroll, band, motion, target, cap left, hold) and takes the `Glide` action it names; a step the spec cannot take is a deadlock. Five seeds of 1000 steps run per commit; `--faulty-keyup` walks a scroller that loses the arrow's release, and TLC must report the deadlock.
 
+## TouchPan.tla: a finger's drag on Android
+
+`TouchPan.tla` models `nexus::TouchPan` (`src/touch_pan.h`), which turns a finger's drag on Android into the events Prax's UIKit backend makes on iOS, so that a drag over the transcript scrolls it and selects nothing. A touch comes down (`Track`); moved past the slop, its press is cancelled and it pans (`Pan`: a Scroll Begin, then a Change for each move); lifted, the pan ends, and a lift at speed coasts on (`Coast`: Momentum each frame, then End). A finger that comes down on a coast stops it and is no press: its events are taken until it lifts (`caught`). A tap, a mouse, a pen, a second finger, a key and a drag where the window says a finger does not pan pass as they came. `out` is what the last step gave the window, by kind (`pass`, `cancel`, `begin`, `change`, `end`, `momentum`), `was` the state before it and `act` the event, so the invariants speak of steps. The coast's speed and distance are left to the unit test (`tests/android/touch_pan_unit.cpp`): here a lift may or may not coast, and a coast's frame may or may not end it, as the code's speed decides.
+
+| Property | Kind | What it says |
+|---|---|---|
+| `TypeOK` | invariant | every variable has its type |
+| `CaughtIdle` | invariant | nothing tracks, pans or coasts while a caught finger is down |
+| `OnlyFingersPan` | invariant | only a touch tracks or pans |
+| `CancelBeforeBegin` | invariant | a pan begins only from a tracked finger, its press cancelled first |
+| `CancelOnlyToPan` | invariant | the pan cancels a press only as it begins |
+| `ChangeWhilePanning`, `MomentumWhileCoasting`, `EndClosesAScroll` | invariant | each Scroll phase only where it belongs |
+| `CatchStopsCoast` | invariant | a touch on a coast ends it, and is caught |
+| `CaughtTakesItsFinger` | invariant | the caught finger's events reach no one (no tap where a coast stopped) |
+| `OthersPass` | invariant | a mouse or a pen passes as it came |
+| `Settles` | liveness | a coast comes to rest (the decay's fairness) |
+
+`MCTouchPan` is the instance: two fingers and a mouse, 173 states in about 2 s.
+
+| Witness | Broken | Rejected by |
+|---|---|---|
+| `WTouchPanNoCancel` | a drag pans without cancelling its press | `CancelBeforeBegin` |
+| `WTouchPanCaughtLeaks` | the caught finger's lift is passed on | `CaughtTakesItsFinger` |
+| `WTouchPanCoastForever` | a coast need never end | `Settles` |
+
+The binding: `tests/model/touch_pan_walk.cpp` (`touch_pan_walk <seed> <steps> [--faulty-cancel | --faulty-caught] <out.tla>`) drives the real `TouchPan` with a seeded walk of three fingers' presses, moves (none, a little, past the slop, a flick's strides), lifts and cancels, a mouse's, frames and keys, in time it counts itself, and refuses a seed that covers no pan, coast, caught coast or coast come to rest. `TouchPanTrace.tla` pins each step's next state to the record (phase, caught, what the window took) and takes the `TouchPan` action it names; a step the spec cannot take is a deadlock. Three seeds of 1000 steps run per commit; `--faulty-cancel` records a pan that forgets its cancel and `--faulty-caught` one that passes the caught finger's lift, and TLC must report the deadlock of each. Planted in the code itself (2026-12-03), a caught finger's press passed, no cancel before the pan, a still move scrolling by 0 and a cancelled pan coasting on were each rejected by the three seeds.
+
 ## UiAudio.tla: the UI voice
 
 `UiAudio.tla` models `nexus::UiAudioSession` (`src/ui_audio_session.h`) and the worker of `nexus::UiAudio` (`src/ui_audio.cpp`) that runs it. A cue waits (`queued`) until the worker opens an output, afresh per burst on the default device; the device may refuse to start (`refuses`: Core Audio out of wired memory, the silence of 2026-11-29), start and never render (`stops`), or work (`ok`). An open output that renders (`alive`) takes the cue handed to it (`inHand`) and plays it (`playing`), and may die mid-burst (its device gone, a sleep, coreaudiod restarted). The worker lets it go when the burst has drained, when the voice turns quiet, and, with the stall check (`Watchdog`), when it has work in hand and no render comes; the newest cue not yet played then goes to a fresh output, at most `Replays` times without a render. The environment is bounded (`Requests`, `Faults`, `Toggles`), so every behaviour comes to rest and weak fairness on the worker and the output suffices. `last` is a ghost: what became of the newest cue asked for.

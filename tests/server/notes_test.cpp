@@ -267,6 +267,17 @@ std::string readFile(const fs::path& p) {
     return s.str();
 }
 
+// The notes' own directory only, never a parent: a server directory moved or removed while it runs is not made again
+// at its old name (server_lock_functional, 2026-12-03). The notes are not opened there, and say why.
+void storeNeverMakesItsParent() {
+    const fs::path here = fs::current_path() / "store-parent";
+    fs::remove_all(here);
+    NoteStore book((here / "srv" / "notes").string());
+    std::string why;
+    CHECK(!book.open(&why) && why.find("cannot make") != std::string::npos);
+    CHECK(!fs::exists(here));
+}
+
 void storeFiles() {
     const fs::path here = fs::current_path() / "store-files";
     fs::remove_all(here);
@@ -523,6 +534,9 @@ struct Rig {
         o.wall = [this] { return wall; };
         o.machine = "box";
         o.host = &host;
+        // The server's directory, which is there while the server runs: the notes make their own directory in it and
+        // never a missing parent (NoteStore::open).
+        std::filesystem::create_directories(root);
         o.notesDir = (root / "notes").string();
         o.wakesFromOthers = [this](const std::string& ai) { return !noWakes.contains(ai); };
         o.runFiles = [this](std::function<void()> work) { heldFiles.push_back(std::move(work)); };
@@ -995,6 +1009,7 @@ int main() {
     stored();
     refusals();
     storeFiles();
+    storeNeverMakesItsParent();
     storeRaces();
     storeOutsideUnopened();
     wakeForOneself();

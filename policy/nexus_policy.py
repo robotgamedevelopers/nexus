@@ -121,9 +121,25 @@ def push_guard(environ, home=None):
     return hooks
 
 
+def private_dirs(path):
+    """`path` and each folder above it that is missing, made owner only (0700) whatever the login's umask. Path.mkdir's
+    mode applies to the last folder alone: under umask 002 (Ubuntu's default with a group per user) the parents it makes
+    are 0775, and the RPC driver refuses an account under a group-writable ~/.nexus or ~/.nexus/server
+    (account_runtime.home_for), so every AI on that host would stop."""
+    missing = []
+    while not path.exists():
+        missing.append(path)
+        path = path.parent
+    for folder in reversed(missing):
+        try:
+            folder.mkdir(mode=0o700)
+        except FileExistsError:
+            pass
+
+
 def publish_ai_info(identity, cwd, model, effort):
     directory = Path.home() / ".nexus/server/ai-info"
-    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    private_dirs(directory)
     data = {"pronouns": identity.get("pronouns", ""), "repository": identity["repository"], "directories": list(dict.fromkeys(
         path for path in [cwd, *identity["writable_dirs"]] if path)), "model": model, "effort": effort}
     with tempfile.NamedTemporaryFile(mode="w", dir=directory, delete=False) as temp:

@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from nexus_rpc import account_runtime, antigravity_account, grok_account, refresh_catalog
+from nexus_rpc import account_runtime, antigravity_account, catalog, grok_account, refresh_catalog
 
 HERE = Path(__file__).resolve().parent
 
@@ -90,6 +90,22 @@ class RefreshCatalog(unittest.TestCase):
                 refresh_catalog.main(["grok", str(fake), "--account", "sample"])
             self.assertIn("listed no models", str(raised.exception.code))
             self.assertFalse((root / ".nexus/server/catalogs/grok.json").exists())
+
+
+
+class PrivateFolders(unittest.TestCase):
+    def test_the_catalogs_folders_are_owner_only_under_umask_002(self):
+        # hetzner2's login umask: Path.mkdir(parents=True) left ~/.nexus and ~/.nexus/server 0775, and the driver then
+        # refused every account below them (account_runtime.home_for).
+        old = os.umask(0o002)
+        try:
+            with tempfile.TemporaryDirectory() as root, mock.patch.dict(os.environ, {"HOME": root}):
+                catalog.save("codex", [("one", ["high"], True)])
+                for folder in (".nexus", ".nexus/server", ".nexus/server/catalogs"):
+                    self.assertEqual((Path(root) / folder).stat().st_mode & 0o777, 0o700, folder)
+                account_runtime.home_for("codex", "sample", create=True)    # not refused
+        finally:
+            os.umask(old)
 
 
 if __name__ == "__main__":

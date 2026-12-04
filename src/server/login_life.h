@@ -23,6 +23,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "sync/hub.h"
@@ -59,6 +60,17 @@ LoginSeen inspectLogin(const std::string& path);
 // reported for the login just completed. Empty when there is none. Never the grant itself.
 std::string verifiedClaudeEmail(const std::string& accountDir);
 bool hasVerifiedClaude(const std::string& accountDir, const std::string& expectedEmail);
+// The email of this machine's own Claude Code login, as Claude Code records it beside its credentials: the
+// `oauthAccount.emailAddress` of its global config, `$CLAUDE_CONFIG_DIR/.claude.json` when that variable is set, else
+// `$HOME/.claude.json` (`home`, `configDir`: the server's environment). The same file on macOS, Linux and Linux inside
+// WSL2. Only the address is read, never a credential; empty when there is no such file, no login, or the file is not
+// as Claude Code writes it (a link, another user's, past 32 MiB). For the window's account rows (Hub::ownClaudeEmail).
+std::string claudeOwnEmail(const std::string& home, const std::string& configDir);
+#endif
+// The address in the bytes of Claude Code's global config (claudeOwnEmail): its `oauthAccount.emailAddress` when that
+// is one line of 1 to 254 printable bytes, no space, with an '@' not at either end; else empty. Pure.
+std::string claudeOwnEmailIn(std::string_view config);
+#ifndef _WIN32
 // Checks the named harness account's enrollment receipt under HOME. The receipt holds only the provider name.
 std::string forgetEnrollment(const std::string& home, const std::string& provider, const std::string& account);
 bool hasEnrollment(const std::string& home, const std::string& provider, const std::string& account);

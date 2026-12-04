@@ -78,7 +78,7 @@ secrets-rest         pr       ^tlc_secrets_                                  -  
 secrets-trace        pr       ^tlc_secrets_trace_                            -    -
 # The board's scroller, the overlay, terminal foreground synchronization and the phone's voice turn: their specs,
 # witnesses and walks (short tests), split from window, which ran 50 s at p50 and 112 s at worst with them.
-glide-overlay        pr       ^tlc_(glide|overlay|watch|voice)_              -    -
+glide-overlay        pr       ^tlc_(glide|overlay|watch|voice|touch_pan)_    -    -
 # The Apple Watch client (watch/models, docs/watch.md): the voice turn, the relay to the phone and the
 # account switch, their witnesses, and the code's walks against them with each planted fault rejected (short
 # tests).
@@ -152,7 +152,7 @@ window-specs         pr       ^tlc_(attention_spec$|ai_readiness_two$|spec_no_bo
 # Keeping each harness up to date (models/HarnessUpdate.tla, 2026-12-01): its four instances, seven reversed witnesses,
 # and harness_update_walk's sixteen traces and four faulty walks.
 harness-update       pr       ^tlc_harness_update_                          -    -
-window               pr       -                                              -    ^tlc_(install|trace|take|steer|queue|supervisor|link|accounts|journal|store_lock|placement|handover|supervision|rollback|takeover|claude|witness|secrets|glide|overlay|watch|voice|tailscale|strip_|spec_strip|spec_ais$|signin|reconnect|relay|loop_pass|bus_delivery|bus_staging|client_lock|ios_lock_|session_life_|config_journal_|attention_spec$|ai_readiness_two$|spec_no_board$|rpc_|enroll_journal_|window_login_|renewal_|ssh_job_|harness_update_|terminals_)
+window               pr       -                                              -    ^tlc_(install|trace|take|steer|queue|supervisor|link|accounts|journal|store_lock|placement|handover|supervision|rollback|takeover|claude|witness|secrets|glide|overlay|watch|voice|touch_pan|tailscale|strip_|spec_strip|spec_ais$|signin|reconnect|relay|loop_pass|bus_delivery|bus_staging|client_lock|ios_lock_|session_life_|config_journal_|attention_spec$|ai_readiness_two$|spec_no_board$|rpc_|enroll_journal_|window_login_|renewal_|ssh_job_|harness_update_|terminals_)
 # Packs: shards whose tests are short share one job, which saves each its own job's setup (checkout, configure, the
 # programs' download). Sized from PR #350's measured test steps (runs 46517313880 and 46523969242; a pack's tests take
 # about the sum of its shards', as packed jobs showed: 85 s predicted, 81 s measured) to about 65 s of tests or less,

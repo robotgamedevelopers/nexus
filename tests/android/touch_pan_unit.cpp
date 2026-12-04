@@ -2,6 +2,11 @@
 // Prax's UIKit backend makes them on iOS. Run through qemu's user mode like every Android test. Time is the test's own
 // numbers; no clock, no files, no network.
 //
+// Each case is a run of TouchPan.tla's transitions (models/TouchPan.tla): tapPasses is Track's lift; dragPans Track's
+// move past the slop (cancel, begin, change) and Pan's moves and still lift; flickCoasts Pan's lift into Coast and its
+// frames to End; pressCatchesCoast the catch and the caught finger's events; whatDoesNotPan the passes (pans false, a
+// mouse, a second finger, a key); cancelEnds Pan's cancel. The numbers (the decay's distance) are this test's alone.
+//
 // Usage: android_touch_pan_unit [CASE]   (no CASE: every case)
 
 #include <cmath>

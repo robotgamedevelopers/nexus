@@ -132,6 +132,10 @@ public:
 
     // `dir` is <server dir>/house; `running` the source of the build this server runs (Source::dir empty: none).
     House(std::string dir, Disk disk, Source running);
+    // The same, with `dir` asked again at every read and write: the server's <dir>/house where that directory is now,
+    // held by descriptor (Server::dirNow). A server whose directory was moved while it runs keeps its house in the
+    // moved one, and never makes the old name again (Disk::append makes the directories a path names).
+    House(std::function<std::string()> dir, Disk disk, Source running);
 
     // Reads every file. False, with why, when one is there and cannot be read; a record kind not known is skipped.
     bool load(std::uint64_t now, std::string* why);
@@ -172,7 +176,7 @@ private:
     std::string roundMessage(const Round& round, const std::string& ai) const;
     const Round* before(const Round& round) const;
 
-    std::string dir_;
+    std::function<std::string()> dir_;
     Disk disk_;
     Source running_;
     std::map<std::string, Edge> edges_;

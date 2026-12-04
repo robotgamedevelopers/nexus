@@ -3,14 +3,14 @@
 // prepare), and Claude's environment: the account's login and no inherited one (src/env.ts).
 
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, fstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, fstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 
 import {
     accountsDir, isAccount, kAccountsUnderHome, openConfigDir, readAccount, type Account, type AccountRefusal,
 } from '../../src/account.js';
-import { cacheEnv, harnessEnv, isCredentialVariable, scrub, withoutCredentials } from '../../src/env.js';
+import { cacheEnv, claudeTmpOf, harnessEnv, isCredentialVariable, makeClaudeTmp, scrub, withoutCredentials } from '../../src/env.js';
 import { kMeasuredClaude, type VersionRun } from '../../src/claude.js';
 import { prepare as prepareStart } from '../../src/run.js';
 
@@ -281,8 +281,35 @@ void test('a walled AI\'s commands get no credential from the server\'s environm
 void test('a walled AI\'s temporary files and caches are in its own temporary directory, the ones it set kept', () => {
     const out = cacheEnv({ PATH: '/usr/bin', XDG_CACHE_HOME: '/home/person/.cache', GOCACHE: '/w/go' }, '/t/ai');
     assert.deepEqual(out, {
-        PATH: '/usr/bin', TMPDIR: '/t/ai', TMPPREFIX: '/t/ai/zsh', PYTHONPYCACHEPREFIX: '/t/ai/pycache',
-        XDG_CACHE_HOME: '/t/ai/cache', GOCACHE: '/w/go', npm_config_cache: '/t/ai/npm',
+        PATH: '/usr/bin', TMPDIR: '/t/ai', CLAUDE_CODE_TMPDIR: claudeTmpOf('/t/ai'), TMPPREFIX: '/t/ai/zsh',
+        PYTHONPYCACHEPREFIX: '/t/ai/pycache', XDG_CACHE_HOME: '/t/ai/cache', GOCACHE: '/w/go', npm_config_cache: '/t/ai/npm',
     });
     assert.equal(cacheEnv({}, '/t/ai')['GOCACHE'], '/t/ai/go-build');
+    // Claude's own directory is named by the temporary directory the driver was given, not the one it makes in it.
+    assert.equal(cacheEnv({ TMPDIR: '/t/server-ai' }, '/t/server-ai/nexus-ai-x')['CLAUDE_CODE_TMPDIR'], claudeTmpOf('/t/server-ai'));
+});
+
+void test('Claude\'s temporary directory is short, by the real /tmp, and one per AI', () => {
+    // The server's per-AI directory on macOS: Claude's per-login directory under it would be far past 44 bytes.
+    const tmp = '/var/folders/1j/34tdcgdn6474rw4l1964vdlr0000gn/T/nexus-ai-a-project-with-a-long-name-0123abcd';
+    const dir = claudeTmpOf(tmp, '/private/tmp');
+    assert.match(dir, /^\/private\/tmp\/nx-[0-9a-f]{8}$/);
+    // Claude takes it only when <dir>/claude-<uid> fits its 44 bytes, for any uid up to 10 digits.
+    assert.ok(Buffer.byteLength(`${dir}/claude-4294967295`) <= 44, dir);
+    assert.equal(claudeTmpOf(tmp, '/private/tmp'), dir);
+    assert.equal(claudeTmpOf(`${tmp}/`, '/private/tmp'), dir);
+    assert.notEqual(claudeTmpOf(`${tmp}x`, '/private/tmp'), dir);
+    // By default under /tmp's real path, never through the link the wall does not read.
+    assert.ok(claudeTmpOf(tmp).startsWith(`${realpathSync('/tmp')}/nx-`));
+    // Made private to the login; a folder others could write or a link is refused.
+    const made = join(home, 'claude-tmp');
+    makeClaudeTmp(made);
+    assert.equal(statSync(made).mode & 0o777, 0o700);
+    const open = join(home, 'claude-tmp-open');
+    mkdirSync(open, { mode: 0o755 });
+    chmodSync(open, 0o755);
+    assert.throws(() => { makeClaudeTmp(open); }, /not a private directory/);
+    const link = join(home, 'claude-tmp-link');
+    symlinkSync(made, link);
+    assert.throws(() => { makeClaudeTmp(link); }, /not a private directory/);
 });

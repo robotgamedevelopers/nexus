@@ -29,6 +29,8 @@ endif()
 # What each test runs, recorded from here on, so the pull request tier builds its own targets alone (tier_pr_build,
 # cmake/tiers.cmake). Before the first add_test.
 include(cmake/test_targets.cmake)
+# Where a test's short directory holding a Unix socket lives (NEXUS_SOCKET_TEMP): /tmp, or a CI runner's own TMPDIR.
+include(cmake/socket_temp.cmake)
 # The app's platform layer (src/platform_mac.mm) is Objective-C++.
 if(APPLE)
     enable_language(OBJCXX)
@@ -122,27 +124,26 @@ FetchContent_Declare(prax
     # toplevel. Tested headless on sway 1.11 and labwc 0.9.3, Ubuntu 26.04. And a fifth (the fork's slang-stamp,
     # d428e1a3): pr_slang's command outputs a stamp it touches on every run, with the shader header its byproduct, so a
     # build tool that compares times (MSBuild on Windows) stops compiling the shaders on every build once an input is
-    # newer than an unchanged header. And the Android client's (the fork's nexus-android, aa58bc07: d428e1a3 merged
-    # with each, a branch of its own offered to Prax): android-surface, a PrSurfaceKind_AndroidWindow surface (the
-    # activity's ANativeWindow) that the Vulkan backend presents through VK_KHR_android_surface; android-app, lib/app's
-    # Android backend over NativeActivity and the NDK's native_app_glue (pr/app_android.h: android_main hands the glue's
-    # activity over with prAppAndroidSetActivity, then prAppCreate's default backend is Android's), its lifecycle a TLA+
-    # module of its own, with the activity's insets as the frame's safe area and keyboard (prAppAndroidSetInsets), the
-    # hardware keyboard's presence (prAppAndroidSetHardwareKeyboard) and the input method's text both ways
-    # (prAppAndroidSetTextInputFn, prAppAndroidTextInput); android-font, lib/font's Android backend
+    # newer than an unchanged header. And two for iOS on top (the fork's nexus-uikit-touch-2, fd8a9cdc): a finger's drag
+    # pans, as Scroll events with UIKit's own coast, where the ui context asks for it (prUiSetTouchPans); and no shortcuts
+    # bar over the keyboard while nothing is edited; and a third (nexus-uikit-touch-3, 84f3f94d): the frame says whether a
+    # hardware keyboard is attached (PrAppFrame::hardwareKeyboard), and while one is no shortcuts bar shows even while
+    # text is edited; and a fourth (nexus-uikit-touch-4, bcbb0269): that fact turns false once the system raises its
+    # on-screen keyboard anyway (the Simulator's Mac keyboard), until a keyboard is attached again. Tested on the iOS
+    # 27.2 simulator beside Safari. And the Android client's six (the fork's nexus-android-kb, c99549fe: d428e1a3 merged
+    # with each, then with bcbb0269), with the Android frame's hardwareKeyboard on top, the keyboard the activity
+    # reported: android-surface, a PrSurfaceKind_AndroidWindow surface (the activity's ANativeWindow) that the Vulkan
+    # backend presents through VK_KHR_android_surface; android-app, lib/app's Android backend over NativeActivity and
+    # the NDK's native_app_glue (pr/app_android.h: android_main hands the glue's activity over with
+    # prAppAndroidSetActivity, then prAppCreate's default backend is Android's; the program's Java side gives the insets
+    # and the hardware keyboard), its lifecycle a TLA+ module of its own; android-font, lib/font's Android backend
     # (PrFontSystemBackend_Android, the default there), the system's fonts as /system/etc/fonts.xml lists them;
-    # vulkan-vertex-stores-optional, so a GPU without vertexPipelineStoresAndAtomics (the SM-X940's Mali-G1-Ultra) still
-    # draws; and studio-surface-change, a new swap chain when the window's surface changes (an Android app's resume).
-    # Then the Android app's sound (the fork's nexus-android, 51e5bfd2: aa58bc07 merged with android-audio, 7bbe5317,
-    # from ccc5fbb7, a branch of its own offered to Prax): android-audio, lib/audio's AAudio backend
-    # (PrAudioOutputBackend_AAudio), a sonification's stream (AAUDIO_USAGE_ASSISTANCE_SONIFICATION), shared at low
-    # latency, which mixes with other apps and follows the ringer and silent mode, and opens again on the new device
-    # when headphones come or go; the window's voice plays through it (src/ui_audio_prax.cpp).
-    # rowan/hardware-keyboard's iOS pin (the fork's nexus-uikit-touch-3, 84f3f94d: prUiSetTouchPans and
-    # PrAppFrame::hardwareKeyboard, which main_ios.cpp calls) is not in this one: the two merge with no conflict, and
-    # the pin moves to that merge before both land. Prax is not patched here: the pin is a commit.
-    URL https://codeload.github.com/robotgamedevelopers/prax/tar.gz/51e5bfd25916717ec3c7b949aafa25854587816c
-    URL_HASH SHA256=5640862cd86f7c251885bb1fd20ea9f983e305f1688c71a1c4ce469bbe301071
+    # vulkan-vertex-stores-optional, vertexPipelineStoresAndAtomics asked for only where the device has it (the
+    # Mali-G1-Ultra has not, and Prax fell back to drawing nothing); studio-surface-change, a window's swap chain follows
+    # its surface (Android gives a new window on every resume); and android-audio, lib/audio's AAudio backend, Android's
+    # output. Prax is not patched here: the pin is a commit.
+    URL https://codeload.github.com/robotgamedevelopers/prax/tar.gz/c99549fea868b3d0d446d1d8de5a268f1c687623
+    URL_HASH SHA256=bca9a2948da415ecff813a69f58ce385265c387a7d2fbe7adb2aea2c67ad824a
     # SYSTEM: Prax's headers use Clang nullability, which -Wpedantic rejects in our code otherwise.
     SYSTEM
     EXCLUDE_FROM_ALL)
@@ -483,7 +484,7 @@ if(NEXUS_SERVER_PARTS)
     target_include_directories(nexus_signin_open PUBLIC src)
     target_compile_options(nexus_signin_open PRIVATE ${NEXUS_WARNINGS})
 
-    # The Mock provider (docs/setup.md, "Testing without an AI account"): its driver, the scripted driver the server's
+    # The Mock provider (docs/mock.md, "The Mock provider"): its driver, the scripted driver the server's
     # tests start too (src/driver/scripted.h, tests/driver nexus-fake-driver), and its sign-in helper
     # (src/server/mock_signin.h). Verbs of the one program: `nexus server mock-driver`, `nexus server mock-signin`.
     add_library(nexus_mock_provider STATIC src/driver/scripted.cpp src/server/mock_signin.cpp)
@@ -625,6 +626,16 @@ target_link_libraries(nexus_ui_audio_pcm PUBLIC Threads::Threads)
 add_library(nexus_scroll STATIC src/scroll_glide.cpp src/finger_scroll.cpp)
 target_include_directories(nexus_scroll PUBLIC src "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_compile_options(nexus_scroll PRIVATE ${NEXUS_WARNINGS})
+
+# A finger's drag as a pan where Prax makes none (src/touch_pan.h, Android's window): the events a window takes in place
+# of a finger's. Prax's event headers only, no Prax library, no OS, no time: the model job builds its trace walk
+# (tests/model/touch_pan_walk.cpp, models/TouchPan.tla) alone.
+add_library(nexus_touch_pan STATIC src/touch_pan.cpp)
+target_include_directories(nexus_touch_pan PUBLIC src)
+target_include_directories(nexus_touch_pan SYSTEM PUBLIC $<TARGET_PROPERTY:pr_app,INTERFACE_INCLUDE_DIRECTORIES>
+    $<TARGET_PROPERTY:pr_core,INTERFACE_INCLUDE_DIRECTORIES>)
+target_compile_options(nexus_touch_pan PRIVATE ${NEXUS_WARNINGS})
+target_link_libraries(nexus_touch_pan PUBLIC nexus_scroll)
 
 # nexus's settings files (src/config.h), the window's ~/.nexus/client/config and nexus-server's
 # ~/.nexus/server/config: the parsing only. No OS, no time.
@@ -1150,6 +1161,17 @@ if(TARGET nexus AND NEXUS_WINDOW)
     set_tests_properties(build_unit_ui_audio_packaged_detects PROPERTIES LABELS unit TIMEOUT 30
         PASS_REGULAR_EXPRESSION "ui_audio_packaged:MISSING")
 endif()
+# Where a private directory holding a Unix socket is made (src/socket_temp.h, cmake/socket_temp.cmake): both rules answer
+# every case of tests/build/socket_temp_cases.txt.
+add_executable(socket_temp_unit tests/server/socket_temp_unit.cpp)
+target_include_directories(socket_temp_unit PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_compile_options(socket_temp_unit PRIVATE ${NEXUS_WARNINGS})
+add_test(NAME socket_temp_unit COMMAND socket_temp_unit ${CMAKE_CURRENT_SOURCE_DIR}/tests/build/socket_temp_cases.txt)
+set_tests_properties(socket_temp_unit PROPERTIES LABELS unit TIMEOUT 30)
+add_test(NAME build_unit_socket_temp
+    COMMAND ${CMAKE_COMMAND} -DCASES=${CMAKE_CURRENT_SOURCE_DIR}/tests/build/socket_temp_cases.txt
+        -DRULE=${CMAKE_CURRENT_SOURCE_DIR}/cmake/socket_temp.cmake -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/build/socket_temp_check.cmake)
+set_tests_properties(build_unit_socket_temp PROPERTIES LABELS unit TIMEOUT 30)
 # The shipped program reads none of the server's test seams (cmake/no_test_seams.cmake, src/server/test_seams.h).
 if(TARGET nexus AND NEXUS_LINK)
     add_test(NAME nexus_no_test_seams

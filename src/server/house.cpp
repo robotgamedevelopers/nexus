@@ -352,11 +352,14 @@ Disk posixDisk() {
 }
 
 House::House(std::string dir, Disk disk, Source running)
+    : House([d = std::move(dir)] { return d; }, std::move(disk), std::move(running)) {}
+
+House::House(std::function<std::string()> dir, Disk disk, Source running)
     : dir_(std::move(dir)), disk_(std::move(disk)), running_(std::move(running)) {}
 
 bool House::write(const std::string& file, const char* header, const Fields& fields, std::string* why) {
     std::string problem;
-    if (disk_.append(dir_ + "/" + file, header, recordLine(fields), &problem)) return true;
+    if (disk_.append(dir_() + "/" + file, header, recordLine(fields), &problem)) return true;
     trouble_ = problem;
     if (why) *why = problem;
     return false;
@@ -367,11 +370,11 @@ bool House::load(std::uint64_t now, std::string* why) {
     const auto headed = [&](const std::string& text, const std::string& name, const char* header) {
         const std::string want = std::string(header).substr(0, std::string(header).rfind(' ') + 1);
         if (text.empty() || text.rfind(want, 0) == 0) return true;
-        if (why) *why = dir_ + "/" + name + " does not start with \"" + want + "\": it is not this server's house file";
+        if (why) *why = dir_() + "/" + name + " does not start with \"" + want + "\": it is not this server's house file";
         return false;
     };
     std::string text;
-    if (disk_.read(dir_ + "/edges", &text)) {
+    if (disk_.read(dir_() + "/edges", &text)) {
         if (!headed(text, "edges", kEdgesHeader)) return false;
         const auto lines = completeLines(text);
         for (std::size_t i = 1; i < lines.size(); ++i) {
@@ -397,12 +400,12 @@ bool House::load(std::uint64_t now, std::string* why) {
             }
         }
     }
-    if (disk_.read(dir_ + "/asked/started", &text)) {
+    if (disk_.read(dir_() + "/asked/started", &text)) {
         const auto lines = completeLines(text);
         for (std::size_t i = 1; i < lines.size() && started_ == 0; ++i) started_ = number(parseRecord(lines[i]), "at");
     }
-    for (const std::string& name : disk_.list(dir_ + "/asked")) {
-        if (!validRound(name) || !disk_.read(dir_ + "/asked/" + name, &text)) continue;
+    for (const std::string& name : disk_.list(dir_() + "/asked")) {
+        if (!validRound(name) || !disk_.read(dir_() + "/asked/" + name, &text)) continue;
         if (!headed(text, "asked/" + name, kAskedHeader)) return false;
         Round round;
         round.id = name;
@@ -432,7 +435,7 @@ bool House::load(std::uint64_t now, std::string* why) {
     std::sort(rounds_.begin(), rounds_.end(), [](const Round& a, const Round& b) {
         return a.at != b.at ? a.at < b.at : a.id < b.id;
     });
-    if (disk_.read(dir_ + "/turns", &text)) {
+    if (disk_.read(dir_() + "/turns", &text)) {
         const auto lines = completeLines(text);
         for (std::size_t i = 1; i < lines.size(); ++i) {
             const auto r = parseRecord(lines[i]);
@@ -570,7 +573,7 @@ bool House::startRound(const std::string& why, std::uint64_t now) {
     for (const auto& [rid, row] : running_.rows)
         text += recordLine({{"kind", "row"}, {"id", rid}, {"state", row.state}, {"title", row.title}});
     std::string problem;
-    if (!disk_.append(dir_ + "/asked/" + id, kAskedHeader, text, &problem)) {
+    if (!disk_.append(dir_() + "/asked/" + id, kAskedHeader, text, &problem)) {
         trouble_ = problem;
         return false;
     }

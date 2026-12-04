@@ -28,8 +28,16 @@ def go():
 class ProcessWall(unittest.IsolatedAsyncioTestCase):
     @classmethod
     def setUpClass(cls):
-        # Everything inside the working directory: the stand-in home is not under TMPDIR, which the wall writes.
-        cls.root = Path(tempfile.mkdtemp(prefix=".process-wall-", dir=os.getcwd())).resolve()
+        # Everything inside the working directory: the stand-in home is not under TMPDIR, which the wall writes. Nor
+        # under the machine's /tmp, which the wall writes too (project_tools.shell): a checkout there would put the
+        # stand-in home inside the wall, and the test would report the wall open when it is not (a checkout under
+        # /private/tmp on the Studio, 2026-12-03). Said as that, never as a hole in the wall.
+        cwd = Path(os.getcwd()).resolve()
+        for opened in {Path("/tmp").resolve(), Path(tempfile.gettempdir()).resolve()}:
+            if cwd == opened or opened in cwd.parents:
+                raise AssertionError(f"the process wall's test needs its working directory outside {opened}, which the "
+                                     f"wall lets every AI write: run it from a checkout elsewhere (it is in {cwd})")
+        cls.root = Path(tempfile.mkdtemp(prefix=".process-wall-", dir=cwd)).resolve()
         cls.bin = cls.root / "bin"
         env = {**os.environ, "CGO_ENABLED": "0", "GOTOOLCHAIN": "local", "GOFLAGS": "-buildvcs=false"}
         for tool, name in (("sandbox", "nexus-sandbox"), ("nova", "nexus-nova")):

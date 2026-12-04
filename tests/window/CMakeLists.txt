@@ -201,7 +201,7 @@ if(NEXUS_WINDOW_LOGIC)
 endif()
 
 # The overlay's toggle (src/overlay_toggle.h), the Linux window's hotkey: its socket, for real, in a directory of its own
-# under /tmp. No Prax and no window, so it runs wherever nexus-server does, and so in every Linux job.
+# under nexus::socketTempRoot (/tmp, or a CI runner's own short TMPDIR). No Prax and no window, so it runs wherever nexus-server does, and so in every Linux job.
 if(NEXUS_SERVER_PARTS)
     find_package(Threads REQUIRED)
     add_executable(nexus_overlay_toggle_test overlay_toggle_test.cpp ${PROJECT_SOURCE_DIR}/src/overlay_toggle.cpp)
@@ -408,11 +408,16 @@ if(NEXUS_WINDOW)
     target_compile_options(nexus_input_tests PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_input_tests PRIVATE nexus_frame prax::png prax::gpu_select prax::draw_select
         prax::image_select prax::compress_select)
-    # With the server's supervisor where it is built, --take-queue-shot DIR draws an empty Enter taking the queue,
-    # through the window and the server's own state machine, before and after.
+    # `nexus_input_queue_shot --take-queue-shot DIR`, where the server's supervisor is built, draws an empty Enter taking
+    # the queue, through the window and the server's own state machine, before and after. A program of its own, run by
+    # hand and by no test: linked into nexus_input_tests it made the window's tests build the server, so that a change
+    # to a header both include rebuilt the server in ci.yml's linux-window job, past its 2 minutes (#832).
     if(TARGET nexus_supervisor)
-        target_link_libraries(nexus_input_tests PRIVATE nexus_supervisor)
-        target_compile_definitions(nexus_input_tests PRIVATE NEXUS_TAKE_QUEUE_SHOT)
+        add_executable(nexus_input_queue_shot test_input.cpp ${PROJECT_SOURCE_DIR}/src/offscreen.cpp)
+        target_compile_options(nexus_input_queue_shot PRIVATE ${NEXUS_WARNINGS})
+        target_link_libraries(nexus_input_queue_shot PRIVATE nexus_frame prax::png prax::gpu_select prax::draw_select
+            prax::image_select prax::compress_select nexus_supervisor)
+        target_compile_definitions(nexus_input_queue_shot PRIVATE NEXUS_TAKE_QUEUE_SHOT)
     endif()
     add_test(NAME window_application COMMAND ${CMAKE_COMMAND} "-DTOOL=${policy_tool}" "-DCHECK=$<TARGET_FILE:nexus_input_tests>"
         "-DROOT=${CMAKE_CURRENT_BINARY_DIR}/window-application" "-DRULES=${PROJECT_SOURCE_DIR}/policy/rules"
@@ -732,6 +737,9 @@ if(NEXUS_WINDOW)
     set(url_opener_unit_cases done running borrow)
     if(UNIX AND NOT APPLE)
         list(APPEND url_opener_unit_cases handler stuckchild closing)
+    endif()
+    if(WIN32)
+        list(APPEND url_opener_unit_cases windows)
     endif()
     foreach(case IN LISTS url_opener_unit_cases)
         add_test(NAME window_url_opener_${case}_unit COMMAND nexus_url_opener_tests ${case})

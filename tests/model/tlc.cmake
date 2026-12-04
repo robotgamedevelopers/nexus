@@ -33,6 +33,9 @@
 #   GLIDEWALK   optional, in place of WALK: glide_walk; it is run first and writes GlideTraceData.tla into WORK, with
 #               SEED and STEPS, and FAULTY keyup for the scroller that loses an arrow's release, or pan-end for the
 #               one that leaves a finger's band standing past an end
+#   PANWALK     optional, in place of WALK: touch_pan_walk; it is run first and writes TouchPanTraceData.tla into WORK,
+#               with SEED and STEPS, and FAULTY cancel for the pan that forgets its finger's cancel, or caught for the
+#               one that passes on the lift of the finger that stopped a coast
 #   LOGINPREPWALK optional: login_preparation_trace, writes LoginPreparationTraceData.tla; FAULTY ack or browser
 #   MENUWALK    optional, in place of WALK: account_menu_walk; it is run first and writes AccountMenuTraceData.tla
 #               into WORK, with SEED and STEPS, and FAULTY sideways for the gesture that keeps the menu on a sideways move
@@ -536,6 +539,19 @@ elseif(DEFINED MENUWALK AND NOT "${MENUWALK}" STREQUAL "")
     message("${walk_out}")
     if(NOT walk_rc EQUAL 0)
         message(FATAL_ERROR "account_menu_walk failed (${walk_rc}): ${walk_out}")
+    endif()
+elseif(DEFINED PANWALK AND NOT "${PANWALK}" STREQUAL "")
+    set(walk_args "${SEED}" "${STEPS}")
+    if(FAULTY STREQUAL "cancel" OR FAULTY STREQUAL "caught")
+        list(APPEND walk_args --faulty-${FAULTY})
+    elseif(DEFINED FAULTY AND NOT FAULTY STREQUAL "")
+        message(FATAL_ERROR "tlc.cmake: FAULTY is ${FAULTY}, not cancel or caught")
+    endif()
+    execute_process(COMMAND "${PANWALK}" ${walk_args} "${WORK}/TouchPanTraceData.tla"
+        RESULT_VARIABLE walk_rc OUTPUT_VARIABLE walk_out ERROR_VARIABLE walk_out TIMEOUT 30)
+    message("${walk_out}")
+    if(NOT walk_rc EQUAL 0)
+        message(FATAL_ERROR "touch_pan_walk failed (${walk_rc}): ${walk_out}")
     endif()
 elseif(DEFINED GLIDEWALK AND NOT "${GLIDEWALK}" STREQUAL "")
     set(walk_args "${SEED}" "${STEPS}")

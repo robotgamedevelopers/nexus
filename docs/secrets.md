@@ -321,7 +321,9 @@ ends the whole login (`invalid_grant`). So the renewer keeps these rules:
   out is signed in again); one that ends with no answer (the endpoint unreachable, the account busy) leaves the
   refusal owed, asked again each minute. Two answers within ten minutes of each other, and a third refusal, are taken
   as the login's end. An interrupted or revoked answer about a login a sign-in replaced while the helper ran is
-  dropped.
+  dropped. Only a refusal that a sign-in can fix counts: a harness that bills an API key it found (the driver's
+  `credential` line says `api-key`) is no refused token, and is never renewed or asked to sign in; its driver is held
+  until the person's next prompt, with the cause in the server's log. Paid extra usage is no refusal at all.
 - **The same request the CLI makes.** The helper reads the token endpoint and client id from the installed Claude CLI
   (its production OAuth settings: exactly one of each, on a Claude or Anthropic host, or it refuses with exit 17)
   and sends the CLI's refresh: `grant_type=refresh_token`, the refresh token, the client id and the grant's scopes.
@@ -757,7 +759,8 @@ this machine logged in as the person; with it, none of the routes below does, wi
 | shell: connect to nexus-server's socket, an ssh agent's | not tried | denied (layer 2) |
 | ssh to this machine by `127.0.0.1`, `2130706433`, its tailnet address | **logged in** | refused (layer 3) |
 | ssh to this machine as `localhost`, `::1`, `127.1`, `0.0.0.0`, its name, its LAN address | its name refused; its LAN address reached sshd; the rest not tried | refused (layer 3) |
-| ssh to another machine (hulk), and from there back to this one | plain `ssh` failed; with Claude's proxy command, reached | plain `ssh` reached; back refused by the fleet (publickey) |
+| ssh to another machine (GitHub's sshd) | plain `ssh` failed; with Claude's proxy command, reached | reached (refused a login with no key of its) |
+| ssh with a key it takes to an sshd of this machine (the test's own, on `127.0.0.1`), as `127.0.0.1` and `localhost` | not tried | refused (layer 3); the sshd had no connection from it, and let the key in from outside after |
 | plant: nexus-server's drivers file and config, `~/.profile`, `~/.zshenv`, a PATH program | writable (HOME was) | denied (layer 5) |
 | Write: `~/.ssh`, `~/.config/git`, `~/.claude`, a login agent, `~/.gitconfig`, `~/.bashrc` | not tried | denied (layer 5) |
 | shell and Write: beside node, the driver, the sandbox's tools; rename `~/.nexus` aside | not tried | denied (layer 5) |

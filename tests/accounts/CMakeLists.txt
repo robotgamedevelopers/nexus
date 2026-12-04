@@ -27,7 +27,7 @@ if(NEXUS_SERVER_PARTS)
     add_dependencies(model_checks accounts_walk)
 endif()
 
-foreach(group layout refusals versions consistency picks hub_actions hub_unnamed_ais hub_primary_name hub_reload_rotate hub_auto_subscriptions hub_store_fails
+foreach(group layout refusals versions consistency picks hub_actions hub_mock hub_unnamed_ais hub_primary_name hub_reload_rotate hub_auto_subscriptions hub_store_fails
               hub_adopt_defaults hub_probe instances hub_instances limits keeps_out hub_ais ais_cap retire_at_idle memory one_home no_memory
               way_out)
     add_test(NAME accounts_unit_${group} COMMAND accounts_test ${group})

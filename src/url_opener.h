@@ -102,8 +102,18 @@ private:
 // runOpener("xdg-open", ...), never Prax's prAppOpenUrl, which reports a start as success and lets xdg-open print the
 // URL on the window's stderr (the journal) when it fails. A URL the system cannot open is said on stderr by its length
 // alone, never its bytes, and `unopened` (when given) is called inside a borrow, with nothing of the URL: on Linux that
-// is a desktop with no browser, or none set as the default (xdg-open exited non-zero).
+// is a desktop with no browser, or none set as the default (xdg-open exited non-zero); on Windows ShellExecuteW's
+// refusal (no program for the link) or a URL it was never given.
 UrlOpener::Browser systemBrowser(PrApp* app, std::function<void()> unopened = {});
+
+#if defined(_WIN32)
+// systemBrowser's Windows browser over `shellOpen` (ShellExecuteW there; a test gives a stub): the URL converted to
+// UTF-16, handed over, and wiped. A URL it does not hand over (too long, not UTF-8) or that `shellOpen` says it did not
+// open (false) calls `unopened` inside a borrow, as macOS and Linux do, so that the window hidden for the browser
+// shows again.
+UrlOpener::Browser windowsBrowser(std::function<bool(const std::wstring& url)> shellOpen,
+                                  std::function<void()> unopened);
+#endif
 
 #if !defined(_WIN32) && !defined(__APPLE__)
 // How the opener starts a link's handler and watches it: the system's (SystemHandlers) or a test's.

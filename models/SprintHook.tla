@@ -22,26 +22,40 @@
    row the AI unhooked, or never hooked, stays as it is. HookSurvivesRestart says it.
 
    Fault (the reversed witness, witnesses/WSprintHookNoRehook.cfg): "norehook" is the server before 2026-12-01, which
-   ran nothing at the claim: the AI's hook was lost with every new bus hook. HookSurvivesRestart must fail. *)
+   ran nothing at the claim: the AI's hook was lost with every new bus hook. HookSurvivesRestart must fail.
+
+   A refused inbox (src/server/bus_listener.h BusClaimGate): an AI whose account refuses every delivery (out of credits,
+   signed out) ends its bus hook by design at each delivery, and the server starts it again on the refusal's backoff
+   (RefusedExit). That hook claims the name and is gone before a rehook reads the bus, so a rehook then is refused. The
+   server holds the claim while the inbox's last delivery was refused (Claim, held) and runs it when the inbox next
+   takes a delivery, on a hook that stays (Admit). RehookOnlyOnLiveHook says it.
+
+   Fault (the reversed witness, witnesses/WSprintHookLoop.cfg): "loop" is the server before 2026-12-03, which ran the
+   rehook at every claim: for a refused inbox it ran on a hook already gone, was refused, and was logged twice a minute
+   for as long as the account stayed refused (Studio, 2026-12-03: emma signed out, aurora out of credits).
+   RehookOnlyOnLiveHook must fail. *)
 EXTENDS Naturals
 
 CONSTANTS MaxRestarts, \* how many times the server starts the AI's bus hook again
-          Fault        \* "none", "autohook" or "norehook"
+          Fault        \* "none", "autohook", "norehook" or "loop"
 
 Roles == {"worker", "coordinator"}
 None == "none"
 \* The AI's calls: a read, a worker's verb (take: who: worker or coordinator), a coordinator's verb (hold, judge), its
 \* own hook in a role and its own unhook; and the server starting the bus hook again.
 \* ... and the server's rehook when the new bus hook claims the AI's name.
-Ops == {"read", "act-worker", "act-coordinator", "hook", "unhook", "restart", "rehook"}
+\* ... a hook's exit at a refused delivery and its start again, the claim held, and a delivery taken.
+Ops == {"read", "act-worker", "act-coordinator", "hook", "unhook", "restart", "rehook", "refused", "hold", "admit"}
 Outs == {"ok", "refused"}
 
 VARIABLES bus,     \* the id of the AI's bus hook now
           row,     \* the AI's sprint row: [role: Roles \cup {None}, session: 0..MaxRestarts]
           last,    \* the step just taken: [op: Ops, asked: Roles \cup {None}, out: Outs]; a history variable
-          claiming \* the bus hook was started again and has not yet claimed the name (no HOOK OK yet)
+          claiming, \* the bus hook was started again and has not yet claimed the name (no HOOK OK yet)
+          refused,  \* the inbox's last delivery was refused (the listener's refusals > 0)
+          held      \* a claim seen while refused, its rehook not yet run (BusClaimGate)
 
-vars == <<bus, row, last, claiming>>
+vars == <<bus, row, last, claiming, refused, held>>
 
 Hooked(r) == r.role # None /\ r.session = bus
 Unhooked == [role |-> None, session |-> 0]
@@ -51,12 +65,16 @@ TypeOK ==
     /\ row \in [role: Roles \cup {None}, session: 0..MaxRestarts]
     /\ last \in [op: Ops, asked: Roles \cup {None}, out: Outs]
     /\ claiming \in BOOLEAN
+    /\ refused \in BOOLEAN
+    /\ held \in BOOLEAN
 
 Init ==
     /\ bus = 0
     /\ row = Unhooked
     /\ last = [op |-> "read", asked |-> None, out |-> "ok"]
     /\ claiming = FALSE
+    /\ refused = FALSE
+    /\ held = FALSE
 
 Done(op, asked, out) == last' = [op |-> op, asked |-> asked, out |-> out]
 
@@ -65,19 +83,47 @@ Restart ==
     /\ bus < MaxRestarts
     /\ bus' = bus + 1
     /\ claiming' = TRUE
-    /\ UNCHANGED row
+    /\ UNCHANGED <<row, refused, held>>
     /\ Done("restart", None, "ok")
 
-\* The new bus hook claims the name (HOOK OK), and the server runs the rehook (tools/sprint/rehook.go): a row with a
-\* role, bound to an earlier bus hook, is hooked again in that role. With "norehook", nothing is run.
+\* A delivery to the AI is refused (its account out of credits or signed out): the hook ends by design, and the server
+\* starts it again on the refusal's backoff.
+RefusedExit ==
+    /\ bus < MaxRestarts
+    /\ bus' = bus + 1
+    /\ claiming' = TRUE
+    /\ refused' = TRUE
+    /\ UNCHANGED <<row, held>>
+    /\ Done("refused", None, "ok")
+
+\* The rehook (tools/sprint/rehook.go): a row with a role, bound to an earlier bus hook, is hooked again in that role.
+\* With "norehook", nothing is run.
+Rebound == IF Fault # "norehook" /\ row.role # None /\ row.session # bus
+              THEN row' = [role |-> row.role, session |-> bus]
+              ELSE UNCHANGED row
+
+\* The new bus hook claims the name (HOOK OK). Not refused: the server runs the rehook. Refused: the claim is held
+\* (BusClaimGate), as that hook ends at its next delivery; with "loop" the rehook runs anyway, on a hook already gone,
+\* and is refused, changing nothing.
 Rehook ==
     /\ claiming
     /\ claiming' = FALSE
-    /\ UNCHANGED bus
-    /\ IF Fault # "norehook" /\ row.role # None /\ row.session # bus
-          THEN row' = [role |-> row.role, session |-> bus]
-          ELSE UNCHANGED row
-    /\ Done("rehook", None, "ok")
+    /\ UNCHANGED <<bus, refused>>
+    /\ IF ~refused
+          THEN Rebound /\ held' = FALSE /\ Done("rehook", None, "ok")
+       ELSE IF Fault = "loop"
+          THEN UNCHANGED <<row, held>> /\ Done("rehook", None, "refused")
+       ELSE UNCHANGED row /\ held' = TRUE /\ Done("hold", None, "ok")
+
+\* The inbox takes a delivery, on the hook that has claimed the name: no longer refused, and a held claim's rehook runs.
+Admit ==
+    /\ refused
+    /\ ~claiming
+    /\ refused' = FALSE
+    /\ held' = FALSE
+    /\ UNCHANGED <<bus, claiming>>
+    /\ IF held THEN Rebound /\ Done("rehook", None, "ok")
+               ELSE UNCHANGED row /\ Done("admit", None, "ok")
 
 \* A read needs no hook and changes nothing.
 Read == UNCHANGED <<bus, row>> /\ Done("read", None, "ok")
@@ -117,8 +163,10 @@ Unhook ==
 
 Next ==
     \/ Restart
+    \/ RefusedExit
     \/ Rehook
-    \/ /\ UNCHANGED claiming
+    \/ Admit
+    \/ /\ UNCHANGED <<claiming, refused, held>>
        /\ \/ Read
           \/ \E need \in Roles : Act(need)
           \/ \E r \in Roles : Hook(r)
@@ -134,7 +182,13 @@ OnlyTheAIHooks ==
 
 \* The AI's hook outlives its bus hook: once the new bus hook has claimed the name, a row the AI hooked and has not
 \* unhooked since is hooked (Emma and Stella, 2026-12-01).
-HookSurvivesRestart == ~claiming /\ row.role # None => Hooked(row)
+\* While the claim is held (the inbox refuses every delivery, so no hook stays to be bound to) the row waits for the
+\* delivery that ends the hold.
+HookSurvivesRestart == ~claiming /\ ~held /\ row.role # None => Hooked(row)
+
+\* The rehook runs only on a hook that stays: never on a claim made while the inbox refuses its deliveries, whose hook
+\* ends before the rehook could read it (Studio, 2026-12-03).
+RehookOnlyOnLiveHook == [][last'.op = "rehook" => ~refused' /\ last'.out = "ok"]_vars
 
 \* A role is only ever the one the AI asked for, in the step it asked.
 RoleAsked == [][row'.role # row.role /\ row'.role # None => last'.op = "hook" /\ last'.asked = row'.role]_vars
