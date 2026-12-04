@@ -96,9 +96,19 @@ func TestShowAndQueueAreSummariesUnlessFull(t *testing.T) {
 			t.Errorf("%s: changed:\n%s", c.body, r.Output)
 		}
 	}
+	// A queue under the cap but longer than the summary's list is a summary too: the full list only when asked.
+	f := &fake{answers: []result{{Output: []byte(bigQueue(kQueueLines + 1))}}}
+	if r, _ := callWith(t, f, "stella", `{"action":"queue"}`); !strings.Contains(string(r.Output), fmt.Sprintf("queue: %d producers", kQueueLines+1)) ||
+		strings.Contains(string(r.Output), fmt.Sprintf("c%d stream=", kQueueLines)) {
+		t.Errorf("a queue of %d producers is not a summary:\n%s", kQueueLines+1, r.Output)
+	}
+	f = &fake{answers: []result{{Output: []byte(bigQueue(kQueueLines))}}}
+	if r, _ := callWith(t, f, "stella", `{"action":"queue"}`); string(r.Output) != inNexusHints(bigQueue(kQueueLines)) {
+		t.Errorf("a queue of %d producers changed:\n%s", kQueueLines, r.Output)
+	}
 	// One record over the cap is cut at a line, saying so; other verbs are never shaped.
 	huge := "{\n" + strings.Repeat("  \"x\": 1,\n", 5000) + "}\n"
-	f := &fake{answers: []result{{Output: []byte(huge)}}}
+	f = &fake{answers: []result{{Output: []byte(huge)}}}
 	if r, _ := callWith(t, f, "stella", `{"action":"show","args":["c1"]}`); len(r.Output) > kSummaryCap+200 || !strings.Contains(string(r.Output), "full: true returns all of it") {
 		t.Errorf("one record over the cap: %d bytes", len(r.Output))
 	}
