@@ -11,6 +11,12 @@
 #   linux-release  the same on Linux with clang and lld: no window (CMakeLists.txt), but its logic, the link and
 #                  nexus-server; named ON so a build directory configured without them turns them on; no sandbox tools
 #                  (claude-driver-wall-linux builds those)
+#   linux-pr       linux-release compiled at -O0 (NDEBUG kept: asserts off, as in Release), for ci.yml's linux job and its
+#                  build directory (cache-warm.yml): a pull request that edits a widely included header recompiles ~90
+#                  translation units, 2 to 3.3 times faster at -O0 (hub.cpp 8.7 s to 2.6 s, server.cpp 7.3 s to 3.3 s,
+#                  supervisor_test.cpp 7.6 s to 2.3 s on hetzner1, 2026-12-04), which fits the job's 2 minutes. The
+#                  optimised build (-O3, with LTO) is the nightly's linux-release, as macOS's is (mac-debug per pull
+#                  request, mac-release nightly)
 #   linux-window   linux-release with the window (NEXUS_WINDOW=ON: Prax's Wayland and fontconfig backends, never X11),
 #                  for ci.yml's linux-window job; the packages it needs come from nova-fleet runner-packages
 #   linux-asan     Debug with the sanitizers on Linux, with clang and lld, without the window, its logic and the link
@@ -23,7 +29,7 @@ inputs:
     default: ""
 
   config:
-    description: mac-release, mac-debug, mac-asan, ios-device, ios-simulator, android, linux-release, linux-window or linux-asan
+    description: mac-release, mac-debug, mac-asan, ios-device, ios-simulator, android, linux-release, linux-pr, linux-window or linux-asan
     required: true
   targets:
     description: the targets to build (empty for all, unless `selection` is given)
@@ -139,6 +145,10 @@ runs:
               -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-33 "${launch[@]}" "-DNEXUS_LTO=$LTO" ;;
           linux-release)
             CC=clang CXX=clang++ cmake -S . -B "$DIR" ${generator[@]+"${generator[@]}"} -DCMAKE_BUILD_TYPE=Release "${linux_server[@]}" "${launch[@]}" \
+              -DCMAKE_LINKER_TYPE=LLD "-DCMAKE_EXE_LINKER_FLAGS=-Wl,--thinlto-cache-dir=$NEXUS_CACHES/lto" "-DNEXUS_LTO=$LTO" ;;
+          linux-pr)
+            CC=clang CXX=clang++ cmake -S . -B "$DIR" ${generator[@]+"${generator[@]}"} -DCMAKE_BUILD_TYPE=Release "${linux_server[@]}" "${launch[@]}" \
+              "-DCMAKE_C_FLAGS_RELEASE=-O0 -DNDEBUG" "-DCMAKE_CXX_FLAGS_RELEASE=-O0 -DNDEBUG" \
               -DCMAKE_LINKER_TYPE=LLD "-DCMAKE_EXE_LINKER_FLAGS=-Wl,--thinlto-cache-dir=$NEXUS_CACHES/lto" "-DNEXUS_LTO=$LTO" ;;
           linux-window)
             CC=clang CXX=clang++ cmake -S . -B "$DIR" ${generator[@]+"${generator[@]}"} -DCMAKE_BUILD_TYPE=Release "${linux_window[@]}" "${launch[@]}" \
