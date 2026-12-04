@@ -1,0 +1,58 @@
+#!/bin/sh
+# Packs the Android app into a signed APK, with no Gradle (docs/android.md, "The app"): the manifest a configure wrote
+# (BUILD/android/AndroidManifest.xml, cmake/android_manifest.xml.in) linked by aapt2 against the platform's android.jar,
+# libnexus.so stripped into lib/arm64-v8a/ uncompressed, zipalign'd (the library on a 16 KiB page, as Android 15 and
+# newer want), then signed by apksigner.
+#
+#   tools/android-apk.sh BUILD OUT.apk KEYSTORE
+#
+# BUILD    an Android build directory with libnexus.so built (cmake --build BUILD --target nexus_android)
+# KEYSTORE a debug keystore (keytool -genkeypair ... -alias androiddebugkey -storepass android, docs/android.md): the APK
+#          is a debug build, debuggable, signed with Android's debug convention (alias androiddebugkey, password
+#          "android"). A release key is another layer's, never this script's.
+#
+# The SDK is ANDROID_HOME (build-tools 37.0.0 and platforms/android-35), the NDK ANDROID_NDK_ROOT (its llvm-strip). The
+# symbolised library stays in BUILD, for reading a crash's stack (docs/android.md).
+set -eu
+
+if [ $# -ne 3 ]; then
+    echo "usage: tools/android-apk.sh BUILD OUT.apk KEYSTORE" >&2
+    exit 2
+fi
+build=$1
+out=$2
+keystore=$3
+: "${ANDROID_HOME:?set ANDROID_HOME to the Android SDK (build-tools 37.0.0, platforms/android-35)}"
+: "${ANDROID_NDK_ROOT:?set ANDROID_NDK_ROOT to the Android NDK r30 (its llvm-strip)}"
+tools=$ANDROID_HOME/build-tools/37.0.0
+platform=$ANDROID_HOME/platforms/android-35/android.jar
+strip=$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip
+manifest=$build/android/AndroidManifest.xml
+library=$build/libnexus.so
+
+for need in "$tools/aapt2" "$tools/zipalign" "$tools/apksigner" "$platform" "$strip" "$manifest" "$library" "$keystore"; do
+    if [ ! -e "$need" ]; then
+        echo "tools/android-apk.sh: $need is missing (docs/android.md, \"The app\", says what each needs)" >&2
+        exit 1
+    fi
+done
+
+stage=$build/apk
+rm -rf "$stage"
+mkdir -p "$stage/lib/arm64-v8a"
+# The manifest alone, against the platform's resources (the theme it names); --debug-mode makes it debuggable, so that
+# `adb shell run-as` reaches the app's files.
+"$tools/aapt2" link --debug-mode -I "$platform" --manifest "$manifest" -o "$stage/unaligned.apk"
+"$strip" --strip-unneeded -o "$stage/lib/arm64-v8a/libnexus.so" "$library"
+# The library stored, not deflated: the manifest's extractNativeLibs false has the system map it from the APK.
+(cd "$stage" && python3 -I -c '
+import sys, zipfile
+with zipfile.ZipFile("unaligned.apk", "a") as apk:
+    apk.write("lib/arm64-v8a/libnexus.so", compress_type=zipfile.ZIP_STORED)
+')
+"$tools/zipalign" -f -P 16 4 "$stage/unaligned.apk" "$stage/aligned.apk"
+"$tools/apksigner" sign --ks "$keystore" --ks-key-alias androiddebugkey --ks-pass pass:android --key-pass pass:android \
+    --out "$out" "$stage/aligned.apk"
+"$tools/apksigner" verify "$out"
+rm -rf "$stage"
+echo "tools/android-apk.sh: $out ($(wc -c < "$out") bytes)"

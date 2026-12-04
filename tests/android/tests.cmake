@@ -5,6 +5,9 @@
 #
 # android_unit_build_parts: the build holds no processes and no macOS (src/build_parts.h), and the program is Android
 # arm64's. Its reversed witness, android_unit_build_parts_planted, expects processes and must fail.
+#
+# The app itself (libnexus.so, NEXUS_ANDROID_WINDOW) is a shared library over Android's own loader, which qemu's user
+# mode has not: it is built here, and run on a device (docs/android.md, "The app").
 
 add_executable(android_unit_build_parts ${PROJECT_SOURCE_DIR}/tests/android/build_parts_unit.cpp)
 target_compile_options(android_unit_build_parts PRIVATE ${NEXUS_WARNINGS})
@@ -18,6 +21,14 @@ target_compile_definitions(android_unit_build_parts_planted PRIVATE NEXUS_TEST_E
 target_include_directories(android_unit_build_parts_planted PRIVATE ${PROJECT_SOURCE_DIR}/src)
 add_test(NAME android_unit_build_parts_planted COMMAND android_unit_build_parts_planted)
 set_tests_properties(android_unit_build_parts_planted PROPERTIES LABELS "unit;android" TIMEOUT 30 WILL_FAIL TRUE)
+
+# android_launch_unit: what the app reads at launch (src/android_launch.h): the launch intent's extras as the iOS app's
+# arguments, the arguments with every refusal, and the app's directories (HOME, no_backup, the public line's copy).
+add_executable(android_launch_unit ${PROJECT_SOURCE_DIR}/tests/android/launch_unit.cpp)
+target_compile_options(android_launch_unit PRIVATE ${NEXUS_WARNINGS})
+target_link_libraries(android_launch_unit PRIVATE nexus_android_launch)
+add_test(NAME android_launch_unit COMMAND android_launch_unit)
+set_tests_properties(android_launch_unit PROPERTIES LABELS "unit;android" TIMEOUT 30)
 
 # Where the tests below keep their directories (each makes only its own last level, as on iOS).
 file(MAKE_DIRECTORY ${CMAKE_BINARY_DIR}/tests/android)

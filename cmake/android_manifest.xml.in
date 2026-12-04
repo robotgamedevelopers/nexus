@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The Android app's manifest (cmake/android.cmake fills in the version; tools/android-apk.sh packs it). One activity,
+     the platform's own android.app.NativeActivity over libnexus.so (src/main_android.cpp), and no code of nexus's own
+     in Java yet (hasCode false).
+     - configChanges: every change the activity takes itself rather than be made again, which would end the window and
+       its link. Prax's Android backend reports a change of display or locale to the window (pr/app_android.h).
+     - allowBackup false: nothing of the app's goes into a backup, the device's ssh key in no_backup above all
+       (docs/android.md).
+     - INTERNET: ssh and mosh to the server. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.robotgamedevelopers.nexus"
+    android:versionCode="@NEXUS_ANDROID_VERSION_CODE@"
+    android:versionName="@PROJECT_VERSION@">
+    <uses-sdk android:minSdkVersion="33" android:targetSdkVersion="35" />
+    <uses-permission android:name="android.permission.INTERNET" />
+    <application
+        android:label="nexus"
+        android:hasCode="false"
+        android:allowBackup="false"
+        android:extractNativeLibs="false">
+        <activity
+            android:name="android.app.NativeActivity"
+            android:exported="true"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|density|keyboard|keyboardHidden|navigation|uiMode|fontScale|locale|layoutDirection">
+            <meta-data android:name="android.app.lib_name" android:value="nexus" />
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

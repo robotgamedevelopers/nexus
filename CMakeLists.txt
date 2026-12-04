@@ -126,10 +126,20 @@ FetchContent_Declare(prax
     # build tool that compares times (MSBuild on Windows) stops compiling the shaders on every build once an input is
     # newer than an unchanged header. And two for iOS on top (the fork's nexus-uikit-touch-2, fd8a9cdc): a finger's drag
     # pans, as Scroll events with UIKit's own coast, where the ui context asks for it (prUiSetTouchPans); and no shortcuts
-    # bar over the keyboard while nothing is edited. Tested on the iOS 27.2 simulator beside Safari. Prax is not patched
-    # here: the pin is a commit.
-    URL https://codeload.github.com/robotgamedevelopers/prax/tar.gz/fd8a9cdcf4297af35a2ee8422a0725a685847341
-    URL_HASH SHA256=048f74f4caf26258eecad3fa8d03776bdc556d050607e57edb3f34f45e33d73b
+    # bar over the keyboard while nothing is edited. Tested on the iOS 27.2 simulator beside Safari. And the Android
+    # client's six (the fork's nexus-android, fd5c91c6: d428e1a3 merged with each, then with fd8a9cdc; each a branch of
+    # its own offered to Prax): android-surface, a PrSurfaceKind_AndroidWindow surface (the activity's ANativeWindow)
+    # that the Vulkan backend presents through VK_KHR_android_surface; android-app, lib/app's Android backend over
+    # NativeActivity and the NDK's native_app_glue (pr/app_android.h: android_main hands the glue's activity over with
+    # prAppAndroidSetActivity, then prAppCreate's default backend is Android's; the program's Java side gives the insets
+    # and the hardware keyboard), its lifecycle a TLA+ module of its own; android-font, lib/font's Android backend
+    # (PrFontSystemBackend_Android, the default there), the system's fonts as /system/etc/fonts.xml lists them;
+    # vulkan-vertex-stores-optional, vertexPipelineStoresAndAtomics asked for only where the device has it (the
+    # Mali-G1-Ultra has not, and Prax fell back to drawing nothing); studio-surface-change, a window's swap chain follows
+    # its surface (Android gives a new window on every resume); and android-audio, lib/audio's AAudio backend, Android's
+    # output. Prax is not patched here: the pin is a commit.
+    URL https://codeload.github.com/robotgamedevelopers/prax/tar.gz/fd5c91c6d677d03f9888ea942d96af699e067f9e
+    URL_HASH SHA256=01d14feacb2b18127b1347c86bd0f8e40783071fdf0ce8a92e29d5914133647f
     # SYSTEM: Prax's headers use Clang nullability, which -Wpedantic rejects in our code otherwise.
     SYSTEM
     EXCLUDE_FROM_ALL)
