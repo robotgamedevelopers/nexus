@@ -13,6 +13,7 @@ accounts_unit_ais_cap                       nightly  ALWAYS              # 1.05 
 scanner_glow_unit                           nightly  NEXUS_ANDROID       # 43.9 s through qemu
 sync_unit_queue_frames_ten_mib_to_a_reconnecting_window nightly NEXUS_ANDROID  # 11.8 s through qemu
 sync_unit_queue_frames_ten_mib_to_a_fresh_window nightly NEXUS_ANDROID  # 9.7 s through qemu
+sync_unit_shard_7                           nightly  NEXUS_ANDROID       # 12.8 s through qemu (format4_read_caps; PR #904)
 
 # The happy path of each feature, end to end, on every pull request.
 link_e2e_loopback                           pr       NEXUS_LINK          # connect: nexus-server over ssh, one round trip
