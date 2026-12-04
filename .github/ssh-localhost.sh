@@ -13,6 +13,12 @@
 #     own login alone (AllowUsers; no passwords, no forwarding); it grants nothing the job's login does not already have;
 #   - it is stopped by PID in an always() step (`--stop DIR`, below), so it dies with the job even when a test fails.
 #
+# It takes as many connections at once as ctest -j starts: sshd's default MaxStartups (10:30:100) drops unauthenticated
+# connections at random once 10 are in flight, and the link's tests start about twenty bootstraps in the same instant
+# (nightly 47096329650: link_e2e_secret and link_e2e_verified_claude, "Connection reset by 127.0.0.1"; on hetzner1, 15
+# of 60 concurrent ssh dropped with the default, 0 of 300 with 1000:30:1000). A bare `MaxStartups 1000` raises only the
+# full mark and still drops from the tenth, so start and full are both stated.
+#
 #   bash .github/ssh-localhost.sh DIR          starts it under DIR (made here, 0700) and writes NEXUS_E2E_SSH to
 #                                              $GITHUB_ENV (or prints it when GITHUB_ENV is unset); its pid is DIR/sshd.pid
 #   bash .github/ssh-localhost.sh --stop DIR   stops it by that PID and fails if it is still running (nothing to stop: a
@@ -73,6 +79,7 @@ StrictModes no
 PermitUserEnvironment no
 X11Forwarding no
 AllowTcpForwarding no
+MaxStartups 1000:30:1000
 LogLevel ERROR
 EOF
 "$sshd" -t -f "$dir/sshd_config"
