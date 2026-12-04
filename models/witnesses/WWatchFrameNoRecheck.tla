@@ -9,7 +9,7 @@ BrokenFrameCommit ==
        IN /\ seen' = updated
           /\ shared' = updated
           /\ frame' = IdleFrame
-          /\ UNCHANGED <<osGroup, recheck, poll, changes, titles>>
+          /\ UNCHANGED <<osGroup, execd, recheck, poll, changes, titles>>
           /\ last' = [op |-> "frame-commit", changed |-> TRUE, recheck |-> FALSE]
 
 BrokenSpec == Init /\ [][NextWith(FrameStart, BrokenFrameCommit, PollCommit)]_vars

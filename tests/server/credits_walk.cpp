@@ -24,7 +24,11 @@
 //   credits_walk <seed> <steps> <out.tla> [--faulty-stack | --faulty-said | --faulty-stays | --faulty-sent |
 //                                          --faulty-lost | --faulty-switch | --faulty-red | --faulty-stale |
 //                                          --faulty-blind | --faulty-reset | --faulty-modelout |
-//                                          --faulty-modelkept | --faulty-waitsent]
+//                                          --faulty-modelkept | --faulty-waitsent | --faulty-forget]
+//
+// A restart carries an account out of credits with a reset time ahead over to the next server's supervisor, as the
+// credits book does (server/credits_book.h, Config::outAtStart); --faulty-forget plants the server before it, which
+// kept the credits in memory only, so a restart while held ended the hold (Studio, 2026-12-03).
 //
 // And the model limit (Glenn, 2026-12-02): Fable's own limit on the Claude account, reported as the driver now reports
 // it (a model-limit error, or a usage-limit error while its own reading shows Fable alone used up, which the
@@ -47,6 +51,7 @@
 #include "accounts/registry.h"
 #include "cursor.h"
 #include "driver/protocol.h"
+#include "server/credits_book.h"
 #include "server/supervisor.h"
 #include "sync/actions.h"
 #include "sync/client.h"
@@ -143,7 +148,7 @@ struct Layer : sync::Responder {
 int main(int argc, char** argv) {
     bool stack = false, said = false, stays = false, sentFault = false, lost = false, switchFault = false, red = false;
     bool staleFault = false, blind = false, resetFault = false, modelOutFault = false, modelKeptFault = false,
-         waitSentFault = false;
+         waitSentFault = false, forgetFault = false;
     std::vector<const char*> args;
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--faulty-stack") == 0) stack = true;
@@ -159,6 +164,7 @@ int main(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--faulty-modelout") == 0) modelOutFault = true;
         else if (std::strcmp(argv[i], "--faulty-modelkept") == 0) modelKeptFault = true;
         else if (std::strcmp(argv[i], "--faulty-waitsent") == 0) waitSentFault = true;
+        else if (std::strcmp(argv[i], "--faulty-forget") == 0) forgetFault = true;
         else args.push_back(argv[i]);
     }
     if (args.size() != 3) {
@@ -406,6 +412,8 @@ int main(int argc, char** argv) {
 
     pass();
     std::vector<std::string> trace{record()};
+    bool forgotHold = false;    // --faulty-forget: a restart while held, its hold forgotten
+    int keptAcross = 0;         // restarts that carried the credits over by the book (Config::outAtStart)
     int limits = 0, outLimits = 0, answers = 0, restarts = 0, heldTries = 0, resets = 0, kept = 0, switches = 0,
         switchesOut = 0, blocked = 0, throttles = 0, waitTries = 0, keptTicks = 0, wakesDelivered = 0, wakesKept = 0,
         busDelivered = 0;
@@ -726,10 +734,22 @@ int main(int argc, char** argv) {
                 } else if (idle() && rng.below(3) == 0) {
                     heldRestarts += sup->state().modelLimitPending;
                     const sync::DriverState durable = sup->state();
+                    // The credits book as Drivers keeps it (server/credits_book.h): out with a reset time puts the
+                    // account in, and the next server's supervisor takes it at its start (Config::outAtStart).
+                    // --faulty-forget: the server before it, which kept the credits in memory only.
+                    CreditsBook book;
+                    const sync::Credits was = sup->credits();
+                    if (was.out && was.resetAt != 0) book.out(was.account, was.resetAt);
+                    Config next = config(account, automatic, model);
+                    if (const std::uint64_t until = book.until(account, gWall / 1000); until != 0 && !forgetFault) {
+                        next.outAtStart = sync::Credits{true, until, account};
+                        ++keptAcross;
+                    }
+                    forgotHold = forgotHold || (forgetFault && sup->creditsHeld() && sup->credits().out);
                     sup.reset();
                     makeHub();
                     inFlight.clear();
-                    sup.emplace(config(account, automatic, model), durable, now, &o);
+                    sup.emplace(next, durable, now, &o);
                     settle();
                     bubbles = sup->credits().out ? 1 : 0;
                     ++restarts;
@@ -741,6 +761,7 @@ int main(int argc, char** argv) {
         trace.push_back(record());
         // A faulty walk stops once its bug shows: the counters stay within the spec's small bounds.
         const bool faulty = stack || said || stays || sentFault || lost || switchFault || waitSentFault;
+        if (forgotHold) break;
         if (modelOutFault && modelOut > 0) break;
         if (modelKeptFault && sup->state().modelLimitPending && model != "fable") break;
         if (faulty && (bubbles > 1 || told > 0 || sent > 0 || (bubbles > 0) != sup->credits().out ||
@@ -778,7 +799,7 @@ int main(int argc, char** argv) {
         "by the server, %d by the person's /model, %d efforts that kept the hold, %d restarts and %d stops while held\n",
         modelLimits, fableReadings, autoSwitches, modelChoices, effortsHeld, heldRestarts, heldStops);
     const bool anyFault = stack || said || stays || sentFault || lost || switchFault || red || staleFault || blind ||
-        resetFault || modelOutFault || modelKeptFault || waitSentFault;
+        resetFault || modelOutFault || modelKeptFault || waitSentFault || forgetFault;
     std::printf("credits_walk: the stated wait: %d throttles, %d server turns tried while a stated wait was ahead, %d "
         "wakes kept, %d sent after it by the server's pass (%d passes with one kept), %d bus messages sent after it\n",
         throttles, waitTries, wakesKept, wakesDelivered, keptTicks, busDelivered);
@@ -793,7 +814,7 @@ int main(int argc, char** argv) {
         return 1;
     }
     if (!(stack || said || stays || sentFault || lost || switchFault || red || staleFault || blind || resetFault ||
-          modelOutFault || modelKeptFault || waitSentFault) &&
+          modelOutFault || modelKeptFault || waitSentFault || forgetFault) &&
             steps >= 500 && (reused == 0 || rotations == 0 || rotationsRefused == 0 || asks == 0 || refusedStarts == 0 ||
             resultsOut == 0 || resultsHave == 0 || resultsNone == 0 || lateResults == 0 || painted == 0 || usages == 0 ||
             knownResets == 0 || aged == 0 || keptPastReuse == 0)) {
@@ -802,13 +823,14 @@ int main(int argc, char** argv) {
     }
     // A walk that never runs out, checks while out, comes back, restarts, holds a turn of the server's or sees a reset
     // time come checks too little: say so loudly.
-    if (!(stack || said || stays || sentFault || lost || switchFault || modelOutFault || modelKeptFault || waitSentFault) &&
+    if (!(stack || said || stays || sentFault || lost || switchFault || modelOutFault || modelKeptFault || waitSentFault ||
+          forgetFault) &&
             steps >= 500 && (limits == 0 ||
             outLimits == 0 || answers == 0 || restarts == 0 || heldTries == 0 || resets == 0 || kept == 0 ||
-            switchesOut == 0 || blocked == 0)) {
+            switchesOut == 0 || blocked == 0 || keptAcross == 0)) {
         std::fprintf(stderr, "credits_walk: the walk reached too little (limits %d, while out %d, kept %d, answered "
-            "%d, restarts %d, held %d, resets %d, switches while out %d, holding starting %d)\n", limits, outLimits,
-            kept, answers, restarts, heldTries, resets, switchesOut, blocked);
+            "%d, restarts %d, held %d, resets %d, switches while out %d, holding starting %d, held across a restart "
+            "%d)\n", limits, outLimits, kept, answers, restarts, heldTries, resets, switchesOut, blocked, keptAcross);
         return 1;
     }
     return 0;

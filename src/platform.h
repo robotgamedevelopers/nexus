@@ -159,10 +159,12 @@ bool coverScreen(const PrSurface& surface);
 // is the active app too; off, a notice posted while nexus is active is kept without either (notice_look.h): in macOS's
 // list, in the Linux desktop's history (low urgency), or behind Windows' notification-area icon. `active` is whether
 // nexus's window has the keyboard now (main.cpp); macOS's centre knows that for itself and ignores it.
+// On iOS and iPadOS the notification centre's, as on macOS (platform_ios.mm), while the app runs: one in the
+// background is suspended and its link with it, so a notice there wants a push, which is not built.
 // On Linux the desktop's notification service over the session bus (desktop_notify.h), connected at the first post:
 // no permission is asked (the desktop has none to ask), a click is the notice's default action, and a desktop with no
 // notification server is said once on stderr.
-#if NEXUS_MACOS || defined(_WIN32) || defined(__linux__)
+#if NEXUS_MACOS || defined(_WIN32) || defined(__linux__) || (defined(__APPLE__) && TARGET_OS_IPHONE)
 void notificationsStart(std::function<void()> wake);
 void postNotification(std::uint64_t session, const std::string& title, const std::string& body, bool sound = true,
                       bool whenActive = true, bool active = false);
@@ -171,9 +173,6 @@ std::vector<std::uint64_t> takeNotificationClicks();
 #endif
 
 #if !NEXUS_PROCESSES
-// Whether the UIKit view behind `surface` is laid out in a regular horizontal size class (an iPad's full screen, or a
-// wide part of it), as against a compact one (an iPhone, or a narrow iPad split). False for any other surface.
-bool regularWidth(const PrSurface& surface);
 // Lets the UIKit view behind `surface` go as the first responder, so that Prax, raising the keyboard at the end of this
 // frame, makes it the first responder afresh and the system presents its keyboard whole (keyboard_start.h). Nothing
 // for any other surface.

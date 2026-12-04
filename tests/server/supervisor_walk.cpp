@@ -348,6 +348,7 @@ public:
     std::size_t resumes() const { return resumes_; }
     std::size_t marked() const { return marked_; }
     std::size_t recovered() const { return recovered_; }
+    std::size_t unreachables() const { return unreachables_; }
     std::size_t told() const { return told_; }
     std::size_t broken() const { return broken_; }
     std::size_t continued() const { return continued_; }
@@ -655,7 +656,10 @@ private:
                 return say(Credential{Billing::Subscription, "max"}, rng);
             }
             if (r < 13) {
-                return say(Error{"it failed", "try again", open, ErrorCode::Harness}, rng);
+                // A harness failure, or a provider not reached (reach.py): one recoverable error to the model (an error
+                // of code ""), never a lost login. Told apart by the turn, so that the walk's draws are as before.
+                return say(Error{"it failed", "try again", open, open % 2 != 0 ? ErrorCode::Harness :
+                    ErrorCode::Unreachable}, rng);
             }
             if (r < 14) {
                 // A rate limit or an overload: shown down, and owed no recovery (Supervisor.tla thr).
@@ -682,7 +686,8 @@ private:
             case 1: return say(Credential{rng.chance(3) ? Billing::ApiKey : Billing::Subscription, "max"}, rng);
             case 2: return say(Credential{rng.chance(3) ? Billing::None : Billing::Subscription, ""}, rng);
             case 3: return say(Error{"it failed", "try again", std::nullopt, rng.chance(4) ? ErrorCode::NoCredential :
-                rng.chance(2) ? ErrorCode::SessionNotFound : ErrorCode::Other}, rng);
+                rng.chance(2) ? ErrorCode::SessionNotFound : open % 2 != 0 ? ErrorCode::Other : ErrorCode::Unreachable},
+                rng);
             case 4: return say(Error{"it failed", "try again", open != 0 && rng.chance(2) ? open : someTurn(rng),
                 ErrorCode::Harness}, rng);
             case 5: return say(Hello{1, "walk"}, rng);
@@ -741,11 +746,12 @@ private:
             t = d->turn;
             v = std::string(outcomeName(d->outcome));
         } else if (const Error* e2 = std::get_if<Error>(&m)) {
+            if (e2->code == ErrorCode::Unreachable) ++unreachables_;
             const bool limit = e2->code == ErrorCode::UsageLimit || e2->code == ErrorCode::ModelLimit;
             kind = limit ? "limit" : "error";
             t = e2->turn.value_or(0);
             v = limit ? (e2->code == ErrorCode::UsageLimit ? "usage" : "model")
-                : e2->code == ErrorCode::NoCredential ? "no-credential"
+                : e2->code == ErrorCode::NoCredential ? "no-credential"    // Unreachable: "", any harness failure
                 : e2->code == ErrorCode::RateLimit ? "rate-limit" : "";
         } else if (const ChildAgents* a = std::get_if<ChildAgents>(&m)) {
             kind = "agents";
@@ -950,6 +956,7 @@ private:
     std::size_t resumes_ = 0;   // restarts that told an interrupted AI to go on
     std::size_t marked_ = 0;    // restarts that found only the working mark (the stop had cut the turn)
     std::size_t recovered_ = 0; // recoveries run (the model's rcs)
+    std::size_t unreachables_ = 0;  // errors of a provider not reached (ErrorCode::Unreachable) the driver said
     std::size_t told_ = 0;      // of them, the ones that told the AI to go on
     std::size_t broken_ = 0;      // steps that left the session broken: crashed or a turn errored
     Millis now_ = 1000;
@@ -1039,14 +1046,20 @@ int walk(std::uint64_t seed, std::uint64_t steps, Fault fault, bool churn, bool 
     std::printf("supervisor_walk: seed %llu, %llu steps%s: %zu records, %zu prompts (%zu queued, %zu taken), "
                 "%zu written, %zu stops, %zu replies, "
                 "%zu tools, %zu stopped, %zu cut, %zu notices, %zu restarts (%zu resumed, %zu by the mark), %zu removals, "
-                "%zu broken, %zu recoveries (%zu told to go on), %zu stops with no turn open, %zu continued, "
+                "%zu broken, %zu recoveries (%zu told to go on), %zu unreachable, %zu stops with no turn open, %zu continued, "
                 "%zu swaps (%zu stale drivers retired) -> %s\n",
                 static_cast<unsigned long long>(seed), static_cast<unsigned long long>(steps),
                 faults[static_cast<int>(fault)], records.size(), w.sent(), w.queued(), w.taken(), w.written(), w.stops(),
                 w.count(Effect::What::Reply),
                 w.count(Effect::What::Tool), w.count(Effect::What::Stopped), w.count(Effect::What::Cut),
                 w.count(Effect::What::Notice), w.restarts(), w.resumes(), w.marked(), w.removals(), w.broken(),
-                w.recovered(), w.told(), w.agentStops(), w.continued(), w.adopts(), w.retiredStale(), path);
+                w.recovered(), w.told(), w.unreachables(), w.agentStops(), w.continued(), w.adopts(), w.retiredStale(), path);
+    // The plain walks (tlc_supervisor_trace_seed_*) bind it; the others have their own steps to cover.
+    if (fault == Fault::None && !churn && !reports && !swaps && !compactions && w.unreachables() == 0) {
+        std::fprintf(stderr, "supervisor_walk: the walk never said a provider was not reached (ErrorCode::Unreachable), "
+                     "so its trace binds nothing of it; try another seed\n");
+        return 1;
+    }
     if (swaps && w.retiredStale() == 0) {
         std::fprintf(stderr, "supervisor_walk: the walk with swaps never retired a stale driver; try another seed\n");
         return 1;

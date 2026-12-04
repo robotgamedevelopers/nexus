@@ -820,13 +820,14 @@ if(NEXUS_WINDOW)
         set_tests_properties(window_functional_restart PROPERTIES LABELS functional TIMEOUT 60 SKIP_RETURN_CODE 77)
     endif()
 
-    # On Windows the window's link through WSL2 does not pass a server command on (docs/mock.md), so --server-command
-    # is refused there before any window opens, never accepted and dropped. Without the refusal the window starts the
-    # relay instead and the test times out.
+    # On Windows --server-command goes to the WSL2 relay as `-- COMMAND` (since d6b5c093; relay_words.h
+    # relayWithServerCommand, its cases in tests/relay/relay_test.cpp). The window reads it on that path: an empty one is
+    # refused there, before the relay starts and before any window opens. Until 2026-12-03 this test asked for the old
+    # refusal of every server command on Windows, which d6b5c093 removed, and timed out with the window running.
     if(WIN32 AND TARGET nexus)
-        add_test(NAME window_server_command_refused COMMAND nexus --server localhost --server-command fake-server)
-        set_tests_properties(window_server_command_refused PROPERTIES LABELS functional TIMEOUT 30
-            PASS_REGULAR_EXPRESSION "--server-command is not supported on Windows")
+        add_test(NAME window_server_command_empty COMMAND nexus --server localhost --server-command " ")
+        set_tests_properties(window_server_command_empty PROPERTIES LABELS functional TIMEOUT 30
+            PASS_REGULAR_EXPRESSION "--server-command: the server command is empty")
     endif()
 endif()
 

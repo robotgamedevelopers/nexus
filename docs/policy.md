@@ -1212,8 +1212,12 @@ take the work (the session is pinned, or Auto finds no other signed-in subscript
   and a hold the limit put on starting lifts, so the prompts the person queued go on the new account. Nothing else is
   sent: the switch is the person's, or the server's rotation (`Supervisor::setAccount`, `Credits::accountChanged`).
 
-It is held in memory, like the activity: a server that starts again shows no bubble until a turn reaches the limit
-again. `models/OutOfCredits.tla` states it (`OneBubble`, `NothingSaidWhileOut`, `BubbleOnlyWhileOut`,
+Out with a reset time still ahead is kept across a start: the server writes each such account and its reset time to
+`<dir>/credits` (`src/server/credits_book.h`), and the next server's supervisor for a session on that account starts
+out, with its bubble and its reset time, and holds what the person did not ask for until then
+(`Config::outAtStart`). `nexus-server check-ais` and the window's readiness say "out of credits until <time>", not
+signed out (Studio, 2026-12-03: an Antigravity account out for days read as signed out after a restart whose first
+start found no network). Out with no reset time is held in memory, like the activity. `models/OutOfCredits.tla` states it (`OneBubble`, `NothingSaidWhileOut`, `BubbleOnlyWhileOut`,
 `NoCursorWhileOut`, `HeldOnlyWhileOut`, `NothingSentWhileHeld`, `ResetKept`, `HeldWhileAhead`,
 `AccountNamed`, `BlockedOnlyByItsAccount`), with a reversed witness for each of `OneBubble`, `NothingSaidWhileOut`,
 `BubbleOnlyWhileOut`, `NothingSentWhileHeld`, `ResetKept`, `HeldWhileAhead`, `AccountNamed` and
@@ -1221,8 +1225,10 @@ again. `models/OutOfCredits.tla` states it (`OneBubble`, `NothingSaidWhileOut`, 
 `WCreditsResetUnheld`, `WCreditsSwitch`, `WCreditsBlocked`), bound to the code by `OutOfCreditsTrace.tla`
 (`credits_walk`, whose `--faulty-red` walk, the window drawing the old red, TLC rejects); `supervisor_unit_out_of_credits`, `supervisor_unit_credits_held`, `supervisor_unit_credits_kept`,
 `supervisor_unit_credits_switch`, `supervisor_unit_credits_cursor`, `sync_unit` `out_of_credits_reaches_the_window` and
-`window_functional_out_of_credits` test it. The hold is in memory too: a swap keeps it (the reset time travels with
-the credits; the account is the session's), a restart forgets it with the bubble.
+`window_functional_out_of_credits` test it. A swap keeps the hold (the reset time travels with the credits; the
+account is the session's), and so does a restart, by the credits book (`HoldOutlivesRestart`, witness
+`WCreditsForget`, the `--faulty-forget` walk; `supervisor_unit_credits_at_start`, `credits_book_unit`,
+`ais_unit_health`).
 
 #### Credits at a switch
 

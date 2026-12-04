@@ -185,6 +185,14 @@ for line in sys.stdin:
     with open(home / "methods.log", "a") as f:
         f.write(m + "\n")
     result = {}
+    if (home / "auth-required").exists() and m in {"account/read", "session/new", "session/start"}:
+        # The answer a harness gives when its login could not be checked, a lost login or a network that is not there
+        # (reach.py); the file's text, if any, is what it wrote to stderr first (agy: "token may still be valid").
+        said = (home / "auth-required").read_text()
+        if said:
+            print(said, file=sys.stderr, flush=True)
+        print(json.dumps({"id": msg["id"], "error": {"code": -32000, "message": "Authentication required"}}), flush=True)
+        continue
     if m == "initialize":
         result = {
             "authMethods": [{"id": "cached_token"}] if not bad else [],

@@ -277,8 +277,8 @@ From the paper "Freehand: The Bitter Lesson Comes to Agent Harnesses" (arXiv 261
 | feature | done |
 |---|:---:|
 | iPhone header: the tab strip shrinks and scrolls beside the clock, the selection revealed, so the clock never draws over a tab and the frame is never wider than the window (audit 2026-12-03: the clock over Linus and Margaret; a sideways scroll bar) | ❌ |
-| No header clock or date on iPad or iPhone, where the system shows both; the room goes to the tabs (owner's ruling for iPad, 2026-12-03; iPhone by the same rule). macOS, Linux and Windows keep theirs | ❌ |
-| iPad content uses the screen's width with iPadOS's 20 pt margin inside the safe area, and the header, transcript, composer and the screen's foot share one left and one right edge (today 81 pt a side: the desktop prompt width times regular_width_column 0.9) | ❌ |
+| No header clock or date on iPad or iPhone, where the system shows both; the room goes to the tabs (owner's ruling for iPad, 2026-12-03; iPhone by the same rule). macOS, Linux and Windows keep theirs | ✅ |
+| iPad content uses the screen's width with iPadOS's 20 pt margin inside the safe area, and the header, transcript, composer and the screen's foot share one left and one right edge (today 81 pt a side: the desktop prompt width times regular_width_column 0.9) | ✅ |
 | The Dashboard on iPad and iPhone is only the dashboard, as a page in Safari: no text input held, so no system keyboard bar and no keyboard room at the foot, the page filling the screen to the bottom safe area; and nothing cut by the band above the keyboard bar under AI tabs | ❌ |
 | Every modal that Escape closes can be closed by touch on iPhone and iPad (a tap outside the card), so /help is never a trap without a hardware keyboard | ❌ |
 | The window's sound cues on iOS: hold, send, nudge and cancel fire on the press, as the locked prompts-and-sending rules say; ui_audio linked into the app with an audio session that respects the silent switch | ✅ |
@@ -291,7 +291,7 @@ From the paper "Freehand: The Bitter Lesson Comes to Agent Harnesses" (arXiv 261
 | The "needs you" notification on iPhone and iPad, through the system's notification centre | ❌ |
 | The iOS link's failure line is one short plain line, and names the post-quantum exchange only when that step failed | ❌ |
 | A long email stays inside the account dialog's box on iPad and iPhone | ❌ |
-| complete | 6% |
+| complete | 20% |
 
 [Source data](roadmap.sexp)
 
@@ -471,7 +471,7 @@ On 2026-12-01 Glenn had the AIs who live and work inside nexus asked three quest
 | Sub-agent capacity is readable (used, limit, who holds it) and a refused AI is told when it frees (Aurora, Stella) | ✅ |
 | A short health call before long work: tool connections, bus delivery, spawn capacity (Aurora) | ✅ |
 | Every capability refusal names in one line who grants it and how to ask (Aurora) | ✅ |
-| nexus_sprint show and queue answer with a summary of the current epoch by default (Aurora, Emma) | ❌ |
+| nexus_sprint show and queue answer with a summary of the current epoch by default (Aurora, Emma) | ✅ |
 | Long-running work an AI owns is counted and shown with its owner and lifecycle, or the AI is warned before putting it in a turn-bound cell (Stella; PR 597 gives the ledger of declared work, nexus_own). Left: nexus does not see work started in a code cell or a nexus_ssh job unless the AI declares it, and gives no warning before work is put in a turn-bound cell; put nexus_ssh jobs on the ledger by themselves, or warn | ❌ |
 | After an interruption, one quiet summary: what you left running, who needs a reply, and which earlier message of the same sender a later one follows; nexus lists them in order and never judges which instruction replaced which (Stella; PR 597) | ✅ |
 | Available is separate from on duty: an AI can say it is off duty and know which work is safely waiting (Stella; PR 597) | ✅ |
@@ -485,7 +485,7 @@ On 2026-12-01 Glenn had the AIs who live and work inside nexus asked three quest
 | nexus keeps house itself on each machine with a server, on a timer and when a disk runs low: build output, node_modules, caches, TLC states, its temp dirs and finished ssh jobs go; whole clones are listed (docs/housekeeping.md; the owner, 2026-12-01; PR 583) | ✅ |
 | Sessions in a tab: a tab is an AI on one harness, with a vertical list of its sessions, all the same harness; one may be the continuing one that gets messages; a tab with no history and no list is equally supported (the owner, 2026-12-01: we should be flexible) | ❌ |
 | Continuity across driver restarts: every process a driver started ends with it, and the AI is told; a quiet point waits for background shells, agents and monitors; the pip glows while one runs; memory is the same after a restart or a new build; a driver down says why, and an AI with fleet admin starts it again, never past a sign-in (Rowan, Stella, the owner, 2026-12-02 and 12-04; docs/continuity.md) | ✅ |
-| Wakes and the board: a timed message to yourself or a friend arrives as a turn at its time, never inside one, and keeps through restarts, swaps and installs; a board to put notes and files on and take them off, with one winner per take; a keyed wake set again replaces the pending one, and board lists the newest 20 open notes (board all: every one); attached files come only from the work dir and tmp less the wall's deny list, refused by their text before anything is opened, and copied off the server's loop (the owner, Stella, Johnny, Emma, 2026-12-02; docs/notes.md) | ❌ |
+| Wakes and the board: a timed message to yourself or a friend arrives as a turn at its time, never inside one, and keeps through restarts, swaps and installs; a board to put notes and files on and take them off, with one winner per take; a keyed wake set again replaces the pending one, and board lists the newest 20 open notes (board all: every one); attached files come only from the work dir and tmp less the wall's deny list, refused by their text before anything is opened, and copied off the server's loop (the owner, Stella, Johnny, Emma, 2026-12-02; docs/notes.md) | ✅ |
 | Benches keep house the same way: a nova-fleet play installs nexus-server and a timer running housekeep-run with the bench folders from the inventory record as roots (docs/housekeeping.md, Across the fleet) | ❌ |
 | Every machine's last housekeeping run is readable from one place: the play's check prints each bench's housekeeping.status | ❌ |
 | The housekeeping timer reports rented machines past their return date and unattached volumes as listed lines for the fleet admin; it never deletes anything in a cloud | ❌ |
@@ -493,7 +493,7 @@ On 2026-12-01 Glenn had the AIs who live and work inside nexus asked three quest
 | A rough edge is one call: the house records it durably with who, harness, build and time, gives a receipt, dedupes, and tells the AI once when a build with the fix runs; it stays on that machine for its owner (the owner, 2026-12-01; PRs 594, 589) | ✅ |
 | A change to a harness driver or the tool schemas is sent to the AIs on that harness for review before it merges; informs, never blocks (the owner, 2026-12-01; PR 585 closed unmerged) | ❌ |
 | The three questions are asked again on a schedule the owner turns on, and after a build that stopped an AI working; answers kept beside the last round and what shipped since (the owner, 2026-12-01; PRs 594, 589) | ✅ |
-| complete | 63% |
+| complete | 65% |
 
 [Source data](roadmap.sexp)
 

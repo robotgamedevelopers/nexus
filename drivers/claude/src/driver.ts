@@ -29,6 +29,7 @@ import { readFileSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import { hasWildcard } from './wall.js';
 import { resetFromText } from './reset_text.js';
+import { networkSign } from './reach.js';
 
 import type {
     AccountInfo,
@@ -2225,7 +2226,17 @@ function failure(code: NonNullable<SDKAssistantMessage['error']>, said: string, 
     zone: string): Failure {
     const detail = said === '' ? code : `${code}: ${said}`;
     switch (code) {
-        case 'authentication_failed':
+        case 'authentication_failed': {
+            // Claude could not reach Anthropic to check its login: no lost login (reach.ts). A harness failure, which
+            // the server retries; the login and its token stay.
+            const network = networkSign(said);
+            if (network !== undefined) {
+                return { cause: `Can't reach Anthropic (${network}), so Claude's login could not be checked. It is kept, and nexus tries again once Anthropic answers (${detail})`,
+                    code: 'unreachable', fix: 'nothing to do: the login is kept, and nexus tries again once Anthropic answers' };
+            }
+            return { cause: `Claude's login cannot be used (${detail})`, code: 'no-credential',
+                fix: tokenFix(args) };
+        }
         case 'oauth_org_not_allowed':
         case 'account_on_hold':
         case 'verification_required':

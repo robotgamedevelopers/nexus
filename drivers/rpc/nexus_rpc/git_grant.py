@@ -86,12 +86,24 @@ DEFAULT_SOCKET_ROOT = "/var/tmp"
 SOCKET_ROOT_MAX = 20
 
 
-def socket_root(given):
+def _sandbox_writable(environ):
+    """The directories every AI's sandbox may write (docs/policy.md "The process wall"): TMPDIR and the shared temp
+    directories. A socket root inside one of them lets a sandbox remove or replace a session's socket."""
+    shared = ["/tmp", "/private/tmp", "/var/folders", "/private/var/folders"]
+    if environ.get("TMPDIR"):
+        shared.append(environ["TMPDIR"])
+    return sorted({os.path.realpath(p) for p in shared})
+
+
+def socket_root(given, environ=None, shared=None):
     """The drivers' socket root: /var/tmp, or NEXUS_SOCKET_ROOT (`given`) when the server gives one. A CI runner's jobs
     write only their own directory (Glenn, 2026-12-03: "jobs write only their own work dir"), so the fleet's runners
     close /var/tmp to them; the job names a short directory of its own instead, outside its TMPDIR (.github/workflows/
     ci.yml, server-policy-rpc). A root given is an existing directory, absolute and at most SOCKET_ROOT_MAX bytes, or
-    the driver refuses to start and says why: never a quiet fall back to /var/tmp."""
+    the driver refuses to start and says why: never a quiet fall back to /var/tmp. It is also owned by the user the driver
+    runs as, writable by that user alone (no group or world write), and not inside what every AI's sandbox writes
+    (TMPDIR, /tmp, /var/folders): a root a sandbox can write holds sockets it can remove or replace."""
+    environ = os.environ if environ is None else environ
     if not given:
         return DEFAULT_SOCKET_ROOT
     root = given.rstrip("/")
@@ -102,6 +114,18 @@ def socket_root(given):
                          "below it would not fit")
     if not os.path.isdir(root):
         raise ValueError(f"NEXUS_SOCKET_ROOT {given!r} is not a directory")
+    info = os.stat(root)
+    if info.st_uid != os.getuid():
+        raise ValueError(f"NEXUS_SOCKET_ROOT {given!r} is not owned by this user (uid {os.getuid()}): another user "
+                         "could replace a socket in it")
+    if info.st_mode & 0o022:
+        raise ValueError(f"NEXUS_SOCKET_ROOT {given!r} is writable by its group or by everyone: any of them could "
+                         "replace a socket in it")
+    real = os.path.realpath(root)
+    for each in _sandbox_writable(environ) if shared is None else sorted({os.path.realpath(p) for p in shared}):
+        if real == each or real.startswith(each.rstrip("/") + "/"):
+            raise ValueError(f"NEXUS_SOCKET_ROOT {given!r} is inside {each}, which every AI's sandbox can write: it "
+                             "could remove or replace a socket in it")
     return root
 
 

@@ -39,7 +39,7 @@ void abaWithinOnePollWindowRestoresShell() {
 
     // 1. Initial background poll while /bin/sh is in the foreground.
     const ForegroundSeen snap0 = shared;
-    CHECK(pollNeedsArguments(snap0, kSh));
+    CHECK(pollNeedsArguments(snap0, kSh, kSh));
     const PollCommit poll0 = commitPollForeground(shared, snap0, kSh, "");
     CHECK(poll0.changed && !poll0.recheck);
     takeForegroundWatch(shared, seen);
@@ -47,21 +47,21 @@ void abaWithinOnePollWindowRestoresShell() {
 
     // 2. ssh starts and sets its initial OSC title; frame thread reads kSsh.
     takeForegroundWatch(shared, seen);
-    CHECK(foregroundNeedsArguments(seen, kSsh));
+    CHECK(foregroundNeedsArguments(seen, kSsh, kSh));
     CHECK(!commitFrameForeground(shared, seen, kSsh, "unknown.example"));
     CHECK(seen.group == kSsh && seen.remote == "unknown.example");
 
     // 3. ssh prints its exit OSC title just before /bin/sh calls tcsetpgrp(kSh); frame thread still reads kSsh,
     // without re-reading process arguments.
     takeForegroundWatch(shared, seen);
-    CHECK(!foregroundNeedsArguments(seen, kSsh));
+    CHECK(!foregroundNeedsArguments(seen, kSsh, kSh));
     CHECK(!commitFrameForeground(shared, seen, kSsh, seen.remote));
     CHECK(seen.group == kSsh && seen.remote == "unknown.example");
 
     // 4. /bin/sh reclaims kSh with no further title change.
     // 5. Next background poll wakes at +250 ms and reads kSh.
     const ForegroundSeen snap1 = shared;
-    CHECK(pollNeedsArguments(snap1, kSh));
+    CHECK(pollNeedsArguments(snap1, kSh, kSh));
     const PollCommit poll1 = commitPollForeground(shared, snap1, kSh, "");
     CHECK(poll1.changed && !poll1.recheck);
 
@@ -83,11 +83,11 @@ void overlappedPollNeverClobbersNewerFrameObservation() {
 
     // Background thread snapshots {seq=1, kSh} and reads kSsh before preemption.
     const ForegroundSeen staleSnap = shared;
-    CHECK(pollNeedsArguments(staleSnap, kSsh));
+    CHECK(pollNeedsArguments(staleSnap, kSsh, kSh));
 
     // Meanwhile kSsh exits, kNextSsh starts and sets a title; frame thread observes kNextSsh.
     takeForegroundWatch(shared, seen);
-    CHECK(foregroundNeedsArguments(seen, kNextSsh));
+    CHECK(foregroundNeedsArguments(seen, kNextSsh, kSh));
     CHECK(!commitFrameForeground(shared, seen, kNextSsh, "space"));
     CHECK(shared.group == kNextSsh && shared.remote == "space");
 
@@ -98,7 +98,7 @@ void overlappedPollNeverClobbersNewerFrameObservation() {
 
     // Immediate recheck against the new shared state converges cleanly when kNextSsh is still running.
     const ForegroundSeen cleanSnap = shared;
-    CHECK(!pollNeedsArguments(cleanSnap, kNextSsh));
+    CHECK(!pollNeedsArguments(cleanSnap, kNextSsh, kSh));
     const PollCommit clean = commitPollForeground(shared, cleanSnap, kNextSsh, "space");
     CHECK(!clean.changed && !clean.recheck);
     takeForegroundWatch(shared, seen);
@@ -130,7 +130,7 @@ void overlappedFrameRequestsImmediateRecheck() {
 
     // Immediate recheck on the background thread sees kSh != shared.group (kSsh) and restores kSh.
     const ForegroundSeen recheckSnap = shared;
-    CHECK(pollNeedsArguments(recheckSnap, kSh));
+    CHECK(pollNeedsArguments(recheckSnap, kSh, kSh));
     const PollCommit fixed = commitPollForeground(shared, recheckSnap, kSh, "");
     CHECK(fixed.changed && !fixed.recheck);
     takeForegroundWatch(shared, seen);
@@ -141,20 +141,57 @@ void steadyPollsAndFramesReadNoArgumentsAndDoNotWake() {
     ForegroundSeen shared;
     ForegroundSeen seen;
 
-    CHECK(pollNeedsArguments(shared, -1));
+    CHECK(pollNeedsArguments(shared, -1, kSh));
     const PollCommit first = commitPollForeground(shared, shared, -1, "");
     CHECK(first.changed && !first.recheck);
     takeForegroundWatch(shared, seen);
     CHECK(seen.seq == 1 && seen.group == -1 && seen.remote.empty());
 
     // Subsequent poll of the same group (-1) needs no arguments and does not wake.
-    CHECK(!pollNeedsArguments(shared, -1));
+    CHECK(!pollNeedsArguments(shared, -1, kSh));
     const PollCommit second = commitPollForeground(shared, shared, -1, "");
     CHECK(!second.changed && !second.recheck);
     CHECK(shared.seq == 1);
 
     // Title change on the same group needs no arguments.
-    CHECK(!foregroundNeedsArguments(seen, -1));
+    CHECK(!foregroundNeedsArguments(seen, -1, kSh));
+}
+
+// The poll reads the new foreground group in the moment between the shell giving it the terminal and its exec of ssh,
+// when it still carries the shell's arguments: no session. Its arguments are read again at the next poll, which finds
+// the session and wakes the window, and from then on the group is settled and read no more; a re-read that finds the
+// same does not wake. Plant: a group read once and never again (window_terminal on the nightly, 2026-12-03, a tab
+// that stayed on the remote's own title for its whole ssh session).
+void aGroupReadBeforeItsExecIsReadAgain() {
+    ForegroundSeen shared;
+    ForegroundSeen seen;
+    (void)commitPollForeground(shared, shared, kSh, "");
+    takeForegroundWatch(shared, seen);
+    CHECK(foregroundSettled(seen, kSh));
+
+    // Before the exec: the new group, read with the shell's arguments.
+    const ForegroundSeen early = shared;
+    CHECK(pollNeedsArguments(early, kSsh, kSh));
+    CHECK(commitPollForeground(shared, early, kSsh, "").changed);
+    takeForegroundWatch(shared, seen);
+    CHECK(seen.group == kSsh && seen.remote.empty() && !foregroundSettled(seen, kSh));
+
+    // A poll still before the exec reads it again, finds the same, and does not wake.
+    const ForegroundSeen still = shared;
+    CHECK(pollNeedsArguments(still, kSsh, kSh));
+    const PollCommit same = commitPollForeground(shared, still, kSsh, "");
+    CHECK(!same.changed && !same.recheck && shared.seq == still.seq);
+    // A new title on the frame thread reads it too.
+    CHECK(foregroundNeedsArguments(seen, kSsh, kSh));
+
+    // After the exec: the session, and the window wakes.
+    const ForegroundSeen after = shared;
+    CHECK(pollNeedsArguments(after, kSsh, kSh));
+    const PollCommit found = commitPollForeground(shared, after, kSsh, "space");
+    CHECK(found.changed && !found.recheck);
+    takeForegroundWatch(shared, seen);
+    CHECK(seen.group == kSsh && seen.remote == "space" && foregroundSettled(seen, kSh));
+    CHECK(!pollNeedsArguments(shared, kSsh, kSh) && !foregroundNeedsArguments(seen, kSsh, kSh));
 }
 
 } // namespace
@@ -164,6 +201,7 @@ int main() {
     overlappedPollNeverClobbersNewerFrameObservation();
     overlappedFrameRequestsImmediateRecheck();
     steadyPollsAndFramesReadNoArgumentsAndDoNotWake();
+    aGroupReadBeforeItsExecIsReadAgain();
     if (failures != 0) {
         std::fprintf(stderr, "%d checks failed\n", failures);
         return 1;

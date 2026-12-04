@@ -387,10 +387,8 @@ void beginFrame(void* context, PrStudioWindow* window, const PrAppFrame* f) {
     a.hitch.begin();
     a.safeArea = f->safeArea;
     a.keyboardRoom = roomAboveKeyboard(f->extent, f->safeArea, f->keyboard);
-    // A tablet's width takes the iPad's regular-width column (android_launch.h regularWidthAt), and on every Android
-    // window, as on iPad and iPhone, the AI's replies and the person's messages take the column's whole width
-    // (View::fullWidthMessages).
-    a.view.columnScale = android::regularWidthAt(f->extent.x) ? a.view.windowApp.surface.ui.regular_width_column : 1;
+    // On every Android window, as on iPad and iPhone, the AI's replies and the person's messages take the column's whole
+    // width (View::fullWidthMessages). A tablet's edges follow its idiom (promptWidthFor), as on iPad.
     a.view.fullWidthMessages = a.view.windowApp.surface.flags.mobile_full_width_replies;
     a.view.dialogsAtTop = a.view.windowApp.surface.flags.mobile_top_dialogs;
     a.view.tapEndsEditing = a.view.windowApp.surface.flags.mobile_tap_ends_editing;

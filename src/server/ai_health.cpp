@@ -22,6 +22,7 @@
 #include <cerrno>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <sstream>
 
 #include "driver/protocol.h"
@@ -89,6 +90,16 @@ std::string line(std::string text) {
 
 Verdict notReady(std::string check, std::string reason, std::string fix) {
     return Verdict{Readiness::NotReady, line(std::move(reason)), line(std::move(fix)), std::move(check)};
+}
+
+// A reset time (Unix seconds) as the person reads it: "2026-12-08 06:04 UTC".
+std::string creditsTime(std::uint64_t at) {
+    const auto t = static_cast<std::time_t>(at);
+    std::tm tm{};
+    gmtime_r(&t, &tm);
+    char buffer[32];
+    std::strftime(buffer, sizeof buffer, "%Y-%m-%d %H:%M UTC", &tm);
+    return buffer;
 }
 
 std::string signInFix(const Subject& s) {
@@ -339,6 +350,8 @@ std::vector<Subject> subjects(const World& w) {
         const accounts::Account* account = s.account.empty() ? nullptr : w.registry->account(s.account);
         s.accountProvider = account != nullptr ? account->provider : std::string();
         s.accountSignedIn = !s.account.empty() && w.signedIn.contains(s.account);
+        if (const auto out = w.outUntil.find(s.account); out != w.outUntil.end()) s.outUntil = out->second;
+        if (const auto cut = w.unreachable.find(s.account); cut != w.unreachable.end()) s.unreachable = cut->second;
         const ResolvedDriver r = resolveDriver(w.table, ai.name, w.tablePath, s.accountProvider);
         s.harness = harnessOf(w.table, ai.name, s.accountProvider);
         s.harnessFromAccount = !w.table.ais.contains(ai.name) && !s.harness.empty();
@@ -390,6 +403,8 @@ std::string fingerprint(const Subject& s) {
     put(s.account);
     put(s.accountProvider);
     put(s.accountSignedIn ? "in" : "out");
+    put("credits-until:" + std::to_string(s.outUntil));
+    put("unreachable:" + s.unreachable);
     put(s.limited ? "limited" : "free");
     put(s.admin ? "admin" : "sandboxed");
     for (const std::string& d : s.keepsOut) put(d);
@@ -483,6 +498,26 @@ std::optional<Verdict> before(const Subject& s, FileLook& files, const std::stri
     if (const int e = files.listable(s.cwd); e != 0) {
         return unreadable(s, "cwd", s.cwd, e, files, home, serverPath);
     }
+    // Out of credits until the reset time its harness gave (the credits book): said as that, with the time, before a
+    // sign-in. It is no break (Glenn, 2026-11-30: "No cursor is fine"), so ready, with the reason; its driver is not
+    // started to check it (nothing the person did not ask for goes to the account before then: OutOfCredits.tla Held),
+    // and a start refused for auth while it is out is no proof of a lost login (Studio, 2026-12-03: emma's account,
+    // out until 2026-12-08, read as signed out after a restart whose first start found no network).
+    if (s.takesAccount && s.outUntil != 0) {
+        return Verdict{Readiness::Ready, line(s.name + "'s account " + s.account + " is out of credits until " +
+                                              creditsTime(s.outUntil) + "."),
+                       line("Nothing to fix: nexus sends it nothing but your own prompt until then, and its credits "
+                            "come back on their own; or switch " + s.name + " to another of its accounts."),
+                       "credits"};
+    }
+    // Its harness could not reach its provider on its last turn (Studio, 2026-12-03, at boot: no DNS yet): the login
+    // could not be checked, and is kept. Said as that, never as a sign-in; its turn is retried by the server's
+    // recoveries, and a turn that goes well clears it.
+    if (s.takesAccount && !s.unreachable.empty()) {
+        return notReady("network", s.name + " can't reach its provider, so " + s.name + "'s account " + s.account +
+                        " could not be checked; its login is kept: " + s.unreachable,
+                        "Nothing to do: nexus tries again by itself once the network is back.");
+    }
     // Last: signing in is done in the AI's own tab, which then works only if nothing above stands in the way.
     if (s.takesAccount && !s.accountSignedIn) {
         return notReady("account", s.name + "'s account " + s.account + " is not signed in.", signInFix(s));
@@ -537,6 +572,15 @@ Verdict judge(const Subject& s, const ProbeResult& r, FileLook& files, const std
                            "check, so whether " + s.name + " can start is known only at its first prompt."),
                            line("Point the `driver " + s.harness + "` line of the drivers file at the drivers of this "
                                 "nexus-server's build (~/.nexus/server/current/drivers)."), "driver"};
+        }
+        // The provider could not be reached to check the login (the drivers' reach.py): no lost login, and never told
+        // as one. Not ready while it lasts; the check runs again by itself (ReadinessBook recheck), deep, since it
+        // stopped short of the provider's answer.
+        if (e.code == driver::ErrorCode::Unreachable) {
+            return notReady("network", s.name + " can't reach its provider, so " + s.name + "'s account " +
+                            (s.account.empty() ? std::string("(none)") : s.account) + " could not be checked; its login "
+                            "is kept: " + e.cause, "Nothing to do: the check runs again by itself once the network "
+                            "is back.");
         }
         if (e.code == driver::ErrorCode::NoCredential || e.check == "account") {
             return notReady("account", s.name + "'s account " + (s.account.empty() ? std::string("(none)") : s.account) +

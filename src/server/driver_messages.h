@@ -23,7 +23,8 @@ namespace nexus::server {
 inline constexpr std::string_view kUnrecognized = "unrecognized";
 
 // The code the server gives its own reports of a failed driver (Supervisor::abandon), beside the drivers' codes
-// (driver::errorCodeName: protocol, no-credential, session-not-found, harness, usage-limit, model-limit, other).
+// (driver::errorCodeName: protocol, no-credential, session-not-found, harness, usage-limit, model-limit, rate-limit,
+// unreachable, other).
 inline constexpr std::string_view kServerCode = "server";
 
 // The code of the server's notice that it stopped starting a driver after kMaxFailedStarts failures in a row; its cause

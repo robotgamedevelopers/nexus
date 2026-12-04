@@ -15,7 +15,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from nexus_rpc import account_runtime, backends, driver
+from nexus_rpc import account_runtime, backends, driver, reach
 
 
 def alive(pid):
@@ -67,6 +67,14 @@ def run_fixture():
     if planted:
         from nexus_rpc import sprint_tool
         sprint_tool.TOOL["inputSchema"]["properties"]["action"]["pattern"] = planted
+
+    # The provider's sign-in host, as the test says it answers (reach.probe): no test reaches the network. Unset, it
+    # answers; NEXUS_TEST_UNREACHABLE gives the cause it does not.
+    from nexus_rpc import reach
+
+    async def probe(host, port=443, timeout=3.0):
+        return os.environ.get("NEXUS_TEST_UNREACHABLE") or None
+    reach.probe = probe
 
     sandbox = getattr(provider, "NEEDS_SANDBOX", False) and "NEXUS_TEST_REAL_SANDBOX" in os.environ
     # The time now a reset said as a wait is read against (backends.now): a test's own, never the wall clock.
@@ -1090,6 +1098,39 @@ class Protocol(unittest.TestCase):
             self.assertEqual(events[-2]["code"], "no-credential", events)
             methods = (home / "methods.log").read_text().splitlines()
             self.assertEqual(methods.count("session/prompt"), 1, methods)
+
+    def test_authentication_required_with_no_network_keeps_the_login(self):
+        # The Studio, 2026-12-03, at boot: DNS not up, agy's token refresh failed, and it answered "Authentication
+        # required"; nexus took that as a lost login and showed emma signed out. With a network cause beside it (the
+        # harness's stderr, or a sign-in host that does not answer) it is "can't reach <provider>": the receipt stays,
+        # the driver goes on, and the server retries. Every harness the driver runs.
+        causes = (("stderr", "W1203 keyringAuth: token validation failed due to network error (token may still be "
+                             "valid): dial tcp: lookup oauth2.googleapis.com: no such host", None),
+                  ("probe", "", "no DNS answer"))
+        for h in HARNESSES:
+            for how, stderr, down in causes:
+                env = {"NEXUS_TEST_UNREACHABLE": down} if down else {}
+                with self.subTest(h=h, how=how), patch.dict(os.environ, env), self.driver(h) as (p, account):
+                    (account / "auth-required").write_text(stderr)
+                    events = self.reply(p, 1)
+                    error = events[-2]
+                    self.assertEqual(error["code"], "unreachable", events)
+                    self.assertIn("Can't reach " + reach.PROVIDERS[h][0], error["cause"])
+                    self.assertTrue((account / account_runtime.RECEIPT).exists())
+                    self.assertFalse((account / "sent").exists())
+                    # Not fatal: the driver takes the next turn, which goes well once the provider answers.
+                    (account / "auth-required").unlink()
+                    self.assertEqual(self.reply(p, 2)[-1]["outcome"], "ok")
+
+    def test_authentication_required_with_the_network_up_is_a_lost_login(self):
+        # No network cause: the refusal stands, as before (test_reject_credentials).
+        for h in HARNESSES:
+            with self.subTest(h=h), self.driver(h) as (p, account):
+                (account / "auth-required").write_text("")
+                events = self.reply(p, 1)
+                self.assertEqual(events[-2]["code"], "no-credential", events)
+                self.assertEqual(p.wait(timeout=3), 1)
+                self.assertFalse((account / account_runtime.RECEIPT).exists())
 
     def test_temporary_provider_failure_keeps_enrollment(self):
         with self.driver("codex") as (p, home):

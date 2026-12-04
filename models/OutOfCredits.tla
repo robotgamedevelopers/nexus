@@ -461,20 +461,29 @@ ResultWith(a, mode) ==
     /\ UNCHANGED supVars
     /\ UNCHANGED modelVars
 
-\* The server restarts: what it held in memory is gone, the credits, the holds and the error with it; and all the hub
-\* knew, watched, drew from an answer or had in flight.
-\* The model and a model limit's hold are durable (the store): they stay, and the work held stays red.
-Restart ==
-    /\ open' = FALSE /\ errored' = pending /\ Cleared
+\* The server restarts: what it held in memory is gone, the error with it, a stated wait, and all the hub knew, watched,
+\* drew from an answer or had in flight. The model and a model limit's hold are durable (the store): they stay, and the
+\* work held stays red. Out with a reset time still ahead stays too (the credits book, src/server/credits_book.h;
+\* Supervisor's Config::outAtStart): out, held, its bubble, its reset time and its account, and starting held, so that
+\* nothing the person did not ask for goes to the account before that time (Studio, 2026-12-03: emma's account, out
+\* for days, was started at once after a restart, and that start, with no network yet, read as a lost login).
+\* "forget": the server before it, which kept the credits in memory only, so a restart ended the hold.
+RestartWith(mode) ==
+    /\ open' = FALSE /\ errored' = pending
+    /\ IF held /\ mode # "forget"
+       THEN /\ blockedOn' = account /\ waits' = FALSE
+            /\ UNCHANGED <<credits, held, bubbles, reset, given, outOn>>
+       ELSE Cleared
     /\ known' = [a \in Accounts |-> "unknown"] /\ kreset' = [a \in Accounts |-> "none"] /\ fresh' = {}
     /\ watch' = "none" /\ shownOn' = "none" /\ flying' = {}
     /\ due' \in {due, FALSE}
     /\ UNCHANGED <<said, sent, account>>
     /\ UNCHANGED modelVars
+Restart == RestartWith("fixed")
 
 NextWith(mode) ==
     Prompt \/ ServerTurnWith(mode) \/ Arrive \/ (mode # "stuck" /\ Queue) \/ TimeWith(mode) \/ AnsweredWith(mode) \/
-    Error \/ Throttle \/ Stop \/ LimitWith(mode) \/ SwitchWith(mode) \/ Usage \/ (\E a \in Accounts : ResultWith(a, mode)) \/ Restart \/
+    Error \/ Throttle \/ Stop \/ LimitWith(mode) \/ SwitchWith(mode) \/ Usage \/ (\E a \in Accounts : ResultWith(a, mode)) \/ RestartWith(mode) \/
     ModelLimitWith(mode) \/ AutoSwitch \/ SwitchModelWith(mode) \/ StopHeld
 
 Spec == Init /\ [][NextWith("fixed")]_vars
@@ -607,6 +616,10 @@ WaitInstance == flying = {} /\ ~pending
 NoWait == ~waits /\ ~due
 
 \* Bounds for TLC: the counters stop where a broken mode has already shown itself.
+\* The hold ends only when its reset time comes, the check is answered, or the account changes: never by a restart
+\* (the credits book).
+HoldOutlivesRestart == [][held /\ ~held' => reset' = "past" \/ open \/ account' # account]_vars
+
 Bounded == bubbles <= 3 /\ said <= 3 /\ sent <= 3 /\ modelOut <= 3
 
 =============================================================================

@@ -101,9 +101,33 @@ void removeAll(const fs::path& p) {
 
 // Every file under `dir` but the running server's own (its log, store, socket, supervisor and config history), with
 // its kind, size, change time and link target: what setup itself made.
+// Whether two snapshots match; each path that differs is said on stderr, so a failure names what changed.
+bool sameSnapshot(const std::map<std::string, std::string>& now, const std::map<std::string, std::string>& was) {
+    bool same = true;
+    for (const auto& [path, line] : was) {
+        const auto it = now.find(path);
+        if (it == now.end()) {
+            std::fprintf(stderr, "  snapshot: %s went\n", path.c_str());
+            same = false;
+        } else if (it->second != line) {
+            std::fprintf(stderr, "  snapshot: %s changed (%s -> %s)\n", path.c_str(), line.c_str(), it->second.c_str());
+            same = false;
+        }
+    }
+    for (const auto& [path, line] : now) {
+        if (was.count(path)) continue;
+        std::fprintf(stderr, "  snapshot: %s came (%s)\n", path.c_str(), line.c_str());
+        same = false;
+    }
+    return same;
+}
+
 std::map<std::string, std::string> snapshot(const std::string& dir) {
+    // What the running server writes as it runs: its log, store and sockets, and housekeeping's log and status
+    // (housekeeping_posix.h kLogName, kStatusName), written by its timer whenever a run comes due.
     static const std::set<std::string> runtime = {"server.log", "store", "server.sock", "supervise", "nexus-config",
-                                                  "handover", "signin.sock", "service-leases", "builds"};
+                                                  "handover", "signin.sock", "service-leases", "builds",
+                                                  "housekeeping.log", "housekeeping.status"};
     std::map<std::string, std::string> out;
     std::error_code ec;
     for (auto it = fs::recursive_directory_iterator(dir, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
@@ -368,7 +392,7 @@ int first(const std::string& program, const std::string& root) {
     std::fprintf(stderr, "second run:\n%s%s", joined(again.out).c_str(), joined(again.err).c_str());
     CHECK(code2 == kExitOk);
     CHECK(f.ctest == 1 && f.npm == 3 && f.uv == 2 && f.registered == 1 && f.started == 0);
-    CHECK(snapshot(ctx.serverDir) == before);
+    CHECK(sameSnapshot(snapshot(ctx.serverDir), before));
 
     // A drivers file an earlier setup wrote, with the Python launcher: left as it is, and said to be setup's own.
     {
@@ -418,7 +442,7 @@ int first(const std::string& program, const std::string& root) {
     CHECK(has(joined(refused.err), "install"));
     CHECK(g.ctest == 0 && g.npm == 0 && g.uv == 0 && g.registered == 0);
     CHECK(snapshot(other) == otherBefore);
-    CHECK(snapshot(ctx.serverDir) == before);
+    CHECK(sameSnapshot(snapshot(ctx.serverDir), before));
 
     // A fresh directory whose login item's name is loaded from another file (another server's): refused before
     // anything is done.
@@ -999,7 +1023,7 @@ int window(const std::string& program, const std::string& root) {
     CHECK(run(ctx, o, ports, again) == kExitOk);
     std::fprintf(stderr, "second run:\n%s%s", joined(again.out).c_str(), joined(again.err).c_str());
     CHECK(f.registered == 1 && windowRegistered == 1 && sets == 6);
-    CHECK(snapshot(ctx.serverDir) == before);
+    CHECK(sameSnapshot(snapshot(ctx.serverDir), before));
     CHECK(snapshot(home + "/.config") == homeBefore);
 
     // A shortcut list that holds others keeps them.

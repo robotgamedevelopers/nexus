@@ -269,6 +269,12 @@ add_dependencies(model_checks reply_images_test)
 # wake's (drivers/rpc/wake_walk.py), or PYSCRIPT's (turn_walk.py or child_agents_walk.py, writing DATA), and
 # FAULTY one of its faults. Called from tests/driver.
 find_program(NEXUS_PYTHON3 python3)
+# The trace data compaction's planted cases (tla_compact.py, run by tlc.cmake on every walk's module above 100 kB).
+# Where the trace checks run (NEXUS_SERVER_PARTS, as tlc_test below); a missing python3 fails the test by name.
+if(NEXUS_SERVER_PARTS)
+    add_test(NAME tla_compact_unit COMMAND ${NEXUS_PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/tla_compact.py --selftest)
+    set_tests_properties(tla_compact_unit PROPERTIES LABELS unit TIMEOUT 30)
+endif()
 find_program(NEXUS_NODE node)
 find_program(NEXUS_GO_LOCAL go HINTS "$ENV{HOME}/sdk/bin")
 function(tlc_test name module cfg expect)
@@ -305,8 +311,21 @@ function(tlc_test name module cfg expect)
     endif()
     set(models_dir "${PROJECT_SOURCE_DIR}/models")
     set(tlc_script "${PROJECT_SOURCE_DIR}/tests/model/tlc.cmake")
+    # WORKERS unless given: 1 for a reversed witness or a trace check (a few hundred states, its time the JVM's start
+    # and the parse: a second worker adds nothing, and ctest then runs two such checks at once on two cores, 40 s
+    # where one at a time took 65, a bin of 22 on hetzner2, 2026-12-03), 2 for a spec instance.
     if(NOT T_WORKERS)
         set(T_WORKERS 2)
+        set(walk OFF)
+        foreach(option IN LISTS options)
+            if(option MATCHES "WALK|TRACE|TESTS" AND T_${option})
+                set(walk ON)
+            endif()
+        endforeach()
+        if(NOT expect STREQUAL "pass" OR walk OR DEFINED T_SEED OR DEFINED T_FAULTY OR DEFINED T_SIMPLEWALK
+           OR DEFINED T_DATA)
+            set(T_WORKERS 1)
+        endif()
     endif()
     set(label model)
     set(cap 60)
@@ -897,9 +916,10 @@ endif()
 
 # Foreground-group synchronization between the background poll thread and the frame thread (src/terminal_watch.h,
 # TerminalWatch.tla): the whole bounded state space with temporal liveness, a witness per property, code traces, and
-# faulty ABA / stale-poll traces rejected.
+# faulty ABA / stale-poll / exec-race traces rejected.
 tlc_test(tlc_watch_spec TerminalWatch TerminalWatch.cfg pass)
 tlc_test(tlc_watch_witness_aba               WWatchAba             WWatchAba.cfg             liveness)
+tlc_test(tlc_watch_witness_exec_race         WWatchExecRace        WWatchExecRace.cfg        liveness)
 tlc_test(tlc_watch_witness_one_way_seq       WWatchOneWaySeq       WWatchOneWaySeq.cfg       invariant
          PROPERTY SeqOrdered)
 tlc_test(tlc_watch_witness_stale_remote      WWatchStaleRemote     WWatchStaleRemote.cfg     invariant
@@ -920,6 +940,8 @@ tlc_test(tlc_watch_trace_faulty_aba_rejected TerminalWatchTrace TerminalWatchTra
          WATCHWALK SEED 1 STEPS 1000 FAULTY aba)
 tlc_test(tlc_watch_trace_faulty_stale_rejected TerminalWatchTrace TerminalWatchTrace.cfg invariant PROPERTY TraceMatches
          WATCHWALK SEED 1 STEPS 1000 FAULTY stale)
+tlc_test(tlc_watch_trace_faulty_exec_rejected TerminalWatchTrace TerminalWatchTrace.cfg invariant PROPERTY TraceMatches
+         WATCHWALK SEED 1 STEPS 1000 FAULTY exec)
 
 # The helper that reads a Windows terminal tab's foreground process inside WSL2 (src/wsl_foreground.h,
 # WslForeground.tla): the spec on three requests across three launches, a witness per property (a helper kept past its
@@ -1425,8 +1447,9 @@ endforeach()
 # nexus keeps house (src/server/housekeeping.h, models/Housekeeping.tla): the spec with whole clones on and with clones
 # listed only (the default), its reversed witnesses (a listed directory removed without judging it again, so one in use
 # goes; a clone's unpushed work removed; a directory outside the managed roots removed; a dry run that removes; a low
-# disk never answered), the code's walks on three seeds checked against it, and the walks over an Fs that lies to the
-# code as broken code would see the world rejected.
+# disk never answered; a run left going behind its stopped server; a test harness's server running on the timer), the
+# code's walks on three seeds checked against it (the server stopping and starting again, under a harness or not), and
+# the walks over an Fs that lies to the code as broken code would see the world rejected.
 if(NEXUS_SERVER_PARTS)
     add_executable(housekeeping_walk housekeeping_walk.cpp)
     target_link_libraries(housekeeping_walk PRIVATE nexus_housekeeping)
@@ -1440,6 +1463,10 @@ if(NEXUS_SERVER_PARTS)
     tlc_test(tlc_housekeeping_dry_removes WHouseDryRemoves witnesses/WHouseDryRemoves.cfg action
              PROPERTY DryRemovesNothing)
     tlc_test(tlc_housekeeping_pressure_ignored WHousePressureIgnored witnesses/WHousePressureIgnored.cfg liveness)
+    tlc_test(tlc_housekeeping_run_outlives_server WHouseRunOutlivesServer witnesses/WHouseRunOutlivesServer.cfg invariant
+             PROPERTY NoRunWithoutServer)
+    tlc_test(tlc_housekeeping_harness_runs WHouseHarnessRuns witnesses/WHouseHarnessRuns.cfg invariant
+             PROPERTY UnscheduledAsksOnly)
     foreach(seed 1 2 3)
         tlc_test(tlc_housekeeping_trace_${seed} HousekeepingTrace HousekeepingTrace.cfg pass SIMPLEWALK housekeeping_walk
                  DATA HousekeepingTraceData SEED ${seed} STEPS 1500)
@@ -1449,6 +1476,9 @@ if(NEXUS_SERVER_PARTS)
                  PROPERTY TraceMatches SIMPLEWALK housekeeping_walk DATA HousekeepingTraceData SEED 1 STEPS 1500
                  FAULTY ${fault})
     endforeach()
+    # A server that ignores NEXUS_HOUSEKEEPING=off starts a timer or pressure run the spec has no step for.
+    tlc_test(tlc_housekeeping_trace_faulty_unscheduled HousekeepingTrace HousekeepingTrace.cfg deadlock
+             SIMPLEWALK housekeeping_walk DATA HousekeepingTraceData SEED 1 STEPS 1500 FAULTY unscheduled)
     # The server terminals' walk (src/server/terminal_book.h, sync::Applier, sync::terminalFate), for
     # ServerTerminalsTrace.tla.
     add_executable(terminals_walk terminals_walk.cpp)

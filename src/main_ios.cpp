@@ -84,6 +84,7 @@
 #include "link/inapp_ssh.h"
 #include "model.h"
 #include "platform.h"
+#include "touch_attention.h"
 #include "server_choice.h"
 #include "ui_sounds.h"
 #include "state_window.h"
@@ -369,6 +370,18 @@ bool open(void* context, PrStudioWindow* window) {
     a.host.signIn.openUrl = a.urls->handle();
     if (a.iosLock->drawsContent()) a.host.signIn.shown();   // locked, a sign-in waits for the unlock
     a.host.ui = prStudioWindowUi(window);
+    // Attention (frame_host.h): the person sees this window while the app is active and unlocked (touchAttending); a
+    // session that needs them, unseen, posts a notification, and a tap on it shows that AI's tab. The first post asks
+    // the person's permission, once.
+    a.host.attending = [&a] {
+        return a.window != nullptr && a.iosLock != nullptr &&
+            touchAttending(prAppLifecycle(prStudioWindowApp(a.window)) == PrAppLifecycle_Active, a.iosLock->drawsContent());
+    };
+    notificationsStart([&a] {
+        if (PrApp* app = a.wakeApp.load()) prAppWake(app);
+    });
+    a.host.notify = [](const FrameHost::Notice& n) { postNotification(n.session, n.title, n.body, n.sound, n.whenActive); };
+    a.host.withdrawNotice = [](sync::SessionId session) { withdrawNotification(session); };
     a.view.copy = [&a](const std::string& text) {
         return a.window && prAppDataWriteText(prStudioWindowApp(a.window), kPrAppDataSourceClipboard,
             {text.data(), text.size()}) == PrStatus_Ok;
@@ -431,13 +444,10 @@ void beginFrame(void* context, PrStudioWindow* window, const PrAppFrame* f) {
     a.hitch.begin();
     a.safeArea = f->safeArea;
     a.keyboardRoom = roomAboveKeyboard(f->extent, f->safeArea, f->keyboard);
-    // An iPad's regular width takes a narrower prompt and column than the policy's (style.h kRegularWidthColumn). On an
+    // A tablet's prompt and column stand ui_style.tablet_edge from its sides (promptWidthFor, by View::idiom). On an
     // iPad and an iPhone alike the AI's replies and the person's messages take the column's whole width, where a desktop
     // holds them to two thirds (View::fullWidthMessages; ui_flags.mobile_full_width_replies). Glenn, 2026-12-02: "Both
     // limits collapse when we are on smaller platforms like ipad and phone."
-    PrSurface surface{};
-    const bool known = prAppWindowSurface(prStudioWindowAppWindow(window), &surface) == PrStatus_Ok;
-    a.view.columnScale = known && regularWidth(surface) ? a.view.windowApp.surface.ui.regular_width_column : 1;
     a.view.fullWidthMessages = a.view.windowApp.surface.flags.mobile_full_width_replies;
     a.view.dialogsAtTop = a.view.windowApp.surface.flags.mobile_top_dialogs;
     a.view.tapEndsEditing = a.view.windowApp.surface.flags.mobile_tap_ends_editing;
@@ -447,6 +457,8 @@ void beginFrame(void* context, PrStudioWindow* window, const PrAppFrame* f) {
     a.iosLock->notices(a.lockInbox->mail.take(), f->time);
     a.iosLock->tick(f->time);
     syncLockScreen(a);
+    // A tap on a notification (platform.h) opened the app: that AI's tab, shown.
+    for (const std::uint64_t session : takeNotificationClicks()) a.host.showSession(session);
     a.host.beginFrame(prStudioWindowKit(window), a.fonts, f->time, f->display);
     // Nothing of nexus is heard while it is locked, as nothing of it is seen (docs/ios.md, The lock): as the lock
     // comes on, the voice stops listening and speaking, and its turn waits until the unlock.

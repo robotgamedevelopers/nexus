@@ -396,9 +396,13 @@ bool low(const Space& space, const Settings& settings) {
     return space.freeBytes < std::max(share, settings.lowFreeBytes);
 }
 
+bool scheduledFromEnvironment(const char* value) {
+    return value == nullptr || std::string_view(value) != "off";
+}
+
 std::optional<std::string> Schedule::due(std::int64_t now, const std::vector<Space>& spaces,
     const Settings& settings) const {
-    if (!settings.enabled || running_) return std::nullopt;
+    if (!settings.enabled || !settings.scheduled || running_) return std::nullopt;
     for (const auto& s : spaces) {
         if (!low(s, settings)) continue;
         if (lastPressure_ >= 0 && now - lastPressure_ < settings.pressureRepeatSeconds) break;
@@ -410,7 +414,8 @@ std::optional<std::string> Schedule::due(std::int64_t now, const std::vector<Spa
 }
 
 bool Schedule::lookDue(std::int64_t now, const Settings& settings) const {
-    return settings.enabled && !running_ && (lookedAt_ < 0 || now - lookedAt_ >= settings.pressureCheckSeconds);
+    return settings.enabled && settings.scheduled && !running_ &&
+        (lookedAt_ < 0 || now - lookedAt_ >= settings.pressureCheckSeconds);
 }
 
 void Schedule::started(std::int64_t now, bool pressure) {
@@ -423,7 +428,7 @@ std::int64_t Schedule::waitSeconds(std::int64_t now, const Settings& settings) c
     if (running_) return settings.pressureCheckSeconds;
     const std::int64_t look = lookedAt_ < 0 ? now : lookedAt_ + settings.pressureCheckSeconds;
     // Off: only the next look, at which the settings are read again (they may turn it on).
-    if (!settings.enabled) return std::max<std::int64_t>(0, look - now);
+    if (!settings.enabled || !settings.scheduled) return std::max<std::int64_t>(0, look - now);
     const std::int64_t at = lastRun_ < 0 ? started_ + settings.firstSeconds : lastRun_ + settings.everySeconds;
     return std::max<std::int64_t>(0, std::min(at, look) - now);
 }
