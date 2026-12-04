@@ -46,6 +46,8 @@ public:
 
     bool poll(LinkState* out) override;
     void requestHistory(sync::SessionId id, std::uint64_t epoch, std::uint64_t before) override;
+    void requestArchived(const std::string& ai, sync::SessionId before) override;
+    std::vector<ArchivedPage> takeArchived() override;
     std::uint64_t send(sync::Action action) override;
 
 private:

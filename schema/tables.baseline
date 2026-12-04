@@ -136,6 +136,7 @@ table SessionInfo
     field name id=0xc4bcadba8e631b86 kind=17 type=string
     field harness_name id=0xe5001c84f2c90957 kind=17 type=string
     field prompt_name id=0x5e11d9eeabdd3c27 kind=17 type=string
+    field archived_ms id=0xd887facd94ff3b28 kind=9
 
 table SessionsDiff
     field sessions id=0xacebadbd2040ebac kind=14 elem=13 type=SessionChange array=unbounded
@@ -236,6 +237,7 @@ enum ActionKind
     variant TerminalInput id=0x137d5adf533fa567
     variant TerminalResize id=0x5d7b466226f5100d
     variant TerminalClose id=0x496bb63b1ddf295f
+    variant Reopen id=0xd92f50233df5a438
 
 enum Activity
     variant Idle id=0xc92905d14a9421f3
@@ -379,4 +381,7 @@ union Change
 - no compatibility-affecting edits; the wire absorbs the rest
 
 ### 2026-12-04 (UTC) — session names: name, harness_name, prompt_name appended to SessionInfo
+- no compatibility-affecting edits; the wire absorbs the rest
+
+### 2026-12-04 (UTC) — archived sessions: SessionInfo.archived_ms appended, ActionKind Reopen appended
 - no compatibility-affecting edits; the wire absorbs the rest

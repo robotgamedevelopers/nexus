@@ -1450,6 +1450,26 @@ void Drivers::closed(sync::SessionId id) {
     run(id, it->second.sup.shutdown(now), now, false);
 }
 
+void Drivers::reopened(sync::SessionId id) {
+    unresolved_.erase(id);
+    if (auto it = slots_.find(id); it != slots_.end()) {
+        Slot& t = it->second;
+        if (t.proc) {
+            // The archive's end of the driver is still under way: it ends now, and nothing it wrote is read.
+            Output dropped;
+            const Millis now = options_.clock();
+            endTree(id, t, dropped, now);
+            host_->killGroup(t.proc->pid, SIGKILL);
+            log(id, "driver " + std::to_string(t.proc->pid) + " of the archived session " + host_->reap(t.proc->pid));
+            if (t.proc->out >= 0) host_->close(t.proc->out);
+            if (t.proc->in >= 0) host_->close(t.proc->in);
+        }
+        slots_.erase(it);
+    }
+    log(id, "the archived session was reopened: its next prompt starts its driver on the harness's own session");
+    if (started_) showResolved(id, resolve(id));
+}
+
 void Drivers::tellSecret(sync::SessionId id, const std::string& line) {
     auto it = slots_.find(id);
     if (id == 0 || it == slots_.end() || !it->second.proc) {

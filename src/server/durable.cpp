@@ -38,6 +38,7 @@ sync::SessionInfo toInfo(const store::Info& i) {
     out.name = i.name;
     out.harnessName = i.harness_name;
     out.promptName = i.prompt_name;
+    out.archivedMs = i.archived ? i.archived_ms : 0;
     return out;
 }
 
@@ -54,6 +55,7 @@ store::Info toStored(const sync::SessionInfo& i) {
 bool DurableStore::open(store::Fs& fs, const std::string& dir, std::string* why, const store::StoreOptions& options) {
     sessions_.clear();
     closed_.clear();
+    archived_.clear();
     busy_ = false;
     // A store this one held is closed first, which releases its lock: an open again is this process's own.
     store_.reset();
@@ -69,24 +71,57 @@ bool DurableStore::open(store::Fs& fs, const std::string& dir, std::string* why,
     for (const auto& [id, session] : store_->sessions()) {
         if (session.info.closed) {
             closed_.insert(id);     // kept in the store as it was closed; nothing of it is needed in memory
+            if (session.info.archived) archived_.insert(id);
             continue;
         }
-        sync::StoredSession& t = sessions_[id];
-        t.info = toInfo(session.info);
-        for (const store::Entry& e : session.transcript) {
-            if (e.kind == kContextBoundary) {
-                ++t.info.contextEpoch;
-                t.transcript.clear();
-                t.busPrompts.clear();
-                continue;
-            }
-            if (!e.bus_prompt.empty()) t.busPrompts.emplace(t.transcript.size(), e.bus_prompt);
-            t.transcript.push_back(toRef(e));
-        }
-        t.queue = session.queue;
-        t.driver = toState(session.driver);
+        sessions_[id] = held(session);
     }
     return true;
+}
+
+// A session the store keeps, as the server holds it in memory: what it is, the transcript since its last context
+// boundary, its queue and its driver.
+sync::StoredSession DurableStore::held(const store::Session& session) {
+    sync::StoredSession t;
+    t.info = toInfo(session.info);
+    for (const store::Entry& e : session.transcript) {
+        if (e.kind == kContextBoundary) {
+            ++t.info.contextEpoch;
+            t.transcript.clear();
+            t.busPrompts.clear();
+            continue;
+        }
+        if (!e.bus_prompt.empty()) t.busPrompts.emplace(t.transcript.size(), e.bus_prompt);
+        t.transcript.push_back(toRef(e));
+    }
+    t.queue = session.queue;
+    t.driver = toState(session.driver);
+    return t;
+}
+
+std::optional<sync::StoredSession> DurableStore::archivedSession(sync::SessionId id) const {
+    const store::Session* s = archived_.contains(id) && store_ ? store_->session(id) : nullptr;
+    if (s == nullptr) return std::nullopt;
+    return held(*s);
+}
+
+std::vector<sync::ArchivedSession> DurableStore::archivedPage(const std::string& ai, sync::SessionId before,
+                                                              std::size_t count) const {
+    std::vector<sync::ArchivedSession> out;
+    if (store_ == nullptr) return out;
+    for (auto it = archived_.rbegin(); it != archived_.rend() && out.size() < count; ++it) {
+        if (before != 0 && *it >= before) continue;
+        const store::Session* s = store_->session(*it);
+        if (s == nullptr || s->info.ai_name != ai) continue;
+        sync::ArchivedSession a{*it, toInfo(s->info), {}};
+        for (const store::Entry& e : s->transcript)
+            if (e.kind == static_cast<std::uint8_t>(EntryKind::Person)) {
+                a.firstPrompt = e.text;
+                break;
+            }
+        out.push_back(std::move(a));
+    }
+    return out;
 }
 
 const sync::StoredSession* DurableStore::find(sync::SessionId id) const {
@@ -110,29 +145,49 @@ bool DurableStore::commit(sync::SessionId id, const std::vector<sync::SessionCha
         }
         return false;
     }
-    if (!changes.empty() && closed_.contains(id)) {
+    std::vector<sync::SessionChange> step = changes;
+    const bool reopen = !step.empty() && step.front().reopen;
+    // The test fault StaleReopen reopens a session as it was archived: its driver is not cleaned.
+    if (reopen && fault_ == TestFault::StaleReopen)
+        std::erase_if(step, [](const sync::SessionChange& c) { return c.driver.has_value(); });
+    if (!step.empty() && closed_.contains(id) && !(reopen && archived_.contains(id))) {
         if (why != nullptr) {
-            *why = "session " + std::to_string(id) + " is closed: it takes no change";
+            *why = "session " + std::to_string(id) + (reopen ? " is closed for good: it is never reopened" :
+                " is closed: it takes no change");
         }
         return false;
     }
+    // A reopen brings the archived session back as the store keeps it; the step is checked against it (sync::stepFits).
+    std::optional<sync::StoredSession> back;
+    if (reopen) {
+        const store::Session* kept = store_->session(id);
+        if (kept == nullptr) {
+            if (why != nullptr) *why = "session " + std::to_string(id) + " is not in the store";
+            return false;
+        }
+        back = held(*kept);
+        if (!sync::stepFits(id, &*back, nextId(), step, why)) return false;
+    }
     const auto held = sessions_.find(id);
-    for (std::size_t i = 0; i < changes.size(); ++i) {
-        if (changes[i].close && (held == sessions_.end() || i + 1 != changes.size())) {
+    for (std::size_t i = 0; i < step.size(); ++i) {
+        if (step[i].close && ((held == sessions_.end() && !back) || i + 1 != step.size())) {
             if (why != nullptr) {
                 *why = "session " + std::to_string(id) + ": a close is the last change of a step to a session held";
             }
             return false;
         }
     }
-    // A close is written as the session's info, as it is by then, with the closed tag (store.h).
+    // A close is written as the session's info, as it is by then, with the closed tag (store.h); an archive with the
+    // archived tag beside it. A reopen is the info with neither.
     std::optional<sync::SessionInfo> info;
     if (held != sessions_.end()) {
         info = held->second.info;
+    } else if (back) {
+        info = back->info;
     }
     std::vector<store::Change> out;
-    out.reserve(changes.size());
-    for (const sync::SessionChange& c : changes) {
+    out.reserve(step.size());
+    for (const sync::SessionChange& c : step) {
         store::Change sc;
         if (c.info) {
             info = *c.info;
@@ -141,6 +196,14 @@ bool DurableStore::commit(sync::SessionId id, const std::vector<sync::SessionCha
             sc.kind = store::Change::Kind::SetInfo;
             sc.info = toStored(*info);
             sc.info.closed = fault_ != TestFault::VolatileClose;
+            sc.info.archived = c.archive && sc.info.closed;
+            sc.info.archived_ms = sc.info.archived ? c.archivedMs : 0;
+        } else if (c.reopen) {
+            sc.kind = store::Change::Kind::SetInfo;
+            sc.info = toStored(*info);
+            // The test fault VolatileReopen writes the reopen as the session still archived.
+            sc.info.closed = sc.info.archived = fault_ == TestFault::VolatileReopen;
+            sc.info.archived_ms = sc.info.archived ? info->archivedMs : 0;
         } else if (c.clearTranscript) {
             sc.kind = store::Change::Kind::Append;
             sc.entry = store::Entry{kContextBoundary, "Context cleared.", true, 0};
@@ -176,14 +239,20 @@ bool DurableStore::commit(sync::SessionId id, const std::vector<sync::SessionCha
         }
         return false;
     }
-    if (!changes.empty()) {
+    if (!step.empty()) {
+        if (back) {
+            sessions_[id] = std::move(*back);
+            closed_.erase(id);
+            archived_.erase(id);
+        }
         sync::StoredSession& t = sessions_[id];     // the store refused the step had it not held or made the session
-        for (const sync::SessionChange& c : changes) {
+        for (const sync::SessionChange& c : step) {
             sync::applyStoredChange(t, c);
         }
-        if (changes.back().close) {
+        if (step.back().close) {
             sessions_.erase(id);
             closed_.insert(id);
+            if (step.back().archive) archived_.insert(id);
         }
     }
     return true;

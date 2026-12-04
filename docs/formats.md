@@ -553,6 +553,32 @@ Rolling back to a build from before this one: an older reader skips the tag as i
 closed session reads there as open again, with its transcript, and counts toward that build's limit of 16 as every
 session did then; nothing is lost. A SetInfo that build writes to such a session (a settle of its account, say)
 carries no tag, so after rolling forward again that session stays open.
+
+### Archived sessions
+
+An archive (Command-W) is a close the person may undo (Command-L); a `/close` stays final. No format number moves:
+the record stays 3/3 and the snapshot 4/4. The store writes an optional tag `0xAA` and a u64, the time it was archived
+in milliseconds of the server's wall clock (0: not known), last of the info extensions (after `0xA9`'s names when
+there are any), in a framed SetInfo change and at the end of the session's snapshot frame, and only beside the closed
+tag `0xA5`: without it the tag means nothing and is read as no archive (`store_unit_archived` pins the bytes). A
+reopen is one step: a SetInfo of the session's info with neither tag, its driver cleaned (no turn open, nothing
+waiting, no continuation or model choice owed), each queued prompt taken, and a notice that says it was reopened and
+lists the prompts that were not sent, then the window's counter, all or none; the id is the session's own, and none
+is minted (`models/SessionLife.tla` `Reopen`).
+
+The wire: `SessionInfo.archived_ms` is an appended field and `Reopen` an appended `ActionKind` (read through, rule 5;
+the action's `session` is the archived session, its `request` the session the window's tab shows, for a refusal to
+be said in). A window asks for archived sessions with the server command `nexus-server archived-page <ai> <before>`
+(a bootstrap verb, as `history-page`; through the relay on Windows, relay version 3: frames `ArchivedAsk` and
+`Archived`), which writes a state's whole diff of up to 20 of the AI's archived sessions with ids below `before` (0:
+the newest), each with its info and, when it has no name, its first prompt. A window sends `Reopen` only for a session
+such a page named: an older server has no `archived-page` (the command exits nonzero and the window says the server
+lists no archived sessions), so it never reads a `Reopen`; were one to reach it, it reads the kind as None, counts it
+and changes nothing. An older window skips `archived_ms` and never sends a reopen.
+
+Rolling back to a build from before this one: an older reader skips `0xAA` as any trailing extension and reads the
+session by `0xA5` alone: closed, kept whole, never written again, as any closed session there. Rolling forward again
+it reads as archived, with its time. A reopened session carries neither tag and reads as open everywhere.
 ### Attention marks, the window's view and plain-language notices
 
 Appended within format 5 (`schema/Nexus.schema`, `src/sync/attention.h`, `models/Attention.tla`):

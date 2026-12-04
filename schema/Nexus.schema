@@ -82,7 +82,9 @@ table AttentionMark
 // its AI's instances it belongs to. Empty account, model or effort: the harness's default; empty instance: the
 // AI's default. `name` is the person's (/name), `harness_name` the harness's own for the session, `prompt_name` a short
 // one the server took from the person's first prompt in it; a window shows the first of them that is not empty. Appended fields: a reader from before them skips
-// them, a writer from before them leaves the session unnamed.
+// them, a writer from before them leaves the session unnamed. `archived_ms` is an archived session's, in a page of them
+// (`nexus-server archived-page`): when it was archived, ms of the server's wall clock (0: not known); a live session's
+// is 0. Appended: a reader from before skips it.
 table SessionInfo
 {
     ai_name *string | was = "friend_name"
@@ -102,6 +104,7 @@ table SessionInfo
     name *string
     harness_name *string
     prompt_name *string
+    archived_ms uint64
 }
 
 // One entry a sessions diff carries: its kind, whether it is closed, how many bytes of its text the state diffed from
@@ -347,7 +350,8 @@ enum ActionKind
     TerminalCreate,
     TerminalInput,
     TerminalResize,
-    TerminalClose
+    TerminalClose,
+    Reopen
 }
 
 // One action: its kind, the session it names (a create's to copy from; 0: none), a create's or an ensure's AI,
@@ -366,7 +370,10 @@ enum ActionKind
 // wiped once acknowledged as a secret is. A window sends them only to a server whose state says it serves terminals
 // (`SessionsDiff.terminals_served`), so a server from before them never reads one. `off_machine` is a claim's: the
 // window's browser cannot reach the server's loopback, so a Codex flow it starts is Codex's device flow; a window from
-// before leaves it false and gets the browser flow, as before.
+// before leaves it false and gets the browser flow, as before. Reopen (Command-L) names an archived session in `session`
+// and the session the window's tab showed in `request` (where a refusal is said); a window sends it only for a session
+// a server's page of archived sessions named, so a server from before it, which serves no such page, never reads one
+// (it would read None and count it).
 table Action
 {
     kind        ActionKind

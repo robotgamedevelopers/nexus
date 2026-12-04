@@ -1538,6 +1538,30 @@ void FrameHost::wire() {
         }
         for (auto action : actions) link->send(std::move(action));
     };
+    // Command-L: a page of the AI's archived sessions (LinkPort::requestArchived; stepArchived takes the answers).
+    view->askArchived = [this](const std::string& ai, std::uint64_t before) {
+        if (link != nullptr) {
+            view->archived.askedBelow = before;
+            link->requestArchived(ai, before);
+        } else {
+            view->archived.asking = false;
+            view->archived.problem = "This window has no server to ask for archived sessions.";
+        }
+    };
+    // Command-L's pick: the reopen of an archived session, for the server to decide (Hub::reopenSession), naming the
+    // session the tab shows for a refusal to be said in; the tab shows the session once the server holds it again
+    // (Mirror::awaitReopen; models/TabSessions.tla ReopenShown), at its place by creation in the menu.
+    view->reopenSession = [this](std::uint64_t id) {
+        if (!model->tab_count() || !link) return;
+        const Tab& tab = model->tab(model->active());
+        if (tab.kind != TabKind::AI || tab.primaryChat()) return;
+        sync::Action reopen;
+        reopen.kind = sync::ActionKind::Reopen;
+        reopen.session = id;
+        reopen.request = mirror.session(tab.id);
+        const std::uint64_t number = link->send(std::move(reopen));
+        mirror.awaitReopen(tab.id, id, number);
+    };
     // Command-Up/Down: the session above or below the shown one in the list (sync::stepSession), shown as a click would.
     view->stepSession = [this](int step) {
         if (!model->tab_count()) return;
@@ -2149,6 +2173,7 @@ void FrameHost::beginFrame(PrKit* kit, PrFontSet* fonts, double time, const PrAp
         HitchScope scope(hitch, Phase::SyncApply);
         pollBackground();
         stepImages();
+        stepArchived();
         stepDisconnect(time);
     }
     {
@@ -2596,6 +2621,47 @@ bool FrameHost::route(const PrAppEvent& e) {
         }
         return true;
     }
+    // While Command-L's list shows (view.cpp archivedDialog): Up and Down move the highlight, Enter reopens the
+    // highlighted session, the wheel moves the rows shown, Escape (above, dismissModal) closes it, a press reaches its
+    // rows through Prax, and no other key reaches anything. Keys act on their press, never a repeat.
+    if (view->archived.open() && isInputEvent(e)) {
+        auto& list = view->archived;
+        if (e.kind == PrAppEventKind_PointerDown || e.kind == PrAppEventKind_PointerUp ||
+                e.kind == PrAppEventKind_PointerMove)
+            return false;
+        const auto keep = [&] {
+            if (list.highlight < list.top) list.top = list.highlight;
+            if (list.highlight >= list.top + ArchivedListView::kShown)
+                list.top = list.highlight + 1 - ArchivedListView::kShown;
+        };
+        if (e.kind == PrAppEventKind_Scroll && !list.rows.empty()) {
+            const float dy = e.scroll.delta.y;
+            const std::size_t most = list.rows.size() > ArchivedListView::kShown ?
+                list.rows.size() - ArchivedListView::kShown : 0;
+            if (dy < 0 && list.top < most) ++list.top;              // the wheel toward the older rows
+            else if (dy > 0 && list.top > 0) --list.top;
+            list.highlight = std::clamp(list.highlight, list.top,
+                                        std::min(list.rows.size(), list.top + ArchivedListView::kShown) - 1);
+            prUiRequestFrame(ui);
+            return true;
+        }
+        if (e.kind == PrAppEventKind_KeyDown && !e.keyboard.repeat &&
+                (e.modifiers & ~PrAppModifierFlag_CapsLock) == 0 && !list.rows.empty()) {
+            if (e.keyboard.key == PrAppKey_Down && list.highlight + 1 < list.rows.size()) {
+                ++list.highlight;
+                keep();
+            } else if (e.keyboard.key == PrAppKey_Up && list.highlight > 0) {
+                --list.highlight;
+                keep();
+            } else if (e.keyboard.key == PrAppKey_Enter) {
+                const std::uint64_t id = list.rows[list.highlight].id;
+                list.close();
+                if (view->reopenSession) view->reopenSession(id);
+            }
+            prUiRequestFrame(ui);
+        }
+        return true;
+    }
     // While the "Disconnected" card holds the tab that shows (view.h disconnectedHolds), only the strip and the keys
     // that leave the tab or hide the overlay pass; the rest is taken here and goes nowhere: no key, text or paste
     // reaches the prompt, and no press, double-click or scroll the transcript or the dashboard.
@@ -2808,6 +2874,33 @@ void FrameHost::buildAbove(PrKit* kit, PrLayoutNode root, PrVec2 box) {
 } // namespace nexus
 
 namespace nexus {
+
+void FrameHost::stepArchived() {
+    auto& list = view->archived;
+    if (link == nullptr) return;
+    for (auto& page : link->takeArchived()) {
+        // An answer to an ask of a list since closed, or of another AI's, goes unused.
+        if (!list.open() || !list.asking || page.ai != list.ai || page.before != list.askedBelow) continue;
+        list.asking = false;
+        if (page.failed) {
+            list.problem = page.why.empty() ? "The server sent no archived sessions." : page.why;
+            list.end = true;
+            continue;
+        }
+        if (page.sessions.empty()) list.end = true;
+        for (const auto& s : page.sessions)
+            if (list.rows.empty() || s->id < list.rows.back().id)
+                list.rows.push_back({s->id, sync::sessionLabel(*s), s->info.archivedMs});
+    }
+    // The next page, once the highlight or the rows shown reach the last row held.
+    if (list.open() && !list.asking && !list.end && !list.rows.empty() &&
+            (list.highlight + 1 >= list.rows.size() || list.top + ArchivedListView::kShown >= list.rows.size()) &&
+            view->askArchived) {
+        list.asking = true;
+        list.askedBelow = list.rows.back().id;
+        view->askArchived(list.ai, list.askedBelow);
+    }
+}
 
 void FrameHost::stepImages() {
     auto& images = view->images;

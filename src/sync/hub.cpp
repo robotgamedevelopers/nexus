@@ -41,6 +41,20 @@ SessionChange closeChange() {
     return c;
 }
 
+SessionChange archiveChange(std::uint64_t ms) {
+    SessionChange c;
+    c.close = true;
+    c.archive = true;
+    c.archivedMs = ms;
+    return c;
+}
+
+SessionChange reopenChange() {
+    SessionChange c;
+    c.reopen = true;
+    return c;
+}
+
 bool stepFits(SessionId id, const StoredSession* had, SessionId next, const std::vector<SessionChange>& changes,
               std::string* why) {
     auto refuse = [&](const std::string& what) {
@@ -54,6 +68,13 @@ bool stepFits(SessionId id, const StoredSession* had, SessionId next, const std:
     }
     if (id == 0) {
         return refuse("a change names no session");
+    }
+    // A reopen is the first change of its step, to the archived session the store hands as `had`.
+    for (std::size_t i = 0; i < changes.size(); ++i) {
+        if (changes[i].reopen && (had == nullptr || i != 0)) {
+            return refuse("session " + std::to_string(id) + ": a reopen is the first change of a step to an archived "
+                "session");
+        }
     }
     if (had == nullptr && id != next) {
         return refuse("session " + std::to_string(id) + " is not held, and the next made is " + std::to_string(next));
@@ -70,7 +91,7 @@ bool stepFits(SessionId id, const StoredSession* had, SessionId next, const std:
     // Every take must find a prompt in the queue at its point of the step.
     std::size_t queued = had == nullptr ? 0 : had->queue.size();
     for (const SessionChange& c : changes) {
-        if (c.close) {
+        if (c.close || c.reopen) {
             continue;
         }
         if (c.take && queued == 0) {
@@ -87,7 +108,12 @@ bool stepFits(SessionId id, const StoredSession* had, SessionId next, const std:
 
 void applyStoredChange(StoredSession& s, const SessionChange& c) {
     if (c.close) {
+        s.info.archivedMs = c.archive ? c.archivedMs : 0;
         return;     // the store keeps the session aside as it is (SessionStore::closedIds)
+    }
+    if (c.reopen) {
+        s.info.archivedMs = 0;
+        return;     // back among the open sessions, as it was archived; the step's other changes follow
     }
     if (c.clearTranscript) {
         s.transcript.clear();
@@ -142,17 +168,23 @@ bool MemoryStore::commit(SessionId id, const std::vector<SessionChange>& changes
         }
         return false;
     }
-    if (!changes.empty() && closed(id)) {
+    const bool reopen = !changes.empty() && changes.front().reopen;
+    if (!changes.empty() && closed(id) && !(reopen && archived(id))) {
         if (why != nullptr) {
-            *why = "session " + std::to_string(id) + " is closed: it takes no change";
+            *why = "session " + std::to_string(id) + (reopen ? " is closed for good: it is never reopened" :
+                " is closed: it takes no change");
         }
         return false;
     }
-    if (!stepFits(id, find(id), next_, changes, why)) {
+    if (!stepFits(id, reopen ? &closed_.at(id) : find(id), next_, changes, why)) {
         return false;
     }
     if (!changes.empty()) {
-        if (find(id) == nullptr) {
+        if (reopen) {
+            sessions_.emplace(id, std::move(closed_.at(id)));
+            closed_.erase(id);
+            archived_.erase(id);
+        } else if (find(id) == nullptr) {
             ++next_;
         }
         StoredSession& s = sessions_[id];
@@ -162,12 +194,30 @@ bool MemoryStore::commit(SessionId id, const std::vector<SessionChange>& changes
         if (changes.back().close) {
             closed_.emplace(id, std::move(s));
             sessions_.erase(id);
+            if (changes.back().archive) archived_.insert(id);
         }
     }
     if (!client.empty()) {
         applied_[client] = num;
     }
     return true;
+}
+
+std::vector<ArchivedSession> MemoryStore::archivedPage(const std::string& ai, SessionId before,
+                                                       std::size_t count) const {
+    std::vector<ArchivedSession> out;
+    for (auto it = archived_.rbegin(); it != archived_.rend() && out.size() < count; ++it) {
+        const StoredSession& s = closed_.at(*it);
+        if ((before != 0 && *it >= before) || s.info.aiName != ai) continue;
+        ArchivedSession a{*it, s.info, {}};
+        for (const auto& e : s.transcript)
+            if (e->kind == EntryKind::Person) {
+                a.firstPrompt = e->text;
+                break;
+            }
+        out.push_back(std::move(a));
+    }
+    return out;
 }
 
 std::uint64_t MemoryStore::applied(const std::string& client) const {
@@ -214,6 +264,18 @@ EntryRef answer(std::string text) {
     SessionEntry e{EntryKind::Notice, std::move(text), true};
     e.answer = true;
     return std::make_shared<const SessionEntry>(std::move(e));
+}
+
+// A kept session's label in its AI's list (sync/tab_sessions.h sessionLabel), from what the store holds of it.
+std::string sessionLabelOf(const StoredSession& kept) {
+    SessionView view;
+    view.info = kept.info;
+    for (const auto& e : kept.transcript)
+        if (e->kind == EntryKind::Person) {
+            view.entries.push_back(e);
+            break;
+        }
+    return sessionLabel(view);
 }
 
 std::string kib(std::size_t bytes) {
@@ -325,6 +387,8 @@ bool Hub::apply(const Action& action, std::string* why, const std::string& clien
         return resolveLimit(action, why, client);
     if (action.kind == ActionKind::Close)
         return closeSession(action, why, client);
+    if (action.kind == ActionKind::Reopen)
+        return reopenSession(action, why, client);
     if (action.kind == ActionKind::View)
         return viewAction(action, why, client);
     if (action.kind == ActionKind::TakeQueue) {
@@ -514,7 +578,8 @@ bool Hub::closeSession(const Action& action, std::string* why, const std::string
     const std::string said = archive ? "This session was archived. The server keeps it, its transcript included." :
         "Session " + std::to_string(id) + " was closed. Its transcript is kept on the server; its place is free for a "
         "new session.";
-    if (!store_.commit(id, {{entry(EntryKind::Notice, said), {}}, closeChange()},
+    // An archive may be undone (Command-L: reopenSession); a /close is final (models/SessionLife.tla ClosedStays).
+    if (!store_.commit(id, {{entry(EntryKind::Notice, said), {}}, archive ? archiveChange(goalClock_()) : closeChange()},
             client, action.num, &failed)) {
         if (why != nullptr) *why = "session " + std::to_string(id) + " not closed: " + failed;
         return false;
@@ -536,6 +601,89 @@ bool Hub::closeSession(const Action& action, std::string* why, const std::string
     refresh(id);
     if (responder_ != nullptr) responder_->closed(id);
     return true;
+}
+
+// Command-L's pick: archived session `action.session` open again under its own id, at once, in its place by creation
+// among its AI's sessions (models/SessionLife.tla Reopen). The server decides against what it holds now: a session
+// closed for good (/close) is never reopened, and one past the limit on open sessions is refused, said in the session
+// the window's tab showed (`action.request`), when it holds it. Its driver's state is cleaned in the same step: the
+// archive ended its driver, maybe mid-turn, so no turn is open, nothing waits for a driver, and no continuation or
+// model choice is owed (CleanReopen). Prompts that waited or were queued when it was archived are not sent: they are
+// listed in the notice that says it was reopened, for the person to send again (AGENTS.md "Sessions"). The driver
+// starts again as a restart starts it, on the harness's own session, at the next prompt (Responder::reopened).
+bool Hub::reopenSession(const Action& action, std::string* why, const std::string& client) {
+    const SessionId id = action.session;
+    if (!action.text.empty())
+        return counted(action, "a reopen carries no text", why, client);
+    if (store_.find(id) != nullptr)
+        return counted(action, "session " + std::to_string(id) + " is open already", why, client);
+    const std::optional<StoredSession> kept = store_.archivedSession(id);
+    if (!kept)
+        return counted(action, store_.closed(id) ? "session " + std::to_string(id) + " was closed for good: it is "
+            "never reopened" : "no archived session " + std::to_string(id), why, client);
+    if (store_.size() >= limits_.sessions) {
+        const std::string refused = "The archived session \"" + sessionLabelOf(*kept) + "\" was not reopened: nexus "
+            "keeps at most " + std::to_string(limits_.sessions) + " sessions open, and " + std::to_string(store_.size()) +
+            " are. Archive one of them, then reopen it.";
+        const StoredSession* shown = action.request != 0 ? store_.find(action.request) : nullptr;
+        if (shown == nullptr) return counted(action, refused, why, client);
+        std::string failed;
+        if (!store_.commit(action.request, {{answer(refused), {}}}, client, action.num, &failed)) {
+            if (why != nullptr) *why = "session " + std::to_string(id) + " not reopened: " + failed;
+            return false;
+        }
+        refresh(action.request);
+        if (why != nullptr) *why = refused;
+        return false;
+    }
+    DriverState clean = kept->driver;
+    std::vector<std::string> unsent = clean.waiting;
+    if (!clean.continuationPrompt.empty()) unsent.insert(unsent.begin(), clean.continuationPrompt);
+    unsent.insert(unsent.end(), kept->queue.begin(), kept->queue.end());
+    clean.openTurn = 0;
+    clean.waiting.clear();
+    clean.waitingGoals.clear();
+    clean.goalTurn = false;
+    clean.queuedGoals.clear();
+    clean.continuationPrompt.clear();
+    clean.exhaustedAccounts.clear();
+    clean.modelLimitPending = false;
+    clean.working = false;
+    std::vector<SessionChange> changes{reopenChange()};
+    SessionChange driver;
+    driver.driver = clean;
+    changes.push_back(std::move(driver));
+    for (std::size_t i = 0; i < kept->queue.size(); ++i) changes.push_back(takeQueued());
+    std::string said = "This session was reopened.";
+    if (!unsent.empty()) {
+        said += " These prompts were waiting in it when it was archived, and were not sent; send again any you still "
+            "want:";
+        for (const auto& prompt : unsent) said += "\n\u2022 " + prompt;
+    }
+    changes.push_back({entry(EntryKind::Notice, said), {}});
+    std::string failed;
+    if (!store_.commit(id, changes, client, action.num, &failed)) {
+        if (why != nullptr) *why = "session " + std::to_string(id) + " not reopened: " + failed;
+        return false;
+    }
+    refresh(id);
+    if (responder_ != nullptr) responder_->reopened(id);
+    return true;
+}
+
+Sessions Hub::archivedPage(const std::string& ai, SessionId before) const {
+    std::vector<SessionRef> rows;
+    for (auto& a : store_.archivedPage(ai, before, kArchivedPage)) {
+        auto view = std::make_shared<SessionView>();
+        view->id = a.id;
+        view->info = std::move(a.info);
+        if (view->info.name.empty() && view->info.harnessName.empty() && view->info.promptName.empty() &&
+                !a.firstPrompt.empty())
+            view->entries.push_back(entry(EntryKind::Person, std::move(a.firstPrompt)));
+        rows.push_back(std::move(view));
+    }
+    std::reverse(rows.begin(), rows.end());     // a state holds its sessions in id order; the window lists them newest first
+    return Sessions(std::move(rows));
 }
 
 bool Hub::hasIgnoredBusReceipt(const std::string& recipient, const std::string& id, const std::string& source) const {

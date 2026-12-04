@@ -325,7 +325,7 @@ _HELP_GROUPS = [
                "word_delete", "line_move", "clipboard", "remove_attachment", "select_message", "quote_selected",
                "copy_message"]},
     {"title": "Tabs",
-     "items": ["tab_select", "tab_step", "session_new", "session_step", "session_archive", "terminal_open", "tab_close", "tab_move", "dashboard_reload", "tab_type"]},
+     "items": ["tab_select", "tab_step", "session_new", "session_step", "session_archive", "session_reopen", "terminal_open", "tab_close", "tab_move", "dashboard_reload", "tab_type"]},
     {"title": "Conversation", "items": ["/clear", "/compact", "/goal", "/name", "/stop"]},
     # /select first: "It's the first thing you should know about." (Glenn, 2026-12-02)
     {"title": "Model and account", "items": ["/select", "/model", "/effort", "/logout", "/usage", "/info"]},
@@ -506,6 +506,7 @@ def _help_key_rows(config, names, pc = False, platform = "macos"):
     # fucking terminal", "cmd-w".
     row("tab_close", window_keys.get("close_tab", []), "Close terminal")
     row("session_archive", window_keys.get("close_tab", []), "Archive session")
+    row("session_reopen", window_keys.get("archived_sessions", []), "Archived sessions")
     move = _by_value(config.get("tab_reorder", {"Command+Shift+PageUp": -1, "Command+Shift+PageDown": 1}))
     row("tab_move", move.get("-1", []) + move.get("1", []), "Move tab left or right")
     row("dashboard_reload", config.get("reload_dashboard_keys", _RELOAD_DASHBOARD_KEYS), "Reload dashboard")
@@ -674,6 +675,10 @@ _WINDOW_KEYS = dict([("Command+" + digit, "tab_" + str(pos + 1)) for pos, digit 
     ("Command+ArrowUp", "previous_session"),
     ("Command+ArrowDown", "next_session"),
     ("Command+W", "close_tab"),
+    # The AI's archived sessions, newest first, to reopen one (Glenn, 2026-12-04; AGENTS.md "Sessions"; src/view.cpp
+    # archivedDialog). Bound on an AI's tab only (_window_command has no command for it; the AI tab binds it below).
+    # Nothing was bound to it before.
+    ("Command+L", "archived_sessions"),
     ("Command+Escape", "stop"),
 ])
 
@@ -1027,6 +1032,8 @@ def handle(event, state, config):
             for chord, action in config.get("window_keys", _WINDOW_KEYS).items():
                 if action == "close_tab":
                     window["shortcuts"] = _bind(window["shortcuts"], chord, ["archive_session"])
+                elif action == "archived_sessions":
+                    window["shortcuts"] = _bind(window["shortcuts"], chord, ["archived_sessions"])
         if state["tab"] == "ai" and state["prompt_open"]:
             for chord, direction in config.get("transcript_scroll_keys", {
                     "Command+Option+ArrowUp": "top", "Command+Option+ArrowDown": "bottom",

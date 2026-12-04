@@ -1,20 +1,26 @@
 // The trace binding of a session's life (models/SessionLife.tla) to the code: a seeded walk drives the real Hub over a
 // DurableStore on MemFs, as nexus-server does (each pass a batch, made durable by its flush), through creates at and
-// past the limit on sessions, closes (of open sessions, and of closed or unknown ones, which are refused), flushes,
-// and crashes that keep nothing the batch had not made durable, each followed by a restart that opens the store again.
-// After each step it records the event and what the store holds: the next id, the open sessions, the closed ones, and
-// the count the limit is checked against. It writes SessionLifeTraceData.tla, which models/SessionLifeTrace.tla checks
-// step by step against the spec (tests/store/CMakeLists.txt, tlc_store_session_life_trace_*).
+// past the limit on sessions, turns opened and ended in a session (its driver's state committed as a responder commits
+// it), closes for good (of open sessions, and of closed or unknown ones, which are refused; refused too while a turn is
+// open), archives (Command-W: carried out mid-turn too), reopens (Command-L: of archived sessions, and of sessions
+// closed for good or unknown, refused, and refused past the limit), flushes, and crashes that keep nothing the batch
+// had not made durable, each followed by a restart that opens the store again. After each step it records the event
+// and what the store holds: the next id, the open sessions, the closed ones and the archived among them, the count the
+// limit is checked against, and the open sessions whose stored driver has a turn open. It writes
+// SessionLifeTraceData.tla, which models/SessionLifeTrace.tla checks step by step against the spec
+// (tests/store/CMakeLists.txt, tlc_session_life_trace_*).
 //
-//   session_close_walk <seed> <steps> [--fault count|volatile] <out.tla>
+//   session_close_walk <seed> <steps> [--fault count|volatile|vreopen|stale] <out.tla>
 //
 // --fault runs the code with DurableStore::TestFault set, which TLC must reject: `count` counts closed sessions toward
-// the limit; `volatile` writes a close to the store as the session still open. No time, no sockets, no network, no
-// files but the one written.
+// the limit; `volatile` writes a close to the store as the session still open; `vreopen` writes a reopen to the store as
+// the session still archived; `stale` reopens a session without cleaning its driver's state. No time, no sockets, no
+// network, no files but the one written.
 
 #include "server/durable.h"
 #include "store/fs.h"
 #include "sync/actions.h"
+#include "sync/client.h"
 #include "sync/hub.h"
 
 #include <cstdio>
@@ -36,7 +42,7 @@ struct Record {
     std::string event;
     SessionId id = 0;
     SessionId next = 0;
-    std::vector<SessionId> open, closed;
+    std::vector<SessionId> open, closed, archived, turn;
     std::size_t count = 0;
 };
 
@@ -67,7 +73,27 @@ public:
     }
 
     void record(const std::string& event, SessionId id) {
-        trace.push_back({event, id, ds_->nextId(), ds_->ids(), ds_->closedIds(), ds_->size()});
+        Record r{event, id, ds_->nextId(), ds_->ids(), ds_->closedIds(), {}, {}, ds_->size()};
+        for (SessionId c : r.closed)
+            if (ds_->archived(c)) r.archived.push_back(c);
+        for (SessionId o : r.open)
+            if (ds_->find(o)->driver.openTurn != 0) r.turn.push_back(o);
+        trace.push_back(std::move(r));
+    }
+
+    // A turn opens (`open` true) or ends in session `id`: its driver's state as a responder commits it (no client).
+    void turn(SessionId id, bool open) {
+        const StoredSession* s = ds_->find(id);
+        if (s != nullptr) {
+            DriverState d = s->driver;
+            d.openTurn = open ? d.nextTurn : 0;
+            if (open) ++d.nextTurn;
+            SessionChange c;
+            c.driver = d;
+            std::string why;
+            ds_->commit(id, {c}, "", 0, &why);
+        }
+        record(open ? "turn" : "end", id);
     }
 
     void make(std::uint64_t ai) {
@@ -80,14 +106,27 @@ public:
         record("make", 0);
     }
 
-    void close(SessionId id) {
+    // A close for good (/close), or an archive (Command-W: a close that says so).
+    void close(SessionId id, bool archive) {
         Action a;
         a.num = ds_->applied("w") + 1;
         a.kind = ActionKind::Close;
         a.session = id;
+        if (archive) a.text = std::string(kArchiveClose);
         std::string why;
         hub_->apply(a, &why, "w");      // refused for a session closed or not held, counted
-        record("close", id);
+        record(archive ? "archive" : "close", id);
+    }
+
+    // Command-L's pick: a reopen of session `id`.
+    void reopen(SessionId id) {
+        Action a;
+        a.num = ds_->applied("w") + 1;
+        a.kind = ActionKind::Reopen;
+        a.session = id;
+        std::string why;
+        hub_->apply(a, &why, "w");      // refused for a session not archived, or past the limit, counted
+        record("reopen", id);
     }
 
     bool flush() {
@@ -111,6 +150,12 @@ public:
     }
 
     std::vector<SessionId> openIds() const { return ds_->ids(); }
+    std::vector<SessionId> archivedIds() const {
+        std::vector<SessionId> out;
+        for (SessionId c : ds_->closedIds())
+            if (ds_->archived(c)) out.push_back(c);
+        return out;
+    }
     SessionId nextId() const { return ds_->nextId(); }
 
     std::vector<Record> trace;
@@ -123,7 +168,7 @@ private:
 };
 
 int usage() {
-    std::fprintf(stderr, "usage: session_close_walk <seed> <steps> [--fault count|volatile] <out.tla>\n");
+    std::fprintf(stderr, "usage: session_close_walk <seed> <steps> [--fault count|volatile|vreopen|stale] <out.tla>\n");
     return 2;
 }
 
@@ -138,6 +183,8 @@ int main(int argc, char** argv) {
         if (std::strcmp(argv[3], "--fault") != 0) return usage();
         if (std::strcmp(argv[4], "count") == 0) fault = server::DurableStore::TestFault::CountClosed;
         else if (std::strcmp(argv[4], "volatile") == 0) fault = server::DurableStore::TestFault::VolatileClose;
+        else if (std::strcmp(argv[4], "vreopen") == 0) fault = server::DurableStore::TestFault::VolatileReopen;
+        else if (std::strcmp(argv[4], "stale") == 0) fault = server::DurableStore::TestFault::StaleReopen;
         else return usage();
     }
     const char* out = argv[argc - 1];
@@ -145,16 +192,26 @@ int main(int argc, char** argv) {
     Walk walk(fault);
     walk.record("init", 0);
     for (int i = 0; i < steps; ++i) {
-        const std::uint64_t pick = rng.below(20);
-        if (pick < 7) {
+        const std::uint64_t pick = rng.below(24);
+        const auto open = walk.openIds();
+        // Mostly an open session; now and then one closed already or never made (refused, counted).
+        const SessionId some = !open.empty() && rng.below(5) != 0 ? open[rng.below(open.size())]
+                                                                 : 1 + rng.below(walk.nextId() + 1);
+        if (pick < 6) {
             walk.make(rng.below(4));
-        } else if (pick < 13) {
-            const auto open = walk.openIds();
-            // Mostly an open session; now and then one closed already or never made (refused, counted).
-            const SessionId id = !open.empty() && rng.below(5) != 0 ? open[rng.below(open.size())]
-                                                                   : 1 + rng.below(walk.nextId() + 1);
-            walk.close(id);
-        } else if (pick < 18) {
+        } else if (pick < 9) {
+            if (open.empty()) walk.make(rng.below(4));
+            else walk.turn(open[rng.below(open.size())], pick < 8);
+        } else if (pick < 11) {
+            walk.close(some, false);
+        } else if (pick < 14) {
+            walk.close(some, true);
+        } else if (pick < 17) {
+            // Mostly an archived session; now and then one closed for good, open or never made (refused, counted).
+            const auto archived = walk.archivedIds();
+            walk.reopen(!archived.empty() && rng.below(5) != 0 ? archived[rng.below(archived.size())]
+                                                              : 1 + rng.below(walk.nextId() + 1));
+        } else if (pick < 22) {
             if (!walk.flush()) return 1;
         } else {
             if (!walk.crash()) return 1;
@@ -167,7 +224,8 @@ int main(int argc, char** argv) {
     for (std::size_t i = 0; i < walk.trace.size(); ++i) {
         const Record& r = walk.trace[i];
         f << "  [event |-> \"" << r.event << "\", id |-> " << r.id << ", next |-> " << r.next << ", open |-> "
-          << set(r.open) << ", closed |-> " << set(r.closed) << ", count |-> " << r.count << "]"
+          << set(r.open) << ", closed |-> " << set(r.closed) << ", archived |-> " << set(r.archived)
+          << ", turn |-> " << set(r.turn) << ", count |-> " << r.count << "]"
           << (i + 1 < walk.trace.size() ? ",\n" : "\n");
     }
     f << ">>\n====\n";

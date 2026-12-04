@@ -122,6 +122,15 @@ SessionId Mirror::awaiting(std::size_t tabId) const {
     return it == awaiting_.end() ? 0 : it->second.above;
 }
 
+void Mirror::awaitReopen(std::size_t tabId, SessionId id, std::uint64_t action) {
+    if (id != 0) awaiting_[tabId] = Awaited{0, action, id};
+}
+
+SessionId Mirror::reopening(std::size_t tabId) const {
+    const auto it = awaiting_.find(tabId);
+    return it == awaiting_.end() ? 0 : it->second.back;
+}
+
 bool Mirror::reconcileBus(Model& model, std::size_t tab, Shown& seen, const SessionView& view) {
     const auto& transcript = model.tab(tab).transcript;
     std::vector<TranscriptEdit> edits;
@@ -184,7 +193,9 @@ bool Mirror::apply(Model& model, const Sessions& state) {
             const Awaited awaited = wanted->second;
             bool came = false;
             for (const auto& s : state.sessions()) {
-                if (s->id > awaited.above && s->info.aiName == tab.name) {
+                // Command-N's: the AI's first above the mark; Command-L's: the archived session itself, back.
+                if (awaited.back != 0 ? s->id == awaited.back && s->info.aiName == tab.name
+                                      : s->id > awaited.above && s->info.aiName == tab.name) {
                     came = true;
                     if (session(tab.id) != s->id) {
                         swapDraft(model, i, s->id);

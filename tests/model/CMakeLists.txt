@@ -954,19 +954,22 @@ tlc_test(tlc_watch_trace_faulty_stale_rejected TerminalWatchTrace TerminalWatchT
 tlc_test(tlc_watch_trace_faulty_exec_rejected TerminalWatchTrace TerminalWatchTrace.cfg invariant PROPERTY TraceMatches
          WATCHWALK SEED 1 STEPS 1000 FAULTY exec)
 
-# Several sessions of one AI (src/sync/tab_sessions.h, Mirror::show and awaitNew): TabSessions.tla on four session ids,
-# a witness per property (a receive that shows the AI's first session again, whatever was chosen; one that forgets the
-# new session Command-N asked for; a closed session that gives way to the AI's first, not its neighbour), code traces, and two faulty walks rejected (a deadlock each).
+# Several sessions of one AI (src/sync/tab_sessions.h, Mirror::show, awaitNew and awaitReopen): TabSessions.tla on four
+# session ids, a witness per property (a receive that shows the AI's first session again, whatever was chosen; one that
+# forgets the new session Command-N asked for; a closed session that gives way to the AI's first, not its neighbour; a
+# receive that passes over the session Command-L reopened), code traces, and three faulty walks rejected (a deadlock
+# each).
 tlc_test(tlc_tab_sessions_spec TabSessions TabSessions.cfg pass)
 tlc_test(tlc_tab_sessions_witness_first TabSessions witnesses/WTabSessionsFirst.cfg action PROPERTY ChoiceStays)
 tlc_test(tlc_tab_sessions_witness_lost TabSessions witnesses/WTabSessionsLost.cfg action PROPERTY NewIsShown)
 tlc_test(tlc_tab_sessions_witness_stuck TabSessions witnesses/WTabSessionsStuck.cfg action PROPERTY WaitEnds)
 tlc_test(tlc_tab_sessions_witness_oldest TabSessions witnesses/WTabSessionsOldest.cfg action PROPERTY NeighbourShown)
+tlc_test(tlc_tab_sessions_witness_unseen TabSessions witnesses/WTabSessionsUnseen.cfg action PROPERTY ReopenShown)
 foreach(seed 1 2 3)
     tlc_test(tlc_tab_sessions_trace_seed_${seed} TabSessionsTrace TabSessionsTrace.cfg pass
              SIMPLEWALK tab_sessions_walk DATA TabSessionsTraceData SEED ${seed} STEPS 400)
 endforeach()
-foreach(fault new first)
+foreach(fault new first reopen)
     tlc_test(tlc_tab_sessions_trace_faulty_${fault}_rejected TabSessionsTrace TabSessionsTrace.cfg deadlock
              SIMPLEWALK tab_sessions_walk DATA TabSessionsTraceData SEED 1 STEPS 400 FAULTY ${fault})
 endforeach()

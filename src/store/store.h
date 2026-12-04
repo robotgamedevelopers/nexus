@@ -43,7 +43,9 @@
 // default instance, no summary owed, and the directory not known. A driver record or session snapshot frame may
 // end with 0xA1 and str session account. An absent owner makes a harness ID ineligible for resume. An info (a SetInfo
 // change, or a session's frame in the snapshot) of a closed session ends with the tag 0xA5, after every other tag; an
-// older reader skips it (the session reads as open there), and a frame without it is a session still open.
+// older reader skips it (the session reads as open there), and a frame without it is a session still open. An archived
+// session's info ends, after the names (0xA9), with 0xAA and u64 when it was archived: written only with 0xA5, so an
+// older reader holds it closed and writes it no more, and this build may reopen it with an info that has neither.
 //
 // Across versions (docs/formats.md): a reader skips, in a framed format, what a later one adds at the end of a frame
 // or of the record (a change of a kind it does not know is skipped whole), keeps an entry kind it does not know as it
@@ -120,6 +122,10 @@ struct Info {
     std::string name{};         // the person's name for it (/name), the harness's own, and one from the first
     std::string harness_name{}; // prompt (tag 0xA9)
     std::string prompt_name{};
+    // Archived (Command-W), with `closed`: kept, read-only to an older build, and reopened by this one (Command-L), which
+    // writes the info again with neither. When, in ms of the server's wall clock (0: not known). Tag 0xAA, after 0xA9.
+    bool archived = false;
+    std::uint64_t archived_ms = 0;
     bool operator==(const Info&) const = default;
 };
 

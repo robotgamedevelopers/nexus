@@ -324,6 +324,27 @@ void get_names(Reader& r, Info& info) {
     }
 }
 
+// Optional trailing tag, after every other in a SetInfo change and at the end of a session's snapshot frame (after the
+// names): the session was archived (Command-W), not closed for good, and may be reopened (Command-L); u64 when, in ms
+// of the server's wall clock (0: not known). It rides only with the closed tag 0xA5, so an older reader, which skips
+// it, reads the session as closed and writes it no more; this build reads the pair as archived. A reopen writes the
+// info with neither (store.h, docs/formats.md "Archived sessions").
+constexpr std::uint8_t kSessionArchived = 0xAA;
+void put_archived(Writer& w, const Info& info) {
+    if (!info.closed || !info.archived) return;
+    w.u8(kSessionArchived);
+    w.u64(info.archived_ms);
+}
+void get_archived(Reader& r, Info& info) {
+    Reader extension = r;
+    if (!r.done() && extension.u8() == kSessionArchived) {
+        info.archived_ms = extension.u64();
+        info.archived = info.closed;   // without the closed tag it means nothing: the session is open
+        if (!info.archived) info.archived_ms = 0;
+        r = extension;
+    }
+}
+
 // A change's fields: an append's entry, an enqueue's prompt, a driver, an info; a dequeue has none.
 void put_change(Writer& w, const Change& c) {
     if (c.kind == Change::Kind::Append) {
@@ -344,6 +365,7 @@ void put_change(Writer& w, const Change& c) {
         put_goal(w, c.info);
         put_closed(w, c.info);
         put_names(w, c.info);
+        put_archived(w, c.info);
     }
 }
 
@@ -836,6 +858,7 @@ Status Store::replay_record(std::span<const std::uint8_t> rec, std::uint64_t seq
                 get_goal(in, c.info);
                 get_closed(in, c.info);
                 get_names(in, c.info);
+                get_archived(in, c.info);
             }
         } else if (framed) {
             ++skipped_;
@@ -917,6 +940,7 @@ Bytes Store::encode_snapshot() const {
         put_working(frame, t.driver);
         put_goal_commands(frame, t.driver);
         put_names(frame, t.info);
+        put_archived(frame, t.info);
         w.bytes(frame.out());
     }
     w.u32(std::uint32_t(applied_.size()));
@@ -1008,6 +1032,7 @@ Status Store::replay_snapshot(std::span<const std::uint8_t> snap) {
                 (!t.driver.queued_goals.empty() && t.driver.queued_goals.back() >= t.queue.size()))
                 return unreadable(dir_, what, "invalid native goal positions");
             get_names(in, t.info);
+            get_archived(in, t.info);
         }
         // A framed session may go on with what a later format adds, which is skipped.
         if (framed && !framedIn.ok()) {
