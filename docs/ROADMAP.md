@@ -44,9 +44,13 @@ possible in Starlark.
 | (c) The wall blocks an AI's own ssh and shell: no ssh program, keys, agent socket or credential helpers inside it (A5) | ❌ |
 | (c) The MCP ssh tool logs in as the calling AI with its own key, and onward hops go as the same AI (A7) | ❌ |
 | (c) Git by access domain: nexus honours one git server per org (robotgamedevelopers, mas-bandwidth; tailnet only), each its own domain; the one cross edge is mas reading robot, never robot reading mas; a new org gets no access until granted (servers are fleet work, sovereign git plays) | ❌ |
-| (c) The MCP ssh tool loads keys by domain, taken from the calling session's workspace org and never from an argument: robot loads the AI's robot key only, mas loads its robot and mas keys, an unknown or mixed workspace is robot; every call logs its domain and the key names loaded (A7) | ❌ |
-| (c) Machines serving both orgs (hetzner1, hetzner2): nexus runs CI, cache and worker jobs as per-domain Unix users, each holding only its own domain's key (A4, A12; the users are fleet work, sovereign git) | ❌ |
+| (c) The MCP ssh tool's keys by owner (supersedes keys by domain): each AI has an owner, glenn or patrick, recorded on the server and never chosen by the AI; glenn's AIs hold and forward ID_<NAME> and ID_<NAME>_MAS, patrick's AIs only ID_<NAME>; every call logs the AI, owner and keys used (A7) | ❌ |
+| (c) Machines serving both orgs (hetzner1, hetzner2): the wall on a shared machine is a glenn-side user and a patrick-side user, nexus running each job as the owner's user (A4, A12; the fleet side is owned by the Email setup session, sovereign git/) | ❌ |
 | (c) Git caches by domain: nexus workers clone through one shared cache in the home lab, one per fleet machine outside it, and S3 bundles (--bundle-uri) on AWS spot, each under its domain's cache user (A12; the caches are fleet work, sovereign git) | ❌ |
+| Decision, needs Glenn: settle the application and scripting layer lists in docs/design/nexus-2-layers.md (A1 to A13, S1 to S9, proposed) | ❌ |
+| Decision, needs Glenn: Ansible stays an external program nexus runs (recommendation: yes) | ❌ |
+| Decision, needs Glenn: lock core layer 1 (Platform, #947) once secured | ❌ |
+| Every nexus security change goes to v2 only, never to the 1.x line | ❌ |
 | (d) nova-tools reimplemented from scratch: cairn, roadmap, reserve, bus routing, config and fleet in Starlark (S4 to S6) over the C++ vault, wall, jobs, bus and work edges | ❌ |
 | (d) nova-sprint reimplemented from scratch: card machine, run, landing and merge queue, verbs and dashboard in Starlark (S7 to S9) over store transactions, ticks and work edges; not a line-by-line port, keeping what v1 taught | ❌ |
 | (d) Every state machine of nova-tools and nova-sprint (card states, judgements, hooks and rows, the run, landing and the merge queue, setup, bus delivery, reserve slots) has TLA+ bound to the code by trace checks in CI | ❌ |
