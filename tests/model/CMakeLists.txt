@@ -1434,8 +1434,9 @@ endforeach()
 # nexus keeps house (src/server/housekeeping.h, models/Housekeeping.tla): the spec with whole clones on and with clones
 # listed only (the default), its reversed witnesses (a listed directory removed without judging it again, so one in use
 # goes; a clone's unpushed work removed; a directory outside the managed roots removed; a dry run that removes; a low
-# disk never answered), the code's walks on three seeds checked against it, and the walks over an Fs that lies to the
-# code as broken code would see the world rejected.
+# disk never answered; a run left going behind its stopped server; a test harness's server running on the timer), the
+# code's walks on three seeds checked against it (the server stopping and starting again, under a harness or not), and
+# the walks over an Fs that lies to the code as broken code would see the world rejected.
 if(NEXUS_SERVER_PARTS)
     add_executable(housekeeping_walk housekeeping_walk.cpp)
     target_link_libraries(housekeeping_walk PRIVATE nexus_housekeeping)
@@ -1449,6 +1450,10 @@ if(NEXUS_SERVER_PARTS)
     tlc_test(tlc_housekeeping_dry_removes WHouseDryRemoves witnesses/WHouseDryRemoves.cfg action
              PROPERTY DryRemovesNothing)
     tlc_test(tlc_housekeeping_pressure_ignored WHousePressureIgnored witnesses/WHousePressureIgnored.cfg liveness)
+    tlc_test(tlc_housekeeping_run_outlives_server WHouseRunOutlivesServer witnesses/WHouseRunOutlivesServer.cfg invariant
+             PROPERTY NoRunWithoutServer)
+    tlc_test(tlc_housekeeping_harness_runs WHouseHarnessRuns witnesses/WHouseHarnessRuns.cfg invariant
+             PROPERTY UnscheduledAsksOnly)
     foreach(seed 1 2 3)
         tlc_test(tlc_housekeeping_trace_${seed} HousekeepingTrace HousekeepingTrace.cfg pass SIMPLEWALK housekeeping_walk
                  DATA HousekeepingTraceData SEED ${seed} STEPS 1500)
@@ -1458,6 +1463,9 @@ if(NEXUS_SERVER_PARTS)
                  PROPERTY TraceMatches SIMPLEWALK housekeeping_walk DATA HousekeepingTraceData SEED 1 STEPS 1500
                  FAULTY ${fault})
     endforeach()
+    # A server that ignores NEXUS_HOUSEKEEPING=off starts a timer or pressure run the spec has no step for.
+    tlc_test(tlc_housekeeping_trace_faulty_unscheduled HousekeepingTrace HousekeepingTrace.cfg deadlock
+             SIMPLEWALK housekeeping_walk DATA HousekeepingTraceData SEED 1 STEPS 1500 FAULTY unscheduled)
     # The server terminals' walk (src/server/terminal_book.h, sync::Applier, sync::terminalFate), for
     # ServerTerminalsTrace.tla.
     add_executable(terminals_walk terminals_walk.cpp)

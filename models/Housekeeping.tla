@@ -25,6 +25,16 @@
 (*   low      a disk is low: a run is owed                                 *)
 (*   last     what the last step said (a history variable, for the trace   *)
 (*            and RemovalSaid; no action reads it)                         *)
+(*   up       the server that starts runs is running (Server::houseEnd:    *)
+(*            a run ends with it; the run also ends once its parent is     *)
+(*            gone, housekeeping_posix.cpp watchParent)                    *)
+(*   scheduled  the timer and low space start runs on this server          *)
+(*            (Settings::scheduled): FALSE under a test harness            *)
+(*            (NEXUS_HOUSEKEEPING=off), read again at each start           *)
+(*   why      the reason of the run going now, "none" when idle            *)
+(*   stops    how many times the server stopped (at most StopsBound: a     *)
+(*            server stops and starts again only so often, so a low disk   *)
+(*            is answered)                                                 *)
 (*                                                                         *)
 (* Build output, node_modules, a cache past its size, TLC states, an ssh  *)
 (* job whose exit came home and nexus's temporary directories are one kind *)
@@ -43,11 +53,14 @@ Regenerable == {"build", "cache", "temp"}
 Reasons == {"timer", "pressure", "asked"}
 Whats == {"none", "start", "removed", "would", "listed", "kept"}
 
-VARIABLES gone, busy, quiet, dirty, phase, pending, dry, low, last
+VARIABLES gone, busy, quiet, dirty, phase, pending, dry, low, last, up, scheduled, why, stops
 
-vars == <<gone, busy, quiet, dirty, phase, pending, dry, low, last>>
+vars == <<gone, busy, quiet, dirty, phase, pending, dry, low, last, up, scheduled, why, stops>>
 world == <<gone, busy, quiet, dirty>>
-run == <<phase, pending, dry, low>>
+server == <<up, scheduled, stops>>
+run == <<phase, pending, dry, low, why, up, scheduled, stops>>
+
+StopsBound == 2
 
 TypeOK ==
     /\ gone \subseteq Dirs
@@ -59,6 +72,10 @@ TypeOK ==
     /\ dry \in BOOLEAN
     /\ low \in BOOLEAN
     /\ last \in [d : Dirs \cup {"none"}, what : Whats]
+    /\ up \in BOOLEAN
+    /\ scheduled \in BOOLEAN
+    /\ why \in Reasons \cup {"none"}
+    /\ stops \in 0..StopsBound
 
 None == [d |-> "none", what |-> "none"]
 
@@ -72,6 +89,10 @@ Init ==
     /\ dry = FALSE
     /\ low = FALSE
     /\ last = None
+    /\ up = TRUE
+    /\ scheduled \in BOOLEAN
+    /\ why = "none"
+    /\ stops = 0
 
 \* The judgement, as housekeeping::judge makes it (its order of checks): there, under a root, untouched, not in use;
 \* then by class.
@@ -98,7 +119,7 @@ Clean(d) == dirty[d] /\ dirty' = [dirty EXCEPT ![d] = FALSE] /\ UNCHANGED <<gone
 Remake(d) == d \in gone /\ gone' = gone \ {d} /\ quiet' = [quiet EXCEPT ![d] = FALSE]
     /\ UNCHANGED <<busy, dirty, last>> /\ UNCHANGED run
 \* A disk runs low.
-Fill == ~low /\ low' = TRUE /\ UNCHANGED <<gone, busy, quiet, dirty, phase, pending, dry, last>>
+Fill == ~low /\ low' = TRUE /\ UNCHANGED <<gone, busy, quiet, dirty, phase, pending, dry, last, why>> /\ UNCHANGED server
 
 World ==
     \/ \E d \in Dirs : Use(d) \/ Leave(d) \/ Touch(d) \/ Dirty(d) \/ Clean(d) \/ Remake(d)
@@ -108,15 +129,20 @@ World ==
 -----------------------------------------------------------------------------
 (* A run *)
 
-\* Schedule::due and the person's `housekeep`: on the timer, when a disk is low (only then), or asked; dry or not.
-Start(r, b) ==
+\* Schedule::due and the person's `housekeep`: on the timer, when a disk is low (only then), or asked; dry or not. Only
+\* while the server runs, and on the timer or for space only where it is scheduled (Settings::scheduled).
+StartBy(r, b, Gate) ==
+    /\ up
     /\ phase = "idle"
     /\ r \in Reasons /\ b \in BOOLEAN
     /\ r = "pressure" => low
+    /\ Gate
     /\ phase' = "scan"
     /\ dry' = b
+    /\ why' = r
     /\ last' = [d |-> "none", what |-> "start"]
-    /\ UNCHANGED <<pending, low>> /\ UNCHANGED world
+    /\ UNCHANGED <<pending, low>> /\ UNCHANGED server /\ UNCHANGED world
+Start(r, b) == StartBy(r, b, r # "asked" => scheduled)
 
 \* Run::scan: what may go now, listed once, with E the eligibility it lists by and L what it lists only.
 ScanBy(E(_), L(_)) ==
@@ -124,7 +150,7 @@ ScanBy(E(_), L(_)) ==
     /\ pending' = {d \in Dirs : E(d) \/ L(d)}
     /\ phase' = "claim"
     /\ last' = None
-    /\ UNCHANGED <<dry, low>> /\ UNCHANGED world
+    /\ UNCHANGED <<dry, low, why>> /\ UNCHANGED server /\ UNCHANGED world
 
 \* Run::claim: the next listed directory judged again now, then removed, said (dry), listed, or kept.
 ClaimBy(E(_), L(_), d) ==
@@ -137,7 +163,7 @@ ClaimBy(E(_), L(_), d) ==
                   ELSE last' = [d |-> d, what |-> "removed"] /\ gone' = gone \cup {d}
           ELSE /\ last' = [d |-> d, what |-> IF L(d) THEN "listed" ELSE "kept"]
                /\ UNCHANGED gone
-    /\ UNCHANGED <<busy, quiet, dirty, phase, dry, low>>
+    /\ UNCHANGED <<busy, quiet, dirty, phase, dry, low, why>> /\ UNCHANGED server
 
 \* The run ends when nothing is left to judge; a low disk is answered (Schedule::ended; the next look sees it again).
 Finish ==
@@ -145,18 +171,38 @@ Finish ==
     /\ pending = {}
     /\ phase' = "idle"
     /\ low' = FALSE
+    /\ why' = "none"
     /\ last' = None
-    /\ UNCHANGED <<pending, dry>> /\ UNCHANGED world
+    /\ UNCHANGED <<pending, dry>> /\ UNCHANGED server /\ UNCHANGED world
+
+\* The server stops (Server::houseEnd): the run going ends with it, cut where it is; what it set aside is the next run's
+\* to finish (Kind::Leftover), which this model leaves out.
+Stop ==
+    /\ up /\ stops < StopsBound
+    /\ up' = FALSE /\ stops' = stops + 1
+    /\ phase' = "idle" /\ pending' = {} /\ why' = "none"
+    /\ last' = None
+    /\ UNCHANGED <<dry, low, scheduled>> /\ UNCHANGED world
+
+\* A server starts again, under a test harness or not (s: NEXUS_HOUSEKEEPING, read at its start).
+Up(s) ==
+    /\ ~up /\ s \in BOOLEAN
+    /\ up' = TRUE /\ scheduled' = s
+    /\ UNCHANGED <<phase, pending, dry, low, why, stops, last>> /\ UNCHANGED world
 
 Scan == ScanBy(Eligible, Listable)
 Claim(d) == ClaimBy(Eligible, Listable, d)
 
-NextWith(S, C(_), St(_, _)) ==
+NextStop(S, C(_), St(_, _), Sp) ==
     \/ World
     \/ \E r \in Reasons, b \in BOOLEAN : St(r, b)
     \/ S
     \/ \E d \in Dirs : C(d)
     \/ Finish
+    \/ Sp
+    \/ \E s \in BOOLEAN : Up(s)
+
+NextWith(S, C(_), St(_, _)) == NextStop(S, C, St, Stop)
 
 Next == NextWith(Scan, Claim, Start)
 
@@ -165,6 +211,7 @@ Fairness ==
     /\ WF_vars(Scan)
     /\ WF_vars(\E d \in Dirs : Claim(d))
     /\ WF_vars(Finish)
+    /\ WF_vars(\E s \in BOOLEAN : Up(s))
 
 Spec == Init /\ [][Next]_vars /\ Fairness
 
@@ -191,10 +238,16 @@ DryRemovesNothing == [][(dry /\ phase # "idle") => gone' \subseteq gone]_vars
 \* Every removal is said, by its own line.
 RemovalSaid == [][\A d \in Dirs : (d \notin gone /\ d \in gone') => last' = [d |-> d, what |-> "removed"]]_vars
 
-\* A low disk is answered: a run starts and ends.
-PressureAnswered == low ~> ~low
+\* A low disk is answered: a run starts and ends; or the server is a test harness's, which keeps no house for space.
+PressureAnswered == low ~> (~low \/ ~scheduled)
+
+\* No run outlives its server (Server::houseEnd, watchParent): mini-m5, 2026-12-03, 491 runs going behind their servers.
+NoRunWithoutServer == ~up => phase = "idle"
+
+\* A test harness's server runs only what is asked for by name: never on the timer, never for space.
+UnscheduledAsksOnly == (phase # "idle" /\ ~scheduled) => why = "asked"
 
 \* TLC tells states apart by the model's variables: no action reads `last`, and no property reads it unprimed.
-ModelView == <<gone, busy, quiet, dirty, phase, pending, dry, low>>
+ModelView == <<gone, busy, quiet, dirty, phase, pending, dry, low, up, scheduled, why, stops>>
 
 =============================================================================

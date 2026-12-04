@@ -17,4 +17,8 @@ std::optional<std::uint64_t> drainMs() {
     return std::nullopt;
 }
 
+std::uint64_t houseHoldMs() {
+    return 0;
+}
+
 } // namespace nexus::server::seams

@@ -30,12 +30,14 @@ void unset() {
     ::unsetenv("NEXUS_TEST_FLUSH_GATE");
     ::unsetenv("NEXUS_TEST_HELD_WAIT_MS");
     ::unsetenv("NEXUS_DRAIN_MS");
+    ::unsetenv("NEXUS_TEST_HOUSE_HOLD_MS");
 }
 
 void set() {
     ::setenv("NEXUS_TEST_FLUSH_GATE", "/nonexistent/nexus-flush-gate", 1);
     ::setenv("NEXUS_TEST_HELD_WAIT_MS", "300", 1);
     ::setenv("NEXUS_DRAIN_MS", "150", 1);
+    ::setenv("NEXUS_TEST_HOUSE_HOLD_MS", "250", 1);
 }
 
 // Whether the store's filesystem came back as it went in (no gate in front of it).
@@ -54,6 +56,7 @@ int main() {
     CHECK(fsUnchanged());
     CHECK(server::seams::heldWaitMs(kShippedHeldWaitMs) == kShippedHeldWaitMs);
     CHECK(!server::seams::drainMs());
+    CHECK(server::seams::houseHoldMs() == 0);
 
     set();
 #if NEXUS_SEAMS_ON
@@ -61,6 +64,7 @@ int main() {
     CHECK(!fsUnchanged());
     CHECK(server::seams::heldWaitMs(kShippedHeldWaitMs) == 300);
     CHECK(server::seams::drainMs() == std::optional<std::uint64_t>(150));
+    CHECK(server::seams::houseHoldMs() == 250);
     ::setenv("NEXUS_DRAIN_MS", "15x", 1);
     CHECK(!server::seams::drainMs());
 #else
@@ -68,6 +72,7 @@ int main() {
     CHECK(fsUnchanged());
     CHECK(server::seams::heldWaitMs(kShippedHeldWaitMs) == kShippedHeldWaitMs);
     CHECK(!server::seams::drainMs());
+    CHECK(server::seams::houseHoldMs() == 0);
 #endif
     unset();
 

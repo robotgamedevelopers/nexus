@@ -81,13 +81,22 @@ The run is a separate process, `nexus-server housekeep-run`, at nice 10, in its 
 descriptors, so it never holds the store's lock. The server reaps it and logs its exit. Only one run happens at a
 time.
 
+No run outlives what started it. When the server stops, it ends the run going and reaps it (it says so in its log).
+A run whose parent goes away some other way (a server killed outright, or a play's shell gone) ends itself at once.
+What a cut run set aside is finished by the next run.
+
+Under a test harness, `NEXUS_HOUSEKEEPING=off` in the server's environment turns off the timer and pressure runs on
+that server, whatever the policy says; a run asked for by name still runs. The build sets it for every test
+(`cmake/test_env.cmake`), so no server a test starts scans the machine. Any other value, or none, changes nothing.
+
 ## Commands and files
 
 - `nexus-server housekeep [--dry-run]`: asks the running server for a run now, waits for it to end, and prints
   what it did.
 - `nexus-server housekeeping`: prints the last run's summary and lines, or `running` while a run is going.
 - `nexus-server housekeep-run ...`: the run itself, which the server starts. It takes `--root`, `--temp`,
-  `--jobs`, `--keep`, `--home`, `--dry-run` and the thresholds, so a fleet play can run it directly.
+  `--jobs`, `--keep`, `--home`, `--dry-run` and the thresholds, so a fleet play can run it directly. The server
+  adds `--parent <its pid>`; the run ends if that process goes.
 - `~/.nexus/server/housekeeping.log`: every line of every run, appended.
 - `~/.nexus/server/housekeeping.status`: the last run's summary and lines.
 

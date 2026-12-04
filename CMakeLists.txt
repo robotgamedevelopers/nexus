@@ -1381,3 +1381,5 @@ include(cmake/one_program.cmake)
 include(cmake/tiers.cmake)
 # With NEXUS_TLC_UNCAPPED=ON, the nightly's configure: no test has a time limit (cmake/no_test_timeouts.cmake).
 include(cmake/no_test_timeouts.cmake)
+# What every test's environment holds (cmake/test_env.cmake): no test server keeps house on its own.
+include(cmake/test_env.cmake)
