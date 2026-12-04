@@ -1210,11 +1210,16 @@ struct Builder {
         option("model", app.limitOffer.model, app.limitModelLabel);
     }
 
+    // A key binding fires on the physical press only (Glenn, 2026-12-04: "it really should be keyed only on PRESS"): a
+    // held key's repeats (pr/ui.h prUiKeyRepeated, the platform's own flag: NSEvent isARepeat and the rest) are still
+    // claimed by the node, so they reach nothing else, and do nothing. Typing and editing in a text field are the
+    // field's, not a binding's, and repeat as ever.
     bool uiKey(PrLayoutNode node, std::string_view chord, bool capture = true) {
         PrAppKey key{};
         PrAppModifierFlags modifiers{};
         if (!uiChord(chord, key, modifiers)) return false;
-        return capture ? prUiKeyCaptured(ui, node, key, modifiers) : prUiKeyPressed(ui, node, key, modifiers);
+        const bool keyed = capture ? prUiKeyCaptured(ui, node, key, modifiers) : prUiKeyPressed(ui, node, key, modifiers);
+        return keyed && !prUiKeyRepeated(ui);
     }
 
     // Off macOS Command is Alt (style.h), and Prax's text area reads the Mac's Command as Super (pr/text_edit_command.h,
@@ -6603,9 +6608,9 @@ struct Builder {
         }
         // Each is one press: a held key's repeats are captured and dropped, so holding Enter sends, takes the queue or
         // nudges once (Glenn, 2026-12-02: "it should correspond to a press, not a hold of enter").
-        bool send = !pickerInput && uiKey(box, view.windowApp.surface.keys.submit) && !prUiKeyRepeated(ui);
-        bool queue = !pickerInput && uiKey(box, view.windowApp.surface.keys.queue) && !prUiKeyRepeated(ui);
-        const bool forceSend = !pickerInput && uiKey(box, view.windowApp.surface.keys.force_send) && !prUiKeyRepeated(ui);
+        bool send = !pickerInput && uiKey(box, view.windowApp.surface.keys.submit);
+        bool queue = !pickerInput && uiKey(box, view.windowApp.surface.keys.queue);
+        const bool forceSend = !pickerInput && uiKey(box, view.windowApp.surface.keys.force_send);
         // Command-V reads the clipboard through the host, which cuts the text to the room left before the area sees it,
         // and hands it on in one event.
         if (!pickerInput && view.paste && uiKey(box, view.windowApp.surface.keys.paste)) {
@@ -7051,7 +7056,10 @@ struct Builder {
                     binding.command != WindowCommand::AccountMenu && binding.command != WindowCommand::Help)
                 continue;
             if (view.secrets && view.secrets->showing()) continue;
-            const bool captured = prUiKeyCaptured(ui, keys, binding.key, binding.modifiers);
+            // Captured on every event of the key, its repeats too, so that a held chord reaches nothing under it; run
+            // on its press only (uiKey above): a held Command-H toggled hide mode at the key's repeat rate, a flicker
+            // (Glenn, 2026-12-04: "holding cmd-H toggles rapidly between hide and not hide").
+            const bool captured = prUiKeyCaptured(ui, keys, binding.key, binding.modifiers) && !prUiKeyRepeated(ui);
             const bool handed = std::find(forwarded.begin(), forwarded.end(),
                 std::pair{binding.key, binding.modifiers}) != forwarded.end();
             if (captured || handed)
@@ -7064,7 +7072,10 @@ struct Builder {
             const auto active = std::find_if(bindings.begin(), bindings.end(), [&](const Shortcut& key) {
                 return key.key == pressed[i].key && key.modifiers == pressed[i].modifiers;
             });
-            if (active != bindings.end()) shortcut(*active);
+            if (active != bindings.end()) {
+                ++view.bindingsRun;
+                shortcut(*active);
+            }
         }
     }
 
