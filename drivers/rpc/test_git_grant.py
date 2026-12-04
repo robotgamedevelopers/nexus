@@ -138,9 +138,11 @@ class Grant(unittest.TestCase):
                              ("/" + "a" * SOCKET_ROOT_MAX, "longer than"), ("/nexus-no-such-dir", "not a directory")):
             with self.assertRaisesRegex(ValueError, why, msg=refused):
                 socket_root(refused)
-        parent = tempfile.mkdtemp(prefix="r", dir="/tmp")  # short: a socket root is at most SOCKET_ROOT_MAX bytes
+        # The planted roots are in the test's own temporary directory, never a literal /tmp; its path may be longer than
+        # SOCKET_ROOT_MAX (macOS's /var/folders), so the length rule, tested above, is lifted for these.
+        parent = tempfile.mkdtemp(prefix="r")
         self.addCleanup(shutil.rmtree, parent, True)
-        if True:
+        with mock.patch("nexus_rpc.git_grant.SOCKET_ROOT_MAX", 4096):
             good = os.path.join(parent, "s")
             os.mkdir(good, 0o700)
             self.assertEqual(socket_root(good + "/", shared=[]), good)
@@ -163,8 +165,12 @@ class Grant(unittest.TestCase):
             with mock.patch("os.getuid", return_value=os.getuid() + 1):
                 with self.assertRaisesRegex(ValueError, "not owned by this user"):
                     socket_root(good, shared=[])
-        with self.assertRaisesRegex(ValueError, "not owned by this user|writable by its group"):
-            socket_root("/var/tmp", shared=[])  # /var/tmp itself: shared, never given as the root
+            # A directory as /var/tmp is on a host (root's or this user's, sticky and writable by everyone): shared,
+            # never given as the root. Planted, since a fleet runner's own /var/tmp is closed to its jobs.
+            os.chmod(good, 0o1777)
+            with self.assertRaisesRegex(ValueError, "writable by its group or by everyone"):
+                socket_root(good, shared=[])
+            os.chmod(good, 0o700)
 
     def test_any_github_repository_over_the_persons_login_or_the_ais_alias(self):
         self.assertEqual(parse_alias("github.com"), "github.com")
