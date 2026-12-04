@@ -261,7 +261,34 @@ bool vendorCodePage(std::string_view provider, std::string_view url) {
         url.size() <= kSignInUrlBytes && isQueryBytes(url) && url.find('\\') == url.npos;
 }
 
+bool claudePastePage(std::string_view url) {
+    if (url.size() > kSignInUrlBytes || url.substr(0, 8) != "https://" || !isQueryBytes(url) ||
+            url.find('\\') != std::string_view::npos || url.find('#') != std::string_view::npos) {
+        return false;
+    }
+    const std::string_view host = urlHost(url);
+    if (!signInHostAllowed("claude", host)) {
+        return false;
+    }
+    const std::string_view rest = url.substr(8 + host.size());
+    const std::size_t q = rest.find('?');
+    if (q == std::string_view::npos || q + 1 == rest.size()) {
+        return false;
+    }
+    const std::string_view path = rest.substr(0, q);
+    if (path != "/oauth/authorize" && !(host == "claude.com" && path == "/cai/oauth/authorize")) {
+        return false;
+    }
+    // The long form names its redirect: Claude's own page that shows the code, never a listener.
+    const std::string redirect = queryValue(rest.substr(q + 1), "redirect_uri");
+    return redirect.empty() || signInHostAllowed("claude", urlHost(redirect));
+}
+
 bool parseOfferedSignInUrl(std::string_view provider, std::string_view url, SignInTarget* out) {
+    if (provider == "claude" && claudePastePage(url)) {
+        *out = {};
+        return true;
+    }
     if (vendorCodePage(provider, url)) {
         *out = {};
         return true;
@@ -456,6 +483,7 @@ void SignInDesk::end(const std::string& account, SignInState state, SignInEffect
         out.stop.push_back(account);
     }
     f.url.clear();
+    f.pasteUrl.clear();
     ended_[f.id] = state;
     while (ended_.size() > kKeptEnded) {
         ended_.erase(ended_.begin());
@@ -496,7 +524,7 @@ SignInEffects SignInDesk::need(std::uint64_t id, const std::string& account, con
     if (live(account)) {
         return out;
     }
-    flows_[account] = Flow{id, account, provider, SignInState::Needed, {}, {}, {}, 0, false, false, false};
+    flows_[account] = Flow{id, account, provider, SignInState::Needed, {}, {}, {}, 0, false, false, false, {}};
     out.log.push_back(line(id, account, "needed"));
     out.notes.push_back({account, signInNeededNotice(account)});
     out.changed = true;
@@ -568,8 +596,11 @@ SignInEffects SignInDesk::opened(std::uint64_t id, const std::string& opener) {
 SignInEffects SignInDesk::callback(std::uint64_t id, const std::string& opener, const SecretValue& query) {
     SignInEffects out;
     Flow* f = byId(id);
+    // A flow whose pasted code went to its process takes no redirect: one answer reaches the program
+    // (models/SignInPaste.tla ReplayCorrect).
     if (f == nullptr || enrollsByHelper(f->provider) || f->opener != opener || opener.empty() ||
-            (f->state != SignInState::Waiting && !callbackFault_) || query.size() > kSignInQueryBytes) {
+            (f->state != SignInState::Waiting && !callbackFault_) || query.size() > kSignInQueryBytes ||
+            (f->sent && !answerFault_)) {
         out.log.push_back("sign-in " + std::to_string(id) + ": a callback, late");
         return out;
     }
@@ -586,6 +617,7 @@ SignInEffects SignInDesk::callback(std::uint64_t id, const std::string& opener, 
         return out;
     }
     f->state = SignInState::CallbackForwarded;
+    f->asked = false;   // the program has its answer: no code is wanted any more (models/SignInPaste.tla CallbackWith)
     f->denied = !code;
     out.replays.push_back({f->id, f->account, f->target, query});
     out.log.push_back(line(id, f->account, "forwarded"));
@@ -603,6 +635,7 @@ SignInEffects SignInDesk::cancel(std::uint64_t id, const std::string& opener) {
     f->state = SignInState::Cancelling;
     f->denied = true;
     f->url.clear();
+    f->pasteUrl.clear();
     out.stop.push_back(f->account);
     out.changed = true;
     out.log.push_back(line(f->id, f->account, "cancelling"));
@@ -624,13 +657,39 @@ SignInEffects SignInDesk::codeWanted(const std::string& account, std::uint64_t i
     return out;
 }
 
+bool SignInDesk::pastes(const Flow& f) {
+    return signsInByPastedCode(f.provider) || (f.provider == "claude" && !f.pasteUrl.empty());
+}
+
+SignInEffects SignInDesk::pastePage(const std::string& account, std::uint64_t id, const SecretValue& url) {
+    SignInEffects out;
+    const auto it = flows_.find(account);
+    if (it == flows_.end() || it->second.id != id || it->second.provider != "claude" ||
+            (it->second.state != SignInState::UrlSent && it->second.state != SignInState::Waiting) ||
+            !it->second.pasteUrl.empty() || it->second.asked || it->second.sent) {
+        out.log.push_back("sign-in " + std::to_string(id) + ": " + account + ": a paste page, late");
+        return out;
+    }
+    if (!claudePastePage(url.bytes())) {
+        out.log.push_back(line(id, account, "the process's paste page did not match Claude's: dropped"));
+        return out;
+    }
+    it->second.pasteUrl = url;
+    it->second.asked = true;
+    out.log.push_back(line(id, account, "code asked"));
+    out.changed = true;
+    return out;
+}
+
 SignInEffects SignInDesk::code(std::uint64_t id, const std::string& opener, const SecretValue& code,
                                std::string* refusal) {
     SignInEffects out;
     Flow* f = byId(id);
     std::string why;
     // models/SignInPaste.tla TakesCorrect: running, asked, none sent, from its holder. Each refusal says what to do.
-    if (f == nullptr || !signInRunning(f->state) || !signsInByPastedCode(f->provider)) {
+    if (f == nullptr || !signInRunning(f->state) || !pastes(*f) ||
+            (f->state == SignInState::CallbackForwarded && !answerFault_)) {
+        // A claude flow whose redirect was replayed is finishing on its own: one answer reaches the program.
         why = "No sign-in is waiting for a code. Start the sign-in again from the account's tab.";
     } else if ((opener.empty() || f->opener != opener) && !codeFault_) {
         why = "This sign-in was started in another nexus window. Paste the code there, or start again here.";
@@ -757,9 +816,10 @@ SignInEffects SignInDesk::drop() {
 std::vector<SignInOffer> SignInDesk::offers() const {
     std::vector<SignInOffer> out;
     for (const auto& [account, f] : flows_) {
-        SignInOffer o{f.id, f.account, f.provider, f.opener, host_, {}, false, true};
+        SignInOffer o{f.id, f.account, f.provider, f.opener, host_, {}, false, true, {}};
         if (!f.opener.empty() && signInRunning(f.state) && f.state != SignInState::Started) {
             o.url = f.url;
+            o.pasteUrl = f.pasteUrl;
         }
         o.codeWanted = !f.opener.empty() && signInRunning(f.state) && f.asked && !f.sent;
         out.push_back(std::move(o));
@@ -773,6 +833,7 @@ std::vector<SignInOffer> SignInDesk::offersFor(const std::string& opener) const 
     for (SignInOffer& o : out) {
         if (opener.empty() || o.opener != opener) {
             o.url.clear();
+            o.pasteUrl.clear();
             o.codeWanted = false;
             if (!o.opener.empty()) {
                 o.opener = kSignInHeldBy;
@@ -810,6 +871,10 @@ std::uint64_t SignInDesk::dueAt(const Flow& f) {
 
 // ---------------------------------------------------------------------------------------------------------------------
 // SignInOpener
+
+bool SignInOpener::opensPastePage(const SignInOffer& offer, bool same) {
+    return signsInByPastedCode(offer.provider) || (offer.provider == "claude" && !same && !offer.pasteUrl.empty());
+}
 
 void SignInOpener::received(const std::vector<SignInOffer>& offers) {
     view_ = offers;
@@ -859,8 +924,11 @@ SignInOpener::Step SignInOpener::next(bool (*same)(const SignInOffer&, const voi
             continue;
         }
         // A pasted-code flow needs no gate wherever the window runs: its redirect goes to the vendor's own page
-        // (models/SignInPaste.tla Open).
-        const bool gate = !signsInByPastedCode(o.provider) && (same == nullptr || !same(o, context));
+        // (models/SignInPaste.tla Open). So does a claude flow opened from another machine on the program's paste
+        // page: the code comes back typed into this window, never by the server's loopback.
+        const bool here = same != nullptr && same(o, context);
+        const bool paste = opensPastePage(o, here);
+        const bool gate = !paste && !here;
         if (gate && usesLocalSignInPage(o.provider)) {
             continue;
         }
@@ -873,7 +941,8 @@ SignInOpener::Step SignInOpener::next(bool (*same)(const SignInOffer&, const voi
         step.id = o.id;
         step.account = o.account;
         step.gate = gate;
-        if (!parseOfferedSignInUrl(o.provider, o.url.bytes(), &step.target)) {
+        const SecretValue& page = paste && !o.pasteUrl.empty() ? o.pasteUrl : o.url;
+        if (!parseOfferedSignInUrl(o.provider, page.bytes(), &step.target)) {
             // Not a sign-in page of the account's provider: nothing is opened, and the window says so; the flow ends
             // at its deadline.
             step.kind = Step::Kind::Refused;
@@ -884,7 +953,11 @@ SignInOpener::Step SignInOpener::next(bool (*same)(const SignInOffer&, const voi
         step.kind = Step::Kind::Open;
         step.codexCallback = o.provider == "codex";
         step.privatePage = usesLocalSignInPage(o.provider) && step.target.port != 0;
-        step.url = o.url;
+        step.paste = paste;
+        if (paste) {
+            pasting_.insert(o.id);
+        }
+        step.url = page;
         if (step.gate) {
             gate_ = o.id;
         }
@@ -935,6 +1008,14 @@ CodeHandoff::Said CodeHandoff::heard(std::string_view payload, bool pastedCode) 
         return Said::Url;
     }
     return Said::None;
+}
+
+bool CodeHandoff::askedByTerminal() {
+    if (!urlSent_ || asked_ || taken_) {
+        return false;
+    }
+    asked_ = true;
+    return true;
 }
 
 bool CodeHandoff::takeUrl() {
@@ -1189,6 +1270,9 @@ bool isUrlByte(char c) {
 
 UrlScanner::UrlScanner(std::string provider) : provider_(std::move(provider)) {}
 
+UrlScanner::UrlScanner(std::string provider, bool (*accept)(std::string_view url))
+    : provider_(std::move(provider)), accept_(accept) {}
+
 UrlScanner::~UrlScanner() {
     runBytes_ = sizeof run_;
     wipeRun();
@@ -1212,7 +1296,7 @@ void UrlScanner::endRun() {
     if (runBytes_ > kUrlStart.size() && std::string_view(run_, kUrlStart.size()) == kUrlStart && line_.empty()) {
         const std::string_view candidate(run_, runBytes_);
         SignInTarget t;
-        if (parseSignInUrl(provider_, candidate, &t)) {
+        if (accept_ != nullptr ? accept_(candidate) : parseSignInUrl(provider_, candidate, &t)) {
             line_ = SecretValue(candidate);
         }
     }

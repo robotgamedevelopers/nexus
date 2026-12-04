@@ -1092,6 +1092,19 @@ tlc_test(tlc_signin_paste_spec SignInPaste MCSignInPaste.cfg pass WORKERS 4 NIGH
 tlc_test(tlc_signin_paste_spec_restart SignInPaste MCSignInPasteRestart.cfg pass WORKERS 4 NIGHTLY)
 tlc_test(tlc_signin_paste_remote_signs_in SignInPaste MCSignInPasteRemote.cfg invariant PROPERTY NeverSignedIn)
 tlc_test(tlc_signin_paste_witness_local_only WSignInPasteLocalOnly witnesses/WSignInPasteLocalOnly.cfg pass)
+# Claude's sign-in from any window (SignInPaste.tla with Listens; docs/secrets.md "Sign-in from another machine"):
+# MCSignInPasteClaude.cfg, a window on the server's machine and one on another, a stray code or callback, every
+# property and one answer per flow (nightly, beside MCSignInPaste.cfg); MCSignInPasteClaudeRemote.cfg, reachability:
+# one remote window signs the account in (NeverSignedIn violated), where the reversed witness
+# WSignInPasteClaudeGateOnly (the gate alone, the old design) never does; WSignInPasteClaudeBoth (a code taken after
+# the redirect, a redirect after the code) must break OneAnswerPerFlow.
+tlc_test(tlc_signin_paste_claude_spec SignInPaste MCSignInPasteClaude.cfg pass WORKERS 4 NIGHTLY)
+tlc_test(tlc_signin_paste_claude_remote_signs_in SignInPaste MCSignInPasteClaudeRemote.cfg invariant
+         PROPERTY NeverSignedIn)
+tlc_test(tlc_signin_paste_claude_witness_gate_only WSignInPasteClaudeGateOnly witnesses/WSignInPasteClaudeGateOnly.cfg
+         pass)
+tlc_test(tlc_signin_paste_claude_witness_both WSignInPasteClaudeBoth witnesses/WSignInPasteClaudeBoth.cfg invariant
+         PROPERTY OneAnswerPerFlow)
 tlc_test(tlc_signin_paste_witness_any_window WSignInPasteAnyWindow witnesses/WSignInPasteAnyWindow.cfg invariant
          PROPERTY CodeOnlyFromHolder)
 tlc_test(tlc_signin_paste_witness_twice WSignInPasteTwice witnesses/WSignInPasteTwice.cfg invariant

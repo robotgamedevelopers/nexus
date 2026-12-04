@@ -519,6 +519,8 @@ together. Older servers do not execute goals; downgrading and rewriting a sessio
 
 For Antigravity vendor-page enrollment, a client advertises `pastes_code` on its sign-in claim. The owning window reads `code_wanted` in its offer and returns `SignInCode` with the flow ID, claim token and masked code in the secret field. These optional fields default to false. They are independent of `cancel_supported` and `SignInCancel`.
 
+For Claude from a window on another machine than its server (an iPhone, an iPad, an Android tablet, a Linux, Windows or Mac window over the tailnet), the offer adds `SignInOffer.paste_url` (bytes, the holder's state alone): the page `claude auth login` prints for a browser that cannot reach its listener (`sync::claudePastePage`). With it, `code_wanted` is set for the holder, and such a window opens `paste_url` in place of `url` and returns the code by the same `SignInCode`; a window on the server's machine opens `url` as before. Older peers read through it (format 5, the number unchanged): an older window ignores the field and binds its gate as before, and a newer window on an older server, which sends no `paste_url`, does the same. One answer reaches the program: the server refuses a code once the redirect was replayed and a redirect once a code went (`models/SignInPaste.tla`, `Listens`).
+
 ### Closed sessions
 
 No format number changes for closing a session: the record stays 3/3 and the snapshot 4/4, so every build that reads

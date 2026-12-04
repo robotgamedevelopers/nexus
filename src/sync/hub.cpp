@@ -2867,6 +2867,10 @@ void Hub::signInCodeWanted(const std::string& account, std::uint64_t id) {
     signInEffects(signIns_.codeWanted(account, id));
 }
 
+void Hub::signInPastePage(const std::string& account, std::uint64_t id, const SecretValue& url) {
+    signInEffects(signIns_.pastePage(account, id, url));
+}
+
 void Hub::signInPrinted(const std::string& account, const SecretValue& token) {
     const accounts::Account* a = accounts_ ? accounts_->account(account) : nullptr;
     if (!a || a->provider != "claude" || a->requiresVerifiedEmail() || !secretKeeper_) {

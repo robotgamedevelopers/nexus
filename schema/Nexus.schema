@@ -223,7 +223,10 @@ table AI | was = "Friend"
 // sign in in the browser (docs/formats.md, format 5). code_wanted, also for the holding window alone: the flow's
 // process waits for the code the vendor's page shows, pasted into that window (sync/signin.h signsInByPastedCode); a
 // window from before it reads it as false and never offers the paste. cancel_supported: the holding window may stop
-// the flow with SignInCancel (docs/formats.md, "Explicit enrollment cancellation"); absent reads false.
+// the flow with SignInCancel (docs/formats.md, "Explicit enrollment cancellation"); absent reads false. paste_url, for
+// the holding window alone: Claude Code's page for a browser that cannot reach its listener, which ends in a code to
+// paste back (sync/signin.h claudePastePage); a window on another machine than the server opens it in place of url
+// and takes the code (code_wanted). Absent: a server from before it, whose remote windows bind the gate.
 table SignInOffer
 {
     id               uint64
@@ -234,6 +237,7 @@ table SignInOffer
     url              *bytes
     code_wanted      bool
     cancel_supported bool
+    paste_url        *bytes
 }
 
 // A dashboard the server offers (sync/dashboards.h): the tab's name and the page's http:// or https:// address.

@@ -2202,7 +2202,150 @@ void paste_hub() {
     CHECK(!leaksPasted(sync::stateFile(s.hub->stateFor("w1"))) && !leaksPasted(s.hub->stateFor("w1").init_diff()));
 }
 
+// Claude's sign-in from a window on another machine (sync/signin.h claudePastePage, SignInDesk::pastePage,
+// SignInOpener::opensPastePage; models/SignInPaste.tla with Listens): `claude auth login` prints, beside the URL whose
+// redirect goes to its listener, a page for a browser that cannot reach it, whose code the person pastes back.
+const std::string kClaudePaste = "https://claude.ai/oauth/authorize?z-fakePgQm8vTrXw4kGdHbN2pL7cJ9sZ1aE6";
+
+void claude_paste_urls() {
+    sync::SignInTarget t;
+    // The short form the program prints, and the long form naming Claude's own code page; on claude.com too.
+    CHECK(sync::claudePastePage(kClaudePaste));
+    CHECK(sync::claudePastePage("https://claude.ai/oauth/authorize?code=true&client_id=fake&redirect_uri="
+                                "https%3A%2F%2Fplatform.claude.com%2Foauth%2Fcode%2Fcallback&state=" + kState));
+    CHECK(sync::claudePastePage("https://claude.com/cai/oauth/authorize?z-fake"));
+    // The listener's URL is not one (its redirect goes to the server's loopback), nor any other host, path or shape.
+    for (const std::string& bad : {kUrl, std::string("http://claude.ai/oauth/authorize?z-fake"),
+                                   std::string("https://claude.ai.evil.example/oauth/authorize?z-fake"),
+                                   std::string("https://evil.example@claude.ai/oauth/authorize?z-fake"),
+                                   std::string("https://claude.ai:443/oauth/authorize?z-fake"),
+                                   std::string("https://claude.ai/login?z-fake"),
+                                   std::string("https://claude.ai/cai/oauth/authorize?z-fake"),
+                                   std::string("https://claude.ai/oauth/authorize"),
+                                   std::string("https://claude.ai/oauth/authorize?"),
+                                   std::string("https://claude.ai/oauth/authorize?z-a b"),
+                                   std::string("https://claude.ai/oauth/authorize?z-a\\b"),
+                                   std::string("https://claude.ai/oauth/authorize?z-a#frag"),
+                                   std::string("https://claude.ai/oauth/authorize?redirect_uri=https%3A%2F%2Fevil.example%2Fx"),
+                                   kGoogle,
+                                   "https://claude.ai/oauth/authorize?z-" + std::string(sync::kSignInUrlBytes, 'a')}) {
+        CHECK(!sync::claudePastePage(bad));
+    }
+    // A window takes it as a claude flow's page to open, with no gate; never as another provider's.
+    CHECK(sync::parseOfferedSignInUrl("claude", kClaudePaste, &t) && t == sync::SignInTarget{});
+    CHECK(!sync::parseOfferedSignInUrl("antigravity", kClaudePaste, &t) && !sync::parseSignInUrl("claude", kClaudePaste, &t));
+    // The terminal's own bytes (`claude auth login` 2.1, a made-up challenge): the page in an OSC 8 hyperlink and in
+    // colour, before its prompt. The paste scanner takes it; the listener's scanner does not.
+    const std::string E = "\x1b";
+    const std::string screen = "Opening browser to sign in\xe2\x80\xa6\r\nIf the browser didn't open, visit:\r\n" + E +
+                               "]8;;" + kClaudePaste + "\x07" + E + "[94m" + kClaudePaste + E + "[39m" + E + "]8;;\x07\r\n"
+                               "Paste code here if prompted > ";
+    for (std::size_t cut = 0; cut <= screen.size(); ++cut) {
+        sync::UrlScanner paste("claude", sync::claudePastePage);
+        sync::UrlScanner listener("claude");
+        paste.feed(screen.substr(0, cut));
+        paste.feed(screen.substr(cut));
+        listener.feed(screen);
+        CHECK(paste.found() && paste.take().bytes() == kClaudePaste && !listener.found());
+    }
+}
+
+void claude_paste_desk() {
+    sync::SignInDesk d;
+    std::string why;
+    d.need(1, "a1", "claude");
+    d.claim(1, "w1", 0);
+    // A page before the URL: late, the flow as it was.
+    sync::SignInEffects e = d.pastePage("a1", 1, secret(kClaudePaste));
+    CHECK(!e.changed && d.offersFor("w1")[0].pasteUrl.empty());
+    d.url("a1", 1, secret(kUrl));
+    // Not Claude's page, the wrong id, another account: dropped, nothing asked.
+    CHECK(!d.pastePage("a1", 1, secret(kUrl)).changed && !d.pastePage("a1", 2, secret(kClaudePaste)).changed &&
+          !d.pastePage("a9", 1, secret(kClaudePaste)).changed && !d.offersFor("w1")[0].codeWanted);
+    e = d.pastePage("a1", 1, secret(kClaudePaste));
+    CHECK(e.changed);
+    for (const std::string& l : e.log) {
+        CHECK(!holds(l, "fakePg") && !holds(l, "claude.ai"));
+    }
+    // The holder alone sees the page and is asked for the code; once.
+    CHECK(d.offersFor("w1")[0].pasteUrl.bytes() == kClaudePaste && d.offersFor("w1")[0].codeWanted &&
+          d.offersFor("w1")[0].url.bytes() == kUrl);
+    CHECK(d.offersFor("w2")[0].pasteUrl.empty() && !d.offersFor("w2")[0].codeWanted && d.offers()[0].pasteUrl.bytes() == kClaudePaste);
+    CHECK(!d.pastePage("a1", 1, secret(kClaudePaste)).changed);
+    // Another window's code: refused. The holder's: to the process, once.
+    CHECK(d.code(1, "w2", secret(kPasted), &why).codes.empty() && holds(why, "another nexus window"));
+    why.clear();
+    e = d.code(1, "w1", secret(kPasted), &why);
+    CHECK(why.empty() && e.codes.size() == 1 && e.codes[0].code.bytes() == kPasted && !d.offersFor("w1")[0].codeWanted);
+    // The code went: a redirect for it (the holder opened the page, and its browser came back too) is never replayed.
+    d.opened(1, "w1");
+    CHECK(d.callback(1, "w1", secret(kCallback)).replays.empty());
+    // The other way round: the redirect replayed, then no code is taken, and none is asked for.
+    sync::SignInDesk r;
+    r.need(2, "a1", "claude");
+    r.claim(2, "w1", 0);
+    r.url("a1", 2, secret(kUrl));
+    r.pastePage("a1", 2, secret(kClaudePaste));
+    r.opened(2, "w1");
+    CHECK(r.callback(2, "w1", secret(kCallback)).replays.size() == 1 && !r.offersFor("w1")[0].codeWanted);
+    why.clear();
+    CHECK(r.code(2, "w1", secret(kPasted), &why).codes.empty() && holds(why, "No sign-in is waiting"));
+    // An ended flow's page is gone from every offer.
+    r.exited("a1", 2, "it exited 1");
+    CHECK(r.offers().empty());
+    // An Antigravity flow takes no claude page.
+    sync::SignInDesk g;
+    g.need(3, "g1", "antigravity");
+    g.claim(3, "w1", 0);
+    g.url("g1", 3, secret(kGoogle));
+    CHECK(!g.pastePage("g1", 3, secret(kClaudePaste)).changed && !g.offersFor("w1")[0].codeWanted);
+}
+
+void claude_paste_opener() {
+    const std::string account = "a1";
+    sync::SignInOffer o{1, "a1", "claude", "w1", "studio", secret(kUrl), true, true, secret(kClaudePaste)};
+    // On another machine than the server (an iPhone, an Android tablet, a Linux window over the tailnet): the paste
+    // page, no gate, and the code is asked for in this window.
+    sync::SignInOpener remote("w1");
+    remote.received({o});
+    sync::SignInOpener::Step s = remote.next(sameNever, nullptr, &account);
+    CHECK(s.kind == sync::SignInOpener::Step::Kind::Open && !s.gate && s.paste && s.url.bytes() == kClaudePaste &&
+          remote.gate() == 0 && remote.pasting().contains(1));
+    // On the server's machine: the URL, whose redirect its listener takes; nothing to paste.
+    sync::SignInOpener local("w1");
+    local.received({o});
+    s = local.next(sameAlways, nullptr, &account);
+    CHECK(s.kind == sync::SignInOpener::Step::Kind::Open && !s.gate && !s.paste && s.url.bytes() == kUrl &&
+          !local.pasting().contains(1));
+    // A server from before the page (no pasteUrl): a remote window binds its gate, as before.
+    o.pasteUrl.clear();
+    o.codeWanted = false;
+    sync::SignInOpener older("w1");
+    older.received({o});
+    s = older.next(sameNever, nullptr, &account);
+    CHECK(s.kind == sync::SignInOpener::Step::Kind::Open && s.gate && !s.paste && s.url.bytes() == kUrl);
+    // A paste page that is not Claude's: refused, nothing opened.
+    o.pasteUrl = secret(kGoogle);
+    sync::SignInOpener bad("w1");
+    bad.received({o});
+    CHECK(bad.next(sameNever, nullptr, &account).kind == sync::SignInOpener::Step::Kind::Refused);
+}
+
+// `claude auth login` asks for the code by its own terminal (CodeHandoff::askedByTerminal): only after the URL, once,
+// and never after the code.
+void claude_paste_runner() {
+    sync::CodeHandoff h;
+    CHECK(!h.askedByTerminal() && !h.asked());
+    CHECK(h.heard(kUrl, false) == sync::CodeHandoff::Said::Url);
+    CHECK(h.askedByTerminal() && h.asked() && !h.askedByTerminal());
+    CHECK(h.take(1, 1, false, secret(kPasted)) && !h.askedByTerminal());
+}
+
 void paste() {
+    claude_paste_urls();
+    claude_paste_desk();
+    claude_paste_opener();
+    claude_paste_runner();
     paste_urls();
     paste_desk();
     paste_opener();

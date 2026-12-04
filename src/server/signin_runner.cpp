@@ -32,6 +32,10 @@ namespace {
 // policy's (policy/limits.h signin_kill_grace_ms, signin_helper_ms, signin_replay_ms), members of the runner.
 // The program's terminal: wide enough that no line it prints (a URL is about 600 bytes) is wrapped.
 constexpr unsigned short kColumns = 4000;
+// How long a claude enrollment's URL waits for the paste page `claude auth login` prints beside it, so that both reach
+// the windows in one state. A guess, not measured: the program prints the page as it hands the URL to its browser, in
+// the same moment; a program that prints none (an older one) has its URL handed over alone after this.
+constexpr std::uint64_t kPastePageHoldMs = 3000;
 constexpr unsigned short kRows = 50;
 // The names the helper answers to on the program's PATH: launch_mode.h kBrowserNames, by which the one program,
 // linked under them, knows it is the helper.
@@ -163,6 +167,10 @@ SignInRunner::SignInRunner(Options options, Events events) : options_(std::move(
             acted_ = true;
             f(a, id);
         };
+    }
+    if (events.pastePage) {
+        events_.pastePage = [this, f = std::move(events.pastePage)](const std::string& a, std::uint64_t id,
+                                                                    const sync::SecretValue& u) { acted_ = true; f(a, id, u); };
     }
     if (events.printed) {
         events_.printed = [this, f = std::move(events.printed)](const std::string& a, const sync::SecretValue& t) {
@@ -591,13 +599,23 @@ void SignInRunner::replay(std::uint64_t id, const std::string& account, const sy
 void SignInRunner::code(std::uint64_t id, const std::string& account, const sync::SecretValue& code) {
     const auto it = procs_.find(account);
     // sync::CodeHandoff::take: its flow's, its process not ending, asked, none before, a code.
-    if (it == procs_.end() || it->second.setupToken || !sync::signsInByPastedCode(it->second.provider) ||
+    // A claude enrollment takes one once `claude auth login` printed its paste page (CodeHandoff::askedByTerminal).
+    if (it == procs_.end() || it->second.setupToken ||
+            !(sync::signsInByPastedCode(it->second.provider) || it->second.provider == "claude") ||
             it->second.master < 0 || !it->second.code.take(id, it->second.id, it->second.killAt != 0, code)) {
         if (events_.log) {
             events_.log("sign-in " + std::to_string(id) + ": " + account + ": a pasted code, dropped: its sign-in "
                         "process is not waiting for one");
         }
         return;
+    }
+    if (it->second.provider == "claude") {
+        // Claude's prompt echoes what it reads: off, so that the code is not written back to the terminal it came by.
+        termios t{};
+        if (::tcgetattr(it->second.master, &t) == 0) {
+            t.c_lflag &= ~static_cast<tcflag_t>(ECHO);
+            (void)::tcsetattr(it->second.master, TCSANOW, &t);
+        }
     }
     writeCode(it->second);
     if (events_.log) {
@@ -638,7 +656,25 @@ int SignInRunner::waitMs() const {
     const bool ending = std::any_of(procs_.begin(), procs_.end(), [](const auto& e) {
         return e.second.killAt != 0 || e.second.code.pending();
     });
-    return ending || !replays_.empty() || !helpers_.empty() ? 100 : -1;
+    const bool held = std::any_of(procs_.begin(), procs_.end(), [](const auto& e) { return !e.second.heldUrl.empty(); });
+    return ending || held || !replays_.empty() || !helpers_.empty() ? 100 : -1;
+}
+
+void SignInRunner::release(const std::string& account, Proc& p) {
+    if (!p.heldUrl.empty() && (!p.pastePage.empty() || now() >= p.heldUntil)) {
+        const sync::SecretValue url = std::move(p.heldUrl);
+        p.heldUrl.clear();
+        if (events_.url) {
+            events_.url(account, p.id, url);
+        }
+    }
+    if (p.heldUrl.empty() && !p.pastePage.empty() && p.code.askedByTerminal()) {
+        const sync::SecretValue page = std::move(p.pastePage);
+        p.pastePage.clear();
+        if (events_.pastePage) {
+            events_.pastePage(account, p.id, page);
+        }
+    }
 }
 
 void SignInRunner::readTerminal(const std::string& account, Proc& p) {
@@ -653,6 +689,9 @@ void SignInRunner::readTerminal(const std::string& account, Proc& p) {
                 if (events_.url) {
                     events_.url(account, p.id, url);
                 }
+            }
+            if (p.provider == "claude" && !p.setupToken && !p.paste.found() && p.paste.feed(bytes)) {
+                p.pastePage = p.paste.take();
             }
             if (p.setupToken) {
                 p.token.feed(bytes);
@@ -810,7 +849,12 @@ void SignInRunner::readHelper(Helper& h) {
             }
             switch (p.code.heard(payload, !p.setupToken && sync::signsInByPastedCode(p.provider))) {
                 case sync::CodeHandoff::Said::Url:
-                    if (events_.url) {
+                    if (p.provider == "claude" && !p.setupToken) {
+                        // Held for its paste page (release), which the program prints beside it.
+                        p.heldUrl = sync::SecretValue(payload);
+                        p.heldUntil = now() + kPastePageHoldMs;
+                        release(account, p);
+                    } else if (events_.url) {
                         events_.url(account, p.id, sync::SecretValue(payload));
                     }
                     break;
@@ -863,6 +907,7 @@ bool SignInRunner::serve() {
             continue;
         }
         Proc& q = it->second;
+        release(account, q);
         if (q.code.pending()) {
             writeCode(q);
         }

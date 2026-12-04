@@ -232,8 +232,7 @@ const sync::SignInOffer* LinkSignIn::codeAsk() const {
     // models/SignInPaste.tla Paste: held by this window, opened here, a code wanted, not sent from here before.
     for (const sync::SignInOffer& o : opener.view()) {
         if (ownsActiveSession(o.account) && o.account == account && o.opener == opener.token() && o.codeWanted &&
-                sync::signsInByPastedCode(o.provider) && opener.opened().contains(o.id) && !codeSent_.contains(o.id) &&
-                !codePutAway_.contains(o.id)) {
+                opener.pasting().contains(o.id) && !codeSent_.contains(o.id) && !codePutAway_.contains(o.id)) {
             return &o;
         }
     }
@@ -253,6 +252,12 @@ void LinkSignIn::typeCode(std::string_view text) {
     }
     typed_ = sync::SecretValue(text.substr(0, sync::kSignInCodeBytes + 2));
     typedFor_ = ask->id;
+}
+
+std::string LinkSignIn::providerName(const std::string& provider) {
+    if (provider == "claude") return "Claude";
+    if (provider == "antigravity") return "Antigravity";
+    return provider;
 }
 
 void LinkSignIn::submitCode() {
@@ -284,9 +289,10 @@ void LinkSignIn::submitCode() {
     action.account = account;
     const std::uint64_t id = ask->id;
     wipeCode();
+    codeProvider_[id] = ask->provider;
     codeSent_[id] = port->send(std::move(action));
     problemAccount = account;
-    problem = "Code submitted. Waiting for Antigravity to finish signing in…";
+    problem = "Code submitted. Waiting for " + providerName(ask->provider) + " to finish signing in…";
 }
 
 void LinkSignIn::received(const sync::Sessions& state) {
@@ -429,6 +435,11 @@ std::string LinkSignIn::reopen(const sync::SignInOffer& offer) {
         page.pendingUrl = offer.url;
         pollForward();
         return problem;
+    }
+    // Opened on its paste page: the same page again, and the code still comes back here.
+    if (opener.pasting().contains(offer.id) && !offer.pasteUrl.empty()) {
+        if (openUrl) openUrl(browserUrl(offer.provider, offer.account, offer.pasteUrl.bytes()));
+        return {};
     }
     if (!browserCanReachPage(offer, this) && opener.gate() != offer.id)
         return say.sign_in_callback_gone;
@@ -614,8 +625,11 @@ void FrameHost::pollLink() {
             } else if (claim != pendingClaims_.end() && stillNeeded == true && signIn.codeSent(claim->second.flow) &&
                     std::none_of(s.sessions.offers().begin(), s.sessions.offers().end(),
                         [&](const auto& offer) { return offer.id == claim->second.flow; })) {
-                signInFeedback_.outcome(owner, "Antigravity did not complete sign-in after you submitted the code. "
-                    "Click your account to open a fresh Google sign-in page.");
+                signInFeedback_.outcome(owner, signIn.codeProvider(claim->second.flow) == "claude"
+                    ? "Claude did not complete sign-in after you submitted the code. Click your account to open a "
+                      "fresh Claude sign-in page."
+                    : "Antigravity did not complete sign-in after you submitted the code. "
+                      "Click your account to open a fresh Google sign-in page.");
             }
         }
         if (phase == sync::LinkPhase::Connected) {

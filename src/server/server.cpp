@@ -1181,6 +1181,9 @@ void Server::openSignIn(const std::string& host) {
         hub_->signInUrl(account, id, url);
     };
     e.codeWanted = [this](const std::string& account, std::uint64_t id) { hub_->signInCodeWanted(account, id); };
+    e.pastePage = [this](const std::string& account, std::uint64_t id, const sync::SecretValue& url) {
+        hub_->signInPastePage(account, id, url);
+    };
     e.printed = [this](const std::string& account, const sync::SecretValue& token) {
         hub_->signInPrinted(account, token);
     };

@@ -67,6 +67,48 @@ struct Fixture {
     }
 };
 
+// Claude from a window on another machine than the server (an iPhone, an iPad, an Android tablet, a Linux or Mac
+// window over the tailnet): the offer carries `claude auth login`'s paste page; the window opens it with no gate, the
+// same code ask as Antigravity's comes up, and the code goes up once. On the server's own machine the URL opens as
+// before, and no code is asked for.
+void claudePasteFromAnotherMachine() {
+    const std::string page = "https://claude.ai/oauth/authorize?z-fakePgHostXq7wP2";
+    const std::string code = "fakeHostClaudeCodeQx7#fakeStHostXq7wP2";
+    for (const bool remote : {true, false}) {
+        Fixture f("studio.local", remote ? "iphone" : "studio");
+        std::pair<sync::SessionId, std::string> tab{9, "claude-main"};
+        f.signIn.activeTab = [&] { return tab; };
+        f.signIn.claimSessions[tab.second] = tab.first;
+        LinkSecrets secrets;
+        secrets.port = &f.port;
+        secrets.signIn = &f.signIn;
+        sync::Sessions state = offering("tokWindowA1", kUrl, "studio", "claude", true);
+        auto offers = state.offers();
+        offers.front().pasteUrl = sync::SecretValue(page);
+        state.setOffers(offers);
+        f.signIn.choose("claude-main");
+        f.signIn.received(state);
+        f.signIn.step();
+        CHECK(f.opened.size() == 1 && f.gates.empty());
+        CHECK(f.port.sent.size() == 1 && f.port.sent.back().kind == sync::ActionKind::SignInOpened);
+        if (remote) {
+            CHECK(!f.opened.empty() && f.opened.front() == page);
+            const SecretAsk* ask = secrets.showing();
+            CHECK(ask != nullptr && (ask->id & LinkSecrets::kCodeAsk) != 0 && ask->account == "claude-main");
+            secrets.type(code + "\n");
+            secrets.submit();
+            CHECK(f.port.sent.size() == 2 && f.port.sent.back().kind == sync::ActionKind::SignInCode &&
+                  f.port.sent.back().secret.bytes() == code && f.port.sent.back().request == 3);
+            CHECK(f.signIn.problem.find("Waiting for Claude") != std::string::npos);
+            // Clicking the account again opens the same page, never the listener's URL.
+            f.signIn.reopen(f.signIn.opener.view().front());
+            CHECK(f.opened.size() == 2 && f.opened.back() == page && f.gates.empty());
+        } else {
+            CHECK(!f.opened.empty() && f.opened.front() == kUrl && secrets.showing() == nullptr);
+        }
+    }
+}
+
 void cancelsOwnedEnrollmentBeforeUrl() {
     for (const auto* provider : {"claude", "codex", "antigravity", "grok", "muse"}) {
         for (const bool supported : {false, true}) for (const bool owned : {false, true}) {
@@ -451,6 +493,7 @@ int main() {
     lostForgetsTheView();
     refusesALookalike();
     pastedCodeAnywhere();
+    claudePasteFromAnotherMachine();
     unrelatedSessionCannotCancelEnrollment();
     privateSignInPages();
     deliberateSwitchOnly();
