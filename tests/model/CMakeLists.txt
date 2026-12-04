@@ -297,8 +297,9 @@ function(tlc_test name module cfg expect)
     set(options GOALTRACE ENROLLCANCELTRACE LOGINPREPTRACE SERVICETRACE PICKERTRACE PLUGINTRACE BOARDCHURN CHURN REPORTS SWAPS COMPACTIONS NIGHTLY LINKWALK LABEL OVERLAY LOCKWALK IOSLOCKWALK WATCHWALK GLIDEWALK PANWALK MENUWALK SUPWALK PASSWALK ACCWALK
         SECWALK SIGNWALK PASTEWALK RECONNECTWALK RELAYWALK DRIVERWALK DRIVERTESTS AGENTSWALK STRIPWALK SHARD TSWALK SPRINTWALK CONFIGWALK NODEADLOCK BUSDELIVERYTRACE BUSPEERTRACE
         IMAGEWALK ATTACHWALK ATTENTIONWALK PYWALK READYWALK)
-    cmake_parse_arguments(T "${options}"
-        "CREDITMODE;PROPERTY;SEED;STEPS;AIS;BOARDS;WINDOWS;FAULTY;WORKERS;CAP;SPLIT;SPLITMODE;TEMPORALCFG;SIMPLEWALK;DATA;PYSCRIPT" "" ${ARGN})
+    set(one_value CREDITMODE PROPERTY SEED STEPS AIS BOARDS WINDOWS FAULTY WORKERS CAP SPLIT SPLITMODE TEMPORALCFG
+        SIMPLEWALK DATA PYSCRIPT PLANTED)
+    cmake_parse_arguments(T "${options}" "${one_value}" "SEEDS" ${ARGN})
     # SPLIT P=A+B: <name>_rest checks every property of the cfg but P, and <name>_temporal_1, _2 check A and B in its
     # place, each with every invariant (tlc.cmake, SPLIT); the spec defines A /\ B as P, so between them every property
     # of the cfg is checked. TEMPORALCFG optionally appends model configuration to just the temporal parts.
@@ -390,6 +391,15 @@ function(tlc_test name module cfg expect)
         list(APPEND defs -DIMAGEWALK=$<TARGET_FILE:reply_images_walk> -DSEED=${T_SEED} -DSTEPS=${T_STEPS})
     elseif(T_READYWALK)
         list(APPEND defs -DREADYWALK=$<TARGET_FILE:readiness_walk> -DSEED=${T_SEED} -DSTEPS=${T_STEPS})
+    elseif(T_SIMPLEWALK AND T_SEEDS)
+        # SEEDS: many walks in one TLC run (tlc.cmake), entries <seed> or <seed>:<fault>; PLANTED, the entry the run
+        # must name as the trace it found wrong.
+        string(REPLACE ";" "," seeds "${T_SEEDS}")
+        list(APPEND defs -DSIMPLEWALK=$<TARGET_FILE:${T_SIMPLEWALK}> -DDATA=${T_DATA} -DSEEDS=${seeds}
+             -DSTEPS=${T_STEPS})
+        if(T_PLANTED)
+            list(APPEND defs -DPLANTED=${T_PLANTED})
+        endif()
     elseif(T_SIMPLEWALK)
         list(APPEND defs -DSIMPLEWALK=$<TARGET_FILE:${T_SIMPLEWALK}> -DDATA=${T_DATA} -DSEED=${T_SEED} -DSTEPS=${T_STEPS})
     elseif(T_PLUGINTRACE)
