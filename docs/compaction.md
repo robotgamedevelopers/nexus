@@ -4,18 +4,18 @@ An AI's harness compacts its context when the conversation grows too long for it
 summary and carries on. Before this, Nexus showed nothing. One of Stella's Codex threads compacted six times in a day,
 and after two of them she introduced herself again, with no sign in her transcript of why. Glenn, 2026-12-01: "I don't
 recall ever seeing 'Compacting...' in any AI sessions inside nexus. Perhaps we should be aware of this?", "Can we have
-compacting as a green bubble?", "bold white text", "a new color -- not used yet."
+compacting as a green bubble?", "bold white text", "a new color -- not used yet." Changed 2026-12-04 (Glenn): "I think the compacting should be the same light blue color with white text", "not green", "it's \"the ai\"": the switch bubble's light blue (`#1479b0`, outline `#5cb4ef`), blue being the AI's colour.
 
 ## What the person sees
 
-- **While the harness compacts**, one green bubble at the foot of that AI's transcript, in bold white:
+- **While the harness compacts**, one light blue bubble at the foot of that AI's transcript, in bold white:
   **Compacting…**. It shows in hide mode too.
 - **When it ends**, the same bubble, in the same place, reads **Compacted**. That bubble stays in the transcript as
   the history of where the context was cut.
 - **A failed compaction** shows nothing. The server log names it.
 - **Two compactions in a row**, with nothing shown between them, are one bubble. It reads "Compacting…" again while
   the second runs, then "Compacted". They never stack.
-- **Nexus's own `/compact`** answers with the same green "Compacted" bubble.
+- **Nexus's own `/compact`** answers with the same light blue "Compacted" bubble.
 - **"Compacting…" never outlives its turn, its driver, its harness process or the server.** If any of them ends before
   the harness says the compaction ended, the bubble goes, nothing is stored, and the server log says why.
 
@@ -40,7 +40,7 @@ It needs nothing beyond a plain install: no nova tools, no bus, and an AI with n
    `SessionChange.compacting`. A server that starts again holds none. The entry crosses as
    `EntryChange.compaction` and is stored in the entry's tail (docs/formats.md).
 4. **The window** (src/view.cpp) draws the "Compacting…" bubble at the foot while the session's flag is set, and draws
-   each entry marked `compaction` as the green "Compacted" bubble. When the last thing shown is already a compaction,
+   each entry marked `compaction` as the light blue "Compacted" bubble. When the last thing shown is already a compaction,
    that bubble reads "Compacting…" instead of a second one being drawn.
 
 `models/Compaction.tla` states the rules and TLC checks them: at most one compaction open per session (AtMostOne); a
