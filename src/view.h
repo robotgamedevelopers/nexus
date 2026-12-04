@@ -712,6 +712,7 @@ struct View {
     // more (Glenn, 2026-12-04: the tab shows the current session's name), else empty. By Tab::id. Unset: none.
     std::function<std::string(std::size_t tab)> sessionTitle;
     std::function<void(std::uint64_t)> showSession;  // a row picked: the tab in front shows that session
+    std::function<void(int)> stepSession;            // Command-Up (-1) or Down (1): the session above or below in the menu
                                                      // (sync/mirror.h Mirror::show); unset, nothing
     std::function<void()> closeSession;         // /close confirmed on an AI's tab: a close of the session it shows,
                                                 // for the server to decide (sync/client.h closeActions); unset, none

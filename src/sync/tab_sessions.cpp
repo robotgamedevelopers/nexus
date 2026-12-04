@@ -67,4 +67,13 @@ std::vector<SessionRow> sessionRows(const Sessions& state, std::string_view ai, 
     return rows;
 }
 
+SessionId stepSession(const std::vector<SessionRow>& rows, int step) {
+    if (step != -1 && step != 1) return 0;
+    const auto shown = std::find_if(rows.begin(), rows.end(), [](const SessionRow& r) { return r.shown; });
+    if (shown == rows.end()) return 0;
+    const auto at = shown - rows.begin() + step;
+    if (at < 0 || at >= static_cast<long>(rows.size())) return 0;
+    return rows[static_cast<std::size_t>(at)].id;
+}
+
 } // namespace nexus::sync

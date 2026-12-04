@@ -1061,7 +1061,7 @@ void shippedEssentialsAndNoReload() {
         {"AI", {"model", "effort", "stop", "hide_mode"}},
         {"Sound", {"/quiet", "/loud"}},
         {"Prompt", {"hold", "send_now", "force_send", "newline", "clear_draft", "quote_click"}},
-        {"Tabs", {"tab_select", "tab_step", "session_new", "terminal_open", "tab_close", "tab_move"}},
+        {"Tabs", {"tab_select", "tab_step", "session_new", "session_step", "terminal_open", "tab_close", "tab_move"}},
         {"Conversation", {"/clear", "/compact", "/goal", "/goal", "/stop"}},
         {"Model and account", {"/select", "/model", "/effort", "/logout", "/usage", "/info"}},
     };
@@ -1095,6 +1095,12 @@ void shippedEssentialsAndNoReload() {
     const HelpRow* newSession = rowOf(sheet, "session_new");
     CHECK(newSession && newSession->text == "New session with this AI" &&
           newSession->chords == std::vector<std::string>{"Command+N"});
+    // Command-Up/Down step through the AI's sessions; the scroll to the transcript's ends is Command-Option-Up/Down.
+    const HelpRow* stepSession = rowOf(sheet, "session_step");
+    CHECK(stepSession && stepSession->text == "Previous or next session" &&
+          stepSession->chords == (std::vector<std::string>{"Command+ArrowUp", "Command+ArrowDown"}));
+    const HelpRow* top = rowOf(sheet, "scroll_top");
+    CHECK(top == nullptr || std::find(top->chords.begin(), top->chords.end(), "Command+Option+ArrowUp") != top->chords.end());
     const HelpSheet bound = sheetWith(R"({"reload_dashboard_keys":["Command+R"]})");
     CHECK(rowOf(bound, "dashboard_reload") != nullptr);
 }

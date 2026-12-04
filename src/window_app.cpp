@@ -33,6 +33,9 @@ bool chord(std::string_view name, PrAppKey& key, PrAppModifierFlags& modifiers) 
         else if (mod == "Control") modifiers |= PrAppModifierFlag_Control;
         else if (mod == "Alt") modifiers |= PrAppModifierFlag_Alt;
         else if (mod == "Super") modifiers |= PrAppModifierFlag_Super;
+        // Option by key position, as Command (style.h): the Mac's Option, the Windows (Super) key on a PC. Command-Option-Up
+        // and Down scroll the transcript to its ends.
+        else if (mod == "Option") modifiers |= style::kOption;
         else return false;
         name.remove_prefix(n + 1);
     }
@@ -86,6 +89,16 @@ bool shortcut(const PrJson* d, Index row, Shortcut& out) {
             !chord(stringAt(d, prJsonElement(d, row, 0)), out.key, out.modifiers))
         return false;
     const auto op = stringAt(d, prJsonElement(d, row, 1));
+    if (op == "step_session") {
+        // Command-Up/Down: the previous (-1, up the list) or next (1) of the AI's live sessions.
+        const auto arg = prJsonElement(d, row, 2);
+        const double value = prJsonNumber(d, arg, 0);
+        if (prJsonCount(d, row) != 3 || prJsonKind(d, arg) != PrJsonKind_Number || (value != -1 && value != 1))
+            return false;
+        out.command = WindowCommand::StepSession;
+        out.argument = static_cast<int>(value);
+        return true;
+    }
     if (op == "select_tab" || op == "move_tab" || op == "zoom") {
         const auto arg = prJsonElement(d, row, 2);
         const double value = prJsonNumber(d, arg, 0);

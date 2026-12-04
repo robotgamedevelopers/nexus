@@ -7976,6 +7976,11 @@ struct Builder {
                 if (model.tab_count() && model.tab(model.active()).kind == TabKind::AI && view.newSession)
                     view.newSession();
                 break;
+            case WindowCommand::StepSession:
+                // Command-Up/Down: the session above or below the shown one in the tab's list; none past either end.
+                if (model.tab_count() && model.tab(model.active()).kind == TabKind::AI && view.stepSession)
+                    view.stepSession(key.argument);
+                break;
         }
     }
 
