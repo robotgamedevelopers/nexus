@@ -26,7 +26,12 @@ function(core_tlc name module cfg expect)
         endif()
     endif()
     add_test(NAME ${name} COMMAND ${CMAKE_COMMAND} ${defs} -P ${PROJECT_SOURCE_DIR}/cmake/tlc.cmake)
-    set_tests_properties(${name} PROPERTIES LABELS model TIMEOUT 120)
+    if(NEXUS_TLC_UNCAPPED)
+        set(timeout 0)
+    else()
+        set(timeout 120)
+    endif()
+    set_tests_properties(${name} PROPERTIES LABELS model TIMEOUT ${timeout})
 endfunction()
 
 # The lock (CoreLock.tla).

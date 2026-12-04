@@ -17,8 +17,10 @@
 # nexus-ci cache (.github/core-toolchains.sh, .github/android-ndk.sh; cache-warm.yml -f only=core fetches them). The
 # core-everywhere job passes only when every build job passed: one skipped, cancelled or failed fails it.
 #
-# core-models: core's TLA+ checks (core/models): each model, its reversed witnesses, and the code's trace checks with
-# their reversed trace witnesses, on the pinned TLC jar of the runner's machine.
+# Core's TLA+ checks (core/models: each model, its reversed witnesses, and the code's trace checks with their reversed
+# trace witnesses) run in no job here: no pull request starts TLC (Glenn, 2026-12-04: "There is no need to run TLC in
+# each PR. We run them nightly only."). They run every night in core-models-v2, in main's nightly.yml (a schedule runs
+# only from the default branch), which checks out this branch, with no time limit and NEXUS_TLC_UNCAPPED=ON.
 
 name: core
 
@@ -119,47 +121,6 @@ jobs:
         run: |
           & ./.github/ctest.ps1 --test-dir "$env:CORE_BUILD" -C Release -j 4 --output-on-failure
           if ($LASTEXITCODE -ne 0) { throw "ctest exited $LASTEXITCODE" }
-
-  models:
-    name: core-models
-    runs-on: [self-hosted, nexus-pr, Linux, X64]
-    timeout-minutes: 2
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-          # Core builds alone: core/ and the scripts are all it reads (the whole tree took 65 s of a Windows job).
-          sparse-checkout: |
-            core
-            .github
-      - name: Java and the pinned TLC jar from the runner's machine
-        run: |
-          set -euo pipefail
-          java=""
-          for c in "$(command -v java || true)" "$HOME/sdk/bin/java" /opt/nova/sdk/bin/java /usr/bin/java; do
-            if [ -n "$c" ] && [ -x "$c" ] && "$c" -version >/dev/null 2>&1; then java=$c; break; fi
-          done
-          if [ -z "$java" ]; then echo "::error::no working java on $(hostname -s)"; exit 1; fi
-          jar=""
-          for c in "$HOME/sdk/tla/tla2tools.jar" /opt/tla/tla2tools.jar; do
-            if [ -f "$c" ]; then jar=$c; break; fi
-          done
-          if [ -z "$jar" ]; then echo "::error::no TLC jar on $(hostname -s)"; exit 1; fi
-          want=$(cut -d' ' -f1 .github/tla2tools.sha256)
-          have=$(sha256sum "$jar" | cut -d' ' -f1)
-          if [ "$want" != "$have" ]; then echo "::error::$jar on $(hostname -s) is not the pinned tla2tools.jar"; exit 1; fi
-          { echo "JAVA=$java"; echo "TLA2TOOLS_JAR=$jar"; } >> "$GITHUB_ENV"
-      - name: Build core, its walks and its model checks
-        run: |
-          set -euo pipefail
-          cmake -S core -B "$RUNNER_TEMP/core-models" -G Ninja -DCMAKE_BUILD_TYPE=Release -DNEXUS_CORE_MODELS=ON
-          cmake --build "$RUNNER_TEMP/core-models" --parallel "$(sh .github/job-cores.sh)"
-      - name: The models, their reversed witnesses and the code's trace checks
-        run: |
-          set -euo pipefail
-          share=$(sh .github/job-cores.sh)
-          NEXUS_TLC_CORES=2 bash .github/ctest.sh --test-dir "$RUNNER_TEMP/core-models" -L '^model$' \
-            -j "$(( share > 2 ? share / 2 : 1 ))" --output-on-failure
 
   core-everywhere:
     needs: [build, apple, windows]
