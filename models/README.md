@@ -818,7 +818,7 @@ Properties: `AtMostOne` (at most one driver of the AI holds it), `OnlyContinuing
 
 Instance, per commit: `BusListenerSeat.cfg` (four session ids). Witnesses: `WBusListenerPerSession` (every start holds one, the server until 2026-12-04: `AtMostOne`) and `WBusListenerLost` (the continuing session's driver never ended, so the listener is lost when the session that held it closes: `Follows`).
 
-The binding: `tests/model/bus_listener_seat_walk.cpp` (`bus_listener_seat_walk <seed> <steps> <out.tla> [--faulty-per-session | --faulty-lost]`) drives `takesListener` and `listenerRetires` as `Drivers` does, twelve session ids, and after each step's retires writes a `settled` record that the spec must have no retire left at; `BusListenerSeatTrace.tla` checks the trace. Seeds 1 to 3, 400 steps each; both faulty walks are rejected (a deadlock). `server_unit_notes` `oneBusListenerPerAI` runs it through `Drivers`, with the start commands it gives.
+The binding: `tests/model/bus_listener_seat_walk.cpp` (`bus_listener_seat_walk <seed> <steps> <out.tla> [--faulty-per-session | --faulty-lost]`) drives `takesListener` and `listenerRetires` as `Drivers` does, forty session ids, and after each step's retires writes a `settled` record that the spec must have no retire left at; `BusListenerSeatTrace.tla` checks the trace. Seeds 1 to 3, 400 steps each; both faulty walks are rejected (a deadlock). `server_unit_notes` `oneBusListenerPerAI` runs it through `Drivers`, with the start commands it gives.
 
 ## Running the checks
 

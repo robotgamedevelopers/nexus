@@ -36,7 +36,7 @@ using nexus::server::SeatDriver;
 using nexus::sync::SessionId;
 
 // Enough ids that the continuing session closes, with another session's driver running, many times in a walk.
-constexpr SessionId kMaxId = 12;
+constexpr SessionId kMaxId = 40;
 enum Driver { None = 0, Plain = 1, Holding = 2 };
 
 class Walk {
