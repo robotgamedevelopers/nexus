@@ -84,6 +84,75 @@ def home_for(provider, account, create=False):
     return root.joinpath(*parts)
 
 
+# No direct ssh for an AI that is not the admin (n2-ai-no-ssh; Glenn, 2026-12-04: "I would like us to remove shell
+# access to ssh for AIs inside nexus"): ssh goes through the nexus_ssh tool, which the server runs. Each harness's
+# sandbox holds it by construction, and these are the pieces the RPC harnesses share (docs/ai-users.md, "No direct
+# ssh"): the macOS rules, the ssh agent's variable, and the stand-ins first on a walled PATH.
+
+# The system's ssh programs (tools/sandbox sshClients): never run and never read, so never copied out and run.
+SSH_CLIENTS = ("/usr/bin/ssh", "/usr/bin/scp", "/usr/bin/sftp", "/usr/bin/slogin", "/usr/bin/ssh-add",
+               "/usr/bin/ssh-agent", "/usr/bin/ssh-keyscan")
+
+# Seatbelt rules, the last of a profile so no grant reopens them: no outbound TCP or UDP to port 22 on any host ("*"
+# is every address, 127.0.0.1, ::1 and this machine's own among them; measured on mini-m5, 2026-12-04), the system's
+# ssh programs neither run nor read, and no key file named ID_* read (any case, as Seatbelt matches: id_ed25519 too; a
+# name with a dot after it, id_map.go or id_rsa.pub, is no key and is read). The same as nexus-sandbox --no-ssh's.
+NO_SSH_RULES = ('(deny network-outbound (remote ip "*:22"))\n'
+                "(deny file-read-data process-exec* " + " ".join(f'(literal "{c}")' for c in SSH_CLIENTS) + ")\n"
+                '(deny file-read-data (regex #"/ID_[^/.]*$"))\n')
+
+# Where the login's own keys are, under HOME: ~/.ssh and nova-secrets' store (its ID_<NAME> keys among the rest).
+SSH_KEY_DIRS = (".ssh", ".config/nova-secrets")
+
+
+def ssh_key_dirs(home=None):
+    """SSH_KEY_DIRS under the login's home (HOME and the password database's, as given and resolved), once each."""
+    homes = [Path(home)] if home else [Path.home()]
+    try:
+        import pwd
+        homes.append(Path(pwd.getpwuid(os.getuid()).pw_dir))
+    except (KeyError, ImportError):
+        pass
+    out = []
+    for h in homes:
+        for name in SSH_KEY_DIRS:
+            for form in (h / name, h.resolve() / name):
+                if form not in out:
+                    out.append(form)
+    return out
+
+
+# What ssh, scp and sftp say in a walled AI's shell (ssh_stand_ins): its keys stay out of every sandbox (Glenn,
+# 2026-11-29) and port 22 is closed there (n2-ai-no-ssh), so the real programs could only fail.
+_SSH_STAND_IN = """#!/bin/sh
+# Written by the Nexus rpc driver (account_runtime.ssh_stand_ins): {program} in your sandbox.
+echo "{program}: there is no ssh in your sandbox, by design: no ssh keys, no ssh agent, and port 22 is closed. Use the \\
+nexus_ssh tool, which the nexus server runs: {use}. For a long build, run waits up to timeoutSeconds and returns a job \\
+id to wait on; the command is never stopped. git pull and git push to GitHub work here as they are \\
+(git@github.com:owner/repo, https://github.com/owner/repo)." >&2
+exit 255
+"""
+_SSH_USES = {
+    "ssh": "action run with host and command, then action wait with the job id for a long one",
+    "scp": "action copy_to (host, path, remote) to send a file, action copy_from to fetch one",
+    "sftp": "action copy_from (host, remote, path) to fetch a file, action copy_to to send one",
+    "slogin": "action run with host and command, then action wait with the job id for a long one",
+}
+
+
+def ssh_stand_ins(folder):
+    """ssh, scp, sftp and slogin for a walled shell's PATH, first, in `folder`: each says to use nexus_ssh, which the
+    server runs outside the wall, and exits 255 as ssh does when it cannot connect (Emma, 2026-12-01: a script that
+    shells out to `ssh <bench>` failed with an opaque key-permission error). git reaches GitHub through its grant
+    (git_grant.py), never ssh; a GIT_SSH_COMMAND the AI sets is git's own."""
+    Path(folder).mkdir(mode=0o700, exist_ok=True)
+    for program, use in _SSH_USES.items():
+        path = Path(folder) / program
+        path.write_text(_SSH_STAND_IN.format(program=program, use=use))
+        path.chmod(0o700)
+    return Path(folder)
+
+
 def nova_stand_ins():
     """The launcher's nova-* stand-ins (policy/nova_steer.py), to go first on a harness's PATH, or None."""
     here = os.environ.get("NEXUS_NOVA_STAND_INS", "")

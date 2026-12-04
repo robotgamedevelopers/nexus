@@ -10,7 +10,7 @@ import sys
 from contextlib import contextmanager
 from pathlib import Path
 
-from .account_runtime import DIRECTORY
+from .account_runtime import DIRECTORY, NO_SSH_RULES
 
 
 _VENDOR_DIR = (".gemini", "antigravity-cli")
@@ -191,6 +191,8 @@ def _command(binary, home: Path, *, login, project_socket=None, cwd=None):
         paths["SOCKET"] = project_socket
         profile += '\n(allow process-exec file-read* file-map-executable (literal "/usr/bin/nc"))\n'
         profile += '(allow network-outbound (literal (param "SOCKET")))\n'
+    # Last, so nothing above reopens it (n2-ai-no-ssh): the profile's localhost:* would reach this machine's sshd.
+    profile += "\n" + NO_SSH_RULES
     command = ["/usr/bin/sandbox-exec"]
     for key, path in paths.items():
         command.extend(["-D", f"{key}={path}"])

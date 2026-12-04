@@ -1,0 +1,14 @@
+# nexus: the nexus server, running as {{ nexus_person }}, starts each AI's harness as that AI's own Unix user
+# (docs/ai-users.md). One command per user, with its whole argv fixed: no shell, no other program, no
+# environment passed through (env_reset, no SETENV), descriptors 3 and 4 kept (closefrom_override, for
+# `sudo -C 5`), no pseudo-terminal. Install as /etc/sudoers.d/nexus-ai, owner root, mode 0440, after
+# `visudo -cf` passes. The fleet's template of `nexus-server ai-user sudoers` (src/server/ai_user.cpp
+# sudoersText, which tests/server/ai_user_test.cpp holds this file to). nexus_runtime_root:
+# /Users/Shared/nexus-<person> on macOS, /var/lib/nexus-<person> on Linux.
+Cmnd_Alias NEXUS_AI_LAUNCH = {% for u in nexus_ai_users %}{{ nexus_runtime_root }}/bin/nexus server ai-launch {{ u }}{% if not loop.last %}, \
+    {% endif %}{% endfor %}
+
+Defaults!NEXUS_AI_LAUNCH env_reset, closefrom_override, !use_pty, !log_output, !lecture
+{% for u in nexus_ai_users %}
+{{ nexus_person }} ALL = ({{ u }}) NOPASSWD: {{ nexus_runtime_root }}/bin/nexus server ai-launch {{ u }}
+{% endfor %}

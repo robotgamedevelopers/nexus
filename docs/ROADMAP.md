@@ -112,7 +112,18 @@ scripting layer (Starlark, live). The core's internal layers were settled with G
 | nova-sprint from scratch, as much as possible in Starlark: card machine (S7), run, landing and merge queue (S8), verbs and dashboard (S9), over store transactions over several records (A2), ticks (A6) and git and forge edges (A12); no PostgreSQL or Redis | ❌ |
 | nova services into the application layer: the run service, dashboard and workers as the application server's own services; PostgreSQL and Redis dropped; GitHub runners stay external | ❌ |
 | Scripting layer: Starlark customization and config inside the application hosts, edited live without reloading client or server, under 100 ms from save to screen with a test that fails if slower; a failing edit keeps the last good version and says what is wrong | ❌ |
-| complete | 0% |
+| Each AI after the admin as its own Unix user (Glenn, 2026-12-04; docs/ai-users.md): the server, staying the person, starts its driver and harness as that user through one fixed sudo argv, the launch on descriptor 4, an allow-listed environment, the wall kept, nothing of the server's open passed on, the driver's tree ended when sudo goes | ✅ |
+| An AI user's login reaches its harness over the launch channel and lives only in the user's own harness home while launches hold it; a renewal comes back to the server's store; never spent twice; an account serves the AIs of one user only | ✅ |
+| The programs a driver runs published to a runtime root the AI users read and only the person writes; only program directories nexus knows and profiles, never a login, key or account file | ✅ |
+| nexus-server ai-user switch and back move one AI over and back: refused while a sign-in waits or the AI works, the person never loses its folders, nothing for others, hard links never touched, the user's processes ended before back takes the folders; check-ais shows whom each AI runs as | ✅ |
+| The sudo rule, one fixed command per AI user and nothing else: nexus-server ai-user sudoers, and the fleet's template tools/fleet/nexus-ai.sudoers.j2 held to it | ✅ |
+| The bench test through real sudo as a real AI user (mini-m5: stella): runs as the user, environment allow-listed, login seeded and renewed back, nothing left after a SIGKILL | ✅ |
+| A new setup: the first AI added is the admin and runs as the person; every later AI gets a hidden Unix user of its own, made by nexus itself (dscl, useradd) with the person's admin rights once, and the sudo rule installed the same way | ❌ |
+| No direct ssh for an AI that is not the admin (Glenn, 2026-12-04: "I would like us to remove shell access to ssh for AIs inside nexus"): its sandbox has no ssh, scp or sftp on PATH, cannot read ~/.ssh or an ID_* key, has no SSH_AUTH_SOCK, and is denied outbound port 22 to every host, loopback and the machine's own addresses included; a reversed witness for each on a real sandbox | ✅ |
+| ssh through the server only, automatic (Glenn: "They can use MCP to ssh around, using their own keys.", "this should be automatic."): nexus_ssh takes a host and a command, the server authenticates as the calling AI with its ID_<NAME> from the seat nexus-server to that AI's own login on the host, onward hops from any fleet host with the AI's own key forwarded (never any other key), every call logged with the AI's name | ❌ |
+| Claude AIs as their own users: the server hands its own Claude login over at launch, as the file logins are | ❌ |
+| The bench test on a Linux bench with AI users (setfacl, the /var/lib runtime root) | ❌ |
+| complete | 12% |
 
 [Source data](roadmap.sexp)
 
@@ -569,7 +580,7 @@ On 2026-12-01 Glenn had the AIs who live and work inside nexus asked three quest
 | feature | done |
 |---|:---:|
 | nexus never acts as an AI without its asking: nexus_sprint runs only the verb asked and never hooks, takes a seat or picks a role (Rowan, Emma; PR 552) | ✅ |
-| An AI hooked in to the sprint stays hooked, in its own role, across a server restart or a new bus hook; one that unhooked stays unhooked (Emma, Stella) | ❌ |
+| An AI hooked in to the sprint stays hooked, in its own role, across a server restart or a new bus hook; one that unhooked stays unhooked (Emma, Stella) | ✅ |
 | No warning an AI cannot act on: the UNSEEN line names what an AI in nexus can do (Rowan; PR 553) | ✅ |
 | A long nexus_ssh command comes home: it runs as a job on the host, the call takes timeoutSeconds, and wait returns the exit code (Johnny, Emma; PR 559) | ✅ |
 | One AI's long call never blocks its other calls or its sub-agents' (Emma; PR 550) | ✅ |
@@ -594,9 +605,9 @@ On 2026-12-01 Glenn had the AIs who live and work inside nexus asked three quest
 | Routine peer-to-peer bus turns do not fill the person's chat (Emma) | ✅ |
 | A tool output too large for the turn is readable inside the AI's own wall (Emma) | ✅ |
 | One home: the nexus workspace is the AI's canonical checkout, and session cairns land in the AI's own repository (Emma, Rowan) | ❌ |
-| A sub-agent can start in the work dir on an external volume without a macOS privacy prompt (Johnny) | ❌ |
+| A sub-agent can start in the work dir on an external volume without a macOS privacy prompt (Johnny) | ✅ |
 | nexus_registry inventory answers a summary, and one host or group when asked; no tool answers large by default (Rowan) | ✅ |
-| nexus_sandbox run can run a simple probe cold, and nexus_reserve status shows free slots (Aurora) | ❌ |
+| nexus_sandbox run can run a simple probe cold, and nexus_reserve status shows free slots (Aurora) | ✅ |
 | One bus name for Rowan: rowan-code is the Claude Code session outside nexus (Johnny) | ✅ |
 | nexus keeps house itself on each machine with a server, on a timer and when a disk runs low: build output, node_modules, caches, TLC states, its temp dirs and finished ssh jobs go; whole clones are listed (docs/housekeeping.md; the owner, 2026-12-01; PR 583) | ✅ |
 | Sessions in a tab: a tab is an AI on one harness, with a vertical list of its sessions, all the same harness; one may be the continuing one that gets messages; a tab with no history and no list is equally supported (the owner, 2026-12-01: we should be flexible) | ❌ |
@@ -609,7 +620,7 @@ On 2026-12-01 Glenn had the AIs who live and work inside nexus asked three quest
 | A rough edge is one call: the house records it durably with who, harness, build and time, gives a receipt, dedupes, and tells the AI once when a build with the fix runs; it stays on that machine for its owner (the owner, 2026-12-01; PRs 594, 589) | ✅ |
 | A change to a harness driver or the tool schemas is sent to the AIs on that harness for review before it merges; informs, never blocks (the owner, 2026-12-01; PR 585 closed unmerged) | ❌ |
 | The three questions are asked again on a schedule the owner turns on, and after a build that stopped an AI working; answers kept beside the last round and what shipped since (the owner, 2026-12-01; PRs 594, 589) | ✅ |
-| complete | 73% |
+| complete | 80% |
 
 [Source data](roadmap.sexp)
 
@@ -698,3 +709,4 @@ Talk with your AIs while you are about: from the wrist, pick one of the AIs the 
 [Source data](roadmap.sexp)
 
 <!-- nova-work:watch-voice:end -->
+

@@ -45,6 +45,11 @@
 //                                         each AI's readiness (server/ai_health.h): asks the running server to check
 //                                         every AI now and prints the table; --here checks in this process, --static
 //                                         without starting a driver; exit 0 when every AI is ready
+//        nexus-server ai-user plan|switch <ai> <user> [--memory DIR] | back <ai> [--plan] | show [<ai>]
+//                       | sudoers [<user>...] | publish [--force] [--dir DIR]
+//                                         an AI's harness run as its own Unix user, or as the person again
+//                                         (server/ai_user.h, docs/ai-users.md)
+//        nexus-server ai-launch <user>    run by sudo as that user only: the launcher of one AI's driver
 //        nexus-server housekeep [--dry-run] [--dir DIR]
 //                                         asks the running server for a housekeeping run now (docs/housekeeping.md),
 //                                         waits for it and prints what it did; --dry-run removes nothing and says
@@ -91,6 +96,7 @@
 #include "link/bootstrap.h"
 #include "no_core.h"
 #include "program_modes.h"
+#include "server/ai_launch.h"
 #include "server/builds.h"
 #include "server/bus_listener.h"
 #include "server/handover.h"
@@ -128,6 +134,7 @@ int usage() {
                          "       nexus-server config sign-in <account> [--dir DIR]\n"
                          "       nexus-server store check [--dir DIR]\n"
                          "       nexus-server check-ais [--here | --static] [--dir DIR]   (each AI's readiness)\n"
+                         "       nexus-server ai-user plan|switch|back|show|sudoers|publish ...   (docs/ai-users.md)\n"
                          "       nexus-server mock-driver|mock-signin ...   (the Mock provider: docs/setup.md)\n"
                          "       nexus-server edges [--roadmap] [--dir DIR]   (the rough edges the AIs reported)\n"
                          "       nexus-server asked [ROUND] [--dir DIR]   (the rounds of the three questions, and the answers)\n"
@@ -205,6 +212,9 @@ int nexusServerMain(int argc, char** argv) {
         return usage();
     const std::string command = argv[1];
     if (command == "bus-deliver") return argc == 3 ? nexus::server::busDeliver(argv[2]) : usage();
+    // The launcher of an AI's driver as the AI's own Unix user (server/ai_launch.h): sudo starts it, as that user,
+    // with no home of nexus's to read, so it is answered before anything looks for one.
+    if (command == nexus::server::aiuser::kLaunchVerb) return nexus::server::aiuser::launchMain(argc - 2, argv + 2);
     // The Mock provider (docs/mock.md, "The Mock provider"): its driver and its sign-in helper, each with
     // argv[0] the verb.
     if (command == "mock-driver") return nexus::driver::mockDriverMain(argc - 1, argv + 1);
@@ -244,7 +254,7 @@ int nexusServerMain(int argc, char** argv) {
         } else if (command == "config" || command == "store" || command == "builds" || command == "handover" ||
                    command == "install" || command == "setup" || command == "supervise" || command == "services" || command == "history-page" || command == "reply-image" ||
                    command == "vault-window" || command == "check-ais" || command == "stop-turn" ||
-                   command == "edges" || command == "asked" || command == "home" ||
+                   command == "edges" || command == "asked" || command == "home" || command == "ai-user" ||
                    command == "housekeep" || command == "housekeeping" || command == "housekeep-run") {
             configArgs.push_back(argv[i]);
         } else {
@@ -472,6 +482,9 @@ int nexusServerMain(int argc, char** argv) {
     }
     if (command == "home") {
         return nexus::server::home(paths, configArgs);
+    }
+    if (command == "ai-user") {
+        return nexus::server::aiUser(paths, configArgs);
     }
     if (command == "store") {
         return nexus::server::storeCommand(paths, configArgs);

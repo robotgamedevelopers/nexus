@@ -166,14 +166,15 @@ func wallHolds(reads, writes []string, env []string) error {
 				}
 			}
 			if !within(clean, roots, homes) || !within(realPath(clean), roots, homes) {
-				return fmt.Errorf("%s %s is outside the process wall (docs/policy.md \"The process wall\"); %s is "+
-					"limited to: %s", flag, g, flag, strings.Join(roots, " "))
+				return fmt.Errorf("%s %s is outside the process wall (docs/policy.md \"The process wall\"): give a "+
+					"%s inside one of %s", flag, g, flag, strings.Join(roots, " "))
 			}
 		}
 		return nil
 	}
-	if err := check("--read", reads, readRoots); err != nil {
+	// Named as the tool's own fields, read and write, which the AI gives.
+	if err := check("read", reads, readRoots); err != nil {
 		return err
 	}
-	return check("--write", writes, writeRoots)
+	return check("write", writes, writeRoots)
 }

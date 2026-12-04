@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"net"
 	"os"
 	"os/exec"
@@ -35,6 +36,10 @@ func withChild(args ...string) []string {
 
 func TestMain(m *testing.M) {
 	if len(os.Args) == 2 && os.Args[1] == childArg {
+		os.Exit(0)
+	}
+	if len(os.Args) == 4 && os.Args[1] == connectArg {
+		fmt.Print(connectClass(os.Args[2], os.Args[3]))
 		os.Exit(0)
 	}
 	os.Exit(m.Run())

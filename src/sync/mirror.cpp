@@ -80,6 +80,36 @@ void Mirror::clearOpen(std::size_t tabId) {
 void Mirror::forget(std::size_t id) {
     session_.erase(id);
     seen_.erase(id);
+    awaiting_.erase(id);
+}
+
+void Mirror::restart(Model& model, std::size_t i, const SessionView& view) {
+    const std::size_t id = model.tab(i).id;
+    session_[id] = view.id;
+    model.clear_output(i);  // the transcript only: what the person holds to send stays
+    seen_[id] = {};
+    seen_[id].epoch = view.info.contextEpoch;
+}
+
+bool Mirror::show(Model& model, std::size_t i, SessionId id, const Sessions& state) {
+    if (i >= model.tab_count()) return false;
+    const Tab& tab = model.tab(i);
+    if (tab.kind != TabKind::AI || tab.primaryChat()) return false;
+    const SessionView* view = state.find(id);
+    if (view == nullptr || view->info.aiName != tab.name) return false;
+    awaiting_.erase(tab.id);
+    if (session(tab.id) == id) return false;
+    restart(model, i, *view);
+    return true;
+}
+
+void Mirror::awaitNew(std::size_t tabId, SessionId above, std::uint64_t action) {
+    if (above != 0) awaiting_[tabId] = Awaited{above, action};
+}
+
+SessionId Mirror::awaiting(std::size_t tabId) const {
+    const auto it = awaiting_.find(tabId);
+    return it == awaiting_.end() ? 0 : it->second.above;
 }
 
 bool Mirror::reconcileBus(Model& model, std::size_t tab, Shown& seen, const SessionView& view) {
@@ -125,16 +155,32 @@ bool Mirror::apply(Model& model, const Sessions& state) {
             continue;
         }
         const SessionView* view = nullptr;
+        // A new session the person made in this tab (Command-N, awaitNew): the AI's first above the mark, once the
+        // state holds it, from its start, the draft and held messages kept.
+        // A state that shows the create answered (its action number passed) and holds no such session ends the wait:
+        // the server refused it, or it was closed before this window saw it (models/TabSessions.tla WaitEnds).
+        if (const auto wanted = awaiting_.find(tab.id); wanted != awaiting_.end()) {
+            const Awaited awaited = wanted->second;
+            bool came = false;
+            for (const auto& s : state.sessions()) {
+                if (s->id > awaited.above && s->info.aiName == tab.name) {
+                    came = true;
+                    if (session(tab.id) != s->id) {
+                        restart(model, i, *s);
+                        changed = true;
+                    }
+                    break;
+                }
+            }
+            if (came || (awaited.action != 0 && state.nextAction() > awaited.action)) awaiting_.erase(wanted);
+        }
         auto shows = session_.find(tab.id);
         if (shows != session_.end()) {
             view = state.find(shows->second);
             if (view == nullptr && !tab.primaryChat() && (view = state.first(tab.name)) != nullptr) {
                 // The session it showed was closed (the server holds it no more): the tab shows the AI's first
                 // session now, from its start, as a new tab does. The draft and held messages stay.
-                shows->second = view->id;
-                model.clear_output(i);  // the transcript only: what the person holds to send stays
-                seen_[tab.id] = {};
-                seen_[tab.id].epoch = view->info.contextEpoch;
+                restart(model, i, *view);
                 changed = true;
             }
         } else if ((view = state.first(tab.name)) != nullptr) {

@@ -59,6 +59,26 @@ func TestDarwinNetDeny(t *testing.T) {
 	assert.Contains(t, lines(text), `(allow network-outbound (remote ip "localhost:11434"))`)
 }
 
+// TestDarwinNoSSH: --no-ssh's denies come last of all, after every grant and --deny, so nothing reopens port 22, the
+// system's ssh programs or a file named ID_*; without it the profile has none of them.
+func TestDarwinNoSSH(t *testing.T) {
+	t.Parallel()
+	w := darwinWall()
+	text, _, err := darwinProfile(w)
+	require.NoError(t, err)
+	assert.NotContains(t, text, `"*:22"`)
+	assert.NotContains(t, text, "/usr/bin/ssh")
+	w.noSSH = true
+	text, _, err = darwinProfile(w)
+	require.NoError(t, err)
+	got := lines(text)
+	require.NotEmpty(t, got)
+	want := []string{`(deny network-outbound (remote ip "*:22"))`,
+		`(deny file-read-data process-exec* (literal "/usr/bin/ssh") (literal "/usr/bin/scp") (literal "/usr/bin/sftp") (literal "/usr/bin/slogin") (literal "/usr/bin/ssh-add") (literal "/usr/bin/ssh-agent") (literal "/usr/bin/ssh-keyscan"))`,
+		`(deny file-read-data (regex #"/ID_[^/.]*$"))`}
+	assert.Equal(t, want, got[len(got)-len(want):], "the no-ssh denies are the profile's last rules")
+}
+
 func TestDarwinGPUAndLinks(t *testing.T) {
 	t.Parallel()
 	w := darwinWall()

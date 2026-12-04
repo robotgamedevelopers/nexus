@@ -2,6 +2,7 @@
 clock, socket or network. Each case fails if its mapping is planted wrong."""
 import asyncio
 import io
+import pathlib
 import json
 import unittest
 from types import SimpleNamespace
@@ -48,6 +49,20 @@ class NovaTools(unittest.IsolatedAsyncioTestCase):
                 calls, result, _ = await self.call(name, arguments)
                 self.assertEqual(calls, [(command, arguments)])
                 self.assertEqual(result, {"isError": False, "content": [{"type": "text", "text": "Exit 0\nok\n"}]})
+
+    async def test_nexus_sandbox_tells_the_helper_the_work_directory(self):
+        """t-fa-sandbox-probe (Aurora): the AI's work directory follows the sandbox, so a run that names no directory
+        runs there, read only (tools/nova main.go); no other tool gets it."""
+        for name, command in (("nexus_sandbox", [HELPER, "mcp-call", "sandbox", WALL, "/work"]),
+                              ("nexus_fleet", [HELPER, "mcp-call", "fleet"]),
+                              ("nexus_go_cache_clean", [HELPER, "mcp-call", "go-cache-clean"])):
+            with self.subTest(name=name):
+                run = Recorder(0, ["ok"])
+                with mock.patch.object(nova_tool.sys, "stderr", io.StringIO()):
+                    await nova_tool.call(HELPER, WALL, name, {"action": "run", "argv": ["uname", "-a"]}, None, run,
+                                         work_dir=pathlib.Path("/work"))
+                self.assertEqual(run.calls[0][0], command)
+        self.assertEqual(nova_tool.argv(HELPER, "nexus_sandbox", WALL), [HELPER, "mcp-call", "sandbox", WALL])
 
     async def test_nexus_fleet_tells_the_helper_the_admin_mark_and_the_grants_from_the_server(self):
         binding = ("/srv/nexus/bin/nexus-config", "/srv/nexus/server/fleet-config", "stella", "/work", "1.main")

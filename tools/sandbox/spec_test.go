@@ -92,6 +92,10 @@ func TestBuildRefusals(t *testing.T) {
 		{"net-allow no port", "linux", spec{netDeny: true, netAllow: []string{"localhost"}}, "bad_net"},
 		{"net-allow port 0", "linux", spec{netDeny: true, netAllow: []string{"localhost:0"}}, "bad_net"},
 		{"net-allow without net-deny", "linux", spec{netAllow: []string{"localhost:1"}}, "bad_net"},
+		{"net-allow of port 22 under no-ssh", "linux", spec{netDeny: true, noSSH: true, netAllow: []string{"127.0.0.1:22"}}, "bad_net"},
+		{"net-allow of port 22 under an outer wall", "darwin", spec{netDeny: true, netAllow: []string{"localhost:22"}, outer: &outerWall{}}, "bad_net"},
+		{"the ssh agent under no-ssh", "linux", spec{noSSH: true, passEnv: []string{"SSH_AUTH_SOCK"}}, "bad_env"},
+		{"the ssh agent under an outer wall", "darwin", spec{passEnv: []string{"SSH_AUTH_SOCK"}, outer: &outerWall{}}, "bad_env"},
 		{"gpu off macOS", "linux", spec{gpu: true}, "bad_gpu"},
 		{"command not found", "linux", spec{argv: []string{"no-such-command-here"}}, "not_found"},
 		{"command not executable", "linux", spec{argv: []string{file}}, "not_executable"},
@@ -295,6 +299,8 @@ func TestWallCwdMkdirAndSignalText(t *testing.T) {
 	assert.Equal(t, "WALL grants=none net=denied", wallLine(&wall{netDeny: true}))
 	assert.Equal(t, "WALL read=/a,/b write=/c net=denied", wallLine(&wall{reads: []string{"/a", "/b"}, writes: []string{"/c"}, netDeny: true}))
 	assert.Equal(t, "WALL write=/c net=open", wallLine(&wall{writes: []string{"/c"}}))
+	assert.Equal(t, "WALL write=/c net=open ssh=denied", wallLine(&wall{writes: []string{"/c"}, noSSH: true}))
+	assert.Equal(t, "WALL grants=none net=denied ssh=denied", wallLine(&wall{netDeny: true, noSSH: true}))
 
 	r, ok := outsideCwd("/work", &wall{writes: []string{"/granted"}}, "linux")
 	require.True(t, ok)
@@ -355,4 +361,24 @@ func TestDenyBesideAGrant(t *testing.T) {
 	assert.Equal(t, []string{filepath.Join(a, "keep")}, w.denies, "a deny need not exist")
 	assert.Equal(t, 2, report(io.Discard, "", []refusal{refuse("bad_deny", "x")}), "a malformed --deny is a usage error")
 	assert.Equal(t, 125, report(io.Discard, "", []refusal{refuse("deny_inside", "x")}), "a deny Linux cannot hold refuses the start")
+}
+
+// TestNoSSH: --no-ssh is parsed, an outer wall (an AI's grants) implies it, and without either it is off; the agent
+// and port 22 stay passable only then (n2-ai-no-ssh).
+func TestNoSSH(t *testing.T) {
+	t.Parallel()
+	s, bad := parseArgs([]string{"--no-ssh", "--", "/bin/sh"})
+	require.Empty(t, bad)
+	assert.True(t, s.noSSH)
+	w, bad := build(spec{noSSH: true, argv: []string{"/bin/sh"}}, "linux")
+	require.Empty(t, bad)
+	assert.True(t, w.noSSH)
+	w, bad = build(spec{outer: &outerWall{}, argv: []string{"/bin/sh"}}, "linux")
+	require.Empty(t, bad)
+	assert.True(t, w.noSSH, "an outer wall is an AI's: no ssh, asked or not")
+	w, bad = build(spec{netDeny: true, netAllow: []string{"127.0.0.1:22"}, passEnv: []string{"SSH_AUTH_SOCK"}, argv: []string{"/bin/sh"}}, "linux")
+	require.Empty(t, bad)
+	assert.False(t, w.noSSH)
+	assert.Equal(t, []uint16{22}, w.netPorts)
+	assert.Equal(t, []string{"SSH_AUTH_SOCK"}, w.passEnv)
 }

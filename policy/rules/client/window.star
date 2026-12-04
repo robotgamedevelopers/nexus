@@ -320,7 +320,7 @@ _HELP_GROUPS = [
                "word_delete", "line_move", "clipboard", "remove_attachment", "select_message", "quote_selected",
                "copy_message"]},
     {"title": "Tabs",
-     "items": ["tab_select", "tab_step", "terminal_open", "tab_close", "tab_move", "dashboard_reload", "tab_type"]},
+     "items": ["tab_select", "tab_step", "session_new", "terminal_open", "tab_close", "tab_move", "dashboard_reload", "tab_type"]},
     {"title": "Conversation", "items": ["/clear", "/compact", "/goal", "/stop"]},
     # /select first: "It's the first thing you should know about." (Glenn, 2026-12-02)
     {"title": "Model and account", "items": ["/select", "/model", "/effort", "/logout", "/usage", "/info"]},
@@ -492,6 +492,7 @@ def _help_key_rows(config, names, pc = False, platform = "macos"):
         row("tab_select", tabs, "Go to tab by number")
     step = _by_value(config.get("tab_navigation", {"Command+ArrowLeft": -1, "Command+ArrowRight": 1}))
     row("tab_step", step.get("-1", []) + step.get("1", []), "Previous or next tab")
+    row("session_new", window_keys.get("new_session", []), "New session with this AI")
     row("terminal_open", window_keys.get("open_terminal", []), "Open terminal")
     # The one row that closes anything: the window's close key closes a terminal's tab, and does nothing on an AI's or
     # the sprint's (their groups are not closable, _BUILTINS). Glenn, 2026-12-02: "there is no close tab!", "only the
@@ -656,6 +657,9 @@ _WINDOW_KEYS = dict([("Command+" + digit, "tab_" + str(pos + 1)) for pos, digit 
     ("Command+Shift++", "zoom_in"),
     ("Command+-", "zoom_out"),
     ("Command+T", "open_terminal"),
+    # A new session of the AI whose tab is in front, shown in that tab (Glenn, 2026-12-04; AGENTS.md "Sessions";
+    # src/sync/tab_sessions.h newSession). Nothing was bound to it before.
+    ("Command+N", "new_session"),
     ("Command+W", "close_tab"),
     ("Command+Escape", "stop"),
 ])
@@ -665,6 +669,7 @@ def _window_command(action):
     if action.startswith("tab_") and action[4:].isdigit() and int(action[4:]) >= 1:
         return ["select_tab", int(action[4:]) - 1]
     return {"zoom_in": ["zoom", 1], "zoom_out": ["zoom", -1], "open_terminal": ["open_terminal"],
+            "new_session": ["new_session"],
             "close_tab": ["close_tab"], "stop": ["stop"]}.get(action)
 
 def _shortcuts(config):

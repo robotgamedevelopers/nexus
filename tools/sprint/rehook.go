@@ -12,8 +12,9 @@ package main
 // So when the server's bus hook for an AI claims its name (nova-bus's HOOK OK, server/bus_listener.h setClaimed), the
 // server runs `nexus-sprint rehook <ai> <services.json>`: the AI's row is read (show <ai>, which needs no hook), and
 // only a row the AI hooked and has not unhooked since (a role, and a session from an earlier bus hook) is hooked again,
-// in the role it holds. A row the AI unhooked has no session (nova-sprint's unhook, and a take-over that moved the
-// seat, clear it) and is left alone, as is a row never hooked: Nexus never picks a role or takes a seat for an AI; it
+// in the role it holds. A row the AI unhooked has no role and no session (nova-sprint's unhook clears both, as
+// functional_test.go TestFunctionalRehookKeepsEachAIsOwnHook shows on a real store; a take-over that moved the seat
+// clears the session) and is left alone, as is a row never hooked: Nexus never picks a role or takes a seat for an AI; it
 // only keeps the one the AI took.
 
 import (

@@ -84,4 +84,8 @@ struct WorkSeen {
 };
 bool holdsWork(const WorkSeen& w);
 
+// This user's processes, as the OS lists them now (drivers.cpp: libproc on macOS, /proc on Linux). Not pure: the one
+// exception here, beside the pure plan it feeds (the launcher of an AI user follows its driver's tree with it too).
+std::vector<ProcRow> userProcesses();
+
 } // namespace nexus::server

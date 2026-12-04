@@ -40,6 +40,16 @@ const runFlags = `  --read <dir>          readable and executable, recursively. 
                         connect only, on every address with that port; UDP stays closed,
                         and listen, accept and TCP Fast Open are refused on every socket.
                         macOS: TCP and UDP to localhost on that port. Repeatable.
+  --no-ssh              no ssh from inside: outbound TCP port 22 is refused by the kernel
+                        to every host (loopback and this machine's own addresses too),
+                        --net-allow of port 22 and --env SSH_AUTH_SOCK are refused, and
+                        on macOS the system's ssh, scp and sftp neither run nor read,
+                        nor is a key file named ID_* (no dot after it; any case) read.
+                        Linux: Landlock's TCP connect rule
+                        grants every port but 22 (abi 4 or newer, else the start is
+                        refused), and TCP Fast Open sends and MPTCP sockets, which that
+                        rule does not see, are refused. Implied whenever the
+                        environment names an outer wall (an AI's grants).
   --gpu                 macOS: open the Metal and IOSurface IOKit clients and the
                         MTLCompiler, CoreMedia videoencoder and videodecoder services.
   --env <name>          pass NAME from the environment, never as an argument. Repeatable. PATH, HOME, LANG, TERM pass without it; unset is refused.
@@ -47,7 +57,7 @@ const runFlags = `  --read <dir>          readable and executable, recursively. 
 
 const usage = `nova-sandbox: run one command inside a kernel-enforced wall.
 
-  nova-sandbox [--read <dir>]... [--write <dir>]... [--deny <dir>]... [--deny-sockets <dir>]... [--net-deny [--net-allow <host:port>]...] [--gpu] [--env <name>]... -- <cmd> <args...>
+  nova-sandbox [--read <dir>]... [--write <dir>]... [--deny <dir>]... [--deny-sockets <dir>]... [--net-deny [--net-allow <host:port>]...] [--no-ssh] [--gpu] [--env <name>]... -- <cmd> <args...>
   nova-sandbox check
   nova-sandbox probe
   nova-sandbox help [<verb>]
@@ -59,7 +69,8 @@ must lie under a system root, a --read or a --write; it runs with argv[0] exactl
 give it. cd into a directory the wall grants. A working directory outside the system roots
 and every grant is refused (exit 125, not 2): cd <granted dir> or add --read <cwd>.
 Before the command starts, and when that directory is refused, stderr gets one line:
-WALL grants=none net=open, or WALL with the read and write paths and net=open or net=denied.
+WALL grants=none net=open, or WALL with the read and write paths and net=open or net=denied,
+then ssh=denied under --no-ssh.
 If a signal kills the command, nova-sandbox prints command killed by signal N and exits 128+N.
 Point HOME and TMPDIR inside a --write. Pass TMPDIR with --env; PATH, HOME, LANG and TERM
 are kept, and an unset --env name is refused.
@@ -297,11 +308,14 @@ func parseArgs(args []string) (s spec, bad []refusal) {
 		case "--gpu":
 			s.gpu = true
 			continue
+		case "--no-ssh":
+			s.noSSH = true
+			continue
 		}
 		dst := map[string]*[]string{"--read": &s.reads, "--write": &s.writes, "--deny": &s.denies, "--deny-sockets": &s.denySockets, "--net-allow": &s.netAllow, "--env": &s.passEnv}[a]
 		switch {
 		case dst == nil:
-			bad = append(bad, refuse("bad_flag", "unknown flag %s; the flags are --read --write --deny --deny-sockets --net-deny --net-allow --gpu --env", a))
+			bad = append(bad, refuse("bad_flag", "unknown flag %s; the flags are --read --write --deny --deny-sockets --net-deny --net-allow --no-ssh --gpu --env", a))
 		case i+1 >= len(args):
 			bad = append(bad, refuse("bad_flag", "%s wants a value", a))
 		case strings.HasPrefix(args[i+1], "--"):

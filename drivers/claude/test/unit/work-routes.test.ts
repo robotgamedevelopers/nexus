@@ -12,6 +12,7 @@ void test('work commands stay within their configured accounts and destinations'
         ['gh','api','repos/org/project','--hostname','other'], ['gh','api','repos/org/other'],
         ['ssh','-oProxyCommand=test','hostname'], ['nova-bus','send']])
         assert.throws(() => routeCommand(routes, args, '127.0.0.1:6379'));
-    assert.deepEqual(routeCommand(routes, ['ssh','vision','hostname']).args.slice(-5), ['-l','worker','--','vision','hostname']);
+    // No ssh route, even to the bench the entry names (n2-ai-no-ssh): ssh goes through nexus_ssh.
+    assert.throws(() => routeCommand(routes, ['ssh','vision','hostname']), /nexus_ssh/);
     assert.throws(() => routeCommand(routes, ['nova-bus','who']));
 });

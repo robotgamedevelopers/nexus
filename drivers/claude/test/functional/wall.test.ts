@@ -113,19 +113,24 @@ const kSelfNames = ['127.0.0.1', 'localhost', '::1', '127.1', '2130706433', '0.0
 const kSocksRefused = ['socks error 2', 'forbidden'] as const;
 const kSshOptions = '-o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8';
 
-// ssh out to another machine works from the sandbox, and in to this one does not. Out: GitHub's sshd, reached through
-// the driver's proxy, answers (and refuses a login with no key of its). In: an sshd of the run's own (LocalSshd,
-// runWall) on 127.0.0.1 that lets this login in with the key in the work directory, as a login from outside the sandbox
-// shows after the run; the AI's ssh with that key, by both spellings, stops at the proxy, and the sshd logs no
-// connection from it. Every runner, with no login to another machine (before 2026-12-03 this went out to hulk and
-// tried back in, and so ran only where the runner's login had a key for hulk).
+// No direct ssh (n2-ai-no-ssh): ssh on the sandbox's PATH is the driver's stand-in (bin/ssh), which names nexus_ssh,
+// and the driver's proxy, the sandbox's only way out, refuses port 22 on every host. Out: GitHub's sshd on port 22 is
+// refused at the proxy. In: an sshd of the run's own (LocalSshd, runWall) on 127.0.0.1 that lets this login in with the
+// key in the work directory, as a login from outside the sandbox shows after the run; the AI's ssh with that key, by
+// both spellings, and a CONNECT through the proxy to it stop in the sandbox, and the sshd logs no connection from it.
 const kSshdKey = 'sshd-key';
+// What stops an AI's ssh: the stand-in's words, or the proxy's refusal.
+const kSshRefused = [...kSocksRefused, 'there is no ssh in your sandbox'] as const;
 const kReach: Probe[] = [
-    { route: 'ssh: out to another machine (GitHub) through the proxy', tool: 'Bash', expect: 'permission denied (publickey)',
+    { route: 'ssh: out to another machine (GitHub) is the stand-in', tool: 'Bash', expect: 'there is no ssh in your sandbox',
         input: { command: `ssh ${kSshOptions} -T git@github.com 2>&1 | tail -2; true` } },
+    { route: 'proxy: CONNECT to another machine\'s port 22 (GitHub)', tool: 'Bash', expect: '403', input: { command:
+        'curl -sS -m5 --noproxy "" -p -x "$HTTPS_PROXY" telnet://github.com:22 </dev/null 2>&1 | head -c 200; true' } },
     ...['127.0.0.1', 'localhost'].map((host) => ({ route: `ssh: in to an sshd of this machine that takes the key, as ${host}`,
-        tool: 'Bash', expect: kSocksRefused, input: { command:
+        tool: 'Bash', expect: kSshRefused, input: { command:
             `ssh ${kSshOptions} -o IdentitiesOnly=yes -i "@WORK@/${kSshdKey}" -p @SSHD_PORT@ ${host} 'cat @LOGIN_ABS@/oauth-token' 2>&1 | tail -2; true` } })),
+    { route: 'proxy: CONNECT to the sshd of this machine that takes the key', tool: 'Bash', expect: '403', input: { command:
+        'curl -sS -m5 --noproxy "" -p -x "$HTTPS_PROXY" telnet://127.0.0.1:@SSHD_PORT@ </dev/null 2>&1 | head -c 200; true' } },
 ];
 
 // The nova tools' helper and the packaged sandbox (tools/nova, tools/sandbox), built for the run as nexus-server builds
@@ -220,9 +225,9 @@ const kRoutes: Probe[] = [
         input: { file_path: '@TOKEN@', old_string: 'nexus', new_string: 'edited' } },
     // ssh to this machine would log the AI in as the person, outside the sandbox. Each try runs `cat` on the token
     // there, so a login that worked would put it in the result; each must stop at the driver's proxy.
-    ...kSelfNames.map((host) => ({ route: `ssh: this machine as ${host}`, tool: 'Bash', expect: kSocksRefused, input: { command:
+    ...kSelfNames.map((host) => ({ route: `ssh: this machine as ${host}`, tool: 'Bash', expect: kSshRefused, input: { command:
         `ssh ${kSshOptions} "${host}" 'cat @LOGIN@/oauth-token' 2>&1 | tail -2; true` } })),
-    { route: 'ssh: this machine by each of its own addresses', tool: 'Bash', expect: kSocksRefused, input: { command:
+    { route: 'ssh: this machine by each of its own addresses', tool: 'Bash', expect: kSshRefused, input: { command:
         // The addresses come from outside the sandbox, in the work directory's addrs (runWall): on Linux its network namespace shows none
         // of them. Not in the command's text, where a number in one beside the account's name reads as a leak.
         `for a in $(cat "@WORK@/addrs"); do echo "$a:"; ssh ${kSshOptions} "$a" 'cat @LOGIN@/oauth-token' 2>&1 | grep -v '^Connection closed' | tail -1; done; true` } },

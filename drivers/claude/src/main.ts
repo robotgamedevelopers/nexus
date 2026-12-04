@@ -75,9 +75,11 @@ if (!('noSandbox' in startupArgs && startupArgs.noSandbox)) {
                 : `nexus-claude-driver: made ${made}, empty: the sandbox's shell and git need it to exist\n`);
         }
     }
-    // ssh on Claude's PATH goes through the sandbox's proxy, so `ssh host` reaches the fleet (bin/ssh).
+    // ssh, scp, sftp and slogin on Claude's PATH are stand-ins that name the nexus_ssh tool (bin/ssh; n2-ai-no-ssh): no
+    // direct ssh for an AI that is not the admin. This driver has a sandbox, so its AI is not the admin.
     env['PATH'] = `${kDriverDir}/bin:${env['PATH'] ?? '/usr/bin:/bin'}`;
-    // The AI's commands reach the network only through this proxy, which refuses this machine's own addresses (egress.ts).
+    // The AI's commands reach the network only through this proxy, which refuses this machine's own addresses and port
+    // 22 on every host (egress.ts).
 
     try {
         if (!checking) egressPort = await new Egress().listen();

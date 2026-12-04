@@ -206,8 +206,16 @@ public:
     std::map<std::string, int> dirs;           // path: errno (absent: 0)
     std::map<std::string, int> programs;       // path: errno (absent: 0)
     std::map<std::string, health::Place> places;
+    std::map<std::string, health::Grant> grants;   // path: what macOS privacy has recorded (absent: granted)
+    std::vector<std::string> listed;               // every directory opened, in order
     bool isMac = true;
-    int listable(const std::string& dir) override { return dirs.contains(dir) ? dirs[dir] : 0; }
+    int listable(const std::string& dir) override {
+        listed.push_back(dir);
+        return dirs.contains(dir) ? dirs[dir] : 0;
+    }
+    health::Grant privacy(const std::string& path, health::Place) override {
+        return grants.contains(path) ? grants[path] : health::Grant::Granted;
+    }
     int executable(const std::string& path) override { return programs.contains(path) ? programs[path] : 0; }
     health::Place place(const std::string& path) override {
         return places.contains(path) ? places[path] : health::Place::Ordinary;
@@ -463,6 +471,64 @@ health::ProbeResult output(std::vector<std::string> lines, bool timedOut = false
     return r;
 }
 
+// t-fa-subagent-cwd (Johnny): an AI whose directory is on another volume, before nexus has macOS privacy's grant, is
+// not ready with the grant to make, and nothing there is opened, so no prompt comes up: not for the server's check, nor
+// for the driver, its shell or a sub-agent, which macOS holds the server responsible for. With the grant, as before.
+void privacyAskedFirst() {
+    const accounts::Registry r = registry();
+    health::World w = world(r, kDrivers);
+    w.signedIn = {"grok-main", "claude-main"};
+    auto s = health::subjects(w);
+    const std::string dir = "/Volumes/data/ai/juno";
+    for (const health::Grant g : {health::Grant::Unasked, health::Grant::Refused}) {
+        FakeFiles files;
+        files.places[dir] = health::Place::OtherVolume;
+        files.grants[dir] = g;
+        auto v = health::before(s[0], files, "/Users/me", w.tablePath,
+                                "/Users/me/.nexus/server/builds/abc/Nexus.app/Contents/MacOS/Nexus");
+        CHECK(v && v->state == Readiness::NotReady && v->check == "cwd");
+        CHECK(v && has(v->reason, "juno's directory /Volumes/data/ai/juno on another volume (no grant yet: nexus did "
+                                  "not open it, so macOS put up no prompt), so juno cannot start."));
+        CHECK(v && has(v->fix, "Removable Volumes") && has(v->fix, "nexus (/Users/me/.nexus/server/builds/abc/Nexus.app)"));
+        CHECK(files.listed.empty());
+    }
+    // A network volume and a protected folder: the same, with their own grant named.
+    {
+        FakeFiles files;
+        files.places[dir] = health::Place::NetworkVolume;
+        files.grants[dir] = health::Grant::Unasked;
+        auto v = health::before(s[0], files, "/Users/me", w.tablePath, "");
+        CHECK(v && has(v->fix, "Network Volumes") && files.listed.empty());
+    }
+    // Granted (Full Disk Access or Removable Volumes): the directory is listed as before, and the AI goes on.
+    {
+        FakeFiles files;
+        files.places[dir] = health::Place::OtherVolume;
+        CHECK(!health::before(s[0], files, "/Users/me", w.tablePath, ""));
+        CHECK(files.listed == std::vector<std::string>{dir});
+    }
+    // An old home on another volume, read by the driver (--read-dir): asked of first as well, and named.
+    {
+        health::Subject home = s[1];
+        home.reads = {"/Volumes/old/ai/rowan"};
+        FakeFiles files;
+        files.places["/Volumes/old/ai/rowan"] = health::Place::OtherVolume;
+        files.grants["/Volumes/old/ai/rowan"] = health::Grant::Unasked;
+        auto v = health::before(home, files, "/Users/me", w.tablePath, "");
+        CHECK(v && v->state == Readiness::NotReady && has(v->reason, "/Volumes/old/ai/rowan on another volume (no grant yet"));
+        CHECK(files.listed.empty());
+    }
+    // Linux has no macOS privacy: nothing is asked, the directory is listed.
+    {
+        FakeFiles files;
+        files.isMac = false;
+        files.places[dir] = health::Place::OtherVolume;
+        files.grants[dir] = health::Grant::Unasked;
+        CHECK(!health::before(s[0], files, "/Users/me", w.tablePath, ""));
+        CHECK(files.listed == std::vector<std::string>{dir});
+    }
+}
+
 void judge() {
     const accounts::Registry r = registry();
     health::World w = world(r, kDrivers);
@@ -670,6 +736,7 @@ int main() {
     providerChecks();
     subjects();
     before();
+    privacyAskedFirst();
     judge();
     probes();
     wire();

@@ -15,7 +15,7 @@ import tempfile
 
 from . import broker_tools, bus_tool, secret_tool, config_tool, house_tool, vault_tool, registry_tool, cairn_tool, nova_tool, reserve_tool, roadmap_tool, roots, sprint_tool, toolkit
 from . import result_cap
-from .account_runtime import cache_env, nova_reserve_dir, nova_stand_ins
+from .account_runtime import cache_env, nova_reserve_dir, nova_stand_ins, ssh_key_dirs, ssh_stand_ins  # noqa: F401
 from .tool_link import with_note
 from .antigravity_account import write_project_agents
 from .git_grant import SOCKET_ROOT, push_guard, with_push_guard
@@ -330,34 +330,6 @@ def room_setup(keep_out=(), account=None, routes=None, path=None, reserve=nova_r
     return {"path": path, "reads": reads, "env": env, "reserve": reserve(), "writes": writes}
 
 
-# What ssh, scp and sftp say in the wall (ssh_stand_ins): the wall holds no ssh key, by design (Glenn, 2026-11-29:
-# keys stay unreadable), so the real programs could only fail on a key or a known_hosts the wall refuses to read.
-_SSH_STAND_IN = """#!/bin/sh
-# Written by the Nexus rpc driver (project_tools.ssh_stand_ins): {program} in your project shell.
-echo "{program}: your project shell has no ssh keys, by design. Use the nexus_ssh tool, which runs on the person's ssh \\
-setup: {use}. For a long build, run waits up to timeoutSeconds and returns a job id to wait on; the command is never \\
-stopped. git pull and git push to GitHub work here as they are (git@github.com:owner/repo, \\
-https://github.com/owner/repo)." >&2
-exit 255
-"""
-_SSH_USES = {
-    "ssh": "action run with host and command, then action wait with the job id for a long one",
-    "scp": "action copy_to (host, path, remote) to send a file, action copy_from to fetch one",
-    "sftp": "action copy_from (host, remote, path) to fetch a file, action copy_to to send one",
-}
-
-
-def ssh_stand_ins(folder):
-    """ssh, scp and sftp for the walled shell's PATH, first, in `folder`: each says to use nexus_ssh, which runs outside
-    the wall on the person's ssh setup (broker_tools), and exits 255 as ssh does when it cannot connect (Emma,
-    2026-12-01: a script that shells out to `ssh <bench>` failed with an opaque key-permission error). git reaches
-    GitHub through its grant (git_grant.py), never ssh; a GIT_SSH_COMMAND the AI sets is git's own."""
-    for program, use in _SSH_USES.items():
-        path = Path(folder) / program
-        path.write_text(_SSH_STAND_IN.format(program=program, use=use))
-        path.chmod(0o700)
-
-
 def shell_command(wall, root, scratch, command, setup=None):
     setup = setup or {"path": SYSTEM_PATH, "reads": [], "env": {}}
     if wall is None:
@@ -383,6 +355,12 @@ def shell_command(wall, root, scratch, command, setup=None):
     # and none of its unix sockets reached, since tmux's and the ssh agent's live there (nexus-sandbox --deny-sockets).
     tmp = str(MACHINE_TMP.resolve())
     argv += ["--write", tmp, "--deny-sockets", tmp]
+    # No direct ssh (n2-ai-no-ssh): port 22 closed to every host and the agent refused (nexus-sandbox --no-ssh), and the
+    # login's keys denied even inside a grant (~/.ssh and nova-secrets' store: account_runtime.ssh_key_dirs). ssh goes
+    # through nexus_ssh; the stand-ins first on PATH say so (ssh_stand_ins).
+    argv += ["--no-ssh"]
+    for keys in ssh_key_dirs():
+        argv += ["--deny", str(keys)]
     for name in dict.fromkeys([*caches, *setup["env"]]):
         argv += ["--env", name]
     return [*argv, "--", "/bin/sh", "-c", command], env
@@ -844,7 +822,7 @@ async def project_tools(home, cwd, keep_out, sender=None, *, health=None, native
                 elif (method == "tools/call" and nova and params.get("name") in nova_tool.TOOLS
                       and (params["name"] != "nexus_sandbox" or sandbox)):
                     result = await nova_tool.call(nova, sandbox, params["name"], params.get("arguments", {}),
-                                                  progress_to(send, params), fleet=nova_fleet)
+                                                  progress_to(send, params), fleet=nova_fleet, work_dir=root)
                 elif method == "tools/call" and root and params.get("name") == COMMAND:
                     result = await shell(wall, root, scratch, params["arguments"]["command"],
                                          conversation_setup(setup, home, None if admin else conversation), banner)

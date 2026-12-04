@@ -94,8 +94,13 @@ type ruleset struct {
 // it is how Landlock denies.
 func buildRuleset(w *wall, abi int, resolverDir string) *ruleset {
 	rs := &ruleset{fs: handledFS(abi)}
-	if abi >= 4 && w.netDeny {
+	switch {
+	case abi >= 4 && w.netDeny:
 		rs.net, rs.connectPorts = netBindTCP|netConnectTCP, w.netPorts
+	case abi >= 4 && w.noSSH:
+		// Landlock's network rules only grant, by exact port: no deny, no range. So connect is handled and every
+		// port but 22 granted back, one rule each; bind stays unhandled (a server in the wall still listens).
+		rs.net, rs.connectPorts = netConnectTCP, portsBut(sshPort)
 	}
 	if abi >= 6 {
 		rs.scope = scopeAbstractUnix | scopeSignal
@@ -123,6 +128,17 @@ func buildRuleset(w *wall, abi int, resolverDir string) *ruleset {
 		rs.rules = append(rs.rules, rule{path: d, mask: rs.fs, must: true})
 	}
 	return rs
+}
+
+// portsBut is every TCP port, 1 to 65535, but skip: the rules --no-ssh grants back.
+func portsBut(skip uint16) []uint16 {
+	out := make([]uint16, 0, 65534)
+	for p := 1; p <= 65535; p++ {
+		if uint16(p) != skip {
+			out = append(out, uint16(p))
+		}
+	}
+	return out
 }
 
 // maxABI is the highest Landlock ABI this tool knows; a newer kernel accepts a ruleset
@@ -155,6 +171,12 @@ func planLinux(w *wall, h linuxHost) (*linuxPlan, []refusal) {
 	used := min(h.abi, maxABI)
 	if h.abi < minABI {
 		bad = append(bad, refuse("abi_too_old", "the wall needs landlock abi %d (kernel 6.12) to keep the command's signals inside it, and this kernel reports abi %d; this tool does not run a command it cannot contain", minABI, h.abi))
+	}
+	if w.noSSH && !w.netDeny && used < 4 {
+		bad = append(bad, refuse("ssh_unenforceable", "--no-ssh needs landlock abi 4 (kernel 6.7) to refuse a TCP connect to port 22, and this kernel reports abi %d; this tool does not run a command it cannot keep from ssh", h.abi))
+	}
+	if w.noSSH && !w.netDeny && !h.seccomp {
+		bad = append(bad, refuse("ssh_unenforceable", "--no-ssh needs seccomp on this kernel: TCP Fast Open and MPTCP reach port 22 where landlock's connect rule does not look"))
 	}
 	if w.netDeny && used < 4 {
 		bad = append(bad, refuse("net_unenforceable", "--net-deny needs landlock abi 4 (kernel 6.7) and this kernel reports abi %d", h.abi))

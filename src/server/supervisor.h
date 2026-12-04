@@ -285,7 +285,7 @@ public:
     Output resetContext(bool compact, Millis now);
     // The session's AI became ais.json's admin, or stopped being it (config.admin).
     Output setAdmin(bool admin, Millis now);
-    Output retireIdleLogin(Millis now);
+    Output retireIdleLogin(Millis now, const char* why = "retired at idle to renew its account's login");
     // The person wrote `text` into the turn that runs: a steer (taken in after the tool calls running, before the next
     // model call) or a follow-up (taken in only when the turn would otherwise settle). Written to the driver when it
     // takes that kind and the turn is open, not stopping and not settled; otherwise it is a prompt (prompt()), waiting

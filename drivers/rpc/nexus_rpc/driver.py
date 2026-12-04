@@ -830,6 +830,12 @@ class Turn:
                     GitGrant(getattr(self, "git_alias", None) or "github.com", ai=ai))
                 if self.harness == "codex":
                     options["git_grant"] = grant
+            if self.harness == "codex" and not admin:
+                # No direct ssh (n2-ai-no-ssh): what Codex's network proxy forwards goes on to the driver's own, which
+                # refuses port 22 (egress.py; codex_account.permission_settings sends it upstream).
+                from .egress import Egress
+                egress = await resources.enter_async_context(Egress(ai_name(self)))
+                env.update(egress.env)
             if (project or self.harness == "codex") and (getattr(self, "write_dir", []) or getattr(self, "read_dir", [])):
                 # Where the AI's commands run (Codex's own sandbox, every other harness's project shell).
                 self.instructions += extra_dirs_line(self.write_dir, self.read_dir)

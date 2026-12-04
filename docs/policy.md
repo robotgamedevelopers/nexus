@@ -358,7 +358,11 @@ The server computes the wall each time it starts a driver and puts it in the dri
 
 - `nexus_sandbox` (`tools/nova` `wall.go`): every `read` must be inside `NEXUS_WALL_READ` and every `write` inside
   `NEXUS_WALL_WRITE`, as given and as the file system resolves it (a link out is refused). A grant outside is
-  refused before nova-sandbox runs, with exit 2 and the allowed list. Without the variables no grant is made. A wall
+  refused before nova-sandbox runs, with exit 2 and the allowed list. Without the variables no grant is made. A `run`
+  that names no `read` and no `write` is given one: the AI's work directory, read only, which the driver passes to
+  nexus-nova after the sandbox (never the AI), checked as any grant, and the command runs there; a probe such as
+  `uname -a`, `ls` or a one-line python runs cold. With no work directory from the driver the run is refused in one
+  line naming `read`. A wall
   root that is, or has since become a link to, the root, the home directory or a directory above it holds nothing.
   nexus-nova passes each grant resolved and the wall itself to nova-sandbox, which checks every grant again on the
   resolution it builds the wall from (on Linux, on the descriptor each rule is added by): a directory a link replaced
@@ -372,7 +376,10 @@ The server computes the wall each time it starts a driver and puts it in the dri
   directory, a write before a read: the driver's own working directory is the server's, which no grant may name.
   Its command reaches no unix socket, even inside a `write` (on macOS as on Linux): another session's sockets, the ssh
   agent's and tmux's are in the temporary directories it may write. It never gets the login's `SSH_AUTH_SOCK` or the
-  fleet's `NOVA_*` settings to pass on. The network outside stays open unless `netDeny` closes it.
+  fleet's `NOVA_*` settings to pass on. The network outside stays open unless `netDeny` closes it, but for port 22:
+  an outer wall implies nexus-sandbox's `--no-ssh` (no outbound TCP port 22 to any host, loopback and the machine's
+  own addresses too; on macOS no system ssh client and no key file named `ID_*`), and its `WALL` line says
+  `ssh=denied` (`docs/ai-users.md`, "No direct ssh").
 
 The drivers keep their own sockets (the GitHub grant's, the work routes', the bus listener's and the project tools'
 MCP socket) in `/var/tmp`, never in `/tmp` or TMPDIR, which every sandbox may write: no AI's command can remove another
@@ -380,7 +387,8 @@ session's socket or reach it through a grant, and each sandbox is allowed its ow
 The RPC drivers' project shell writes the project, its private scratch (its TMPDIR) and the machine's `/tmp` as it
 resolves (`/private/tmp` on macOS), where scripts and tools write by name; `/tmp` comes with nexus-sandbox's
 `--deny-sockets` on the same directory, so its files are written and none of its unix sockets (tmux's, the ssh
-agent's, another session's) is reached (`drivers/rpc/nexus_rpc/project_tools.py` `shell_command`). It also writes the
+agent's, another session's) is reached (`drivers/rpc/nexus_rpc/project_tools.py` `shell_command`). It runs with
+`--no-ssh` and `--deny` of `~/.ssh` and nova-secrets' store, so no grant reaches a key or port 22. It also writes the
 AI's own memory directory (`docs/accounts.md`, "Where an AI's memory lives"), that one directory and never another AI's
 or the rest of `~/.nexus`; Codex's profile writes it too.
 The one other place in `/var/tmp` an AI's command writes is nova-reserve's machine directory, `/var/tmp/nova-reserve`

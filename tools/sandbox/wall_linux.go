@@ -70,7 +70,7 @@ func wallCheck() (abi string, netOK bool, note string, err error) {
 	if h.abi < minABI {
 		return strconv.Itoa(h.abi), false, "", fmt.Errorf("landlock abi %d is below %d (kernel 6.12), so the command's signals cannot be kept inside the wall and every run is refused", h.abi, minABI)
 	}
-	note = "landlock abi " + strconv.Itoa(h.abi) + "; seccomp available; net-deny landlock_tcp+seccomp; signals and abstract unix sockets scoped to the wall"
+	note = "landlock abi " + strconv.Itoa(h.abi) + "; seccomp available; net-deny landlock_tcp+seccomp; no-ssh landlock_tcp+seccomp; signals and abstract unix sockets scoped to the wall"
 	return strconv.Itoa(h.abi), true, note, nil
 }
 
@@ -96,7 +96,7 @@ func execWall(w *wall, env []string) []refusal {
 	for _, port := range rs.connectPorts {
 		a := netPort{netConnectTCP, uint64(port)}
 		if _, _, errno := syscall.Syscall6(sysAddRule, fd, ruleTypeNetPort, uintptr(unsafe.Pointer(&a)), 0, 0, 0); errno != 0 {
-			return fail("sandbox_failed", "--net-allow port %d could not be added: %v", port, errno)
+			return fail("sandbox_failed", "the connect rule for port %d could not be added: %v", port, errno)
 		}
 	}
 	if err := closeInheritedFDs(fdDir()); err != nil {
