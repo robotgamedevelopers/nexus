@@ -29,7 +29,9 @@ func shaped(verb string, args []string, out []byte) []byte {
 			}
 		}
 	case "queue":
-		if len(out) > kSummaryCap {
+		// A summary whenever the whole would be more than the summary lists: by default an AI reads the counts and the
+		// first producers, never the whole list, however small the bytes.
+		if len(out) > kSummaryCap || len(producersOf(out)) > kQueueLines {
 			return queueSummary(out)
 		}
 	default:
@@ -69,10 +71,10 @@ func capped(verb string, out []byte) []byte {
 		verb, kb(len(out)), kb(cut))...)
 }
 
-// queueSummary is the queue's count by state and by stream, its first producers in deal order, and how to get the rest.
-func queueSummary(out []byte) []byte {
+// queueLines splits the queue's output into the lines before its first producer, its producers (a line each, in deal
+// order) and its closing next line.
+func queueLines(out []byte) (head, producers []string, next string) {
 	lines, next := framed(out)
-	var head, producers []string
 	for _, l := range lines {
 		if strings.Contains(l, " stream=") && strings.Contains(l, " state=") {
 			producers = append(producers, l)
@@ -80,6 +82,17 @@ func queueSummary(out []byte) []byte {
 			head = append(head, l)
 		}
 	}
+	return head, producers, next
+}
+
+func producersOf(out []byte) []string {
+	_, producers, _ := queueLines(out)
+	return producers
+}
+
+// queueSummary is the queue's count by state and by stream, its first producers in deal order, and how to get the rest.
+func queueSummary(out []byte) []byte {
+	head, producers, next := queueLines(out)
 	field := func(line, name string) string {
 		for _, f := range strings.Fields(line) {
 			if v, ok := strings.CutPrefix(f, name+"="); ok {

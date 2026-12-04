@@ -979,7 +979,7 @@
     "tool": "sprint",
     "verb": "queue",
     "status": "adapted",
-    "nexus": "nexus_sprint queue; a summary of at most 16 KB by default, full: true for nova-sprint's whole output",
+    "nexus": "nexus_sprint queue; a summary of at most 16 KB by default (counts by state and stream, the first 40 producers) whenever the queue has more than 40, full: true for nova-sprint's whole output",
     "scope": "As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook",
     "evidence": "tools/sprint/main_test.go"
   },

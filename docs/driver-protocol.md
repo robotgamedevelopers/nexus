@@ -83,7 +83,9 @@ returned with the call that fixes it, `nexus_sprint {"action":"hook","args":["--
 nova-sprint has for the row, for the AI to make if it means to act; an unhook stays until the AI's own hook. A coordinator's verb refused that way for a worker's row is refused in words that name no worker's hook (its
 `nova-sprint help` says `who: coordinator`); the work board's verbs (`work add`, `work done` and the rest) need no
 sprint hook and take no file; and `identity` with no flags is read from `show`'s snapshot, which needs none.
-`show` with no record and `queue` return a summary of at most 16 KB unless the call says `full: true`; the verbs run as
+`show` with no record (the current epoch's counts: streams, rows, cards and judgements by state) and `queue` (counts by
+state and stream and the first 40 producers, whenever it has more than 40) return a summary of at most 16 KB unless the
+call says `full: true`; the verbs run as
 nova-sprint has them either way. nova-sprint runs with `NOVA_SPRINT_BUS_OWNER=nexus-server` beside `NOVA_SPRINT_AS`. nova-secrets
 exec's own first line (`SECRETS EXEC STARTING ...`) is taken off the output and put on the helper's standard error,
 and the driver writes it to the server log, never to the AI (`nexus_secrets exec` keeps reporting its own start and exit
