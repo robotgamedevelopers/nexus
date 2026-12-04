@@ -2,6 +2,68 @@
 
 <!-- The tables between the nova-work markers are generated from roadmap.sexp by nova-roadmap: edit the data and run `nova-roadmap render`. Everything else on this page is written by hand. -->
 
+## nexus 2: core, application, scripting
+
+The next major release, on branch `v2`: nexus core (never breaks; as small as possible, minimal dependencies,
+compiles everywhere, no Prax), the application layer (C++ on Prax, swapped and rolled back from inside nexus), the
+scripting layer (Starlark, live). The core's internal layers were settled with Glenn on 2026-12-04. The design: [docs/design/nexus-2.md](design/nexus-2.md).
+
+<!-- nova-work:nexus-2:start -->
+
+| feature | done |
+|---|:---:|
+| nexus core: the kernel that never breaks, as small as possible, minimal external dependencies, compiles everywhere, links no Prax: the OS window and input, the mosh link an application swap never drops, held processes, the supervisor of application processes with automatic rollback to the last good build, the rescue view; its own build and version, changed only from outside nexus with physical access (docs/design/nexus-2.md) | ❌ |
+| Core dependencies: the OS and its system frameworks, the C and C++ standard library, mosh's transport, schema (every core wire format, mosh's Instruction in place of protobuf), a vendored AES under mosh's OCB, zlib only if compression stays (proposed: dropped), the OS's ssh and Tailscale as external programs; a build check lists core's allowed link inputs and fails on anything else, Prax first | ❌ |
+| Core crypto, vendored (Glenn): mosh's OCB over BearSSL's constant-time aes_ct64 at a pinned release, no OpenSSL, nettle or CommonCrypto; unit tests with every RFC 7253 test vector and the FIPS-197 AES-128 vectors | ❌ |
+| core-everywhere: C++17, no compiler extensions, warnings as errors; core alone builds per PR on macOS (clang), iOS, Linux x86-64 and arm64 (gcc, clang), FreeBSD, Android, Windows (MSVC, clang-cl), cross-compiled where no runner exists, inside the 2-minute budget | ❌ |
+| Core size (proposed): 12,000 lines of core's own code (vendored and generated code excluded), a CI check fails past it, raised only by Glenn's word; every responsibility in core justified by recovery, the rest moves to the application layer | ❌ |
+| Core layer 1 (settled with Glenn, 2026-12-04): platform: durable file writes, a lock, process spawn and reap, sockets, descriptor passing, the rescue CLI's one fixed sandbox profile per OS (proposed); with layer 8 the only platform code; no Prax | ❌ |
+| Core layer 2: boot and fallback core: the launcher outside any build, current and fallback, the first-start-good mark, booting back | ❌ |
+| Core layer 3: core record over schema: last good, shun, probation, the held-process table, the handover bytes (the store and secrets move to the application layer, proposed) | ❌ |
+| Core layer 4: connection: ssh bootstrap, mosh's transport with roaming, Instruction over schema, vendored AES-OCB, named channels; resumes by itself across an OS Tailscale update or restart with no nexus restart or window reload (functional test plus a fleet check on the Studio) | ❌ |
+| Core layer 5: held processes: children that outlive an application swap (the AI sessions, ptys), lent to the application server | ❌ |
+| Core layer 6: the versioned core/application interface over schema: surface, frame tick, input, handover, channels, processes, health; an old core refuses an application it does not understand | ❌ |
+| Core layer 7: application supervisor: place, start beside, check, switch at a frame boundary, probation, roll back, last good, shun | ❌ |
+| Core layer 8: window core: OS window, input, surface presenter (the application renders into a shared GPU surface it owns), frame-boundary switch, rescue chord | ❌ |
+| Core layer 9: rescue view with its own renderer (built-in bitmap font, plain VT parser, a pixel buffer layer 8 presents): a bare terminal, the vendor's AI CLI in a terminal with its own login in its own config directory (core holds no credential), and four recovery verbs: status, logs, rollback, last-good (proposed) | ❌ |
+| Application layer: C++ on Prax (AI tabs, dashboard, terminal, sprint, new apps and tab types, Glenn's and Patrick's customizations, and the store, secrets, sync and services), in its own processes, swapped from inside nexus without dropping the connection or reloading the window; worst case is a roll back | ❌ |
+| Application dependencies (Glenn): C++, Prax and what Prax carries, schema, starlark-rust; the vendor CLIs only as external programs; embedded Tailscale an optional module; build_unit_app_inputs lists the allowed link inputs and programs and fails on anything else; the list only shrinks | ❌ |
+| Hard rule (Glenn): nexus 2 ships no Node, TypeScript or Python in the application layer; build_unit_app_inputs refuses any .js, .ts or .py runtime file and any node or python invocation from the start of the application work; on the release gate. Vendor CLIs are external programs and do not count | ❌ |
+| Rewrite the Claude driver (drivers/claude, Node and TypeScript) in C++ in the application server, as part of nexus 2: no Node or TypeScript ships (continues t-mh-claude-no-node) | ❌ |
+| Rewrite the rpc driver (drivers/rpc, Python: Codex, Antigravity, Grok, Muse) as C++ drivers, as part of nexus 2: no Python ships | ❌ |
+| Delete the old Python policy (policy/nexus_policy.py, nova_steer.py, ai_identity.py); what is still needed is C++ or Starlark | ❌ |
+| Fold: nexus-claude-auth (Python) into a verb of the one program | ❌ |
+| Fold: nexus-policy (the Rust CLI over the Starlark engine) into a verb; the engine stays | ❌ |
+| Fold: nexus-sprint (Go, tools/sprint) into a verb | ❌ |
+| Fold: nexus-secrets (Go, tools/secrets) into a verb | ❌ |
+| Fold (proposed): nexus-sops and nexus-age-keygen (Go, third-party) replaced by the vault in C++, reading today's vaults, its crypto vendored | ❌ |
+| Fold: nexus-nova (Go, tools/nova) into a verb | ❌ |
+| Fold: nexus-tools (Go, tools/toolkit) into a verb | ❌ |
+| Fold: nexus-sandbox (Go, tools/sandbox) into a verb | ❌ |
+| Fold: nexus-config (Go, tools/config) into a verb | ❌ |
+| Fold: nexus-roadmap (Go, tools/roadmap) into a verb | ❌ |
+| Fold: nexus-cairn (Go, tools/cairn) into a verb | ❌ |
+| Fold: nexus-reserve (Go, tools/reserve) into a verb | ❌ |
+| Vendor CLIs kept up to date (Glenn; details proposed): checked on the official channel on a schedule, fetched from the vendor only and verified by signature or published checksum, placed beside the current one in harness-binaries, canaried with each AI's --check, switched at a turn boundary, rolled back automatically on a failed canary or first turns, one line to the person and the AIs, a pin per harness; nexus's own copies fetched into its folder only for harnesses in use, never a global install or system runtime; builds on docs/harness-updates.md and models/HarnessUpdate.tla | ❌ |
+| nova-bus into the application layer: C++, extending nexus's bus; messages in the application store; no Redis | ❌ |
+| nova-bus hooks dropped as replaced: an AI in nexus is woken by its driver | ❌ |
+| nova-cairn into the application layer: a C++ verb and MCP tool over the same files | ❌ |
+| nova-config into the application layer: C++, rows with history in the application store; no PostgreSQL | ❌ |
+| nova-fleet into the application layer: C++ orchestration and records; Ansible needs Glenn's decision (recommended: an external program with its own pinned runtime, never linked) | ❌ |
+| nova-reserve into the application layer: a C++ verb | ❌ |
+| nova-sandbox into the application layer: C++, merged into nexus's process wall | ❌ |
+| nova-secrets into the application layer: the C++ vault, no sops or age | ❌ |
+| nova-roadmap into the application layer: a C++ verb | ❌ |
+| nova-worker into the application layer: C++ in the application server of the bench's own headless nexus | ❌ |
+| nova-sprint into the application layer: C++ card machine and run service, policy in Starlark on starlark-rust, the dashboard as a nexus tab, cards in the application store (needs transactions over several records); no PostgreSQL or Redis | ❌ |
+| nova services into the application layer: the run service, dashboard and workers as the application server's own services; PostgreSQL and Redis dropped; GitHub runners stay external | ❌ |
+| Scripting layer: Starlark customization and config inside the application hosts, edited live without reloading client or server, under 100 ms from save to screen with a test that fails if slower; a failing edit keeps the last good version and says what is wrong | ❌ |
+| complete | 0% |
+
+[Source data](roadmap.sexp)
+
+<!-- nova-work:nexus-2:end -->
+
 ## Layers
 
 <!-- nova-work:layers:start -->
@@ -186,7 +248,7 @@ The window and the server on Linux desktops.
 | Scrollback for a server terminal: the server keeps a bounded scrollback and a window asks for what it scrolls to, as a transcript's history is asked for (today a window shows the screen alone) (later) | ❌ |
 | Mouse reports from a window to a server terminal's program (today the pointer selects and scrolls in the window's copy; keys, text and pastes go to the program) (later) | ❌ |
 | A per-key option in the server's authorized keys that refuses terminals to that key's links, for a device that should talk to the AIs and never get a shell (docs/terminals.md, threats) (later) | ❌ |
-| Tabs as plugin DLLs, one per tab group and type (tab_groups), each hot reloaded on its own while nexus stays up: terminal first, then the AI window and the dashboard; later apps (mail, git) are more tab DLLs on the same interface | ❌ |
+| Superseded by nexus 2 (area nexus-2, docs/design/nexus-2.md): one application layer in its own processes, swapped and rolled back by nexus core, replaces a plugin DLL per tab (Glenn, 2026-12-04: "Rather than. a plugin per-tab"). Was: tabs as plugin DLLs, one per tab group and type (tab_groups), each hot reloaded on its own while nexus stays up: terminal first, then the AI window and the dashboard; later apps (mail, git) are more tab DLLs on the same interface | ❌ |
 | The Mac and Windows windows' terminal tabs on server terminals too, so that one terminal shows in every window: Command-T asks the server, the tab draws through remote_terminals.h, and a terminal the window started locally stays for a machine with no server (docs/terminals.md, the desktop) (later) | ❌ |
 | complete | 7% |
 
@@ -493,7 +555,7 @@ On 2026-12-01 Glenn had the AIs who live and work inside nexus asked three quest
 | A rough edge is one call: the house records it durably with who, harness, build and time, gives a receipt, dedupes, and tells the AI once when a build with the fix runs; it stays on that machine for its owner (the owner, 2026-12-01; PRs 594, 589) | ✅ |
 | A change to a harness driver or the tool schemas is sent to the AIs on that harness for review before it merges; informs, never blocks (the owner, 2026-12-01; PR 585 closed unmerged) | ❌ |
 | The three questions are asked again on a schedule the owner turns on, and after a build that stopped an AI working; answers kept beside the last round and what shipped since (the owner, 2026-12-01; PRs 594, 589) | ✅ |
-| complete | 70% |
+| complete | 73% |
 
 [Source data](roadmap.sexp)
 
