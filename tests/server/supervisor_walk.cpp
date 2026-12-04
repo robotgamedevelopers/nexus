@@ -963,7 +963,9 @@ private:
     std::string resumed_;
     std::string toldModel_;     // what the driver alive was told, from the settings lines written to it
     std::string toldEffort_;
-    std::size_t counts_[7] = {};
+    // One count per Effect::What, sized from its last value: a fixed 7 missed Compacted (the eighth), and its count
+    // was written past the end, over records_ (every --compactions walk crashed, 2026-12-03).
+    std::size_t counts_[static_cast<int>(Effect::What::Compacted) + 1] = {};
     std::vector<std::string> records_;
 };
 
