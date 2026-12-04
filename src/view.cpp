@@ -1201,8 +1201,10 @@ struct Builder {
                 "/" + choice + "/" + target;
             const auto button = prKitButton(kit, card, {.key = prHashString(sv(id), 0), .text = sv(title)}, {});
             if (!asking && !view.accountPicker && view.displayedLimit == app.limitOffer &&
-                    prKitActivated(kit, button) && view.resolveLimit)
+                    prKitActivated(kit, button) && view.resolveLimit) {
                 view.resolveLimit(app.limitOffer, choice);
+                promptAnotherRound(card);   // and the card goes in another round now, not on the server's reply
+            }
         };
         option("account", app.limitOffer.account, app.limitAccountLabel);
         option("model", app.limitOffer.model, app.limitModelLabel);
@@ -7707,8 +7709,10 @@ struct Builder {
                 break;
             }
             case WindowCommand::ResolveLimit:
-                if (!view.accountPicker && view.displayedLimit == view.windowApp.limitOffer && view.resolveLimit)
+                if (!view.accountPicker && view.displayedLimit == view.windowApp.limitOffer && view.resolveLimit) {
                     view.resolveLimit(view.displayedLimit, key.type);
+                    updateApplication();    // the card goes in this round: the choice is made (window.star)
+                }
                 break;
             case WindowCommand::AccountAction:
                 pickerInput = true;

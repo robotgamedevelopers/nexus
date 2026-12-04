@@ -25,6 +25,7 @@
 
 #include "driver/protocol.h"
 #include "pr/process.h"
+#include "sync/friend_notes.h"
 
 namespace {
 
@@ -518,7 +519,9 @@ void prompts() {
         return;
     d.send(Send{1, "hello there"});
     d.send(Send{2, "first"});
-    d.send(Send{3, "hello there"});
+    // Friend notes riding after the prompt (Hub::notesBlock): the prompt's own block answers it (mock_e2e, 2026-12-03:
+    // a seeded prompt with notes after it took a send block, and the seeded reply never came).
+    d.send(Send{3, "hello there" + std::string(nexus::sync::kNotesHeading) + "\n\nNew AI joined: bo. Say hello."});
     d.send(Send{4, "second"});
     d.send(Send{5, "third"});
     d.closeInput();

@@ -143,7 +143,8 @@ bool writeMock(const Paths& p, const mock::Options& o, std::string* serverComman
         all.push_back(mock::kSignInName);
     for (const std::string& name : all) {
         if (!makeDir(p.work + "/" + name, why) ||
-                !writeFile(p.scripts + "/" + name + ".script", mock::scriptFor(name, o.instant), why))
+                !writeFile(p.scripts + "/" + name + ".script",
+                    name == mock::kSignInName ? mock::signInScript() : mock::scriptFor(name, o.instant), why))
             return false;
     }
     // The FAKE claude in-app sign-in runs (its name, claude-<mode>, says what it does: tests/server/fake_claude.cpp):
