@@ -116,7 +116,7 @@ void drivers() {
     // placed program, with no launcher; the primary's replies name it Mock (or its --name), an added AI's its own.
     o.harness = "mock";
     o.account = "mock";
-    const DriverPaths m{"/h/v/bin/python", "", "", "/h/.nexus/server/current/bin/nexus-server"};
+    const DriverPaths m{"/h/v/bin/python", "", "", "/h/.nexus/server/current/bin/nexus-server", ""};
     const DriverTable mk = parseDriverTable(driversText(o, "/h/w", m), "/h");
     CHECK(mk.errors.empty());
     CHECK(mk.primary && mk.primary->harness == "mock" && mk.primary->account == "mock");
@@ -139,7 +139,7 @@ void drivers() {
 // file says it (primary-name) and the server reads it as the tab's label, never as part of the conversation's
 // identity; without, no line, and the tab is the harness's product. A bad primary-name line is an error, never ignored.
 void name() {
-    const DriverPaths p{"/h/v/bin/python", "/opt/homebrew/bin/node", "/h/main.js", "/usr/local/bin/codex"};
+    const DriverPaths p{"/h/v/bin/python", "/opt/homebrew/bin/node", "/h/main.js", "/usr/local/bin/codex", ""};
     Options o;
     CHECK(tabLine(o) == "tab: Claude (no name given)");
     const std::string plain = driversText(o, "/h/NexusWorkspaces/claude", p);
