@@ -215,9 +215,10 @@ Prax's ordinary text-editing keys and OS-reserved shortcuts remain platform beha
 
 Every binding runs once for each press of its key: the repeats of a held key run nothing, on every platform (Prax's
 key repeat flag: macOS `isARepeat`, Windows' previous-state bit, Android's repeat count, the Linux backends' repeat).
-Holding Command-H hides once; holding Enter sends once. The one exception is tab switching: the chords in
-`repeating_keys` run again at each repeat. By default it is every chord bound to `select_tab` (`tab_navigation` and
-the `tab_1` to `tab_10` keys of `window_keys`), whatever chord a person binds there; a client `config.json` that sets
+Holding Command-H hides once; holding Enter sends once. The exceptions are tab switching and stepping through an AI's
+sessions: the chords in `repeating_keys` run again at each repeat. By default it is every chord bound to `select_tab`
+(`tab_navigation` and the `tab_1` to `tab_10` keys of `window_keys`) or to `step_session` (`previous_session` and
+`next_session`), whatever chord a person binds there; a client `config.json` that sets
 `repeating_keys` (a list of chords) replaces the list, and `[]` makes tab switching press-only too. Typing and editing
 inside a text field are the field's, not bindings, and repeat as the platform does.
 
@@ -648,12 +649,15 @@ What the sheet lists, and how it names keys:
   or one that only a colour emoji face draws.
 
 `window_keys` is the window's own keys on every tab, by action (the whole map; default below). Actions: `tab_1` to
-`tab_10`, `zoom_in`, `zoom_out`, `open_terminal`, `close_tab` (closes the front tab where its group can be closed: a
+`tab_10`, `zoom_in`, `zoom_out`, `open_terminal`, `new_session` (a new session with the AI in front),
+`previous_session` and `next_session` (the session above or below in the AI's list, no wrap), `close_tab` (closes the front tab where its group can be closed: a
 terminal, or a tab type that declares `close`; nothing on the dashboard or an AI's tab), `stop`.
 
 ```
 {"Command+1": "tab_1", ..., "Command+0": "tab_10", "Command+=": "zoom_in", "Command+Shift++": "zoom_in",
- "Command+-": "zoom_out", "Command+T": "open_terminal", "Command+W": "close_tab", "Command+Escape": "stop"}
+ "Command+-": "zoom_out", "Command+T": "open_terminal", "Command+N": "new_session",
+ "Command+ArrowUp": "previous_session", "Command+ArrowDown": "next_session", "Command+W": "close_tab",
+ "Command+Escape": "stop"}
 ```
 
 Not configurable today, and listed as fixed: the prompt's own editing keys (Shift-Return for a new line, Option-arrows,
@@ -697,7 +701,7 @@ Nexus ui set account_switch_keys '{"Control+Alt+ArrowUp": -1, "Control+Alt+Arrow
 
 They switch the conversation to the previous or next signed-in account, wrapping, on an empty prompt only: while the
 draft holds any text they are not bound, whatever has the focus, so a key that edits text never switches. Pick chords
-nothing else uses: a chord bound here takes the place of its other binding on an AI tab (`Command+ArrowUp` would no longer
+nothing else uses: a chord bound here takes the place of its other binding on an AI tab (`Command+Option+ArrowUp` would no longer
 scroll to the top). `/help` lists them under "Model and account" once bound. `Nexus ui unset account_switch_keys` removes them.
 
 **Bus messages.** A bus (AI-to-AI) message always shows whole in the conversation (Glenn, 2026-11-29: "I would like AI
