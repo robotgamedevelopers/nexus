@@ -97,7 +97,7 @@ workers). `fleet-workers/fw-audit` starts here: one audit log every layer above 
 
 **A7 Broker.** The MCP ssh tool: the broker logs in to the AI's own login on a fleet host with that AI's key from A3,
 holding it in the broker only; onward hops go as the same AI (the fleet's sshd allows forwarding only for AI logins,
-`identity2/id-no-forwarding`, a fleet item). Also `identity2/id-remote-exec`, `github/nexus-own-login`,
+`identity2/id-no-forwarding`, a fleet item). Keys load by access domain, taken from the calling session's workspace org and never from an argument: a robotgamedevelopers workspace loads only the AI's robot key, a mas-bandwidth one its robot and mas keys (mas may read robot, never the reverse), anything unknown or mixed is robot; each call logs its domain and the key names. Also `identity2/id-remote-exec`, `github/nexus-own-login`,
 `fleet-workers/fw-no-keys`.
 
 **A8 Drivers.** The Node and Python drivers rewritten in C++ (already in nexus 2). An AI is woken by its driver, so
@@ -112,7 +112,7 @@ mostly Starlark.
 **A12 Work edges.** What must be C++ because it runs programs and holds credentials: git, the forge, the bench's
 headless server running a dealt card in a wall (`fleet-workers/fw-user`, `fw-isolation`), and the plays runner
 (Ansible as an external program, if Glenn keeps it; nexus-2.md open question 9). Our own pinned tools by exact path
-(`fleet-workers/fw-tools-pinned`).
+(`fleet-workers/fw-tools-pinned`). On machines serving both orgs, jobs run as per-domain CI, cache and worker users, and clones go through the domain's git cache (home lab, per fleet machine, S3 bundles on AWS spot); the servers, users and caches are fleet work, owned elsewhere.
 
 **A13 Starlark host.** Everything above is reached through this one API; the `What Starlark can reach` limit in
 nexus-2.md holds: no file system, network, processes or secret bytes directly, only these named, walled, audited calls.

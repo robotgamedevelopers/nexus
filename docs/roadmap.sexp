@@ -42,6 +42,10 @@
      ("v2-ai-launch" "(c) The server launches each AI as its own user, through one privileged verb, held by core with no core change (A4)")
      ("v2-ai-no-ssh" "(c) The wall blocks an AI's own ssh and shell: no ssh program, keys, agent socket or credential helpers inside it (A5)")
      ("v2-mcp-ssh" "(c) The MCP ssh tool logs in as the calling AI with its own key, and onward hops go as the same AI (A7)")
+     ("v2-git-domains" "(c) Git by access domain: nexus honours one git server per org (robotgamedevelopers, mas-bandwidth; tailnet only), each its own domain; the one cross edge is mas reading robot, never robot reading mas; a new org gets no access until granted (servers are fleet work, sovereign git plays)")
+     ("v2-mcp-ssh-domain-keys" "(c) The MCP ssh tool loads keys by domain, taken from the calling session's workspace org and never from an argument: robot loads the AI's robot key only, mas loads its robot and mas keys, an unknown or mixed workspace is robot; every call logs its domain and the key names loaded (A7)")
+     ("v2-shared-machine-users" "(c) Machines serving both orgs (hetzner1, hetzner2): nexus runs CI, cache and worker jobs as per-domain Unix users, each holding only its own domain's key (A4, A12; the users are fleet work, sovereign git)")
+     ("v2-git-caches" "(c) Git caches by domain: nexus workers clone through one shared cache in the home lab, one per fleet machine outside it, and S3 bundles (--bundle-uri) on AWS spot, each under its domain's cache user (A12; the caches are fleet work, sovereign git)")
      ("v2-nova-tools" "(d) nova-tools reimplemented from scratch: cairn, roadmap, reserve, bus routing, config and fleet in Starlark (S4 to S6) over the C++ vault, wall, jobs, bus and work edges")
      ("v2-nova-sprint" "(d) nova-sprint reimplemented from scratch: card machine, run, landing and merge queue, verbs and dashboard in Starlark (S7 to S9) over store transactions, ticks and work edges; not a line-by-line port, keeping what v1 taught")
      ("v2-nova-tla" "(d) Every state machine of nova-tools and nova-sprint (card states, judgements, hooks and rows, the run, landing and the merge queue, setup, bus delivery, reserve slots) has TLA+ bound to the code by trace checks in CI")
@@ -61,6 +65,8 @@
      ("v2-sec-pq-software" "done" "t-v2-sec-pq-software") ("v2-sec-pq-tls" "done" "t-v2-sec-pq-tls")
      ("v2-ai-users" "done" "t-v2-ai-users") ("v2-ai-launch" "done" "t-v2-ai-launch") ("v2-ai-no-ssh" "done" "t-v2-ai-no-ssh")
      ("v2-mcp-ssh" "done" "t-v2-mcp-ssh")
+     ("v2-git-domains" "done" "t-v2-git-domains") ("v2-mcp-ssh-domain-keys" "done" "t-v2-mcp-ssh-domain-keys")
+     ("v2-shared-machine-users" "done" "t-v2-shared-machine-users") ("v2-git-caches" "done" "t-v2-git-caches")
      ("v2-nova-tools" "done" "ws-v2-nova-tools") ("v2-nova-sprint" "done" "ws-v2-nova-sprint") ("v2-nova-tla" "done" "t-v2-nova-tla")))
   (:id "ws-v2-core" :type :work-set :children ("t-n2-core-1-platform" "t-n2-core-2-boot" "t-n2-core-3-record" "t-n2-core-4-connection" "t-n2-core-5-held" "t-n2-core-6-interface" "t-n2-core-7-supervisor" "t-n2-core-8-window" "t-n2-core-9-rescue"))
   (:id "ws-v2-app" :type :work-set :children ("t-v2-a1" "t-v2-a2" "t-v2-a3" "t-v2-a4" "t-v2-a5" "t-v2-a6" "t-v2-a7" "t-v2-a8" "t-v2-a9" "t-v2-a10" "t-v2-a11" "t-v2-a12" "t-v2-a13"))
@@ -105,6 +111,10 @@
   (:id "t-v2-ai-no-ssh" :type :task :title "The wall blocks an AI's own ssh and shell" :state :todo :doc ("docs/design/nexus-2-layers.md"))
   (:id "t-v2-mcp-ssh" :type :task :title "MCP ssh logs in as the calling AI with its own key" :state :todo :doc ("docs/design/nexus-2-layers.md"))
   (:id "t-v2-nova-tla" :type :task :title "TLA+ bound by trace checks for every nova-tools and nova-sprint state machine" :state :todo :doc ("docs/design/nexus-2-layers.md"))
+  (:id "t-v2-git-domains" :type :task :title "nexus honours git access domains, mas may read robot and not the reverse" :state :todo :doc ("docs/design/nexus-2-layers.md") :note "Glenn, relayed 2026-12-04: \"I do not want fleet workers doing work on robot gamedev private source, to have access to git-mas private source.\" \"the other way is fine.\" Servers git-robot and git-mas, Hetzner fsn1: fleet work in sovereign git, another session.")
+  (:id "t-v2-mcp-ssh-domain-keys" :type :task :title "MCP ssh loads keys by the workspace's domain, logged per call" :state :todo :doc ("docs/design/nexus-2-layers.md") :note "Keys by name: robot ID_<NAME>; mas ID_<NAME> and ID_<NAME>_MAS. Never an AI argument.")
+  (:id "t-v2-shared-machine-users" :type :task :title "Per-domain CI, cache and worker users on machines serving both orgs" :state :todo :doc ("docs/design/nexus-2-layers.md") :note "Fleet side owned by sovereign git (another session); nexus runs its jobs as these users.")
+  (:id "t-v2-git-caches" :type :task :title "Git caches by domain: home lab, per fleet machine, S3 bundles for AWS spot" :state :todo :doc ("docs/design/nexus-2-layers.md") :note "Fleet side owned by sovereign git (another session); nexus workers use them.")
   ; nexus 2, the next major release, on branch v2 (Glenn, 2026-12-04): nexus core -> application layer -> scripting layer.
   ; The core's internal layers were settled with Glenn on 2026-12-04 (docs/design/nexus-2.md).
   (:id "nexus-2" :type :roadmap :title "nexus 2: core, application, scripting"
