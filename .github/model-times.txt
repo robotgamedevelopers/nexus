@@ -459,10 +459,12 @@ tlc_hello_witness_no_raise 0.7
 tlc_hello_witness_swap_refused 0.9
 tlc_hello_witness_wrong_side 0.9
 tlc_housekeeping_dry_removes 1.0
+tlc_housekeeping_harness_runs 0.9
 tlc_housekeeping_list_only 9.7
 tlc_housekeeping_no_recheck 0.8
 tlc_housekeeping_outside 0.8
 tlc_housekeeping_pressure_ignored 2.2
+tlc_housekeeping_run_outlives_server 4.9
 tlc_housekeeping_spec 10.2
 tlc_housekeeping_trace_1 1.0
 tlc_housekeeping_trace_2 1.2
@@ -470,6 +472,7 @@ tlc_housekeeping_trace_3 1.2
 tlc_housekeeping_trace_faulty_dirty 1.1
 tlc_housekeeping_trace_faulty_outside 1.0
 tlc_housekeeping_trace_faulty_recheck 1.1
+tlc_housekeeping_trace_faulty_unscheduled 1.5
 tlc_housekeeping_unpushed 0.7
 tlc_install 1.8
 tlc_install_trace_faulty_canary-adopted_rejected 0.7
@@ -857,6 +860,7 @@ tlc_one_home_trace_seed_3 0.9
 tlc_out_of_credits_check_ends 10.5
 tlc_out_of_credits_spec 10.0
 tlc_out_of_credits_trace_faulty_blind_rejected 1.1
+tlc_out_of_credits_trace_faulty_forget_rejected 1.1
 tlc_out_of_credits_trace_faulty_lost_rejected 1.7
 tlc_out_of_credits_trace_faulty_modelkept_rejected 1.0
 tlc_out_of_credits_trace_faulty_modelout_rejected 1.0
@@ -872,10 +876,13 @@ tlc_out_of_credits_trace_faulty_waitsent_rejected 1.2
 tlc_out_of_credits_trace_seed_107 1.4
 tlc_out_of_credits_trace_seed_150 1.8
 tlc_out_of_credits_trace_seed_157 1.5
+tlc_out_of_credits_trace_seed_198 1.1
 tlc_out_of_credits_trace_seed_2 1.8
+tlc_out_of_credits_trace_seed_215 1.1
 tlc_out_of_credits_wait_delivers 5.2
 tlc_out_of_credits_witness_blind 0.9
 tlc_out_of_credits_witness_blocked 1.0
+tlc_out_of_credits_witness_forget 0.6
 tlc_out_of_credits_witness_model_kept 0.8
 tlc_out_of_credits_witness_model_out 1.0
 tlc_out_of_credits_witness_past_reset 0.9
@@ -1719,11 +1726,13 @@ tlc_voice_witness_text_speaks 0.7
 tlc_voice_witness_waits_forever 1.2
 tlc_watch_spec 1.8
 tlc_watch_trace_faulty_aba_rejected 0.9
+tlc_watch_trace_faulty_exec_rejected 0.6
 tlc_watch_trace_faulty_stale_rejected 1.0
 tlc_watch_trace_seed_1 1.0
 tlc_watch_trace_seed_2 0.9
 tlc_watch_trace_seed_3 1.0
 tlc_watch_witness_aba 0.8
+tlc_watch_witness_exec_race 0.5
 tlc_watch_witness_frame_drops_title 0.7
 tlc_watch_witness_frame_no_recheck 0.8
 tlc_watch_witness_one_way_seq 0.6
