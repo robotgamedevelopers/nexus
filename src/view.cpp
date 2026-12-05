@@ -9255,8 +9255,11 @@ struct Builder {
                     // Files dropped on the window become attachments above the prompt (View::dropFiles).
                     if (view.dropFiles && !pickerInput) (void)prUiIsDropTarget(ui, window, kPrUiPayloadKindSystem);
                     if (const auto* dropped = view.dropFiles && !pickerInput ? prUiDropped(ui, window) : nullptr;
-                            dropped && dropped->kind == kPrUiPayloadKindSystem && (dropped->forms & PrAppDataFormFlag_Files))
-                        view.dropFiles(dropped->drop);
+                            dropped && dropped->kind == kPrUiPayloadKindSystem) {
+                        if (dropped->forms & PrAppDataFormFlag_Files) view.dropFiles(dropped->drop);
+                        // Text dropped from anywhere goes in as a paste does (pasteAsQuote).
+                        else if ((dropped->forms & PrAppDataFormFlag_Text) && view.dropText) view.dropText(dropped->drop);
+                    }
                     prompt(element(window, Part::Footer), composing);
                     break;
                 }
@@ -9680,6 +9683,17 @@ void quoteIntoPrompt(View& view, PrUi* ui, std::string_view text, bool atCaret) 
     view.prompted = ~std::size_t(0);
     if (ui && tree && view.prompt != kPrLayoutNodeNone && prLayoutNodeIsValid(tree, view.prompt))
         prUiSetFocus(ui, view.prompt);
+}
+
+bool pasteAsQuote(View& view, PrUi* ui, std::string_view text) {
+    if (!view.windowApp.surface.flags.paste_as_quote || !view.model || !view.model->tab_count() ||
+            view.model->tab(view.model->active()).kind != TabKind::AI)
+        return false;
+    std::string_view first = text;
+    while (!first.empty() && (first.front() == '\n' || first.front() == '\r')) first.remove_prefix(1);
+    if (first.starts_with('>') || quoteForPrompt(text, {}).empty()) return false;
+    quoteIntoPrompt(view, ui, text, true);
+    return true;
 }
 
 bool routePromptHistory(View& view, PrUi* ui, const PrAppEvent& event) {

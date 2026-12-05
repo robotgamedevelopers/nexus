@@ -508,6 +508,15 @@ void pasted(void* context, PrStatus status, PrStringView text) {
     }
 }
 
+// Text dropped on the window (View::dropText): into the prompt as a paste (the paste's own path, pasted()).
+void droppedText(void* context, PrStatus status, PrStringView text) {
+    App& a = appOf(context);
+    if (status != PrStatus_Ok || text.size == 0 || a.host.ui == nullptr) return;
+    if (a.view.prompt != kPrLayoutNodeNone && prLayoutNodeIsValid(prUiTree(a.host.ui), a.view.prompt))
+        prUiSetFocus(a.host.ui, a.view.prompt);
+    pasted(context, status, text);
+}
+
 // Attachments (frame_host.h FrameHost::beginAttachment): each pasted image, clipboard file, file chosen with the plus
 // and file dropped on the window is listed above the prompt at once, loading, and its bytes are read, converted and
 // checked off the frame thread (loadAttachment). What runs here, on the app's thread, is only what must: asking the
@@ -864,6 +873,11 @@ bool open(void* context, PrStudioWindow* window) {
     };
     // Files dropped on the window: attachments above the prompt.
     a.view.dropFiles = [&a](PrAppDataSource source) { attachFilesOf(a, source); };
+    // Text dropped on the window: read, the prompt focused, and pasted, so it goes in as a paste does (pasteAsQuote).
+    a.view.dropText = [&a](PrAppDataSource source) {
+        if (!a.window) return;
+        prAppDataReadText(prStudioWindowApp(a.window), source, droppedText, &a);
+    };
     a.view.paste = [&a] { readClipboard(a); };
     // In-app sign-in's URL, in the default browser off the frame thread (frame_host.h LinkSignIn, url_opener.h); a URL
     // the system cannot open is the flow's to end at its deadline, and is never printed. A window that is not an overlay
@@ -936,6 +950,7 @@ void closeWindow(void* context, PrStudioWindow*, PrStatus) {
     a.window = nullptr;
     a.view.paste = nullptr;
     a.view.dropFiles = nullptr;
+    a.view.dropText = nullptr;
     a.view.openLink = nullptr;
     a.host.signIn.lost();
     a.host.signIn.openUrl = nullptr;

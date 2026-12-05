@@ -3077,6 +3077,11 @@ bool FrameHost::route(const PrAppEvent& e) {
         else stageFile("pasted.txt", std::string(e.input.text.data, e.input.text.size));
         return true;
     }
+    // Text pasted into an AI's prompt goes in as a double-click quote does (pasteAsQuote; ui_flags.paste_as_quote).
+    if (e.kind == PrAppEventKind_Paste && pasteAsQuote(*view, ui, {e.input.text.data, e.input.text.size})) {
+        prUiRequestFrame(ui);
+        return true;
+    }
     const std::size_t room = promptRoom(*view, ui);
     if (e.input.text.size <= room) {
         return false;

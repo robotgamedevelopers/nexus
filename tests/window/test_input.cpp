@@ -7117,6 +7117,68 @@ void promptQuoteSendsTheSameBytes() {
     CHECK(now == before);
 }
 
+// Text pasted into the prompt goes in as a double-click quote does (Glenn, 2026-12-05: "Can you make it when I cut and
+// paste (even manually, via select drag and drag, and from other sources...) it comes in as a quote? This way double
+// click quote, and cut and paste have the same exact feel."): the same draft and the same caret, the one code path
+// (quoteIntoPrompt). A text drop arrives as this same paste (main.cpp View::dropText). ui_flags.paste_as_quote off
+// pastes as typed; a large paste is still an attachment; a quote's own Markdown pasted back stays itself.
+void pasteQuotesAsADoubleClickDoes() {
+    const auto pasteInto = [](QuoteHarness& q, const std::string& text) {
+        const PrAppEvent e = textEvent(PrAppEventKind_Paste, PrStringView{text.data(), text.size()});
+        if (!q.host.event(e)) q.h.push(e);
+        q.h.frame(); q.h.frame();
+    };
+    for (const char* typed : {"", "Earlier words."}) {
+        std::string clicked, pasted;
+        uint32_t clickedCaret = 0, pastedCaret = 0;
+        {
+            QuoteHarness q;
+            if (*typed) q.h.type(typed);
+            q.doubleClick("First paragraph of words.");
+            clicked = q.h.model.tab(0).draft;
+            clickedCaret = q.caret();
+        }
+        {
+            QuoteHarness q;
+            if (*typed) q.h.type(typed);
+            pasteInto(q, "First paragraph of words.");
+            pasted = q.h.model.tab(0).draft;
+            pastedCaret = q.caret();
+            CHECK(q.h.view.promptQuoteBars.size() == 1);
+        }
+        CHECK(clicked == std::string(*typed ? "Earlier words.\n\n" : "") + "> First paragraph of words.\n\n");
+        if (pasted != clicked) std::fprintf(stderr, "  clicked %s\n  pasted  %s\n", shown(clicked).c_str(), shown(pasted).c_str());
+        CHECK(pasted == clicked);
+        CHECK(pastedCaret == clickedCaret);
+    }
+    {
+        // Every line quoted, as a double-click on a code block quotes its lines.
+        QuoteHarness q;
+        pasteInto(q, "one\ntwo\n\nthree\n");
+        CHECK(q.h.model.tab(0).draft == "> one\n> two\n>\n> three\n\n");
+    }
+    {
+        // A quote's own Markdown (a cut of the prompt's quote) goes back as it was, not quoted twice.
+        QuoteHarness q;
+        pasteInto(q, "> First paragraph of words.\n\n");
+        CHECK(q.h.model.tab(0).draft == "> First paragraph of words.\n\n");
+    }
+    {
+        // Off: pasted as typed.
+        QuoteHarness q;
+        q.h.view.windowApp.surface.flags.paste_as_quote = false;
+        pasteInto(q, "First paragraph of words.");
+        CHECK(q.h.model.tab(0).draft == "First paragraph of words.");
+    }
+    {
+        // A paste past the preview size is an attachment, as before, and nothing goes into the draft.
+        QuoteHarness q;
+        const std::string big(q.host.pastePreviewBytes + 10, 'x');
+        pasteInto(q, big);
+        CHECK(q.h.model.tab(0).draft.empty());
+    }
+}
+
 // Several quotes each stay their own unit, in the order they were added, each with its own bar.
 void promptQuotesKeepTheirOrder() {
     QuoteHarness q;
@@ -10471,9 +10533,10 @@ void typingDuringALoadKeepsTheDraft() {
     CHECK(prUiTextEditSelection(h.ui, h.view.prompt).caret == caret);
     h.type(" three");
     CHECK(h.active().draft == "one two three");
-    // A small paste is text, in the draft at once, with no load.
+    // A small paste is text, in the draft at once, with no load: a quote, as a double-click's (pasteAsQuote).
     pasteText(h, host, " small");
-    CHECK(h.active().draft == "one two three small" && loader.jobs.empty());
+    // (quoteForPrompt keeps a line's leading space, as a double-click quote does.)
+    CHECK(h.active().draft == "one two three\n\n>  small\n\n" && loader.jobs.empty());
 }
 
 // Several pastes in flight: each listed in paste order at once, each turning ready or failed as its own load ends, in
@@ -13289,6 +13352,7 @@ void longEntriesLayOutAsWhole() {
 struct InputCase { const char* name; void (*run)(); bool slow = false; };
 const InputCase kInputCases[] = {
     {"sprintTabIsFirstAndCommandOne", [] { sprintTabIsFirstAndCommandOne(); }},
+    {"pasteQuotesAsADoubleClickDoes", [] { pasteQuotesAsADoubleClickDoes(); }},
     {"askCardFillIsDark", [] { askCardFillIsDark(); }},
     {"choosingTheSprintTabGoesHome", [] { choosingTheSprintTabGoesHome(); }},
     {"commandRReloadsOnlyTheDashboard", [] { commandRReloadsOnlyTheDashboard(); }},

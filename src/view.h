@@ -1009,6 +1009,8 @@ struct View {
     std::function<void(std::uint64_t)> removeAttachment;
     // Files dropped on the window, as the source the drop names (valid during the round): read as attachments.
     std::function<void(PrAppDataSource)> dropFiles;
+    // Text dropped on the window (not files): read from the source and pasted into the prompt (pasteAsQuote).
+    std::function<void(PrAppDataSource)> dropText;
     // Text cut to fit the prompt (kPromptBytes): one dim line at the end of the transcript of the AI's tab it was
     // cut on (`cutTab`, by Tab::id), saying how much was left out (cutLine), until that draft changes. The transcript
     // goes to its end once to show it (`cutFollow`). While the cut text is on its way into the prompt (`cutComing`, a
@@ -1237,6 +1239,12 @@ std::vector<std::string> selectedReplyParts(View& view, size_t entry);
 // prompt's caret when `atCaret` (Enter on an output selection), else at the draft's end (a double-click on a
 // transcript paragraph); the caret goes after the quote, the prompt takes the focus, and nothing is sent.
 void quoteIntoPrompt(View& view, PrUi* ui, std::string_view text, bool atCaret);
+// Text pasted (or dropped) into an AI tab's prompt, as a quote: quoteIntoPrompt at the caret, the one path a
+// double-click quote takes (Glenn, 2026-12-05: "This way double click quote, and cut and paste have the same exact
+// feel."). False, and nothing done, when ui_flags.paste_as_quote is off, the tab is not an AI's, the text is blank, or
+// it is a quote already (its first line starts with `>`: a cut of the prompt's own quote goes back as it was); the
+// paste then goes in as typed.
+bool pasteAsQuote(View& view, PrUi* ui, std::string_view text);
 // The active tab's draft as the prompt shows it (prompt_quotes.h), made again when the draft changed.
 const PromptShown& promptShownOf(View& view, const std::string& draft);
 bool routePromptPointer(View& view, PrUi* ui, const PrAppEvent& event);
