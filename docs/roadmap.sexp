@@ -58,7 +58,7 @@
      ("v2-nova-tla" "(d) Every state machine of nova-tools and nova-sprint (card states, judgements, hooks and rows, the run, landing and the merge queue, setup, bus delivery, reserve slots) has TLA+ bound to the code by trace checks in CI")
      ("v2-session-ids" "(e) A server GUID per nexus and a global session id, <server GUID>.<session id>; every session on the bus with its own inbox and addresses (rowan, rowan.84, rowan-inky); held mail moves to the continuing session on a close (docs/design/nexus-2-sessions-and-addresses.md)")
      ("v2-outside-session-hooks" "(e) Per-session bus hooks for an AI's harness sessions outside nexus (Claude Code and the like), so two outside sessions of one AI can both listen; not part of the sessions spec")
-     ("v2-coordination" "(e) Coordination between nexus installations (not started; TBD): two people, each with their own nexus, work together; they share chosen fleet machines for work and CI; they agree which git repositories are shared between their installations, and each can keep repositories the other cannot see; access is decided per repository by agreement, never by default")
+     ("v2-coordination" "(e) Coordination between nexus installations (not started; TBD): two people, each with their own nexus, work together; they share chosen fleet machines for work and CI; they agree which git repositories are shared between their installations, and each can keep repositories the other cannot see; access is decided per repository by agreement, never by default; the owner's rule: \"All access is on a per-person, and per-organization (git repo) basis.\"")
      )
    :columns (("done" "done"))
    :cells (
