@@ -712,6 +712,13 @@ if(NEXUS_WINDOW)
     target_link_libraries(nexus_popups_tests PRIVATE nexus_frame)
     add_test(NAME popups_unit COMMAND nexus_popups_tests)
     set_tests_properties(popups_unit PROPERTIES LABELS unit TIMEOUT 30)
+    # `nexus_popups_shot DIR` draws every dialog to a PNG (offscreen.h), to look at: run by hand and by no test.
+    add_executable(nexus_popups_shot EXCLUDE_FROM_ALL test_popups.cpp ${PROJECT_SOURCE_DIR}/src/offscreen.cpp)
+    target_compile_options(nexus_popups_shot PRIVATE ${NEXUS_WARNINGS})
+    target_include_directories(nexus_popups_shot PRIVATE ${PROJECT_SOURCE_DIR}/src)
+    target_link_libraries(nexus_popups_shot PRIVATE nexus_frame prax::png prax::gpu_select prax::draw_select
+        prax::image_select prax::compress_select)
+    target_compile_definitions(nexus_popups_shot PRIVATE NEXUS_POPUPS_SHOT)
 
     # Escape out of every modal (view.h kModalKinds, dismissModal): it closes, and plays sounds.cancel once, on the key
     # event. Over the real frame code as the desktop app builds it, a kit with no window and a fake link; made-up time.

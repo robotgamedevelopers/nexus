@@ -38,6 +38,9 @@
 #include "scanner_glow.h"
 #include "test_link_port.h"
 #include "view.h"
+#ifdef NEXUS_POPUPS_SHOT
+#include "offscreen.h"
+#endif
 
 namespace {
 
@@ -935,9 +938,72 @@ void roundedEverywhere() {
     check(std::string("account_selector"), [](Window& w) { w.current = "a3"; w.publish(); });
 }
 
+#ifdef NEXUS_POPUPS_SHOT
+// `nexus_popups_shot DIR`: every dialog the window draws, each opened over an AI's tab at 1376x1032 and drawn at 2x as
+// the window draws it (offscreen.h), one PNG each in DIR, to look at. A program of its own, run by hand and by no test.
+int dialogsShot(const std::string& dir) {
+    struct Shot {
+        const char* name;
+        std::function<void(Window&)> open;
+    };
+    const Shot shots[] = {
+        {"account-signed-in", [](Window& w) { openAccountDialog(w.view, AccountMenuView::Dialog::Account); }},
+        {"account-select", [](Window& w) { openAccountDialog(w.view, AccountMenuView::Dialog::Select); }},
+        {"logout", [](Window& w) { openAccountDialog(w.view, AccountMenuView::Dialog::Logout); }},
+        {"archive-session", [](Window& w) { openModalCard(w.view, "archive_session", kRowan); }},
+        {"secret-ask", [](Window& w) { w.secrets.on = true; }},
+        {"vault-names", [](Window& w) {
+            w.secrets.ask = SecretAsk{(std::uint64_t{1} << 62) | 1, "a1", "Vault", "", "", VaultPage::Names,
+                                      {"GH_GATE_TOKEN", "OPENAI_KEY", "STRIPE_TEST"}};
+            w.secrets.on = true;
+        }},
+        {"vault-empty", [](Window& w) {
+            w.secrets.ask = SecretAsk{(std::uint64_t{1} << 62) | 2, "a1", "Vault", "", "No secrets yet.",
+                                      VaultPage::Names, {}};
+            w.secrets.on = true;
+        }},
+        {"vault-read", [](Window& w) {
+            w.secrets.ask = SecretAsk{(std::uint64_t{1} << 62) | 3, "a1", "GH_GATE_TOKEN", "", "", VaultPage::Read, {}};
+            w.secrets.text = "ghp_madeup";
+            w.secrets.on = true;
+        }},
+        {"vault-waiting", [](Window& w) {
+            w.secrets.ask = SecretAsk{(std::uint64_t{1} << 62) | 4, "a1", "GH_GATE_TOKEN", "", "", VaultPage::Waiting, {}};
+            w.secrets.on = true;
+        }},
+        {"vault-message", [](Window& w) {
+            w.secrets.ask = SecretAsk{(std::uint64_t{1} << 62) | 5, "a1", "GH_GATE_TOKEN", "",
+                                      "The vault could not be read.", VaultPage::Message, {}};
+            w.secrets.on = true;
+        }},
+        {"server", [](Window& w) { w.server.text.clear(); w.server.on = true; }},
+        {"server-typed", [](Window& w) { w.server.on = true; }},
+    };
+    int failed = 0;
+    for (const auto& shot : shots) {
+        Window w(kSizes[0]);
+        OffscreenFrame frame(w.view, w.fonts, w.extent, 2, false);
+        shot.open(w);
+        for (int i = 0; i < 6; ++i) frame.frame();
+        const std::string path = dir + "/" + shot.name + ".png";
+        if (!frame.write(path.c_str(), false)) ++failed;
+        else std::printf("%s\n", path.c_str());
+    }
+    return failed ? 1 : 0;
+}
+#endif
+
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+#ifdef NEXUS_POPUPS_SHOT
+    if (argc == 2) return dialogsShot(argv[1]);
+    std::fprintf(stderr, "usage: nexus_popups_shot DIR\n");
+    return 2;
+#else
+    (void)argc;
+    (void)argv;
+#endif
     disconnected();
     refusal();
     signIn();
