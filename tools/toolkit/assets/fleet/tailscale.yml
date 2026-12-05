@@ -6,10 +6,13 @@
 #
 #   1. Tailscale installed: Tailscale's apt repository on Debian and Ubuntu, Homebrew's cask on macOS (none where the
 #      open-source tailscaled, Homebrew's formula, already runs: that Mac is driven as Linux is, Tailscale SSH setting included).
+#      Then the newest release, detached (roles/tailscale/tasks/upgrade.yml, nova_tailscale_upgrade): 1.106.3 and later
+#      carry ML-KEM-768 in WireGuard's handshake between nodes that both have it; auto-update on where apt installed it.
 #   2. `tailscale up --auth-key=file:/dev/stdin --hostname <machine> --advertise-tags=tag:nova[,tag:runner] [--ssh]`,
 #      the key from the control node's environment (NOVA_FLEET_AUTHKEY, which up puts there, else TAILSCALE_AUTHKEY), on stdin, on a machine that is not Running. A Running
 #      machine is never brought up again: a hostname or Tailscale SSH that differs is set in place with no key, and
-#      tags that differ stop the run with the command to retag it at its console. Tailscale SSH is off
+#      tags that differ are set through the Tailscale API when TAILSCALE_API_KEY is in the environment (no new key, name and
+#      address kept), else stop the run with the command to retag it at its console. Tailscale SSH is off
 #      (nova_tailscale_ssh): before turning it off on a machine that serves it, the play checks sshd answers on its
 #      tailnet address and that sshd -T lets the login in by key from the control node, and authorizes the control
 #      node's key for the login (roles/controlkey). The switch is the role's last step, detached, with a dead-man revert

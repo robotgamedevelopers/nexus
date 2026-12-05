@@ -8,7 +8,7 @@
 #   nova-fleet ci-rules --check -- -l <machine>
 #   nova-fleet ci-rules -- -l <machine>[,<machine>...]
 - name: the CI rules on every runner of the machine
-  hosts: bench:runner:services   # the fleet's workers, never all: a seat-only machine (roles -) runs no runner (D13, 2026-11-07)
+  hosts: bench:runner:services   # the fleet's workers, never all: a managed machine (group managed: roles -, no runners) runs no runner (D13, 2026-11-07)
   gather_facts: true
   gather_subset: [min]
   tasks:

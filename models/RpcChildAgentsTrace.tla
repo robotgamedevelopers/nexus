@@ -32,12 +32,14 @@
 (* - the crash: the driver's stdin closing (serve's end, as when the       *)
 (*   server ends it), which abandons its turn and host writing nothing.    *)
 (* The driver's own state (open, host, known, reported, busy) is read off  *)
-(* the real Turn and tracker.                                              *)
+(* the real Turn and tracker; a send's noted is whether the prompt the      *)
+(* harness was given carries the driver's note on a restart that never     *)
+(* happened (backends.reload_note), and must be exactly when it is owed.   *)
 (***************************************************************************)
 EXTENDS Naturals, Sequences, TLC, RpcChildAgentsTraceData
 
 VARIABLES turns, work, open, host, running, spawned, hq, known, reported, busy, dq, sOpen, sCount, sBusy, up,
-          falseRestart, i
+          falseRestart, fresh, falseNotice, i
 
 M == INSTANCE RpcChildAgents WITH Agents <- TraceAgents, MaxTurn <- TraceMaxTurn, MaxWork <- TraceMaxWork,
                                   Keeps <- TraceKeeps, Parks <- TraceParks
@@ -45,7 +47,7 @@ M == INSTANCE RpcChildAgents WITH Agents <- TraceAgents, MaxTurn <- TraceMaxTurn
 ASSUME Len(Trace) >= 1
 
 Step(r) ==
-    CASE r.op = "send"          -> M!Send
+    CASE r.op = "send"          -> M!Send /\ r.noted = M!NoteOwed
       [] r.op = "start"         -> M!Start(r.a)
       [] r.op = "finish-told"   -> M!Finish(r.a, TRUE)
       [] r.op = "finish-untold" -> M!Finish(r.a, FALSE)
@@ -67,7 +69,7 @@ TraceMatches ==
              /\ sCount = r.sCount /\ sBusy = r.sBusy
 
 traceVars == <<turns, work, open, host, running, spawned, hq, known, reported, busy, dq, sOpen, sCount, sBusy, up,
-               falseRestart, i>>
+               falseRestart, fresh, falseNotice, i>>
 
 TraceInit == M!Init /\ i = 1
 
@@ -87,4 +89,5 @@ ShownCovers == M!ShownCovers
 ZeroWhenIdle == M!ZeroWhenIdle
 ParkedQuiet == M!ParkedQuiet
 NoFalseRestart == M!NoFalseRestart
+NoFalseNotice == M!NoFalseNotice
 =============================================================================
