@@ -120,7 +120,7 @@ void applyStoredStep(StoredSession& s, bool made, const std::vector<SessionChang
             clean = made && i == 0 ? c.info->clean : clean;
         } else if (c.driver) {
         } else if (c.entry) {
-            dirtied = dirtied || c.entry->kind != EntryKind::Notice;
+            dirtied = dirtied || !keepsClean(c.entry->kind);
         } else {
             dirtied = true;     // a queued prompt
         }
@@ -781,6 +781,10 @@ std::string Hub::busStatus(SessionId from, const std::string& action,
                 std::string seat;
                 for (const auto& name : f.seat) seat += (seat.empty() ? "" : ", ") + name;
                 line(f.name + "\tseat\t" + (seat.empty() ? "no grants" : seat));
+                // The limit its driver gave its harness (ais.json max_subagents; docs/accounts.md "How many sub-agents
+                // an AI runs"), beside what runs now: its child agents and background programs.
+                line(f.name + "\tsub-agents\tat most " + std::to_string(f.maxSubagents) + " at once\t" +
+                     std::to_string(f.children.size()) + " children running now");
                 for (const auto& sent : sentLines(source->info.aiName, f.name, 5)) line(f.name + "\tfrom you\t" + sent);
             }
             for (const auto& child : f.children) line(f.name + "\tchild\t" + (child.empty() ? "unlabelled" : child));
@@ -863,6 +867,7 @@ std::vector<Hub::FriendStatus> Hub::friends() const {
         if (const auto said = notes_.find(ai.name); said != notes_.end()) std::tie(f.note, f.taking) = said->second;
         if (ai.admin) f.seat.push_back("admin");
         if (ai.limit) f.seat.push_back("limited");
+        f.maxSubagents = accounts_->maxSubagents(ai.name);
         if (const auto typed = typed_.find(ai.name); typed != typed_.end() && now < typed->second + kDrivenMs)
             f.driven = true;
         if (const auto resets = contextResets_.find(ai.name); resets != contextResets_.end())
@@ -1606,7 +1611,27 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
                 // and the next /usage shows what it found.
                 // Any signed-in subscription is handed over, as before; the server answers at once for one that has
                 // no lookup (Server::usageCommand).
-                if (signedIn_.contains(row->name)) checks_.ask(row->name, creditsNow());
+                const bool signedIn = signedIn_.contains(row->name);
+                const bool flying = signedIn && checks_.ask(row->name, creditsNow());
+                // What /usage says of the lookup when it has no reading to show (never a bare "Unavailable" for an
+                // account that has one: Glenn, 2026-12-05). Grok, Muse and Antigravity have none.
+                if (row->provider == "claude" || row->provider == "codex") {
+                    policy::UsageLookupState lookup;
+                    lookup.limitSeconds = kUsageLookupSeconds;
+                    if (!signedIn) {
+                        lookup.state = "no_lookup";
+                        lookup.why = "not_signed_in";
+                    } else if (flying) {
+                        lookup.state = "running";
+                    } else if (const auto ended = lookupEnds_.find(row->name); ended != lookupEnds_.end()) {
+                        lookup.state = lookupEndWord(ended->second.first.how);
+                        lookup.code = ended->second.first.code;
+                        lookup.why = ended->second.first.why;
+                        lookup.agoSeconds = (std::max(now, ended->second.second) - ended->second.second) / 1000;
+                    }
+                    lookup.nextSeconds = (checks_.waitBeforeLookup(row->name, now) + 999) / 1000;
+                    state.usageLookup = std::move(lookup);
+                }
                 const auto sample = quota_.find(row->name);
                 if (sample == quota_.end() || sample->second.empty()) {
                     state.usage.push_back({row->provider, row->name, 0, -1, 0, {}, true});
@@ -1618,6 +1643,13 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
             }
         }
         if (responder_ && text->find("/info") != std::string::npos) state.aiInfo = responder_->aiInfo(session.info.aiName);
+        // A bare /name answers with the name the session menu shows (the policy words one with none, ui_text
+        // session_unnamed): the person's own, the harness's or the first prompt's.
+        if (text->find("/name") != std::string::npos) {
+            if (const SessionView* view = state_.find(action.session)) state.sessionName = sessionLabel(*view, SessionWords{});
+            else for (const std::string* name : {&session.info.name, &session.info.harnessName, &session.info.promptName})
+                if (state.sessionName.empty()) state.sessionName = *name;
+        }
         const auto intent = kind == ActionKind::Queue ? "queue" : "send";
         const auto path = bundlePath_();
         bool planned = policy::messagePlan(application_, path, false, intent, state, plan, refused);
@@ -1815,7 +1847,7 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
             goalSet = goalAsked = 0;
         }
     } else if (kind == ActionKind::Send) {
-        changes.push_back(SessionChange{entry(EntryKind::Person, *text), {}});
+        if (!action.opening) changes.push_back(SessionChange{entry(EntryKind::Person, *text), {}});
         changes.push_back(SessionChange{entry(EntryKind::AI, kReceived), {}});
     } else if (kind == ActionKind::Queue && responder_ != nullptr) {
         changes = goalAsked ? responder_->queueGoal(action.session, *text) : responder_->queue(action.session, *text);
@@ -1823,6 +1855,16 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
         changes.push_back(SessionChange{nullptr, *text});
     } else if (responder_ != nullptr) {
         changes = responder_->stop(action.session);
+    }
+    // Command-N's opening prompt goes to the AI and nowhere else (Glenn, 2026-12-05: "'Let's begin' should only go to
+    // the AI, not on the screen"): the AI is sent it as its first prompt, exactly as any send, and the transcript keeps
+    // no entry of it, so no window shows it now or at any later load. The responder makes the person's entry for the
+    // prompt it admitted (Supervisor::prompt's Prompt effect, before anything it starts); that one entry is left out.
+    if (action.opening && kind == ActionKind::Send) {
+        const auto person = std::find_if(changes.begin(), changes.end(), [&](const SessionChange& c) {
+            return c.entry && c.entry->kind == EntryKind::Person && c.entry->text == *text;
+        });
+        if (person != changes.end()) changes.erase(person);
     }
     changes.insert(changes.begin(), notices.begin(), notices.end());
     // The person's first prompt in the session names it until it has a name of its own or the harness's (sessionLabel):
@@ -2766,7 +2808,9 @@ void Hub::refreshAll(const std::vector<SessionId>& ids) {
     }
 }
 
-bool Hub::usageLooked(const std::string& account, const std::optional<UsageReading>& reading) {
+bool Hub::usageLooked(const std::string& account, const std::optional<UsageReading>& reading,
+                      const UsageLookupEnd& end) {
+    if (end.how != LookupEnd::None) lookupEnds_[account] = {end, goalClock_()};
     const auto* row = accounts_ ? accounts_->account(account) : nullptr;
     CreditVerdict verdict = CreditVerdict::Unknown;
     std::uint64_t resetAt = 0;
@@ -2851,6 +2895,7 @@ void Hub::reportSignedIn(const std::string& account, bool signedIn) {
     if (accountRow && accountRow->requiresVerifiedEmail() && checkLogin_ && checkLogin_(*accountRow)) return;
     creditsAvailable_.erase(account);
     quota_.erase(account);
+    lookupEnds_.erase(account);
     refreshAll(checks_.forget(account));
     const bool refusedNow = refused_.insert(account).second;
     if ((signedIn_.erase(account) || refusedNow) && accounts_) stateAIs();
@@ -2882,6 +2927,7 @@ void Hub::needsSignIn(const std::string& account, const std::string& why) {
     }
     creditsAvailable_.erase(account);
     quota_.erase(account);
+    lookupEnds_.erase(account);
     refreshAll(checks_.forget(account));
     const bool refusedNow = refused_.insert(account).second;
     if ((signedIn_.erase(account) || refusedNow) && accounts_) stateAIs();
@@ -3273,6 +3319,7 @@ bool Hub::signOutAction(const Action& action, std::string* why, const std::strin
     }
     if (error.empty()) {
         quota_.erase(name);
+        lookupEnds_.erase(name);
         refreshAll(checks_.forget(name));
         signedIn_.erase(name);
         refused_.insert(name);    // signed out in nexus: known not signed in

@@ -144,6 +144,8 @@ style, never bigger; a long email is cut with "…", never wrapped.
 | `gap` | 4 | points between the bottom of the tab's highlight and the menu |
 | `padding_x` | 14 | points either side of a row's text |
 | `radius` | 10 | the menu's corner radius |
+| `join` | true | the menu and the tab it drops from are one shape: the tab's highlight takes the menu's `fill`, the gap between them is filled, and there is no seam ([Two shapes that meet](#two-shapes-that-meet)); false draws the menu as its own box under the tab |
+| `join_radius` | 10 | points: the concave fillet where the tab's edge meets the menu's edge; it shrinks, with the corner beside it, when the step between the edges is narrower than both |
 | `max_width_em` | 22 | the widest the menu grows, in the tab label's em |
 | `dialog_text_em` | 16 | the widest a row's text is in the signed-in accounts dialog and the `/account` card, in their text's em; longer is cut with "…" |
 | `tab_move_threshold` | 12 | points sideways from the press past which the press becomes the tab's move |
@@ -155,6 +157,18 @@ style, never bigger; a long email is cut with "…", never wrapped.
 op also takes `account`, the signed-in accounts dialog, and `logout`), with or without words after it; they fire with the sign-in card up
 too. The window's `ui` carries `login_accounts`, the `/account` card's rows as shown (emails), which Tab completes
 after `/account `.
+
+#### Two shapes that meet
+
+Two shapes that meet are one shape, the window's design language (Glenn, 2026-12-05: "all inner and outer edges rounded
+as the two join." and "I think this is our design language. No square edges."). A menu that drops from a tab is drawn
+with the tab's highlight as one filled outline (`src/joined_shape.h` `joinedOutline`, drawn by `view.cpp`
+`joinedPanel`, the one builder every anchored surface uses): the tab's top corners at `tab_style.selected_radius`, the
+menu's outer corners at `radius`, and each inner corner a fillet of `join_radius`. Each side is decided on its own:
+where the menu stands out past the tab, the tab's edge curves out along the menu's top; where the tab stands out past
+the menu, the tab's bottom corner is rounded and its bottom edge curves down into the menu's side; edges within a point
+of each other are one straight edge. The tab's label stays over the shape; nothing about keys or the gesture changes.
+`window.star` `_JOIN_DEFAULTS` holds the defaults a profile's `account_menu` overrides.
 
 ### Editing sign-in and tabs in Starlark
 
@@ -1062,7 +1076,7 @@ the person's next key, as every line under the transcript does. `/usage` and `/i
 | `/model`, `/effort` | server (the picker: window) | no | lists, sets for the next turn | lists, sets |
 | `/goal`, `/goal clear` | server | no | answers, stops | answers, stops |
 | `/goal <text>` | server | no (its text is a prompt) | requests the goal through the session’s harness | refused with the reason: sign in first |
-| `/name <words>`, `/name` | server | no | names the session, or clears its name | names the session, or clears its name |
+| `/name <words>`, `/name clear`, `/name` | server | no | names the session, clears its name, or answers with its name | names the session, clears its name, or answers with its name |
 | `/compact` | server | no | marks the next turn | marks the next turn |
 | `/clear` | server | no | clears | clears the window's own copy |
 | `/quiet`, `/quiet off`, `/loud` | window | no | sets | sets |

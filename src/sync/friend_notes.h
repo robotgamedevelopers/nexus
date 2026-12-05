@@ -1,7 +1,7 @@
 // What one Nexus AI's friends are told of it without asking (Glenn, 2026-12-02: "Perfect! This is big I think. Let's
 // add this now."): the changes of a friend's state (Hub::friends, the one place it is read) that matter to the others,
 // one line each, held for each recipient and given it at the start of its next turn, never in one that runs; a burst
-// within kCoalesceMs goes as one note. A new AI joining is its own note, at once, and wakes every AI that is not
+// within kCoalesceMs goes as one note, a friend's flips between working and idle as one line. A new AI joining is its own note, at once, and wakes every AI that is not
 // working (Glenn: "adding a new AI is a big deal"). Each AI chooses which kinds it gets, every one on unless it turned it
 // off (Glenn: "OK so each AI can filter them then"); filtering comes before coalescing. Never a note about a child
 // agent's pip coming or going, and never one to the AI it is about. models/FriendPush.tla, bound by
@@ -41,6 +41,7 @@ struct FriendStatus {
     std::string note;                      // what it says it works on (status text), "" for nothing said
     std::string taking;                    // "open" or "busy" as it said (status open|busy), "" for not said
     std::vector<std::string> seat;         // what its seat in ais.json grants, by name only: admin, limited
+    unsigned maxSubagents = 32;            // the sub-agents it may run at once (ais.json max_subagents, Registry::maxSubagents)
     bool driven = false;                   // a person typed a prompt to it within kDrivenMs
     unsigned contextResets = 0;            // its compactions and clears since the server started
     // Online, or offline and why (Glenn, 2026-12-02: "who is online, who is offline"): "" online; else "never started",
@@ -85,12 +86,19 @@ std::optional<NoteKind> kindNamed(const std::string& name);
 using KindsOff = std::uint32_t;
 constexpr KindsOff bit(NoteKind kind) { return KindsOff(1) << static_cast<unsigned>(kind); }
 
-// One change to tell: its kind, the AI it is about, its line, and, for a delivery, the one AI it goes to.
+// One change to tell: its kind, the AI it is about, its line, and, for a delivery, the one AI it goes to. A flip (an AI
+// starting or stopping work: any child agent or background program counts as working, so it can flip all day) is held
+// once per friend for each recipient, its latest, with when that came and how many came since the recipient's last
+// turn: the note says where the friend is now, never fifty alternating lines (the cold reader's audit, 2026-12-05).
+// Every other kind is real news and is held as it comes.
 struct FriendEvent {
     NoteKind kind;
     std::string about;
     std::string line;
     std::string only{};
+    bool flip = false;
+    std::uint64_t since = 0;               // held: when its latest flip came
+    std::size_t flips = 0;                 // held: the flips it stands for
     bool operator==(const FriendEvent&) const = default;
 };
 

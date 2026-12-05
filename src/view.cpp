@@ -41,6 +41,7 @@
 #include "pr/unicode_grapheme.h"
 
 #include "bus_line.h"
+#include "joined_shape.h"
 #include "peer_talk.h"
 #include "credits_bubble.h"
 #include "scanner_glow.h"
@@ -726,6 +727,10 @@ struct StackLevel {
     static constexpr PrLayoutGroup kKind = PrLayoutGroup_Effect;
     void make(const Look&, PrLayoutEffectStyle& effect) const { effect.zIndex = level; }
 };
+
+// The stack level of the selected tab's label while a menu joined to its tab shows (joinedPanel): above the menu's layer
+// (StackLevel{2}), so the label stands over the one shape.
+constexpr int32_t kJoinedLabelLevel = 3;
 
 // The stack level of a modal card's outline (Builder::modalOutline) inside its card: above all the card holds.
 constexpr int32_t kModalOutlineLevel = 1000;
@@ -5185,7 +5190,8 @@ struct Builder {
         }
         const Tab& tab = model.tab(model.active());
         const std::string* growing = view.growing ? view.growing(tab.id) : nullptr;
-        const bool sending = std::any_of(view.outgoing.begin(), view.outgoing.end(), [&](const auto& bubble) { return bubble.tab == tab.id; });
+        const bool sending = std::any_of(view.outgoing.begin(), view.outgoing.end(),
+            [&](const auto& bubble) { return bubble.tab == tab.id && !bubble.hidden; });
         if (look.transcriptStyle.conversationPanel)
             view.conversation = column = element(column, Part::Conversation);
         const bool switched = view.shown != tab.id;
@@ -5464,7 +5470,7 @@ struct Builder {
                 if (!left.empty()) message(bubble, left, EntryKind::Person);
             }
             for (const auto& sendingBubble : view.outgoing) {
-                if (sendingBubble.tab != tab.id) continue;
+                if (sendingBubble.tab != tab.id || sendingBubble.hidden) continue;
                 const auto entry = element(column, Part::Entry);
                 const auto left = sentPictures(entry, tab, sendingBubble.text, sendingBubble.text);
                 if (left.empty() && left != sendingBubble.text) continue;
@@ -7214,6 +7220,82 @@ struct Builder {
         prLayoutTreeFrameSetStyle(tree, node, prLayoutStyleIntern(tree, &record));
     }
 
+    // Two shapes that meet are one shape (joined_shape.h; Glenn, 2026-12-05: "all inner and outer edges rounded as the two
+    // join." and "I think this is our design language. No square edges."): the selected tab's highlight
+    // (view.menuAnchor, `anchor`) and `panel`, the box of a menu `layer` placed under it, drawn as one filled outline in
+    // the menu's fill, under the layer's rows; the tab's own fill goes, and its label stands over the shape. The one
+    // builder for every surface anchored under the tab (the session menu, the touch account menu): none draws its own.
+    // Returns the shape's node.
+    PrLayoutNode joinedPanel(PrLayoutNode layer, const MenuBox& anchor, const MenuBox& panel, const AccountMenuStyle& s) {
+        const JoinStyle join{.anchorRadius = look.tabs.selectedRadius * k(), .panelRadius = s.radius,
+                             .joinRadius = s.joinRadius, .minStep = 1};
+        const MenuBox all{std::min(anchor.left, panel.left), std::min(anchor.top, panel.top),
+                          std::max(anchor.right, panel.right), panel.bottom};
+        if (all.width() <= 0 || all.height() <= 0) return kPrLayoutNodeNone;
+        const auto outline = joinedOutline(anchor, panel, join);
+        PrPath* path = prPathCreate();
+        const auto at = [&](JoinPoint p) { return PrVec2{p.x - all.left, p.y - all.top}; };
+        // A quarter circle as one cubic: each control point this far from its end toward the corner its tangents meet at.
+        constexpr float kQuarter = 0.5522847f;
+        JoinPoint from = outline.start;
+        prPathMoveTo(path, at(from));
+        for (const auto& seg : outline.segments) {
+            if (seg.curve) {
+                const auto toward = [&](JoinPoint p) {
+                    return JoinPoint{p.x + kQuarter * (seg.corner.x - p.x), p.y + kQuarter * (seg.corner.y - p.y)};
+                };
+                prPathCubicTo(path, at(toward(from)), at(toward(seg.to)), at(seg.to));
+            } else {
+                prPathLineTo(path, at(seg.to));
+            }
+            from = seg.to;
+        }
+        prPathClose(path);
+        const auto node = prLayoutTreeFrameReplaced(tree, layer, prHashString(sv("joined-shape"), 0),
+                                                    style(ui, look, Part::SelectorLayer));
+        placeFixed(node, all, s.fill, 0, 0);
+        {
+            // Under the rows: a stack level below theirs in the layer.
+            auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, node));
+            auto& effectGroup = record.groups[PrLayoutGroup_Effect];
+            auto effect = prLayoutEffectStyleRecord(tree, effectGroup);
+            effect.zIndex = -1;
+            effectGroup = prLayoutEffectStyleIntern(tree, &effect);
+            prLayoutTreeFrameSetStyle(tree, node, prLayoutStyleIntern(tree, &record));
+        }
+        prLayoutTreeFrameSetNaturalSize(tree, node, PrLayoutNaturalSize{prLayoutUnitFromPx(all.width()),
+                                                                        prLayoutUnitFromPx(all.height()), 0});
+        const PrLayoutPathPart part{path, 0};
+        PrLayoutContent content{.kind = PrLayoutContentKind_Path};
+        content.path = PrLayoutPath{&part, 1, PrVec2{all.width(), all.height()}, prColor16FromColor(rgb(s.fill)),
+                                    PrPathFillRule_NonZero, PrPathJoin_Round, PrPathCap_Round};
+        prLayoutTreeFrameSetContent(tree, node, &content);
+        prPathDestroy(path);       // the tree keeps a clone
+        // The tab: the shape is its fill now, and its label stands over the shape (above the layer's stack level).
+        if (view.menuAnchor != kPrLayoutNodeNone) {
+            auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, view.menuAnchor));
+            auto& decorationGroup = record.groups[PrLayoutGroup_Decoration];
+            auto decoration = prLayoutDecorationStyleRecord(tree, decorationGroup);
+            decoration.background = prColor16FromColor(PrColor{0, 0, 0, 0});
+            decorationGroup = prLayoutDecorationStyleIntern(tree, &decoration);
+            prLayoutTreeFrameSetStyle(tree, view.menuAnchor, prLayoutStyleIntern(tree, &record));
+        }
+        if (view.menuAnchorText != kPrLayoutNodeNone) {
+            auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, view.menuAnchorText));
+            auto& boxGroup = record.groups[PrLayoutGroup_Box];
+            auto box = prLayoutBoxStyleRecord(tree, boxGroup);
+            if (box.position == PrLayoutPosition_Static) box.position = PrLayoutPosition_Relative;
+            box.zIndexed = 1;
+            boxGroup = prLayoutBoxStyleIntern(tree, &box);
+            auto& effectGroup = record.groups[PrLayoutGroup_Effect];
+            auto effect = prLayoutEffectStyleRecord(tree, effectGroup);
+            effect.zIndex = kJoinedLabelLevel;
+            effectGroup = prLayoutEffectStyleIntern(tree, &effect);
+            prLayoutTreeFrameSetStyle(tree, view.menuAnchorText, prLayoutStyleIntern(tree, &record));
+        }
+        return node;
+    }
+
     // A row's box inside the menu: its height, and its fill (the row under the finger is lit).
     // The first row's top corners and the last row's bottom corners take the menu's own corner (`top`, `bottom`), so a
     // lit row never squares off the rounded menu (Glenn, 2026-12-04: "Can you please make the AI tab session menu
@@ -7253,7 +7335,7 @@ struct Builder {
     // weight, cut with "…" and never wrapped. The row under the pointer, or the arrows' row, is lit.
     void sessionDropMenu(PrLayoutNode window) {
         auto& menu = view.sessionMenu;
-        menu.node = kPrLayoutNodeNone;
+        menu.node = menu.joined = kPrLayoutNodeNone;
         menu.rowNodes.clear();
         menu.rowTexts.clear();
         if (menu.gesture.open() && (!model.tab_count() || model.tab(model.active()).id != menu.tab || menu.rows.empty() ||
@@ -7276,8 +7358,10 @@ struct Builder {
         placed.paddingX = std::max(inset, 0.0f);
         menu.layout = layoutSessionMenu(menu.anchor, menu.rows.size(), widest, em, view.extent.x, placed);
         const auto layer = element(window, Part::SelectorLayer);
-        placeFixed(layer, menu.layout.menu, s.fill, 1, s.radius);
+        // Joined, the shape under the rows carries the fill (joinedPanel); else the layer's own box does.
+        placeFixed(layer, menu.layout.menu, s.fill, s.join ? 0 : 1, s.radius);
         menu.node = layer;
+        if (s.join) menu.joined = joinedPanel(layer, menu.anchor, menu.layout.menu, s);
         const auto hovered = menu.gesture.hovered();
         for (std::size_t i = 0; i < menu.rows.size(); ++i) {
             const auto& row = menu.rows[i];
@@ -7350,7 +7434,7 @@ struct Builder {
     // tab label's size and the unselected weight, cut with "…" and never wrapped. Nothing about the tab changes.
     void accountDropMenu(PrLayoutNode window) {
         auto& menu = view.accounts;
-        menu.node = kPrLayoutNodeNone;
+        menu.node = menu.joined = kPrLayoutNodeNone;
         menu.rowNodes.clear();
         menu.rowTexts.clear();
         if (!menu.gesture.open() || !model.tab_count() || model.tab(model.active()).id != menu.tab || menu.rows.empty())
@@ -7365,8 +7449,10 @@ struct Builder {
         menu.layout = layoutAccountMenu(menu.anchor, menu.rows.size(), widest, kit->theme.types[kTabRole].size,
                                         view.extent.x, placed);
         const auto layer = element(window, Part::SelectorLayer);
-        placeFixed(layer, menu.layout.menu, s.fill, 1, s.radius);
+        // Joined, the shape under the rows carries the fill (joinedPanel); else the layer's own box does.
+        placeFixed(layer, menu.layout.menu, s.fill, s.join ? 0 : 1, s.radius);
         menu.node = layer;
+        if (s.join) menu.joined = joinedPanel(layer, menu.anchor, menu.layout.menu, s);
         const auto hovered = menu.gesture.hovered();
         for (std::size_t i = 0; i < menu.rows.size(); ++i) {
             const auto& row = menu.rows[i];
@@ -9185,6 +9271,8 @@ bool beginWindowFrame(View& view, PrKit* kit, PrFontSet* fonts) {
         view.board->setBackgroundUpdates(surface.flags.dashboard_background_updates);
         view.board->setRetrySeconds(surface.ui.dashboard_retry_seconds);
     }
+    // The phone's list under the finger moves by the same ui_scroll as the board (finger_scroll.h).
+    view.menuScroll.tuning = surface.scroll;
     const UiMetrics askedMetrics = askedUiOf(view);
     const bool uiChanged = look.ui != askedMetrics || look.colors != surface.colors || look.words != surface.words || look.fonts != surface.fonts || look.flags != surface.flags;
     const bool scaleChanged = look.textSteps != view.askedTextSteps || look.ui != askedMetrics;
@@ -9774,8 +9862,9 @@ bool routeSessionMenu(View& view, PrUi* ui, const PrAppEvent& event) {
         case PrAppEventKind_KeyDown:
         case PrAppEventKind_KeyUp: {
             const auto key = event.keyboard.key;
-            // Command pressed or let go: a tab key carries the menu no more (SessionMenuGesture::tabStep).
-            if (key == PrAppKey_Meta) gesture.unfollow();
+            // Command pressed or let go: a tab key carries the menu no more (SessionMenuGesture::tabStep). The key that is
+            // Command here (style.h, by key position): Meta on a Mac, Alt on a PC keyboard, where Meta is Option.
+            if (style::isCommandKey(key)) gesture.unfollow();
             const auto modifiers = PrAppModifierFlags(event.modifiers & ~PrAppModifierFlag_CapsLock);
             // A Command tab key (window.star select_tab: Command-Left/Right, Command-1/2/3...) with the menu open, or
             // while it follows since such a key found it open: the key selects its tab as it always does, and the menu

@@ -937,6 +937,9 @@ void test_friend_status() {
     CHECK(has(full, "\nada\trestarts today\t2\n"));
     CHECK(has(full, "\nada\tsays\tnothing\tnot said if taking new work\n"));
     CHECK(has(full, "\nada\tseat\tadmin"));
+    // The sub-agents it may run at once, as its driver gave its harness (ais.json max_subagents: 32 unless it says),
+    // and the children running now (its last child gone above).
+    CHECK(has(full, "\nada\tsub-agents\tat most 32 at once\t0 children running now"));
     CHECK(full.find("\nbo\t") == std::string::npos);
     // The restarts are today's: the next day has none.
     now += 86'400'000;
@@ -1106,11 +1109,15 @@ void test_friend_notes() {
         CHECK(notes.held().at("bo").events.size() == 1);
         ada.state = "idle";
         notes.observe(now += 1000, {ada, bo, cy}, {}, offOf);
-        CHECK(notes.held().at("bo").events.size() == 2 && notes.held().at("cy").events.size() == 1);
+        // Its start and stop are one line: where it is now, since when, and how often it changed.
+        CHECK(notes.held().at("bo").events.size() == 1 && notes.held().at("cy").events.size() == 1);
         CHECK(notes.ready("bo", now).empty());                      // the burst still gathering
         const auto given = notes.ready("bo", now + sync::kCoalesceMs);
         CHECK(given.size() == 1 &&
-              given[0] == "Your friends since your last turn:\n- ada started working.\n- ada stopped working.");
+              given[0] == "Your friends since your last turn:\n- ada is idle since 1970-01-01T00:16:43Z (it went "
+                          "between working and idle 2 times since your last turn).");
+        CHECK(notes.ready("cy", now + sync::kCoalesceMs) ==      // cy has working off: its one stop, as it came
+              std::vector<std::string>{"Your friends since your last turn:\n- ada stopped working."});
         CHECK(notes.held().contains("bo"));                         // read, not taken: a refused delivery keeps them
         notes.given("bo", now);                                     // given before the window: kept
         CHECK(notes.held().contains("bo"));
@@ -1145,9 +1152,23 @@ void test_friend_notes() {
         CHECK(kindsHeld("ada") == "working delivery delivery ");
         CHECK(notes.held().at("ada").events.back().line == "Your message nx-1-x to bo has now reached its turn.");
         CHECK(kindsHeld("bo").find("delivery") == std::string::npos);
-        // At most kMaxHeld held, and the note says how many went.
+        // A friend that flips between working and idle all along (a child agent or background program counts as
+        // working) is one line per recipient, its latest state; the real news among the flips is kept, in order.
         for (int i = 0; i < 60; ++i) {
             dee.state = i % 2 ? "idle" : "working";
+            if (i == 30) dee.outOfCredits = true;
+            if (i == 31) dee.contextResets = 1;
+            notes.observe(now += 10, {ada, bo, cy, dee}, {}, offOf);
+        }
+        CHECK(kindsHeld("bo") == "credits compaction stopped ");
+        const auto flips = notes.ready("bo", now + sync::kCoalesceMs);
+        CHECK(flips.size() == 2 && flips[1].find("\n- dee is out of credits on a@example.com") != std::string::npos &&
+              flips[1].find("\n- dee's context was compacted") != std::string::npos &&
+              flips[1].ends_with("\n- dee is idle since 1970-01-01T00:16:48Z (it went between working and idle 60 times "
+                                 "since your last turn)."));
+        // At most kMaxHeld held, and the note says how many went: real news past the cap (flips can no longer fill it).
+        for (int i = 0; i < 60; ++i) {
+            dee.goal = "goal " + std::to_string(i);
             notes.observe(now += 10, {ada, bo, cy, dee}, {}, offOf);
         }
         CHECK(notes.held().at("bo").events.size() == sync::kMaxHeld);
@@ -1988,8 +2009,11 @@ void test_archive_writes_nothing() {
 
 // Glenn, 2026-12-04: "so there is a dirty flag per-session, and if not dirty, no confirm"; the owner: "there is only
 // archive". A session the server makes is clean until anything but a notice goes into it, and stays so across a
-// restart; a clean session archives like any other, and the store keeps it closed and not clean. Plant: drop
-// `out.clean = i.clean` from durable.cpp toInfo; session 3 reads dirty after the restart.
+// restart; a clean session archives like any other, and the store keeps it closed and not clean. Command-N's opening
+// prompt and the AI's answer to it leave a session clean (Glenn, 2026-12-05: "when I cmd-w on a session, "Let's begin"
+// is marking it dirty, and it shouldn't :)"), and it loads clean after a restart; a dirty one loads dirty. Plants: drop
+// `out.clean = i.clean` from durable.cpp toInfo (session 3 reads dirty after the restart); let an AI's entry dirty a
+// session in applyStoredStep or Store::apply (session 1 reads dirty).
 void test_clean() {
     store::MemFs fs;
     store::StoreOptions options;
@@ -2002,6 +2026,10 @@ void test_clean() {
         CHECK(hub.apply(create(2, "ada", 1), &why, "w"));
         CHECK(hub.apply(create(3, "ada", 1), &why, "w"));
         CHECK(hub.apply(act(4, ActionKind::Send, 2, "hello"), &why, "w"));
+        auto opening = act(5, ActionKind::Send, 1, "Let's begin");
+        opening.opening = true;
+        CHECK(hub.apply(opening, &why, "w"));
+        CHECK(!ds.find(1)->transcript.empty() && ds.find(1)->transcript.back()->kind == EntryKind::AI);
         CHECK(ds.find(1)->info.clean && !ds.find(2)->info.clean && ds.find(3)->info.clean);
         CHECK(hub.state().find(3) != nullptr && hub.state().find(3)->info.clean);
     }
@@ -2013,7 +2041,7 @@ void test_clean() {
         std::string why;
         CHECK(ds.find(1)->info.clean && !ds.find(2)->info.clean && ds.find(3)->info.clean);
         CHECK(hub.state().find(3) != nullptr && hub.state().find(3)->info.clean);
-        CHECK(hub.apply(act(5, ActionKind::Close, 3, std::string(kArchiveClose)), &why, "w"));
+        CHECK(hub.apply(act(6, ActionKind::Close, 3, std::string(kArchiveClose)), &why, "w"));
         CHECK(ds.closed(3) && ds.find(3) == nullptr && hub.state().find(3) == nullptr);
     }
     fs.crash(fs.plan_all(false));

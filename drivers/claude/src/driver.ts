@@ -43,7 +43,7 @@ import type {
     SettingSource,
 } from '@anthropic-ai/claude-agent-sdk';
 import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk';
-import { served, servedTimeout } from './served.js';
+import { kTimerMaxMs, served, servedTimeout } from './served.js';
 import { cairnTool } from './cairn.js';
 import { registryTool } from './registry.js';
 import { vaultTool, type VaultContext } from './vault.js';
@@ -51,8 +51,8 @@ import { configTool, type ConfigContext } from './config.js';
 import { reserveTool, type ReserveContext } from './reserve.js';
 import type { SessionToolContext } from './tool-helper.js';
 import { toolkitTool } from './toolkit.js';
-import { kNovaTimeoutMs, novaTools, type NovaContext } from './nova.js';
-import { brokerTools, kBrokerTimeoutMs, type BrokerContext } from './broker.js';
+import { novaTools, type NovaContext } from './nova.js';
+import { brokerTools, type BrokerContext } from './broker.js';
 import { roadmapTool } from './roadmap.js';
 import { capped, type Spill, spillFor } from './result-cap.js';
 import { sprintTool, type SprintContext } from './sprint.js';
@@ -60,6 +60,7 @@ import { houseTools, offerHouse, type HouseBinding, type HouseFields, type House
 import { healthText, healthTool, type HealthBus } from './health.js';
 import { toolLinkNote, toolsBack } from './tool-link.js';
 import { runningReadout } from './slots.js';
+import { kDefaultMaxSubagents, kMostMaxSubagents, parseMaxSubagents } from './subagents.js';
 import { nativeBusStatus, type BusStatus, busSendTool, ledgerTools, type LedgerArgs, type LedgerAsk, nativeBusTool, type NativeSend, type PeerMessage } from './bus-sender.js';
 
 import { isAccountName, kTokenFile } from './account.js';
@@ -107,6 +108,7 @@ export interface HarnessStart {
     keepsOut: string[];                 // and kept out of these too (--keep-out <dir>; wall.ts limitOf)
     memoryDir?: string;                 // the AI's own memory, whatever the account (--memory-dir; memory.ts)
     noMemory?: boolean;                 // memory off for the AI: Claude neither reads nor writes one (--no-memory)
+    maxSubagents?: number;              // the sub-agents it runs at once (--max-subagents; subagents.ts); absent, the default
     cairn?:() => SessionToolContext | undefined;
     vault?: () => VaultContext | undefined;
     fleetConfig?: () => ReserveContext | undefined;
@@ -213,12 +215,13 @@ export interface Arguments {
     check?: boolean;                    // from the server: check that the driver can start, then exit (check.ts)
     memoryDir?: string;                 // from the server: the AI's memory directory, the same on every account (memory.ts)
     noMemory?: boolean;                 // from the server: memory is off for the AI (ais.json "memory": false; memory.ts)
+    maxSubagents?: number;              // from the server: the sub-agents it runs at once (ais.json max_subagents; subagents.ts)
 }
 
 /** What the driver's hello lists: the limit, peer messaging, steering, settled turns and --check (docs/driver-protocol.md). */
 export const kFeatures = ['limit', 'native-bus', 'steer', 'settled', 'check'] as const;
 
-const kUsage = 'the arguments are --cwd <dir>, --resume <session id>, --limit cwd, --keep-out <dir> and --memory-dir <dir> or --no-memory, with --account-email <email>, --verified-helper <path> and --auth-claude <path> for verified accounts (from the server), and from the drivers file '
+const kUsage = 'the arguments are --cwd <dir>, --resume <session id>, --limit cwd, --keep-out <dir>, --max-subagents <1 to 1024> and --memory-dir <dir> or --no-memory, with --account-email <email>, --verified-helper <path> and --auth-claude <path> for verified accounts (from the server), and from the drivers file '
     + '--account <name> (required), --model <model>, --effort <' + kEffortLevels.join('|') + '>, --setting-sources <user,project,local> and '
     + '--claude <path of the person\'s claude executable> (without it, the server\'s configured claude or the one on the PATH); --check (from the server) checks that the driver can start, and exits';
 
@@ -235,7 +238,7 @@ export function parseArguments(argv: readonly string[]): Arguments | { error: st
             continue;
         }
         const value = argv[i + 1];
-        if (value === undefined || !['--account', '--cwd', '--resume', '--limit', '--write-dir', '--git-remote', '--bus-listener', '--bus-sender', '--read-dir', '--keep-out', '--model', '--effort', '--setting-sources', '--claude', '--startup-context-fd', '--primary-context-fd', '--account-email', '--verified-helper', '--auth-claude', '--memory-dir'].includes(name ?? '')) {
+        if (value === undefined || !['--account', '--cwd', '--resume', '--limit', '--write-dir', '--git-remote', '--bus-listener', '--bus-sender', '--read-dir', '--keep-out', '--model', '--effort', '--setting-sources', '--claude', '--startup-context-fd', '--primary-context-fd', '--account-email', '--verified-helper', '--auth-claude', '--memory-dir', '--max-subagents'].includes(name ?? '')) {
             return { error: `unknown or incomplete argument ${name ?? ''}; ${kUsage}` };
         }
         i++;
@@ -270,6 +273,13 @@ export function parseArguments(argv: readonly string[]): Arguments | { error: st
                 }
                 a.memoryDir = value;
                 break;
+            case '--max-subagents': {
+                const n = parseMaxSubagents(value);
+                if (n === undefined || a.maxSubagents !== undefined)
+                    return { error: `--max-subagents ${value} is not one whole number from 1 to ${kMostMaxSubagents}` };
+                a.maxSubagents = n;
+                break;
+            }
             case '--account': a.account = value; break;
             case '--cwd': a.cwd = value; break;
             case '--resume': a.resume = value; break;
@@ -491,12 +501,12 @@ export const kSecretMcpToolName = `mcp__nexus__${kSecretToolName}`;
  * first. */
 export const kSecretToolTimeoutMs = servedTimeout(kSecretToolName) * 1000;
 
-/** How long the SDK's MCP server waits for one of its tools: the longest any may take (the nova tools' and the broker's
- * ceiling of the AI's own timeoutSeconds, each with a minute's margin on top of tools.json's), and past the secret
- * dialog's deadline, so each tool's own timeout answers first (roadmap t-fh-own-timeout). */
-export function mcpServerTimeoutMs(nova: boolean, broker: boolean): number {
-    return Math.max(kSecretToolTimeoutMs, nova ? kNovaTimeoutMs + 60000 : 0, broker ? kBrokerTimeoutMs + 60000 : 0);
-}
+/** How long the SDK's MCP server waits for one of its tools: as long as the SDK can (kTimerMaxMs, about 24.8 days, one
+ * JavaScript timer; the harness's own limit), because the AI sets a tool's timeoutSeconds to any length (Glenn,
+ * 2026-12-05: "A tool timeout should be whatever length of time you want to set. There doesn't need to be a limit.";
+ * roadmap t-fh-own-timeout). Each tool's own deadline (the secret dialog's, a helper's, the AI's timeoutSeconds) answers
+ * first; this one is set once per server, so it cannot follow one call's seconds. */
+export const kMcpServerTimeoutMs = kTimerMaxMs;
 
 /** The in-process SDK MCP server that gives Claude the nexus_ask_secret(account, what, why) tool (docs/secrets.md). */
 export function secretMcpServer(askSecret: HarnessStart['askSecret'], busSender?: string, sendMail?: NativeSend, supportsNativeMail?: () => boolean, roadmap?: () => string | undefined, cairn?: () => SessionToolContext | undefined, reserve?: () => ReserveContext | undefined, toolkit?: () => string | undefined, vault?: () => VaultContext | undefined, fleetConfig?: () => ReserveContext | undefined, queryBus?: BusStatus, sprint?: () => SprintContext | undefined, nova?: () => NovaContext | undefined, broker?: () => BrokerContext | undefined, ledger?: LedgerAsk, house?: HouseBinding, health?: () => Promise<string>, spill?: Spill): McpSdkServerConfigWithInstance {
@@ -504,8 +514,8 @@ export function secretMcpServer(askSecret: HarnessStart['askSecret'], busSender?
         name: 'nexus',
         version: '0.1.0',
         alwaysLoad: true,
-        // A play or a sandboxed build runs for hours (nova.ts); the secret dialog's own deadline still answers first.
-        timeout: mcpServerTimeoutMs(Boolean(nova), Boolean(broker)),
+        // A tool runs as long as the AI's own timeoutSeconds says; each tool's own deadline answers first.
+        timeout: kMcpServerTimeoutMs,
         // Every nexus_* result is held to the answer limit, the whole of a larger one in the AI's work dir (result-cap.ts),
         // so the harness never spills one where the wall hides it.
         tools: [
@@ -799,7 +809,8 @@ export class Driver {
         } else bus = this.nativeBus ? {kind: 'native'} : this.args.busSender ? {kind: 'sender'} : {kind: 'none'};
         const ids = [...this.children.keys()];
         const agents = ids.filter((id) => !this.described.get(id)?.startsWith('c')).map((id) => this.labels.get(id) ?? '');
-        return healthText(this.toolDrops, bus, runningReadout('claude', agents, ids.length - agents.length));
+        return healthText(this.toolDrops, bus,
+            runningReadout('claude', agents, ids.length - agents.length, this.args.maxSubagents ?? kDefaultMaxSubagents));
     }
 
     /** Writes `msg` and waits for the server's bus-result with its nonce, at most waitMs (30 seconds unless given). */
@@ -1005,6 +1016,7 @@ export class Driver {
         if (this.args.readDirs) start.readDirs = this.args.readDirs;
         if (this.args.memoryDir) start.memoryDir = this.args.memoryDir;
         if (this.args.noMemory) start.noMemory = true;
+        start.maxSubagents = this.args.maxSubagents ?? kDefaultMaxSubagents;
         if (resume === undefined) {
             start.sessionId = this.host.newSessionId();
         } else {

@@ -17,6 +17,9 @@ import (
 	"nexus.local/capabilities"
 )
 
+// timeoutWords answers a timeoutSeconds that is no whole number of seconds from 1 up.
+const timeoutWords = "timeoutSeconds is a whole number of seconds, 1 or more (any length you want; there is no upper limit)"
+
 type vaultRequest struct {
 	Action    string
 	Name      string
@@ -27,7 +30,7 @@ type vaultRequest struct {
 	Only           []string
 	Command        []string
 	Cwd            string
-	TimeoutSeconds int
+	TimeoutSeconds *int // nil: the default; any whole number of seconds from 1 up, no ceiling
 	// registry: nova-config's arguments (registry.go)
 	Args []string
 }
@@ -183,8 +186,19 @@ func mcpVaultOn(machine func() (storeExecHost, error), args []string, in io.Read
 	}
 	d := json.NewDecoder(bytes.NewReader(raw))
 	d.DisallowUnknownFields()
-	if d.Decode(&q) != nil {
+	if err := d.Decode(&q); err != nil {
+		var typed *json.UnmarshalTypeError
+		if errors.As(err, &typed) && strings.EqualFold(typed.Field, "timeoutSeconds") {
+			return errors.New(timeoutWords)
+		}
 		return errors.New("invalid vault arguments")
+	}
+	seconds := 0 // storeExec's default
+	if q.TimeoutSeconds != nil {
+		if *q.TimeoutSeconds < 1 {
+			return errors.New(timeoutWords)
+		}
+		seconds = *q.TimeoutSeconds
 	}
 	var grant string
 	switch q.Action {
@@ -206,7 +220,7 @@ func mcpVaultOn(machine func() (storeExecHost, error), args []string, in io.Read
 		if err != nil {
 			return err
 		}
-		text, status := registry(host, c, ai, q.Args, project, q.TimeoutSeconds)
+		text, status := registry(host, c, ai, q.Args, project, seconds)
 		if status != 0 {
 			return errors.New(strings.TrimRight(text, "\n"))
 		}
@@ -225,7 +239,7 @@ func mcpVaultOn(machine func() (storeExecHost, error), args []string, in io.Read
 			}
 			// Every AI but the admin, whose driver runs unwalled by design, runs the command inside the wall
 			// (exec_wall.go): a grant hands it secrets, never the server login's files.
-			text, status := storeExec(host, storeExecRequest{q.Only, q.Command, q.Cwd, q.TimeoutSeconds, !admin, root}, project)
+			text, status := storeExec(host, storeExecRequest{q.Only, q.Command, q.Cwd, seconds, !admin, root}, project)
 			if status != 0 {
 				return errors.New(strings.TrimRight(text, "\n"))
 			}

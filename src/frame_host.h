@@ -210,6 +210,10 @@ public:
     static std::string providerName(const std::string& provider);
     // What a window off the server's machine says once it opened a device flow's vendor page: the code to enter there.
     static std::string deviceNotice(const std::string& provider, const sync::SecretValue& page);
+    // What the tab says when a code it sent did not finish the sign-in: the harness by its name, and whose sign-in page
+    // a click on the account opens fresh (Claude's own; Google's for Antigravity, whose login is a Google account's;
+    // else the harness's own, by its name).
+    static std::string codeNotTakenNotice(const std::string& provider);
 
 private:
     void pollGate();

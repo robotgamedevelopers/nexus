@@ -10361,6 +10361,24 @@ std::vector<float> trayShape(const Harness& h) {
     return out;
 }
 
+// A file whose bytes come to more than the 32 MiB a file may be fails with the profile's sentence (ui_text
+// clipboard_size, as a file refused for its size at the paste is), never C++'s own wording. Plant: the load's check
+// says "Attachments support 32 MiB per file." of its own.
+void attachmentTooLargeSaysThePolicysSentence() {
+    Harness h;
+    FrameHost host;
+    HandLoader loader;
+    bareHost(h, host, loader);
+    h.view.windowApp.surface.words.clipboard_size = "Each file may be 32 MiB at most (fixture).";
+    const auto id = host.beginAttachment("big.bin", 0);
+    CHECK(id != 0);
+    host.loadAttachment(id, [](std::string*) { return std::string(kMaxAttachmentBytes + 1, 'x'); });
+    loader.run(host);
+    const auto list = host.attachments().of(h.active().id);
+    CHECK(list.size() == 1 && list[0]->state == AttachmentState::Failed &&
+          list[0]->error == "Each file may be 32 MiB at most (fixture).");
+}
+
 // The hitch: a large paste returns before its load runs. The paste lists a loading attachment above the prompt and
 // leaves the draft as it was; the load (its copy checked off the frame thread) has not run when the paste returns.
 void pasteReturnsBeforeItsLoad() {
@@ -13274,6 +13292,7 @@ const InputCase kInputCases[] = {
     {"nothingStagedOnceLocked", [] { nothingStagedOnceLocked(); }},
     {"stagingStaysInsideTheBudget", [] { stagingStaysInsideTheBudget(); }},
     {"pasteReturnsBeforeItsLoad", [] { pasteReturnsBeforeItsLoad(); }},
+    {"attachmentTooLargeSaysThePolicysSentence", [] { attachmentTooLargeSaysThePolicysSentence(); }},
     {"noPlusInThePrompt", [] { noPlusInThePrompt(); }},
     {"typingDuringALoadKeepsTheDraft", [] { typingDuringALoadKeepsTheDraft(); }},
     {"severalPastesInFlight", [] { severalPastesInFlight(); }},

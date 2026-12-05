@@ -60,6 +60,36 @@ struct UsageReading {
     bool operator==(const UsageReading&) const = default;
 };
 
+// The longest a usage lookup runs (Server::refreshSubscriptionUsage): past it the lookup is cut, and it is told as
+// timed out, never as unavailable.
+inline constexpr int kUsageLookupSeconds = 15;
+
+// How a usage lookup ended, never silently (Glenn, 2026-12-05: one account's /usage said "Unavailable" and the server
+// log said nothing): each end is one line in the server log and what the next /usage says (the server policy's
+// conversation.star words it). `code` is the helper's exit status (Failed) or the signal (CouldNotRun, why "signal");
+// `why` is one fixed word, never anything the helper printed: NoLookup's reason, CouldNotRun's.
+enum class LookupEnd : std::uint8_t { None, Read, ReadNothing, TimedOut, Failed, CouldNotRun, Unreadable, NoLookup };
+struct UsageLookupEnd {
+    LookupEnd how = LookupEnd::None;
+    int code = 0;
+    std::string why{};
+    bool operator==(const UsageLookupEnd&) const = default;
+};
+// The word the server policy reads for each end ("" for None).
+inline const char* lookupEndWord(LookupEnd how) {
+    switch (how) {
+    case LookupEnd::None: return "";
+    case LookupEnd::Read: return "read";
+    case LookupEnd::ReadNothing: return "read_nothing";
+    case LookupEnd::TimedOut: return "timed_out";
+    case LookupEnd::Failed: return "failed";
+    case LookupEnd::CouldNotRun: return "could_not_run";
+    case LookupEnd::Unreadable: return "unreadable";
+    case LookupEnd::NoLookup: return "no_lookup";
+    }
+    return "";
+}
+
 // A lookup's one line of output, "<weekly> <fable> <short> [<beyond 0|1> [<reset, Unix seconds>]]": whole numbers
 // only, as both helpers print them. None when the three percentages are not there; a later field that is missing or
 // is not a number reads as its default, never as a claim.
@@ -183,6 +213,14 @@ public:
         flying_.insert(account);
         asked_.insert(account);
         return true;
+    }
+    // How long until ask() may start a lookup of `account` (0: now, or one is in flight): what /usage says of the next
+    // lookup the five-minute rule lets through. Call after ask() at the same time, which settles reset times.
+    std::uint64_t waitBeforeLookup(const std::string& account, std::uint64_t nowMs) const {
+        if (flying_.contains(account) || excused_.contains(account)) return 0;
+        const auto last = lookedAt_.find(account);
+        if (last == lookedAt_.end() || nowMs < last->second || nowMs - last->second >= kLookupEveryMs) return 0;
+        return kLookupEveryMs - (nowMs - last->second);
     }
     // The lookups to start now: each account once, in flight until answered().
     std::set<std::string> takeAsked() { return std::exchange(asked_, {}); }

@@ -1,12 +1,13 @@
 {
- "about": "An AI's sub-agent capacity, read out the same on every harness (roadmap fa-capacity; Aurora and Stella, 2026-12-01: how many are in use, the limit, and who holds them). Defined once, here; every case is answered by its harness's driver: drivers/rpc/test_slots_cases.py for Codex, Grok, Antigravity and Muse, drivers/claude/test/unit/slots-cases.test.ts for Claude. A harness that reports no slot limit to nexus (all but Muse) is read out by running_readout: how many run, each holder by the label its harness gave it at its start (unlabelled where it gave none, at most 16 named and the rest counted) and the AI's background programs, counted; Muse by SpawnSlots.readout: used of its limit with the root's own slot, the holders with their status and objective, and what Muse counted at its last refusal beyond them. A harness with no case, or a case no driver answers, fails both tests.",
+ "about": "An AI's sub-agent capacity, read out the same on every harness (roadmap fa-capacity; Aurora and Stella, 2026-12-01: how many are in use, the limit, and who holds them). Defined once, here; every case is answered by its harness's driver: drivers/rpc/test_slots_cases.py for Codex, Grok, Antigravity and Muse, drivers/claude/test/unit/slots-cases.test.ts for Claude. A harness that reports no slot count to nexus (all but Muse) is read out by running_readout: how many run, each holder by the label its harness gave it at its start (unlabelled where it gave none, at most 16 named and the rest counted), the AI's background programs, counted, and the limit its driver gave the harness (max_subagents: ais.json's, 32 unless it says; tests/driver/subagent_limit_cases.json), or, for a harness with no setting for it (Antigravity), that nexus sets none; Muse by SpawnSlots.readout: used of its limit with the root's own slot, the holders with their status and objective, and what Muse counted at its last refusal beyond them. A harness with no case, or a case no driver answers, fails both tests.",
  "cases": [
   {
    "name": "claude with none running",
    "harness": "claude",
    "labels": [],
    "programs": 0,
-   "readout": "Sub-agents: none running; claude reports no slot limit to nexus."
+   "readout": "Sub-agents: none running; at most 32 at once.",
+   "max_subagents": 32
   },
   {
    "name": "claude with two agents and a background shell",
@@ -16,7 +17,8 @@
     "Port the walk"
    ],
    "programs": 1,
-   "readout": "Sub-agents: 2 running, and 1 background program; claude reports no slot limit to nexus.\nHeld by:\n- Audit the sprint store\n- Port the walk"
+   "readout": "Sub-agents: 2 running, and 1 background program; at most 32 at once.\nHeld by:\n- Audit the sprint store\n- Port the walk",
+   "max_subagents": 32
   },
   {
    "name": "claude with an agent whose harness gave no label",
@@ -25,7 +27,18 @@
     ""
    ],
    "programs": 0,
-   "readout": "Sub-agents: 1 running; claude reports no slot limit to nexus.\nHeld by:\n- unlabelled"
+   "readout": "Sub-agents: 1 running; at most 32 at once.\nHeld by:\n- unlabelled",
+   "max_subagents": 32
+  },
+  {
+   "name": "claude at an AI's own limit",
+   "harness": "claude",
+   "labels": [
+    "Port the walk"
+   ],
+   "programs": 0,
+   "max_subagents": 5,
+   "readout": "Sub-agents: 1 running; at most 5 at once.\nHeld by:\n- Port the walk"
   },
   {
    "name": "codex with two sub-agents",
@@ -35,14 +48,16 @@
     "/root/b"
    ],
    "programs": 0,
-   "readout": "Sub-agents: 2 running; codex reports no slot limit to nexus.\nHeld by:\n- /root/a\n- /root/b"
+   "readout": "Sub-agents: 2 running; at most 32 at once.\nHeld by:\n- /root/a\n- /root/b",
+   "max_subagents": 32
   },
   {
    "name": "codex with a background program only",
    "harness": "codex",
    "labels": [],
    "programs": 2,
-   "readout": "Sub-agents: none running, and 2 background programs; codex reports no slot limit to nexus."
+   "readout": "Sub-agents: none running, and 2 background programs; at most 32 at once.",
+   "max_subagents": 32
   },
   {
    "name": "grok with one sub-agent",
@@ -51,7 +66,8 @@
     "Check the bench"
    ],
    "programs": 0,
-   "readout": "Sub-agents: 1 running; grok reports no slot limit to nexus.\nHeld by:\n- Check the bench"
+   "readout": "Sub-agents: 1 running; at most 32 at once.\nHeld by:\n- Check the bench",
+   "max_subagents": 32
   },
   {
    "name": "antigravity with one sub-agent",
@@ -60,7 +76,7 @@
     "nexus-worker"
    ],
    "programs": 0,
-   "readout": "Sub-agents: 1 running; antigravity reports no slot limit to nexus.\nHeld by:\n- nexus-worker"
+   "readout": "Sub-agents: 1 running; antigravity has no setting for how many run at once, so nexus sets none.\nHeld by:\n- nexus-worker"
   },
   {
    "name": "codex with more than the readout names",
@@ -86,7 +102,8 @@
     "/root/17"
    ],
    "programs": 0,
-   "readout": "Sub-agents: 18 running; codex reports no slot limit to nexus.\nHeld by:\n- /root/0\n- /root/1\n- /root/2\n- /root/3\n- /root/4\n- /root/5\n- /root/6\n- /root/7\n- /root/8\n- /root/9\n- /root/10\n- /root/11\n- /root/12\n- /root/13\n- /root/14\n- /root/15\n- and 2 more"
+   "readout": "Sub-agents: 18 running; at most 32 at once.\nHeld by:\n- /root/0\n- /root/1\n- /root/2\n- /root/3\n- /root/4\n- /root/5\n- /root/6\n- /root/7\n- /root/8\n- /root/9\n- /root/10\n- /root/11\n- /root/12\n- /root/13\n- /root/14\n- /root/15\n- and 2 more",
+   "max_subagents": 32
   },
   {
    "name": "muse with only its own turn",
@@ -128,6 +145,14 @@
    ],
    "occupied": 8,
    "readout": "Sub-agent slots: 2 of 8 in use (your own turn holds one). Muse counted 8 at its last refusal: 6 held by sub-agents this driver did not see start (subagent_status lists them).\nHeld by:\n- main/a/1 (running): build a"
+  },
+  {
+   "name": "muse at the default limit, its own slot counted",
+   "harness": "muse",
+   "limit": 33,
+   "holders": [],
+   "occupied": null,
+   "readout": "Sub-agent slots: 1 of 33 in use (your own turn holds one)."
   }
  ]
 }
