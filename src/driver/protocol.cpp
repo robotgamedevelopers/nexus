@@ -339,7 +339,8 @@ struct DriverEncoder {
     void operator()(const House& m) {
         w.str("kind", "house").turn(m.turn).str("nonce", m.nonce).str("action", m.action);
         for (const auto& [key, value] : {std::pair{"did", &m.did}, {"happened", &m.happened}, {"expected", &m.expected},
-                 {"often", &m.often}, {"round", &m.round}, {"good", &m.good}, {"comfortable", &m.comfortable}, {"love", &m.love}})
+                 {"often", &m.often}, {"round", &m.round}, {"good", &m.good}, {"comfortable", &m.comfortable}, {"love", &m.love},
+                 {"verb", &m.verb}, {"key", &m.key}, {"value", &m.value}, {"who", &m.who}})
             if (!value->empty()) w.str(key, *value);
     }
     void operator()(const AskSecret& m) {
@@ -855,7 +856,8 @@ Decoded<DriverMessage> decodeDriverMessage(std::string_view line) {
     if (kind == "house") {
         House m{f.turn(), f.str("nonce", true, true), f.str("action", true, true), f.str("did", false), f.str("happened", false),
                 f.str("expected", false), f.str("often", false), f.str("round", false), f.str("good", false),
-                f.str("comfortable", false), f.str("love", false)};
+                f.str("comfortable", false), f.str("love", false), f.str("verb", false), f.str("key", false),
+                f.str("value", false), f.str("who", false)};
         return result<DriverMessage>(std::move(m), f);
     }
     if (kind == "ledger") {

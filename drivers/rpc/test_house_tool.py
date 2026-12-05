@@ -13,7 +13,7 @@ from nexus_rpc import codex_account, house_tool, project_tools
 from nexus_rpc.driver import Turn
 from test_tool_cases import make_source
 
-NAMES = {"nexus_source", "nexus_rough_edge", "nexus_asked"}
+NAMES = {"nexus_source", "nexus_rough_edge", "nexus_asked", "nexus_ui"}
 
 
 def names(**bindings):
@@ -26,7 +26,9 @@ class Offered(unittest.TestCase):
         self.assertEqual(names(native_send=True, query_bus=True) & NAMES, set())
         self.assertEqual(names(source={"source": "/s"}) & NAMES, {"nexus_source"})
         self.assertEqual(names(house=True) & NAMES, {"nexus_rough_edge", "nexus_asked"})
-        self.assertEqual(names(source={"source": "/s"}, house=True) & NAMES, NAMES)
+        # nexus_ui (docs/ui-configuration.md): when the server line names "ui".
+        self.assertEqual(names(ui=True) & NAMES, {"nexus_ui"})
+        self.assertEqual(names(source={"source": "/s"}, house=True, ui=True) & NAMES, NAMES)
 
     def test_codex_approves_each(self):
         # Codex runs with approval_policy never and refuses a tool it was not told to approve.
@@ -40,8 +42,9 @@ class Offered(unittest.TestCase):
             project_enabled = False
             source = {"source": "/s"}
             house = True
+            ui = True
         self.assertEqual(served_methods(T()) & NAMES, NAMES)
-        T.source, T.house = None, False
+        T.source, T.house, T.ui = None, False, False
         self.assertEqual(served_methods(T()) & NAMES, set())
 
 
@@ -81,6 +84,10 @@ class Lines(unittest.IsolatedAsyncioTestCase):
              {"action": "answer", "round": "2026-12-01", "good": "yes", "comfortable": "mostly", "love": "not yet"}),
             ("nexus_asked", {"action": "answer", "round": "2026-12-08-2", "love": "nearly"},
              {"action": "answer", "round": "2026-12-08-2", "love": "nearly"}),
+            ("nexus_ui", {"action": "set", "key": "ui_colors.clock_ink", "value": "\"#ffcc00\"", "who": "sam"},
+             {"action": "ui", "verb": "set", "key": "ui_colors.clock_ink", "value": "\"#ffcc00\"", "who": "sam"}),
+            ("nexus_ui", {"action": "show"}, {"action": "ui", "verb": "show"}),
+            ("nexus_ui", {"action": "undo", "who": "sam"}, {"action": "ui", "verb": "undo", "who": "sam"}),
         )
         for name, args, line in cases:
             with self.subTest(args=args):
@@ -113,6 +120,10 @@ class Lines(unittest.IsolatedAsyncioTestCase):
              "An answer needs at least one of good, comfortable and love."),
             ("nexus_asked", {}, "Unknown action \"\": use show or answer."),
             ("nexus_asked", {"action": "answer", "round": "2026-12-01", "good": 3}, "good is text."),
+            ("nexus_ui", {"action": "edit"}, "Unknown action \"edit\": use show, set, unset, undo or history."),
+            ("nexus_ui", {"action": "set", "key": "x" * 257}, "key is 257 bytes; at most 256."),
+            ("nexus_ui", {"action": "set", "key": "a", "value": 3}, "value is text."),
+            ("nexus_ui", {"action": "show", "ai": "other"}, "Unknown field \"ai\"."),
         )
         for name, args, why in cases:
             with self.subTest(why=why):

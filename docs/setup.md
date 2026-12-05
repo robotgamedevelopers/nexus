@@ -241,9 +241,8 @@ after each restart.
 Ask the person, in these words or yours: "Use mac mode (Alt for editing, like a Mac)? [Y/n]". With mac mode, nexus's
 text fields edit as on a Mac by key position: Alt+C, Alt+V, Alt+Z copy, paste and undo, and the Windows key moves by
 word; without it they edit on Control, as a PC's do (`docs/ui-configuration.md`, "Mac mode"). Yes is the default and
-needs nothing: it is the shipped setting. Only on a no, run
-`~/.nexus/server/current/bin/nexus ui set ui_flags.mac_mode false --who <their name> --ai <your name>` in their
-session; the window takes it at its next frame. They can change it later by asking any AI.
+needs nothing: it is the shipped setting. Only on a no, call `nexus_ui` with action `set`, key `ui_flags.mac_mode`,
+value `false` and who, their name; the window takes it at its next frame. They can change it later by asking any AI.
 
 ### 4. The person signs in
 

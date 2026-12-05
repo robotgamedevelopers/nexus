@@ -54,9 +54,8 @@ int main() {
     CHECK(is(launchModeOf("/Users/me/.local/bin/nexus-server", "serve"), LaunchMode::Server, 0));
     CHECK(is(launchModeOf("nexus-server", ""), LaunchMode::Server, 0));
     CHECK(is(launchModeOf("/x/nexus-server-old", "serve"), LaunchMode::Client, 0));
-    // The customization layer's verbs: the ui word, never a program of its own.
-    CHECK(is(launchModeOf(app, "ui"), LaunchMode::Ui, 1));
-    CHECK(is(launchModeOf("/srv/current/bin/nexus", "ui"), LaunchMode::Ui, 1));
+    // No ui word: the customization layer is nexus_ui's, by talking with your AI (Glenn, 2026-12-05), never a command.
+    CHECK(is(launchModeOf(app, "ui"), LaunchMode::Client, 0));
     CHECK(is(launchModeOf("nexus-server", "ui"), LaunchMode::Server, 0));
     CHECK(is(launchModeOf("nexus-ui", "show"), LaunchMode::Client, 0));
     // In-app sign-in's helper, under its name or a browser's, as the sign-in's PATH links it.

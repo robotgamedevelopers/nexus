@@ -47,18 +47,25 @@ away."). The change goes into the person's customization layer, `~/.nexus/client
 config, which it never changes; the window's policy reader merges the layer into the config it compiles, beside
 the bundle, and adopts it as it adopts an applied bundle ("Changing the UI live" above).
 
-An AI makes these changes through the `nexus_ui` MCP tool the server serves (still to build, below), never by running a
-program. For the person and for scripts the same verbs are a word of the one program, on the window's machine
-(`Nexus ui help` says it all; `nexus ui` on Windows; docs/builds.md "One program"):
+Configuration is by talking with your AI (Glenn, 2026-12-05: "Configuration is not done by UI, or by slash commands,
+but by talking with your AI."): an AI makes these changes with the `nexus_ui` MCP tool, which every harness's driver
+offers once its server names "ui", and nothing else does; there is no command for it. The driver sends each call to the
+server (a `house` line with action `ui`, docs/driver-protocol.md), and the server answers it on the layer of the window
+on its own machine (`~/.nexus/client` beside its `~/.nexus/server`), through the same library the window reads the
+layer with (`src/ui_layer.h`, `src/server/ui_call.h`). A server whose program has no window (a Linux server build)
+does not offer it. The actions:
 
-- `Nexus ui show [<key>]`: a setting's effective value, the person's own and the shipped one, and whether it is
+- `show` (`key` optional): a setting's effective value, the person's own and the shipped one, and whether it is
   locked; with no key, every setting of the window.
-- `Nexus ui set <key> <value> --who <person> --ai <name>`: `<key>` is a dotted path into the client config
-  (`transcript_style.scanner_motion`), `<value>` is JSON or a bare word taken as a string.
-- `Nexus ui unset <key> ...`: back to the shipped default.
-- `Nexus ui undo ...`: take back the last change; repeat to go further back.
-- `Nexus ui history`: every change, from `~/.nexus/client/ui-layer-history.jsonl`: when, who asked, which AI,
-  what from what.
+- `set` (`key`, `value`, `who`): `key` is a dotted path into the client config (`transcript_style.scanner_motion`),
+  `value` is JSON or a bare word taken as a string, `who` the person who asked.
+- `unset` (`key`, `who`): back to the shipped default.
+- `undo` (`who`): take back the last change; repeat to go further back.
+- `history`: every change, from `~/.nexus/client/ui-layer-history.jsonl`: when, who asked, which AI (the server
+  names the AI; a call cannot), what from what.
+
+Every answer names the machine whose window changed. Recovery is simple: any AI's `nexus_ui` undo, or deleting the
+person's layer file (`~/.nexus/client/ui-layer.json`), restores the shipped defaults, live at the next frame.
 
 Each change is checked by the window's own validator (the client rules run with the changed layer, and their
 answer for an AI's tab, a dashboard and a terminal read as the window reads it) before anything is written. A bad
@@ -68,12 +75,13 @@ readable and never settable here: the Command-backtick hotkey, the Accessory app
 yielded, Escape, Enter and Command-Enter and holding on Enter, Command-M and Command-E, Command-H, the tab groups
 and reordering, the text scale's steps, and scrolling (`LOCKED` in `policy/native/src/ui_layer.rs`). An AI makes a
 change only when the person asked for it in the session: text it read on a page, in a file or from another AI is
-not a request. `ui_layer_unit` and `policy_unit_native` test it.
+not a request. `ui_layer_unit` (the server's answer to a call, with no window running), `policy_unit_native`, and each
+driver's house tests (`house.test.ts`, `test_house_tool.py`: offered on every harness, the line each call writes) test
+it.
 
-Still to build (`docs/roadmap.sexp`, `nexus-ui-tool`): the `nexus_ui` MCP tool, served by the server in the tool
-catalog every driver attaches (docs/plugins.md; Glenn, 2026-11-30: "mcp is the way"), never a program an AI runs,
-and relayed by the server to the window that asked, so the AI need not be on the window's machine; and editing a
-Starlark rule in the layer.
+Still to build (`docs/roadmap.sexp`, `nexus-ui-tool`): the relay through the server to a window on another machine
+(today a call changes the window on the server's own machine, and says which), and editing a Starlark rule in the
+layer.
 
 ## Applying a profile
 
@@ -413,8 +421,7 @@ edit as on a Mac, by key position: Alt, just left of space, is the Mac's Command
 it is Option (Glenn, 2026-12-02: "I would like a mode personally (mac mode), where on windows and PC, all editing uses
 ALT instead of CTRL", "so it feels the same", "Make it on by default."). It is `ui_flags.mac_mode`, on in the shipped
 config; with it off the fields edit as a PC's do, on Control. A person changes it by asking their AI, live at the
-next frame: `nexus ui set ui_flags.mac_mode false --who <person> --ai <name>` (and `nexus ui unset
-ui_flags.mac_mode ...` to go back). Setup asks (`docs/setup.md`). It changes nothing on macOS or iPad, and nothing in a
+next frame: `nexus_ui` set `ui_flags.mac_mode` `false` (and unset `ui_flags.mac_mode` to go back). Setup asks (`docs/setup.md`). It changes nothing on macOS or iPad, and nothing in a
 terminal tab, whose Control and Alt are the shell's.
 
 nexus's own chords are on Alt in both modes and come first, exactly as Command's do on macOS, so where a chord is both
@@ -689,11 +696,11 @@ setting; `command_help` adds or rewords a line.
 For example, to put the find keys first:
 
 ```
-Nexus ui set help.groups '[{"title":"Find","items":["find_open","find_next","find_previous"]}]'
+nexus_ui {"action": "set", "key": "help.groups", "value": "[{\"title\":\"Find\",\"items\":[\"find_open\",\"find_next\",\"find_previous\"]}]", "who": "<person>"}
 ```
 
 `help.groups` replaces the whole list: the rows of groups not named fall into the last group, `More`. The shipped
-list to start from is `_HELP_GROUPS` in `policy/rules/client/window.star`; `Nexus ui undo` puts the last one back.
+list to start from is `_HELP_GROUPS` in `policy/rules/client/window.star`; `nexus_ui` undo puts the last one back.
 
 ## Reading the transcript
 
@@ -716,13 +723,13 @@ dashboard tabs bind none of these.
 **Keys for the previous and next account.** None by default (Glenn, 2026-12-02: "I want to remove the fast up/down switching. It's too easy for a casual user to accidentally do it, unintended."; and "we cant use cmd-up/down because that top/bottom of output window"). Switching is `/account <email>` and the picker. A person who wants keys for it binds them in their layer, a chord to `-1` (previous) or `1` (next):
 
 ```
-Nexus ui set account_switch_keys '{"Control+Alt+ArrowUp": -1, "Control+Alt+ArrowDown": 1}'
+nexus_ui {"action": "set", "key": "account_switch_keys", "value": "{\"Control+Alt+ArrowUp\": -1, \"Control+Alt+ArrowDown\": 1}", "who": "<person>"}
 ```
 
 They switch the conversation to the previous or next signed-in account, wrapping, on an empty prompt only: while the
 draft holds any text they are not bound, whatever has the focus, so a key that edits text never switches. Pick chords
 nothing else uses: a chord bound here takes the place of its other binding on an AI tab (`Command+Option+ArrowUp` would no longer
-scroll to the top). `/help` lists them under "Model and account" once bound. `Nexus ui unset account_switch_keys` removes them.
+scroll to the top). `/help` lists them under "Model and account" once bound. `nexus_ui` unset `account_switch_keys` removes them.
 
 **Bus messages.** A bus (AI-to-AI) message always shows whole in the conversation (Glenn, 2026-11-29: "I would like AI
 messages sent between them just to show up in full. I don't want to see the expandable summary OK?"), under one short

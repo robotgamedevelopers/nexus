@@ -189,6 +189,10 @@ public:
         std::function<driver::BusResult(sync::SessionId, const std::string& ai, const std::string& harness,
                                         const driver::House&)> house{};
         std::function<void(const std::string& ai, bool ok)> turnEnded{};
+        // nexus_ui (server/ui_call.h): an AI's call on the person's customization layer, a `house` line with action
+        // "ui", answered with the layer's answer or why not. Empty: no driver is told "ui" and every such line is
+        // refused.
+        std::function<driver::BusResult(const std::string& ai, const driver::House&)> ui{};
         // The running build's source folder, its hash and Nexus's version (house::Source): each driver is told them,
         // and serves nexus_source from the folder. Empty: no source.
         std::string source{};

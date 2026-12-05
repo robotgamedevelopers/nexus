@@ -799,7 +799,7 @@ void everyBindingOnTheSheet() {
             }
 }
 
-// The person's layer (ui-layer.json, as `Nexus ui set` writes it) reaches the sheet the next time it opens, with no
+// The person's layer (ui-layer.json, as `nexus_ui` set writes it) reaches the sheet the next time it opens, with no
 // rebuild: a rebound help key shows its new chord and opens the sheet, and a regrouped sheet shows the new groups, what
 // they leave out in a last group. Plants: read help_keys from the shipped default only; read groups from _HELP_GROUPS
 // only.
@@ -955,7 +955,7 @@ void bannerOff() {
     CHECK(std::any_of(drawn.begin(), drawn.end(), [&](const Drawn& d) { return d.text == w.view.help.sheet.title; }));
 }
 
-// A layer of settings (as `Nexus ui set` writes them) over the shipped client policy, and the sheet it gives.
+// A layer of settings (as `nexus_ui` set writes them) over the shipped client policy, and the sheet it gives.
 HelpSheet sheetWith(const std::string& settings) {
     policy::Host host("client");
     std::string why;

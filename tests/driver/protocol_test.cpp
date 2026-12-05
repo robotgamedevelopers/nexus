@@ -636,6 +636,10 @@ void house() {
     CHECK(d.message && *d.message == DriverMessage(House{3, nonce, "edges", "", "", "", "", "", "", "", ""}));
     CHECK(!decodeDriverMessage("{\"kind\":\"house\",\"turn\":3,\"nonce\":\"" + nonce + "\"}").error.empty());
     CHECK(!decodeDriverMessage("{\"kind\":\"house\",\"turn\":3,\"action\":\"edges\"}").error.empty());
+    // nexus_ui's line (docs/ui-configuration.md): the same kind, action ui, with its verb, key, value and who.
+    House ui{7, nonce, "ui", "", "", "", "", "", "", "", "", "set", "ui_colors.clock_ink", "\"#ffcc00\"", "sam"};
+    CHECK(roundTrips(DriverMessage{ui}));
+    CHECK(encode(DriverMessage{ui}).line.find("\"verb\":\"set\"") != std::string::npos);
 }
 
 // ---- the secret dialog's kinds (docs/secrets.md) ----
