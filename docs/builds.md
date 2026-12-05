@@ -541,6 +541,26 @@ handover **swaps** instead (`docs/roadmap.sexp`, `t-takeover-no-interrupt`; `Srv
   (`PromptOnce`), no `settings` line and no "please continue" is sent, and nothing is shown in any conversation
   (`NothingAsPerson`). A turn in progress reads on from the byte where the old image stopped, and its background
   agents never notice (`SwapKeepsWork`). It logs `swapped from <hash>: <n> drivers, <m> services adopted`.
+- **The record names only open sessions, and no entry costs another.** A session archived (Command-W) keeps its
+  supervisor in the drivers after its driver has exited, and the store finds no closed session: so the record names a
+  closed session's supervisor never, and there is no swap point while a closed session's driver is still ending. An
+  entry the new image cannot adopt anyway (a session its store does not hold, a reader state that does not restore) is
+  dropped with a line in the log, `the swap record's entry for this session is dropped: <why>`, and every other driver
+  is adopted; the build gone back, should it come to that, does the same. Nothing of a dropped entry is touched until
+  the image serves, so a refusal before that hands the build gone back the record whole, every descriptor open. Then
+  its driver's whole tree is ended as any driver's end (its background jobs in groups of their own too), its exit is
+  collected when it comes and never waited for (one still running after the grace is said in the log), and a session
+  the store still holds is started as a start starts one, its open turn recovered by a fresh driver. A swap point
+  waiting on a closed session's ending driver names it and how long since the close; past the swap's deadline the
+  swap is given up and the server drains, as for any swap point that does not come. Until
+  2026-12-05 one such entry refused the whole record: on the studio a session archived at 02:17 was named in the record
+  of the swap at 02:24, both images refused it, and every driver ended with the server, a turn and four background
+  agents among them (`models/SwapAdopt.tla` `RecordHeld`, `SwapKeepsAdoptable`, `NoOrphan`; witnesses
+  `WSwapAdoptRecordClosed`, `WSwapAdoptAllOrNone`, `WSwapAdoptBefore`, `WSwapAdoptClosedLive`, `WSwapAdoptDropEarly`,
+  `WSwapAdoptDroppedIdle`; bound by
+  `swap_adopt_walk`). A swap that ends the server all the same is never reported as a quiet point: the handover says
+  the server it asked to swap ended without serving again, and `install` fails (exit 1) saying the drivers' work was
+  cut, even though the target serves.
 - **An adopted driver retires at idle.** An adopted driver still runs the old build's code and was told the old
   build's helper paths, so it is ended quietly at its next idle point: no turn open, nothing queued, no child agents,
   its harness not busy, and no sign-in it asked for waiting (at the adoption itself when it is already idle, else when
@@ -710,7 +730,11 @@ The steps:
    with nothing of its work cut. Install says which (`1 idle driver of the build before retired at idle (session 5)`).
    On 2026-12-02 the studio's install rolled a good build back for this: aurora's driver was idle (her account at its
    usage limit), the target retired it at once, and the confirm read it as a driver that "did not go on through the
-   swap" (`models/Install.tla` `Confirm`, witness `retired-lost`).
+   swap" (`models/Install.tla` `Confirm`, witness `retired-lost`). A driver whose session the person archived (or
+   closed) while the install ran is carried through the same way: `processes` names each session the store holds
+   closed on a `closed <session>` line, the close ended that driver as it asks, and install says so (`1 driver ended
+   by the person's archive of its session during the install (session 5)`); a deploy never fails because Command-W
+   was pressed at the wrong moment (witness `archived-lost`).
 6. **canary.** Each AI's driver of the target is started fresh, with `--check` and never `--check-provider`, so no
    provider is asked: it lists its tools and passes its health check, all AIs at once ("The canary" below). An AI ready
    on the build before and not on the target is named with why in one line (`not kept: the target stops <ai>: <why>`),
@@ -812,6 +836,19 @@ there (`Options::session`), as ssh and CI jobs have no login session. The second
 as well, on a thread (it drains a child serving another build than the one it spawned, and kills it at the drain's
 deadline), and installs mid-turn: no swap, the drain outlasted by the turn, exit 6, the same server and driver, the turn
 done with every word, and that supervisor never drains or kills anything.
+
+`link_e2e_swap_keeps_work` (every pull request) holds the swap to both kinds of AI at once, each with a turn open and a
+background agent running at the swap: one on the real rpc driver (`drivers/rpc`, harness `codex`) over the offline
+Codex fake replaying Codex's own recording of a sub-agent that outlives its turn (`tests/link/swap_rpc_driver.py`),
+and one on the fake driver playing the Claude driver's `child-agents`, `busy` and `wake` (the real Claude driver runs
+offline only over a scripted query with no background task, and only once built with Node). It checks the same server
+and driver processes, both turns done with every word after the swap, both agents' results arriving as wakes whose
+turns the new image opens on the adopted drivers, each driver's whole input holding the prompt once and the wake's send
+and nothing else (no settings line, no "please continue"), the person's entries only the prompts sent, and then the
+rpc driver retired at idle, its next prompt on a fresh driver started from the target's `bin/`, while the Claude one is
+kept (`nexus-server stale` says why) and answers its next prompt on the same process. `link_e2e_swap_refused_keeps_work`
+(nightly) does the same toward a target whose formats state no `server-swap`: the server is drained, not swapped, the
+turns and agents outlast the drain, install exits 6, and the same processes finish both turns and both wakes.
 
 ## Supervision
 

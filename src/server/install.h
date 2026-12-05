@@ -46,6 +46,7 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <set>
 #include <memory>
 #include <optional>
 #include <string>
@@ -83,6 +84,10 @@ struct Processes {
     std::map<std::uint64_t, pid_t> drivers;  // session id -> driver process
     std::map<std::string, pid_t> services;   // service name -> its helper's process
     std::map<std::uint64_t, pid_t> retired;  // session id -> its adopted driver, retired at idle by this server
+    // The sessions the store holds closed (archived with Command-W, or closed): a driver of one that ended was ended by
+    // the person's close, not by the install (Install.tla Confirm, witness archived-lost; an archive pressed between
+    // the inspect and the swap point once failed the confirm and rolled a good build back).
+    std::set<std::uint64_t> closed;
     bool operator==(const Processes&) const = default;
 };
 std::string formatProcesses(const Processes& p);
@@ -187,6 +192,7 @@ enum class Fault {
     CanaryAdopted,   // the canary asks the drivers the server runs, which after a swap are the adopted, old ones
     RetiredLost,     // the confirm reads an adopted driver retired at idle as one that did not go on (before 2026-12-02)
     RollbackRestart, // a swap back ends the job's supervisor of another build than the target (before 2026-12-02)
+    ArchivedLost,    // the confirm reads a driver whose session the person archived during the install as lost
 };
 
 struct Options {
@@ -239,6 +245,7 @@ struct Before {
     std::string canaryWhy;       // why it could not run, else empty
     // The sessions whose adopted driver the target retired at idle after the swap (the confirm's `retired` lines).
     std::vector<std::uint64_t> retiredAtIdle;
+    std::vector<std::uint64_t> closedDuring;   // sessions archived during the install: their drivers ended by the close
 };
 
 class Engine {

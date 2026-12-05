@@ -95,7 +95,7 @@ The client window event supplies `active_tab` (zero-based) and `tab_count` in cu
 end by default. Set `tab_navigation_wrap` to `true` in client `config.json` to wrap around. Numbered shortcuts still select positions directly. In client `config.json`, `tab_navigation` maps chords
 to signed offsets.
 
-On an AI tab, Command-Up and Command-Down scroll to the transcript edges. Plain Up and Down are the prompt's and switch no account (Glenn, 2026-12-02: "I want to remove the fast up/down switching. It's too easy for a casual user to accidentally do it, unintended."): the shipped `account_switch_keys` map is empty. A person's own map (chord to -1 or 1) binds keys that cycle through signed-in accounts in roster order for the current session, on an empty prompt only: with any text in the draft they are not bound, whatever has the focus. Use `/login` to enroll a configured slot and `/logout` to sign out the active account.
+On an AI tab, Command-Option-Up and Command-Option-Down scroll to the transcript edges; Command-Up and Command-Down open the session menu (AGENTS.md "Sessions"). Plain Up and Down are the prompt's and switch no account (Glenn, 2026-12-02: "I want to remove the fast up/down switching. It's too easy for a casual user to accidentally do it, unintended."): the shipped `account_switch_keys` map is empty. A person's own map (chord to -1 or 1) binds keys that cycle through signed-in accounts in roster order for the current session, on an empty prompt only: with any text in the draft they are not bound, whatever has the focus. Use `/login` to enroll a configured slot and `/logout` to sign out the active account.
 
 When the server offers automatic selection for an AI with multiple linked accounts, the first menu row is
 **auto**. The tab caption also shows the concrete account currently in use. The sign-in card always identifies
@@ -235,7 +235,10 @@ pair. Not supported on iOS yet, where it says so.
 The fork can return `prompt_command` for a draft that should bypass the account reminder.
 
 `repeating_keys` lists the chords whose bindings run again at each repeat of a held key (by default the tab-switching
-chords); every other binding runs once per press (`docs/ui-configuration.md`).
+chords; Command-Up/Down, which open the session menu and move its light, run once per press); every other binding runs once per press (`docs/ui-configuration.md`).
+
+`session_menu_passes` lists the window actions whose bindings still run while the session menu is open, closing it (by
+default `new_session`, `archive_session`, `help` and `select_tab`); the open menu takes every other key and does nothing with it.
 
 `draft_commands_only: true` says the answer reads a `draft` whose first character is neither `/` nor whitespace
 only as "not empty": the window then asks `app.window` again for a keystroke into such a draft only when the draft
@@ -458,8 +461,16 @@ slot in the host's one ledger, counted with every other build on the machine, an
   `PYTHONPYCACHEPREFIX`, `XDG_CACHE_HOME`, and `GOCACHE` and `npm_config_cache` where none is set (`env.ts`
   `cacheEnv`, `account_runtime.cache_env`), so no tool reaches for a cache outside the list (Apple's `python3` writes
   its bytecode under HOME's `Library/Caches` otherwise).
-- Grok and Antigravity run whole inside their own sandbox-exec profiles (their account and room only); Muse has its
-  shell, writes and file reads off. Each RPC driver's login-shell probe for PATH (`project_tools.login_path`) starts
+- Grok and Antigravity run whole inside their own walls (their account and room only): sandbox-exec profiles on
+  macOS, and on Linux nexus-sandbox with the same grants as Linux can say them (`grok_account._command`,
+  `antigravity_account._command`): only the harness runs (`--exec`), it reads its account and writes its own data and
+  temporary directory, and it connects by TCP to port 443 only (`--net-tcp`); Antigravity's language server also
+  listens on an ephemeral port of its own, which it connects to. Its project tools are reached through
+  `nexus-sandbox dial` over a descriptor the driver passes in (`--dial-fd`, `dial.py`), since no unix socket is
+  reachable in the wall. Where Linux says less than macOS: Landlock filters TCP by port, not host, so port 443 (and
+  for Antigravity the ephemeral range) is reachable on any host, where macOS allows the ephemeral ports on localhost
+  only; DNS goes over UDP, which stays open, where macOS allows the system resolver only; and a fork is not refused
+  (macOS refuses Grok's fork without project tools). Muse has its shell, writes and file reads off. Each RPC driver's login-shell probe for PATH (`project_tools.login_path`) starts
   in `/`, not the home directory.
 - `ais.json` `admin` (`--no-sandbox`) is the one exception: that AI runs with no sandbox, as the person. So no other
   AI's wall writes the admin's directories on this machine (`policy::adminKeptOut`): what another AI left there would
@@ -921,6 +932,11 @@ only, so the block rides along once. Codex is told to read no `AGENTS.md` itself
 would cut at 32 KiB, so it has the one whole copy the launcher gives. The primary conversation has no project and gets
 no block.
 
+`tests/driver/agents_md_cases.json` names every harness and how it takes the block (new and resumed conversation).
+The launcher's test launches each one, admin or not; the rpc driver's test gives the block to each fake harness the way
+that harness takes instructions, and the Claude driver's test does the same for Claude. A harness added without a case
+fails all three, and a case whose harness lacks the block fails its driver's test.
+
 <a id="nothing-depends-on-remembering"></a>
 
 ## Nothing depends on remembering
@@ -1045,6 +1061,7 @@ the person's next key, as every line under the transcript does. `/usage` and `/i
 | `/model`, `/effort` | server (the picker: window) | no | lists, sets for the next turn | lists, sets |
 | `/goal`, `/goal clear` | server | no | answers, stops | answers, stops |
 | `/goal <text>` | server | no (its text is a prompt) | requests the goal through the session’s harness | refused with the reason: sign in first |
+| `/name <words>`, `/name` | server | no | names the session, or clears its name | names the session, or clears its name |
 | `/compact` | server | no | marks the next turn | marks the next turn |
 | `/clear` | server | no | clears | clears the window's own copy |
 | `/quiet`, `/quiet off`, `/loud` | window | no | sets | sets |
@@ -1368,11 +1385,13 @@ An AI's reply that holds a Markdown image of an absolute path, `![what](/dir/fil
 
 The window checks the bytes again when they arrive, shows at most eight images a reply and holds at most 64 MiB of them, letting go of the least recently drawn. An image that is not shown says why in its place, in one line: what the server refused and its reason, bytes that were no image, the server unreachable after three tries, or a server too old to send images. Only an AI's own reply shows images; a path in a person's message or another AI's bus message stays words. Nothing here shows the person what the AI could not already show: the AI can read every file under its working directory and could put its bytes in a reply as text. The window's record of the images is `src/reply_images.h`, modelled in `models/ReplyImages.tla`; the reading is `src/server/reply_image.h`.
 
-The optional `sounds` entries `open`, `close`, `dialog`, `confirm`, `cancel`, and `ready` use the same chirp fields. The client remembers /quiet across launches. /quiet off and /loud restore sound.
+The optional `sounds` entries `open`, `close`, `dialog`, `confirm`, `cancel`, `ready`, `session_close` and `session_new` use the same chirp fields, with `notes` (1 to 4, a whole number: that many struck notes stepping from `from_hz` to `to_hz` instead of one glide) and `synth` (a layered, bell-like timbre). `open` and `close` are the overlay showing and hiding. `session_close` is the close cue: a tab or an AI session closed (Command-W on a terminal's or another closable tab, a session archived), requested once per close on the press, in place of a dialog's accept cue when a dialog accepted the close; a question backed out of plays `cancel` alone. It ships as two parts, high then low: a struck bell at 590 Hz for 50 ms, then a plain tone falling 300 Hz to 270 Hz for 60 ms. `cancel` is a thin flat 285 Hz tone of 60 ms that rises over 25 ms and dissolves, so backing out never sounds like something was done.
 
-Copying selected transcript text clears its highlight and plays `sounds.copy`. All cues pass through the client audio player, where `/quiet` mutes cues for the selected session and account.
+A cue may be shaped, and may be several parts in a row. A shaped part (any of `attack_ms`, `decay_ms`, `sweep_ms` or `noise`; one note) rises linearly over `attack_ms` (0–100, tenths of a millisecond kept), falls exponentially to -60 dB `decay_ms` after that (0–4000), and fades over its last millisecond so it never clicks off; with `sweep_ms` (0–1000) its pitch moves from `from_hz` towards `to_hz` exponentially, nearly there by `sweep_ms`, and holds (a drum's kick); with `noise: true` it is seeded white noise, the same samples every time, and its pitch fields do nothing (a tick). `gap_ms` (0–1000) is silence before a part. `"parts": [...]` (2 to 4, and nothing else beside it) plays its parts in order as one cue; each is an object with these fields, or the name of another `sounds` entry that is one part, so two cues share it: the shipped `chick`, a noise tick of 8 ms, is not played alone. `session_new` is Command-N making a new session, played once on the press (Glenn, 2026-12-04: "cmd-n should have a sound too", "rising in tone", "chick-ah", "new_n1 is great. ship that"): the chick, then a short rising note, 500 Hz to 650 Hz over 60 ms with a 6 ms rise, 10 ms after it.
 
-In an AI chat, `transcript_scroll_keys` maps key chords to `top`, `bottom`, `page_up` or `page_down`. Control-Up and Control-Down snap to the oldest and newest displayed output. Page Up and Page Down move one viewport. The prompt retains focus.
+Copying selected transcript text clears its highlight and plays `sounds.copy`. All cues pass through the client audio player, where `/quiet` mutes cues for the selected session and account. With `NEXUS_SILENT=1` in its environment the window plays no cue at all (its audio output is never opened) and posts no system notification: every test, screenshot, mock and bench run sets it, so tests and benches make no sound and show nothing (AGENTS.md).
+
+In an AI chat, `transcript_scroll_keys` maps key chords to `top`, `bottom`, `page_up` or `page_down`. Command-Option-Up and Command-Option-Down (and Control-Up and Control-Down) snap to the oldest and newest displayed output. Page Up and Page Down move one viewport. The prompt retains focus.
 
 
 ### Complete UI profile

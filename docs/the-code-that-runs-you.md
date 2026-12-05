@@ -155,7 +155,7 @@ helper: `callHelper` in `drivers/claude/src/tool-helper.ts` and `call` in `drive
 run `<helper> mcp-call <context>` with your arguments as JSON on standard input, an empty environment, a 1 MiB cap,
 and a wait of the tool's `timeoutSeconds` in `tools.json` (by action; 15 seconds for most). The helper checks again and
 is the authority (for example `tools/sprint/main.go` refuses the server's own verbs). One line per call goes to the
-server's log, with the helper, the action and the exit, never an argument's value. The nova tools stream instead,
+server's log, with the helper, the action and the exit, never an argument's value. A tool that waits or runs for a time the AI can set takes `timeoutSeconds` (project_shell, nexus_ssh, nexus_github and the nova tools): the default and the ceiling of 14400 seconds (4 hours) are `timeoutArg` in `tools.json`, read by `served.lever` and `servedLever`; a call that runs out says "Timed out", with the limit it had and how to raise it (`drivers/rpc/test_own_timeout.py`, `drivers/claude/test/unit/own-timeout.test.ts`). A harness may end a call sooner (Muse's is 3 minutes), which a nexus_ssh job survives. nexus_secrets exec (at most 600, in `tools/secrets`) and nexus_registry keep their bounds: the helper holds secrets in the command's environment and ends it. The nova tools stream instead,
 through `drivers/claude/src/nova.ts` and `drivers/rpc/nexus_rpc/nova_tool.py`. The two drivers are kept in step by one
 set of cases, `tests/driver/tool_cases.json`, answered by `drivers/claude/test/unit/tool-cases.test.ts` and
 `drivers/rpc/test_tool_cases.py`; `drivers/rpc/test_tool_schemas_portable.py` refuses any pattern Go's regexp cannot

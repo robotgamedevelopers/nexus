@@ -5,12 +5,14 @@ package main
 import (
 	"bytes"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -258,4 +260,178 @@ print("listening", l.getsockname()[1])`
 	assert.NotEqual(t, 0, code, out)
 	assert.Contains(t, stderr, "PermissionError")
 	assert.NotContains(t, out, "listening")
+}
+
+// TestExecRunsOnlyTheNamedFiles: under --exec only the named program runs (its ELF interpreter beside it); what it
+// tries to start is refused by the kernel, though it lies under a system root.
+func TestExecRunsOnlyTheNamedFiles(t *testing.T) {
+	t.Parallel()
+	job, _ := scratch(t)
+	sh, err := filepath.EvalSymlinks("/bin/sh")
+	require.NoError(t, err)
+	code, _, stderr := sandbox(t, job, "--write", job, "--exec", sh, "--", sh, "-c", "exit 7")
+	assert.Equal(t, 7, code, stderr)
+	assert.Contains(t, stderr, "exec="+sh)
+	code, _, stderr = sandbox(t, job, "--write", job, "--exec", sh, "--", sh, "-c", "/bin/true")
+	assert.Equal(t, 126, code, "the shell could not run /bin/true: %s", stderr)
+	code, _, stderr = sandbox(t, job, "--write", job, "--", sh, "-c", "/bin/true")
+	assert.Equal(t, 0, code, "the control: without --exec it runs: %s", stderr)
+	// A file the command wrote cannot be run either: --write is written without execute.
+	require.NoError(t, os.WriteFile(filepath.Join(job, "x"), []byte("#!/bin/sh\nexit 0\n"), 0o755))
+	code, _, _ = sandbox(t, job, "--write", job, "--exec", sh, "--", sh, "-c", filepath.Join(job, "x"))
+	assert.Equal(t, 126, code)
+	code, _, stderr = sandbox(t, job, "--write", job, "--exec", sh, "--", "/bin/true")
+	assert.Equal(t, 2, code, "a command that is not an --exec file is refused before it starts")
+	assert.Contains(t, stderr, "bad_exec")
+}
+
+// tcpPy connects to 127.0.0.1:port and prints ok or the error's name.
+func tcpPy(port int) string {
+	return fmt.Sprintf(`import socket as s
+try:
+    s.create_connection(("127.0.0.1", %d), timeout=2).close(); print("ok")
+except OSError as e:
+    print(type(e).__name__)`, port)
+}
+
+func listener(t *testing.T) int {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = l.Close() })
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			_ = c.Close()
+		}
+	}()
+	return l.Addr().(*net.TCPAddr).Port
+}
+
+// TestNetTCPConnectsOnlyToItsPorts: --net-tcp reaches its port and no other TCP port, binds and listens on none, and
+// leaves UDP open (the resolver's).
+func TestNetTCPConnectsOnlyToItsPorts(t *testing.T) {
+	t.Parallel()
+	_, err := exec.LookPath("python3")
+	require.NoError(t, err, "python3 is on every Linux host this runs on")
+	job, _ := scratch(t)
+	named, other := listener(t), listener(t)
+	wall := []string{"--write", job, "--net-tcp", fmt.Sprint(named), "--"}
+	_, out, stderr := sandbox(t, job, append(wall, "python3", "-c", tcpPy(named))...)
+	assert.Equal(t, "ok\n", out, stderr)
+	assert.Contains(t, stderr, fmt.Sprintf("net=tcp:%d", named))
+	_, out, _ = sandbox(t, job, append(wall, "python3", "-c", tcpPy(other))...)
+	assert.Equal(t, "PermissionError\n", out, "a port --net-tcp does not name is refused")
+	_, out, _ = sandbox(t, job, "--write", job, "--", "python3", "-c", tcpPy(other))
+	assert.Equal(t, "ok\n", out, "the control: without --net-tcp the port is reached")
+	addr, got := udpListener(t)
+	host, port, _ := net.SplitHostPort(addr)
+	udp := fmt.Sprintf(`import socket as s
+s.socket(s.AF_INET, s.SOCK_DGRAM).sendto(b"x", (%q, %s)); print("sent")`, host, port)
+	_, out, stderr = sandbox(t, job, append(wall, "python3", "-c", udp)...)
+	assert.Equal(t, "sent\n", out, stderr)
+	assert.True(t, got(3*time.Second), "UDP stays open under --net-tcp")
+	for _, py := range []string{
+		`import socket as s; l = s.socket(); l.bind(("127.0.0.1", 0)); print("bound")`,
+		`import socket as s; l = s.socket(); l.listen(1); print("listening")`,
+	} {
+		_, out, stderr = sandbox(t, job, append(wall, "python3", "-c", py)...)
+		assert.Empty(t, out, "no TCP bind or listen under --net-tcp")
+		assert.Contains(t, stderr, "PermissionError")
+	}
+	code, _, stderr := sandbox(t, job, "--write", job, "--net-tcp", "443", "--net-deny", "--", "true")
+	assert.Equal(t, 2, code, stderr)
+}
+
+// TestNetTCPEphemeralListensOnItsOwnPort: --net-tcp ephemeral lets a program listen on an ephemeral port and connect
+// to it (Antigravity's language server), and still reaches no port below the range a local service listens on.
+func TestNetTCPEphemeralListensOnItsOwnPort(t *testing.T) {
+	t.Parallel()
+	_, err := exec.LookPath("python3")
+	require.NoError(t, err, "python3 is on every Linux host this runs on")
+	job, _ := scratch(t)
+	low, _ := ephemeralRange("/proc/sys/net/ipv4/ip_local_port_range")
+	require.NotZero(t, low)
+	// A local service below the range (as ssh, a database or a dev server listens).
+	var below net.Listener
+	for p := int(low) - 1; p > 1024 && below == nil; p-- {
+		below, _ = net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", p))
+	}
+	require.NotNil(t, below, "a free port below the ephemeral range")
+	t.Cleanup(func() { _ = below.Close() })
+	wall := []string{"--write", job, "--net-tcp", "443", "--net-tcp", "ephemeral", "--"}
+	own := `import socket as s
+l = s.socket(); l.bind(("127.0.0.1", 0)); l.listen(1)
+c = s.create_connection(l.getsockname(), timeout=2); a, _ = l.accept(); c.sendall(b"hi"); print(a.recv(2).decode())`
+	_, out, stderr := sandbox(t, job, append(wall, "python3", "-c", own)...)
+	assert.Equal(t, "hi\n", out, stderr)
+	assert.Contains(t, stderr, "net=tcp:443,ephemeral")
+	_, out, _ = sandbox(t, job, append(wall, "python3", "-c", tcpPy(below.Addr().(*net.TCPAddr).Port))...)
+	assert.Equal(t, "PermissionError\n", out, "a local service below the ephemeral range is not reached")
+	fixed := fmt.Sprintf(`import socket as s; l = s.socket(); l.bind(("127.0.0.1", %d)); print("bound")`, low-1)
+	_, out, stderr = sandbox(t, job, append(wall, "python3", "-c", fixed)...)
+	assert.Empty(t, out, "a fixed port is not bound")
+	assert.Contains(t, stderr, "PermissionError")
+}
+
+// TestDialReachesTheCaller: under --dial-fd, nova-sandbox dial inside the wall (here started by a shell, as a harness
+// starts an MCP server) hands the caller one end of a new connection and relays its stdin and stdout over it.
+func TestDialReachesTheCaller(t *testing.T) {
+	t.Parallel()
+	job, _ := scratch(t)
+	pair, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC, 0)
+	require.NoError(t, err)
+	mine := os.NewFile(uintptr(pair[0]), "caller")
+	theirs := os.NewFile(uintptr(pair[1]), "dial")
+	t.Cleanup(func() { _ = mine.Close() })
+	served := make(chan string, 1)
+	go func() {
+		buf, oob := make([]byte, 1), make([]byte, syscall.CmsgSpace(4))
+		_, oobn, _, _, err := syscall.Recvmsg(pair[0], buf, oob, 0)
+		if err != nil {
+			served <- "recvmsg: " + err.Error()
+			return
+		}
+		msgs, _ := syscall.ParseSocketControlMessage(oob[:oobn])
+		fds, _ := syscall.ParseUnixRights(&msgs[0])
+		conn := os.NewFile(uintptr(fds[0]), "conn")
+		line := make([]byte, 5)
+		_, _ = io.ReadFull(conn, line)
+		_, _ = conn.Write([]byte("back:" + string(line)))
+		_ = conn.Close()
+		served <- string(line)
+	}()
+	sh, err := filepath.EvalSymlinks("/bin/sh")
+	require.NoError(t, err)
+	b := bin(t)
+	cmd := exec.Command(b, "--write", job, "--exec", sh, "--exec", b, "--dial-fd", "3", "--", sh, "-c", "printf hello | "+b+" dial")
+	cmd.Env, cmd.Dir, cmd.ExtraFiles = []string{"PATH=/usr/bin:/bin", "HOME=" + job}, job, []*os.File{theirs}
+	var out, errb bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &errb
+	require.NoError(t, cmd.Run(), errb.String())
+	_ = theirs.Close()
+	assert.Equal(t, "hello", <-served)
+	assert.Equal(t, "back:hello", out.String())
+	assert.Contains(t, errb.String(), "dial=3")
+
+	// A descriptor that is not a unix stream socket is never carried in.
+	f, err := os.Open("/dev/null")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = f.Close() })
+	cmd = exec.Command(b, "--write", job, "--dial-fd", "3", "--", "true")
+	cmd.Env, cmd.Dir, cmd.ExtraFiles = []string{"PATH=/usr/bin:/bin", "HOME=" + job}, job, []*os.File{f}
+	errb.Reset()
+	cmd.Stdout, cmd.Stderr = nil, &errb
+	err = cmd.Run()
+	var ee *exec.ExitError
+	require.ErrorAs(t, err, &ee)
+	assert.Equal(t, 2, ee.ExitCode())
+	assert.Contains(t, errb.String(), "not an open socket")
+	// Outside a wall with --dial-fd, dial says why it cannot.
+	code, _, stderr := sandbox(t, job, "--write", job, "--exec", b, "--", b, "dial")
+	assert.Equal(t, 1, code)
+	assert.Contains(t, stderr, "run it inside a wall started with --dial-fd")
 }

@@ -1029,6 +1029,10 @@ jobs:
     if: (!inputs.only || contains(format(' {0} ', inputs.only), ' macos-release '))
     runs-on: [self-hosted, nexus-nightly, macOS, ARM64, xcode]
     timeout-minutes: 7200
+    # The tests that reach the window server (a window, the keyboard focus, a sound: tests/window/display_guard.h) run
+    # here only: the nightly's Mac is a bench no person works at. No pull-request job sets this; its Macs are the Studio's.
+    env:
+      NEXUS_TEST_DISPLAY: "1"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -1077,6 +1081,10 @@ jobs:
     if: (!inputs.only || contains(format(' {0} ', inputs.only), ' macos-debug '))
     runs-on: [self-hosted, nexus-nightly, macOS, ARM64, xcode]
     timeout-minutes: 7200
+    # The tests that reach the window server (a window, the keyboard focus, a sound: tests/window/display_guard.h) run
+    # here only: the nightly's Mac is a bench no person works at. No pull-request job sets this; its Macs are the Studio's.
+    env:
+      NEXUS_TEST_DISPLAY: "1"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:

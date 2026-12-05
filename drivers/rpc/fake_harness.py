@@ -173,6 +173,15 @@ def toolbox():
     return None
 
 
+# A held step in a test's notifications: wait until the file it names exists (fake_harness's own, never a method).
+AWAIT = "fake/await-file"
+
+
+def wait_for(path):
+    while not os.path.exists(path):
+        time.sleep(0.02)
+
+
 prompts = 0
 for line in sys.stdin:
     msg = json.loads(line)
@@ -445,17 +454,24 @@ for line in sys.stdin:
             if extra.exists():
                 result.update(json.loads(extra.read_text()))
         elif mode == "codex":
-            event(
-                "item/completed",
-                threadId=session,
-                turnId="t",
-                item={"type": "agentMessage", "text": "Reply ✅"},
-            )
+            reply = ("item/completed", {"threadId": session, "turnId": "t",
+                                        "item": {"type": "agentMessage", "text": "Reply ✅"}})
+            pending = []
+            held_turn = home / "turn-hold.json"
+            if held_turn.exists():
+                # A test's turn held open (link_e2e swap_keeps_work): the turn's start answered, its "before"
+                # notifications sent (a sub-agent started, a first reply), then nothing until the file "await" names
+                # exists, then the reply and the turn's end. Taken once: a later process (a driver started again)
+                # answers as ever.
+                spec = json.loads(held_turn.read_text())
+                held_turn.rename(home / "turn-hold.used")
+                pending = [(e["method"], e["params"]) for e in spec["before"]] + [(AWAIT, spec["await"]), reply]
+            else:
+                event(reply[0], **reply[1])
             # A test's notifications for the turn (its agents, say), sent before the turn completes.
             scripted = home / "codex-events.json"
-            pending = []
             if scripted.exists():
-                pending = [(e["method"], e["params"]) for e in json.loads(scripted.read_text())]
+                pending += [(e["method"], e["params"]) for e in json.loads(scripted.read_text())]
             pending.append(("turn/completed", {"threadId": session, "turn": {"id": "t", "status": "completed"}}))
             result = {"turn": {"id": "t"}}
         else:
@@ -482,10 +498,18 @@ for line in sys.stdin:
         result = {**result, **json.loads(answers.read_text())[m]}
     print(json.dumps({"id": msg["id"], "result": result}), flush=True)
     for method, params in pending:
-        event(method, **params)
+        if method == AWAIT:
+            wait_for(params)
+        else:
+            event(method, **params)
     pending = []
     # A test's notifications after the first turn has ended, with the harness kept: sub-agents that outlived it.
     later = home / "after-turn.json"
     if m in {"session/prompt", "turn/start"} and prompts == 1 and later.exists():
+        gate = home / "after-turn-await"
+        if gate.exists():
+            # Held until the file it names exists (the test's own moment for the sub-agent to finish), and taken once.
+            wait_for(gate.read_text().strip())
+            later = later.rename(home / "after-turn.used")
         for e in json.loads(later.read_text()):
             event(e["method"], **e["params"])

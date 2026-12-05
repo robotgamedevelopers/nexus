@@ -264,8 +264,9 @@ void printClients(const Paths& p, const std::string& serverCommand) {
     std::printf("nexus-mock: serving in %s\n\n"
         "A client reaches it as any server, running this on this machine instead of `nexus-server new`:\n\n"
         "  %s\n\n"
-        "The Mac window, as a window of its own (its HOME is the mock's, so it shares nothing with yours):\n\n"
-        "  HOME=%s <build>/nexus.app/Contents/MacOS/nexus --server localhost --server-command \"%s\"\n\n"
+        "The Mac window, as a window of its own (its HOME is the mock's, so it shares nothing with yours; NEXUS_SILENT=1:\n"
+        "it plays no sound and posts no notification on this machine):\n\n"
+        "  NEXUS_SILENT=1 HOME=%s <build>/nexus.app/Contents/MacOS/nexus --server localhost --server-command \"%s\"\n\n"
         "From another machine, --server <this machine> with the same --server-command. Stop it with:\n\n"
         "  nexus-mock stop --dir %s\n",
         p.dir.c_str(), serverCommand.c_str(), p.client.c_str(), serverCommand.c_str(), p.dir.c_str());

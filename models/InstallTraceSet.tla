@@ -13,7 +13,7 @@ EXTENDS Integers, Sequences, TLC, InstallTraceSetData
 CONSTANTS Fault
 
 VARIABLES pc, where, build, sup, stale, oldSwaps, draining, work, repair, healthy, forked, cut, result, intr, reads,
-          halted, breaks, force, adopted, idle, retired, lost, l, t, seed
+          halted, breaks, force, adopted, idle, retired, arch, archived, lost, l, t, seed
 
 \* The trace this behaviour follows.
 Trace == Traces[t]
@@ -21,9 +21,9 @@ Trace == Traces[t]
 I == INSTANCE Install
 
 specVars == <<pc, where, build, sup, stale, oldSwaps, draining, work, repair, healthy, forked, cut, result, intr,
-              reads, halted, breaks, force, adopted, idle, retired, lost>>
+              reads, halted, breaks, force, adopted, idle, retired, arch, archived, lost>>
 traceVars == <<pc, where, build, sup, stale, oldSwaps, draining, work, repair, healthy, forked, cut, result, intr,
-               reads, halted, breaks, force, adopted, idle, retired, lost, l, t, seed>>
+               reads, halted, breaks, force, adopted, idle, retired, arch, archived, lost, l, t, seed>>
 
 Is(k) ==
     LET r == Trace[k] IN
@@ -31,7 +31,7 @@ Is(k) ==
     /\ draining = r.draining /\ work = r.work /\ repair = r.repair
     /\ healthy = r.healthy /\ forked = r.forked /\ cut = r.cut /\ result = r.result
     /\ intr = r.intr /\ reads = r.reads /\ halted = r.halted
-    /\ breaks = r.breaks /\ force = r.force /\ adopted = r.adopted /\ idle = r.idle /\ retired = r.retired
+    /\ breaks = r.breaks /\ force = r.force /\ adopted = r.adopted /\ idle = r.idle /\ retired = r.retired /\ arch = r.arch /\ archived = r.archived
     /\ lost = r.lost
 
 Becomes(k) ==
@@ -40,7 +40,7 @@ Becomes(k) ==
     /\ oldSwaps' = r.oldSwaps /\ draining' = r.draining /\ work' = r.work /\ repair' = r.repair
     /\ healthy' = r.healthy /\ forked' = r.forked /\ cut' = r.cut /\ result' = r.result
     /\ intr' = r.intr /\ reads' = r.reads /\ halted' = r.halted
-    /\ breaks' = r.breaks /\ force' = r.force /\ adopted' = r.adopted /\ idle' = r.idle /\ retired' = r.retired
+    /\ breaks' = r.breaks /\ force' = r.force /\ adopted' = r.adopted /\ idle' = r.idle /\ retired' = r.retired /\ arch' = r.arch /\ archived' = r.archived
     /\ lost' = r.lost
 
 TraceMatches == Is(l)
