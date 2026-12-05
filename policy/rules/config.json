@@ -133,9 +133,9 @@
   "sign_in_on_select": true,
   "sounds": {
     "cancel": {
-      "attack_ms": 25,
-      "decay_ms": 30,
-      "duration_ms": 60,
+      "attack_ms": 12,
+      "decay_ms": 15,
+      "duration_ms": 30,
       "from_hz": 285,
       "gain": 0.05,
       "to_hz": 285
