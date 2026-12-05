@@ -5,15 +5,27 @@
 #   ~/.ssh/config.d/nova-fleet      one Host block per machine of the inventory: `Host <name> <address>`, HostName the
 #                                   record's address (its MagicDNS name, so the name resolves through MagicDNS and the
 #                                   connection travels over the tailnet whatever /etc/hosts maps the short name to),
-#                                   User the record's login, and the fleet's known hosts file
-#   ~/.ssh/nova-fleet.known_hosts   each machine's ed25519 host key, read from the machine itself over the play's own
-#                                   (host-key checked) connection; a machine offline in this run keeps the line the
-#                                   file held. Outside config.d, so a login that includes ~/.ssh/config.d/* never
-#                                   reads it as config.
-#   ~/.ssh/config                   `Include ~/.ssh/config.d/nova-fleet` as its first line (moved there from elsewhere
-#                                   at the top level; through a symlink to the file it names); nothing else in the
-#                                   file is touched. An Include of it inside a Host or Match block is left alone and
-#                                   reported: it applies to that block only, and moving it is the login's call.
+#                                   User the record's login, the fleet's known hosts file, and KexAlgorithms
+#                                   mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com only (a fleet sshd refuses
+#                                   classical kex, sshd.yml); then one `Host *` block for every other host:
+#                                   KexAlgorithms mlkem768x25519-sha256 first (sntrup761, then curve25519 for an
+#                                   sshd with no PQ kex) and Ciphers aes256-gcm, chacha20-poly1305. A user config is
+#                                   read before /etc/ssh, so this wins over macOS's /etc/ssh/crypto.conf (nistp256,
+#                                   aes128-gcm first).
+#   ~/.ssh/nova-fleet.known_hosts   each machine's ed25519 host key, and its post-quantum (mldsa44-ed25519) host key
+#                                   where it has one, read from the machine itself over the play's own (host-key
+#                                   checked) connection; a machine offline in this run keeps the lines the file held.
+#                                   A client that knows the type offers it first (HostKeyAlgorithms ^...) only to a
+#                                   machine whose key of that type this file holds: the line turns off OpenSSH's own
+#                                   preference for the types the file holds, so a machine without the key published
+#                                   keeps its ed25519 check. Outside config.d, so a login that includes ~/.ssh/config.d/*
+#                                   never reads it as config.
+#   ~/.ssh/config                   `Include ~/.ssh/config.d/nova-fleet` as its first line (moved there from anywhere
+#                                   else, a Host or Match block included, where it would apply to that block only;
+#                                   through a symlink to the file it names; the file as it was kept beside it as
+#                                   config.<n>.<time>~); nothing else in the file is touched. Never on the control node
+#                                   (tag:control): its ~/.ssh/config is its login's own, so it is only read, and a
+#                                   misplaced Include there is reported with the line to move by hand.
 #
 # Before anything is written, every machine checks the whole record and the keys, and the run is refused (nothing
 # written anywhere) on: an address that is not <label>.<the tailnet's MagicDNS suffix> or an IP; a user that is not a
@@ -55,6 +67,7 @@
     ssh_names_known_file: "{{ nova_home }}/.ssh/nova-fleet.known_hosts"
     ssh_names_include: "Include ~/.ssh/config.d/nova-fleet"
     ssh_names_host_key_default: /etc/ssh/ssh_host_ed25519_key.pub   # a machine's ssh_names_host_key overrides it
+    ssh_names_pq_host_key_default: "/etc/ssh/ssh_host_{{ nova_openssh_hostkey_type | replace('-', '_') }}_key.pub"   # a machine's ssh_names_pq_host_key overrides it
     # the machines of the inventory, those in this run, and those that answered this run's fact gathering
     ssh_names_hosts: "{{ groups['all'] | difference(groups['windows'] | default([])) | sort }}"   # not a plain Windows host (group windows)
     ssh_names_online: "{{ ansible_play_hosts_all | map('extract', hostvars) | selectattr('ansible_facts.env', 'defined') | map(attribute='inventory_hostname') | sort }}"
@@ -73,6 +86,14 @@
       {%-   set _ = c.append(h) -%}
       {%- endfor -%}
       {{ c }}
+    # $1: the login's ~/.ssh/config, $2: the play's Include line, then the names. ssh -G reads a copy without that line
+    # (-F), so a fleet file this ssh refuses (OpenSSH 10.6 and the old post-quantum type name, the MacBook 2026-12-04)
+    # never blocks its own rewrite; -F leaves out the system-wide file, where no login sets a HostKeyAlias.
+    ssh_names_alias_script: >-
+      c=$(mktemp "${TMPDIR:-/tmp}/ssh-names-alias.XXXXXX") || exit 1; trap 'rm -f "$c"' EXIT;
+      if [ -f "$1" ]; then awk -v i="$2" '{ l = $0; sub(/^[ \t]+/, "", l); sub(/[ \t\r]+$/, "", l); if (l != i) print }' "$1" > "$c" || exit 1; fi;
+      shift 2;
+      for h do g=$(ssh -G -F "$c" "$h") || exit 1; a=$(printf '%s\n' "$g" | awk '$1 == "hostkeyalias" { print $2 }'); [ -z "$a" ] || printf '%s %s\n' "$h" "$a"; done
     ssh_names_targets: "{{ ssh_names_online | reject('equalto', inventory_hostname) | list }}"
   tasks:
     - name: a write runs on every machine (each machine's file holds every machine's key)
@@ -116,9 +137,15 @@
       register: ssh_names_key_read
       failed_when: false
 
+    - name: the post-quantum host key this machine presents, where it has one (sshd.yml, openssh.yml)
+      ansible.builtin.slurp: { src: "{{ ssh_names_pq_host_key | default(ssh_names_pq_host_key_default) }}" }
+      register: ssh_names_pq_key_read
+      failed_when: false
+
     - name: the tailnet's nodes by address, and this machine's key as a known hosts entry
       ansible.builtin.set_fact:
         ssh_names_key: "{{ (ssh_names_key_read.content | default('') | b64decode).split()[:2] | join(' ') }}"
+        ssh_names_pq_key: "{{ (ssh_names_pq_key_read.content | default('') | b64decode).split()[:2] | join(' ') }}"
         ssh_names_suffix: "{{ (ssh_names_status.stdout | from_json).MagicDNSSuffix }}"
         ssh_names_tailnet: >-
           {%- set st = ssh_names_status.stdout | from_json -%}
@@ -158,6 +185,10 @@
           {%-   if h in ssh_names_online -%}
           {%-     set key = hostvars[h].ssh_names_key | default('') -%}
           {%-     set node = ssh_names_tailnet[a] | default(none) -%}
+          {%-     set pq = hostvars[h].ssh_names_pq_key | default('') -%}
+          {%-     if pq and pq is not match('^(' ~ (nova_sshd_hostkey_spellings | map('regex_escape') | join('|')) ~ ') [A-Za-z0-9+/=]+\Z') -%}
+          {%-       set _ = bad.append('machine ' ~ h ~ ' post-quantum host key in ' ~ (hostvars[h].ssh_names_pq_host_key | default(ssh_names_pq_host_key_default)) ~ ': not one ' ~ (nova_sshd_hostkey_spellings | join('/')) ~ ' key line') -%}
+          {%-     endif -%}
           {%-     if key is not match('^ssh-ed25519 [A-Za-z0-9+/=]+\Z') -%}
           {%-       set _ = bad.append('machine ' ~ h ~ ' host key: none read from ' ~ (hostvars[h].ssh_names_host_key | default(ssh_names_host_key_default))) -%}
           {%-     elif node is none -%}
@@ -182,9 +213,74 @@
         ssh_names_kept: >-
           {%- set kept = {} -%}
           {%- for line in (ssh_names_known_was.content | default('') | b64decode).splitlines() if line | trim | length > 0 -%}
-          {%- set _ = kept.update({line.split(' ')[0].split(',')[0]: line}) -%}
+          {%- set n = line.split(' ')[0].split(',')[0] -%}
+          {%- set _ = kept.update({n: (kept[n] ~ '\n' ~ line) if n in kept else line}) -%}
           {%- endfor -%}
           {{ kept }}
+
+    # an ssh_config naming a key type a client does not know fails every ssh of that client on the machine, even in a
+    # block that does not apply, so only the types every client of nova_ssh_names_clients knows (a path absent here is
+    # skipped; a client that cannot answer leaves the list empty, so no post-quantum line is written)
+    - name: the key types every ssh client on this machine knows
+      ansible.builtin.command:
+        argv: "{{ ['sh', '-c', ssh_names_qkey_script, 'ssh-names-qkey'] + nova_ssh_names_clients }}"
+        expand_argument_vars: false   # the script's $c, $n and $all are the shell's, never the environment's
+      vars:
+        ssh_names_qkey_script: |-
+          n=0
+          all=
+          for c in "$@"; do
+            case "$c" in */*) [ -x "$c" ] || continue ;; esac
+            k=$("$c" -Q key 2>/dev/null) || exit 0
+            n=$((n + 1))
+            all="$all$(printf '%s\n' "$k" | sort -u)
+          "
+          done
+          [ "$n" -gt 0 ] || exit 0
+          printf '%s' "$all" | grep . | sort | uniq -c | awk -v n="$n" '$1 == n { print $2 }'
+      register: ssh_names_q_key
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: the post-quantum user key types it offers to fleet machines, and the control node's key for root
+      ansible.builtin.set_fact:
+        ssh_names_pubkey_add: "{{ nova_sshd_pubkey_spellings | select('in', ssh_names_q_key.stdout_lines | default([])) | list }}"
+        ssh_names_hostkey_add: "{{ nova_sshd_hostkey_spellings | select('in', ssh_names_q_key.stdout_lines | default([])) | list }}"
+        ssh_names_root_identity: "{{ (nova_ssh_names_root_identity | default('') | string) if inventory_hostname in ssh_names_control else '' }}"
+
+    # A Host block of the login's own (on the control node, its ~/.ssh/config, only read) may give a fleet name a
+    # HostKeyAlias: its keys are then checked under the alias, in that login's own known hosts, never against this
+    # play's lines. The post-quantum type first there would fail the check, so such a name keeps OpenSSH's own choice.
+    # ssh -G reads the config only (no network), without the play's own file; a config of the login's own that ssh cannot
+    # read fails the run.
+    - name: the fleet names this login's ssh config checks under a host key alias of its own
+      ansible.builtin.command:
+        argv: "{{ ['sh', '-c', ssh_names_alias_script, 'ssh-names-alias', nova_home ~ '/.ssh/config', ssh_names_include] + ssh_names_hosts }}"
+        expand_argument_vars: false   # the script's $h, $g and $a are the shell's, never the environment's
+      register: ssh_names_alias_read
+      changed_when: false
+      check_mode: false
+      when: ssh_names_hostkey_add | length > 0
+
+    - name: those names
+      ansible.builtin.set_fact:
+        ssh_names_aliased: >-
+          {%- set out = [] -%}
+          {%- for line in ssh_names_alias_read.stdout_lines | default([]) -%}
+          {%-   set h, a = line.split(' ', 1) -%}
+          {%-   if a not in [h, hostvars[h].ansible_host] -%}{%- set _ = out.append(h) -%}{%- endif -%}
+          {%- endfor -%}
+          {{ out }}
+
+    - name: nova_ssh_names_root_identity is a key file path under ~ or absolute
+      ansible.builtin.assert:
+        that: ssh_names_root_identity is match('^(~/|/)[A-Za-z0-9._/-]+\Z')
+        fail_msg: >-
+          SSH-NAMES REFUSED nova_ssh_names_root_identity {{ ssh_names_root_identity | to_json }} is not a path (~/... or
+          /..., letters, digits and . _ / -); run: nova-fleet ssh-names -- -e nova_ssh_names_root_identity=~/.ssh/id_alice
+        quiet: true
+      when: ssh_names_root_identity | length > 0
 
     - name: the ssh config of the fleet
       ansible.builtin.template: { src: templates/ssh-names.config.j2, dest: "{{ ssh_names_dir }}/nova-fleet", mode: "0600" }
@@ -199,7 +295,7 @@
       register: ssh_names_config_was
       failed_when: false
 
-    - name: where the login's ssh config includes the fleet's (inside a Host or Match block it applies to that block only)
+    - name: where the login's ssh config includes the fleet's (after a Host or Match line, the block above holds it)
       ansible.builtin.set_fact:
         ssh_names_include_inside: >-
           {%- set ns = namespace(block=false, line=0) -%}
@@ -210,14 +306,26 @@
           {%-   endif -%}
           {%- endfor -%}
           {{ ns.line }}
+        ssh_names_include_first: >-
+          {{ ((ssh_names_config_was.content | default('') | b64decode).splitlines() | first | default('')) == ssh_names_include }}
 
-    - name: an Include inside a block is left alone
+    # The control node's ~/.ssh/config is its login's own file (on the Studio, Glenn's): the play never writes it, and
+    # says the one line to move when the Include is not first there.
+    - name: the control node's own ssh config is left alone
       ansible.builtin.debug:
         msg: >-
-          SSH-NAMES {{ inventory_hostname }} INCLUDE LEFT ALONE: line {{ ssh_names_include_inside }} of ~/.ssh/config
-          includes the fleet's file inside a Host or Match block, where it applies to that block only; move it to the
-          first line by hand for every fleet name to resolve
-      when: ssh_names_include_inside | int > 0
+          SSH-NAMES {{ inventory_hostname }} INCLUDE NOT WRITTEN: the control node's ~/.ssh/config is its login's own;
+          move the line `{{ ssh_names_include }}`{{ (' (line ' ~ ssh_names_include_inside ~ ')') if ssh_names_include_inside | int > 0 else '' }}
+          to the first line of that file by hand
+      when: inventory_hostname in ssh_names_control and not ssh_names_include_first | bool
+
+    - name: an Include inside a Host or Match block is moved out of it (there it applies to that block only)
+      ansible.builtin.debug:
+        msg: >-
+          SSH-NAMES {{ inventory_hostname }} INCLUDE {{ 'WOULD MOVE' if ansible_check_mode else 'MOVED' }}: line
+          {{ ssh_names_include_inside }} of ~/.ssh/config included the fleet's file after a Host or Match line; it goes
+          to the first line, the rest of the file byte for byte (backup beside it: config.<n>.<time>~)
+      when: inventory_hostname not in ssh_names_control and ssh_names_include_inside | int > 0
 
     - name: the Include, first in the login's ssh config (a Host block above it would swallow it)
       ansible.builtin.copy:
@@ -225,10 +333,60 @@
         content: "{{ ssh_names_include }}\n{{ ssh_names_rest }}"
         mode: "{{ omit if ssh_names_config_was.content is defined else '0600' }}"
         follow: true   # a ~/.ssh/config that is a symlink (dotfiles) stays one; the file it names is written
+        backup: true   # the file as it was, beside it as config.<n>.<time>~; undo: mv it back
       vars:
         ssh_names_rest: "{{ ssh_names_config_was.content | default('') | b64decode | regex_replace('(?m)^[ \\t]*' ~ (ssh_names_include | regex_escape) ~ '[ \\t]*\\r?(\\n|$)', '') }}"
       register: ssh_names_config_include
-      when: ssh_names_include_inside | int == 0
+      when: inventory_hostname not in ssh_names_control
+
+    # A key pair the fleet retired (nova_ssh_retired_keys: SHA256 fingerprints) leaves the login's ~/.ssh for
+    # ~/.ssh/retired/ (an undo is a mv back). A pair goes only when its public half has a retired fingerprint and its
+    # private half derives that same public key; a private half that derives another key, or none (a passphrase), is
+    # left and reported. The control node's pairs are its way in to every machine: they are left, and said. One line
+    # per pair: "<retired|would-retire|left> <path> <fingerprint>[: why]". authorized_keys is not touched.
+    - name: nova_ssh_retired_keys is a list of SHA256 fingerprints
+      ansible.builtin.assert:
+        that:
+          - nova_ssh_retired_keys is sequence and nova_ssh_retired_keys is not string
+          - nova_ssh_retired_keys | reject('match', '^SHA256:[A-Za-z0-9+/]{43}$') | list | length == 0
+        fail_msg: >-
+          nova_ssh_retired_keys must be a list of SHA256 fingerprints as ssh-keygen -l -E sha256 prints them, got
+          {{ nova_ssh_retired_keys }} (run: ssh-keygen -l -E sha256 -f <key>.pub)
+        quiet: true
+      when: nova_ssh_retired_keys | default([]) | length > 0
+
+    - name: the retired key pairs in the login's ~/.ssh (nova_ssh_retired_keys)
+      ansible.builtin.shell: |
+        retired=" $RETIRED "
+        for pub in "$SSH_DIR"/*.pub; do
+          [ -f "$pub" ] || continue
+          fp=$(ssh-keygen -l -E sha256 -f "$pub" 2>/dev/null | awk '{print $2}')
+          case "$retired" in *" $fp "*) ;; *) continue;; esac
+          key=${pub%.pub}
+          if [ -e "$key" ] && [ "$(ssh-keygen -y -P '' -f "$key" 2>/dev/null | awk '{print $2}')" != "$(awk '{print $2}' "$pub")" ]; then
+            echo "left $key $fp: the private half does not derive this public key without a passphrase"; continue
+          fi
+          why=; [ -e "$key" ] || why=": only the public half was here"
+          if [ -n "$CHECK" ]; then echo "would-retire $key $fp$why"; continue; fi
+          mkdir -p -m 700 "$SSH_DIR/retired" && if [ -e "$key" ]; then mv -f "$key" "$SSH_DIR/retired/"; fi &&
+            mv -f "$pub" "$SSH_DIR/retired/" && echo "retired $key $fp$why"
+        done
+      environment:
+        CHECK: "{{ '1' if ansible_check_mode else '' }}"
+        SSH_DIR: "{{ nova_home }}/.ssh"
+        RETIRED: "{{ nova_ssh_retired_keys | default([]) | join(' ') }}"   # fingerprints, checked above
+      register: ssh_names_retired
+      changed_when: ssh_names_retired.stdout_lines | select('match', '^retired ') | list | length > 0
+      check_mode: false
+      when: nova_ssh_retired_keys | default([]) | length > 0 and inventory_hostname not in ssh_names_control
+
+    - name: the retired keys' receipt
+      ansible.builtin.debug:
+        msg: >-
+          SSH-NAMES {{ inventory_hostname }} RETIRED-KEYS
+          {%- if inventory_hostname in ssh_names_control %} left: the control node's keys are the fleet's way in (retire them by hand)
+          {%- else %} {{ ssh_names_retired.stdout_lines | join('; ') or 'none here' }}{% endif %}
+      when: nova_ssh_retired_keys | default([]) | length > 0
 
     # Every pair must be refused: a login from one machine to another is a CI job's way to root there. Each line is
     # "<outcome> <target>: <ssh's last line>": open (logged in), hostkey (the target's host key is not the fleet's
@@ -281,7 +439,7 @@
           SSH-NAMES {{ inventory_hostname }} machines={{ ssh_names_hosts | length }} online={{ ssh_names_online | length }}
           config={{ (w ~ 'written') if ssh_names_config is changed else 'same' }}
           known_hosts={{ (w ~ 'written') if ssh_names_known is changed else 'same' }}
-          include={{ 'inside-a-block' if ssh_names_include_inside | int > 0 else (w ~ 'set') if ssh_names_config_include is changed else 'first' }}
+          include={{ ('first' if ssh_names_include_first | bool else 'not-first-left') if inventory_hostname in ssh_names_control else (w ~ 'moved-out-of-a-block') if ssh_names_include_inside | int > 0 and ssh_names_config_include is changed else (w ~ 'set') if ssh_names_config_include is changed else 'first' }}
           unchecked={{ ssh_names_online | select('in', ssh_names_unchecked) | join(',') or '-' }}
           {%- if ansible_check_mode %} (check: nothing changed){% endif %}
       vars:
