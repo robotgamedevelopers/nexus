@@ -138,6 +138,9 @@ export type DriverMessage =
     | { kind: 'compaction'; phase: 'end'; ok: boolean }
     // Claude Code's own name for the session, when it changes (session-title.ts; an older server skips it).
     | { kind: 'name'; text: string }
+    // What the AI is doing, in the status vocabulary (status.ts; docs/driver-protocol.md `status`): only to a server
+    // whose server line named "status".
+    | { kind: 'status'; state: 'idle' | 'working' | 'done' | 'blocked'; blocked_on?: 'auth' | 'permission' | 'question' | 'credits' | 'error'; msg?: string; resets_at?: number }
     | { kind: 'text-end'; turn: number }
     | { kind: 'tool'; turn: number; name: string; summary: string }
     | { kind: 'queue'; turn: number; steer: number[]; follow_up: number[] }

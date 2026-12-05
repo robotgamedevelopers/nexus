@@ -111,7 +111,10 @@ void hub_holds_done_until_seen() {
     Hub hub(store);
     const SessionId ada = ensureOne(hub, "ada");
     const SessionId bo = ensureOne(hub, "bo");
-    const auto status = [&](SessionId id) { return hub.state().find(id)->status; };
+    // No status at all reads as a state no session has, so a check against any real one fails.
+    const auto status = [&](SessionId id) {
+        return hub.state().find(id)->status.value_or(ProgramStatus{StatusState::Blocked, BlockedKind::None, "no status", 0});
+    };
     CHECK(status(ada) == ProgramStatus{});
     CHECK(hub.setActivity(ada, Activity::Busy));
     CHECK(status(ada).state == StatusState::Working);
@@ -152,6 +155,41 @@ void hub_holds_done_until_seen() {
     CHECK(status(bo) == ProgramStatus{});
 }
 
+// The wire (schema/Nexus.schema SessionChange.status): each state rides to a window as it is, a change of it alone is a
+// diff, and a session with no status reads as none, never idle.
+void wire_carries_the_status() {
+    for (const ProgramStatus& st : {ProgramStatus{}, ProgramStatus{StatusState::Working, BlockedKind::None, "tests", 0},
+             ProgramStatus{StatusState::Done}, blocked(BlockedKind::Auth, "signed out"),
+             blocked(BlockedKind::Permission, "Bash"), blocked(BlockedKind::Question, "Which branch?"),
+             blocked(BlockedKind::Credits, "Out of credits on one@example.test", 1796005393),
+             blocked(BlockedKind::Error, "Grok refused the prompt: Internal error")}) {
+        auto view = std::make_shared<SessionView>();
+        view->id = 4;
+        view->info.aiName = "ada";
+        view->status = st;
+        Sessions server({view});
+        Sessions window;
+        window.apply_string(server.init_diff());
+        CHECK(window.find(4) != nullptr && window.find(4)->status == st);
+        CHECK(window == server);
+    }
+    auto none = std::make_shared<SessionView>();
+    none->id = 5;
+    none->info.aiName = "bo";
+    Sessions older({none});
+    Sessions window;
+    window.apply_string(older.init_diff());
+    CHECK(window.find(5) != nullptr && !window.find(5)->status.has_value());
+    // Only the status changed: the diff carries it.
+    auto done = std::make_shared<SessionView>(*none);
+    done->status = ProgramStatus{StatusState::Done};
+    Sessions next({done});
+    const std::string diff = next.diff_from(older);
+    CHECK(!diff.empty());
+    window.apply_string(diff);
+    CHECK(window.find(5)->status == ProgramStatus{StatusState::Done});
+}
+
 } // namespace
 
 int main() {
@@ -159,6 +197,7 @@ int main() {
     typed_report_is_preferred();
     status_line_for_who();
     hub_holds_done_until_seen();
+    wire_carries_the_status();
     if (failures != 0) {
         std::fprintf(stderr, "%d check(s) failed\n", failures);
         return 1;

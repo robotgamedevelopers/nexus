@@ -1,0 +1,42 @@
+{
+ "about": "The status every driver says (docs/driver-protocol.md `status`; Glenn, 2026-12-05: \"Let's learn what we can from rex and incorporate its good ideas\"), defined once for every harness: drivers/rpc/test_status_cases.py answers the cases of Codex, Antigravity, Grok and Muse, drivers/claude/test/unit/status-cases.test.ts Claude's. Each case is one turn of a driver whose server line named \"status\", its harness a fake that answers with the case's event: a reply (the turn ends well), the account's usage limit, a login the harness cannot use, or a refusal in the harness's own words. `statuses` is every status line the driver writes from the send to the turn's done, in order: working first, then done, or blocked with what it waits on. `msg_has` is words the blocked line's msg must hold: the harness's own, never a cause the driver made up. A harness with no case of every event, or a case no driver answers, fails both tests.",
+ "now": 1796000000,
+ "events": ["reply", "usage-limit", "signed-out", "refusal"],
+ "cases": [
+  {"harness": "claude", "event": "reply", "statuses": [{"state": "working"}, {"state": "done"}]},
+  {"harness": "claude", "event": "usage-limit", "said": "You've hit your session limit · resets 5pm (Europe/London)",
+   "statuses": [{"state": "working"}, {"state": "blocked", "blocked_on": "credits", "resets_at": 1796058000}], "msg_has": "session limit"},
+  {"harness": "claude", "event": "signed-out", "said": "Not logged in",
+   "statuses": [{"state": "working"}, {"state": "blocked", "blocked_on": "auth"}], "msg_has": "Not logged in"},
+  {"harness": "claude", "event": "refusal", "said": "API Error: 500 Internal server error",
+   "statuses": [{"state": "working"}, {"state": "blocked", "blocked_on": "error"}], "msg_has": "Internal server error"},
+
+  {"harness": "codex", "event": "reply", "statuses": [{"state": "working"}, {"state": "done"}]},
+  {"harness": "codex", "event": "usage-limit", "error": {"code": -32000, "data": {"codexErrorInfo": "usageLimitExceeded"}},
+   "statuses": [{"state": "working"}, {"state": "blocked", "blocked_on": "credits"}]},
+  {"harness": "codex", "event": "signed-out", "statuses": [{"state": "working"}, {"state": "blocked", "blocked_on": "auth"}]},
+  {"harness": "codex", "event": "refusal", "error": {"code": -32603, "message": "stream disconnected before completion"},
+   "statuses": [{"state": "working"}, {"state": "blocked", "blocked_on": "error"}], "msg_has": "stream disconnected before completion"},
+
+  {"harness": "antigravity", "event": "reply", "statuses": [{"state": "working"}, {"state": "done"}]},
+  {"harness": "antigravity", "event": "usage-limit", "error": {"code": -32000, "message": "Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 2h5m."},
+   "statuses": [{"state": "working"}, {"state": "blocked", "blocked_on": "credits", "resets_at": 1796007500}]},
+  {"harness": "antigravity", "event": "signed-out", "statuses": [{"state": "working"}, {"state": "blocked", "blocked_on": "auth"}]},
+  {"harness": "antigravity", "event": "refusal", "error": {"code": -32603, "message": "model gateway returned 502"},
+   "statuses": [{"state": "working"}, {"state": "blocked", "blocked_on": "error"}], "msg_has": "model gateway returned 502"},
+
+  {"harness": "grok", "event": "reply", "statuses": [{"state": "working"}, {"state": "done"}]},
+  {"harness": "grok", "event": "usage-limit", "error": {"code": -32000, "data": {"kind": "usage_pool_exhausted"}},
+   "statuses": [{"state": "working"}, {"state": "blocked", "blocked_on": "credits"}]},
+  {"harness": "grok", "event": "signed-out", "statuses": [{"state": "working"}, {"state": "blocked", "blocked_on": "auth"}]},
+  {"harness": "grok", "event": "refusal", "error": {"code": -32603, "message": "Internal error"},
+   "statuses": [{"state": "working"}, {"state": "blocked", "blocked_on": "error"}], "msg_has": "Internal error"},
+
+  {"harness": "muse", "event": "reply", "statuses": [{"state": "working"}, {"state": "done"}]},
+  {"harness": "muse", "event": "usage-limit", "error": {"code": -32000, "data": {"quota": {"limitKind": "tierLimit", "resetsAtMs": 1796090400123}}},
+   "statuses": [{"state": "working"}, {"state": "blocked", "blocked_on": "credits", "resets_at": 1796090400}]},
+  {"harness": "muse", "event": "signed-out", "statuses": [{"state": "working"}, {"state": "blocked", "blocked_on": "auth"}]},
+  {"harness": "muse", "event": "refusal", "error": {"code": -32603, "message": "tool runner crashed"},
+   "statuses": [{"state": "working"}, {"state": "blocked", "blocked_on": "error"}], "msg_has": "tool runner crashed"}
+ ]
+}

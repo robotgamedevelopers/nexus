@@ -2462,6 +2462,9 @@ void Drivers::readSome(sync::SessionId id, Slot& t, Output& out, Millis now, std
             if (hello) p.harness = hello->harness;
             driver::ServerInfo info;
             if (options_.secrets) info.features.push_back("secrets");
+            // The driver's status lines (docs/driver-protocol.md `status`): it writes them only once told this server
+            // reads them, so an older server's driver tests and logs see none.
+            info.features.push_back("status");
             if (p.nativeBus) {
                 info.features.push_back("native-bus");
                 info.features.push_back("bus-status");

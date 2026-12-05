@@ -65,6 +65,7 @@ import { kDefaultMaxSubagents, kMostMaxSubagents, parseMaxSubagents } from './su
 import { nativeBusStatus, type BusStatus, busSendTool, ledgerTools, type LedgerArgs, type LedgerAsk, nativeBusTool, type NativeSend, type PeerMessage } from './bus-sender.js';
 
 import { isAccountName, kTokenFile } from './account.js';
+import { StatusVoice, type StatusLine } from './status.js';
 import {
     cut,
     decodeServerLine,
@@ -654,6 +655,8 @@ export class Driver {
     private house: HouseServer = {house: false};
     private houseChanged: (() => void) | undefined;
     private secrets = false;                     // the server line named "secrets"
+    // The server line named "status": the driver says what the AI is doing in the status vocabulary (status.ts).
+    private statusVoice: StatusVoice | undefined;
     private asks = 0;                            // the last ask-secret number minted
     private asking: { ask: number; resolve: (answer: string) => void } | undefined;
     private toolNote: string | undefined;        // the AI's tools dropped and are back: said with the next prompt
@@ -880,7 +883,12 @@ export class Driver {
                 this.host.write(encode({ kind: 'settled', turn: m.turn, aborted: m.outcome === 'stopped' }));
             }
             this.host.write(encode(m));
+            if (this.statusVoice !== undefined) this.sayStatus(this.statusVoice.wrote(m));
         }
+    }
+
+    private sayStatus(lines: StatusLine[]): void {
+        for (const l of lines) if (!this.ended) this.host.write(encode(l));
     }
 
     /**
@@ -1352,6 +1360,7 @@ export class Driver {
                     this.ledger = m.features.includes('ledger');
                     this.repeatWakes = m.features.includes('repeat-wakes');
                     this.secrets = m.features.includes('secrets');
+                    if (m.features.includes('status')) this.statusVoice = new StatusVoice();
                     this.house = {house: m.features.includes('house'), ui: m.features.includes('ui'), ...(m.source !== undefined ? {source: m.source} : {}),
                         ...(m.build !== undefined ? {build: m.build} : {}), ...(m.version !== undefined ? {version: m.version} : {})};
                     this.houseChanged?.();
@@ -1390,6 +1399,7 @@ export class Driver {
             textOpen: false, held: '', streamed: new Set(), steers: [],
         };
         this.open = t;
+        if (this.statusVoice !== undefined) this.sayStatus(this.statusVoice.opened());
         this.pending = {};
         this.finished = [];
         this.commands = 0;
