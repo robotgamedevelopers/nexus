@@ -319,3 +319,9 @@ Line numbers are v1.0.19 (tag v1.0.19, commit 8ed00239) throughout. The body of 
 - 10.19: a click on a notification about a session its AI's tab does not show finds no tab (src/main.cpp:1121-1127).
 - 10.20: the hotkey's show and hide are immediate, with no zoom or fade (src/overlay.cpp:13-15; 08).
 - 10.20: `ui_flags` lacks `session_menu_wrap_sessions`, `session_menu_follows_tab_step`, `session_menu_repeats`, `archive_clean_session_without_asking`, `prompt_history` and `prompt_history_repeat` (policy/rules/config.json:613-625).
+
+## 11 Toolkit
+
+- 11.3: Tab from the prompt has no lasting effect on desktop (the prompt takes the focus back every frame), so "show details" and other kit buttons in an AI tab have no keyboard path.
+- 11.5: /logout is a toolkit dialog whose close box takes the first focus: Enter or Space on opening closes it without logging out.
+- 11.9: every toolkit control (buttons, fields, the text area, menus, popovers, dialog cards, tabs, panels) is drawn with square corners.

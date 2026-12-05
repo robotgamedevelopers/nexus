@@ -120,7 +120,7 @@ innermost focus scope: an open menu or dialog is a scope, otherwise the whole wi
 **The prompt takes the focus back.** On a desktop or tablet, while the prompt shows and no picker, dialog or find bar
 holds the focus, nexus gives the focus to the prompt every frame (part 05). So Tab from the prompt has no lasting
 effect: the focus returns to the prompt by the next frame. In an AI tab a button such as "show details" therefore has
-no keyboard path (Build this: as live). On the phone layout (`focus_prompt` off) Tab does move through the list's
+no keyboard path today. Build this: a keyboard path for it (R019; see 4.3 and 10.10). On the phone layout (`focus_prompt` off) Tab does move through the list's
 rows and the back chevron, and Enter or Space activates them, unless a window binding captures the same chord.
 
 **Focus ring.** Shown only after a key press (not a modifier alone); any pointer press hides it. It is a 1-point solid
@@ -184,7 +184,7 @@ at the top (iPad, part 07), centred across at the dialog inset from the top. The
 
 Because the close button is the first focusable control, it takes the focus when the dialog opens. So, in the sign-out
 dialog, **Enter or Space on opening activates the close button: the dialog closes and nothing is signed out.** Tab
-moves close → Cancel → Sign out → close. Escape or a press outside cancels. (Build this: as live.)
+moves close → Cancel → Sign out → close. Escape or a press outside cancels. Build this: the logout question is a policy modal, not this toolkit dialog: the question alone, Enter yes, Escape no (R114; see 7.10).
 
 **Menu inside a dialog** (the account dialog's list). Rows are 26 high with padding 8 across and gap 6: a 12-point
 check column (`accent` check for the current account), a body-role label that never wraps, then space. Fill: clear at
@@ -276,7 +276,7 @@ The Dashboard is an HTML page in the toolkit's page view. nexus passes the page 
   along the top, down the right side. Where the perimeter is not a whole number of patterns, a seam shows at that
   start point.
 - **Corners of toolkit controls**: square everywhere (buttons, fields, the text area, menus, popovers, dialog cards,
-  tabs, panels). A 3-point radius exists in the toolkit but nothing applies it. (Build this: square.)
+  tabs, panels). A 3-point radius exists in the toolkit but nothing applies it. Build this: every control nexus draws is rounded (R020); the radius keys are in 3.x and 7.x.
 - **The text area's box** (the prompt): padding 4 above and below and 6 at the right; a 1-point border on the right,
   top and bottom that nexus leaves invisible; nexus removes the left padding and border and draws the prompt's own
   rounded box around it (part 05). Its height is rows × line height + 10. It scrolls up and down, never across.
