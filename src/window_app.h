@@ -40,8 +40,9 @@ struct MenuRow {
 };
 // A modal the window draws (policy/rules/client/window.star _modals; Glenn, 2026-12-04: "All modals should be one
 // thing, with configuration passed in from starlark"): all of it is the policy's, and src/view.cpp modalCard draws every
-// one the same way. Its title; the lines under it ({name} fields the window fills from what opened it); its buttons in
-// order, each with its words and its role: "yes" runs the modal's action (and is Enter), "no" closes it (and is Escape).
+// one the same way. Its title and the lines under it ({name} fields the window fills from what opened it); its buttons,
+// if any (the shipped modals have none: "enter/esc are implicit."), each with its words and its role: "yes" runs the
+// modal's action as Enter does, "no" closes it as Escape does.
 struct ModalButton {
     std::string label, role;
     bool operator==(const ModalButton&) const = default;
@@ -360,8 +361,8 @@ private:
 // Reads a window answer's menu_rows (docs/policy.md, The iPhone's form) into `rows`: absent is none; a malformed list is
 // refused, with why. readWindow uses it on every answer; a test reads one alone.
 bool readMenuRows(std::string_view json, std::vector<MenuRow>& rows, std::string& why);
-// Reads a window answer's modals into `modals`: absent is none; a modal with no title, an unknown action, no button, a
-// button with no words or an unknown role, or a field (none is drawn yet) is refused, with why.
+// Reads a window answer's modals into `modals`: absent is none; a modal with no title, an unknown action, more than 4
+// buttons, a button with no words or an unknown role, or a field (none is drawn yet) is refused, with why.
 bool readModals(std::string_view json, std::map<std::string, ModalSpec>& modals, std::string& why);
 
 } // namespace nexus

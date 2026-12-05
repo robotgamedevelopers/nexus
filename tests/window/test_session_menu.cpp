@@ -574,13 +574,14 @@ void commandArrowsStep() {
 }
 
 // Command-W always asks first, with the policy's archive_session modal (window.star _modals; Glenn, 2026-12-04:
-// "Archive session?", "press enter, yes. cancel no."): the one question "Archive session?" as the card's title and no
-// second wording of it, with yes and no, and nothing sent while it asks. Escape and no leave the session; Enter and yes
-// archive it (a stop, a close that says "archive", and an ensure of the AI). Y and N are not answers. A key's answer
-// takes the modal down in the frame it is pressed in. Once the server holds the session no more, the tab shows its
-// neighbour, the next older session. Plants: send the close on the press of Command-W (the first "nothing sent" check
-// fails); drop Enter from FrameHost::route (the Enter check fails); show the AI's first session after a close (the
-// neighbour check fails); put the old body question back in window.star (the one-wording check fails).
+// "Archive session?", "press enter, yes. cancel no.", "no rounded yes/no buttons", "just the question.", "enter/esc
+// are implicit.", "we are MINIMAL here"): the card holds the one question "Archive session?" and nothing else, no
+// button, and nothing is sent while it asks. Escape and a press outside the card leave the session; Enter archives it
+// (a stop, a close that says "archive", and an ensure of the AI). Y and N are not answers. A key's answer takes the
+// modal down in the frame it is pressed in. Once the server holds the session no more, the tab shows its neighbour,
+// the next older session. Plants: send the close on the press of Command-W (the first "nothing sent" check fails);
+// drop Enter from FrameHost::route (the Enter check fails); show the AI's first session after a close (the neighbour
+// check fails); give the shipped modal buttons again (the question-only check fails).
 void archiveAsksFirst() {
     Window w({{1, "first"}, {2, "second"}, {3, "third"}});
     w.pick(0);                                    // "third"
@@ -589,18 +590,12 @@ void archiveAsksFirst() {
     w.commandW();
     CHECK(w.view.modal && w.view.modal->id == "archive_session" && w.view.modal->subject == 3);
     CHECK(openModal(w.view) != nullptr && std::string(openModal(w.view)) == "modal");
-    CHECK(w.view.modalButtons.size() == 2);
-    const auto yes = [&] { return w.view.modalButtons.size() == 2 ? w.view.modalButtons[0] : kPrLayoutNodeNone; };
-    const auto no = [&] { return w.view.modalButtons.size() == 2 ? w.view.modalButtons[1] : kPrLayoutNodeNone; };
-    CHECK(w.textOf(yes()) == "yes" && w.textOf(no()) == "no");
-    // The question once, inside the card.
+    CHECK(w.view.modalButtons.empty());
+    // The question, once, and nothing else in the card.
     PrLayoutNode card = kPrLayoutNodeNone;
     for (const auto& p : w.view.popups)
         if (p.kind == "modal") card = p.card;
-    const std::string shown = w.textOf(card);
-    CHECK(shown.find("Archive session?") != std::string::npos);
-    CHECK(shown.find("Archive session?") == shown.rfind("Archive session?"));
-    CHECK(shown.find("Do you really") == std::string::npos);
+    CHECK(w.textOf(card) == "Archive session?");
     CHECK(w.link.sent.size() == sent);            // nothing sent while it asks
     w.key(PrAppKey('A'), PrAppKeyCode_KeyA);      // any other key: still asking, nothing typed or sent
     CHECK(w.view.modal && w.link.sent.size() == sent && w.ai().draft.empty());
@@ -608,15 +603,13 @@ void archiveAsksFirst() {
     w.key(PrAppKey('Y'), PrAppKeyCode_KeyY);
     CHECK(w.view.modal && w.link.sent.size() == sent && w.ai().draft.empty());
     w.key(PrAppKey_Escape, PrAppKeyCode_Escape);  // one frame: gone in it
-    CHECK(!w.view.modal && w.link.sent.size() == sent && w.view.modalButtons.empty());
+    CHECK(!w.view.modal && w.link.sent.size() == sent);
+    // A press outside the card: no.
     w.commandW();
-    w.click(no());
+    CHECK(w.view.modal);
+    w.click(PrVec2{4, w.extent.y - 4});
     w.frames(2);
     CHECK(!w.view.modal && w.link.sent.size() == sent);
-    w.commandW();
-    w.click(yes());
-    w.frames(2);
-    CHECK(!w.view.modal && w.closesOf(sent, 3) == 1);
     sent = w.link.sent.size();
     w.commandW();
     w.key(PrAppKey_Enter, PrAppKeyCode_Enter);
