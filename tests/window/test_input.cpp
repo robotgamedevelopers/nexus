@@ -10522,6 +10522,9 @@ void typingDuringALoadKeepsTheDraft() {
     FrameHost host;
     HandLoader loader;
     bareHost(h, host, loader);
+    // Text pasted as typed (ui_flags.paste_as_quote off), so the draft reads as one line; quoting a paste is
+    // pasteQuotesAsADoubleClickDoes's.
+    h.view.windowApp.surface.flags.paste_as_quote = false;
     h.type("one ");
     pasteText(h, host, std::string(8192, 'x'));
     h.type("two");
