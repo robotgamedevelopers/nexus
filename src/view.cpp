@@ -7621,7 +7621,7 @@ struct Builder {
         // What an address looks like, in the empty field (the owner 2026-12-02: "I have no idea what to put in.").
         field.placeholder = sv(look.words.server_placeholder);
         field.inputKind = PrAppTextInputKind_Email;   // a keyboard with @, and no capitals put in
-        const PrLayoutNode edit = prKitTextField(kit, body, field, PrKitFieldStyle{});
+        const PrLayoutNode edit = prKitTextField(kit, body, field, PrKitFieldStyle{.size = PrKitControlSize_Sm});
         view.textFields.push_back(edit);
         if (prUiFocus(ui) != edit) prUiSetFocus(ui, edit);
         PrStringView changed{};

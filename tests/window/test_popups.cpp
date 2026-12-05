@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <set>
@@ -69,9 +70,10 @@ struct FakeSecrets final : Secrets {
 
 struct FakeServerChoice final : ServerChoice {
     bool on = false;
+    std::string text = "me@server.test";
     bool asking() override { return on; }
     std::string_view current() override { return "me@server.test"; }
-    std::string_view typed() override { return "me@server.test"; }
+    std::string_view typed() override { return text; }
     std::string_view problem() override { return {}; }
     void type(std::string_view) override {}
     void submit() override { on = false; }
@@ -351,6 +353,51 @@ void dialogs() {
             w.server.on = true;
             w.frames(4);
             CHECK(w.centred("server"));
+        }
+    }
+}
+
+// The server dialog says what to type, in one plain line, and its empty field shows an example in full (the owner,
+// 2026-12-03: "I have no idea what to put in."): X// on an iPhone's narrower card, and the placeholder, you@your-mac.your-tailnet.ts.net, is drawn whole inside the field
+// at both sizes and both text scales (a placeholder cut at the field's edge shows half an address). Plants: the
+// four-line description of PR 812 (policy/rules/config.json server_description), a field in the body type, which cuts the placeholder
+// at the field's edge.
+void serverDialogSaysWhatToType() {
+    for (const auto& [size, name] : {std::pair{PrVec2{1032, 1376}, "iPad"}, std::pair{PrVec2{402, 874}, "iPhone"}}) {
+        Window w(size);
+        w.view.askedTextSteps = -2;      // the text scale an iOS window starts at (style.h kDefaultTextSteps)
+        w.server.text.clear();
+        w.server.on = true;
+        w.frames(4);
+        const PrLayoutNode card = w.popup("server");
+        CHECK(card != kPrLayoutNodeNone);
+        if (card == kPrLayoutNodeNone) continue;
+        const PrRect box = w.bounds(card);
+        PrLayoutNode about = kPrLayoutNodeNone, hint = kPrLayoutNodeNone;
+        const std::function<void(PrLayoutNode)> walk = [&](PrLayoutNode n) {
+            if (prLayoutNodeKind(w.tree, n) == PrLayoutNodeKind_Text) {
+                const auto t = prLayoutNodeText(w.tree, n);
+                const std::string_view text(t.data, t.size);
+                if (text == w.look.words.server_description) about = n;
+                if (text == w.look.words.server_placeholder) hint = n;
+            }
+            for (PrLayoutNode c = prLayoutNodeFirstChild(w.tree, n); c != kPrLayoutNodeNone; c = prLayoutNodeNextSibling(w.tree, c))
+                walk(c);
+        };
+        walk(card);
+        CHECK(about != kPrLayoutNodeNone && hint != kPrLayoutNodeNone);
+        if (about == kPrLayoutNodeNone || hint == kPrLayoutNodeNone) continue;
+        const PrRect a = w.bounds(about), h = w.bounds(hint);
+        const float line = w.kit->theme.types[PrKitTextRole_Body].lineHeight;
+        const int lines = int(std::lround((a.bottom - a.top) / line));
+        std::fprintf(stderr, "%s: description %d line(s) of %.1f; placeholder %.1f..%.1f in the card %.1f..%.1f\n", name,
+                     lines, line, h.left, h.right, box.left, box.right);
+        CHECK(lines <= 2);
+        CHECK(h.left >= box.left && h.right <= box.right);
+        CHECK(!w.view.textFields.empty());
+        if (!w.view.textFields.empty()) {
+            const PrRect field = w.bounds(w.view.textFields.back());
+            CHECK(h.left >= field.left && h.right <= field.right);
         }
     }
 }
@@ -774,6 +821,7 @@ int main() {
     refusal();
     signIn();
     dialogs();
+    serverDialogSaysWhatToType();
     askHidesTheSelector();
     askCardLook();
     askTakesAllInput();
