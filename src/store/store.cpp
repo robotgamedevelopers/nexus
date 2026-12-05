@@ -324,6 +324,23 @@ void get_names(Reader& r, Info& info) {
     }
 }
 
+// Optional trailing tag, after the names in a SetInfo change and at the end of a session's snapshot frame: the session
+// is clean (0xAB, no payload). Old readers skip it; no tag, not clean: an older session reads dirty, so Command-W asks.
+constexpr std::uint8_t kSessionClean = 0xAB;
+void put_clean(Writer& w, const Info& info) {
+    if (info.clean) w.u8(kSessionClean);
+}
+void get_clean(Reader& r, Info& info) {
+    Reader extension = r;
+    if (!r.done() && extension.u8() == kSessionClean) {
+        info.clean = true;
+        r = extension;
+    }
+}
+
+// The store's own number for a notice entry (sync::EntryKind::Notice): the one kind an append of leaves a session clean.
+constexpr std::uint8_t kNoticeKind = 2;
+
 // A change's fields: an append's entry, an enqueue's prompt, a driver, an info; a dequeue has none.
 void put_change(Writer& w, const Change& c) {
     if (c.kind == Change::Kind::Append) {
@@ -344,6 +361,7 @@ void put_change(Writer& w, const Change& c) {
         put_goal(w, c.info);
         put_closed(w, c.info);
         put_names(w, c.info);
+        put_clean(w, c.info);
     }
 }
 
@@ -613,22 +631,33 @@ std::vector<std::pair<std::string, std::uint64_t>> Store::applied_from(const std
 void Store::apply(std::uint64_t session, std::span<const Change> changes, const std::string& client,
                   std::uint64_t num) {
     if (!changes.empty()) {
-        if (sessions_.find(session) == sessions_.end()) {
+        const bool made = sessions_.find(session) == sessions_.end();
+        if (made) {
             next_session_ = session + 1;    // refusal() let it be made only as the next
         }
         Session& t = sessions_[session];
-        for (const Change& c : changes) {
+        bool dirtied = false;
+        for (std::size_t i = 0; i < changes.size(); ++i) {
+            const Change& c = changes[i];
             if (c.kind == Change::Kind::Append) {
                 t.transcript.push_back(c.entry);
+                dirtied = dirtied || c.entry.kind != kNoticeKind;
             } else if (c.kind == Change::Kind::Enqueue) {
                 t.queue.push_back(c.prompt);
+                dirtied = true;
             } else if (c.kind == Change::Kind::Dequeue) {
                 t.queue.erase(t.queue.begin());     // commit and replay refuse a dequeue from an empty queue
             } else if (c.kind == Change::Kind::SetInfo) {
+                // Clean is the store's to keep (store.h Info::clean): set only by the info that makes the session.
+                const bool clean = made && i == 0 ? c.info.clean : t.info.clean;
                 t.info = c.info;
+                t.info.clean = clean;
             } else {
                 t.driver = c.driver;
             }
+        }
+        if (dirtied || t.info.closed) {
+            t.info.clean = false;
         }
     }
     if (!client.empty()) {
@@ -836,6 +865,7 @@ Status Store::replay_record(std::span<const std::uint8_t> rec, std::uint64_t seq
                 get_goal(in, c.info);
                 get_closed(in, c.info);
                 get_names(in, c.info);
+                get_clean(in, c.info);
             }
         } else if (framed) {
             ++skipped_;
@@ -917,6 +947,7 @@ Bytes Store::encode_snapshot() const {
         put_working(frame, t.driver);
         put_goal_commands(frame, t.driver);
         put_names(frame, t.info);
+        put_clean(frame, t.info);
         w.bytes(frame.out());
     }
     w.u32(std::uint32_t(applied_.size()));
@@ -1008,6 +1039,7 @@ Status Store::replay_snapshot(std::span<const std::uint8_t> snap) {
                 (!t.driver.queued_goals.empty() && t.driver.queued_goals.back() >= t.queue.size()))
                 return unreadable(dir_, what, "invalid native goal positions");
             get_names(in, t.info);
+            get_clean(in, t.info);
         }
         // A framed session may go on with what a later format adds, which is skipped.
         if (framed && !framedIn.ok()) {

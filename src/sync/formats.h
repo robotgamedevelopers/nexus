@@ -82,7 +82,9 @@ constexpr std::uint32_t kOldestServer = kActsFormat;
 // false, which is the browser flow it always had.
 // SessionInfo.name, harness_name and prompt_name (a session's names, docs/formats.md "Session names") read through: an
 // older window skips them and labels the session from the prompts it holds; an older server leaves them empty.
-constexpr std::uint64_t kSchemaBuild = 0xdec9cf525bc07776ull;
+// SessionInfo.clean (a session with nothing in it yet but notices, docs/formats.md "Clean sessions") reads
+// through: an older window skips it and asks before it archives; an older server leaves it false.
+constexpr std::uint64_t kSchemaBuild = 0xc3bbc9ef4d2086f1ull;
 
 // What each end says first on a link (schema/Nexus.schema table Hello): the format it speaks (proto), the oldest of
 // the other end it works with (minPeer), and schema's build version of the tables it speaks (schema; 0: an end from

@@ -107,6 +107,27 @@ void applyStoredChange(StoredSession& s, const SessionChange& c) {
     }
 }
 
+void applyStoredStep(StoredSession& s, bool made, const std::vector<SessionChange>& changes) {
+    bool clean = s.info.clean;
+    bool dirtied = false;
+    for (std::size_t i = 0; i < changes.size(); ++i) {
+        const SessionChange& c = changes[i];
+        applyStoredChange(s, c);
+        if (c.close || c.clearTranscript) {
+            dirtied = true;     // a close, and a cleared context (an entry of its own kind in the store)
+        } else if (c.take) {
+        } else if (c.info) {
+            clean = made && i == 0 ? c.info->clean : clean;
+        } else if (c.driver) {
+        } else if (c.entry) {
+            dirtied = dirtied || c.entry->kind != EntryKind::Notice;
+        } else {
+            dirtied = true;     // a queued prompt
+        }
+    }
+    s.info.clean = clean && !dirtied;
+}
+
 const StoredSession* MemoryStore::find(SessionId id) const {
     auto it = sessions_.find(id);
     return it == sessions_.end() ? nullptr : &it->second;
@@ -152,13 +173,12 @@ bool MemoryStore::commit(SessionId id, const std::vector<SessionChange>& changes
         return false;
     }
     if (!changes.empty()) {
-        if (find(id) == nullptr) {
+        const bool made = find(id) == nullptr;
+        if (made) {
             ++next_;
         }
         StoredSession& s = sessions_[id];
-        for (const SessionChange& c : changes) {
-            applyStoredChange(s, c);
-        }
+        applyStoredStep(s, made, changes);
         if (changes.back().close) {
             closed_.emplace(id, std::move(s));
             sessions_.erase(id);
@@ -1929,7 +1949,9 @@ bool Hub::make(const Action& action, const SessionInfo& info, std::string* why, 
     }
     const SessionId id = store_.nextId();
     std::string failed;
-    if (!store_.commit(id, {infoChange(info)}, client, action.num, &failed)) {
+    SessionInfo made = info;
+    made.clean = true;      // nothing in it yet (SessionInfo::clean)
+    if (!store_.commit(id, {infoChange(made)}, client, action.num, &failed)) {
         if (why != nullptr) {
             *why = "no session made for " + action.aiName + ": " + failed;
         }

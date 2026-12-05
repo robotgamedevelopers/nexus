@@ -11,6 +11,7 @@
 #include "store/fs.h"
 #include "store/journal.h"
 #include "sync/actions.h"
+#include "sync/client.h"
 #include "sync/bus_peer.h"
 #include "sync/hub.h"
 #include "sync/mirror.h"
@@ -1932,6 +1933,46 @@ void test_close() {
     }
 }
 
+// Glenn, 2026-12-04: "so there is a dirty flag per-session, and if not dirty, no confirm"; the owner: "there is only
+// archive". A session the server makes is clean until anything but a notice goes into it, and stays so across a
+// restart; a clean session archives like any other, and the store keeps it closed and not clean. Plant: drop
+// `out.clean = i.clean` from durable.cpp toInfo; session 3 reads dirty after the restart.
+void test_clean() {
+    store::MemFs fs;
+    store::StoreOptions options;
+    {
+        server::DurableStore ds;
+        CHECK(openOn(fs, ds, options));
+        Hub hub(ds);
+        std::string why;
+        CHECK(hub.apply(ensure(1, "ada"), &why, "w"));
+        CHECK(hub.apply(create(2, "ada", 1), &why, "w"));
+        CHECK(hub.apply(create(3, "ada", 1), &why, "w"));
+        CHECK(hub.apply(act(4, ActionKind::Send, 2, "hello"), &why, "w"));
+        CHECK(ds.find(1)->info.clean && !ds.find(2)->info.clean && ds.find(3)->info.clean);
+        CHECK(hub.state().find(3) != nullptr && hub.state().find(3)->info.clean);
+    }
+    fs.crash(fs.plan_all(false));
+    {
+        server::DurableStore ds;
+        CHECK(openOn(fs, ds, options));
+        Hub hub(ds);
+        std::string why;
+        CHECK(ds.find(1)->info.clean && !ds.find(2)->info.clean && ds.find(3)->info.clean);
+        CHECK(hub.state().find(3) != nullptr && hub.state().find(3)->info.clean);
+        CHECK(hub.apply(act(5, ActionKind::Close, 3, std::string(kArchiveClose)), &why, "w"));
+        CHECK(ds.closed(3) && ds.find(3) == nullptr && hub.state().find(3) == nullptr);
+    }
+    fs.crash(fs.plan_all(false));
+    {
+        std::unique_ptr<store::Store> raw;
+        CHECK(store::Store::open(fs, "store", {}, raw).is_ok());
+        const store::Session* archived = raw ? raw->session(3) : nullptr;
+        CHECK(archived != nullptr && archived->info.closed && !archived->info.clean);
+        CHECK(raw && raw->session(1)->info.clean && !raw->session(2)->info.clean && !raw->session(2)->info.closed);
+    }
+}
+
 // A close in a batch is told only after its flush; a crash before the flush loses it whole, and the session is open,
 // counted and shown again (the window never heard of the close).
 void test_close_batch() {
@@ -2039,7 +2080,7 @@ const Group kGroups[] = {{"restart", test_restart}, {"resend", test_resend}, {"c
                          {"native_bus_outside_session", test_native_bus_outside_session}, {"friend_status", test_friend_status},
                          {"friend_notes", test_friend_notes}, {"friend_notes_hub", test_friend_notes_hub},
                          {"native_bus_envelope", test_native_bus_envelope},
-                         {"close", test_close}, {"close_batch", test_close_batch},
+                         {"close", test_close}, {"clean", test_clean}, {"close_batch", test_close_batch},
                          {"several_sessions", test_several_sessions}};
 
 } // namespace

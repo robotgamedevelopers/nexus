@@ -46,8 +46,9 @@ public:
 
     // Test-only, for the trace binding's negative checks (tests/store/session_close_walk.cpp --fault), which TLC must
     // reject (models/SessionLife.tla): CountClosed counts closed sessions toward the limit, as before closing existed;
-    // VolatileClose closes a session here but writes it to the store still open. Never set by the server.
-    enum class TestFault { None, CountClosed, VolatileClose };
+    // VolatileClose closes a session here but writes it to the store still open; NeverDirty keeps a session clean here
+    // whatever goes into it, so Command-W would archive a dirty session with no question. Never set by the server.
+    enum class TestFault { None, CountClosed, VolatileClose, NeverDirty };
     void testFault(TestFault fault) { fault_ = fault; }
 
     // Group commit (store::Store::begin_batch, flush): every commit until flush() is applied here and appended, and

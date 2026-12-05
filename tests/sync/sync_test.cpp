@@ -1304,6 +1304,12 @@ void actions_session_kinds() {
     CHECK(threw);
 }
 
+// A session as the server makes it: clean, nothing in it yet (SessionInfo::clean).
+SessionInfo madeClean(SessionInfo info) {
+    info.clean = true;
+    return info;
+}
+
 // An ensure makes a session only for an AI that has none: two windows ensuring one AI give it one session, and
 // both are counted. Ids are minted from 1, in order.
 void hub_ensure_makes_one() {
@@ -1317,7 +1323,7 @@ void hub_ensure_makes_one() {
     CHECK(hub.apply(ensure(2, "bo"), &why, "w2"));
     CHECK(store.size() == 2 && store.nextId() == 3);
     CHECK(store.applied("w1") == 2 && store.applied("w2") == 2);
-    CHECK(hub.state().find(1)->info == (SessionInfo{"ada", "harness-ada", "acct", "m0", "e0"}));
+    CHECK(hub.state().find(1)->info == madeClean(SessionInfo{"ada", "harness-ada", "acct", "m0", "e0"}));
     CHECK(hub.state().find(2)->info.aiName == "bo");
     CHECK(hub.state().first("ada")->id == 1 && hub.state().first("cy") == nullptr);
     // refused, counted, nothing made: an AI named by nothing, or past the limit, or text carried
@@ -1343,15 +1349,15 @@ void hub_create_copies_settings() {
     CHECK(!hub.apply(create(7, "ada", 9), &why, "w"));
     CHECK(why == "no session 9 to copy");
     CHECK(store.size() == 3 && store.applied("w") == 7);
-    CHECK(hub.state().find(2)->info == (SessionInfo{"ada", "harness-ada", "work", "opus", "high"}));
-    CHECK(hub.state().find(3)->info == (SessionInfo{"bo", "harness-bo", "work", "opus", "high"}));
+    CHECK(hub.state().find(2)->info == madeClean(SessionInfo{"ada", "harness-ada", "work", "opus", "high"}));
+    CHECK(hub.state().find(3)->info == madeClean(SessionInfo{"bo", "harness-bo", "work", "opus", "high"}));
     // the AI's first session is still the lowest id
     CHECK(hub.state().first("ada")->id == 1);
     // without a responder, the default harness and no settings
     MemoryStore plain;
     Hub bare(plain);
     CHECK(bare.apply(create(1, "ada", 0)));
-    CHECK(bare.state().find(1)->info == infoOf("ada"));
+    CHECK(bare.state().find(1)->info == madeClean(infoOf("ada")));
 }
 
 // Ids are never reused: the store's counter outlives the hub, and a session once made stays.
@@ -3783,6 +3789,47 @@ void hub_close_frees_the_place() {
     CHECK((r.closedIds == std::vector<SessionId>{1, 2}));
 }
 
+// The dirty flag over the in-memory store (sync::applyStoredStep, the same rule as store::Store::apply): a session made
+// is clean, a notice keeps it so, a prompt makes it dirty for good (a later info that says clean does not undo it), and
+// a clean session archives like any other ("there is only archive"). Plant: let a later info set clean in
+// applyStoredStep; the dirty check fails.
+void hub_clean_flag() {
+    MemoryStore store;
+    Hub hub(store);
+    withSessions(hub, {"ada", "bo"});
+    std::string why;
+    CHECK(hub.state().find(1)->info.clean && hub.state().find(2)->info.clean);
+    CHECK(store.commit(2, {SessionChange{entry(EntryKind::Notice, "hello"), {}}}, {}, 0, &why));
+    CHECK(store.find(2)->info.clean);
+    CHECK(hub.apply(act(ActionKind::Send, 1, "work"), &why));
+    CHECK(!store.find(1)->info.clean && !hub.state().find(1)->info.clean);
+    CHECK(store.commit(1, {infoChange(madeClean(store.find(1)->info))}, {}, 0, &why));
+    CHECK(!store.find(1)->info.clean);
+    CHECK(hub.apply(act(ActionKind::Close, 2, std::string(kArchiveClose)), &why));
+    CHECK(store.closed(2) && hub.state().find(2) == nullptr);
+}
+
+// Whether Command-W asks (sync::archivesWithoutAsking): not when the server holds the session clean, nor, from a server
+// that does not say, when every entry from the transcript's start is a notice and nothing is queued; otherwise it asks.
+// Plant: drop the `info.clean` line; the server-clean case with its start not held fails.
+void archives_without_asking_rule() {
+    SessionView v;
+    CHECK(archivesWithoutAsking(v));                                     // nothing in it at all
+    v.entries.push_back(entry(EntryKind::Notice, "made"));
+    CHECK(archivesWithoutAsking(v));
+    v.queue.push_back("later");
+    CHECK(!archivesWithoutAsking(v));
+    v.queue.clear();
+    v.entries.push_back(entry(EntryKind::Person, "hi"));
+    CHECK(!archivesWithoutAsking(v));
+    SessionView tail;
+    tail.first = 3;                                                      // its start not held: cannot tell
+    tail.entries.push_back(entry(EntryKind::Notice, "x"));
+    CHECK(!archivesWithoutAsking(tail));
+    tail.info.clean = true;                                              // the server says
+    CHECK(archivesWithoutAsking(tail));
+}
+
 // What a confirmed /close sends: a close of the session the tab shows, then an ensure of its AI; nothing from a tab that
 // shows no session, a dashboard's or a terminal's.
 void close_actions_rules() {
@@ -3958,6 +4005,8 @@ const Case kCases[] = {
     {"stop_target_rules", stop_target_rules},
     {"stop_never_filtered_by_the_window", stop_never_filtered_by_the_window},
     {"hub_close_frees_the_place", hub_close_frees_the_place},
+    {"hub_clean_flag", hub_clean_flag},
+    {"archives_without_asking_rule", archives_without_asking_rule},
     {"close_actions_rules", close_actions_rules},
     {"mirror_follows_a_closed_session", mirror_follows_a_closed_session},
     {"sessions_activity_and_tool_lines", sessions_activity_and_tool_lines},

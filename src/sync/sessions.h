@@ -83,6 +83,10 @@ struct SessionInfo {
     std::string name{};
     std::string harnessName{};
     std::string promptName{};
+    // Clean: made new, and nothing in it yet but notices (AGENTS.md "Sessions": "so there is a dirty flag per-session,
+    // and if not dirty, no confirm"). The server keeps it (store::Info::clean, applyStoredStep): only the info that makes
+    // a session sets it, and an entry of any kind but a notice, a queued prompt, or a cleared context clears it for good.
+    bool clean = false;
     bool operator==(const SessionInfo&) const = default;
 };
 
@@ -173,6 +177,18 @@ struct SessionView {
 };
 
 using SessionRef = std::shared_ptr<const SessionView>;
+
+// Whether Command-W archives the session with no question, as far as its state tells (AGENTS.md "Sessions": "so there
+// is a dirty flag per-session, and if not dirty, no confirm"): the server holds it clean (SessionInfo::clean), or, from
+// a server that does not say, every entry of it from its transcript's start is a notice and nothing is queued. The
+// window adds its own prompt's draft, queue and held message (view.cpp ArchiveSession).
+inline bool archivesWithoutAsking(const SessionView& v) {
+    if (v.info.clean) return true;
+    if (v.first != 0 || !v.queue.empty()) return false;
+    for (const EntryRef& e : v.entries)
+        if (!e || e->kind != EntryKind::Notice) return false;
+    return true;
+}
 
 // Whether the serialized sender and body of a Bus entry may be displayed under this session's roster.
 bool visibleBus(std::string_view text, const SessionView& view);
