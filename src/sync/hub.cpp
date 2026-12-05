@@ -4498,7 +4498,9 @@ LedgerView Hub::ledgerView(SessionId id, const std::vector<std::string>* waiting
     // Oldest first by the time each was sent (an ISO time sorts as text; one not known goes first), so the summary's
     // "newest" are the newest.
     std::stable_sort(view.sent.begin(), view.sent.end(), [](const LedgerView::Mail& a, const LedgerView::Mail& b) {
-        const auto key = [](const LedgerView::Mail& m) { return !m.sent.empty() && m.sent[0] >= '0' && m.sent[0] <= '9' ? m.sent : std::string(); };
+        const auto key = [](const LedgerView::Mail& m) {
+            return !m.sent.empty() && m.sent[0] >= '0' && m.sent[0] <= '9' ? m.sent : std::string();
+        };
         return key(a) < key(b);
     });
     for (const auto& h : held_) {

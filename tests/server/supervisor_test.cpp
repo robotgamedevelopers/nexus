@@ -4106,7 +4106,7 @@ void testSteering() {
         old.summary = true;
         Output initial;
         Supervisor s(c, old, kStart, &initial);
-        s.noteEndedJobs("worker 42");
+        s.noteEndedWork({"worker 42"});
         auto native = written(s.message(Hello{1, "h"}, kStart + 1));
         CHECK((native == std::vector<ServerMessage>{Send{1, "/goal clear", false, true}}));
         auto literal = written(s.message(doneOf(1), kStart + 2));
@@ -4115,7 +4115,7 @@ void testSteering() {
             const auto& next = std::get<Send>(literal.front());
             CHECK(!next.goalCommand && contains(next.prompt, "worker 42") && next.prompt.ends_with("SUMMARY next"));
         }
-        CHECK(!s.state().summary && s.endedJobs().empty());
+        CHECK(!s.state().summary && s.endedWork().empty());
     }
     // Wakes, bus prompts and server reminders cannot become native operations by copying the command.
     {

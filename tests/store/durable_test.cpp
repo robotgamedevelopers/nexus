@@ -1530,8 +1530,8 @@ void test_ledger() {
         CHECK(!hub.receiveBus("bo", "1764590000000-0", "eve", "hello", "hello", &why) && has(why, "bo is off duty"));
         // ada sees what it sent and where it is.
         list = hub.ledgerAsk(1, Ask("list"), why);
-        CHECK(has(list, "You sent, not yet given to its recipient:\n- to bo, sent 2025-12-01T12:03:07Z, \"Stop the bench\": "
-                        "QUEUED since 2025-12-01T12:03:07Z: nexus holds it. bo is off duty"));
+        CHECK(has(list, "You sent, not yet given to its recipient:\n- to bo, sent 2025-12-01T12:03:07Z, \"Stop the bench\" "
+                        "(id " + held + "): QUEUED since 2025-12-01T12:03:07Z: nexus holds it. bo is off duty"));
     }
     // A restart keeps the declarations and the presence: Nexus never changes either.
     fs.crash(fs.plan_all(false));
@@ -1634,6 +1634,103 @@ void test_ledger() {
     CHECK(!has(hub.ledgerAsk(bo, Ask("list"), why), "own-"));
     // Ids are never reused: the next declaration is own-4.
     CHECK(hub.ledgerAsk(bo, Ask("declare", {}, "x"), why).starts_with("Declared own-4: x."));
+}
+
+// A long outage (Stella, 2026-12-04, rough edges re-de245ee5 and re-2df00a28: "and 1181 more" old sends listed, the
+// person's new request after that history): the return summary puts the new requests waiting for the AI first, in the
+// order they came, and its old sends after them in a short summary that names the newest few, says how many and where
+// to read every one; a send still held keeps that status; rendering the summary resends nothing, marks nothing given
+// and changes nothing in the store.
+void test_ledger_backlog() {
+    class Driver final : public Responder {
+    public:
+        SessionInfo defaults(const std::string& name) const override { return {name, "driver", {}, {}, {}}; }
+        std::vector<SessionChange> prepareBus(SessionId, const std::string& prompt, std::string&) override {
+            given.push_back(prompt);
+            return {};
+        }
+        std::vector<SessionChange> send(SessionId, const std::string&) override { return {}; }
+        std::vector<SessionChange> stop(SessionId) override { return {}; }
+        void sent(SessionId, bool) override {}
+        void configured(SessionId, const SessionInfo&) override {}
+        std::vector<SessionChange> queue(SessionId, const std::string& text) override { return {SessionChange{nullptr, text}}; }
+        std::vector<std::string> given;
+    } driver;
+    store::MemFs fs;
+    accounts::Registry registry;
+    registry.ais.push_back({"ada", {}, {}, {}});
+    registry.ais.push_back({"bo", {}, {}, {}});
+    std::uint64_t clock = 1764590587123;    // 2025-12-01T12:03:07Z
+    const auto has = [](const std::string& s, const std::string& part) { return s.find(part) != std::string::npos; };
+    std::string why;
+    const auto ensure = [](std::uint64_t num, std::string ai) {
+        Action a;
+        a.num = num;
+        a.kind = ActionKind::Ensure;
+        a.aiName = std::move(ai);
+        return a;
+    };
+    const auto off = [] {
+        Hub::LedgerAsk a;
+        a.action = "duty";
+        a.state = "off";
+        return a;
+    };
+    server::DurableStore ds;
+    CHECK(openOn(fs, ds));
+    Hub hub(ds, Limits{}, &driver);
+    hub.useAccounts(registry, nullptr);
+    hub.goalsWith([&] { return clock; });
+    CHECK(hub.apply(ensure(1, "ada"), &why, "w"));
+    CHECK(hub.apply(ensure(2, "bo"), &why, "w"));
+    const SessionId ada = 1, bo = 2;
+    CHECK(!hub.ledgerAsk(ada, off(), why).empty() && !hub.ledgerAsk(bo, off(), why).empty());
+    // bo's old sends to ada, all held while ada is off duty.
+    constexpr std::size_t kOld = 30;
+    std::vector<std::string> old;
+    for (std::size_t i = 0; i < kOld; ++i) {
+        char nonce[40];
+        std::snprintf(nonce, sizeof nonce, "%032zx", i + 1);
+        old.push_back(hub.sendBus(bo, nonce, "ada", "old " + std::to_string(i), "Old news.", {}, why));
+        CHECK(!old.back().empty());
+        clock += 1000;
+    }
+    // Two new requests for bo, after them.
+    CHECK(!hub.sendBus(ada, std::string(32, 'e'), "bo", "new request one", "Please look.", {}, why).empty());
+    clock += 1000;
+    CHECK(!hub.sendBus(ada, std::string(32, 'f'), "bo", "new request two", "And this.", {}, why).empty());
+    // bo's continuing conversation, and the server started again.
+    DriverState had;
+    had.nextTurn = 4;
+    CHECK(ds.commit(bo, {SessionChange{nullptr, {}, had}}, "", 0, &why));
+    CHECK(ds.commit(bo, {SessionChange{entry(EntryKind::AI, "Working on it."), {}}}, "", 0, &why));
+    const auto keys = ds.appliedFrom("");
+    const auto firstOld = hub.busDelivery(bo, old.front());
+    CHECK(has(firstOld, "QUEUED"));
+    hub.serverStarted();
+    clock += 1000;
+    const auto summary = hub.returnSummary(bo);
+    const auto waiting = summary.find("Waiting for you, oldest first:");
+    const auto one = summary.find("\"new request one\""), two = summary.find("\"new request two\"");
+    const auto sent = summary.find("You sent " + std::to_string(kOld) + " messages not yet given to their recipients; "
+                                   "the newest 3 named here, every one in nexus_own list, each one's place by "
+                                   "nexus_bus_status delivery with its id:");
+    CHECK(waiting != std::string::npos && one != std::string::npos && two != std::string::npos &&
+          sent != std::string::npos);
+    CHECK(waiting < one && one < two && two < sent);    // both requests first, in the order they came
+    // The old sends, short: the newest three by name and id, each with its status as it is; no older one by name.
+    for (std::size_t i = 0; i < kOld; ++i)
+        CHECK(has(summary, "\"old " + std::to_string(i) + "\"") == (i + 3 >= kOld));
+    CHECK(has(summary, "\"old 29\" (id " + old.back() + "): QUEUED since"));
+    // Reading it changed nothing: nothing given, no key moved, the oldest still held as it was.
+    CHECK(driver.given.empty());
+    CHECK(ds.appliedFrom("") == keys);
+    CHECK(hub.busDelivery(bo, old.front()) == firstOld);
+    // The ledger names more of them, and counts the rest; every one is still there to ask after.
+    const auto list = hub.ledgerAsk(bo, [] { Hub::LedgerAsk a; a.action = "list"; return a; }(), why);
+    CHECK(has(list, "You sent 30 messages not yet given to their recipients; the newest 20 named here"));
+    CHECK(list.find("Waiting for you") < list.find("You sent 30"));
+    for (const auto& id : old) CHECK(has(hub.busDelivery(bo, id), "QUEUED"));
 }
 
 // The ledger's text and its keys in the store (sync/ledger.h): what goes in comes out, and an until reads as written.
@@ -2077,7 +2174,7 @@ const Group kGroups[] = {{"restart", test_restart}, {"resend", test_resend}, {"c
                          {"migrate", test_migrate}, {"kinds", test_kinds}, {"switch_notice_reconnect", test_switch_notice_reconnect},
                          {"answer_reconnect", test_answer_reconnect}, {"peer_reconnect", test_peer_reconnect},
                          {"compaction_reconnect", test_compaction_reconnect},
-                         {"bus_reconnect", test_bus_reconnect}, {"bus_history", test_bus_history}, {"native_bus", test_native_bus}, {"bus_sent_time", test_bus_sent_time}, {"native_bus_held", test_native_bus_held}, {"ledger", test_ledger}, {"ledger_text", test_ledger_text},
+                         {"bus_reconnect", test_bus_reconnect}, {"bus_history", test_bus_history}, {"native_bus", test_native_bus}, {"bus_sent_time", test_bus_sent_time}, {"native_bus_held", test_native_bus_held}, {"ledger", test_ledger}, {"ledger_text", test_ledger_text}, {"ledger_backlog", test_ledger_backlog},
                          {"native_bus_outside", test_native_bus_outside},
                          {"native_bus_outside_session", test_native_bus_outside_session}, {"friend_status", test_friend_status},
                          {"friend_notes", test_friend_notes}, {"friend_notes_hub", test_friend_notes_hub},
