@@ -324,7 +324,7 @@ void signIn() {
     }
 }
 
-// The signed-in accounts dialog, the /account modal, the secret dialog and the server dialog: Prax's, centred. Plant: typedDialogStyle at the top
+// The signed-in accounts dialog, the /account modal, the secret dialog, the server dialog and Command-W's question: Prax's, centred. Plant: typedDialogStyle at the top
 // on the desktop (PrKitModalPlacement_Top).
 void dialogs() {
     for (const auto size : kSizes) {
@@ -351,6 +351,12 @@ void dialogs() {
             w.server.on = true;
             w.frames(4);
             CHECK(w.centred("server"));
+        }
+        {
+            Window w(size);
+            w.view.archiveAsk = 1;      // Command-W's question (view.cpp archiveDialog)
+            w.frames(4);
+            CHECK(w.centred("archive"));
         }
     }
 }
@@ -587,7 +593,7 @@ void lines() {
 void everyKindWalked() {
     const std::set<std::string> walked = {"disconnected", "refusal", "account_selector", "sign_in",
         "account_dialog", "account_modal", "secret", "server", "lock", "dashboard_failed", "connecting",
-        "terminal_problem", "no_tabs", "help"};
+        "terminal_problem", "no_tabs", "help", "archive"};
     std::set<std::string> named;
     for (const char* kind : kPopupKinds) named.insert(kind);
     CHECK(walked == named);

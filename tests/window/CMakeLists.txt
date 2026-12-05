@@ -810,6 +810,13 @@ if(NEXUS_WINDOW)
             -DWORK=${CMAKE_CURRENT_BINARY_DIR}/session_menu_screenshot
             "-DEXTRA=--size;1600x1000;--session-menu" -P ${CMAKE_CURRENT_SOURCE_DIR}/state_screenshot.cmake)
         set_tests_properties(window_session_menu_screenshot PROPERTIES LABELS functional TIMEOUT 60)
+        # Command-W's question (--archive-ask, view.cpp archiveDialog): "Do you really want to archive this session?",
+        # yes and no, centred over the dimmed window with the modal outline.
+        add_test(NAME window_archive_screenshot COMMAND ${CMAKE_COMMAND} -DNEXUS=$<TARGET_FILE:nexus>
+            -DSTATE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/sessions.state
+            -DWORK=${CMAKE_CURRENT_BINARY_DIR}/archive_screenshot
+            "-DEXTRA=--size;1600x1000;--archive-ask" -P ${CMAKE_CURRENT_SOURCE_DIR}/state_screenshot.cmake)
+        set_tests_properties(window_archive_screenshot PROPERTIES LABELS functional TIMEOUT 60)
         # A person's message holding a pasted image followed by text (--demo-image, fixtures/benchmarks.png, 1600 x 900):
         # the image its own rounded bubble, one footer_padding above the text's bubble.
         add_test(NAME window_image_bubble_screenshot COMMAND ${CMAKE_COMMAND} -DNEXUS=$<TARGET_FILE:nexus>

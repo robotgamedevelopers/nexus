@@ -291,6 +291,16 @@ void accountDialogs() {
     backsOut(w, "account_modal", "account_modal");
 }
 
+// Command-W's question, "Do you really want to archive this session?" (view.cpp archiveDialog). Plant: leave "archive" out
+// of openModal; Escape no longer reaches it.
+void archive() {
+    Window w(kSize);
+    w.view.archiveAsk = kRowan;
+    w.frames(4);
+    backsOut(w, "archive", "archive");
+    CHECK(w.view.archiveAsk == 0);
+}
+
 // The model and effort pickers (Command-M, Command-E). Plant: play the cancel cue again in selectorAction's picker:close.
 void choicePickers() {
     for (const char* kind : {"model", "effort"}) {
@@ -373,6 +383,7 @@ int main() {
     help();
     secretAndServer();
     accountDialogs();
+    archive();
     choicePickers();
     accountSelector();
     noCancelNoCue();

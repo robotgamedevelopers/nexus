@@ -122,8 +122,10 @@ bool stopTarget(const Model& model, std::size_t i, const Mirror& mirror, Session
 // What a confirmed /close sends from tab i: a close naming the session the tab shows, then an ensure naming its AI, so
 // that the AI has a session to show again once the server has closed this one (an ensure makes one only for an AI
 // with no open session). Empty when i is not an AI's tab, shows no session yet, or is the primary conversation. The
-// server decides whether the session closes (sync/hub.h Hub::apply); the window shows the AI's first session the state
-// holds once the one it showed is gone (sync/mirror.h).
-std::vector<Action> closeActions(const Model& model, std::size_t i, const Mirror& mirror);
+// server decides whether the session closes (sync/hub.h Hub::apply); once the one it showed is gone, the window shows
+// its neighbour, the next older session of its AI the state holds, else the AI's first (sync/mirror.cpp). `archive` (Command-W, confirmed): a stop of the session first,
+// then the close, which says "archive" and which the server carries out while the AI works in the session too.
+inline constexpr std::string_view kArchiveClose = "archive";
+std::vector<Action> closeActions(const Model& model, std::size_t i, const Mirror& mirror, bool archive = false);
 
 } // namespace nexus::sync

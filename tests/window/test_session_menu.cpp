@@ -15,6 +15,7 @@
 //   - a sideways drag from the tab is the tab's move, as ever;
 //   - Command-N sends one create, and the new session, once the server holds it, is at the top and shown;
 //   - Command-Up/Down step through the sessions in the menu's order, no wrap, one step a press, and open no menu.
+//   - Command-W asks before it archives, and the neighbour shows after; with one session it asks nothing.
 //
 // No clock (the frames' time is made up), no process, no socket, no network.
 
@@ -258,6 +259,20 @@ struct Window {
         e.kind = PrAppEventKind_KeyUp;
         input(e);
         frame();
+    }
+    void commandW() { key(PrAppKey('W'), PrAppKeyCode_KeyW, style::kCommand); frame(); }
+    std::size_t closesOf(std::size_t from, sync::SessionId id) const {
+        std::size_t n = 0;
+        for (std::size_t i = from; i < link.sent.size(); ++i)
+            n += link.sent[i].kind == sync::ActionKind::Close && link.sent[i].session == id &&
+                 link.sent[i].text == sync::kArchiveClose;
+        return n;
+    }
+    // The menu opened by one click on rowan's tab, then a click on row i.
+    void pick(std::size_t i) {
+        click(tabNode("rowan"));
+        if (i < view.sessionMenu.rowNodes.size()) click(view.sessionMenu.rowNodes[i]);
+        frames(2);
     }
     const Tab& ai() const { return model.tab(tabOf("rowan")); }
     bool transcriptHas(const std::string& text) const {
@@ -558,6 +573,80 @@ void commandArrowsStep() {
     CHECK(w.transcriptHas("third") && !w.menuShows());
 }
 
+// Command-W always asks "Do you really want to archive this session?" with yes and no, and sends nothing while it
+// asks: Escape, N and no leave the session; Enter, Y and yes archive it (a stop, a close that says "archive", and an
+// ensure of the AI). A key's answer takes the modal down in the frame it is pressed in. Once the server holds the session
+// no more, the tab shows its neighbour, the next older session. Plants: send the close on the press of Command-W (the
+// first "nothing sent" check fails); drop N from FrameHost::route (the N check fails); show the AI's first session after
+// a close (the neighbour check fails).
+void archiveAsksFirst() {
+    Window w({{1, "first"}, {2, "second"}, {3, "third"}});
+    w.pick(0);                                    // "third"
+    CHECK(w.transcriptHas("third"));
+    auto sent = w.link.sent.size();
+    w.commandW();
+    CHECK(w.view.archiveAsk == 3 && openModal(w.view) != nullptr && std::string(openModal(w.view)) == "archive");
+    CHECK(w.view.archiveYes != kPrLayoutNodeNone && w.view.archiveNo != kPrLayoutNodeNone);
+    // The question is drawn whole, inside the card (it was the dialog's one-line title once, cut at the card's edge).
+    PrLayoutNode card = kPrLayoutNodeNone;
+    for (const auto& p : w.view.popups)
+        if (p.kind == "archive") card = p.card;
+    const PrRect c = w.bounds(card), q = w.bounds(w.view.archiveQuestion);
+    CHECK(w.textOf(w.view.archiveQuestion) == "Do you really want to archive this session?");
+    CHECK(q.right > q.left && q.left >= c.left && q.right <= c.right && q.top >= c.top && q.bottom <= c.bottom);
+    CHECK(w.link.sent.size() == sent);            // nothing sent while it asks
+    w.key(PrAppKey('A'), PrAppKeyCode_KeyA);      // any other key: still asking, nothing typed or sent
+    CHECK(w.view.archiveAsk == 3 && w.link.sent.size() == sent && w.ai().draft.empty());
+    w.key(PrAppKey_Escape, PrAppKeyCode_Escape);  // one frame: gone in it
+    CHECK(w.view.archiveAsk == 0 && w.link.sent.size() == sent && w.view.archiveYes == kPrLayoutNodeNone);
+    w.commandW();
+    w.key(PrAppKey('N'), PrAppKeyCode_KeyN);
+    CHECK(w.view.archiveAsk == 0 && w.link.sent.size() == sent && w.view.archiveYes == kPrLayoutNodeNone);
+    CHECK(w.ai().draft.empty());                  // N answered the question; it was not typed
+    w.commandW();
+    w.click(w.view.archiveNo);
+    w.frames(2);
+    CHECK(w.view.archiveAsk == 0 && w.link.sent.size() == sent);
+    w.commandW();
+    w.click(w.view.archiveYes);
+    w.frames(2);
+    CHECK(w.view.archiveAsk == 0 && w.closesOf(sent, 3) == 1);
+    sent = w.link.sent.size();
+    w.commandW();
+    w.key(PrAppKey('Y'), PrAppKeyCode_KeyY);
+    CHECK(w.view.archiveAsk == 0 && w.view.archiveYes == kPrLayoutNodeNone && w.closesOf(sent, 3) == 1);
+    CHECK(w.ai().draft.empty());
+    sent = w.link.sent.size();
+    w.commandW();
+    w.key(PrAppKey_Enter, PrAppKeyCode_Enter);
+    CHECK(w.view.archiveAsk == 0 && w.view.archiveYes == kPrLayoutNodeNone && w.closesOf(sent, 3) == 1);
+    // In order: the stop of its turn, the archive, the ensure.
+    std::vector<sync::ActionKind> kinds;
+    for (std::size_t i = sent; i < w.link.sent.size(); ++i) kinds.push_back(w.link.sent[i].kind);
+    CHECK((kinds == std::vector<sync::ActionKind>{sync::ActionKind::Stop, sync::ActionKind::Close,
+                                                  sync::ActionKind::Ensure}));
+    CHECK(w.link.sent.size() == sent + 3 && w.link.sent[sent].session == 3 && w.link.sent[sent + 2].aiName == "rowan");
+    CHECK(w.ai().draft.empty());                  // Enter answered the question; nothing was sent as a prompt
+    // The server archives it: the tab shows the neighbour below it, "second", not the AI's first.
+    w.open.erase(w.open.begin() + 2);
+    w.publish();
+    w.frames(3);
+    CHECK(w.transcriptHas("second") && !w.transcriptHas("first"));
+}
+
+// With the AI's last live session Command-W does what it did on an AI's tab before sessions: the close key's rule, which
+// on the shipped window closes nothing there. It asks nothing, sends nothing, and the tab stays. Plant: ask to archive
+// with one session (drop the `live < 2` branch in view.cpp ArchiveSession); the first check fails.
+void lastSessionKeepsCommandW() {
+    Window w({{1, "only"}});
+    const auto tabs = w.model.tab_count();
+    const auto sent = w.link.sent.size();
+    w.commandW();
+    CHECK(w.view.archiveAsk == 0 && openModal(w.view) == nullptr);
+    CHECK(w.link.sent.size() == sent && w.model.tab_count() == tabs && w.model.tab(w.model.active()).name == "rowan");
+    CHECK(w.transcriptHas("only"));
+}
+
 // A closed session leaves the menu; with one left, the tab shows the AI's name alone and the tab opens nothing.
 // Plant: keep a closed session's row.
 void closedLeaves() {
@@ -590,6 +679,8 @@ int main() {
     theMenuFitsANarrowWindow();
     commandNMakesAndShows();
     commandArrowsStep();
+    archiveAsksFirst();
+    lastSessionKeepsCommandW();
     closedLeaves();
     if (failures) {
         std::fprintf(stderr, "session menu window tests: %d failure(s)\n", failures);

@@ -218,6 +218,7 @@ struct App {
     std::unique_ptr<PromptAttachments> demoPending;     // --demo-pending: the attachments shown above the prompt
     bool backdrop = false;          // --backdrop: the screenshot is see-through over stripes
     bool sessionMenuShot = false;   // --session-menu: the screenshot shows the session menu open (routeSessionMenu)
+    bool archiveShot = false;       // --archive-ask: the screenshot shows Command-W's question (view.cpp archiveDialog)
     std::unique_ptr<PraxTerminals> terminals;   // over the window's kit, from open() to close()
     std::vector<Machine> machines;  // the fleet's machines, which name a terminal tab in ssh to one (remote.h)
     std::unique_ptr<PraxBoard> board;           // the sprint tab's page, over the window's kit, from open() to close()
@@ -1399,6 +1400,19 @@ int screenshot(App& a, const char* path, PrVec2 extent, float ratio) {
         for (int i = 0; i < 4; ++i)
             frame();
     }
+    // --archive-ask: Command-W's question over the AI's tab, "Do you really want to archive this session?", as Command-W
+    // opens it on the session the tab shows.
+    if (a.archiveShot) {
+        const std::uint64_t shown = a.view.shownSession ? a.view.shownSession() : 0;
+        if (shown == 0) {
+            std::fprintf(stderr, "nexus: --archive-ask needs an AI's tab in front that shows a session\n");
+            menuFailed = true;
+        } else {
+            a.view.archiveAsk = shown;
+            for (int i = 0; i < 4; ++i)
+                frame();
+        }
+    }
     const int code = menuFailed ? 2 : off.write(path, a.backdrop) ? 0 : 1;
     a.view.board = nullptr;
     board.reset();
@@ -1471,6 +1485,7 @@ int nexusClientMain(int argc, char** argv) {
     bool helpShot = false;          // --help-sheet: the screenshot shows the help sheet open (help_sheet.h)
     bool askShot = false;           // --ask-code: the screenshot shows the sign-in code's ask card (view.cpp askCard)
     bool sessionMenuShot = false;   // --session-menu: the screenshot shows the menu of the AI's sessions open
+    bool archiveShot = false;       // --archive-ask: the screenshot shows Command-W's question
     float helpScroll = 0;           // --help-scroll PX: scrolled that far down
     float shotWidth = 0, shotHeight = 0;    // --size WxH: the screenshot's size in points
     bool usage = false;
@@ -1504,6 +1519,8 @@ int nexusClientMain(int argc, char** argv) {
             askShot = true;
         } else if (std::strcmp(argv[i], "--session-menu") == 0) {
             sessionMenuShot = true;
+        } else if (std::strcmp(argv[i], "--archive-ask") == 0) {
+            archiveShot = true;
         } else if (std::strcmp(argv[i], "--help-sheet") == 0) {
             helpShot = true;
         } else if (std::strcmp(argv[i], "--help-scroll") == 0 && i + 1 < argc) {
@@ -1579,7 +1596,7 @@ int nexusClientMain(int argc, char** argv) {
     if (usage) {
         std::fprintf(stderr, "usage: nexus [--windowed] [--tab N] [--demo] [--demo-terminal] [--demo-image FILE.png] [--demo-image-alone FILE.png] "
             "[--demo-pending FILE] [--demo-held TEXT] [--screenshot PATH.png "
-            "[--backdrop] [--locked] [--size WxH] [--state FILE [--lost] [--hide-mode] [--help-sheet [--help-scroll PX]] [--ask-code] [--session-menu]]] [--bench FRAMES] [--print-window-config] [--server HOST]\n"
+            "[--backdrop] [--locked] [--size WxH] [--state FILE [--lost] [--hide-mode] [--help-sheet [--help-scroll PX]] [--ask-code] [--session-menu] [--archive-ask]]] [--bench FRAMES] [--print-window-config] [--server HOST]\n"
             "             [--server-command WORDS]\n");
         return 2;
     }
@@ -2245,6 +2262,7 @@ int nexusClientMain(int argc, char** argv) {
     a.machines = std::move(machines.machines);
     a.demoTerminal = demoTerminal;
     a.sessionMenuShot = sessionMenuShot && fromState;
+    a.archiveShot = archiveShot && fromState;
     a.backdrop = backdrop && shot != nullptr;
     if (a.backdrop)
         a.look.overlay = true;

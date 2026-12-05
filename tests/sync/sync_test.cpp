@@ -3787,6 +3787,13 @@ void hub_close_frees_the_place() {
     CHECK(!store.commit(1, {SessionChange{entry(EntryKind::Notice, "x"), {}}}, {}, 0, &why));
     CHECK(!store.commit(3, {closeChange(), SessionChange{entry(EntryKind::Notice, "x"), {}}}, {}, 0, &why));
     CHECK(store.size() == 2 && !store.closed(3));
+    // An archive (Command-W, confirmed) closes bo while bo works, its queue kept in the store; its driver is ended
+    // (Responder::closed), and with it the turn. Plant: drop `!archive &&` from Hub::closeSession; it is refused.
+    CHECK(hub.setActivity(2, Activity::Busy));
+    CHECK(hub.apply(act(ActionKind::Queue, 2, "later"), &why));
+    CHECK(hub.apply(act(ActionKind::Close, 2, std::string(kArchiveClose)), &why));
+    CHECK(store.closed(2) && hub.state().find(2) == nullptr);
+    CHECK((r.closedIds == std::vector<SessionId>{1, 2}));
 }
 
 // What a confirmed /close sends: a close of the session the tab shows, then an ensure of its AI; nothing from a tab that
@@ -3804,6 +3811,14 @@ void close_actions_rules() {
     CHECK(actions.size() == 2 && actions[1].kind == ActionKind::Ensure && actions[1].aiName == "ada" &&
           actions[1].session == 0);
     CHECK(closeActions(m, 2, mirror).empty());      // bo shows no session
+    // Command-W's: a stop of the session first (its turn stopped), then the same close, saying "archive", and the ensure.
+    // Plant: drop the stop from closeActions; the first check fails.
+    const auto archive = closeActions(m, 1, mirror, true);
+    CHECK(archive.size() == 3 && archive[0].kind == ActionKind::Stop && archive[0].session == actions[0].session &&
+          archive[0].text.empty());
+    CHECK(archive.size() == 3 && archive[1].kind == ActionKind::Close && archive[1].session == actions[0].session &&
+          archive[1].text == kArchiveClose && archive[2].kind == ActionKind::Ensure && archive[2].aiName == "ada");
+    CHECK(closeActions(m, 2, mirror, true).empty());
     // A close crosses the wire under its own name.
     Actions held(1);
     for (const Action& a : actions) held.add(a);

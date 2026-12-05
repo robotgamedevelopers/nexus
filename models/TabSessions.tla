@@ -26,16 +26,20 @@
 (* starts the tab from the session's start, as a new tab); the drafts,    *)
 (* which a choice never touches (unit-tested, sync_unit).                  *)
 (*                                                                         *)
+(* A session the tab shows that the server closes (archived, Command-W)  *)
+(* gives way to its neighbour in the list: the next older session, or,    *)
+(* past the oldest, the AI's first.                                        *)
+(*                                                                         *)
 (* Bug, for the reversed witnesses: "none"; "first", a receive shows the   *)
 (* AI's first session whatever was chosen; "lost", a receive forgets the   *)
 (* awaited new session; "stuck", a receive keeps a wait the server        *)
-(* answered.                                                               *)
+(* answered; "oldest", a closed session gives way to the AI's first.      *)
 (***************************************************************************)
 EXTENDS Integers, FiniteSets
 
 CONSTANTS MaxId, MaxOpen, Bug
 
-ASSUME MaxId >= 2 /\ MaxOpen >= 1 /\ Bug \in {"none", "first", "lost", "stuck"}
+ASSUME MaxId >= 2 /\ MaxOpen >= 1 /\ Bug \in {"none", "first", "lost", "stuck", "oldest"}
 
 VARIABLES
     open,       \* the ids of the sessions the server holds with the AI
@@ -94,14 +98,23 @@ Serve(made) ==
     /\ ev' = "serve"
     /\ UNCHANGED <<held, shown, want>>
 
+\* The session in h that takes the place of s, which h no longer holds: the next older (the row below it in the list,
+\* newest at the top), or the AI's first when none is older (and for a tab that showed none, s = 0).
+Neighbour(h, s) ==
+    LET older == {i \in h : i < s} IN
+    IF older # {} THEN Max(older) ELSE Min(h)
+
+\* What the window does there: its neighbour; the "oldest" bug, the AI's first.
+GivesWay(h, s) == IF Bug = "oldest" THEN Min(h) ELSE Neighbour(h, s)
+
 \* What the tab shows in a state holding h: the awaited new session once there is one; else the one it shows while
-\* the state holds it; else the AI's first; with none, what it showed.
+\* the state holds it; else its neighbour; with none, what it showed.
 Shows(h) ==
     LET fresh == Fresh(h, want) IN
     CASE Bug # "lost" /\ fresh # {} -> Min(fresh)
       [] Bug = "first" /\ h # {}    -> Min(h)
       [] shown \in h                -> shown
-      [] h # {}                     -> Min(h)
+      [] h # {}                     -> GivesWay(h, shown)
       [] OTHER                      -> shown
 
 \* The window receives the server's newest state.
@@ -164,6 +177,12 @@ NewIsShown ==
 \* No wait outlives the server's answer: a state that shows the create answered ends it, whether the session came, was
 \* refused, or was closed before the window saw it.
 WaitEnds == [][ev' = "receive" /\ answered => want' = 0]_vars
+
+\* A closed session the tab showed gives way to its neighbour in the list (Command-W: "selection moves to the
+\* neighbour"), unless the new session asked for comes in the same state.
+NeighbourShown ==
+    [][ev' = "receive" /\ shown # 0 /\ shown \notin held' /\ held' # {} /\ Fresh(held', want) = {}
+        => shown' = Neighbour(held', shown)]_vars
 
 \* The tab's choice stays: what it shows changes only by the person's pick, or at a state that no longer holds it, or
 \* that holds the new session asked for, or that gives a tab with none its first.
