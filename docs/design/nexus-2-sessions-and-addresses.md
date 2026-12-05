@@ -37,11 +37,19 @@ guess. It tells the AI and the sender that the message may have arrived.
    `retired`, and its `next` check passes (1.2). Otherwise it opens **read-only**, one outcome everywhere. A
    read-only store keeps the GUID, says `read-only` in `who` and `/info`, and never mints, delivers, moves mail or
    fires timers.
-4. **Retire and take-home.** The old home server's last act is a `retired` record naming exactly one target: its
-   `next`, the target's machine id and store path, and a one-time handover id. The same act deletes the old binding.
-   `nexus-server take-home`, run by the person, keeps the GUID only on that target, and only if the handover id is
-   unused. It records the id as used and then writes the binding. Anywhere else, `take-home` mints a **new** GUID
-   (1.4).
+4. **Retire and take-home.**
+   - **Prepare.** The target machine first runs `nexus-server prepare-home`. It creates and fsyncs a **handover
+     capability** in its excluded binding directory: a random handover id, the store path, and the machine id.
+   - **Retire.** The old home server's last act is a `retired` record naming exactly one target: its `next`, the
+     target's machine id and store path, and that handover id. The same act deletes the old binding.
+   - **Take.** `nexus-server take-home` keeps the GUID only where a capability on this machine matches the marker. It
+     writes and fsyncs the binding, recording that the handover id was consumed, then deletes and fsyncs the
+     capability. If a crash leaves both files, the next open deletes the capability, because the binding says it was
+     consumed.
+   - **Otherwise a new GUID.** With no matching capability, `take-home` mints a **new** GUID (1.4). That covers a
+     replayed copy of the retired snapshot, a second copy, and the same machine and path after the binding
+     directory is lost. The capability is never in a backup or a store copy, so replaying a snapshot cannot bring
+     it back.
 
 ## 1. Identity
 
@@ -117,9 +125,17 @@ guess. It tells the AI and the sender that the message may have arrived.
      still accept late. Each driver declares whether it has **authoritative acceptance**: either a vendor idempotency
      key keyed by the message id, or a vendor-side fence (for example, a session that serializes turns, so that a
      confirmed later turn proves no earlier one will land). Reconciling starts only after the session's previous
-     driver is seen to exit.
-   - **With the capability**, an authoritative lookup records the turn, or fails the attempt. A failed message may then
-     be offered again or moved. A lookup that is not yet authoritative decides nothing.
+     driver is seen to exit. Its states are `pending-unknown` (awaiting an authoritative answer),
+     `reconciled-positive`, `reconciled-negative`, and `unknown` (an incapable driver).
+   - **With the capability**, an authoritative lookup settles the attempt. The `Reconcile` transition does this in
+     one store transaction, together with where the message goes:
+     - `reconciled-positive`: the message stays attached to its original turn, even if the session has since been
+       archived.
+     - `reconciled-negative` while the origin session is live: the message is offered again there.
+     - `reconciled-negative` after the origin was archived: the message goes to the AI's continuing inbox as it is
+       now, or is held if there is no live session. It is never offered back to the archived session.
+     - `reconciled-negative` after the AI was removed: the message is returned to its sender with a notice.
+     A lookup that is not yet authoritative decides nothing.
    - **Without it** there is no automatic retry. The message becomes "unknown: may have been accepted by rowan.84".
      It is never offered again. The AI is told once, on its next prompt, with the message id and text, and the
      sender's status says the same.
@@ -136,6 +152,7 @@ guess. It tells the AI and the sender that the message may have arrived.
    In the same store transaction, it then moves each never-taken message, and each one whose attempt failed, to the
    continuing session, which is chosen first if this session was it. With no live session left, the mail is held. A
    message still pending, or unknown, stays bound to the archived session.
+   A message still pending when its session is archived is routed later, by its own `Reconcile` (3.5).
 2. Moved mail joins the inbox in acceptance-time order, with ties broken by message id. Each moved message records
    `moved_to` and `moved_at`, and the sender is told "moved from rowan.84, which was archived, to rowan.12".
 3. Later mail to an archived session's identity (a reply, or a timer firing) goes the same way. Its short addresses
@@ -169,14 +186,15 @@ question 3):
 
 | record | fields |
 |---|---|
-| A2 install record | `server_guid`, `predecessors [](guid, next)`, `used_handovers []`, `next_ai_uid` |
+| A2 install record | `server_guid`, `predecessors [](guid, next)`, `next_ai_uid` |
+| handover capability (file in the binding directory, never in the store) | handover id, store path, machine id |
 | journal | `retired`: `next`, target machine id and path, handover id, time |
-| home binding (file, not in the store) | GUID, machine id, store path, high-water `next` |
+| home binding (file, not in the store) | GUID, machine id, store path, high-water `next`, consumed handover id |
 | `Snapshot` | `next_session` (exists) |
 | A2 AI record | `ai_uid`, `removed` |
 | A8 session record | `ai_uid` |
 | address table | `lastHolder` per short address |
-| A9 message | `from_server`, `from_ai`, `from_session`, `from_address`, `to_address`, `to_session`, `origin_session`, `attempt`, `turn`, `vendor_turn`, `state` (inbox, held, pending, turned, unknown, returned), `moved_to`, `moved_at`, `occurrence` |
+| A9 message | `from_server`, `from_ai`, `from_session`, `from_address`, `to_address`, `to_session`, `origin_session`, `attempt`, `turn`, `vendor_turn`, `state` (inbox, held, pending-unknown, reconciled-positive, reconciled-negative, unknown, returned), `upstream_id` (bridge), `moved_to`, `moved_at`, `occurrence` |
 | A6 timer | `set_by_session`, `to` (an identity or a bare `<ai>`), `last_occurrence` |
 
 ## 8. Migration
@@ -199,8 +217,9 @@ every store, and its accepts become visible late.
 - **Actions:** `Open`, `Name`, `AddAI`, `RemoveAI`, `RosterAdd`, `Send`, `Reply`, `SetTimer`, `Fire`, `Take`,
   `Offer` (two offers may race), `EndProcess`, `VendorAccept` (can fire after `EndProcess`), `VendorFence`,
   `MakeVisible`, `RecordTurn`, `Reconcile`, `MarkUnknown`, `Archive`, `Load`, `Compact`, `Swap`, `Retire`, `Copy`,
-  `ReplayMarker`, `RestoreMachine` (a whole machine, without its binding), `OpenStore`, `TakeHome`, and `Crash`
-  between any two writes.
+  `ReplayMarker`, `PrepareHome`, `LoseBindingDir`, `RestoreMachine` (a whole machine, without its binding),
+  `OpenStore`, `TakeHome`, and `Crash` between any two writes. `Reconcile` may fire late, after `Archive`, a change
+  of continuing session, or `RemoveAI`.
 - **Invariants:**
   - `AddressUnique`: no address names two targets.
   - `OneWritable`: at most one store is writable per GUID.
@@ -216,7 +235,8 @@ every store, and its accepts become visible late.
   - `TimerTarget`.
   - `ReadOnlyInert`.
   - `UsedOnlyCommitted`.
-  - `OneHandover`: a retired GUID is kept only at its named target.
+  - `OneHandover`: a retired GUID is kept at most once, and only where a matching capability was consumed.
+  - `NoOfferToArchived`: no message is ever offered in an archived session.
   - `RemovedInert`: a removed AI gets no new message, timer or Load.
 - **Liveness** (with the fair actions): every inbox message is eventually taken; every pending attempt of a capable
   driver whose vendor session is reachable is eventually settled; every timer eventually fires.
@@ -225,6 +245,9 @@ every store, and its accepts become visible late.
   - An `Archive` that drops the inbox breaks `NeverSilentlyLost`.
   - A retry after `EndProcess` without `VendorFence`, or any retry by an incapable driver, breaks `OneTurn`.
   - A reconcile while the previous driver still runs breaks `OneDriver`.
+  - A late negative offered back to the archived session breaks `NoOfferToArchived`.
+  - A same-GUID `TakeHome` that trusts a `used_handovers` list kept in the store, rather than the capability, breaks
+    `IdOnce` when the original snapshot is replayed after the binding directory is lost.
   - A `retired` store that opens writable, a `TakeHome` off the named target, a replayed marker, a binding carried
     through `RestoreMachine`, or an `OpenStore` that trusts the store's own path breaks `OneWritable` or `IdOnce`.
   - Using an id before the binding is raised breaks `IdOnce` after a restore.
@@ -240,6 +263,10 @@ every store, and its accepts become visible late.
     incapable one (unknown, told once), with the two outcomes told apart;
   - a crash between the store commit and the binding update;
   - two copies racing `take-home`;
+  - the same machine and path after a take, then a mint, then loss of the binding directory, then a replay of the
+    original retired snapshot (it must take a new GUID), and a crash between writing the binding and deleting the
+    capability;
+  - a late negative after archive, after a change of continuing session, and after `RemoveAI` with no `Load`;
   - a whole-machine restore.
 
 ## 10. Open questions
