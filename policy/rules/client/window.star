@@ -745,12 +745,13 @@ _WINDOW_KEYS = dict([("Command+" + digit, "tab_" + str(pos + 1)) for pos, digit 
     # A new session of the AI whose tab is in front, shown in that tab (Glenn, 2026-12-04; AGENTS.md "Sessions";
     # src/sync/tab_sessions.h newSession). Nothing was bound to it before.
     ("Command+N", "new_session"),
-    # The session menu under the AI's tab, from the keyboard: the first press opens it with the shown session lit, each
-    # press after moves the light up or down a row, stopping at the ends unless ui_flags session_menu_wrap_sessions;
+    # The session menu under the AI's tab, from the keyboard: the first press opens it with the light one step from the
+    # shown session (Down the next, Up the previous; the shown one keeps its mark), each press after moves the light up
+    # or down a row, wrapping at the ends (ui_flags session_menu_wrap_sessions, shipped true: Glenn, 2026-12-05, "let's
+    # add wrapping around, and always go +1 or -1 from the current session");
     # Enter shows the lit session, Escape closes it with no change (src/view.cpp commandSessionMenu, routeSessionMenu;
     # Glenn, 2026-12-04: "OK cmd-up/down should show the menu under the AI, and select it there, so i know which session
-    # i'm using", "i then press enter to select", "or esc to abort"; "up/down might not wrap either, i'll have to see
-    # how it feels. maybe it should not wrap. yes."). One step a press (not in repeating_keys). They
+    # i'm using", "i then press enter to select", "or esc to abort"). One step a press (not in repeating_keys). They
     # scrolled the transcript to its top and bottom before, which moved to Command-Option-Up and Down
     # (transcript_scroll_keys).
     ("Command+ArrowUp", "previous_session"),
