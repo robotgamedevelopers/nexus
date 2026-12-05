@@ -41,7 +41,67 @@ def _family_model(name, choices, resolved):
 # OK"): typed, one is answered here with a notice and never handed to the AI or its harness.
 _PURCHASE_COMMANDS = ["/upgrade", "/extra-usage", "/buy", "/billing", "/subscribe", "/purchase", "/top-up", "/topup"]
 
-def _command(state):
+# What /usage says of an account's last usage lookup when it has no reading to show (Glenn, 2026-12-05: one account's
+# /usage said a bare "Unavailable" while another's worked, and nothing said why). The server says how the lookup ended
+# (state "usage_lookup": src/sync/credit_checks.h LookupEnd, Server::refreshSubscriptionUsage); the words are here. A
+# lookup runs only when a person asks, at most once per account every five minutes (AGENTS.md), so the answer says when
+# the next one is allowed.
+_LOOKUP_EXITS = {
+    # src/server/nexus-claude-auth's refusals; its `usage` never renews a login.
+    "claude": {
+        11: "the stored login is another email's",
+        12: "no verified login",
+        13: "the stored access token has expired or the provider refused it",
+        15: "the account was busy (its login was being renewed)",
+        17: "the Claude CLI's sign-in settings could not be read",
+    },
+}
+_LOOKUP_NOT_RUN = {
+    "not_signed_in": "the account is not signed in",
+    "no_verified_email": "the account has no verified email",
+    "not_subscription": "the account is not a subscription",
+    "no_lookup_for_harness": "this harness has none",
+    "not_rpc_driver": "its driver is not nexus's RPC driver",
+    "no_helper": "no usage helper is installed",
+    "no_claude_cli": "no Claude CLI was found",
+    "account_changed": "the account changed while it ran",
+    "server_stopping": "the server is stopping",
+    "no_account": "the account is not configured",
+}
+
+def _minutes(seconds, rounding_up):
+    minutes = (seconds + 59) // 60 if rounding_up else seconds // 60
+    return "1 minute" if minutes == 1 else "%d minutes" % minutes
+
+def _lookup_lines(lookup, harness):
+    state = lookup.get("state", "")
+    limit = int(lookup.get("limit_seconds", 15))
+    code = int(lookup.get("code", 0))
+    why = lookup.get("why", "")
+    if state == "running":
+        return ["Looking up usage now (up to %d s); ask /usage again in a moment" % limit]
+    if state == "no_lookup":
+        return ["Usage lookup not run: " + _LOOKUP_NOT_RUN.get(why, why or "no lookup")]
+    if state == "timed_out":
+        head = "Usage lookup timed out (%d s)" % limit
+    elif state == "failed":
+        meaning = _LOOKUP_EXITS.get(harness, {}).get(code)
+        head = "Usage lookup failed (helper exit %d%s)" % (code, ": " + meaning if meaning else "")
+    elif state == "could_not_run":
+        head = "Usage lookup could not run (" + ("killed by signal %d" % code if why == "signal" else "helper not found" if why == "not_found" else "helper did not start") + ")"
+    elif state == "unreadable":
+        head = "Usage lookup failed (its answer could not be read)"
+    elif state == "read_nothing":
+        head = "Usage lookup answered with no usage windows"
+    else:
+        return ["Unavailable"]
+    ago = int(lookup.get("ago_seconds", 0))
+    lines = [head + (" just now" if ago < 60 else " " + _minutes(ago, False) + " ago")]
+    wait = int(lookup.get("next_seconds", 0))
+    lines.append("Asking again is allowed now" if wait <= 0 else "Asking again is allowed in " + _minutes(wait, True) + " (one lookup per account every 5 minutes)")
+    return lines
+
+def _command(state, config):
     words = state["text"].split()
     if words and words[0].lower() in _PURCHASE_COMMANDS:
         return [{"op": "notice", "text": "nexus never buys usage, changes a plan or turns extra usage on. Do that in the provider's own settings, outside nexus."}]
@@ -80,7 +140,12 @@ def _command(state):
             if not labels:
                 # Antigravity's ACP gives its tier and no quota (drivers/rpc backends.acp): it is said so, not
                 # left to read as a reading that has not come yet.
-                lines.append("Antigravity does not report usage" if rows[0]["harness"] == "antigravity" else "Unavailable")
+                if rows[0]["harness"] == "antigravity":
+                    lines.append("Antigravity does not report usage")
+                elif state.get("usage_lookup"):
+                    lines += _lookup_lines(state["usage_lookup"], rows[0]["harness"])
+                else:
+                    lines.append("Unavailable")
             if state.get("credits_available", False) and any([row["percent"] >= 100 for row in rows]):
                 lines.append("Using API Rate")
         return [{"op": "notice", "text": "\n".join(lines)}]
@@ -92,9 +157,23 @@ def _command(state):
         # anyone is shown; it still clears, unlisted, for a window from before that sends it for Command-Delete.
         return [{"op": "goal", "text": "" if text in ["clear", "off"] else text}]
     if cmd == "/name":
-        # /name <words> names the session; /name alone clears its name (the harness's own, or the first prompt's,
-        # shows again). The server keeps it (SessionInfo name).
-        return [{"op": "name", "text": state["text"].strip()[len(cmd):].strip()}]
+        # /name <words> names the session and /name clear clears its name (the harness's own, or the first prompt's,
+        # shows again), both silently; the server keeps it (SessionInfo name). "/name clear" mirrors "/goal clear"
+        # (Glenn, 2026-12-02: "don't duplicate /goal off/clear -- /goal clear"), so no session can be named "clear".
+        # /name alone changes nothing and answers with the name the session menu shows, the way /usage answers
+        # (Glenn, 2026-12-05: "when I go "/name" without a name, I want you to just print out the name in a bubble.
+        # Like for usage.").
+        text = state["text"].strip()[len(cmd):].strip()
+        if text == "clear":
+            return [{"op": "name", "text": ""}]
+        if text:
+            return [{"op": "name", "text": text}]
+        words = config.get("ui_text", {})
+        name = state.get("session_name", "")
+        # The prompt a window sends by itself to a session Command-N made names nothing (sync/tab_sessions.h).
+        if name and name == words.get("session_new_prompt", "").strip():
+            name = ""
+        return [{"op": "notice", "text": "**Name**\n" + _text(name or words.get("session_unnamed", "new session"))}]
     if cmd in ["/clear", "/compact"]:
         if len(words) == 1:
             return [{"op": "clear_context" if cmd == "/clear" else "compact_context"}]
@@ -191,7 +270,7 @@ def handle(event, state, config):
     if event == "new_session":
         return new_session(state, config)
     if event == "message":
-        command = _command(state)
+        command = _command(state, config)
         if command != None:
             return command
         service = config.get("services", {}).get(state["ai"])

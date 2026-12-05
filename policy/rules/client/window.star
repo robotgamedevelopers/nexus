@@ -68,8 +68,9 @@ _COMMAND_HELP = [
     (["/goal <text>"], "/goal", "Set goal"),   # Glenn, 2026-12-02: "Remove (repeated every 5m)"
     (["/goal"], "/goal", "Show goal"),
     (["/goal clear"], "/goal", "Clear goal"),
-    # One row: /name alone, which clears the name, works when typed and is in docs/policy.md's command table (two rows
-    # left the Conversation column more than two rows taller than the others: help_overlay_unit popupOverADimmedWindow).
+    # One row: /name alone, which shows the name, and /name clear work when typed and are in docs/policy.md's command
+    # table (two rows left the Conversation column more than two rows taller than the others: help_overlay_unit
+    # popupOverADimmedWindow).
     (["/name <words>"], "/name", "Name session"),
     (["/stop"], "/stop", "Stop AI"),
     # The effort is optional (/model fable works); shown because it is the common path (Glenn, 2026-12-02: "make sure
@@ -186,8 +187,8 @@ _COMMANDS = {
     "/model": ("server", False),
     "/effort": ("server", False),
     "/goal": ("server", False),
-    # /name <words> names the session in its AI's list; /name alone clears the name (the server keeps it: SessionInfo
-    # name).
+    # /name <words> names the session in its AI's list; /name clear clears the name; /name alone answers with the name
+    # (the server keeps it: SessionInfo name).
     "/name": ("server", False),
     "/compact": ("server", False),
     "/clear": ("server", False),
@@ -231,6 +232,24 @@ def _close_words(config):
     words = dict(_CLOSE_SESSION)
     words.update(config.get("close_session", {}))
     return words
+
+# Two shapes that meet are one shape (Glenn, 2026-12-05: "Maybe you could make the menus for sessions a unified bubble?
+# eg. "Rowan" and then one nice bubble, all inner and outer edges rounded as the two join." and "I think this is our
+# design language. No square edges."). A menu that drops from a tab (the session menu, and on a touch screen the
+# account menu) is drawn with the tab's highlight as one filled shape in the menu's fill: the gap between them bridged,
+# every outer corner rounded (the tab's at tab_style selected_radius, the menu's at account_menu radius), and every inner
+# corner where the tab's edge meets the menu's a concave fillet of join_radius points, which shrinks with the step
+# between the edges when the step is narrower (src/joined_shape.h, the one builder: view.cpp joinedPanel). join False
+# draws the menu as its own box under the tab again. A fork changes either in account_menu in its config.
+_JOIN_DEFAULTS = {
+    "join": True,
+    "join_radius": 10,
+}
+
+def _account_menu(config):
+    menu = dict(_JOIN_DEFAULTS)
+    menu.update(config.get("account_menu", {}))
+    return menu
 
 # The window's modals, as data (Glenn, 2026-12-04: "There should be standardized code that can just be called by
 # starlark to create these type of model dialogs", "All modals should be one thing, with configuration passed in from
@@ -726,12 +745,13 @@ _WINDOW_KEYS = dict([("Command+" + digit, "tab_" + str(pos + 1)) for pos, digit 
     # A new session of the AI whose tab is in front, shown in that tab (Glenn, 2026-12-04; AGENTS.md "Sessions";
     # src/sync/tab_sessions.h newSession). Nothing was bound to it before.
     ("Command+N", "new_session"),
-    # The session menu under the AI's tab, from the keyboard: the first press opens it with the shown session lit, each
-    # press after moves the light up or down a row, stopping at the ends unless ui_flags session_menu_wrap_sessions;
+    # The session menu under the AI's tab, from the keyboard: the first press opens it with the light one step from the
+    # shown session (Down the next, Up the previous; the shown one keeps its mark), each press after moves the light up
+    # or down a row, wrapping at the ends (ui_flags session_menu_wrap_sessions, shipped true: Glenn, 2026-12-05, "let's
+    # add wrapping around, and always go +1 or -1 from the current session");
     # Enter shows the lit session, Escape closes it with no change (src/view.cpp commandSessionMenu, routeSessionMenu;
     # Glenn, 2026-12-04: "OK cmd-up/down should show the menu under the AI, and select it there, so i know which session
-    # i'm using", "i then press enter to select", "or esc to abort"; "up/down might not wrap either, i'll have to see
-    # how it feels. maybe it should not wrap. yes."). One step a press (not in repeating_keys). They
+    # i'm using", "i then press enter to select", "or esc to abort"). One step a press (not in repeating_keys). They
     # scrolled the transcript to its top and bottom before, which moved to Command-Option-Up and Down
     # (transcript_scroll_keys).
     ("Command+ArrowUp", "previous_session"),
@@ -1014,7 +1034,7 @@ def handle(event, state, config):
             "tab_style": config.get("tab_style", {}),
             "notification_quiet_ais": config.get("notification_quiet_ais", []),
             "hide_when_apps_open": config.get("hide_when_apps_open", ["com.blacktree.Quicksilver"]),
-            "account_menu": config.get("account_menu", {}),
+            "account_menu": _account_menu(config),
             "modals": _modals(config),
             "overlay_opacity": config.get("overlay_opacity", 1),  # fully opaque (Glenn, 2026-12-04: "100% opacity the end. go.")
             "tab_groups": groups,

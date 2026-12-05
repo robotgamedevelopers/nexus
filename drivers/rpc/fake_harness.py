@@ -51,6 +51,14 @@ elif mode == "muse":
     assert os.environ["TBH_CREDENTIAL_BACKEND"] == "file"
 elif mode == "antigravity":
     assert os.environ["TMPDIR"] == str(home / "tmp")
+# The sub-agent limit as the driver handed it (nexus_rpc.subagent_limit): each -c setting of it on the command line and
+# each variable of it in the environment, for a test to read.
+_limit_args = [part for i, part in enumerate(sys.argv[1:], 1)
+               if any(k in part for k in ("max_concurrent_threads_per_session", "execution_capacity"))
+               or (part == "-c" and i + 1 < len(sys.argv)
+                   and any(k in sys.argv[i + 1] for k in ("max_concurrent_threads_per_session", "execution_capacity")))]
+(home / "subagent-limit.json").write_text(json.dumps({
+    "args": _limit_args, "env": {k: v for k, v in os.environ.items() if k.endswith("MAX_CONCURRENT_SUBAGENTS")}}))
 session = "provider-session" if home.name == "sample" else "provider-second-session"
 pending = []
 held = None         # a steered turn's end, until its steers came (turn/steer)

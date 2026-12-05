@@ -524,7 +524,7 @@ For Claude from a window on another machine than its server (an iPhone, an iPad,
 ### Session names
 
 `SessionInfo.name`, `harness_name` and `prompt_name` are appended table fields (read through: no format number moves,
-rule 5). `name` is the person's (`/name <words>`; `/name` alone empties it), `harness_name` the harness's own for the
+rule 5). `name` is the person's (`/name <words>`; `/name clear` empties it), `harness_name` the harness's own for the
 session, `prompt_name` the short name the server takes once from the person's first prompt that is not a slash command
 (`sync/tab_sessions.h` `shortName`). A window shows the first that is not empty (`sessionLabel`). A reader from before
 skips them; a writer from before leaves them empty, and the window then names the session from the first prompt it
@@ -564,12 +564,14 @@ carries no tag, so after rolling forward again that session stays open.
 ### Clean sessions
 
 `SessionInfo.clean` (bool) is an appended table field (read through: no format number moves). The server sets it on a
-session it makes and clears it for good once anything but a notice goes into it (`sync::applyStoredStep`); Command-W
+session it makes and clears it for good once anything but a notice, an AI's entry or a tool's goes into it
+(`sync::applyStoredStep`, `sync::keepsClean`: Command-N's opening keeps no entry and the AI's answer to it is no work
+of the person's); Command-W
 archives a clean session with no question, the same archive as a confirmed one (`sync::archivesWithoutAsking`). A
 reader from before skips the field; a writer from before leaves it false, and the window then judges from the entries
 it holds. The store appends an optional tag `0xAB` (no payload) after the names (`0xA9`), in a framed SetInfo change
 and at the end of the session's snapshot frame. Only the SetInfo that makes a session can set it; a later one keeps it
-as held; a step with an append of any kind but a notice (2), or an enqueue, clears it, as does a close, on commit and
+as held; a step with an append of any kind but an AI's (1), a notice (2) or a tool's (3), or an enqueue, clears it, as does a close, on commit and
 on replay alike (`Store::apply`). A session without the tag reads as not clean, so every older store reads as before;
 an older reader skips the tag as any trailing extension (`store_unit_clean`, `durable_unit_clean`).
 ### Attention marks, the window's view and plain-language notices

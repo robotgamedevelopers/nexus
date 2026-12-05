@@ -329,6 +329,7 @@ struct SessionMenuView {
     MenuBox anchor;                             // the highlight it drops from, as the press found it
     float textInset = -1;                       // the tab label's left from the highlight's left; -1: unknown
     PrLayoutNode node = kPrLayoutNodeNone;      // the menu, as the last round built it
+    PrLayoutNode joined = kPrLayoutNodeNone;    // the one shape of the tab and the menu (view.cpp joinedPanel), or none
     std::vector<PrLayoutNode> rowNodes;         // its rows
     std::vector<PrLayoutNode> rowTexts;         // each row's text
 };
@@ -346,6 +347,7 @@ struct AccountMenuView {
     MenuBox anchor;                             // the highlight it drops from, as the press found it
     float textInset = -1;                       // the tab label's left from the highlight's left; -1: unknown
     PrLayoutNode node = kPrLayoutNodeNone;      // the menu, as the last round built it
+    PrLayoutNode joined = kPrLayoutNodeNone;    // the one shape of the tab and the menu (view.cpp joinedPanel), or none
     std::vector<PrLayoutNode> rowNodes;         // its rows
     std::vector<PrLayoutNode> rowTexts;         // each row's text
     Dialog dialog = Dialog::None;               // the dialog that shows
