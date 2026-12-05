@@ -4,7 +4,8 @@ package main
 // login, against that login's own store and seat (the defaults nova-secrets exec takes: ~/.config/nova-secrets/store,
 // the machine's seat), with only the named values added to its environment. What it prints comes back with every
 // value it was handed and printed as-is replaced by the value's name: hygiene, not a wall (a command can encode or send a
-// value), so only the admin AI or one granted secrets.exec may call it (mcp.go).
+// value), so only the admin AI or one granted secrets.exec may call it (mcp.go); a granted AI's command runs inside the
+// packaged wall (exec_wall.go).
 
 import (
 	"bytes"
@@ -16,6 +17,7 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"syscall"
@@ -36,6 +38,10 @@ type storeExecRequest struct {
 	Command        []string
 	Cwd            string
 	TimeoutSeconds int
+	// Walled runs the command inside the wall (exec_wall.go): for every AI but the admin. Server is the server's
+	// directory, which the wall denies.
+	Walled bool
+	Server string
 }
 
 // storeExecHost is what storeExec needs from the machine; tests give it a fake one.
@@ -49,6 +55,10 @@ type storeExecHost struct {
 	// sopsPath is the sops exec decrypts with: the server build's own (nexus-sops beside this helper), so the host
 	// needs no sops of its own; "" for sops on the PATH.
 	sopsPath string
+	// sandboxPath is the packaged wall a walled exec runs in (nexus-sandbox beside this helper), "" when there is none;
+	// tempRoots are where the server may have made the AI's own temporary directory (its TMPDIR, as resolved).
+	sandboxPath string
+	tempRoots   []string
 }
 
 // limitedBuffer keeps the first storeExecOutput bytes of what a command prints, from both of its streams. Write is its
@@ -126,6 +136,14 @@ func storeExec(h storeExecHost, q storeExecRequest, project string) (string, int
 	if info, err := os.Stat(dir); dir == "" || !filepath.IsAbs(dir) || err != nil || !info.IsDir() {
 		return fmt.Sprintf("SECRETS EXEC REFUSED reason=other: the working directory %q is not an absolute directory\n", dir), 125
 	}
+	var wall *execWall
+	if q.Walled {
+		w, why := wallFor(h, project, dir, q.Server)
+		if why != "" {
+			return why, 125
+		}
+		wall = w
+	}
 	seconds := q.TimeoutSeconds
 	if seconds <= 0 {
 		seconds = storeExecDefaultSeconds
@@ -141,6 +159,9 @@ func storeExec(h storeExecHost, q storeExecRequest, project string) (string, int
 			if k, v, _ := strings.Cut(kv, "="); slices.Contains(q.Only, k) {
 				handed[k] = v
 			}
+		}
+		if wall != nil {
+			argv, env = wall.wrap(argv, env)
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), time.Duration(seconds)*time.Second)
 		defer cancel()
@@ -219,13 +240,33 @@ func serverHost() (storeExecHost, error) {
 		return storeExecHost{}, err
 	}
 	environ := []string{"HOME=" + home, "PATH=" + path, "LANG=en_US.UTF-8", "USER=" + login.Username, "LOGNAME=" + login.Username}
-	host := storeExecHost{home, path, environ, runCommand, exec.LookPath, runProgram, ""}
+	host := storeExecHost{home, path, environ, runCommand, exec.LookPath, runProgram, "", "", tempRoots()}
 	if self, err := os.Executable(); err == nil {
 		if self, err = filepath.EvalSymlinks(self); err == nil {
 			if bundled := filepath.Join(filepath.Dir(self), "nexus-sops"); unix.Access(bundled, unix.X_OK) == nil {
 				host.sopsPath = bundled
 			}
+			if wall := filepath.Join(filepath.Dir(self), "nexus-sandbox"); unix.Access(wall, unix.X_OK) == nil {
+				host.sandboxPath = wall
+			}
 		}
 	}
 	return host, nil
+}
+
+// tempRoots are where nexus-server makes an AI's own temporary directory (its TMPDIR): this helper starts with an
+// empty environment, so the login's own temporary directory (macOS: the one launchd gives it as TMPDIR), then /tmp.
+func tempRoots() []string {
+	var roots []string
+	if t := os.Getenv("TMPDIR"); filepath.IsAbs(t) {
+		roots = append(roots, t)
+	}
+	if runtime.GOOS == "darwin" {
+		if out, err := exec.Command("/usr/bin/getconf", "DARWIN_USER_TEMP_DIR").Output(); err == nil {
+			if t := strings.TrimSpace(string(out)); filepath.IsAbs(t) {
+				roots = append(roots, t)
+			}
+		}
+	}
+	return append(roots, "/tmp")
 }
