@@ -470,7 +470,10 @@ public:
     // account signed out, the person's queued prompts, out of credits, older held messages): the caller keeps it and
     // asks again. Delivered also when it was already (its receipt is in the store, so a crash between the delivery and
     // the notes' write never delivers it twice; models/Notes.tla FiresOnce).
-    enum class NoteDelivery { Delivered, NotNow, Refused };
+    // Gone: its recipient is no longer an AI of this nexus (not in the AIs list it holds), for good. Refused: not
+    // delivered now for a cause that may pass (no AIs list held, a drivers-file problem, a recipient not yet in the
+    // drivers' roster during a config reload, the store): the caller keeps it and tries again.
+    enum class NoteDelivery { Delivered, NotNow, Refused, Gone };
     // `set`: the session a wake was set in (Wake::session; 0 for none or one from before): an AI's wake for itself
     // goes back to it while it is open (wakeSession), not to the AI's first session.
     NoteDelivery deliverNote(const std::string& recipient, const std::string& id, const std::string& author,

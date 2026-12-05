@@ -118,6 +118,24 @@ void wakes() {
     CHECK(sync::cancelWake(n, "bo", "nw-2", &why));
     CHECK(!sync::cancelWake(n, "ada", "nw-2", &why));
     CHECK(sync::removeWake(n, "nw-1") && !sync::removeWake(n, "nw-1"));
+    // dropWakeGone: removed; its author told by a note from nexus due now, in the same notes, only when asked and only
+    // for another AI's wake; never a note about a note from nexus.
+    {
+        sync::Notes d;
+        const std::string toBo = sync::postWake(d, "ada", "bo", "Review", "due", kT0 + kMin, kT0, true, &why);
+        const std::string own = sync::postWake(d, "bo", "bo", "Mine", "x", kT0 + kMin, kT0, false, &why);
+        bool removed = false;
+        const std::string notice = sync::dropWakeGone(d, toBo, kT0 + 2 * kMin, true, &removed);
+        CHECK(removed && !notice.empty() && d.wakes.size() == 2);
+        CHECK(d.wakes[1].id == notice && d.wakes[1].author == sync::kNexusAuthor && d.wakes[1].to == "ada" &&
+              d.wakes[1].due == kT0 + 2 * kMin && d.wakes[1].every == 0);
+        CHECK(has(d.wakes[1].body, toBo) && has(d.wakes[1].body, "bo is no longer an AI"));
+        CHECK(sync::dropWakeGone(d, own, kT0 + 2 * kMin, true, &removed).empty() && removed && d.wakes.size() == 1);
+        CHECK(sync::dropWakeGone(d, notice, kT0 + 2 * kMin, true, &removed).empty() && removed && d.wakes.empty());
+        CHECK(sync::dropWakeGone(d, notice, kT0 + 2 * kMin, true, &removed).empty() && !removed);
+        const std::string untold = sync::postWake(d, "ada", "bo", "R", "d", kT0 + kMin, kT0, true, &why);
+        CHECK(sync::dropWakeGone(d, untold, kT0 + 2 * kMin, false, &removed).empty() && removed && d.wakes.empty());
+    }
     CHECK(sync::waitingUntil(n, "ada") == 0);
     // 50 pending per author.
     sync::Notes full;
@@ -663,6 +681,7 @@ struct Rig {
     std::vector<std::function<void()>> heldFiles;
     bool holdFiles = false;
     std::string lastNonce;
+    bool tableBroken = false;   // the drivers file does not read (a cause that passes)
 
     Rig(store::MemFs& shared, const fs::path& r, std::uint64_t& counter,
         const std::function<void(accounts::Registry&)>& setup = {})
@@ -686,7 +705,11 @@ struct Rig {
         const std::string table = "driver claude /fake/driver\nai ada claude " + (root / "work-ada").string() +
                                   "\nai bo claude " + (root / "work-bo").string() + "\nai cy claude " +
                                   (root / "work-cy").string() + "\n";
-        o.readTable = [table](std::string* text, std::string*) {
+        o.readTable = [this, table](std::string* text, std::string* problem) {
+            if (tableBroken) {
+                *problem = "the drivers file did not read";
+                return false;
+            }
             *text = table;
             return true;
         };
@@ -704,6 +727,9 @@ struct Rig {
         hub->useAccounts(reg, nullptr);
         CHECK(drivers->start(kNow));
         for (const char* name : {"ada", "bo", "cy"}) {
+            // An AI the setup took out of the AIs list (gone for good) has no session made for it.
+            if (std::none_of(reg.ais.begin(), reg.ais.end(), [&](const accounts::AI& a) { return a.name == name; }))
+                continue;
             sync::Action ensure;
             ensure.num = num++;
             ensure.kind = sync::ActionKind::Ensure;
@@ -914,6 +940,86 @@ void wakeSurvivesRestartAndGoesToAFriend() {
         g.serve();
         g.serve();
         CHECK(!has(g.toDriver("bo"), "Note from ada"));
+    }
+    fs::remove_all(root);
+}
+
+// A due wake refused for a cause that passes (the drivers file does not read, a config reload under way): kept, timer
+// or not, said once in the log, and delivered once the cause has passed, a minute on (cold audit 2026-12-05: any
+// refusal removed it for good).
+void wakeKeptThroughATransientRefusal() {
+    const fs::path root = fs::current_path() / "wake-transient";
+    fs::remove_all(root);
+    store::MemFs shared;
+    std::uint64_t num = 1;
+    {
+        Rig g(shared, root, num);
+        g.prompt("ada", "ask bo");
+        CHECK(has(g.sendTimed("ada", "bo", "", "1m", "Later", "kept through a bad drivers file", "later", "1h"),
+                  "Scheduled"));
+        g.done("ada");
+        g.serve();
+        g.tableBroken = true;
+        g.wall = kT0 + 2 * kMin;
+        g.serve();
+        g.serve();
+        CHECK(!has(g.toDriver("bo"), "kept through a bad drivers file"));
+        CHECK(sync::decodeNotes(readFile(root / "notes" / "notes"))->wakes.size() == 1);
+        std::size_t said = 0;
+        for (const std::string& l : g.logged) said += has(l, "could not be delivered now") ? 1 : 0;
+        CHECK(said == 1);
+        // The cause passes; tried again a minute after the refusal, not on every pass before it.
+        g.tableBroken = false;
+        g.wall = kT0 + 2 * kMin + 30 * 1000;
+        g.serve();
+        CHECK(!has(g.toDriver("bo"), "kept through a bad drivers file"));
+        g.wall = kT0 + 3 * kMin + 1000;
+        g.serve();
+        g.opened("bo");
+        CHECK(count(g.toDriver("bo"), "kept through a bad drivers file") == 1);
+        g.done("bo");
+        // A timer: moved on, still pending.
+        const auto left = sync::decodeNotes(readFile(root / "notes" / "notes"));
+        CHECK(left && left->wakes.size() == 1 && left->wakes[0].due > kT0 + 3 * kMin);
+    }
+    fs::remove_all(root);
+}
+
+// A wake whose recipient is no longer an AI of this nexus: dropped, and its author, another AI still here, told once by
+// a note from nexus delivered as a turn of its own; a wake of the gone AI's own goes with no one to tell.
+void wakeToAGoneAIDroppedAndItsAuthorTold() {
+    const fs::path root = fs::current_path() / "wake-gone";
+    fs::remove_all(root);
+    store::MemFs shared;
+    std::uint64_t num = 1;
+    {
+        Rig g(shared, root, num);
+        g.prompt("ada", "ask bo");
+        CHECK(has(g.sendTimed("ada", "bo", "", "1h", "Review", "please review", "review", "1h"), "Scheduled"));
+        g.done("ada");
+        g.prompt("bo", "mine");
+        CHECK(has(g.sendTimed("bo", "bo", "", "1h", "Mine", "my own"), "Scheduled"));
+        g.done("bo");
+    }
+    {
+        Rig g(shared, root, num, [](accounts::Registry& reg) {
+            std::erase_if(reg.ais, [](const accounts::AI& a) { return a.name == "bo"; });
+        });
+        g.wall = kT0 + 61 * kMin;
+        g.serve();
+        g.serve();
+        g.opened("ada");
+        const std::string in = g.toDriver("ada");
+        CHECK(count(in, "was dropped, undelivered: bo is no longer an AI of this nexus") == 1);
+        CHECK(has(in, "Note from nexus"));
+        CHECK(has(in, "please review") == false);
+        g.done("ada");
+        g.serve();
+        g.wall = kT0 + 200 * kMin;
+        g.serve();
+        g.serve();
+        CHECK(count(g.toDriver("ada"), "was dropped, undelivered") == 1);
+        CHECK(sync::decodeNotes(readFile(root / "notes" / "notes"))->wakes.empty());
     }
     fs::remove_all(root);
 }
@@ -1382,6 +1488,8 @@ int main() {
     wakeForOneself();
     wakeSurvivesRestartAndGoesToAFriend();
     idsNeverReused();
+    wakeKeptThroughATransientRefusal();
+    wakeToAGoneAIDroppedAndItsAuthorTold();
     wakeBackToItsSession();
     wakeFromOthersFiltered();
     keyThroughTheServer();

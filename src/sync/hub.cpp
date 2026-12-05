@@ -1248,9 +1248,13 @@ SessionId Hub::noteSession(const std::string& ai) const {
 Hub::NoteDelivery Hub::deliverNote(const std::string& recipient, const std::string& id, const std::string& author,
                                    const std::string& display, const std::string& prompt, std::string* why,
                                    SessionId set) {
-    if (!accounts_ || !accounts_->aiNamed(recipient)) {
-        if (why) *why = recipient + " is no longer an AI of this nexus.";
+    if (!accounts_) {
+        if (why) *why = "this server holds no AIs list now (its accounts.json and ais.json did not read).";
         return NoteDelivery::Refused;
+    }
+    if (!accounts_->aiNamed(recipient)) {
+        if (why) *why = recipient + " is no longer an AI of this nexus.";
+        return NoteDelivery::Gone;
     }
     const SessionId session = wakeSession(recipient, author == recipient ? set : 0);
     bool busy = false, delivered = false;

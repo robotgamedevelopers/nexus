@@ -42,6 +42,9 @@ namespace {
 // posix_spawn's way to start a child with no descriptor of ours but the ones its file actions name: on macOS the flag
 // POSIX_SPAWN_CLOEXEC_DEFAULT (and addinherit_np for one to keep as it is); on Linux, glibc's addclosefrom_np(3) after
 // the other file actions, which leaves 0 to 2 as they are.
+// How long a due wake refused for a cause that may pass waits before it is tried again (Drivers::serveWakes).
+constexpr std::uint64_t kWakeRetryMs = 60'000;
+
 #if defined(__APPLE__)
 constexpr short kSpawnCloseOthers = POSIX_SPAWN_CLOEXEC_DEFAULT;
 #else
@@ -2924,6 +2927,7 @@ bool Drivers::serveWakes(bool* changed) {
     const std::uint64_t now = wallNow();
     if (notes_ == nullptr || now == 0 || notes_->notes().wakes.empty()) return true;
     for (const sync::Wake& w : sync::dueWakes(notes_->notes(), now)) {
+        if (const auto retry = wakeRetry_.find(w.id); retry != wakeRetry_.end() && now < retry->second) continue;
         // Never into a turn (models/Notes.tla NoMidTurn): its recipient's driver, if one runs, has no turn open and is
         // not starting; the hub checks the stored turn and what else holds a message back.
         // A wake an AI set for itself goes back to the session it was set in (Hub::wakeSession).
@@ -2933,7 +2937,9 @@ bool Drivers::serveWakes(bool* changed) {
         if (running && (it->second.sup.phase() == Phase::Starting || it->second.sup.state().openTurn != 0)) continue;
         // From another AI, to one that takes no wakes from others: only while a driver of its own runs (it is up for
         // something else), never by starting one.
-        if (w.author != w.to && options_.wakesFromOthers && !options_.wakesFromOthers(w.to) && !running) continue;
+        if (w.author != w.to && w.author != sync::kNexusAuthor && options_.wakesFromOthers &&
+                !options_.wakesFromOthers(w.to) && !running)
+            continue;
         std::string why;
         const std::string display = (w.every == 0 ? "Note, set for " + sync::utcTime(w.due)
                                                   : "Timer, due " + sync::utcTime(w.due) + ", every " +
@@ -2944,14 +2950,29 @@ bool Drivers::serveWakes(bool* changed) {
                                          w.session);
         if (hub_->failed()) return false;
         if (r == sync::Hub::NoteDelivery::NotNow) continue;
-        log(session, r == sync::Hub::NoteDelivery::Delivered ?
-            "wake " + w.id + " from " + w.author + " delivered to " + w.to :
-            "wake " + w.id + " from " + w.author + " to " + w.to + " could not be delivered (" + why + "); dropped");
+        // Refused for a cause that may pass (no AIs list held, a drivers-file problem, a config reload under way, the
+        // store): kept as it is, timer or not, and tried again a minute on; said once in the log.
+        if (r == sync::Hub::NoteDelivery::Refused) {
+            if (!wakeRetry_.contains(w.id))
+                log(session, "wake " + w.id + " from " + w.author + " to " + w.to + " could not be delivered now (" +
+                    why + "); kept, and tried again each minute");
+            wakeRetry_[w.id] = now + kWakeRetryMs;
+            continue;
+        }
+        wakeRetry_.erase(w.id);
         // Delivered: one delivered once goes, a timer's next time is the first of its cadence after now (missed times
-        // are this one delivery, never a burst; models/RepeatWakes.tla). Refused (its recipient gone): it goes, timer
-        // or not.
-        if (r == sync::Hub::NoteDelivery::Delivered) sync::wakeDelivered(notes_->notes(), w.id, now);
-        else sync::removeWake(notes_->notes(), w.id);
+        // are this one delivery, never a burst; models/RepeatWakes.tla). Gone (its recipient is no longer an AI of this
+        // nexus): it goes, timer or not, and its author, another AI still here, is told once by a note from nexus put
+        // in its place in the same write (sync::dropWakeGone).
+        if (r == sync::Hub::NoteDelivery::Delivered) {
+            log(session, "wake " + w.id + " from " + w.author + " delivered to " + w.to);
+            sync::wakeDelivered(notes_->notes(), w.id, now);
+        } else {
+            const bool tell = hub_->accounts() != nullptr && hub_->accounts()->aiNamed(w.author) != nullptr;
+            const std::string notice = sync::dropWakeGone(notes_->notes(), w.id, now, tell, nullptr);
+            log(session, "wake " + w.id + " from " + w.author + " to " + w.to + " dropped (" + why + ")" +
+                (notice.empty() ? std::string() : "; its author is told by " + notice));
+        }
         std::string failed;
         // Not kept: it is in the store's receipts, so the next server's pass finds it delivered and drops it then (a
         // timer: moves it on).

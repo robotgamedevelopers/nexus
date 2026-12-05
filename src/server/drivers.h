@@ -562,6 +562,9 @@ private:
     // The wakes and the board (sync/notes.h, server/note_store.h; docs/notes.md): read at the first use.
     std::unique_ptr<NoteStore> notes_;
     bool notesTried_ = false;
+    // A due wake refused for a cause that may pass (Hub::NoteDelivery::Refused): kept, and tried again no sooner than
+    // this wall time; logged once per wake, not on every pass.
+    std::map<std::string, std::uint64_t> wakeRetry_;
     NoteStore* noteBook();
     std::uint64_t wallNow() const { return options_.wall ? options_.wall() : 0; }
     // nexus_bus_status's notes verbs: scheduled, cancel, board, board post | read | save | take. Empty: not one. A verb

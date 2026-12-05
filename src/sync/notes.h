@@ -139,6 +139,13 @@ WakeStep wakeStep(bool recipientBusy, bool delivered);
 std::string deliveryId(const Wake& w);
 // Remove a wake (delivered, or its recipient gone): false when it was not pending.
 bool removeWake(Notes& notes, const std::string& id);
+// The author of the notes nexus itself sets (dropWakeGone): never an AI's name, so cancel by its recipient alone.
+inline constexpr const char* kNexusAuthor = "nexus";
+// A wake whose recipient is gone for good (no longer an AI of this nexus): removed, timer or not. With `tellAuthor` (its
+// author is another AI, still here), a note from nexus to that author takes its place in the same write, due now, so
+// that the author is told once, as a turn of its own and never into one that runs, and never in the person's transcript
+// alone; its id, or empty when none was posted or the wake was not pending (*removed says which).
+std::string dropWakeGone(Notes& notes, const std::string& id, std::uint64_t now, bool tellAuthor, bool* removed);
 // A wake delivered at now: one delivered once is removed; a timer's due moves to nextDue (models/RepeatWakes.tla
 // Deliver). False when it was not pending.
 bool wakeDelivered(Notes& notes, const std::string& id, std::uint64_t now);
