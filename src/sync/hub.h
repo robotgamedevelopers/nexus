@@ -671,8 +671,10 @@ public:
     // start, or its account changed meanwhile). The reading shows on the next /usage, and says whether the account
     // has credits: a session a person switched to it shows the "Out of credits" bubble at once when it is out, and
     // nothing when it has credits or the reading says neither (models/OutOfCredits.tla Result). True when what a
-    // window gets changed.
-    bool usageLooked(const std::string& account, const std::optional<UsageReading>& reading);
+    // window gets changed. `end` says how it ended (sync/credit_checks.h LookupEnd), which the next /usage says when it
+    // has no reading to show; None keeps nothing of it.
+    bool usageLooked(const std::string& account, const std::optional<UsageReading>& reading,
+                     const UsageLookupEnd& end = {});
     // A turn's own evidence of its account's credits (Drivers): its harness reported the account's usage limit, with
     // the reset time when it gave one (Unix seconds; 0: none), or the turn of session `id` was answered with no error.
     // What is known of the account follows, for the sessions a person switched to it and for the server's own choice
@@ -995,6 +997,8 @@ private:
     std::set<std::string> creditsAvailable_;
     std::set<std::string> prompted_;
     CreditChecks checks_;                    // each account's credits as known, each session's bubble from it
+    // By account: how its last usage lookup ended and when (ms), for /usage (usageLooked).
+    std::map<std::string, std::pair<UsageLookupEnd, std::uint64_t>> lookupEnds_;
     std::set<SessionId> allOutSaid_;         // sessions whose "every account is out" line the log already has
     bool lookable(const std::string& account) const;
     void refreshAll(const std::vector<SessionId>& ids);
