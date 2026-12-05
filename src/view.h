@@ -723,9 +723,6 @@ struct View {
     // The live sessions of the AI whose tab is in front, newest first (sync/tab_sessions.h sessionRows): the session
     // menu's rows (routeSessionMenu). Unset: no menu.
     std::function<std::vector<SessionMenuRow>()> sessionList;
-    // The name a tab shows after its AI's name: the label of the session it shows when its AI has two live sessions or
-    // more (Glenn, 2026-12-04: the tab shows the current session's name), else empty. By Tab::id. Unset: none.
-    std::function<std::string(std::size_t tab)> sessionTitle;
     std::function<void(std::uint64_t)> showSession;  // a row picked: the tab in front shows that session
     std::function<void(int)> stepSession;            // Command-Up (-1) or Down (1): the session above or below in the menu
                                                      // (sync/mirror.h Mirror::show); unset, nothing

@@ -1494,20 +1494,6 @@ void FrameHost::wire() {
         }
         return rows;
     };
-    // After an AI tab's name, the session it shows, when its AI has two live sessions or more (view.cpp tab strip).
-    view->sessionTitle = [this](std::size_t tabId) -> std::string {
-        for (std::size_t i = 0; i < model->tab_count(); ++i) {
-            const Tab& tab = model->tab(i);
-            if (tab.id != tabId) continue;
-            if (tab.kind != TabKind::AI) return {};
-            const auto rows = sync::sessionRows(accountState_, tab.name, mirror.session(tab.id));
-            if (rows.size() < 2) return {};
-            for (const auto& row : rows)
-                if (row.shown) return row.label;
-            return {};
-        }
-        return {};
-    };
     // A row picked in the menu: the tab in front shows that session, from its start, its own draft back (Mirror::show).
     view->showSession = [this](std::uint64_t id) {
         if (!model->tab_count()) return;
