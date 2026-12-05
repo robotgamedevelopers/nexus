@@ -468,8 +468,7 @@ struct HelpOverlay {
     std::optional<float> scrollTo;          // a scroll asked for before the sheet had a layout (top when it opens)
     PrLayoutNode layer = kPrLayoutNodeNone; // the dimmed layer over the whole window, as the last round built it
     PrLayoutNode card = kPrLayoutNodeNone;  // the popup in its middle
-    PrLayoutNode closeKey = kPrLayoutNodeNone; // the esc key in its corner: a touch screen's Escape (helpInput)
-    bool fingerOnClose = false;             // a finger is down on the esc key: its lift is Escape
+    bool fingerOnClose = false;             // a finger is down outside the card: its lift is Escape (helpInput)
     float dimDrawn = 0;                     // the black's alpha the last round drew the layer with (help.dim)
     PrLayoutNode scroller = kPrLayoutNodeNone;
     PrLayoutNode content = kPrLayoutNodeNone;

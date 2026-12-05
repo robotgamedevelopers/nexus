@@ -605,8 +605,9 @@ locked: the lock cancels every load in flight (`models/PromptAttachments.tla`).
 
 `/help`, or Command-? on any tab (Alt+Shift+/ on Linux and Windows; `help_keys`, default `["Command+Shift+?",
 "Command+Shift+/"]`: macOS and Windows report the key as "?", Linux as "/"), opens a popup card in the window's
-middle; only Escape closes it, the draft untouched. While it is open it
-is fully modal: no other key or click (the help key, a click outside the card) does anything but scroll it, and the
+middle; Escape or the help key again closes it, the draft untouched, and it has no close pill (2026-12-05: no buttons
+on a modal); on a touch screen with no keyboard a finger's tap outside the card closes it. While it is open it
+is fully modal: no other key or click (a mouse's click outside the card) does anything but scroll it, and the
 whole window behind it, the tab strip included, is darkened by `help.dim` (Glenn, 2026-12-02: "fully model. nothing
 until you esc.", "so greys out everything, even tabs"). It shows
 the slash commands and the keys in groups, made from the live command table and key bindings
@@ -623,12 +624,12 @@ Everything it shows is config under `help`, read the next time it opens, with no
 | `help.sections` | one, untitled | Each section's `id` and `title`, in order; a section with an empty title draws no heading. |
 | `help.dim` | `0.5` | How dark the window goes behind the popup, 0 (none) to 1 (black). |
 | `help.banner` | `false` | The nexus banner (`docs/nexus-banner.png`, carried in the program) at the top in place of the title; `false` shows the title text. |
-| `help.title`, `help.intro`, `help.close_text`, `help.more_title` | | The words. An empty intro is made from the send key. |
+| `help.title`, `help.intro`, `help.more_title` | | The words. An empty intro is made from the send key. |
 | `help.version_format` | `"nexus v{version}"` | The running version, one line in the card's bottom right in the text colour; `{version}` is the program's (`1.0.3`). `""` shows none. |
 | `help.layout` | `_HELP_LAYOUT` | Type sizes at a reference window, weights, gaps in ems, `margin`, `column_gap`, `key_gap`, `max_columns`, and `min_scale`/`max_scale`: these set the breakpoints. The banner's: `banner_max_height` (a share of the window's height, 0.2), `banner_min_height` (ems kept before a narrow window shrinks it: it crops from the right first), `banner_word_left`/`banner_word_right` (where the word is across the image), `banner_keep`, the four `banner_fade_*` and `banner_gap`. |
 | `help.colors` | `_HELP_COLORS` | `"oklch(L C H)"` or `"#rrggbb"`: background, title, intro, section, heading, key, key_fill, text, rule. |
 | `help.key_names` | | How a key is drawn, over the platform's table: `_HELP_KEY_NAMES` on macOS and iPad (`{"Command": "⌘", "Enter": "return", ...}`), `_HELP_KEY_NAMES_PC` on Linux and Windows (`{"Command": "Alt", "Enter": "Enter", ...}`). |
-| `help_keys` | Command-? | The keys that open it (only Escape closes it); `[]` unbinds them. |
+| `help_keys` | Command-? | The keys that open it (they, and Escape, close it); `[]` unbinds them. |
 
 What the sheet lists, and how it names keys:
 

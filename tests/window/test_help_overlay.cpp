@@ -329,9 +329,8 @@ struct Window {
     }
     // Every text the sheet holds, the row descriptions and keys included: what a whole sheet draws.
     std::size_t sheetTexts() const {
-        // The title (unless the banner stands in its place), the intro, the close keys and their text, the version.
-        std::size_t n = (view.help.plan.banner.shown ? 0 : 1) + 1 + view.help.sheet.closeKeys.size() + 1 +
-                        (view.help.sheet.version.empty() ? 0 : 1);
+        // The title (unless the banner stands in its place), the intro, the version; no close pill.
+        std::size_t n = (view.help.plan.banner.shown ? 0 : 1) + 1 + (view.help.sheet.version.empty() ? 0 : 1);
         for (const auto& section : view.help.sheet.sections) {
             n += section.title.empty() ? 0 : 1;   // a section with no title draws no heading
             for (const auto& group : section.groups) {
@@ -363,10 +362,8 @@ void opensAndCloses() {
     w.type("half a thought");
     w.commandQuestion();
     CHECK(w.view.help.open && w.ai().draft == "half a thought");
-    // Only Escape closes it (Glenn, 2026-12-02: "fully model. nothing until you esc."): the help key again does nothing.
+    // The help key again closes it too (2026-12-05: its close pill went; Escape and the help key close it).
     w.commandQuestion();
-    CHECK(w.view.help.open && w.ai().draft == "half a thought");
-    w.escape();
     CHECK(!w.view.help.open && w.ai().draft == "half a thought");
     // The other spelling, as a layout or platform that reports the unshifted key gives it.
     w.key(PrAppKey('/'), PrAppKeyCode_Slash, kCommandShift);
@@ -393,11 +390,10 @@ void modal() {
     CHECK(w.click(PrVec2{w.extent.x / 2, w.extent.y - 40}));
     CHECK(w.key(PrAppKey('1'), PrAppKeyCode_Digit1, style::kCommand));
     CHECK(w.key(PrAppKey_Escape, PrAppKeyCode_Escape, style::kCommand));
-    // Fully modal (Glenn, 2026-12-02: "fully model. nothing until you esc."): the help key, Command-T and Command-W, a
+    // Fully modal (Glenn, 2026-12-02: "fully model. nothing until you esc."): Command-T and Command-W, a
     // click outside the card (the window's corners, the tab strip) change nothing and close
-    // nothing. Plants: close on the help key; close on a click outside the card.
+    // nothing. Plant: close on a click outside the card.
     const auto tabs = w.model.tab_count();
-    CHECK(w.commandQuestion());
     CHECK(w.key(PrAppKey('T'), PrAppKeyCode_KeyT, style::kCommand));
     CHECK(w.key(PrAppKey('W'), PrAppKeyCode_KeyW, style::kCommand));
     CHECK(w.click(PrVec2{4, w.extent.y - 4}));
@@ -413,33 +409,33 @@ void modal() {
     CHECK(w.promptFocused() && w.ai().draft == "keep");
 }
 
-// A touch screen with no keyboard has no Escape: there the esc key in the card's corner is Escape, a finger's tap on it
-// closing the sheet. Fully modal otherwise (Glenn, 2026-12-02: "fully model. nothing until you esc."): a tap outside the
-// card or on it elsewhere, a press taken for a pan, a mouse's click on the key, and a tap on the key while a keyboard
-// is attached close nothing. Plants: the key closes on a mouse's click; it closes with a keyboard attached; a tap
-// outside closes; the key never closes.
-void theEscKeyIsATouchScreensEscape() {
+// A touch screen with no keyboard has no Escape: there a finger's tap outside the card is Escape, the sheet having no
+// close pill (2026-12-05: no buttons on a modal). Fully modal otherwise (Glenn, 2026-12-02: "fully model. nothing until
+// you esc."): a tap on the card, a press taken for a pan, a mouse's click outside, and a tap outside while a keyboard is
+// attached close nothing; no close pill is drawn. Plants: close on a mouse's click; close with a keyboard attached;
+// close on a tap on the card; draw the sheet's close text.
+void aTapOutsideIsATouchScreensEscape() {
     Window w;
     w.commandQuestion();
     w.frame();
-    CHECK(w.view.help.open && w.valid(w.view.help.card) && w.valid(w.view.help.closeKey));
-    const PrRect card = w.bounds(w.view.help.card), key = w.bounds(w.view.help.closeKey);
-    const PrVec2 onKey{(key.left + key.right) / 2, (key.top + key.bottom) / 2};
-    CHECK(key.left >= card.left && key.right <= card.right && key.top >= card.top && key.bottom <= card.bottom);
-    CHECK(w.tap(PrVec2{4, w.extent.y - 4}));
-    CHECK(w.view.help.open);                                                   // outside: nothing
+    CHECK(w.view.help.open && w.valid(w.view.help.card));
+    std::vector<Drawn> drawn;
+    w.texts(w.view.help.layer, drawn);
+    CHECK(std::none_of(drawn.begin(), drawn.end(), [](const Drawn& d) { return d.text == "Close"; }));
+    const PrRect card = w.bounds(w.view.help.card);
+    const PrVec2 outside{4, w.extent.y - 4};
     CHECK(w.tap(PrVec2{(card.left + card.right) / 2, (card.top + card.bottom) / 2}));
-    CHECK(w.view.help.open);                                                   // on the card elsewhere: nothing
-    CHECK(w.click(onKey));
+    CHECK(w.view.help.open);                                                   // on the card: nothing
+    CHECK(w.click(outside));
     CHECK(w.view.help.open);                                                   // a mouse: nothing
-    CHECK(w.tap(onKey, true));
+    CHECK(w.tap(outside, true));
     CHECK(w.view.help.open);                                                   // a pan: nothing
     w.view.device.hardwareKeyboard = true;
-    CHECK(w.tap(onKey));
+    CHECK(w.tap(outside));
     CHECK(w.view.help.open);                                                   // a keyboard attached: Escape is its own
     w.view.device.hardwareKeyboard = false;
-    CHECK(w.tap(onKey));
-    CHECK(!w.view.help.open);                                                  // no keyboard: the key is Escape
+    CHECK(w.tap(outside));
+    CHECK(!w.view.help.open);                                                  // no keyboard: a tap outside is Escape
     w.frame();
     CHECK(w.promptFocused());
 }
@@ -926,7 +922,6 @@ void bannerDrawn() {
         std::vector<Drawn> drawn;
         w.texts(w.view.help.layer, drawn);
         CHECK(std::none_of(drawn.begin(), drawn.end(), [&](const Drawn& d) { return d.text == w.view.help.sheet.title; }));
-        CHECK(std::any_of(drawn.begin(), drawn.end(), [&](const Drawn& d) { return d.text == w.view.help.sheet.closeText; }));
         if (size.x == 1728 && size.y == 1117) {
             // Each section's first group, whole, above the window's foot.
             for (const auto& section : w.view.help.sheet.sections) {
@@ -1160,12 +1155,10 @@ void shippedEssentialsAndNoReload() {
     CHECK(rowOf(bound, "dashboard_reload") != nullptr);
 }
 
-// Every string the sheet holds, with where it is drawn: the title, the intro, the close key and its text, the
+// Every string the sheet holds, with where it is drawn: the title, the intro, the
 // sections', groups' and rows' titles, every key and every row's text.
 std::vector<std::pair<std::string, std::string>> sheetStrings(const HelpSheet& sheet) {
-    std::vector<std::pair<std::string, std::string>> out{{"title", sheet.title}, {"intro", sheet.intro},
-        {"close", sheet.closeText}};
-    for (const auto& key : sheet.closeKeys) out.push_back({"close key", key});
+    std::vector<std::pair<std::string, std::string>> out{{"title", sheet.title}, {"intro", sheet.intro}};
     for (const auto& section : sheet.sections) {
         out.push_back({"section", section.title});
         for (const auto& group : section.groups) {
@@ -1324,7 +1317,7 @@ void keysAsOnAMac() {
         CHECK(keys("clear_draft") == std::vector<std::string>{"⌘ delete"});
         CHECK(keys("word_delete") == std::vector<std::string>{"⌥ delete"});
         CHECK(keys("stop") == std::vector<std::string>{"⌘ esc"});
-        CHECK(sheet.closeKeys == std::vector<std::string>{"esc"});
+        CHECK(sheet.closeKeys.empty() && sheet.closeText.empty());   // no close pill
     }
 }
 #endif
@@ -1382,7 +1375,7 @@ void keysNamedForPlatform() {
         CHECK(keys("clipboard") == (Keys{"Alt+C", "Alt+X", "Alt+V"}));
         CHECK(keys("scroll_page") == (Keys{"PgUp", "PgDn"}));
         CHECK(rowOf(sheet, "hide_app") == nullptr);
-        CHECK(sheet.closeKeys == Keys{"Esc"});
+        CHECK(sheet.closeKeys.empty());
         CHECK(sheet.intro == "Type to talk to this tab's AI: Enter queues, Alt+Enter sends.");
     }
     // The Mac's sheet is the one asked for with no platform, on macOS and on iPad alike.
@@ -1395,7 +1388,7 @@ void keysNamedForPlatform() {
     const HelpSheet mac = sheetOn("macos");
     CHECK(rowOf(mac, "help") && rowOf(mac, "help")->keys == std::vector<std::string>{"⌘⇧?"});
     CHECK(rowOf(mac, "word_move") && rowOf(mac, "word_move")->keys == (std::vector<std::string>{"⌥←", "⌥→"}));
-    CHECK(rowOf(mac, "hide_app") != nullptr && mac.closeKeys == std::vector<std::string>{"esc"});
+    CHECK(rowOf(mac, "hide_app") != nullptr && mac.closeKeys.empty());
     // Mac mode changes nothing on a Mac.
     const HelpSheet macOff = sheetOn("macos", false);
     CHECK(helpText(macOff) == helpText(mac));
@@ -1416,7 +1409,7 @@ int main(int argc, char** argv) {
     }
     opensAndCloses();
     modal();
-    theEscKeyIsATouchScreensEscape();
+    aTapOutsideIsATouchScreensEscape();
     popupOverADimmedWindow();
     stillFrames();
     scrolling();

@@ -491,7 +491,6 @@ def _help_config(config, platform = "macos"):
         "pc": _pc_keys(platform),
         "title": help.get("title", "nexus help"),
         "intro": help.get("intro", ""),
-        "close_text": help.get("close_text", "Close"),
         # The running version as the sheet's title, top left; "{version}" is the program's ("1.0.4"). Glenn, 2026-12-03:
         # "Can you please put the version in the help", "It should be in the top left mate"; "" falls back to help.title.
         "version_format": help.get("version_format", "nexus v{version}"),
@@ -755,7 +754,6 @@ def _help_sheet(config, platform = "macos", version = ""):
                            "rows": [{"id": r["id"], "keys": r["keys"], "chords": r["chords"], "text": r["text"]}
                                     for r in group["rows"]]})
         out.append({"id": section["id"], "title": section["title"], "groups": groups})
-    dismiss = ui_keys.get("dismiss", "Escape")
     return {
         # The title is the running version, top left (Glenn, 2026-12-03: "It should be in the top left mate", "or just
         # nexus v.1.0.4"); help.title when the version is unknown or version_format is "".
@@ -764,7 +762,6 @@ def _help_sheet(config, platform = "macos", version = ""):
         "dim": help["dim"],
         "intro": intro,
         "version": "",
-        "close": {"keys": [_chord_label(dismiss, names, pc)], "text": help["close_text"]},
         "sections": out,
         "ungrouped": ungrouped,
         "unlisted": unlisted,

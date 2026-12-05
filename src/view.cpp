@@ -7792,7 +7792,7 @@ struct Builder {
         view.help.bannerNode = kPrLayoutNodeNone;
         if (view.help.open) helpSheet(window);
         else {
-            view.help.layer = view.help.card = view.help.scroller = view.help.content = view.help.closeKey =
+            view.help.layer = view.help.card = view.help.scroller = view.help.content =
                 kPrLayoutNodeNone;
             view.help.dimDrawn = 0;
             helpBannerWarm(window);
@@ -9189,25 +9189,8 @@ struct Builder {
         });
         if (banner) helpBanner(header, plan.banner, c.background);
         else helpLabel(header, sheet.title, plan.type.title, s.titleWeight, c.title, true);
-        help.closeKey = kPrLayoutNodeNone;
-        if (!sheet.closeKeys.empty() || !sheet.closeText.empty()) {
-            // Over the banner's top right, where it has faded into the sheet; beside the title when there is none.
-            const auto close = helpBox(header, [&](PrLayoutBoxStyle& b, PrLayoutFlexStyle& flex, PrLayoutDecorationStyle&) {
-                if (banner) {
-                    b.position = PrLayoutPosition_Absolute;
-                    b.inset[PrRectSide_Right] = px(0);
-                    b.inset[PrRectSide_Top] = px(0);
-                    b.inset[PrRectSide_Left] = b.inset[PrRectSide_Bottom] = prLayoutLengthAuto();
-                }
-                flex.direction = PrLayoutFlexDirection_Row;
-                flex.alignItems = PrLayoutAlignment_Center;
-                flex.columnGap = px(s.pillGap * em * 1.5f);
-                flex.shrink = 0;
-            }, banner ? 1 : 0);
-            help.closeKey = close;
-            for (const auto& key : sheet.closeKeys) helpKey(close, key);
-            helpLabel(close, sheet.closeText, plan.type.text, s.textWeight, c.text, false);
-        }
+        // No close pill (Glenn, 2026-12-05: no buttons on a modal): Escape or the help key closes the sheet, and on a
+        // touch screen with no keyboard a finger's tap outside the card does (helpInput).
         const auto intro = helpLabel(content, sheet.intro, plan.type.intro, s.textWeight, c.intro, true);
         {
             auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, intro));
@@ -10532,10 +10515,13 @@ bool helpInput(View& view, PrUi* ui, const PrAppEvent& e) {
         const bool dismiss = uiChord(view.windowApp.surface.keys.dismiss.empty() ? std::string_view("Escape")
                                          : std::string_view(view.windowApp.surface.keys.dismiss), dismissKey, dismissModifiers) &&
                              key == dismissKey && modifiers == dismissModifiers;
-        // Only Escape closes it (Glenn, 2026-12-02: "fully model. nothing until you esc."): the help key, any other key
-        // and any click do nothing but scroll it. On a touch screen with no keyboard the esc key in the corner is
-        // Escape (below).
-        if (dismiss) {
+        // Escape closes it, and so does the help key again (2026-12-05: the sheet's close pill went, as every modal's
+        // buttons did; Escape, and the help key again, close it). Any other key and any click do nothing but scroll it.
+        bool helpKey = false;
+        for (const auto& binding : view.windowApp.shortcuts)
+            if (binding.command == WindowCommand::Help && binding.key == key && binding.modifiers == modifiers)
+                helpKey = true;
+        if ((dismiss || helpKey) && !e.keyboard.repeat) {
             dismissModal(view, ui);
             return true;
         }
@@ -10554,20 +10540,20 @@ bool helpInput(View& view, PrUi* ui, const PrAppEvent& e) {
         scrollHelp(view, ui, pixels.y);
         return true;
     }
-    // A touch screen with no keyboard attached has no Escape: there the esc key in the card's corner is one, a finger's
-    // tap on it sending Escape. A tap anywhere else, a mouse's click (on it too), a press the system took for a pan
-    // (PointerCancel) and any press while a keyboard is attached do nothing, as the sheet is fully modal.
+    // A touch screen with no keyboard attached has no Escape: there a finger's tap outside the card is one (the sheet has
+    // no close pill). A tap on the card, a mouse's click, a press the system took for a pan (PointerCancel) and any
+    // press while a keyboard is attached do nothing, as the sheet is fully modal.
     case PrAppEventKind_PointerDown:
     case PrAppEventKind_PointerUp:
     case PrAppEventKind_PointerCancel: {
         const bool finger = e.pointer.type == PrAppPointerType_Touch && !view.device.hardwareKeyboard;
         bool onKey = false;
-        if (finger && ui != nullptr && view.help.closeKey != kPrLayoutNodeNone &&
-            prLayoutNodeIsValid(prUiTree(ui), view.help.closeKey)) {
-            const PrRect key =
-                prLayoutRectToPx(prLayoutNodeBounds(prUiTree(ui), view.help.closeKey, PrLayoutCoordinates_Viewport));
+        if (finger && ui != nullptr && view.help.card != kPrLayoutNodeNone &&
+            prLayoutNodeIsValid(prUiTree(ui), view.help.card)) {
+            const PrRect card =
+                prLayoutRectToPx(prLayoutNodeBounds(prUiTree(ui), view.help.card, PrLayoutCoordinates_Viewport));
             const PrVec2 at = e.pointer.position;
-            onKey = at.x >= key.left && at.x <= key.right && at.y >= key.top && at.y <= key.bottom;
+            onKey = !(at.x >= card.left && at.x <= card.right && at.y >= card.top && at.y <= card.bottom);
         }
         if (e.kind == PrAppEventKind_PointerDown) {
             view.help.fingerOnClose = onKey;
