@@ -13,8 +13,10 @@ import sys
 
 from .tool_helper import log_line
 
-# A play or a sandboxed build can run for hours: tools.json's bound for these tools (timeoutSeconds).
-TIMEOUT = max(served.timeout(name) for name in ("nexus_fleet", "nexus_sandbox", "nexus_go_cache_clean"))
+# A play or a sandboxed build can run for hours: the call's own timeoutSeconds, tools.json's timeoutArg (default and
+# ceiling) for each of these tools (roadmap t-fh-own-timeout). The helper never sees the argument.
+NAMES = ("nexus_fleet", "nexus_sandbox", "nexus_go_cache_clean")
+TIMEOUT = max(served.lever(name)[0] for name in NAMES)
 # What the result keeps: the end of a long play (its recap and its failure) matters most.
 KEEP = 131072
 
@@ -48,7 +50,7 @@ def argv(helper, name, sandbox, fleet=(), work_dir=None):
     return [helper, "mcp-call", tool, *sandboxed, *(fleet if tool == "fleet" else [])]
 
 
-async def _run(command, body, progress):
+async def _run(command, body, progress, timeout=TIMEOUT):
     """Run nexus-nova; each output line to progress as it comes. Returns (exit, output kept)."""
     proc = await asyncio.create_subprocess_exec(
         *command, env=dict(os.environ), start_new_session=True, stdin=asyncio.subprocess.PIPE,
@@ -57,7 +59,7 @@ async def _run(command, body, progress):
     proc.stdin.close()
     kept, cut = bytearray(), False
     try:
-        async with asyncio.timeout(TIMEOUT):
+        async with asyncio.timeout(timeout):
             while line := await proc.stdout.readline():
                 kept.extend(line)
                 if len(kept) > KEEP:
@@ -79,13 +81,21 @@ async def _run(command, body, progress):
 
 async def call(helper, sandbox, name, arguments, progress=None, run=_run, fleet=(), work_dir=None):
     """One call of a nova tool. run is the process runner (tests give a fake)."""
+    arguments = dict(arguments) if isinstance(arguments, dict) else arguments
+    seconds = arguments.pop("timeoutSeconds", None) if isinstance(arguments, dict) else None
+    if seconds is None:
+        seconds = served.lever(name)[0]
+    if isinstance(seconds, bool) or not isinstance(seconds, int) or not 1 <= seconds <= served.lever(name)[1]:
+        return {"isError": True, "content": [{"type": "text", "text": f"timeoutSeconds is a whole number of seconds "
+                                                                      f"from 1 to {served.lever(name)[1]}."}]}
     body = json.dumps(arguments, ensure_ascii=False, separators=(",", ":")).encode()
     if len(body) > 1024 * 1024:
         return {"isError": True, "content": [{"type": "text", "text": "Tool request exceeds 1 MiB"}]}
     try:
-        code, text = await run(argv(helper, name, sandbox, fleet, work_dir), body, progress)
+        code, text = await run(argv(helper, name, sandbox, fleet, work_dir), body, progress, seconds)
     except TimeoutError:
-        code, text = "timeout", f"nexus-nova: {TOOLS[name][0]}: ended after {TIMEOUT} seconds\n"
+        code, text = "timeout", (f"Timed out: nexus-nova {TOOLS[name][0]} was ended when its timeoutSeconds of {seconds} s "
+                                 f"ran out. Run it again with a higher timeoutSeconds (up to {served.lever(name)[1]}).\n")
     # The driver's standard error is the server's log: the helper, its tool and action, and the exit, never a value.
     print(log_line(f"{helper} {TOOLS[name][0]}", arguments, code), file=sys.stderr, flush=True)
     return {"isError": code != 0, "content": [{"type": "text", "text": f"Exit {code}\n{text}"}]}

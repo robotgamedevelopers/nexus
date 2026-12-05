@@ -22,9 +22,13 @@ APPROVED_TOOLS = ("nexus_roadmap", "nexus_cairn", "nexus_secrets", "nexus_regist
                   "nexus_reserve", "nexus_tools", "nexus_bus_send", "nexus_github", "nexus_ssh", "nexus_sprint",
                   "nexus_fleet", "nexus_sandbox", "nexus_go_cache_clean", "nexus_ask_secret", "nexus_health",
                   "nexus_own", "nexus_duty", "nexus_source", "nexus_rough_edge", "nexus_asked")
-# How long Codex waits for a nexus tool's answer: nexus_ask_secret's, past the server's 10-minute dialog deadline
-# (tools.json's timeoutSeconds for it), so the server's own timeout answers first. Codex's default is 60 s.
-TOOL_TIMEOUT_SECONDS = served.timeout("nexus_ask_secret")
+# How long Codex waits for a nexus tool's answer: the longest any tool may take, so the tool's own timeout answers first:
+# nexus_ask_secret's, past the server's 10-minute dialog deadline, and the ceiling of a timeoutSeconds the AI sets
+# (project_shell, nexus_ssh, nexus_github, the nova tools: tools.json's timeoutSeconds for each; roadmap
+# t-fh-own-timeout). Codex's default is 60 s.
+TOOL_TIMEOUT_SECONDS = max(served.timeout(name) for name in (
+    "nexus_ask_secret", "project_shell", "nexus_ssh", "nexus_github", "nexus_fleet", "nexus_sandbox",
+    "nexus_go_cache_clean"))
 # A conversation starts only inside the macOS sandbox, limited or not (chat_command); the admin runs with none.
 NEEDS_SANDBOX = True
 _AUTH = (
