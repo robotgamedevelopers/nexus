@@ -413,7 +413,7 @@ struct Window {
         frame();
     }
     void commandW() { key(PrAppKey('W'), PrAppKeyCode_KeyW, style::kCommand); frame(); }
-    // A person's layer over the shipped settings, as `nexus ui set` writes it (given as text: the bundle it names is
+    // A person's layer over the shipped settings, as `nexus_ui` set writes it (given as text: the bundle it names is
     // absent), live at the next frame.
     void layer(const std::string& settings) {
         std::string why;
@@ -1106,7 +1106,7 @@ void commandNSendsTheOpeningPrompt() {
     }
     {   // "" sends nothing and shows nothing.
         Window w({{1, "first"}, {2, "second"}});
-        w.layer(R"({"ui_text":{"session_new_prompt":""}})");   // a person's layer, as `nexus ui set` writes it
+        w.layer(R"({"ui_text":{"session_new_prompt":""}})");   // a person's layer, as `nexus_ui` set writes it
         CHECK(w.look.words.session_new_prompt.empty());
         const auto sent = w.link.sent.size();
         w.commandN();
@@ -1816,6 +1816,99 @@ void lastSessionKeepsCommandW() {
     CHECK(w.transcriptHas("only"));
 }
 
+// Command-L on an AI's tab: the list of its archived sessions opens and asks the server for the first page (below no
+// id); the rows come newest first, each with its archive time; Down past the last row asks the next page below the
+// oldest held, and an empty page ends the asking; Up and Down move the highlight on the press only; Escape closes and
+// sends nothing; Enter loads the highlighted one (a Load naming it, and the tab's shown session for a refusal);
+// once the server holds it again the tab shows it, in the menu at its place by creation (between 1 and 4, not the
+// top). Plants: drop the Command-L binding from window.star (the list never opens); ask the next page with before = 0
+// (the second ask's check fails); have loadSession skip awaitLoad (the tab stays on "fourth").
+void archivedListLoads() {
+    Window w({{1, "first"}, {4, "fourth"}});
+    w.pick(0);                                    // "fourth"
+    CHECK(w.transcriptHas("fourth"));
+    const auto row = [](sync::SessionId id, const char* prompt, std::uint64_t ms) {
+        auto v = std::make_shared<sync::SessionView>();
+        v->id = id;
+        v->info = {"rowan", "claude", "", "", ""};
+        v->info.archivedMs = ms;
+        v->entries.push_back(std::make_shared<const sync::SessionEntry>(
+            sync::SessionEntry{EntryKind::Person, prompt, true}));
+        return sync::SessionRef(v);
+    };
+    const auto sent = w.link.sent.size();
+    w.key(PrAppKey('L'), PrAppKeyCode_KeyL, style::kCommand);
+    CHECK(w.view.archived.open() && openModal(w.view) != nullptr && std::string(openModal(w.view)) == "archived");
+    CHECK((w.link.asked == std::vector<std::pair<std::string, sync::SessionId>>{{"rowan", 0}}));
+    // The first page: 3 and 2, newest first.
+    w.link.pages.push_back({"rowan", 0, {row(3, "third", 1764892800000), row(2, "second", 1764806400000)}, false, {}});
+    w.frames(2);
+    CHECK(w.view.archived.rows.size() == 2 && w.view.archived.rows[0].id == 3 && w.view.archived.rows[1].id == 2);
+    CHECK(w.view.archived.rows[0].label == "third" && w.view.archived.rows[0].archivedMs == 1764892800000);
+    CHECK(w.view.archived.rowNodes.size() == 2);
+    // Its last row is highlighted-reachable: the next page was asked below the oldest held, 2.
+    CHECK(w.link.asked.size() == 2 && w.link.asked.back() == std::make_pair(std::string("rowan"), sync::SessionId(2)));
+    w.link.pages.push_back({"rowan", 2, {}, false, {}});
+    w.frames(2);
+    CHECK(w.view.archived.end && !w.view.archived.asking && w.link.asked.size() == 2);
+    // The keys: Down moves to "second", a repeat of Up moves nothing, Up moves back.
+    w.key(PrAppKey_Down, PrAppKeyCode_ArrowDown);
+    CHECK(w.view.archived.highlight == 1);
+    {
+        PrAppEvent e{};
+        e.kind = PrAppEventKind_KeyDown;
+        e.keyboard.key = PrAppKey_Up;
+        e.keyboard.code = PrAppKeyCode_ArrowUp;
+        e.keyboard.repeat = true;
+        w.input(e);
+        w.frame();
+    }
+    CHECK(w.view.archived.highlight == 1);
+    w.key(PrAppKey_Up, PrAppKeyCode_ArrowUp);
+    CHECK(w.view.archived.highlight == 0);
+    CHECK(w.ai().draft.empty());                  // no key reached the prompt
+    // Escape closes, sending nothing.
+    w.key(PrAppKey_Escape, PrAppKeyCode_Escape);
+    w.frames(2);
+    CHECK(!w.view.archived.open() && openModal(w.view) == nullptr && w.link.sent.size() == sent);
+    // Open again: a fresh first page; Down to "second", Enter loads it.
+    w.key(PrAppKey('L'), PrAppKeyCode_KeyL, style::kCommand);
+    CHECK(w.view.archived.open() && w.view.archived.rows.empty());
+    CHECK(w.link.asked.size() == 3 && w.link.asked.back().second == 0);
+    w.link.pages.push_back({"rowan", 0, {row(3, "third", 0), row(2, "second", 0)}, false, {}});
+    w.frames(2);
+    w.link.pages.push_back({"rowan", 2, {}, false, {}});
+    w.frames(2);
+    w.key(PrAppKey_Down, PrAppKeyCode_ArrowDown);
+    w.key(PrAppKey_Enter, PrAppKeyCode_Enter);
+    w.frames(2);
+    CHECK(!w.view.archived.open());
+    CHECK(w.link.sent.size() == sent + 1);
+    if (w.link.sent.size() != sent + 1) return;
+    CHECK(w.link.sent.back().kind == sync::ActionKind::Load && w.link.sent.back().session == 2 &&
+          w.link.sent.back().request == 4 && w.link.sent.back().text.empty());
+    CHECK(w.ai().draft.empty());                  // Enter loaded; nothing was sent as a prompt
+    // The server holds it again: the tab shows it, at its place by creation.
+    w.open = {{1, "first"}, {2, "second"}, {4, "fourth"}};
+    w.publish();
+    w.frames(3);
+    CHECK(w.transcriptHas("second") && !w.transcriptHas("fourth"));
+    w.click(w.tabNode("rowan"));
+    CHECK((w.rows() == std::vector<std::string>{"fourth", "second", "first"}));
+    w.key(PrAppKey_Escape, PrAppKeyCode_Escape);
+    // A click on a row loads too; a failed page says why.
+    w.key(PrAppKey('L'), PrAppKeyCode_KeyL, style::kCommand);
+    w.link.pages.push_back({"rowan", 0, {row(3, "third", 0)}, false, {}});
+    w.frames(2);
+    w.link.pages.push_back({"rowan", 3, {}, true, "not reached"});
+    w.frames(2);
+    CHECK(w.view.archived.problem == "not reached" && w.view.archived.end);
+    if (w.view.archived.rowNodes.size() == 1) w.click(w.view.archived.rowNodes[0]);
+    w.frames(2);
+    CHECK(!w.view.archived.open() && w.link.sent.back().kind == sync::ActionKind::Load &&
+          w.link.sent.back().session == 3);
+}
+
 // The close cue (Glenn, 2026-12-04: "we should have a sound for cmd-w, same for on tabs when closed, and AI session
 // when closed. iconic, for closing a session, and distinct from other sounds."; "please don't play the close overlay
 // sound when i go cmd-w on an ai session"): sounds.session_close, requested exactly once by each close and by nothing
@@ -2523,6 +2616,7 @@ int main(int argc, char** argv) {
     switchBackIsInstant();
     lastSessionKeepsCommandW();
     everyCloseRequestsTheCloseCueOnce();
+    archivedListLoads();
     closedLeaves();
     wrapIsASetting();
     tabStepAtTheEndsIsQuiet();

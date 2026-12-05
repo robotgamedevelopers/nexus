@@ -245,7 +245,7 @@ int nexusServerMain(int argc, char** argv) {
             if (end == argv[i] || *end != 0 || client.next == 0)
                 return usage();
         } else if (command == "config" || command == "store" || command == "builds" || command == "handover" ||
-                   command == "install" || command == "setup" || command == "supervise" || command == "services" || command == "history-page" || command == "reply-image" ||
+                   command == "install" || command == "setup" || command == "supervise" || command == "services" || command == "history-page" || command == "archived-page" || command == "reply-image" ||
                    command == "vault-window" || command == "check-ais" || command == "stop-turn" ||
                    command == "edges" || command == "asked" || command == "home" ||
                    command == "housekeep" || command == "housekeeping" || command == "housekeep-run") {
@@ -275,6 +275,7 @@ int nexusServerMain(int argc, char** argv) {
     }
     if (command == "vault-window") return nexus::server::vaultWindow(paths, configArgs, selfPath());
     if (command == "history-page") return nexus::server::historyCommand(paths, configArgs);
+    if (command == "archived-page") return nexus::server::archivedCommand(paths, configArgs);
     if (command == "reply-image") return nexus::server::replyImageCommand(paths, configArgs);
     if (command == "services")
         return nexus::server::servicesCommand(paths, configArgs);

@@ -189,6 +189,10 @@ public:
         std::function<driver::BusResult(sync::SessionId, const std::string& ai, const std::string& harness,
                                         const driver::House&)> house{};
         std::function<void(const std::string& ai, bool ok)> turnEnded{};
+        // nexus_ui (server/ui_call.h): an AI's call on the person's customization layer, a `house` line with action
+        // "ui", answered with the layer's answer or why not. Empty: no driver is told "ui" and every such line is
+        // refused.
+        std::function<driver::BusResult(const std::string& ai, const driver::House&)> ui{};
         // The running build's source folder, its hash and Nexus's version (house::Source): each driver is told them,
         // and serves nexus_source from the folder. Empty: no source.
         std::string source{};
@@ -296,6 +300,11 @@ public:
     // sync::Responder: the session was closed, idle (the hub closes no session a turn runs in or prompts wait in): its
     // driver is ended quietly, as at a server's stop, and nothing of it is committed from then on (commit drops it).
     void closed(sync::SessionId id) override;
+    // sync::Responder: an archived session was loaded, its driver's state cleaned in the store (Hub::loadSession):
+    // what is left of the driver its archive ended goes unread (its slot with it, so nothing of the archived turn is
+    // committed into the loaded session), and the session shows as a restart shows it; its next prompt starts a
+    // driver on the harness's own session (Supervisor's --resume of DriverState::session), as after a restart.
+    void loaded(sync::SessionId id) override;
 
     // The secret dialog (docs/secrets.md): a driver's ask-secret goes to the hub once every slot is served (serve());
     // a malformed one (Hub::askSecret: not names, an account not set up or not linked to its AI, a file its

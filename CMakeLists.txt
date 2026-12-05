@@ -20,7 +20,7 @@ if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CXX_COMPILER AND NOT DE
     endif()
 endif()
 
-project(nexus VERSION 1.0.21 LANGUAGES C CXX)
+project(nexus VERSION 1.0.22 LANGUAGES C CXX)
 # Apple Watch builds the watch app alone, without Prax or the desktop's parts (cmake/watchos.cmake, docs/watch.md).
 if(CMAKE_SYSTEM_NAME STREQUAL "watchOS")
     include(cmake/watchos.cmake)
@@ -562,6 +562,12 @@ if(NEXUS_SERVER_PARTS)
     target_include_directories(nexus_house PUBLIC src)
     target_compile_options(nexus_house PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_house PUBLIC nexus_builds)
+    # nexus_ui (src/server/ui_call.h): an AI's call on the person's customization layer, answered by the server on the
+    # layer of the window on its machine. Pure: the layer is handed in.
+    add_library(nexus_ui_call STATIC src/server/ui_call.cpp)
+    target_include_directories(nexus_ui_call PUBLIC src)
+    target_compile_options(nexus_ui_call PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(nexus_ui_call PUBLIC nexus_driver prax::json)
 
     # Handover (src/server/handover.h, src/server/drain.h, docs/builds.md): durable, resumable handover state machine
     # under an OS lock, draining the old server and rolling back to previous when a target build fails to serve.
@@ -818,7 +824,7 @@ if(NEXUS_LINK)
     target_compile_definitions(nexus_server PRIVATE NEXUS_CLAUDE_AUTH_SHA256="${NEXUS_CLAUDE_AUTH_SHA256}")
     target_link_libraries(nexus_server PUBLIC nexus_bus nexus_policy nexus_link nexus_durable nexus_drivers nexus_config_repo nexus_builds
         nexus_signin_runner nexus_handover nexus_supervision nexus_services nexus_install nexus_setup nexus_ai_health
-        nexus_test_seams_off nexus_house nexus_housekeeping
+        nexus_test_seams_off nexus_house nexus_housekeeping nexus_ui_call nexus_launch_mode
         nexus_harness_update_posix nexus_terminal_host)
     find_program(NEXUS_GO go HINTS "$ENV{HOME}/sdk/bin" REQUIRED)
     set(roadmap_src ${CMAKE_CURRENT_SOURCE_DIR}/tools/roadmap)
@@ -898,7 +904,7 @@ if(NEXUS_LINK)
         NEXUS_CLAUDE_AUTH_SHA256="${NEXUS_CLAUDE_AUTH_SHA256}")
     target_link_libraries(nexus_server_leaky PUBLIC nexus_bus nexus_policy nexus_link nexus_durable nexus_drivers nexus_config_repo
         nexus_builds nexus_signin_runner nexus_handover nexus_supervision nexus_services nexus_install nexus_setup nexus_ai_health
-        nexus_test_seams_off nexus_house nexus_housekeeping
+        nexus_test_seams_off nexus_house nexus_housekeeping nexus_ui_call nexus_launch_mode
         nexus_harness_update_posix nexus_terminal_host)
     add_library(nexus_server_main_leaky STATIC EXCLUDE_FROM_ALL src/server/main.cpp)
     target_compile_options(nexus_server_main_leaky PRIVATE ${NEXUS_WARNINGS})
@@ -1045,9 +1051,6 @@ if(NEXUS_PROGRAM_CLIENT)
     # PulseAudio or ALSA stream of nexus's own (src/ui_audio_pcm.h), since Prax has no Linux backend and its default
     # there plays nothing.
     target_sources(nexus PRIVATE src/ui_sounds.cpp src/ui_audio.cpp src/offscreen.cpp)
-    # `nexus ui ...`: the person's customization layer of this machine's window (src/ui_tool.cpp, src/ui_layer.h), a verb
-    # of the one program (launch_mode.h).
-    target_sources(nexus PRIVATE src/ui_tool.cpp)
     if(APPLE)
         target_sources(nexus PRIVATE src/ui_audio_queue.cpp)
         target_link_libraries(nexus PRIVATE "-framework AudioToolbox")

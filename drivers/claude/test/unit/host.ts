@@ -6,6 +6,7 @@ import { Driver, type Arguments, type DriverState, type HarnessStart, type Host,
 import type { DriverMessage } from '../../src/protocol.js';
 import { FakeHarness } from '../fake-harness.js';
 import type { ImageFiles } from '../../src/images.js';
+import type { SessionTitle } from '../../src/session-title.js';
 import { Trace, writeTraceModule } from '../trace.js';
 
 const hosts: TestHost[] = [];
@@ -37,6 +38,8 @@ export class TestHost implements Host {
         readdir: () => [],
         readInside: () => { throw new Error('no files in a unit test'); },
     };
+    /** Claude's name for the session (src/session-title.ts): none, unless a test gives a reader. */
+    title?: SessionTitle;
     readonly trace = new Trace();
     /** Why this test's trace is not checked against the model: it goes where the model does not (a line the driver
      * refuses, a setting Claude refuses, a model Claude cannot run). */

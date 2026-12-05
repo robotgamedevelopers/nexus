@@ -934,6 +934,78 @@ public:
     std::vector<std::pair<SessionId, SessionInfo>> configuredTo;
 };
 
+// /model, /effort and /account are the session's own (Glenn, 2026-12-05: "it should go without saying, but stuff like
+// "/model" and "/effort" and "/account" are specific only to the tab and session that they are entered into OK?"):
+// each changes the one session it was typed in. Another session of the same AI, a session of another AI, the AI's
+// default account (ais.json's preferred), the drivers of other sessions, and a session made later with no source keep
+// theirs; a session made later from another session (Command-N) copies that session's. Plants: write the AI's default
+// on a switch (Hub::set); configure every session of the AI (Responder::configured).
+void settings_are_the_sessions_own() {
+    class CatalogResponder : public RecordingResponder {
+        std::string catalog(const SessionInfo&) const override {
+            return R"({"default":"m0","models":{"m0":["low"],"m1":["high","low"],"m2":[]}})";
+        }
+    } responder;
+    MemoryStore store;
+    Hub hub(store, Limits{}, &responder, [] { return std::string(); });
+    nexus::accounts::Registry registry;
+    registry.accounts = {{"one", "claude"}, {"two", "claude"}};
+    registry.ais = {{"ada", {"one", "two"}, "one"}, {"bea", {"one", "two"}, "one"}};
+    hub.useAccounts(registry, nullptr);
+    hub.reportSignedIn("one", true);
+    hub.reportSignedIn("two", true);
+    withSessions(hub, {"ada", "bea"});
+    CHECK(hub.apply(create(0, "ada", 0)));                 // ada's second session, made from nothing
+    const SessionId mine = 1, sibling = 3, other = 2;
+    CHECK(store.find(sibling) && store.find(sibling)->info.aiName == "ada" && store.find(other)->info.aiName == "bea");
+    for (const SessionId id : {mine, sibling, other}) CHECK(store.find(id)->info.account == "one");
+    const SessionInfo siblingWas = store.find(sibling)->info, otherWas = store.find(other)->info;
+    const auto untouched = [&] {
+        return store.find(sibling)->info == siblingWas && store.find(other)->info == otherWas;
+    };
+    const auto configuredOnlyMine = [&] {
+        for (const auto& [id, info] : responder.configuredTo)
+            if (id != mine) return false;
+        return true;
+    };
+    responder.configuredTo.clear();
+    // /model: this session alone.
+    CHECK(hub.apply(act(ActionKind::Send, mine, "/model m1 high")));
+    CHECK(store.find(mine)->info.model == "m1" && store.find(mine)->info.effort == "high");
+    CHECK(untouched() && configuredOnlyMine());
+    // /effort: this session alone.
+    CHECK(hub.apply(act(ActionKind::Send, mine, "/effort low")));
+    CHECK(store.find(mine)->info.effort == "low");
+    CHECK(untouched() && configuredOnlyMine());
+    // /account (and the picker, which sends the same action for the tab's own session): this session alone. The AI's
+    // default account stays as ais.json has it, and only this session is told to go on on the new account.
+    CHECK(hub.apply(act(ActionKind::SetAccount, mine, "two")));
+    CHECK(store.find(mine)->info.account == "two");
+    CHECK(untouched() && configuredOnlyMine());
+    CHECK(responder.switchedTo == std::vector<SessionId>{mine});
+    CHECK(hub.accounts() && hub.accounts()->aiNamed("ada")->preferred == "one");
+    // The relative form (/account next) likewise.
+    CHECK(hub.apply(act(ActionKind::SetAccount, mine, "+next")));
+    CHECK(store.find(mine)->info.account == "one" && untouched() && configuredOnlyMine());
+    CHECK(hub.apply(act(ActionKind::SetAccount, mine, "two")));
+    // A session made later from nothing takes the AI's defaults, not what this session was set to.
+    const auto before = store.ids().size();
+    CHECK(hub.apply(create(0, "ada", 0)));
+    const SessionId later = store.ids().back();
+    CHECK(store.ids().size() == before + 1 && later != mine);
+    CHECK(store.find(later)->info.account == "one" && store.find(later)->info.model == siblingWas.model &&
+          store.find(later)->info.effort == siblingWas.effort);
+    // Command-N from the sibling copies the sibling's settings; from this session, this session's.
+    CHECK(hub.apply(create(0, "ada", sibling)));
+    const SessionId fromSibling = store.ids().back();
+    CHECK(store.find(fromSibling)->info.account == "one" && store.find(fromSibling)->info.model == siblingWas.model);
+    CHECK(hub.apply(create(0, "ada", mine)));
+    const SessionId fromMine = store.ids().back();
+    CHECK(store.find(fromMine)->info.account == "two" && store.find(fromMine)->info.model == "m1" &&
+          store.find(fromMine)->info.effort == "low");
+    CHECK(untouched() && store.find(mine)->info.account == "two");
+}
+
 void conversation_commands() {
     class CatalogResponder : public RecordingResponder {
         std::string catalog(const SessionInfo&) const override {
@@ -981,6 +1053,32 @@ void conversation_commands() {
     CHECK(store.find(1)->info.model == "m1" && store.find(1)->info.effort == "high");
     CHECK(store.find(2)->info.contextEpoch == 0 && store.find(2)->transcript.empty());
     CHECK(send("/usage") && store.find(1)->transcript.back()->text.find("No subscription bound") != std::string::npos);
+    // /agents (Glenn, 2026-12-05): the agents the bar draws, the AI's own turn first with the session's model and effort
+    // (m1, high), then each child as its driver reported it; a row per model, most agents first and then by name; a
+    // column per effort level, low to high, then one for an effort not reported; a bold Total row, its count
+    // highlighted. Nothing at work: one line.
+    CHECK(send("/agents") && store.find(1)->transcript.back()->text == "No agents at work");
+    CHECK(hub.setActivity(1, Activity::Working, 7));
+    hub.setChildren(1, 6, {}, {"claude-opus-5-5", "claude-opus-5-5", "claude-sonnet-5-5", "", "grok-4", "claude-opus-5-5"},
+        {"high", "medium", "low", "", "", "medium"});
+    CHECK(send("/agents"));
+    CHECK(store.find(1)->transcript.back()->text ==
+        "| Model | Agents | low | medium | high | \u2014 |\n"
+        "|:--|:-:|:-:|:-:|:-:|:-:|\n"
+        "| Opus 5.5 | 3 |  | 2 | 1 |  |\n"
+        "| Sonnet 5.5 | 1 | 1 |  |  |  |\n"
+        "| grok-4 | 1 |  |  |  | 1 |\n"
+        "| m1 | 1 |  |  | 1 |  |\n"
+        "| \u2014 | 1 |  |  |  | 1 |\n"
+        "| **Total** | ==**7**== | **1** | **2** | **2** | **2** |");
+    // No effort reported by any: no effort column; equal counts by name, so two asks give the same order.
+    hub.setChildren(1, 2, {}, {"grok-4", "grok-3"}, {});
+    CHECK(hub.setActivity(1, Activity::Working, 2));
+    CHECK(send("/agents"));
+    CHECK(store.find(1)->transcript.back()->text ==
+        "| Model | Agents |\n|:--|:-:|\n| grok-3 | 1 |\n| grok-4 | 1 |\n| **Total** | ==**2**== |");
+    CHECK(hub.setActivity(1, Activity::Idle, 0));
+    hub.setChildren(1, 0, {});
     // A harness's command that buys usage or turns extra usage on is answered here, never handed to the AI (Glenn,
     // 2026-12-03: "Just don't allow *buying it* from inside nexus OK").
     for (const char* buy : {"/extra-usage", "/upgrade max", "/Buy", "  /top-up 20"}) {
@@ -1102,7 +1200,7 @@ void every_command_answered_out_of_credits_and_signed_out() {
             return R"({"default":"m0","models":{"m0":["low"],"m1":["high"]}})";
         }
     };
-    const std::vector<std::string> commands{"/info", "/usage", "/model", "/model m1", "/model m1 high", "/effort",
+    const std::vector<std::string> commands{"/info", "/usage", "/agents", "/model", "/model m1", "/model m1 high", "/effort",
         "/effort high", "/goal", "/goal clear", "/goal off", "/name Physics", "/name clear", "/name", "/compact", "/clear"};
     enum class State { OutOfCredits, SignedOut, MidTurn };
     for (const State state : {State::OutOfCredits, State::SignedOut, State::MidTurn}) {
@@ -3068,11 +3166,11 @@ void session_rows_newest_first() {
 
 // A session's name: the person's (/name) over the harness's over the first prompt's, kept on the server. The first
 // prompt names it once (a slash command names nothing, a later prompt changes nothing); /name <words> names it and /name
-// clear clears it, silently; /name alone changes nothing and answers with the name; nothing goes to the AI; a new session
-// copies no name. The name is written in the prompt's own
-// record, never a second one (one record per client action: models/LoopPass.tla, pass_walk's traces deadlocked on a
-// second). Plant: drop nameFromPrompt's call in Hub::applyMessage, and the name checks fail; commit the name on its own
-// after the prompt's, and the record count fails.
+// clear clears it, silently; /name alone changes nothing and answers with the name; nothing goes to the AI; the
+// harness's name (Hub::harnessNamed) shows unless the person named it; a new session copies no name. The name is written
+// in the prompt's own record, never a second one (one record per client action: models/LoopPass.tla, pass_walk's
+// traces deadlocked on a second). Plant: drop nameFromPrompt's call in Hub::applyMessage, and the name checks fail;
+// commit the name on its own after the prompt's, and the record count fails.
 void session_names() {
     struct CountingStore : MemoryStore {
         int commits = 0;
@@ -3126,13 +3224,14 @@ void session_names() {
     // With no name of its own, a bare /name answers with the name the menu shows: here the first prompt's.
     hub.apply(act(ActionKind::Send, 1, "/name"));
     CHECK(store.find(1)->transcript.back()->text == "**Name**\nProfile the physics step");
-    // The harness's name stands between them.
-    auto info = store.find(1)->info;
-    info.harnessName = "physics-step";
-    CHECK(hub.commit(1, {infoChange(info)}));
-    CHECK(label() == "physics-step");
+    // The harness's name stands between them (Hub::harnessNamed, from its driver's name line), cut as a label is.
+    CHECK(hub.harnessNamed(1, "  physics-step  \nmore"));
+    CHECK(store.find(1)->info.harnessName == "physics-step" && label() == "physics-step");
+    CHECK(!hub.harnessNamed(1, "physics-step") && !hub.harnessNamed(99, "physics-step"));
     hub.apply(act(ActionKind::Send, 1, "/name Physics"));
     CHECK(label() == "Physics");
+    // A rename in the harness follows it underneath, and the person's name still shows.
+    CHECK(hub.harnessNamed(1, "step timing") && store.find(1)->info.harnessName == "step timing" && label() == "Physics");
     // A new session copying this one has no name.
     CHECK(hub.apply(create(0, "ada", 1)));
     const auto rows = sessionRows(hub.state(), "ada", 1, kSessionWords);
@@ -3920,6 +4019,214 @@ void hub_close_frees_the_place() {
     CHECK((r.closedIds == std::vector<SessionId>{1, 2}));
 }
 
+// A load on the server (Command-L; sync/hub.h Hub::loadSession, models/SessionLife.tla Load) over the
+// MemoryStore: an archived session is open again under its own id, in the state at its place by id (creation), its
+// driver clean and its responder told; a load past the limit is refused with a notice in the session the tab shows; a
+// session closed for good is never loaded; the window's page of archived sessions lists the AI's, newest first by id.
+// The action crosses the wire under its own name. Plants: let a load of a /close'd session through (the "closed for
+// good" check fails); skip Responder::loaded (the told check fails).
+void hub_load_an_archived_session() {
+    class Loading : public RecordingResponder {
+    public:
+        void loaded(SessionId id) override { loadedIds.push_back(id); }
+        std::vector<SessionId> loadedIds;
+    };
+    MemoryStore store;
+    Loading r;
+    Limits limits;
+    limits.sessions = 2;
+    Hub hub(store, limits, &r);
+    withSessions(hub, {"ada", "bo"});
+    std::string why;
+    // bo's session 2 archived mid-turn, with a queued prompt; ada's 1 archived idle.
+    CHECK(hub.setActivity(2, Activity::Busy));
+    CHECK(hub.apply(act(ActionKind::Queue, 2, "later"), &why));
+    CHECK(hub.apply(act(ActionKind::Close, 2, std::string(kArchiveClose)), &why));
+    CHECK(hub.apply(act(ActionKind::Close, 1, std::string(kArchiveClose)), &why));
+    CHECK(store.archived(1) && store.archived(2) && store.size() == 0);
+    // ada's page names 1 alone; bo's names 2.
+    const auto adaPage = hub.archivedPage("ada", 0).sessions();
+    CHECK(adaPage.size() == 1 && adaPage[0]->id == 1);
+    CHECK(hub.archivedPage("bo", 0).sessions().size() == 1 && hub.archivedPage("ada", 1).sessions().empty());
+    // Two new sessions fill the places (ids 3 and 4); bo's load is refused, said in session 3.
+    CHECK(hub.apply(ensure(0, "ada"), &why) && hub.apply(ensure(0, "bo"), &why));
+    CHECK(store.size() == 2 && store.nextId() == 5);
+    Action back = act(ActionKind::Load, 2, "");
+    back.request = 3;
+    CHECK(!hub.apply(back, &why) && why.find("was not loaded") != std::string::npos);
+    CHECK(hub.state().find(3)->entries.back()->text.find("was not loaded") != std::string::npos);
+    CHECK(store.archived(2) && r.loadedIds.empty());
+    // Session 4 closed for good: never loaded.
+    CHECK(hub.apply(act(ActionKind::Close, 4, ""), &why));
+    CHECK(!hub.apply(act(ActionKind::Load, 4, ""), &why) && why.find("closed for good") != std::string::npos);
+    // Room: 2 comes back under its own id, between 1 and 3 in the state (id order is creation order), clean.
+    CHECK(hub.apply(act(ActionKind::Load, 2, ""), &why));
+    CHECK(store.find(2) != nullptr && !store.closed(2) && !store.archived(2) && store.nextId() == 5);
+    CHECK(r.loadedIds == std::vector<SessionId>{2});
+    std::vector<SessionId> ids;
+    for (const auto& s : hub.state().sessions()) ids.push_back(s->id);
+    CHECK((ids == std::vector<SessionId>{2, 3}));
+    CHECK(store.find(2)->driver.openTurn == 0 && store.find(2)->queue.empty());
+    CHECK(hub.state().find(2)->entries.back()->text.find("\u2022 later") != std::string::npos);
+    // ada's 1, archived idle with nothing waiting, comes back silent: its transcript as it was, no line saying so.
+    CHECK(hub.apply(act(ActionKind::Close, 3, ""), &why));
+    const auto lines = store.archivedSession(1)->transcript.size();
+    CHECK(hub.apply(act(ActionKind::Load, 1, ""), &why));
+    CHECK(store.find(1) != nullptr && store.find(1)->transcript.size() == lines);
+    CHECK(hub.archivedPage("bo", 0).sessions().empty());
+    // The action crosses the wire under its own name, the shown session with it.
+    Actions held(1);
+    Action load = act(ActionKind::Load, 1, "");
+    load.request = 3;
+    held.add(load);
+    const auto parsed = Actions::parse(held.init_diff());
+    CHECK(parsed.size() == 1 && parsed[0].kind == ActionKind::Load && parsed[0].session == 1 &&
+          parsed[0].request == 3);
+}
+
+// Command-L's pick in the window (Mirror::awaitLoadShown; models/TabSessions.tla Load, LoadShown): the load's page at
+// once, pending, its prompt empty; with nothing out it may go at once (loadSent); the tab shows the loaded session once
+// a state holds it, by its id and not as the newest, with what was typed on the page kept; a state past the action
+// that holds none ends the wait (refused), the tab back on the session it showed with its draft; a pick replaces it; a
+// load of the session already awaited, or of the one shown, does nothing. Plant: match the newest above 0 rather than
+// the id (the "six" check fails); clear the draft when the session comes (the "typed" check fails).
+void mirror_awaits_a_loaded_session() {
+    Model m(ais2());
+    Mirror mirror;
+    const std::size_t ada = m.tab(0).id;
+    auto view = [](SessionId id, const std::string& name, const std::string& text) {
+        return std::make_shared<const SessionView>(tailOf(id, infoOf(name), {entry(EntryKind::Person, text)}, {},
+                                                          Tail{}));
+    };
+    const Sessions one({view(1, "ada", "one"), view(5, "ada", "five")});
+    mirror.apply(m, one);
+    CHECK(mirror.show(m, 0, 5, one));
+    m.set_draft(0, "kept for five");
+    CHECK(mirror.awaitLoadShown(m, 0, 3));
+    CHECK(!mirror.awaitLoadShown(m, 0, 3));                 // the same load again: nothing
+    CHECK(mirror.pending(ada) && mirror.loading(ada) == 3 && mirror.awaiting(ada) == 0);
+    CHECK(m.tab(0).transcript.empty() && m.tab(0).draft.empty());   // the page at once
+    CHECK(!mirror.outstanding(ada) && mirror.createDue(ada));       // nothing out: it may go now
+    mirror.loadSent(ada, 7);
+    CHECK(!mirror.createDue(ada) && mirror.loading(ada) == 3);
+    m.set_draft(0, "typed");
+    // Another session made meanwhile, newer than 3, is not it.
+    Sessions newer({view(1, "ada", "one"), view(5, "ada", "five"), view(6, "ada", "six")});
+    newer.setNextAction(7);
+    mirror.apply(m, newer);
+    CHECK(mirror.session(ada) == 5 && mirror.loading(ada) == 3 && mirror.pending(ada));
+    Sessions back({view(1, "ada", "one"), view(3, "ada", "three"), view(5, "ada", "five"), view(6, "ada", "six")});
+    back.setNextAction(8);
+    CHECK(mirror.apply(m, back));
+    CHECK(mirror.session(ada) == 3 && mirror.loading(ada) == 0 && !mirror.pending(ada));
+    CHECK(mirror.takeWaitEnd(ada) == std::make_pair(Mirror::WaitEnd::Made, SessionId(3)));
+    CHECK(m.tab(0).transcript.size() == 1 && m.tab(0).transcript[0].text == "three");
+    CHECK(m.tab(0).draft == "typed");
+    CHECK(!mirror.awaitLoadShown(m, 0, 3));                 // the one shown: nothing
+    // Refused: answered with no session 2; the tab goes back to 3, its draft with what was typed on the page.
+    CHECK(mirror.awaitLoadShown(m, 0, 2));
+    mirror.loadSent(ada, 9);
+    m.set_draft(0, "on the page");
+    Sessions refused({view(1, "ada", "one"), view(3, "ada", "three"), view(5, "ada", "five")});
+    refused.setNextAction(10);
+    mirror.apply(m, refused);
+    CHECK(mirror.loading(ada) == 0 && mirror.session(ada) == 3 && !mirror.pending(ada));
+    CHECK(mirror.takeWaitEnd(ada).first == Mirror::WaitEnd::Refused);
+    CHECK(m.tab(0).draft == "typed\non the page");
+    CHECK(m.tab(0).transcript.size() == 1 && m.tab(0).transcript[0].text == "three");
+    // A pick ends the wait; the load sent is kept in mind until answered, its session kept.
+    m.set_draft(0, std::string());
+    CHECK(mirror.awaitLoadShown(m, 0, 2));
+    mirror.loadSent(ada, 11);
+    CHECK(mirror.show(m, 0, 1, refused) && mirror.loading(ada) == 0);
+    CHECK(mirror.outstanding(ada) && mirror.droppingLoad(ada) == 2);
+}
+
+// One create or load of a tab's with the server at a time (Rowan, 2026-12-05, inside Glenn's "command-l = LOAD";
+// models/TabSessions.tla OneCreateOut, Load): Command-L pressed while Command-N's create is out shows the load's page
+// at once and holds the load back; the create's page is left as a pick leaves it (its session kept when it comes,
+// never shown, never archived). The load goes once the create is answered, made or refused, and its session takes
+// the tab with what was typed on its page. Command-N on a load's page leaves it likewise and its create waits for the
+// load. A closed load page's session is archived again when it comes. Plants: send the load while a create is out
+// (createDue true at once: the first check fails); match Command-N's session by its mark only (the loaded session 2,
+// above the mark 1 once it is back, is taken for the new one: the "four" check fails); drop the left page's create
+// (outstanding false: "held back" fails).
+void mirror_load_waits_for_the_create() {
+    Model m(ais2());
+    Mirror mirror;
+    const std::size_t ada = m.tab(0).id;
+    auto view = [](SessionId id, const std::string& text) {
+        return std::make_shared<const SessionView>(tailOf(id, infoOf("ada"), {entry(EntryKind::Person, text)}, {},
+                                                          Tail{}));
+    };
+    Sessions first({view(1, "one")});
+    first.setNextAction(1);
+    mirror.apply(m, first);
+    CHECK(mirror.session(ada) == 1);
+    // Command-N: create 1 is out, awaiting above 1.
+    mirror.awaitNewShown(m, 0, 1, 1);
+    CHECK(mirror.pending(ada) && mirror.awaiting(ada) == 1);
+    // Command-L on its page, for archived 2 (above the mark): left, the load's page at once, held back.
+    CHECK(mirror.leavePage(m, 0, first));
+    CHECK(mirror.takeWaitEnd(ada).first == Mirror::WaitEnd::Left);
+    CHECK(mirror.awaitLoadShown(m, 0, 2));
+    CHECK(mirror.pending(ada) && mirror.loading(ada) == 2 && mirror.deferred(ada));
+    CHECK(mirror.outstanding(ada) && !mirror.createDue(ada));      // held back
+    m.set_draft(0, "for two");
+    // A state before the create's answer: nothing goes.
+    mirror.apply(m, first);
+    CHECK(!mirror.createDue(ada) && mirror.pending(ada) && mirror.session(ada) == 1);
+    // The create answered with session 4: kept, not shown, not archived; now the load may go.
+    Sessions made({view(1, "one"), view(4, "four")});
+    made.setNextAction(2);
+    mirror.apply(m, made);
+    CHECK(!mirror.outstanding(ada) && mirror.createDue(ada) && mirror.takeArchives().empty());
+    CHECK(mirror.session(ada) == 1 && mirror.pending(ada));
+    mirror.loadSent(ada, 2);
+    // Session 2 back: it takes the tab (not 4, the AI's first above the old mark), with what was typed.
+    Sessions loaded({view(1, "one"), view(2, "two"), view(4, "four")});
+    loaded.setNextAction(3);
+    mirror.apply(m, loaded);
+    CHECK(mirror.session(ada) == 2 && !mirror.pending(ada) && m.tab(0).draft == "for two");
+    CHECK(m.tab(0).transcript.size() == 1 && m.tab(0).transcript[0].text == "two");
+    // A refused create lets the load go too: Command-N (create 3), then Command-L for archived 5 (refused create).
+    m.set_draft(0, std::string());
+    mirror.awaitNewShown(m, 0, 4, 3);
+    CHECK(mirror.leavePage(m, 0, loaded) && mirror.awaitLoadShown(m, 0, 5) && !mirror.createDue(ada));
+    Sessions refusedCreate({view(1, "one"), view(2, "two"), view(4, "four")});
+    refusedCreate.setNextAction(4);
+    mirror.apply(m, refusedCreate);
+    CHECK(mirror.createDue(ada) && mirror.loading(ada) == 5);
+    mirror.loadSent(ada, 4);
+    // Command-N on the load's page: newSession sees no new session on its way; the page is left, the load kept in
+    // mind, and the create waits for it.
+    CHECK(mirror.newOnItsWay(ada) == 0);
+    CHECK(mirror.leavePage(m, 0, refusedCreate));
+    CHECK(mirror.outstanding(ada) && mirror.droppingLoad(ada) == 5);
+    mirror.awaitNewDeferred(m, 0);
+    CHECK(mirror.deferred(ada) && mirror.loading(ada) == 0 && !mirror.createDue(ada));
+    // The load answered (5 back, kept, never archived): the create may go, above 5.
+    Sessions five({view(1, "one"), view(2, "two"), view(4, "four"), view(5, "five")});
+    five.setNextAction(5);
+    mirror.apply(m, five);
+    CHECK(mirror.createDue(ada) && mirror.takeArchives().empty() && !mirror.archived(5));
+    mirror.createSent(ada, 5, 5);
+    CHECK(mirror.awaiting(ada) == 5);
+    // A closed load page: its session archived again when it comes, and never shown.
+    Sessions six({view(1, "one"), view(2, "two"), view(4, "four"), view(5, "five"), view(6, "six")});
+    six.setNextAction(6);
+    mirror.apply(m, six);
+    CHECK(mirror.session(ada) == 6);
+    CHECK(mirror.awaitLoadShown(m, 0, 3));
+    mirror.loadSent(ada, 6);
+    CHECK(mirror.closeNewPage(m, 0, six) && mirror.session(ada) == 6);
+    Sessions three({view(1, "one"), view(2, "two"), view(3, "three"), view(4, "four"), view(5, "five"),
+                    view(6, "six")});
+    three.setNextAction(7);
+    mirror.apply(m, three);
+    CHECK((mirror.takeArchives() == std::vector<SessionId>{3}) && mirror.session(ada) == 6);
+}
+
 // The dirty flag over the in-memory store (sync::applyStoredStep, the same rule as store::Store::apply): a session made
 // is clean, a notice keeps it so, a prompt makes it dirty for good (a later info that says clean does not undo it), and
 // a clean session archives like any other ("there is only archive"). Command-N's opening prompt and the AI's answer to
@@ -4142,6 +4449,7 @@ const Case kCases[] = {
     {"mirror_shows_first_session", mirror_shows_first_session},
     {"mirror_shows_a_chosen_session", mirror_shows_a_chosen_session},
     {"mirror_awaits_a_new_session", mirror_awaits_a_new_session},
+    {"mirror_load_waits_for_the_create", mirror_load_waits_for_the_create},
     {"session_rows_newest_first", session_rows_newest_first},
     {"session_names", session_names},
     {"session_label_passes_the_opening_prompt", session_label_passes_the_opening_prompt},
@@ -4156,6 +4464,7 @@ const Case kCases[] = {
     {"hub_unknown_session_refused", hub_unknown_session_refused},
     {"hub_settings", hub_settings},
     {"conversation_commands", conversation_commands},
+    {"settings_are_the_sessions_own", settings_are_the_sessions_own},
     {"usage_of_acp_harnesses", usage_of_acp_harnesses},
     {"every_command_answered_out_of_credits_and_signed_out", every_command_answered_out_of_credits_and_signed_out},
     {"model_command_forms", model_command_forms},
@@ -4195,6 +4504,8 @@ const Case kCases[] = {
     {"hub_clean_flag", hub_clean_flag},
     {"archives_without_asking_rule", archives_without_asking_rule},
     {"close_actions_rules", close_actions_rules},
+    {"hub_load_an_archived_session", hub_load_an_archived_session},
+    {"mirror_awaits_a_loaded_session", mirror_awaits_a_loaded_session},
     {"mirror_follows_a_closed_session", mirror_follows_a_closed_session},
     {"sessions_activity_and_tool_lines", sessions_activity_and_tool_lines},
     {"hub_activity", hub_activity},

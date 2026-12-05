@@ -256,6 +256,15 @@ void encode_refusals() {
         const ChildAgents m = labelsOf(many + "]}");
         CHECK(m.count == 100 && m.labels.size() == kMaxChildLabels);
     }
+    // Each child's model and effort (/agents), read the same lenient way, and written back as read.
+    CHECK(labelsOf("{\"kind\":\"child-agents\",\"count\":2,\"models\":[\"gpt-5.5\",\"\"],\"efforts\":[\"high\"]}") ==
+          (ChildAgents{2, {}, {"gpt-5.5", ""}, {"high"}}));
+    CHECK(labelsOf("{\"kind\":\"child-agents\",\"count\":1,\"models\":[\"a\\nb\",\"c\"],\"efforts\":7}") ==
+          (ChildAgents{1, {}, {""}, {}}));
+    CHECK(labelsOf("{\"kind\":\"child-agents\",\"count\":1,\"models\":[\"" + std::string(kMaxChildModel + 1, 'm') +
+                   "\"]}") == (ChildAgents{1, {}, {""}, {}}));
+    CHECK(encode(DriverMessage(ChildAgents{2, {"w"}, {"opus", ""}, {"", "low"}})).error.empty());
+    CHECK(contains(encodeError(ChildAgents{1, {}, {"a", "b"}, {}}), "read back"));
     // An older driver's count alone is read as before: no labels.
     const Decoded<DriverMessage> old = decodeDriverMessage("{\"kind\":\"child-agents\",\"count\":2}");
     CHECK(old.message && *old.message == DriverMessage(ChildAgents{2}));
@@ -626,16 +635,20 @@ void house() {
     CHECK(encode(ServerMessage{bare}).line.find("build") == std::string::npos);
 
     const std::string nonce(32, 'a');
-    House edge{7, nonce, "edge", "did a thing", "it broke\nbadly", "it to work", "often", "", "", "", ""};
+    House edge{7, nonce, "edge", "did a thing", "it broke\nbadly", "it to work", "often", "", "", "", "", "", "", "", ""};
     CHECK(roundTrips(DriverMessage{edge}));
     CHECK(encode(DriverMessage{edge}).line.find("\"round\"") == std::string::npos);   // a field not given is left out
-    House answer{7, nonce, "answer", "", "", "", "", "2026-12-08", "yes", "mostly", "not yet"};
+    House answer{7, nonce, "answer", "", "", "", "", "2026-12-08", "yes", "mostly", "not yet", "", "", "", ""};
     CHECK(roundTrips(DriverMessage{answer}));
     const Decoded<DriverMessage> d = decodeDriverMessage("{\"kind\":\"house\",\"turn\":3,\"nonce\":\"" + nonce +
                                                          "\",\"action\":\"edges\"}");
-    CHECK(d.message && *d.message == DriverMessage(House{3, nonce, "edges", "", "", "", "", "", "", "", ""}));
+    CHECK(d.message && *d.message == DriverMessage(House{3, nonce, "edges", "", "", "", "", "", "", "", "", "", "", "", ""}));
     CHECK(!decodeDriverMessage("{\"kind\":\"house\",\"turn\":3,\"nonce\":\"" + nonce + "\"}").error.empty());
     CHECK(!decodeDriverMessage("{\"kind\":\"house\",\"turn\":3,\"action\":\"edges\"}").error.empty());
+    // nexus_ui's line (docs/ui-configuration.md): the same kind, action ui, with its verb, key, value and who.
+    House ui{7, nonce, "ui", "", "", "", "", "", "", "", "", "set", "ui_colors.clock_ink", "\"#ffcc00\"", "sam"};
+    CHECK(roundTrips(DriverMessage{ui}));
+    CHECK(encode(DriverMessage{ui}).line.find("\"verb\":\"set\"") != std::string::npos);
 }
 
 // ---- the secret dialog's kinds (docs/secrets.md) ----
@@ -972,7 +985,22 @@ void compaction() {
     CHECK(extra.message && *extra.message == start);
 }
 
+// session_name (docs/driver-protocol.md `name`; models/HarnessName.tla): the harness's own name for its session, with
+// no turn; empty when it holds none. A server from before it reads the kind as Unknown and skips it (forward).
+void sessionName() {
+    CHECK(encode(DriverMessage{SessionName{"Pong reply request"}}).line ==
+        "{\"kind\":\"name\",\"text\":\"Pong reply request\"}\n");
+    CHECK(encode(DriverMessage{SessionName{""}}).line == "{\"kind\":\"name\",\"text\":\"\"}\n");
+    CHECK(roundTrips(DriverMessage{SessionName{"caf\u00e9 \u2014 \U0001F600"}}) && roundTrips(DriverMessage{SessionName{""}}));
+    CHECK(contains(driverError("{\"kind\":\"name\"}"), "no \"text\""));
+    CHECK(!driverError("{\"kind\":\"name\",\"text\":7}").empty());
+    const Decoded<DriverMessage> extra = decodeDriverMessage("{\"kind\":\"name\",\"text\":\"x\",\"origin\":\"user\"}");
+    const DriverMessage x{SessionName{"x"}};
+    CHECK(extra.error.empty() && extra.message && *extra.message == x);
+}
+
 const Group kGroups[] = {
+    {"session_name", sessionName},
     {"compaction", compaction},
     {"roundtrip", roundtrip},
     {"encode_refusals", encode_refusals},

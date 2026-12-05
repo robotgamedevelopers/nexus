@@ -12,12 +12,19 @@
 
 #include "launch_mode.h"
 #include "program_modes.h"
+#if NEXUS_HAS_CLIENT
+#include "ui_layer.h"
+#endif
 
 int main(int argc, char** argv) {
     const std::string_view argv0 = argc > 0 && argv[0] != nullptr ? argv[0] : "";
     const std::string_view argv1 = argc > 1 && argv[1] != nullptr ? argv[1] : "";
     const nexus::Launch launch = nexus::launchModeOf(argv0, argv1);
     nexus::setProgramHasWindow(NEXUS_HAS_CLIENT != 0);
+#if NEXUS_HAS_CLIENT
+    // The server of a program with the window answers nexus_ui on this machine's layer (server/ui_call.h).
+    nexus::setProgramUiLayer(&nexus::uiLayerCall);
+#endif
     int n = argc;
     char** args = nexus::modeArguments(launch, argc, argv, &n);
     switch (launch.mode) {
@@ -40,13 +47,6 @@ int main(int argc, char** argv) {
         return nexusLinkRelayMain(n, args);
 #else
         std::fprintf(stderr, "nexus: this build has no nexus-link-relay (it is the Linux build's, inside WSL2)\n");
-        return 2;
-#endif
-    case nexus::LaunchMode::Ui:
-#if NEXUS_HAS_CLIENT
-        return nexusUiMain(n, args);
-#else
-        std::fprintf(stderr, "nexus: this build has no window, so no window customization layer for `nexus ui`\n");
         return 2;
 #endif
     case nexus::LaunchMode::Client:

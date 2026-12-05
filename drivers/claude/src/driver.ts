@@ -60,6 +60,7 @@ import { houseTools, offerHouse, type HouseBinding, type HouseFields, type House
 import { healthText, healthTool, type HealthBus } from './health.js';
 import { toolLinkNote, toolsBack } from './tool-link.js';
 import { runningReadout } from './slots.js';
+import type { SessionTitle } from './session-title.js';
 import { kDefaultMaxSubagents, kMostMaxSubagents, parseMaxSubagents } from './subagents.js';
 import { nativeBusStatus, type BusStatus, busSendTool, ledgerTools, type LedgerArgs, type LedgerAsk, nativeBusTool, type NativeSend, type PeerMessage } from './bus-sender.js';
 
@@ -182,6 +183,8 @@ export interface Host {
     now?(): number;
     /** The IANA zone a reset time Claude names with no zone is in; absent: this machine's, as Claude formats it. */
     timeZone?: string;
+    /** Claude Code's own name for the session, read from its transcript (session-title.ts); absent: none is said. */
+    title?: SessionTitle;
 }
 
 export const kEffortLevels: readonly EffortLevel[] = ['low', 'medium', 'high', 'xhigh', 'max'];
@@ -580,6 +583,11 @@ export class Driver {
     private readonly foreground = new Map<string, string | undefined>();   // shells and the like, until backgrounded
     private readonly described = new Map<string, string>();   // each counted task's description, for the wake
     private readonly labels = new Map<string, string>();      // each task's own description, for who (writeChildren)
+    // Each agent's model, for /agents (writeChildren): by the tool call that started it, the model its Agent call named
+    // (an alias, "sonnet"), then the model its own messages say it runs (parent_tool_use_id), which wins; and each task's
+    // call. Claude Code reports no sub-agent's effort.
+    private readonly toolModels = new Map<string, string>();
+    private readonly taskTools = new Map<string, string>();
     // The tool calls whose input named its own description (a Bash call's `description`): a shell task's label only
     // then, since Claude Code otherwise labels it with the command itself, which friends never read (who).
     private readonly explicit = new Set<string>();
@@ -843,7 +851,9 @@ export class Driver {
     private async houseSend(generation: number, fields: HouseFields) {
         if (this.ended || generation !== this.generation)
             return {receipt: '', error: 'Use this from a live nexus session; this one has ended.'};
-        if (!this.house.house) return {receipt: '', error: 'This nexus server does not keep rough edges or rounds.'};
+        if (fields.action === 'ui' ? this.house.ui !== true : !this.house.house)
+            return {receipt: '', error: fields.action === 'ui' ? 'This nexus server does not offer nexus_ui (it has no window).' :
+                'This nexus server does not keep rough edges or rounds.'};
         if (!this.ready || this.lastTurn === 0 || this.open?.stopping === true)
             return {receipt: '', error: 'Use this from a live nexus session, after its first prompt and not while it is being stopped.'};
         return this.request({kind: 'house', turn: this.lastTurn, nonce: randomUUID().replaceAll('-', ''), ...fields});
@@ -920,12 +930,17 @@ export class Driver {
     /** The count of child-agents, with what each works on: its task's own description as Claude reported it at
      * task_started (cut to one line of 120 characters; "" for none, or a shell backgrounded with none), only when one
      * has a label (docs/driver-protocol.md, child-agents labels). */
+    private writtenModels = '';                 // the models the last child-agents named, joined (writeChildren)
+
     private writeChildren(): void {
         // At most 64 labels (the server lets go of more); the count stays the real number.
-        const labels = [...this.children.keys()].slice(0, 64).map((id) => cut(this.labels.get(id) ?? '', 120));
-        this.write(labels.some((label) => label !== '')
-            ? {kind: 'child-agents', count: this.children.size, labels}
-            : {kind: 'child-agents', count: this.children.size});
+        const ids = [...this.children.keys()].slice(0, 64);
+        const labels = ids.map((id) => cut(this.labels.get(id) ?? '', 120));
+        const models = ids.map((id) => cut(this.toolModels.get(this.taskTools.get(id) ?? '') ?? '', 120));
+        this.writtenModels = models.join('\n');
+        this.write({kind: 'child-agents', count: this.children.size,
+            ...(labels.some((label) => label !== '') ? {labels} : {}),
+            ...(models.some((model) => model !== '') ? {models} : {})});
     }
 
     /**
@@ -975,6 +990,9 @@ export class Driver {
         this.foreground.clear();
         this.described.clear();
         this.labels.clear();
+        this.taskTools.clear();
+        this.toolModels.clear();
+        this.writtenModels = '';
         this.finished = [];
         this.commands = 0;
         this.held = undefined;
@@ -1229,6 +1247,21 @@ export class Driver {
         }
         this.session = id;
         this.write({ kind: 'session', id });
+        this.host.title?.learn(id);
+        this.reportTitle();
+    }
+
+    /** Claude Code's name for the session, when it changed (session-title.ts; models/HarnessName.tla Check): read
+     * when the session is known and after each turn's done, by when Claude has written the title it gives a session
+     * from its first prompt, and any /rename the turn made. */
+    private reportTitle(): void {
+        if (this.ended) {
+            return;
+        }
+        const name = this.host.title?.check();
+        if (name !== undefined) {
+            this.write({ kind: 'name', text: name });
+        }
     }
 
     private async pump(harness: Harness, generation: number): Promise<void> {
@@ -1319,7 +1352,7 @@ export class Driver {
                     this.ledger = m.features.includes('ledger');
                     this.repeatWakes = m.features.includes('repeat-wakes');
                     this.secrets = m.features.includes('secrets');
-                    this.house = {house: m.features.includes('house'), ...(m.source !== undefined ? {source: m.source} : {}),
+                    this.house = {house: m.features.includes('house'), ui: m.features.includes('ui'), ...(m.source !== undefined ? {source: m.source} : {}),
                         ...(m.build !== undefined ? {build: m.build} : {}), ...(m.version !== undefined ? {version: m.version} : {})};
                     this.houseChanged?.();
                     if (this.secrets || this.nativeBus) {
@@ -1806,6 +1839,7 @@ export class Driver {
                     const label = agent || (m.tool_use_id !== undefined && this.explicit.has(m.tool_use_id))
                         ? oneLine(m.description) : '';
                     if (m.tool_use_id !== undefined) this.explicit.delete(m.tool_use_id);
+                    if (m.tool_use_id !== undefined) this.taskTools.set(m.task_id, m.tool_use_id);
                     this.foreground.delete(m.task_id);
                     this.background.delete(m.task_id);
                     if (m.parent_task_id) this.nested.add(m.task_id); else this.nested.delete(m.task_id);
@@ -1846,6 +1880,7 @@ export class Driver {
                     if (!this.children.has(m.task_id) && !this.foreground.has(m.task_id)) {
                         this.nested.delete(m.task_id);
                         this.labels.delete(m.task_id);
+                        this.taskTools.delete(m.task_id);
                     }
                 } else if (m.subtype === 'background_tasks_changed') {
                     // The SDK's level: every live background task, to replace our set with (sdk.d.ts
@@ -1862,6 +1897,7 @@ export class Driver {
                         this.background.delete(id);
                         this.nested.delete(id);
                         this.labels.delete(id);
+                        this.taskTools.delete(id);
                     }
                     for (const [id, t] of level) {
                         if (this.children.has(id)) continue;
@@ -1919,6 +1955,15 @@ export class Driver {
             case 'assistant':
                 if (m.parent_tool_use_id === null) {
                     this.assistant(m);
+                } else if (typeof (m.message as {model?: unknown}).model === 'string'
+                    && (m.message as {model: string}).model !== ''
+                    && this.toolModels.get(m.parent_tool_use_id) !== (m.message as {model: string}).model) {
+                    // A sub-agent's own message: the model it runs (/agents), told once it changes what was said.
+                    this.toolModels.set(m.parent_tool_use_id, (m.message as {model: string}).model);
+                    if (this.toolModels.size > 256) this.toolModels.delete(this.toolModels.keys().next().value ?? '');
+                    const ids = [...this.children.keys()].slice(0, 64);
+                    const models = ids.map((id) => cut(this.toolModels.get(this.taskTools.get(id) ?? '') ?? '', 120));
+                    if (models.join('\n') !== this.writtenModels) this.writeChildren();
                 }
                 return;
             case 'result':
@@ -1964,6 +2009,12 @@ export class Driver {
         for (const b of m.message.content) {
             if (b.type !== 'tool_use') continue;
             const input: unknown = b.input;
+            // The model an Agent call names (/agents), until the agent's own messages say which it runs.
+            if (typeof input === 'object' && input !== null && 'model' in input && typeof input.model === 'string'
+                && input.model !== '' && !this.toolModels.has(b.id)) {
+                this.toolModels.set(b.id, input.model);
+                if (this.toolModels.size > 256) this.toolModels.delete(this.toolModels.keys().next().value ?? '');
+            }
             if (typeof input === 'object' && input !== null && 'description' in input
                 && typeof input.description === 'string' && input.description.trim() !== '') {
                 this.explicit.add(b.id);
@@ -2234,6 +2285,7 @@ export class Driver {
             }
         }
         this.write(done);
+        this.reportTitle();
     }
 }
 

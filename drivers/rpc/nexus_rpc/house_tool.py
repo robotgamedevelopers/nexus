@@ -14,6 +14,11 @@ SOURCE = "nexus_source"
 EDGE = "nexus_rough_edge"
 ASKED = "nexus_asked"
 HOUSE_NAMES = (EDGE, ASKED)
+UI = "nexus_ui"
+UI_VERBS = ("show", "set", "unset", "undo", "history")
+UI_KEY_MAX = 256              # a setting's dotted key, bytes
+UI_VALUE_MAX = 16384          # a setting's value, bytes
+UI_WHO_MAX = 256              # who asked, bytes
 
 START = "docs/the-code-that-runs-you.md"
 READ_DEFAULT = 400
@@ -32,6 +37,7 @@ OFTEN = ["once", "sometimes", "often", "always"]
 SOURCE_TOOL = served.tool(SOURCE)
 EDGE_TOOL = served.tool(EDGE)
 ASKED_TOOL = served.tool(ASKED)
+UI_TOOL = served.tool(UI)
 
 
 def server_source(msg):
@@ -262,6 +268,8 @@ def house_fields(name, args):
     so the AI is told at once and nothing is sent."""
     if not isinstance(args, dict):
         args = {}
+    if name == UI:
+        return ui_fields(args)
     if name == EDGE:
         known = ("action", "did", "happened", "expected", "how_often")
     else:
@@ -297,3 +305,22 @@ def house_fields(name, args):
     if len(fields) == 1:
         raise Refused("An answer needs at least one of good, comfortable and love.")
     return "answer", fields
+
+
+# ---- nexus_ui ----
+
+def ui_fields(args):
+    """The `house` line's fields for one nexus_ui call (action "ui"), or Refused: the shape checked here, the setting
+    itself by the window's own validator on the server (docs/ui-configuration.md)."""
+    for key in args:
+        if key not in ("action", "key", "value", "who"):
+            raise Refused(f'Unknown field "{key}".')
+    verb = args.get("action")
+    if verb not in UI_VERBS:
+        raise Refused(f'Unknown action "{verb if isinstance(verb, str) else ""}": use show, set, unset, undo or history.')
+    fields = {"verb": verb}
+    limits = {"key": UI_KEY_MAX, "value": UI_VALUE_MAX, "who": UI_WHO_MAX}
+    for key in ("key", "value", "who"):
+        if key in args:
+            fields[key] = _text(args, key, limits[key])
+    return "ui", fields

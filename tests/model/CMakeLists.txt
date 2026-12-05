@@ -293,7 +293,8 @@ add_dependencies(model_checks reply_images_test)
 # FAULTY one of its faults (settings, refusal, latch, secret, bus); with DRIVERTESTS, the traces are those of the
 # driver's unit tests (test/unit/driver.test.ts). With AGENTSWALK, it is the driver's child-agent walk
 # (drivers/claude/test/agents-walk.ts), and FAULTY one of its faults (all-tasks, any-run, no-clear, no-busy,
-# no-shells). Each needs
+# no-shells). With NODEWALK <script> DATA <module>, it is another walk of the Claude driver's, by its name under its
+# dist/test (title-walk.js: the session's name, FAULTY one of ai-wins, partial, keep, repeat). Each needs
 # `npm ci && npm run build` in drivers/claude first. Called from tests/driver.
 # With SIMPLEWALK <target> DATA <module>, the walk is that target, run as `<target> SEED STEPS <DATA>.tla
 # [--faulty-<FAULTY>]` (find_walk).
@@ -323,7 +324,7 @@ function(tlc_test name module cfg expect)
         SECWALK SIGNWALK PASTEWALK RECONNECTWALK RELAYWALK DRIVERWALK DRIVERTESTS AGENTSWALK STRIPWALK SHARD TSWALK SPRINTWALK CONFIGWALK NODEADLOCK BUSDELIVERYTRACE BUSPEERTRACE
         IMAGEWALK ATTACHWALK ATTENTIONWALK PYWALK READYWALK)
     set(one_value CREDITMODE PROPERTY SEED STEPS AIS BOARDS WINDOWS FAULTY WORKERS CAP SPLIT SPLITMODE TEMPORALCFG
-        SIMPLEWALK DATA PYSCRIPT PLANTED)
+        SIMPLEWALK DATA PYSCRIPT PLANTED NODEWALK)
     cmake_parse_arguments(T "${options}" "${one_value}" "SEEDS" ${ARGN})
     # SPLIT P=A+B: <name>_rest checks every property of the cfg but P, and <name>_temporal_1, _2 check A and B in its
     # place, each with every invariant (tlc.cmake, SPLIT); the spec defines A /\ B as P, so between them every property
@@ -361,7 +362,7 @@ function(tlc_test name module cfg expect)
             endif()
         endforeach()
         if(NOT expect STREQUAL "pass" OR walk OR DEFINED T_SEED OR DEFINED T_FAULTY OR DEFINED T_SIMPLEWALK
-           OR DEFINED T_DATA)
+           OR DEFINED T_DATA OR DEFINED T_NODEWALK)
             set(T_WORKERS 1)
         endif()
     endif()
@@ -450,6 +451,9 @@ function(tlc_test name module cfg expect)
         endif()
     elseif(T_AGENTSWALK)
         list(APPEND defs -DNODE=${NEXUS_NODE} -DAGENTSWALK=${driver_dist}/agents-walk.js -DSEED=${T_SEED} -DSTEPS=${T_STEPS})
+    elseif(T_NODEWALK)
+        list(APPEND defs -DNODE=${NEXUS_NODE} -DNODEWALK=${driver_dist}/${T_NODEWALK} -DDATA=${T_DATA} -DSEED=${T_SEED}
+             -DSTEPS=${T_STEPS})
     elseif(T_CONFIGWALK)
         list(APPEND defs -DCONFIGWALK=${PROJECT_SOURCE_DIR}/tools/config -DGO=${NEXUS_GO_LOCAL} -DSEED=${T_SEED}
              -DSTEPS=${T_STEPS})
@@ -1054,10 +1058,11 @@ tlc_test(tlc_watch_trace_faulty_stale_rejected TerminalWatchTrace TerminalWatchT
 tlc_test(tlc_watch_trace_faulty_exec_rejected TerminalWatchTrace TerminalWatchTrace.cfg invariant PROPERTY TraceMatches
          WATCHWALK SEED 1 STEPS 1000 FAULTY exec)
 
-# Several sessions of one AI (src/sync/tab_sessions.h, Mirror::show and awaitNew): TabSessions.tla on four session ids,
-# a witness per property (a receive that shows the AI's first session again, whatever was chosen; one that forgets the
-# new session Command-N asked for; a closed session that gives way to the AI's first, not its neighbour), code traces,
-# and two faulty walks rejected (a deadlock each).
+# Several sessions of one AI (src/sync/tab_sessions.h, Mirror::show, awaitNew and awaitLoadShown): TabSessions.tla on four
+# session ids, a witness per property (a receive that shows the AI's first session again, whatever was chosen; one that
+# forgets the new session Command-N asked for; a closed session that gives way to the AI's first, not its neighbour; a
+# receive that passes over the session Command-L loaded), code traces, and three faulty walks rejected (a deadlock
+# each).
 tlc_test(tlc_tab_sessions_spec TabSessions TabSessions.cfg pass)
 tlc_test(tlc_tab_sessions_witness_first TabSessions witnesses/WTabSessionsFirst.cfg action PROPERTY ChoiceStays)
 tlc_test(tlc_tab_sessions_witness_lost TabSessions witnesses/WTabSessionsLost.cfg action PROPERTY NewIsShown)
@@ -1078,13 +1083,23 @@ tlc_test(tlc_tab_sessions_witness_twice TabSessions witnesses/WTabSessionsTwice.
 tlc_test(tlc_tab_sessions_witness_pickopens TabSessions witnesses/WTabSessionsPickOpens.cfg invariant
          PROPERTY OpeningOnlyNew)
 tlc_test(tlc_tab_sessions_witness_noopening TabSessions witnesses/WTabSessionsNoOpening.cfg action PROPERTY OpeningSent)
+# Command-L's load (Load; Mirror::awaitLoadShown): one create or load of the tab's out at a time, a load pressed while
+# one is out shown at once and sent once it is answered, nothing entered on a page left lost, and every press answered
+# under fair service (TabSessionsLive.cfg, a small instance: liveness); witnesses: a receive that passes over the
+# session loaded, a load sent at once beside a create, a load that drops what was entered on the page it left, a
+# deferred load never sent.
+tlc_test(tlc_tab_sessions_witness_unseen TabSessions witnesses/WTabSessionsUnseen.cfg action PROPERTY LoadShown)
+tlc_test(tlc_tab_sessions_witness_eager TabSessions witnesses/WTabSessionsEager.cfg invariant PROPERTY OneCreateOut)
+tlc_test(tlc_tab_sessions_witness_losetyped TabSessions witnesses/WTabSessionsLoseTyped.cfg action PROPERTY NoTypedLost)
+tlc_test(tlc_tab_sessions_live TabSessions TabSessionsLive.cfg pass)
+tlc_test(tlc_tab_sessions_witness_stall TabSessions witnesses/WTabSessionsStall.cfg liveness)
 foreach(seed 1 2 3)
     tlc_test(tlc_tab_sessions_trace_seed_${seed} TabSessionsTrace TabSessionsTrace.cfg pass
-             SIMPLEWALK tab_sessions_walk DATA TabSessionsTraceData SEED ${seed} STEPS 600)
+             SIMPLEWALK tab_sessions_walk DATA TabSessionsTraceData SEED ${seed} STEPS 1000)
 endforeach()
-foreach(fault new first)
+foreach(fault new first load)
     tlc_test(tlc_tab_sessions_trace_faulty_${fault}_rejected TabSessionsTrace TabSessionsTrace.cfg deadlock
-             SIMPLEWALK tab_sessions_walk DATA TabSessionsTraceData SEED 1 STEPS 600 FAULTY ${fault})
+             SIMPLEWALK tab_sessions_walk DATA TabSessionsTraceData SEED 1 STEPS 1000 FAULTY ${fault})
 endforeach()
 
 # The helper that reads a Windows terminal tab's foreground process inside WSL2 (src/wsl_foreground.h,

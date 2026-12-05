@@ -278,6 +278,8 @@ struct DriverEncoder {
     void operator()(const ChildAgents& m) {
         w.str("kind", "child-agents").num("count", m.count);
         if (!m.labels.empty()) w.strings("labels", m.labels);
+        if (!m.models.empty()) w.strings("models", m.models);
+        if (!m.efforts.empty()) w.strings("efforts", m.efforts);
     }
     void operator()(const Tool& m) { w.str("kind", "tool").turn(m.turn).str("name", m.name).str("summary", m.summary); }
     void operator()(const Done& m) {
@@ -339,7 +341,8 @@ struct DriverEncoder {
     void operator()(const House& m) {
         w.str("kind", "house").turn(m.turn).str("nonce", m.nonce).str("action", m.action);
         for (const auto& [key, value] : {std::pair{"did", &m.did}, {"happened", &m.happened}, {"expected", &m.expected},
-                 {"often", &m.often}, {"round", &m.round}, {"good", &m.good}, {"comfortable", &m.comfortable}, {"love", &m.love}})
+                 {"often", &m.often}, {"round", &m.round}, {"good", &m.good}, {"comfortable", &m.comfortable}, {"love", &m.love},
+                 {"verb", &m.verb}, {"key", &m.key}, {"value", &m.value}, {"who", &m.who}})
             if (!value->empty()) w.str(key, *value);
     }
     void operator()(const AskSecret& m) {
@@ -362,6 +365,7 @@ struct DriverEncoder {
         if (!m.start)
             w.boolean("ok", m.ok);
     }
+    void operator()(const SessionName& m) { w.str("kind", "name").str("text", m.text); }
     void operator()(const Unknown&) { refuseUnknown(w); }
 
     void count(std::string_view key, const std::optional<std::uint64_t>& v) {
@@ -787,6 +791,13 @@ Decoded<DriverMessage> decodeDriverMessage(std::string_view line) {
         m.labels.resize(std::min<std::size_t>(m.labels.size(), std::min<std::size_t>(m.count, kMaxChildLabels)));
         for (auto& label : m.labels)
             if (breaksTheLine(label) || label.size() > kMaxChildLabel) label.clear();
+        // Each child's model and effort (/agents), lenient the same way: a bad one reads as none ("—").
+        for (auto* field : {&m.models, &m.efforts}) {
+            *field = f.lenientStrings(field == &m.models ? "models" : "efforts");
+            field->resize(std::min<std::size_t>(field->size(), std::min<std::size_t>(m.count, kMaxChildLabels)));
+            for (auto& value : *field)
+                if (breaksTheLine(value) || value.size() > kMaxChildModel) value.clear();
+        }
         return result<DriverMessage>(std::move(m), f);
     }
     if (kind == "tool") {
@@ -854,7 +865,8 @@ Decoded<DriverMessage> decodeDriverMessage(std::string_view line) {
     if (kind == "house") {
         House m{f.turn(), f.str("nonce", true, true), f.str("action", true, true), f.str("did", false), f.str("happened", false),
                 f.str("expected", false), f.str("often", false), f.str("round", false), f.str("good", false),
-                f.str("comfortable", false), f.str("love", false)};
+                f.str("comfortable", false), f.str("love", false), f.str("verb", false), f.str("key", false),
+                f.str("value", false), f.str("who", false)};
         return result<DriverMessage>(std::move(m), f);
     }
     if (kind == "ledger") {
@@ -908,6 +920,8 @@ Decoded<DriverMessage> decodeDriverMessage(std::string_view line) {
             f.fail("is a goal \"set\" with no \"text\"");
         return result<DriverMessage>(std::move(m), f);
     }
+    if (kind == "name")
+        return result<DriverMessage>(SessionName{f.str("text", true)}, f);
     if (kind == "compaction") {
         // A phase this version does not know is a later driver's: skipped as an unknown kind is (rule 8), not refused.
         const std::string phase = f.str("phase", true, true);

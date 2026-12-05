@@ -415,12 +415,12 @@ mod tests {
 
     // The product's name is written "nexus" in every fixed text a person reads (owner, 2026-12-02: "Always go \"nexus\"
     // not \"Nexus\""): no string in the rules or the shipped config says "Nexus", but a path or a name a program matches
-    // on (~/NexusWorkspaces, Nexus.app, the `Nexus ui` command). Plant: "Show or hide Nexus" in window.star.
+    // on (~/NexusWorkspaces, Nexus.app). Plant: "Show or hide Nexus" in window.star.
     #[test]
     fn person_facing_text_says_nexus_lower_case() {
         let files: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/rules.rs"));
         let config = ("config.json", include_str!("../../rules/config.json"));
-        let allowed = ["NexusWorkspaces", "Nexus.app", "Nexus ui "];
+        let allowed = ["NexusWorkspaces", "Nexus.app"];
         for (name, text) in files.iter().copied().chain(std::iter::once(config)) {
             for (n, line) in text.lines().enumerate() {
                 let code = if name.ends_with(".star") { line.split(" #").next().unwrap() } else { line };

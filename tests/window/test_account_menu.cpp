@@ -1074,6 +1074,7 @@ void everyCommandRunsOutOfCreditsAndSignedOut() {
         {"/help", Does::Help},
         {"/info", Does::Server},
         {"/usage", Does::Server},
+        {"/agents", Does::Server},
         {"/model", Does::Picker},
         {"/model m1", Does::Server},
         {"/effort", Does::Picker},

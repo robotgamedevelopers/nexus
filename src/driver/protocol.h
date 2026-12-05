@@ -189,12 +189,17 @@ struct Quota {
 // The harness's running child agents and background programs. `labels`, optional (older drivers send none), is each
 // child's own short description as its harness reported it when the child started (a Claude task's description, a
 // Grok sub-agent's description, ...), one line of at most kMaxChildLabel bytes each, at most `count` of them; a
-// child with no label is "" (nexus_bus_status who says unlabelled). The count stays authoritative.
+// child with no label is "" (nexus_bus_status who says unlabelled). The count stays authoritative. `models` and
+// `efforts`, optional the same way and in the same order, are each child's model and effort as its harness reported
+// them at its start ("" where it reported none: /agents shows "—"), at most kMaxChildModel bytes each.
 inline constexpr std::size_t kMaxChildLabel = 480;
 inline constexpr std::size_t kMaxChildLabels = 64;
+inline constexpr std::size_t kMaxChildModel = 128;
 struct ChildAgents {
     std::uint32_t count;
     std::vector<std::string> labels{};
+    std::vector<std::string> models{};
+    std::vector<std::string> efforts{};
     bool operator==(const ChildAgents&) const = default;
 };
 
@@ -336,10 +341,12 @@ struct GoalReport {
 
 // An AI's nexus_rough_edge or nexus_asked (docs/house.md; docs/driver-protocol.md "The house"): `action` is edge,
 // edges, asked or answer, with the strings the AI gave; answered by a bus-result with the same nonce. The turn is as a
-// bus-send's: the session's last turn.
+// bus-send's: the session's last turn. An AI's nexus_ui (docs/ui-configuration.md) is the same line with `action` ui
+// and `verb` (show, set, unset, undo or history), `key`, `value` (JSON, or a bare word taken as a string) and `who`
+// (the person who asked) as the call gave them.
 struct House {
     std::uint64_t turn = 0;
-    std::string nonce, action, did, happened, expected, often, round, good, comfortable, love;
+    std::string nonce, action, did, happened, expected, often, round, good, comfortable, love, verb, key, value, who;
     bool operator==(const House&) const = default;
 };
 
@@ -362,8 +369,17 @@ struct Compaction {
     bool operator==(const Compaction&) const = default;
 };
 
+// The harness's own name for its session, when it changes (docs/driver-protocol.md `name`; AGENTS.md "Sessions";
+// models/HarnessName.tla): Claude Code's session title, Codex's thread name, Muse's session name, an ACP harness's
+// session title. Empty: the harness holds no name for it now. Any time, in a turn or not; it names no turn. The server
+// keeps it as the session's harness name (Hub::harnessNamed), which the window's label shows after the person's own.
+struct SessionName {
+    std::string text;
+    bool operator==(const SessionName&) const = default;
+};
+
 using DriverMessage = std::variant<Hello, Credential, Session, Text, TextEnd, Tool, ChildAgents, Quota, Done, Error, AskSecret,
-    Queue, Settled, BusSend, BusQuery, House, LedgerQuery, Wake, Busy, GoalReport, Compaction, Unknown>;
+    Queue, Settled, BusSend, BusQuery, House, LedgerQuery, Wake, Busy, GoalReport, Compaction, SessionName, Unknown>;
 
 // ---- Encoding and decoding ----
 

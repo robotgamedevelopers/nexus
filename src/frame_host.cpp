@@ -1050,19 +1050,34 @@ void FrameHost::newPagesAfterApply() {
             break;
         }
     }
-    for (std::size_t i = 0; i < model->tab_count(); ++i) {
-        const Tab& tab = model->tab(i);
-        if (tab.kind != TabKind::AI || !mirror.createDue(tab.id)) continue;
-        sync::Action create;
-        sync::SessionId mark = 0;
-        std::string why;
-        if (link && sync::newSession(accountState_, tab.name, mirror.session(tab.id), 0, &create, &mark, &why)) {
-            mirror.createSent(tab.id, mark, link->send(std::move(create)));
-            continue;
-        }
-        mirror.createRefused(*model, i, accountState_);
-        if (!why.empty()) view->problem = why;
+    for (std::size_t i = 0; i < model->tab_count(); ++i)
+        if (model->tab(i).kind == TabKind::AI && mirror.createDue(model->tab(i).id)) sendDue(i);
+}
+
+// The create or load the AI tab at index `i` holds back (Mirror::createDue), sent now: a load (Command-L) as it was
+// pressed, naming the session the tab showed for a refusal to be said in; a create copying the session the tab
+// shows. With no server, or a create newSession refuses (the sessions full), it goes back as a refused one does.
+void FrameHost::sendDue(std::size_t i) {
+    const Tab& tab = model->tab(i);
+    std::string why;
+    if (const sync::SessionId id = mirror.loading(tab.id); id != 0 && link) {
+        sync::Action load;
+        load.kind = sync::ActionKind::Load;
+        load.session = id;
+        load.request = mirror.session(tab.id);
+        mirror.loadSent(tab.id, link->send(std::move(load)));
+        return;
     }
+    sync::Action create;
+    sync::SessionId mark = 0;
+    if (mirror.loading(tab.id) == 0 && link &&
+            sync::newSession(accountState_, tab.name, mirror.session(tab.id), 0, &create, &mark, &why)) {
+        mirror.createSent(tab.id, std::max(mark, mirror.highestSeen(tab.id)), link->send(std::move(create)));
+        return;
+    }
+    mirror.createRefused(*model, i, accountState_);
+    if (!why.empty()) view->problem = why;
+    sendAfterCreate();
 }
 
 // What was entered on a new session's page before the server made it (submit, Mirror::awaitNewShown): once it is made,
@@ -1079,7 +1094,7 @@ sync::SessionWords FrameHost::sessionWords() const {
 // the person made. It goes to the AI only (Glenn, 2026-12-05: "when a new session starts with cmd-N, I don't want to
 // see this. 'Let's begin' should only go to the AI, not on the screen."): its outgoing entry is hidden, never drawn,
 // keeping only the AI shown at work until the server takes it, and the server keeps no entry of it. It names no session
-// (Action::opening). "" sends nothing. Only here, for a session Command-N made: a switch, a reopen or a session the
+// (Action::opening). "" sends nothing. Only here, for a session Command-N made: a switch, a load or a session the
 // server made sends nothing.
 void FrameHost::queueOpening(std::size_t tabId) {
     if (!mirror.pending(tabId) || !afterCreate_.open(tabId, sessionWords().opening)) return;
@@ -1653,6 +1668,41 @@ void FrameHost::wire() {
         if (closeCue) view->chirpClosed();
         for (auto action : actions) link->send(std::move(action));
     };
+    // Command-L: a page of the AI's archived sessions (LinkPort::requestArchived; stepArchived takes the answers).
+    view->askArchived = [this](const std::string& ai, std::uint64_t before) {
+        if (link != nullptr) {
+            view->archived.askedBelow = before;
+            link->requestArchived(ai, before);
+        } else {
+            view->archived.asking = false;
+            view->archived.problem = "This window has no server to ask for archived sessions.";
+        }
+    };
+    // Command-L's pick (Glenn, 2026-12-04: "command-l = LOAD"): the load of an archived session, for the server to
+    // decide (Hub::loadSession), naming the session the tab shows for a refusal to be said in. The press is answered in
+    // its frame: the session's page, pending, as Command-N's is (Mirror::awaitLoadShown), what is typed there kept for
+    // it (sendAfterCreate); it takes the tab once the server holds it again, at its place by creation in the menu. One
+    // create or load of the tab's is with the server at a time: pressed while one is out (a Command-N's, a closed or
+    // left page's), the load waits and goes once that one is answered, whatever the answer (newPagesAfterApply;
+    // models/TabSessions.tla Load, OneCreateOut). A pending page is left first, as a pick leaves it. A load of the
+    // session already on its way, or of one the tab shows, does nothing; one the server holds again already (another
+    // window loaded it) is shown as a pick.
+    view->loadSession = [this](std::uint64_t id) {
+        if (!model->tab_count()) return;
+        const std::size_t i = model->active();
+        const std::size_t tabId = model->tab(i).id;
+        if (model->tab(i).kind != TabKind::AI || model->tab(i).primaryChat() || mirror.loading(tabId) == id ||
+                mirror.session(tabId) == 0 || mirror.session(tabId) == id)
+            return;
+        if (accountState_.find(id) != nullptr) {
+            if (mirror.show(*model, i, id, accountState_)) sendAfterCreate();
+            return;
+        }
+        if (mirror.leavePage(*model, i, accountState_)) sendAfterCreate();
+        if (!mirror.awaitLoadShown(*model, i, id)) return;
+        attentionChanged_ = true;
+        if (!mirror.outstanding(tabId)) sendDue(i);
+    };
     // Command-W on the new session's page before the server made it (Glenn, 2026-12-04: "please always, immediately,
     // close that new session window, clean it up in the background as needed. user input cmd-w must have instant
     // feedback."): in the frame of the press the tab is back on the session it showed, as it kept it, the close cue
@@ -2125,8 +2175,9 @@ void FrameHost::connect(LinkPort* port, const std::string& serverHost) {
             return;
         }
         view->chirpNewSession();    // the new-session cue, once, before the create goes (view.h)
+        mirror.leavePage(*model, model->active(), accountState_);   // a load's page (Command-L), left as a pick does
         sendAfterCreate();          // a page left before its session came: its entries settled before this page's
-        if (mirror.dropping(tab.id)) {
+        if (mirror.outstanding(tab.id)) {
             // A page closed before its session came has its create with the server still: this one's page at once,
             // its create once that one is answered (newPagesAfterApply), so the two sessions are told apart.
             mirror.awaitNewDeferred(*model, model->active());
@@ -2134,6 +2185,7 @@ void FrameHost::connect(LinkPort* port, const std::string& serverHost) {
             return;
         }
         const std::uint64_t number = link->send(std::move(create));
+        mark = std::max(mark, mirror.highestSeen(tab.id));     // past any session held once, a load's included
         // Its page and empty prompt at once; what is typed and entered before the server makes it waits in
         // afterCreate_ and goes in order once it does (sendAfterCreate).
         mirror.awaitNewShown(*model, model->active(), mark, number);
@@ -2341,6 +2393,7 @@ void FrameHost::beginFrame(PrKit* kit, PrFontSet* fonts, double time, const PrAp
         HitchScope scope(hitch, Phase::SyncApply);
         pollBackground();
         stepImages();
+        stepArchived();
         stepDisconnect(time);
     }
     {
@@ -2796,6 +2849,47 @@ bool FrameHost::route(const PrAppEvent& e) {
             answerModal(*view, true);
         return true;
     }
+    // While Command-L's list shows (view.cpp archivedDialog): Up and Down move the highlight, Enter loads the
+    // highlighted session, the wheel moves the rows shown, Escape (above, dismissModal) closes it, a press reaches its
+    // rows through Prax, and no other key reaches anything. Keys act on their press, never a repeat.
+    if (view->archived.open() && isInputEvent(e)) {
+        auto& list = view->archived;
+        if (e.kind == PrAppEventKind_PointerDown || e.kind == PrAppEventKind_PointerUp ||
+                e.kind == PrAppEventKind_PointerMove)
+            return false;
+        const auto keep = [&] {
+            if (list.highlight < list.top) list.top = list.highlight;
+            if (list.highlight >= list.top + ArchivedListView::kShown)
+                list.top = list.highlight + 1 - ArchivedListView::kShown;
+        };
+        if (e.kind == PrAppEventKind_Scroll && !list.rows.empty()) {
+            const float dy = e.scroll.delta.y;
+            const std::size_t most = list.rows.size() > ArchivedListView::kShown ?
+                list.rows.size() - ArchivedListView::kShown : 0;
+            if (dy < 0 && list.top < most) ++list.top;              // the wheel toward the older rows
+            else if (dy > 0 && list.top > 0) --list.top;
+            list.highlight = std::clamp(list.highlight, list.top,
+                                        std::min(list.rows.size(), list.top + ArchivedListView::kShown) - 1);
+            prUiRequestFrame(ui);
+            return true;
+        }
+        if (e.kind == PrAppEventKind_KeyDown && !e.keyboard.repeat &&
+                (e.modifiers & ~PrAppModifierFlag_CapsLock) == 0 && !list.rows.empty()) {
+            if (e.keyboard.key == PrAppKey_Down && list.highlight + 1 < list.rows.size()) {
+                ++list.highlight;
+                keep();
+            } else if (e.keyboard.key == PrAppKey_Up && list.highlight > 0) {
+                --list.highlight;
+                keep();
+            } else if (e.keyboard.key == PrAppKey_Enter) {
+                const std::uint64_t id = list.rows[list.highlight].id;
+                list.close();
+                if (view->loadSession) view->loadSession(id);
+            }
+            prUiRequestFrame(ui);
+        }
+        return true;
+    }
     // While the "Disconnected" card holds the tab that shows (view.h disconnectedHolds), only the strip and the keys
     // that leave the tab or hide the overlay pass; the rest is taken here and goes nowhere: no key, text or paste
     // reaches the prompt, and no press, double-click or scroll the transcript or the dashboard.
@@ -3031,6 +3125,33 @@ void FrameHost::buildAbove(PrKit* kit, PrLayoutNode root, PrVec2 box) {
 } // namespace nexus
 
 namespace nexus {
+
+void FrameHost::stepArchived() {
+    auto& list = view->archived;
+    if (link == nullptr) return;
+    for (auto& page : link->takeArchived()) {
+        // An answer to an ask of a list since closed, or of another AI's, goes unused.
+        if (!list.open() || !list.asking || page.ai != list.ai || page.before != list.askedBelow) continue;
+        list.asking = false;
+        if (page.failed) {
+            list.problem = page.why.empty() ? "The server sent no archived sessions." : page.why;
+            list.end = true;
+            continue;
+        }
+        if (page.sessions.empty()) list.end = true;
+        for (const auto& s : page.sessions)
+            if (list.rows.empty() || s->id < list.rows.back().id)
+                list.rows.push_back({s->id, sync::sessionLabel(*s, sessionWords()), s->info.archivedMs});
+    }
+    // The next page, once the highlight or the rows shown reach the last row held.
+    if (list.open() && !list.asking && !list.end && !list.rows.empty() &&
+            (list.highlight + 1 >= list.rows.size() || list.top + ArchivedListView::kShown >= list.rows.size()) &&
+            view->askArchived) {
+        list.asking = true;
+        list.askedBelow = list.rows.back().id;
+        view->askArchived(list.ai, list.askedBelow);
+    }
+}
 
 void FrameHost::stepImages() {
     auto& images = view->images;

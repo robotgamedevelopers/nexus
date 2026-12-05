@@ -329,6 +329,7 @@
     "modal_pulse_slowdown": 5,
     "disconnected_outline_still": true,
     "pending_outline_width": 3,
+    "person_headings": "as_prompt",
     "person_bold": false,
     "person_flash_peak": 1,
     "person_flash_seconds": 0.15,
@@ -461,6 +462,9 @@
     "scanner_dim_gain": 0.09,
     "scanner_spread": 0.55,
     "scanner_share_percent": 50,
+    "table_corner_radius": 8,
+    "table_highlight_radius": 6,
+    "table_highlight_padding": 6,
     "scanner_decay_seconds": 0.35,
     "scanner_glow_radius": 9,
     "scanner_glow_strength": 0.75,
@@ -532,7 +536,8 @@
     "credits_ink": "#ffffff",
     "switch_fill": "#1479b0",
     "switch_outline": "#5cb4ef",
-    "switch_ink": "#ffffff"
+    "switch_ink": "#ffffff",
+    "table_highlight_ink": "#0c0f13"
   },
   "ui_text": {
     "sign_in_action": "Sign in to {account}",

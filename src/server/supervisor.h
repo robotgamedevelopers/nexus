@@ -265,6 +265,9 @@ struct Output {
     // What the harness said of its native goal in this step (driver::GoalReport), oldest first, for the hub
     // (Hub::goalReported; docs/goals.md).
     std::vector<driver::GoalReport> goals{};
+    // The harness's own name for the session, the last it said in this step (driver::SessionName), for the hub
+    // (Hub::harnessNamed; models/HarnessName.tla).
+    std::optional<std::string> harnessName{};
     std::optional<double> sessionCostUsd;           // a turn's done reported the session's cost so far
     std::size_t taken = 0;      // prompts taken from the head of the session's queue: commit as many dequeues, first
     // Other AIs' messages written to the driver in this step (a turn's prompt, or into the running turn), each as
@@ -543,6 +546,9 @@ public:
     // What each child agent is working on, as its harness labelled it (ChildAgents::labels): at most childAgents_ of
     // them, in memory only (a server swap keeps the count, and the labels come back with the driver's next count).
     const std::vector<std::string>& childLabels() const { return childLabels_; }
+    // Each child's model and effort as its harness reported them ("" where it did not: /agents), in the same order.
+    const std::vector<std::string>& childModels() const { return childModels_; }
+    const std::vector<std::string>& childEfforts() const { return childEfforts_; }
     // The harness is compacting the AI's context now (driver::Compaction start, and no end yet): the window's
     // "Compacting…" bubble. Cleared by the end, by the end of the turn open then or after, and by the driver's end;
     // in memory only, so a server that starts again shows none (models/Compaction.tla NeverStuck).
@@ -775,6 +781,7 @@ private:
     bool continuing_ = false;           // gathered_ goes on the block the last Reply cut (a steer, the entry limit)
     std::uint32_t childAgents_ = 0;
     std::vector<std::string> childLabels_;
+    std::vector<std::string> childModels_, childEfforts_;
     std::string startedBy_;             // noteStartedBy, until the next send carries it
     Ended lastEnd_;                     // how the last driver ended (lastEnd), not carried by a swap
     std::string ending_;                // why the server is ending the driver alive, for lastEnd_ at its exit

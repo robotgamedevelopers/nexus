@@ -14,6 +14,11 @@ import {served} from './served.js';
 export const kSourceTool = 'nexus_source';
 export const kEdgeTool = 'nexus_rough_edge';
 export const kAskedTool = 'nexus_asked';
+export const kUiTool = 'nexus_ui';
+const kUiVerbs = ['show', 'set', 'unset', 'undo', 'history'] as const;
+const kUiKeyMax = 256;             // a setting's dotted key, bytes
+const kUiValueMax = 16384;         // a setting's value, bytes
+const kUiWhoMax = 256;             // who asked, bytes
 
 const kStart = 'docs/the-code-that-runs-you.md';
 const kReadDefault = 400;
@@ -30,13 +35,14 @@ const kOften = ['once', 'sometimes', 'often', 'always'] as const;
 
 /** What the server line named for the house: the running build's source folder (with its build hash and version),
  * and whether it takes the `house` kind. */
-export interface HouseServer { source?: string; build?: string; version?: string; house: boolean }
+export interface HouseServer { source?: string; build?: string; version?: string; house: boolean; ui?: boolean }
 
 /** A `house` line's action and fields, before the driver adds its kind, turn and nonce. */
 export interface HouseFields {
-    action: 'edge' | 'edges' | 'asked' | 'answer';
+    action: 'edge' | 'edges' | 'asked' | 'answer' | 'ui';
     did?: string; happened?: string; expected?: string; often?: string;
     round?: string; good?: string; comfortable?: string; love?: string;
+    verb?: string; key?: string; value?: string; who?: string;     // nexus_ui (docs/ui-configuration.md)
 }
 
 /** The driver's side of the house tools: what the server line named, a hook for when it arrives, and the line. */
@@ -286,6 +292,7 @@ function text(args: Record<string, unknown>, key: string, limit: number): string
 /** The `house` line's action and fields for one call of nexus_rough_edge or nexus_asked, or why it is refused: checked
  * here, so the AI is told at once and nothing is sent. */
 export function houseFields(name: string, args: Record<string, unknown>): HouseFields | string {
+    if (name === kUiTool) return uiFields(args);
     try {
         const known = name === kEdgeTool ? ['action', 'did', 'happened', 'expected', 'how_often']
             : ['action', 'round', 'good', 'comfortable', 'love'];
@@ -323,7 +330,27 @@ export function houseFields(name: string, args: Record<string, unknown>): HouseF
     }
 }
 
-/** The three tools, each always registered and offered only once the server line names it (offerHouse). */
+/** The `house` line's fields for one nexus_ui call (action "ui"), or why it is refused: the shape checked here, the
+ * setting itself by the window's own validator on the server (docs/ui-configuration.md). */
+export function uiFields(args: Record<string, unknown>): HouseFields | string {
+    try {
+        for (const key of Object.keys(args))
+            if (!['action', 'key', 'value', 'who'].includes(key)) throw new Refused(`Unknown field "${key}".`);
+        const verb = args['action'];
+        if (typeof verb !== 'string' || !(kUiVerbs as readonly string[]).includes(verb))
+            throw new Refused(`Unknown action "${shown(verb ?? '')}": use show, set, unset, undo or history.`);
+        const fields: HouseFields = {action: 'ui', verb};
+        if ('key' in args) fields.key = text(args, 'key', kUiKeyMax);
+        if ('value' in args) fields.value = text(args, 'value', kUiValueMax);
+        if ('who' in args) fields.who = text(args, 'who', kUiWhoMax);
+        return fields;
+    } catch (e) {
+        if (e instanceof Refused) return e.message;
+        throw e;
+    }
+}
+
+/** The house tools and nexus_ui, each always registered and offered only once the server line names it (offerHouse). */
 export function houseTools(binding: HouseBinding) {
     const send = async (name: string, args: Record<string, unknown>): Promise<Answer> => {
         const fields = houseFields(name, args);
@@ -336,6 +363,7 @@ export function houseTools(binding: HouseBinding) {
         tool(...served('nexus_source'), args => Promise.resolve(sourceCall(binding.server(), args))),
         tool(...served('nexus_rough_edge'), args => send(kEdgeTool, args)),
         tool(...served('nexus_asked'), args => send(kAskedTool, args)),
+        tool(...served('nexus_ui'), args => send(kUiTool, args)),
     ];
 }
 
@@ -347,14 +375,14 @@ interface Registered { enabled: boolean; enable(): void; disable(): void }
 export function offerHouse(mcp: McpSdkServerConfigWithInstance, binding: HouseBinding): void {
     // The SDK keeps each registered tool's handle (enable, disable) only in its McpServer's map; the SDK is pinned.
     const registered = (mcp.instance as unknown as {_registeredTools: Partial<Record<string, Registered>>})._registeredTools;
-    const handles = [kSourceTool, kEdgeTool, kAskedTool].map(name => {
+    const handles = [kSourceTool, kEdgeTool, kAskedTool, kUiTool].map(name => {
         const handle = registered[name];
         if (!handle) throw new Error(`The MCP server did not register ${name}`);
         return handle;
     });
     const update = (): void => {
         const server = binding.server();
-        const want = [server.source !== undefined, server.house, server.house];
+        const want = [server.source !== undefined, server.house, server.house, server.ui === true];
         handles.forEach((handle, i) => {
             if (handle.enabled !== want[i]) {
                 if (want[i]) handle.enable();

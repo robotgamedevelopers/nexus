@@ -236,7 +236,7 @@ The `lock` event and its `lock_idle_minutes` value set the iOS client's idle rel
 sufficient, and nexus adds no unlock prompt or idle relock there ([security](security.md)); only the `--locked`
 screenshot fixture builds the desktop lock.
 
-Type `/help` in an AI tab, or press Command-? on any tab (Alt+Shift+/ on Linux and Windows, where the sheet names keys as a PC keyboard prints them), to open the help sheet: a compact popup card in the window's middle, the whole window behind it (tabs included) darkened by `help.dim`, fully modal, that only Escape closes, with the draft untouched. It works while signed out. It shows the slash commands and the keys in groups by function, flowing down balanced columns (one when the window is narrow), one short row per command or key: the keys drawn as keys, then what it does. While it is open it takes every key, click and scroll; the arrows, Page Up and Page Down, Space, Home and End and a trackpad scroll it. The prompt handler answers `/help` with the client-only operation `help`; the window then asks the client policy's `help` event (`app.help`, `_help_sheet` in `client/window.star`) for the sheet as data, made from the live command table (`_COMMAND_HELP`, `_COMMANDS`) and the config's key bindings, so a rebound key shows as rebound. Its groups, words, colours and layout numbers are config (`docs/ui-configuration.md`, "The help sheet"), changed live with `Nexus ui set`. A fork can reword or add command rows with the client config's `command_help` map.
+Type `/help` in an AI tab, or press Command-? on any tab (Alt+Shift+/ on Linux and Windows, where the sheet names keys as a PC keyboard prints them), to open the help sheet: a compact popup card in the window's middle, the whole window behind it (tabs included) darkened by `help.dim`, fully modal, that only Escape closes, with the draft untouched. It works while signed out. It shows the slash commands and the keys in groups by function, flowing down balanced columns (one when the window is narrow), one short row per command or key: the keys drawn as keys, then what it does. While it is open it takes every key, click and scroll; the arrows, Page Up and Page Down, Space, Home and End and a trackpad scroll it. The prompt handler answers `/help` with the client-only operation `help`; the window then asks the client policy's `help` event (`app.help`, `_help_sheet` in `client/window.star`) for the sheet as data, made from the live command table (`_COMMAND_HELP`, `_COMMANDS`) and the config's key bindings, so a rebound key shows as rebound. Its groups, words, colours and layout numbers are config (`docs/ui-configuration.md`, "The help sheet"), changed live by asking an AI (`nexus_ui`, docs/ui-configuration.md). A fork can reword or add command rows with the client config's `command_help` map.
 
 `/restart` quits the window and starts it again (`src/client_restart.h`, `models/ClientRestart.tla`): the stock prompt
 handler returns `{"op": "restart"}`, alone. It restarts the client only, never the server or any AI's session. The
@@ -808,6 +808,8 @@ Inline code uses the monospace font. `code_size_offset` adjusts its size in logi
 
 Set `transcript_style.list_item_gap_lines` to adjust vertical space between consecutive list entries in line heights (0–4, default 0.25).
 A heading stands a paragraph's blank line below what is above it and `transcript_style.heading_gap_lines` above what follows it (0–4, default 0.3), so it reads as the heading of what is under it; a heading is a `#` line or a paragraph that is bold throughout. A paragraph followed at once by a list leads into it at `transcript_style.lead_gap_lines` (0–4, default 0.5). Every other block keeps the blank line.
+
+A person's message draws as the prompt showed it: with `transcript_style.person_headings` `"as_prompt"` (the default), a heading in it (a `#` line, or a line over a line of `=` or `-`) draws its text at the body's size and weight, its markers out of sight, so a stray `=` typed under a line never turns the message into a title. `"headings"` draws a person's headings as an AI's reply draws them. An AI's replies, notices and bus messages are unchanged.
 Markdown list items share a marker column. Set `transcript_style.list_gap_em` to change the space between the marker and the text at every zoom level (0–4, default 0.4).
 
 When the selected account needs sign-in, the shipped client policy shows a centered sign-in card and the composer.
@@ -1071,6 +1073,7 @@ the person's next key, as every line under the transcript does. `/usage` and `/i
 | `/help` | window | no | runs | runs |
 | `/info` | server | no | answers | answers |
 | `/usage` | server | no | answers what is known | answers what is known |
+| `/agents` | server | no | answers | answers |
 | `/account`, `/account <email>` | window | no | its card, or switches to the email given (signing in first) | its card, or switches |
 | `/logout` | window | no | asks, naming the email | asks, naming the email |
 | `/model`, `/effort` | server (the picker: window) | no | lists, sets for the next turn | lists, sets |
@@ -1098,6 +1101,18 @@ what the server already knows of the account; nexus sends no usage request of it
 "nexus puts no load on a provider's paid account that no person asked for": a lookup only when the person asks, with
 `/usage` or by switching a session to the account, at most once per five minutes per account, and once more after the
 account's reset time arrived). There is no `/status`: that is a harness's command, and passes to the AI.
+
+`/agents` answers how many agents work in the session now, the count the knight rider bar draws, the AI's own turn
+among them (Glenn, 2026-12-05: "Just let me go /agents and you print out how may you have"), as one table in its bubble:
+a row per model (its short name, "Opus 5.5"), most agents first and then by name; the count centred; a column per effort
+level some agent runs at, low to high, each cell that model's agents at that level and blank for none; and a Total row,
+bold, its count highlighted (a table cell written `==...==` is drawn as a chip in the working blue,
+`ui_style.cursor_busy_bright_*`, its ink `ui_colors.table_highlight_ink`). What a harness does not report shows `—`: the
+AI's own turn is the session's model and effort; each sub-agent is as its driver reported it at its start (the
+`child-agents` line's `models` and `efforts`, docs/driver-protocol.md), which per harness is: Claude, the model its Agent
+call named (none named: `—`), no effort; Codex, model and effort (`subAgentActivity`'s `model` and `reasoningEffort`);
+Grok, the model (`subagent_spawned`), no effort; Muse and Antigravity, neither; a background program, neither. Nothing
+is looked up for it: only what the drivers already see (`server/conversation.star` `_agents_table`).
 
 Every server answer is a notice marked `answer` (`Hub::applyMessage`, `Hub::set`: `/info`, `/usage`, the `/model` and
 `/effort` lists, a setting changed, `/goal`'s status, "Context compacted", a native service's reply, and the reason a

@@ -83,6 +83,7 @@ _COMMAND_HELP = [
     (["/account <email>"], "/account", "Switch account"),
     (["/logout"], "/logout", "Log out"),
     (["/usage"], "/usage", "Show usage"),
+    (["/agents"], "/agents", "Show agents"),
     (["/info"], "/info", "Show info"),
     (["/help"], "/help", "Show help"),
     (["/quiet"], "/quiet", "Mute sounds"),
@@ -177,6 +178,7 @@ _COMMANDS = {
     "/help": ("window", False),
     "/info": ("server", False),
     "/usage": ("server", False),
+    "/agents": ("server", False),
     # The way out: another account (signed in, or signed in to first: /account), a sign-out.
     "/account": ("window", False),
     "/logout": ("window", False),
@@ -320,7 +322,7 @@ def _modals(config):
 # two sections, each section's groups in order, each group's rows, and the look and layout numbers the window draws
 # it with. Every row comes from the live tables and bindings below (_COMMAND_HELP and _COMMANDS, the config's key
 # maps), so a key rebound in config shows rebound. Which group a row goes in is help.groups, by the row's id: a
-# person changes a group, its title or its order with one setting (`Nexus ui set help.groups ...`), live, with no
+# person changes a group, its title or its order with one setting (`nexus_ui` set `help.groups`), live, with no
 # rebuild. A row no group names still shows, in a last group of its section (help.more_title), and the sheet lists it
 # under "ungrouped", which the shipped sheet keeps empty (tests/policy/help_sheet.cpp).
 
@@ -414,9 +416,9 @@ _HELP_GROUPS = [
     {"title": "Tabs",
      "items": ["tab_select", "tab_step", "session_new", "session_archive", "session_step", "terminal_open", "tab_close",
                "tab_move", "dashboard_reload", "tab_type"]},
-    {"title": "Conversation", "items": ["/clear", "/compact", "/goal", "/name", "/stop"]},
+    {"title": "Conversation", "items": ["session_load", "/clear", "/compact", "/goal", "/name", "/stop"]},
     # The account command first: "It's the first thing you should know about." (Glenn, 2026-12-02, of it as /select)
-    {"title": "Model and account", "items": ["/account", "/model", "/effort", "/logout", "/usage", "/info"]},
+    {"title": "Model and account", "items": ["/account", "/model", "/effort", "/logout", "/usage", "/agents", "/info"]},
 ]
 
 # The sheet's look and layout (docs/ui-configuration.md, "The help sheet"). Sizes are points at the reference window,
@@ -594,6 +596,7 @@ def _help_key_rows(config, names, pc = False, platform = "macos"):
     # fucking terminal", "cmd-w".
     row("tab_close", window_keys.get("close_tab", []), "Close terminal")
     row("session_archive", window_keys.get("close_tab", []), "Archive session")
+    row("session_load", window_keys.get("archived_sessions", []), "Load session")
     move = _by_value(config.get("tab_reorder", {"Command+Shift+PageUp": -1, "Command+Shift+PageDown": 1}))
     row("tab_move", move.get("-1", []) + move.get("1", []), "Move tab left or right")
     row("dashboard_reload", config.get("reload_dashboard_keys", _RELOAD_DASHBOARD_KEYS), "Reload dashboard")
@@ -775,6 +778,10 @@ _WINDOW_KEYS = dict([("Command+" + digit, "tab_" + str(pos + 1)) for pos, digit 
     ("Command+ArrowUp", "previous_session"),
     ("Command+ArrowDown", "next_session"),
     ("Command+W", "close_tab"),
+    # The AI's archived sessions, newest first, to load one (Glenn, 2026-12-04; AGENTS.md "Sessions"; src/view.cpp
+    # archivedDialog). Bound on an AI's tab only (_window_command has no command for it; the AI tab binds it below).
+    # Nothing was bound to it before.
+    ("Command+L", "archived_sessions"),
     ("Command+Escape", "stop"),
 ])
 
@@ -1145,6 +1152,8 @@ def handle(event, state, config):
             for chord, action in config.get("window_keys", _WINDOW_KEYS).items():
                 if action == "close_tab":
                     window["shortcuts"] = _bind(window["shortcuts"], chord, ["archive_session"])
+                elif action == "archived_sessions":
+                    window["shortcuts"] = _bind(window["shortcuts"], chord, ["archived_sessions"])
         if state["tab"] == "ai" and state["prompt_open"]:
             for chord, direction in config.get("transcript_scroll_keys", {
                     "Command+Option+ArrowUp": "top", "Command+Option+ArrowDown": "bottom",

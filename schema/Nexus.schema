@@ -84,6 +84,9 @@ table AttentionMark
 // one the server took from the person's first prompt in it; a window shows the first of them that is not empty. Appended fields: a reader from before them skips
 // them, a writer from before them leaves the session unnamed. `clean`: made new and nothing in it yet but notices, so
 // Command-W archives it with no question; a writer from before it leaves it false, and the window judges by its entries.
+// them, a writer from before them leaves the session unnamed. `archived_ms` is an archived session's, in a page of them
+// (`nexus-server archived-page`): when it was archived, ms of the server's wall clock (0: not known); a live session's
+// is 0. Appended: a reader from before skips it.
 table SessionInfo
 {
     ai_name *string | was = "friend_name"
@@ -104,6 +107,7 @@ table SessionInfo
     harness_name *string
     prompt_name *string
     clean bool
+    archived_ms uint64
 }
 
 // One entry a sessions diff carries: its kind, whether it is closed, how many bytes of its text the state diffed from
@@ -349,7 +353,8 @@ enum ActionKind
     TerminalCreate,
     TerminalInput,
     TerminalResize,
-    TerminalClose
+    TerminalClose,
+    Load
 }
 
 // One action: its kind, the session it names (a create's to copy from; 0: none), a create's or an ensure's AI,
@@ -371,6 +376,10 @@ enum ActionKind
 // before leaves it false and gets the browser flow, as before. `opening` is a send's: the prompt a window sends by
 // itself to a session Command-N made (ui_text session_new_prompt), which names no session (SessionInfo.prompt_name);
 // a server from before skips it and names the session from it, and a window from before leaves it false.
+// Load (Command-L) names an archived session in `session`
+// and the session the window's tab showed in `request` (where a refusal is said); a window sends it only for a session
+// a server's page of archived sessions named, so a server from before it, which serves no such page, never reads one
+// (it would read None and count it).
 table Action
 {
     kind        ActionKind

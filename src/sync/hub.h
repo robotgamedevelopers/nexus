@@ -123,6 +123,13 @@ struct SessionChange {
     bool clearTranscript = false;
     // The session closes: the last change of its step. It stays in the store as it is, and takes no step again.
     bool close = false;
+    // With close: the close is an archive (Command-W), which a load may undo; archivedMs is when (the server's wall
+    // clock, ms; 0: not known). A close without it is final (/close).
+    bool archive = false;
+    std::uint64_t archivedMs = 0;
+    // The first change of a step to an archived session: it is open again, under its own id, with its transcript,
+    // queue and driver as they were archived, then the step's other changes (Hub::loadSession cleans its driver).
+    bool load = false;
 };
 
 // The take change: the oldest queued prompt leaves the queue.
@@ -131,6 +138,18 @@ SessionChange takeQueued();
 SessionChange infoChange(SessionInfo info);
 // The close change.
 SessionChange closeChange();
+// The archive change: a close a load may undo, archived at `ms` (0: not known).
+SessionChange archiveChange(std::uint64_t ms);
+// The load change, first in its step.
+SessionChange loadChange();
+
+// One archived session, as a page of them lists it (SessionStore::archivedPage): its id, what it is (its archivedMs
+// set), and the person's first prompt in it, for a session from before names (sync/tab_sessions.h sessionLabel).
+struct ArchivedSession {
+    SessionId id = 0;
+    SessionInfo info;
+    std::string firstPrompt;
+};
 
 class SessionStore {
 public:
@@ -141,12 +160,21 @@ public:
     virtual std::vector<SessionId> ids() const = 0;     // in order
     virtual std::vector<SessionId> closedIds() const = 0;   // the closed sessions it keeps, in order
     virtual bool closed(SessionId id) const = 0;
+    // An archived session is a closed one that a load may open again (SessionChange::archive, load); every other
+    // closed session is closed for good.
+    virtual bool archived(SessionId id) const = 0;
+    // Up to `count` of AI `ai`'s archived sessions with ids below `before` (0: no bound), newest (highest id) first.
+    virtual std::vector<ArchivedSession> archivedPage(const std::string& ai, SessionId before,
+                                                      std::size_t count) const = 0;
+    // An archived session as it was archived (its transcript, queue and driver); none for any other id.
+    virtual std::optional<StoredSession> archivedSession(SessionId id) const = 0;
     // The id the next session made gets: one past every id ever minted, from 1. Durable: a restart never lowers it.
     virtual SessionId nextId() const = 0;
     // One step, all or none: `changes` to session `id`, and, when `client` is not empty, that client's applied counter
     // set to `num`. A session the store does not hold is made only by a step to id nextId() whose first change is an
     // info; a step with no changes names no session (id 0); a step to a closed session, or with a change after a close,
-    // is refused. False, with why, when the step was not taken; a store that failed to write takes no later step
+    // is refused, but for a step to an archived session whose first change is a load (its id is unchanged, and it
+    // counts toward size() again). False, with why, when the step was not taken; a store that failed to write takes no later step
     // either (failed()).
     virtual bool commit(SessionId id, const std::vector<SessionChange>& changes, const std::string& client,
                         std::uint64_t num, std::string* why) = 0;
@@ -156,8 +184,8 @@ public:
     virtual bool failed() const = 0;
 };
 
-// Whether a step of `changes` to session `id` may be taken by a store that holds `had` (null: not held) and whose
-// next id is `next`: refused with why otherwise. Both stores apply this one rule.
+// Whether a step of `changes` to session `id` may be taken by a store that holds `had` (null: not held; for a load,
+// the archived session) and whose next id is `next`: refused with why otherwise. Both stores apply this one rule.
 bool stepFits(SessionId id, const StoredSession* had, SessionId next, const std::vector<SessionChange>& changes,
               std::string* why);
 
@@ -176,6 +204,12 @@ public:
     std::vector<SessionId> ids() const override;
     std::vector<SessionId> closedIds() const override;
     bool closed(SessionId id) const override { return closed_.contains(id); }
+    bool archived(SessionId id) const override { return archived_.contains(id); }
+    std::vector<ArchivedSession> archivedPage(const std::string& ai, SessionId before, std::size_t count) const override;
+    std::optional<StoredSession> archivedSession(SessionId id) const override {
+        if (!archived_.contains(id)) return std::nullopt;
+        return closed_.at(id);
+    }
     SessionId nextId() const override { return next_; }
     bool commit(SessionId id, const std::vector<SessionChange>& changes, const std::string& client,
                 std::uint64_t num, std::string* why) override;
@@ -186,6 +220,7 @@ public:
 private:
     std::map<SessionId, StoredSession> sessions_;
     std::map<SessionId, StoredSession> closed_;
+    std::set<SessionId> archived_;
     std::map<std::string, std::uint64_t> applied_;
     SessionId next_ = 1;
 };
@@ -303,6 +338,10 @@ public:
     }
     // Session `id` was just closed, durable: its driver is ended, and nothing of it is written again.
     virtual void closed(SessionId id) { (void)id; }
+    // Archived session `id` was just loaded, durable, its driver's state cleaned (Hub::loadSession): what is left of
+    // its archived driver goes unread, and it resumes as a restart resumes a session, its next driver on the harness's
+    // own session (DriverState::session).
+    virtual void loaded(SessionId id) { (void)id; }
 };
 
 // Where the secret dialog's effects go besides the sessions (sync/secrets.h): each asker's one answer, and the log's
@@ -403,6 +442,10 @@ public:
     // makes a native goal active or stops it, so the goal shown is the one the harness holds. True when it changed
     // what a window gets.
     bool goalReported(SessionId id, const std::string& state, const std::string& text, const std::string& cause);
+    // The harness's own name for session `id` (driver::SessionName: Claude Code's title, Codex's thread name; empty:
+    // it holds none now), kept as its harnessName, cut as a label is (shortName); the label shows it unless the person
+    // named the session (sessionLabel). True when it changed what a window gets.
+    bool harnessNamed(SessionId id, const std::string& name);
     // An action applied outside the hub (a terminal's, server/terminal_host.h): only `client`'s counter moves to its
     // number, in the store's step, so that it is applied once across a reconnect. False, with why, when the store did
     // not take it.
@@ -427,8 +470,10 @@ public:
     using FriendStatus = sync::FriendStatus;
     std::vector<FriendStatus> friends() const;
     // What session `id`'s child agents are working on (Supervisor::childLabels; in memory only): `count` children,
-    // the first of them labelled by `labels`.
-    void setChildren(SessionId id, std::uint32_t count, const std::vector<std::string>& labels);
+    // the first of them labelled by `labels`; and each one's model and effort as its harness reported them ("" for none;
+    // /agents).
+    void setChildren(SessionId id, std::uint32_t count, const std::vector<std::string>& labels,
+        const std::vector<std::string>& models = {}, const std::vector<std::string>& efforts = {});
     // Why session `id`'s AI shows down now (Supervisor::downWhy; "" when it does not), and how its last driver ended
     // ("exited with status 0: its harness had no login it can use"; "" when none has): what nexus_bus_status who says of
     // a driver down (docs/continuity.md, "Why a driver is down"). In memory only.
@@ -619,6 +664,11 @@ public:
     // The state every window receives: the sessions, the open secret requests and, once the hub holds a registry
     // (useAccounts(), applyAccounts()), its AIs in order (Sessions::ais); with no registry, none known.
     Sessions historyPage(SessionId id, std::uint64_t epoch, std::uint64_t first) const;
+    // A page of AI `ai`'s archived sessions with ids below `before` (0: from the newest), newest first, at most
+    // kArchivedPage: each a session with its info (archivedMs set) and, for one from before names, the person's first
+    // prompt as its one entry (sync/tab_sessions.h sessionLabel). `nexus-server archived-page`; the window's Command-L.
+    static constexpr std::size_t kArchivedPage = 20;
+    Sessions archivedPage(const std::string& ai, SessionId before) const;
     const Sessions& state() const { return state_; }
     const Limits& limits() const { return limits_; }
     bool failed() const { return store_.failed(); }
@@ -973,6 +1023,7 @@ private:
     bool secretAction(const Action& action, std::string* why, const std::string& client);
     bool createSession(const Action& action, std::string* why, const std::string& client, bool requireDefault = false);
     bool closeSession(const Action& action, std::string* why, const std::string& client);
+    bool loadSession(const Action& action, std::string* why, const std::string& client);
     bool make(const Action& action, const SessionInfo& info, std::string* why, const std::string& client);
     // `notes`: friend notes that ride on this prompt when it starts a turn (Hub::apply, a person's prompt), given once
     // it is committed.
@@ -1026,6 +1077,8 @@ private:
     std::uint64_t startedMs_ = 0;                              // when this hub first took its AIs (useAccounts)
     std::map<SessionId, std::pair<EntryRef, std::uint64_t>> toolSince_;
     std::map<SessionId, std::vector<std::string>> children_; // each session's child agents' labels ("": none)
+    // Each session's child agents' model and effort, in children_'s order ("": not reported; /agents).
+    std::map<SessionId, std::vector<std::pair<std::string, std::string>>> childRuns_;
     std::map<SessionId, std::pair<std::string, std::string>> driverEnds_;  // setDriverEnd: why down, how it last ended
     std::map<std::string, std::pair<std::string, std::string>> notes_; // by AI: its status text, and open or busy
     FriendNotes friendNotes_;

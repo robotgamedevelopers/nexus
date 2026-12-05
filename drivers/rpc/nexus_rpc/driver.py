@@ -233,6 +233,7 @@ class Rpc:
         self.goal = None
         self.steered = None     # Turn.steer_answer, for the answers to the turn/steer commands
         self.link = None        # the AI's connection to its nexus tools, for a harness that reconnects it (tool_link)
+        self.names = None       # the harness's name for its session (harness_name.HarnessName), on a turn's host
 
     async def write(self, obj):
         self.proc.stdin.write(json.dumps({"jsonrpc": "2.0", **obj}).encode() + b"\n")
@@ -296,6 +297,9 @@ class Rpc:
                     continue
                 self.goal.notification(msg["method"], msg.get("params") or {})
                 continue
+            if self.names is not None and "method" in msg and "id" not in msg:
+                # Every notification passes here once, in a turn or between turns: the session's name may be in any.
+                self.names.notification(msg["method"], msg.get("params") or {})
             if "method" not in msg and isinstance(msg.get("id"), str) and msg["id"].startswith(STEER):
                 if self.steered:
                     ident = int(msg["id"][len(STEER):])
@@ -399,6 +403,7 @@ class Turn:
     def __init__(self, args, prompt, number):
         self.__dict__.update(vars(args))
         self.args = args
+        self.names = getattr(args, "names", None)   # harness_name.HarnessName: serve's, across the process's turns
         self.prompt = prompt
         self.number = number
         self.writing = False
@@ -689,7 +694,7 @@ class Turn:
         return await self.mail_request("ledger", fields, result)
 
     async def house_request(self, name, args):
-        """nexus_rough_edge or nexus_asked: one `house` line, answered by the server's bus-result (docs/house.md).
+        """nexus_rough_edge, nexus_asked or nexus_ui: one `house` line, answered by the server's bus-result (docs/house.md).
         Checked here first (house_tool.house_fields), so a field past its size is refused at once and nothing is sent."""
         from .house_tool import Refused, house_fields
         def result(message, failed=False):
@@ -722,6 +727,8 @@ class Turn:
         if not isinstance(sid, str) or not SESSION_ID.fullmatch(sid):
             raise Failure("The harness returned an invalid session ID.")
         self.args.resume = sid
+        if self.names is not None:
+            self.names.session(sid)
         if getattr(self, "room", None):
             from .project_tools import keep_room
             keep_room(self.room, sid)
@@ -784,10 +791,21 @@ class Turn:
         labels += [""] * (min(total, 64) - len(labels))
         if not any(labels):
             labels = []
-        if (total, labels) != (self.children, getattr(self, "labels", [])):
+        # Each agent's model and effort as its harness reported them at its start (/agents; tracker.runs()); "" where
+        # it reported none, and for a program. Sent only when one says something, as the labels are.
+        said = list(tracker.runs()) if self.agent_count and hasattr(tracker, "runs") else []
+        runs = [(child_label(model or ""), child_label(effort or "")) for model, effort in said[:min(self.agent_count, 64)]]
+        runs += [("", "")] * (min(total, 64) - len(runs))
+        models = [model for model, _ in runs] if any(model for model, _ in runs) else []
+        efforts = [effort for _, effort in runs] if any(effort for _, effort in runs) else []
+        if (total, labels, models, efforts) != (self.children, getattr(self, "labels", []),
+                                                getattr(self, "models", []), getattr(self, "efforts", [])):
             self.children = total
             self.labels = labels
-            emit("child-agents", count=total, **({"labels": labels} if labels else {}))
+            self.models = models
+            self.efforts = efforts
+            emit("child-agents", count=total, **({"labels": labels} if labels else {}),
+                 **({"models": models} if models else {}), **({"efforts": efforts} if efforts else {}))
 
     def program(self, key, running):
         """A background program of the AI's starts (running) or ends."""
@@ -928,8 +946,9 @@ class Turn:
             asker = secret_tool.served(self)
             source = getattr(self, "source", None)
             house = getattr(self, "house", False)
+            ui = getattr(self, "ui", False)
             if (project or native or roadmap or fleet_config or vault or cairn or reserve or toolkit or broker or sprint
-                    or nova or asker or source or house):
+                    or nova or asker or source or house or ui):
                 from .project_tools import project_tools
                 self.tool_link = ToolLink(self.harness).carry(replaced)
                 # A harness walled whole on Linux reaches no unix socket: its MCP command is nexus-sandbox dial, over
@@ -939,7 +958,7 @@ class Turn:
                     home, self.cwd if project else None, self.keep_out, getattr(self, "bus_sender", None),
                     native_send=self.send_mail if native else None, health=self.health, query_bus=self.query_bus if getattr(self, "bus_status", False) else None,
                     ledger=self.ask_ledger if getattr(self, "ledger_ask", False) else None,
-                    source=source, house=self.house_request if house else None, roadmap=roadmap, fleet_config=fleet_config, vault=vault, cairn=cairn, reserve=reserve,
+                    source=source, house=self.house_request if house else None, ui=self.house_request if ui else None, roadmap=roadmap, fleet_config=fleet_config, vault=vault, cairn=cairn, reserve=reserve,
                     toolkit_path=toolkit, wall=getattr(self, "sandbox", None), admin=admin, sprint=sprint, nova=nova,
                     routes=getattr(self, "work_routes", None) if project else None,
                     git_grant=grant if project else None, broker=broker, resume=self.args.resume,
@@ -1025,6 +1044,7 @@ class Turn:
                 os.close(stderr)
             rpc = Rpc(proc)
             rpc.tail, rpc.started = tail, started
+            rpc.names = self.names
             if self.tool_link is not None and self.harness == "muse":
                 # Muse reconnects a forfeited MCP server only when told (tool_link): the driver tells it.
                 rpc.link = self.tool_link
@@ -1242,6 +1262,9 @@ async def serve(args, reader=None):
     # nexus_ask_secret's asks, the driver's own across its turns (secret_tool.Asker, models/RpcAskSecret.tla).
     from .secret_tool import Asker
     args.asker = Asker(emit)
+    # The harness's name for its session, said once per change across the process's turns (harness_name.py).
+    from .harness_name import HarnessName
+    args.names = HarnessName(args.harness, emit)
     active = None
     watch = None        # Turn.idle on a host kept for its sub-agents, with no turn open
     turn = None
@@ -1410,6 +1433,7 @@ async def serve(args, reader=None):
                 from .house_tool import server_source
                 args.source = server_source(msg)
                 args.house = "house" in msg["features"]
+                args.ui = "ui" in msg["features"]          # nexus_ui (docs/ui-configuration.md)
             line = asyncio.create_task(reader.readline())
     except (ValueError, RecursionError):
         error("protocol", "The server sent an invalid driver message.", **invalid_turn)

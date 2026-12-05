@@ -67,6 +67,8 @@ std::string kindOf(const DriverMessage& message) {
             return "goal";
         } else if constexpr (std::is_same_v<M, Compaction>) {
             return "compaction";
+        } else if constexpr (std::is_same_v<M, SessionName>) {
+            return "name";
         } else {
             return m.kind;
         }
@@ -1095,10 +1097,14 @@ void Supervisor::receive(const DriverMessage& message, Millis now) {
     } else if (const auto* agents = std::get_if<ChildAgents>(&message)) {
         childAgents_ = agents->count;
         childLabels_ = agents->labels;
+        childModels_ = agents->models;
+        childEfforts_ = agents->efforts;
     } else if (const auto* busy = std::get_if<Busy>(&message)) {
         harnessBusy_ = busy->busy;
     } else if (const auto* goal = std::get_if<GoalReport>(&message)) {
         out_.goals.push_back(*goal);    // the hub's alone (Hub::goalReported): nothing of the turn changes
+    } else if (const auto* n = std::get_if<SessionName>(&message)) {
+        out_.harnessName = n->text;     // the hub's alone (Hub::harnessNamed): nothing of the turn changes
     } else if (const auto* c = std::get_if<Compaction>(&message)) {
         // The harness compacts the AI's context (docs/compaction.md; models/Compaction.tla): its start shows the
         // "Compacting…" bubble (compacting(), in memory); its end, ok, stores one compaction entry, which the window
@@ -1444,6 +1450,8 @@ Output Supervisor::exited(const std::string& how, Millis now) {
     }
     childAgents_ = 0;
     childLabels_.clear();
+    childModels_.clear();
+    childEfforts_.clear();
     harnessBusy_ = false;
     compactionCleared("its driver ended");
     if (phase_ == Phase::None) {
@@ -1681,6 +1689,8 @@ void Supervisor::startDriver(Millis now) {
     }
     childAgents_ = 0;
     childLabels_.clear();
+    childModels_.clear();
+    childEfforts_.clear();
     harnessBusy_ = false;
     ending_.clear();
     // A harness resume ID belongs to the account that reported it. A legacy ID with no recorded owner

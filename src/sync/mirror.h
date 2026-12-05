@@ -2,7 +2,8 @@
 // (sync/sessions.h). Which session an AI's tab shows is the window's own, kept here and nowhere on the server or the
 // wire: the AI's first session (the lowest id) in the first state that holds one, and that one from then on, until
 // the person chooses another of the AI's sessions from the tab's list (show; sync/tab_sessions.h), makes a new one in
-// the tab (awaitNew: the tab shows it once a state holds it), or the server holds it no more (the person closed it):
+// the tab (awaitNew: the tab shows it once a state holds it), loads an archived one (awaitLoadShown: the same, by its
+// id), or the server holds it no more (the person closed it):
 // then the AI's first session in the state, from its start (models/TabSessions.tla). The
 // mirror appends the session's closed entries in order, each once. Changes to the server's bus sender list can hide
 // or reveal bus rows within those entries. An entry still open (the AI's text as it grows) is not
@@ -129,6 +130,45 @@ public:
     // `awaiting`).
     SessionId newOnItsWay(std::size_t tabId) const;
 
+    // Command-L on the AI tab at index `i`: load archived session `id` (Glenn, 2026-12-04: "command-l = LOAD"). One
+    // create or load of the tab's is with the server at a time (models/TabSessions.tla OneCreateOut), so the window
+    // tells the sessions apart: Command-N's is the AI's first above a mark, which a loaded session's old id may be.
+    // The press is answered in its frame as Command-N's is (awaitNewShown): the session's page at once, pending, its
+    // prompt empty, what is typed and entered meanwhile kept for it; it takes the tab with nothing cleared once a state
+    // holds it, and a state past the load's action that holds none ends the wait Refused (the limit on open sessions),
+    // the tab back on the session it showed. A page already pending is left first (leavePage). The load goes now
+    // (loadSent, with its action number) when no create or load of the tab's is with the server; else it waits
+    // (deferred, as awaitNewDeferred) and goes when that one is answered (createDue), whatever its answer
+    // (models/TabSessions.tla Load). FrameHost::newPagesAfterApply sends it. Nothing, false, for a load of the session
+    // the tab awaits already, or one the tab shows.
+    bool awaitLoadShown(Model& model, std::size_t i, SessionId id);
+    // The load awaitLoadShown left waiting may go now: true when no create or load of the tab's is out (outstanding).
+    // FrameHost sends it then and calls loadSent with its action number.
+    void loadSent(std::size_t tabId, std::uint64_t action);
+    // The archived session the tab (by Tab::id) awaits back, sent or deferred; 0 when it awaits none.
+    SessionId loading(std::size_t tabId) const;
+    // Whether a create or load of the tab's, left or closed, is still with the server unanswered as far as the window
+    // has seen (dropping, for a create; or a load's): a new create or load of the tab's waits for it.
+    bool outstanding(std::size_t tabId) const { return dropped_.contains(tabId); }
+    // The highest id of the tab's AI any state applied has held: Command-N's mark is at least this (FrameHost), so a
+    // session loaded back (its id old, held once) is never taken for the new one (models/TabSessions.tla seenMax).
+    SessionId highestSeen(std::size_t tabId) const {
+        const auto it = seenMax_.find(tabId);
+        return it == seenMax_.end() ? 0 : it->second;
+    }
+    // The session the left or closed page's load names, while it is outstanding; 0 for a create's, or none.
+    SessionId droppingLoad(std::size_t tabId) const {
+        const auto it = dropped_.find(tabId);
+        return it == dropped_.end() ? 0 : it->second.back;
+    }
+    // Off a pending page (a new session's or a load's) before its session came, for another press that brings its own
+    // page at once (Command-N on a load's page, Command-L on any): as a pick leaves it (show), the wait ends Left, a
+    // create or load already sent is kept in mind until answered (its session kept, never archived), one deferred is
+    // never sent, and the tab is back on the session it showed as it kept it, its draft with what was typed on the
+    // page and not entered, for the next page's press to keep again. FrameHost settles what was entered there
+    // (sendAfterCreate) before the next page is made. False with none.
+    bool leavePage(Model& model, std::size_t i, const Sessions& state);
+
     // Forgets the tab (by Tab::id) whose AI left the server's list (sync/client.h applyAIs): the session it
     // showed and what it showed of it. Ids are never reused, so an AI that comes back has a new tab, which starts
     // from the session's first entries as any new tab does.
@@ -195,12 +235,15 @@ private:
         std::uint64_t action = 0;   // the create's action number; 0 when not known
         bool pending = false;       // the tab shows the new session's page already (awaitNewShown)
         bool deferred = false;      // its create waits for a closed page's to be answered (awaitNewDeferred)
+        SessionId back = 0;         // or: Command-L, the archived session it awaits back (awaitLoadShown), above 0
     };
     struct Dropped {
         SessionId above = 0;        // the closed page's create makes the AI's first session above this id
         std::uint64_t action = 0;   // the create's action number
         bool keep = false;          // the page was left by a pick (show), not closed: its session stays, unarchived
+        SessionId back = 0;         // a load's (Command-L): the session it brings back, above 0
     };
+    std::map<std::size_t, SessionId> seenMax_;  // tab id -> highestSeen
     std::map<std::size_t, Dropped> dropped_;   // tab id -> a closed or left page's create, not yet seen answered
     std::set<SessionId> archived_;             // sessions archived that way the state still holds
     std::vector<SessionId> archives_;          // to be archived, for FrameHost (takeArchives)

@@ -100,6 +100,7 @@ void append(Output& into, Output from) {
     }
     if (from.answeredOn) into.answeredOn = from.answeredOn;
     for (auto& g : from.goals) into.goals.push_back(std::move(g));
+    if (from.harnessName) into.harnessName = std::move(from.harnessName);
     into.staleRetired = into.staleRetired || from.staleRetired;
     for (std::string& note : from.notes) {
         into.notes.push_back(std::move(note));
@@ -1577,6 +1578,25 @@ void Drivers::closed(sync::SessionId id) {
     run(id, it->second.sup.shutdown(now), now, false);
 }
 
+void Drivers::loaded(sync::SessionId id) {
+    unresolved_.erase(id);
+    if (auto it = slots_.find(id); it != slots_.end()) {
+        Slot& t = it->second;
+        if (t.proc) {
+            // The archive's end of the driver is still under way: it ends now, and nothing it wrote is read.
+            const Millis now = options_.clock();
+            endTree(id, t, now);
+            host_->killGroup(t.proc->pid, SIGKILL);
+            log(id, "driver " + std::to_string(t.proc->pid) + " of the archived session " + host_->reap(t.proc->pid));
+            if (t.proc->out >= 0) host_->close(t.proc->out);
+            if (t.proc->in >= 0) host_->close(t.proc->in);
+        }
+        slots_.erase(it);
+    }
+    log(id, "the archived session was loaded: its next prompt starts its driver on the harness's own session");
+    if (started_) showResolved(id, resolve(id));
+}
+
 void Drivers::tellSecret(sync::SessionId id, const std::string& line) {
     auto it = slots_.find(id);
     if (id == 0 || it == slots_.end() || !it->second.proc) {
@@ -2009,7 +2029,8 @@ bool Drivers::showOpen(sync::SessionId id, const Slot& t) {
     }
     const bool activity = hub_->setActivity(id, shown, t.sup.activeAgents());
     // What friends see of it (nexus_bus_status who): its children's labels, and each recovery that ran.
-    hub_->setChildren(id, t.sup.activeAgents() - (t.sup.state().openTurn != 0), t.sup.childLabels());
+    hub_->setChildren(id, t.sup.activeAgents() - (t.sup.state().openTurn != 0), t.sup.childLabels(), t.sup.childModels(),
+        t.sup.childEfforts());
     // Why it is down, if it is, and how its last driver ended (nexus_bus_status who; docs/continuity.md).
     const Supervisor::Ended& ended = t.sup.lastEnd();
     hub_->setDriverEnd(id, t.sup.downWhy(), ended.exit.empty() ? std::string() : ended.exit + ": " + ended.why);
@@ -2405,10 +2426,14 @@ void Drivers::readSome(sync::SessionId id, Slot& t, Output& out, Millis now, std
         if (const auto* house = std::get_if<driver::House>(&*item.message)) {
             // The house (docs/house.md): answered as a bus-send is, from the session's last turn; the server adds who
             // the AI is, its harness and the build. What the AI sent is data, kept and shown, never run.
-            const bool ok = options_.house && t.sup.takesBusSend(house->turn) && house->nonce.size() == 32 &&
-                house->nonce.find_first_not_of("0123456789abcdef") == std::string::npos;
-            const driver::BusResult r = ok ? options_.house(id, aiOf(id), p.harness, *house) :
-                driver::BusResult{house->nonce, {}, "Use the house from a live nexus session on a server that keeps it."};
+            // nexus_ui rides the same line (action "ui"), answered by the customization layer (server/ui_call.h).
+            const bool ui = house->action == "ui";
+            const bool ok = (ui ? bool(options_.ui) : bool(options_.house)) && t.sup.takesBusSend(house->turn) &&
+                house->nonce.size() == 32 && house->nonce.find_first_not_of("0123456789abcdef") == std::string::npos;
+            const driver::BusResult r = !ok ? driver::BusResult{house->nonce, {}, ui ?
+                    "Use nexus_ui from a live nexus session on a server that offers it." :
+                    "Use the house from a live nexus session on a server that keeps it."} :
+                ui ? options_.ui(aiOf(id), *house) : options_.house(id, aiOf(id), p.harness, *house);
             tell(p, driver::encode(driver::BusResult{house->nonce, r.receipt, r.error}).line, now);
             continue;
         }
@@ -2462,6 +2487,7 @@ void Drivers::readSome(sync::SessionId id, Slot& t, Output& out, Millis now, std
             if (::access(options_.sandbox.c_str(), X_OK) == 0) info.sandbox = options_.sandbox;
             if (::access(options_.nova.c_str(), X_OK) == 0) info.nova = options_.nova;
             if (options_.house) info.features.push_back("house");
+            if (options_.ui) info.features.push_back("ui");
             if (!options_.source.empty()) {
                 info.source = options_.source;
                 info.build = options_.sourceBuild;
@@ -2704,6 +2730,8 @@ bool Drivers::serve(Millis now, bool* changed) {
                 if (hub_->goalReported(id, g.state, g.text, g.cause) && changed != nullptr) *changed = true;
         }
         out.goals.clear();
+        if (hub_ && out.harnessName && hub_->harnessNamed(id, *out.harnessName) && changed != nullptr) *changed = true;
+        out.harnessName.reset();
         if (t.sup.awaitingRotation()) {
             out.account = t.sup.account();
             out.usageLimit = true;

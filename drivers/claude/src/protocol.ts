@@ -127,7 +127,7 @@ export type DriverMessage =
     | { kind: 'session'; id: string }
     | { kind: 'text'; turn: number; delta: string }
     | { kind: 'quota'; minutes: number; used_percent: number; model?: string }
-    | { kind: 'child-agents'; count: number; labels?: string[] }
+    | { kind: 'child-agents'; count: number; labels?: string[]; models?: string[]; efforts?: string[] }
     // The harness is doing work of its own, or will wake the AI, with no Nexus turn open (an older server skips it).
     | { kind: 'busy'; busy: boolean }
     // What Claude said of its own goal (docs/goals.md, "Per harness"): set, cleared (or met), or refused with its words.
@@ -136,6 +136,8 @@ export type DriverMessage =
     // Claude Code compacts the AI's context: start, then end (ok false: it failed). An older server skips it.
     | { kind: 'compaction'; phase: 'start' }
     | { kind: 'compaction'; phase: 'end'; ok: boolean }
+    // Claude Code's own name for the session, when it changes (session-title.ts; an older server skips it).
+    | { kind: 'name'; text: string }
     | { kind: 'text-end'; turn: number }
     | { kind: 'tool'; turn: number; name: string; summary: string }
     | { kind: 'queue'; turn: number; steer: number[]; follow_up: number[] }

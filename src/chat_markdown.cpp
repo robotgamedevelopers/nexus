@@ -118,6 +118,19 @@ struct Writer {
                 cell.markedStart = s.alignment == PrMarkdownAlignment_Left;
             }
             // A header cell keeps its runs' own looks (an italic name stays italic); the bubble draws the row heavier.
+            if (!enter) {
+                // A cell written whole between `==` is highlighted (ChatCell::highlight), its markers taken off.
+                auto& runs = paragraphs.back().tableRows.back().back().runs;
+                const bool marked = !runs.empty() && !runs.front().inlineCode && !runs.back().inlineCode &&
+                    runs.front().text.starts_with("==") && runs.back().text.ends_with("==") &&
+                    (runs.size() > 1 || runs.front().text.size() > 4);
+                if (marked) {
+                    runs.front().text.erase(0, 2);
+                    runs.back().text.erase(runs.back().text.size() - 2);
+                    std::erase_if(runs, [](const ChatRun& run) { return run.text.empty(); });
+                    paragraphs.back().tableRows.back().back().highlight = !runs.empty();
+                }
+            }
             break;
         case PrMarkdownNodeKind_SoftBreak:
             if (enter && link) heldBreak = preserveBreaks ? "\n" : " ";
@@ -172,6 +185,30 @@ ChatMarkdown parseChatMarkdown(std::string_view source, bool preserveBreaks, boo
     prMarkdownWalk(doc.get(), 0, prMarkdownBlockCount(doc.get()),
         [](void* out, const PrMarkdownStep* step) { static_cast<Writer*>(out)->visit(*step); }, &writer);
     return std::move(writer.paragraphs);
+}
+
+std::optional<ChatMarkdown> chatAsPrompt(const ChatMarkdown& paragraphs) {
+    const auto heading = [](const ChatRun& run) {
+        return run.role == PrKitTextRole_Title || run.role == PrKitTextRole_Heading;
+    };
+    const auto any = [&](const std::vector<ChatRun>& runs) { return std::any_of(runs.begin(), runs.end(), heading); };
+    if (std::none_of(paragraphs.begin(), paragraphs.end(), [&](const ChatParagraph& p) { return any(p.runs); }))
+        return std::nullopt;
+    ChatMarkdown out = paragraphs;
+    for (auto& p : out) {
+        std::vector<ChatRun> runs;
+        for (auto& run : p.runs) {
+            if (heading(run)) run.role = PrKitTextRole_Body;
+            // A heading's text joins the body text beside it, as one run of one look.
+            if (!runs.empty() && !runs.back().decoration && !run.decoration && runs.back().role == run.role &&
+                    runs.back().href == run.href && runs.back().inlineCode == run.inlineCode &&
+                    runs.back().emphasized == run.emphasized)
+                runs.back().text += run.text;
+            else runs.push_back(std::move(run));
+        }
+        p.runs = std::move(runs);
+    }
+    return out;
 }
 
 std::vector<ChatSourceRun> chatSourceRuns(const ChatMarkdown& paragraphs, std::string_view source) {
@@ -366,7 +403,7 @@ std::string chatTableMarkdown(const ChatParagraph& table) {
             if (!run.href.empty() && run.href != run.text) words = "[" + words + "](" + run.href + ")";
             text += words;
         }
-        return text;
+        return cell.highlight ? "==" + text + "==" : text;
     };
     for (size_t r = 0; r < table.tableRows.size(); ++r) {
         if (r) out += "\n";
