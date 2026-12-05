@@ -1096,6 +1096,55 @@ void commandNSendsTheOpeningPrompt() {
     }
 }
 
+// Glenn, 2026-12-04: "Please always go to activity of the AI in the knight rider pip while you are loading that AI in
+// the new session. always flashing like active. otherwise, seems like not working, doing anything.": from Command-N's
+// press until the window hears its create answered, the tab's cursor is the AI at work (FrameHost::cursorShown,
+// Mirror::pending), whatever the session shown before is doing (idle, down); the strip sweeps from the press frame,
+// every frame, and the server's look of the new session takes over with no restarted sweep. A refused create ends it.
+// The opening prompt is turned off here: its sending bubble would show the AI at work by the older rule. Plant: drop
+// the pending branch in cursorShown: the press frame shows the old session's grey.
+void commandNShowsTheAIAtWork() {
+    for (const auto before : {sync::Activity::Idle, sync::Activity::Down}) {
+        Window w({{1, "first"}, {2, "second"}});
+        w.layer(R"({"ui_text":{"session_new_prompt":""}})");
+        w.activity[1] = before;
+        w.publish();
+        w.frames(2);
+        const auto tab = w.ai().id;
+        CHECK(w.view.cursor(tab) != CursorState::Busy);
+        w.pressN();
+        w.frame();                                         // the press's own frame
+        CHECK(w.view.cursor(tab) == CursorState::Busy && w.view.scanners[tab].busy);
+        const double started = w.view.scanners[tab].started;
+        for (int i = 0; i < 6; ++i) {                      // no server answer yet: at work, every frame
+            w.frame();
+            CHECK(w.view.cursor(tab) == CursorState::Busy && w.view.scanners[tab].busy);
+        }
+        // The server makes it, its driver starting (busy): the same look, the same sweep.
+        w.open.push_back({3, "made"});
+        w.activity[3] = sync::Activity::Busy;
+        w.publish();
+        w.frames(2);
+        CHECK(w.mirrorSession() == 3 && w.view.cursor(tab) == CursorState::Busy);
+        CHECK(w.view.scanners[tab].busy && w.view.scanners[tab].started == started);
+        // Its real state from then on: idle shows idle.
+        w.activity[3] = sync::Activity::Idle;
+        w.publish();
+        w.frames(2);
+        CHECK(w.view.cursor(tab) == CursorState::Idle);
+    }
+    {   // Refused: the session shown before, as the server has it.
+        Window w({{1, "first"}, {2, "second"}});
+        w.layer(R"({"ui_text":{"session_new_prompt":""}})");
+        const auto tab = w.ai().id;
+        w.commandN();
+        CHECK(w.view.cursor(tab) == CursorState::Busy);
+        w.publish();
+        w.frames(2);
+        CHECK(w.mirrorSession() == 1 && w.view.cursor(tab) == CursorState::Idle);
+    }
+}
+
 // Command-Down opens the menu under the AI's tab in the frame of the press, before the key is let go: the shown session
 // lit, nothing shown yet, aligned left under the tab as a click opens it, the tab's text the AI's name alone, the caret
 // still in the prompt. Command-Up opens it the same way. Plants: open on the lift (KeyUp) rather than the press; light
@@ -2024,6 +2073,7 @@ int main(int argc, char** argv) {
     commandWClosesTheNewPageAtOnce();
     heldCommandNMakesOne();
     commandNSendsTheOpeningPrompt();
+    commandNShowsTheAIAtWork();
     switchBackIsInstant();
     lastSessionKeepsCommandW();
     everyCloseRequestsTheCloseCueOnce();

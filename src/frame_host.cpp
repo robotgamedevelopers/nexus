@@ -1141,7 +1141,14 @@ CursorState FrameHost::cursorShown(std::size_t tabId) const {
     const sync::Activity* served = mirror.activity(tabId);
     sync::Activity pressed{};
     const sync::Activity* shown = served;
-    if (served != nullptr && mirror.session(tabId) != 0 && *served == sync::Activity::Idle &&
+    if (mirror.pending(tabId)) {
+        // A new session's page (Command-N) until the window hears the server's answer to its create: the AI shown at
+        // work, from the press, whatever the session shown before is doing (Glenn, 2026-12-04: "Please always go to
+        // activity of the AI in the knight rider pip while you are loading that AI in the new session. always flashing
+        // like active. otherwise, seems like not working, doing anything."; PressedLook.tla PendingIsActive). The
+        // strip is the tab's, so the server's own look of the new session takes over with no restarted sweep.
+        shown = &(pressed = sync::Activity::Busy);
+    } else if (served != nullptr && mirror.session(tabId) != 0 && *served == sync::Activity::Idle &&
             std::any_of(view->outgoing.begin(), view->outgoing.end(), [&](const auto& b) { return b.tab == tabId; })) {
         // A prompt sent and not yet in the server's state: the AI shown at work from the press.
         shown = &(pressed = sync::Activity::Busy);

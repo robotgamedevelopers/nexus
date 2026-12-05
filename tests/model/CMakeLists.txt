@@ -1321,8 +1321,11 @@ tlc_test(tlc_window_account_picker_focus AccountPicker AccountPickerFocus.cfg pa
 # per rule: the first version of PR 721 (a stop shown idle from the press), a goal kept past its refusal, a sent bubble
 # kept past the server's state. Bound to FrameHost by tests/window/pressed_look_walk.cpp.
 tlc_test(tlc_pressed_look_spec PressedLook PressedLook.cfg pass WORKERS 4)
+# Command-N's page: the AI shown at work until its create is answered; witnesses: the old session's look on the page,
+# the loading look kept past the answer.
 foreach(row "stop_grey;StopGrey;GreyFromServerIdle" "goal_sticky;GoalSticky;GoalClears"
-            "send_stays;SendStays;PressEndsWhenHeld")
+            "send_stays;SendStays;PressEndsWhenHeld" "pending_grey;PendingGrey;PendingIsActive"
+            "pending_stays;PendingStays;PendingEndsWhenHeard")
     list(GET row 0 name)
     list(GET row 1 cfg)
     list(GET row 2 property)

@@ -710,7 +710,8 @@ if(NEXUS_WINDOW)
         endforeach()
         # What a press shows ahead of the server (models/PressedLook.tla): FrameHost's sent-prompt look and pressed goal
         # walked over a fake server and link, each trace a behaviour of the spec; the walk of the first version of PR 721
-        # (a stop shown idle from the press: grey ahead of the server) rejected.
+        # (a stop shown idle from the press: grey ahead of the server) rejected. Command-N is walked too: its page shows
+        # the AI at work until its create is answered.
         add_executable(pressed_look_walk pressed_look_walk.cpp)
         target_compile_options(pressed_look_walk PRIVATE ${NEXUS_WARNINGS})
         target_link_libraries(pressed_look_walk PRIVATE nexus_frame)

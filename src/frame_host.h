@@ -535,7 +535,8 @@ private:
     std::map<sync::SessionId, PressedGoal> pressedGoals_;
     void settlePressed();       // drops what the server's state has answered (pollLink)
     // The cursor a tab shows: the server's (sync::cursorOf), save that a send pressed and not yet applied shows the AI at
-    // work over the server's idle (PressedLook.tla Shown). Nothing pressed ever shows idle (GreyFromServerIdle).
+    // work over the server's idle, and a new session's page shows it at work until its create is answered (PressedLook.tla
+    // Shown, PendingIsActive). Nothing pressed ever shows idle (GreyFromServerIdle).
     CursorState cursorShown(std::size_t tabId) const;
     // Whether submit would refuse a send of `text` from tab `i` before anything reaches the link (View::sendRefused).
     bool sendRefused(std::size_t i, const std::string& text) const;
