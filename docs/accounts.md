@@ -395,10 +395,12 @@ the new one's driver reads. The old account's login is kept for switching back. 
 
 A Claude account with no `email` learns it from its first sign-in: the identity Claude reports for the login just
 completed is recorded as the account's `email` in `accounts.json` (a commit in the config repository), shown in the
-account menu, and told in the transcript ("Signed in to work as you@example.org."). From then on the account takes only
+account menu, and told in the server log ("account work: Signed in to work as you@example.org."), never in a
+conversation (AGENTS.md, "The server writes nothing of its own into a conversation"). From then on the account takes only
 that identity. A sign-in whose identity is already another Claude account's email is refused, and its login removed:
 a browser still signed in to one account (a personal session, say) cannot quietly become another account's login. The
-conversation is told why, and stays where it was. Without nexus-claude-auth beside the server, an account with no email
+conversation stays where it was; the server log says why ("Could not sign in to <account>: ..."), and nothing is
+written into the conversation (AGENTS.md, "The server writes nothing of its own into a conversation"). Without nexus-claude-auth beside the server, an account with no email
 signs in by the older `claude setup-token`, which proves no identity.
 
 Until then, the window's account rows show it by the email of the server machine's own Claude Code login when that

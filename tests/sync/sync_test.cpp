@@ -1145,14 +1145,23 @@ void every_command_answered_out_of_credits_and_signed_out() {
             const bool setting = command == "/model m1" || command == "/model m1 high";
             // Stopping a goal prints nothing either (Glenn, 2026-12-02: "superfluous noise"): the goal bar going away is the answer.
             const bool goalStop = command == "/goal clear" || command == "/goal off";
+            // /name prints nothing (Glenn, 2026-12-04: "i don't want to see shit like that."): the session menu's
+            // label is the answer.
+            const bool naming = command.rfind("/name", 0) == 0;
+            // A /compact that is taken prints nothing (AGENTS.md "The server writes nothing of its own into a
+            // conversation"): its answer is the compacted context the next turn opens with. One refused (mid-turn)
+            // still says why.
+            const bool compacted = command == "/compact" && s->driver.summary;
             const bool answered = command == "/clear" ? s->info.contextEpoch == epoch + 1 && s->transcript.empty() :
+                naming ? s->info.name == (command == "/name" ? "" : "Physics") && s->transcript.size() == before :
+                compacted ? s->transcript.size() == before :
                 goalStop ? s->info.goal.empty() && s->transcript.size() == before :
                 setting ? s->info.model == "m1" && s->transcript.size() == before :
                 s->transcript.size() > before && s->transcript.back()->kind == EntryKind::Notice &&
                 s->transcript.back()->answer;
             // The answer reaches the window marked, as the hub's state carries it.
             const auto* view = hub.state().find(1);
-            const bool carried = command == "/clear" || setting || goalStop || (view && !view->entries.empty() && view->entries.back()->answer);
+            const bool carried = command == "/clear" || setting || goalStop || naming || compacted || (view && !view->entries.empty() && view->entries.back()->answer);
             if (prompted || !answered || !carried) {
                 std::fprintf(stderr, "%s, %s: %s was not answered by nexus (prompted %d, answered %d, carried %d, sent %zu)\n",
                     named, kind == ActionKind::Send ? "sent" : "queued", command.c_str(), prompted, answered, carried, responder.sentTo.size() - sentTo);
@@ -2620,15 +2629,21 @@ void compaction_reaches_the_window() {
     CHECK(!m.tab(0).transcript.front().compaction);
     CHECK(hub.setCompacting(ada, false));
     CHECK(!hub.state().find(ada)->compacting);
-    // Nexus's own /compact, idle: its answer is marked as a compaction, so it is the same light blue bubble.
+    // Nexus's own /compact, idle: nothing is written into the conversation (AGENTS.md "The server writes nothing of
+    // its own into a conversation"); the server log has one line, and the AI is told at its next turn. Red with the
+    // old "Context compacted for the next turn." answer planted back in Hub::applyMessage.
     {
         RecordingResponder responder;
         MemoryStore s2;
         Hub h(s2, Limits{}, &responder, [] { return std::string(); });
+        std::vector<std::string> logged;
+        h.quietLogWith([&](const std::string& l) { logged.push_back(l); });
         withSessions(h, {"ada"});
-        h.apply(act(ActionKind::Send, 1, "/compact"));
+        const auto before = s2.find(1)->transcript.size();
+        CHECK(h.apply(act(ActionKind::Send, 1, "/compact")));
         const auto* s = s2.find(1);
-        CHECK(!s->transcript.empty() && s->transcript.back()->answer && s->transcript.back()->compaction);
+        CHECK(s->transcript.size() == before && s->driver.summary);
+        CHECK((logged == std::vector<std::string>{"session 1 (ada): compacted by the person's /compact"}));
     }
 }
 void sessions_tail_carries_open_apart() {
@@ -3070,16 +3085,17 @@ void session_names() {
     auto label = [&] { return sessionRows(hub.state(), "ada", 1, kSessionWords).at(0).label; };
     CHECK(label() == "Profile the physics step");
     const auto sent = responder.sentTo.size();
+    // Silent: /name and a bare /name change the name and write nothing into the transcript, no answer and no notice
+    // (Glenn, 2026-12-04: "i don't want to see shit like that."), and nothing goes to the driver (1.0.19 sent
+    // "/name inky" to the AI as a message).
+    const auto lines = store.find(1)->transcript.size();
     hub.apply(act(ActionKind::Send, 1, "/name Physics"));
     CHECK(store.find(1)->info.name == "Physics" && label() == "Physics");
-    CHECK(store.find(1)->transcript.back()->answer);
-    // Never the AI's: nothing goes to the driver, and no person's message carrying it is in the transcript (1.0.19 sent
-    // "/name inky" to the AI as a message).
+    CHECK(store.find(1)->transcript.size() == lines);
     CHECK(responder.sentTo.size() == sent);
-    for (const auto& e : store.find(1)->transcript)
-        CHECK(!(e->kind == EntryKind::Person && e->text.rfind("/name", 0) == 0));
     hub.apply(act(ActionKind::Queue, 1, "/name"));
     CHECK(store.find(1)->info.name.empty() && label() == "Profile the physics step");
+    CHECK(store.find(1)->transcript.size() == lines);
     CHECK(responder.sentTo.size() == sent && store.find(1)->queue.empty());
     // The harness's name stands between them.
     auto info = store.find(1)->info;

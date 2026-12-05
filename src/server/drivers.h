@@ -509,8 +509,8 @@ private:
     void lookAtTrees(Process* only = nullptr);
     // The driver of `t` (exited, not yet collected) ends: its tree looked at once more, every process of it signalled
     // SIGTERM (its own group gets SIGKILL from collect), a sweep set for what outlives the grace, one line logged and,
-    // for background jobs outside its group, a notice in the session and a note for the AI's next send.
-    void endTree(sync::SessionId id, Slot& t, Output& out, Millis now);
+    // for background jobs outside its group, a note for the AI's next send; nothing in the session's transcript.
+    void endTree(sync::SessionId id, Slot& t, Millis now);
     // What endTree signals of a driver's tree, for any driver process (a slot's, or a swap record entry dropped:
     // endDropped): its background jobs SIGTERM now, a sweep for SIGKILL after the grace, one line logged.
     EndPlan endJobs(sync::SessionId id, Process& p, Millis now);
