@@ -354,7 +354,10 @@ settings of `config.json`.
 
 With `fable_fallback_auto` set false in server policy, nexus pauses the turn instead. If both alternatives are
 available, the AI tab asks **“Out of Fable. Switch to another account or drop to Opus?”** Choose the account option to
-keep the model or the model option to keep the account. Each button shows its keyboard shortcut. The choice closes the
+keep the model or the model option to keep the account. The question is the selection dialog, centred on the window:
+each choice is a row that shows its keyboard shortcut; Up and Down step the lit row, Enter or a click picks it, and the
+shortcut picks its own; Escape closes the dialog with nothing chosen, the question staying above the transcript, where
+the shortcuts still work. The choice closes the
 card and gives the prompt back at once, never waiting on the server; what is sent meanwhile is held in the window and goes
 once the server has taken the choice (or, if it refuses it, goes back to the held bubble, and the card comes back). The
 server checks the choice again and continues the unfinished work. A `/model` to another model is that choice too: the pause ends and the

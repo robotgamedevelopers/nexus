@@ -2918,8 +2918,11 @@ bool FrameHost::route(const PrAppEvent& e) {
             return true;
         }
     }
+    // A modal of Prax's (the account dialogs, the server dialog, the limit offer's choices) takes every event itself.
     if (view->accounts.dialog != AccountMenuView::Dialog::None ||
-            (view->serverChoice && view->serverChoice->asking())) return false;
+            (view->serverChoice && view->serverChoice->asking()) ||
+            (view->limitShown && view->limitDismissed != view->windowApp.limitOffer))
+        return false;
     const bool selected = view->selection.hasAI();
     if (selected && !view->selectorVisible() && (!view->secrets || !view->secrets->showing()) &&
             e.kind == PrAppEventKind_KeyDown && e.keyboard.key == PrAppKey('C') &&

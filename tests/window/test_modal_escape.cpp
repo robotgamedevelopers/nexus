@@ -86,6 +86,7 @@ struct Window {
     double time = 1000;
     PrVec2 extent;
     std::string current = "a1";
+    bool limit = false;     // publish an out-of-Fable limit offer
 
     explicit Window(PrVec2 size) : extent(size) {
         prFontSetSetSystem(fonts, system);
@@ -144,6 +145,11 @@ struct Window {
             r->entries.push_back(e);
         }
         r->info = {"rowan", "claude", current, "", ""};
+        if (limit) {    // out of Fable: the limit offer (view.cpp limitPanel), its choices the selection dialog
+            r->info.limitRequest = 87;
+            r->info.limitAccount = "a2";
+            r->info.limitModel = "opus";
+        }
         link.state.phase = sync::LinkPhase::Connected;
         link.state.heardMsAgo = 0;
         link.state.sessions = sync::Sessions({r});
@@ -332,6 +338,15 @@ void accountDialogs() {
     CHECK(openAccountDialog(w.view, AccountMenuView::Dialog::Select));
     w.frames(4);
     backsOut(w, "account_modal", "account_modal");
+    {
+        // The limit offer's choices (the selection dialog): Escape closes it, nothing chosen.
+        Window l(kSize);
+        l.limit = true;
+        l.publish();
+        l.frames(4);
+        backsOut(l, "limit", "limit");
+        CHECK(l.link.sent.empty() || l.link.sent.back().kind != sync::ActionKind::ResolveLimit);
+    }
 }
 
 // The policy's modals (view.cpp modalCard; window.star _modals): Command-W's "Archive <session name>?" and /logout's. Plant:
@@ -483,6 +498,7 @@ void tapOutsideCloses() {
                  if (w.view.pickerCommand) w.view.pickerCommand("open");
              }},
             {"modal", "modal", [](Window& w) { CHECK(openModalCard(w.view, "archive_session", kRowan)); }},     // a policy modal's question
+            {"limit", "limit", [](Window& w) { w.limit = true; w.publish(); }},     // the limit offer's choices
             {"archived", "archived", [](Window& w) {     // Command-L's list of archived sessions, to load one
                  w.view.archived = ArchivedListView{};
                  w.view.archived.tab = w.model.tab(w.model.active()).id;

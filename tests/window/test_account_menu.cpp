@@ -1301,9 +1301,12 @@ void helpOpensOverTheSignInCard() {
         // Escape closes help, and the card is still there, its keys its own.
         key(w, PrAppKey_Escape, PrAppKeyCode_Escape);
         CHECK(!w.view.help.open && w.view.selectorVisible() && w.switches().empty());
-        // Help again: modal until Escape (the help key again does nothing), Enter not reaching the card under it.
+        // Help again: modal, Enter not reaching the card under it; the help key again closes it (2026-12-05: its close
+        // pill went; Escape and the help key close it), the card still there.
         key(w, help, PrAppKeyCode_Slash, kCommandShift);
         CHECK(w.view.help.open);
+        key(w, help, PrAppKeyCode_Slash, kCommandShift);
+        CHECK(!w.view.help.open && w.view.selectorVisible() && w.switches().empty());
         key(w, help, PrAppKeyCode_Slash, kCommandShift);
         w.enter();
         CHECK(w.view.help.open && w.switches().empty());

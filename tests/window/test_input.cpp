@@ -399,6 +399,18 @@ struct Harness {
         return kPrLayoutNodeNone;
     }
     bool hasText(PrLayoutNode node, const std::string& text) const { return findText(node, text) != kPrLayoutNodeNone; }
+    // The limit offer's dialog card (view.cpp limitPanel), drawn in Prax's overlay, or none.
+    PrLayoutNode limitCard() const {
+        for (const auto& p : view.popups)
+            if (p.kind == "limit") return p.card;
+        return kPrLayoutNodeNone;
+    }
+    // `text` on the page or on the limit offer's dialog.
+    PrLayoutNode findOffer(const std::string& text) const {
+        const auto found = findText(window(), text);
+        return found != kPrLayoutNodeNone ? found : findText(limitCard(), text);
+    }
+    bool hasOffer(const std::string& text) const { return findOffer(text) != kPrLayoutNodeNone; }
     // The first text leaf that starts with `prefix`.
     PrLayoutNode findTextStarting(PrLayoutNode node, const std::string& prefix) const {
         if (node == kPrLayoutNodeNone) return kPrLayoutNodeNone;
@@ -10114,19 +10126,18 @@ void fableLimitOffersKeyboardAndMouseChoices() {
     h.type("unsent draft");
     link.sent.clear();
     publish(87, "second", "opus");
-    CHECK(h.hasText(h.window(), "Out of Fable. Switch to another account or drop to Opus?"));
+    CHECK(h.hasOffer("Out of Fable. Switch to another account or drop to Opus?"));
     // The offer names its own keys as the keyboard prints them, so the help sheet need not (Glenn, 2026-12-02: "i have no
     // idea about the at a limit ones"). Plant: the chord's config spelling, "(Command+Shift+O)".
 #if defined(__APPLE__)
-    CHECK(h.hasText(h.window(), "Use Opus  ⌘⇧O") && h.view.windowApp.limitAccountLabel == "Switch to second  ⌘⇧A");
+    CHECK(h.hasOffer("Use Opus  ⌘⇧O") && h.view.windowApp.limitAccountLabel == "Switch to second  ⌘⇧A");
 #else
     // On Linux and Windows the PC keyboard's words (style.h kKeyboardPlatform). Plant: drop "platform" from the
     // window event's state (the Mac's ⌘⇧ comes back).
-    CHECK(h.hasText(h.window(), "Use Opus  Alt+Shift+O") &&
+    CHECK(h.hasOffer("Use Opus  Alt+Shift+O") &&
           h.view.windowApp.limitAccountLabel == "Switch to second  Alt+Shift+A");
 #endif
     CHECK(h.view.promptBox == kPrLayoutNodeNone && h.active().draft == "unsent draft");
-    h.enter();
     CHECK(link.sent.empty());
     const auto old = h.view.displayedLimit;
     const auto mods = style::kCommand | PrAppModifierFlag_Shift;
@@ -10138,16 +10149,17 @@ void fableLimitOffersKeyboardAndMouseChoices() {
     CHECK(first.kind == sync::ActionKind::ResolveLimit && first.session == 19 && first.request == 87);
     CHECK(first.account == "first" && first.text == "model" && first.aiName == "opus");
     // The choice made, the card is gone and the prompt back, never waiting for the server (fableChoiceNeverWaits).
-    CHECK(h.findTextStarting(h.window(), "Out of Fable") == kPrLayoutNodeNone && h.view.promptBox != kPrLayoutNodeNone);
+    CHECK(h.findTextStarting(h.window(), "Out of Fable") == kPrLayoutNodeNone && h.limitCard() == kPrLayoutNodeNone &&
+          h.view.promptBox != kPrLayoutNodeNone);
     h.key(PrAppKey('A'), PrAppKeyCode_KeyA, mods);
     CHECK(link.sent.size() == 1);
 
     publish(88, "second", "");
-    CHECK(h.hasText(h.window(), "Out of Fable. Switch to another account?"));
+    CHECK(h.hasOffer("Out of Fable. Switch to another account?"));
     h.view.resolveLimit(old, "account");
     h.key(PrAppKey('O'), PrAppKeyCode_KeyO, mods);
     CHECK(link.sent.size() == 1);
-    const auto button = h.findText(h.window(), h.view.windowApp.limitAccountLabel);
+    const auto button = h.findOffer(h.view.windowApp.limitAccountLabel);
     CHECK(button != kPrLayoutNodeNone);
     if (button == kPrLayoutNodeNone) return;
     const auto point = h.centre(button);
@@ -10160,13 +10172,81 @@ void fableLimitOffersKeyboardAndMouseChoices() {
           second.text == "account" && second.aiName == "second" && second.account == "first");
 
     publish(89, "", "opus");
-    CHECK(h.hasText(h.window(), "Out of Fable. Drop to Opus?"));
+    CHECK(h.hasOffer("Out of Fable. Drop to Opus?"));
     h.commandDigit(3);
     h.key(PrAppKey('O'), PrAppKeyCode_KeyO, mods);
     CHECK(h.active().name == "f2" && link.sent.size() == 2);
     h.commandDigit(2);
     publish(0, "", "");
     CHECK(h.active().draft == "unsent draft" && h.view.promptBox != kPrLayoutNodeNone);
+}
+
+// The limit offer's choices are the selection dialog (2026-12-05: its buttons went with every modal's): the caption its
+// heading, a row per choice, the first lit as it opens; Down and Up step the lit row on their press, wrapping; Enter
+// picks it; Escape closes the dialog with nothing chosen, the caption staying alone and the chords still working.
+// Plants: draw the choices as buttons in the footer again (no "limit" popup); drop the wrap; let Enter through with
+// nothing picked.
+void limitOfferIsTheSelection() {
+    Harness h(aisNamed(2), true, true);
+    test::FakeLink link;
+    FrameHost host;
+    host.model = &h.model;
+    host.view = &h.view;
+    host.connect(&link, "test");
+    h.view.selected = [&] { host.personSelected(); };
+    const auto publish = [&](std::uint64_t request) {
+        auto session = std::make_shared<sync::SessionView>();
+        session->id = 19;
+        session->info = {"f1", "claude", "first", "fable", ""};
+        session->info.limitRequest = request;
+        session->info.limitAccount = request ? "second" : "";
+        session->info.limitModel = request ? "opus" : "";
+        link.state.phase = sync::LinkPhase::Connected;
+        link.state.sessions = sync::Sessions({session});
+        link.state.sessions.setDashboards({{"Dashboard", "http://dashboard.test/"}});
+        link.state.sessions.setAIs({{"f1", {{"first"}, {"second"}}}, {"f2"}});
+        link.changed = true;
+        host.pollLink();
+        h.frame();
+    };
+    publish(0);
+    h.commandDigit(2);
+    link.sent.clear();
+    publish(87);
+    h.frame();
+    CHECK(h.limitCard() != kPrLayoutNodeNone);
+    CHECK(h.view.accountRows.size() == 2 && h.view.limitHighlight == 0);
+    h.key(PrAppKey_Down, PrAppKeyCode_ArrowDown);
+    h.frame();
+    CHECK(h.view.limitHighlight == 1);
+    h.key(PrAppKey_Down, PrAppKeyCode_ArrowDown);
+    h.frame();
+    CHECK(h.view.limitHighlight == 0);                  // wraps from the last to the first
+    h.key(PrAppKey_Up, PrAppKeyCode_ArrowUp);
+    h.frame();
+    CHECK(h.view.limitHighlight == 1);                  // and from the first to the last
+    CHECK(link.sent.empty());
+    h.enter();
+    h.frame();
+    CHECK(link.sent.size() == 1);
+    if (link.sent.size() == 1) CHECK(link.sent.back().kind == sync::ActionKind::ResolveLimit && link.sent.back().text == "model");
+    CHECK(h.limitCard() == kPrLayoutNodeNone);
+    // Escape: the dialog goes, nothing chosen; the caption stays alone; the chord still picks.
+    publish(88);
+    h.frame();
+    CHECK(h.limitCard() != kPrLayoutNodeNone);
+    for (const auto kind : {PrAppEventKind_KeyDown, PrAppEventKind_KeyUp}) {   // to the host first, as the window does
+        auto e = keyEvent(kind, PrAppKey_Escape, PrAppKeyCode_Escape, 0);
+        e.time = h.time;
+        if (!host.event(e)) h.push(e);
+    }
+    h.frame();
+    h.frame();
+    CHECK(h.limitCard() == kPrLayoutNodeNone && link.sent.size() == 1);
+    CHECK(h.hasText(h.window(), "Out of Fable. Switch to another account or drop to Opus?"));
+    h.key(PrAppKey('A'), PrAppKeyCode_KeyA, style::kCommand | PrAppModifierFlag_Shift);
+    h.frame();
+    CHECK(link.sent.size() == 2 && link.sent.back().text == "account");
 }
 
 // The Out of Fable card goes in the frame its choice is made, with a link that never answers (Glenn, 2026-12-03:
@@ -10203,12 +10283,13 @@ void fableChoiceNeverWaits() {
     publish(0, 0);
     h.commandDigit(2);
     publish(87, link.sent.size() + 1);
-    CHECK(h.hasText(h.window(), "Out of Fable. Switch to another account or drop to Opus?"));
+    CHECK(h.hasOffer("Out of Fable. Switch to another account or drop to Opus?"));
     const auto mods = style::kCommand | PrAppModifierFlag_Shift;
     std::size_t sent = link.sent.size();
     h.key(PrAppKey('O'), PrAppKeyCode_KeyO, mods);      // one frame
     CHECK(link.sent.size() == sent + 1 && link.sent.back().kind == sync::ActionKind::ResolveLimit);
-    CHECK(h.findTextStarting(h.window(), "Out of Fable") == kPrLayoutNodeNone && h.view.promptBox != kPrLayoutNodeNone);
+    CHECK(h.findTextStarting(h.window(), "Out of Fable") == kPrLayoutNodeNone && h.limitCard() == kPrLayoutNodeNone &&
+          h.view.promptBox != kPrLayoutNodeNone);
     // Typed and sent with the choice still on its way: shown sending, nothing more on the link yet.
     h.type("after the choice");
     h.enter(style::kCommand);
@@ -10231,7 +10312,9 @@ void fableChoiceNeverWaits() {
     h.frame();
     CHECK(link.sent.size() == sent + 1 && h.active().held.find("not yet") != std::string::npos);
     CHECK(h.view.problem.find("did not happen") != std::string::npos);
-    CHECK(h.findTextStarting(h.window(), "Out of Fable") != kPrLayoutNodeNone);
+    // The offer is back, as the selection dialog (its caption the dialog's heading).
+    CHECK(h.findTextStarting(h.window(), "Out of Fable") != kPrLayoutNodeNone ||
+          h.findTextStarting(h.limitCard(), "Out of Fable") != kPrLayoutNodeNone);
 }
 
 // An account switch never waits for the server (Glenn, 2026-12-03: "There should not be things where we sit and wait
@@ -13362,6 +13445,7 @@ const InputCase kInputCases[] = {
     {"accountPickerIsAnExplicitChoice", [] { accountPickerIsAnExplicitChoice(); }},
     {"fableLimitOffersKeyboardAndMouseChoices", [] { fableLimitOffersKeyboardAndMouseChoices(); }},
     {"fableChoiceNeverWaits", [] { fableChoiceNeverWaits(); }},
+    {"limitOfferIsTheSelection", [] { limitOfferIsTheSelection(); }},
     {"accountSwitchNeverWaits", [] { accountSwitchNeverWaits(); }},
     {"onlyTheActiveTabShowsSelected", [] { onlyTheActiveTabShowsSelected(); }},
     {"sprintTabTakesNoText", [] { sprintTabTakesNoText(); }},
