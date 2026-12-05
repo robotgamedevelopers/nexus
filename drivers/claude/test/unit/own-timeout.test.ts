@@ -52,7 +52,9 @@ void test('Claude is shown the argument on every lever with no maximum', async (
             const arg = props['timeoutSeconds'];
             assert.ok(arg, `${tool.listing}: ${key} has no timeoutSeconds`);
             assert.equal(arg.type, 'integer', key);
-            assert.equal(arg.maximum, undefined, `${tool.listing}: ${key} has a ceiling`);
+            // tools.json gives no maximum; zod's whole number is a safe integer, so the listing made from it may carry
+            // Number.MAX_SAFE_INTEGER (about 285 million years in seconds), which is no ceiling.
+            assert.ok(arg.maximum === undefined || arg.maximum >= Number.MAX_SAFE_INTEGER, `${tool.listing}: ${key} has a ceiling of ${String(arg.maximum)}`);
             assert.match(arg.description ?? '', /no upper limit/u, key);
         }
     }
@@ -95,7 +97,8 @@ void test('a helper call that runs out says it timed out, with its limit, never 
         const result = await call('nexus_secrets', helper, {action: 'exec', timeoutSeconds: 30});
         const text = result.content[0]?.text ?? '';
         assert.equal(result.isError, true);
-        assert.equal(text, `Timed out after ${30 + servedLever('nexus_secrets').margin} s (the limit), killed: nexus-slow did not answer in time.`);
+        // The wait is the longer of tools.json's for exec and the call's own seconds with the margin.
+        assert.equal(text, `Timed out after ${helperWait('nexus_secrets', 'exec', {timeoutSeconds: 30})} s (the limit), killed: nexus-slow did not answer in time.`);
         assert.doesNotMatch(text, /fail/iu);
     } finally {
         rmSync(dir, { recursive: true, force: true });
