@@ -7,6 +7,8 @@
     "hover_fill": "#86c5ff",
     "hover_opacity": 0.5,
     "ink": "#ffffff",
+    "join": true,
+    "join_radius": 10,
     "mark": "✓",
     "mark_ink": "#86c5ff",
     "max_width_em": 22,
