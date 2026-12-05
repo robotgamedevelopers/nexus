@@ -2006,8 +2006,11 @@ void test_archive_writes_nothing() {
 
 // Glenn, 2026-12-04: "so there is a dirty flag per-session, and if not dirty, no confirm"; the owner: "there is only
 // archive". A session the server makes is clean until anything but a notice goes into it, and stays so across a
-// restart; a clean session archives like any other, and the store keeps it closed and not clean. Plant: drop
-// `out.clean = i.clean` from durable.cpp toInfo; session 3 reads dirty after the restart.
+// restart; a clean session archives like any other, and the store keeps it closed and not clean. Command-N's opening
+// prompt and the AI's answer to it leave a session clean (Glenn, 2026-12-05: "when I cmd-w on a session, "Let's begin"
+// is marking it dirty, and it shouldn't :)"), and it loads clean after a restart; a dirty one loads dirty. Plants: drop
+// `out.clean = i.clean` from durable.cpp toInfo (session 3 reads dirty after the restart); let an AI's entry dirty a
+// session in applyStoredStep or Store::apply (session 1 reads dirty).
 void test_clean() {
     store::MemFs fs;
     store::StoreOptions options;
@@ -2020,6 +2023,10 @@ void test_clean() {
         CHECK(hub.apply(create(2, "ada", 1), &why, "w"));
         CHECK(hub.apply(create(3, "ada", 1), &why, "w"));
         CHECK(hub.apply(act(4, ActionKind::Send, 2, "hello"), &why, "w"));
+        auto opening = act(5, ActionKind::Send, 1, "Let's begin");
+        opening.opening = true;
+        CHECK(hub.apply(opening, &why, "w"));
+        CHECK(!ds.find(1)->transcript.empty() && ds.find(1)->transcript.back()->kind == EntryKind::AI);
         CHECK(ds.find(1)->info.clean && !ds.find(2)->info.clean && ds.find(3)->info.clean);
         CHECK(hub.state().find(3) != nullptr && hub.state().find(3)->info.clean);
     }
@@ -2031,7 +2038,7 @@ void test_clean() {
         std::string why;
         CHECK(ds.find(1)->info.clean && !ds.find(2)->info.clean && ds.find(3)->info.clean);
         CHECK(hub.state().find(3) != nullptr && hub.state().find(3)->info.clean);
-        CHECK(hub.apply(act(5, ActionKind::Close, 3, std::string(kArchiveClose)), &why, "w"));
+        CHECK(hub.apply(act(6, ActionKind::Close, 3, std::string(kArchiveClose)), &why, "w"));
         CHECK(ds.closed(3) && ds.find(3) == nullptr && hub.state().find(3) == nullptr);
     }
     fs.crash(fs.plan_all(false));

@@ -8,7 +8,9 @@
 //
 //   session_close_walk <seed> <steps> [--fault count|volatile|dirty] <out.tla>
 //
-// It also does work in sessions (a prompt sent) and Command-W's no-question archive: the archive is sent only when
+// It also does work in sessions (a prompt sent), sends Command-N's opening prompt (Action::opening, which the hub keeps
+// no entry of; the AI's answer to it is written, and the session stays clean: Glenn, 2026-12-05, "when I cmd-w on a
+// session, "Let's begin" is marking it dirty, and it shouldn't :)"), and Command-W's no-question archive: the archive is sent only when
 // sync::archivesWithoutAsking says so of the session as the hub states it (the window's rule); otherwise the window would
 // ask, and the walk records that it asked and sends nothing. It records the open sessions held clean.
 //
@@ -89,6 +91,18 @@ public:
         std::string why;
         hub_->apply(a, &why, "w");      // refused for a session closed or not held, counted
         record("work", id);
+    }
+
+    void opening(SessionId id) {
+        Action a;
+        a.num = ds_->applied("w") + 1;
+        a.kind = ActionKind::Send;
+        a.session = id;
+        a.text = "Let's begin";
+        a.opening = true;
+        std::string why;
+        hub_->apply(a, &why, "w");      // the AI's answer is written (no responder: the hub's placeholder); refused for a
+        record("opening", id);          // session closed or not held, counted
     }
 
     void commandW(SessionId id) {
@@ -183,7 +197,7 @@ int main(int argc, char** argv) {
     Walk walk(fault);
     walk.record("init", 0);
     for (int i = 0; i < steps; ++i) {
-        const std::uint64_t pick = rng.below(26);
+        const std::uint64_t pick = rng.below(29);
         // Mostly an open session; now and then one closed already or never made (refused, counted).
         const auto target = [&] {
             const auto open = walk.openIds();
@@ -197,7 +211,9 @@ int main(int argc, char** argv) {
             walk.work(target());
         } else if (pick < 19) {
             walk.commandW(target());
-        } else if (pick < 24) {
+        } else if (pick < 22) {
+            walk.opening(target());
+        } else if (pick < 27) {
             if (!walk.flush()) return 1;
         } else {
             if (!walk.crash()) return 1;

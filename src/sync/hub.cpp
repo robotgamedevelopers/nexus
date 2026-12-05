@@ -120,7 +120,7 @@ void applyStoredStep(StoredSession& s, bool made, const std::vector<SessionChang
             clean = made && i == 0 ? c.info->clean : clean;
         } else if (c.driver) {
         } else if (c.entry) {
-            dirtied = dirtied || c.entry->kind != EntryKind::Notice;
+            dirtied = dirtied || !keepsClean(c.entry->kind);
         } else {
             dirtied = true;     // a queued prompt
         }
