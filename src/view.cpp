@@ -1399,12 +1399,13 @@ struct Builder {
     // orange thick outline, like the cursor OK?" / "This indicates full modal."; "or that should have the same
     // treatment?" / "(modal including tabs)"): a solid outline, transcript_style.modal_outline_width points, inside the
     // card's edge so its size does not change, in the prompt caret's lamp (promptLamp: its colour and its pulse, so the two
-    // breathe together). Reduced motion holds it lit. 0 wide draws none.
-    void modalOutline(PrLayoutNode card) {
+    // breathe together). Reduced motion holds it lit, and so does `still` (the Disconnected card's: it never blinks). 0
+    // wide draws none.
+    void modalOutline(PrLayoutNode card, bool still = false) {
         if (card == kPrLayoutNodeNone || look.transcriptStyle.modalOutlineWidth <= 0) return;
         // Its own, slower breath (Glenn, 2026-12-02: "make the nexus help thick outline pulse MUCH slower" / "maybe
         // 5X"): the caret's pulse, transcript_style.modal_pulse_slowdown times longer.
-        const bool animate = idleAnimation(view.lastInput) && !view.stillModalOutline;
+        const bool animate = idleAnimation(view.lastInput) && !view.stillModalOutline && !still;
         view.energyAnimating |= animate;
         PipPulse pulse = pipPulse();
         pulse.seconds *= std::max(1.0f, look.transcriptStyle.modalPulseSlowdown);
@@ -5467,6 +5468,71 @@ struct Builder {
                                                     view.windowApp.surface.clockNames);
             if (!resets.empty()) line(resets, PrKitTextRole_Body);
         }
+        // The person's bubbles not yet in the transcript: queued, sending and held. They stand after the transcript, on
+        // the scanner's line, or above it when the strip is too wide to share it (ScannerFit::above).
+        bool bubblesDrawn = false;
+        const auto personBubbles = [&] {
+            // A dashed outline over a bubble, drawn by `paint` (paintPendingOutline); `revision` is what
+            // its drawing depends on beyond the bubble's size.
+            const auto outlineBubble = [&](PrLayoutNode bubble, PrLayoutPaintFn paint, std::uint64_t revision) {
+                auto box = prLayoutBoxStyleDefault();
+                box.position = PrLayoutPosition_Absolute;
+                box.inset[PrRectSide_Left] = box.inset[PrRectSide_Top] = px(0);
+                box.width = box.height = prLayoutLengthPercent(100);
+                auto hit = prLayoutColorStyleDefault();
+                hit.pointerEvents = PrLayoutPointerEvents_None;
+                auto record = prLayoutStyleDefault();
+                record.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(tree, &box);
+                record.groups[PrLayoutGroup_Color] = prLayoutColorStyleIntern(tree, &hit);
+                const auto border = prLayoutTreeFrameReplaced(tree, bubble, 0, prLayoutStyleIntern(tree, &record));
+                PrLayoutContent content{};
+                content.kind = PrLayoutContentKind_Painter;
+                content.painter.context = &view;
+                content.painter.paint = paint;
+                content.revision = revision;
+                prLayoutTreeFrameSetContent(tree, border, &content);
+            };
+            const auto pendingBubble = [&](const std::string& text) {
+                const auto row = element(column, Part::Entry);
+                const auto bubble = element(row, Part::PendingBubble);
+                const auto& settings = look.transcriptStyle;
+                const bool animate = idleAnimation(view.lastInput);
+                const double wave = 0.5 - 0.5 * std::cos(view.time * 6.283185307179586 / settings.pendingTextSeconds);
+                const double gain = animate ? 1 - settings.pendingTextPulse * wave : 1;
+                view.energyAnimating |= animate && settings.pendingTextPulse > 0;
+                balanceSentBubble(bubble, tab, text);
+                message(bubble, text, EntryKind::Person, gain);
+
+                if (settings.pendingOutlineWidth <= 0) return;
+                const bool moving = settings.pendingDashSeconds > 0 && idleAnimation(view.lastInput);
+                view.energyAnimating |= moving;
+                view.pendingDashStep = moving ? unsigned(64 * std::fmod(view.time, settings.pendingDashSeconds) / settings.pendingDashSeconds) : 0;
+                outlineBubble(bubble, paintPendingOutline, prHashMixKeys(prHashMixKeys(look.prompt.caretInk, view.pendingDashStep),
+                    prHashMixKeys(std::hash<float>{}(settings.pendingOutlineWidth * k()), std::hash<float>{}(settings.radius * k()))));
+            };
+            // A prompt the server holds in its queue shows as a sent bubble, nothing more: there is no third look (Glenn,
+            // 2026-12-02: "an extra state was invented for the bubble").
+            for (const auto& text : tab.queue) {
+                const auto compact = view.attachmentLabels.find({tab.id, text});
+                const std::string& shown = compact == view.attachmentLabels.end() ? text : compact->second;
+                const auto entry = element(column, Part::Entry);
+                const auto left = sentPictures(entry, tab, text, shown);
+                if (left.empty() && left != shown) continue;
+                const auto bubble = element(entry, Part::PersonBubble);
+                if (left == shown) balanceSentBubble(bubble, tab, left);
+                if (!left.empty()) message(bubble, left, EntryKind::Person);
+            }
+            for (const auto& sendingBubble : view.outgoing) {
+                if (!view.showsOutgoing(sendingBubble, tab.id) || sendingBubble.hidden) continue;
+                const auto entry = element(column, Part::Entry);
+                const auto left = sentPictures(entry, tab, sendingBubble.text, sendingBubble.text);
+                if (left.empty() && left != sendingBubble.text) continue;
+                const auto bubble = element(entry, Part::PersonBubble);
+                if (left == sendingBubble.text) balanceSentBubble(bubble, tab, left);
+                if (!left.empty()) message(bubble, left, EntryKind::Person);
+            }
+            if (!tab.held.empty()) pendingBubble(tab.held);
+        };
         // The state cursor, on its own line under the last text: the busy one breathes, so frames go on while it shows.
         // Each state has its own look (cursor.h cursorLook): the solid grey cell is Idle's alone, and Lost is the same
         // cell hollow, in the same place, so "stopped" and "unknown" never read alike and a change between them moves
@@ -5605,19 +5671,34 @@ struct Builder {
             const float above = caretInset(look.prompt, look.prompt.caretOffsetY, k());
             const float below = caretInset(look.prompt, -look.prompt.caretOffsetY, k());
             const float panelPadding = view.conversation == column ? look.ui.bubble_padding_y * k() : 0;
+            // One lamp per agent across the row's whole width; only past its right edge are lamps left out (scannerFit;
+            // /agents gives the count). Layout work is bounded by the width itself.
+            const float cellWidth = look.prompt.segmentSize(1).x;
+            const float room = view.extent.x * look.prompt.width / 100 - panelInset -
+                (view.conversation == column ? look.ui.bubble_padding_x * k() : 0);
+            const ScannerFit fit = scannerFit(scanner.count, room, cellWidth * k(), look.transcriptStyle.scannerGap * k(),
+                look.ui.scanner_share_percent);
+            const unsigned lamps = fit.lamps;
+            // Pending and sent bubbles share the scanner's row. Its absolute box leaves the
+            // transcript height alone, and the bubble's stacking order keeps text in front. A strip wider than the
+            // share (ui_style scanner_share_percent) takes a line of its own under them instead: the person's bubbles
+            // go first, above it.
+            const bool pending = sending || !tab.queue.empty() || !tab.held.empty();
+            const bool lastIsPerson = !tab.transcript.empty() && tab.transcript.back().kind == EntryKind::Person &&
+                (!growing || growing->empty()) && view.problem.empty() && (view.cut.empty() || view.cutTab != tab.id);
+            const bool ownLine = fit.above && (pending || lastIsPerson);
+            if (ownLine) {
+                personBubbles();
+                bubblesDrawn = true;
+            }
             const bool followsText = prLayoutNodeFirstChild(tree, column) != kPrLayoutNodeNone;
             strip.place.margin.top = above - (followsText ? look.ui.entry_gap * k() : panelPadding);
             strip.place.margin.bottom = view.conversation == column ? 0 : below;
             const auto row = prKitBox(kit, column, {}, strip);
-            // Pending and sent bubbles share the scanner's row. Its absolute box leaves the
-            // transcript height alone, and the bubble's stacking order keeps text in front.
-            const bool pending = sending || !tab.queue.empty() || !tab.held.empty();
-            const bool lastIsPerson = !tab.transcript.empty() && tab.transcript.back().kind == EntryKind::Person &&
-                (!growing || growing->empty()) && view.problem.empty() && (view.cut.empty() || view.cutTab != tab.id);
             // The lamps' glow reaches past their boxes (Builder::glowAround) and takes no room: the row is a stacking context
             // of its own, so a lamp's stacking level orders it among its neighbours alone and the bubbles' stays above.
             const float glowRoom = std::ceil(std::max(look.ui.scanner_glow_radius, look.ui.cursor_glow_radius) * k() * 1.5f);
-            if (pending || lastIsPerson) {
+            if ((pending || lastIsPerson) && !ownLine) {
                 auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, row));
                 auto& group = record.groups[PrLayoutGroup_Box];
                 auto box = prLayoutBoxStyleRecord(tree, group);
@@ -5650,11 +5731,6 @@ struct Builder {
             view.breathing |= nudging;
             const double cycle = reduced ? 0.25 : running / settings.scannerSeconds;
             const double phase = cycle - std::floor(cycle);
-            // Bound layout work for large fleets. The overflow label preserves the exact count.
-            const float cellWidth = look.prompt.segmentSize(1).x;
-            const unsigned lamps = std::min(scanner.count, std::max(1u, unsigned(std::max(0.f, view.extent.x * look.prompt.width / 100 - panelInset -
-                (view.conversation == column ? look.ui.bubble_padding_x * k() : 0)) /
-                ((cellWidth + settings.scannerGap) * k() + 1))) / 2 + 1);
             // A lamp added or removed mid-cycle changes what the head crosses from the next cycle on (scanner_glow.h).
             // The afterglow reaches back at most decay * ln 510 seconds: keep the spans of those cycles.
             const double reach = look.ui.scanner_decay_seconds * std::log(2.0 * 255) / settings.scannerSeconds;
@@ -5707,7 +5783,10 @@ struct Builder {
                     : lights.empty() ? std::exp(-0.5 * distance * distance) : lights[i];
                 const auto steps = static_cast<int16_t>(look.textSteps);
                 const auto level = uint8_t(std::lround((nudging ? nudge.light(sinceNudge) : light) * 255));
-                const auto lit = uint8_t(std::lround(activity * 255));
+                // The nudge is the knight rider on every cell it lands on, the stopped (grey) one too: an idle AI's cosmetic
+                // nudge (AGENTS.md "Prompts and sending", LOCKED: "nudge sound + knight rider") lights the lamp for
+                // its flash and dark, and the grey comes back when they end.
+                const auto lit = uint8_t(std::lround((nudging ? 1.0 : activity) * 255));
                 const auto peak = uint16_t(std::lround(gain * 64));
                 const auto record = pr::uiStyle(ui, look, BoxRecipe{Part::ScannerSegment, steps},
                     ScannerLight{level, steps, peak, lit});
@@ -5723,73 +5802,13 @@ struct Builder {
                 const auto glowed = lampGlow(look, lamp, level, lit, cellWidth * k(), k());
                 glowAround(cell, lamp.body, glowed.strength, glowed.reach, glowed.hot ? &glowed.rim : nullptr, level >> 5);
             }
-            if (busy && count > lamps) caption(row, "+" + std::to_string(count - lamps), textStyle(PrKitTextRole_Meta, kStatusTone));
         } else if (drawn == CursorLook::Red) {
             // Broken: a steady red cell, with its glow (ui_style cursor_glow_radius, cursor_glow_strength). Out of
             // credits draws no cursor at all: the bubble is the one status (Glenn, 2026-11-30: "No cursor is fine.").
             const auto cell = prUiElement(ui, column, 0, cursorStyle(ui, look, state, 0), 0);
             glowAround(cell, cursorFill(look, state, 0), look.ui.cursor_glow_strength, look.ui.cursor_glow_radius * k());
         }
-        // A dashed outline over a bubble, drawn by `paint` (paintPendingOutline); `revision` is what
-        // its drawing depends on beyond the bubble's size.
-        const auto outlineBubble = [&](PrLayoutNode bubble, PrLayoutPaintFn paint, std::uint64_t revision) {
-            auto box = prLayoutBoxStyleDefault();
-            box.position = PrLayoutPosition_Absolute;
-            box.inset[PrRectSide_Left] = box.inset[PrRectSide_Top] = px(0);
-            box.width = box.height = prLayoutLengthPercent(100);
-            auto hit = prLayoutColorStyleDefault();
-            hit.pointerEvents = PrLayoutPointerEvents_None;
-            auto record = prLayoutStyleDefault();
-            record.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(tree, &box);
-            record.groups[PrLayoutGroup_Color] = prLayoutColorStyleIntern(tree, &hit);
-            const auto border = prLayoutTreeFrameReplaced(tree, bubble, 0, prLayoutStyleIntern(tree, &record));
-            PrLayoutContent content{};
-            content.kind = PrLayoutContentKind_Painter;
-            content.painter.context = &view;
-            content.painter.paint = paint;
-            content.revision = revision;
-            prLayoutTreeFrameSetContent(tree, border, &content);
-        };
-        const auto pendingBubble = [&](const std::string& text) {
-            const auto row = element(column, Part::Entry);
-            const auto bubble = element(row, Part::PendingBubble);
-            const auto& settings = look.transcriptStyle;
-            const bool animate = idleAnimation(view.lastInput);
-            const double wave = 0.5 - 0.5 * std::cos(view.time * 6.283185307179586 / settings.pendingTextSeconds);
-            const double gain = animate ? 1 - settings.pendingTextPulse * wave : 1;
-            view.energyAnimating |= animate && settings.pendingTextPulse > 0;
-            balanceSentBubble(bubble, tab, text);
-            message(bubble, text, EntryKind::Person, gain);
-
-            if (settings.pendingOutlineWidth <= 0) return;
-            const bool moving = settings.pendingDashSeconds > 0 && idleAnimation(view.lastInput);
-            view.energyAnimating |= moving;
-            view.pendingDashStep = moving ? unsigned(64 * std::fmod(view.time, settings.pendingDashSeconds) / settings.pendingDashSeconds) : 0;
-            outlineBubble(bubble, paintPendingOutline, prHashMixKeys(prHashMixKeys(look.prompt.caretInk, view.pendingDashStep),
-                prHashMixKeys(std::hash<float>{}(settings.pendingOutlineWidth * k()), std::hash<float>{}(settings.radius * k()))));
-        };
-        // A prompt the server holds in its queue shows as a sent bubble, nothing more: there is no third look (Glenn,
-        // 2026-12-02: "an extra state was invented for the bubble").
-        for (const auto& text : tab.queue) {
-            const auto compact = view.attachmentLabels.find({tab.id, text});
-            const std::string& shown = compact == view.attachmentLabels.end() ? text : compact->second;
-            const auto entry = element(column, Part::Entry);
-            const auto left = sentPictures(entry, tab, text, shown);
-            if (left.empty() && left != shown) continue;
-            const auto bubble = element(entry, Part::PersonBubble);
-            if (left == shown) balanceSentBubble(bubble, tab, left);
-            if (!left.empty()) message(bubble, left, EntryKind::Person);
-        }
-        for (const auto& sendingBubble : view.outgoing) {
-            if (!view.showsOutgoing(sendingBubble, tab.id) || sendingBubble.hidden) continue;
-            const auto entry = element(column, Part::Entry);
-            const auto left = sentPictures(entry, tab, sendingBubble.text, sendingBubble.text);
-            if (left.empty() && left != sendingBubble.text) continue;
-            const auto bubble = element(entry, Part::PersonBubble);
-            if (left == sendingBubble.text) balanceSentBubble(bubble, tab, left);
-            if (!left.empty()) message(bubble, left, EntryKind::Person);
-        }
-        if (!tab.held.empty()) pendingBubble(tab.held);
+        if (!bubblesDrawn) personBubbles();
     }
 
     // While the prompt shows a quote, its area is as tall as its text at the last layout, up to kPromptMaxLines of the
@@ -6011,10 +6030,11 @@ struct Builder {
             const bool queue = plan.delivery == policy::Delivery::Queue;
             // The send blip first, on the press, never when the server shows the prompt (Glenn, 2026-12-02: "every
             // effect and sound should be triggered *immediately* not after any action that is done..."). `/goal <text>`
-            // is a send like any other (its text goes to the AI), so it blips too; no other command does. A send this
+            // is a send like any other (its text goes to the AI), so it blips too; no other Nexus command
+            // (prompt_command) does, and a "/" line that is no command is a prompt, which does. A send this
             // window refuses (sendRefused: local, instant) makes no sound: the refusal is decided first.
             if ((plan.delivery == policy::Delivery::Send || queue) && model.tab(active).kind == TabKind::AI &&
-                    ((!sent.empty() && (sent.front() != '/' || !View::goalSetText(sent).empty())) ||
+                    ((!sent.empty() && (!view.windowApp.surface.promptCommand || !View::goalSetText(sent).empty())) ||
                      (view.attachments && view.attachments->readyIn(tab.id))) &&
                     !(view.sendRefused && view.sendRefused(active, sent)))
                 view.chirp(view.windowApp.surface.sendChirp);
@@ -7849,9 +7869,8 @@ struct Builder {
     // configuration passed in from starlark"; "no rounded yes/no buttons", "just the question.", "enter/esc are
     // implicit.", "we are MINIMAL here"): Prax's modal over the dimmed window, centred on the whole window, its card the
     // message card's (selectorModalCard: message_card's fill, ink and radius, the pulsing orange outline), no title bar
-    // and no close box; its title, its lines under it, and buttons only if it declares some (the shipped ones do not),
-    // each a control (`control`). Enter and Escape answer it in FrameHost::route and dismissModal, on their press; a press
-    // outside the card is no. Nothing under it takes input while it shows.
+    // and no close box; its title and its lines under it, and no buttons. Enter answers it in FrameHost::route and Escape
+    // backs out in dismissModal, on their press; a press outside the card backs out, and a press on it does nothing. Nothing under it takes input while it shows.
     void modalCard(PrLayoutNode window) {
         const ModalSpec* spec = nullptr;
         if (view.modal) {
@@ -7861,7 +7880,6 @@ struct Builder {
             if (it == modals.end() || !here || asking != nullptr) view.modal.reset();
             else spec = &it->second;
         }
-        view.modalButtons.clear();
         if (!view.modal) {
             if (view.modalShown) prKitSetOpen(kit, window, false);
             view.modalShown = false;
@@ -7893,31 +7911,8 @@ struct Builder {
             style.wrap = PrKitWrap_Wrap;
             label(card, uiFormat(line, view.modal->fields), style);
         }
-        if (spec->buttons.empty()) return;  // the question alone: Enter and Escape answer it
-        PrKitBoxStyle row{};
-        row.direction = PrKitDirection_Row;
-        row.align = PrKitAlign_Center;
-        row.gap = look.ui.bubble_padding_y * k();
-        row.place.margin.top = look.messageCard.headingGap * kit->theme.types[PrKitTextRole_Body].lineHeight;
-        const auto buttons = prKitStack(kit, card, {.key = prHashString(sv("modal-buttons"), 0)}, row);
-        std::optional<bool> answer;
-        for (const auto& b : spec->buttons) {
-            const auto button = control(prKitButton(kit, buttons, {.key = prHashString(sv("modal-button/" + b.role), 0),
-                .text = sv(b.label)}, {.variant = PrKitButtonVariant(b.role == "yes" ? PrKitButtonVariant_Primary :
-                                                                     PrKitButtonVariant_Default)}));
-            // As tall as a line of the body's text and the bubbles' padding, with that padding at its ends: Prax's
-            // control height is for its own small text, and the body's size ran past it.
-            const float line = kit->theme.types[PrKitTextRole_Body].lineHeight;
-            auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, button));
-            auto box = prLayoutBoxStyleRecord(tree, record.groups[PrLayoutGroup_Box]);
-            box.height = box.minHeight = px(line + look.ui.bubble_padding_y * k());
-            box.padding[PrRectSide_Left] = box.padding[PrRectSide_Right] = px(look.ui.bubble_padding_x * k());
-            record.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(tree, &box);
-            prLayoutTreeFrameSetStyle(tree, button, prLayoutStyleIntern(tree, &record));
-            view.modalButtons.push_back(button);
-            if (prKitActivated(kit, button)) answer = b.role == "yes";
-        }
-        if (answer) answerModal(view, *answer);
+        // The question alone: Enter answers it and Escape backs out; nothing on the card confirms (Glenn, 2026-12-05:
+        // "There is not any YES or NO buttons.").
     }
 
     void serverDialog(PrLayoutNode window) {
@@ -8438,10 +8433,16 @@ struct Builder {
                 if (view.windowApp.surface.flags.archive_clean_session_without_asking && tab.draft.empty() &&
                         tab.held.empty() && tab.queue.empty() && view.sessionLooksClean && view.sessionLooksClean(id) &&
                         view.archiveSession) {
-                    view.archiveSession(id);    // its close cue: FrameHost's archiveSession, View::chirpClosed
+                    view.archiveSession(id, true);  // its close cue: FrameHost's archiveSession, View::chirpClosed
                     break;
                 }
-                openModalCard(view, "archive_session", id);
+                // "Archive <session name>?": the name its row in the session menu shows, else the fresh-session word
+                // (Glenn, 2026-12-05: "nothing in it except \"Archive <session name>?\"").
+                std::string name;
+                if (view.sessionList)
+                    for (const auto& row : view.sessionList()) if (row.id == id) name = row.label;
+                if (name.empty()) name = view.look->words.session_unnamed;
+                openModalCard(view, "archive_session", id, {{"session", name}});
                 break;
             }
         }
@@ -8571,7 +8572,9 @@ struct Builder {
     // for the wire format (View::refusal, sync/formats.h) is the same card with its line in place of the label.
     void disconnectedCard() {
         const auto card = element(popupLayer(true), Part::MessageCard);
-        modalOutline(card);     // modal within its tab
+        // Modal within its tab, its outline held lit: the card "never blinks while the loss lasts" (AGENTS.md;
+        // transcript_style disconnected_outline_still).
+        modalOutline(card, look.transcriptStyle.disconnectedOutlineStill);
         auto large = textStyle(PrKitTextRole_Display, PrKitTone_Inverse, PrKitTextAlign_Center);
         large.wrap = PrKitWrap_Wrap;
         const bool refused = !view.refusal.empty();
@@ -9700,28 +9703,30 @@ bool openModalCard(View& view, std::string id, std::uint64_t subject, std::map<s
     return true;
 }
 
-void modalCue(View& view, bool accept) {
-    view.chirp(accept ? view.windowApp.surface.confirmChirp : view.windowApp.surface.cancelChirp);
+void modalCue(View& view, bool accept, std::string_view acceptCue) {
+    const auto& s = view.windowApp.surface;
+    view.chirp(!accept ? s.cancelChirp : acceptCue == "select" ? s.selectChirp : s.confirmChirp);
 }
 
 void answerModal(View& view, bool yes, bool cue) {
     if (!view.modal) return;
     const View::ModalAsk ask = std::move(*view.modal);
     view.modal.reset();
-    view.modalButtons.clear();
     const auto& modals = view.windowApp.surface.modals;
     const auto it = modals.find(ask.id);
     // The modals' one pair of cues, but an action that plays its own (own_cue) plays it instead of the accept cue.
     // ... and a modal whose declaration says cancel_cue false leaves quietly on no (Glenn, 2026-12-04: "Archive session
     // popup, don't play anything on exit (esc)").
     const bool known = it != modals.end();
-    if (cue && !(yes && known && it->second.ownCue) && !(!yes && known && !it->second.cancelCue)) modalCue(view, yes);
+    if (cue && !(yes && known && it->second.ownCue) && !(!yes && known && !it->second.cancelCue))
+        modalCue(view, yes, known ? std::string_view(it->second.acceptCue) : std::string_view("confirm"));
     if (!yes || it == modals.end()) return;
     const std::string& action = it->second.action;
     if (action == "archive_session") {
-        // A session closes: its close cue comes from the one close point, FrameHost's archiveSession (View::chirpClosed),
-        // in place of the accept cue (own_cue).
-        if (view.archiveSession) view.archiveSession(ask.subject);
+        // A session closes: with own_cue its close cue comes from the one close point, FrameHost's archiveSession
+        // (View::chirpClosed), in place of the accept cue; without (the shipped archive_session, accept_cue "select":
+        // Glenn, 2026-12-05) the accept cue above is its one sound.
+        if (view.archiveSession) view.archiveSession(ask.subject, known && it->second.ownCue);
     } else if (action == "logout") {
         if (view.logout && !view.logout() && view.problem.empty()) view.problem = view.look->words.logout_failed;
     }

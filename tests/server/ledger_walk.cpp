@@ -272,10 +272,9 @@ private:
     // (Drivers::changes), and a driver that starts says hello (the walk's driver always does, with steer).
     void handle(Output o) {
         for (int round = 0; round < 8; ++round) {
-            for (const auto& text : o.busWritten) {
+            for (const auto& text : o.busWritten)
                 for (const auto& id : idsIn(text)) written_.push_back(numbers_.at(id));
-                hub_->busWritten(bo_, text);
-            }
+            hub_->busWritten(bo_, o.busIds);
             if (o.durable) {
                 std::string why;
                 if (!ds_->commit(bo_, {SessionChange{nullptr, {}, sup_->state()}}, "", 0, &why)) fail("commit: " + why);

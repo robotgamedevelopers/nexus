@@ -47,14 +47,9 @@ struct MenuRow {
 // one the same way. Its title and the lines under it ({name} fields the window fills from what opened it); its buttons,
 // if any (the shipped modals have none: "enter/esc are implicit."), each with its words and its role: "yes" runs the
 // modal's action as Enter does, "no" closes it as Escape does.
-struct ModalButton {
-    std::string label, role;
-    bool operator==(const ModalButton&) const = default;
-};
 struct ModalSpec {
     std::string title;
     std::vector<std::string> lines;
-    std::vector<ModalButton> buttons;
     std::string action;     // run on yes: one of kModalActions
     // The action plays its own cue (own_cue), and the modal's accept cue does not play: an action that closes a session
     // or a tab plays the close cue instead (Glenn, 2026-12-04: "iconic, for closing a session, and distinct from other
@@ -64,12 +59,18 @@ struct ModalSpec {
     bool cancelCue = true;
     // open_cue: the modal shows with sounds.modal_open. False unless the declaration says so.
     bool openCue = false;
+    // accept_cue: the sounds entry yes plays, one of kModalAcceptCues: "confirm" (sounds.confirm, the default) or
+    // "select" (sounds.select, the generic selection sound; Glenn, 2026-12-05, of Enter on "Archive <session name>?": "it just
+    // plays the same \"bloop\" as tab selection?"). Not played when own_cue says the action plays its own.
+    std::string acceptCue = "confirm";
     // title_align: "center" (the default) or "left".
     bool titleCentred = true;
     bool operator==(const ModalSpec&) const = default;
 };
 // The actions a modal's yes may run: archive the session the tab shows (Command-W), sign the AI out (/logout).
 inline constexpr const char* kModalActions[] = {"archive_session", "logout"};
+// The cues a modal's yes may play (accept_cue): the modals' accept cue, or the generic selection sound.
+inline constexpr const char* kModalAcceptCues[] = {"confirm", "select"};
 struct TabType {
     std::string title, group, native, service;
     bool operator==(const TabType&) const = default;
@@ -136,6 +137,10 @@ struct AccountSurface {
     std::string clockText;
     UiClockNames clockNames;    // the profile's clock names (clock: weekdays, months, am, pm), for dates the window words
     Chirp copyChirp{1600, 480, 32, 0.04f};
+    // selectChirp (sounds.select): the generic selection sound, the "bloop" (Glenn, 2026-12-05: "it just plays the same
+    // \"bloop\" as tab selection? This is our generic \"selection\" sound see."). A tab selected plays it: sounds.tab
+    // names it ("tab": "select"), and a modal whose accept_cue is "select" plays it on yes.
+    Chirp selectChirp;
     Chirp tabChirp, confirmChirp, openChirp, closeChirp, sessionCloseChirp, menuOpenChirp, menuCloseChirp, sessionMenuOpenChirp, modalOpenChirp, dialogChirp, cancelChirp, readyChirp, holdChirp, discardChirp, sendChirp, stepChirp, startupChirp;
     Chirp nudgeChirp;   // an empty Enter that interrupts a working AI to read its queue (frame_host.cpp takeQueue)
     // sessionCloseChirp (sounds.session_close): a tab or an AI session closed, Command-W on a closable tab, an AI session
@@ -206,6 +211,9 @@ struct TranscriptStyle {
     // (modal_outline_width points before text scaling; 0 draws none), in the prompt caret's colour and pulse.
     float modalOutlineWidth = 3;
     float modalPulseSlowdown = 5;   // the modal outline breathes this many times slower than the caret
+    // The Disconnected card's outline (and a refusal's in its place) held lit, never breathing: the card "never blinks
+    // while the loss lasts" (AGENTS.md; disconnected_outline_still).
+    bool disconnectedOutlineStill = true;
     bool idleAnimations = true;
     float batteryAnimationIdleSeconds = 0;
     // The active goal over the output area (Builder::goalOverlay): only its text, bold, in goal_ink, inside an outline in

@@ -572,6 +572,17 @@ tlc_test(tlc_supervisor_witness_continue_twice WSupContinueTwice WSupContinueTwi
 # (models/ResumeInterrupted.tla, with the background agents and two sessions), and its reversed witnesses: a mark of
 # the turn alone, a restore that keeps the mark, a driver's own exit that tells, a stop that clears the mark.
 tlc_test(tlc_resume_interrupted ResumeInterrupted ResumeInterrupted.cfg pass)
+# What became of a driver's background work, told once across restarts and never guessed (models/EndedWork.tla), and
+# its reversed witnesses: the facts in memory only, a confirmation that does not clear them, a restore that says
+# "ended", and the send's commit taken as its delivery.
+tlc_test(tlc_ended_work EndedWork EndedWork.cfg pass)
+tlc_test(tlc_ended_work_witness_in_memory WEndedWorkInMemory WEndedWorkInMemory.cfg invariant PROPERTY SeenOnce)
+tlc_test(tlc_ended_work_witness_twice WEndedWorkTwice WEndedWorkTwice.cfg invariant PROPERTY SeenOnce)
+tlc_test(tlc_ended_work_witness_guessed WEndedWorkGuessed WEndedWorkGuessed.cfg invariant PROPERTY UnseenOnce)
+tlc_test(tlc_ended_work_witness_one_step WEndedWorkOneStep WEndedWorkOneStep.cfg invariant
+         PROPERTY ClearedWasReceived)
+tlc_test(tlc_ended_work_witness_later_in_memory WEndedWorkLaterInMemory WEndedWorkLaterInMemory.cfg invariant
+         PROPERTY UpdatesKept)
 tlc_test(tlc_resume_interrupted_witness_turn_only WResumeTurnOnly WResumeTurnOnly.cfg invariant PROPERTY Debt)
 tlc_test(tlc_resume_interrupted_witness_keeps_mark WResumeKeepsMark WResumeKeepsMark.cfg invariant PROPERTY Debt)
 tlc_test(tlc_resume_interrupted_witness_driver_exit WResumeOnDriverExit WResumeOnDriverExit.cfg invariant
@@ -735,11 +746,12 @@ tlc_test(tlc_steer_place_trace_faulty_late_rejected SteerPlaceTrace SteerPlaceTr
 # Messages between AIs (models/BusMail.tla; AIs living in Nexus, 2026-12-01): none lost, none twice, in order, the
 # backlog in one turn, each with its send time, the startup text once, the restart notice only after a restart, and
 # what the sender is told true. The spec on three messages; each reversed witness of the code before it rejected (one
-# bug each: drop, busyError, overtake, oneByOne, arrival, everyTurn, kill, untracked); the hub's and the supervisor's
-# walks (bus_mail_walk) checked against the spec, and a walk whose hub is never told what was written rejected.
+# bug each: drop, busyError, overtake, oneByOne, arrival, everyTurn, kill, untracked, keepCut); the hub's and the
+# supervisor's walks (bus_mail_walk, server restarts with a turn open among their steps) checked against the spec, and a
+# walk whose hub is never told what was written, or whose restart puts nothing of the cut turn back, rejected.
 tlc_test(tlc_bus_mail BusMail BusMail.cfg pass)
 foreach(pair Drop:NoLoss BusyError:ReceiptTrue Overtake:InOrder OneByOne:OneTurnForTheBacklog Arrival:SentStamped
-             EveryTurn:ContextOnce Kill:NoticeOnlyAfterRestart Untracked:StatusTrue)
+             EveryTurn:ContextOnce Kill:NoticeOnlyAfterRestart Untracked:StatusTrue KeepCut:NoneOnlyInACutTurn)
     string(REPLACE ":" ";" parts ${pair})
     list(GET parts 0 fault)
     list(GET parts 1 property)
@@ -752,6 +764,8 @@ foreach(seed 1 2 3)
 endforeach()
 tlc_test(tlc_bus_mail_trace_faulty_untracked_rejected BusMailTrace BusMailTrace.cfg deadlock
          SIMPLEWALK bus_mail_walk DATA BusMailTraceData SEED 1 STEPS 120 FAULTY untracked)
+tlc_test(tlc_bus_mail_trace_faulty_keepcut_rejected BusMailTrace BusMailTrace.cfg deadlock
+         SIMPLEWALK bus_mail_walk DATA BusMailTraceData SEED 1 STEPS 120 FAULTY keepcut)
 # The compaction bubble (models/Compaction.tla; Glenn, 2026-12-01: "Can we have compacting as a green bubble?"): the
 # spec on three starts and ends, two turns, two driver exits and a server restart, every invariant; a reversed witness
 # per bug class (a compaction left open by its turn's done or its driver's exit: NeverStuck; a second start opening a

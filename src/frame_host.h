@@ -551,6 +551,9 @@ private:
     // Entered on a new session's page before the server made it (Command-N), by Tab::id, behind the opening prompt
     // Command-N puts there first (queueOpening): sent once it is made (sendAfterCreate).
     sync::PageQueue afterCreate_;
+    // Of those, by Tab::id and text, the Nexus commands (prompt_command) pressed, which played no send blip: whether a
+    // press blipped is the command table's (window.star _nexus_command), never a leading "/" (sendAfterCreate).
+    std::multiset<std::pair<std::size_t, std::string>> unblipped_;
     sync::SessionWords sessionWords() const;    // ui_text session_unnamed and session_new_prompt
     void queueOpening(std::size_t tabId);
     void sendAfterCreate();

@@ -1031,7 +1031,7 @@ std::vector<Undelivered> Hub::undelivered(std::uint64_t now, std::vector<Undeliv
         if (!prompt.starts_with(head) || open == prompt.npos || close == prompt.npos || close < open) return;
         const std::string id = prompt.substr(open + 5, close - open - 5);
         const auto* s = store_.find(session);
-        if (!s || store_.applied(deliveredKey(session, id))) return;
+        if (!s || mailDelivered(session, id) || returned(session, id)) return;
         seen.insert(id);
         const auto [at, fresh] = stuckSeen_.try_emplace(id, now);
         (void)fresh;
@@ -1290,9 +1290,13 @@ SessionId Hub::noteSession(const std::string& ai) const {
 Hub::NoteDelivery Hub::deliverNote(const std::string& recipient, const std::string& id, const std::string& author,
                                    const std::string& display, const std::string& prompt, std::string* why,
                                    SessionId set) {
-    if (!accounts_ || !accounts_->aiNamed(recipient)) {
-        if (why) *why = recipient + " is no longer an AI of this nexus.";
+    if (!accounts_) {
+        if (why) *why = "this server holds no AIs list now (its accounts.json and ais.json did not read).";
         return NoteDelivery::Refused;
+    }
+    if (!accounts_->aiNamed(recipient)) {
+        if (why) *why = recipient + " is no longer an AI of this nexus.";
+        return NoteDelivery::Gone;
     }
     const SessionId session = wakeSession(recipient, author == recipient ? set : 0);
     bool busy = false, delivered = false;
@@ -1321,6 +1325,38 @@ std::string Hub::mailKey(SessionId session, const std::string& id) {
 
 std::string Hub::deliveredKey(SessionId session, const std::string& id) {
     return "nexus:delivered:" + std::to_string(session) + ":" + id;
+}
+
+std::string Hub::againKey(SessionId session, const std::string& id) {
+    return "nexus:mail-again:" + std::to_string(session) + ":" + id;
+}
+
+// The RETURNED mark names its message, the session it was cut in, and the AI that sent it, as its envelope's header
+// says (the hub writes it): "nexus:mail-returned:<id>:<session>:<sender>". Who may read it is that fact, never an open
+// session (busDelivery); neither ids nor AI names hold ':'.
+std::string Hub::returnedKey(SessionId session, const std::string& id, const std::string& sender) {
+    return "nexus:mail-returned:" + id + ":" + std::to_string(session) + ":" + sender;
+}
+
+bool Hub::returned(SessionId session, const std::string& id) const {
+    return !store_.appliedFrom("nexus:mail-returned:" + id + ":" + std::to_string(session) + ":").empty();
+}
+
+std::optional<SessionId> Hub::returnedTo(const std::string& id, const std::string& sender) const {
+    const std::string head = "nexus:mail-returned:" + id + ":";
+    for (const auto& [key, count] : store_.appliedFrom(head)) {
+        if (count == 0) continue;
+        const auto colon = key.find(':', head.size());
+        if (colon == key.npos || key.substr(colon + 1) != sender) continue;
+        SessionId session = 0;
+        const auto parsed = std::from_chars(key.data() + head.size(), key.data() + colon, session);
+        if (parsed.ec == std::errc{} && parsed.ptr == key.data() + colon) return session;
+    }
+    return std::nullopt;
+}
+
+bool Hub::mailDelivered(SessionId session, const std::string& id) const {
+    return store_.applied(deliveredKey(session, id)) > store_.applied(againKey(session, id));
 }
 
 std::string Hub::wakeFailedKey(SessionId session, const std::string& id) {
@@ -1404,7 +1440,7 @@ std::vector<std::string> Hub::sentLines(const std::string& sender, const std::st
             if (!store_.applied(mailKey(session, id))) line += "; held by Nexus, not yet given to " + to + "'s driver";
             else line += "; given to the driver " + timeOf(at.given);
             if (store_.applied(wakeFailedKey(session, id))) line += "; WAKE FAILED " + timeOf(at.wakeFailed);
-            line += store_.applied(deliveredKey(session, id)) ? "; delivered in a turn " + timeOf(at.delivered)
+            line += mailDelivered(session, id) ? "; delivered in a turn " + timeOf(at.delivered)
                                                                : "; not yet in a turn";
             out.push_back(std::move(line));
         }
@@ -1492,20 +1528,112 @@ bool Hub::deliverHeld() {
     return any;
 }
 
-void Hub::busWritten(SessionId id, const std::string& text) {
+bool Hub::busWritten(SessionId id, const std::vector<std::string>& ids) {
     const auto now = goalClock_();
-    for (const auto& mail : nativeIdsIn(text)) {
+    bool ok = true;
+    for (const auto& mail : ids) {
         if (!store_.applied(mailKey(id, mail))) continue;
         mailTimes_[std::to_string(id) + ":" + mail].delivered = now;
-        if (!store_.applied(deliveredKey(id, mail))) store_.commit(0, {}, deliveredKey(id, mail), 1, nullptr);
+        // Delivered once more than it was put back (a message given again after a restart cut its turn counts on).
+        if (!mailDelivered(id, mail)) {
+            const std::string key = deliveredKey(id, mail);
+            ok = store_.commit(0, {}, key, store_.applied(key) + 1, nullptr) && ok;
+        }
     }
+    return ok;
+}
+
+std::vector<std::string> Hub::turnMailAfter(const DriverState& before, const DriverState& after,
+                                            const std::vector<std::string>& writtenIds) {
+    if (after.openTurn == 0) return {};
+    std::vector<std::string> mail = before.openTurn == after.openTurn ? before.turnMail : std::vector<std::string>{};
+    for (const auto& id : writtenIds)
+        if (std::find(mail.begin(), mail.end(), id) == mail.end()) mail.push_back(id);
+    return mail;
+}
+
+std::optional<std::vector<Hub::CutMail>> Hub::cutTurnMail(SessionId id, const DriverState& state) {
+    std::vector<CutMail> out;
+    const auto* s = store_.find(id);
+    if (s == nullptr || state.openTurn == 0) return out;
+    for (const auto& mail : state.turnMail) {
+        if (!store_.applied(mailKey(id, mail)) || returned(id, mail)) continue;
+        const std::string* prompt = nullptr;
+        for (const auto& [index, p] : s->busPrompts) {
+            (void)index;
+            if (busHeaderId(p) == mail) {
+                prompt = &p;
+                break;
+            }
+        }
+        if (prompt == nullptr) continue;
+        // Queued again in what its id says; a restart again before the supervisor's step is kept finds it put back
+        // already (delivered no more than put back) and does not count it twice.
+        if (mailDelivered(id, mail)) {
+            const std::string key = againKey(id, mail);
+            if (!store_.commit(0, {}, key, store_.applied(key) + 1, nullptr)) return std::nullopt;
+        }
+        CutMail c{mail, {}, {}, *prompt};
+        const auto line = prompt->substr(0, prompt->find('\n'));
+        if (line.starts_with("Nexus message from ")) c.sender = line.substr(19, line.find(" (id ") - 19);
+        if (const auto at = prompt->find("\nSubject: "); at != prompt->npos) {
+            const auto end = prompt->find('\n', at + 1);
+            c.subject = prompt->substr(at + 10, (end == prompt->npos ? prompt->size() : end) - at - 10);
+        }
+        out.push_back(std::move(c));
+    }
+    if (!out.empty() && goalLog_)
+        goalLog_("session " + std::to_string(id) + ": " + std::to_string(out.size()) + " message" +
+                 (out.size() == 1 ? "" : "s") + " from other AIs written in turn " + std::to_string(state.openTurn) +
+                 ", which a restart cut, given again");
+    return out;
+}
+
+std::string Hub::replayPrompt(const std::string& prompt) {
+    return prompt + "\n\n(From nexus: this message is given to you again. A restart of nexus cut the turn it was first "
+                    "given in, so you may already have read it and acted on it. Check what you did before you act on "
+                    "it again, above all before anything that goes outside nexus.)";
+}
+
+std::size_t Hub::putBack(DriverState& state, const std::vector<std::string>& replay,
+                         const std::function<bool(const std::string&)>& keepFirst) {
+    std::vector<std::string> in;
+    for (const auto& p : replay)
+        if (std::find(state.waiting.begin(), state.waiting.end(), p) == state.waiting.end() &&
+                std::find(in.begin(), in.end(), p) == in.end())
+            in.push_back(p);
+    if (in.empty()) return 0;
+    const std::size_t at = !state.waiting.empty() && keepFirst && keepFirst(state.waiting.front()) ? 1 : 0;
+    state.waiting.insert(state.waiting.begin() + static_cast<std::ptrdiff_t>(at), in.begin(), in.end());
+    for (auto& pos : state.waitingGoals)
+        if (pos >= at) pos += in.size();
+    return in.size();
+}
+
+
+bool Hub::returnCutMail(SessionId id, const CutMail& mail, const std::string& to) {
+    if (returned(id, mail.id)) return true;
+    const std::string done = returnedKey(id, mail.id, mail.sender);
+    // One record, the whole return: what its id says (busDelivery) is RETURNED from here, through any restart.
+    std::string problem;
+    if (!store_.commit(0, {}, done, 1, &problem)) {
+        if (goalLog_) goalLog_("message " + mail.id + " to " + to + " could not be marked returned: " + problem);
+        return false;
+    }
+    // Its sender, an AI still here, is told in its friend notes at its next turn: no session is made or needed, and
+    // each message counts once (marked once). A sender removed too needs nothing.
+    if (accounts_ && !mail.sender.empty() && accounts_->aiNamed(mail.sender) &&
+            (notifyOff(mail.sender) & bit(NoteKind::AiRemoved)) == 0)
+        friendNotes_.returned(goalClock_(), mail.sender, to);
+    return true;
 }
 
 void Hub::busWakeFailed(SessionId id, const std::vector<std::string>& waiting) {
     const auto now = goalClock_();
     for (const auto& text : waiting) {
-        for (const auto& mail : nativeIdsIn(text)) {
-            if (!store_.applied(mailKey(id, mail)) || store_.applied(deliveredKey(id, mail))) continue;
+        // Its own envelope's id alone (busHeaderId): a header quoted in its body names nothing.
+        if (const std::string mail = busHeaderId(text); !mail.empty()) {
+            if (!store_.applied(mailKey(id, mail)) || mailDelivered(id, mail)) continue;
             mailTimes_[std::to_string(id) + ":" + mail].wakeFailed = now;
             if (!store_.applied(wakeFailedKey(id, mail))) store_.commit(0, {}, wakeFailedKey(id, mail), 1, nullptr);
         }
@@ -1520,6 +1648,12 @@ std::string Hub::busDelivery(SessionId from, const std::string& id) const {
     if (!source || !id.starts_with("nx-") || dash == id.npos ||
             std::from_chars(id.data() + 3, id.data() + dash, sender).ptr != id.data() + dash)
         return {};
+    // Returned: its mark names the AI that sent it, so any session of that AI reads it, the one it was sent from open
+    // or closed, and no other AI does.
+    if (const auto cut = returnedTo(id, source->info.aiName)) {
+        const auto* s = store_.find(*cut);
+        return returnedLine(s ? s->info.aiName : std::string("its recipient"));
+    }
     const auto* origin = store_.find(sender);
     if (!origin || origin->info.aiName != source->info.aiName) return {};
     for (const auto session : store_.ids()) {
@@ -1538,7 +1672,7 @@ std::string Hub::busDelivery(SessionId from, const std::string& id) const {
             }
         const auto times = mailTimes_.find(std::to_string(session) + ":" + id);
         const MailTimes at = times == mailTimes_.end() ? MailTimes{} : times->second;
-        if (store_.applied(deliveredKey(session, id)))
+        if (mailDelivered(session, id))
             return "DELIVERED " + timeOf(at.delivered) + ": " + name + " was given it in a turn.";
         if (!given) {
             auto reason = holdReason(session, false);
@@ -1552,12 +1686,21 @@ std::string Hub::busDelivery(SessionId from, const std::string& id) const {
                    (reason.empty() ? "It goes to " + name + " now." : reason);
         }
         std::string line = "QUEUED " + timeOf(at.given) + ": given to " + name + "'s driver, for its next turn.";
+        if (store_.applied(againKey(session, id)))
+            line += " A restart of nexus cut the turn it was written in, so " + name + " may not have read it; nexus "
+                    "gives it again.";
         if (store_.applied(wakeFailedKey(session, id)))
             line += " WAKE FAILED " + timeOf(at.wakeFailed) + ": " + name + "'s driver could not be started for it; "
                     "nexus starts it again for what waits.";
         return line;
     }
     return {};
+}
+
+std::string Hub::returnedLine(const std::string& to) {
+    return "RETURNED: " + to + " is no longer an AI of this nexus, and a restart of nexus cut the turn this message "
+           "was given in, so it may never have been read. It will not be given again; send it to another AI if it is "
+           "still wanted.";
 }
 
 bool Hub::applyMessage(const Action& action, const StoredSession& session, std::string* why, const std::string& client, bool goalReminder,
@@ -4504,7 +4647,8 @@ void Hub::serverStarted() {
         const auto* s = store_.find(id);
         if (!s || s->driver.nextTurn <= 1) continue;     // a conversation that never had a turn left nothing behind
         std::string said = "The nexus server started again at " + utcOf(now) + " (a restart, a crash or a swap to a new "
-            "build). Your harness started fresh, so any programs and sub-agents it ran before then have ended.";
+            "build). Your harness starts fresh from its saved conversation. nexus restarted none of your background work; "
+            "what it knows of each piece (ended by nexus, finished, or unknown) is said just above this, when any ran.";
         if (s->driver.working || s->driver.openTurn) said += " You were working when it stopped: that turn was cut.";
         // Never a transcript entry: the AI is told at its next turn, in the return summary, a prefix of that turn's
         // prompt that no window draws (docs/coming-back.md); the person sees nothing, and the server log has it
@@ -4574,12 +4718,20 @@ LedgerView Hub::ledgerView(SessionId id, const std::vector<std::string>* waiting
             if (ids.size() != 1 || !prompt.starts_with("Nexus message from " + ai + " (id ")) continue;
             const bool given = store_.applied(mailKey(other, ids[0])) != 0;
             const bool held = !given && store_.applied(heldKey(other, ids[0])) != 0;
-            if (!held && (!given || store_.applied(deliveredKey(other, ids[0])))) continue;
+            if (!held && (!given || mailDelivered(other, ids[0]) || returned(other, ids[0]))) continue;
             const auto h = busHeaderOf(prompt);
             view.sent.push_back({s->info.aiName, h ? h->subject : std::string(), h ? h->sent : "a time not known",
-                                 busDelivery(id, ids[0])});
+                                 busDelivery(id, ids[0]), ids[0]});
         }
     }
+    // Oldest first by the time each was sent (an ISO time sorts as text; one not known goes first), so the summary's
+    // "newest" are the newest.
+    std::stable_sort(view.sent.begin(), view.sent.end(), [](const LedgerView::Mail& a, const LedgerView::Mail& b) {
+        const auto key = [](const LedgerView::Mail& m) {
+            return !m.sent.empty() && m.sent[0] >= '0' && m.sent[0] <= '9' ? m.sent : std::string();
+        };
+        return key(a) < key(b);
+    });
     for (const auto& h : held_) {
         const auto* s = store_.find(h.session);
         if (!s || s->info.aiName != ai) continue;
@@ -4625,7 +4777,7 @@ std::string Hub::returnSummary(SessionId id, const std::vector<std::string>* wai
     auto view = ledgerView(id, waiting);
     if (!owed.hard && !inFlight(view)) return {};
     view.changed = std::move(owed.said);
-    return renderLedger(view, kReturnHead) + "\n\n";
+    return renderLedger(view, kReturnHead, kReturnSentNamed) + "\n\n";
 }
 
 std::string Hub::setDuty(SessionId from, const std::string& ai, const LedgerAsk& ask, std::string& why) {
@@ -4686,7 +4838,20 @@ std::string Hub::ledgerAsk(SessionId from, const LedgerAsk& ask, std::string& wh
     const auto& ai = source->info.aiName;
     const auto now = goalClock_();
     if (ask.action == "duty") return setDuty(from, ai, ask, why);
-    if (ask.action == "list") return renderLedger(ledgerView(from), kLedgerHead);
+    if (ask.action == "list") {
+        auto view = ledgerView(from);
+        for (const auto id : store_.ids())
+            if (const auto* s = store_.find(id);
+                    s && s->info.aiName == ai && (!s->driver.endedWork.empty() || !s->driver.endedWorkLater.empty())) {
+                // Shown as the AI will be sent it next: newer evidence over the line it supersedes.
+                auto lines = s->driver.endedWork;
+                supersedeEndedWork(lines, s->driver.endedWorkLater, true);
+                view.endedWork.push_back("- notice ended-work-" + std::to_string(s->driver.endedWorkId) +
+                                         ", conversation " + std::to_string(id) + ":");
+                for (const auto& line : lines) view.endedWork.push_back("  - " + line);
+            }
+        return renderLedger(view, kLedgerHead);
+    }
     if (ask.action == "declare") {
         if (!oneLine(ask.what, kMaxOwnWhat)) {
             why = "Say what you own in what: one line of at most " + std::to_string(kMaxOwnWhat) + " bytes.";

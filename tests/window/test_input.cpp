@@ -2404,6 +2404,51 @@ void emptyEnterNudgeFlashesTheScanner() {
     }
 }
 
+// The cosmetic nudge on an idle AI shows the knight rider too (AGENTS.md "Prompts and sending", LOCKED: an empty Enter
+// on an idle AI, and Command-Enter on nothing, are "nudge sound + knight rider"). On the stopped (grey) cell, the frame
+// after the press lights the lamp brighter than the grey ever is, the flash only falls, and once the nudge's flash and
+// dark have passed the cell is exactly the grey it was: nothing is sent. Plant: draw the lamp's colour from the cell's
+// activity alone (0 when idle, as v1.0.19 did), and the frame after the press is still grey.
+void idleNudgeFlashesTheStoppedCell() {
+    for (PrAppModifierFlags modifiers : {PrAppModifierFlags(0), PrAppModifierFlags(style::kCommand)}) {
+        Harness h;
+        h.model.append(0, Entry{EntryKind::AI, "Done."});
+        h.view.cursor = [](std::size_t) { return CursorState::Idle; };
+        const auto& style = h.view.windowApp.transcriptStyle;
+        const auto tab = h.active().id;
+        for (int i = 0; i < 240; ++i) h.frame();             // settled: the grey cell
+        const auto grey = scannerLamps(h);
+        CHECK(grey.size() == 1);
+        if (grey.size() != 1) continue;
+        h.frame();
+        CHECK(scannerLamps(h) == grey);                       // still while stopped
+        h.enter(modifiers);                                   // the cosmetic nudge: idle, nothing typed, nothing held
+        const double nudged = h.view.scanners[tab].nudged;
+        CHECK(nudged > 1000);
+        CHECK(h.active().draft.empty() && h.active().held.empty());
+        h.frame();
+        const auto flash = scannerLamps(h);
+        CHECK(flash.size() == 1);
+        if (flash.size() != 1) continue;
+        if (!(flash[0] > grey[0]))
+            std::fprintf(stderr, "  idle nudge (%s): lamp %g after the press, grey %g\n",
+                         modifiers ? "Command-Enter" : "Enter", flash[0], grey[0]);
+        CHECK(flash[0] > grey[0]);
+        double last = flash[0];
+        while (h.time + 1.0 / 60 < nudged + style.scannerNudgeSeconds) {
+            h.frame();
+            const auto lamps = scannerLamps(h);
+            if (lamps.size() != 1) { CHECK(lamps.size() == 1); break; }
+            CHECK(lamps[0] <= last);                          // the flash only falls
+            last = lamps[0];
+        }
+        for (int i = 0; i < 60; ++i) h.frame();               // past the flash and the dark
+        CHECK(h.time - nudged > style.scannerNudgeSeconds + style.scannerNudgeDarkSeconds);
+        CHECK(scannerLamps(h) == grey);                       // the stopped cell again, exactly
+        CHECK(h.active().transcript.size() == 1);             // nothing sent
+    }
+}
+
 PrColor16 inkOf(const Harness& h, PrLayoutNode node) {
     const auto record = prLayoutStyleRecord(h.tree, prLayoutNodeStyle(h.tree, node));
     return prLayoutColorStyleRecord(h.tree, record.groups[PrLayoutGroup_Color]).color;
@@ -13273,6 +13318,7 @@ const InputCase kInputCases[] = {
     {"enterHoldsAndEmptyEnterSendsExactlyTheText", [] { enterHoldsAndEmptyEnterSendsExactlyTheText(); }},
     {"emptyEnterWhileWorkingTakesTheQueue", [] { emptyEnterWhileWorkingTakesTheQueue(); }},
     {"emptyEnterNudgeFlashesTheScanner", [] { emptyEnterNudgeFlashesTheScanner(); }},
+    {"idleNudgeFlashesTheStoppedCell", [] { idleNudgeFlashesTheStoppedCell(); }},
     {"logoutRequiresAnExplicitEnterAndNeverBecomesChat", [] { logoutRequiresAnExplicitEnterAndNeverBecomesChat(); }},
     {"enterInThePromptLeavesSignInToTheAccountMenu", [] { enterInThePromptLeavesSignInToTheAccountMenu(); }},
     {"commandEnterSendsTheHeldAndTheDraft", [] { commandEnterSendsTheHeldAndTheDraft(); }},
@@ -13573,7 +13619,7 @@ int main(int argc, char** argv) {
     if (argc >= 3 && std::string(argv[1]) == "--scanner-frames") return scannerFrames(argc, argv);
     if (argc == 3 && std::string(argv[1]) == "--nudge-shot") return nudgeShot(argv[2]);
     if ((argc == 3 || argc == 4) && std::string(argv[1]) == "--queue-shot") return queueShot(argv[2], argc == 4);
-    if (argc == 2 && std::string(argv[1]) == "--nudge") { emptyEnterWhileWorkingTakesTheQueue(); emptyEnterNudgeFlashesTheScanner(); sentWhileWorkingShowsQueuedThenTheSecondEnterNudges(); if (failures) std::fprintf(stderr, "%d checks failed\n", failures); return failures ? 1 : 0; }
+    if (argc == 2 && std::string(argv[1]) == "--nudge") { emptyEnterWhileWorkingTakesTheQueue(); emptyEnterNudgeFlashesTheScanner(); idleNudgeFlashesTheStoppedCell(); sentWhileWorkingShowsQueuedThenTheSecondEnterNudges(); if (failures) std::fprintf(stderr, "%d checks failed\n", failures); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--immediate") {
         goalShowsOnThePress();
         stopShowsNoGreyAheadOfTheServer();

@@ -7,7 +7,7 @@
 // and does what Drivers does with the supervisor's output (Drivers::sent and Drivers::run: Hub::busWritten for what
 // was written, Hub::busWakeFailed for what waited when a start failed).
 //
-//   bus_mail_walk <seed> <steps> <out.tla> [--faulty-untracked]
+//   bus_mail_walk <seed> <steps> <out.tla> [--faulty-untracked | --faulty-keepcut]
 //
 // The steps it records, each with what the code holds after it: the messages held (the store's held receipts not yet
 // given), waiting (the supervisor's state, by message id), written in a turn, what each send was answered and what
@@ -19,11 +19,17 @@
 //   queue / drain      the person queues a prompt for bo, and it is taken
 //   wakefail           bo's driver failed to start with messages waiting
 //   end                bo's turn ends
+//   restart            the server restarts with bo's turn open: the store is opened again under a new hub, and bo's
+//                      supervisor is made again over its state as Drivers::startSession makes it, after
+//                      Hub::cutTurnMail; the turn it opens first to tell bo to go on carries no message, and is run
+//                      to its end within the next `hello` (the model has no such turn)
 // The driver's own steps that change none of that (an idle driver exiting, the next start) are not records.
 //
 // The fault, for the test that shows the check can fail:
 //   --faulty-untracked  the hub is never told what was written (Stella's report: a receipt said accepted and nothing
 //                       after): what an id says stays queued after its message was given in a turn
+//   --faulty-keepcut    a restart puts nothing back (the code before 2026-12-05): the cut turn's messages stay
+//                       delivered, never given again
 
 #include <algorithm>
 #include <cstdio>
@@ -52,6 +58,7 @@ using namespace nexus::sync;
 
 constexpr std::size_t kMsgs = 12;
 constexpr std::size_t kTurns = 40;
+constexpr std::size_t kRestarts = 2;     // server restarts with a turn open
 
 struct Rng {
     std::uint64_t s;
@@ -125,7 +132,8 @@ private:
 
 class Walk {
 public:
-    Walk(std::uint64_t seed, bool untracked) : rng_{seed * 2654435761u + 1}, untracked_(untracked), driver_(*this) {
+    Walk(std::uint64_t seed, bool untracked, bool keepCut)
+        : rng_{seed * 2654435761u + 1}, untracked_(untracked), keepCut_(keepCut), driver_(*this) {
         registry_.accounts.push_back({"w", "driver"});
         registry_.ais.push_back({"ada", {}, {}, {}});
         registry_.ais.push_back({"bo", {"w"}, "w", {}});
@@ -162,13 +170,15 @@ public:
 
     // The walk did what its check is about: a held message given later, a turn opened with two or more that waited,
     // a message written into a running turn, and a failed start met by a message that waited.
-    bool fired() const { return released_ && batched_ && steered_ && wakeFailed_; }
+    bool fired() const { return released_ && batched_ && steered_ && wakeFailed_ && restarted_; }
 
     void write(const std::string& path, std::uint64_t seed) const {
         std::ofstream out(path);
         out << "---- MODULE BusMailTraceData ----\n"
             << "\\* Written by tests/server/bus_mail_walk.cpp, seed " << seed << (untracked_ ? ", --faulty-untracked" : "")
+            << (keepCut_ ? ", --faulty-keepcut" : "")
             << ".\nEXTENDS Naturals, Sequences\nTraceMsgs == " << kMsgs << "\nTraceTurns == " << kTurns
+            << "\nTraceCrashes == " << kRestarts
             << "\nTraceSignedIn == " << flag(startSignedIn_)
             << "\nTrace == <<\n";
         for (std::size_t i = 0; i < trace_.size(); ++i) out << trace_[i] << (i + 1 < trace_.size() ? ",\n" : "\n");
@@ -228,6 +238,7 @@ private:
         if (busy_) ops.insert(ops.end(), {"drain", "drain"});
         if (sup_->phase() == Phase::Starting && signedIn_ && turns_ < kTurns) ops.insert(ops.end(), {"hello", "hello", "hello"});
         if (sup_->phase() == Phase::Starting) ops.push_back("crash");
+        if (!idleTurn && restarts_ < kRestarts) ops.push_back("restart");
         if (working) ops.insert(ops.end(), {"done", "done", "done"});
         if (sup_->phase() == Phase::Idle && idleTurn) ops.push_back("exit");
         return ops;
@@ -244,6 +255,10 @@ private:
     // Drivers::run's part for the hub: each text written is delivered (Hub::busWritten), and a start that failed with
     // messages waiting met them (Hub::busWakeFailed).
     void took(const Output& o) {
+        // What Drivers::changes keeps of the step in the store, with the turn's messages (Hub::turnMailAfter).
+        DriverState next = sup_->state();
+        next.turnMail = Hub::turnMailAfter(committed_, next, o.busIds);
+        committed_ = std::move(next);
         for (const auto& text : o.busWritten) {
             const auto ids = idsIn(text);
             if (ids.size() > 1) batched_ = true;
@@ -255,8 +270,8 @@ private:
                                       text.compare(line + 7, 2, "20") == 0 ? "sent" : "arrival";
                 written_.push_back(number(id));
             }
-            if (!untracked_) hub_->busWritten(bo_, text);
         }
+        if (!untracked_ && !hub_->busWritten(bo_, o.busIds)) fail("the store refused a delivered mark");
         const bool failed = std::any_of(o.effects.begin(), o.effects.end(),
                                         [](const Effect& e) { return !e.problemCode.empty(); });
         if (failed && sup_->state().openTurn == 0 && !sup_->state().waiting.empty()) {
@@ -415,7 +430,15 @@ private:
             busy_ = false;
             push(op, observe());
         } else if (op == "hello") {
-            supStep("open", s.message(driver::Hello{1, "h", {"steer", "settled"}}, now_));
+            Output o = s.message(driver::Hello{1, "h", {"steer", "settled"}}, now_);
+            if (s.state().openTurn != openBefore_ && o.busWritten.empty()) {
+                // After a restart the first turn is the server's own, telling bo to go on (kInterruptedPrompt): it
+                // carries no message, and runs to its end here; the turn after it opens with what waits.
+                took(o);
+                const std::uint64_t turn = s.state().openTurn;
+                o = endTurn(turn);
+            }
+            supStep("open", o);
             if (s.phase() != Phase::Working && s.phase() != Phase::Idle) fail("hello left the driver starting");
         } else if (op == "crash") {
             supStep("wakefail", s.exited("exited with status 1", now_));
@@ -423,23 +446,66 @@ private:
             supStep("exit", s.exited("exited", now_));
         } else if (op == "done") {
             const std::uint64_t turn = s.state().openTurn;
-            std::vector<std::uint64_t> into;
-            for (const auto& w : s.written()) into.push_back(w.id);
-            if (!into.empty()) {
-                took(s.message(driver::Queue{turn, into, {}}, now_));
-                took(s.message(driver::Queue{turn, {}, {}}, now_));
-            }
-            took(s.message(driver::Settled{turn, false}, now_));
             // The turn's end, then (when more waits) the next turn's opening in the same step.
-            openBefore_ = turn;
-            supStep("end", s.message(driver::Done{turn, driver::Outcome::Ok, std::nullopt, std::nullopt}, now_));
+            supStep("end", endTurn(turn));
+        } else if (op == "restart") {
+            restart();
         }
+    }
+
+    // Turn `turn` ends well: what was written into it taken, settled, done. The done's own output is returned.
+    Output endTurn(std::uint64_t turn) {
+        Supervisor& s = *sup_;
+        std::vector<std::uint64_t> into;
+        for (const auto& w : s.written()) into.push_back(w.id);
+        if (!into.empty()) {
+            took(s.message(driver::Queue{turn, into, {}}, now_));
+            took(s.message(driver::Queue{turn, {}, {}}, now_));
+        }
+        took(s.message(driver::Settled{turn, false}, now_));
+        openBefore_ = turn;
+        return s.message(driver::Done{turn, driver::Outcome::Ok, std::nullopt, std::nullopt}, now_);
+    }
+
+    // The server restarts with bo's turn open: what the store holds is opened again under a new hub, and bo's
+    // supervisor is made again over its state as committed (committed_), as Drivers::startSession makes it:
+    // Hub::cutTurnMail and Hub::putBack first, then the supervisor, which cuts the turn.
+    void restart() {
+        ++restarts_;
+        DriverState state = committed_;
+        std::string why;
+        hub_.reset();
+        if (!ds_.open(fs_, "store", &why, {})) fail("open again: " + why);
+        hub_.emplace(ds_, Limits{}, &driver_);
+        hub_->useAccounts(registry_, nullptr);
+        hub_->goalsWith([this] { return clock_; });
+        hub_->reportSignedIn("w", signedIn_);
+        if (!keepCut_) {
+            const auto cut = hub_->cutTurnMail(bo_, state);
+            if (!cut) fail("the store refused a step of the cut turn");
+            std::vector<std::string> replay;
+            for (const auto& c : *cut) replay.push_back(Hub::replayPrompt(c.prompt));
+            Hub::putBack(state, replay, isServerPrompt);
+        }
+        Output o;
+        sup_.emplace(config(), state, now_, &o);
+        took(o);
+        // What the code put back waits again: no longer written in a turn, until a turn writes it again.
+        std::set<std::size_t> back;
+        for (const auto& text : sup_->state().waiting)
+            for (const auto& id : idsIn(text)) back.insert(number(id));
+        std::erase_if(written_, [&](std::size_t m) { return back.contains(m); });
+        writtenBefore_ = written_.size();
+        openBefore_ = sup_->state().openTurn;
+        restarted_ = true;
+        push("restart", observe());
     }
 
     friend class Driver;
 
     Rng rng_;
     bool untracked_;
+    bool keepCut_;
     Driver driver_;
     store::MemFs fs_;
     DurableStore ds_;
@@ -461,11 +527,13 @@ private:
     std::size_t writtenBefore_ = 0;
     std::uint64_t openBefore_ = 0;
     Output pending_;
+    DriverState committed_;     // the supervisor's state as the store would hold it, with the open turn's messages
     std::string giving_;
     bool pendingBus_ = false;
     View view_;
     std::vector<std::string> trace_;
-    bool released_ = false, batched_ = false, steered_ = false, wakeFailed_ = false;
+    bool released_ = false, batched_ = false, steered_ = false, wakeFailed_ = false, restarted_ = false;
+    std::size_t restarts_ = 0;
 };
 
 std::vector<SessionChange> Driver::prepareBus(SessionId id, const std::string& prompt, std::string& why) {
@@ -479,8 +547,9 @@ void Driver::sent(SessionId, bool accepted) { walk_.sent(accepted); }
 
 int main(int argc, char** argv) {
     const bool untracked = argc == 5 && std::strcmp(argv[4], "--faulty-untracked") == 0;
-    if (argc < 4 || argc > 5 || (argc == 5 && !untracked)) {
-        std::fprintf(stderr, "usage: bus_mail_walk <seed> <steps> <out.tla> [--faulty-untracked]\n");
+    const bool keepCut = argc == 5 && std::strcmp(argv[4], "--faulty-keepcut") == 0;
+    if (argc < 4 || argc > 5 || (argc == 5 && !untracked && !keepCut)) {
+        std::fprintf(stderr, "usage: bus_mail_walk <seed> <steps> <out.tla> [--faulty-untracked | --faulty-keepcut]\n");
         return 2;
     }
     const std::uint64_t seed = std::strtoull(argv[1], nullptr, 10);
@@ -488,14 +557,14 @@ int main(int argc, char** argv) {
     // A walk that never held, batched, steered and failed a start would pass for the wrong reason: try the seed's
     // next attempts until one does all four.
     for (std::uint64_t attempt = 0; attempt < 1000; ++attempt) {
-        Walk walk(seed * 1000 + attempt, untracked);
+        Walk walk(seed * 1000 + attempt, untracked, keepCut);
         walk.run(steps);
         if (walk.fired()) {
             walk.write(argv[3], seed);
             return 0;
         }
     }
-    std::fprintf(stderr, "bus_mail_walk: no walk from seed %llu held, batched, steered and failed a start in 1000 "
-                 "attempts\n", static_cast<unsigned long long>(seed));
+    std::fprintf(stderr, "bus_mail_walk: no walk from seed %llu held, batched, steered, failed a start and restarted "
+                 "with a turn open in 1000 attempts\n", static_cast<unsigned long long>(seed));
     return 1;
 }
