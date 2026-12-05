@@ -9715,8 +9715,12 @@ bool routeSessionMenu(View& view, PrUi* ui, const PrAppEvent& event) {
             // Any other key is the menu's and does nothing: it is modal for keys until Enter or Escape (Glenn,
             // 2026-12-04, "i then press enter to select", "or esc to abort"; agreed "sure" to the modal menu).
             else k = SessionMenuGesture::Key::Other;
-            // The menu's keys are its own, the lift too; they act on the press only, as every binding.
-            if (event.kind == PrAppEventKind_KeyUp || event.keyboard.repeat) return true;
+            // The menu's keys are its own, the lift too; they act on the press only, as every binding, except that a
+            // held Up or Down keeps stepping on the key's repeat (ui_flags session_menu_repeats; Glenn, 2026-12-04:
+            // "repeats don't work in session menu up/down").
+            const bool steps = k && (*k == SessionMenuGesture::Key::Up || *k == SessionMenuGesture::Key::Down);
+            if (event.kind == PrAppEventKind_KeyUp) return true;
+            if (event.keyboard.repeat && !(steps && view.windowApp.surface.flags.session_menu_repeats)) return true;
             if (toAI) {
                 // Glenn, 2026-12-04: "OK when I have sessions select menu up, left/right should go to prev/next AI and
                 // open up the session menu for that AI OK? this creates easy nav."
