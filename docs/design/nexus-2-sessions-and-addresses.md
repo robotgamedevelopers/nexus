@@ -59,9 +59,13 @@ if a session closes with mail waiting, the mail moves to the continuing session,
    binding (another machine, another path, no binding, or a store whose `next` is below the binding's) opens
    **read-only**. A read-only copy keeps the GUID, says `read-only` in `who` and `/info`, and never mints, delivers,
    moves mail or fires timers.
-3. **Becoming home is an explicit verb** (`nexus-server take-home`), run by the person. It keeps the server GUID only
-   if the journal's last record is a `retired, handed over at next=N` marker written by the old home server as its
-   last act. Otherwise it mints a new server GUID (rule 1.4). Either way it writes the new binding.
+3. **Becoming home is an explicit verb** (`nexus-server take-home`), run by the person. As its last act, the old home
+   server writes a **retired** marker that names exactly one destination: `next=N`, the destination's machine id and
+   store path, and a one-time handover id. `take-home` keeps the server GUID only on that destination, and only if the
+   journal's last record is that marker and its handover id has not been used. It then records the handover id as
+   used, in the same step that writes the new binding. Any other copy of the same journal (another machine or path,
+   or a second copy of the marker replayed) stays read-only, or, if it is made home anyway, mints a fresh GUID
+   (rule 1.4).
 
 ## 1. Identity
 
@@ -148,17 +152,31 @@ if a session closes with mail waiting, the mail moves to the continuing session,
    continuing). Glenn's "including your own" is read as "your own AI's other sessions". An immediate send that
    resolves to the sending session itself is refused when it is accepted. Mail later moved to its own sender (4.1) is
    delivered marked "your own message, moved".
-5. **Delivery: never lost, and at most one turn per message.** Taking a message binds it to a nexus turn number in a
-   store commit, made before anything reaches the vendor. The prompt carries the message id. When the harness accepts
-   the turn, the driver reports the vendor's turn id, and the server records it. After a crash, before offering any
-   taken message whose turn id is missing, the driver reads the harness session for the message id: if the harness
-   has it, that turn is recorded; if not, the message is offered again, under a new turn number. A message with a
-   recorded turn is never offered again, even if that turn was cut. Every v2 driver must be able to make that check.
+5. **Delivery: never lost, and at most one turn per message.**
+   - **Take.** One store commit, before anything reaches the vendor, binds the message to its **originating session**
+     (the identity it is offered in), a nexus turn number, and a fresh **attempt id**. The prompt carries the message's
+     stable id, so every later lookup matches by id, never by text.
+   - **Accept.** When the harness accepts the turn, the driver reports the vendor's turn id, and the server records
+     it. A recorded turn is final. If the turn is cut, it stays visible in the transcript as interrupted, and the
+     message is never offered again.
+   - **Unconfirmed attempts.** An attempt with no recorded turn is **pending**. It is resolved only by reconciling
+     against the originating session's harness session, and only behind a **fence**: the harness process that held
+     the offer must have been ended, and its end confirmed. Only then is a lookup that does not find the message id
+     final (the attempt failed, and the message may be offered again under a new attempt). A lookup that finds it
+     records that turn. A lookup that cannot be made, or that ran before the fence, decides nothing, and the attempt
+     stays pending.
+   - **Pending blocks moving.** While an attempt is pending, the message stays bound to its originating session and is
+     never forwarded, moved (4.1), returned or deleted (4.5). The sender's delivery status says "awaiting confirmation
+     from rowan.84". Archiving 84 or removing its AI first reconciles every pending attempt in it, behind the fence.
+     What is still pending stays bound to 84 (archived) until a later reconcile, after a restart or a Load, settles it.
+   - Every v2 driver must support the fence (end and confirm) and the lookup by message id (10.2).
 6. **Timers** belong to the AI: a `key` is shared by the AI's sessions, and `scheduled` lists each timer with the
    session that set it. When a timer is **set**, a name or id address resolves to that session's identity (a
    self-wake, to the setting session's identity). A bare `<ai>` is kept as is and resolves when the timer **fires**.
    At firing, an identity that has been archived forwards under 4.4. A self-wake is accepted from the timer, so 3.4
-   does not refuse it.
+   does not refuse it. **Firing is one store transaction** (one home server, one store): it consumes the due
+   occurrence and enqueues its envelope together. Each firing has a stable occurrence id (the timer's id and its due
+   time), and enqueueing deduplicates on it, so a firing is never lost and never doubled.
 7. **Outside AIs on nova-bus, until A9 replaces it.** For each live session, the home server reads a nova-bus stream
    `nexus/<ai>.<id>`, and `nexus/<ai>-<slug>` while the session is named, and routes what arrives to that session.
    nova-bus stream names are case-sensitive and the table is not, so nexus names every stream by the address
@@ -171,8 +189,8 @@ if a session closes with mail waiting, the mail moves to the continuing session,
 
 ## 4. Mail when a session is archived
 
-1. Archiving (Command-W, the only way a session closes) moves every message still in its inbox (accepted, with no
-   recorded turn) to the AI's continuing session, **in the same store transaction as the archive**. If the archived
+1. Archiving (Command-W, the only way a session closes) moves every message still in its inbox that was never taken,
+   and every taken message whose attempt has failed after reconciling (3.5), to the AI's continuing session, **in the same store transaction as the archive**. If the archived
    session was continuing, the new one is chosen first. If none is left, the mail is held for the AI, and the session
    that becomes continuing next (3.2) takes it.
 2. Moved messages join the inbox in acceptance-time order, merged with what is there.
@@ -180,7 +198,9 @@ if a session closes with mail waiting, the mail moves to the continuing session,
    to rowan (rowan.12), moved from rowan-inky (rowan.84), which was archived".
 4. Mail sent later to an archived session's **identity** (a reply, a timer) goes the same way: to the continuing
    session, or held. Its short addresses are refused (2.8).
-5. **Removing an AI.** Mail held for it, and mail in its sessions' inboxes, goes back to each sender with a notice. Mail
+5. **Removing an AI.** After its pending attempts are reconciled (3.5), mail held for it and mail in its sessions'
+   inboxes goes back to each sender with a notice. Attempts still pending keep the AI's record, as removed, until they
+   are settled. Mail
    to an identity of one of its sessions is refused ("that AI was removed"). Sessions record their AI by a
    never-reused internal id, not by its name, so a new AI that reuses the name gets none of the old AI's mail or
    sessions.
@@ -222,12 +242,14 @@ lands, sends to another nexus's identity are refused (2.8).
 | record | field | meaning |
 |---|---|---|
 | A2's install record | `server_guid *bytes`, `predecessors [](guid, next)` | 1.1, 1.4 |
-| the journal | a `retired` record: `next`, the handover's time | 0.3 |
+| the journal | a `retired` record: `next`, destination machine id and store path, a one-time handover id, its time | 0.3 |
+| A2's install record | `used_handovers []` | 0.3 |
 | the home binding (a file beside, not in, the store) | GUID, machine id, store path, high-water `next` | 0.2, 1.2 |
 | `Snapshot` | `next_session` (exists) | 1.2 |
 | A8's session record | `ai_uid` (the AI's never-reused internal id) | 4.5 |
-| A9's message record | `from_server`, `from_ai`, `from_session`, `from_address`, `to_address`, `to_session`, `turn`, `vendor_turn`, `moved_to`, `moved_at` | 3, 4 |
-| A6's timer record | `set_by_session`, `to` (an identity, or a bare `<ai>`) | 3.6 |
+| A9's message record | `from_server`, `from_ai`, `from_session`, `from_address`, `to_address`, `to_session`, `origin_session`, `attempt`, `turn`, `vendor_turn`, `pending`, `moved_to`, `moved_at` | 3, 4 |
+| A6's timer record | `set_by_session`, `to` (an identity, or a bare `<ai>`), `last_occurrence` | 3.6 |
+| A9's message record | `occurrence` (a timer firing's id; enqueue deduplicates on it) | 3.6 |
 | `SessionChange` (wire) | none | `who` and `/info` are the server's text |
 
 **Store format.** The server GUID is in **v2's first store format** (A2's), before any v2 build can be last good, so
@@ -255,19 +277,31 @@ store, not just pure functions, which closes the gap #969's reader found.
   address grammar: `<ai>` (continuing), `<ai> \o "-" \o slug` (named), `<ai> \o "." \o id`, and
   `guid \o "." \o id` (identity). `AddAI` never takes a name ending in `.<digits>`, and `Name` never takes a slug
   ending in it.
-- State, per store: `guid`, `writable`, `binding`, `next`, `predecessors`, `retired`; `live` and `archived` sessions
-  (`ai`, `id`, `name`); `cont[ai]`; `inbox[s]`; `held[ai]`; `turn[m]`, `vendorTurn[m]`; `timers`; `lastHolder`.
-  Across stores: `harness[m]` (what the vendor has seen), `everMinted` (pairs of GUID and id).
+- State, per store: `guid`, `writable`, `binding`, `next`, `predecessors`, `retired` (with destination and handover
+  id), `usedHandovers`; `live` and `archived` sessions (`ai`, `id`, `name`); `cont[ai]`; `inbox[s]`; `held[ai]`;
+  per message `origin`, `attempts` (each pending, failed or turned), `vendorTurn`; `timers` with occurrences;
+  `lastHolder`. Across stores: `harness[s]` (per harness session, the message ids it has accepted, made **visible**
+  to a lookup only after a delay), `proc[s]` (the harness process holding an offer: running, ended, confirmed),
+  and `everMinted` (pairs of GUID and id). Three stores: the home store and two competing destination copies.
 - Actions: `Open`, `Name`, `AddAI`, `RemoveAI`, `RosterAdd`, `Send`, `Reply`, `SetTimer`, `Fire`, `Take`,
-  `VendorAccept`, `RecordTurn`, `Reconcile`, `Archive`, `Load`, `Compact`, `Swap`, `Retire`, `Copy` (to the second
-  store), `OpenStore` (binding check), `TakeHome`, and `Crash` before and after each commit.
+  `Offer` (two independent offers of one message may race), `VendorAccept` (possibly late, after the driver died),
+  `MakeVisible`, `RecordTurn`, `EndProcess`, `ConfirmEnd`, `Reconcile`, `Archive`, `Load`, `Compact`, `Swap`,
+  `Retire`, `Copy` (to either destination copy), `ReplayMarker`, `OpenStore` (binding check), `TakeHome`, and `Crash`
+  before and after each commit (including between consuming a timer and enqueueing, in both orders, which the single
+  transaction makes impossible).
 - Invariants:
   - `AddressUnique`: each address maps to at most one target.
   - `OneWritable`: at most one writable store per GUID.
   - `IdOnce`: no pair of GUID and id is minted twice, in one store or across both.
-  - `NeverLost`: every accepted message is in exactly one inbox or `held`, has a recorded turn, or was returned to its
-    sender with a notice. Every unfired timer is in `timers`.
-  - `OneTurn`: `harness` holds each message in at most one turn.
+  - `NeverLost`: every accepted message is in exactly one inbox or `held`, is bound to its origin with a pending
+    attempt, has a recorded turn, or was returned to its sender with a notice. Every timer occurrence is either still
+    due in `timers` or has its envelope accepted, never neither.
+  - `OneTurn`: across every harness session, each message id is accepted in at most one turn, including through
+    archive, restart and Load.
+  - `FencedRetry`: a new attempt for a message starts only after its previous attempt's process is confirmed ended and
+    a visible lookup missed it.
+  - `PendingStays`: a message with a pending attempt is never moved, forwarded, returned or deleted.
+  - `OneHandover`: a retired marker's GUID is kept by at most one store, its named destination.
   - `NoSelfSend`: no immediate send was accepted with its sender as its target.
   - `ContinuingUnique`: an AI with a live session has exactly one continuing session.
   - `ReplyByIdentity`: a reply's target is the original's `from` identity, or where 4.4 forwarded it.
@@ -275,17 +309,28 @@ store, not just pure functions, which closes the gap #969's reader found.
   - `ReadOnlyInert`: a read-only store never changes `next`, an inbox, `held` or `timers`.
   - `UsedOnlyCommitted`: no id appears in an envelope or in `harness` before its mint commits.
 - Liveness (with `Take`, `VendorAccept` and `Reconcile` fair on every live session whose AI can run, and `Fire` fair):
-  an inbox message eventually has a recorded turn, and a timer eventually fires.
+  an inbox message is eventually taken, an attempt whose harness session is reachable is eventually settled, and a
+  timer eventually fires.
 - Reversed witnesses: an `Archive` that drops the inbox breaks `NeverLost`; a `Name` without the check breaks
   `AddressUnique`; the id form `<ai>-<id>` with `AddAI("c-2")` breaks `AddressUnique`; a `TakeHome` that keeps the
   GUID without the retired marker breaks `IdOnce`; an `OpenStore` that trusts the store's own path breaks `OneWritable`;
   a timer that resolves its name address at firing breaks `TimerTarget` after a rename; a reply resolved by name breaks
-  `ReplyByIdentity`; a `Take` that skips `Reconcile` breaks `OneTurn` after a crash.
+  `ReplyByIdentity`; a `Take` that skips `Reconcile` breaks `OneTurn` after a crash; an `Archive` that moves a pending
+  attempt breaks `OneTurn` (the stated case: accepted in 84, the driver dies, 84 is archived, the message runs again
+  in 12); a lookup before `ConfirmEnd` or `MakeVisible` that is taken as final breaks `OneTurn` (a late accept); a
+  `TakeHome` on a copy that is not the marker's destination, or a replayed marker, breaks `OneHandover`; firing that
+  consumes the timer in one step and enqueues in another breaks `NeverLost` at a crash between them.
+- Tests on a real store, counting vendor turns across both sessions: a crash before the accept and a crash after it,
+  each through archive, restart and Load; a crash between a timer's two writes, in both orders (each must be
+  impossible); two destination copies racing `take-home`.
 
 ## 10. Open questions, each with a recommendation
 
 1. **Closed: `<Product>-2` AI names against id addresses.** A defect of the first draft's `<ai>-<id>`. The `<ai>.<id>`
    form and rule 2.4 make the clash impossible.
-2. **Harnesses that cannot be asked whether they hold a prompt** (3.5). Recommendation: every v2 driver must answer.
-   A driver that cannot is not shipped.
+2. **Harnesses that cannot be fenced or asked whether they hold a prompt** (3.5). Recommendation: every v2 driver
+   must support both. A driver that cannot is not shipped.
+4. **A pending attempt that can never be settled** (its harness session is lost for good). Its message would stay
+   "awaiting confirmation" forever. Recommendation: only the person can release it, with one verb that offers it
+   again and says it may be a repeat. nexus never does this by itself.
 3. **The id in the tab's session column**: not shown, to stay minimal. `/info` and `who` have it.
