@@ -493,10 +493,10 @@ menu bar, does not hide the time.
 |---|---|---|---|
 | `clock.visible` | `true` | `config.json` | yes |
 | `clock.format` | `"{weekday} {day} {month} {hour12}:{minute} {ampm}"` | `config.json` | yes |
-| `clock.weekdays` | `["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]` | `config.json` | yes |
-| `clock.months` | `["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]` | `config.json` | yes |
-| `clock.am` | `"AM"` | `config.json` | yes |
-| `clock.pm` | `"PM"` | `config.json` | yes |
+| `clock.weekdays` | (value in 02-words-b.md) | `config.json` | yes |
+| `clock.months` | (value in 02-words-b.md) | `config.json` | yes |
+| `clock.am` | (value in 02-words-b.md) | `config.json` | yes |
+| `clock.pm` | (value in 02-words-b.md) | `config.json` | yes |
 | `ui_style.clock_size` | `28` | `config.json` | yes |
 | `ui_style.clock_margin_left` | `16` | `config.json` | yes |
 | `ui_style.clock_margin_right` | `22.4` | `config.json` | yes |
@@ -576,17 +576,17 @@ role sizes, weights and line heights) are in part B. Keys owned by other parts a
 
 | key | value | source | configurable |
 |---|---|---|---|
-| `ui_style.entry_gap` | `44.8` | `config.json` | yes |
-| `ui_style.bubble_padding_x` | `29.96` | `config.json` | yes |
-| `ui_style.bubble_padding_y` | `21` | `config.json` | yes |
-| `ui_style.bubble_max_percent` | `66.666667` | `config.json` | yes |
-| `ui_style.person_bubble_max_percent` | `50` | `config.json` | yes |
-| `ui_style.column_inset` | `16.8` | `config.json` | yes |
+| `ui_style.entry_gap` | (value in 04-transcript.md) | `config.json` | yes |
+| `ui_style.bubble_padding_x` | (value in 04-transcript.md) | `config.json` | yes |
+| `ui_style.bubble_padding_y` | (value in 04-transcript.md) | `config.json` | yes |
+| `ui_style.bubble_max_percent` | (value in 04-transcript.md) | `config.json` | yes |
+| `ui_style.person_bubble_max_percent` | (value in 04-transcript.md) | `config.json` | yes |
+| `ui_style.column_inset` | (value in 04-transcript.md) | `config.json` | yes |
 | `ui_style.footer_padding` | `28` | `config.json` | yes |
 | `ui_style.action_width` | `80` | `config.json` | yes |
 | `ui_style.output_border_width` | `1` | `config.json` | yes |
-| `ui_style.transcript_selection_opacity` | `0.65` | `config.json` | yes |
-| `ui_style.credits_outline_width` | `1` | `config.json` | yes |
+| `ui_style.transcript_selection_opacity` | (value in 04-transcript.md) | `config.json` | yes |
+| `ui_style.credits_outline_width` | (value in 04-transcript.md) | `config.json` | yes |
 | `ui_style.attachment_stamp_offset` | `14` | `config.json` | yes (read by no code in v1.0.19) |
 
 - `entry_gap`: between transcript items. `bubble_padding_x`/`_y`: inside bubbles and cards. `bubble_max_percent` and
@@ -621,13 +621,13 @@ role sizes, weights and line heights) are in part B. Keys owned by other parts a
   `scanner_spread`, `scanner_decay_seconds`, `scanner_glow_radius`, `scanner_glow_strength`, `scanner_core`, and the
   eighteen cursor colour keys `cursor_busy_dim_*`, `cursor_busy_bright_*`, `cursor_working_*`, `cursor_idle_*`,
   `cursor_down_*` and `cursor_lost_*` (each `_lightness`, `_chroma`, `_hue`).
-- 07-cards-menus-bars.md: `selector_padding_lines`, `account_chevron_scale`, `account_anchor_extra_height`,
+- 07-cards-menus-bars-a.md: `selector_padding_lines`, `account_chevron_scale`, `account_anchor_extra_height`,
   `account_row_extra_height`, `dialog_margin`, `dialog_width`, `dialog_inset`, `focused_outline_width`,
   `focused_outline_inset`.
 - 08-indicators-motion-scroll.md: `highlight_sdr_pulse`, `highlight_sdr_flash`, `highlight_hdr_floor`,
   `highlight_hdr_pulse`, `highlight_hdr_flash` (the selected tab's pulse uses them), `glyph_birth_spacing`,
   `scroll_page_fraction`. Also `transcript_style.highlight_seconds` and `flash_seconds`.
-- 10-keys-behaviour.md: `notification_interval_seconds`.
+- 10-keys-behaviour-b.md: `notification_interval_seconds`.
 
 ## ui_colors
 

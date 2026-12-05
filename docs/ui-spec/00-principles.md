@@ -45,15 +45,15 @@ The files, by what each owns:
 |---|---|
 | 00-principles.md | purpose, the principles of the whole window, why Starlark, the customizability principles, the AI vs human colour scheme (keys and meanings only) |
 | 01-customizing.md | how an AI customizes nexus: tools, layers, validation, refusal, undo, what is locked, examples |
-| 02-words.md | every `ui_text.*` value and every other sentence a person can read |
-| 03-chrome-roles-glyphs.md | `ui_fonts`, text roles, `ui_colors`, `ui_palette`, `ui_style` layout keys not owned below, the overlay window and its opacity, the tab strip (`tab_style`, `tab_labels`), the clock, glyphs and icons, `style.h` |
+| 02-words-a.md, 02-words-b.md | every `ui_text.*` value and every other sentence a person can read |
+| 03-chrome-roles-glyphs-a.md, -b.md | `ui_fonts`, text roles, `ui_colors`, `ui_palette`, `ui_style` layout keys not owned below, the overlay window and its opacity, the tab strip (`tab_style`, `tab_labels`), the clock, glyphs and icons, `style.h` |
 | 04-transcript.md | the transcript column: the AI's bubbles and others' messages after sending, Markdown, `quote_style`, data cards (`/usage`, `/info`), hide mode, find matching, lone lines |
 | 05-prompt-entry.md | the prompt field, caret, Markdown as typed, growth, paste and images, the sending, queued, held, sent and refused bubbles, the queue, steering, every key in the prompt (including the LOCKED prompting and sending table), `prompt_style.*` |
 | 06-knight-rider-bar.md | the scanner and the state cursor: every state, sweep, glow, decay, nudge, pips; `transcript_style.scanner_*`, `ui_style` `cursor_*`, glow and scanner keys |
-| 07-cards-menus-bars.md | every modal, card, dialog, menu, picker and bar, and the keys inside each; `message_card.*`, `account_menu.*`, the help sheet, the find bar, the session menu |
+| 07-cards-menus-bars-a.md (cards, modals, help sheet), 07-cards-menus-bars-b.md (menus, pickers, bars) | every modal, card, dialog, menu, picker and bar, and the keys inside each; `message_card.*`, `account_menu.*`, the help sheet, the find bar, the session menu |
 | 08-indicators-motion-scroll.md | other indicators, the overlay's show and hide motion, `ui_scroll`, finger scroll, tap slop, reveal |
 | 09-sound.md | every `sounds.*` slot, synthesis, playback per platform, which event plays which cue |
-| 10-keys-behaviour.md | global keys and keys on surfaces not owned above, focus and dismissal, client commands, limits, notifications, launch and overlay behaviour, `ui_flags` and `ui_keys` not owned elsewhere |
+| 10-keys-behaviour-a.md (keys, focus, dismissal), 10-keys-behaviour-b.md (commands, limits, notifications, launch) | global keys and keys on surfaces not owned above, focus and dismissal, client commands, limits, notifications, launch and overlay behaviour, `ui_flags` and `ui_keys` not owned elsewhere |
 
 ## 2. Principles
 
@@ -396,14 +396,14 @@ person's keyboard prints them.
 - AGENTS.md:121: "no labels, hints or placeholder text (a tool for experts)".
 - Owner, 2026-12-02 (AGENTS.md:410): "When you are on a mac, you should show keys as on a mac."
 
-Where it shows: the words are `ui_text.*` (02-words.md).
+Where it shows: the words are `ui_text.*` (02-words-a.md).
 
 How to check: `window_input` `nothingAroundTheOpenPrompt` (tests/window/test_input.cpp:9585); `help_overlay_unit`
 `everyCharacterDraws`.
 
 Live code differs: the shipped `close_session.ask` sentence (config.json, the `close_session` group) is a long
 explanation ("Press Enter to close this session. Its place under the session limit is freed, ..."); its wording is
-owned by 02-words.md, which judges it.
+owned by 02-words-a.md, which judges it.
 
 ### 2.15 The form factor decides, never the operating system
 

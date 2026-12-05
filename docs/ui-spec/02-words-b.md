@@ -5,7 +5,7 @@ numbers: v1.0.19 (commit 8ed00239). A "Merged, not yet live:" note follows each 
 
 ## Find bar
 
-Command-F opens a find bar over the transcript (07-cards-menus-bars.md); Enter and Shift-Enter step, Escape closes.
+Command-F opens a find bar over the transcript (07-cards-menus-bars-b.md); Enter and Shift-Enter step, Escape closes.
 
 | key | value | source | configurable |
 |---|---|---|---|
@@ -21,7 +21,7 @@ The count beside the field, its loading form while older history is still coming
 ## Secrets and vault
 
 `/secrets` opens the vault card for the AI's account: a list of stored secret names, a page to read one, a page to set
-one. Enter opens the focused name (`src/view.cpp:6974`; keys: 07-cards-menus-bars.md). When an AI asks for a secret, or a sign-in needs a code, the ask
+one. Enter opens the focused name (`src/view.cpp:6974`; keys: 07-cards-menus-bars-a.md). When an AI asks for a secret, or a sign-in needs a code, the ask
 card shows one line and a field; Enter submits.
 
 | key | value | source | configurable |
@@ -58,7 +58,7 @@ card shows one line and a field; Enter submits.
 ## Server and connection
 
 While the window connects, each tab shows `connecting_label` as a whole-window line. When the link is lost, after one
-second every AI and dashboard tab shows the Disconnected card (07-cards-menus-bars.md). A status line names the link's
+second every AI and dashboard tab shows the Disconnected card (07-cards-menus-bars-a.md). A status line names the link's
 state under a waiting dashboard and in the status panel.
 
 | key | value | source | configurable |
@@ -83,7 +83,7 @@ state under a waiting dashboard and in the status panel.
 ### Server dialog (iOS and Android)
 
 The phone and tablet apps have no server to start with. The Server dialog asks for one as user@host; the field's
-problem line names what is wrong (keys: 07-cards-menus-bars.md).
+problem line names what is wrong (keys: 07-cards-menus-bars-a.md).
 
 | key | value | source | configurable |
 |---|---|---|---|
@@ -170,7 +170,7 @@ The WSL lines are Windows only and end with no full stop.
 
 On an iPhone the tab strip is replaced by a list of tabs. Its bottom holds an "Open <AI>" button and a microphone button
 for talking to an AI by voice; a voice line above them says what was heard or what went wrong. These are touch
-controls; a hardware keyboard on iPhone reaches the window keys (10-keys-behaviour.md).
+controls; a hardware keyboard on iPhone reaches the window keys (10-keys-behaviour-a.md).
 
 | key | value | source | configurable |
 |---|---|---|---|
@@ -212,7 +212,7 @@ controls; a hardware keyboard on iPhone reaches the window keys (10-keys-behavio
 ## Notifications
 
 When an AI asks a question, finishes a long turn or needs the person, the system shows a notification (when, and its
-sound: 10-keys-behaviour.md, 09-sound.md). Its action opens the session.
+sound: 10-keys-behaviour-a.md, 09-sound.md). Its action opens the session.
 
 | key | value | source | configurable |
 |---|---|---|---|
@@ -290,7 +290,7 @@ noise like this".
 ## Help sheet
 
 Command-? (Command-Shift-/) opens the help sheet: a full-window card listing the slash commands and keys in groups
-(layout, colours, key names and keys: 07-cards-menus-bars.md). Escape closes it. Its words are below. The shipped config
+(layout, colours, key names and keys: 07-cards-menus-bars-a.md). Escape closes it. Its words are below. The shipped config
 has no `help` key: every `help.*` value is the Starlark default, configurable as `help.<key>`.
 
 | key | value | source | configurable |
@@ -371,7 +371,7 @@ prompt_history "Prompt history (empty prompt)"; Go to oldest and newest move to 
 | `clock.am` | "AM" | config.json | yes |
 | `clock.pm` | "PM" | config.json | yes |
 
-- These fill the tab strip's clock (format and placement: 03-chrome-roles-glyphs.md) and the credits reset line. The
+- These fill the tab strip's clock (format and placement: 03-chrome-roles-glyphs-a.md) and the credits reset line. The
   fallbacks at `window.star:10-11`, `:19` and `src/ui_settings.h:62` (`UiClockNames`) are the same.
 - Tab labels (`window.star:741`): an AI's name with its first letter upper-cased; the dashboard's `tab_labels.sprint`;
   a terminal's program title, else `const:src/remote_terminals.cpp:294:title`.

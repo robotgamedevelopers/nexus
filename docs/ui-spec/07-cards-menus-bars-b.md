@@ -376,8 +376,8 @@ view.cpp:4072). Narrow window: the field keeps 40 percent; the count and buttons
 |---|---|---|---|
 | `find_keys` | {"Command+F": "open", "Command+G": "next", "Command+Shift+G": "previous"} | config.json | configurable: `find_keys` |
 | `find_bar_keys` | {"Enter": "next", "Shift+Enter": "previous", "Escape": "close"} | config.json | configurable: `find_bar_keys` |
-| `ui_colors.find_match` | "#5c4a12" | config.json | configurable |
-| `ui_colors.find_current` | "#c77a1a" | config.json | configurable |
+| `ui_colors.find_match` | (value in 03-chrome-roles-glyphs-a.md) | config.json | configurable |
+| `ui_colors.find_current` | (value in 03-chrome-roles-glyphs-a.md) | config.json | configurable |
 | `const:src/view.cpp:4024:find bar gap` | 8 | src/view.cpp:4024 | not yet configurable (C++ at view.cpp:4024) |
 | `const:src/view.cpp:4025:find bar padding` | 6 top and bottom | src/view.cpp:4025 | not yet configurable |
 | `const:src/view.cpp:4034:find field width` | 40 percent | src/view.cpp:4034 | not yet configurable |

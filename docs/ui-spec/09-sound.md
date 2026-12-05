@@ -1,586 +1,736 @@
-# 6. Sound
+# 09 Sound
 
-This part specifies the window's sounds: the cues (type S1, what each sound is) and the event-to-cue map (type S2,
-which sound plays when). It also covers how a cue is synthesised and played on each platform, the mute switches, and
-the sound of a system notification. Keys, menus, modals, the prompt and notifications themselves are other parts; they
-are named here by key only.
+This part describes every sound the vanilla nexus window makes: what nexus sounds like overall, each cue (a "slot")
+in words and then in values, how a cue is made into samples and played on each platform, the switches that silence
+it, the sound of a system notification, and the event-to-cue map (which press or event plays which slot). Keys,
+menus, modals, the prompt and notifications themselves belong to other parts; they are named here by key or by part
+only. Every `sounds.*` value in the spec is written here and nowhere else.
 
-Line numbers are from the worktree at `origin/main` 9e91ef29 (UI-spec skeleton commit 31317a96).
+Line numbers: v1.0.19 (tag 8ed00239, the build installed on the owner's machine). Where origin/main has merged a
+change that is not in v1.0.19, a "Merged, not yet live" note follows the item.
 
-## 6.0 How a cue's value reaches the window
+Paths: `view.cpp` is `src/view.cpp`, `view.h` is `src/view.h`, `frame_host.cpp` is `src/frame_host.cpp`,
+`main.cpp` is `src/main.cpp`, `window_app.*` is `src/window_app.*`, `window.star` is `policy/rules/client/window.star`,
+`config.json` is `policy/rules/config.json`. Other parts: 05 (prompt entry), 06 (scanner), 07a/07b (cards, menus,
+bars), 08 (indicators and the overlay's motion), 10 (keys and behaviour), 02 (words), 01 (customizing).
 
-- The shipped policy answers the window with `sounds`, passed through whole: `"sounds": config.get("sounds", {})`
-  (`window.star:992`). So every cue the running window plays is the `config.json` `sounds` entry of the same name.
-- The window reads the answer in `readSurface` (`src/window_app.cpp:708-766`). It first resets every slot to the C++
-  default (`surface = {}`), then reads each slot by name. A slot the answer leaves out keeps the C++ default.
-- The C++ default of a slot is the `Chirp` initialiser (`src/ui_audio_cue.h:26-30`): its gain is 0, so the slot is
-  silent. The one exception is `copy`, whose C++ default is audible (`src/window_app.h:138`).
-- `cmake/ui_defaults.cmake` generates nothing for `sounds`. Before the policy first answers, and in a window with no
-  policy, every slot but `copy` is silent.
-- A `sounds` value the window cannot read (a field out of range, a bad `parts`) makes the whole window answer invalid:
-  `readSurface` returns false and the window refuses the answer with "invalid UI settings, ..."
-  (`src/window_app.cpp:1128-1130`).
-- Configurable: `sounds.<slot>` for every slot below, live, through a person's layer.
+## Terms
 
-## 6.1 S1 Cues
+- **Cue**: one short sound the window plays, described by numbers (pitches, length, level). Nothing is recorded or
+  read from a sound file; every cue is computed when it plays.
+- **Slot**: a named place the window looks up a cue, such as `sounds.tab`. Each slot plays on its own events.
+- **Glide**: a tone whose pitch moves in a straight line (in Hz) from a start pitch to an end pitch.
+- **Struck**: a level shape like a plucked or tapped note: a fast rise over the first tenth of the cue, then a fall to
+  nothing at its end. Its loudest point, at a tenth of the way through, is 0.81 of the cue's `gain`.
+- **Synth timbre**: four sine partials layered for a soft, bell-like colour (9.3).
+- **Voice**: the one player that sounds every cue (9.6).
+- **Gain**: a cue's level, 0 to 1 of full scale. 0 is silent.
+- **dBFS**: decibels relative to full scale; gain 0.1 is -20 dBFS.
+- **Direct**: a call site that plays through `View::playChirp` or `App::play`, not muted by the lock screen. **Chirp**:
+  a call site that plays through `View::chirp`, which the lock screen mutes (9.7).
+- **Configurable**: "configurable: this key" means the row's own `sounds.*` key changes it live, from the shipped
+  policy or a person's layer (01). "not yet configurable" names the C++ that holds it.
 
-### The cue format
+## 9.0 What nexus sounds like
 
-A cue is one part, or 2 to 4 parts played one after another as one cue. Each part has the fields below. A field left
-out keeps the `Chirp` default.
+Nexus is mostly quiet. It makes no sound while an AI works, thinks or answers, and none when a reply arrives in the
+window. Its sounds answer the person's own hands: a press, a click, a tab change, a send. Three exceptions sound
+without a press: a short fanfare when the window launches on the desktop, a bright rising sweep when an account
+finishes signing in, and the send blip when a prompt the person sent from another device shows in the transcript.
 
-| key | value | source |
-|---|---|---|
-| `const:src/ui_audio_cue.h:26:Chirp.startHz` (field `from_hz`) | 440 | src/ui_audio_cue.h:26 |
-| `const:src/ui_audio_cue.h:26:Chirp.endHz` (field `to_hz`) | 440 | src/ui_audio_cue.h:26 |
-| `const:src/ui_audio_cue.h:26:Chirp.durationMs` (field `duration_ms`) | 50 | src/ui_audio_cue.h:26 |
-| `const:src/ui_audio_cue.h:26:Chirp.gain` (field `gain`) | 0 | src/ui_audio_cue.h:26 |
-| `const:src/ui_audio_cue.h:27:Chirp.synth` (field `synth`) | false | src/ui_audio_cue.h:27 |
-| `const:src/ui_audio_cue.h:28:Chirp.notes` (field `notes`) | 1 | src/ui_audio_cue.h:28 |
-| `const:src/ui_audio_cue.h:29:Chirp.attackMs/decayMs/sweepMs/gapMs` (fields `attack_ms`, `decay_ms`, `sweep_ms`, `gap_ms`) | 0 | src/ui_audio_cue.h:29 |
-| `const:src/ui_audio_cue.h:30:Chirp.noise` (field `noise`) | false | src/ui_audio_cue.h:30 |
-| `const:src/ui_audio_cue.h:34:kChirpMostNotes` | 4 | src/ui_audio_cue.h:34 |
-| `const:src/ui_audio_cue.h:35:kChirpMostParts` | 4 | src/ui_audio_cue.h:35 |
-| `const:src/window_app.cpp:715:from_hz range` | 40 to 8000 | src/window_app.cpp:715 |
-| `const:src/window_app.cpp:716:to_hz range` | 40 to 8000 | src/window_app.cpp:716 |
-| `const:src/window_app.cpp:717:duration_ms range` | 5 to 1500 | src/window_app.cpp:717 |
-| `const:src/window_app.cpp:719:notes range` | 1 to kChirpMostNotes, a whole number | src/window_app.cpp:719-720 |
-| `const:src/window_app.cpp:721:gain range` | 0 to 1 | src/window_app.cpp:721 |
-| `const:src/window_app.cpp:722:attack_ms range` | 0 to 100 | src/window_app.cpp:722 |
-| `const:src/window_app.cpp:723:decay_ms range` | 0 to 4000 | src/window_app.cpp:723 |
-| `const:src/window_app.cpp:724:sweep_ms range` | 0 to 1000 | src/window_app.cpp:724 |
-| `const:src/window_app.cpp:725:gap_ms range` | 0 to 1000 | src/window_app.cpp:725 |
+Every cue is short and soft. Most last 24 to 220 ms; the longest is the 850 ms launch swell. Levels run from gain
+0.012 (the menu tick, about -38 dBFS) to 0.12 (the sign-in fanfare, about -18 dBFS), well under a system alert. Each
+cue is a single synthesized sine glide or a pair of struck notes, mono, the same on both speakers. Rising glides mean
+"yes, something happened or opened" (confirm, open, dialog, send, ready, startup, nudge). Falling glides mean "away,
+back, gone" (close, tab, cancel, discard, copy, step). Pitches sit in the middle of the keyboard (185 to 1660 Hz).
 
-Rules of the format (`src/window_app.cpp:712-757`):
+A new cue never waits: it starts on the press, and the cue still sounding fades out under it in 5 ms. Pressing fast
+makes each new cue a little quieter, so a burst never stacks into a loud crackle (9.6).
 
-- `from_hz` and `to_hz`: the pitch at the start and the end.
-- `duration_ms`: the part's length, not counting `gap_ms`.
-- `gain`: the level, 0 to 1. A cue whose first part has gain 0 is silent; nothing is opened or played for it
-  (`src/ui_audio.cpp:34`, `src/ui_audio_cue.cpp:12`).
-- `notes`: with 2 to 4, the part is that many equal notes instead of one glide.
-- `synth`: a layered, bell-like timbre (6.1, "The synth").
-- A part is *shaped* when any of `attack_ms`, `decay_ms`, `sweep_ms` or `noise` is set. A shaped part must have
-  `notes` 1, or the answer is refused (`src/window_app.cpp:728-729`).
-- `parts`: an array of 2 to `kChirpMostParts` parts, and nothing else beside it in the object
-  (`src/window_app.cpp:740-741`). Each element is a part object, or the name (a string) of another `sounds` entry that
-  is one part with no `parts` of its own. Every part in `parts` must have gain above 0 (`src/window_app.cpp:752`).
-- Precision on the way to the voice (`src/ui_audio_cue.cpp:10-29`): pitches are rounded to whole Hz, durations,
-  decays, sweeps and gaps to whole milliseconds, attack to tenths of a millisecond, gain to 1/65535 (a non-zero gain
-  never rounds to 0).
+Nexus is silent:
+- for every cue whose gain is 0 (as shipped: `sounds.hold`, the sound of Enter adding to the queued bubble);
+- while the lock screen shows (except the overlay's own cues and the menu cues, 9.7);
+- in a conversation the person made quiet with `/quiet`;
+- on the old window while a restart hands over to the new one (desktop);
+- before the policy first answers, for every slot but `copy` (9.1);
+- when the system has no working audio output (the cue is dropped, a line goes to nexus.log, 9.6).
 
-### The synth
+The system's own notification sound (when nexus posts a notification for a session that needs the person) is the
+platform's default sound, never a nexus cue (9.8).
 
-How the voice turns a part into samples (`src/ui_audio_cue.cpp:78-122`). `t` runs from 0 to 1 over the part (after its
-gap); `s` is the sample count since the gap.
+## 9.1 How a cue's value reaches the window
 
-| key | value | source |
-|---|---|---|
-| `const:src/ui_audio_cue.cpp:102:strike` | `min(1, 10t) * (1 - t)^2` | src/ui_audio_cue.cpp:102 |
-| `const:src/ui_audio_cue.cpp:93:synth partials` | `0.55 sin(p) + 0.25 sin(1.501 p) + 0.14 sin(2.008 p) + 0.06 sin(3 p)` | src/ui_audio_cue.cpp:93, :114 |
-| `const:src/ui_audio_cue.cpp:116:synth single-note swell` | `sin(pi t)^2` | src/ui_audio_cue.cpp:116-117 |
-| `const:src/ui_audio_cue.cpp:84:sweep curve` | `from + (to - from) * (1 - exp(-4 s / sweep))` | src/ui_audio_cue.cpp:84 |
-| `const:src/ui_audio_cue.cpp:86:decay curve` | `exp(-6.907755 * max(0, s - attack) / decay)` | src/ui_audio_cue.cpp:86 |
-| `const:src/ui_audio_cue.cpp:87:end fade` | `rate / 1000.0` samples (1 ms) | src/ui_audio_cue.cpp:87-88 |
+The shipped policy hands the window its `sounds` object whole: `"sounds": config.get("sounds", {})`
+(`window.star:905`). So the cue the running window plays for a slot is the `config.json` entry of the same name, or a
+person's layer over it (01).
 
-**A plain part** (not shaped):
-- One note: a sine whose pitch moves in a straight line from `from_hz` to `to_hz`. Its level is the strike: a fast
-  rise over the first tenth, then a fall to nothing at the end.
-- `notes` 2 to 4: the part is cut into that many equal notes. Note `k` holds one pitch, stepping evenly from `from_hz`
-  (first note) to `to_hz` (last note). Each note has its own strike, so the level is 0 at every note's start and end and
-  the steps never click. Equal pitches make a double tap.
-- `synth`: the sine is replaced by the four partials. A single-note synth part swells and fades (`sin(pi t)^2`) instead
-  of striking. A synth part with several notes keeps the strike per note.
+The window reads the object in `readSurface` (`window_app.cpp:614-634`). It first resets every slot to its C++
+default (`surface = {}`, `:615`), then reads each of the 14 slots by name. A slot the object leaves out keeps its C++
+default. A field a slot leaves out keeps the C++ default for that field (the `Chirp` initialiser, `src/ui_audio_cue.h:17-21`).
+Names the window does not know (another slot name, another field) are ignored.
 
-**A shaped part** (always one note):
-- Pitch: a straight line from `from_hz` to `to_hz`; with `sweep_ms`, the sweep curve instead (nearly at `to_hz` by
-  `sweep_ms`, then holding), like a drum's kick.
-- Level: a linear rise over `attack_ms`; then, with `decay_ms`, an exponential fall that reaches -60 dB `decay_ms`
-  after the attack; and always a fade over the last millisecond so it never clicks off.
-- `noise`: the wave is seeded white noise, the same samples every time, and the pitch fields do nothing (a tick).
-- `synth` applies to a shaped part too (the four partials).
+- C++ default of every slot but `copy`: gain 0, so silent.
+- C++ default of `copy`: an audible cue (`window_app.h:106`; 9.4). `config.json` has no `copy` entry, so the shipped
+  window plays this C++ value.
+- Nothing is generated for `sounds` by `cmake/ui_defaults.cmake`. The desktop reads the policy's answer once before
+  the window runs (`main.cpp:1840`), so the launch cue already uses `config.json`.
+- A `sounds` value out of range (9.2), a non-object `sounds`, or a slot that is not an object makes the whole window
+  answer invalid: `readSurface` returns false and the window refuses the answer with the "invalid UI settings, ..."
+  reason (`window_app.cpp:985-986`; what the window does with a refused answer is in 01).
+- Configurable: `sounds.<slot>.<field>` for every slot and field below, live. `sounds` is not on the locked list
+  (01).
 
-**Gap and parts:** `gap_ms` is silence before the part. The parts of a cue follow one another with no gap but their
-own. The oscillator phase restarts at 0 for each part.
+## 9.2 The cue format
 
-### The slots
+A cue is one glide. Its fields:
 
-The window has 20 slots (`src/window_app.cpp:759-765`). `config.json` defines 17 of them and one extra entry,
-`chick`, that no slot reads. Three slots (`copy`, `menu_open`, `menu_close`) are not in `config.json`; they take the C++
-default.
+- `from_hz`, `to_hz`: the pitch at the start and at the end. The pitch moves in a straight line in Hz.
+- `duration_ms`: the length.
+- `gain`: the level, 0 to 1. A gain of 0 plays nothing: no output is opened for it (`src/ui_audio.cpp:27`).
+- `notes`: 1 for one glide. With 2 to 4, the cue is that many equal notes in a row instead of a glide. Note `k` holds
+  one pitch, stepping evenly from `from_hz` (first note) to `to_hz` (last note); each note is struck on its own, so
+  the level is 0 at every note's start and end and the steps never click. Two equal pitches make a double tap.
+- `synth`: false for a pure sine; true for the synth timbre (9.3).
 
-| key | value | source |
-|---|---|---|
-| `sounds.cancel.attack_ms` | 12 | config.json |
-| `sounds.cancel.decay_ms` | 15 | config.json |
-| `sounds.cancel.duration_ms` | 30 | config.json |
-| `sounds.cancel.from_hz` | 285 | config.json |
-| `sounds.cancel.gain` | 0.05 | config.json |
-| `sounds.cancel.to_hz` | 285 | config.json |
-| `sounds.chick.attack_ms` | 0.2 | config.json |
-| `sounds.chick.decay_ms` | 5 | config.json |
-| `sounds.chick.duration_ms` | 8 | config.json |
-| `sounds.chick.gain` | 0.09 | config.json |
-| `sounds.chick.noise` | true | config.json |
-| `sounds.close.duration_ms` | 165 | config.json |
-| `sounds.close.from_hz` | 680 | config.json |
-| `sounds.close.gain` | 0.09 | config.json |
-| `sounds.close.to_hz` | 245 | config.json |
-| `sounds.modal_open.attack_ms` | 1 | config.json |
-| `sounds.modal_open.decay_ms` | 45 | config.json |
-| `sounds.modal_open.duration_ms` | 50 | config.json |
-| `sounds.modal_open.from_hz` | 590 | config.json |
-| `sounds.modal_open.gain` | 0.0207 | config.json |
-| `sounds.modal_open.synth` | true | config.json |
-| `sounds.modal_open.to_hz` | 590 | config.json |
-| `sounds.session_menu_open.duration_ms` | 24 | config.json |
-| `sounds.session_menu_open.from_hz` | 1660 | config.json |
-| `sounds.session_menu_open.gain` | 0.012 | config.json |
-| `sounds.session_menu_open.to_hz` | 1440 | config.json |
-| `sounds.session_close.parts[0].attack_ms` | 1 | config.json |
-| `sounds.session_close.parts[0].decay_ms` | 45 | config.json |
-| `sounds.session_close.parts[0].duration_ms` | 50 | config.json |
-| `sounds.session_close.parts[0].from_hz` | 590 | config.json |
-| `sounds.session_close.parts[0].gain` | 0.0207 | config.json |
-| `sounds.session_close.parts[0].synth` | true | config.json |
-| `sounds.session_close.parts[0].to_hz` | 590 | config.json |
-| `sounds.session_close.parts[1].attack_ms` | 3 | config.json |
-| `sounds.session_close.parts[1].decay_ms` | 70 | config.json |
-| `sounds.session_close.parts[1].duration_ms` | 60 | config.json |
-| `sounds.session_close.parts[1].from_hz` | 300 | config.json |
-| `sounds.session_close.parts[1].gain` | 0.0292 | config.json |
-| `sounds.session_close.parts[1].to_hz` | 270 | config.json |
-| `sounds.confirm.duration_ms` | 80 | config.json |
-| `sounds.confirm.from_hz` | 580 | config.json |
-| `sounds.confirm.gain` | 0.09 | config.json |
-| `sounds.confirm.to_hz` | 920 | config.json |
-| `sounds.dialog.duration_ms` | 70 | config.json |
-| `sounds.dialog.from_hz` | 465 | config.json |
-| `sounds.dialog.gain` | 0.07 | config.json |
-| `sounds.dialog.to_hz` | 620 | config.json |
-| `sounds.discard.duration_ms` | 24 | config.json |
-| `sounds.discard.from_hz` | 750 | config.json |
-| `sounds.discard.gain` | 0.045 | config.json |
-| `sounds.discard.to_hz` | 250 | config.json |
-| `sounds.hold.gain` | 0 | config.json |
-| `sounds.nudge.duration_ms` | 220 | config.json |
-| `sounds.nudge.from_hz` | 660 | config.json |
-| `sounds.nudge.gain` | 0.053 | config.json |
-| `sounds.nudge.notes` | 2 | config.json |
-| `sounds.nudge.synth` | false | config.json |
-| `sounds.nudge.to_hz` | 990 | config.json |
-| `sounds.open.duration_ms` | 145 | config.json |
-| `sounds.open.from_hz` | 310 | config.json |
-| `sounds.open.gain` | 0.11 | config.json |
-| `sounds.open.to_hz` | 820 | config.json |
-| `sounds.ready.duration_ms` | 320 | config.json |
-| `sounds.ready.from_hz` | 285 | config.json |
-| `sounds.ready.gain` | 0.12 | config.json |
-| `sounds.ready.to_hz` | 1140 | config.json |
-| `sounds.send.duration_ms` | 65 | config.json |
-| `sounds.send.from_hz` | 520 | config.json |
-| `sounds.send.gain` | 0.045 | config.json |
-| `sounds.send.to_hz` | 690 | config.json |
-| `sounds.session_new.attack_ms` | 6 | config.json |
-| `sounds.session_new.decay_ms` | 90 | config.json |
-| `sounds.session_new.duration_ms` | 60 | config.json |
-| `sounds.session_new.from_hz` | 500 | config.json |
-| `sounds.session_new.gain` | 0.08 | config.json |
-| `sounds.session_new.to_hz` | 650 | config.json |
-| `sounds.startup.duration_ms` | 850 | config.json |
-| `sounds.startup.from_hz` | 185 | config.json |
-| `sounds.startup.gain` | 0.11 | config.json |
-| `sounds.startup.synth` | true | config.json |
-| `sounds.startup.to_hz` | 555 | config.json |
-| `sounds.step.duration_ms` | 24 | config.json |
-| `sounds.step.from_hz` | 1660 | config.json |
-| `sounds.step.gain` | 0.012 | config.json |
-| `sounds.step.to_hz` | 1440 | config.json |
-| `sounds.tab.duration_ms` | 42 | config.json |
-| `sounds.tab.from_hz` | 710 | config.json |
-| `sounds.tab.gain` | 0.07 | config.json |
-| `sounds.tab.to_hz` | 510 | config.json |
-| `const:src/window_app.h:138:copyChirp` (slot `sounds.copy`, not in config.json) | `{1600, 480, 32, 0.04f}` (from_hz, to_hz, duration_ms, gain) | src/window_app.h:138 |
-| `const:src/window_app.h:139:menuOpenChirp` (slot `sounds.menu_open`, not in config.json) | the `Chirp` default (gain 0: silent) | src/window_app.h:139 |
-| `const:src/window_app.h:139:menuCloseChirp` (slot `sounds.menu_close`, not in config.json) | the `Chirp` default (gain 0: silent) | src/window_app.h:139 |
+Values a field takes when left out, and the ranges the window accepts:
 
-What each sounds like, and where it plays (the full conditions are in 6.3):
-
-#### `open`
-A plain, struck, rising glide. The overlay showing (desktop only).
-
-#### `close`
-A plain, struck, falling glide. The overlay hiding (desktop only). It is never the close of a tab or session
-(`src/window_app.h:141-142`).
-
-#### `startup`
-A long, slow, rising synth glide that swells and fades. Once at launch, when the overlay's hotkey (or Linux's toggle
-listener) is in place (desktop only).
-
-#### `tab`
-A short, struck, falling glide. The selected tab changes.
-
-#### `step`
-A very quiet, very short, high falling tick. A menu's or picker's lit row moves.
-
-#### `session_menu_open`
-The same sound as `step` (identical values, separate slot). The session menu opens.
-
-#### `confirm`
-A struck, rising glide. Accepting: a modal's yes, a pick in a menu, a picker or a dialog.
-
-#### `cancel`
-A thin, flat, shaped tone: a short rise, then a quick decay. Backing out of a modal.
-
-#### `modal_open`
-A shaped synth bell at one pitch with a fast decay. It is the same sound as the first part of `session_close` (identical
-values). A modal whose declaration says `open_cue` shows with it.
-
-#### `session_close` (the close cue)
-Two shaped parts, high then low: the struck synth bell (as `modal_open`), then a plain tone about an octave lower,
-falling a little. A tab or AI session closed.
-
-#### `session_new`
-One shaped part: a short rising note with a short attack and an exponential decay; no click before it. Command-N making
-a new session.
-
-#### `send`
-A quiet, short, struck, rising glide (the send blip). A prompt sent.
-
-#### `hold`
-Silent as shipped (gain 0). A draft joining the queued bubble.
-
-#### `nudge`
-Two struck sine notes, the second higher (a rising two-note chime). The nudge, real or cosmetic.
-
-#### `discard`
-A quiet, very short, struck, falling glide. Command-Delete clearing a non-empty composer.
-
-#### `dialog`
-A struck, rising glide. The account selector, the account picker menu or the secret ask card appearing.
-
-#### `ready`
-A long, loud, struck, wide rising glide. An account finishing its sign-in.
-
-#### `copy` (C++ only)
-A quiet, short, struck, falling glide. Text copied to the clipboard.
-
-#### `menu_open`, `menu_close` (C++ only)
-Silent (gain 0). Each call site checks `gain > 0` before playing, so they cost nothing unless a person configures them.
-`menu_open` is the touch account menu opening; `menu_close` is Escape out of the session menu.
-
-#### `chick` (no slot)
-A shaped noise tick. No slot reads `sounds.chick`; it exists to be named from another cue's `parts`. As shipped no cue
-names it, so it never plays (see Disagreements).
-
-## 6.2 Playing a cue
-
-### The path
-
-1. A call site asks `View::chirp(cue)` (`src/view.h:496-498`), or calls `View::playChirp` directly (the menu sites,
-   6.3), or, on the desktop, `App::play` (`src/main.cpp:187`) for the overlay's cues.
-2. `View::chirp` plays nothing while the lock screen shows (`lockScreen`). `playChirp` and `App::play` do not check
-   the lock (see 6.3 notes).
-3. `playChirp` is `UiSounds::play` (`src/ui_sounds.cpp:11`, `:41-45`), the one path for every client (desktop
-   `main.cpp:874`, iOS `main_ios.cpp:764`, Android `main_android.cpp:811`). It plays nothing while `held` says so (the
-   desktop only, while a restart hands the window over to the new process: `src/main.cpp:874-875`). It sets the voice's
-   quiet from the selected conversation's /quiet choice, then hands the cue to the voice.
-4. `UiAudio::play` (`src/ui_audio.cpp:33-46`) drops the cue when its gain is 0, when `NEXUS_SILENT=1`, or when the
-   voice is quiet. Otherwise it packs the cue into a ticket and wakes the worker.
-5. The worker opens the platform output if none is open, and the output's render callback plays the cue.
-
-### The voice
-
-| key | value | source |
-|---|---|---|
-| `const:src/ui_audio.cpp:78:requested format` | `{48000, 2}` (Hz, channels) | src/ui_audio.cpp:78 |
-| `const:src/ui_audio.h:34:kSlots` | 8 | src/ui_audio.h:34 |
-| `const:src/ui_audio.cpp:132:cut fade` | `rate_ / 200` samples (5 ms) | src/ui_audio.cpp:132 |
-| `const:src/ui_audio.cpp:134:duck` | `sounding ? max(0.35f, duck_ * 0.7f) : 1.0f` | src/ui_audio.cpp:134 |
-| `const:src/ui_audio.cpp:103:worker wait` | 150ms | src/ui_audio.cpp:103 |
-| `const:src/ui_audio_session.h:28:kUiAudioStallMs` | 300 | src/ui_audio_session.h:28 |
-| `const:src/ui_audio_session.h:29:kUiAudioReplays` | 2 | src/ui_audio_session.h:29 |
-
-- One voice. A cue asked for while another waits replaces it: the newest wins (`src/ui_audio_session.cpp:5-7`).
-- A new cue starts at once, never waiting for the one playing. The one playing fades out under it over the cut fade.
-  A cue that starts while another still sounds is ducked, more for each repeat, down to the floor in the table; a cue
-  that starts on silence plays at full level (`src/ui_audio.cpp:125-145`).
-- Output is mono, the same sample on every channel, clamped to -1..1 (`src/ui_audio.cpp:173-174`).
-- The output stays open after a cue ends ("Drained" keeps it open, `src/ui_audio.cpp:106`). It closes only on /quiet
-  or when it is lost, and opens again on the next cue.
-- Lost output: when no render has come for `kUiAudioStallMs` with a cue in hand, the output is let go and the newest
-  untaken cue is handed to a fresh output, at most `kUiAudioReplays` times in a row, then dropped
-  (`src/ui_audio_session.cpp:46-71`).
-- An output that does not start drops its cue; the next cue tries again. The first refusal of a streak and the
-  recovery are each logged once to nexus.log (`src/ui_audio.cpp:50-65`).
-- Playback only: no backend touches audio input (`src/ui_audio_output.h:1-10`).
-
-### Per platform
-
-| Platform | Output | Notes |
-|---|---|---|
-| macOS | AudioQueue, float32, 3 buffers of 512 frames (`src/ui_audio_queue.cpp:10-11`) | Chosen over Core Audio's default-output unit, which asked macOS for the microphone (`src/ui_audio_output.h:3-7`). Log words "apple audioqueue". |
-| iOS, iPadOS | the same AudioQueue (`src/ui_audio_queue.cpp`) | At launch the app sets the audio session category to Ambient (`mixSoundsWithOthers`, `src/platform_ios.mm:31-36`, called at `src/main_ios.cpp:763`): cues mix with other apps' audio and follow the Ring/Silent switch. If that fails, a line is logged and a cue may pause other audio. |
-| Windows | Prax WASAPI, asked for by name (`src/ui_audio_prax.cpp:28-31`) | Log words "windows wasapi". |
-| Linux | PulseAudio simple API (`libpulse-simple.so.0`, stream name "ui sounds"), else ALSA (`libasound.so.2`, device "default"), loaded at run time (`src/ui_audio_pcm.h:48-52`, `src/ui_audio_pcm.cpp:136`, `:166`) | Target latency `kPcmLatencyMs` 30 (`src/ui_audio_pcm.h:52`). PipeWire serves the Pulse API through pipewire-pulse. With neither, one line says the sounds need PipeWire's pipewire-pulse, PulseAudio or ALSA (`src/ui_audio_linux.cpp:26-32`). |
-| Android | AAudio, output, float, low latency, shared, usage ASSISTANCE_SONIFICATION, content SONIFICATION (`src/ui_audio_aaudio.cpp:44-60`) | The system's volume for its own sounds sets the level; ringer silent/vibrate and Do Not Disturb mute it; no audio focus is taken, so music keeps playing (`src/ui_audio_aaudio.h:9-13`). |
-
-### Mute and quiet
-
-There are four switches, from widest to narrowest:
-
-1. **`NEXUS_SILENT=1`** in the environment (exactly "1"; `src/ui_audio_output.h:40-43`). The voice never starts and no
-   output is ever opened (`src/ui_audio.cpp:34`, `:78`). On the desktop it also stops system notifications
-   (`src/main.cpp:2206-2208`). Every test, screenshot, mock and bench run sets it.
-2. **The lock screen.** `View::chirp` plays nothing while `lockScreen` is set (`src/view.h:496-498`), so no sound says
-   what an AI did. The overlay's own cues and the menu sites do not go through it (6.3 notes).
-3. **The restart hand-over** (desktop): the old window plays nothing while a restart is in progress
-   (`src/main.cpp:874-875`).
-4. **/quiet and /loud**, per conversation. The commands `/quiet`, `/quiet on`, `/quiet off` and `/loud`
-   (`window.star:1192-1193`) are window commands (`window.star:194-195`); `/quiet off` and `/loud` turn sound on.
-   - The conversation key is the server's name, a space, and the sound scope: the session id, AI name and account of
-     the session the selected AI tab shows, or `local <tab>` without a link (`src/frame_host.cpp:1558-1565`,
-     `src/sound_choices.cpp:17-19`).
-   - No AI conversation selected: the key is empty, the cue plays at the default, and /quiet is refused with the
-     problem line "Select a connected AI conversation to change its sound." (`src/ui_sounds.cpp:30-32`; words are T1).
-   - The choice is kept in the client home: `quiet.txt` holds the default ("on\n" makes every conversation quiet by
-     default; nothing in the window writes it), and `session-quiet.txt` one row per conversation whose choice differs
-     from the default (`src/sound_choices.h:9-10`, `src/ui_sounds.cpp:15-24`). Default with no files: loud.
-   - Before each cue, the voice's quiet is set from the selected conversation's choice (`src/ui_sounds.cpp:43`). So
-     /quiet silences every cue while that conversation is selected (including tab, menu and overlay cues), and none
-     while another is.
-   - Turning quiet on drops any waiting cue and closes the output (`src/ui_audio_session.cpp:9-12`, `:39`).
-   - A client with no home (a window that shows a state file) never wires /quiet: every conversation is loud
-     (`src/ui_sounds.h:27-29`).
-   - /quiet does not affect system notifications.
-
-There is no global volume setting. Each cue's level is its `gain`. The platform's own volume applies.
-
-### System notification sounds
-
-A system notification (posted for an unseen session that needs the person; the notification part owns when) plays the
-platform's own notification sound, never a `sounds` cue.
-
-- Whether it sounds: `ui_flags.notification_sound` (copied per notice at `src/frame_host.cpp:2260`), and
-  `ui_flags.notification_when_active`: while nexus is the active app and that flag is off, the notice has neither
-  banner nor sound (`src/notice_look.h:18-21`).
-
-| Platform | With sound | Without sound |
-|---|---|---|
-| macOS | `UNNotificationSound.defaultSound` (`src/platform_mac.mm:611`) | `nil` |
-| iOS | `UNNotificationSound.defaultSound` (`src/platform_ios.mm:146`) | `nil` |
-| Linux | hint `sound-name` = `"message-new-instant"` (freedesktop sound naming) | hint `suppress-sound` true (`src/desktop_notify.cpp:413-414`) |
-| Windows | balloon flags without `NIIF_NOSOUND` | with `NIIF_NOSOUND` (`src/notice_tray.h:29-31`, `src/platform_win.cpp:302`) |
-| Android | no system notification is posted (`main_android.cpp` sets no `host.notify`) | |
-
-| key | value | source |
-|---|---|---|
-| `const:src/desktop_notify.cpp:413:Linux notification sound-name` | "message-new-instant" | src/desktop_notify.cpp:413 |
-
-## 6.3 S2 Event-to-cue map
-
-Every call site that plays a cue. "chirp" means `View::chirp` (muted by the lock screen); "direct" means `playChirp` or
-`App::play` (not muted by the lock screen). All are muted by /quiet, `NEXUS_SILENT` and a gain of 0.
-
-### Overlay and launch (desktop only: macOS, Windows, Linux)
-
-| event | condition | slot | source line |
+| key | value | source | configurable |
 |---|---|---|---|
-| overlay hides | the window was shown to the person (`shown`); direct | `close` | src/main.cpp:369 |
-| overlay shows, reversing a hide still fading out | direct | `open` | src/main.cpp:413 |
-| overlay shows (its revealed frame is ready, overlay mode) | direct | `open` | src/main.cpp:1350 |
-| launch | the overlay window exists and the hotkey registered (Linux: or the `--toggle` listener started); not played when registration failed; direct | `startup` | src/main.cpp:1111 |
+| `const:src/ui_audio_cue.h:18:Chirp.startHz` (field `from_hz` left out) | 440 | src/ui_audio_cue.h:18 | not yet configurable (C++ at src/ui_audio_cue.h:18) |
+| `const:src/ui_audio_cue.h:18:Chirp.endHz` (field `to_hz` left out) | 440 | src/ui_audio_cue.h:18 | not yet configurable (C++ at src/ui_audio_cue.h:18) |
+| `const:src/ui_audio_cue.h:18:Chirp.durationMs` (field `duration_ms` left out) | 50 | src/ui_audio_cue.h:18 | not yet configurable (C++ at src/ui_audio_cue.h:18) |
+| `const:src/ui_audio_cue.h:18:Chirp.gain` (field `gain` left out) | 0 | src/ui_audio_cue.h:18 | not yet configurable (C++ at src/ui_audio_cue.h:18) |
+| `const:src/ui_audio_cue.h:19:Chirp.synth` (field `synth` left out) | false | src/ui_audio_cue.h:19 | not yet configurable (C++ at src/ui_audio_cue.h:19) |
+| `const:src/ui_audio_cue.h:20:Chirp.notes` (field `notes` left out) | 1 | src/ui_audio_cue.h:20 | not yet configurable (C++ at src/ui_audio_cue.h:20) |
+| `const:src/ui_audio_cue.h:23:kChirpMostNotes` | 4 | src/ui_audio_cue.h:23 | not yet configurable (C++ at src/ui_audio_cue.h:23) |
+| `const:src/window_app.cpp:621:from_hz range` | 40 to 8000 | src/window_app.cpp:621 | not yet configurable (C++ at src/window_app.cpp:621) |
+| `const:src/window_app.cpp:622:to_hz range` | 40 to 8000 | src/window_app.cpp:622 | not yet configurable (C++ at src/window_app.cpp:622) |
+| `const:src/window_app.cpp:623:duration_ms range` | 5 to 1500 | src/window_app.cpp:623 | not yet configurable (C++ at src/window_app.cpp:623) |
+| `const:src/window_app.cpp:625:notes range` | 1 to kChirpMostNotes, a whole number | src/window_app.cpp:625 | not yet configurable (C++ at src/window_app.cpp:625) |
+| `const:src/window_app.cpp:626:gain range` | 0 to 1 | src/window_app.cpp:626 | not yet configurable (C++ at src/window_app.cpp:626) |
 
-### Prompt and sending (LOCKED table, AGENTS.md:156-168)
+Precision on the way to the voice (`src/ui_audio_cue.cpp:9-20`): the cue is packed into one 64-bit word. Pitches round
+to whole Hz, the length to whole milliseconds, the gain to 1/65535 (a gain above 0 never rounds to 0). The length in
+samples is `duration_ms * rate / 1000`, at least 1 (`:26`).
 
-The window.star rule (`window.star:1220-1263`) turns the key into ops; `promptKey` plays the cue on the press.
+**Merged, not yet live:** #996 (21ec30c5) adds shaped parts and multi-part cues: fields `attack_ms` (0-100),
+`decay_ms` (0-4000), `sweep_ms` (0-1000), `gap_ms` (0-1000), `noise`, and `parts` (2 to 4 parts played in a row, each
+an object or the name of another entry). A v1.0.19 window ignores these fields.
 
-| event | condition | slot | source line |
+## 9.3 The synth
+
+How the voice turns a cue into samples (`src/ui_audio_cue.cpp:33-57`). `t` runs from 0 to 1 over the cue. The phase of
+the oscillator starts at 0 for each cue.
+
+| key | value | source | configurable |
 |---|---|---|---|
-| nudge (empty Enter, nothing held; Command-Enter on nothing; full send; force full send) | the plan has `nudge` and the tab is an AI's; every press; chirp | `nudge` | src/view.cpp:5778 |
-| Enter on text (hold) | `hold_on_enter` (shipped on) and the draft was added to the held bubble; chirp | `hold` (silent) | src/view.cpp:5881 |
-| release: empty Enter sends the held bubble; Command-Enter with a bubble | not a nudge plan (the full send's one sound is the nudge), something to send (held text or ready attachments), and the window did not refuse the send; chirp | `send` | src/view.cpp:5893 |
-| send or queue of the draft | AI tab; the text is not empty and either does not start with `/` or is `/goal <text>` (`View::goalSetText`, `src/view.h:867-879`), or attachments are ready; not refused; chirp | `send` | src/view.cpp:5918-5922 |
-| a person's prompt shows in the server's transcript | not already blipped by this window on the press (`blipped_`), not the prompt merged by a take-queue (`takes_`); for example a prompt sent from another device; chirp | `send` | src/frame_host.cpp:676-690 |
+| `const:src/ui_audio_cue.cpp:37:strike` | `min(1, 10t) * (1 - t)^2` | src/ui_audio_cue.cpp:37 | not yet configurable (C++ at src/ui_audio_cue.cpp:37) |
+| `const:src/ui_audio_cue.cpp:49:synth partials` | `0.55 sin(p) + 0.25 sin(1.501 p) + 0.14 sin(2.008 p) + 0.06 sin(3 p)` | src/ui_audio_cue.cpp:49 | not yet configurable (C++ at src/ui_audio_cue.cpp:49) |
+| `const:src/ui_audio_cue.cpp:51:synth single-note swell` | `sin(pi t)^2` | src/ui_audio_cue.cpp:51-52 | not yet configurable (C++ at src/ui_audio_cue.cpp:51) |
 
-Notes:
-- Window commands (`/help`, `/clear`, `/logout`, `/restart`, `/stop`, `/close`, `/quit`, `/quiet`, `/loud`,
-  `/secrets`, `/model`, `/effort`) return before any send cue: they are silent. Of the slash lines sent to the AI, only
-  `/goal <text>` blips; `/goal`, `/goal clear` and `/goal off` do not.
-- Every prompt this window sends counts one mark in `blipped_` (`src/frame_host.cpp:1958`), and Command-N's opening
-  prompt counts too (`:1093-1097`), so the echo of each is silent. The take-queue clears the marks and sets `takes_`
-  (`:2078-2079`): the merged prompt that follows makes no blip.
-- A refused send (`sendRefused`) is decided before the cue, so it makes no sound.
+- **Plain cue** (`synth` false, `notes` 1): a sine whose pitch moves linearly from `from_hz` to `to_hz`, with the
+  strike as its level. Sample = `sin(phase) * strike(t) * gain`.
+- **Notes** (`notes` 2 to 4): the cue is cut into equal notes; each note has its own strike and holds its own pitch
+  (`:39-46`).
+- **Synth** (`synth` true): the sine is replaced by the four partials. The partials at 1.501 and 2.008 times the
+  pitch are slightly out of tune with whole ratios, which gives the soft bell colour. A synth cue of one note swells
+  and fades (`sin(pi t)^2`, loudest at the middle) instead of striking. A synth cue of several notes keeps the strike
+  per note (`:48-54`).
 
-### Tabs, sessions and the composer
+## 9.4 The slots
 
-| event | condition | slot | source line |
+The window has 14 slots (`window_app.cpp:628-634`): `copy`, `tab`, `confirm`, `open`, `close`, `dialog`, `cancel`,
+`startup`, `step`, `discard`, `hold`, `send`, `nudge`, `ready`. `config.json` (lines 134-213) defines 13 of them; `copy`
+takes its C++ default.
+
+Summary (the values are in the tables below; what plays each one is in 9.5):
+
+| slot | in words | plays on |
+|---|---|---|
+| `startup` | slow, warm bell swell rising over almost a second | desktop launch |
+| `open` | quick bright rising sweep | the overlay shows; a menu under an AI's tab opens |
+| `close` | longer falling sweep | the overlay hides |
+| `tab` | short falling tap | the selected tab changes |
+| `step` | tiny, very soft high tick | a lit row in a menu or picker moves |
+| `confirm` | short rising chirp | a pick or an accept |
+| `cancel` | short falling chirp, softer than confirm | Escape backs out of a modal or a menu |
+| `dialog` | short rising chirp, lower than confirm | a selector card, the account picker or the secret card appears |
+| `send` | quiet short rising blip | a prompt goes |
+| `hold` | silent | Enter adds text to the queued bubble |
+| `nudge` | two struck notes, the second a fifth higher | the nudge (empty Enter, full send) |
+| `discard` | very short falling flick | the composer is cleared |
+| `ready` | long, loud, two-octave rising sweep | an account finishes signing in |
+| `copy` | very short high falling flick | text copied |
+
+### `startup`
+
+The launch cue. A slow swell in the synth timbre: it starts low (F#3), rises 19 semitones to about C#5 over 850 ms,
+and swells to its loudest at the middle before fading out, so it has no attack click. Warm and soft, the longest cue.
+
+| key | value | source | configurable |
 |---|---|---|---|
-| selected tab changes | the selected tab's id differs from last frame and the previous tab still exists (a tab shown because the selected one closed plays nothing, so it does not cut the close cue); chirp | `tab` | src/view.cpp:7543-7549 |
-| close key (CloseTab / CloseTerminal) | a tab exists, it is not the primary chat, and it is closable (`closable` from window.star); on the press, before the close; chirp | `session_close` | src/view.cpp:8178 |
-| Command-W archives a session (the modal's yes, or at once when the session is clean) | the tab shows a session that can be archived; before the sends; chirp | `session_close` | src/frame_host.cpp:1632 |
-| Command-W on a new session's page before the server made it | the page exists; chirp | `session_close` | src/frame_host.cpp:1644 |
-| Command-N | a new session is made (not while one is already being made; not on key repeat); before the create goes; chirp | `session_new` | src/frame_host.cpp:2102 |
-| Command-Delete (clear composer) | the draft, the held bubble or the attachments are not empty; chirp | `discard` | src/view.cpp:8051-8054 |
-| sign-in finished | a claimed account needed sign-in last state and does not now; chirp | `ready` | src/frame_host.cpp:664 |
+| `sounds.startup.duration_ms` | 850 | config.json:195 | configurable: this key |
+| `sounds.startup.from_hz` | 185 | config.json:196 | configurable: this key |
+| `sounds.startup.gain` | 0.11 | config.json:197 | configurable: this key |
+| `sounds.startup.synth` | true | config.json:198 | configurable: this key |
+| `sounds.startup.to_hz` | 555 | config.json:199 | configurable: this key |
 
-Notes:
-- Command-W with fewer than 2 live sessions takes the close key's rule (CloseTab, above); with 2 or more and a dirty
-  session it opens the `archive_session` modal (`src/view.cpp:8221-8256`), whose cues are below.
-- `/close` (Delivery::CloseSession, `src/frame_host.cpp:2118-2125`) plays no cue.
+### `open`
+
+The overlay appearing, and (in v1.0.19) a menu under an AI's tab opening. A struck sine sweep from D#4 up almost an
+octave and a half to G#5 in 145 ms: quick, bright, upward.
+
+| key | value | source | configurable |
+|---|---|---|---|
+| `sounds.open.duration_ms` | 145 | config.json:177 | configurable: this key |
+| `sounds.open.from_hz` | 310 | config.json:178 | configurable: this key |
+| `sounds.open.gain` | 0.11 | config.json:179 | configurable: this key |
+| `sounds.open.to_hz` | 820 | config.json:180 | configurable: this key |
+
+### `close`
+
+The overlay hiding. The mirror of `open`, longer and lower: a struck sine falling from F5 down 18 semitones to B3 in
+165 ms.
+
+| key | value | source | configurable |
+|---|---|---|---|
+| `sounds.close.duration_ms` | 165 | config.json:142 | configurable: this key |
+| `sounds.close.from_hz` | 680 | config.json:143 | configurable: this key |
+| `sounds.close.gain` | 0.09 | config.json:144 | configurable: this key |
+| `sounds.close.to_hz` | 245 | config.json:145 | configurable: this key |
+
+### `tab`
+
+The selected tab changes. A short struck tap falling a fourth-and-a-bit (F5 to C5) in 42 ms.
+
+| key | value | source | configurable |
+|---|---|---|---|
+| `sounds.tab.duration_ms` | 42 | config.json:208 | configurable: this key |
+| `sounds.tab.from_hz` | 710 | config.json:209 | configurable: this key |
+| `sounds.tab.gain` | 0.07 | config.json:210 | configurable: this key |
+| `sounds.tab.to_hz` | 510 | config.json:211 | configurable: this key |
+
+### `step`
+
+A lit row moves in a menu, a selector or a picker. The smallest cue: a very soft, very short high tick, G#6 falling a
+little to F#6 in 24 ms, at about -38 dBFS.
+
+| key | value | source | configurable |
+|---|---|---|---|
+| `sounds.step.duration_ms` | 24 | config.json:202 | configurable: this key |
+| `sounds.step.from_hz` | 1660 | config.json:203 | configurable: this key |
+| `sounds.step.gain` | 0.012 | config.json:204 | configurable: this key |
+| `sounds.step.to_hz` | 1440 | config.json:205 | configurable: this key |
+
+### `confirm`
+
+Accepting: a pick in a menu or picker. A struck sine rising a minor sixth (D5 to A#5) in 80 ms: "done".
+
+| key | value | source | configurable |
+|---|---|---|---|
+| `sounds.confirm.duration_ms` | 80 | config.json:148 | configurable: this key |
+| `sounds.confirm.from_hz` | 580 | config.json:149 | configurable: this key |
+| `sounds.confirm.gain` | 0.09 | config.json:150 | configurable: this key |
+| `sounds.confirm.to_hz` | 920 | config.json:151 | configurable: this key |
+
+### `cancel`
+
+Backing out: Escape out of any modal and out of the session menu. A struck sine falling a fourth (A#4 to E4) in 65 ms,
+a little softer than `confirm`.
+
+| key | value | source | configurable |
+|---|---|---|---|
+| `sounds.cancel.duration_ms` | 65 | config.json:136 | configurable: this key |
+| `sounds.cancel.from_hz` | 455 | config.json:137 | configurable: this key |
+| `sounds.cancel.gain` | 0.075 | config.json:138 | configurable: this key |
+| `sounds.cancel.to_hz` | 335 | config.json:139 | configurable: this key |
+
+**Merged after v1.0.19; may be live by client hot reload (cannot tell):** #996 (21ec30c5) changes `sounds.cancel` to
+a flat 285 Hz tone, `duration_ms` 30, `gain` 0.05, `attack_ms` 12, `decay_ms` 15 (a thin tone that fades in and
+dissolves). A v1.0.19 window that has reloaded it reads only the fields it knows: a plain struck 285 Hz tone of 30 ms
+at gain 0.05.
+
+### `dialog`
+
+A card asks for a choice: the account selector card (also the model and effort pickers, and the account slot
+picker), the account picker popover, or the secret ask card appears. A struck sine rising a fourth (A#4 to D#5) in
+70 ms: like `confirm`, but lower and shorter, "look here".
+
+| key | value | source | configurable |
+|---|---|---|---|
+| `sounds.dialog.duration_ms` | 70 | config.json:154 | configurable: this key |
+| `sounds.dialog.from_hz` | 465 | config.json:155 | configurable: this key |
+| `sounds.dialog.gain` | 0.07 | config.json:156 | configurable: this key |
+| `sounds.dialog.to_hz` | 620 | config.json:157 | configurable: this key |
+
+### `send`
+
+A prompt goes to the AI. A quiet struck blip rising a fourth (C5 to F5) in 65 ms.
+
+| key | value | source | configurable |
+|---|---|---|---|
+| `sounds.send.duration_ms` | 65 | config.json:189 | configurable: this key |
+| `sounds.send.from_hz` | 520 | config.json:190 | configurable: this key |
+| `sounds.send.gain` | 0.045 | config.json:191 | configurable: this key |
+| `sounds.send.to_hz` | 690 | config.json:192 | configurable: this key |
+
+### `hold`
+
+Enter puts the draft into the queued bubble. Silent as shipped: the slot exists so a person can give it a sound. Only
+its gain is set; the other fields keep the C++ defaults (9.2).
+
+| key | value | source | configurable |
+|---|---|---|---|
+| `sounds.hold.gain` | 0 | config.json:166 | configurable: this key |
+
+### `nudge`
+
+The nudge, real or cosmetic, and the full send (05). Two struck sine notes of 110 ms each, E5 then B5 (a fifth up): a
+"hey, look" double knock that rises. Its length (220 ms) is also the length the scanner's nudge flash is tuned to
+outlast (06).
+
+| key | value | source | configurable |
+|---|---|---|---|
+| `sounds.nudge.duration_ms` | 220 | config.json:169 | configurable: this key |
+| `sounds.nudge.from_hz` | 660 | config.json:170 | configurable: this key |
+| `sounds.nudge.gain` | 0.053 | config.json:171 | configurable: this key |
+| `sounds.nudge.notes` | 2 | config.json:172 | configurable: this key |
+| `sounds.nudge.synth` | false | config.json:173 | configurable: this key |
+| `sounds.nudge.to_hz` | 990 | config.json:174 | configurable: this key |
+
+### `discard`
+
+The composer is cleared. The shortest flick: a struck sine falling a fourth-plus-an-octave (F#5 to B3) in 24 ms, quiet.
+It sounds like a swipe away.
+
+| key | value | source | configurable |
+|---|---|---|---|
+| `sounds.discard.duration_ms` | 24 | config.json:160 | configurable: this key |
+| `sounds.discard.from_hz` | 750 | config.json:161 | configurable: this key |
+| `sounds.discard.gain` | 0.045 | config.json:162 | configurable: this key |
+| `sounds.discard.to_hz` | 250 | config.json:163 | configurable: this key |
+
+### `ready`
+
+An account finishes signing in. The loudest and widest cue: a struck sine rising two full octaves (C#4 to C#6) over
+320 ms, a small fanfare that is heard from across the room.
+
+| key | value | source | configurable |
+|---|---|---|---|
+| `sounds.ready.duration_ms` | 320 | config.json:183 | configurable: this key |
+| `sounds.ready.from_hz` | 285 | config.json:184 | configurable: this key |
+| `sounds.ready.gain` | 0.12 | config.json:185 | configurable: this key |
+| `sounds.ready.to_hz` | 1140 | config.json:186 | configurable: this key |
+
+### `copy`
+
+Text copied to the clipboard. A quiet, very short struck flick falling 21 semitones (G6 to B4) in 32 ms. Its value is
+in C++ only; the slot is read from `sounds.copy`, so a layer can change it.
+
+| key | value | source | configurable |
+|---|---|---|---|
+| `const:src/window_app.h:106:copyChirp` | `{1600, 480, 32, 0.04f}` (from_hz, to_hz, duration_ms, gain) | src/window_app.h:106 | configurable: `sounds.copy` (no entry in config.json; default in C++ at src/window_app.h:106) |
+
+**Merged after v1.0.19; may be live by client hot reload (cannot tell) for the `config.json` part; C++ part not
+live:** #996 (21ec30c5) adds the slots `session_close` (the close cue: a synth bell at 590 Hz, then a plain tone
+falling 300 to 270 Hz), `session_new` (one rising note 500 to 650 Hz), `modal_open` (the bell alone),
+`session_menu_open` (the same values as `step`), `menu_open` and `menu_close` (C++ only, silent), and the entry
+`chick` (a noise tick no slot reads). A v1.0.19 window ignores all of them.
+
+## 9.5 The event-to-cue map
+
+Every call site in v1.0.19 that plays a cue, by surface. "Keys" gives the keyboard path; the key values are owned by
+05 and 10 and named here by key. Every cue below is also silenced by its gain 0, `/quiet` in the selected conversation,
+and the restart hand-over (9.7). "chirp" sites are also muted by the lock screen; "direct" sites are not.
+
+The mapping itself (which event plays which slot) is C++: a customizer can change or silence any slot's sound, but
+cannot move a cue to another event. Every row is "not yet configurable" for its mapping (listed at the end).
+
+### Overlay and launch (desktop: macOS, Windows, Linux)
+
+What the overlay's show and hide look like is in 08.
+
+| event | keys | condition | slot | via | source |
+|---|---|---|---|---|---|
+| launch | none (launching the app) | the overlay window was made and its hotkey registered (on Linux: or the `--toggle` listener started); a failed registration plays nothing | `startup` | direct (`App::play`) | main.cpp:1034-1045 |
+| overlay shows | `overlay_hotkey` (10) | its revealed frame is ready, overlay mode; with the keyboard focus | `open` | direct | main.cpp:1277 |
+| overlay hides | `overlay_hotkey`, Escape at the top level (10) | the window was visible | `close` | direct | main.cpp:334 |
+
+A window opened with `--windowed` (not an overlay) plays none of the three (`main.cpp:995-996`).
+
+**Merged, not yet live:** #996 (21ec30c5) plays `open` also when a show turns back a hide that is still fading out,
+and `close` only when the window had been shown to the person (`shown`), with the new zoom and fade (08).
+
+### Prompt and sending (05; the LOCKED table)
+
+`window.star`'s prompt rule turns the key into a plan; the view plays the cue on the press, before any work. The
+full key table is in 05.
+
+| event | keys | condition | slot | via | source |
+|---|---|---|---|---|---|
+| any nudge: empty Enter (real or cosmetic), Command-Enter with nothing, the full send, the force full send | `ui_keys.submit`, `ui_keys.queue`, `ui_keys.force_send` (05) | the plan says nudge and the tab is an AI's; every press | `nudge` | chirp | view.cpp:5776-5785 |
+| Enter on text joins the queued bubble | `ui_keys.submit` | `hold_on_enter` on (05) and the draft joined | `hold` (silent) | chirp | view.cpp:5884-5886 |
+| release: empty Enter sends the queued bubble; Command-Enter with a bubble and no nudge | `ui_keys.submit`, `ui_keys.queue` | not a nudge plan, something to send (held text or ready attachments), and the window did not refuse the send | `send` | chirp | view.cpp:5888-5897 |
+| send or queue of the draft | `ui_keys.submit` (with `hold_on_enter` off), `ui_keys.queue` | an AI tab; the text is not empty and does not start with `/`, or is `/goal <text>`; or ready attachments; not refused | `send` | chirp | view.cpp:5913-5926 |
+| a person's prompt shows in the server's transcript | none (another device, or a queued prompt the AI took) | connected; the window did not already blip it on the press, and it is not the merged prompt of a take-queue | `send` | chirp | frame_host.cpp:674-690 |
+
+- Window commands (`/quiet`, `/loud`, `/help`, `/logout` and the rest, 10) return before any send cue: silent.
+- Each prompt this window sends is counted (`frame_host.cpp:1794`) so its later echo is silent. A take-queue clears
+  the count and marks the session (`:1914-1915`): the merged prompt that follows makes no blip; the nudge was its
+  sound.
+- A refused send is decided before the cue, so it makes no sound.
+
+### Tabs, composer, sign-in
+
+| event | keys | condition | slot | via | source |
+|---|---|---|---|---|---|
+| the selected tab changes | `tab_navigation` (Command-Left/Right), `window_keys` tab numbers, a click on a tab, or anything else that selects another tab (10) | the selected tab's id differs from the one at the end of the last frame | `tab` | chirp | view.cpp:7545-7550 |
+| clear the composer | `clear_draft_keys` (05) | the draft, the queued bubble or the attachments of the tab are not empty | `discard` | chirp | view.cpp:7882-7892 |
+| sign-in finished | none | an account that needed sign-in in the last state does not now | `ready` | chirp | frame_host.cpp:659-662 |
+
+- The tab cue plays on any change, including the neighbour selected when Command-W closes a terminal tab
+  (`view.cpp:8001-8030`). Command-W itself plays nothing; on an AI's or the sprint's tab it does nothing (10).
+- Command-N (`new_session`) plays nothing (`view.cpp:8043-8047`).
+- The selected id starts as "none" (`view.h:946`), so the first frame that has a tab counts as a change (see
+  Undetermined).
+
+**Merged, not yet live:** #996 (21ec30c5): the tab cue no longer plays when the previous tab is gone (a close), so it
+never cuts the close cue; Command-W on a closable tab plays `session_close` on the press; Command-N plays
+`session_new` once before the create; Command-W on a new session's page plays `session_close`. #944 (04523ae9) and
+#996: Command-W on an AI's tab with two live sessions or more archives the session (asking first when it is dirty),
+with `session_close` once.
 
 ### Copy
 
-| event | condition | slot | source line |
+| event | keys | condition | slot | via | source |
+|---|---|---|---|---|---|
+| copy of a selected AI text | Command-C (the output copy chord, 10) | not a key repeat; the clipboard write succeeded | `copy` | chirp | frame_host.cpp:2589-2597 |
+| copy from the transcript's pointer selection | the selection's copy chord (10) | the write succeeded | `copy` | chirp | frame_host.cpp:2658-2663 |
+| copy or cut of a quote in the prompt | `ui_keys.copy`, `ui_keys.cut` (05) | a quote is selected in the prompt; the write succeeded | `copy` | chirp | view.cpp:6657-6662 |
+| copy message | `copy_message_keys` (10) | an AI tab with a message (the selected one, else the last AI entry); the write succeeded | `copy` | chirp | view.cpp:7851-7864, :945-948 |
+
+### Modals and dialogs (07a)
+
+In v1.0.19 there are no policy modals. /logout's question is a Prax dialog (Prax: the UI toolkit; its dialog is a
+card with a title bar and close box, 07a).
+
+| event | keys | condition | slot | via | source |
+|---|---|---|---|---|---|
+| Escape out of any modal kind: help sheet, secret card, server dialog, account dialog (including /logout's), account slot picker, account selector, model and effort pickers, account picker popover | `ui_keys.dismiss` (Escape); a key the policy binds to a selector's cancel; the help sheet's esc key tapped on a touch screen | a modal shows (`openModal`, view.cpp:9589-9596); not a key repeat; no input method composing in a field | `cancel` | chirp | view.cpp:9599-9603; frame_host.cpp:2545-2556; view.cpp:1344-1346, :9667-9668, :9704-9705 |
+| a model or effort picked | Enter on the lit value (`window.star:993`), or a click | a picker is open | `confirm` | chirp | view.cpp:1367-1368 |
+| an account picked in the account picker popover | its confirm key (Enter), or a click | a select or sign-in of a listed account | `confirm` | chirp | frame_host.cpp:1557-1558 |
+| a row picked in the account dialog's list | a click (keyboard: undetermined, see below) | a signed-in account that is not current | `confirm` | direct | view.cpp:7465-7468 |
+| a selector card, the account picker popover or the secret ask card appears | whatever opened it (10) | it shows this frame and did not last frame | `dialog` | chirp | view.cpp:7560-7564 |
+| the lit row of the account selector or a model/effort picker moves | `account_picker_keys` / the picker's ArrowUp/ArrowDown (`window.star:902-903`, `:993`) | the card was already showing and the lit row changed | `step` | chirp | view.cpp:1536-1541 |
+| the lit account of the account picker popover moves | the same keys | the popover was already showing and the lit account changed | `step` | chirp | view.cpp:1921-1924 |
+
+- These play nothing: the /logout dialog's two buttons (`view.cpp:7417-7424`), the server dialog's Enter, a secret
+  submitted, a name picked in the vault's names page, the Disconnected card and the lock screen (no modal kind).
+- A selector card's first appearance plays `dialog`, not `step`: `step` needs the card already showing.
+
+**Merged, not yet live:** #996 (21ec30c5): one pair of modal cues through `modalCue`: `confirm` on the server dialog's
+Enter, a submitted secret, a vault name pick and the account dialog's pick, `cancel` on Escape or a press outside;
+policy modals (`window.star` `_modals`, with `own_cue`, `cancel_cue`, `open_cue`; the Starlark is merged after
+v1.0.19 and may be live by client hot reload, cannot tell, but a v1.0.19 window draws no policy modal) such as
+"Archive session?" (`modal_open` when it shows, `session_close` on yes) and /logout's question.
+
+### Menus under an AI's tab (07b)
+
+In v1.0.19 the session menu (the list of an AI's live sessions) opens only by one click on the AI's tab when that tab
+is already selected and the AI has two live sessions or more, on a desktop. On a touch screen a double-tap on the AI's
+tab opens the account menu instead.
+
+| event | keys | condition | slot | via | source |
+|---|---|---|---|---|---|
+| session menu opens | none (click only) | one click (not a double-click) on the selected AI's tab, 2 or more live sessions, no other modal open; not on a touch screen | `open` | direct | view.cpp:9352-9387 |
+| session menu light moves by key | plain Up, plain Down (hard-coded, view.cpp:9323-9324) | every press while the menu is open, not a repeat; plays even when the light stays at an end | `step` | direct | view.cpp:9340-9345 |
+| session menu light moves by pointer | none (pointer) | the hovered row changed to a row | `step` | direct | view.cpp:9404-9408 |
+| session menu pick | plain Enter on the lit row, or a click or a lift on a row | the row is not the session already shown (a pick of the shown session is silent) | `confirm` | direct | view.cpp:9307-9315 |
+| Escape out of the session menu | plain Escape | the menu is open | `cancel` | chirp | view.cpp:9346-9347 |
+| touch account menu opens | none (double-tap) | a double-tap on the selected AI's tab with rows; touch screens (iOS, Android) | `open` | direct | view.cpp:9441-9474 |
+| touch account menu row hovered | none (finger) | the hovered row changed to a row | `step` | direct | view.cpp:9490-9492 |
+| touch account menu account picked | none (lift on a row) | a signed-in account that is not current; a key row runs its binding (that binding's cue); a sign-in row opens the account dialog | `confirm` | direct | view.cpp:9494-9510 |
+
+- The session menu's step cue plays on every Up/Down, but the light stops at the ends (`src/session_menu.h:144-155`).
+  The first Up or Down after a click lights the top row.
+- Enter with no lit row closes the menu with nothing picked and no cue.
+- Any other key closes the menu with nothing picked and no cue, and goes on (`view.cpp:9327-9337`).
+
+**Merged, not yet live:** #996 (21ec30c5): Command-Up/Down open the session menu by keyboard; the menu opens with
+`session_menu_open` (never the overlay's `open`); a step plays only when the light moves; every pick plays `confirm`,
+the shown session and a one-row menu included; Escape plays `menu_close` (silent as shipped), never `cancel`; with
+`ui_flags.session_menu_repeats` a held Up/Down steps on repeat; the touch account menu opens with `menu_open` (silent
+as shipped), never `open`.
+
+### No cue
+
+These make no sound in v1.0.19: an AI's turn starting, working, finishing or failing in the window; a reply
+arriving; Command-N; Command-W; `/close`; `/name`; a window command; a refused send; key repeats (every site above is
+press-only, the copy chord checks the repeat flag); the help sheet opening.
+
+## 9.6 Playing a cue
+
+### The path
+
+1. A call site asks `View::chirp(cue)` (`view.h:488-490`), or calls `View::playChirp` directly, or, on the desktop,
+   `App::play` (`main.cpp:186`) for the overlay's cues.
+2. `View::chirp` plays nothing while the lock screen shows (`lockScreen`). `playChirp` and `App::play` do not check it.
+3. `playChirp` is `UiSounds::play` (`src/ui_sounds.cpp:11`, `:41-45`), the one path for every client (desktop
+   `main.cpp:819-820`, iOS `src/main_ios.cpp:764`, Android `src/main_android.cpp:811`). It plays nothing while `held`
+   says so (desktop only, during a restart's hand-over). It sets the voice's quiet from the selected conversation's
+   /quiet choice, then hands the cue to the voice.
+4. `UiAudio::play` (`src/ui_audio.cpp:26-33`) drops the cue when its gain is 0 or the voice is quiet. Otherwise it
+   packs the cue and wakes the worker thread, starting it on the first cue.
+5. The worker opens the platform output if none is open; the output's render callback plays the cue.
+
+### The voice
+
+One voice plays every cue (`src/ui_audio.h:14-41`).
+
+- **Newest wins.** A cue asked for while another still waits to start replaces it (`src/ui_audio_session.cpp:5-7`).
+- **Never waits.** A new cue starts at the next render callback (every ~10 ms), never waiting for the cue playing.
+  The cue playing fades out under it over 5 ms (`src/ui_audio.cpp:112-127`).
+- **Ducking.** A cue that starts on silence plays at full level. A cue that starts while another still sounds plays at
+  0.7 of the level the last one started at, down to a floor of 0.35: a burst of presses plays at 1, 0.7, 0.49, 0.35,
+  0.35 (`:121`).
+- **Mono.** The same sample on every channel, clamped to -1..1 (`:148-149`).
+- **Stays open.** The output stays open after a cue ends ("Drained" keeps it, `:93`), so the next press sounds at
+  once. It closes only on /quiet or when it is lost (a device change, sleep), and opens again on the next cue.
+- **Lost output.** When no render has come for the stall time with a cue in hand, the output is let go and the newest
+  cue not yet played goes to a fresh output, at most twice in a row, then it is dropped (`src/ui_audio_session.cpp:35-65`).
+- **Refused output.** An output that does not start drops its cue; the next cue tries again. The first refusal of a
+  streak and the recovery are logged once each to nexus.log (`src/ui_audio.cpp:37-52`).
+- **Playback only.** No backend touches audio input, so the system never asks for the microphone
+  (`src/ui_audio_output.h:1-10`).
+
+| key | value | source | configurable |
 |---|---|---|---|
-| copy chord with an AI-text selection | not a key repeat; the clipboard write succeeded; chirp | `copy` | src/frame_host.cpp:2793-2796 |
-| copy through the transcript selection (pointer selection's copy) | the clipboard write succeeded; chirp | `copy` | src/frame_host.cpp:2876-2880 |
-| copy or cut of a quote in the prompt | `ui_keys.copy` or `ui_keys.cut` over a selected quote; the write succeeded; chirp | `copy` | src/view.cpp:6657-6658 |
-| copy_message binding | an AI tab and a message to copy; the write succeeded; chirp | `copy` | src/view.cpp:8013-8025, :941-944 |
+| `const:src/ui_audio.cpp:65:requested format` | `{48000, 2}` (Hz, channels) | src/ui_audio.cpp:65 | not yet configurable (C++ at src/ui_audio.cpp:65) |
+| `const:src/ui_audio.cpp:119:cut fade` | `rate / 200` samples (5 ms) | src/ui_audio.cpp:119 | not yet configurable (C++ at src/ui_audio.cpp:119) |
+| `const:src/ui_audio.cpp:121:duck` | `sounding ? max(0.35f, duck * 0.7f) : 1.0f` | src/ui_audio.cpp:121 | not yet configurable (C++ at src/ui_audio.cpp:121) |
+| `const:src/ui_audio.cpp:90:worker wait` | 150ms | src/ui_audio.cpp:90 | not yet configurable (C++ at src/ui_audio.cpp:90) |
+| `const:src/ui_audio_session.h:28:kUiAudioStallMs` | 300 | src/ui_audio_session.h:28 | not yet configurable (C++ at src/ui_audio_session.h:28) |
+| `const:src/ui_audio_session.h:29:kUiAudioReplays` | 2 | src/ui_audio_session.h:29 | not yet configurable (C++ at src/ui_audio_session.h:29) |
 
-### Modals and dialogs
+### Per platform
 
-| event | condition | slot | source line |
-|---|---|---|---|
-| a policy modal opens | its declaration has `open_cue` and `modal_open` has gain above 0; chirp | `modal_open` | src/view.cpp:9506-9508 |
-| Enter on a policy modal | not a repeat, no modifiers; the modal's yes; chirp, unless `own_cue` (then the action's own cue) | `confirm` | src/frame_host.cpp:2758, src/view.cpp:9527 |
-| a policy modal's yes button | as above | `confirm` | src/view.cpp:7737, :9527 |
-| a press outside a policy modal | its no; plays unless the declaration says `cancel_cue` false | `cancel` | src/view.cpp:7697, :9527 |
-| Escape out of any modal kind (help sheet, policy modal, secret, server, account dialog or modal, account selector, model and effort pickers) | a modal shows (`openModal`); on the key, before anything else; always (`cancel_cue` is not consulted); chirp | `cancel` | src/view.cpp:10085-10089 |
-| a name picked in the vault's names page | click, or confirm key on the selected name; chirp | `confirm` | src/view.cpp:6976 |
-| the secret ask card submitted | Enter, or a paste, with a non-empty value; chirp | `confirm` | src/view.cpp:7031-7032 |
-| a row picked in the account dialog | a signed-in account that is not current; chirp | `confirm` | src/view.cpp:7462-7463 |
-| the server dialog's Enter | chirp | `confirm` | src/view.cpp:7792-7793 |
-| the account picker's select or sign_in action | chirp | `confirm` | src/frame_host.cpp:1704-1705 |
-| a model or effort picked (`choose:`) | a picker is open; chirp | `confirm` | src/view.cpp:1363-1364 |
-| a dialog appears | the account selector card, the account picker menu (`view.accountMenu`) or the secret ask card shows this frame and did not last frame; chirp | `dialog` | src/view.cpp:7562-7563 |
-
-Shipped declarations (`window.star:246-278`); configurable: `modals.<id>.own_cue`, `.cancel_cue`, `.open_cue`.
-
-| key | value | source |
+| platform | output | notes |
 |---|---|---|
-| `window.star:_MODAL_DEFAULTS["own_cue"]` | False | window.star:250 |
-| `window.star:_MODAL_DEFAULTS["cancel_cue"]` | True | window.star:251 |
-| `window.star:_MODAL_DEFAULTS["open_cue"]` | False | window.star:252 |
-| `window.star:_modals["archive_session"]["own_cue"]` | True | window.star:265 |
-| `window.star:_modals["archive_session"]["open_cue"]` | True | window.star:265 |
+| macOS | AudioQueue, 32-bit float, 3 buffers of 512 frames (about 32 ms at 48 kHz) (`src/ui_audio_queue.cpp:10-11`) | Chosen over Core Audio's default-output unit, which asked macOS for the microphone (`src/ui_audio_output.h:3-7`). Plays at the default output's volume. |
+| iOS, iPadOS | the same AudioQueue | At launch the app sets the audio session category to Ambient (`src/platform_ios.mm:31-36`, called at `src/main_ios.cpp:763`): cues mix with other apps' audio and follow the Ring/Silent switch. If that fails, one line is logged and a cue may pause other audio. |
+| Windows | Prax's WASAPI backend, asked for by name (`src/ui_audio_prax.cpp:1-25`) | Plays at the default output's volume. |
+| Linux | PulseAudio simple API (`libpulse-simple.so.0`, stream name "ui sounds"), else ALSA (`libasound.so.2`, device "default"), loaded at run time (`src/ui_audio_pcm.h:48-52`, `src/ui_audio_pcm.cpp:136`, `:166`) | Target latency 30 ms. PipeWire serves the Pulse API through pipewire-pulse. With neither, one line says the sounds need pipewire-pulse, PulseAudio or ALSA (`src/ui_audio_linux.cpp:26-32`). |
+| Android | AAudio: output, float, low latency, shared, usage ASSISTANCE_SONIFICATION, content SONIFICATION (`src/ui_audio_aaudio.cpp:47-56`) | The system's volume for its own sounds sets the level; ringer silent/vibrate and Do Not Disturb mute it; no audio focus is taken, so music keeps playing (`src/ui_audio_aaudio.h:9-13`). |
 
-So, as shipped: "Archive session?" shows with `modal_open`; its yes plays `session_close` alone (from
-`archiveSession`); its no plays `cancel`. "Log out of {account}?" shows silently; yes plays `confirm`; no plays
-`cancel`. The Disconnected card and the lock screen are not modal kinds: Escape there plays nothing.
-
-### Menus and pickers
-
-| event | condition | slot | source line |
+| key | value | source | configurable |
 |---|---|---|---|
-| session menu opens by Command-Up/Down | an AI tab with sessions; `session_menu_open` gain above 0; direct | `session_menu_open` | src/view.cpp:9669 |
-| session menu opens by a click on the selected AI's tab | one click (not a double-click) on the selected AI tab with 2 or more live sessions; desktop only; direct | `session_menu_open` | src/view.cpp:9871 |
-| session menu light moves by key (Command-Up/Down, or `ui_keys.previous`/`next`) | the lit row changed (no cue at an end; with `ui_flags.session_menu_repeats` a held key steps on repeat); direct | `step` | src/view.cpp:9633-9635, :9647, :9831 |
-| session menu row hovered by the pointer | the hovered row changed to a row; direct | `step` | src/view.cpp:9892-9893 |
-| session menu pick (Enter or click release) | every pick, the shown session and a one-row menu included; direct | `confirm` | src/view.cpp:9737-9738 |
-| Escape out of the session menu | `menu_close` gain above 0 (shipped: silent); chirp | `menu_close` | src/view.cpp:9835 |
-| session menu follows a Command tab key | no cue of its own; the tab cue plays if the tab changed | `tab` | src/view.cpp:9676-9706 |
-| touch account menu opens (double-tap on the AI tab; iOS, Android) | `menu_open` gain above 0 (shipped: silent); direct | `menu_open` | src/view.cpp:9958 |
-| touch account menu row hovered | the hovered row changed to a row; direct | `step` | src/view.cpp:9976-9977 |
-| touch account menu account picked | a signed-in account that is not current; a key row runs its binding (that binding's cue); a sign-in row opens the account dialog; direct | `confirm` | src/view.cpp:9992-9993 |
-| account selector or model/effort picker highlight moves | the card was already showing and the lit row changed; chirp | `step` | src/view.cpp:1539-1542 |
-| account picker popover highlight moves | the popover was already showing and the lit account changed; chirp | `step` | src/view.cpp:1925-1927 |
+| `const:src/ui_audio_queue.cpp:10:kBuffers` | 3 | src/ui_audio_queue.cpp:10 | not yet configurable (C++ at src/ui_audio_queue.cpp:10) |
+| `const:src/ui_audio_queue.cpp:11:kFramesPerBuffer` | 512 | src/ui_audio_queue.cpp:11 | not yet configurable (C++ at src/ui_audio_queue.cpp:11) |
+| `const:src/ui_audio_pcm.h:52:kPcmLatencyMs` | 30 | src/ui_audio_pcm.h:52 | not yet configurable (C++ at src/ui_audio_pcm.h:52) |
+| `const:src/ui_audio_pcm.cpp:136:Pulse stream name` | "ui sounds" | src/ui_audio_pcm.cpp:136 | not yet configurable (C++ at src/ui_audio_pcm.cpp:136) |
+| `const:src/ui_audio_pcm.cpp:166:ALSA device` | "default" | src/ui_audio_pcm.cpp:166 | not yet configurable (C++ at src/ui_audio_pcm.cpp:166) |
 
-Notes:
-- The direct sites (`playChirp`, `App::play`) are not muted by the lock screen. The menus cannot be reached while
-  locked in normal use; the overlay's `open`, `close` and `startup` can play while the lock screen is set.
-- No cue plays on key repeat except the session menu's step with `ui_flags.session_menu_repeats`.
+Each build names its output in nexus.log as "nexus ui audio output: ..." (`src/ui_audio_queue.cpp:64`,
+`src/ui_audio_prax.cpp:25`, `src/ui_audio_linux.cpp:13`, `src/ui_audio_android.cpp:72`).
 
-## 6.4 Owner rules about sounds (AGENTS.md)
+## 9.7 Mute and quiet
 
-- Close cue, AGENTS.md:91 (Glenn, 2026-12-04): "we should have a sound for cmd-w, same for on tabs when closed, and AI
-  session when closed. iconic, for closing a session, and distinct from other sounds."; "please don't play the close
-  overlay sound when i go cmd-w on an ai session", "that's really confusing."; "for the cmd-w sound, the second sound
-  should be lower than the first ok". It is one slot, `sounds.session_close`, requested only through
-  `View::chirpClosed`, in place of a dialog's accept cue, never both; the tab a close leaves selected plays no tab blip;
-  it is defined in `config.json`, never in C++, and is never the overlay's `close`. Tests keep it distinct:
-  `ui_audio_cue_unit` fails when it comes within 3 of 9 margins of another cue, and `session_menu_unit`
-  `everyCloseRequestsTheCloseCueOnce`.
-- New session, AGENTS.md:92 (Glenn, 2026-12-04): "cmd-n should have a sound too", "rising in tone", "chick-ah", "ah is
-  up"; later "remove the high click from the cmd-n session. rest is ok". Once on the press; every shape lives in
-  `config.json`, never in C++.
-- Escape out of a modal, AGENTS.md:93 (Glenn, 2026-12-03): "Feels like we should have a consistent sound when you esc
-  backout of a modal popup"; (2026-12-04) "the escape sound is too solid", "it feels too much like something was done.
-  whereas, it was selected that something is NOT done", "cancel-c5 but lower pitched", "octave below new". A popup with
-  no cancel plays nothing.
-- One pair of modal cues, AGENTS.md:250 (Glenn, 2026-12-04): "there should be a standard sound when pressing enter on
-  the accept close session, and the esc close session, shared across all dialogs when you go enter, vs. esc".
-- Archive modal shows with a cue (`window.star:262-263`, Glenn, 2026-12-04): "or possibly, play the sound when it
-  shows?", "the higher pitched on", "then the exit sound makes sense".
-- Prompts and sending, LOCKED, AGENTS.md:145 (Glenn, 2026-12-02): "the design is now locked. no more changes to
-  prompting and queing, knight rider, sounds, interrupt, nudge, and full send OK?". The table at AGENTS.md:156-168 names
-  the sound of each key (hold, send, nudge; "no send sound" on every nudge). Its rules:
-  - Rule 3: sounds play on the input event, first: "it should immediately correspond (as with all sound effects) to
-    the input event" / "play it *first*". The server's later echo is silent.
-  - Rule 4: "One sound per press, never on key repeat. A new sound cuts the one playing with a 5 ms fade, and repeated
-    presses are ducked" ("i get stacking sounds, which clip").
-  - Rule 5: "keep the stuff open." / "don't close it every time you play a sound".
-  - Cosmetic nudge (window.star:1224-1225): "If there is NOTHING to interrupt the AI for. play the fucking sound and
-    thing and make it cosmetic."; "There is no silent full send" (window.star:1247-1250).
-- Session menu, AGENTS.md:345 (Glenn, 2026-12-04): "if i go up/down in the menu, but no selection is change, do not
-  play the tink sound. this applies to all up/down menus. and all left/right tab selection :)"; "If there is only one
-  session, and even if it is the saem one as current in an AI, play the select sound.", "esc can continue to be
-  silent". Code comments add "play the up/down tink when you first open the session menu" (`src/view.cpp:9667-9668`) and
-  "Please no sound when I esc out of the session menu" (`src/view.cpp:9833`).
-- Tab keys, AGENTS.md:346: "the same stops, key repeat and tab cue (none when the selection stays)".
-- Configuration, AGENTS.md:349 (Glenn, 2026-12-04): "all of this ui stuff should be configurable and setup via
-  starlark."
-- Silence in tests, AGENTS.md:369: every run that is not the person's own sets `NEXUS_SILENT=1`; no cue reaches a
-  device and no notification is posted.
+There is no global volume setting. Each cue's level is its `gain`; the platform's volume applies on top. The switches
+that silence cues, from widest to narrowest:
 
-## 6.5 Platform differences (summary)
+1. **The lock screen** (10). `View::chirp` plays nothing while `lockScreen` is set (`view.h:487-490`): no sound says
+   what an AI did. The direct sites (overlay cues, the menus under an AI's tab, the account dialog's pick) do not check
+   it; the menus cannot be reached while locked in normal use, but the overlay's `open`, `close` and `startup` can play
+   with the lock screen up.
+2. **The restart hand-over** (desktop). The old window plays nothing while a restart is in progress; the new window
+   plays from then on (`main.cpp:818-820`).
+3. **/quiet and /loud**, per conversation. The person types `/quiet` (or `/quiet on`) and Enter to make the selected
+   AI conversation quiet, and `/loud` (or `/quiet off`) to turn it back on (`window.star:1098-1099`; listed in the
+   help sheet's Sound section, `window.star:317`; the commands themselves are owned by 10). The command clears the
+   draft and plays nothing (`view.cpp:5870-5873`).
+   - A conversation is the server's name plus the sound scope of the selected AI tab: its session id, AI name and
+     account, or `local <tab>` without a link (`frame_host.cpp:1457-1464`, `src/sound_choices.h:5-7`).
+   - With no AI conversation selected (a terminal or the sprint tab), cues play at the default and /quiet is refused
+     with a problem line (the C++ literal at `src/ui_sounds.cpp:31`; words: 02).
+   - The choice is kept in the client home: `quiet.txt` holds the default ("on" makes every conversation quiet by
+     default; nothing in the window writes it), `session-quiet.txt` one row per conversation whose choice differs
+     from the default (`src/sound_choices.h:9-10`, `src/ui_sounds.cpp:15-24`). With no files every conversation is
+     loud.
+   - Before each cue the voice's quiet is set from the selected conversation (`src/ui_sounds.cpp:43`). So /quiet
+     silences every cue while that conversation is selected (tab, menu and overlay cues included), and none while
+     another is. Turning quiet on drops any waiting cue and closes the output (`src/ui_audio_session.cpp:9-12`).
+   - A client with no home (a window that shows a state file) never wires /quiet: every conversation is loud
+     (`src/ui_sounds.h:27-29`).
+   - /quiet does not affect system notifications.
+4. **Gain 0** in a slot (as shipped, `sounds.hold`): nothing is opened or played for it.
 
-- Overlay cues (`open`, `close`, `startup`) exist on the desktop only. On Linux the startup cue also plays when the
-  `--toggle` listener stands in for the hotkey (`src/main.cpp:1088-1111`).
-- The session menu opens by click on the desktop only; on iOS and Android (touch screens) it opens by Command-Up/Down
-  only, and a double-tap opens the touch account menu instead (`src/view.cpp:9712-9726`, `:9918-9921`).
+**Merged, not yet live:** #992 (8ce20b85): `NEXUS_SILENT=1` in the environment silences the window entirely (the voice
+never opens an output) and stops desktop system notifications; every test, screenshot, mock and bench run sets it.
+v1.0.19 has no such switch.
+
+## 9.8 System notification sounds
+
+When nexus posts a system notification (a session that needs the person; when is owned by 10), the platform plays its
+own notification sound, never a `sounds` cue. Whether it sounds is `ui_flags.notification_sound` (copied per notice at
+`frame_host.cpp:2079`), and `ui_flags.notification_when_active`: while nexus is the active app and that flag is off,
+the notice has neither banner nor sound (`src/notice_look.h:18-21`). Both flags' values are owned by 10.
+
+| platform | with sound | without sound |
+|---|---|---|
+| macOS | `UNNotificationSound.defaultSound` (`src/platform_mac.mm:565`) | `nil` |
+| iOS | `UNNotificationSound.defaultSound` (`src/platform_ios.mm:146`) | `nil` |
+| Linux | hint `sound-name` with the value below (freedesktop sound naming) | hint `suppress-sound` true (`src/desktop_notify.cpp:413-414`) |
+| Windows | balloon flags without `NIIF_NOSOUND` | with `NIIF_NOSOUND` (`src/notice_tray.h:27-30`) |
+| Android | no system notification is posted (`main_android.cpp` sets no `host.notify`) | |
+
+| key | value | source | configurable |
+|---|---|---|---|
+| `const:src/desktop_notify.cpp:413:Linux notification sound-name` | "message-new-instant" | src/desktop_notify.cpp:413 | not yet configurable (C++ at src/desktop_notify.cpp:413) |
+
+## 9.9 The owner's rulings about sounds
+
+The newest ruling on each point, quoted with its date. Where v1.0.19 differs, the Disagreement number follows.
+
+- **Instant feedback** (Glenn, 2026-12-02): "it should immediately correspond (as with all sound effects) to the input
+  event" / "play it *first*". v1.0.19 plays every press cue on the press, before the work (AGENTS.md "Prompts and
+  sending", rule 3).
+- **One sound per press** (Glenn, 2026-12-02, LOCKED): "One sound per press, never on key repeat. A new sound cuts the
+  one playing with a 5 ms fade, and repeated presses are ducked" ("i get stacking sounds, which clip"). Met (9.6).
+- **Keep the output open** (Glenn, 2026-12-02): "keep the stuff open." / "don't close it every time you play a
+  sound". Met (9.6).
+- **Prompting sounds locked** (Glenn, 2026-12-02): "the design is now locked. no more changes to prompting and
+  queing, knight rider, sounds, interrupt, nudge, and full send OK?". The table (05) names hold, send and nudge per
+  key; "no send sound" on every nudge. Met.
+- **Escape out of a modal** (Glenn, 2026-12-03): "Feels like we should have a consistent sound when you esc backout of
+  a modal popup". Met (`dismissModal`). Its character (Glenn, 2026-12-04): "the escape sound is too solid", "it feels
+  too much like something was done. whereas, it was selected that something is NOT done", "cancel-c5 but lower
+  pitched", "octave below new". Not met (Disagreement 1).
+- **One pair of dialog cues** (Glenn, 2026-12-04): "there should be a standard sound when pressing enter on the accept
+  close session, and the esc close session, shared across all dialogs when you go enter, vs. esc". Partly met
+  (Disagreement 2).
+- **Close cue** (Glenn, 2026-12-04): "we should have a sound for cmd-w, same for on tabs when closed, and AI session
+  when closed. iconic, for closing a session, and distinct from other sounds."; "please don't play the close overlay
+  sound when i go cmd-w on an ai session", "that's really confusing."; "for the cmd-w sound, the second sound should
+  be lower than the first ok". Not met (Disagreement 3).
+- **New session cue** (Glenn, 2026-12-04): "cmd-n should have a sound too", "rising in tone"; later "remove the high
+  click from the cmd-n session. rest is ok". Not met (Disagreement 4).
+- **Session menu** (Glenn, 2026-12-04): "play the up/down tink when you first open the session menu"; "if i go
+  up/down in the menu, but no selection is change, do not play the tink sound. this applies to all up/down menus. and
+  all left/right tab selection :)"; "If there is only one session, and even if it is the saem one as current in an
+  AI, play the select sound."; "Please no sound when I esc out of the session menu", "esc can continue to be silent".
+  Not met (Disagreements 5 to 8).
+- **Configuration** (Glenn, 2026-12-04): "all of this ui stuff should be configurable and setup via starlark.". The
+  sounds are; the event-to-cue map is not (Disagreement 9).
+
+## 9.10 Platform differences
+
+- The overlay's cues (`startup`, `open`, `close`) exist on the desktop only. On Linux `startup` also plays when the
+  `--toggle` listener stands in for the hotkey (`main.cpp:1020-1045`). iOS and Android play no launch cue.
+- The session menu opens by click on the desktop only; on iOS and Android a double-tap opens the touch account menu
+  (both play `open` in v1.0.19).
 - The restart hand-over mute is desktop only.
-- iOS sets the Ambient audio session (mixes, obeys the Ring/Silent switch). Android plays as system sonification
-  (system-sounds volume, silent modes, Do Not Disturb). macOS, Windows and Linux play at the default output's volume.
-- System notifications: sound on macOS, iOS, Linux and Windows per 6.2; none on Android.
-- `NEXUS_SILENT` stops notifications on the desktop only (`src/main.cpp:2206`); the iOS app posts regardless
-  (`src/main_ios.cpp:380-383`).
+- iOS mixes with other audio and obeys the Ring/Silent switch; Android plays as system sonification; macOS, Windows
+  and Linux play at the default output's volume.
+- System notifications sound on macOS, iOS, Linux and Windows; Android posts none.
 
-## 6.6 Disagreements
+## Disagreements
 
-1. `sounds.cancel` length and attack: `config.json` gives `duration_ms` 30, `attack_ms` 12, `decay_ms` 15; AGENTS.md:93
-   says "a thin flat 285 Hz tone, 60 ms, that comes in over 25 ms", and docs/policy.md:1385 says "a thin flat 285 Hz
-   tone of 60 ms that rises over 25 ms".
-2. `sounds.session_new` shape: `config.json` is one shaped part with no click (matching AGENTS.md:92 "no click before
-   it"); docs/policy.md:1387 says "the chick, then a short rising note ... 10 ms after it".
-3. `sounds.chick`: `config.json` ships it and docs/policy.md:1387 says it is shared by cues by name; no shipped cue names
-   it, so it is dead data in the vanilla window.
-4. Own-cue slot: the code plays `sounds.session_close` for an archive's yes (`src/frame_host.cpp:1632`); AGENTS.md:250
-   says the declaration "plays `sounds.close` instead of the accept cue", and AGENTS.md:353 says a clean archive plays
-   "`sounds.close` once". AGENTS.md:91 says the close cue "is never the overlay's `close`".
-5. `cancel_cue`: `src/view.cpp:9524-9525` quotes Glenn "Archive session popup, don't play anything on exit (esc)" next
-   to `cancel_cue`; but `window.star:265` does not set `cancel_cue` False for `archive_session`, and `dismissModal`
-   (`src/view.cpp:10089`) plays `cancel` on Escape without consulting `cancel_cue`. In the vanilla window Escape on
-   "Archive session?" plays `cancel` (which matches AGENTS.md:91 "a dialog backed out of plays `sounds.cancel` alone").
-   A fork's `cancel_cue: false` silences only the press outside.
-6. Session menu cues: AGENTS.md:349 lists its cues as `sounds` (`step`, `confirm`, `cancel`); the code plays
-   `session_menu_open` on open and `menu_close` (silent) on Escape, never `cancel` (`src/view.cpp:9669`, `:9835`).
-7. Close of a session by `/close`: AGENTS.md:91 says the close cue is called "by any later close of a tab or session";
-   `/close` (`src/frame_host.cpp:2118-2125`) plays no cue.
-8. Output lifetime: `src/ui_audio_session.h:5-6` says the worker "lets it go once the last tone has drained"; the code
-   keeps it open on drain (`src/ui_audio.cpp:106`), as AGENTS.md rule 5 requires.
-9. C++ fallback vs config: without a policy every slot but `copy` is silent (`Chirp` gain 0); with the shipped policy
-   17 slots are audible or set. The `copy` value lives only in C++ (`src/window_app.h:138`), against AGENTS.md:92
-   "every shape configured in `policy/rules/config.json`, never in C++".
-10. docs/policy.md:1361 says the window policy's `sounds` has "`tab` and `confirm` cues"; the window reads 20 slots.
+1. `sounds.cancel` character: live is a struck falling glide 455 to 335 Hz, 65 ms, gain 0.075 (config.json:135-140);
+   the newest ruling (Glenn, 2026-12-04: "the escape sound is too solid", "cancel-c5 but lower pitched", "octave below
+   new") asks for a thin tone that does not land. origin/main has it (#996).
+2. One dialog accept cue: live plays no accept cue on the server dialog's Enter, a submitted secret, a vault name pick
+   or the /logout dialog's Log out button (view.cpp:7417-7424; no chirp in the server/secret/vault code), while
+   pickers and the account popover play `confirm`; ruling (Glenn, 2026-12-04): "a standard sound when pressing enter
+   ... shared across all dialogs".
+3. Close cue: Command-W closing a terminal tab plays no close cue, only the `tab` cue of the neighbour selected
+   (view.cpp:8001-8030, :7545-7550); ruling (Glenn, 2026-12-04): "we should have a sound for cmd-w, same for on tabs
+   when closed". AGENTS.md (origin/main:97) adds that the tab a close leaves selected plays no tab blip; live plays it.
+4. Command-N plays no cue (view.cpp:8043-8047); ruling (Glenn, 2026-12-04): "cmd-n should have a sound too".
+5. Session menu open cue: live plays the overlay's `open` (view.cpp:9386; touch account menu view.cpp:9473); ruling
+   (Glenn, 2026-12-04): "play the up/down tink when you first open the session menu".
+6. Session menu step at an end: live plays `step` on every Up/Down, even when the light stays (view.cpp:9344-9345);
+   ruling (Glenn, 2026-12-04): "if i go up/down in the menu, but no selection is change, do not play the tink sound".
+7. Session menu pick of the shown session: silent in live (view.cpp:9311-9312); ruling (Glenn, 2026-12-04): "If there
+   is only one session, and even if it is the saem one as current in an AI, play the select sound."
+8. Session menu Escape: live plays `cancel` (view.cpp:9347); ruling (Glenn, 2026-12-04): "Please no sound when I esc out
+   of the session menu", "esc can continue to be silent".
+9. Event-to-cue map in C++: which event plays which slot is fixed at each call site (9.5); ruling (Glenn, 2026-12-04):
+   "all of this ui stuff should be configurable and setup via starlark."
+10. `sounds.copy` default lives only in C++ (window_app.h:106), not in config.json; AGENTS.md (origin/main:98) says cue
+    shapes are "configured in `policy/rules/config.json`, never in C++".
+11. Keyboard first (Glenn, 2026-12-05: "Everything being keyboard navigable FIRST"): the session menu, and with it its
+    `open` cue, opens only by a click (view.cpp:9352-9387); the touch account menu only by a double-tap
+    (view.cpp:9441-9474). (#996 adds Command-Up/Down for the session menu; not live.)
 
-## 6.7 Undetermined
+No square edges: sound has no shapes; nothing to report.
 
-- Whether a slash line sent to the AI (other than `/goal <text>`) shows as a Person entry in the server's transcript. If
-  it does, its echo blips in `pollLink` (`src/frame_host.cpp:683-690`), since the press did not count it in `blipped_`
-  (`:1958`). Looked at `src/frame_host.cpp:1093-1097`, `:1950-1960`; the server's entry kinds were not traced.
-- The sample rate and channel count each backend actually opens (48000/2 is requested; WASAPI, AAudio and Pulse may
-  return another format, which the voice then uses). Looked at `src/ui_audio_prax.cpp`, `src/ui_audio_aaudio.cpp`,
-  `src/ui_audio_pcm.cpp`; Prax's WASAPI backend was not read.
-- Whether WASAPI runs shared or exclusive. Not visible in `src/ui_audio_prax.cpp`; it is inside Prax.
-- Whether the iOS overlay-less app plays `startup` at all: no call site in `main_ios.cpp` or `main_android.cpp` plays it,
-  so the spec says it does not; no test was found that states this.
+## Merged, not yet live
+
+Inline notes above; in short:
+
+- #996 (21ec30c5): shaped and multi-part cue format (9.2); new `cancel` values (9.4, `cancel`; config only, may be
+  live by hot reload); new slots `session_close`, `session_new`, `modal_open`, `session_menu_open`, `menu_open`,
+  `menu_close` and entry `chick` (9.4, `copy`); overlay `open` on a reversed hide (9.5 Overlay); tab cue skipped after
+  a close, close and new-session cues (9.5 Tabs); policy modals and `modalCue` (9.5 Modals); session menu cues and
+  Command-Up/Down (9.5 Menus).
+- #944 (04523ae9): Command-W asks, then archives (9.5 Tabs; its cues come with #996).
+- #992 (8ce20b85): `NEXUS_SILENT=1` (9.7).
+- PR #986 (Command-L, "Load" a session): in progress (open, unmerged); no cue in it is described here.
+
+## Not yet configurable
+
+Every item is C++; a customizer can change a slot's sound but not these.
+
+1. Which event plays which slot: every call site in 9.5 (view.cpp:947, :1368, :1539, :1924, :5782, :5885, :5897,
+   :5926, :6662, :7467, :7548, :7562, :7892, :9313, :9345, :9347, :9386, :9408, :9473, :9492, :9508, :9603;
+   frame_host.cpp:662, :688, :1558, :2596, :2662; main.cpp:334, :1044, :1277)
+2. Cue field defaults (`Chirp`), src/ui_audio_cue.h:18-20
+3. Most notes, src/ui_audio_cue.h:23
+4. Field ranges, window_app.cpp:621-626
+5. Packing precision (whole Hz, whole ms, 1/65535 gain), src/ui_audio_cue.cpp:11-20
+6. Strike envelope, src/ui_audio_cue.cpp:37
+7. Note stepping, src/ui_audio_cue.cpp:39-46
+8. Synth partials, src/ui_audio_cue.cpp:49
+9. Synth single-note swell, src/ui_audio_cue.cpp:51-52
+10. `copy` default value, window_app.h:106 (the slot itself is configurable)
+11. Requested output format 48000 Hz, 2 channels, src/ui_audio.cpp:65
+12. One voice, newest cue wins, src/ui_audio_session.cpp:5-7
+13. Cut fade 5 ms, src/ui_audio.cpp:119
+14. Ducking 0.7 per overlap, floor 0.35, src/ui_audio.cpp:121
+15. Output stays open after a cue, src/ui_audio.cpp:93
+16. Worker wait 150 ms, src/ui_audio.cpp:90
+17. Stall time and replays, src/ui_audio_session.h:28-29
+18. AudioQueue buffers, src/ui_audio_queue.cpp:10-11
+19. Linux latency, libraries, stream name, device, src/ui_audio_pcm.h:48-52, src/ui_audio_pcm.cpp:136, :166
+20. Android stream usage and content, src/ui_audio_aaudio.cpp:52-56
+21. iOS Ambient category, src/platform_ios.mm:33
+22. Lock-screen mute, view.h:489
+23. Restart hand-over mute, main.cpp:819-820
+24. /quiet scope (server + session + AI + account), frame_host.cpp:1457-1464, src/sound_choices.h:5-7
+25. /quiet default (`quiet.txt`, written by hand only), src/ui_sounds.cpp:18
+26. Tab cue rule (any change of the selected tab id), view.cpp:7546-7548
+27. Dialog cue rule (first frame a card shows), view.cpp:7561-7562
+28. Session menu step on every Up/Down, view.cpp:9344-9345
+29. Session menu keys plain Up/Down/Enter/Escape, view.cpp:9323-9326
+30. Send echo rule (blip counts, take-queue), frame_host.cpp:676-689, :1794, :1914-1915
+31. Notification sound per platform: macOS/iOS default sound, src/platform_mac.mm:565, src/platform_ios.mm:146
+32. Linux notification sound name, src/desktop_notify.cpp:413
+33. Windows NIIF_NOSOUND, src/notice_tray.h:27-30
+34. No global volume (no setting exists), src/ui_sounds.cpp:41-45
+
+## Undetermined
+
+- The first frame with a tab: `selectedId` starts as "none" (view.h:946), so the first frame that has a tab plays
+  `tab` (view.cpp:7546-7548) unless the lock screen is up. Whether the hidden overlay builds frames before its first
+  show, and so whether this tick plays at launch, on the first show (cut by `open`), or not at all, was not traced.
+  Looked at main.cpp:979-1050, :1262-1280, :1840.
+- The account dialog's list (view.cpp:7451-7468): whether Prax's menu items take Enter or arrow keys, so whether its
+  `confirm` has a keyboard path. Prax is not in the repository.
+- Whether a slash line sent to the AI (other than `/goal <text>`) shows as a Person entry. If it does, its echo blips
+  (frame_host.cpp:676-689), since the press did not count it (:1794). Looked at frame_host.cpp:1770-1800; the
+  server's entry kinds were not traced.
+- The sample rate and channel count each backend actually opens: 48000/2 is requested; WASAPI, AAudio and Pulse may
+  return another format, which the voice then uses (src/ui_audio.cpp:68-70). Prax's WASAPI backend was not read.
+- Whether WASAPI runs shared or exclusive: inside Prax, not in src/ui_audio_prax.cpp.
+- Whether the Prax dialog used for /logout plays any system sound of its own when it opens or closes. Not in the
+  repository.

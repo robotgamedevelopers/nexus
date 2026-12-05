@@ -3,7 +3,7 @@
 Line numbers: v1.0.19 (tag `v1.0.19`, commit 8ed00239). Every value below is the shipped default of vanilla nexus. A
 fork or a person's customization may change any of it.
 
-Part B of [03-chrome-roles-glyphs.md](03-chrome-roles-glyphs.md) (part A: the window and its chrome; its Terms
+Part B of [03-chrome-roles-glyphs-a.md](03-chrome-roles-glyphs-a.md) (part A: the window and its chrome; its Terms
 section defines k, role, tone and Prax). This part covers the faces (`ui_fonts`), the text roles and which element
 uses which, the type and line metrics of `ui_style`, the glyphs and icons, and the constants of `src/style.h`.
 
@@ -105,7 +105,7 @@ Notes:
 | `ui_style.label_size` | `24` | `config.json` | yes |
 | `ui_style.meta_size` | `21` | `config.json` | yes |
 | `ui_style.terminal_size` | `21` | `config.json` | yes |
-| `ui_style.connecting_text_size` | `56` | `config.json` | yes |
+| `ui_style.connecting_text_size` | (value in 04-transcript.md) | `config.json` | yes |
 | `ui_style.tool_size` | `21.84` | `config.json` | yes |
 | `ui_style.tool_pitch` | `28.392` | `config.json` | yes |
 | `ui_style.line_pitch` | `39.76` | `config.json` | yes |
@@ -118,9 +118,9 @@ Notes:
 | `ui_style.heading_weight` | `700` | `config.json` | yes |
 | `ui_style.bold_weight` | `700` | `config.json` | yes |
 | `ui_style.letter_spacing` | `0` | `config.json` | yes |
-| `ui_style.code_line_height` | `1.3` | `config.json` | yes |
-| `ui_style.quote_line_pitch` | `1.2` | `config.json` | yes |
-| `ui_style.list_column_em` | `0.7` | `config.json` | yes |
+| `ui_style.code_line_height` | (value in 04-transcript.md) | `config.json` | yes |
+| `ui_style.quote_line_pitch` | (value in 04-transcript.md) | `config.json` | yes |
+| `ui_style.list_column_em` | (value in 04-transcript.md) | `config.json` | yes |
 
 - Every key but `terminal_size`, `connecting_text_size`, `bold_weight` and the last three drives the Roles table.
 - `terminal_size`: a terminal tab's cell size, times k (`view.cpp:9001`). `bold_weight`: bold set outside the Strong

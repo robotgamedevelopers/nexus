@@ -745,8 +745,8 @@ is the shipped default. "not yet": not yet configurable; the source column names
 | `transcript_style.hide_mode.kinds` | ["tool", "bus"] | config.json | yes |
 | `transcript_style.hide_mode.notice_fragments` | [] | config.json | yes |
 | `transcript_style.hide_mode.peer_talk` | "fold" | config.json | yes ("fold" or "show") |
-| `transcript_style.compaction.done` | "Compacted" | config.json | yes |
-| `transcript_style.compaction.running` | "Compacting…" | config.json | yes |
+| `transcript_style.compaction.done` | (value in 02-words-a.md) | config.json | yes |
+| `transcript_style.compaction.running` | (value in 02-words-a.md) | config.json | yes |
 | `transcript_style.compaction.fill` | "#1479b0" | config.json | yes |
 | `transcript_style.compaction.outline` | "#5cb4ef" | config.json | yes |
 | `transcript_style.compaction.ink` | "oklch(1 0 0)" | config.json | yes |

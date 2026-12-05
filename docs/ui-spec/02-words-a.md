@@ -5,9 +5,9 @@ prompt, attachments, transcript notices, server lines. Part B (02-words-b.md): f
 tabs, dashboard, terminals, phone and voice, notifications, launch, window commands, help sheet, clock.
 
 This part holds every sentence, label, caption, problem line, notification and menu text the vanilla client window
-shows, with its exact shipped value. Glyphs (marks, arrows used as icons) are in 03-chrome-roles-glyphs.md; key names on
-the help sheet (`window.star:_HELP_KEY_NAMES`) and every card's layout, radius and keys are in 07-cards-menus-bars.md;
-keys elsewhere are in 05-prompt-entry.md and 10-keys-behaviour.md. This part draws no shape of its own, so it names no
+shows, with its exact shipped value. Glyphs (marks, arrows used as icons) are in 03-chrome-roles-glyphs-b.md; key names on
+the help sheet (`window.star:_HELP_KEY_NAMES`) and every card's layout, radius and keys are in 07-cards-menus-bars-a.md;
+keys elsewhere are in 05-prompt-entry.md and 10-keys-behaviour-a.md. This part draws no shape of its own, so it names no
 corner radius; each word's container (card, bubble, bar) is drawn by the part named beside it.
 
 Line numbers: v1.0.19 (commit 8ed00239, the build that is live). Values are v1.0.19's. Where `origin/main` has merged a
@@ -21,7 +21,7 @@ Terms used here:
 - **Prompt**: the text field under the transcript; its text is the **draft**.
 - **Problem line**: one short line the window shows above the prompt saying why a key or command did nothing. The next
   key clears it (05-prompt-entry.md).
-- **Card**: a rounded panel over the dimmed window (07-cards-menus-bars.md).
+- **Card**: a rounded panel over the dimmed window (07-cards-menus-bars-a.md).
 - **Whole-window line**: one centred line in place of a tab's content (connecting, a terminal's or dashboard's problem).
 
 The owner's rule over every fixed line (AGENTS.md, owner, 2026-12-02: "Please simplify text.", "SHORT ALWAYS"): "verb
@@ -50,7 +50,7 @@ parts and `<inserted value>` parts joined by `+`. **source** is `config.json` or
 
 ## Sign-in
 
-An AI's account can be signed out. Its tab then shows the account card (07-cards-menus-bars.md) titled
+An AI's account can be signed out. Its tab then shows the account card (07-cards-menus-bars-a.md) titled
 `ui_text.account_title`, with one row per account; Up and Down move, Enter signs in to the lit row, a click does the
 same. While a sign-in runs, one line under the card says how it goes: what to do next, or why the sign-in page did not
 open. These lines are for the person who started the sign-in, in the tab that started it. A secret-ask card (Secrets)
@@ -132,7 +132,7 @@ given. These start lower-case and end with no full stop, unlike the other sign-i
 ## Lock screen
 
 When nexus locks (sleep, screen lock, idle, going to the background), the window hides everything behind the lock card
-(07-cards-menus-bars.md): a title and one line. Return or a click on the line asks the system to unlock (Touch ID,
+(07-cards-menus-bars-a.md): a title and one line. Return or a click on the line asks the system to unlock (Touch ID,
 Windows Hello); on touch, a tap. The title changes while the system prompt is up, and the line says why it locked or
 why the unlock failed.
 
@@ -180,7 +180,7 @@ why the unlock failed.
 
 An AI's tab has an account. `/account` opens the account dialog listing the AI's signed-in accounts plus a row to log
 in to another; `/select <email>` switches to one; `/logout` asks before signing out. Up, Down, Enter and Escape move,
-choose and close (`account_picker_keys`, 07-cards-menus-bars.md); a click or tap also chooses. When the AI runs out of
+choose and close (`account_picker_keys`, 07-cards-menus-bars-a.md); a click or tap also chooses. When the AI runs out of
 its model's credits, a limit choice panel offers another account or model with two buttons, each also on a key.
 
 ### Account dialog, rows and refusals
@@ -221,7 +221,7 @@ Drawn under the tab strip only with `centered_account_menu` false (`src/view.cpp
 ### Log out
 
 `/logout` with Enter opens a dialog with a title, a question, a smaller line, and two buttons, Cancel and Log out
-(`src/view.cpp:7412-7426`; layout and keys in 07-cards-menus-bars.md). Log out signs the AI out of the account.
+(`src/view.cpp:7412-7426`; layout and keys in 07-cards-menus-bars-a.md). Log out signs the AI out of the account.
 
 | key | value | source | configurable |
 |---|---|---|---|
@@ -255,7 +255,7 @@ Drawn under the tab strip only with `centered_account_menu` false (`src/view.cpp
 
 When the AI's model runs out of credits, the panel under the transcript asks what to do. Its two buttons name their keys
 as the help sheet prints them (Command-Shift-A for the account, Command-Shift-O for the model; `limit_choice_keys`,
-10-keys-behaviour.md).
+10-keys-behaviour-a.md).
 
 | key | value | source | configurable |
 |---|---|---|---|
@@ -274,7 +274,7 @@ ran out.
 ## Model and effort
 
 `/model` and `/effort` alone (or Command-M and Command-E) open a picker listing what the AI's harness reports; Up, Down,
-Enter and Escape move, choose and close (07-cards-menus-bars.md). On touch, the account drop menu under the tab holds the
+Enter and Escape move, choose and close (07-cards-menus-bars-b.md). On touch, the account drop menu under the tab holds the
 same choices as rows.
 
 | key | value | source | configurable |

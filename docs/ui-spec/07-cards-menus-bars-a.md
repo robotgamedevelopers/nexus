@@ -688,11 +688,11 @@ then the card scrolls. A long description wraps inside its column.
 | key | value | source | configurable |
 |---|---|---|---|
 | `help_keys` | ["Command+Shift+?", "Command+Shift+/"] | window.star:239 | configurable: `help_keys` |
-| `help.title` | "nexus help" | window.star:371 | configurable: `help.title` |
-| `help.intro` | "" | window.star:372 | configurable |
-| `help.close_text` | "Close" | window.star:373 | configurable |
-| `help.version_format` | "nexus v{version}" | window.star:376 | configurable |
-| `help.more_title` | "More" | window.star:377 | configurable |
+| `help.title` | (value in 02-words-b.md) | window.star:371 | configurable: `help.title` |
+| `help.intro` | (value in 02-words-b.md) | window.star:372 | configurable |
+| `help.close_text` | (value in 02-words-b.md) | window.star:373 | configurable |
+| `help.version_format` | (value in 02-words-b.md) | window.star:376 | configurable |
+| `help.more_title` | (value in 02-words-b.md) | window.star:377 | configurable |
 | `help.banner` | False | window.star:381 | configurable |
 | `help.dim` | 0.5 | window.star:384 | configurable |
 | `help.sections` | [{"id": "all", "title": ""}] | window.star:302 | configurable |

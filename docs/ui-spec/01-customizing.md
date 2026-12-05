@@ -508,15 +508,15 @@ Config or starlark, or both!", Glenn, 2026-11-30, `docs/roadmap.sexp:752`, roadm
 An AI asked for one of these says it is not yet configurable, names the file and line from that list, and, for the
 owner, offers the code change as a pull request.
 
-- `02-words.md`, "Not yet configurable": sentences still written in C++.
-- `03-chrome-roles-glyphs.md`: fonts, text roles, colours, glyphs, the tab strip and clock.
+- `02-words-a.md` and `02-words-b.md`, "Not yet configurable": sentences still written in C++.
+- `03-chrome-roles-glyphs-a.md` and `-b.md`: fonts, text roles, colours, glyphs, the tab strip and clock.
 - `04-transcript.md`: the transcript column, bubbles, Markdown, data cards.
 - `05-prompt-entry.md`: the prompt, caret, queue and sending keys.
 - `06-knight-rider-bar.md`: the scanner and state cursor.
-- `07-cards-menus-bars.md`: cards, menus, pickers, the help sheet and the find bar.
+- `07-cards-menus-bars-a.md` and `07-cards-menus-bars-b.md`: cards, menus, pickers, the help sheet and the find bar.
 - `08-indicators-motion-scroll.md`: other indicators, the overlay's show and hide, scrolling.
 - `09-sound.md`: cues, playback and mute.
-- `10-keys-behaviour.md`: global keys, focus, commands, notifications, launch.
+- `10-keys-behaviour-a.md` and `10-keys-behaviour-b.md`: global keys, focus, commands, notifications, launch.
 
 This part's own list is at its end.
 
