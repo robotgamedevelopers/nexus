@@ -47,7 +47,7 @@ def _command(state):
         return [{"op": "notice", "text": "nexus never buys usage, changes a plan or turns extra usage on. Do that in the provider's own settings, outside nexus."}]
     # The server's rows of the command table (client/window.star _COMMANDS, docs/policy.md "The command table"): each
     # is answered here in every state, out of credits, signed out and mid-turn, and never handed to the AI.
-    if not words or words[0] not in ["/clear", "/compact", "/model", "/effort", "/info", "/goal", "/usage"]:
+    if not words or words[0] not in ["/clear", "/compact", "/model", "/effort", "/info", "/goal", "/name", "/usage"]:
         return None
     cmd = words[0]
     # /usage and /info answer with words after them too: they ask for nothing else (Glenn, 2026-12-01, of the
@@ -91,6 +91,10 @@ def _command(state):
         # "/goal clear" (Glenn, 2026-12-02: "don't duplicate /goal off/clear -- /goal clear"). "off" is no longer a form
         # anyone is shown; it still clears, unlisted, for a window from before that sends it for Command-Delete.
         return [{"op": "goal", "text": "" if text in ["clear", "off"] else text}]
+    if cmd == "/name":
+        # /name <words> names the session; /name alone clears its name (the harness's own, or the first prompt's,
+        # shows again). The server keeps it (SessionInfo name).
+        return [{"op": "name", "text": state["text"].strip()[len(cmd):].strip()}]
     if cmd in ["/clear", "/compact"]:
         if len(words) == 1:
             return [{"op": "clear_context" if cmd == "/clear" else "compact_context"}]

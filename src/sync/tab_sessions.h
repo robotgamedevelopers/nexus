@@ -49,10 +49,14 @@ std::vector<SessionRow> sessionRows(const Sessions& state, std::string_view ai, 
 // one, or 0 at either end (no wrap), with none shown, or for any other step.
 SessionId stepSession(const std::vector<SessionRow>& rows, int step);
 
-// A session's label until it has a name (the harness's, or the person's /name): the first line of the newest prompt
-// the person wrote in it that the state holds, at most kSessionLabelChars characters, cut with "…"; "new session" for
-// one with none.
+// A session's name in its AI's list (AGENTS.md "Sessions"): the person's own (/name), else the harness's, else the
+// one the server took from the person's first prompt in it (SessionInfo promptName); for a session from before names,
+// the first prompt the state holds that is not a slash command; "new session" for one with none.
 inline constexpr std::size_t kSessionLabelChars = 48;
 std::string sessionLabel(const SessionView& view);
+
+// A name made from `text`: its first line with anything on it, without the spaces around it, at most
+// kSessionLabelChars characters, cut between UTF-8 sequences with "…"; empty for text with nothing on it.
+std::string shortName(std::string_view text);
 
 } // namespace nexus::sync

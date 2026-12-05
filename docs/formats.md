@@ -521,6 +521,18 @@ For Antigravity vendor-page enrollment, a client advertises `pastes_code` on its
 
 For Claude from a window on another machine than its server (an iPhone, an iPad, an Android tablet, a Linux, Windows or Mac window over the tailnet), the offer adds `SignInOffer.paste_url` (bytes, the holder's state alone): the page `claude auth login` prints for a browser that cannot reach its listener (`sync::claudePastePage`). With it, `code_wanted` is set for the holder, and such a window opens `paste_url` in place of `url` and returns the code by the same `SignInCode`; a window on the server's machine opens `url` as before. Older peers read through it (format 5, the number unchanged): an older window ignores the field and binds its gate as before, and a newer window on an older server, which sends no `paste_url`, does the same. One answer reaches the program: the server refuses a code once the redirect was replayed and a redirect once a code went (`models/SignInPaste.tla`, `Listens`).
 
+### Session names
+
+`SessionInfo.name`, `harness_name` and `prompt_name` are appended table fields (read through: no format number moves,
+rule 5). `name` is the person's (`/name <words>`; `/name` alone empties it), `harness_name` the harness's own for the
+session, `prompt_name` the short name the server takes once from the person's first prompt that is not a slash command
+(`sync/tab_sessions.h` `shortName`). A window shows the first that is not empty (`sessionLabel`). A reader from before
+skips them; a writer from before leaves them empty, and the window then names the session from the first prompt it
+holds. The store appends an optional tag `0xA9` and three length-prefixed strings (name, harness name, prompt name):
+after `0xA5` in a framed SetInfo change, and at the end of the session's snapshot frame (after the native goal
+positions). A session with no names writes no tag, so its bytes are as before; an older reader skips the tag as any
+trailing extension, and rewriting the session there drops the names (`store_unit_names`).
+
 ### Closed sessions
 
 No format number changes for closing a session: the record stays 3/3 and the snapshot 4/4, so every build that reads
