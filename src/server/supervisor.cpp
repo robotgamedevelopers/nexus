@@ -563,10 +563,14 @@ sync::Activity Supervisor::activity() const {
     if (childAgents_) return sync::Activity::Working;
     // Idle (grey) only when the AI is stopped and waits for input: no turn open or about to open, no child agent, and
     // nothing the harness does or will wake the AI with (models/RpcWake.tla GreyMeansStopped).
+    // A broken session (its driver failed, or its turn ended in an error) shows Down in the step it broke, a recovery
+    // owed or not, until work runs (Glenn, 2026-11-29: "if the session is broken, just make the cursor red. the end.";
+    // models/Supervisor.tla BrokenNeverBusy): the recovery and its backoffs go on underneath. A recovery still owed
+    // once the break is mended (a sign-in, a hello, an admin start) is work about to run, and shows busy.
     if (state_.openTurn != 0 || harnessBusy_ || (deliverable() && !state_.modelLimitPending && config_.here &&
             config_.present) ||
-        phase_ == Phase::Starting || (owed_ && !creditsHeld() && !config_.command.empty() && config_.here &&
-                                      config_.present)) {
+        phase_ == Phase::Starting || (owed_ && !crashed_ && !turnErrored_ && !creditsHeld() &&
+                                      !config_.command.empty() && config_.here && config_.present)) {
         return sync::Activity::Busy;
     }
     // Interrupted work waiting behind a model limit (the person's choice, LimitChoice.tla) is not "stopped, nothing

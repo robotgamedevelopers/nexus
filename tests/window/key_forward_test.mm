@@ -7,9 +7,11 @@
 // takes it, NSWindow makes it a cancel command, which Prax's view drops, so the window's stop binding never ran and the
 // press beeped. With forwardCommandEscape the chord reaches the program once, and AppKit sees nothing of it.
 //
-// The panel sits off screen and transparent, but it does take the key focus while the test runs. With
+// The panel sits off screen and transparent, but it does take the key focus while the test runs, so the test runs only
+// where display_guard.h allows (never on a person's screen), and there a missing screen or key window fails it. With
 // NEXUS_KEY_FORWARD_OFF=1 the forwarding is not installed, and the test fails as nexus did.
 
+#include "display_guard.h"
 #include "key_forward.h"
 
 #import <AppKit/AppKit.h>
@@ -85,13 +87,14 @@ static bool reachedProgram(const std::string& chord) {
 }
 
 int main() {
+    if (const int refused = nexus_test::refuseWithoutTestDisplay("nexus_key_forward_tests")) return refused;
     @autoreleasepool {
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
         [NSApp finishLaunching];
         if (NSScreen.screens.count == 0) {
-            std::printf("key_forward_test: no screen, so no key window: skipped\n");
-            return 0;
+            std::fprintf(stderr, "key_forward_test: no screen, so no key window: failed (a test is never skipped)\n");
+            return 1;
         }
         PraxLikePanel* panel = [[PraxLikePanel alloc] initWithContentRect:NSMakeRect(-20000, -20000, 200, 200)
             styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel backing:NSBackingStoreBuffered
@@ -104,8 +107,9 @@ int main() {
         [panel makeKeyAndOrderFront:nil];
         [panel makeFirstResponder:view];
         if (!panel.isKeyWindow) {
-            std::printf("key_forward_test: the panel did not become key on this desktop: skipped\n");
-            return 0;
+            std::fprintf(stderr, "key_forward_test: the panel did not become key on this desktop: failed (a test is never "
+                "skipped)\n");
+            return 1;
         }
         const unsigned cmd = unsigned(NSEventModifierFlagCommand >> 16);
         const std::string cmdEscape = std::to_string(kVK_Escape) + "/" + std::to_string(cmd);

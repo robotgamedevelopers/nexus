@@ -151,11 +151,19 @@ bool serverCommandWords(const std::string& text, std::vector<std::string>* words
     return true;
 }
 
-std::string remoteLine(const std::vector<std::string>& command) {
+namespace {
+std::string shellLine(const char* shell, const std::vector<std::string>& command) {
     std::string inner;
     for (const std::string& w : command)
         inner += (inner.empty() ? "" : " ") + quoted(w);
-    return "exec \"$SHELL\" -l -c " + quoted(inner);
+    return std::string("exec ") + shell + " -l -c " + quoted(inner);
+}
+} // namespace
+
+std::string remoteLine(const std::vector<std::string>& command) { return shellLine("\"$SHELL\"", command); }
+
+std::string localLine(const std::vector<std::string>& command) {
+    return shellLine("\"${SHELL:-/bin/sh}\"", command);
 }
 
 Command bootstrapCommand(const Bootstrap& b) {
@@ -182,7 +190,7 @@ Command bootstrapCommand(const Bootstrap& b) {
     if (!b.client.empty()) {
         command.insert(command.end(), {"--client", b.client, "--next", std::to_string(b.next)});
     }
-    const std::string line = remoteLine(command);
+    const std::string line = b.local ? localLine(command) : remoteLine(command);
     // What a message names: the server's command alone, never the environment it runs under (NEXUS_HELLO and the rest
     // are the window's to state, not the person's to read) nor the login shell's line around it.
     std::string words;
