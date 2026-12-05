@@ -232,6 +232,24 @@ def _close_words(config):
     words.update(config.get("close_session", {}))
     return words
 
+# Two shapes that meet are one shape (Glenn, 2026-12-05: "Maybe you could make the menus for sessions a unified bubble?
+# eg. "Rowan" and then one nice bubble, all inner and outer edges rounded as the two join." and "I think this is our
+# design language. No square edges."). A menu that drops from a tab (the session menu, and on a touch screen the
+# account menu) is drawn with the tab's highlight as one filled shape in the menu's fill: the gap between them bridged,
+# every outer corner rounded (the tab's at tab_style selected_radius, the menu's at account_menu radius), and every inner
+# corner where the tab's edge meets the menu's a concave fillet of join_radius points, which shrinks with the step
+# between the edges when the step is narrower (src/joined_shape.h, the one builder: view.cpp joinedPanel). join False
+# draws the menu as its own box under the tab again. A fork changes either in account_menu in its config.
+_JOIN_DEFAULTS = {
+    "join": True,
+    "join_radius": 10,
+}
+
+def _account_menu(config):
+    menu = dict(_JOIN_DEFAULTS)
+    menu.update(config.get("account_menu", {}))
+    return menu
+
 # The window's modals, as data (Glenn, 2026-12-04: "There should be standardized code that can just be called by
 # starlark to create these type of model dialogs", "All modals should be one thing, with configuration passed in from
 # starlark", "There should be no duplication across different models."). The window draws every one with the same code
@@ -1014,7 +1032,7 @@ def handle(event, state, config):
             "tab_style": config.get("tab_style", {}),
             "notification_quiet_ais": config.get("notification_quiet_ais", []),
             "hide_when_apps_open": config.get("hide_when_apps_open", ["com.blacktree.Quicksilver"]),
-            "account_menu": config.get("account_menu", {}),
+            "account_menu": _account_menu(config),
             "modals": _modals(config),
             "overlay_opacity": config.get("overlay_opacity", 1),  # fully opaque (Glenn, 2026-12-04: "100% opacity the end. go.")
             "tab_groups": groups,
