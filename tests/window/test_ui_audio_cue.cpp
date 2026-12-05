@@ -237,7 +237,10 @@ void closeCueIsDistinct() {
     }
     std::printf("session_close: loudest 50 ms %.2f dBFS (family %.2f to %.2f), peak %.2f dBFS\n", loud, softest,
                 loudest, cueDecibels(levelOf(close).peak));
-    CHECK(loud >= softest && loud <= loudest);
+    // Never louder than the family. Its floor is the owner's ear, not the family's softest: he halved it twice (Glenn,
+    // 2026-12-04: "the close sound is too impactful. halve its volume please.", "halve cmd-w AI archive sound again"),
+    // which puts it under the softest of the others on purpose; it must still be audible (within 12 dB of the softest).
+    CHECK(loud <= loudest && loud >= softest - 12.0);
 }
 
 // The Escape cue, sounds.cancel (Glenn, 2026-12-04: "the escape sound is too solid", "it feels too much like something
