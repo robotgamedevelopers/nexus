@@ -146,9 +146,12 @@ mac mode off, a PC's text editing takes Control; a terminal keeps its platform's
 Control-Down also scroll the transcript to its ends; on macOS, Control and a letter edit a field as Command does, and
 Control-V pastes text only.
 
-Build this: every action has a keyboard path, including opening a transcript link, a driver error's Details, selecting
-part of a message, quoting one table cell, the phone's "Change server" and microphones, and filtering a list
-(proposed key: 10.10).
+Keyboard first is a ladder of three tiers (R212, R019, R211): (1) the most common actions have hotkeys; (2) less common
+ones are slash commands typed in the prompt; (3) the rest, the person asks their AI, which acts through nexus's own
+tools and commands. Every action sits on exactly one tier. An action off the main path may have no key; where it has no
+AI path yet, that is a gap to fill, not a key to add. The actions with no key, by the owner's choice (R210), and their
+tiers are listed once, in 10.10.
+
 
 Example: every key in the prompt (see 5.7).
 

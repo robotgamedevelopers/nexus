@@ -140,8 +140,8 @@ it stand above the text bubble (4.4.9); a message of images alone has no text bu
 A Notice entry that is not a switch or a compaction: an answer to the person's command, or a kept line (4.1). Caption
 geometry, fill `transcript_style.fill`, left edge, notice tone in `notice_ink`. With technical detail the plain sentence
 shows, then a toolkit button (Default medium, 11.4) reading `ui_text.show_details`; pressed, the whole text and
-`ui_text.hide_details`. The open state is per tab and entry and not kept across launches. Build this: the Details
-toggle has a keyboard path (R019) (proposed key: 10.10). A notice carrying an account email that is not a switch
+`ui_text.hide_details`. The open state is per tab and entry and not kept across launches. It has no key (R210, R211;
+10.10). A notice carrying an account email that is not a switch
 line draws as one Body label in the status tone; `switch_email_ink` is read only by a branch no entry reaches.
 
 ### 4.3.4 Problem line
@@ -456,8 +456,8 @@ Windows. Bindings are part 10's.
 
 Build this: Shift-Up in an empty prompt starts a selection on the newest block, so no pointer is needed to select.
 Build this: the selection steps over every quotable block (AI text, the person's messages, notices, bus messages, work
-groups), and Enter quotes the selected one as a double-click would (R064, R065). Build this: keys open the selected
-block's links, quote one of its table cells, select part of it and toggle its Details (proposed key: 10.10). The goal
+groups), and Enter quotes the selected one as a double-click would (R064, R065). Opening its links, quoting
+one table cell, selecting part of it and toggling its Details have no key (R210, R211; 10.10). The goal
 and lone lines are displays and need no key.
 
 ## 4.11 Values

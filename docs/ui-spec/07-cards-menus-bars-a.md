@@ -186,8 +186,7 @@ fixed); Message (`ui_text.vault_failed`, `vault_unavailable` or `vault_save_fail
 (11.5).
 
 **Keys inside.** Names: `ui_keys.previous` / `ui_keys.next` move, wrapping, press only (fixed); `ui_keys.confirm` opens
-the name. Build this (R019): on the Read page, holding `ui_keys.confirm` shows the value as holding the button does
-(proposed key: 10.10).
+the name. The reveal on the Read page has no key (R210; 10.10).
 **Closes.** Escape, the close box, a press outside, the tab's AI changing, a write saved. **Sounds.** `sounds.dialog`
 on show; `sounds.confirm` on opening a name; `sounds.cancel` on back out.
 
@@ -210,7 +209,7 @@ One field, email kind (an @ key, no auto capitals), focused, holding the kept se
 
 **Keys inside.** Typing clears the problem. `ui_keys.confirm` (press only) checks the address: a good one is kept and,
 the first time, starts the link and closes; a change while linked is kept for the next launch; a bad one stays with its
-reason. Build this (R019): `ui_text.change_server` is reachable from a hardware keyboard (proposed key: 10.10).
+reason. `ui_text.change_server` has no key (R210, R211; 10.10).
 **Closes.** Backing out (Escape, close box, press outside) closes only when a server is kept; with none it opens again
 next frame. **Sounds.** `sounds.confirm` on Enter; `sounds.cancel` on back out.
 

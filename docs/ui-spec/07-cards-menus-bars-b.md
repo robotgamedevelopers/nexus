@@ -91,7 +91,7 @@ Command-L brings an archived session back (R152). Build this: on an AI tab it op
 sessions, newest first and lit, centred on the whole window, rows as 7.16's without the light; with none, nothing
 opens. Like a menu, it takes its keys and is not a modal. **Keys inside** (`ui_keys.previous`, `next`, `confirm`,
 `dismiss`): Up / Down move the light, stopping at the ends; Enter loads the lit session into the tab, live and shown;
-Escape closes, nothing changed; typing filters (proposed key: 10.10). **Closes.** Enter, Escape, the tab leaving the
+Escape closes, nothing changed; typing filters (R159). **Closes.** Enter, Escape, the tab leaving the
 front, a modal. **Sounds.** Open `sounds.session_menu_open`; a move `sounds.step` (R185); Enter `sounds.confirm`;
 Escape `sounds.menu_close` (empty in vanilla).
 
@@ -264,6 +264,6 @@ Listening: what is heard (Body). After a turn: who it went to (BodySmall), the r
 is primary and large, icon Stop while listening else Audio, selected while listening, labelled by state ("Allow…",
 "Done", "Talk over", "Talk": 02). The prompt mic is ghost, medium, selected while listening or asking permission.
 
-**Keys inside.** Build this (R019): keys press the voice turn and reach either mic (proposed key: 10.10). A tap on
+**Keys inside.** None: the voice turn and the mics have no key (R210, R211; 10.10). A tap on
 either mic presses the voice turn: idle, it asks permission the first time, then listens; listening, it stops and
 finishes. **Closes.** Not a popup. **Sounds.** None.

@@ -207,29 +207,26 @@ is true and the window is a touch screen (fixed).
 |---|---|
 | `ui_flags.mobile_tap_ends_editing` | true |
 
-## 10.10 Proposed keys
+## 10.10 Actions with no key
 
-Every action has a key first (R019, R159). Proposed (Rowan, 2026-12-05), not yet ruled, unless a row says ruled or
-existing. Conventions: Command is Alt off macOS, by position (10.1); Shift reverses; Enter acts; Escape leaves (10.11).
-Free: in v1.0.19 and main no `window_keys` (`_WINDOW_KEYS`), `ui_keys` or other `*_keys` group (config.json,
-window.star), no C++ chord (Command-C, Q, Escape, Alt-F4, a field's Command-A, C, X, V and arrows; 11.1) and no macOS
-menu key (Command-H, Option-Command-H, Command-Q; 11.12) holds it.
+Command-L opens Load on an AI tab (R152; 7.17). It is unbound in v1.0.19.
 
-| action | key (macOS) | while | free because | status |
-|---|---|---|---|---|
-| show details (4.3.3) | Command-I: the selected block's Details shown or hidden, or its control acted | an AI selection (4.10) | unbound | proposed |
-| open link (4.10) | Tab, Shift-Tab light the next, previous link or table cell in the selected block; Enter opens a lit link | an AI selection | Tab binds only completion after `/model ` (10.3); selection keys beat the draft's (10.4) | proposed |
-| quote a table cell (4.10) | Tab, Shift-Tab to the cell; Enter quotes it | an AI selection | as above | proposed |
-| partial selection (4.10) | Shift-Right, Shift-Left grow, shrink a part of the selected block by word from its start; Enter quotes it, Command-C copies it | an AI selection | unbound; shadows the prompt's own as Shift-Up/Down do (10.4) | proposed |
-| Change server (7.9) | Command-, opens the server dialog | iOS, Android; a server kept | unbound | proposed |
-| microphones (7.24) | Tab, Shift-Tab reach the talk mic as a phone list row; Enter or Space presses it | the phone list | Tab, Enter already move and press its rows (7.20) | proposed |
-| voice turn (7.24) | Command-D, as a tap on either mic: idle, listen; listening, finish | `phone.voice` | unbound | proposed |
-| list filter | typing keeps the rows holding the text (case ignored), the first lit; Backspace takes a character back | Load (7.17), the pickers (7.11, 7.19) | they take typing and do nothing (10.3); not the session menu (7.16) | proposed |
-| Load (7.17) | Command-L | an AI tab | unbound in v1.0.19 and main | ruled (R152) |
-| reveal (7.8) | Enter held shows the value while held | the vault's Read page | Enter opens a name on the Names page only | proposed |
-| hide toggle (4.6) | Command-H | every tab | `hide_mode_keys` | existing (R097) |
-| reset text scale (3.10) | Command-Shift-0 (also `"Command+Shift+)"`, Windows' name) | every tab | unbound; Command-0 is `tab_10` | proposed |
-| reload the sprint page | Command-R | the sprint tab | unbound; `reload_dashboard_keys` ships empty | proposed |
+Every action sits on one tier of the keyboard-first ladder (R212; 0.2.12): tier 1, a hotkey, for the common actions
+(the tables of this part); tier 2, a slash command typed in the prompt (10.15); tier 3, asking the person's AI, which
+acts through nexus's own tools and commands. The actions below have no key, by the owner's choice (R210). "Needs an AI
+path" marks a gap to fill, not a key to add.
+
+| action (section) | tier | how the person reaches it |
+|---|---|---|
+| show a driver error's Details (4.3.3) | 3, ask your AI | needs an AI path |
+| open a transcript link (4.10) | 3, ask your AI | needs an AI path |
+| select part of a message (4.10) | 3, ask your AI | the AI repeats that part; its answer is a block to select and quote |
+| quote one table cell (4.10) | 3, ask your AI | the AI repeats that cell; as above |
+| the phone's "Change server" (7.9) | 3, ask your AI | needs an AI path |
+| the phone's microphones and voice turn (7.24) | 3, ask your AI | needs an AI path |
+| reset the text scale to its default (3.10) | 3, ask your AI | needs an AI path; Command-= and Command-- still reach every size |
+| reload the sprint page (10.7) | 3, ask your AI | needs an AI path |
+| reveal a vault secret (7.8) | none | the pointer only, by the secrets exception: a secret never passes through an AI |
 
 ## 10.11 Who gets a key first
 
@@ -245,12 +242,11 @@ menu key (Command-H, Option-Command-H, Command-Q; 11.12) holds it.
    (signed-out card, account picker) or the model or effort picker.
 5. A tab drag: cancelled, the tab where it was (R160).
 6. The find bar: it closes, the prompt focused (7.21).
-7. A lit link, cell or part inside the selected block (proposed, 10.10): unlit, the block still selected.
-8. An AI selection: dropped, the prompt focused (10.4).
-9. A prompt history browse: it ends, the text staying, and Escape goes on down this list (5.7).
-10. A terminal tab: the shell (R161).
-11. The Disconnected card has no cancel and is passed (R119).
-12. The overlay hides (R160). In `--windowed` nothing (R173); on a phone, back to the phone list (3.2.4); on a tablet,
+7. An AI selection: dropped, the prompt focused (10.4).
+8. A prompt history browse: it ends, the text staying, and Escape goes on down this list (5.7).
+9. A terminal tab: the shell (R161).
+10. The Disconnected card has no cancel and is passed (R119).
+11. The overlay hides (R160). In `--windowed` nothing (R173); on a phone, back to the phone list (3.2.4); on a tablet,
     nothing.
 
 **Every other key** goes in this order; the first that takes it ends its journey. On an AI tab any key but a modifier

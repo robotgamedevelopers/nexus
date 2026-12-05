@@ -87,8 +87,8 @@ Widths are percentages, so the layout scales with the window; nexus sets no mini
 
 On a phone the prompt takes no focus by itself (`focus_prompt` off); a tap brings up the software keyboard, and the
 window is laid out above it. An attached hardware keyboard is the input (R017). The phone's prompt box holds a
-microphone button at its right end, `prompt_style.gap` from the text, that dictates into the draft. Its key is not ruled
-(10.10). In a narrow window text wraps sooner, the balance picks a width no narrower than half the cap, and the prompt
+microphone button at its right end, `prompt_style.gap` from the text, that dictates into the draft. It has no key
+(R210, R211; 10.10). In a narrow window text wraps sooner, the balance picks a width no narrower than half the cap, and the prompt
 reaches its line limit sooner.
 
 ### Each state, sketched

@@ -794,7 +794,10 @@ v1.0.19, the step is manual on a build that has it.
   tests/ios/keyboard_unit.cpp; tests/android/keys_unit.cpp, soft_keyboard_unit.cpp.
 
 ### 10.10
-- Manual: for each listed action, reach it with the keyboard only, no pointer or finger.
+- Manual: Command-L on an AI tab opens Load. Every other action listed in 10.10 has no key; check that no binding
+  names it, and that each one marked with an AI path can be done by asking the AI.
+- Review: every action named in the spec has exactly one tier (R212): a hotkey in part 10's tables, a slash command in
+  10.15, or a row of 10.10.
 
 ### 10.11
 - test_modal_escape `help`, `secretAndServer`, `accountDialogs`, `choicePickers`, `accountSelector`, `noCancelNoCue`,

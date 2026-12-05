@@ -1139,6 +1139,25 @@ customization may change anything here (R209, R018).
 - Rule: A dialog stays inside the overlay's window and never moves native focus.
 - Note: AGENTS.md rule text.
 
+### R210 — No proposed keys except Command-L
+
+- Date: 2026-12-05. Source: live, to Rowan.
+- Words: "I don't want anything in the table above except cmd-L"
+- Rule: Of the keys proposed for actions without one, only Command-L (Load) is wanted; the other actions get no key.
+- Note: said of the proposed key table (part 10, 10.10). Narrows R019 for those actions; see R211.
+
+### R211 — Off the main path, ask your AI
+
+- Date: 2026-12-05. Source: live, to Rowan.
+- Words: "It's OK to have some things that aren't keyboard, if they are off the main path, and the way to use them is talking with your AI"
+- Rule: The main path is keyboard-first; an action off the main path may have no key, and the person reaches it by asking their AI.
+
+### R212 — The keyboard-first ladder
+
+- Date: 2026-12-05. Source: live, to Rowan.
+- Words: "keyboard first: hotkeys for common things -> /slash commands -> talking with your AI"
+- Rule: Common actions have hotkeys; less common ones are slash commands; the rest are done by asking the person's AI. Every action sits on one tier.
+
 
 ## Sound
 

@@ -377,8 +377,8 @@ Every shape nexus draws has rounded corners, and where two shapes join their edg
 | `ui_style.default_zoom_desktop` | `1` (within min..max) |
 
 k (the glossary's) is one scale for every tab; every size, gap and radius "× k" scales together (R171). A saved scale
-outside the range is held to it. Keys: `zoom_in`, `zoom_out` (Command-=, Command-Shift-+, Command--; 10); a reset
-(proposed key: 10.10). Not scaled: `tab_divider_height`, `strip_border_height`, `tablet_edge`. A terminal's cells are
+outside the range is held to it. Keys: `zoom_in`, `zoom_out` (Command-=, Command-Shift-+, Command--; 10); no reset key
+(R210; 10.10). Not scaled: `tab_divider_height`, `strip_border_height`, `tablet_edge`. A terminal's cells are
 `ui_style.terminal_size` × k.
 
 ## 3.11 Faces and text roles

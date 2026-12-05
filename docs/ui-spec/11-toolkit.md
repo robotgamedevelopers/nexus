@@ -120,7 +120,7 @@ innermost focus scope: an open menu or dialog is a scope, otherwise the whole wi
 **The prompt takes the focus back.** On a desktop or tablet, while the prompt shows and no picker, dialog or find bar
 holds the focus, nexus gives the focus to the prompt every frame (part 05). So Tab from the prompt has no lasting
 effect: the focus returns to the prompt by the next frame. In an AI tab a button such as "show details" therefore has
-no keyboard path today. Build this: a keyboard path for it (R019; see 4.3 and 10.10). On the phone layout (`focus_prompt` off) Tab does move through the list's
+no keyboard path, by the owner's choice (R210, R211; 10.10). On the phone layout (`focus_prompt` off) Tab does move through the list's
 rows and the back chevron, and Enter or Space activates them, unless a window binding captures the same chord.
 
 **Focus ring.** Shown only after a key press (not a modifier alone); any pointer press hides it. It is a 1-point solid
