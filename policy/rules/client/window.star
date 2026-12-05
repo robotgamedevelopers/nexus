@@ -84,7 +84,7 @@ _COMMAND_HELP = [
     # docs say the AI is told to go on after the switch (docs/accounts.md "After a switch the AI goes on by itself").
     (["/account <email>"], "/account", "Switch account"),
     (["/logout"], "/logout", "Log out"),
-    (["/update"], "/update", "Refresh all harnesses and models"),
+    (["/update"], "/update", "Update all harnesses"),
     (["/usage"], "/usage", "Show usage"),
     (["/agents"], "/agents", "Show agents"),
     (["/info"], "/info", "Show info"),
