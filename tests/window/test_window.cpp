@@ -615,7 +615,7 @@ void keptDraftsSaveAndLoad() {
 }
 
 // A removed AI's draft across a restart of the window: kept as the tab goes, saved, read back by the next launch
-// (main.cpp loadKeptDrafts into the strip), and given back when the server's list names the AI again.
+// (client_home_keep.h ClientHome::read into the strip), and given back when the server's list names the AI again.
 void keptDraftsAcrossARestart() {
     const auto list = [](std::initializer_list<const char*> names) {
         sync::Sessions s;
@@ -777,10 +777,11 @@ void composersComeBackAfterAQuit() {
     CHECK(mem.writes == writes);            // given back as saved: nothing to write
 }
 
-// A window that learns its server only after launch (iOS: the server the person types in the Server dialog, or the
-// one kept in server.txt; main_ios.cpp keepServer) reads what it kept for that server then: the drafts of AIs without a
-// tab come back as their tabs arrive, and each AI tab's held message and draft as it was. Another server's window gets
-// nothing of it; a server that cannot key an entry keeps nothing and says so; a file that did not read is not written.
+// A window that learns its server only after launch (iOS and Android: the server the person types in the Server
+// dialog, or the one kept in server.txt; client_home_keep.h ClientHome::keepServer) reads what it kept for that server
+// then: the drafts of AIs without a tab come back as their tabs arrive, and each AI tab's held message and draft as it
+// was. Another server's window gets nothing of it; a server that cannot key an entry keeps nothing and says so; a file
+// that did not read is not written.
 void serverKeptLoadsWhenTheServerIsKnown() {
     MemoryKept kept;
     MemoryComposers composers;

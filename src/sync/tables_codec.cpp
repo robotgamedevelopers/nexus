@@ -150,6 +150,7 @@ std::string writeTables(const SessionsChange& change) {
         x->info.archived_ms = s.info.archivedMs;
         putText(b.main, x->info.limit_model, s.info.limitModel, scratch);
         x->info.auto_account = s.info.autoAccount;
+        x->info.clean = s.info.clean;
         putText(b.main, x->primary_name, s.info.primaryName, scratch);
         if (s.info.primaryAccount) {
             auto* choice = added(wire::AccountChoiceEmplace(b.main, x->primary_account));
@@ -338,6 +339,7 @@ SessionsChange readTables(const std::string& diff, int* unknown) {
             s.info.archivedMs = x.info.archived_ms;
             s.info.limitModel = textOf(x.info.limit_model);
             s.info.autoAccount = x.info.auto_account;
+            s.info.clean = x.info.clean;
             s.info.primaryName = textOf(x.primary_name);
             if (const auto* choice = wire::AccountChoiceAt(x.primary_account))
                 s.info.primaryAccount = AccountChoice{textOf(choice->name), textOf(choice->label), choice->needs_sign_in,

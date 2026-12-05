@@ -39,6 +39,7 @@ sync::SessionInfo toInfo(const store::Info& i) {
     out.harnessName = i.harness_name;
     out.promptName = i.prompt_name;
     out.archivedMs = i.archived ? i.archived_ms : 0;
+    out.clean = i.clean;
     return out;
 }
 
@@ -47,6 +48,7 @@ store::Info toStored(const sync::SessionInfo& i) {
     out.name = i.name;
     out.harness_name = i.harnessName;
     out.prompt_name = i.promptName;
+    out.clean = i.clean;
     return out;
 }
 
@@ -240,15 +242,16 @@ bool DurableStore::commit(sync::SessionId id, const std::vector<sync::SessionCha
         return false;
     }
     if (!step.empty()) {
+        const bool made = held == sessions_.end() && !back;
         if (back) {
             sessions_[id] = std::move(*back);
             closed_.erase(id);
             archived_.erase(id);
         }
         sync::StoredSession& t = sessions_[id];     // the store refused the step had it not held or made the session
-        for (const sync::SessionChange& c : step) {
-            sync::applyStoredChange(t, c);
-        }
+        const bool wasClean = t.info.clean;
+        sync::applyStoredStep(t, made, step);
+        if (fault_ == TestFault::NeverDirty && !made) t.info.clean = wasClean;
         if (step.back().close) {
             sessions_.erase(id);
             closed_.insert(id);

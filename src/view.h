@@ -739,6 +739,7 @@ struct View {
     std::vector<PrLayoutNode> sessionInfoLabels, sessionInfoValues;
     std::string lastHighlightedAccount;
     uint64_t tabGroupGeneration = 0;
+    uint64_t policyRefusals = 0;               // WindowApplication::refusals as last said on screen (View::problem)
     uint64_t draggingTab = 0;
     std::function<std::string(const std::string& service, const std::string& text)> requestService;
     std::string extensionProblem;
@@ -793,13 +794,13 @@ struct View {
     std::function<void(std::uint64_t)> archiveSession;
     // Command-L on an AI's tab: its archived sessions (ArchivedListView). askArchived asks the server for the page of
     // the AI's below an id (0: the newest; LinkPort::requestArchived); loadSession sends the load of one and has the
-    // tab show it once the server holds it again (sync::ActionKind::Load, Mirror::awaitLoad).
+    // tab show it once the server holds it again (sync::ActionKind::Load, Mirror::awaitLoadShown).
     ArchivedListView archived;
     std::function<void(const std::string&, std::uint64_t)> askArchived;
     std::function<void(std::uint64_t)> loadSession;
-    // Whether the window can tell that session `id` of the tab in front holds nothing yet: every entry it holds of its
-    // transcript is a notice, from its first, and nothing is queued (sync::SessionView). False when it cannot tell (not
-    // in the state, or its transcript's start not held); unset, always false. For Command-W's no-question archive.
+    // Whether session `id` of the tab in front holds nothing yet, as far as the state tells (sync::archivesWithoutAsking:
+    // the server holds it clean, or every entry from its transcript's start is a notice and nothing is queued). False
+    // when it cannot tell (not in the state); unset, always false. For Command-W's no-question archive.
     std::function<bool(std::uint64_t)> sessionLooksClean;
     // Command-W on a new session's page the server has not made yet: closed at once (FrameHost); false for none.
     std::function<bool()> closeNewSession;

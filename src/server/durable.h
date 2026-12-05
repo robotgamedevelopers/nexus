@@ -53,8 +53,9 @@ public:
     // reject (models/SessionLife.tla): CountClosed counts closed sessions toward the limit, as before closing existed;
     // VolatileClose closes a session here but writes it to the store still open; VolatileLoad loads one here but
     // writes it to the store still archived; StaleLoad loads one without the step's driver change, so its turn as
-    // archived stays. Never set by the server.
-    enum class TestFault { None, CountClosed, VolatileClose, VolatileLoad, StaleLoad };
+    // archived stays; NeverDirty keeps a session clean here whatever goes into it, so Command-W would archive a dirty
+    // session with no question. Never set by the server.
+    enum class TestFault { None, CountClosed, VolatileClose, VolatileLoad, StaleLoad, NeverDirty };
     void testFault(TestFault fault) { fault_ = fault; }
 
     // Group commit (store::Store::begin_batch, flush): every commit until flush() is applied here and appended, and

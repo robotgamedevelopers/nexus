@@ -14,4 +14,5 @@ TraceSpec == TraceInit /\ [][TraceNext]_allVars
 Matches == LET r == Trace[cursor] IN
            /\ next = r.next /\ open = r.open /\ closed = r.closed /\ count = r.count
            /\ archived = r.archived /\ turn \cap open = r.turn
+           /\ {i \in open : i \notin work} = r.clean
 =============================================================================

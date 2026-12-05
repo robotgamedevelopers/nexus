@@ -19,7 +19,14 @@
 \*   "limit"    a load that does not count against the limit on open sessions
 \*   "renumber" a load that brings the session back under the next id, not its own
 \*   "stale"    a load that keeps the driver's state as archived: the cut turn still open
-\*   "vload"  a flush that writes a load nowhere durable (the window is told, a crash archives it again)
+\*   "vload"    a flush that writes a load nowhere durable (the window is told, a crash archives it again)
+\*   "dirtyunasked" Command-W archives a session with work in it with no question
+\*
+\* Clean (AGENTS.md "Sessions"; Glenn, 2026-12-04: "so there is a dirty flag per-session, and if not dirty, no confirm";
+\* the owner: "there is only archive"): a session is made clean, and work in it (an entry but a notice, a queued prompt:
+\* Store::apply) makes it dirty for good. Command-W archives a clean session with no question (Unasked: the window's
+\* rule, sync::archivesWithoutAsking, over the server's flag); a dirty one is archived only after the person's yes
+\* (Archive). Either is the same archive on the server. A loaded session is dirty: what it holds is its past.
 \*
 \* models/SessionLifeTrace.tla binds the code to this spec: tests/store/session_close_walk.cpp drives the real Hub over
 \* a DurableStore on MemFs (batches, flushes and crashes) and records what the store holds after each step.
@@ -35,41 +42,62 @@ VARIABLES next,     \* the id the next session made gets (SessionStore::nextId)
           told,     \* the closes a window has been told of (after their flush), and not loaded since
           back,     \* the sessions loaded, and not closed since (a ghost)
           toldBack, \* the loads a window has been told of (after their flush), and not closed since
-          issued    \* every id a window has been told of
+          issued,   \* every id a window has been told of
+          work,     \* the sessions with work in them: not clean (store::Info::clean false)
+          unasked,  \* the sessions Command-W archived with no question, and not loaded since
+          dWork, dUnasked   \* what of those is durable
 vars == <<next, open, closed, archived, turn, count, dNext, dOpen, dClosed, dArchived, dTurn, told, back, toldBack,
-          issued>>
+          issued, work, unasked, dWork, dUnasked>>
 
 Init == /\ next = 1 /\ open = {} /\ closed = {} /\ archived = {} /\ turn = {} /\ count = 0
         /\ dNext = 1 /\ dOpen = {} /\ dClosed = {} /\ dArchived = {} /\ dTurn = {}
         /\ told = {} /\ back = {} /\ toldBack = {} /\ issued = {}
+        /\ work = {} /\ unasked = {} /\ dWork = {} /\ dUnasked = {}
 
-Durable == <<dNext, dOpen, dClosed, dArchived, dTurn>>
+Durable == <<dNext, dOpen, dClosed, dArchived, dTurn, dWork, dUnasked>>
+Clean == <<work, unasked>>
 
 \* A create or an ensure that makes a session (Hub::make): refused, changing nothing, at the limit.
 MakeOk == count < Limit /\ next <= MaxId
 MakeBody == /\ open' = open \cup {next} /\ next' = next + 1 /\ count' = count + 1
             /\ UNCHANGED <<closed, archived, turn, told, back, toldBack, issued>> /\ UNCHANGED Durable
+            /\ UNCHANGED Clean
 Make == MakeOk /\ MakeBody
 
 \* A turn opens in an open session (its driver's state committed with the turn), and ends.
 TurnBody(i) == /\ turn' = turn \cup {i}
                /\ UNCHANGED <<next, open, closed, archived, count, told, back, toldBack, issued>> /\ UNCHANGED Durable
+               /\ UNCHANGED Clean
 Turn(i) == i \in open /\ TurnBody(i)
 EndBody(i) == /\ turn' = turn \ {i}
               /\ UNCHANGED <<next, open, closed, archived, count, told, back, toldBack, issued>> /\ UNCHANGED Durable
+              /\ UNCHANGED Clean
 End(i) == i \in open /\ EndBody(i)
 
 \* A close (Hub::apply, ActionKind::Close) of an open session: it leaves the open sessions for the closed, and its
 \* place is free. The person's /close is refused while a turn is open; an archive (Command-W) is not, and keeps the
 \* driver's state as it is.
-Leave(i, a) == /\ open' = open \ {i} /\ closed' = closed \cup {i}
-               /\ archived' = IF a THEN archived \cup {i} ELSE archived
-               /\ count' = IF Bug = "count" THEN count ELSE count - 1
-               /\ back' = back \ {i} /\ toldBack' = toldBack \ {i}
-               /\ UNCHANGED <<next, turn, told, issued>> /\ UNCHANGED Durable
+LeaveBody(i, a) == /\ open' = open \ {i} /\ closed' = closed \cup {i}
+                   /\ archived' = IF a THEN archived \cup {i} ELSE archived
+                   /\ count' = IF Bug = "count" THEN count ELSE count - 1
+                   /\ back' = back \ {i} /\ toldBack' = toldBack \ {i}
+                   /\ UNCHANGED <<next, turn, told, issued>> /\ UNCHANGED Durable
+Leave(i, a) == LeaveBody(i, a) /\ UNCHANGED Clean
 CloseOk(i) == i \in open /\ i \notin turn
 Close(i) == CloseOk(i) /\ Leave(i, FALSE)
 Archive(i) == i \in open /\ Leave(i, TRUE)
+
+\* Work in an open session (Hub::apply Send, Queue): it is dirty from then on.
+WorkBody(i) == /\ work' = work \cup {i}
+               /\ UNCHANGED <<next, open, closed, archived, turn, count, told, back, toldBack, issued, unasked>>
+               /\ UNCHANGED Durable
+Work(i) == i \in open /\ WorkBody(i)
+
+\* Command-W with no question (view.cpp ArchiveSession, sync::archivesWithoutAsking): the same archive, of a clean
+\* session only.
+UnaskedOk(i) == i \in open /\ (i \notin work \/ Bug = "dirtyunasked")
+UnaskedBody(i) == LeaveBody(i, TRUE) /\ unasked' = unasked \cup {i} /\ UNCHANGED work
+Unasked(i) == UnaskedOk(i) /\ UnaskedBody(i)
 
 \* A load (Hub::apply, ActionKind::Load) of an archived session: open again under its id, counted, its turn
 \* cleaned, refused at the limit.
@@ -82,6 +110,8 @@ LoadBody(i) == /\ open' = open \cup {IF Bug = "renumber" THEN next ELSE i}
                  /\ turn' = IF Bug = "stale" THEN turn ELSE turn \ {i}
                  /\ count' = count + 1
                  /\ told' = told \ {i} /\ back' = back \cup {i}
+                 \* Loaded, it is dirty: what it holds is its archived past (sync::applyStoredStep).
+                 /\ work' = work \cup {IF Bug = "renumber" THEN next ELSE i} /\ unasked' = unasked \ {i}
                  /\ UNCHANGED <<toldBack, issued>> /\ UNCHANGED Durable
 Load(i) == LoadOk(i) /\ LoadBody(i)
 
@@ -95,17 +125,19 @@ Flush == /\ dNext' = next
                          (IF Bug = "vload" THEN back \ dOpen ELSE {})
          /\ dTurn' = turn
          /\ told' = told \cup closed /\ toldBack' = back /\ issued' = issued \cup open \cup closed
-         /\ UNCHANGED <<next, open, closed, archived, turn, count, back>>
+         /\ dWork' = work /\ dUnasked' = IF Bug = "volatile" THEN dUnasked ELSE unasked
+         /\ UNCHANGED <<next, open, closed, archived, turn, count, back, work, unasked>>
 
 \* A crash and the restart after it: the store is read again, and the open sessions counted again.
 Crash == /\ next' = IF Bug = "reuse" THEN Cardinality(dOpen) + 1 ELSE dNext
          /\ open' = dOpen /\ closed' = dClosed /\ archived' = dArchived /\ turn' = dTurn
          /\ count' = Cardinality(dOpen)
          /\ back' = back \cap dOpen
+         /\ work' = dWork /\ unasked' = dUnasked
          /\ UNCHANGED <<told, toldBack, issued>> /\ UNCHANGED Durable
 
 Next == \/ Make
-        \/ \E i \in open : Turn(i) \/ End(i) \/ Close(i) \/ Archive(i)
+        \/ \E i \in open : Turn(i) \/ End(i) \/ Close(i) \/ Archive(i) \/ Work(i) \/ Unasked(i)
         \/ \E i \in closed : Load(i)
         \/ Flush \/ Crash
 Spec == Init /\ [][Next]_vars
@@ -117,7 +149,9 @@ Do(event, id) == CASE event = "make"    -> IF MakeOk THEN MakeBody ELSE UNCHANGE
                    [] event = "end"     -> IF id \in open THEN EndBody(id) ELSE UNCHANGED vars
                    [] event = "close"   -> IF CloseOk(id) THEN Leave(id, FALSE) ELSE UNCHANGED vars
                    [] event = "archive" -> IF id \in open THEN Leave(id, TRUE) ELSE UNCHANGED vars
-                   [] event = "load"  -> IF LoadOk(id) THEN LoadBody(id) ELSE UNCHANGED vars
+                   [] event = "load"    -> IF LoadOk(id) THEN LoadBody(id) ELSE UNCHANGED vars
+                   [] event = "work"    -> IF id \in open THEN WorkBody(id) ELSE UNCHANGED vars
+                   [] event = "unasked" -> IF UnaskedOk(id) THEN UnaskedBody(id) ELSE UNCHANGED vars
                    [] event = "flush"   -> Flush
                    [] event = "crash"   -> Crash
                    [] OTHER             -> UNCHANGED vars
@@ -125,6 +159,7 @@ Do(event, id) == CASE event = "make"    -> IF MakeOk THEN MakeBody ELSE UNCHANGE
 TypeOK == /\ next \in 1..(MaxId + 1) /\ open \subseteq 1..MaxId /\ closed \subseteq 1..MaxId
           /\ archived \subseteq closed /\ turn \subseteq 1..MaxId
           /\ count \in Nat /\ told \subseteq 1..MaxId /\ issued \subseteq 1..MaxId
+          /\ work \subseteq 1..MaxId /\ unasked \subseteq closed
 
 \* Every id ever minted is below the next, and no session is both open and closed: the next session made never takes
 \* an id a window has been told of, open or closed, across crashes; a load mints none.
@@ -136,6 +171,10 @@ CountIsOpen == count = Cardinality(open) /\ count <= Limit
 
 \* A close a window has been told of is never undone, whatever crashes, but by a load.
 CloseDurable == told \subseteq closed
+
+\* A dirty session is never archived without a confirmed yes: a session archived with no question never had work in it,
+\* and one with work is archived only after the person's yes.
+DirtyNeverArchivedUnasked == unasked \cap work = {}
 
 \* A loaded session is open under its own id (until it is closed again).
 LoadKeepsId == back \subseteq open

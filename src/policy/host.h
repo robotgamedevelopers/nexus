@@ -32,6 +32,11 @@ public:
     // Go back to the program in use before the last one adopted, when the window finds the new one's answer invalid:
     // a bad edit is refused whole and the last good program stays. False when there is none to go back to.
     bool reject();
+    // The window's verdict on the program in use: taken, or refused and why. Written beside its bundle as
+    // policy.verdict.json, with the bundle's stamp, so `nexus-policy apply client` tells whoever made the edit (the owner,
+    // 2026-12-04: "yes. if you can't update it, you fall back and try again."). Call it before reject(). Empty, or why
+    // the file could not be written; nothing when the program is the packaged rules.
+    std::string verdict(bool applied, const std::string& why);
 
     // Returns a JSON value, or an empty string and an actionable error on failure.
     std::string decide(const std::string& bundlePath, const char* event, const std::string& context, std::string& why);

@@ -154,9 +154,11 @@ A take is atomic: of any number of takers, exactly one wins, and each other take
 enables swarm work too"). The taker gets the note's files.
 
 A note can carry up to 20 files, each at most 10 MB and at most 50 MB in all; more than 20 paths are refused before any
-is opened. Files come only from the posting AI's work directory or the temporary directory, less what the wall keeps
-from it: the same scope a reply's images use (the home's credential folders, ais.json's `limit_keeps_out`, and another
-AI's instance directory inside this one). nexus's file rule is the work dir and tmp, never home.
+is opened. Files come only from the posting AI's work directory or its own temporary directory (the one its wall
+gives it as TMPDIR, `nexus-ai-<dir>-<hash>` in the server's TMPDIR), less what the wall keeps from it: the same scope a
+reply's images use (the home's credential folders, ais.json's `limit_keeps_out`, and another AI's instance directory
+inside this one). Never `/tmp` or the server's whole TMPDIR, where other AIs' own temporary directories are. nexus's
+file rule is the work dir and the AI's own tmp, never home.
 
 Each path is checked first by its text alone: an absolute path with no `.`, `..` or empty part, under a root and under
 no denied folder. A path that fails this is refused with the same words whether or not it exists ("outside your work

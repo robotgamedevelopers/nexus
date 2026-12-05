@@ -10,12 +10,17 @@
 // SessionLifeTraceData.tla, which models/SessionLifeTrace.tla checks step by step against the spec
 // (tests/store/CMakeLists.txt, tlc_session_life_trace_*).
 //
-//   session_close_walk <seed> <steps> [--fault count|volatile|vload|stale] <out.tla>
+//   session_close_walk <seed> <steps> [--fault count|volatile|vload|stale|dirty] <out.tla>
+//
+// It also does work in sessions (a prompt sent) and Command-W's no-question archive: the archive is sent only when
+// sync::archivesWithoutAsking says so of the session as the hub states it (the window's rule); otherwise the window would
+// ask, and the walk records that it asked and sends nothing. It records the open sessions held clean.
 //
 // --fault runs the code with DurableStore::TestFault set, which TLC must reject: `count` counts closed sessions toward
 // the limit; `volatile` writes a close to the store as the session still open; `vload` writes a load to the store as
-// the session still archived; `stale` loads a session without cleaning its driver's state. No time, no sockets, no
-// network, no files but the one written.
+// the session still archived; `stale` loads a session without cleaning its driver's state; `dirty` keeps a session
+// clean whatever goes into it, so a dirty session is archived unasked. No time, no sockets, no network, no files but
+// the one written.
 
 #include "server/durable.h"
 #include "store/fs.h"
@@ -44,6 +49,7 @@ struct Record {
     SessionId next = 0;
     std::vector<SessionId> open, closed, archived, turn;
     std::size_t count = 0;
+    std::vector<SessionId> clean;
 };
 
 std::string set(const std::vector<SessionId>& ids) {
@@ -78,6 +84,8 @@ public:
             if (ds_->archived(c)) r.archived.push_back(c);
         for (SessionId o : r.open)
             if (ds_->find(o)->driver.openTurn != 0) r.turn.push_back(o);
+        for (const SessionId open : r.open)
+            if (ds_->find(open)->info.clean) r.clean.push_back(open);
         trace.push_back(std::move(r));
     }
 
@@ -94,6 +102,33 @@ public:
             ds_->commit(id, {c}, "", 0, &why);
         }
         record(open ? "turn" : "end", id);
+    }
+
+    void work(SessionId id) {
+        Action a;
+        a.num = ds_->applied("w") + 1;
+        a.kind = ActionKind::Send;
+        a.session = id;
+        a.text = "work";
+        std::string why;
+        hub_->apply(a, &why, "w");      // refused for a session closed or not held, counted
+        record("work", id);
+    }
+
+    void commandW(SessionId id) {
+        const SessionView* view = hub_->state().find(id);
+        if (view == nullptr || !archivesWithoutAsking(*view)) {
+            record("asked", id);        // the window asks; nothing is sent until a yes
+            return;
+        }
+        Action a;
+        a.num = ds_->applied("w") + 1;
+        a.kind = ActionKind::Close;
+        a.session = id;
+        a.text = std::string(kArchiveClose);
+        std::string why;
+        hub_->apply(a, &why, "w");
+        record("unasked", id);
     }
 
     void make(std::uint64_t ai) {
@@ -168,7 +203,7 @@ private:
 };
 
 int usage() {
-    std::fprintf(stderr, "usage: session_close_walk <seed> <steps> [--fault count|volatile|vload|stale] <out.tla>\n");
+    std::fprintf(stderr, "usage: session_close_walk <seed> <steps> [--fault count|volatile|vload|stale|dirty] <out.tla>\n");
     return 2;
 }
 
@@ -185,6 +220,7 @@ int main(int argc, char** argv) {
         else if (std::strcmp(argv[4], "volatile") == 0) fault = server::DurableStore::TestFault::VolatileClose;
         else if (std::strcmp(argv[4], "vload") == 0) fault = server::DurableStore::TestFault::VolatileLoad;
         else if (std::strcmp(argv[4], "stale") == 0) fault = server::DurableStore::TestFault::StaleLoad;
+        else if (std::strcmp(argv[4], "dirty") == 0) fault = server::DurableStore::TestFault::NeverDirty;
         else return usage();
     }
     const char* out = argv[argc - 1];
@@ -192,26 +228,32 @@ int main(int argc, char** argv) {
     Walk walk(fault);
     walk.record("init", 0);
     for (int i = 0; i < steps; ++i) {
-        const std::uint64_t pick = rng.below(24);
-        const auto open = walk.openIds();
+        const std::uint64_t pick = rng.below(31);
         // Mostly an open session; now and then one closed already or never made (refused, counted).
-        const SessionId some = !open.empty() && rng.below(5) != 0 ? open[rng.below(open.size())]
-                                                                 : 1 + rng.below(walk.nextId() + 1);
-        if (pick < 6) {
+        const auto target = [&] {
+            const auto open = walk.openIds();
+            return !open.empty() && rng.below(5) != 0 ? open[rng.below(open.size())] : 1 + rng.below(walk.nextId() + 1);
+        };
+        if (pick < 7) {
             walk.make(rng.below(4));
-        } else if (pick < 9) {
-            if (open.empty()) walk.make(rng.below(4));
-            else walk.turn(open[rng.below(open.size())], pick < 8);
         } else if (pick < 11) {
-            walk.close(some, false);
-        } else if (pick < 14) {
-            walk.close(some, true);
-        } else if (pick < 17) {
+            walk.close(target(), false);
+        } else if (pick < 15) {
+            walk.work(target());
+        } else if (pick < 19) {
+            walk.commandW(target());
+        } else if (pick < 21) {
+            const auto open = walk.openIds();
+            if (open.empty()) walk.make(rng.below(4));
+            else walk.turn(open[rng.below(open.size())], pick < 20);
+        } else if (pick < 23) {
+            walk.close(target(), true);
+        } else if (pick < 26) {
             // Mostly an archived session; now and then one closed for good, open or never made (refused, counted).
             const auto archived = walk.archivedIds();
             walk.load(!archived.empty() && rng.below(5) != 0 ? archived[rng.below(archived.size())]
                                                               : 1 + rng.below(walk.nextId() + 1));
-        } else if (pick < 22) {
+        } else if (pick < 29) {
             if (!walk.flush()) return 1;
         } else {
             if (!walk.crash()) return 1;
@@ -225,7 +267,7 @@ int main(int argc, char** argv) {
         const Record& r = walk.trace[i];
         f << "  [event |-> \"" << r.event << "\", id |-> " << r.id << ", next |-> " << r.next << ", open |-> "
           << set(r.open) << ", closed |-> " << set(r.closed) << ", archived |-> " << set(r.archived)
-          << ", turn |-> " << set(r.turn) << ", count |-> " << r.count << "]"
+          << ", turn |-> " << set(r.turn) << ", count |-> " << r.count << ", clean |-> " << set(r.clean) << "]"
           << (i + 1 < walk.trace.size() ? ",\n" : "\n");
     }
     f << ">>\n====\n";

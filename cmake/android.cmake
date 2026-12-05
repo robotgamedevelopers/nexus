@@ -180,8 +180,10 @@ function(nexus_android_window)
         prax::core_cpp)
 
     # What the window does around the view each frame (frame_host.h), with the board and without terminals or uploads
-    # (NEXUS_PROCESSES is 0 here), and its offscreen frame (offscreen.h).
-    add_library(nexus_android_frame STATIC src/frame_host.cpp src/url_opener.cpp src/offscreen.cpp src/state_window.cpp)
+    # (NEXUS_PROCESSES is 0 here), its offscreen frame (offscreen.h), and what it keeps in its home
+    # (client_home_keep.h).
+    add_library(nexus_android_frame STATIC src/frame_host.cpp src/client_home_keep.cpp src/url_opener.cpp
+        src/offscreen.cpp src/state_window.cpp)
     target_include_directories(nexus_android_frame PUBLIC src)
     target_compile_options(nexus_android_frame PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_android_frame PUBLIC nexus_android_view nexus_android_board nexus_sync nexus_hitch

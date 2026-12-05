@@ -82,6 +82,8 @@ table AttentionMark
 // its AI's instances it belongs to. Empty account, model or effort: the harness's default; empty instance: the
 // AI's default. `name` is the person's (/name), `harness_name` the harness's own for the session, `prompt_name` a short
 // one the server took from the person's first prompt in it; a window shows the first of them that is not empty. Appended fields: a reader from before them skips
+// them, a writer from before them leaves the session unnamed. `clean`: made new and nothing in it yet but notices, so
+// Command-W archives it with no question; a writer from before it leaves it false, and the window judges by its entries.
 // them, a writer from before them leaves the session unnamed. `archived_ms` is an archived session's, in a page of them
 // (`nexus-server archived-page`): when it was archived, ms of the server's wall clock (0: not known); a live session's
 // is 0. Appended: a reader from before skips it.
@@ -104,6 +106,7 @@ table SessionInfo
     name *string
     harness_name *string
     prompt_name *string
+    clean bool
     archived_ms uint64
 }
 

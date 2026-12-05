@@ -16,7 +16,7 @@
 #
 # Variables: roles/nova-tools-install/defaults/main.yml.
 - name: nova-tools release on the machine
-  hosts: bench:runner:services   # the fleet's workers, never all: a seat-only machine (roles -) gets no software (D13, 2026-11-07)
+  hosts: bench:runner:services   # the fleet's workers, never all: a managed machine (group managed: roles -, no runners) gets no software (D13, 2026-11-07)
   gather_facts: true
   gather_subset: [min]
   roles:
