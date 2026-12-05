@@ -520,22 +520,12 @@ public:
     // in order; one already there is not put twice. Goals named by place move on. Returns how many went in.
     static std::size_t putBack(DriverState& state, const std::vector<std::string>& replay,
                                const std::function<bool(const std::string&)>& keepFirst);
-    // A cut turn's message in session `id`, whose AI `to` is no longer of this nexus: returned to its sender. One store
-    // record holds both the notice, pending in session `id` and naming its sender, and the mark that says RETURNED and
-    // keeps cutTurnMail from it, so neither is ever without the other. The notice is routed (routeReturnNotices, here
-    // and on every deliverHeld) to the conversation the message was sent from, or the sender's continuing one
-    // (returnSession), once one is open: in one record with its routed mark, so once; then given as held mail. Nothing
-    // is made for it: with no open session of the sender's (closed, the store full) it waits, and a restart never
-    // fails for it. A sender no longer an AI here has no one to tell: marked alone, and logged. False only when the
-    // store did not take a step.
+    // A cut turn's message in session `id`, whose AI `to` is no longer of this nexus: marked RETURNED in one record,
+    // and that is the whole return. What its id says to its sender is RETURNED, with why, through any restart and
+    // after the cut session is closed (busDelivery); its sender, an AI still here, also finds it counted in its friend
+    // notes at its next turn (FriendNotes::returned). Once marked it is never marked or counted again; nothing is made
+    // or held for it, so a full store never fails a restart. False only when the store did not take the step.
     bool returnCutMail(SessionId id, const CutMail& mail, const std::string& to);
-    // The id of the notice that returns message `mail` of session `id` (returnCutMail).
-    static std::string returnNoticeId(SessionId id, const std::string& mail);
-    // Route each pending return notice to its sender's conversation, if one is open now. Whether any went.
-    bool routeReturnNotices();
-    // Where a returned message's notice goes: the session its native id `original` names, while open and `sender`'s;
-    // else `sender`'s lowest open session on its default instance, else on any instance; 0 for none.
-    SessionId returnSession(const std::string& sender, const std::string& original) const;
     // Session `id`'s driver could not be started while `waiting` waited for it: each Nexus AI's message among them is
     // marked, and stays queued for the next start.
     void busWakeFailed(SessionId id, const std::vector<std::string>& waiting);
@@ -928,21 +918,12 @@ private:
     // How many times a message was put back after a restart cut its turn (cutTurnMail): delivered while
     // deliveredKey's count is past this one's.
     static std::string againKey(SessionId session, const std::string& id);
-    // A cut turn's message returned to its sender (mailReturned).
+    // A cut turn's message returned (returnCutMail): its RETURNED mark.
     static std::string returnedKey(SessionId session, const std::string& id);
     // Whether a message given to session `session` is delivered now: written in a turn not cut since.
     bool mailDelivered(SessionId session, const std::string& id) const;
-    bool returnNoticeHeld(const std::string& notice) const;
-    static std::string routedKey(SessionId session, const std::string& id);
-    static std::string pendingNoticeId(SessionId id, const std::string& mail);
-    struct PendingReturn {
-        SessionId session;      // the cut session it waits in
-        std::string mail, sender, subject, body;
-    };
-    std::vector<PendingReturn> pendingReturns_;
-    bool pendingRead_ = false;
-    void readPendingReturns();
-    bool returnPending(SessionId id);
+    // What a returned message's id says (busDelivery), its recipient named.
+    static std::string returnedLine(const std::string& to);
     static std::string wakeFailedKey(SessionId session, const std::string& id);
     std::vector<SignInOffer> publicOffers() const;
     void needSignIn(const std::string& account);

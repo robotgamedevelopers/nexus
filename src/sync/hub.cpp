@@ -501,8 +501,7 @@ bool Hub::closeSession(const Action& action, std::string* why, const std::string
     // Messages held for it (its AI off duty, signed out, out of credits: holdReason) would have no session to go to
     // once it is closed: a session with several of its AI's open (AGENTS.md "Sessions") is closed once they went.
     readHeld();
-    const bool holding = std::any_of(held_.begin(), held_.end(), [&](const HeldMail& h) { return h.session == id; }) ||
-                         returnPending(id);
+    const bool holding = std::any_of(held_.begin(), held_.end(), [&](const HeldMail& h) { return h.session == id; });
     if (holding) {
         const std::string refused = "This session was not closed: messages to " + session->info.aiName +
             " are held for it until it can take them. Close it once they arrive.";
@@ -1429,19 +1428,6 @@ std::vector<std::string> Hub::sentLines(const std::string& sender, const std::st
     return out;
 }
 
-// A return notice routed to its sender's conversation (routeReturnNotices) is held by the mark committed in its own
-// record: "nx-returned-<session>-<id>".
-bool Hub::returnNoticeHeld(const std::string& notice) const {
-    constexpr std::string_view head = "nx-returned-";
-    if (!notice.starts_with(head)) return false;
-    const auto dash = notice.find('-', head.size());
-    if (dash == notice.npos) return false;
-    SessionId session = 0;
-    const auto parsed = std::from_chars(notice.data() + head.size(), notice.data() + dash, session);
-    if (parsed.ec != std::errc{} || parsed.ptr != notice.data() + dash) return false;
-    return store_.applied(routedKey(session, notice.substr(dash + 1))) != 0;
-}
-
 void Hub::readHeld() {
     if (heldRead_) return;
     heldRead_ = true;
@@ -1451,8 +1437,7 @@ void Hub::readHeld() {
         for (const auto& [index, prompt] : s->busPrompts) {
             (void)index;
             const auto ids = nativeIdsIn(prompt.substr(0, prompt.find('\n')));
-            if (ids.size() == 1 && (store_.applied(heldKey(id, ids[0])) || returnNoticeHeld(ids[0])) &&
-                    !store_.applied(mailKey(id, ids[0])))
+            if (ids.size() == 1 && store_.applied(heldKey(id, ids[0])) && !store_.applied(mailKey(id, ids[0])))
                 held_.push_back(HeldMail{id, ids[0], prompt});
         }
     }
@@ -1484,8 +1469,7 @@ std::string Hub::holdReason(SessionId id, bool olderHeld) const {
 bool Hub::deliverHeld() {
     readHeld();
     if (!responder_) return false;
-    // Return notices waiting for a conversation of their sender's: routed once one is open, then given as held mail.
-    bool any = routeReturnNotices();
+    bool any = false;
     std::set<SessionId> blocked;
     for (std::size_t i = 0; i < held_.size();) {
         const auto h = held_[i];
@@ -1606,146 +1590,22 @@ std::size_t Hub::putBack(DriverState& state, const std::vector<std::string>& rep
     return in.size();
 }
 
-SessionId Hub::returnSession(const std::string& sender, const std::string& original) const {
-    // The conversation it was sent from: the session its native id names ("nx-<session>-<nonce>"), while it is open
-    // and the sender's.
-    if (original.starts_with("nx-")) {
-        const auto dash = original.find('-', 3);
-        SessionId from = 0;
-        if (dash != original.npos) {
-            const auto parsed = std::from_chars(original.data() + 3, original.data() + dash, from);
-            if (parsed.ec == std::errc{} && parsed.ptr == original.data() + dash) {
-                const auto* s = store_.find(from);
-                if (s != nullptr && s->info.aiName == sender) return from;
-            }
-        }
-    }
-    // Else the sender's continuing session: the lowest open one on its default instance, else on any.
-    const auto* ai = accounts_ ? accounts_->aiNamed(sender) : nullptr;
-    for (const SessionId id : store_.ids())
-        if (const auto* s = store_.find(id); s && s->info.aiName == sender && onDefaultInstance(s->info.instance, ai))
-            return id;
-    for (const SessionId id : store_.ids())
-        if (const auto* s = store_.find(id); s && s->info.aiName == sender) return id;
-    return 0;
-}
-
-std::string Hub::returnNoticeId(SessionId id, const std::string& mail) {
-    return "nx-returned-" + std::to_string(id) + "-" + mail;
-}
-
-std::string Hub::routedKey(SessionId session, const std::string& id) {
-    return "nexus:mail-returned-routed:" + std::to_string(session) + ":" + id;
-}
-
-std::string Hub::pendingNoticeId(SessionId id, const std::string& mail) {
-    return "nx-returning-" + std::to_string(id) + "-" + mail;
-}
 
 bool Hub::returnCutMail(SessionId id, const CutMail& mail, const std::string& to) {
     const std::string done = returnedKey(id, mail.id);
-    if (!store_.applied(done)) {
-        const bool here = accounts_ && !mail.sender.empty() && accounts_->aiNamed(mail.sender);
-        if (!here) {
-            if (goalLog_)
-                goalLog_("message " + mail.id + " to " + to + " returned: " + to + " is no longer an AI of this nexus, "
-                         "and its sender " + (mail.sender.empty() ? std::string("(unknown)") : mail.sender) +
-                         " is not one either, so no one is told");
-            return store_.commit(0, {}, done, 1, nullptr);
-        }
-        // The notice, pending in the cut session itself (it is open: its turn was just cut), in the same record as the
-        // RETURNED mark: it names its sender, and is routed to a conversation of the sender's once one is open
-        // (routeReturnNotices). Nothing is made for it here: a full store or a policy never fails a restart.
-        const std::string subject = "Your message " + mail.id + " to " + to + " was returned";
-        const std::string body = "Your message " + mail.id + " to " + to +
-            (mail.subject.empty() ? std::string() : " (\"" + mail.subject + "\")") +
-            " was returned: a restart of nexus cut the turn it was given in, so " + to + " may never have read it, and " +
-            to + " is no longer an AI of this nexus. It will not be given again; send it to another AI if it is still "
-            "wanted.";
-        const std::string prompt = busPrompt(BusEnvelope{"Nexus message from nexus (id " + pendingNoticeId(id, mail.id) +
-                                                             ")\nFor: " + mail.sender + "\n" + busSentLine(goalClock_()),
-                                                         "nexus", {}, subject, body, {}, {}});
-        std::string problem;
-        const std::vector<SessionChange> changes{SessionChange{entry(EntryKind::Bus,
-            std::string(kNativeBusPrefix) + "nexus\n" + subject + "\n\n" + body), prompt}};
-        if (!store_.commit(id, changes, done, 1, &problem)) {
-            if (goalLog_) goalLog_("message " + mail.id + " could not be returned to " + mail.sender + ": " + problem);
-            return false;
-        }
-        readPendingReturns();
-        pendingReturns_.push_back(PendingReturn{id, mail.id, mail.sender, subject, body});
+    if (store_.applied(done)) return true;
+    // One record, the whole return: what its id says (busDelivery) is RETURNED from here, through any restart.
+    std::string problem;
+    if (!store_.commit(0, {}, done, 1, &problem)) {
+        if (goalLog_) goalLog_("message " + mail.id + " to " + to + " could not be marked returned: " + problem);
+        return false;
     }
-    routeReturnNotices();
+    // Its sender, an AI still here, is told in its friend notes at its next turn: no session is made or needed, and
+    // each message counts once (marked once). A sender removed too needs nothing.
+    if (accounts_ && !mail.sender.empty() && accounts_->aiNamed(mail.sender) &&
+            (notifyOff(mail.sender) & bit(NoteKind::AiRemoved)) == 0)
+        friendNotes_.returned(goalClock_(), mail.sender, to);
     return true;
-}
-
-void Hub::readPendingReturns() {
-    if (pendingRead_) return;
-    pendingRead_ = true;
-    constexpr std::string_view head = "nx-returning-";
-    for (const auto id : store_.ids()) {
-        const auto* s = store_.find(id);
-        if (!s) continue;
-        for (const auto& [index, prompt] : s->busPrompts) {
-            const std::string notice = busHeaderId(prompt);
-            const std::string own = std::string(head) + std::to_string(id) + "-";
-            if (!notice.starts_with(own)) continue;
-            const std::string mail = notice.substr(own.size());
-            if (!store_.applied(returnedKey(id, mail)) || store_.applied(routedKey(id, mail))) continue;
-            const auto at = prompt.find("\nFor: ");
-            if (at == prompt.npos || index >= s->transcript.size() || !s->transcript[index]) continue;
-            const auto end = prompt.find('\n', at + 1);
-            const std::string sender = prompt.substr(at + 6, (end == prompt.npos ? prompt.size() : end) - at - 6);
-            // Its display: "nexus/nexus\n<subject>\n\n<body>".
-            const std::string& shown = s->transcript[index]->text;
-            const auto line = shown.find('\n');
-            const auto gap = shown.find("\n\n", line == shown.npos ? 0 : line + 1);
-            if (line == shown.npos || gap == shown.npos) continue;
-            pendingReturns_.push_back(PendingReturn{id, mail, sender, shown.substr(line + 1, gap - line - 1),
-                                                    shown.substr(gap + 2)});
-        }
-    }
-}
-
-bool Hub::returnPending(SessionId id) {
-    readPendingReturns();
-    return std::any_of(pendingReturns_.begin(), pendingReturns_.end(),
-                       [&](const PendingReturn& p) { return p.session == id; });
-}
-
-bool Hub::routeReturnNotices() {
-    readPendingReturns();
-    bool any = false;
-    for (auto it = pendingReturns_.begin(); it != pendingReturns_.end();) {
-        if (store_.applied(routedKey(it->session, it->mail))) {
-            it = pendingReturns_.erase(it);
-            continue;
-        }
-        const SessionId target = returnSession(it->sender, it->mail);
-        if (target == 0) {
-            ++it;
-            continue;
-        }
-        readHeld();
-        const std::string notice = returnNoticeId(it->session, it->mail);
-        const std::string prompt = busPrompt(BusEnvelope{"Nexus message from nexus (id " + notice + ")\n" +
-                                                             busSentLine(goalClock_()),
-                                                         "nexus", {}, it->subject, it->body, {}, {}});
-        std::string problem;
-        const std::vector<SessionChange> changes{SessionChange{entry(EntryKind::Bus,
-            std::string(kNativeBusPrefix) + "nexus\n" + it->subject + "\n\n" + it->body), prompt}};
-        // The notice in the sender's conversation and its routed mark in one record: routed once.
-        if (!store_.commit(target, changes, routedKey(it->session, it->mail), 1, &problem)) {
-            if (goalLog_) goalLog_("the return notice of " + it->mail + " waits: " + problem);
-            ++it;
-            continue;
-        }
-        held_.push_back(HeldMail{target, notice, prompt});
-        refresh(target);
-        it = pendingReturns_.erase(it);
-        any = true;
-    }
-    return any;
 }
 
 void Hub::busWakeFailed(SessionId id, const std::vector<std::string>& waiting) {
@@ -1786,9 +1646,7 @@ std::string Hub::busDelivery(SessionId from, const std::string& id) const {
             }
         const auto times = mailTimes_.find(std::to_string(session) + ":" + id);
         const MailTimes at = times == mailTimes_.end() ? MailTimes{} : times->second;
-        if (store_.applied(returnedKey(session, id)))
-            return "RETURNED: " + name + " is no longer an AI of this nexus, and a restart of nexus cut the turn it was "
-                   "given in, so " + name + " may never have read it; nexus sent it back to you.";
+        if (store_.applied(returnedKey(session, id))) return returnedLine(name);
         if (mailDelivered(session, id))
             return "DELIVERED " + timeOf(at.delivered) + ": " + name + " was given it in a turn.";
         if (!given) {
@@ -1811,7 +1669,16 @@ std::string Hub::busDelivery(SessionId from, const std::string& id) const {
                     "nexus starts it again for what waits.";
         return line;
     }
+    // Returned from a session closed since (its cut session, closed by the person): the mark still says so.
+    for (const auto session : store_.closedIds())
+        if (store_.applied(returnedKey(session, id))) return returnedLine("its recipient");
     return {};
+}
+
+std::string Hub::returnedLine(const std::string& to) {
+    return "RETURNED: " + to + " is no longer an AI of this nexus, and a restart of nexus cut the turn this message "
+           "was given in, so it may never have been read. It will not be given again; send it to another AI if it is "
+           "still wanted.";
 }
 
 bool Hub::applyMessage(const Action& action, const StoredSession& session, std::string* why, const std::string& client, bool goalReminder,

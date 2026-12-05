@@ -27,6 +27,7 @@
 #include "server/note_store.h"
 #include "store/fs.h"
 #include "sync/actions.h"
+#include "sync/client.h"
 #include "sync/hub.h"
 #include "sync/notes.h"
 
@@ -38,10 +39,8 @@ namespace fs = std::filesystem;
 
 int failures = 0;
 std::vector<std::string> lastLog;
-// The hub's session limit for the next Rig, and whether its start may find an AI it cannot make a session for (a full
-// store): then that AI has none, and the Rig goes on.
+// The hub's session limit for the next Rig.
 std::size_t gSessionLimit = sync::Limits{}.sessions;
-bool gRigLenient = false;
 
 #define CHECK(cond)                                                                       \
     do {                                                                                  \
@@ -758,11 +757,10 @@ struct Rig {
             ensure.num = num++;
             ensure.kind = sync::ActionKind::Ensure;
             ensure.aiName = name;
-            const bool made = hub->apply(ensure, &why, "window");
-            if (!gRigLenient) CHECK(made);
+            CHECK(hub->apply(ensure, &why, "window"));
             serve();
             ids[name] = hub->noteSession(name);
-            if (!gRigLenient) CHECK(ids[name] != 0);
+            CHECK(ids[name] != 0);
         }
     }
     void serve() {
@@ -1159,62 +1157,73 @@ void cutTurnKeptThroughAnUnresolvedDriver() {
     fs::remove_all(root);
 }
 
-// A cut turn's message to an AI taken out of this nexus before the restart: returned to its sender, by a note from
-// nexus, once; what its id says is RETURNED.
-void cutTurnReturnedWhenTheAIIsGone() {
-    const fs::path root = fs::current_path() / "cut-turn-gone";
+// The returns ada's friend notes hold for its next turn about `to`, an AI removed: how many messages they count.
+std::size_t returnsNoted(const sync::Hub& hub, const std::string& sender, const std::string& to) {
+    const auto& held = hub.friendNotes().held();
+    const auto it = held.find(sender);
+    if (it == held.end()) return 0;
+    for (const auto& e : it->second.events)
+        if (e.kind == sync::NoteKind::AiRemoved && e.about == to) return e.returned;
+    return 0;
+}
+
+std::string idIn(const std::string& receipt) {
+    const auto at = receipt.find("nx-");
+    return at == std::string::npos ? std::string()
+                                   : receipt.substr(at, receipt.find_first_not_of("0123456789abcdefnx-", at) - at);
+}
+
+// The window's next action number as a store on `fs` holds it.
+std::uint64_t nextAction(store::MemFs& fs) {
+    DurableStore look;
+    std::string why;
+    CHECK(look.open(fs, "/store", &why));
+    return look.applied("window") + 1;
+}
+
+// ada sends bo two messages, given to bo in one turn (a batch), and the server stops with that turn open. Their ids.
+std::vector<std::string> twoInACutTurn(store::MemFs& shared, const fs::path& root, std::uint64_t& num,
+                                       sync::SessionId* ada) {
+    Rig g(shared, root, num);
+    g.prompt("ada", "write to bo");
+    const std::string one = idIn(g.sendTimed("ada", "bo", "", "", "One", "the first to bo"));
+    const std::string two = idIn(g.sendTimed("ada", "bo", "", "", "Two", "the second to bo"));
+    g.opened("bo");
+    CHECK(g.turnOf("bo") != 0 && has(g.toDriver("bo"), "the first to bo") && has(g.toDriver("bo"), "the second to bo"));
+    *ada = g.ids["ada"];
+    g.done("ada");
+    return {one, two};
+}
+
+const auto withoutBo = [](accounts::Registry& reg) {
+    std::erase_if(reg.ais, [](const accounts::AI& a) { return a.name == "bo"; });
+};
+
+// A cut turn's messages to an AI removed before the restart: each marked RETURNED, in one record, and that is the whole
+// return. Reopened at every record boundary the returning restart wrote: what each id says to ada is RETURNED; ada's
+// friend notes count each message once, the two of one batch as two, and never again at a restart after.
+void cutTurnReturnedAtEveryBoundary() {
+    const fs::path root = fs::current_path() / "cut-turn-returned";
     fs::remove_all(root);
     store::MemFs shared;
     std::uint64_t num = 1;
-    std::string id;
-    {
-        Rig g(shared, root, num);
-        g.prompt("ada", "write to bo");
-        const std::string receipt = g.sendTimed("ada", "bo", "", "", "Gone", "to an AI about to go");
-        const auto at = receipt.find("nx-");
-        CHECK(at != std::string::npos);
-        id = receipt.substr(at, receipt.find_first_not_of("0123456789abcdefnx-", at) - at);
-        g.opened("bo");
-        CHECK(g.turnOf("bo") != 0);
-        g.done("ada");
-    }
-    const auto withoutBo = [](accounts::Registry& reg) {
-        std::erase_if(reg.ais, [](const accounts::AI& a) { return a.name == "bo"; });
-    };
-    // ada, the sender, after the restart: its held messages given, its turns run.
-    const auto drive = [](Rig& g) {
-        for (int i = 0; i < 4; ++i) {
-            g.hub->deliverHeld();
-            g.serve();
-            g.opened("ada");
-            if (g.turnOf("ada") != 0) g.done("ada");
-        }
-    };
+    sync::SessionId ada = 0;
+    const auto ids = twoInACutTurn(shared, root, num, &ada);
+    CHECK(ids.size() == 2 && !ids[0].empty() && !ids[1].empty());
     const std::size_t before = shared.data("/store/log").size();
-    {
-        store::MemFs copy(shared);
-        std::uint64_t next = num;
-        {
-            Rig g(copy, root / "whole", next, withoutBo);
-            drive(g);
-            CHECK(count(g.toDriver("ada"), "was returned: a restart of nexus cut the turn it was given in") == 1);
-            CHECK(has(g.toDriver("ada"), id));
-            g.prompt("ada", "where is it");
-            CHECK(has(g.query("ada", driver::BusQuery{0, {}, "delivery " + id}), "RETURNED"));
-            g.done("ada");
-        }
-        // A restart after it: never told again.
-        Rig h(copy, root / "whole-again", next, withoutBo);
-        drive(h);
-        CHECK(count(h.toDriver("ada"), "was returned: a restart") == 0);
-    }
-    // The restart that returns it, cut at each record boundary it wrote (between the return's record and what follows
-    // it, and before it): reopened, the sender is told exactly once in all.
     store::MemFs ran(shared);
     {
         std::uint64_t next = num;
         Rig g(ran, root / "ran", next, withoutBo);
-        drive(g);
+        for (const auto& id : ids) CHECK(g.hub->busDelivery(ada, id).starts_with("RETURNED: "));
+        CHECK(returnsNoted(*g.hub, "ada", "bo") == 2);
+    }
+    {
+        // A restart after: still RETURNED, counted no more.
+        std::uint64_t next = nextAction(ran);
+        Rig g(ran, root / "again", next, withoutBo);
+        for (const auto& id : ids) CHECK(g.hub->busDelivery(ada, id).starts_with("RETURNED: "));
+        CHECK(returnsNoted(*g.hub, "ada", "bo") == 0);
     }
     const store::Bytes log = ran.data("/store/log");
     std::vector<std::size_t> cuts{before};
@@ -1222,154 +1231,81 @@ void cutTurnReturnedWhenTheAIIsGone() {
     for (const std::size_t at : cuts) {
         store::MemFs copy(ran);
         cutLog(copy, at);
-        std::uint64_t next = 1;
+        // What that prefix already marked was counted by the run that marked it; the rest, by this one: once each.
+        std::size_t marked = 0;
         {
             DurableStore look;
             std::string why;
             CHECK(look.open(copy, "/store", &why));
-            next = look.applied("window") + 1;
-        }
-        // What the cut store already gave ada counts too: the run before the cut, up to it.
-        std::size_t told = 0;
-        {
-            DurableStore look;
-            std::string why;
-            CHECK(look.open(copy, "/store", &why));
-            const sync::StoredSession* ada = nullptr;
             for (const auto sid : look.ids())
-                if (look.find(sid)->info.aiName == "ada") ada = look.find(sid);
-            if (ada != nullptr)
-                for (const auto& e : ada->transcript)
-                    told += e && has(e->text, "was returned: a restart") ? 1 : 0;
+                for (const auto& id : ids) marked += look.applied("nexus:mail-returned:" + std::to_string(sid) + ":" + id) != 0;
         }
+        std::uint64_t next = nextAction(copy);
         Rig g(copy, root / ("cut-" + std::to_string(at)), next, withoutBo);
-        drive(g);
-        std::size_t after = 0;
-        for (const auto& e : g.store.find(g.ids["ada"])->transcript) after += e && has(e->text, "was returned: a restart") ? 1 : 0;
-        if (after != 1) std::fprintf(stderr, "cut at %zu: the sender holds %zu return notices (%zu before)\n", at, after, told);
-        CHECK(after == 1);
-        CHECK(count(g.toDriver("ada"), "was returned: a restart") <= 1);
+        for (const auto& id : ids) {
+            const std::string says = g.hub->busDelivery(ada, id);
+            if (!says.starts_with("RETURNED: ")) std::fprintf(stderr, "cut at %zu: %s says %s\n", at, id.c_str(), says.c_str());
+            CHECK(says.starts_with("RETURNED: "));
+        }
+        CHECK(marked + returnsNoted(*g.hub, "ada", "bo") == 2);
     }
     fs::remove_all(root);
 }
 
-// A cut turn's message to a removed AI, sent from a conversation on the sender's non-default instance while another
-// of its conversations is on the default one: the notice goes to the conversation it was sent from, once, through a
-// restart after (Stella's review of #1012: the default instance's conversation alone was looked for).
-void cutTurnReturnedToTheOriginatingConversation() {
-    const fs::path root = fs::current_path() / "cut-turn-origin";
-    fs::remove_all(root);
-    store::MemFs shared;
-    std::uint64_t num = 1;
-    sync::SessionId origin = 0, other = 0;
-    {
-        Rig g(shared, root, num);
-        g.prompt("ada", "write to bo");
-        CHECK(has(g.sendTimed("ada", "bo", "", "", "Side", "sent from the side conversation"), "nx-"));
-        g.opened("bo");
-        CHECK(g.turnOf("bo") != 0);
-        origin = g.ids["ada"];
-        g.done("ada");
-    }
-    {
-        // ada's conversation moves to its second instance, and a new one of ada's is on the default instance.
-        DurableStore ds;
-        std::string why;
-        CHECK(ds.open(shared, "/store", &why));
-        sync::SessionInfo side = ds.find(origin)->info;
-        side.instance = "side";
-        CHECK(ds.commit(origin, {sync::infoChange(side)}, "", 0, &why));
-        sync::SessionInfo home = side;
-        home.instance.clear();
-        other = ds.nextId();
-        CHECK(ds.commit(other, {sync::infoChange(home)}, "", 0, &why));
-    }
-    const auto setup = [&root](accounts::Registry& reg) {
-        std::erase_if(reg.ais, [](const accounts::AI& a) { return a.name == "bo"; });
-        for (auto& a : reg.ais)
-            if (a.name == "ada")
-                a.instances = {accounts::Instance{"main", "box", (root / "work-ada").string()},
-                               accounts::Instance{"side", "box", (root / "work-ada-side").string()}};
-    };
-    const auto notices = [](const DurableStore& ds, sync::SessionId id) {
-        std::size_t n = 0;
-        if (const auto* s = ds.find(id))
-            for (const auto& e : s->transcript) n += e && has(e->text, "was returned: a restart") ? 1 : 0;
-        return n;
-    };
-    for (int restart = 0; restart < 2; ++restart) {
-        Rig g(shared, root, num, setup);
-        g.serve();
-        CHECK(notices(g.store, origin) == 1);
-        CHECK(notices(g.store, other) == 0);
-    }
-    fs::remove_all(root);
-}
-
-// A cut turn's message to a removed AI whose sender has no open conversation (it closed the one it sent from) and no
-// room for one (another took the last place): the server starts, restart after restart, with the notice pending in the
-// cut session and the message RETURNED; once a place is free and the sender has a conversation, the notice reaches it,
-// once, naming the original id (Stella's review of #1012: making a session at the restart failed it for good).
-void cutTurnReturnWaitsForTheSendersConversation() {
+// A store full at the restart (no place for a new conversation): the server starts, the messages are RETURNED with no
+// session made, and the cut session closes at that same capacity; what the ids say stays RETURNED after.
+void cutTurnReturnedWithAFullStore() {
     const fs::path root = fs::current_path() / "cut-turn-full";
     fs::remove_all(root);
     store::MemFs shared;
     std::uint64_t num = 1;
-    std::string id;
-    sync::SessionId origin = 0;
+    sync::SessionId ada = 0;
+    const auto ids = twoInACutTurn(shared, root, num, &ada);
+    gSessionLimit = 3;      // ada's, bo's and cy's: full
     {
-        Rig g(shared, root, num);
-        g.prompt("ada", "write to bo");
-        const std::string receipt = g.sendTimed("ada", "bo", "", "", "Full", "to bo, with no room left");
-        const auto at = receipt.find("nx-");
-        CHECK(at != std::string::npos);
-        id = receipt.substr(at, receipt.find_first_not_of("0123456789abcdefnx-", at) - at);
-        g.opened("bo");
-        CHECK(g.turnOf("bo") != 0);
-        origin = g.ids["ada"];
-        g.done("ada");
-    }
-    {
-        // ada closes the conversation it sent from; bo's and cy's fill the store's two places.
-        DurableStore ds;
-        std::string why;
-        CHECK(ds.open(shared, "/store", &why));
-        CHECK(ds.commit(origin, {sync::closeChange()}, "", 0, &why));
-    }
-    const auto withoutBo = [](accounts::Registry& reg) {
-        std::erase_if(reg.ais, [](const accounts::AI& a) { return a.name == "bo"; });
-    };
-    const auto notices = [&id](const DurableStore& ds) {
-        std::size_t n = 0;
-        for (const auto sid : ds.ids()) {
-            const auto* s = ds.find(sid);
-            if (s == nullptr || s->info.aiName != "ada") continue;
-            for (const auto& e : s->transcript) n += e && has(e->text, "was returned: a restart") && has(e->text, id);
-        }
-        return n;
-    };
-    gRigLenient = true;
-    gSessionLimit = 2;
-    for (int restart = 0; restart < 2; ++restart) {
         Rig g(shared, root, num, withoutBo);    // its start CHECKs the server started
-        g.hub->deliverHeld();
-        g.serve();
-        CHECK(g.hub->noteSession("ada") == 0);
-        CHECK(notices(g.store) == 0);
+        CHECK(g.store.size() == 3);
+        for (const auto& id : ids) CHECK(g.hub->busDelivery(ada, id).starts_with("RETURNED: "));
+        const sync::SessionId bo = [&] {
+            for (const auto sid : g.store.ids())
+                if (g.store.find(sid)->info.aiName == "bo") return sid;
+            return sync::SessionId{0};
+        }();
+        CHECK(bo != 0);
+        sync::Action close;
+        close.num = num++;
+        close.kind = sync::ActionKind::Close;
+        close.session = bo;
+        close.text = std::string(sync::kArchiveClose);     // Command-W: the window's close, the AI's turn cut or not
+        std::string why;
+        CHECK(g.hub->apply(close, &why, "window"));
+        CHECK(g.store.closed(bo) && g.store.size() == 2);
+        for (const auto& id : ids) CHECK(g.hub->busDelivery(ada, id).starts_with("RETURNED: "));
     }
-    // A place freed: ada has a conversation again, and the notice reaches it once.
-    gSessionLimit = 3;
-    for (int restart = 0; restart < 2; ++restart) {
+    {
         Rig g(shared, root, num, withoutBo);
-        CHECK(g.hub->noteSession("ada") != 0);
-        for (int i = 0; i < 3; ++i) {
-            g.hub->deliverHeld();
-            g.serve();
-        }
-        CHECK(notices(g.store) == 1);
+        for (const auto& id : ids) CHECK(g.hub->busDelivery(ada, id).starts_with("RETURNED: "));
     }
-    gRigLenient = false;
     gSessionLimit = sync::Limits{}.sessions;
+    fs::remove_all(root);
+}
+
+// The sender removed too before it read anything: the restart starts, each message is RETURNED, and nothing is held
+// for a sender that is gone.
+void cutTurnReturnedWithTheSenderGone() {
+    const fs::path root = fs::current_path() / "cut-turn-sender-gone";
+    fs::remove_all(root);
+    store::MemFs shared;
+    std::uint64_t num = 1;
+    sync::SessionId ada = 0;
+    const auto ids = twoInACutTurn(shared, root, num, &ada);
+    {
+        Rig g(shared, root, num, [](accounts::Registry& reg) {
+            std::erase_if(reg.ais, [](const accounts::AI& a) { return a.name == "bo" || a.name == "ada"; });
+        });
+        for (const auto& id : ids) CHECK(g.hub->busDelivery(ada, id).starts_with("RETURNED: "));
+        CHECK(returnsNoted(*g.hub, "ada", "bo") == 0);
+    }
     fs::remove_all(root);
 }
 
@@ -1926,10 +1862,10 @@ int main() {
     wakeToAGoneAIDroppedAndItsAuthorTold();
     cutTurnGivenAgainAtEveryBoundary();
     cutTurnKeptThroughAnUnresolvedDriver();
-    cutTurnReturnedWhenTheAIIsGone();
+    cutTurnReturnedAtEveryBoundary();
+    cutTurnReturnedWithAFullStore();
+    cutTurnReturnedWithTheSenderGone();
     cutTurnReplaysOnlyTheOuterMessage();
-    cutTurnReturnedToTheOriginatingConversation();
-    cutTurnReturnWaitsForTheSendersConversation();
     wakeBackToItsSession();
     wakeFromOthersFiltered();
     keyThroughTheServer();

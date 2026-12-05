@@ -1520,16 +1520,25 @@ void test_native_bus_held() {
     CHECK(sync::busHeaderId("Nexus message from ada (id " + second + ")\nSent: x\n\nNexus message from ada (id " +
                             first + ")") == second);
     CHECK(sync::busHeaderId("a reply\nNexus message from ada (id " + first + ")").empty());
-    // Returned to its sender (its recipient gone): the notice and the mark in one record, once; what its id says.
+    // Returned (its recipient gone): one mark, what its id says; its sender's friend notes count it once, a second
+    // message of the same batch makes two, and marking again counts nothing.
+    const auto noted = [&] {
+        const auto& held = hub.friendNotes().held();
+        const auto it = held.find("ada");
+        if (it == held.end()) return std::size_t{0};
+        for (const auto& e : it->second.events)
+            if (e.kind == NoteKind::AiRemoved && e.about == "bo") return e.returned;
+        return std::size_t{0};
+    };
+    const std::size_t transcript = ds.find(1)->transcript.size();
     Hub::CutMail gone{second, "ada", "Plan", {}};
     CHECK(hub.returnCutMail(bo, gone, "bo") && hub.busDelivery(1, second).starts_with("RETURNED: "));
-    CHECK(hub.returnCutMail(bo, gone, "bo"));
-    std::size_t notices = 0;
-    for (const auto& [index, p] : ds.find(1)->busPrompts) {
-        (void)index;
-        notices += sync::busHeaderId(p) == Hub::returnNoticeId(bo, second) ? 1 : 0;
-    }
-    CHECK(notices == 1);
+    CHECK(noted() == 1);
+    CHECK(hub.returnCutMail(bo, gone, "bo") && noted() == 1);
+    CHECK(hub.returnCutMail(bo, Hub::CutMail{first, "ada", "Plan", {}}, "bo") && noted() == 2);
+    CHECK(hub.busDelivery(1, first).starts_with("RETURNED: "));
+    // Nothing written to the sender's conversation: the status and the note are the whole of it.
+    CHECK(ds.find(1)->transcript.size() == transcript);
     // No turn open: nothing comes back.
     DriverState idle;
     idle.turnMail = {first};
