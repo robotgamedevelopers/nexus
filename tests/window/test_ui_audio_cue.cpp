@@ -208,6 +208,30 @@ double peakIn(const std::vector<float>& x, std::size_t from, std::size_t to) {
     return p;
 }
 
+// The frequency, 80 to 4000 Hz in 5 Hz steps, where the samples' spectrum is strongest (a plain DFT: a cue is short).
+double magnitudeAt(const std::vector<float>& x, double hz) {
+    double re = 0, im = 0;
+    const double w = 2 * std::numbers::pi * hz / kRate;
+    for (std::size_t i = 0; i < x.size(); ++i) {
+        re += x[i] * std::cos(w * double(i));
+        im -= x[i] * std::sin(w * double(i));
+    }
+    return std::hypot(re, im);
+}
+double strongest(const std::vector<float>& x) {
+    double best = 0, at = 0;
+    for (double hz = 80; hz <= 4000; hz += 5)
+        if (const double m = magnitudeAt(x, hz); m > best) best = m, at = hz;
+    return at;
+}
+// The strongest magnitude within `semis` semitones of `hz`, in dB (relative to nothing: compare two of them).
+double levelAt(const std::vector<float>& x, double hz, double semis) {
+    double best = 1e-12;
+    for (double f = hz * std::exp2(-semis / 12); f <= hz * std::exp2(semis / 12) + 0.5; f += 2.5)
+        best = std::max(best, magnitudeAt(x, f));
+    return 20 * std::log10(best);
+}
+
 // The close cue, sounds.session_close (Glenn, 2026-12-04: "iconic, for closing a session, and distinct from other
 // sounds"; "too long. more like a short click, not a tink."; "please don't play the close overlay sound when i go cmd-w
 // on an ai session"), whatever the owner picks by ear: 220 ms or less, never the overlay's `close`, and at least 3 of
@@ -241,6 +265,22 @@ void closeCueIsDistinct() {
     // 2026-12-04: "the close sound is too impactful. halve its volume please.", "halve cmd-w AI archive sound again"),
     // which puts it under the softest of the others on purpose; it must still be audible (within 12 dB of the softest).
     CHECK(loud <= loudest && loud >= softest - 12.0);
+    // High, then unmistakably low (Glenn, 2026-12-04: "for the cmd-w sound, the second sound should be lower than the
+    // first ok"): two parts, the second's strongest partial at least 5 semitones under the first's, measured on the
+    // rendered samples; and the second carries nothing within a semitone of the first's pitch above -20 dB. (The two
+    // bell notes of one cue, 587 then 392 Hz, did not: the second's 1.501 partial sat at 588 Hz, 7 dB under its own
+    // fundamental, the first note's pitch again, and on small speakers that roll off under 400 Hz it was heard as the
+    // same note.) Plants: those two bell notes (the parts check fails); a bell second part (the partial check fails).
+    CHECK(close.then.size() == 1);
+    if (close.then.size() != 1) return;
+    Chirp first = close;
+    first.then.clear();
+    const auto a = renderCue(first, kRate), b = renderCue(close.then[0], kRate);
+    const auto pa = strongest(a), pb = strongest(b);
+    std::printf("session_close: first part strongest %.0f Hz, second %.0f Hz (%.1f semitones lower)\n", pa, pb,
+                12 * std::log2(pa / pb));
+    CHECK(pa > pb && semitones(pa, pb) >= 5);
+    CHECK(levelAt(b, pa, 1) <= levelAt(b, pb, 0) - 20);
 }
 
 // The Escape cue, sounds.cancel (Glenn, 2026-12-04: "the escape sound is too solid", "it feels too much like something
