@@ -33,13 +33,22 @@ def started_lines(helper, stderr):
 
 def call(helper, arguments, *context, tool):
     """One call of `tool` (its key in tools.json, whose timeoutSeconds bounds how long the driver waits for it: the
-    helper's own limit and a margin; nexus-sprint ends any nova-sprint verb itself at 10 minutes, tools/sprint
-    kDeadline) through `helper`."""
+    helper's own limit and a margin, or the call's own timeoutSeconds and the tool's margin when that is longer,
+    served.wait; nexus-sprint ends any nova-sprint verb itself at 10 minutes, tools/sprint kDeadline) through
+    `helper`."""
     body = json.dumps(arguments, ensure_ascii=False, separators=(",", ":")).encode()
     if len(body) > 1024 * 1024:
         return {"isError": True, "content": [{"type": "text", "text": "Tool request exceeds 1 MiB"}]}
-    timeout = served.timeout(tool, arguments.get("action"))
-    proc = subprocess.run([helper, "mcp-call", *context], input=body, env={}, capture_output=True, timeout=timeout)
+    # The call's own timeoutSeconds, when the tool takes one (nexus_secrets exec, nexus_registry), raises the wait.
+    timeout = served.wait(tool, arguments)
+    try:
+        proc = subprocess.run([helper, "mcp-call", *context], input=body, env={}, capture_output=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        # A timeout is said as one, with its limit: never a failure.
+        print(log_line(helper, arguments, "timeout"), file=sys.stderr, flush=True)
+        return {"isError": True, "content": [{"type": "text", "text": f"Timed out after {timeout} s (the limit), killed: "
+                                                                      f"{os.path.basename(str(helper))} did not answer "
+                                                                      f"in time."}]}
     # The driver's standard error is the server's log (src/server/drivers.cpp spawns it inheriting descriptor 2).
     print(log_line(helper, arguments, proc.returncode), file=sys.stderr, flush=True)
     stderr = proc.stderr.decode()

@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"os/exec"
 	"os/user"
@@ -26,10 +27,16 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// The command's timeoutSeconds is the AI's to set, of any length (Glenn, 2026-12-05: "A tool timeout should be whatever
+// length of time you want to set. There doesn't need to be a limit."). It was at most 600 s, to stay under a driver's
+// wait; the drivers now wait for the call's own seconds and a margin (served.wait, helperWait). What keeps a value from
+// outliving the command is runCommand ending its process group when it exits or runs out, whatever the length.
 const (
 	storeExecDefaultSeconds = 120
-	storeExecMaxSeconds     = 600 // under the Claude driver's 11 minutes for a tool call
 	storeExecOutput         = 1 << 20
+	// storeExecForever is the longest time.Duration can count in seconds (about 292 years): a timeoutSeconds past it
+	// is the same as none, never an overflow into a negative deadline.
+	storeExecForever = int(math.MaxInt64 / int64(time.Second))
 )
 
 // storeExecRequest is the part of a vault request exec reads.
@@ -148,7 +155,6 @@ func storeExec(h storeExecHost, q storeExecRequest, project string) (string, int
 	if seconds <= 0 {
 		seconds = storeExecDefaultSeconds
 	}
-	seconds = min(seconds, storeExecMaxSeconds)
 	var diag bytes.Buffer
 	var out limitedBuffer
 	handed := map[string]string{}
@@ -163,11 +169,14 @@ func storeExec(h storeExecHost, q storeExecRequest, project string) (string, int
 		if wall != nil {
 			argv, env = wall.wrap(argv, env)
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), time.Duration(seconds)*time.Second)
+		ctx, cancel := context.WithCancel(context.Background())
+		if seconds < storeExecForever {
+			ctx, cancel = context.WithTimeout(context.Background(), time.Duration(seconds)*time.Second)
+		}
 		defer cancel()
 		code, err := h.run(ctx, argv, env, dir, &out)
-		if ctx.Err() != nil {
-			fmt.Fprintf(&out, "\nnexus_secrets exec: stopped after %d s (timeoutSeconds)\n", seconds)
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			fmt.Fprintf(&out, "\nnexus_secrets exec: timed out after %d s (the limit, timeoutSeconds), killed\n", seconds)
 		}
 		status = code
 		return err
