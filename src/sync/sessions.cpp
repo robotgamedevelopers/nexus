@@ -335,7 +335,7 @@ void Sessions::setOffers(std::vector<SignInOffer> offers) {
 bool SessionView::operator==(const SessionView& x) const {
     if (id != x.id || !(info == x.info) || activity != x.activity || activeAgents != x.activeAgents || first != x.first ||
             entries.size() != x.entries.size() || queue != x.queue || busSenders != x.busSenders ||
-            !(attention == x.attention) || !(credits == x.credits) || compacting != x.compacting) {
+            !(attention == x.attention) || !(credits == x.credits) || compacting != x.compacting || !(status == x.status)) {
         return false;
     }
     for (std::size_t i = 0; i < entries.size(); ++i) {

@@ -44,6 +44,7 @@
 #include "sync/credit_checks.h"
 #include "sync/friend_notes.h"
 #include "sync/ledger.h"
+#include "sync/program_status.h"
 #include "sync/secrets.h"
 #include "sync/sessions.h"
 
@@ -639,6 +640,11 @@ public:
     // Whether the harness of session `id` is compacting its AI's context now (Supervisor::compacting): in memory
     // only, as the activity is; the window's "Compacting…" bubble. Returns true when the state changed.
     bool setCompacting(SessionId id, bool compacting);
+    // What the server knows of session `id`'s status beside its activity and credits (sync/program_status.h
+    // StatusFacts, from its supervisor): the driver's typed report, preferred where it has one, and the rest. A turn
+    // that finished well (facts.finished grew) or a done report, while no window views the session, holds it done until
+    // a window views it (viewAction) or work runs again (setActivity). In memory only. True when the state changed.
+    bool setStatus(SessionId id, StatusFacts facts);
     // The text the "Out of credits" bubble names `account` by (Glenn, 2026-11-30: "Out of credits on <account email>"):
     // its email, else its label, else the name itself; empty for none.
     std::string creditsAccountText(const std::string& account) const;
@@ -1106,6 +1112,8 @@ private:
     std::vector<std::string> sentLines(const std::string& sender, const std::string& to, std::size_t most) const;
     std::map<SessionId, std::pair<std::uint64_t, unsigned>> restarts_; // each session's recoveries: UTC day, count
     std::map<SessionId, Credits> credits_;      // each session out of credits, and when they reset
+    std::map<SessionId, StatusFacts> statusFacts_;  // setStatus: each session's, while it has any
+    std::set<SessionId> unseenDone_;            // finished well, and no window has viewed it since (setStatus)
     std::set<SessionId> compacting_;            // each session whose harness is compacting its AI's context now
     AttentionDesk attention_;                       // the marks and what each window views, in memory only
     std::map<SessionId, std::uint64_t> turnStart_;  // when each running session's turn began (attentionClock_)

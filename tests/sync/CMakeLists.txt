@@ -55,6 +55,11 @@ add_executable(credit_checks_test credit_checks_test.cpp)
 target_link_libraries(credit_checks_test PRIVATE nexus_sync)
 target_compile_options(credit_checks_test PRIVATE ${warnings})
 
+# A session's status in the drivers' status vocabulary (src/sync/program_status.h, Hub::setStatus): logic only.
+add_executable(program_status_test program_status_test.cpp)
+target_link_libraries(program_status_test PRIVATE nexus_sync)
+target_compile_options(program_status_test PRIVATE ${warnings})
+
 # What an AI is given of a message on the bus (src/sync/bus_envelope.h, audit BUS-1): logic only, the mark's random
 # source an argument.
 add_executable(bus_envelope_test bus_envelope_test.cpp)
@@ -62,7 +67,7 @@ target_link_libraries(bus_envelope_test PRIVATE nexus_sync)
 target_compile_options(bus_envelope_test PRIVATE ${warnings})
 
 add_dependencies(model_checks sync_test redial_test attention_test disconnected_test formats_test queue_frames_test
-    bus_envelope_test)
+    bus_envelope_test program_status_test)
 
 # A measurement, not a test: encode and decode times of the sessions diff and the actions in each format
 # (wire_bench.cpp says which messages). Run by hand (`cmake --build build --target wire_bench`); it reads the clock, and
@@ -165,6 +170,8 @@ add_test(NAME sync_unit_redial COMMAND redial_test)
 set_tests_properties(sync_unit_redial PROPERTIES LABELS unit TIMEOUT 30)
 add_test(NAME sync_unit_attention COMMAND attention_test)
 set_tests_properties(sync_unit_attention PROPERTIES LABELS unit TIMEOUT 30)
+add_test(NAME sync_unit_program_status COMMAND program_status_test)
+set_tests_properties(sync_unit_program_status PROPERTIES LABELS unit TIMEOUT 30)
 add_test(NAME sync_unit_credit_checks COMMAND credit_checks_test)
 set_tests_properties(sync_unit_credit_checks PROPERTIES LABELS unit TIMEOUT 30)
 add_test(NAME sync_unit_disconnected COMMAND disconnected_test)

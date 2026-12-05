@@ -914,6 +914,7 @@ std::string Hub::busStatus(SessionId from, const std::string& action,
                 head += "\t" + presenceLine(presence, goalClock_());
             line(head);
             if (!named.empty()) {
+                line(f.name + "\tstatus\t" + (f.status.empty() ? "no session" : f.status));
                 line(f.name + "\tgoal\t" + (f.goal.empty() ? "none" : f.goal));
                 line(f.name + "\tmodel\t" + (f.model.empty() ? "default" : f.model) + "\teffort " +
                      (f.effort.empty() ? "default" : f.effort));
@@ -1077,6 +1078,7 @@ std::vector<Hub::FriendStatus> Hub::friends() const {
             else if (shown->credits.out)
                 f.offline = "out of credits, back " + resetText(shown->credits.resetAt);
             f.goal = cut(shown->info.goal, 200);
+            f.status = cut(statusLine(shown->status), 300);
             f.model = shown->info.model;
             f.effort = shown->info.effort;
             f.harness = shown->info.harness;
@@ -2530,6 +2532,8 @@ bool Hub::viewAction(const Action& action, std::string* why, const std::string& 
     for (SessionId cleared : attention_.view(client, action.session)) {
         refresh(cleared);
     }
+    // Seen: done becomes idle (Rex: the terminal decides when to stop showing done, when the person returns to it).
+    if (action.session != 0 && unseenDone_.erase(action.session)) refresh(action.session);
     return true;
 }
 
@@ -4397,7 +4401,10 @@ bool Hub::setActivity(SessionId id, Activity activity, std::uint32_t agents) {
         return false;
     }
     // A turn that runs is the check of its account's credits: no later answer paints over it (credit_checks.h).
-    if (activity == Activity::Busy || activity == Activity::Working) checks_.turnOpened(id);
+    if (activity == Activity::Busy || activity == Activity::Working) {
+        checks_.turnOpened(id);
+        unseenDone_.erase(id);      // work again: what finished before is no longer what it is doing
+    }
     else checks_.turnClosed(id);
     auto it = activity_.find(id);
     const auto was = it == activity_.end() ? std::pair{Activity::Idle, std::uint32_t(0)} : it->second;
@@ -4504,6 +4511,22 @@ bool Hub::setCredits(SessionId id, Credits credits) {
     } else {
         credits_.erase(it);
     }
+    refresh(id);
+    return true;
+}
+
+bool Hub::setStatus(SessionId id, StatusFacts facts) {
+    if (store_.find(id) == nullptr) return false;
+    const auto it = statusFacts_.find(id);
+    const StatusFacts was = it == statusFacts_.end() ? StatusFacts{} : it->second;
+    if (facts == was) return false;
+    // A turn that finished well, or the driver's own done, while no window views the session: done until one does.
+    const bool doneNow = facts.reported && facts.reported->state == driver::StatusState::Done &&
+        !(was.reported && was.reported->state == driver::StatusState::Done);
+    if ((facts.finished > was.finished || doneNow) && !attention_.viewed(id)) unseenDone_.insert(id);
+    if (facts == StatusFacts{}) statusFacts_.erase(id);
+    else statusFacts_[id] = std::move(facts);
+    friendsChanged();
     refresh(id);
     return true;
 }
@@ -4679,6 +4702,11 @@ void Hub::refresh(SessionId id) {
             view.credits = Credits{true, shown->resetAt, creditsAccountText(shown->account)};
     }
     view.compacting = compacting_.contains(id);
+    {
+        const auto facts = statusFacts_.find(id);
+        view.status = resolveStatus(view.activity, view.credits, facts == statusFacts_.end() ? StatusFacts{} : facts->second,
+                                    unseenDone_.contains(id));
+    }
     view.attention = attention_.mark(id);
     // When what friends see of it last changed (friends(), nexus_bus_status who): its state as shown, and its tool.
     const int shownAs = view.activity == Activity::Working || view.activity == Activity::Busy ? 1

@@ -50,6 +50,9 @@ struct FriendStatus {
     // How its last driver ended, its exit and the server's reason ("exited with status 0: retired at idle for a new
     // build"), "" when none has in this server's run (who <name>, docs/continuity.md).
     std::string lastEnd;
+    // What its busiest session's AI is doing, in the status vocabulary (sync/program_status.h statusLine): "working",
+    // "done", "idle" or "blocked (<kind>): <why>"; "" before it has a session (who <name>).
+    std::string status;
     std::optional<std::uint64_t> lastOnlineMs;   // when this server last saw it online (in memory: since its start)
     bool operator==(const FriendStatus&) const = default;
 };

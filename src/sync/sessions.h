@@ -32,6 +32,7 @@
 #include <string_view>
 #include <vector>
 
+#include "driver/status.h"
 #include "model.h"
 #include "sync/attention.h"
 #include "sync/dashboards.h"
@@ -166,6 +167,19 @@ struct Credits {
     bool operator==(const Credits&) const = default;
 };
 
+// What the AI of a session is doing, in the status vocabulary every driver speaks (driver/status.h; Rex's Program
+// Status Protocol): idle, working, done (finished, and the person has not seen the session since), or blocked with what
+// it waits on and why in one line (`resetsAt` with credits: when they come back, Unix seconds; 0, not said). The server
+// resolves it (sync/program_status.h resolveStatus) from the driver's typed report, preferred where it has one, and
+// what it works out itself; in memory only, like the activity.
+struct ProgramStatus {
+    driver::StatusState state = driver::StatusState::Idle;
+    driver::BlockedKind kind = driver::BlockedKind::None;
+    std::string msg{};
+    std::uint64_t resetsAt = 0;
+    bool operator==(const ProgramStatus&) const = default;
+};
+
 // Whether an entry of `kind` leaves a clean session clean (SessionInfo::clean; the same rule as store::Store::apply's):
 // a notice, an AI's entry or a tool's, none of which the person typed. The person's prompt and a bus message do not.
 constexpr bool keepsClean(EntryKind kind) {
@@ -182,6 +196,7 @@ struct SessionView {
     std::uint32_t activeAgents = 0;
     Credits credits{};                  // out of credits, and when they reset (server's alone)
     bool compacting = false;            // its harness is compacting the AI's context now (server's alone, in memory)
+    ProgramStatus status{};             // what its AI is doing, in the status vocabulary (server's alone, in memory)
     // Visible bus senders, sorted and unique. An older server supplies no roster.
     std::optional<std::vector<std::string>> busSenders{};
     AttentionMark attention{};          // whether it wants the person (sync/attention.h); the server's alone
