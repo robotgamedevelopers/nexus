@@ -9655,10 +9655,12 @@ bool routeSessionMenu(View& view, PrUi* ui, const PrAppEvent& event) {
         if (!chosen || *chosen >= rows.size() || !view.model || !view.model->tab_count() ||
                 view.model->tab(view.model->active()).id != menu.tab)
             return;
+        // A pick plays the select cue, once, even on the session already shown and in a menu of one row (Glenn,
+        // 2026-12-04: "If there is only one session, and even if it is the saem one as current in an AI, play the
+        // select sound."; "when you press enter. just for feedbakc").
         const auto& row = rows[*chosen];
-        if (row.shown || !view.showSession) return;
         if (view.playChirp) view.playChirp(view.windowApp.surface.confirmChirp);
-        view.showSession(row.id);
+        if (!row.shown && view.showSession) view.showSession(row.id);
     };
     switch (event.kind) {
         case PrAppEventKind_Text:

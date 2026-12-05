@@ -1538,6 +1538,32 @@ void commandNWAsAppKitSendsThem() {
     }
 }
 
+// Enter picks with the select cue always (Glenn, 2026-12-04: "If there is only one session, and even if it is the saem
+// one as current in an AI, play the select sound."): in a menu of one row, and on the session already shown in a menu
+// of three, the select cue plays once, the menu closes, and the shown session stays. Plant: no cue on the shown row.
+void enterOnTheShownSessionPlaysSelect() {
+    for (const bool one : {true, false}) {
+        std::vector<std::pair<sync::SessionId, std::string>> sessions{{1, "only"}};
+        if (!one) sessions = {{1, "first"}, {2, "second"}, {3, "third"}};
+        Window w(sessions);
+        w.frames(3);
+        w.commandArrow(false);
+        CHECK(w.menuShows() && w.view.sessionMenu.rows.size() == (one ? 1u : 3u));
+        const auto shown = w.shownRow();
+        CHECK(shown.has_value());
+        for (std::size_t i = 0; i < 3; ++i) w.key(PrAppKey_Up, PrAppKeyCode_ArrowUp);
+        for (std::size_t i = 0; i < *shown; ++i) w.key(PrAppKey_Down, PrAppKeyCode_ArrowDown);
+        CHECK(w.lit() == shown);
+        const auto confirms = w.heardOf("confirm");
+        const int cues = w.cues;
+        const auto sent = w.link.sent.size();
+        w.key(PrAppKey_Enter, PrAppKeyCode_Enter);
+        w.frames(2);
+        CHECK(!w.menuShows() && w.heardOf("confirm") == confirms + 1 && w.cues == cues + 1 &&
+              w.link.sent.size() == sent && w.activeName() == "rowan");
+    }
+}
+
 // A held Up or Down in the open menu keeps stepping on the key's repeat (ui_flags session_menu_repeats; Glenn,
 // 2026-12-04: "repeats don't work in session menu up/down"), stopping at the end with no cue there; a repeat of Enter,
 // Escape or any other key never acts; with the flag false a repeat steps nothing. Plants: a repeat ignored, a repeat
@@ -1759,6 +1785,7 @@ int main(int argc, char** argv) {
     commandNWAsAppKitSendsThem();
     plainLeftRightAreNotTheMenus();
     heldUpDownRepeatsInTheMenu();
+    enterOnTheShownSessionPlaysSelect();
     commandTabKeysCarryTheMenu();
     commandTabKeyAtAnEndKeepsTheMenu();
     if (failures) {
