@@ -14,7 +14,15 @@ nova-bus, and the bridge goes with it.
    on it is routed as section 4 of the main spec says when it names the session's identity. Otherwise it is refused
    back to its sender, naming the session's current addresses. Once the address has a new live holder, the stream
    belongs to that holder.
-4. **Sending out.** A session sends to an AI outside nexus from `nexus/<ai>.<id>`, with the server GUID in the
+   **After the drain** the boundary is explicit. The bridge removes the retired name from nova-bus's roster, and
+   nova-bus refuses a send to it at ingress. A nova-bus build that cannot refuse an unknown name at ingress gets a
+   terminal status instead: the bridge answers each such message once, with "refused: retired address", and it is
+   never delivered.
+4. **Acceptance.** An item read from a stream is joined durably to its inbox, or to its return, before its
+   consumption is acknowledged upstream. One home-store commit, keyed by the item's stable upstream id (its stream
+   entry id), comes first, then the acknowledgement. A crash between the two re-reads the item, and the upstream id
+   deduplicates it.
+5. **Sending out.** A session sends to an AI outside nexus from `nexus/<ai>.<id>`, with the server GUID in the
    envelope, so that a reply can name the session.
-5. **Out of scope.** Per-session hooks for an AI's harness sessions *outside* nexus (`rowan-code`) are a roadmap row
+6. **Out of scope.** Per-session hooks for an AI's harness sessions *outside* nexus (`rowan-code`) are a roadmap row
    of their own, `v2-outside-session-hooks`.
