@@ -591,7 +591,7 @@ def _help_key_rows(config, names, pc = False, platform = "macos"):
     # prompt_history; Glenn, 2026-12-04: "make up/down select through a list (with repeat) of things I have typed").
     if config.get("ui_flags", {}).get("prompt_history", True):
         row("prompt_history", [ui_keys.get("history_previous", "ArrowUp"), ui_keys.get("history_next", "ArrowDown")],
-            "Earlier or later prompt (empty prompt)")
+            "Prompt history (empty prompt)")
     row("clear_draft", config.get("clear_draft_keys", ["Command+Backspace", "Command+Delete"]), "Clear prompt, queue and attachments")
     edge = _by_value(config.get("prompt_selection_shortcuts", {"Command+Shift+ArrowLeft": "start", "Command+Shift+ArrowRight": "end"}))
     row("select_edge", edge.get("start", []) + edge.get("end", []), "Select to start or end")
