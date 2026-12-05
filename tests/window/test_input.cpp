@@ -10535,8 +10535,8 @@ void typingDuringALoadKeepsTheDraft() {
     CHECK(h.active().draft == "one two three");
     // A small paste is text, in the draft at once, with no load: a quote, as a double-click's (pasteAsQuote).
     pasteText(h, host, " small");
-    if (h.active().draft != "one two three\n\n> small\n\n") std::fprintf(stderr, "  draft %s\n", shown(h.active().draft).c_str());
-    CHECK(h.active().draft == "one two three\n\n> small\n\n" && loader.jobs.empty());
+    // (quoteForPrompt keeps a line's leading space, as a double-click quote does.)
+    CHECK(h.active().draft == "one two three\n\n>  small\n\n" && loader.jobs.empty());
 }
 
 // Several pastes in flight: each listed in paste order at once, each turning ready or failed as its own load ends, in
