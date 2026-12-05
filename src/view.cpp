@@ -7879,6 +7879,7 @@ struct Builder {
             // The stored value, masked; shown while a press holds it, masked again when it lifts.
             auto box = prLayoutBoxStyleDefault();
             box.display = PrLayoutDisplay_Block;
+            box.boxSizing = PrLayoutBoxSizing_BorderBox;    // the pill's padding and border inside the card's width
             const float inset = std::max(0.0f, look.ui.bubble_padding_y * k() / 2 - look.ui.prompt_border_width);
             box.padding[PrRectSide_Top] = box.padding[PrRectSide_Bottom] = px(inset);
             auto record = prLayoutStyleDefault();
