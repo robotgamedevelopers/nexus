@@ -437,10 +437,6 @@ bool readMessageCard(const PrJson* d, Index obj, MessageCardStyle& card) {
         readPoints(d, obj, {"radius", 6}, card.radius, 0, 64);
 }
 
-std::optional<ChatMarkdown> bubbleParagraphs(const TranscriptStyle&, EntryKind, const ChatMarkdown&) {
-    return std::nullopt;
-}
-
 bool readTranscriptStyle(const PrJson* d, Index obj, TranscriptStyle& style, std::string& why) {
     style = {};
     if (obj == kPrJsonMissing) return true;
@@ -1292,6 +1288,10 @@ bool readWindow(const std::string& answer, std::string_view tab, bool promptOpen
     return true;
 }
 } // namespace
+
+std::optional<ChatMarkdown> bubbleParagraphs(const TranscriptStyle&, EntryKind, const ChatMarkdown&) {
+    return std::nullopt;
+}
 
 bool readTranscriptStyleJson(const std::string& json, TranscriptStyle& style, std::string& why) {
     std::unique_ptr<PrJson, decltype(&prJsonDestroy)> doc(prJsonCreate(), prJsonDestroy);
