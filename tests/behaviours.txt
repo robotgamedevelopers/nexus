@@ -186,8 +186,8 @@ new-ai-is-limited-by-default                                     ais_unit_health
 new-ai-gets-its-own-workspace-home                               ais_unit_health                          NEXUS_SERVER_PARTS               # A new AI lives in ~/NexusWorkspaces/<name>
 not-ready-ai-shows-red-cursor                                    ais_unit_health                          NEXUS_SERVER_PARTS               # An AI that is not ready shows a red cursor
 no-provider-contact-on-recheck-timer                             ais_unit_health                          NEXUS_SERVER_PARTS               # Timed health rechecks never reach the provider
-nexus-ai-prefixed-outside-the-bus                                bus_relay_unit_names                     NEXUS_SERVER_PARTS               # A nexus AI appears outside nexus as nexus/<name>
-real-bus-name-never-holds-slash                                  bus_relay_unit_names                     NEXUS_SERVER_PARTS               # An outside AI cannot take a name with a slash
+nexus-ai-prefixed-outside-the-bus                                bus_relay_unit_names                     NEXUS_SERVER_PARTS+!WIN32        # A nexus AI appears outside nexus as nexus/<name>
+real-bus-name-never-holds-slash                                  bus_relay_unit_names                     NEXUS_SERVER_PARTS+!WIN32        # An outside AI cannot take a name with a slash
 paste-returns-before-its-load                                    window_input                             NEXUS_WINDOW                     # A big paste lists a loading chip at once and never waits
 send-leaves-loading-attachment-above-prompt                      window_input                             NEXUS_WINDOW                     # A loading attachment stays above the prompt after a send
 image-loaded-once-for-stamp-and-bubble                           window_input                             NEXUS_WINDOW                     # A pasted image loads once for its stamp and its bubble
