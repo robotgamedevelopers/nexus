@@ -382,8 +382,9 @@ int runMain(const std::vector<std::string>& given, const std::string& dir, std::
     const std::int64_t started = static_cast<std::int64_t>(std::time(nullptr));
     Run run(*fs, settings, started, dryRun, reason);
     const std::string status = dir + "/" + kStatusName;
-    writeWhole(status, "housekeeping: running since " + timeText(started) + " (" + reason + (dryRun ? ", dry run" : "") +
-        ")\n");
+    // It names its process, so the server swapped to (the same process: this run is still its child) adopts it rather
+    // than start a second beside it (Server::houseAdopt).
+    writeWhole(status, runningText({static_cast<long>(::getpid()), started, reason}, dryRun));
     std::ofstream log(dir + "/" + kLogName, std::ios::app);
     log << timeText(started) << " start " << (dryRun ? "dry run" : "run") << " (" << reason << ")\n" << std::flush;
     bool failed = false;

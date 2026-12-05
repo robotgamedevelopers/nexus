@@ -167,6 +167,12 @@ int main() {
         const auto bad = ui("set", "transcript_style.scanner_motion", "wobbly", "glenn");
         CHECK(has(bad.error, "nexus_ui refused on studio; the window keeps the last good settings") &&
               has(bad.error, "scanner_motion must be"));
+        // The reason names the setting, never the long list of every part (Glenn, 2026-12-05: "please don't show me stuff
+        // like this"), and it is this call's answer alone: the AI that asked gets it ("this goes to the AI who did the
+        // request only."); nothing is written, so no window shows anything of it.
+        const auto range = ui("set", "tab_style.opacity", "7", "glenn");
+        CHECK(has(range.error, "nexus_ui refused on studio") && has(range.error, "tab_style") &&
+              !has(range.error, "key chord, tab_style, prompt_style"));
         const auto lockedRule = ui("set", "overlay_hotkey", R"({"code":"KeyJ","modifiers":"Command"})", "glenn");
         CHECK(has(lockedRule.error, "locked") && has(lockedRule.error, "Command-backtick"));
         CHECK(has(ui("set", "ui_style.body_size", "18", "").error, "say who asked"));

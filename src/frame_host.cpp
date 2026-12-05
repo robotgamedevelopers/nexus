@@ -1630,16 +1630,7 @@ void FrameHost::wire() {
     };
     // A row picked in the menu: the tab in front shows that session, from its start, its own draft back (Mirror::show).
     view->showSession = [this](std::uint64_t id) {
-        if (!model->tab_count()) return;
-        if (mirror.show(*model, model->active(), id, accountState_)) {
-            mirror.apply(*model, accountState_);
-            attentionChanged_ = true;
-            // Its entries before the state's tail, as for a tab new to a session (pollLink).
-            const auto tabId = model->tab(model->active()).id;
-            const auto* session = accountState_.find(id);
-            if (session && session->first && mirror.missingHistory(tabId) && link)
-                link->requestHistory(session->id, session->info.contextEpoch, session->first);
-        }
+        if (model->tab_count()) switchSession(model->active(), id);
     };
     // The session the tab in front shows, for Command-W's question; 0 for none or the primary conversation's.
     view->shownSession = [this]() -> std::uint64_t {
@@ -1695,7 +1686,7 @@ void FrameHost::wire() {
                 mirror.session(tabId) == 0 || mirror.session(tabId) == id)
             return;
         if (accountState_.find(id) != nullptr) {
-            if (mirror.show(*model, i, id, accountState_)) sendAfterCreate();
+            if (switchSession(i, id)) sendAfterCreate();
             return;
         }
         if (mirror.leavePage(*model, i, accountState_)) sendAfterCreate();
@@ -2352,13 +2343,30 @@ bool FrameHost::showSession(sync::SessionId session) {
     // Another session of an AI whose tab shows one of its others (Command-N, AGENTS.md "Sessions"): that tab, made to
     // show it (Mirror::show), so the click lands on the session that wants the person, never only on its AI.
     for (std::size_t i = 0; i < model->tab_count(); ++i) {
-        if (mirror.show(*model, i, session, accountState_)) {
+        if (switchSession(i, session)) {
             model->select_tab(i);
-            attentionChanged_ = true;
             return true;
         }
     }
     return false;
+}
+
+// Tab i shows session `id` (Mirror::show), complete in the frame that answers the switch (Glenn, 2026-12-05:
+// "sometimes when I switch to another session tab, I see a little bit of a flash as the session updates. It must not do
+// this. The session should be correct right away when I switch to it, the exception being sometimes the session has to
+// load stuff in first, that's OK"): the state the window holds is applied to it now, never left to the next state the
+// server sends, which drew a frame or more of an empty transcript under the hollow "lost" cursor (a notification's
+// click, Command-L's load of a session held again). Its entries before the state's tail are asked for, as for a tab new
+// to a session (pollLink): that is the one load a switch may wait on. Every switch of a tab's session goes through here.
+bool FrameHost::switchSession(std::size_t i, sync::SessionId id) {
+    if (!mirror.show(*model, i, id, accountState_)) return false;
+    mirror.apply(*model, accountState_);
+    attentionChanged_ = true;
+    const auto tabId = model->tab(i).id;
+    const auto* session = accountState_.find(id);
+    if (session && session->first && mirror.missingHistory(tabId) && link)
+        link->requestHistory(session->id, session->info.contextEpoch, session->first);
+    return true;
 }
 
 void FrameHost::beginFrame(PrKit* kit, PrFontSet* fonts, double time, const PrAppDisplay& display) {

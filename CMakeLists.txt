@@ -1294,6 +1294,21 @@ if(UNIX)
         PASS_REGULAR_EXPRESSION "deploy_nm:FAIL")
 endif()
 
+# The same deploy restarts the window onto the new app (never during a sign-in) before it applies the new window
+# settings, and records the deployed sha once the window is the new one (tests/build/deploy_window_first_check.cmake;
+# v1.0.23, 2026-12-05: the old window refused the new settings and the deploy stopped before the restart). Reversed
+# case: the settings applied before the restart, as the script did.
+if(UNIX)
+    add_test(NAME build_unit_deploy_window_first COMMAND ${CMAKE_COMMAND} "-DROOT=${PROJECT_SOURCE_DIR}"
+        "-DWORK=${CMAKE_BINARY_DIR}/deploy_window_first" -P "${PROJECT_SOURCE_DIR}/tests/build/deploy_window_first_check.cmake")
+    set_tests_properties(build_unit_deploy_window_first PROPERTIES LABELS unit TIMEOUT 30)
+    add_test(NAME build_unit_deploy_window_first_detects_settings_first COMMAND ${CMAKE_COMMAND}
+        "-DROOT=${PROJECT_SOURCE_DIR}" "-DWORK=${CMAKE_BINARY_DIR}/deploy_window_first_settings_first" -DPLANT=settings-first
+        -P "${PROJECT_SOURCE_DIR}/tests/build/deploy_window_first_check.cmake")
+    set_tests_properties(build_unit_deploy_window_first_detects_settings_first PROPERTIES LABELS unit TIMEOUT 30
+        PASS_REGULAR_EXPRESSION "deploy_window:FAIL")
+endif()
+
 # The policy tool runs on the build machine, so the reload check runs in the desktop trees; an iOS tree builds for a
 # simulator or a device, where a test is a program the simulator runner starts (tests/ios). NEXUS_POLICY_TOOL_TESTS
 # says which (tests/tiers.txt names these tests where it is on).

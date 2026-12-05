@@ -438,6 +438,9 @@ struct FrameHost {
     // The person clicked a notification of `session`: its AI's tab is selected (the caller shows the window). False
     // when no tab shows it.
     bool showSession(sync::SessionId session);
+    // Tab i shows session `id`, complete in this frame (the state applied now; its older entries asked for). False when
+    // the tab cannot show it (Mirror::show).
+    bool switchSession(std::size_t i, sync::SessionId id);
 
     // The address the server gave for the dashboard tab named `name` (takeDashboards), or empty if it gave none the
     // window can show.

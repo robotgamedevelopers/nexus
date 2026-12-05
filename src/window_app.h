@@ -383,8 +383,8 @@ public:
     // Why the last client policy edit was refused (its answer invalid; the last good policy stays in use), until an
     // edit is adopted. Said in the client log, never in the transcript: the window still renders.
     std::string refused;
-    // The validator's reason alone, and how many edits have been refused: the window says each new refusal on screen
-    // once, in one short line (policyRefusedLine, View::problem), which the person's next key clears.
+    // The validator's reason alone, and how many edits have been refused: never drawn in the window (Glenn, 2026-12-05:
+    // "please don't show me stuff like this"); the log and whoever applied it have it.
     std::string refusedWhy;
     uint64_t refusals = 0;
 
@@ -395,11 +395,6 @@ private:
     std::optional<uint64_t> appliedGeneration_;
 };
 
-// The one short line the window shows for its last refused client policy edit (ui_text policy_refused, with {why} the
-// validator's reason), in View::problem, which the person's next key clears.
-inline std::string policyRefusedLine(const WindowApplication& app) {
-    return uiFormat(app.surface.words.policy_refused, {{"why", app.refusedWhy}});
-}
 
 // Reads a window answer's menu_rows (docs/policy.md, The iPhone's form) into `rows`: absent is none; a malformed list is
 // refused, with why. readWindow uses it on every answer; a test reads one alone.

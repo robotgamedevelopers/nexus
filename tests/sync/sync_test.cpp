@@ -15,6 +15,7 @@
 #include <iterator>
 #include <map>
 #include <memory>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -4406,13 +4407,20 @@ void actions_close_refuses_new_diffs() {
 }
 
 // heavy: a case too slow for the per-pull-request tier (a second or more in a Debug build), run by `sync_test --heavy`
-// (sync_unit_heavy, in the nightly); every other case runs in one of the shards, `sync_test --shard=K/N` (sync_unit_shard_K,
-// on every pull request; tests/sync/CMakeLists.txt).
+// (sync_unit_heavy, in the nightly). slow: a case of half a second or more in a macOS Debug build (several seconds
+// through Android's qemu), run alone as its own test, `sync_test <case>` (sync_unit_slow_<case>; tests/sync/CMakeLists.txt
+// names them, and `sync_test --check-slow <names...>` holds the two lists equal), so that no shard carries one: on
+// 2026-12-05 the Android job's shards hit their 30 s limit, three times, as a slow case moved between shards when a case
+// was added before it. Every other case runs in one of the shards, `sync_test --shard=K/N` (sync_unit_shard_K, on
+// every pull request), by its name (shardOf), never its place in kCases: adding a case moves no other.
+enum class Weight { Plain, Slow, Heavy };
 struct Case {
     const char* name;
     void (*fn)();
-    bool heavy = false;
+    Weight weight = Weight::Plain;
 };
+constexpr Weight kHeavy = Weight::Heavy;
+constexpr Weight kSlow = Weight::Slow;
 
 const Case kCases[] = {
     {"wire_roundtrip", wire_roundtrip},
@@ -4425,8 +4433,8 @@ const Case kCases[] = {
     {"actions_diff_from_misuse_throws", actions_diff_from_misuse_throws},
     {"actions_malformed_refused_unchanged", actions_malformed_refused_unchanged},
     {"applier_exactly_once", applier_exactly_once},
-    {"actions_through_mosh_bookkeeping", actions_through_mosh_bookkeeping},
-    {"sessions_diff_apply_random_pairs", sessions_diff_apply_random_pairs},
+    {"actions_through_mosh_bookkeeping", actions_through_mosh_bookkeeping, kSlow},     // 0.5 s macOS Debug
+    {"sessions_diff_apply_random_pairs", sessions_diff_apply_random_pairs, kSlow},     // 1.3 s macOS Debug
     {"sessions_open_entry_sends_only_growth", sessions_open_entry_sends_only_growth},
     {"sessions_diff_bounded_by_tail", sessions_diff_bounded_by_tail},
     {"sessions_copy_is_cheap_and_shared", sessions_copy_is_cheap_and_shared},
@@ -4466,7 +4474,8 @@ const Case kCases[] = {
     {"conversation_commands", conversation_commands},
     {"settings_are_the_sessions_own", settings_are_the_sessions_own},
     {"usage_of_acp_harnesses", usage_of_acp_harnesses},
-    {"every_command_answered_out_of_credits_and_signed_out", every_command_answered_out_of_credits_and_signed_out},
+    {"every_command_answered_out_of_credits_and_signed_out", every_command_answered_out_of_credits_and_signed_out,
+     kSlow},  // 1.1 s macOS Debug, 9 to 17 s qemu (shard 3)
     {"model_command_forms", model_command_forms},
     {"hub_model_limit_choice", hub_model_limit_choice},
     {"hub_model_limit_auto_switch", hub_model_limit_auto_switch},
@@ -4518,8 +4527,8 @@ const Case kCases[] = {
     {"sessions_unknown_kind_is_a_notice", sessions_unknown_kind_is_a_notice},
     {"sessions_text_not_utf8", sessions_text_not_utf8},
     {"sessions_growth_across_a_split_character", sessions_growth_across_a_split_character},
-    {"format4_read_caps", format4_read_caps},
-    {"format4_read_fuzz", format4_read_fuzz, true},
+    {"format4_read_caps", format4_read_caps, kSlow},               // 2.9 s macOS Debug, 12.8 s qemu
+    {"format4_read_fuzz", format4_read_fuzz, kHeavy},              // 3.8 s macOS Debug
     {"state_files", state_files},
     {"cursor_from_the_servers_state", cursor_from_the_servers_state},
     {"out_of_credits_reaches_the_window", out_of_credits_reaches_the_window},
@@ -4527,13 +4536,33 @@ const Case kCases[] = {
     {"actions_close_refuses_new_diffs", actions_close_refuses_new_diffs},
 };
 
+// The shard of a plain case: FNV-1a of its name, modulo the shards. A case's shard depends on its name alone, so a
+// case added anywhere in kCases moves no other between shards.
+unsigned shardOf(const char* name, unsigned shards) {
+    std::uint32_t h = 2166136261u;
+    for (const char* c = name; *c; ++c) h = (h ^ static_cast<unsigned char>(*c)) * 16777619u;
+    return h % shards;
+}
+
+// sync_test: every case. sync_test <case>: that case. sync_test --shard=K/N: the plain cases (neither slow nor heavy)
+// whose name's shard (shardOf) is K. sync_test --heavy: the heavy cases. sync_test --list: the cases' names.
+// sync_test --check-slow <names...>: whether the slow cases are exactly the names given (tests/sync/CMakeLists.txt's
+// list of sync_unit_slow_<case> tests), so no slow case is left to no test and no test names a case that is not slow.
 } // namespace
 
-// sync_test: every case. sync_test <case>: that case. sync_test --shard=K/N: the cases that are not heavy whose index in
-// kCases is K modulo N. sync_test --heavy: the heavy cases. sync_test --list: the cases' names.
 int main(int argc, char** argv) {
+    if (argc >= 2 && std::strcmp(argv[1], "--check-slow") == 0) {
+        std::set<std::string> given(argv + 2, argv + argc), slow;
+        for (const Case& c : kCases)
+            if (c.weight == Weight::Slow) slow.insert(c.name);
+        for (const auto& n : slow)
+            if (!given.contains(n)) std::fprintf(stderr, "sync_test: slow case %s has no sync_unit_slow_ test\n", n.c_str());
+        for (const auto& n : given)
+            if (!slow.contains(n)) std::fprintf(stderr, "sync_test: sync_unit_slow_%s names no slow case\n", n.c_str());
+        return given == slow ? 0 : 1;
+    }
     if (argc > 2) {
-        std::fprintf(stderr, "usage: sync_test [case | --shard=K/N | --heavy | --list]\n");
+        std::fprintf(stderr, "usage: sync_test [case | --shard=K/N | --heavy | --list | --check-slow <names...>]\n");
         return 2;
     }
     if (argc == 2 && std::strcmp(argv[1], "--list") == 0) {
@@ -4557,14 +4586,12 @@ int main(int argc, char** argv) {
         sharded = true;
     }
     std::size_t ran = 0;
-    std::size_t index = 0;
     for (const Case& c : kCases) {
-        const std::size_t at = index++;
         if (sharded) {
-            if (c.heavy || at % shards != shard)
+            if (c.weight != Weight::Plain || shardOf(c.name, shards) != shard)
                 continue;
         } else if (heavyOnly) {
-            if (!c.heavy)
+            if (c.weight != Weight::Heavy)
                 continue;
         } else if (argc == 2 && std::strcmp(argv[1], c.name) != 0) {
             continue;

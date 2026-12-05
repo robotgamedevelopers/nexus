@@ -106,19 +106,30 @@ int main() {
     CHECK(window.surface.prompt.caretMotion == nexus::Motion::Linear);
     CHECK(window.refused.find("scanner_motion must be \"ease\" or \"linear\"") != std::string::npos);
     if (!window.refused.empty()) std::printf("refused: %s\n", window.refused.c_str());
-    // The person sees it: one short line (ui_text policy_refused) the window puts under the transcript once, which their
-    // next key clears (View::problem). And whoever applied it gets the same reason back (the owner, 2026-12-04: "yes.
-    // if you can't update it, you fall back and try again."): the verdict for that bundle, refused, with the reason.
+    // Whoever applied it gets the reason back (the owner, 2026-12-04: "yes. if you can't update it, you fall back and try
+    // again."): the verdict for that bundle, refused, with the reason. Nothing is drawn in the person's window (Glenn,
+    // 2026-12-05: "please don't show me stuff like this"; session_menu_unit refusedPolicyDrawsNothing).
     CHECK(window.refusals == 1);
-    const std::string line = nexus::policyRefusedLine(window);
-    std::printf("on screen: %s\nverdict: %s\n", line.c_str(), verdict().c_str());
-    CHECK(line.rfind("Settings edit refused: ", 0) == 0 && has(line, "scanner_motion must be") &&
-          has(line, "The last good settings stay.") && line.find('\n') == std::string::npos);
+    std::printf("verdict: %s\n", verdict().c_str());
     CHECK(has(verdict(), "\"bundle\":\"" + stampOf(bad) + "\"") && has(verdict(), "\"applied\":false") &&
           has(verdict(), "scanner_motion must be"));
     // The good policy is the one in use, not a copy of its last answer: another tab's answer is still the good one's.
     update(host, window, 1);
     CHECK(window.transcriptStyle.scannerMotion == nexus::Motion::Linear);
+
+    // The reason names the setting, never the long list of every part (Glenn, 2026-12-05, of "invalid UI settings, key
+    // chord, tab_style, prompt_style, window flag, tab_titles or account_items; check the client window contract in
+    // docs/policy.md": "please don't show me stuff like this"). Plant: readSurface without its why (the generic line).
+    for (const auto& [settings, named] : {std::pair<std::string, std::string>{R"("tab_style":{"opacity":7})", "tab_style"},
+            {R"("ui_flags":{"mac_mode":"yes"})", "ui_flags.mac_mode"}, {R"("ui_style":{"no_such_size":3})", "ui_style.no_such_size"}}) {
+        const auto file = bundleWith(packaged, settings, "named.bundle.json");
+        CHECK(host.adopt(file, why) != 0 && why.empty());
+        update(host, window, 0);
+        if (!has(window.refused, named)) std::printf("refused (wanted %s): %s\n", named.c_str(), window.refused.c_str());
+        CHECK(has(window.refused, named) && !has(window.refused, "key chord, tab_style, prompt_style"));
+        CHECK(has(verdict(), "\"applied\":false") && has(verdict(), named));
+        CHECK(window.transcriptStyle.scannerMotion == nexus::Motion::Linear);
+    }
 
     // A bundle that does not compile is never adopted: the program in use stays.
     std::ofstream("broken.bundle.json") << "{ not json";
@@ -133,9 +144,9 @@ int main() {
     update(host, window, 0);
     CHECK(window.transcriptStyle.scannerMotion == nexus::Motion::Ease);
     CHECK(window.refused.empty());
-    // Fixed and applied again, it is live with no restart, and its verdict says it was taken; no new line on screen.
+    // Fixed and applied again, it is live with no restart, and its verdict says it was taken; no refusal counted.
     CHECK(has(verdict(), "\"bundle\":\"" + stampOf(ease) + "\"") && has(verdict(), "\"applied\":true"));
-    CHECK(window.refusals == 1);
+    CHECK(window.refusals == 4);
 
     // A bad edit with nothing good before it in this host (the first answer read) is not a live refusal: the window uses
     // the packaged rules, as before.
