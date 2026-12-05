@@ -1465,3 +1465,15 @@ customization may change anything here (R209, R018).
 
 - Date: 2026-12-05. Source: merged work, #1027. Words: none verbatim.
 - Rule: Command-Up/Down light one step from the shown session and wrap at the ends; the tick stays on the current session.
+
+### R228 — No hotkey for help
+
+- Date: 2026-12-05. Source: live, to Rowan's coordinator.
+- Words: "I don't think we need a hotkey for help anyway so please remove it."
+- Rule: No key opens the help sheet; `/help` does.
+
+### R229 — No toolkit dialogs: one selection dialog, one modal
+
+- Date: 2026-12-05. Source: live, to Rowan's coordinator.
+- Words: "Are there any other dialogs that look like the yuck load dialog. I want these to stop being created. They are gross." / "They do not match the style of nexus." Of Load: "It should just be a standard selection dialog, like with models, and for the current AI only" / "it should scroll and wrap around" / "enter to load, esc cancel. easy."
+- Rule: Every list dialog is the model picker's selection dialog (it scrolls, wraps, Up/Down move, Enter picks, Escape cancels); every question is the one rounded modal; no toolkit dialog (no title bar, no close box, no buttons) is drawn, and a guard test refuses any other. Load is that selection dialog, for the current AI only.
