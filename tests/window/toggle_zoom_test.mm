@@ -13,6 +13,7 @@
 //   - a show not the hotkey's goes from hidden to whole with nothing between; launch's window is never on the screen.
 // A real window server, real time: a functional test.
 
+#include "display_guard.h"
 #include "platform.h"
 #include "toggle_motion.h"
 
@@ -128,6 +129,7 @@ struct Sample {
 } // namespace
 
 int main() {
+    if (const int refused = nexus_test::refuseWithoutTestDisplay("nexus_toggle_zoom_test")) return refused;
     @autoreleasepool {
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
