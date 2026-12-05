@@ -431,7 +431,8 @@ the person's message waits as the next prompt.
   stray `stop`. At the turn's `done` the server takes every message it wrote into the turn that the driver never took
   in (never queued, or still in the last queue) and puts it first among the waiting prompts, in the order written:
   each is the next turn's prompt, so nothing the person wrote is lost while the driver lives. If the driver exits with
-  the turn open, what it had not taken in is cut with the turn, with a notice, and never written again.
+  the turn open, what it had not taken in is cut with the turn, said in the server log only (never in the conversation), and never
+  written again.
 - **No waiting limit.** Any number of prompts may wait for the AI, of any total size: a message the person writes is
   never refused for how many wait or how large they are together, only when it alone is past the text limit. The
   open turn holds at most 64 steers and follow-ups its harness has not taken in (the most a `queue` line names); one
@@ -491,8 +492,8 @@ finish their results reach the AI as a new turn of their own.
   that runs nothing and has no work for the AI is ended after a grace period.
 - **`wake`.** When the harness has work for the AI with no turn open (its sub-agents finished), the driver writes one
   `wake`, its `prompt` saying which finished and the start of each result, and reads the host no further until the
-  next `send`. With the driver idle and nothing waiting, the server shows the prompt as a notice and opens the next
-  turn for it at once, ahead of the prompts that wait, its `send` naming `wake`. A wake that crosses a `send` on the
+  next `send`. With the driver idle and nothing waiting, the server gives the AI the prompt (it shows nothing to the
+  person) and opens the next turn for it at once, ahead of the prompts that wait, its `send` naming `wake`. A wake that crosses a `send` on the
   way (a turn open, a stop written, the driver starting or ending) is dropped: the driver gives the turn that send
   opened what the wake held, before its prompt. So each batch of finished results opens at most one turn, and none
   while a turn is open.
