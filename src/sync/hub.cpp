@@ -1979,7 +1979,7 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
             // line saying the name: "i don't want to see shit like that.").
             if (plan.delivery == policy::Delivery::UpdateHarness) {
                 const auto info = session.info;
-                if (!commit({{answer(harnessUpdateRequest_ ? "Checking " + info.harness + " and its models."
+                if (!commit({{answer(harnessUpdateRequest_ ? "Requesting a refresh for all harnesses."
                                                            : "Harness updates are unavailable on this server."), {}}}))
                     return false;
                 if (harnessUpdateRequest_) harnessUpdateRequest_(action.session, info);

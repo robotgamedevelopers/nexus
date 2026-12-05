@@ -360,6 +360,36 @@ class Protocol(unittest.TestCase):
                             ["session-not-found"] if n == 10 and "missing" in args else [],
                         )
 
+    def test_new_driver_sessions_share_daily_discovery_and_observe_update(self):
+        for harness in HARNESSES:
+            with self.subTest(harness=harness), tempfile.TemporaryDirectory() as root:
+                catalogs = Path(root) / "running-server" / "catalogs"
+                deltas = []
+                with patch.dict(os.environ, {"NEXUS_CATALOG_DIR": str(catalogs)}):
+                    for epoch in ("", "", "updated"):
+                        if epoch:
+                            (catalogs / "refresh-generation").write_text(epoch)
+                        with self.driver(harness, root=root) as (p, account):
+                            if harness == "grok":
+                                (account / "acp-config-options").touch()
+                            methods = account / "methods.log"
+                            before = len(methods.read_text().splitlines()) if methods.exists() else 0
+                            self.assertEqual(self.reply(p, 1)[-1]["outcome"], "ok")
+                            calls = methods.read_text().splitlines()[before:]
+                            cache = catalogs / "accounts" / "sample" / (harness + ".json")
+                            self.assertEqual(json.loads(cache.read_text())["generation"], epoch)
+                            deltas.append((calls.count("model/list"), calls.count("session/set_config_option")))
+                if harness in ("codex", "muse"):
+                    self.assertEqual([count for count, _ in deltas], [1, 0, 1])
+                else:
+                    self.assertEqual([count for count, _ in deltas], [0, 0, 0])
+                    first, fresh, update = (count for _, count in deltas)
+                    self.assertEqual(first, update)
+                    if harness == "antigravity":
+                        self.assertLess(fresh, update)
+                    else:
+                        self.assertEqual(fresh, update)
+
     def test_startup_instructions_once_per_conversation(self):
         # Grok and Muse have no system prompt: the AI's standing instructions go with the first prompt of a
         # conversation the driver began, and never again, so a delivered bus message carries only itself (Johnny,

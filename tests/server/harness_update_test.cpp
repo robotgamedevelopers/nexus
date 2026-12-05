@@ -540,6 +540,20 @@ void testSteps() {
 // ---- the book's text -----------------------------------------------------------------------------------------------
 
 void testText() {
+    store::MemFs fs;
+    std::string marker;
+    CHECK(requestRefresh(fs, "catalogs", marker).is_ok() && marker == "1");
+    fs.crash({});
+    marker.clear();
+    CHECK(requestRefresh(fs, "catalogs", marker).is_ok() && marker == "2");
+    store::Bytes bytes;
+    CHECK(fs.read_all("catalogs/refresh-generation", bytes).is_ok());
+    CHECK((bytes == store::Bytes{'2', '\n'}));
+    CHECK(fs.write_new("catalogs/refresh-generation.new", bytes).is_ok());
+    CHECK(requestRefresh(fs, "catalogs", marker).is_ok() && marker == "3");
+    CHECK(fs.truncate("catalogs/refresh-generation", 0).is_ok());
+    CHECK(!requestRefresh(fs, "catalogs", marker).is_ok() && marker == "3");
+
     Policy daily;
     Engine e(table());
     begin(e, "claude", "/home/bin/claude", "2.1.289");
@@ -547,6 +561,7 @@ void testText() {
     e.checked("claude", 5, answer("2.1.289", "2.1.333"));
     e.next("claude", 6, daily, true);   // updating from 2.1.289
     e.use("grok", "/home/bin/grok");
+    e.book("claude")->refreshGeneration = marker;
     e.book("grok")->refused = {"1.0.93"};
     e.book("grok")->held = "1.0.92";
     e.book("grok")->installed = "1.0.92";
@@ -557,8 +572,10 @@ void testText() {
     CHECK(back.read(t, &why));
     const Book* c = back.book("claude");
     CHECK(c != nullptr && c->interrupted && c->from == "2.1.289" && c->lastCheck == 5u);
+    CHECK(c->refreshGeneration == "3");
     CHECK(c->installed == "2.1.289" && c->program == "/home/bin/claude");
     const Book* g = back.book("grok");
+    CHECK(g && g->refreshGeneration.empty());
     CHECK(g != nullptr && g->refused.contains("1.0.93") && g->held == "1.0.92" && !g->interrupted);
     CHECK(g->updateLine == "refused 1.0.93 and went back");
     // Read back mid-update: the next safe moment goes back, and only then.

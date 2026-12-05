@@ -17,6 +17,8 @@
 
 #pragma once
 
+#include "store/fs.h"
+
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -63,10 +65,14 @@ int compareVersions(const std::string& a, const std::string& b);
 enum class Phase { Idle, Checking, Waiting, Updating };
 std::string_view phaseName(Phase p);
 
+// Advance the single durable marker read by every harness driver.
+store::Status requestRefresh(store::Fs& fs, const std::string& dir, std::string& generation);
+
 // The book of one harness.
 struct Book {
     std::string program;                // the program the drivers run, as the drivers file or the PATH names it
     std::string installed;              // its version, as last read ("" until read)
+    std::string refreshGeneration;      // last successful binary check requested with /update
     Phase phase = Phase::Idle;
     std::optional<std::uint64_t> lastCheck;   // when a check last ran on the timer (wall clock, ms)
     std::string target;                 // the newest version a check found that may be installed ("" none)

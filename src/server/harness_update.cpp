@@ -179,6 +179,34 @@ const Updater* Engine::updater(const std::string& harness) const {
     return nullptr;
 }
 
+store::Status requestRefresh(store::Fs& fs, const std::string& dir, std::string& generation) {
+    auto status = fs.make_dir(dir);
+    if (!status.is_ok()) return status;
+    const std::string path = dir + "/refresh-generation";
+    store::Bytes previous;
+    status = fs.read(path, 0, 32, previous);
+    std::uint64_t serial = 0;
+    if (status.is_ok()) {
+        if (previous.empty() || previous.back() != '\n') return store::Status::failed("invalid refresh generation");
+        previous.pop_back();
+        if (!readMs(std::string(previous.begin(), previous.end()), &serial) ||
+            serial == std::numeric_limits<std::uint64_t>::max())
+            return store::Status::failed("invalid refresh generation");
+    } else if (status.code() != store::Status::Code::NotFound) return status;
+    const std::string next = std::to_string(serial + 1);
+    const std::string tmp = path + ".new";
+    status = fs.remove(tmp);  // unfinished write from a previous process
+    if (!status.is_ok() && status.code() != store::Status::Code::NotFound) return status;
+    const std::string text = next + "\n";
+    status = fs.write_new(tmp, store::Bytes(text.begin(), text.end()));
+    if (status.is_ok()) status = fs.rename(tmp, path);
+    if (status.is_ok()) {
+        generation = next;
+        status = fs.sync_dir(dir);
+    }
+    return status;
+}
+
 Book* Engine::book(const std::string& harness) {
     const auto it = books_.find(harness);
     return it == books_.end() ? nullptr : &it->second;
@@ -335,6 +363,7 @@ std::string Engine::text() const {
         out += "harness " + oneLine(name) + "\n";
         out += "program " + oneLine(b.program) + "\n";
         if (!b.installed.empty()) out += "installed " + b.installed + "\n";
+        if (!b.refreshGeneration.empty()) out += "refresh " + b.refreshGeneration + "\n";
         if (b.lastCheck) out += "checked " + std::to_string(*b.lastCheck) + "\n";
         for (const std::string& v : b.refused) out += "refused " + v + "\n";
         if (!b.held.empty()) out += "held " + b.held + "\n";
@@ -375,6 +404,7 @@ bool Engine::read(const std::string& text, std::string* why) {
         }
         std::uint64_t ms = 0;
         if (key == "program") b->program = value;
+        else if (key == "refresh" && readMs(value, &ms)) b->refreshGeneration = value;
         else if (key == "installed") b->installed = value;
         else if (key == "checked" && readMs(value, &ms)) b->lastCheck = ms;
         else if (key == "refused") b->refused.insert(value);

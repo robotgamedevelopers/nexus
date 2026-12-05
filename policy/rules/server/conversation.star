@@ -187,7 +187,7 @@ def _command(state, config):
     cmd = words[0]
     if cmd == "/update":
         if len(words) != 1:
-            return [{"op": "notice", "text": "Use /update on its own in the harness tab you want to check."}]
+            return [{"op": "notice", "text": "Use /update on its own to refresh all harnesses."}]
         return [{"op": "update_harness"}]
     if cmd == "/agents":
         return [{"op": "notice", "text": _agents_table(state)}]

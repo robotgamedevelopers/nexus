@@ -8,10 +8,11 @@ import logging
 import subprocess
 import os
 import tempfile
+import time
 from pathlib import Path
 
 from .account_runtime import enrolled, home_for, process_env, walled
-from .catalog import acp_catalog, discover, save
+from .catalog import acp_models, catalog_root, discover, generation, listed_catalog, save, session_catalog
 from .driver import Rpc
 
 
@@ -32,16 +33,22 @@ async def account_catalog(provider, binary, home, *, directory=None):
                 init = await rpc.call("initialize", {"protocolVersion": 1, "clientCapabilities": {}})
                 if provider == "grok" and any(a.get("id") == "cached_token" for a in init.get("authMethods", [])):
                     await rpc.call("authenticate", {"methodId":"cached_token", "_meta":{"headless":True}})
+                captured = generation(directory)
+                observed_at = time.time()
                 result = await rpc.call("session/new", {"cwd":str(room), "mcpServers":[]})
                 efforts = None
                 if provider == "antigravity":
                     from .backends import account_efforts
-                    efforts, _ = await account_efforts(rpc, result["sessionId"], result.get("configOptions", []), home, force=True)
-                return acp_catalog(provider, result, efforts, directory=directory)
+                    efforts, _ = await account_efforts(rpc, result["sessionId"], result.get("configOptions", []), home, force=True, captured=captured, directory=directory)
+                models = acp_models(result, efforts)
+                if models:
+                    return await session_catalog(provider, home.name, None, directory=directory,
+                                                 captured=captured, observed=models, observed_at=observed_at, force=True)
+                return None
             else:
                 await rpc.call("initialize", {"clientInfo":{"name":"nexus","version":"1"}, "capabilities":{"experimentalApi":True}})
                 await rpc.notify("initialized", {})
-                return await discover(rpc, provider, directory=directory)
+                return await session_catalog(provider, home.name, lambda: listed_catalog(rpc, provider), directory=directory, force=True)
     finally:
         if proc.returncode is None:
             proc.kill()
@@ -107,7 +114,7 @@ def main(argv=None):
     parser.add_argument("binary", type=Path)
     parser.add_argument("--account", help="the signed-in account whose session lists the models "
                         "(grok and antigravity need one; the others take none)")
-    parser.add_argument("--catalog-dir", type=Path, default=Path.home() / ".nexus/server/catalogs",
+    parser.add_argument("--catalog-dir", type=Path, default=catalog_root(),
                         help="directory used by the running server's model picker")
     args = parser.parse_args(argv)
     catalog = args.catalog_dir / (args.provider + ".json")

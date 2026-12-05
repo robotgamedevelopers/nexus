@@ -9,21 +9,20 @@ harnesses automatically)."
 
 ## Checking from a conversation
 
-Type `/update` in the conversation whose harness you want to check. Nexus answers in that conversation, even during a
-turn. It asks the binary updater to check now and refreshes the model picker. Binary pins still apply. Grok and
-Antigravity need a signed-in account to list models. Their binary updaters check by running the update at a safe
-moment. Muse reports its installed version and needs a manual install. A release found by a check follows the same
-idle-time install and rollback rules as a scheduled update.
+Type `/update` once in any conversation to mark all harnesses due. The request survives a server restart.
+The next session on each harness requests a binary check and refreshes the models available to its account.
+A successful discovery is reused for up to 24 hours. A failed discovery leaves the last successful list available
+and the next session can retry. Antigravity can also refresh earlier when the session advertises changed offerings.
 
-Antigravity reuses a successful model-effort discovery for the same account for 24 hours. A newly opened session
-that advertises a changed model list or changed effort levels for its current model refreshes sooner. An explicit
-`/update` requests fresh discovery even within that interval.
+The daily binary updater continues to run independently. Version pins, idle-time installation and rollback still
+apply. Grok and Antigravity run their binary updaters at a safe moment. Muse reports its installed version and
+requires a manual install.
 
 ## What it does
 
-- **A check at most once a day.** For each harness an AI uses, the server reads the version installed (its program's
+- **A scheduled check once a day.** For each harness an AI uses, the server reads the version installed (its program's
   `--version`, which asks no vendor) and, once a day, asks the vendor for the newest version (one small request). It
-  asks once more, before the day is out, when an AI's start is refused for a version too old (the Claude driver's
+  can also check on the first start after `/update`, or when an AI's start is refused for a version too old (the Claude driver's
   floor), but only once for each version installed. A check asks nothing else of the vendor and installs nothing.
 - **An install only at a safe moment.** A newer version is installed only when no AI on that harness has a turn open or
   background work running. While the install runs, every start of that harness's driver runs the version that was

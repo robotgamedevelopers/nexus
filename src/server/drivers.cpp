@@ -830,6 +830,7 @@ std::vector<std::string> Drivers::wallEnv(const std::vector<std::string>& argv) 
             std::string(policy::kWallWriteVariable) + "=" + policy::joinWall(wall.write),
             std::string(policy::kWallDenyVariable) + "=" + policy::joinWall(wall.deny)};
     env.insert(env.end(), extra.begin(), extra.end());
+    env.push_back("NEXUS_CATALOG_DIR=" + (std::filesystem::path(options_.table).parent_path() / "catalogs").string());
     // A nexus_* answer too large for one turn: a head, and the whole of it in a file the AI's wall reads (its work
     // dir), which housekeeping removes (docs/housekeeping.md, "tool output"). Every harness's driver, admin or not.
     env.push_back(std::string(policy::kToolAnswerVariable) + "=" +
@@ -1310,12 +1311,15 @@ std::string Drivers::catalog(const sync::SessionInfo& info) const {
     if (info.harness.empty() || info.harness.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_-") != std::string::npos)
         return {};
     const auto now = options_.clock();
-    auto& cached = catalogs_[info.harness];
+    auto& cached = catalogs_[{info.harness, info.account}];
     if (now < cached.nextRead) return cached.json;
     cached.nextRead = now + 1000;
     cached.json.clear();
-    const auto path = std::filesystem::path(options_.table).parent_path() / "catalogs" / (info.harness + ".json");
-    std::ifstream input(path, std::ios::binary);
+    const auto root = std::filesystem::path(options_.table).parent_path() / "catalogs";
+    const auto name = info.harness + ".json";
+    std::ifstream input;
+    if (accounts::isName(info.account)) input.open(root / "accounts" / info.account / name, std::ios::binary);
+    if (!input.is_open()) input.open(root / name, std::ios::binary);
     if (!input) return {};
     std::string json(16385, '\0');
     input.read(json.data(), static_cast<std::streamsize>(json.size()));
@@ -1324,6 +1328,8 @@ std::string Drivers::catalog(const sync::SessionInfo& info) const {
     std::unique_ptr<PrJson, decltype(&prJsonDestroy)> parsed(prJsonCreate(), prJsonDestroy);
     if (!prJsonParse(parsed.get(), {json.data(), json.size()}, nullptr) ||
             prJsonKind(parsed.get(), prJsonMember(parsed.get(), 0, {"models", 6})) != PrJsonKind_Object) return {};
+    const auto account = prJsonString(parsed.get(), prJsonMember(parsed.get(), 0, {"account", 7}));
+    if (account.data && std::string_view(account.data, account.size) != info.account) return {};
     cached.json = std::move(json);
     return cached.json;
 }
@@ -2203,6 +2209,7 @@ void Drivers::carryOut(sync::SessionId id, Slot& t, const Command& c, std::vecto
                 more.push_back(t.sup.exited("could not be started: " + why, now));
                 return;
             }
+            if (options_.sessionStarted) options_.sessionStarted(sessionHarness(id));
             log(id, "driver " + std::to_string(proc->pid) + " started: " + c.argv[0]);
             t.proc = std::move(proc);
             return;

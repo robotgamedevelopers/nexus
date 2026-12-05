@@ -35,6 +35,7 @@ import random
 import sys
 import tempfile
 from pathlib import Path
+from unittest.mock import patch
 
 from nexus_rpc import backends, codex_account, driver
 
@@ -478,7 +479,9 @@ def main():
             faulty = arg.removeprefix("--faulty-")
         else:
             raise SystemExit(f"wake_walk.py: unknown argument {arg}")
-    with tempfile.TemporaryDirectory(dir=Path(out).resolve().parent) as room:
+    # Concurrent walks each play a separate server and account; their model-discovery locks are separate too.
+    with (tempfile.TemporaryDirectory(dir=Path(out).resolve().parent) as room,
+          patch.dict("os.environ", NEXUS_CATALOG_DIR=str(Path(room) / "catalogs"))):
         walk = Walk(seed, steps, faulty, Path(room))
         loop = asyncio.new_event_loop()
         try:

@@ -503,24 +503,17 @@ private:
     struct UpdateRun {
         std::string harness;
         harness::StepKind kind = harness::StepKind::Look;
-        bool initialLook = false;
+        std::string refreshGeneration;
         std::future<harness::CheckResult> check;
         std::future<harness::Result> update;
     };
     std::optional<UpdateRun> updateRun_;
     Millis nextUpdateLook_ = 0;
-    bool updateAnswersChanged_ = false;
     std::string updatePolicyWhy_;   // the last policy failure said, so it is said once
     std::set<std::string> unpinnable_;   // updates waiting for a drivers line naming the program (said once)
-    std::map<std::string, std::set<sync::SessionId>> binaryRequests_;
-    struct CatalogRequest {
-        nexus::Command command;
-        std::future<CommandResult> result;
-        std::set<sync::SessionId> sessions;
-    };
-    std::map<std::pair<std::string, std::string>, CatalogRequest> catalogRequests_;
-    void requestHarnessUpdate(sync::SessionId session, const sync::SessionInfo& info);
-    void binaryAnswer(const std::string& harness, const std::string& line);
+    std::string refreshGeneration_;
+    std::map<std::string, std::string> sessionChecks_;  // captured when a driver starts
+    void requestHarnessUpdate(sync::SessionId session);
     void serveUpdates(Millis now);
     void loadUpdates();
     void saveUpdates();
@@ -753,6 +746,12 @@ bool Server::restoreAll(std::string* why) {
         driverOptions.retireAtIdle = std::set<std::string>(settings_.retireAtIdle->begin(), settings_.retireAtIdle->end());
     }
     // A usage limit's reset time is the harness's, in Unix seconds: held against the system clock (Supervisor::creditsHeld).
+    driverOptions.sessionStarted = [this](const std::string& harness) {
+        if (!refreshGeneration_.empty() && updates_.updater(harness)) {
+            sessionChecks_[harness] = refreshGeneration_;
+            nextUpdateLook_ = 0;
+        }
+    };
     driverOptions.wall = [] { return static_cast<std::uint64_t>(wallMs()); };
     driverOptions.notesDir = paths_.dir + "/notes";     // the wakes and the board (server/note_store.h)
     driverOptions.notesDirNow = [this] { return dirNow("notes"); };   // where the directory is when they are opened
@@ -816,7 +815,7 @@ bool Server::restoreAll(std::string* why) {
     drivers_->attach(*hub_);
     refreshLimits();   // the policy's timers and limits, before any driver starts
     hub_->placeNewAIs(machine, paths_.home);
-    hub_->onHarnessUpdate([this](sync::SessionId id, const sync::SessionInfo& info) { requestHarnessUpdate(id, info); });
+    hub_->onHarnessUpdate([this](sync::SessionId id, const sync::SessionInfo&) { requestHarnessUpdate(id); });
     hub_->settlesLogWith([](const std::string& l) { std::fprintf(stderr, "nexus-server: config: %s\n", l.c_str()); });
     hub_->goalsLogWith([](const std::string& l) { std::fprintf(stderr, "nexus-server: %s\n", l.c_str()); });
     hub_->quietLogWith([](const std::string& l) { std::fprintf(stderr, "nexus-server: %s\n", l.c_str()); });
@@ -1043,7 +1042,7 @@ SwapPoint Server::swapPoint() const {
     p.stopsQueued = !controlStops_.empty();
     p.lockHeld = store_.lockDescriptor() >= 0;
     p.pushRunning = config_ && config_->pushRunning();
-    p.harnessStepRunning = updateRun_.has_value() || !catalogRequests_.empty();
+    p.harnessStepRunning = updateRun_.has_value();
     p.stopping = stopping_ || gStop;
     p.targetChecking = !swapTarget_.empty() && swapCheck_.state() != SwapCheck::State::Whole;
     return p;
@@ -2266,6 +2265,7 @@ std::optional<harness::Policy> Server::updatePolicy() {
 }
 
 void Server::loadUpdates() {
+    std::ifstream(dirNow("catalogs/refresh-generation")) >> refreshGeneration_;
     std::ifstream in(dirNow("harness-updates"));
     if (!in) return;   // none yet: every harness is checked at its first look
     std::ostringstream text;
@@ -2295,72 +2295,14 @@ void Server::saveUpdates() {
     }
 }
 
-void Server::binaryAnswer(const std::string& harness, const std::string& line) {
-    const auto pending = binaryRequests_.find(harness);
-    if (pending == binaryRequests_.end()) return;
-    updateAnswersChanged_ = true;
-    for (auto id : pending->second) hub_->harnessUpdateAnswer(id, line);
-    binaryRequests_.erase(pending);
-}
-
-void Server::requestHarnessUpdate(sync::SessionId session, const sync::SessionInfo& info) {
-    const auto& h = info.harness;
-    if (!updates_.updater(h) || !updatePolicy() || stopping_ || drain_.draining() || !swapTarget_.empty()) {
-        hub_->harnessUpdateAnswer(session, h + ": update checks are unavailable.");
-        return;
-    }
-    const auto table = parseDriverTable(fileText(dirNow("drivers")), paths_.home);
-    const char* path = std::getenv("PATH");
-    const auto program = harness::programOf(h, table.drivers, table.primaryDrivers, authClaude_,
-        [&](const std::string& name) { return onPath(name, path ? path : "/usr/bin:/bin"); });
-    if (program.empty()) {
-        hub_->harnessUpdateAnswer(session, h + ": harness program not found.");
-        return;
-    }
-    updates_.use(h, program);
-    binaryRequests_[h].insert(session);
-    nextUpdateLook_ = 0;
-    // These ACP catalogs belong to a signed-in account. The other helpers take no account argument.
-    const bool scoped = h == "grok" || h == "antigravity";
-    const auto key = std::make_pair(h, scoped ? info.account : std::string{});
-    CatalogRequest& req = catalogRequests_[key];
-    req.sessions.insert(session);
-    if (!req.command.program.empty()) return;
-    nexus::Command cmd{dirNow("venv/bin/python"), {"-I", "-B", "-m", "nexus_rpc.refresh_catalog", h, program, "--catalog-dir", dirNow("catalogs")}, h + " models"};
-    if (scoped) cmd.arguments.insert(cmd.arguments.end(), {"--account", info.account});
-    req.command = std::move(cmd);
+void Server::requestHarnessUpdate(sync::SessionId session) {
+    const auto status = harness::requestRefresh(*fs_, dirNow("catalogs"), refreshGeneration_);
+    hub_->harnessUpdateAnswer(session, status.is_ok() ?
+        "All harnesses are due. The next session on each will check its binary and model list." :
+        "Could not schedule the global refresh: " + status.message());
 }
 
 void Server::serveUpdates(Millis now) {
-    for (auto i = catalogRequests_.begin(); i != catalogRequests_.end();) {
-        if (!i->second.result.valid()) {
-            // Never discover through a version under trial. The install gate also waits for an active discovery.
-            if (drain_.draining() || stopping_ || !swapTarget_.empty()) {
-                for (auto id : i->second.sessions) hub_->harnessUpdateAnswer(id, "Server stopping; run /update again after restart.");
-                updateAnswersChanged_ = true;
-                i = catalogRequests_.erase(i);
-                continue;
-            }
-            if (updateRun_ && updateRun_->harness == i->first.first) { ++i; continue; }
-            i->second.result = std::async(std::launch::async, [cmd = i->second.command] {
-                return runCommand(cmd, harness::kCheckSeconds);
-            });
-        }
-        if (i->second.result.wait_for(std::chrono::seconds(0)) != std::future_status::ready) { ++i; continue; }
-        const auto r = i->second.result.get();
-        std::string line = i->first.first + ": ";
-        if (r.end == CommandResult::End::Exited && r.code == 0) {
-            line += r.out == "Model list is current.\n" ? "model list is current." : "model list refreshed.";
-            drivers_->catalogChanged(i->first.first);
-        }
-        else if (r.end == CommandResult::End::TimedOut) line += "model check timed out after 60 seconds.";
-        else if (r.end == CommandResult::End::Exited && r.code == 2 && !i->first.second.empty())
-            line += "could not use this account for model discovery; check its sign-in with /account.";
-        else line += "could not refresh the model list.";
-        updateAnswersChanged_ = true;
-        for (auto id : i->second.sessions) hub_->harnessUpdateAnswer(id, line);
-        i = catalogRequests_.erase(i);
-    }
     // A step that ended: its one log line, the pin lifted, and the AIs on the harness checked again.
     if (updateRun_) {
         const bool done = updateRun_->kind == harness::StepKind::Check || updateRun_->kind == harness::StepKind::Look
@@ -2372,9 +2314,15 @@ void Server::serveUpdates(Millis now) {
         const auto wall = static_cast<std::uint64_t>(wallMs());
         std::string line;
         if (run.kind == harness::StepKind::Check || run.kind == harness::StepKind::Look) {
-            line = updates_.checked(run.harness, wall, run.check.get());
+            const auto result = run.check.get();
+            if (result.ok && !run.refreshGeneration.empty())
+                updates_.book(run.harness)->refreshGeneration = run.refreshGeneration;
+            line = updates_.checked(run.harness, wall, result);
         } else {
-            line = updates_.updated(run.harness, wall, run.update.get());
+            const auto result = run.update.get();
+            if (result.end != harness::Result::End::Failed && !run.refreshGeneration.empty())
+                updates_.book(run.harness)->refreshGeneration = run.refreshGeneration;
+            line = updates_.updated(run.harness, wall, result);
             drivers_->pinPrograms({});
             for (const auto& [ai, h] : healthHarness_) {
                 if (h == run.harness) book_.changed(ai);
@@ -2382,9 +2330,6 @@ void Server::serveUpdates(Millis now) {
             nextHealthScan_ = 0;
         }
         std::fprintf(stderr, "nexus-server: %s\n", line.c_str());
-        // The initial local version lookup precedes the requested vendor check.
-        if (!run.initialLook)
-            binaryAnswer(run.harness, line);
         saveUpdates();
     }
     if (now < nextUpdateLook_) return;
@@ -2402,7 +2347,7 @@ void Server::serveUpdates(Millis now) {
     for (const auto& [ai, h] : healthHarness_) {
         if (!h.empty()) used.insert(h);
     }
-    for (const auto& [h, sessions] : binaryRequests_) used.insert(h);
+    for (const auto& [h, generation] : sessionChecks_) used.insert(h);
     for (const std::string& h : used) {
         const std::string program = harness::programOf(h, table.drivers, table.primaryDrivers, authClaude_,
             [&](const std::string& name) { return onPath(name, path); });
@@ -2412,14 +2357,13 @@ void Server::serveUpdates(Millis now) {
         harness::Book* b = updates_.book(h);
         const harness::Updater* u = updates_.updater(h);
         if (b == nullptr || u == nullptr) continue;
-        if (policy.pins.contains(h)) binaryAnswer(h, h + ": pinned to " + policy.pins.at(h) + ".");
-        const bool requested = binaryRequests_.contains(h);
+        const auto pending = sessionChecks_.find(h);
+        const bool requested = pending != sessionChecks_.end() && pending->second != b->refreshGeneration;
         const harness::Phase was = b->phase;
         bool quiet = false;
         if (b->phase == harness::Phase::Waiting || b->interrupted) {
             std::string why;
-            quiet = drivers_->harnessQuiet(h, &why) &&
-                std::none_of(catalogRequests_.begin(), catalogRequests_.end(), [&](const auto& r) { return r.first.first == h; });
+            quiet = drivers_->harnessQuiet(h, &why);
             // An update only where a start during it can be held to the version before (TurnsOnGood); going back after
             // a stop needs no hold. Said once a harness, while it lasts.
             if (quiet && !b->interrupted && !harness::pinHolds(h, b->program, table.drivers, table.primaryDrivers)) {
@@ -2437,15 +2381,17 @@ void Server::serveUpdates(Millis now) {
         const bool initialLook = b->phase == harness::Phase::Idle && b->installed.empty() && !b->read;
         const std::optional<harness::Step> step = updates_.next(h, static_cast<std::uint64_t>(wallMs()), policy, quiet, requested);
         if (!step) {
-            if (requested && b->phase == harness::Phase::Waiting)
-                binaryAnswer(h, h + ": binary update queued until the harness is idle and its current version can be pinned.");
             if (b->phase != was) saveUpdates();
             continue;
         }
         UpdateRun run;
         run.harness = h;
         run.kind = step->kind;
-        run.initialLook = initialLook && run.kind == harness::StepKind::Look;
+        if (requested && !(initialLook && run.kind == harness::StepKind::Look) &&
+            run.kind != harness::StepKind::Recover) {
+            run.refreshGeneration = pending->second;
+            sessionChecks_.erase(pending);
+        }
         const std::string program = b->program;
         const harness::Updater updater = *u;
         if (step->kind == harness::StepKind::Check) {
@@ -2874,7 +2820,6 @@ PassOrder::Outcome Server::apply(std::string* why) {
     // A usage lookup that ended (wait), and the reset times that have arrived: an "Out of credits" bubble shown from
     // what is known of an account comes or goes with them (sync/credit_checks.h).
     if (std::exchange(usageChanged_, false)) changed = true;
-    if (std::exchange(updateAnswersChanged_, false)) changed = true;
     if (hub_->creditsTick()) changed = true;
     if (!drivers_->serve(nowMs(), &changed)) {
         *why = "the store failed; stopping without acknowledging the actions since";

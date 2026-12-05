@@ -2130,7 +2130,7 @@ endif()
 #          faulty engines' walks rejected.
 if(TARGET nexus_harness_update)
     add_executable(harness_update_test harness_update_test.cpp)
-    target_link_libraries(harness_update_test PRIVATE nexus_harness_update)
+    target_link_libraries(harness_update_test PRIVATE nexus_harness_update nexus_store)
     target_compile_options(harness_update_test PRIVATE ${warnings})
     foreach(group versions engine steps text program)
         add_test(NAME harness_update_unit_${group} COMMAND harness_update_test ${group})
