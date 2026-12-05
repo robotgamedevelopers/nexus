@@ -405,10 +405,10 @@ The server computes the wall each time it starts a driver and puts it in the dri
 The drivers keep their own sockets (the GitHub grant's, the work routes', the bus listener's and the project tools'
 MCP socket) in `/var/tmp`, never in `/tmp` or TMPDIR, which every sandbox may write: no AI's command can remove another
 session's socket or reach it through a grant, and each sandbox is allowed its own sockets by name.
-The RPC drivers' project shell writes the project, its private scratch (its TMPDIR) and the machine's `/tmp` as it
-resolves (`/private/tmp` on macOS), where scripts and tools write by name; `/tmp` comes with nexus-sandbox's
-`--deny-sockets` on the same directory, so its files are written and none of its unix sockets (tmux's, the ssh
-agent's, another session's) is reached (`drivers/rpc/nexus_rpc/project_tools.py` `shell_command`). It also writes the
+The RPC drivers' project shell writes the project and its private scratch (its TMPDIR, inside the AI's own temporary
+directory), and no shared temporary directory: not `/tmp` or `/private/tmp` (nova-reserve's one directory in `/var/tmp`, below, is the only other), as in every other harness's
+wall (`drivers/rpc/nexus_rpc/project_tools.py` `shell_command`; before 2026-12-04 it also wrote `/tmp`, which put every
+AI's scripts in the one directory a stale scratchpad once held the person's keys in). It also writes the
 AI's own memory directory (`docs/accounts.md`, "Where an AI's memory lives"), that one directory and never another AI's
 or the rest of `~/.nexus`; Codex's profile writes it too.
 The one other place in `/var/tmp` an AI's command writes is nova-reserve's machine directory, `/var/tmp/nova-reserve`
@@ -454,6 +454,9 @@ slot in the host's one ledger, counted with every other build on the machine, an
   that holds a directory the AI is given (a test's tree when TMPDIR is unset) keeps the plain `none` instead. The
   login's temporary directory and its parent are `none`, and no file of `~/.ssh` is read. The admin keeps the server's
   temporary directories.
+- A conformance check holds this for every harness: `drivers/rpc/test_parity_tmp.py` names each harness the RPC driver
+  serves (Codex, Grok, Antigravity, Muse) and fails for one with no check, a profile that writes a shared temporary
+  directory or a shell that does; `drivers/claude/test/unit/parity-tmp.test.ts` does the same for Claude.
 - Every walled AI's temporary files and caches are in its own temporary directory: `TMPDIR`, `TMPPREFIX`,
   `PYTHONPYCACHEPREFIX`, `XDG_CACHE_HOME`, and `GOCACHE` and `npm_config_cache` where none is set (`env.ts`
   `cacheEnv`, `account_runtime.cache_env`), so no tool reaches for a cache outside the list (Apple's `python3` writes
