@@ -203,7 +203,9 @@ as the server's login item. On a desktop it also:
 - binds the hotkey. No Wayland program can take a key by itself, so the desktop's own shortcut runs
   `nexus --toggle`. On GNOME setup binds Alt-\` (Alt and the key left of 1) to it, and takes that key from GNOME's
   "switch windows of an application", which keeps Super-\`; it also takes Alt-Escape, nexus's stop key, from GNOME's
-  "switch windows directly" (Alt-Tab still switches). On KDE Plasma setup binds Alt-\` through KWin's own shortcut
+  "switch windows directly" (Alt-Tab still switches). For each key it takes it prints the line that gives it back,
+  `hotkey: to give Alt-Escape back to GNOME, run: gsettings set org.gnome.desktop.wm.keybindings cycle-windows ...`,
+  with the exact list GNOME had. On KDE Plasma setup binds Alt-\` through KWin's own shortcut
   service (kglobalaccel, on the session bus): it takes Alt-\` from KWin's "Walk Through Windows of Current
   Application" and Alt-~ from its reverse, which keep Meta-\` and Meta-~; it writes
   `~/.local/share/applications/nexus-toggle.desktop`, which runs `nexus --toggle`; and it gives Alt-\` to that, as
