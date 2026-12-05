@@ -5,7 +5,7 @@
 
 # Unit tests run on every pull request only when they are fast. These took 1 s or more on a hosted runner (PR #114's
 # runs, 2026-11-25), so they run in the nightly.
-sync_unit_heavy                             nightly  ALWAYS              # format4_read_fuzz: 3.0 s macOS Debug (Studio, 2026-12-03); the rest of sync_test runs per PR in 12 shards
+sync_unit_heavy                             nightly  ALWAYS              # format4_read_fuzz: 3.0 s macOS Debug (Studio, 2026-12-03); the rest of sync_test runs per PR in 12 shards and its slow cases one test each
 accounts_unit_ais_cap                       nightly  ALWAYS              # 1.05 s macOS Debug
 
 # Android's unit tests run through qemu's user mode (cmake/android.cmake), several times slower than on the machine:
@@ -13,7 +13,10 @@ accounts_unit_ais_cap                       nightly  ALWAYS              # 1.05 
 scanner_glow_unit                           nightly  NEXUS_ANDROID       # 43.9 s through qemu
 sync_unit_queue_frames_ten_mib_to_a_reconnecting_window nightly NEXUS_ANDROID  # 11.8 s through qemu
 sync_unit_queue_frames_ten_mib_to_a_fresh_window nightly NEXUS_ANDROID  # 9.7 s through qemu
-sync_unit_shard_7                           nightly  NEXUS_ANDROID       # 12.8 s through qemu (format4_read_caps; PR #904)
+sync_unit_slow_format4_read_caps            nightly  NEXUS_ANDROID       # 12.8 s through qemu (PR #904, then shard 7)
+sync_unit_slow_every_command_answered_out_of_credits_and_signed_out nightly NEXUS_ANDROID  # 9 to 17 s through qemu (shard 3, 2026-12-05)
+sync_unit_slow_sessions_diff_apply_random_pairs nightly NEXUS_ANDROID   # 1.3 s macOS Debug; shard 11 at 6.8 s through qemu
+sync_unit_slow_actions_through_mosh_bookkeeping nightly NEXUS_ANDROID   # 0.5 s macOS Debug
 
 # The happy path of each feature, end to end, on every pull request.
 link_e2e_loopback                           pr       NEXUS_LINK          # connect: nexus-server over ssh, one round trip

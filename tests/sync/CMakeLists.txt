@@ -140,12 +140,25 @@ endif()
 # fuzz) in one test of their own, in the nightly (tests/tiers.txt). Every case runs in exactly one of them; a shard
 # with no case fails. The whole was one test in the nightly (12.7 s macOS Debug), so a case broken by a merge was found
 # only by the deploy's `ctest -L unit` (format4_read_caps after #859, 2026-12-03).
+# A case's shard is by its name (sync_test.cpp shardOf), so adding a case moves no other. The slow cases (half a second
+# or more in a macOS Debug build, several seconds through Android's qemu) are in no shard: each is a test of its own,
+# so no shard carries one past its limit (2026-12-05: shards 1 and 3 hit 30 s on the Android job, three times, as a
+# slow case moved between shards when a case was added before it). sync_unit_slow_list holds this list equal to the
+# cases sync_test.cpp marks slow.
 set(sync_unit_shards 12)
 math(EXPR sync_unit_last "${sync_unit_shards} - 1")
 foreach(shard RANGE ${sync_unit_last})
     add_test(NAME sync_unit_shard_${shard} COMMAND sync_test --shard=${shard}/${sync_unit_shards})
     set_tests_properties(sync_unit_shard_${shard} PROPERTIES LABELS unit TIMEOUT 30)
 endforeach()
+set(sync_unit_slow_cases format4_read_caps every_command_answered_out_of_credits_and_signed_out
+    sessions_diff_apply_random_pairs actions_through_mosh_bookkeeping)
+foreach(case ${sync_unit_slow_cases})
+    add_test(NAME sync_unit_slow_${case} COMMAND sync_test ${case})
+    set_tests_properties(sync_unit_slow_${case} PROPERTIES LABELS unit TIMEOUT 60)
+endforeach()
+add_test(NAME sync_unit_slow_list COMMAND sync_test --check-slow ${sync_unit_slow_cases})
+set_tests_properties(sync_unit_slow_list PROPERTIES LABELS unit TIMEOUT 30)
 add_test(NAME sync_unit_heavy COMMAND sync_test --heavy)
 set_tests_properties(sync_unit_heavy PROPERTIES LABELS unit TIMEOUT 30)
 add_test(NAME sync_unit_redial COMMAND redial_test)
