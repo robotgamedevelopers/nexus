@@ -11,6 +11,7 @@
 //   nexus_launch_watch <nexus executable> <home> <seconds>
 
 #import <AppKit/AppKit.h>
+#include "display_guard.h"
 #include <signal.h>
 #include <spawn.h>
 #include <sys/wait.h>
@@ -23,6 +24,7 @@
 extern char** environ;
 
 int main(int argc, char** argv) {
+    if (const int refused = nexus_test::refuseWithoutTestDisplay("nexus_launch_watch")) return refused;
     @autoreleasepool {
         if (argc != 4) {
             std::fprintf(stderr, "usage: nexus_launch_watch <nexus executable> <home> <seconds>\n");
