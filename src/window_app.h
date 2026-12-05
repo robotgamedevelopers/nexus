@@ -56,6 +56,8 @@ struct ModalSpec {
     // or a tab plays the close cue instead (Glenn, 2026-12-04: "iconic, for closing a session, and distinct from other
     // sounds"), so two cues never stack. False unless the declaration says so.
     bool ownCue = false;
+    // Its lines say what saying yes costs (consequence): only such a modal has lines; the rest are the question alone.
+    bool consequence = false;
     bool operator==(const ModalSpec&) const = default;
 };
 // The actions a modal's yes may run: archive the session the tab shows (Command-W), sign the AI out (/logout).

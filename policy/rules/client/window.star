@@ -239,7 +239,8 @@ def _close_words(config):
 # outline, and the question (Glenn, 2026-12-04: "no rounded yes/no buttons", "just the question.", "enter/esc are
 # implicit.", "we are MINIMAL here"): Enter is yes, Escape (or a press outside the card) is no, each on its press. A
 # declaration says only what differs from _MODAL_DEFAULTS: its title, its lines ({name} fields the window fills: {ai},
-# {account}), its buttons, the action its "yes" runs (one the window knows: window_app.h kModalActions), and own_cue
+# {account}), marked "consequence" when its lines say what saying yes costs (only such a modal has lines: the question
+# alone otherwise), its buttons, the action its "yes" runs (one the window knows: window_app.h kModalActions), and own_cue
 # when that action plays its own cue (a session closed plays the close cue, never the accept cue as well). Every modal
 # plays the same accept and cancel cues (sounds.confirm, sounds.cancel); no declaration chooses its own. A fork
 # rewords or adds one with `modals` in its config, by id, over these.
@@ -247,6 +248,7 @@ _MODAL_DEFAULTS = {
     "lines": [],
     "fields": [],
     "buttons": [],
+    "consequence": False,
     "own_cue": False,
 }
 
@@ -256,8 +258,9 @@ def _modals(config):
     declared = {
         # Command-W on an AI's tab (Glenn, 2026-12-04: "Archive session?", "press enter, yes. cancel no.").
         "archive_session": {"title": "Archive session?", "action": "archive_session", "own_cue": True},
-        # /logout: which account, in the question alone.
-        "logout": {"title": sign_out + " of {account}?", "action": "logout"},
+        # /logout: which account, and the one consequence the person must know before saying yes.
+        "logout": {"title": sign_out + " of {account}?", "lines": ["This deletes its saved login."],
+                   "consequence": True, "action": "logout"},
     }
     for name, change in config.get("modals", {}).items():
         merged = dict(declared.get(name, {}))

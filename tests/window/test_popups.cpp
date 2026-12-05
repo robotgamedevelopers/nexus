@@ -838,21 +838,26 @@ bool roundedCard(Window& w, const std::string& kind) {
 }
 
 // The shipped modals are the question alone (Glenn, 2026-12-04: "no rounded yes/no buttons", "just the question.",
-// "enter/esc are implicit.", "we are MINIMAL here"): every modal window.star declares has no button and no line, and the
-// card it draws holds its title alone. Plant: give _MODAL_DEFAULTS a yes and a no again, or the logout modal its lines.
+// "enter/esc are implicit.", "we are MINIMAL here"): every modal window.star declares has no button, and lines only when
+// it is marked as carrying a consequence (logout: "This deletes its saved login."); archive is its question alone.
+// Plants: give _MODAL_DEFAULTS a yes and a no again; give archive_session a line; drop logout's consequence line.
 void shippedModalsAreTheQuestion() {
     Window w(kSizes[0]);
     const auto& modals = w.view.windowApp.surface.modals;
     CHECK(modals.count("archive_session") == 1 && modals.count("logout") == 1);
     for (const auto& [id, spec] : modals) {
-        if (!spec.buttons.empty() || !spec.lines.empty())
+        if (!spec.buttons.empty() || (!spec.lines.empty() && !spec.consequence))
             std::fprintf(stderr, "%s: %zu button(s), %zu line(s)\n", id.c_str(), spec.buttons.size(), spec.lines.size());
-        CHECK(spec.buttons.empty() && spec.lines.empty());
+        CHECK(spec.buttons.empty() && (spec.lines.empty() || spec.consequence));
     }
+    CHECK(modals.count("archive_session") && modals.at("archive_session").lines.empty());
+    CHECK(modals.count("logout") && modals.at("logout").consequence &&
+          modals.at("logout").lines == std::vector<std::string>{"This deletes its saved login."});
     CHECK(openAccountDialog(w.view, AccountMenuView::Dialog::Logout));
     w.frames(4);
     CHECK(w.view.modalButtons.empty());
     CHECK(w.holds(w.popup("modal"), "Log out of person@home.test?"));
+    CHECK(w.holds(w.popup("modal"), "This deletes its saved login."));
 }
 
 void roundedEverywhere() {

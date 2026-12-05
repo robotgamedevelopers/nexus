@@ -42,7 +42,7 @@ void absentIsNone() {
 void aDeclarationIsRead() {
     std::map<std::string, ModalSpec> out;
     std::string why;
-    CHECK(read(R"({"archive_session":{"title":"Archive session?","lines":["one {ai}"],"fields":[],)" + kButtons +
+    CHECK(read(R"({"archive_session":{"title":"Archive session?","lines":["one {ai}"],"consequence":true,"fields":[],)" + kButtons +
                R"(,"action":"archive_session"}})", out, why));
     CHECK(out.size() == 1 && out["archive_session"].title == "Archive session?");
     CHECK(out["archive_session"].lines.size() == 1 && out["archive_session"].buttons.size() == 2);
@@ -79,6 +79,10 @@ void badButtonsAreRefused() {
     CHECK(!read(R"({"x":{"title":"t",)" + kButtons + R"(,"action":"logout","own_cue":"yes"}})", out, why));
     CHECK(read(R"({"x":{"title":"t",)" + kButtons + R"(,"action":"archive_session","own_cue":true}})", out, why));
     CHECK(out["x"].ownCue);
+    // Lines only on a modal marked consequence.
+    CHECK(!read(R"({"x":{"title":"t","lines":["costs"],"action":"logout"}})", out, why));
+    CHECK(read(R"({"x":{"title":"t","lines":["costs"],"consequence":true,"action":"logout"}})", out, why));
+    CHECK(out["x"].consequence);
 }
 
 } // namespace

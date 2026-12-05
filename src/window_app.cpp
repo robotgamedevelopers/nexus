@@ -267,6 +267,13 @@ bool readModalsIn(const PrJson* d, std::map<std::string, ModalSpec>& modals, std
         if (own != kPrJsonMissing && prJsonKind(d, own) != PrJsonKind_True && prJsonKind(d, own) != PrJsonKind_False)
             return refuse("own_cue must be a boolean");
         spec.ownCue = prJsonKind(d, own) == PrJsonKind_True;
+        const auto consequence = prJsonMember(d, row, {"consequence", 11});
+        if (consequence != kPrJsonMissing && prJsonKind(d, consequence) != PrJsonKind_True &&
+                prJsonKind(d, consequence) != PrJsonKind_False)
+            return refuse("consequence must be a boolean");
+        spec.consequence = prJsonKind(d, consequence) == PrJsonKind_True;
+        if (!spec.lines.empty() && !spec.consequence)
+            return refuse("only a modal marked consequence has lines (they say what saying yes costs)");
         spec.action = std::string(stringAt(d, prJsonMember(d, row, {"action", 6})));
         if (std::none_of(std::begin(kModalActions), std::end(kModalActions),
                 [&](const char* known) { return spec.action == known; }))
