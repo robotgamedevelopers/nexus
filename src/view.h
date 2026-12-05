@@ -560,10 +560,10 @@ struct View {
         bool hidden = false;
         uint64_t session = 0;
     };
-    // Whether a sending bubble shows on tab `tab` now: its tab's, of the session the tab shows (sessionOf; unset: every
+    // Whether a sending bubble shows on tab `tab` now: its tab's, of the session the tab shows (tabSession; unset: every
     // one of its tab's).
     bool showsOutgoing(const OutgoingBubble& b, std::size_t tab) const {
-        return b.tab == tab && (!sessionOf || b.session == sessionOf(tab));
+        return b.tab == tab && (!tabSession || b.session == tabSession(tab));
     }
     std::vector<OutgoingBubble> outgoing;
     std::map<std::pair<size_t, std::string>, std::string> attachmentLabels;
@@ -862,7 +862,7 @@ struct View {
     std::unordered_map<std::uint64_t, Scanner> scanners;
     // The session tab `tab` (Tab::id) shows, 0 for none (FrameHost: Mirror::session, 0 while Command-N's page waits);
     // unset, every tab's strip is its own, as in a window with no server.
-    std::function<std::uint64_t(std::size_t tab)> sessionOf;
+    std::function<std::uint64_t(std::size_t tab)> tabSession;
     // Every live session's look and agents, for the strips of the sessions no tab shows (FrameHost: the state's
     // sessions, as the session menu's lights read them); unset, only the tabs' are followed.
     struct SessionLook {
@@ -887,7 +887,7 @@ struct View {
     std::unordered_map<std::uint64_t, SessionOutput> sessionOutputs;
     std::unordered_map<std::size_t, std::uint64_t> outputSession;   // tab -> the session whose output state it holds
     std::uint64_t scannerKey(std::size_t tab) const {
-        const std::uint64_t session = sessionOf ? sessionOf(tab) : 0;
+        const std::uint64_t session = tabSession ? tabSession(tab) : 0;
         return session != 0 ? (session | kSessionScanner) : std::uint64_t(tab);
     }
     // The scanner the tab draws now (its shown session's), or null when it has drawn none yet.

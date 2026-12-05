@@ -1793,7 +1793,7 @@ void FrameHost::wire() {
     // Each session's own scanner (View::scanners; Glenn, 2026-12-05: "each session should have its own knight rider
     // bar, position and pip count"): the session a tab shows, none while Command-N's page waits for its session; and
     // every live session's look, as the session menu's lights read it, so a session no tab shows keeps its own time.
-    view->sessionOf = [this](std::size_t id) -> std::uint64_t { return mirror.pending(id) ? 0 : mirror.session(id); };
+    view->tabSession = [this](std::size_t id) -> std::uint64_t { return mirror.pending(id) ? 0 : mirror.session(id); };
     view->sessionScanners = [this] {
         std::vector<View::SessionLook> out;
         for (const auto& s : accountState_.sessions()) {

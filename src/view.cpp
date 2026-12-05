@@ -2293,8 +2293,8 @@ struct Builder {
     // coming one's come back (a session never shown here: at its newest entry, nothing open, no find bar). The prompt
     // and its draft are not part of it.
     void followSession(const Tab& tab) {
-        if (tab.kind != TabKind::AI || !view.sessionOf) return;
-        const std::uint64_t now = view.sessionOf(tab.id);
+        if (tab.kind != TabKind::AI || !view.tabSession) return;
+        const std::uint64_t now = view.tabSession(tab.id);
         auto [at, fresh] = view.outputSession.try_emplace(tab.id, now);
         if (fresh || at->second == now) return;
         const std::uint64_t was = at->second;

@@ -451,8 +451,13 @@ bool Mirror::apply(Model& model, const Sessions& state) {
             if (view == nullptr && !tab.primaryChat() && (view = neighbour(state, tab.name, shows->second, archived_)) != nullptr) {
                 // The session it showed was closed (archived, Command-W; the server holds it no more): the tab shows
                 // its neighbour in the list now (models/TabSessions.tla Neighbour: the next older, else the AI's
-                // first), from its start, as a new tab does. The draft and held messages stay.
+                // first), from its start, as a new tab does. The draft and held messages stay, and the neighbour's
+                // own held bubble comes back before them (each session's is its own: swapHeld).
                 restart(model, i, *view);
+                if (const auto kept = helds_.find(view->id); kept != helds_.end()) {
+                    model.restore_held(i, std::move(kept->second));
+                    helds_.erase(kept);
+                }
                 changed = true;
             }
         } else if ((view = neighbour(state, tab.name, 0, archived_)) != nullptr) {
