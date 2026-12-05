@@ -43,7 +43,7 @@ import type {
     SettingSource,
 } from '@anthropic-ai/claude-agent-sdk';
 import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk';
-import { served, servedTimeout } from './served.js';
+import { kTimerMaxMs, served, servedTimeout } from './served.js';
 import { cairnTool } from './cairn.js';
 import { registryTool } from './registry.js';
 import { vaultTool, type VaultContext } from './vault.js';
@@ -51,8 +51,8 @@ import { configTool, type ConfigContext } from './config.js';
 import { reserveTool, type ReserveContext } from './reserve.js';
 import type { SessionToolContext } from './tool-helper.js';
 import { toolkitTool } from './toolkit.js';
-import { kNovaTimeoutMs, novaTools, type NovaContext } from './nova.js';
-import { brokerTools, kBrokerTimeoutMs, type BrokerContext } from './broker.js';
+import { novaTools, type NovaContext } from './nova.js';
+import { brokerTools, type BrokerContext } from './broker.js';
 import { roadmapTool } from './roadmap.js';
 import { capped, type Spill, spillFor } from './result-cap.js';
 import { sprintTool, type SprintContext } from './sprint.js';
@@ -491,12 +491,12 @@ export const kSecretMcpToolName = `mcp__nexus__${kSecretToolName}`;
  * first. */
 export const kSecretToolTimeoutMs = servedTimeout(kSecretToolName) * 1000;
 
-/** How long the SDK's MCP server waits for one of its tools: the longest any may take (the nova tools' and the broker's
- * ceiling of the AI's own timeoutSeconds, each with a minute's margin on top of tools.json's), and past the secret
- * dialog's deadline, so each tool's own timeout answers first (roadmap t-fh-own-timeout). */
-export function mcpServerTimeoutMs(nova: boolean, broker: boolean): number {
-    return Math.max(kSecretToolTimeoutMs, nova ? kNovaTimeoutMs + 60000 : 0, broker ? kBrokerTimeoutMs + 60000 : 0);
-}
+/** How long the SDK's MCP server waits for one of its tools: as long as the SDK can (kTimerMaxMs, about 24.8 days, one
+ * JavaScript timer; the harness's own limit), because the AI sets a tool's timeoutSeconds to any length (Glenn,
+ * 2026-12-05: "A tool timeout should be whatever length of time you want to set. There doesn't need to be a limit.";
+ * roadmap t-fh-own-timeout). Each tool's own deadline (the secret dialog's, a helper's, the AI's timeoutSeconds) answers
+ * first; this one is set once per server, so it cannot follow one call's seconds. */
+export const kMcpServerTimeoutMs = kTimerMaxMs;
 
 /** The in-process SDK MCP server that gives Claude the nexus_ask_secret(account, what, why) tool (docs/secrets.md). */
 export function secretMcpServer(askSecret: HarnessStart['askSecret'], busSender?: string, sendMail?: NativeSend, supportsNativeMail?: () => boolean, roadmap?: () => string | undefined, cairn?: () => SessionToolContext | undefined, reserve?: () => ReserveContext | undefined, toolkit?: () => string | undefined, vault?: () => VaultContext | undefined, fleetConfig?: () => ReserveContext | undefined, queryBus?: BusStatus, sprint?: () => SprintContext | undefined, nova?: () => NovaContext | undefined, broker?: () => BrokerContext | undefined, ledger?: LedgerAsk, house?: HouseBinding, health?: () => Promise<string>, spill?: Spill): McpSdkServerConfigWithInstance {
@@ -504,8 +504,8 @@ export function secretMcpServer(askSecret: HarnessStart['askSecret'], busSender?
         name: 'nexus',
         version: '0.1.0',
         alwaysLoad: true,
-        // A play or a sandboxed build runs for hours (nova.ts); the secret dialog's own deadline still answers first.
-        timeout: mcpServerTimeoutMs(Boolean(nova), Boolean(broker)),
+        // A tool runs as long as the AI's own timeoutSeconds says; each tool's own deadline answers first.
+        timeout: kMcpServerTimeoutMs,
         // Every nexus_* result is held to the answer limit, the whole of a larger one in the AI's work dir (result-cap.ts),
         // so the harness never spills one where the wall hides it.
         tools: [
@@ -639,6 +639,7 @@ export class Driver {
     private asks = 0;                            // the last ask-secret number minted
     private asking: { ask: number; resolve: (answer: string) => void } | undefined;
     private toolNote: string | undefined;        // the AI's tools dropped and are back: said with the next prompt
+    private stoppedNote: string | undefined;     // a new process stopped the old one's work: said with the next prompt
     private toolDrops: [string, string][] = [];  // each time they dropped and came back in this process (nexus_health)
 
     constructor(host: Host, args: Arguments) {
@@ -1463,8 +1464,10 @@ export class Driver {
                 this.error(`a pasted image was not given to Claude as an image: ${why}`, 'the AI was told its path; paste a smaller image to have it seen as one', 'other');
             // The line that says the AI's tools dropped and are back goes with the first prompt after (tool-link.ts).
             const said = promptText(t.prompt, images);
-            t.message = this.prompts.push(this.toolNote === undefined ? said : `${this.toolNote}\n\n${said}`, images.blocks);
+            const notes = [this.stoppedNote, this.toolNote].filter((n): n is string => n !== undefined);
+            t.message = this.prompts.push([...notes, said].join('\n\n'), images.blocks);
             this.toolNote = undefined;
+            this.stoppedNote = undefined;
             t.pushed = true;
             this.record('push');
             this.pushSteers(t);
@@ -1480,7 +1483,12 @@ export class Driver {
     private async newProcess(t: Turn, why: string, waiting: () => boolean): Promise<boolean> {
         const old = this.harness;
         const commands = [...this.children.keys()].filter((id) => this.described.get(id)?.startsWith('c'));
+        const agents = this.children.size - commands.length;
         const stopTask = old?.stopTask?.bind(old);
+        // Claude Code says nothing of a new process to the AI, and its background work ends with the old one: the AI is
+        // told what stopped and why, with the next prompt, and never that it was a restart (there was none). Nothing
+        // is said when nothing ran.
+        this.stoppedNote = this.children.size === 0 ? undefined : stoppedNote(why, commands.length, agents);
         // Said in the server's log: a new Claude process is a restart the AI notices, and was unexplained there
         // (2026-12-02, 13:30Z: the login renewed, the next turn's start replaced the harness).
         this.host.log(`nexus-claude-driver: ${why}: a new Claude process takes over at turn ${String(t.turn)}`
@@ -2284,6 +2292,20 @@ function failure(code: NonNullable<SDKAssistantMessage['error']>, said: string, 
 
 /** A fresh session id. */
 /** A prompt that is Claude Code's own /goal command (docs/goals.md, "Per harness"). */
+/**
+ * What a new Claude process on the same conversation tells the AI with its next prompt, when the old one ran background
+ * work (`commands` background commands, `agents` sub-agents) that ended with it: what stopped and `why`, and that
+ * there was no restart (docs/driver-protocol.md, "Antigravity's parked host", for the same rule on every harness).
+ */
+export function stoppedNote(why: string, commands: number, agents: number): string {
+    const count = (n: number, one: string): string => `${String(n)} ${one}${n === 1 ? '' : 's'}`;
+    const parts = [...(commands > 0 ? [count(commands, 'background command')] : []),
+        ...(agents > 0 ? [count(agents, 'sub-agent')] : [])];
+    return `(nexus: ${parts.join(' and ')} of yours stopped: nexus started a new Claude process for this conversation `
+        + `because ${why}, and what ran in the old one ended with it. There was no server restart; start again what you `
+        + 'still need.)';
+}
+
 export function isGoalCommand(text: string): boolean {
     return text === '/goal' || text.startsWith('/goal ');
 }

@@ -22,9 +22,20 @@ const FriendStatus* named(const std::vector<FriendStatus>& all, const std::strin
 
 bool running(const FriendStatus& f) { return f.state == "working"; }
 
+// A time as the notes say it, in UTC: "2026-12-05T13:05:12Z".
+std::string utc(std::uint64_t unixMs) { return busSentLine(unixMs).substr(6); }
+
+// A held flip as the note says it: its own line when it is the only one, else where the friend is now, since when,
+// and how often it went between working and idle.
+std::string flipLine(const FriendEvent& e) {
+    if (e.flips <= 1) return e.line;
+    return e.about + " is " + (e.kind == NoteKind::Working ? "working" : "idle") + " since " + utc(e.since) +
+        " (it went between working and idle " + std::to_string(e.flips) + " times since your last turn).";
+}
+
 // When credits come back, as the harness gave it.
 std::string back(std::uint64_t resetAt) {
-    return resetAt == 0 ? "no reset time known" : "back " + busSentLine(resetAt * 1000).substr(6);
+    return resetAt == 0 ? "no reset time known" : "back " + utc(resetAt * 1000);
 }
 
 } // namespace
@@ -59,8 +70,14 @@ std::vector<FriendEvent> FriendNotes::changes(const std::vector<FriendStatus>& b
         }
         // Working and stopped: the strip going from grey to working and back (never its pips: a child coming or
         // going is no change here).
-        if (!running(*was) && running(now)) say(NoteKind::Working, a, a + " started working.");
-        if (running(*was) && now.state == "idle") say(NoteKind::Stopped, a, a + " stopped working.");
+        if (!running(*was) && running(now)) {
+            say(NoteKind::Working, a, a + " started working.");
+            out.back().flip = true;
+        }
+        if (running(*was) && now.state == "idle") {
+            say(NoteKind::Stopped, a, a + " stopped working.");
+            out.back().flip = true;
+        }
         if (was->state != "down" && now.state == "down") say(NoteKind::Stopped, a, a + " is down: its session broke.");
         if (was->state == "down" && now.state != "down") say(NoteKind::Online, a, a + " is back online.");
         if (!was->outOfCredits && now.outOfCredits)
@@ -103,7 +120,8 @@ std::vector<FriendEvent> FriendNotes::changes(const std::vector<FriendStatus>& b
 
 void FriendNotes::observe(std::uint64_t now, const std::vector<FriendStatus>& after,
                           const std::vector<Undelivered>& stuck,
-                          const std::function<KindsOff(const std::string&)>& off) {
+                          const std::function<KindsOff(const std::string&)>& off,
+                          const std::vector<Undelivered>& landed) {
     std::vector<FriendEvent> events = read_ ? changes(last_, after) : std::vector<FriendEvent>{};
     if (!read_) {
         // The first reading: credits already low are not news.
@@ -114,6 +132,10 @@ void FriendNotes::observe(std::uint64_t now, const std::vector<FriendStatus>& af
         if (stuckSaid_.insert(m.id).second)
             events.push_back({NoteKind::Delivery, m.recipient, "Your message " + m.id + " to " + m.recipient +
                 " has not reached its turn after 10 minutes.", m.sender});
+    for (const auto& m : landed)
+        if (stuckSaid_.erase(m.id))
+            events.push_back({NoteKind::Delivery, m.recipient, "Your message " + m.id + " to " + m.recipient +
+                " has now reached its turn.", m.sender});
     // Ids no longer stuck are forgotten, so the set stays as small as what is stuck.
     std::erase_if(stuckSaid_, [&](const std::string& id) {
         return std::none_of(stuck.begin(), stuck.end(), [&](const Undelivered& m) { return m.id == id; });
@@ -131,7 +153,20 @@ void FriendNotes::observe(std::uint64_t now, const std::vector<FriendStatus>& af
             }
             auto& held = held_[to];
             if (held.events.empty()) held.first = now;
-            held.events.push_back(event);
+            FriendEvent kept = event;
+            if (kept.flip) {
+                // The friend's latest flip stands for every one held for this recipient (models/FriendPush.tla Hold).
+                kept.since = now;
+                kept.flips = 1;
+                const auto earlier = std::find_if(held.events.begin(), held.events.end(), [&](const FriendEvent& e) {
+                    return e.flip && e.about == kept.about;
+                });
+                if (earlier != held.events.end()) {
+                    kept.flips += earlier->flips;
+                    held.events.erase(earlier);
+                }
+            }
+            held.events.push_back(std::move(kept));
             if (held.events.size() > kMaxHeld) {
                 held.events.erase(held.events.begin());
                 ++held.dropped;
@@ -149,7 +184,7 @@ std::vector<std::string> FriendNotes::ready(const std::string& recipient, std::u
     if (const auto it = held_.find(recipient); it != held_.end() && now >= it->second.first + kCoalesceMs) {
         std::string note = "Your friends since your last turn:";
         if (it->second.dropped) note += "\n- (" + std::to_string(it->second.dropped) + " earlier changes let go)";
-        for (const auto& e : it->second.events) note += "\n- " + e.line;
+        for (const auto& e : it->second.events) note += "\n- " + flipLine(e);
         notes.push_back(std::move(note));
     }
     return notes;

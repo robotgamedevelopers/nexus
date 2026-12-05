@@ -376,7 +376,7 @@ std::string wakePrompt(const Wake& w) {
     return busPrompt(BusEnvelope{head, w.author, {}, w.subject, w.body, {}, {}});
 }
 
-std::string scheduledText(const Notes& notes, const std::string& ai) {
+std::string scheduledText(const Notes& notes, const std::string& ai, std::uint64_t here) {
     std::string out;
     std::size_t n = 0;
     std::vector<const Wake*> mine;
@@ -388,7 +388,10 @@ std::string scheduledText(const Notes& notes, const std::string& ai) {
         out += "\n" + w->id + "  " + utcTime(w->due) + "  " +
                (w->author == ai ? (w->to == ai ? std::string("to yourself") : "to " + w->to) : "from " + w->author) +
                (w->every == 0 ? std::string() : "  every " + durationText(w->every)) +
-               (w->key.empty() ? std::string() : "  key " + w->key) + "  " + firstLine(w->subject);
+               (w->key.empty() ? std::string() : "  key " + w->key) +
+               (here != 0 && w->author == ai && w->to == ai && w->session != 0 && w->session != here ?
+                    std::string("  set in another session") : std::string()) +
+               "  " + firstLine(w->subject);
     }
     return n == 0 ? std::string("No timed messages pending.") : "Pending " + std::to_string(n) + out;
 }

@@ -5,7 +5,8 @@
 # digest: each in ~/sdk/<tool>-<version>, its commands linked into ~/sdk/bin, ~/sdk/env.sh putting that first on PATH
 # (sourced from ~/.bashrc on Linux). Go, Node, Dart, Erlang/OTP, Elixir, a JDK, .NET 10 with the .NET 8 SDK and runtime
 # beside it, Go and JavaScript linters, ESBMC, SpotBugs, Deno, Jazzer, sbcl, Lua, Luau, Squirrel, clang-format, LLVM,
-# cppcheck, AFL++, Frama-C, MrDocs, FFmpeg, KataGo and SharpFuzz on x86_64 Linux and WSL; on Linux, Rust through a
+# cppcheck, AFL++, Frama-C, MrDocs, FFmpeg, KataGo, SharpFuzz, Kotlin, JUnit, Zig, TypeScript 7, Godot, Odin, Haxe,
+# utest and scala-cli on x86_64 Linux and WSL; on Linux, Rust through a
 # pinned rustup with its toolchains, components and targets, and cargo-fuzz. A Mac gets the subset with a darwin pin (among them Erlang/OTP from source
 # and Rust from its standalone installer). ~/sdk is used by its real path, every symlink followed. A tool already in
 # its directory is adopted as it is; only what is missing is downloaded. Runs as the login,

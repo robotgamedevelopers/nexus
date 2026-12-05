@@ -23,8 +23,9 @@ from .grok_account import WORKER as GROK_WORKER
 
 COMMAND = "project_shell"
 TOOL = served.tool(COMMAND)
-# The AI's own timeoutSeconds for a command (roadmap t-fh-own-timeout): tools.json's timeoutArg, default and ceiling.
-SHELL_SECONDS, SHELL_MAX_SECONDS = served.lever(COMMAND)
+# The AI's own timeoutSeconds for a command (roadmap t-fh-own-timeout): any length, no ceiling; tools.json's timeoutArg
+# default when it names none.
+SHELL_SECONDS = served.lever(COMMAND)[0]
 
 
 def permission(params, session, tools):
@@ -79,9 +80,6 @@ def muse_choice(params, session, tools):
 # The login's private state: never the workspace, and never opened to the shell as a toolchain.
 PROTECTED = (".nexus", ".ssh", ".config", ".codex", ".claude", ".gemini", ".grok", ".local/share", "Library")
 # The PATH a shell gets when the person's own shell startup gives none.
-# The machine's /tmp, which every walled command writes (shell_command). A name so the process wall's functional test can
-# put it beside its stand-in home: a checkout under /tmp would otherwise have the home inside it.
-MACHINE_TMP = Path("/tmp")
 SYSTEM_PATH = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 # Directories the wall reads without a grant, so a PATH folder in one needs none.
 # An allow-list, the wall's own (tools/sandbox darwinRoots, models/MCProcessWall.tla): never /System, /Library or
@@ -381,10 +379,8 @@ def shell_command(wall, root, scratch, command, setup=None):
     # The GitHub grant's sockets (git_grant): the wall reaches a unix socket only inside a --write.
     for write in setup.get("writes", []):
         argv += ["--write", str(write)]
-    # The machine's /tmp, as it resolves (/private/tmp on macOS): written, as AGENTS.md has it (the work dir and tmp),
-    # and none of its unix sockets reached, since tmux's and the ssh agent's live there (nexus-sandbox --deny-sockets).
-    tmp = str(MACHINE_TMP.resolve())
-    argv += ["--write", tmp, "--deny-sockets", tmp]
+    # No shared temporary directory: the AI's own tmp (scratch, its TMPDIR) is the only one written, as in every other
+    # harness's wall (owner's security sweep, 2026-11-30: tmp in every wall is a per-AI tmp, never /tmp).
     for name in dict.fromkeys([*caches, *setup["env"]]):
         argv += ["--env", name]
     return [*argv, "--", "/bin/sh", "-c", command], env
@@ -395,9 +391,7 @@ async def shell(wall, root, scratch, command, setup=None, banner=None, timeout=N
     the deadline from it (asyncio.timeout; a test gives one it can fire at once, with no real time)."""
     if not isinstance(command, str) or not command.strip() or len(command.encode()) > 131072:
         raise ValueError("Supply a nonempty project command")
-    seconds = SHELL_SECONDS if timeout is None else timeout
-    if isinstance(seconds, bool) or not isinstance(seconds, int) or not 1 <= seconds <= SHELL_MAX_SECONDS:
-        raise ValueError(f"timeoutSeconds is a whole number of seconds from 1 to {SHELL_MAX_SECONDS}.")
+    seconds = served.seconds(timeout, SHELL_SECONDS)
     # The root rule (roots.py): a command that acts on /, ~, /Users, /Volumes, /Library, /System or a directory above
     # the AI's own is refused before it runs, with the rule's words, for the admin with no wall too.
     why = roots.refusal(command, str(root), str(root), os.environ.get("HOME") or pwd.getpwuid(os.getuid()).pw_dir)
@@ -410,7 +404,7 @@ async def shell(wall, root, scratch, command, setup=None, banner=None, timeout=N
     output = ShellOutput(walled=wall is not None)
     timed_out = False
     try:
-        async with limit(seconds):
+        async with limit(served.deadline(seconds)):
             while chunk := await proc.stdout.read(32768):
                 output.feed(chunk)
             await proc.wait()
@@ -424,9 +418,9 @@ async def shell(wall, root, scratch, command, setup=None, banner=None, timeout=N
         await proc.wait()
     show = banner is None or banner.show(output.wall_line(), proc.returncode, output)
     if timed_out:
-        said = (f"Timed out: the command was stopped, its process group with it, when its timeoutSeconds of {seconds} s "
-                f"ran out. Run it again with a higher timeoutSeconds (up to {SHELL_MAX_SECONDS}) if it needs longer. "
-                f"Its output so far:\n")
+        said = (f"Timed out after {seconds} s (the limit), killed: the command was stopped, its process group with it, "
+                f"when its timeoutSeconds ran out. Run it again with a higher timeoutSeconds if it needs longer (any "
+                f"length; there is no upper limit). Its output so far:\n")
         return {"content": [{"type": "text", "text": said + output.text(wall=show)}], "isError": True}
     return {"content": [{"type": "text", "text": f"Exit {proc.returncode}\n{output.text(wall=show)}"}],
             "isError": proc.returncode != 0}
@@ -837,9 +831,9 @@ async def project_tools(home, cwd, keep_out, sender=None, *, health=None, native
                     result = await ask_secret(params.get("arguments"))
                 elif method == "tools/call" and broker and params.get("name") in broker_tools.NAMES:
                     # GitHub and ssh on the person's logins, run here outside the AI's sandbox (broker_tools).
-                    # A copy reads from or lands in the AI's work directory or its tmp (its TMPDIR and /tmp).
+                    # A copy reads from or lands in the AI's work directory or its own tmp (its TMPDIR).
                     result = await broker_tools.call(params["name"], params.get("arguments"), **broker,
-                                                     tmp=(scratch, "/tmp"))
+                                                     tmp=(scratch,))
                 elif method == "tools/call" and toolkit_path and params.get("name") == toolkit.NAME:
                     result = await asyncio.to_thread(toolkit.call, toolkit_path, params.get("arguments", {}))
                 elif method == "tools/call" and reserve and params.get("name") == reserve_tool.NAME:
@@ -862,9 +856,13 @@ async def project_tools(home, cwd, keep_out, sender=None, *, health=None, native
                     result = await nova_tool.call(nova, sandbox, params["name"], params.get("arguments", {}),
                                                   progress_to(send, params), fleet=nova_fleet, work_dir=root)
                 elif method == "tools/call" and root and params.get("name") == COMMAND:
-                    result = await shell(wall, root, scratch, params["arguments"]["command"],
-                                         conversation_setup(setup, home, None if admin else conversation), banner,
-                                         params["arguments"].get("timeoutSeconds"))
+                    try:
+                        result = await shell(wall, root, scratch, params["arguments"]["command"],
+                                             conversation_setup(setup, home, None if admin else conversation), banner,
+                                             params["arguments"].get("timeoutSeconds"))
+                    except ValueError as error:
+                        # A timeoutSeconds or a command the shell refused is answered in its own words.
+                        result = {"content": [{"type": "text", "text": str(error)}], "isError": True}
                 elif method == "tools/call" and health and params.get("name") == HEALTH:
                     result = await health()
                 elif method == "tools/call" and ledger and params.get("name") in (bus_tool.OWN, bus_tool.DUTY):
@@ -895,8 +893,11 @@ async def project_tools(home, cwd, keep_out, sender=None, *, health=None, native
                     if isinstance(name, str) and name.startswith("nexus_"):
                         result = await asyncio.to_thread(result_cap.cap, name, result, spill)
                     reply["result"] = with_note(result, link) if method == "tools/call" else result
-            except (KeyError, TypeError, OSError, ValueError, TimeoutError):
-                reply["error"] = {"code": -32603, "message": "Project tool failed or timed out"}
+            except TimeoutError:
+                # A timeout is never worded as a failure (project_shell says its own, with its limit, in shell).
+                reply["error"] = {"code": -32603, "message": "Project tool timed out"}
+            except (KeyError, TypeError, OSError, ValueError):
+                reply["error"] = {"code": -32603, "message": "Project tool failed"}
             return reply
 
         async def serve(reader, writer):

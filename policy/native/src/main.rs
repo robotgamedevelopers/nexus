@@ -1,5 +1,5 @@
 use anyhow::{Context, Result, bail, ensure};
-use nexus_policy_runtime::{Bundle, LIMIT, Program, read};
+use nexus_policy_runtime::{Bundle, LIMIT, Program, read, stamp, verdict_for};
 use std::{
     collections::BTreeMap,
     env,
@@ -113,6 +113,33 @@ fn run() -> Result<()> {
     tmp.persist(&path)?;
     #[cfg(unix)]
     std::fs::File::open(&dir)?.sync_all()?;
+    if side == "client" {
+        // The running window reads the bundle within a quarter second and says whether it took it (VERDICT_FILE): a
+        // refusal is told here with the window's reason, so the edit can be fixed and applied again; the last good
+        // settings stay meanwhile (the owner, 2026-12-04: "yes. if you can't update it, you fall back and try again.").
+        let mine = stamp(&bytes);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        loop {
+            match verdict_for(&dir, &mine) {
+                Some((true, _)) => {
+                    println!("Applied client policy to {}; the window took it", path.display());
+                    return Ok(());
+                }
+                Some((false, why)) => bail!(
+                    "the window refused this client policy and keeps the last good settings: {why}. Fix the edit and \
+                     apply again"
+                ),
+                None if std::time::Instant::now() >= until => break,
+                None => std::thread::sleep(std::time::Duration::from_millis(100)),
+            }
+        }
+        println!(
+            "Applied client policy to {}; no window answered within 3 s (none running here?), so no window has \
+             checked it yet: one that runs takes it or refuses it at its next read, and says why on screen",
+            path.display()
+        );
+        return Ok(());
+    }
     println!("Applied {} policy to {}", side, path.display());
     Ok(())
 }

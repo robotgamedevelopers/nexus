@@ -543,7 +543,11 @@ struct View {
         double since;
     };
     std::vector<SentFlash> sentFlashes;
-    struct OutgoingBubble { size_t tab; uint64_t action; std::string text; };
+    // What this window sent and the server's state does not hold yet: drawn as the person's sending bubble, and the AI
+    // shown at work from the press (FrameHost::cursorShown). A hidden one is Command-N's opening prompt, which goes to
+    // the AI only (Glenn, 2026-12-05: "'Let's begin' should only go to the AI, not on the screen"): never drawn, never
+    // held again, but the AI still shows at work until the server takes it.
+    struct OutgoingBubble { size_t tab; uint64_t action; std::string text; bool hidden = false; };
     std::vector<OutgoingBubble> outgoing;
     std::map<std::pair<size_t, std::string>, std::string> attachmentLabels;
     bool dialogVisible = false, savingPower = false;
@@ -708,6 +712,7 @@ struct View {
     std::vector<PrLayoutNode> sessionInfoLabels, sessionInfoValues;
     std::string lastHighlightedAccount;
     uint64_t tabGroupGeneration = 0;
+    uint64_t policyRefusals = 0;               // WindowApplication::refusals as last said on screen (View::problem)
     uint64_t draggingTab = 0;
     std::function<std::string(const std::string& service, const std::string& text)> requestService;
     std::string extensionProblem;
@@ -760,9 +765,9 @@ struct View {
     // shownSession names the session the tab in front shows (0 for none, or the primary's), for Command-W's modal.
     std::function<std::uint64_t()> shownSession;
     std::function<void(std::uint64_t)> archiveSession;
-    // Whether the window can tell that session `id` of the tab in front holds nothing yet: every entry it holds of its
-    // transcript is a notice, from its first, and nothing is queued (sync::SessionView). False when it cannot tell (not
-    // in the state, or its transcript's start not held); unset, always false. For Command-W's no-question archive.
+    // Whether session `id` of the tab in front holds nothing yet, as far as the state tells (sync::archivesWithoutAsking:
+    // the server holds it clean, or every entry from its transcript's start is a notice and nothing is queued). False
+    // when it cannot tell (not in the state); unset, always false. For Command-W's no-question archive.
     std::function<bool(std::uint64_t)> sessionLooksClean;
     // Command-W on a new session's page the server has not made yet: closed at once (FrameHost); false for none.
     std::function<bool()> closeNewSession;

@@ -160,8 +160,10 @@ bool cancelWake(Notes& notes, const std::string& ai, const std::string& id, std:
 std::uint64_t waitingUntil(const Notes& notes, const std::string& ai);
 // The prompt a wake is delivered as.
 std::string wakePrompt(const Wake& w);
-// `scheduled`: the wakes `ai` set and the ones set for it, pending; a timer with "every <d>" after its next time.
-std::string scheduledText(const Notes& notes, const std::string& ai);
+// `scheduled`: the wakes `ai` set and the ones set for it, pending; a timer with "every <d>" after its next time. Asked
+// from session `here` (0: not known): a wake `ai` set for itself in another of its sessions, which comes back there
+// (Hub::wakeSession), says "set in another session", so two sessions' timers of one key read as two.
+std::string scheduledText(const Notes& notes, const std::string& ai, std::uint64_t here = 0);
 
 // Whether `ai` sees note n on its board (and may read it): shared, posted by it, or posted to it.
 bool sees(const BoardNote& n, const std::string& ai);

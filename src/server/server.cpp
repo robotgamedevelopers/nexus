@@ -815,7 +815,7 @@ bool Server::restoreAll(std::string* why) {
             return "Finish the browser sign-in for this account, then retry /logout.";
         // Make the command's sequence number durable before unlinking either login file.
         std::string why;
-        if (!store_.flush(&why)) return "Could not persist the sign-out command: " + why;
+        if (!store_.flush(&why)) return "Could not persist the logout command: " + why;
         store_.beginBatch();
         auto error = drivers_->retireForSignOut(account.name);
         if (!error.empty()) return error;

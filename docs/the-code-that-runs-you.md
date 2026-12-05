@@ -155,7 +155,7 @@ helper: `callHelper` in `drivers/claude/src/tool-helper.ts` and `call` in `drive
 run `<helper> mcp-call <context>` with your arguments as JSON on standard input, an empty environment, a 1 MiB cap,
 and a wait of the tool's `timeoutSeconds` in `tools.json` (by action; 15 seconds for most). The helper checks again and
 is the authority (for example `tools/sprint/main.go` refuses the server's own verbs). One line per call goes to the
-server's log, with the helper, the action and the exit, never an argument's value. A tool that waits or runs for a time the AI can set takes `timeoutSeconds` (project_shell, nexus_ssh, nexus_github and the nova tools): the default and the ceiling of 14400 seconds (4 hours) are `timeoutArg` in `tools.json`, read by `served.lever` and `servedLever`; a call that runs out says "Timed out", with the limit it had and how to raise it (`drivers/rpc/test_own_timeout.py`, `drivers/claude/test/unit/own-timeout.test.ts`). A harness may end a call sooner (Muse's is 3 minutes), which a nexus_ssh job survives. nexus_secrets exec (at most 600, in `tools/secrets`) and nexus_registry keep their bounds: the helper holds secrets in the command's environment and ends it. The nova tools stream instead,
+server's log, with the helper, the action and the exit, never an argument's value. A tool that waits or runs for a time the AI can set takes `timeoutSeconds` (project_shell, nexus_ssh, nexus_github, the nova tools, nexus_secrets exec and nexus_registry), of any length, with no ceiling (Glenn, 2026-12-05: "A tool timeout should be whatever length of time you want to set. There doesn't need to be a limit."). The default, used when the AI names none, and the driver's margin past the call's own seconds are `timeoutArg` in `tools.json`, read by `served.lever` and `servedLever`; the driver's wait for a helper follows the call's own seconds (`served.wait`, `servedWait`), as do the broker's bound, and a deadline past what a clock can count is the same as none (`served.FOREVER`, `later` in `served.ts`). Codex's `tool_timeout_sec` is `served.FOREVER` and the Claude SDK MCP server's per-server timeout is `kTimerMaxMs` (about 24.8 days, the most one JavaScript timer holds: the Claude harness's own limit). A call that runs out says "Timed out after N s (the limit)", never that it failed (`drivers/rpc/test_own_timeout.py`, `drivers/claude/test/unit/own-timeout.test.ts`, `tools/secrets/own_timeout_test.go`). A harness may still end a call sooner on its own (Muse's is a 3-minute per-call deadline, the vendor's, which nexus cannot change), which a nexus_ssh job survives. nexus_secrets exec keeps no bound of its own: what keeps a value from outliving the command is the helper ending the command's process group when it exits or runs out (`runCommand` in `tools/secrets/store_exec.go`), however long that is. The nova tools stream instead,
 through `drivers/claude/src/nova.ts` and `drivers/rpc/nexus_rpc/nova_tool.py`. The two drivers are kept in step by one
 set of cases, `tests/driver/tool_cases.json`, answered by `drivers/claude/test/unit/tool-cases.test.ts` and
 `drivers/rpc/test_tool_cases.py`; `drivers/rpc/test_tool_schemas_portable.py` refuses any pattern Go's regexp cannot
@@ -245,10 +245,12 @@ and this build's own; reach other machines over the network. You cannot read the
 added), you are also kept out of other projects and other AIs' directories (`limitOf` in `drivers/claude/src/wall.ts`;
 `limitedWall` in `src/policy/host.h`). You never hold a secret in plain text: `nexus_secrets` runs a command with the
 secrets you name in its environment and shows their values back to you only as their names. Still open, among others
-listed in `docs/secrets.md`: shell start-up files are readable, and `/tmp` is shared. The environment your harness
-gets is not the server's: the Claude driver removes from it, by name, every variable that looks like a credential
-(`drivers/claude/src/env.ts`), and the rpc driver builds its harness's environment from nothing (`process_env` in
-`drivers/rpc/nexus_rpc/account_runtime.py`).
+listed in `docs/secrets.md`: shell start-up files are readable. Your temporary directory is your own (`TMPDIR`, which
+the server makes for each AI, `policy::aiTemp`): no harness's wall writes the machine's shared `/tmp` (the owner's
+sweep, 2026-11-30; `drivers/claude/src/wall.ts` `limitOf`, `drivers/rpc/nexus_rpc/project_tools.py` `shell_command`).
+The environment your harness gets is not the server's: the Claude driver removes from it, by name, every variable that
+looks like a credential (`drivers/claude/src/env.ts`), and the rpc driver builds its harness's environment from nothing
+(`process_env` in `drivers/rpc/nexus_rpc/account_runtime.py`).
 
 Start reading at: the header of `drivers/claude/src/wall.ts` and `Drivers::wallEnv`.
 

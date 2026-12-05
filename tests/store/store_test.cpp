@@ -1926,6 +1926,66 @@ void test_names() {
     }
 }
 
+// A session's clean tag (Info::clean 0xAB; AGENTS.md "Sessions": "so there is a dirty flag per-session, and if not
+// dirty, no confirm"). Only the info that makes a session sets clean; a later info that says clean keeps it as held; a
+// notice keeps it; any other entry, or a queued prompt, clears it for good; a close clears it. The same on commit, on
+// replay of the log and from a snapshot. Plants: drop the `dirtied` clear in Store::apply (the session with a prompt
+// reads clean), or let a later info set clean (the session reads clean again); each fails here.
+void test_clean() {
+    MemFs fs;
+    StoreOptions small;
+    small.compact_bytes = 1;
+    const auto clean = [](const std::string& ai) {
+        std::vector<Change> step = made(ai);
+        step[0].info.clean = true;
+        return step;
+    };
+    const auto check = [](const Store& s, const char* when) {
+        const bool ok = s.session(1)->info.clean && !s.session(2)->info.clean && !s.session(3)->info.clean &&
+            !s.session(4)->info.clean && !s.session(5)->info.clean && s.session(5)->info.closed &&
+            !s.session(6)->info.clean;
+        if (!ok) std::fprintf(stderr, "clean: %s\n", when);
+        CHECK(ok);
+    };
+    {
+        Opened o = open_store(fs);
+        CHECK_OK(o.st);
+        CHECK_OK(o.s->commit(1, clean("ada"))); // clean
+        CHECK_OK(o.s->commit(1, std::vector<Change>{append("Session made.", 2)})); // a notice: still clean
+        CHECK(o.s->session(1)->info.clean);
+        CHECK_OK(o.s->commit(2, clean("ada")));
+        CHECK_OK(o.s->commit(2, std::vector<Change>{append("hello", 0)})); // the person's prompt: dirty
+        CHECK_OK(o.s->commit(3, clean("ada")));
+        CHECK_OK(o.s->commit(3, std::vector<Change>{enqueue("later")})); // a queued prompt: dirty
+        Change again = info("ada");
+        again.info.clean = true;
+        CHECK_OK(o.s->commit(3, std::vector<Change>{again}));                   // a later info cannot make it clean
+        CHECK_OK(o.s->commit(4, made("ada")));                                  // made without the tag: not clean
+        CHECK_OK(o.s->commit(5, clean("ada")));
+        Change archived = info("ada");
+        archived.info.closed = true;
+        archived.info.clean = true;                                             // a close clears it whatever it says
+        CHECK_OK(o.s->commit(5, std::vector<Change>{append("This session was archived.", 2), archived}));
+        std::vector<Change> both = clean("ada");                                // made with a prompt in the step
+        both.push_back(append("first", 0));
+        CHECK_OK(o.s->commit(6, both));
+        check(*o.s, "on commit");
+    }
+    fs.crash(fs.plan_all(false));
+    {
+        Opened o = open_store(fs, small);
+        CHECK_OK(o.st);
+        check(*o.s, "replayed from the log");
+        CHECK_OK(o.s->commit(7, made("cy")));    // compacts: the snapshot carries the tag
+    }
+    fs.crash(fs.plan_all(false));
+    {
+        Opened o = open_store(fs, small);
+        CHECK_OK(o.st);
+        check(*o.s, "read from the snapshot");
+    }
+}
+
 // ---- lock ----
 
 // The store's lock (Fs::lock, Store::open, Store::inspect; models/store/StoreLock.tla) on MemFs: on the store's
@@ -2247,6 +2307,7 @@ const Group kGroups[] = {
     {"closed", test_closed},
     {"turn_mail", test_turn_mail},
     {"names", test_names},
+    {"clean", test_clean},
     {"formats", test_formats},
     {"lock", test_lock},
     {"start_order", test_start_order},

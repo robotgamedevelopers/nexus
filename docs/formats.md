@@ -534,10 +534,11 @@ positions). A session with no names writes no tag, so its bytes are as before; a
 trailing extension, and rewriting the session there drops the names (`store_unit_names`).
 
 `Action.opening` (a `bool`, appended: read through, no number moves) marks the prompt a window sends by itself to a
-session Command-N made (`ui_text` `session_new_prompt`): the server sends it as any prompt and takes no `prompt_name`
-from it, so the person's first typed prompt names the session. A server from before skips the field and names the
-session from that prompt; the window then labels the session past it (`sessionLabel` skips a `prompt_name` and a first
-prompt that are the configured opening text). A window from before leaves it false.
+session Command-N made (`ui_text` `session_new_prompt`): the server sends it to the AI as any prompt, keeps no person's
+entry of it in the transcript (it goes to the AI only, never on the screen), and takes no `prompt_name` from it, so
+the person's first typed prompt names the session. A server from before skips the field, writes its entry as the
+person's message and names the session from that prompt; the window then labels the session past it (`sessionLabel`
+skips a `prompt_name` and a first prompt that are the configured opening text). A window from before leaves it false.
 
 ### Closed sessions
 
@@ -559,6 +560,18 @@ Rolling back to a build from before this one: an older reader skips the tag as i
 closed session reads there as open again, with its transcript, and counts toward that build's limit of 16 as every
 session did then; nothing is lost. A SetInfo that build writes to such a session (a settle of its account, say)
 carries no tag, so after rolling forward again that session stays open.
+
+### Clean sessions
+
+`SessionInfo.clean` (bool) is an appended table field (read through: no format number moves). The server sets it on a
+session it makes and clears it for good once anything but a notice goes into it (`sync::applyStoredStep`); Command-W
+archives a clean session with no question, the same archive as a confirmed one (`sync::archivesWithoutAsking`). A
+reader from before skips the field; a writer from before leaves it false, and the window then judges from the entries
+it holds. The store appends an optional tag `0xAB` (no payload) after the names (`0xA9`), in a framed SetInfo change
+and at the end of the session's snapshot frame. Only the SetInfo that makes a session can set it; a later one keeps it
+as held; a step with an append of any kind but a notice (2), or an enqueue, clears it, as does a close, on commit and
+on replay alike (`Store::apply`). A session without the tag reads as not clean, so every older store reads as before;
+an older reader skips the tag as any trailing extension (`store_unit_clean`, `durable_unit_clean`).
 ### Attention marks, the window's view and plain-language notices
 
 Appended within format 5 (`schema/Nexus.schema`, `src/sync/attention.h`, `models/Attention.tla`):

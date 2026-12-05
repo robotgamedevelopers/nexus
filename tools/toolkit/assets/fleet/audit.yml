@@ -352,7 +352,7 @@
         audit_wsl_powershell: "{{ github_runner_wsl_powershell | default('/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe') }}"
         audit_wsl_machine_id_file: "{{ github_runner_wsl_machine_id_file | default('/etc/machine-id') }}"
         audit_wsl_watchdog_dir: "{{ github_runner_wsl_watchdog_dir | default('C:\\nova-watchdog') }}"
-        audit_win_sshd_port: "{{ github_runner_win_sshd_port | default(2222) }}"
+        audit_win_sshd_port: "{{ github_runner_win_sshd_port | default(0) }}"
         audit_wsl_ps_encoded: "{{ audit_wsl_ps_body | b64encode(encoding='utf-16-le') }}"
         audit_wsl_ps_body: |
           $ErrorActionPreference = 'Stop'
@@ -417,7 +417,13 @@
           $cfgSsh = if (Test-Path -LiteralPath 'C:\ProgramData\ssh\sshd_config' -PathType Leaf) { [IO.File]::ReadAllText('C:\ProgramData\ssh\sshd_config') } else { '' }
           $ak = 'C:\ProgramData\ssh\administrators_authorized_keys'
           $fw = Get-NetFirewallRule -Name 'nova-fleet-winssh-tailscale' -ErrorAction SilentlyContinue
-          if (-not $sshd -or $sshd.StartMode -ne 'Auto' -or $sshd.State -ne 'Running') { 'MISSING wsl-winssh sshd service not Auto/Running' }
+          if (Test-Path -LiteralPath 'C:\ProgramData\ssh\ssh_host_dsa_key' -PathType Leaf) { 'MISSING wsl-winssh a DSA host key is present' }
+          elseif ($WinPort -eq 0) {
+            if ($sshd -and ($sshd.StartMode -ne 'Disabled' -or $sshd.State -ne 'Stopped')) { 'MISSING wsl-winssh sshd is not stopped and disabled (off)' }
+            elseif ($fw) { 'MISSING wsl-winssh firewall rule nova-fleet-winssh-tailscale still present (off)' }
+            else { 'OK wsl-winssh' }
+          }
+          elseif (-not $sshd -or $sshd.StartMode -ne 'Auto' -or $sshd.State -ne 'Running') { 'MISSING wsl-winssh sshd service not Auto/Running' }
           elseif ($cfgSsh -notmatch "(?m)^Port\s+$WinPort\s*$" -or $cfgSsh -notmatch '(?m)^PasswordAuthentication\s+no\s*$') { "MISSING wsl-winssh sshd_config lacks Port $WinPort or PasswordAuthentication no" }
           elseif (-not (Test-Path -LiteralPath $ak -PathType Leaf) -or (Get-Item -LiteralPath $ak).Length -eq 0) { 'MISSING wsl-winssh administrators_authorized_keys missing or empty' }
           elseif (-not (Get-Acl -LiteralPath $ak).AreAccessRulesProtected -or @((Get-Acl -LiteralPath $ak).GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) | Where-Object { @('S-1-5-18', 'S-1-5-32-544') -notcontains $_.IdentityReference.Value }).Count -gt 0) { 'MISSING wsl-winssh administrators_authorized_keys ACL is not sealed to SYSTEM and Administrators' }

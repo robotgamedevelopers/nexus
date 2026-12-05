@@ -40,6 +40,7 @@ sync::SessionInfo toInfo(const store::Info& i) {
     out.name = i.name;
     out.harnessName = i.harness_name;
     out.promptName = i.prompt_name;
+    out.clean = i.clean;
     return out;
 }
 
@@ -48,6 +49,7 @@ store::Info toStored(const sync::SessionInfo& i) {
     out.name = i.name;
     out.harness_name = i.harnessName;
     out.prompt_name = i.promptName;
+    out.clean = i.clean;
     return out;
 }
 
@@ -179,10 +181,11 @@ bool DurableStore::commit(sync::SessionId id, const std::vector<sync::SessionCha
         return false;
     }
     if (!changes.empty()) {
+        const bool made = held == sessions_.end();
         sync::StoredSession& t = sessions_[id];     // the store refused the step had it not held or made the session
-        for (const sync::SessionChange& c : changes) {
-            sync::applyStoredChange(t, c);
-        }
+        const bool wasClean = t.info.clean;
+        sync::applyStoredStep(t, made, changes);
+        if (fault_ == TestFault::NeverDirty && !made) t.info.clean = wasClean;
         if (changes.back().close) {
             sessions_.erase(id);
             closed_.insert(id);

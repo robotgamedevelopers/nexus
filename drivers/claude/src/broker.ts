@@ -8,7 +8,7 @@ import {spawn} from 'node:child_process';
 import {readFileSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {tool} from '@anthropic-ai/claude-agent-sdk';
-import {served, servedTimeout} from './served.js';
+import {later, served, servedWait} from './served.js';
 import {kDriverDir} from './wall.js';
 
 /** The call's binding, from the server and never the AI: who it is logged as, its home, and the fleet's registry
@@ -17,10 +17,12 @@ export interface BrokerContext {ai: string; home: string; registry?: string[]}
 
 /** The build's RPC runtime (docs/builds.md: drivers/rpc beside drivers/claude). */
 export const kBrokerPython = resolve(kDriverDir, '../rpc/bin/python');
-/** The broker's own bound on a call: the AI's timeoutSeconds, up to its ceiling (broker_tools JOB_MAX_SECONDS, tools.json's
- * timeoutArg) for a nexus_ssh run, wait or copy and a gh command, and a minute's margin (tools.json's timeoutSeconds).
- * This one only ends a call that outlives both. */
-export const kBrokerTimeoutMs = Math.max(servedTimeout('nexus_ssh'), servedTimeout('nexus_github')) * 1000;
+/** The broker's own bound on a call (ms): the call's own timeoutSeconds, of any length (no ceiling, roadmap
+ * t-fh-own-timeout), or its default, with tools.json's margin (servedWait) and a minute more, so broker_tools' own
+ * deadline, and its "Timed out" words, always answer first. This one only ends a call that outlives both. */
+export function brokerTimeoutMs(name: string, args: unknown): number {
+    return (servedWait(name, args) + 60) * 1000;
+}
 const kResultLimit = 4 * 1024 * 1024;
 
 export interface BrokerSpec {name: string; description: string; inputSchema: ObjectSchema}
@@ -38,17 +40,17 @@ export function brokerSpecs(file = new URL('tools.json', import.meta.url)): Brok
 
 interface Result {[key: string]: unknown; isError: boolean; content: {type: 'text'; text: string}[]}
 /** Runs one call: the request on its stdin, the result read from its stdout. A seam for the unit tests. */
-export type BrokerRun = (body: string) => Promise<{code: number | string; stdout: string; stderr: string}>;
+export type BrokerRun = (body: string, timeoutMs: number) => Promise<{code: number | string; stdout: string; stderr: string}>;
 
-export const runBroker: BrokerRun = body => new Promise(done => {
+export const runBroker: BrokerRun = (body, timeoutMs) => new Promise(done => {
     const child = spawn(kBrokerPython, ['-I', '-m', 'nexus_rpc.broker_tools', 'mcp-call'],
         {env: process.env, detached: true, stdio: ['pipe', 'pipe', 'pipe']});
     let stdout = '', stderr = '';
     child.stdout.on('data', (c: Buffer) => { if (stdout.length < kResultLimit) stdout += c.toString('utf8'); });
     child.stderr.on('data', (c: Buffer) => { if (stderr.length < 65536) stderr += c.toString('utf8'); });
-    const timer = setTimeout(() => { try { process.kill(-(child.pid ?? 0), 'SIGKILL'); } catch { /* gone */ } }, kBrokerTimeoutMs);
-    child.on('error', e => { clearTimeout(timer); done({code: 'error', stdout: '', stderr: e.message}); });
-    child.on('close', (code, signal) => { clearTimeout(timer); done({code: code ?? signal ?? 'error', stdout, stderr}); });
+    const cancel = later(() => { try { process.kill(-(child.pid ?? 0), 'SIGKILL'); } catch { /* gone */ } }, timeoutMs);
+    child.on('error', e => { cancel(); done({code: 'error', stdout: '', stderr: e.message}); });
+    child.on('close', (code, signal) => { cancel(); done({code: code ?? signal ?? 'error', stdout, stderr}); });
     child.stdin.on('error', () => { /* the exit reports it */ });
     child.stdin.end(body);
 });
@@ -59,7 +61,7 @@ export async function callBroker(context: BrokerContext | undefined, name: strin
     const refused = (text: string): Result => ({isError: true, content: [{type: 'text', text}]});
     if (!context) return refused(`${name} needs a walled AI session`);
     const r = await run(JSON.stringify({name, arguments: args, ai: context.ai, home: context.home,
-        registry: context.registry ?? null}));
+        registry: context.registry ?? null}), brokerTimeoutMs(name, args));
     // broker_tools writes the call's one line for the server log ("nexus broker: ..."); never an argument's value.
     for (const line of r.stderr.split('\n')) if (line.startsWith('nexus broker: ')) log(line + '\n');
     if (r.code === 0) {

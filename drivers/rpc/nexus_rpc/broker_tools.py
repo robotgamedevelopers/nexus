@@ -325,7 +325,7 @@ def home_root(home):
 
 def places(home, tmp=()):
     """Where an AI's copy may read or write, each as the kernel names it: its work directory (the home, first) and its
-    temporary directories (`tmp`: its TMPDIR and /tmp, the process wall's tmp), each that exists. Glenn, 2026-11-30:
+    temporary directories (`tmp`: its own TMPDIR, the process wall's tmp), each that exists. Glenn, 2026-11-30:
     nexus AIs are confined to their work directory and tmp."""
     roots = [home_root(home)]
     for folder in tmp:
@@ -608,11 +608,11 @@ echo "nexus-job-exit $2 $(cat "$d/exit") $(wc -c < "$d/out")"
 tail -c 131072 "$d/out"
 """
 JOB = re.compile(r"[0-9a-f]{16}")
-# The AI's own timeoutSeconds (roadmap t-fh-own-timeout): tools.json's timeoutArg says the default and the ceiling, for
-# a run or wait, and for the commands whose call stops them (a gh command, a copy). A copy and gh are stopped when the
-# time is up; a job is not, only the call's wait for it.
-JOB_SECONDS, JOB_MAX_SECONDS = served.lever(SSH)
-GH_SECONDS, GH_MAX_SECONDS = served.lever(GITHUB)
+# The AI's own timeoutSeconds (roadmap t-fh-own-timeout): any length, no ceiling (Glenn, 2026-12-05); tools.json's
+# timeoutArg says the default, for a run or wait, and for the commands whose call stops them (a gh command, a copy). A
+# copy and gh are stopped when the time is up; a job is not, only the call's wait for it.
+JOB_SECONDS = served.lever(SSH)[0]
+GH_SECONDS = served.lever(GITHUB)[0]
 COPY_SECONDS = 600
 # How much longer than its seconds the driver lets a job call's ssh run: connecting, and the script's own last poll.
 JOB_SLACK = 60
@@ -622,18 +622,15 @@ def new_job():
     return secrets.token_hex(8)
 
 
-def limit_seconds(arguments, default, lowest=1, ceiling=JOB_MAX_SECONDS):
-    """The call's own timeoutSeconds, `default` when it names none, or ValueError naming the range."""
-    seconds = arguments.get("timeoutSeconds", default)
-    if isinstance(seconds, bool) or not isinstance(seconds, int) or not lowest <= seconds <= ceiling:
-        raise ValueError(f"timeoutSeconds is a whole number of seconds from {lowest} to {ceiling}.")
-    return seconds
+def limit_seconds(arguments, default, lowest=1):
+    """The call's own timeoutSeconds, of any length, `default` when it names none, or ValueError saying what it takes."""
+    return served.seconds(arguments.get("timeoutSeconds"), default, lowest)
 
 
-def timed_out_words(what, seconds, ceiling):
+def timed_out_words(what, seconds):
     """The line that tells the AI a call ran out of the time it had, and how to ask for more."""
-    return (f"Timed out: {what} was stopped when its timeoutSeconds of {seconds} s ran out. Run it again with a higher "
-            f"timeoutSeconds (up to {ceiling}).")
+    return (f"Timed out after {seconds} s (the limit), killed: {what} was stopped when its timeoutSeconds ran out. Run "
+            f"it again with a higher timeoutSeconds (any length; there is no upper limit).")
 
 
 def job_call(arguments):
@@ -653,7 +650,9 @@ def job_call(arguments):
 
 def job_command(verb, job, seconds, command=None):
     """The remote command line for a job's run or wait: JOB_SCRIPT with its arguments, for the login shell ssh starts."""
-    words = ["sh", "-c", JOB_SCRIPT, "nexus-job", verb, job, str(seconds), *([command] if verb == "run" else [])]
+    # The script counts in sh arithmetic: a wait past FOREVER (about 68 years) is the same as none.
+    words = ["sh", "-c", JOB_SCRIPT, "nexus-job", verb, job, str(served.deadline(seconds)),
+             *([command] if verb == "run" else [])]
     return " ".join(shlex.quote(w) for w in words)
 
 
@@ -666,17 +665,17 @@ def job_reply(host, job, seconds, code, output, truncated=False):
     head = next((i for i, line in enumerate(lines[:8]) if line.startswith((b"nexus-job-exit ", b"nexus-job-running ",
                                                                           b"nexus-job-unknown ",
                                                                           b"nexus-job-refused "))), None)
-    wait_again = (f"Wait for it with nexus_ssh action wait, host {host}, job {job} (timeoutSeconds 0 only looks; up to "
-                  f"{JOB_MAX_SECONDS}). Nothing was stopped.")
+    wait_again = (f"Wait for it with nexus_ssh action wait, host {host}, job {job} (timeoutSeconds 0 only looks; any "
+                  f"length, no upper limit). Nothing was stopped.")
     if head is None:
         if code is None:
             if started:
                 return {"content": [{"type": "text", "text": f"Running on {host} as job {job}: the call stopped "
                                                             f"waiting before the machine answered. {wait_again}"}],
                         "isError": False}, "running"
-            return refused(f"ssh to {host} did not answer within {seconds + JOB_SLACK} s. The command may or may not "
-                           f"have started there: look with nexus_ssh action wait, host {host}, job {job}, "
-                           f"timeoutSeconds 0."), "failed: timeout"
+            return refused(f"Timed out after {seconds + JOB_SLACK} s (the limit): ssh to {host} did not answer in "
+                           f"time. The command may or may not have started there: look with nexus_ssh action wait, "
+                           f"host {host}, job {job}, timeoutSeconds 0."), "timeout"
         # ssh's own failure (connection, login), before the script ran: its words, as a plain command's were.
         return text(code, output, truncated), f"exit {code}"
     words = lines[head].decode(errors="replace").split()
@@ -709,7 +708,7 @@ async def run(argv, cwd, timeout=600):
                                                 env={**os.environ, "GH_PROMPT_DISABLED": "1", "NO_COLOR": "1"})
     output, truncated, timed_out = bytearray(), False, False
     try:
-        async with asyncio.timeout(timeout):
+        async with asyncio.timeout(served.deadline(timeout)):
             while chunk := await proc.stdout.read(32768):
                 room = LIMIT * 2 - len(output)
                 output.extend(chunk[:room])
@@ -779,8 +778,8 @@ async def call(name, arguments, *, ai, home, registry=None, tmp=(), runner=run, 
                                    f"made: {said.decode(errors='replace').strip() or 'mkdir -p failed'}")
                 code, output, truncated = await runner(argv, cwd, timeout=seconds)
             if code is None:
-                log(ai, name, target, command, "failed: timeout")
-                return refused(timed_out_words(f"{name} {command}", seconds, JOB_MAX_SECONDS))
+                log(ai, name, target, command, "timeout")
+                return refused(timed_out_words(f"{name} {command}", seconds))
             if code == 0 and finish:
                 finish()
         except ValueError as error:

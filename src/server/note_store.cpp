@@ -272,8 +272,8 @@ bool NoteStore::check(const std::vector<std::string>& paths, const ImageScope& s
     const Resolved r = resolveScope(scope);
     const std::string base = scope.roots.empty() ? std::string() : trimmed(scope.roots[0]);
     const auto outside = [&](const std::string& given) {
-        if (why) *why = given + " is outside your work directory and the temporary directory; attach only files "
-                        "from those (nexus's file rule).";
+        if (why) *why = given + " is outside your work directory and your own temporary directory; attach only "
+                        "files from those (nexus's file rule).";
         return false;
     };
     std::set<std::string> names;

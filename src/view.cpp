@@ -5185,7 +5185,8 @@ struct Builder {
         }
         const Tab& tab = model.tab(model.active());
         const std::string* growing = view.growing ? view.growing(tab.id) : nullptr;
-        const bool sending = std::any_of(view.outgoing.begin(), view.outgoing.end(), [&](const auto& bubble) { return bubble.tab == tab.id; });
+        const bool sending = std::any_of(view.outgoing.begin(), view.outgoing.end(),
+            [&](const auto& bubble) { return bubble.tab == tab.id && !bubble.hidden; });
         if (look.transcriptStyle.conversationPanel)
             view.conversation = column = element(column, Part::Conversation);
         const bool switched = view.shown != tab.id;
@@ -5683,7 +5684,7 @@ struct Builder {
             if (!left.empty()) message(bubble, left, EntryKind::Person);
         }
         for (const auto& sendingBubble : view.outgoing) {
-            if (sendingBubble.tab != tab.id) continue;
+            if (sendingBubble.tab != tab.id || sendingBubble.hidden) continue;
             const auto entry = element(column, Part::Entry);
             const auto left = sentPictures(entry, tab, sendingBubble.text, sendingBubble.text);
             if (left.empty() && left != sendingBubble.text) continue;
@@ -7440,10 +7441,15 @@ struct Builder {
         const auto list = prKitMenu(kit, body, {}, {});
         std::optional<AccountMenuRow> chosen;
         // A row's text is cut with "…" to the dialog's room (account_menu.dialog_text_em of the menu item's text), and
-        // never past the window less a margin: a long email never runs out of the dialog.
+        // never past the card's inside: a long email never runs out of the dialog, on an iPad (whose card is narrower
+        // than that many em) or an iPhone (whose card is dialog_width at the text scale, at most the window). What the card takes from its
+        // width is Prax's: its border and padding each side (11) and the item's check column (12 + gap 6, padding 8
+        // each side), `accountDialogRowsStayInTheCard` measures the layout against it.
         const auto& s = view.windowApp.surface.accountMenu;
+        constexpr float kCardChrome = 2 * 11 + 2 * 8 + 12 + 6;
+        const float card = std::min(typedDialogStyle().width, view.extent.x);
         const float room = std::max(0.0f, std::min(s.dialogTextEm * kit->theme.types[kDialogRowRole].size,
-                                                   view.extent.x - 2 * look.ui.dialog_margin));
+                                                   card - kCardChrome));
         for (const auto& row : menu.dialogRows) {
             const std::string shown = ellipsize(row.signIn ? look.words.sign_in_another : row.text, room,
                                                 [&](std::string_view t) { return menuTextWidth(t, kDialogRowRole); });
@@ -7954,6 +7960,12 @@ struct Builder {
                 nullptr, active ? &active->draft : nullptr);
         };
         describe();
+        // A client policy edit the window refused is said on screen once, in one short line under the transcript that
+        // the person's next key clears (FrameHost::event), never a transcript item; the last good settings stay.
+        if (view.policyRefusals != view.windowApp.refusals) {
+            view.policyRefusals = view.windowApp.refusals;
+            view.problem = policyRefusedLine(view.windowApp);
+        }
         if (view.tabGroupGeneration != view.windowApp.layoutGeneration) {
             model.set_tab_groups(view.windowApp.groups);
             view.tabGroupGeneration = view.windowApp.layoutGeneration;
