@@ -117,7 +117,7 @@ The window has 21 slots (`tab` names `select`, so 20 sounds); what plays each on
 - **`tab`**: the name `"select"`: a tab selected plays the generic selection sound (R217).
 - **`step`**: the smallest cue: G#6 falling a little to F#6 in 24 ms at about -38 dBFS.
 - **`confirm`**: a struck sine rising a minor sixth, D5 to A#5, in 80 ms: "done".
-- **`cancel`**: Build this: a thin flat 285 Hz tone of 30 ms (an octave under the middle of the new-session note) that rises over
+- **`cancel`**: a thin flat 285 Hz tone of 30 ms (an octave under the middle of the new-session note) that rises over
   12 ms and dissolves, softer than every other press cue, so backing out never sounds like something was done (R178).
 - **`dialog`**: like `confirm` but lower and shorter, A#4 to D#5 in 70 ms: "look here".
 - **`send`**: a quiet struck blip rising C5 to F5 in 65 ms.
@@ -127,10 +127,10 @@ The window has 21 slots (`tab` names `select`, so 20 sounds); what plays each on
 - **`discard`**: the shortest flick, F#5 falling to B3 in 24 ms, quiet: a swipe away.
 - **`ready`**: the loudest and widest: C#4 rising two octaves to C#6 over 320 ms, heard across the room.
 - **`copy`**: a quiet struck flick falling 21 semitones, G6 to B4, in 32 ms.
-- **`session_close`**: Build this: iconic and distinct from every other cue, never the overlay's `close` (R180): a short soft synth
+- **`session_close`**: iconic and distinct from every other cue, never the overlay's `close` (R180): a short soft synth
   bell at 590 Hz (50 ms), then a plain tone an octave down falling 300 to 270 Hz (60 ms), 110 ms in all, high then
   unmistakably low (R181).
-- **`session_new`**: Build this: one short rising note, 500 to 650 Hz over 60 ms with a 6 ms rise, and no click before it (R182,
+- **`session_new`**: one short rising note, 500 to 650 Hz over 60 ms with a 6 ms rise, and no click before it (R182,
   R183).
 - **`modal_open`**: the close cue's first part, so backing out of the question has something to answer.
 - **`session_menu_open`**: the step tick's values, so the menu opens with the tink, never the overlay's open (R184).
@@ -196,9 +196,9 @@ nudge having been its sound.
 |---|---|---|
 | the person changes the selected tab: a tab key, a number, a click, the touch tab list | the selection moved (a key at an end or the tab already selected plays nothing, R185), and the tab left still exists | `tab` |
 | a tab closes: Command-W on a terminal's or another closable tab | once, on the press, before the close; the tab then selected plays no `tab` | `session_close` |
-| "Archive session?" answered yes: Enter, Return, a click or a tap on yes | once, on the press; its `accept_cue` `"select"`, alone: no `session_close`, `confirm` or other cue beside it (R217) | `select` |
+| Enter on "Archive <session name>?" (the card has no buttons; R221) | once, on the press; its `accept_cue` `"select"`, alone: no `session_close`, `confirm` or other cue beside it (R217) | `select` |
 | an AI session closes without a question: a clean session archived at once, or Command-W on a new session's page | once, on the press (R180) | `session_close` |
-| "Archive session?" shows | its `open_cue`; asking is otherwise silent | `modal_open` |
+| "Archive <session name>?" shows | its `open_cue`; asking is otherwise silent | `modal_open` |
 | Command-N makes a new session, also from the open session menu | once, on the press, before the create goes; nothing on a held key's repeat, a second press while one is being made, or when the server brings the session (R182) | `session_new` |
 | an account finishes signing in | it needed sign-in in the last state and does not now | `ready` |
 
@@ -215,8 +215,8 @@ session close.
 
 | event | condition | slot |
 |---|---|---|
-| back out of any modal: Escape, or a press outside it (help sheet, ask card and vault, server dialog, account dialog and card, selector cards and pickers, policy modals) | a modal with a cancel; not a repeat; no input method composing (R177) | `cancel` |
-| accept in any modal: a policy modal's yes (Enter; /logout's question), the server dialog's Enter, a secret given, a vault name opened, a pick in the account dialog, a model, effort or `/select` pick, an account popover pick | a modal whose `accept_cue` is `"select"` (archive) plays `select` instead (R217); an action with its own cue (`own_cue`) plays only that | `confirm` |
+| back out of any modal: Escape, or a press outside it (help sheet, ask card and vault, server dialog, account dialog and card, selector cards and pickers, policy modals, Load) | a modal with a cancel; not a repeat; no input method composing (R177) | `cancel` |
+| accept in any modal: Enter on a policy modal (/logout's question), a load in Load (7.17), the server dialog's Enter, a secret given, a vault name opened, a pick in the account dialog, a model, effort or `/select` pick, an account popover pick | a modal whose `accept_cue` is `"select"` (archive) plays `select` instead (R217); an action with its own cue (`own_cue`) plays only that | `confirm` |
 | a selector card, the account popover or the ask card appears | the first frame it shows | `dialog` |
 | the lit row of a selector, picker or the account popover moves | the card was already showing and the light moved (R185) | `step` |
 
@@ -228,18 +228,18 @@ Escape.
 | event | condition | slot |
 |---|---|---|
 | the session menu opens: a click on the selected AI tab with two live sessions or more, or Command-Up/Down | not when it follows a Command tab key (that key's own cue is the one) | `session_menu_open` (R184) |
-| its light moves, by key or pointer | the light moved; at an end nothing (R185) | `step` |
+| its light moves, by key or pointer | the light moved (R185); the keys wrap at the ends (R227), so only a one-row menu or the pointer staying on its row moves nothing | `step` |
 | a pick: Enter, a click or a lift on a row | every pick, the shown session and a one-row menu included (R186) | `confirm` |
 | Escape out of it | | `menu_close` (silent, R187) |
 | the touch account menu opens (double-tap) | iOS and Android | `open` |
 | its lit row changes | the finger moved to a new row | `step` |
 | another account picked | a key's row plays its binding's cue; the sign-in row opens the account dialog | `confirm` |
 
-Build this: the session menu opens with the tink, steps only on a move, sounds every pick and is silent on Escape
-(R184 to R187). A key the open session menu passes on (Command-N, Command-W, help, tab keys) plays its own cue.
+The session menu opens with the tink, steps only on a move, sounds every pick and is silent on Escape (R184 to
+R187). A key the open session menu passes on (Command-N, Command-W, help, tab keys) plays its own cue.
 
 **No cue:** an AI's turn starting, working, finishing or failing; a reply arriving; a key repeat; a window command; a
-refused send; Command-W where nothing closes; the help sheet opening.
+refused send; Command-W where nothing closes; the help sheet opening; Load opening and its light moving (7.17).
 
 ## 9.6 Playing a cue
 

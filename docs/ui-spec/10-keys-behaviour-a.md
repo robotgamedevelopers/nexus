@@ -65,7 +65,7 @@ with no keyboard; with one attached it takes the macOS chords (R017).
 | Command-W | Alt-W | iOS key row "close" (7.22) | `close_tab`: a terminal closes (R170); on an AI tab, archive (10.3) | `window_keys` |
 | Command-N | Alt-N | none | `new_session` (10.3) | `window_keys` |
 | Command-Up, Down | Alt-Up, Down | none | `previous_session`, `next_session`: the session menu (10.3) | `window_keys` |
-| Command-L | Alt-L | none | Load (R152; 7.17) | `window_keys` |
+| Command-L | Alt-L | type `/load` | `archived_sessions`: Load, on an AI tab only; `/load` is the same (R152, R219; 7.17) | `window_keys` |
 | Command-Escape | Alt-Escape | type `/stop` | `stop` (R158; 10.17) | `window_keys` |
 | Command-H | Alt-H | Hide mode row (7.18, 7.20) | `hide_mode`: toggle hide mode for every AI tab (R097) | `hide_mode_keys` |
 | Command-Shift-/ (shown ⌘⇧?) | Alt-Shift-/ | type `/help` | `help`: open the help sheet; never closes it | `help_keys` |
@@ -84,8 +84,9 @@ Build this: Command-Shift-+ zooms in on Linux as on the other desktops.
 
 ## 10.3 An AI tab: sessions, pickers, accounts
 
-**Command-Up, Command-Down** open the session menu under the tab with the shown session lit, then move the light
-(R130); the menu's keys are 7.16. Build this: they are bound on an AI tab only; on the sprint tab and a terminal tab
+**Command-Up, Command-Down** open the session menu under the tab with the light one step from the shown session, Down
+the next row and Up the previous, wrapping at the ends, the shown session keeping its mark; each press after moves the
+light one row, wrapping (R130, R227); the menu's keys are 7.16. Build this: they are bound on an AI tab only; on the sprint tab and a terminal tab
 they keep reaching the board (10.7) and the shell (10.6).
 
 **Command-N** makes one session of the AI on the press, never on repeat (R146), with the shown session's account,
@@ -99,7 +100,12 @@ else the shown one. A new session the server has not made yet closes at once (R1
 bubble, or sent and unread) is archived at once; a dirty one asks `archive_session` first (7.10) (R148, R149). With
 fewer than two live sessions it does nothing in vanilla.
 
-**Command-L** is Load: an archived session back (R152; 7.17).
+**Command-L**, or `/load` typed, opens Load, the AI's archived sessions, to bring one back (R152, R219; 7.17). A load
+and a Command-N's create of the same tab never cross: one is with the server at a time, and one pressed while the other
+is out waits and goes once that one is answered, made or refused. Command-L on a pending page (Command-N's or a load's),
+or Command-N on a load's, leaves it as a pick from the session menu does: a create or load already sent still makes or
+loads its session, which stays open and is not shown; one held back is not sent; what was entered there goes back to
+the held bubble. Command-W on a load's page closes it at once, and the session its load brings back is archived again.
 
 **Pickers and accounts.** Bound while the prompt is open:
 
@@ -209,8 +215,6 @@ is true and the window is a touch screen (fixed).
 
 ## 10.10 Actions with no key
 
-Command-L opens Load on an AI tab (R152; 7.17). It is unbound in v1.0.19.
-
 Every action sits on one tier of the keyboard-first ladder (R212; 0.2.12): tier 1, a hotkey, for the common actions
 (the tables of this part); tier 2, a slash command typed in the prompt (10.15); tier 3, asking the person's AI, which
 acts through nexus's own tools and commands. The actions below have no key, by the owner's choice (R210). "Needs an AI
@@ -236,9 +240,9 @@ path" marks a gap to fill, not a key to add.
 
 1. An input method composing in the focused field: the composition is cancelled.
 2. The lock card (iOS): it hides the window (7.6).
-3. The session menu: it closes silently, back to the tab it opened on (R187; 7.16). Load (7.17) closes the same way.
+3. The session menu: it closes silently, back to the tab it opened on (R187; 7.16).
 4. A modal, the topmost (R177): `sounds.cancel`, then it closes. Order: the help sheet; a policy modal (its no;
-   7.10); the secret ask or vault; the server dialog; the account dialog or account card; the account selector
+   7.10); Load (7.17); the secret ask or vault; the server dialog; the account dialog or account card; the account selector
    (signed-out card, account picker) or the model or effort picker.
 5. A tab drag: cancelled, the tab where it was (R160).
 6. The find bar: it closes, the prompt focused (7.21).
@@ -252,7 +256,7 @@ path" marks a gap to fill, not a key to add.
 **Every other key** goes in this order; the first that takes it ends its journey. On an AI tab any key but a modifier
 alone first clears the window's line under the transcript and ends the sign-in notice; a line the key writes still
 shows. Then: the lock card (7.6); the session menu (7.16); the help sheet, which takes every input (7.14); a policy
-modal (plain Enter is yes; 7.10); the Disconnected card (7.3, R119); the account picker's rows (`ui_keys.previous`,
+modal (plain Enter answers it; 7.10); Load (7.17), which takes every key; the Disconnected card (7.3, R119); the account picker's rows (`ui_keys.previous`,
 `next`, wrapping); the transcript's copy (10.4); a picker or the account selector (its bindings; all else taken); the
 frame's bindings (the window's, then the AI tab's, the selection's and the find bar's; a later binding of a chord
 replaces an earlier one); the focused field or page (the prompt 5.7, a dialog's field, the board, a shell).

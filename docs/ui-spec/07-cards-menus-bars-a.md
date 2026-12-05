@@ -18,8 +18,8 @@ a question (R112, R113, 7.10). A card records its kind when drawn; the kinds Esc
 | key | value |
 |---|---|
 | `ui_flags.mobile_top_dialogs` | true |
-| (fixed) popup kinds | disconnected, refusal, account_selector, sign_in, account_dialog, account_modal, secret, server, lock, dashboard_failed, connecting, terminal_problem, no_tabs, help, modal |
-| (fixed) modal kinds | help, secret, server, account_dialog, account_modal, account_selector, modal |
+| (fixed) popup kinds | disconnected, refusal, account_selector, sign_in, account_dialog, account_modal, secret, server, lock, dashboard_failed, connecting, terminal_problem, no_tabs, help, modal, archived |
+| (fixed) modal kinds | help, secret, server, account_dialog, account_modal, account_selector, modal, archived (Load, 7.17) |
 
 ## 7.2 Look, dim and outline
 
@@ -58,7 +58,7 @@ Escape backs out one context at a time, the overlay last (R160); the one order i
 | card | keys that reach it | pointer |
 |---|---|---|
 | account selector family | only `select_tab`, `account_action`, `account_picker`, `account_menu`, `help` bindings; other keys, text and paste are taken | the card and the strip; wheel on the card; the rest swallowed |
-| ask card, vault, server, accounts dialog, policy modal | the card's own; no window binding | the card; a press outside backs out (11.5) |
+| ask card, vault, server, accounts dialog, policy modal, Load (7.17) | the card's own; no window binding | the card; a press outside backs out (11.5) |
 | help sheet | its scroll keys and Escape | none, except a finger on its close box |
 | Disconnected card | plain Escape, `select_tab`, `open_terminal`, `close_terminal`, `close_tab`, `stop` | the strip only |
 | lock card | `ui_keys.confirm`, `ui_keys.dismiss` | the card |
@@ -218,41 +218,50 @@ next frame. **Sounds.** `sounds.confirm` on Enter; `sounds.cancel` on back out.
 Every question the window asks is one card declared in Starlark (`modals` in window.star, each declaration over the
 defaults) and drawn by one piece of code (R113). The card is the selector card without a face,
 `message_card.selector_width_em` wide, over the dim, with the outline; its title in Display (centred by `title_align`,
-or "left"), its lines in Body, `{ai}` and `{account}` filled by the window. A shipped modal is the question alone: no
-buttons, no close box (R114).
+or "left"), its lines in Body, `{ai}`, `{account}` and `{session}` filled by the window. A modal is the question
+alone: it has no buttons and no close box, and nothing on the card confirms (R114, R221). A declaration cannot give a
+modal buttons: one that names `buttons` is refused like any malformed policy answer.
 
 ```
- ....+==========================+....
- ....||   Archive session?     ||....
- ....+==========================+....
+ ....+============================+....
+ ....||  Archive <session name>?  ||....
+ ....+============================+....
 ```
 
-**Keys inside.** Plain `ui_keys.confirm` (Enter, press only) answers yes and runs the declared action; Escape answers no.
-Every other key does nothing. **Closes.** Either answer, or a press outside (no), on the press (R121). **Sounds.** Yes
-plays `sounds.confirm`, except an action with its own cue (`own_cue`), which plays only that (R179); no plays
-`sounds.cancel` (`cancel_cue`); `open_cue` plays `sounds.modal_open` on show.
+**Keys inside.** Plain Enter (no modifier, press only) answers it and runs the declared action; Escape backs out.
+Every other key does nothing; a press on the card does nothing. **Closes.** Enter, Escape, or a press outside the card
+(backs out), on the press (R121). **Sounds.** Enter plays the declaration's `accept_cue`: `"confirm"`
+(`sounds.confirm`) by default, `"select"` (`sounds.select`, the generic selection sound) where declared; an action with
+its own cue (`own_cue`) plays only that (R179, R217). Backing out plays `sounds.cancel` (`cancel_cue`); `open_cue`
+plays `sounds.modal_open` on show.
 
 Shipped declarations:
 
-- `archive_session`: "Archive session?". Command-W on an AI tab whose AI has two live sessions or more asks it, for a
-  dirty session only; a clean one is archived at once with no question (R148, R149). With the session menu open it asks
-  about the lit session (R136). It plays `sounds.modal_open` on show and `sounds.session_close` on yes (R180).
+- `archive_session`: "Archive {session}?", `{session}` the session's label as the session menu shows it, else
+  `ui_text.session_unnamed` (02), and nothing else (R221). Command-W on an AI tab whose AI has two live sessions or
+  more asks it, for a dirty session only; a clean one is archived at once with no question, playing
+  `sounds.session_close` (R148, R149, R180). With the session menu open it asks about the lit session (R136). Enter
+  archives; Escape cancels. It plays `sounds.modal_open` on show, and Enter plays `sounds.select` alone, its
+  `accept_cue`, with no close cue beside it (R217).
 - `logout`: `ui_text.sign_out_title` + " of {account}?". Enter on a draft of `/logout` with a server asks it and clears
-  the draft; without a server the line `ui_text.connect_sign_out` shows. Yes signs the AI out; a failure shows
+  the draft; without a server the line `ui_text.connect_sign_out` shows. Enter logs the AI out; a failure shows
   `ui_text.logout_failed` under the transcript.
 
 | key | value |
 |---|---|
 | `modals` | by id, over the shipped two |
-| (defaults) `lines`, `fields`, `buttons` | [] each |
-| (defaults) `own_cue`, `cancel_cue`, `open_cue`, `title_align` | False, True, False, "center" |
+| (defaults) `lines`, `fields` | [] each |
+| (defaults) `own_cue`, `cancel_cue`, `open_cue`, `accept_cue`, `title_align` | False, True, False, "confirm", "center" |
+| `modals.archive_session` | `action` "archive_session", `accept_cue` "select", `open_cue` True |
 | `ui_flags.archive_clean_session_without_asking` | true |
 
 ## 7.11 Account picker (the `/account` card and the signed-out card)
 
 One centred list of the AI's accounts, used three ways: the signed-out card, the `/account` card, and the model and
 effort pickers (7.19). Sign-in is this picker (R122): Enter on an account switches to it, signing it in first if needed
-(R124). The card is dark: `message_card.fill` with `message_card.ink`.
+(R124). The card is dark: `message_card.fill` with `message_card.ink`. A switch, by the card or typed, changes only the
+session it is made in, the one the tab shows; the AI's other sessions, every other tab and the AI's default account
+keep theirs (R224).
 
 - **Signed-out card**: on an AI tab whose account needs sign-in, while it has linked accounts and has not been dismissed
   for that account and tab. Dimmed behind. Enter on a draft that is not a nexus command brings a dismissed one back.

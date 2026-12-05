@@ -203,9 +203,11 @@ The `*_item` keys are the touch menu's rows, `_unknown` when the value is not kn
 
 An AI may have several sessions (R141). Command-N makes one and shows it at once, with no line (R145); it is sent
 `ui_text.session_new_prompt` as the person's first prompt (R147). The session menu under the tab lists sessions by
-label. Command-W asks "Archive session?" for a dirty session (R148, R149). Command-L is Load: it brings an archived
-session back (R152). `/close` asks, then closes the session shown (R157). Setting or clearing a name writes nothing
-into the transcript (R143). Refusals show as problem lines.
+label. Command-W asks "Archive <session name>?" for a dirty session and nothing else: no buttons, no other line
+(R148, R149, R221). `<session name>` is the session's label as the session menu shows it, else `session_unnamed`.
+Command-L and `/load` open Load, the list of the AI's archived sessions (R152, R219; 7.17). `/close` asks, then closes
+the session shown (R157). Setting or clearing a name writes nothing into the transcript (R143). Refusals of a session
+action show as problem lines.
 
 | key | words |
 |---|---|
@@ -215,7 +217,7 @@ into the transcript (R143). Refusals show as problem lines.
 | `close_session.ask` | Press Enter to close this session. Its place under the session limit is freed, the server keeps its transcript and never reuses its id, and a new session with this AI starts. Clear the prompt to keep it open. |
 | `ui_text.close_needs_ai` | Select an AI conversation connected to its server to close its session. |
 | `window.star:close_words` | Type /close and press Enter: it asks before it closes this session. |
-| `window.star:modals.archive_session.title` | Archive session? |
+| `window.star:modals.archive_session.title` | Archive {session}? (`{session}`: the session's label, else `session_unnamed`) |
 | (fixed) primary | The primary conversation is one session. |
 | (fixed) none-yet | This tab shows no session to make another of yet. |
 | (fixed) at-most | nexus keeps at most `<16>` sessions open; close one first. |
@@ -224,11 +226,23 @@ into the transcript (R143). Refusals show as problem lines.
 | (fixed) left-new | Left the new session before it was made: what you entered is held, unsent. |
 | (fixed) closed-new | Closed the new session before it was made: what you entered is held, unsent. |
 | (fixed) not-made | The new session was not made: what you entered is held, unsent. |
+| (fixed) load-title | Archived sessions |
+| (fixed) load-row | `<label>` · archived {weekday} {day} {month}, {hour12}:{minute} {ampm} |
+| (fixed) load-asking | Loading archived sessions… |
+| (fixed) load-none | No archived sessions. |
+| (fixed) load-more | Loading more… |
+| (fixed) load-failed | The server sent no archived sessions. (else the server's reason) |
+| (fixed) load-no-server | This window has no server to ask for archived sessions. |
+| (fixed) load-primary | The primary conversation is one session: it has no archived sessions. |
 
 A session's label is its newest person prompt's first non-empty line, cut to `kSessionLabelChars` (fixed) characters
 with "…"; with no prompt, `session_unnamed`. `/close` alone puts `close_session.confirm` in the draft and shows
 `close_session.ask` as a notice; Enter on that draft closes. `/close` with other words shows `close_words`. `<16>` is
-the session limit (fixed). A second Command-N while one is being made says nothing.
+the session limit (fixed). A second Command-N while one is being made says nothing. The load lines are Load's (7.17):
+load-title heads it; each row is load-row, its time in local time with `clock.*` names; load-asking shows while the first
+page comes, load-none when the AI has no archived session, load-more under the rows while a later page comes, and
+load-failed or load-no-server when the list cannot come. load-primary is the problem line for Command-L or `/load` on
+the primary conversation's tab.
 
 **Names (R144).** Bare `/name` changes nothing and answers in one bubble with the session's current name, as `/usage`
 answers; `/name <text>` sets the name silently; `/name clear` clears it silently. Not determined: the bubble's words
@@ -262,6 +276,11 @@ prompt limit (32768 bytes, fixed); changing one does not change the other. link-
 "back" tails when held prompts came back.
 
 Build this: the cut-prompt line everywhere reads the live `ui_text.cut_prompt`.
+
+**Refused settings (R220).** A settings or policy change the window or server refuses draws nothing in the window: no
+problem line, no notice, no transcript entry. Its reason goes to the log and to the tool answer of the AI that asked
+for the change; with no requester, to the log only. `ui_text.policy_refused` ("Settings edit refused: {why}. The last
+good settings stay.") is therefore never shown on screen; its words are log and tool text only.
 
 ## 2.8 Attachments
 
@@ -382,8 +401,22 @@ notice starting "**Usage**") gets the heading usage and, when sent, the footer a
 | (fixed) usage | Usage |
 | (fixed) api-rate | Using API Rate |
 
-**`/agents` (R093).** `/agents` answers in one bubble with the number of the AI's active agents, as `/usage` answers.
-The knight rider bar has no count caption. Not determined: the bubble's words.
+**`/agents` (R093, R223).** `/agents` answers in one bubble holding one table and no heading line (layout: 4). The
+knight rider bar has no count caption. The table's words are Starlark literals in the server policy:
+
+| key | words |
+|---|---|
+| `conversation.star:_AGENTS_WORDS.model` | Model (the first column's heading) |
+| `conversation.star:_AGENTS_WORDS.agents` | Agents (the count column's heading) |
+| `conversation.star:_AGENTS_WORDS.total` | Total (the last row's label, bold) |
+| `conversation.star:_AGENTS_WORDS.unknown` | — (a model or effort the harness does not report) |
+| `conversation.star:_AGENTS_WORDS.none` | No agents at work (the whole answer when none is at work) |
+
+A row's model is its short name: a Claude model id is its family words capitalised then its version numbers joined by
+"." ("claude-opus-5-5" is "Opus 5.5"; a date part and a "[1m]" suffix are left out); another harness's model name is
+shown as it is. The effort columns are headed by the effort names as the harness gives them ("low", "medium", "high"
+and so on), in the order none, minimal, low, medium, high, xhigh, max, then any other name alphabetically, then "—"
+last; with no effort known for any agent there are no effort columns.
 
 ## 2.10 Server lines
 
@@ -627,6 +660,7 @@ for Command-Enter on a draft of exactly "/logout".
 | `window.star:_COMMAND_PROBLEMS[/quiet]` | /quiet takes nothing after it: /quiet mutes sounds and /loud turns them back on. |
 | `window.star:_COMMAND_PROBLEMS[/loud]` | /loud takes nothing after it: it turns sounds back on. |
 | `window.star:_COMMAND_PROBLEMS[/quit]` | /quit takes nothing after it: type /quit alone to quit this window. |
+| `window.star:_COMMAND_PROBLEMS[/load]` | /load takes nothing after it: it opens this AI's archived sessions, as Command-L does. |
 | `window.star:_COMMAND_PROBLEMS[/logout]` | /logout takes nothing after it: it logs out of this conversation's account. |
 | `window.star:_COMMAND_PROBLEMS[/secrets]` | the words of `ui_text.secrets_usage` |
 | `window.star:_command_problem[picker]` | Close the open picker first, then press Enter on `<name>`. (for /account with words while a picker is open) |
@@ -661,8 +695,8 @@ The intro is `help.intro` when set, else `intro`, whose keys part with `hold_on_
 | `window.star:intro_send` | `<send>` sends. |
 
 **Command rows.** Each row is the form as typed (drawn as a key) and its text. A fork rewords or adds rows with
-`command_help` (`{"<form>": "<text>"}`). Conversation lists /clear, /compact, /goal, /name, /stop; Model and account
-lists /account first, then /model, /effort, /logout, /usage, /info. "/goal" (show) is never listed; /help, /restart,
+`command_help` (`{"<form>": "<text>"}`). Conversation lists the Load key row, /load, /clear, /compact, /goal, /name, /stop; Model and account
+lists /account first, then /model, /effort, /logout, /usage, /agents, /info. "/goal" (show) is never listed; /help, /restart,
 /close and /quit are left off; /secrets has no row.
 
 | key | words |
@@ -674,11 +708,13 @@ lists /account first, then /model, /effort, /logout, /usage, /info. "/goal" (sho
 | `command_help["/goal clear"]` | Clear goal |
 | `command_help["/name <words>"]` | Name session |
 | `command_help["/stop"]` | Stop AI |
+| `command_help["/load"]` | Load session |
 | `command_help["/model <model> <effort>"]` | Switch model |
 | `command_help["/effort <level>"]` | Set effort |
 | `command_help["/account <email>"]` | Switch account |
 | `command_help["/logout"]` | Log out |
 | `command_help["/usage"]` | Show usage |
+| `command_help["/agents"]` | Show agents |
 | `command_help["/info"]` | Show info |
 | `command_help["/help"]` | Show help |
 | `command_help["/quiet"]` | Mute sounds |
@@ -687,7 +723,6 @@ lists /account first, then /model, /effort, /logout, /usage, /info. "/goal" (sho
 | `command_help["/close"]` | Close session |
 | `command_help["/quit"]` | Quit window |
 
-Not determined: the help rows' words for `/agents` (R093) and Command-L Load (R152).
 
 **Key rows.** One row per idea, its keys taken from the live bindings; a row with no keys bound is left off (which
 rows: parts 07 and 10). The texts are Starlark literals.
@@ -698,6 +733,7 @@ rows: parts 07 and 10). The texts are Starlark literals.
 | `window.star:keyrow.essentials` | stop: Stop AI; escape: Close menu or hide nexus; overlay: Show or hide nexus; help: Show help |
 | `window.star:keyrow.ai` | model, effort: Choose `<kind>`; prompt_history: Prompt history (empty prompt); account_switch: Switch account (empty prompt); picker: Move, pick or close menu; complete: Complete model or effort; limit_account: At limit: other account; limit_model: At limit: other model; account_shortcut: Account: `<command>`; account_picker_shortcut: Account menu: `<command>` |
 | `window.star:keyrow.tabs` | tab_select: Go to tab 1 to `<n>` (else Go to tab by number); tab_step: Previous or next tab; session_new: New session with this AI; session_archive: Archive session; session_step: Session menu: previous or next; terminal_open: Open terminal; tab_close: Close terminal; tab_move: Move tab left or right; dashboard_reload: Reload dashboard; tab_type: Open / Close / Run `<title>` |
+| `window.star:keyrow.conversation` | session_load: Load session (listed first in Conversation) |
 | `window.star:keyrow.reading` | scroll_page: Scroll page; scroll_top: Go to oldest; scroll_bottom: Go to newest; hide_mode: Hide or show AI chatter; quote_click: Quote in prompt (key text "double-click"); select_message: Select message; quote_selected: Quote or drop selection; copy_message: Copy message |
 | `window.star:keyrow.find` | find_open: Find in conversation; find_next: Next match; find_previous: Previous match; find_bar_step: In find: next or previous; find_bar_close: Close find |
 | `window.star:keyrow.editing` | newline: New line; clear_draft: Clear prompt, queue and attachments; select_edge: Select to start or end; word_move: Move by word; word_delete: Delete word; line_move: Move up or down; clipboard: Copy, cut or paste; remove_attachment: Remove attachment |

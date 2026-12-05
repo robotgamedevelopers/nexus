@@ -178,7 +178,8 @@ weight, muted ink); emphasis `*x*` or `_x_` (italic at the prompt's weight); str
 face shows from the frame its closing marker is typed, with nothing else on the line moving; the window lays out
 once more in that frame so no frame shows the old faces. Only the first 64 spans take faces (fixed); later ones show
 as typed, their markers dimmed and code on a plain highlight. Headings, lists, code blocks, rules and tables are not
-drawn in the prompt; their markers show dimmed. A link shows in the link ink (04) with its source in sight. With
+drawn in the prompt; their markers show dimmed. A heading (a `#` line, or a line over a line of `=` or `-`) is plain
+text at the prompt's size and weight, and the sent bubble draws it the same way (R226; 4.3.2). A link shows in the link ink (04) with its source in sight. With
 `transcript_style.markdown` off only quotes are styled.
 
 **Markers.** A finished span's markers stay characters of the draft: the caret, a selection, a copy and the bytes sent
@@ -257,17 +258,28 @@ keys extend a selection as 11.1 says. A selection holds a quote whole or not at 
 ### Quotes in the prompt
 
 A double-click or double tap on a transcript block appends it to the draft as `> ` lines and two line feeds, the caret
-at the end (R064, R065; gesture in 04). The prompt draws it rendered: a bar on the caret's left edge, the text after it
+at the end (R064, R065; gesture in 04). Pasted and dropped text goes in by the same path (R218; below). The prompt draws it rendered: a bar on the caret's left edge, the text after it
 in the muted ink, one quote gap above and below (R067, R068), one unit the caret steps over and Backspace or Delete
 removes whole (R066). A copy or cut of a selection holding a quote gives the draft's `> ` Markdown.
 
 ### Paste and attachments
 
-Paste (`ui_keys.paste`) reads the clipboard off the frame thread:
+Paste (`ui_keys.paste`) reads the clipboard off the frame thread. Text from anywhere (the transcript, the prompt
+itself, another app) and text dragged and dropped on the window take the same path; files dropped become attachments:
 
-- text under 4096 bytes (fixed) goes into the draft at the caret, cut to the room left;
-- text of 4096 bytes or more becomes an attachment named `pasted.txt` (fixed);
-- a clipboard image or file, or a file dropped on the window, becomes an attachment.
+- text of 4096 bytes or more becomes an attachment named `pasted.txt` (fixed), or, past the 32 MiB attachment limit
+  (fixed), is refused with one problem line; this check comes first;
+- other text, in an AI tab, goes in as a double-click quote does, by the same path (R218): every line becomes a `> `
+  line, with a blank line before the quote when text comes before it and two line feeds after, the caret under the
+  quote, cut to the room left as a quote is. It goes in at the caret (a double-click quote appends at the draft's end;
+  with the caret at the end the two give the same draft and caret). It plays no sound, as a double-click quote plays
+  none;
+- text that is already a quote (its first line, past any leading line feeds, starts with `>`, such as a cut of the
+  prompt's own quote) and a blank paste go in as they came, at the caret, cut to the room left;
+- a clipboard image or file, or a file dropped on the window, becomes an attachment, unchanged by R218.
+
+Other text fields (the find bar, dialog and card fields) take a paste as typed. With `ui_flags.paste_as_quote` off,
+text pastes as typed into the prompt too.
 
 An attachment shows at once, loading, in the tray above the prompt (07). Its read and checks run off the frame thread,
 and its end turns it ready or failed without touching the draft or the caret (R069, R070). Enter and Command-Enter send
@@ -280,6 +292,7 @@ click on an attachment does nothing (R072).
 |---|---|
 | `ui_keys.paste` | `Command+V` (Control+V on a PC with mac mode off) |
 | `ui_keys.remove_attachment` | `Backspace` |
+| `ui_flags.paste_as_quote` | true (false pastes text as typed) |
 
 ### Drafts are kept
 
@@ -303,7 +316,8 @@ two looks, held and sent (R057).
 
 ### The held bubble
 
-**When.** From the first Enter on text until a send or Command-Delete. Only in its own tab.
+**When.** From the first Enter on text until a send or Command-Delete. Only in its own session: a tab showing another
+session shows that session's held bubble, and this one waits for its return (R216, R224).
 
 **Look.** A dashed outline drawn inside the bubble's edge: `pending_outline_width` wide, in `prompt_style.caret_ink` at
 full light (not pulsing), corners `transcript_style.radius × k` less half the stroke (R031). Dashes are
@@ -328,7 +342,8 @@ joined by a line feed (fixed). It is balanced as a sent bubble is (5.6).
 
 **When.** From the press that sends until the server's state holds the message. A message with attachments shows
 sending, its images at its top from the first frame, while the upload runs. A server command (`/model`, `/effort` and
-the like, but not `/goal <text>`) shows no sending bubble.
+the like, but not `/goal <text>`) shows no sending bubble. A sending bubble belongs to the session it was sent to
+and shows only while its tab shows that session; on Command-N's page it takes the new session once sent (R216).
 
 **Look.** The sent look: no outline, no motion. While it shows over the server's idle, the AI shows at work from the
 press, and nothing pressed ever shows grey ahead of the server (06).
@@ -357,8 +372,8 @@ There is no refused bubble. A send the window refuses itself (no session yet, a 
 an upload running, a sign-in that takes Enter, an over-long prompt) plays no cue, leaves the draft and the held bubble
 as they were, and says why in one caption line at the transcript's end (04, words in 02), gone at the person's next key.
 A send the server refuses comes back as the server's answer in the transcript. A send the link cut, or an upload that
-failed, puts its text back at the top of the held bubble, joined by a line feed, and its attachments back above the
-prompt.
+failed, puts its text back at the top of its own session's held bubble (shown, or kept for the session's return),
+joined by a line feed, and its attachments back above the prompt.
 
 ## 5.6 Balancing a person's bubble
 

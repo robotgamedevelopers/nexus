@@ -67,7 +67,7 @@ The LOCKED "Prompts and sending" table in AGENTS.md wins (R043). Its words, exac
 - **The prompt**: "the box at the bottom where the person types. Its text is the draft."
 - **Queued** (the **held** bubble): "A queued bubble (the held bubble): text the person pressed Enter on. It sits
   above the prompt with an orange dashed, marching outline, not sent. Several Enters add lines to it." Queued and held
-  are one thing. It is in the window only, one per session, and is kept on disk (R216). (v1.0.19: `Tab::held`, one per tab)
+  are one thing. It is in the window only, one per session, and is kept on disk (R216, R224).
 - **Sent**: "given to the server. A sent bubble has no outline. If the AI is working, what was sent waits on the
   server, unread, until the AI reads it or the person interrupts." There are "exactly two looks, queued and sent".
 - **Working**: "the AI's turn is open (the knight rider sweeps)". **Idle**: "it is not". For the keys this is the

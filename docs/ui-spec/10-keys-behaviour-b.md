@@ -6,8 +6,12 @@ how the overlay starts, shows and hides. Keys are 10a; words 02; the cards a com
 ## 10.15 Slash commands
 
 Slash commands are things to do once nexus is configured, not configuration (R214): each acts on or asks about the
-current session. `/model` and `/effort` choose for this session; `/name`, `/goal`, `/usage`, `/agents`, `/clear`,
-`/compact`, `/info` act on or ask about it; `/account` picks an account. None changes nexus's configuration, which is
+current session. `/model`, `/effort` and `/account`, typed or through their pickers, change only the session they are
+entered in, the one its tab shows: the AI's other sessions, every other AI and tab, the AI's default account, and every
+other session's driver keep theirs; only that session's driver is configured, and only it is told to go on after an
+account switch (R224). A session made later from nothing takes the AI's defaults; Command-N copies the account, model
+and effort of the session it is made from. `/name`, `/goal`, `/usage`, `/agents`, `/clear`, `/compact`, `/info` act on
+or ask about the current session; `/load` opens Load for its AI. None changes nexus's configuration, which is
 done by talking with the person's AI (R213; part 01). This is a rule for vanilla nexus (R215): a fork or a person's customization may change it, and may add settings screens or configuring commands; nothing here is a rule a customization keeps.
 
 The person types a command as plain text (5.7) and presses Enter or Command-Enter. A nexus command never goes to the
@@ -20,7 +24,7 @@ one short line under the transcript, and the draft stays.
 |---|---|---|
 | `/help` | window | the help sheet (7.14); words after it ignored; the draft clears |
 | `/info`, `/usage` | server | the info card, the usage card (4.5) |
-| `/agents` | server | Build this: one bubble with the number of active agents, as `/usage` answers (R093) |
+| `/agents` | server | one bubble holding one table, no heading line: the agents at work in the session now (the count the knight rider bar draws, the AI's own turn among them), a row per model, most agents first then by name; an Agents column, centred; a column per effort level present, low to high, each cell that model's agents at that level, blank for none; a bold Total row whose count sits on a working-blue chip. What a harness does not report shows "—"; nothing is looked up. None at work: one line. Words: 02 (R093, R223) |
 | `/account` | window | alone: the account card (7.11); `/account <email or name>` switches, signing in first if needed (R153) |
 | `/logout` | window | exactly `/logout` with Enter asks the `logout` modal (7.10); with another key, a line |
 | `/model`, `/effort` | server | alone with Enter: the picker (10.3); with Command-Enter the server lists them; `/model <model> [<effort>]`, `/effort <effort>` set them, printing nothing (R155) |
@@ -31,6 +35,7 @@ one short line under the transcript, and the draft stays.
 | `/quiet`, `/loud` | window | mute, unmute nexus's sounds (`/quiet on`, `/quiet off` too; 9.7) |
 | `/secrets` | window | the vault: `/secrets`, `/secrets NAME`, `/secrets set NAME` (7.8) |
 | `/stop` | window | a stop, as Command-Escape; words after it ignored |
+| `/load` | window | opens Load exactly as Command-L does, by the same path (R219; 7.17); the draft clears when it opens; words after it: one line, the draft stays |
 | `/close` | window | asks first: the draft becomes `close_session.confirm` and `close_session.ask` shows; Enter on it asks the server to close the session, which decides (R157) |
 | `/restart` | window | restarts this window only; the server and sessions go on |
 | `/quit` | window | quits this window (10.20) |
@@ -51,7 +56,7 @@ Command-W (R149).
 ## 10.16 How a typed line is tested
 
 On Enter or Command-Enter the client policy's `prompt_key` tests, in order, and stops at the first match (fixed):
-`/help`; exactly `/restart` (with words: a line); `/quiet`, `/loud`; `/stop`; exactly `/quit`; exactly
+`/help`; exactly `/restart` (with words: a line); `/quiet`, `/loud`; `/stop`; exactly `/load`; exactly `/quit`; exactly
 `close_session.confirm` with Enter; exactly `/close` (with words: a line); `/clear` signed out; exactly `/logout`; a
 removed command; any other window command with words that did not match (one line saying what is wrong; for
 `/account` it asks to close the open picker first); then the prompting and sending of 5.7. Ahead of the policy the

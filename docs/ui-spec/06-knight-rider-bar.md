@@ -45,9 +45,10 @@ so the window never looks dead after a send.
 ## 6.2 Where the bar stands
 
 The bar stands in the AI's conversation column, on its own row under the last text, its first cell on the AI's left
-edge, where the reply text and the caret start (R078). It never shows on a terminal or dashboard tab. Each session has its own
-bar: its sweep, position and lamp count belong to that session, and switching sessions restores them (R216; 0.2.17). Every cell is
-the caret's size and shape (05's keys): about 17.3 by 28 points with 3.36 point corners shipped; none is square.
+edge, where the reply text and the caret start (R078). It never shows on a terminal or dashboard tab. Each session has
+its own bar: its sweep, position and lamp count belong to that session, whether a tab shows it or not, and switching
+sessions shows that session's bar exactly where it is in its own sweep, with nothing restarted (R216, R224; 0.2.17;
+clock in 6.4). Every cell is the caret's size and shape (05's keys): about 17.3 by 28 points with 3.36 point corners shipped; none is square.
 
 Vertical place is 5.2's: the working row, the grey cell and the Lost outline stand the caret's room above (28.6 points
 shipped) under the last text, or under the panel's top. When the last entry is the person's own bubble, or a sending or
@@ -162,7 +163,8 @@ ahead of the server. A stop shows as the server says.
 
 Build this: from Command-N's press until the window hears the server's answer to the create, the tab's cursor and the
 session menu's light for it show working, whatever the session shown before is doing (R094); once the server makes the
-session, its own state shows and the sweep is not restarted; a refused create ends the pressed look.
+session, its own state shows and the sweep is not restarted; a refused create ends the pressed look. Command-N's page
+has its own bar from the press, and the new session takes that bar on when the server makes it (R216).
 
 | key | value |
 |---|---|
@@ -192,8 +194,8 @@ lamps = min(count, max(1, floor(room / pitch)))
 
 With the shipped values a lamp's pitch is about 22.5 points: about 40 lamps at a 1000-point window, 14 at 400 points.
 The +1 is the pitch extra. However narrow the room, the bar shows at least one lamp. Lamps past the right edge are not
-drawn, and there is no count caption at all (R093): the command `/agents` answers with the number of active agents in
-one bubble (part 10). The gap between lamps is `transcript_style.scanner_gap`, 4.2 points (0.15 of the body size).
+drawn, and there is no count caption at all (R093): the command `/agents` answers with the agents at work, by model
+and effort, in one bubble (R223; 4.5.4, part 10). The gap between lamps is `transcript_style.scanner_gap`, 4.2 points (0.15 of the body size).
 
 ### The head: curve and motion
 
@@ -242,11 +244,15 @@ lamps keep their places, size, spacing and light, the head keeps its place and t
 cycle under way finishes over the lamps it began with; past a removed last lamp the head goes on unseen. The next cycle
 crosses the lamps there are.
 
-### The clock, per AI, across tabs
+### The clock, per session, across tabs
 
-The sweep is a function of the time since that AI began working, kept per AI, never of when its tab was last shown
-(R083). Tabs not showing are followed every frame for when their AI starts and stops. A tab shown again draws its row
-settled, with the light where it would be had it never been left. A nudge restarts the clock (6.7).
+The sweep is a function of the time since that session's AI began working, kept per session, never of when its tab or
+the session was last shown (R083, R216). Every live session is followed each round for when its AI starts and stops and
+for its count, whether it shows in a tab behind, in no tab, or in the shown tab. A session shown again draws its row
+settled, with the light where it would be had it never been left, at its own count. A session archived has its bar
+dropped. A tab that shows no session (no server, the primary conversation, Command-N's page before its session is
+made) has a bar of its own. A nudge restarts the clock of the session it lands on (6.7); the prompt caret's pulse
+follows the shown session's bar.
 
 | key | value |
 |---|---|

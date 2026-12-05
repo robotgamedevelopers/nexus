@@ -45,8 +45,11 @@ row's top and last row's bottom (R137).
 The selected AI's live sessions under its tab, newest at the top in order of creation, so the person sees which session
 the tab shows and switches (R129, R139). The tab shows the AI's name alone (R142; 03).
 
-**Opens.** `window_keys` Command-Up (`previous_session`) or Command-Down (`next_session`) on an AI tab open the menu
-with the shown session lit, one session or many, in the frame of the press (R130); each press after moves the light.
+**Opens.** `window_keys` Command-Up (`previous_session`) or Command-Down (`next_session`) on an AI tab open the menu,
+one session or many, in the frame of the press (R130), with the light already one step from the shown session: Down
+lights the row below it, Up the row above, wrapping at the ends; the shown session keeps its mark (R227). With two
+sessions, Command-Down (or Up) then Enter switches. With one row, that row is lit; with no shown session, the top row
+going down and the bottom row going up. Each press after moves the light one row.
 On a desktop, one click (not the second press of a double-click) on the already-selected AI tab opens it when the AI
 has two live sessions or more, nothing lit. A touch screen with a hardware keyboard opens it by the keys (R017); there
 any finger press closes it. It does not open over a dialog, a secret ask, a picker or the help sheet.
@@ -59,14 +62,14 @@ most 48 characters (fixed), cut with "…", or "new session" (02). The mark on t
 
 | key | action |
 |---|---|
-| Up / Down, Command-Up / Command-Down | move the light; it stops at the ends (R131); a held key steps on repeat (R133) |
+| Up / Down, Command-Up / Command-Down | move the light one row; past the last row it goes to the first and back (R227, superseding R131); a held key steps on repeat (R133) |
 | Enter | show the lit session and close |
 | Escape | close, nothing changes; after following, back to the tab it opened on |
 | Command-N, Command-W, help, tab keys (`session_menu_passes`) | close the menu and act on its tab; Command-W asks about the lit session (7.10) (R136) |
 | plain Left / Right, typing, paste, every other key | nothing (R134) |
 
 While Command stays held after the menu was open, a tab key selects its tab as always and the menu opens under the
-next AI tab selected (R135); releasing Command (the key left of the space bar: Alt on a PC, R162) ends the following.
+next AI tab selected, its shown session lit (R135); releasing Command (the key left of the space bar: Alt on a PC, R162) ends the following.
 
 **Pointer.** Moving over a row lights it; press and lift on a row picks it; a press off the rows closes. From the opening
 click, a press that slides mostly sideways past `account_menu.tab_move_threshold` closes the menu and drags the tab;
@@ -81,19 +84,51 @@ leaves the front, a secret ask appears or the help opens.
 |---|---|
 | `window_keys` | "Command+ArrowUp": "previous_session", "Command+ArrowDown": "next_session" |
 | `session_menu_passes` | ["new_session", "archive_session", "help", "select_tab"] |
-| `ui_flags.session_menu_wrap_sessions` | false |
+| `ui_flags.session_menu_wrap_sessions` | true (false: the light stops at the ends, and the opening step stops there too) |
 | `ui_flags.session_menu_repeats` | true |
 | `ui_flags.session_menu_follows_tab_step` | true |
 
-## 7.17 Load (Command-L)
+## 7.17 Load (Command-L, `/load`)
 
-Command-L brings an archived session back (R152). Build this: on an AI tab it opens a list of that AI's archived
-sessions, newest first and lit, centred on the whole window, rows as 7.16's without the light; with none, nothing
-opens. Like a menu, it takes its keys and is not a modal. **Keys inside** (`ui_keys.previous`, `next`, `confirm`,
-`dismiss`): Up / Down move the light, stopping at the ends; Enter loads the lit session into the tab, live and shown;
-Escape closes, nothing changed; typing filters (R159). **Closes.** Enter, Escape, the tab leaving the
-front, a modal. **Sounds.** Open `sounds.session_menu_open`; a move `sounds.step` (R185); Enter `sounds.confirm`;
-Escape `sounds.menu_close` (empty in vanilla).
+Load brings an archived session back (R152). Command-L on an AI tab and `/load` typed in its prompt open it through the
+same path and are the same in every way (R219; 10.15). On the primary conversation's tab nothing opens and the problem
+line load-primary shows (02); off an AI tab Command-L is not bound.
+
+Load is a modal over the dimmed window with the outline (7.2), headed load-title (02), listing that AI's archived
+sessions newest first. Each row is the session's label, as the session menu names it (7.16), then load-row's
+"archived" time in local time, the whole cut with "…" to `account_menu.dialog_text_em` ems of the row's text. The lit
+row is drawn as a primary button, the others plain; the first row is lit at opening. At most 8 rows show at once
+(fixed); the rest are reached by the arrows and the wheel.
+
+```
+  ......+==========================================+......
+  ......||          Archived sessions             ||......
+  ......||  ( Fix the CI · archived Fri 4 Dec,  ) ||......   lit row
+  ......||    Release notes · archived Thu 3 ...  ||......
+  ......+==========================================+......
+```
+
+The server sends the list a page at a time: the first as Load opens, the next once the light or the rows shown reach
+the last row held. Until the first page comes the card says load-asking; with no archived session, load-none; while a
+later page comes, load-more under the rows; when the list cannot come, load-failed or load-no-server (02).
+
+**Keys inside** (fixed keys, no modifier, each on its press and never on a repeat): Up / Down move the light one row,
+stopping at the ends, and scroll the rows shown to keep it in view; Enter loads the lit session; Escape backs out with
+nothing sent (10.11). The wheel moves the rows shown and keeps the light among them. A click on a row loads it. Every
+other key does nothing. Build this: typing filters the list (R159).
+
+**A load.** The server decides it at once: the session is open again under its own id, at its place by creation in the
+session menu (not the top), and its harness resumes it at its next prompt. The press is answered in its frame: the
+session's page shows at once, pending, with the AI at work and the prompt empty and typable; what is entered there goes
+to the session once it is back. Prompts that waited or were queued when it was archived are not sent but listed in one
+notice for the person to send again; with none, nothing is written, and the tab showing the session is the answer. A
+load counts under the session limit (02) and is refused past it with a line saying why; a refused load puts the tab
+back on the session it showed, what was entered there back in the held bubble. One create or load of a tab's is with
+the server at a time (10.3). A load of the session already shown or already on its way does nothing.
+
+**Closes.** A load (Enter or a click), Escape, the tab leaving the front, a press outside the card, or a secret ask coming over it; closing sends
+nothing. **Sounds.** Escape plays `sounds.cancel`, the modals' back-out cue (R179). Opening, a move and a load play
+nothing. Build this: a load plays `sounds.confirm`, the modals' accept cue (R179).
 
 ## 7.18 Account menu (touch screens)
 
@@ -136,6 +171,8 @@ after) or Enter on a draft of `/model` or `/effort` alone (the draft goes); on t
 
 Rows: the heading, then the catalog's models in catalog order (not "default"), or the current model's efforts; none,
 one line. Lit at opening: the current model or effort (else the catalog's default effort), else the first.
+A choice changes only the session the tab shows; the AI's other sessions and every other tab keep their model and
+effort (R224).
 
 **Keys inside** (every other binding but `select_tab` is off): ArrowUp / ArrowDown, and the picker's own chord again,
 light the previous / next choice, wrapping (R159); the other picker's chord switches picker; Enter chooses: the draft

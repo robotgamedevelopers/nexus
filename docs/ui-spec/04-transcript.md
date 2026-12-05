@@ -31,8 +31,8 @@ sent (R096). A broken session is a red cursor (R033).
 ## 4.2 The column
 
 Everything in the column belongs to the session it shows: scroll position, selection, find, folds and the bar are that
-session's own, restored exactly when the person switches back (R216; 0.2.17). One scrolling column of items, newest at the bottom, the prompt under it, inside a dark rounded panel the prompt's
-width. The AI's text starts on the panel's left edge (shared with the bar's first lamp and the prompt's text); the
+session's own, restored exactly when the person switches back (R216, R224; 0.2.17). One scrolling column of items,
+newest at the bottom, the prompt under it, inside a dark rounded panel the prompt's width. The AI's text starts on the panel's left edge (shared with the bar's first lamp and the prompt's text); the
 person's messages end on its right edge. Every size in points is multiplied by k.
 
 ```
@@ -126,8 +126,13 @@ rulings on its width and edge (R073) treat it as unboxed text, and R040's dark r
 Bubble geometry, at most `ui_style.person_bubble_max_percent` of the column, then narrowed by part 05's balancing;
 fill `transcript_style.fill`; text Body (Strong with `person_bold`) in `person_ink`. A message whose whole text is a key
 of `transcript_style.message_inks` takes that colour (shipped: none). With `sent_outline_width` above 0 an outline in
-`sent_outline_ink` is drawn inside the edge (shipped: none). Markdown keeps the person's line feeds. Pictures sent with
-it stand above the text bubble (4.4.9); a message of images alone has no text bubble.
+`sent_outline_ink` is drawn inside the edge (shipped: none). Markdown keeps the person's line feeds. What the person
+typed is what the bubble shows (R226): with `transcript_style.person_headings` `"as_prompt"` (shipped), a heading in
+the message (a `#` line, or a line over a line of `=` or `-`) draws at the body's size and in the person's weight, as
+the prompt drew it (05), its markers hidden as before; bold inside it draws plain and code stays code. So a stray `=`
+typed under a line never makes the message a title. `"headings"` draws a person's headings as an AI's reply does
+(4.4.1); any other value is refused. AI replies, notices and bus messages are not affected. Pictures sent with it stand
+above the text bubble (4.4.9); a message of images alone has no text bubble.
 
 ### 4.3.3 Notice
 
@@ -141,7 +146,7 @@ it stand above the text bubble (4.4.9); a message of images alone has no text bu
 A Notice entry that is not a switch or a compaction: an answer to the person's command, or a kept line (4.1). Caption
 geometry, fill `transcript_style.fill`, left edge, notice tone in `notice_ink`. With technical detail the plain sentence
 shows, then a toolkit button (Default medium, 11.4) reading `ui_text.show_details`; pressed, the whole text and
-`ui_text.hide_details`. The open state is per tab and entry and not kept across launches. It has no key (R210, R211;
+`ui_text.hide_details`. The open state is per session and entry (R216) and not kept across launches. It has no key (R210, R211;
 10.10). A notice carrying an account email that is not a switch
 line draws as one Body label in the status tone; `switch_email_ink` is read only by a branch no entry reaches.
 
@@ -201,6 +206,13 @@ modes, never stacked, gone when credits return or the account changes, surviving
 edge, outline `credits_outline_width`; lines in `ui_colors.credits_ink`: `ui_text.credits_out` (Strong), the account's
 email else its name (Body), `ui_text.credits_resets_at` in local time with the `clock` names (Body). No state cursor
 draws while out (part 06).
+
+Every harness shows this same bubble (R225). Grok is the case that needs reading: when Grok refuses a prompt with a
+generic error, its driver logs the error's code and data (emails and token-like runs redacted) and reads Grok's own
+billing (the read the turn's start made, else one query, at most once until a turn succeeds). Included credits used up
+(100% or more) with on-demand billing off is out of credits, resetting at the billing period's end, so the bubble shows
+the account's email and that reset time. On-demand billing on, credits left, or a billing read that tells nothing
+leaves the refusal as it was (the session is Down); no cause is made up.
 
 ### 4.3.10 Message from another AI
 
@@ -306,8 +318,17 @@ columns + `list_gap_em`). Items stand `list_item_gap_lines` apart. The marker is
 ```
 
 Automatic layout, at most the reply's width, on the start edge; cells in the chat tone, aligned as the Markdown says
-(`:---:` centre, `---:` end); header text Strong (code MonoStrong, fixed). Build this: the table's four outer corners are rounded and the header
-fill is clipped to them (R020); Not determined: the radius. Too wide: words break only in the columns that must, the
+(`:---:` centre, `---:` end); header text Strong (code MonoStrong, fixed). Every Markdown table in the transcript (an
+AI's reply, a notice, a server answer) has its four outer corners rounded at `ui_style.table_corner_radius` × k, each
+corner cell rounding its rules and its fill with it, so the header fill is clipped to them (R020, R223).
+
+**Highlighted cell.** A cell written whole between `==` (`==**7**==`) is highlighted: its markers are gone and its
+words stand on a rounded chip filled with the working blue (the busy cursor's bright end, `ui_style.cursor_busy_bright_*`,
+06), corners `ui_style.table_highlight_radius` × k, padded `table_highlight_padding` × k at its two ends, its ink
+`ui_colors.table_highlight_ink`. Only a whole cell: `==` inside a cell's words is text (`a == b`). /agents' total uses
+it (4.5.4).
+
+Too wide: words break only in the columns that must, the
 column with the longest word first; the table never passes the reply's edge or scrolls. A table cut between pieces
 keeps its column widths through two unseen sizing rows. On iOS and Android a reply holding a table stretches to the
 column's full width and its tables stand outside the prose measure (fixed). A double-click in a cell quotes that cell
@@ -366,14 +387,43 @@ at `prompt_markup_opacity`, values one body em to their right (fixed), rows `lis
 values alone is one column. Values are inline Markdown: code in the monospace face with no chip, links in the link
 colour. As wide as its content.
 
-**4.5.4 /agents answer.** `/agents` answers in one bubble, like `/usage`: the number of active agents of the session's
-AI, the same count as the knight rider bar's lamps (R093). It changes nothing. Not determined: its exact words.
+**4.5.4 /agents answer.** `/agents` is answered by the server in every state (working, idle, out of credits, signed
+out), never handed to the AI, and changes nothing (R093, R223). Its answer is one notice bubble (4.3.3) holding one
+Markdown table (4.4.6) and nothing else: no heading line. The count is the knight rider bar's (06), the AI's own turn
+among them.
 
 ```
-  .--------------------------.
-  | 5 active agents          |   usage box, notice tone
-  '--------------------------'
+  .-------------------------------------------.
+  | Model      | Agents | low | medium | high |   header row: code_fill, Strong
+  |------------+--------+-----+--------+------|
+  | Opus 5.5   |   6    |     |   3    |  3   |   most agents first,
+  | Sonnet 5.5 |   1    |  1  |        |      |   then by name
+  | **Total**  | (7)    |  1  |   3    |  3   |   bold; (7) on the light-blue chip
+  '-------------------------------------------'   outer corners rounded
 ```
+
+- **Rows.** One per model, by its short name: a Claude model id becomes its family and version (`claude-opus-5-5` is
+  "Opus 5.5"; a date part and a `[1m]` suffix are left out); other harnesses' names stand as given. Most agents
+  first; ties by name, so the order never changes between two asks. A child whose model is not known is counted on a
+  row named `—`.
+- **Columns.** "Model" (start-aligned), "Agents" (centred), then one column per effort level some agent runs at, in
+  the order none, minimal, low, medium, high, xhigh, max (any other level after them, by name), each centred, a zero
+  left blank. A child with a known model but no reported effort counts at that model's default effort. When no
+  agent's effort is known there are no effort columns; when some are known and some not, a `—` column comes last.
+- **Total.** The last row: "Total" in bold, the grand total in bold on the highlighted chip (`==**7**==`, 4.4.6),
+  then each effort column's total in bold, blank for zero.
+- **None at work.** The answer is the one line "No agents at work".
+
+The AI's own turn counts at the session's model and effort. What each harness reports of a child agent (nothing is
+looked up for what is not reported; it shows as `—` or falls back as above):
+
+| harness | count | model | effort |
+|---|---|---|---|
+| Claude | yes | yes (the Agent call's, then the child's own messages') | no |
+| Codex | yes | yes | yes |
+| Grok | yes | yes | no |
+| Muse | yes | no | no |
+| Antigravity | yes | no (only a role) | no |
 
 **4.5.5 Bare /name answer.** `/name` alone changes nothing and answers in one bubble, like `/usage`, with the session's
 current name (R144). `/name <text>` sets the name and `/name clear` clears it, each writing nothing (R143). Not
@@ -501,6 +551,10 @@ Configurable `transcript_style` values (shipped):
 | `ui_style.bubble_padding_x` / `_y`, `bubble_max_percent`, `person_bubble_max_percent` | 29.96 / 21, 66.666667, 50 |
 | `ui_style.entry_gap`, `column_inset`, `list_column_em`, `code_line_height`, `quote_line_pitch` | 44.8, 16.8, 0.7, 1.3, 1.2 |
 | `ui_style.transcript_selection_opacity`, `credits_outline_width`, `connecting_text_size` | 0.65, 1, 56 |
+| `ui_style.table_corner_radius` | 8 |
+| `ui_style.table_highlight_radius` / `table_highlight_padding` | 6 / 6 |
+| `ui_colors.table_highlight_ink` | "#0c0f13" |
+| `transcript_style.person_headings` | "as_prompt" ("as_prompt" or "headings") |
 
 The parser accepts and ignores the retired keys `goal_label`, `goal_gap`, `goal_max_height_percent`,
 `goal_min_height`. Other `transcript_style` keys are other parts': `pending_*`, `person_flash_*` (05); `scanner_*` (06);
@@ -520,4 +574,6 @@ Fixed values not stated in the prose above:
 | (fixed) out-of-credits line roles | Strong, Body, Body |
 | (fixed) bus label role | Meta |
 | (fixed) goal radius / outline colour | `prompt_style.radius` / the caret's lamp |
-| (fixed) Details open state | per tab and entry, not kept across launches |
+| (fixed) Details open state | per session and entry, not kept across launches |
+| (fixed, server policy) /agents words | "Model", "Agents", "Total", "—" (unknown), "No agents at work" |
+| (fixed, server policy) /agents effort order | none, minimal, low, medium, high, xhigh, max |
