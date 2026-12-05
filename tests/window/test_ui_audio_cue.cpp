@@ -254,7 +254,9 @@ void cancelLetsGo() {
     CHECK(readSurfaceFrom(read("policy/rules/config.json"), surface));
     const Chirp& cancel = surface.cancelChirp;
     CHECK(cancel.gain > 0 && cancel.notes == 1 && cancel.then.empty() && !cancel.noise);
-    CHECK(cancel.startHz == cancel.endHz && cancel.attackMs >= 15 && cancel.durationMs <= 80);
+    // A soft start: the rise is at least a third of the cue (it was 15 ms of 60; he halved the length: "make the esc
+    // sound from popup dialog 50% shorter").
+    CHECK(cancel.startHz == cancel.endHz && cancel.attackMs >= cancel.durationMs / 3 && cancel.durationMs <= 80);
     const Chirp& ah = body(surface.sessionNewChirp);
     const double middle = std::sqrt(double(ah.startHz) * ah.endHz);
     CHECK(semitones(2 * cancel.startHz, middle) <= 2);
