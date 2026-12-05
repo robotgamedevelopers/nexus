@@ -172,7 +172,8 @@ struct Window {
             const auto& s = view.windowApp.surface;
             names.push_back(&cue == &s.sessionCloseChirp ? "close" : &cue == &s.cancelChirp ? "cancel" :
                             &cue == &s.confirmChirp ? "confirm" : &cue == &s.closeChirp ? "overlay close" :
-                            &cue == &s.sessionNewChirp ? "new" : &cue == &s.tabChirp ? "tab" : "other");
+                            &cue == &s.sessionNewChirp ? "new" : &cue == &s.tabChirp ? "tab" :
+                            &cue == &s.selectChirp ? "select" : "other");
         };
         publish();
         for (int i = 0; i < 3; ++i) frame();
@@ -1654,9 +1655,11 @@ void lastSessionKeepsCommandW() {
 // when closed. iconic, for closing a session, and distinct from other sounds."; "please don't play the close overlay
 // sound when i go cmd-w on an ai session"): sounds.session_close, requested exactly once by each close and by nothing
 // else, on the press. Command-W on a terminal's tab closes it with the cue and no tab blip; the archive question
-// answered yes (Enter) requests it once and never the accept cue or the overlay's close beside it; backed out of by
-// Escape it requests `cancel` alone, by a press outside no close cue. Plants: drop View::chirpClosed from view.cpp's
-// CloseTab (the terminal check fails) or from FrameHost's archiveSession (each yes check fails); call it twice (every
+// answered yes (Enter) plays the generic selection sound alone, sounds.select, the tab's "bloop", and never the close cue
+// beside it (Glenn, 2026-12-05: "can you please make sure when I go \"enter\" in archive session, it just plays the same
+// \"bloop\" as tab selection? This is our generic \"selection\" sound see."); backed out of by Escape it requests
+// `cancel` alone, by a press outside no close cue. Plants: drop View::chirpClosed from view.cpp's CloseTab (the
+// terminal check fails); play the close cue on the archive's yes as well (each yes check fails); call it twice (every
 // "exactly once" fails); play the tab blip for the neighbour a close leaves selected (the terminal check fails).
 void everyCloseRequestsTheCloseCueOnce() {
     Window w({{1, "first"}, {2, "second"}, {3, "third"}, {4, "fourth"}});
@@ -1690,7 +1693,10 @@ void everyCloseRequestsTheCloseCueOnce() {
         w.names.clear();
         w.key(PrAppKey_Enter, PrAppKeyCode_Enter);
         CHECK(!w.view.modal && w.closesOf(sent, shown) == 1);
-        CHECK((w.names == std::vector<std::string>{"close"}));
+        CHECK((w.names == std::vector<std::string>{"select"}));
+        CHECK(w.heard.size() >= 1 && w.heard.back().startHz == w.view.windowApp.surface.tabChirp.startHz &&
+              w.heard.back().endHz == w.view.windowApp.surface.tabChirp.endHz &&
+              w.heard.back().durationMs == w.view.windowApp.surface.tabChirp.durationMs);  // the tab's own bloop
         w.open.erase(std::remove_if(w.open.begin(), w.open.end(), [shown](const auto& o) { return o.first == shown; }),
                      w.open.end());
         w.publish();

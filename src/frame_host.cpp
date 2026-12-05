@@ -1632,7 +1632,7 @@ void FrameHost::wire() {
     // Command-W, answered yes: a stop of the session's turn, then the session archived (a close that says so, carried
     // out while its AI works too) and an ensure of its AI (sync::closeActions). The tab shows the neighbour.
     // The session is the one the tab shows, or (Command-W from the open session menu) another live session of its AI.
-    view->archiveSession = [this](std::uint64_t id) {
+    view->archiveSession = [this](std::uint64_t id, bool closeCue) {
         if (!model->tab_count() || !link) return;
         const bool shown = mirror.session(model->tab(model->active()).id) == id;
         bool live = shown;
@@ -1644,7 +1644,9 @@ void FrameHost::wire() {
             view->problem = "This tab shows no session that can be archived.";
             return;
         }
-        view->chirpClosed();    // the close cue, once, in place of any accept cue, before the sends (view.h)
+        // The close cue, once, before the sends (view.h), unless the question's yes played its accept cue in its place
+        // (Glenn, 2026-12-05: Enter on "Archive session?" plays the generic selection sound alone).
+        if (closeCue) view->chirpClosed();
         for (auto action : actions) link->send(std::move(action));
     };
     // Command-W on the new session's page before the server made it (Glenn, 2026-12-04: "please always, immediately,

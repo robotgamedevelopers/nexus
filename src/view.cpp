@@ -8366,7 +8366,7 @@ struct Builder {
                 if (view.windowApp.surface.flags.archive_clean_session_without_asking && tab.draft.empty() &&
                         tab.held.empty() && tab.queue.empty() && view.sessionLooksClean && view.sessionLooksClean(id) &&
                         view.archiveSession) {
-                    view.archiveSession(id);    // its close cue: FrameHost's archiveSession, View::chirpClosed
+                    view.archiveSession(id, true);  // its close cue: FrameHost's archiveSession, View::chirpClosed
                     break;
                 }
                 openModalCard(view, "archive_session", id);
@@ -9630,8 +9630,9 @@ bool openModalCard(View& view, std::string id, std::uint64_t subject, std::map<s
     return true;
 }
 
-void modalCue(View& view, bool accept) {
-    view.chirp(accept ? view.windowApp.surface.confirmChirp : view.windowApp.surface.cancelChirp);
+void modalCue(View& view, bool accept, std::string_view acceptCue) {
+    const auto& s = view.windowApp.surface;
+    view.chirp(!accept ? s.cancelChirp : acceptCue == "select" ? s.selectChirp : s.confirmChirp);
 }
 
 void answerModal(View& view, bool yes, bool cue) {
@@ -9645,13 +9646,15 @@ void answerModal(View& view, bool yes, bool cue) {
     // ... and a modal whose declaration says cancel_cue false leaves quietly on no (Glenn, 2026-12-04: "Archive session
     // popup, don't play anything on exit (esc)").
     const bool known = it != modals.end();
-    if (cue && !(yes && known && it->second.ownCue) && !(!yes && known && !it->second.cancelCue)) modalCue(view, yes);
+    if (cue && !(yes && known && it->second.ownCue) && !(!yes && known && !it->second.cancelCue))
+        modalCue(view, yes, known ? std::string_view(it->second.acceptCue) : std::string_view("confirm"));
     if (!yes || it == modals.end()) return;
     const std::string& action = it->second.action;
     if (action == "archive_session") {
-        // A session closes: its close cue comes from the one close point, FrameHost's archiveSession (View::chirpClosed),
-        // in place of the accept cue (own_cue).
-        if (view.archiveSession) view.archiveSession(ask.subject);
+        // A session closes: with own_cue its close cue comes from the one close point, FrameHost's archiveSession
+        // (View::chirpClosed), in place of the accept cue; without (the shipped archive_session, accept_cue "select":
+        // Glenn, 2026-12-05) the accept cue above is its one sound.
+        if (view.archiveSession) view.archiveSession(ask.subject, known && it->second.ownCue);
     } else if (action == "logout") {
         if (view.logout && !view.logout() && view.problem.empty()) view.problem = view.look->words.logout_failed;
     }

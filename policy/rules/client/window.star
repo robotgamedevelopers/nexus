@@ -269,8 +269,9 @@ def _account_menu(config):
 # declaration says only what differs from _MODAL_DEFAULTS: its title, its lines ({name} fields the window fills: {ai},
 # {account}), its buttons, the action its "yes" runs (one the window knows: window_app.h kModalActions), and own_cue
 # when that action plays its own cue (a session closed plays the close cue, never the accept cue as well). Every modal
-# plays the same accept and cancel cues (sounds.confirm, sounds.cancel); no declaration chooses its own. A fork
-# rewords or adds one with `modals` in its config, by id, over these.
+# plays the same cancel cue (sounds.cancel); yes plays accept_cue, "confirm" (sounds.confirm) unless the declaration says
+# "select", the generic selection sound (sounds.select, the tab's "bloop"). A fork rewords or adds one with `modals` in
+# its config, by id, over these.
 _MODAL_DEFAULTS = {
     "lines": [],
     "fields": [],
@@ -278,6 +279,7 @@ _MODAL_DEFAULTS = {
     "own_cue": False,
     "cancel_cue": True,
     "open_cue": False,
+    "accept_cue": "confirm",
     # The title is centred across the card (Glenn, 2026-12-04: "CENTER THE TITLE HORIZONTALLY"); "left" is the other.
     "title_align": "center",
 }
@@ -290,7 +292,10 @@ def _modals(config):
         # It shows with a cue of its own, the close cue's higher note (open_cue; Glenn, 2026-12-04: "or possibly, play the
         # sound when it shows?", "the higher pitched on", "then the exit sound makes sense"), so backing out has
         # something to answer.
-        "archive_session": {"title": "Archive session?", "action": "archive_session", "own_cue": True, "open_cue": True},
+        # Yes (Enter, Return, a click or a tap) plays the generic selection sound alone, the tab's "bloop", never the close
+        # cue on top (Glenn, 2026-12-05: "can you please make sure when I go \"enter\" in archive session, it just plays
+        # the same \"bloop\" as tab selection? This is our generic \"selection\" sound see.").
+        "archive_session": {"title": "Archive session?", "action": "archive_session", "accept_cue": "select", "open_cue": True},
         # /logout: which account, in the question alone.
         "logout": {"title": sign_out + " of {account}?", "action": "logout"},
     }
