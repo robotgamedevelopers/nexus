@@ -2079,6 +2079,8 @@ void test_load() {
         CHECK(openOn(fs, ds, options));
         CHECK(ds.archived(2) && ds.find(2) == nullptr && ds.size() == 1 && ds.archivedPage("ada", 0, 20).size() == 1);
     }
+}
+
 // An archive (Command-W, confirmed) writes nothing into the conversation: the person sees nothing (Glenn, 2026-12-04:
 // "remove arll these, log only."); the server log has one line. Red with "This session was archived." planted back.
 void test_archive_writes_nothing() {
