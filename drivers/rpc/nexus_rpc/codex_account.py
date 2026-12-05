@@ -11,7 +11,7 @@ from pathlib import Path
 
 from . import served
 from .account_runtime import EnrollmentRefused, cache_env, nova_stand_ins
-from .git_grant import push_guard, with_push_guard
+from .git_grant import git_config_env, push_guard, with_push_guard
 
 PERSONAL_PAID_PLANS = frozenset({"go", "plus", "pro", "prolite", "promax"})
 PROFILE = "nexus-chat"
@@ -306,6 +306,12 @@ def chat_command(binary, home, cwd, *, keep_out=(), limited=False, write_dirs=()
     its TMPDIR. git_grant: the driver's GitHub grant (git_grant.GitGrant) whose sockets the AI's git reaches."""
     if admin:
         settings = admin_settings() + (list(MEMORY_OFF) if memory_off else [])
+        # The push guard goes to the admin's git as to every AI's (docs/security.md, "The push guard"). Codex's shell drops
+        # an inherited variable whose name holds KEY by default (GIT_CONFIG_KEY_0), leaving a count with no pair, so the
+        # launcher's git settings are named again, whole, for its shell.
+        if push_guard(os.environ):
+            settings.append("shell_environment_policy.set={" + ", ".join(
+                f"{name}={json.dumps(value, ensure_ascii=False)}" for name, value in git_config_env(os.environ).items()) + "}")
         if project_socket:
             settings.extend(['mcp_servers.nexus.command="/usr/bin/nc"',
                              "mcp_servers.nexus.args=" + json.dumps(["-U", str(project_socket)]),

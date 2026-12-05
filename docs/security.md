@@ -85,7 +85,11 @@ one, holding `git-hooks/`), and the launcher every AI's driver line runs through
 `core.hooksPath` naming its `git-hooks` to the driver's environment, after the git settings already there
 (`GIT_CONFIG_COUNT` and its pairs). The Claude driver passes it to Claude's commands; the Codex, Antigravity, Grok and
 Muse drivers give it to the AI's walled shell and to Codex's shell after the GitHub grant's own settings, with the
-guard's directory (its hooks and the programs and rules they run) readable in the wall. With nothing installed there,
+guard's directory (its hooks and the programs and rules they run) readable in the wall, Claude's limited wall as the
+others (`wall.ts` `pushGuardOf`). The admin's git has it too: the Claude and RPC drivers' commands inherit the driver's
+environment, and the Codex driver names the launcher's git settings again for Codex's shell, which drops
+`GIT_CONFIG_KEY_0` by default. Every harness's way is one row of `tests/driver/push_guard_cases.json`, and each driver's
+test fails when a harness has none. With nothing installed there,
 the AI starts as before and the server log says, once at the server's start, that no push guard is installed and where
 it goes; a guard another user owns or could change refuses the start. Placing it is an operator step: neither
 `nexus-server install` nor `tools/nexus-deploy-main` creates `~/.nexus/server/push-guard`, and the fleet's `push-guard`
