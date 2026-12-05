@@ -2,7 +2,8 @@
 # fleet's self-hosted runners"; restored for this workflow 2026-11-26: "Yes, fleet runners"), for every pull request and
 # every push to main; no job needs a secret. .github/hosted-runners-check.sh refuses a GitHub-hosted runs-on in every
 # workflow under .github/workflows, the nightly's included. The runners are nexus's own (registered to this repository only,
-# label nexus-pr, from the fleet's machine records): Linux on amd-3 and intel, macOS on the macbook, Windows on captain.
+# label nexus-pr, from the fleet's machine records): Linux on amd-1, amd-2, amd-3, intel and hetzner2 (vision's carry nexus-build
+# alone, for the window jobs), macOS on mini-m5, Windows on captain.
 # A pull request from a fork runs only after a maintainer approves it (the repository's Actions setting), since it runs
 # on our machines. The nightly (.github/workflows/nightly.yml) runs from main on its own runner group.
 #
