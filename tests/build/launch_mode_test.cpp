@@ -76,7 +76,8 @@ int main() {
     CHECK((seen({"nexus-server", "status"}) == std::vector<std::string>{"nexus-server", "status"}));
     CHECK((seen({app, "--windowed"}) == std::vector<std::string>{app, "--windowed"}));
     CHECK((seen({app}) == std::vector<std::string>{app}));
-    CHECK((seen({app, "ui", "show", "ui_style.body_size"}) == std::vector<std::string>{app, "show", "ui_style.body_size"}));
+    // No ui word any more: the window sees what it was given, untouched.
+    CHECK((seen({app, "ui", "show"}) == std::vector<std::string>{app, "ui", "show"}));
 
     if (failures != 0) {
         std::fprintf(stderr, "launch_mode_test: %d failed\n", failures);
