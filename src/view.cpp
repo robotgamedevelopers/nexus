@@ -10140,13 +10140,24 @@ bool routeSessionMenu(View& view, PrUi* ui, const PrAppEvent& event) {
                 [&](const Shortcut& s) {
                     return s.command == WindowCommand::StepSession && s.key == key && s.modifiers == modifiers;
                 });
+            // Enter and Escape answer the menu with Command still held too, as the menu's own keys (Glenn, 2026-12-05:
+            // "Can you please fix it so that even if i am still holding cmd, enter will select the session from the
+            // menu. same for esc"): the menu opened by Command-Up/Down is above the prompt, so while it shows
+            // Command-Enter is never the prompt's send nor Command-Escape a stop. Command is style.h's, by key position
+            // (Meta on a Mac, Alt on a PC keyboard).
+            const auto orCommand = [&](const std::string& name) {
+                PrAppKey ck{};
+                PrAppModifierFlags cm{};
+                return is(name) || (!name.empty() && uiChord(name, ck, cm) && ck == key &&
+                                    PrAppModifierFlags(cm | style::kCommand) == modifiers);
+            };
             std::optional<SessionMenuGesture::Key> k;
             if (bound != view.windowApp.shortcuts.end()) k = bound->argument > 0 ? SessionMenuGesture::Key::Down
                                                                                   : SessionMenuGesture::Key::Up;
             else if (is(keys.previous)) k = SessionMenuGesture::Key::Up;
             else if (is(keys.next)) k = SessionMenuGesture::Key::Down;
-            else if (is(keys.confirm)) k = SessionMenuGesture::Key::Enter;
-            else if (is(keys.dismiss)) k = SessionMenuGesture::Key::Escape;
+            else if (orCommand(keys.confirm)) k = SessionMenuGesture::Key::Enter;
+            else if (orCommand(keys.dismiss)) k = SessionMenuGesture::Key::Escape;
             // Any other key is the menu's and does nothing: it is modal for keys until Enter or Escape (Glenn,
             // 2026-12-04, "i then press enter to select", "or esc to abort"; agreed "sure" to the modal menu).
             else k = SessionMenuGesture::Key::Other;

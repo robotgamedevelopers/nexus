@@ -1563,6 +1563,57 @@ void commandMovesTheLightAndEnterShows() {
     CHECK(w.lit() == std::optional<std::size_t>(0) && w.shownRow() == std::optional<std::size_t>(1));
 }
 
+// Glenn, 2026-12-05: "Can you please fix it so that even if i am still holding cmd, enter will select the session from
+// the menu. same for esc": with the menu Command-Down opened, Command still held, Command-Enter picks the lit row as
+// Enter does (its cue, the session shown) and sends nothing to the AI (no force send, no take, no stop); Command-Escape
+// closes it as Escape does (silent, the session as it was, nothing hidden) and stops nothing. Plants: read the menu's
+// confirm and dismiss keys with no Command alone (each goes to the menu as any other key: the menu stays open).
+void commandEnterAndEscapeAnswerTheMenu() {
+    const auto prompts = [](const Window& w, std::size_t from) {
+        std::size_t n = 0;
+        for (std::size_t k = from; k < w.link.sent.size(); ++k) {
+            const auto kind = w.link.sent[k].kind;
+            n += kind == sync::ActionKind::Send || kind == sync::ActionKind::Queue || kind == sync::ActionKind::Stop ||
+                 kind == sync::ActionKind::TakeQueue;
+        }
+        return n;
+    };
+    {
+        Window w({{1, "first"}, {2, "second"}});
+        w.model.set_draft(w.model.active(), "draft stays");
+        w.frames(2);
+        w.commandArrow(false);                              // the light on "second", Command still held
+        CHECK(w.menuShows() && w.lit() == std::optional<std::size_t>(0));
+        const auto sent = w.link.sent.size();
+        const auto confirms = w.heardOf("confirm");
+        w.key(PrAppKey_Enter, PrAppKeyCode_Enter, style::kCommand);
+        w.frames(2);
+        CHECK(!w.menuShows() && w.transcriptHas("second") && !w.transcriptHas("first"));
+        CHECK(w.heardOf("confirm") == confirms + 1);
+        CHECK(prompts(w, sent) == 0 && w.ai().held.empty());     // the draft was not sent: it is kept for "first"
+        CHECK(w.ai().draft.empty());
+        w.view.showSession(1);
+        w.frames(2);
+        CHECK(w.ai().draft == "draft stays" && prompts(w, sent) == 0);
+    }
+    {
+        Window w({{1, "first"}, {2, "second"}});
+        int hidden = 0;
+        w.view.hide = [&] { ++hidden; };
+        w.activity[1] = sync::Activity::Working;
+        w.publish();
+        w.frames(2);
+        w.commandArrow(false);
+        CHECK(w.menuShows());
+        const auto sent = w.link.sent.size();
+        const auto cues = w.cues;
+        w.key(PrAppKey_Escape, PrAppKeyCode_Escape, style::kCommand);
+        w.frames(2);
+        CHECK(!w.menuShows() && !w.view.sessionMenu.gesture.open() && w.transcriptHas("first"));
+        CHECK(prompts(w, sent) == 0 && hidden == 0 && w.cues == cues);
+    }
+}
+
 // Escape on a menu Command-Down opened and moved closes it and changes nothing: the same session, no light, and the
 // overlay stays (Escape backs out one context). Plants: pick the lit row on Escape; let Escape go on to hide.
 void escapeAbortsAndHidesNothing() {
@@ -2730,6 +2781,7 @@ int main(int argc, char** argv) {
             {"eachSessionKeepsItsOutputWindow", eachSessionKeepsItsOutputWindow},
             {"commandNShowsTheAIAtWork", commandNShowsTheAIAtWork},
             {"aSwitchIsCompleteInItsFirstFrame", aSwitchIsCompleteInItsFirstFrame},
+            {"commandEnterAndEscapeAnswerTheMenu", commandEnterAndEscapeAnswerTheMenu},
         };
         const auto test = named.find(argv[2]);
         if (test == named.end()) return 2;
@@ -2754,6 +2806,7 @@ int main(int argc, char** argv) {
     commandWrapsBothWays();
     commandMovesTheLightAndEnterShows();
     escapeAbortsAndHidesNothing();
+    commandEnterAndEscapeAnswerTheMenu();
     commandMenuIsModal();
     commandOpensOneRow();
     commandMenuIsStill();
