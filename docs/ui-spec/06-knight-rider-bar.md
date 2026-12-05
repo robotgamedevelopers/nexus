@@ -285,6 +285,9 @@ truly at the right of the screen, then you do :)". The bar is to use the full wi
 when the lamps reach the right edge. v1.0.19 still halves the room (`/ 2 + 1`, `src/view.cpp:5563`): see
 Disagreements. The fix is in progress.
 
+Newest ruling on the caption, Glenn, 2026-12-05 (live): "You can keep the number bubble at the end, but don't do +5, we can't count that many, just put the total # in there". The end caption is to show the total number of active agents, not `+N`. v1.0.19
+shows `+N` (`src/view.cpp:5632`): see Disagreements. The fix is in progress.
+
 Gap between lamps: `transcript_style.scanner_gap`, 4.2 points before zoom (0.15 of the body size).
 
 ### The head: curve and motion
@@ -690,9 +693,12 @@ No element or action of the bar lacks a keyboard path.
    this" / "Unless you are truly at the right of the screen, then you do :)". The ruling: the full width, `+N` only at
    the right edge. Fix in progress.
 12. Bubbles beside a long bar: v1.0.19 keeps the person's bubbles beside the bar however far it reaches (`src/view.cpp:5518-5545`), against Glenn, 2026-12-05 (live): "I guess, maybe if you go past 50% then we need to put the human bubbles above it? That's OK when you do that." The ruling: above the bar once it passes 50% of the row (configurable). Fix in progress.
+13. Count caption: v1.0.19 shows `+N`, the agents not drawn (`src/view.cpp:5628-5632`), against Glenn, 2026-12-05 (live): "You can keep the number bubble at the end, but don't do +5, we can't count that many, just put the total # in there". The ruling: the
+   caption shows the total of active agents. Fix in progress.
 
 ## Merged, not yet live
 
+- In progress (not merged): the end caption shows the total number of active agents instead of `+N` (Glenn, 2026-12-05 (live): "You can keep the number bubble at the end, but don't do +5, we can't count that many, just put the total # in there".)
 - In progress (not merged): The person's bubbles that share the bar's row stay beside it until the bar passes 50% of the row (a configurable share), then move to the line above the bar. v1.0.19 does not do this: the bubbles always stand beside the bar, whatever its length. (Glenn, 2026-12-05 (live): "I guess, maybe if you go past 50% then we need to put the human bubbles above it? That's OK when you do that.")
 - #987 (server, merged after v1.0.19): a broken session shows Down in the step it breaks and while its recovery is owed;
   the work the recovery starts shows Busy; a recovery still owed once the break is mended shows Busy
