@@ -1224,26 +1224,53 @@ struct Builder {
         view.phoneTitleFitting = view.phoneTitleShown != now;
     }
 
+    // The limit offer (window.star limit_choice: "Out of Fable. ..."): its choices are the selection dialog (selectionCard;
+    // 2026-12-05, its buttons went with every modal's), the caption its heading and each choice a row (its own chord in
+    // its words, as the policy names it: Glenn, 2026-12-02, "i have no idea about the at a limit ones"). Up and Down step
+    // the lit row, wrapping; Enter or a press picks it, and the chords still pick theirs; Escape closes the dialog with
+    // nothing chosen, leaving the caption alone above the transcript, where the chords still work. With no choice to
+    // make (reconnecting, or none available) the caption shows alone.
     void limitPanel(PrLayoutNode parent) {
         const auto& app = view.windowApp;
         if (!app.limitOffer.request) return;
-        const auto card = element(element(parent, Part::Footer), Part::CaptionBubble);
-        auto body = textStyle(PrKitTextRole_Body, kChatTone);
-        body.wrap = PrKitWrap_Wrap;
-        label(card, app.label, body);
-        auto option = [&](const char* choice, const std::string& target, const std::string& title) {
+        std::vector<std::pair<std::string, std::string>> choices;   // (choice, row text)
+        const auto option = [&](const char* choice, const std::string& target, const std::string& title) {
             if (target.empty() || title.empty() || app.limitOffer.waiting || !app.limitOffer.connected) return;
-            const auto id = std::to_string(app.limitOffer.session) + "/" + std::to_string(app.limitOffer.request) +
-                "/" + choice + "/" + target;
-            const auto button = prKitButton(kit, card, {.key = prHashString(sv(id), 0), .text = sv(title)}, {});
-            if (!asking && !view.accountPicker && view.displayedLimit == app.limitOffer &&
-                    prKitActivated(kit, button) && view.resolveLimit) {
-                view.resolveLimit(app.limitOffer, choice);
-                promptAnotherRound(card);   // and the card goes in another round now, not on the server's reply
-            }
+            choices.push_back({choice, title});
         };
         option("account", app.limitOffer.account, app.limitAccountLabel);
         option("model", app.limitOffer.model, app.limitModelLabel);
+        const bool dialog = !choices.empty() && !asking && !view.accountPicker && view.limitDismissed != app.limitOffer;
+        if (!dialog) {
+            const auto card = element(element(parent, Part::Footer), Part::CaptionBubble);
+            auto body = textStyle(PrKitTextRole_Body, kChatTone);
+            body.wrap = PrKitWrap_Wrap;
+            label(card, app.label, body);
+            return;
+        }
+        if (view.limitLit != app.limitOffer) {
+            view.limitLit = app.limitOffer;
+            view.limitHighlight = 0;
+        }
+        view.limitHighlight = std::min(view.limitHighlight, choices.size() - 1);
+        if (!view.limitShown) prKitSetOpen(kit, parent, true);
+        std::vector<AccountItem> items{{app.label, "", false}};
+        for (std::size_t i = 0; i < choices.size(); ++i)
+            items.push_back({choices[i].second, "limit:" + choices[i].first, i == view.limitHighlight});
+        const auto id = std::to_string(app.limitOffer.session) + "/" + std::to_string(app.limitOffer.request);
+        const PrLayoutNode card = selectionCard(parent, "limit", prHashString(sv("limit/" + id), 0), items);
+        if (card == kPrLayoutNodeNone) {
+            // Prax's own dismissal (a press outside): closed, as Escape closes it.
+            if (view.limitShown) view.limitDismissed = app.limitOffer;
+            view.limitShown = false;
+            return;
+        }
+        view.limitShown = true;
+        limitDrawn_ = true;
+        const auto& keys = view.windowApp.surface.keys;
+        const auto count = choices.size();
+        if (uiKey(card, keys.previous)) view.limitHighlight = (view.limitHighlight + count - 1) % count;
+        if (uiKey(card, keys.next)) view.limitHighlight = (view.limitHighlight + 1) % count;
     }
 
     // A key binding fires on the physical press only (Glenn, 2026-12-04: "it really should be keyed only on PRESS"): a
@@ -1399,6 +1426,14 @@ struct Builder {
             const std::string picked = action.substr(6);
             modalCue(view, true);
             view.secrets->openVault("show", picked);
+        } else if (action.starts_with("limit:")) {
+            // A choice picked in the limit offer (limitPanel): it goes, and the card with it, in this round.
+            const auto& offer = view.windowApp.limitOffer;
+            if (!view.accountPicker && view.displayedLimit == offer && view.resolveLimit) {
+                modalCue(view, true);
+                view.resolveLimit(offer, action.substr(6));
+                updateApplication();    // the card goes in this round: the choice is made (window.star)
+            }
         } else if (action.starts_with("signed:") && view.accounts.dialog == AccountMenuView::Dialog::Account) {
             // A row picked in the signed-in accounts dialog (accountDialog): the sign-in row opens /account's card,
             // another account is switched to, and the current one closes it with nothing changed.
@@ -7278,6 +7313,7 @@ struct Builder {
     }
 
     bool pickerInput = false;
+    bool limitDrawn_ = false;   // limitPanel drew the limit offer's dialog this round
     PrLayoutNode popupParent_ = kPrLayoutNodeNone;   // the page's window this round: popups are declared under it
     std::vector<PrLayoutNode> modalLayers_{};         // the layers centreOverWholeWindow placed this round
     bool transcriptFlush_ = false;   // this round's panel meets the line under the tabs (transcript, flushTop)
@@ -7774,7 +7810,13 @@ struct Builder {
         if (model.tab_count() == 0 || model.tab(model.active()).kind != TabKind::AI || !view.promptOpen) {
             view.cutComing = false;
         }
+        limitDrawn_ = false;
         page(window, composing);
+        if (!limitDrawn_ && view.limitShown) {
+            // The limit offer's dialog went with its panel (the choice was made, or the offer is gone).
+            prKitSetOpen(kit, window, false);
+            view.limitShown = false;
+        }
         accountDropMenu(window);
         sessionDropMenu(window);
         accountDialog(window);
@@ -10442,6 +10484,7 @@ const char* openModal(const View& view) {
     if (view.secrets && view.secrets->showing()) return "secret";
     if (view.serverChoice && view.serverChoice->asking()) return "server";
     if (view.accounts.dialog != Dialog::None) return view.accounts.slotPicker() ? "account_modal" : "account_dialog";
+    if (view.limitShown && view.limitDismissed != view.windowApp.limitOffer) return "limit";
     if (view.selectorVisible() || view.accountPicker) return "account_selector";   // the model and effort pickers too
     return nullptr;
 }
@@ -10462,6 +10505,8 @@ bool dismissModal(View& view, PrUi* ui) {
         view.secrets->cancel();                     // the request is cancelled, as Prax's close did
     } else if (k == "server") {
         view.serverChoice->cancel();                // the server there was stays
+    } else if (k == "limit") {
+        view.limitDismissed = view.windowApp.limitOffer;    // closed, nothing chosen: the caption stays, alone
     } else if (k == "account_dialog" || k == "account_modal") {
         view.accounts.dialog = AccountMenuView::Dialog::None;   // closing one changes nothing
     } else if (!view.choiceKind.empty() && view.selectorVisible()) {

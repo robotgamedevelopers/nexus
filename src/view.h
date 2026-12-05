@@ -396,7 +396,7 @@ struct AccountMenuView {
 // in kModalKinds too (below), and every other is a popup with no cancel.
 inline constexpr const char* kPopupKinds[] = {"disconnected", "refusal", "account_selector", "sign_in",
     "account_dialog", "account_modal", "secret", "server", "lock", "dashboard_failed", "connecting",
-    "terminal_problem", "no_tabs", "help", "modal", "archived"};
+    "terminal_problem", "no_tabs", "help", "modal", "archived", "limit"};
 
 // The pictures the window draws from an image's bytes: a pasted image's stamp, a sent image in the person's bubble,
 // an image an AI's reply names. Each is loaded off the frame thread, once for its bytes: the texture source opened and,
@@ -983,6 +983,11 @@ struct View {
     std::function<LimitOffer()> limitOffer;
     std::function<void(const LimitOffer&, const std::string&)> resolveLimit;
     LimitOffer displayedLimit;
+    // The limit offer's choices as the selection dialog (view.cpp limitPanel): shown this round, the lit row, the offer
+    // it was lit for (a new offer lights its first row), and the offer Escape closed it for (its caption stays, alone).
+    bool limitShown = false;
+    std::size_t limitHighlight = 0;
+    LimitOffer limitLit, limitDismissed;
     bool selectorVisible() const {
         return windowApp.surface.items && !windowApp.surface.items->empty();
     }
@@ -1177,7 +1182,7 @@ bool helpInput(View& view, PrUi* ui, const PrAppEvent& e);
 // them, as ever. The Escape test (tests/window/test_modal_escape.cpp) walks every kind and holds both lists together; a
 // new modal names its kind in both.
 inline constexpr const char* kModalKinds[] = {"help", "secret", "server", "account_dialog", "account_modal",
-    "account_selector", "modal", "archived"};
+    "account_selector", "modal", "archived", "limit"};
 // The topmost modal that shows (a kModalKinds entry), or null when none does.
 const char* openModal(const View& view);
 // Escape out of a modal: the one path every modal's Escape goes through (Glenn, 2026-12-03: "Feels like we should have
