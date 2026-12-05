@@ -1606,7 +1606,27 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
                 // and the next /usage shows what it found.
                 // Any signed-in subscription is handed over, as before; the server answers at once for one that has
                 // no lookup (Server::usageCommand).
-                if (signedIn_.contains(row->name)) checks_.ask(row->name, creditsNow());
+                const bool signedIn = signedIn_.contains(row->name);
+                const bool flying = signedIn && checks_.ask(row->name, creditsNow());
+                // What /usage says of the lookup when it has no reading to show (never a bare "Unavailable" for an
+                // account that has one: Glenn, 2026-12-05). Grok, Muse and Antigravity have none.
+                if (row->provider == "claude" || row->provider == "codex") {
+                    policy::UsageLookupState lookup;
+                    lookup.limitSeconds = kUsageLookupSeconds;
+                    if (!signedIn) {
+                        lookup.state = "no_lookup";
+                        lookup.why = "not_signed_in";
+                    } else if (flying) {
+                        lookup.state = "running";
+                    } else if (const auto ended = lookupEnds_.find(row->name); ended != lookupEnds_.end()) {
+                        lookup.state = lookupEndWord(ended->second.first.how);
+                        lookup.code = ended->second.first.code;
+                        lookup.why = ended->second.first.why;
+                        lookup.agoSeconds = (std::max(now, ended->second.second) - ended->second.second) / 1000;
+                    }
+                    lookup.nextSeconds = (checks_.waitBeforeLookup(row->name, now) + 999) / 1000;
+                    state.usageLookup = std::move(lookup);
+                }
                 const auto sample = quota_.find(row->name);
                 if (sample == quota_.end() || sample->second.empty()) {
                     state.usage.push_back({row->provider, row->name, 0, -1, 0, {}, true});
@@ -2776,7 +2796,9 @@ void Hub::refreshAll(const std::vector<SessionId>& ids) {
     }
 }
 
-bool Hub::usageLooked(const std::string& account, const std::optional<UsageReading>& reading) {
+bool Hub::usageLooked(const std::string& account, const std::optional<UsageReading>& reading,
+                      const UsageLookupEnd& end) {
+    if (end.how != LookupEnd::None) lookupEnds_[account] = {end, goalClock_()};
     const auto* row = accounts_ ? accounts_->account(account) : nullptr;
     CreditVerdict verdict = CreditVerdict::Unknown;
     std::uint64_t resetAt = 0;
@@ -2861,6 +2883,7 @@ void Hub::reportSignedIn(const std::string& account, bool signedIn) {
     if (accountRow && accountRow->requiresVerifiedEmail() && checkLogin_ && checkLogin_(*accountRow)) return;
     creditsAvailable_.erase(account);
     quota_.erase(account);
+    lookupEnds_.erase(account);
     refreshAll(checks_.forget(account));
     const bool refusedNow = refused_.insert(account).second;
     if ((signedIn_.erase(account) || refusedNow) && accounts_) stateAIs();
@@ -2892,6 +2915,7 @@ void Hub::needsSignIn(const std::string& account, const std::string& why) {
     }
     creditsAvailable_.erase(account);
     quota_.erase(account);
+    lookupEnds_.erase(account);
     refreshAll(checks_.forget(account));
     const bool refusedNow = refused_.insert(account).second;
     if ((signedIn_.erase(account) || refusedNow) && accounts_) stateAIs();
@@ -3283,6 +3307,7 @@ bool Hub::signOutAction(const Action& action, std::string* why, const std::strin
     }
     if (error.empty()) {
         quota_.erase(name);
+        lookupEnds_.erase(name);
         refreshAll(checks_.forget(name));
         signedIn_.erase(name);
         refused_.insert(name);    // signed out in nexus: known not signed in

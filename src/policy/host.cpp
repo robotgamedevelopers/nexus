@@ -162,6 +162,21 @@ bool messagePlan(Host& host, const std::string& path, bool client, const char* i
             prJsonWriterEndObject(w.get());
         }
         prJsonWriterEndArray(w.get());
+        if (state.usageLookup) {
+            const auto& lookup = *state.usageLookup;
+            prJsonWriterKey(w.get(), pr("usage_lookup"));
+            prJsonWriterBeginObject(w.get());
+            field("state", lookup.state);
+            field("why", lookup.why);
+            for (const auto& [key, value] : {std::pair{"code", double(lookup.code)},
+                    std::pair{"ago_seconds", double(lookup.agoSeconds)},
+                    std::pair{"next_seconds", double(lookup.nextSeconds)},
+                    std::pair{"limit_seconds", double(lookup.limitSeconds)}}) {
+                prJsonWriterKey(w.get(), pr(key));
+                prJsonWriterNumber(w.get(), value);
+            }
+            prJsonWriterEndObject(w.get());
+        }
     }
     prJsonWriterKey(w.get(), pr("queued"));
     prJsonWriterNumber(w.get(), static_cast<double>(state.queued));
