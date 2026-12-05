@@ -674,11 +674,14 @@ class Turn:
         if slots is not None:
             return slots.readout()
         from .spawn_slots import running_readout
+        from .subagent_limit import DEFAULT, knob
         tracker = getattr(self, "agents", None)
         said = list(tracker.labels()) if self.agent_count and hasattr(tracker, "labels") else []
         labels = [child_label(label) for label in said[:self.agent_count]]
         labels += [""] * (self.agent_count - len(labels))
-        return running_readout(self.harness, labels, len(getattr(self, "programs", ())))
+        # The limit the driver gave the harness (ais.json max_subagents), or none where the harness has no setting.
+        limit = getattr(self, "max_subagents", DEFAULT) if knob(self.harness) else None
+        return running_readout(self.harness, labels, len(getattr(self, "programs", ())), limit)
 
     async def ask_ledger(self, name, args):
         """nexus_own and nexus_duty (docs/coming-back.md): one ledger line, answered as a bus-send is."""
@@ -995,6 +998,10 @@ class Turn:
                 # The harness starts in its private room, never in the work directory (docs/accounts.md, "Where a
                 # sub-agent starts"): the AI and its sub-agents are told which one is theirs.
                 self.instructions += place_text(self.args.cwd, self.cwd)
+            # How many sub-agents the AI runs at once (ais.json max_subagents), by the harness's own setting: an
+            # environment variable or a setting on its command line; nothing for a harness with none (subagent_limit).
+            from .subagent_limit import DEFAULT as SUBAGENTS_DEFAULT, apply as limit_subagents
+            command = limit_subagents(self.harness, getattr(self, "max_subagents", SUBAGENTS_DEFAULT), command, env)
             if self.harness == "grok":
                 env["GROK_AGENT"] = "nexus-conversation"
                 if getattr(self, "no_memory", False):
@@ -1691,6 +1698,10 @@ def main():
     # ais.json's "memory": false (docs/one-home.md, "No memory", src/server/home.h addMemory): no memory at all, and
     # the harness's own off too.
     parser.add_argument("--no-memory", action="store_true")
+    # ais.json's "max_subagents" (src/server/home.h addMaxSubagents): how many sub-agents the AI runs at once, handed
+    # to the harness by its own setting (subagent_limit); 32 from a server that gives none.
+    from .subagent_limit import DEFAULT as SUBAGENTS_DEFAULT, parse as parse_subagents
+    parser.add_argument("--max-subagents", type=parse_subagents, default=SUBAGENTS_DEFAULT)
     # ais.json's "admin": no sandbox at all (docs/accounts.md "admin"); never with a limit or a grant.
     parser.add_argument("--no-sandbox", action="store_true")
     parser.add_argument("--bus-sender")

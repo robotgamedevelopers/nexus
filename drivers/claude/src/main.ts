@@ -29,6 +29,7 @@ import type { Account } from './account.js';
 import { kModelName, modelAfterStart, startModel } from './catalog.js';
 import { parseArguments, kSecretMcpToolName, kSecretToolName, nexusMcpServer, type Harness, type HarnessStart } from './driver.js';
 import { cacheEnv, claudeTmpOf, harnessEnv, makeClaudeTmp, scrub, withoutCredentials } from './env.js';
+import { kDefaultMaxSubagents, withSubagentLimit } from './subagents.js';
 import { runProcess } from './run.js';
 import { realHomeFs, realToolsSystem, sandboxHomeFiles, sandboxTools } from './tools.js';
 import { hardenedGitEnv, kDriverDir, rootHooks, wallOptions, spawnWithToken } from './wall.js';
@@ -177,7 +178,8 @@ function startHarness(start: HarnessStart, account: Account): Harness {
             }),
             // The whole environment the harness gets (it replaces, not merges): the scrubbed one, with the account's
             // directory. The token is not in it: the wall's spawn hands it over on a descriptor.
-            env: harnessEnv(childEnv, account),
+            // With the sub-agents it runs at once (ais.json max_subagents; subagents.ts).
+            env: withSubagentLimit(harnessEnv(childEnv, account), start.maxSubagents ?? kDefaultMaxSubagents),
             ...(start.sessionId === undefined ? {} : { sessionId: start.sessionId }),
             ...(start.resume === undefined ? {} : { resume: start.resume }),
             ...(model === undefined ? {} : { model }),

@@ -23,10 +23,13 @@
 \*   "dirtyunasked" Command-W archives a session with work in it with no question
 \*
 \* Clean (AGENTS.md "Sessions"; Glenn, 2026-12-04: "so there is a dirty flag per-session, and if not dirty, no confirm";
-\* the owner: "there is only archive"): a session is made clean, and work in it (an entry but a notice, a queued prompt:
-\* Store::apply) makes it dirty for good. Command-W archives a clean session with no question (Unasked: the window's
-\* rule, sync::archivesWithoutAsking, over the server's flag); a dirty one is archived only after the person's yes
-\* (Archive). Either is the same archive on the server. A loaded session is dirty: what it holds is its past.
+\* the owner: "there is only archive"): a session is made clean, and work in it (what the person typed: their prompt, a
+\* queued prompt, a bus message, a cleared context: Store::apply) makes it dirty for good. Command-N's opening prompt
+\* and the AI's answer to it are no work (Glenn, 2026-12-05: "when I cmd-w on a session, "Let's begin" is marking it
+\* dirty, and it shouldn't :)"): the session stays as it was (Opening). Command-W archives a clean session with no question (Unasked: the window's
+\* rule, sync::archivesWithoutAsking, over the server's flag); a dirty one closes only by a close the person confirmed
+\* (Archive: Command-W's archive after its yes). Either is the same archive on the server. A loaded session is dirty:
+\* what it holds is its past.
 \*
 \* models/SessionLifeTrace.tla binds the code to this spec: tests/store/session_close_walk.cpp drives the real Hub over
 \* a DurableStore on MemFs (batches, flushes and crashes) and records what the store holds after each step.
@@ -93,6 +96,10 @@ WorkBody(i) == /\ work' = work \cup {i}
                /\ UNCHANGED Durable
 Work(i) == i \in open /\ WorkBody(i)
 
+\* Command-N's opening prompt and the AI's answer to it (Hub::apply Send with Action::opening, the AI's and its tools'
+\* entries after it): no work, so nothing the spec holds changes; a clean session stays clean.
+Opening(i) == i \in open /\ UNCHANGED vars
+
 \* Command-W with no question (view.cpp ArchiveSession, sync::archivesWithoutAsking): the same archive, of a clean
 \* session only.
 UnaskedOk(i) == i \in open /\ (i \notin work \/ Bug = "dirtyunasked")
@@ -137,7 +144,7 @@ Crash == /\ next' = IF Bug = "reuse" THEN Cardinality(dOpen) + 1 ELSE dNext
          /\ UNCHANGED <<told, toldBack, issued>> /\ UNCHANGED Durable
 
 Next == \/ Make
-        \/ \E i \in open : Turn(i) \/ End(i) \/ Close(i) \/ Archive(i) \/ Work(i) \/ Unasked(i)
+        \/ \E i \in open : Turn(i) \/ End(i) \/ Close(i) \/ Archive(i) \/ Work(i) \/ Opening(i) \/ Unasked(i)
         \/ \E i \in closed : Load(i)
         \/ Flush \/ Crash
 Spec == Init /\ [][Next]_vars
@@ -151,6 +158,7 @@ Do(event, id) == CASE event = "make"    -> IF MakeOk THEN MakeBody ELSE UNCHANGE
                    [] event = "archive" -> IF id \in open THEN Leave(id, TRUE) ELSE UNCHANGED vars
                    [] event = "load"    -> IF LoadOk(id) THEN LoadBody(id) ELSE UNCHANGED vars
                    [] event = "work"    -> IF id \in open THEN WorkBody(id) ELSE UNCHANGED vars
+                   [] event = "opening" -> UNCHANGED vars
                    [] event = "unasked" -> IF UnaskedOk(id) THEN UnaskedBody(id) ELSE UNCHANGED vars
                    [] event = "flush"   -> Flush
                    [] event = "crash"   -> Crash

@@ -1976,9 +1976,12 @@ void test_archived() {
 
 // A session's clean tag (Info::clean 0xAB; AGENTS.md "Sessions": "so there is a dirty flag per-session, and if not
 // dirty, no confirm"). Only the info that makes a session sets clean; a later info that says clean keeps it as held; a
-// notice keeps it; any other entry, or a queued prompt, clears it for good; a close clears it. The same on commit, on
-// replay of the log and from a snapshot. Plants: drop the `dirtied` clear in Store::apply (the session with a prompt
-// reads clean), or let a later info set clean (the session reads clean again); each fails here.
+// notice keeps it, and so do the AI's and its tools' entries (its answer to Command-N's opening prompt, which keeps no
+// entry; Glenn, 2026-12-05: "when I cmd-w on a session, "Let's begin" is marking it dirty, and it shouldn't :)"); the
+// person's prompt, after the AI's answer too, a bus message, a cleared context, or a queued prompt, clears it for good;
+// a close clears it. The same on commit, on replay of the log and from a snapshot. Plants: drop the `dirtied` clear in
+// Store::apply (the session with a prompt reads clean), let a later info set clean (the session reads clean again), or
+// let an AI's entry dirty it (session 7 reads dirty); each fails here.
 void test_clean() {
     MemFs fs;
     StoreOptions small;
@@ -1991,7 +1994,8 @@ void test_clean() {
     const auto check = [](const Store& s, const char* when) {
         const bool ok = s.session(1)->info.clean && !s.session(2)->info.clean && !s.session(3)->info.clean &&
             !s.session(4)->info.clean && !s.session(5)->info.clean && s.session(5)->info.closed &&
-            !s.session(6)->info.clean;
+            !s.session(6)->info.clean && s.session(7)->info.clean && !s.session(8)->info.clean &&
+            !s.session(9)->info.clean && !s.session(10)->info.clean;
         if (!ok) std::fprintf(stderr, "clean: %s\n", when);
         CHECK(ok);
     };
@@ -2017,6 +2021,18 @@ void test_clean() {
         std::vector<Change> both = clean("ada");                                // made with a prompt in the step
         both.push_back(append("first", 0));
         CHECK_OK(o.s->commit(6, both));
+        // Command-N's opening prompt keeps no entry; the AI's answer to it, and its tools', leave the session clean.
+        CHECK_OK(o.s->commit(7, clean("ada")));
+        CHECK_OK(o.s->commit(7, std::vector<Change>{append("Hello.", 1), append("ls", 3), append("Ready.", 1)}));
+        CHECK(o.s->session(7)->info.clean);
+        CHECK_OK(o.s->commit(8, clean("ada")));                                 // answered, then the person types
+        CHECK_OK(o.s->commit(8, std::vector<Change>{append("Hello.", 1)}));
+        CHECK(o.s->session(8)->info.clean);
+        CHECK_OK(o.s->commit(8, std::vector<Change>{append("Fix the build", 0)}));
+        CHECK_OK(o.s->commit(9, clean("ada")));
+        CHECK_OK(o.s->commit(9, std::vector<Change>{append("bo\nhi", 5)}));    // a bus message: dirty
+        CHECK_OK(o.s->commit(10, clean("ada")));
+        CHECK_OK(o.s->commit(10, std::vector<Change>{append("Context cleared.", 4)}));  // a cleared context: dirty
         check(*o.s, "on commit");
     }
     fs.crash(fs.plan_all(false));
@@ -2024,7 +2040,7 @@ void test_clean() {
         Opened o = open_store(fs, small);
         CHECK_OK(o.st);
         check(*o.s, "replayed from the log");
-        CHECK_OK(o.s->commit(7, made("cy")));    // compacts: the snapshot carries the tag
+        CHECK_OK(o.s->commit(11, made("cy")));   // compacts: the snapshot carries the tag
     }
     fs.crash(fs.plan_all(false));
     {

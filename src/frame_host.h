@@ -210,6 +210,10 @@ public:
     static std::string providerName(const std::string& provider);
     // What a window off the server's machine says once it opened a device flow's vendor page: the code to enter there.
     static std::string deviceNotice(const std::string& provider, const sync::SecretValue& page);
+    // What the tab says when a code it sent did not finish the sign-in: the harness by its name, and whose sign-in page
+    // a click on the account opens fresh (Claude's own; Google's for Antigravity, whose login is a Google account's;
+    // else the harness's own, by its name).
+    static std::string codeNotTakenNotice(const std::string& provider);
 
 private:
     void pollGate();
@@ -550,6 +554,9 @@ private:
     // Entered on a new session's page before the server made it (Command-N), by Tab::id, behind the opening prompt
     // Command-N puts there first (queueOpening): sent once it is made (sendAfterCreate).
     sync::PageQueue afterCreate_;
+    // Of those, by Tab::id and text, the Nexus commands (prompt_command) pressed, which played no send blip: whether a
+    // press blipped is the command table's (window.star _nexus_command), never a leading "/" (sendAfterCreate).
+    std::multiset<std::pair<std::size_t, std::string>> unblipped_;
     sync::SessionWords sessionWords() const;    // ui_text session_unnamed and session_new_prompt
     void queueOpening(std::size_t tabId);
     void sendAfterCreate();

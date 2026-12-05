@@ -83,9 +83,12 @@ struct SessionInfo {
     std::string name{};
     std::string harnessName{};
     std::string promptName{};
-    // Clean: made new, and nothing in it yet but notices (AGENTS.md "Sessions": "so there is a dirty flag per-session,
-    // and if not dirty, no confirm"). The server keeps it (store::Info::clean, applyStoredStep): only the info that makes
-    // a session sets it, and an entry of any kind but a notice, a queued prompt, or a cleared context clears it for good.
+    // Clean: made new, and nothing in it yet the person typed (AGENTS.md "Sessions": "so there is a dirty flag
+    // per-session, and if not dirty, no confirm"; Glenn, 2026-12-05: "when I cmd-w on a session, "Let's begin" is
+    // marking it dirty, and it shouldn't :)"). The server keeps it (store::Info::clean, applyStoredStep): only the info
+    // that makes a session sets it; notices, and the AI's and its tools' entries (its answer to Command-N's opening
+    // prompt, which keeps no entry), keep it (keepsClean); a person's or a bus entry, a queued prompt, or a cleared
+    // context clears it for good.
     bool clean = false;
     // An archived session's (Command-W): when it was archived, in ms of the server's wall clock (0: not known, or not
     // archived). Only a page of archived sessions carries it (Hub::archivedPage, `nexus-server archived-page`); a live
@@ -163,6 +166,12 @@ struct Credits {
     bool operator==(const Credits&) const = default;
 };
 
+// Whether an entry of `kind` leaves a clean session clean (SessionInfo::clean; the same rule as store::Store::apply's):
+// a notice, an AI's entry or a tool's, none of which the person typed. The person's prompt and a bus message do not.
+constexpr bool keepsClean(EntryKind kind) {
+    return kind == EntryKind::Notice || kind == EntryKind::AI || kind == EntryKind::Tool;
+}
+
 struct SessionView {
     SessionId id = 0;
     SessionInfo info;
@@ -184,10 +193,12 @@ using SessionRef = std::shared_ptr<const SessionView>;
 
 // Whether Command-W archives the session with no question, as far as its state tells (AGENTS.md "Sessions": "so there
 // is a dirty flag per-session, and if not dirty, no confirm"): the server holds it clean (SessionInfo::clean), or, from
-// what the window holds, every entry of it from its transcript's start is a notice and nothing is queued, but for
-// `opening` first, Command-N's opening prompt (ui_text session_new_prompt) the window sent by itself, sent or queued:
-// Glenn, 2026-12-04, it is still "new session until i actually type something", though the server, which holds any
-// prompt as work, reads it dirty. An empty `opening` is none. The window adds its own prompt's draft, queue and held
+// what the window holds, nothing from its transcript's start is the person's and nothing is queued: every entry a
+// notice, an AI's or a tool's (keepsClean), but for `opening` first, Command-N's opening prompt (ui_text
+// session_new_prompt) the window sent by itself, sent or queued, which a server from before Action::opening keeps as
+// the person's entry: Glenn, 2026-12-04, it is still "new session until i actually type something", and 2026-12-05,
+// "when I cmd-w on a session, "Let's begin" is marking it dirty, and it shouldn't :)", so neither the opening nor the
+// AI's answer to it makes it dirty. An empty `opening` is none. The window adds its own prompt's draft, queue and held
 // message (view.cpp ArchiveSession).
 inline bool archivesWithoutAsking(const SessionView& v, std::string_view opening = {}) {
     if (v.info.clean) return true;
@@ -200,7 +211,7 @@ inline bool archivesWithoutAsking(const SessionView& v, std::string_view opening
     };
     for (const EntryRef& e : v.entries) {
         if (!e) return false;
-        if (e->kind == EntryKind::Notice) continue;
+        if (keepsClean(e->kind)) continue;
         if (e->kind != EntryKind::Person || !isOpening(e->text)) return false;
     }
     for (const std::string& q : v.queue)

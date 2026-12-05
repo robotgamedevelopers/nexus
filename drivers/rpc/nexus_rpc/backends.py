@@ -1522,7 +1522,9 @@ async def muse(rpc, turn):
     turn.session_model = turn.model
     await rpc.call("view/subscribe", {"sessionId": sid, "after": result["viewCursor"]})
     # The slots outlive a host: a refused AI's are all free once the sweep has closed its sub-agents (restart).
-    turn.slots = getattr(turn, "slots", None) or SpawnSlots()
+    # Their limit is the capacity the driver gave Muse (subagent_limit: ais.json max_subagents and the root's own slot).
+    from .subagent_limit import DEFAULT as SUBAGENTS_DEFAULT, muse_capacity
+    turn.slots = getattr(turn, "slots", None) or SpawnSlots(muse_capacity(getattr(turn, "max_subagents", SUBAGENTS_DEFAULT)))
     turn.slots.restart()
     await muse_sweep(rpc, sid, turn.slots, host_ended(turn))
     turn.sid = sid

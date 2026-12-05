@@ -183,7 +183,7 @@ process. Compile and test jobs should run at low priority (`nice -n 15`) so inte
 | `ui_keys` | Native prompt submit/queue/paste and dialog navigation chords; empty disables a chord |
 | `ui_flags` | Overlay and mobile presentation choices |
 | `ui_fonts` | `ui` and `mono` font family names; empty uses the system default |
-| `ui_scroll` | Board scrolling dynamics, settling thresholds and timeouts |
+| `ui_scroll` | Board and phone-list (finger) scrolling dynamics, settling thresholds and timeouts |
 | `clock` | Date/time visibility, format and localized labels |
 | `prompt_style` | Prompt dimensions, fill, selection, caret and HDR text |
 | `transcript_style` | Reply/notice/tool/goal presentation, Markdown, filtering, effects and idle animation |
@@ -201,7 +201,7 @@ are numeric. Cursor hue is degrees; lightness/chroma are OKLCH components. `ui_s
 with positive body size/line pitches and safe percentage/zoom limits. Scroll values are positive and at most 10000;
 `coast_decay_per_ms` must be below 1. `scanner_decay_seconds` is the working scanner's afterglow: every lamp its head
 lights keeps that light and lets it die away, to 1/e in that many seconds (0 leaves no trail, at most 3;
-`src/scanner_glow.h`). Each lit lamp is an incandescent lamp: its middle burns toward white, `scanner_core` (0 to 1) at the head, and
+`src/scanner_glow.h`). The strip draws one lamp per agent at work across the row's whole width, and leaves out only the lamps that would pass its right edge (`/agents` gives the count); while it is at most `scanner_share_percent` (1 to 100, 50) of the row it shares its line with the person's bubbles on the right, and past that the bubbles stand on the lines above it (`scannerFit`). Each lit lamp is an incandescent lamp: its middle burns toward white, `scanner_core` (0 to 1) at the head, and
 its brightness and its white fall faster than its light (the square and the cube), so a lamp the head leaves cools as a
 bulb does into its dark housing (an unlit lamp, at `scanner_dim_gain`). Each lamp glows in its own colour, a halo and a
 soft bloom about `scanner_glow_radius` points out at `scanner_glow_strength` (0 to 1) of the square of its light: the
@@ -292,6 +292,7 @@ canonical, and `docs/policy.md` documents the existing style groups.
 | `pending_dash_gap` | `2` |
 | `scanner_dim_gain` | `0.09` |
 | `scanner_spread` | `0.55` |
+| `scanner_share_percent` | `50` |
 | `scanner_decay_seconds` | `0.35` |
 | `scanner_glow_radius` | `9` |
 | `scanner_glow_strength` | `0.75` |
@@ -389,7 +390,7 @@ canonical, and `docs/policy.md` documents the existing style groups.
 | `notifications` | `true` |
 | `notification_sound` | `true` (the system's notification sound with each notification on macOS, Windows and Linux; `false` keeps it quiet) |
 | `notification_when_active` | `true` (a banner and sound while nexus is the active app too; off, a notice posted while nexus is active shows no banner and plays no sound, and waits in macOS's notification list, the Linux desktop's history, or behind the Windows notification-area icon) |
-| `session_menu_wrap_sessions` | `false` (Up and Down, plain or with Command, stop at the top and bottom rows of the open session menu; `true` wraps round. Glenn, 2026-12-04: "up/down might not wrap either, i'll have to see how it feels. maybe it should not wrap. yes.") |
+| `session_menu_wrap_sessions` | `true` (Up and Down, plain or with Command, wrap round at the top and bottom rows of the open session menu; `false` stops there. Glenn, 2026-12-05: "when I go cmd-up or cmd-down, let's add wrapping around"; before, 2026-12-04: "maybe it should not wrap. yes.") |
 | `session_menu_repeats` | `true` (with the session menu open, a held Up or Down keeps stepping on the key's repeat, stopping at the ends; `false` steps once a press. Glenn, 2026-12-04: "repeats don't work in session menu up/down") |
 | `session_menu_follows_tab_step` | `true` (with the session menu open, a Command tab key, Command-Left/Right or Command-1/2/3, selects its tab as always and the menu follows: under the tab when it is an AI's, its shown session lit, none on any other tab, for as long as Command stays held; `false` closes the menu on those keys instead. Glenn, 2026-12-04: "holding cmd, if you go left/right, and you already have an ai session menu open, for each AI tab you select, open its session menu too when selected. close when not selected. stick with standard cmd-left/right behavior (all tab groups)"; "when i go cmd-1/2/3, if i have had a session menu up, and have not let go of cmd, and the tab selected is an AI, open its session menu. thx") |
 | `archive_clean_session_without_asking` | `true` (Command-W on a session nothing went into, as far as the window can tell: no entry but notices, nothing queued or held, nothing typed in the prompt, archives it at once with the close cue and no question; anything in it and Command-W asks "Archive session?". `false` always asks. Glenn, 2026-12-04: "When is the cmd-w on dirty not going to prompt?" / "on not dirty.") |
@@ -668,7 +669,7 @@ What the sheet lists, and how it names keys:
 
 `window_keys` is the window's own keys on every tab, by action (the whole map; default below). Actions: `tab_1` to
 `tab_10`, `zoom_in`, `zoom_out`, `open_terminal`, `new_session` (a new session with the AI in front),
-`previous_session` and `next_session` (open the AI's session menu under its tab with the shown session lit, then move the light up or down a row, stopping at the ends unless `ui_flags.session_menu_wrap_sessions`; Enter shows the lit session, Escape closes it with no change), `close_tab` (closes the front tab where its group can be closed: a
+`previous_session` and `next_session` (open the AI's session menu under its tab with the light one step from the shown session, the previous or the next, then move the light up or down a row, wrapping at the ends unless `ui_flags.session_menu_wrap_sessions` is off; Enter shows the lit session, Escape closes it with no change), `close_tab` (closes the front tab where its group can be closed: a
 terminal, or a tab type that declares `close`; nothing on the dashboard or an AI's tab),
 `archived_sessions` (on an AI's tab: the modal of its archived sessions, to load one), `stop`.
 

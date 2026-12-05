@@ -206,6 +206,9 @@ struct TranscriptStyle {
     // (modal_outline_width points before text scaling; 0 draws none), in the prompt caret's colour and pulse.
     float modalOutlineWidth = 3;
     float modalPulseSlowdown = 5;   // the modal outline breathes this many times slower than the caret
+    // The Disconnected card's outline (and a refusal's in its place) held lit, never breathing: the card "never blinks
+    // while the loss lasts" (AGENTS.md; disconnected_outline_still).
+    bool disconnectedOutlineStill = true;
     bool idleAnimations = true;
     float batteryAnimationIdleSeconds = 0;
     // The active goal over the output area (Builder::goalOverlay): only its text, bold, in goal_ink, inside an outline in

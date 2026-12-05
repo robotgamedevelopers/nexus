@@ -233,6 +233,27 @@ bool boolField(Reader& r, PrJsonValueIndex object, const std::string& key, const
     return true;
 }
 
+// A "max_subagents" member: true with its value (none when absent); false (an error made) when it is not a whole number
+// from 1 to kMostMaxSubagents.
+bool maxSubagentsField(Reader& r, PrJsonValueIndex object, const std::string& what, std::optional<unsigned>* out) {
+    const PrJsonValueIndex v = prJsonMember(r.doc(), object, pr("max_subagents"));
+    if (v == kPrJsonMissing) {
+        out->reset();
+        return true;
+    }
+    const double n = prJsonNumber(r.doc(), v, -1);
+    if (prJsonKind(r.doc(), v) != PrJsonKind_Number || n < 1 || n > kMostMaxSubagents || n != std::floor(n)) {
+        r.errorAt(v, what + "'s \"max_subagents\" is " +
+                  (prJsonKind(r.doc(), v) == PrJsonKind_Number ? std::string("not a whole number from 1 to ") +
+                   std::to_string(kMostMaxSubagents) : std::string(kindName(prJsonKind(r.doc(), v))) + ", not a number"),
+                  "write a whole number from 1 to " + std::to_string(kMostMaxSubagents) + " without quotes, as 32, or "
+                  "take it out for " + std::to_string(kDefaultMaxSubagents));
+        return false;
+    }
+    *out = static_cast<unsigned>(n);
+    return true;
+}
+
 const char* const kNameRule ="1 to 64 letters, digits, '-', '_' or '.', not starting with '.' or '-'";
 const char* const kProviderRule = "1 to 32 lowercase letters, digits or '-', as \"claude\"";
 const char* const kMachineRule = "1 to 253 letters, digits, '-' or '.', not starting with '-' or '.', as \"studio\"";
@@ -270,6 +291,12 @@ const char* const kHomeRootRule =
     "an absolute directory other than \"/\", printable, at most 4096 bytes, as \"/Users/me/nexus\"";
 
 } // namespace
+
+unsigned Registry::maxSubagents(std::string_view aiName) const {
+    const AI* ai = aiNamed(aiName);
+    if (ai != nullptr && ai->maxSubagents) return *ai->maxSubagents;
+    return maxSubagentsDefault.value_or(kDefaultMaxSubagents);
+}
 
 bool Registry::memoryOn(std::string_view aiName) const {
     const AI* ai = aiNamed(aiName);
@@ -561,6 +588,9 @@ std::string aisText(const Registry& r) {
     if (!r.memoryDefault) {
         s += "  \"memory\": false,\n";
     }
+    if (r.maxSubagentsDefault) {
+        s += "  \"max_subagents\": " + std::to_string(*r.maxSubagentsDefault) + ",\n";
+    }
     if (!r.keepsOut.empty()) {
         s += "  \"limit_keeps_out\": [";
         for (std::size_t k = 0; k < r.keepsOut.size(); ++k) {
@@ -578,7 +608,8 @@ std::string aisText(const Registry& r) {
              (!f.memory.empty() ? ",\n      \"memory\": " + quoted(f.memory) :
               f.memoryOn.has_value() ? std::string(",\n      \"memory\": ") + (*f.memoryOn ? "true" : "false") :
               std::string()) +
-             (f.cairns.empty() ? std::string() : ",\n      \"cairns\": " + quoted(f.cairns));
+             (f.cairns.empty() ? std::string() : ",\n      \"cairns\": " + quoted(f.cairns)) +
+             (f.maxSubagents ? ",\n      \"max_subagents\": " + std::to_string(*f.maxSubagents) : std::string());
         if (!f.oldHomes.empty()) {
             s += ",\n      \"old_homes\": [";
             for (std::size_t k = 0; k < f.oldHomes.size(); ++k) {
@@ -678,6 +709,7 @@ Read readAIs(std::string_view text, const std::string& path, Registry* registry,
     registry->keepsOut.clear();
     registry->homeRoot.clear();
     registry->memoryDefault = true;
+    registry->maxSubagentsDefault.reset();
     Reader r(text, path);
     if (text.find_first_not_of(" \t\r\n") == std::string_view::npos) {
         r.read.ok = true;
@@ -691,7 +723,7 @@ Read readAIs(std::string_view text, const std::string& path, Registry* registry,
     // read as an upgrade, and written under "ais" at the next write. The word stays here only.
     const bool oldKey = prJsonKind(r.doc(), 0) == PrJsonKind_Object &&
         prJsonMember(r.doc(), 0, pr("ais")) == kPrJsonMissing && prJsonMember(r.doc(), 0, pr(kOldAIsKey)) != kPrJsonMissing;
-    const PrJsonValueIndex list = top(r, oldKey ? kOldAIsKey : "ais", kAIsExample, {"limit_keeps_out", "home_root", "memory"});
+    const PrJsonValueIndex list = top(r, oldKey ? kOldAIsKey : "ais", kAIsExample, {"limit_keeps_out", "home_root", "memory", "max_subagents"});
     if (list == kPrJsonMissing) {
         return r.read;
     }
@@ -731,6 +763,8 @@ Read readAIs(std::string_view text, const std::string& path, Registry* registry,
                       ", not true or false", "make it false for no memory for any AI, or take it out");
         }
     }
+    // "max_subagents": absent is kDefaultMaxSubagents for every AI that does not say.
+    (void)maxSubagentsField(r, 0, "the file", &registry->maxSubagentsDefault);
     // "home_root": absent is the server's HOME with "/nexus" (src/server/home.h aiHomeRoot).
     const PrJsonValueIndex hr = prJsonMember(r.doc(), 0, pr("home_root"));
     if (hr != kPrJsonMissing && prJsonKind(r.doc(), hr) != PrJsonKind_String) {
@@ -764,7 +798,7 @@ Read readAIs(std::string_view text, const std::string& path, Registry* registry,
         }
         AI f;
         bool ok = onlyKeys(r, e, {"name", "admin", "limit", "retire_at_idle", "memory", "cairns", "old_homes",
-                                  "accounts", "default", "instances"}, "an AI");
+                                  "max_subagents", "accounts", "default", "instances"}, "an AI");
         ok = stringField(r, e, "name", "an AI", true, false, &f.name) && ok;
         const std::string named = f.name.empty() ? std::string("an AI") : "the AI \"" + f.name + "\"";
         // Absent: nexus's own place for the AI's memory. Given: an absolute directory (isMemory).
@@ -819,6 +853,8 @@ Read readAIs(std::string_view text, const std::string& path, Registry* registry,
         // admin that says "limit": true).
         ok = boolField(r, e, "admin", named, false, &f.admin) && ok;
         ok = boolField(r, e, "retire_at_idle", named, true, &f.retireAtIdle) && ok;
+        // Absent: the file's top-level "max_subagents", else kDefaultMaxSubagents.
+        ok = maxSubagentsField(r, e, named, &f.maxSubagents) && ok;
         // Absent: limited, for an AI written since the field (version 2); not limited in a version 1 file, whose
         // AIs ran unlimited, so that nothing changes under a person until the file says so. An AI the committed
         // files do not hold never ran: limited, whatever the file's version.
@@ -1043,6 +1079,12 @@ std::vector<std::string> changes(const Registry& before, const Registry& after) 
             out.push_back("AI " + f.name + "'s admin " + (was->admin ? "true" : "false") + " -> " +
                           (f.admin ? "true" : "false"));
         }
+        if (was->maxSubagents != f.maxSubagents) {
+            const auto said = [&](const std::optional<unsigned>& n) {
+                return n ? std::to_string(*n) : std::string("the file's");
+            };
+            out.push_back("AI " + f.name + "'s max_subagents " + said(was->maxSubagents) + " -> " + said(f.maxSubagents));
+        }
         if (was->retireAtIdle != f.retireAtIdle) {
             out.push_back("AI " + f.name + "'s retire_at_idle " + (was->retireAtIdle ? "true" : "false") + " -> " +
                           (f.retireAtIdle ? "true" : "false"));
@@ -1099,6 +1141,11 @@ std::vector<std::string> changes(const Registry& before, const Registry& after) 
     if (before.memoryDefault != after.memoryDefault) {
         out.push_back(std::string("memory ") + (before.memoryDefault ? "on" : "off") + " -> " +
                       (after.memoryDefault ? "on" : "off") + " for every AI that does not say");
+    }
+    if (before.maxSubagentsDefault != after.maxSubagentsDefault) {
+        out.push_back("max_subagents " + std::to_string(before.maxSubagentsDefault.value_or(kDefaultMaxSubagents)) +
+                      " -> " + std::to_string(after.maxSubagentsDefault.value_or(kDefaultMaxSubagents)) +
+                      " for every AI that does not say");
     }
     if (before.homeRoot != after.homeRoot) {
         out.push_back("home_root " + (before.homeRoot.empty() ? std::string("~/nexus") : before.homeRoot) + " -> " +

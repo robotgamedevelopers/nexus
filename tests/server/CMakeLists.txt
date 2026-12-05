@@ -74,6 +74,13 @@ target_compile_options(credits_book_test PRIVATE ${warnings})
 add_test(NAME credits_book_unit COMMAND credits_book_test)
 set_tests_properties(credits_book_unit PROPERTIES LABELS unit TIMEOUT 30)
 
+# How a usage lookup ended and its server log line (src/server/usage_lookup.h): fake command results only.
+add_executable(usage_lookup_test usage_lookup_test.cpp)
+target_link_libraries(usage_lookup_test PRIVATE nexus_supervisor)
+target_compile_options(usage_lookup_test PRIVATE ${warnings})
+add_test(NAME server_unit_usage_lookup COMMAND usage_lookup_test)
+set_tests_properties(server_unit_usage_lookup PROPERTIES LABELS unit TIMEOUT 30)
+
 add_executable(supervisor_test supervisor_test.cpp)
 target_link_libraries(supervisor_test PRIVATE nexus_supervisor)
 target_compile_options(supervisor_test PRIVATE ${warnings})

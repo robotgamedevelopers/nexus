@@ -360,8 +360,14 @@ void get_archived(Reader& r, Info& info) {
     }
 }
 
-// The store's own number for a notice entry (sync::EntryKind::Notice): the one kind an append of leaves a session clean.
-constexpr std::uint8_t kNoticeKind = 2;
+// Whether an append of an entry of this kind (the store's own numbers, sync::EntryKind) leaves a session clean: an AI's
+// entry (1), a notice (2) and a tool's (3), which the person typed none of (Glenn, 2026-12-05: "when I cmd-w on a
+// session, "Let's begin" is marking it dirty, and it shouldn't :)"; Command-N's opening prompt keeps no entry, and the
+// AI's answer to it is no work of the person's). The person's prompt (0), a cleared context (4), a bus message (5), and
+// any kind this store does not know, make it dirty.
+constexpr bool keepsClean(std::uint8_t kind) {
+    return kind == 1 || kind == 2 || kind == 3;
+}
 
 // A change's fields: an append's entry, an enqueue's prompt, a driver, an info; a dequeue has none.
 void put_change(Writer& w, const Change& c) {
@@ -664,7 +670,7 @@ void Store::apply(std::uint64_t session, std::span<const Change> changes, const 
             const Change& c = changes[i];
             if (c.kind == Change::Kind::Append) {
                 t.transcript.push_back(c.entry);
-                dirtied = dirtied || c.entry.kind != kNoticeKind;
+                dirtied = dirtied || !keepsClean(c.entry.kind);
             } else if (c.kind == Change::Kind::Enqueue) {
                 t.queue.push_back(c.prompt);
                 dirtied = true;

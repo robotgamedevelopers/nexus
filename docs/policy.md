@@ -144,6 +144,8 @@ style, never bigger; a long email is cut with "…", never wrapped.
 | `gap` | 4 | points between the bottom of the tab's highlight and the menu |
 | `padding_x` | 14 | points either side of a row's text |
 | `radius` | 10 | the menu's corner radius |
+| `join` | true | the menu and the tab it drops from are one shape: the tab's highlight takes the menu's `fill`, the gap between them is filled, and there is no seam ([Two shapes that meet](#two-shapes-that-meet)); false draws the menu as its own box under the tab |
+| `join_radius` | 10 | points: the concave fillet where the tab's edge meets the menu's edge; it shrinks, with the corner beside it, when the step between the edges is narrower than both |
 | `max_width_em` | 22 | the widest the menu grows, in the tab label's em |
 | `dialog_text_em` | 16 | the widest a row's text is in the signed-in accounts dialog and the `/account` card, in their text's em; longer is cut with "…" |
 | `tab_move_threshold` | 12 | points sideways from the press past which the press becomes the tab's move |
@@ -155,6 +157,18 @@ style, never bigger; a long email is cut with "…", never wrapped.
 op also takes `account`, the signed-in accounts dialog, and `logout`), with or without words after it; they fire with the sign-in card up
 too. The window's `ui` carries `login_accounts`, the `/account` card's rows as shown (emails), which Tab completes
 after `/account `.
+
+#### Two shapes that meet
+
+Two shapes that meet are one shape, the window's design language (Glenn, 2026-12-05: "all inner and outer edges rounded
+as the two join." and "I think this is our design language. No square edges."). A menu that drops from a tab is drawn
+with the tab's highlight as one filled outline (`src/joined_shape.h` `joinedOutline`, drawn by `view.cpp`
+`joinedPanel`, the one builder every anchored surface uses): the tab's top corners at `tab_style.selected_radius`, the
+menu's outer corners at `radius`, and each inner corner a fillet of `join_radius`. Each side is decided on its own:
+where the menu stands out past the tab, the tab's edge curves out along the menu's top; where the tab stands out past
+the menu, the tab's bottom corner is rounded and its bottom edge curves down into the menu's side; edges within a point
+of each other are one straight edge. The tab's label stays over the shape; nothing about keys or the gesture changes.
+`window.star` `_JOIN_DEFAULTS` holds the defaults a profile's `account_menu` overrides.
 
 ### Editing sign-in and tabs in Starlark
 
@@ -1062,7 +1076,7 @@ the person's next key, as every line under the transcript does. `/usage` and `/i
 | `/model`, `/effort` | server (the picker: window) | no | lists, sets for the next turn | lists, sets |
 | `/goal`, `/goal clear` | server | no | answers, stops | answers, stops |
 | `/goal <text>` | server | no (its text is a prompt) | requests the goal through the session’s harness | refused with the reason: sign in first |
-| `/name <words>`, `/name` | server | no | names the session, or clears its name | names the session, or clears its name |
+| `/name <words>`, `/name clear`, `/name` | server | no | names the session, clears its name, or answers with its name | names the session, clears its name, or answers with its name |
 | `/compact` | server | no | marks the next turn | marks the next turn |
 | `/clear` | server | no | clears | clears the window's own copy |
 | `/quiet`, `/quiet off`, `/loud` | window | no | sets | sets |
@@ -1328,7 +1342,7 @@ next switch or the next turn says otherwise.
 
 ### Editing motion in the client profile
 
-Sent bubbles have no outline by default. To add one, set `transcript_style.sent_outline_width` and `transcript_style.sent_outline_ink`. Pending bubbles use a dashed selection-color outline. Set `transcript_style.pending_dash_seconds` to the time for one dash and gap to travel (default 2 seconds, 0 for stationary). Reduced Motion holds the dashes and text still. The unsent text gently dims and brightens over `pending_text_seconds` (2.8 by default). Set `pending_text_pulse` to zero to disable it. The default is 0.10. Set `sounds.discard` to tune the click when Command-Delete clears the composer. Set `transcript_style.pending_outline_width` from 0 to 8 points before text scaling (default 3). Every card that takes all input draws a solid, thick outline in the prompt caret's colour and pulse, inside its edge so its size does not change: the help sheet, the account, sign-in, sign-out and server dialogs, the secret dialog and the lock screen (the whole window's), and the account selector and the Disconnected card (their tab's). Set `transcript_style.modal_outline_width` from 0 to 8 points before text scaling (default 3; 0 draws none). It breathes `transcript_style.modal_pulse_slowdown` times slower than the caret (1 to 20, default 5). Reduced Motion holds it lit. A prompt the server holds in its queue (sent while the AI works, not yet read by it; the next empty Enter interrupts for it) is drawn as a sent bubble: a bubble has two looks, held and sent, and no third (Glenn, 2026-12-02: "an extra state was invented for the bubble"; AGENTS.md "Prompts and sending"). `sounds.startup` plays once the overlay hotkey registers. Set `synth` to true for a layered tone that swells and fades. `sounds.step` is the quiet tick when the selected menu row changes. `sounds.hold` plays on staging (silent by default), and `sounds.send` plays when a new outgoing message appears in the live server transcript. `sounds.nudge` plays on every empty Enter while the AI works with nothing held: with prompts queued it is the take's one sound (its merged prompt makes no send blip), and with none it is feedback only: a two-note rising sine chime by default (660 then 990 Hz), a little louder than the blip. Set `notes` (1 to 4, a whole number, default 1) on any cue to play that many equal notes, struck one after another, stepping evenly from `from_hz` to `to_hz` instead of one glide (equal pitches make a double tap).
+Sent bubbles have no outline by default. To add one, set `transcript_style.sent_outline_width` and `transcript_style.sent_outline_ink`. Pending bubbles use a dashed selection-color outline. Set `transcript_style.pending_dash_seconds` to the time for one dash and gap to travel (default 2 seconds, 0 for stationary). Reduced Motion holds the dashes and text still. The unsent text gently dims and brightens over `pending_text_seconds` (2.8 by default). Set `pending_text_pulse` to zero to disable it. The default is 0.10. Set `sounds.discard` to tune the click when Command-Delete clears the composer. Set `transcript_style.pending_outline_width` from 0 to 8 points before text scaling (default 3). Every card that takes all input draws a solid, thick outline in the prompt caret's colour and pulse, inside its edge so its size does not change: the help sheet, the account, sign-in, sign-out and server dialogs, the secret dialog and the lock screen (the whole window's), and the account selector and the Disconnected card (their tab's). Set `transcript_style.modal_outline_width` from 0 to 8 points before text scaling (default 3; 0 draws none). It breathes `transcript_style.modal_pulse_slowdown` times slower than the caret (1 to 20, default 5). Reduced Motion holds it lit. The Disconnected card's outline (and a refusal's in its place) is held lit and never breathes, since that card never blinks while the loss lasts (AGENTS.md): `transcript_style.disconnected_outline_still`, default true. A prompt the server holds in its queue (sent while the AI works, not yet read by it; the next empty Enter interrupts for it) is drawn as a sent bubble: a bubble has two looks, held and sent, and no third (Glenn, 2026-12-02: "an extra state was invented for the bubble"; AGENTS.md "Prompts and sending"). `sounds.startup` plays once the overlay hotkey registers. Set `synth` to true for a layered tone that swells and fades. `sounds.step` is the quiet tick when the selected menu row changes. `sounds.hold` plays on staging (silent by default), and `sounds.send` plays when a new outgoing message appears in the live server transcript. `sounds.nudge` plays on every empty Enter while the AI works with nothing held: with prompts queued it is the take's one sound (its merged prompt makes no send blip), and with none it is feedback only: a two-note rising sine chime by default (660 then 990 Hz), a little louder than the blip. Set `notes` (1 to 4, a whole number, default 1) on any cue to play that many equal notes, struck one after another, stepping evenly from `from_hz` to `to_hz` instead of one glide (equal pitches make a double tap).
 
 The shipped `transcript_style.tool_previews` displays file operations with an action and filename, tool lookups with the selected name, and task controls with a short label. A tail monitor shows the filename it watches. The stored tool summary keeps the original details.
 

@@ -25,6 +25,15 @@ struct UsageRow {
     std::string model{};
     bool active = false;
 };
+// What /usage says of the account's last usage lookup (Server::refreshSubscriptionUsage, sync::LookupEnd): its state
+// ("running", an end's word, or "" for nothing known), the helper's exit status or signal, a fixed reason word, how long
+// ago it ended and how long until the five-minute rule lets the next one through, both in seconds, and its time limit.
+struct UsageLookupState {
+    std::string state, why;
+    int code = 0;
+    std::uint64_t agoSeconds = 0, nextSeconds = 0;
+    int limitSeconds = 0;
+};
 struct MessageState {
     const std::string& text;
     const std::string& aiName;
@@ -36,6 +45,8 @@ struct MessageState {
     std::string accountEmail{}, loginState{}, aiInfo{};
     std::vector<UsageRow> usage{};
     bool creditsAvailable = false;
+    std::optional<UsageLookupState> usageLookup{};
     bool held = false;    // the window holds something to release (held messages, attachments ready)
+    std::string sessionName{};  // the name the session menu shows (sync/tab_sessions.h sessionLabel), "" for none
 };
 } // namespace nexus::policy
