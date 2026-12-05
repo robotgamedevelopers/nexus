@@ -288,6 +288,14 @@ if(NEXUS_SERVER_PARTS AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
     endif()
 endif()
 
+# Undo close for terminal tabs (src/terminal_undo.h): which closed terminal Command-Shift-T brings back, and when a
+# kept shell ends, with time as an argument. Pure logic, on every platform.
+add_executable(nexus_terminal_undo_tests test_terminal_undo.cpp)
+target_compile_options(nexus_terminal_undo_tests PRIVATE ${NEXUS_WARNINGS})
+target_include_directories(nexus_terminal_undo_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+add_test(NAME terminal_undo_unit COMMAND nexus_terminal_undo_tests)
+set_tests_properties(terminal_undo_unit PROPERTIES LABELS unit)
+
 # What a terminal tab's shell is (src/terminal_launch.h): the login shell, or on Windows a WSL2 bash, and what the probe
 # of WSL2 means, from made-up results. Pure logic, on every platform.
 add_executable(nexus_terminal_launch_tests test_terminal_launch.cpp)
