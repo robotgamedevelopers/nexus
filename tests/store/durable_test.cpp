@@ -937,8 +937,9 @@ void test_friend_status() {
     CHECK(has(full, "\nada\trestarts today\t2\n"));
     CHECK(has(full, "\nada\tsays\tnothing\tnot said if taking new work\n"));
     CHECK(has(full, "\nada\tseat\tadmin"));
-    // The sub-agents it may run at once, as its driver gave its harness (ais.json max_subagents: 32 unless it says).
-    CHECK(has(full, "\nada\tsub-agents\tat most 32 at once\t2 children running now"));
+    // The sub-agents it may run at once, as its driver gave its harness (ais.json max_subagents: 32 unless it says),
+    // and the children running now (its last child gone above).
+    CHECK(has(full, "\nada\tsub-agents\tat most 32 at once\t0 children running now"));
     CHECK(full.find("\nbo\t") == std::string::npos);
     // The restarts are today's: the next day has none.
     now += 86'400'000;
