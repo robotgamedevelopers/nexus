@@ -44,26 +44,19 @@ so the window never looks dead after a send.
 
 ## 6.2 Where the bar stands
 
-The bar stands in the AI's conversation column, on its own row under the last text, on the AI's left edge: its first
-cell starts where the AI's reply text and the prompt's caret start, `ui_style.prompt_border_width` plus
-`prompt_style.padding_x` in from the panel's side (R078). It never shows on a terminal or dashboard tab.
+The bar stands in the AI's conversation column, on its own row under the last text, its first cell on the AI's left
+edge, where the reply text and the caret start (R078). It never shows on a terminal or dashboard tab. Every cell is
+the caret's size and shape (05's keys): about 17.3 by 28 points with 3.36 point corners shipped; none is square.
 
-Every cell is the caret's size and shape: `prompt_style.caret_height` tall, `caret_height × caret_aspect` wide, corners
-`prompt_style.caret_radius`. With the shipped prompt values a cell is about 17.3 by 28 points with 3.36 point corners.
-No cell has a square corner. The cell size keys are part 05's.
+Vertical place is 5.2's: the working row, the grey cell and the Lost outline stand the caret's room above (28.6 points
+shipped) under the last text, or under the panel's top. When the last entry is the person's own bubble, or a sending or
+held bubble shows, the row is pinned to the column's foot, its bottom the caret's room below (24.6), and the person's
+bubbles stand beside it in front until the bar passes `ui_style.scanner_share_percent` (to be added, shipped 50) of the
+row, then on the line above (R076).
 
-Vertical place (shipped values, k = 1):
-
-- The working row, the grey cell and the Lost outline stand in a row whose top is the caret's room above,
-  `max(0, (prompt height - caret_height) / 2 + caret_offset_y)` times k, 28.6 points shipped, under the last text.
-  With no text above, the same gap is measured from the panel's top.
-- The red cell is a separate block `ui_style.cursor_gap` (14 points) under the last text, not on the state row
-  (fixed), so red sits about 14 points higher than grey. Nothing animates between them.
-- When the last entry is the person's own bubble, or a sending or held bubble shows, the state row is lifted out of the
-  flow and pinned to the foot of the column. Build this: the pinned row's bottom is the caret's room below,
-  `(prompt height - caret_height) / 2 - caret_offset_y` times k, 24.6 points shipped (part 05); the 28.6 points is only
-  the row's top gap under text. The person's bubbles stand beside it on the right, in front of it; once the bar passes
-  half the row (configurable) they move to the line above it (R076; part 05 owns the rule and its key).
+The red cell is a separate block `ui_style.cursor_gap` under the last text, not on the state row, so red sits about 14
+points higher than grey; nothing animates between them. It is never pinned: with a person's bubble last it stays in the
+column's flow, `cursor_gap` under that bubble, not beside it at the foot.
 
 ```
   The AI's last line of reply text ends here.
@@ -76,12 +69,14 @@ Vertical place (shipped values, k = 1):
 
 The lamps' glow reaches past the cells and takes no room: it is drawn as box shadows (11.9). The row is clipped left
 and right only, never up or down. When the row is pinned, its left edge stands out by the glow's room,
-`ceil(max(scanner_glow_radius, cursor_glow_radius) × k × 1.5)` (the 1.5 fixed; 14 points shipped), so the first
-lamp's glow is never cut.
+`ceil(max(scanner_glow_radius, cursor_glow_radius) × k × glow room factor)` (14 points shipped), so the first lamp's
+glow is never cut.
 
 | key | value |
 |---|---|
 | `ui_style.cursor_gap` | 14 (0 to 4096) |
+| `ui_style.scanner_share_percent` | 50 (to be added; 5.2) |
+| (fixed) glow room factor | 1.5 |
 
 ## 6.3 The states
 
@@ -90,15 +85,13 @@ window's side: a lost link, a prompt just pressed (and a session just asked for)
 
 | State | When | Drawn |
 |---|---|---|
-| Busy | a turn is open, starting or stopping; a driver starting; a prompt waiting to be taken; a recovery owed once a break is mended | the working row |
+| Busy | a turn is open, starting or stopping; a driver starting; a prompt waiting to be taken | the working row |
 | Working | the AI's harness waits on tools or child agents | the working row, identical to Busy |
 | Idle | stopped, waiting for the person | one solid cell in the prompt's grey |
 | Down | broken: driver crashed or keeps failing to start, no login, the last turn ended in an error, a limit waiting on the person's choice, no driver configured, the AI's place gone | one solid red cell |
-| Lost | not connected, or nothing heard from the server for 6000 ms (fixed), or no state holds the session | one hollow cell |
+| Lost | not connected, or nothing heard from the server for the Lost silence, or no state holds the session | one hollow cell |
 | Credits check | out of credits, and a turn runs to check | nothing |
 | None | out of credits and idle; no server; not an AI tab | nothing |
-
-Which look each state has, and that a credits check draws none, is fixed.
 
 ### Working: one blue lamp per active agent
 
@@ -130,9 +123,8 @@ folded to one cell. It does not breathe.
 
 One solid cell in the Down colour (`ui_style.cursor_down_*`, about `#ea3d38`), steady, with a glow in the same red at
 `cursor_glow_strength` reaching `cursor_glow_radius`. It stands `cursor_gap` under the last text and does not pulse
-(R033). Build this: a session shows Down in the step it breaks and through its automatic recovery; the work the
-recovery starts shows Busy, and a recovery still owed once the break is mended shows Busy. Red goes when the server
-reports the session working again.
+(R033). Build this: a session shows Down from the step it breaks, through its automatic recovery, until the recovery's
+turn opens; then the working row shows.
 
 ```
   [R]      solid red, still, soft red glow
@@ -140,7 +132,7 @@ reports the session working again.
 
 ### Lost: a hollow outline
 
-A cell outline in the grey cell's place: a 1.5 point (fixed) stroke times k, inside the cell's edge, in
+A cell outline in the grey cell's place: the Lost stroke times k, inside the cell's edge, in
 `prompt_style.fill`, corners `caret_radius × k` less half the stroke, never filled, no glow, steady (R034). Entering
 Lost resets the row: one cell, no spread, nothing carried over. The Disconnected card shows over the tab 1000 ms later
 (part 07).
@@ -156,14 +148,14 @@ credits (R103). The "Out of credits" bubble at the foot of the transcript is the
 out of credits when the break is something besides the credits. Lost stays Lost. When credits come back, or the person
 switches to an account with credits, the bar returns to the server's state: the working row or the grey cell (R156).
 
-The window has a breathing red for a credits check (from the Down lightness less 0.20 (fixed) and chroma less 0.06
-(fixed), up to the Down colour), but the bar never draws it and the session menu draws only its top.
+The window has a breathing red for a credits check (from the Down colour less the credits-check drops, up to the Down
+colour), but neither the bar nor the session light draws it (6.11).
 
 ### A prompt just sent: working from the press
 
 When the person sends a prompt and the server still reports the AI idle, the window shows Busy from the press until the
 server's state holds the prompt (R022). It only ever moves the server's Idle to Busy; nothing pressed ever shows grey
-ahead of the server. A stop shows as the server says. This pressed look is fixed.
+ahead of the server. A stop shows as the server says.
 
 ### A new session (Command-N)
 
@@ -179,6 +171,10 @@ session, its own state shows and the sweep is not restarted; a refused create en
 | `ui_style.cursor_glow_radius` | 6 (0 to 64) |
 | `ui_style.cursor_glow_strength` | 0.5 (0 to 1) |
 | `transcript_style.scanner_ink` | unset: `tab_style.selected_fill` (`#RRGGBB`) |
+| (fixed) state looks, pressed look | as above: each state's look, none in a credits check; Idle to Busy only |
+| (fixed) Lost silence | 6000 ms |
+| (fixed) Lost stroke | 1.5 |
+| (fixed) credits-check drops | lightness 0.20, chroma 0.06 |
 
 ## 6.4 The sweep
 
@@ -194,10 +190,9 @@ lamps = min(count, max(1, floor(room / pitch)))
 ```
 
 With the shipped values a lamp's pitch is about 22.5 points: about 40 lamps at a 1000-point window, 14 at 400 points.
-However narrow the room, the bar shows at least one lamp. Lamps past the right edge are not drawn, and there is no
-count caption at all (R093): the command `/agents` answers with the number of active agents in one bubble (part 10).
-The gap between lamps is `transcript_style.scanner_gap`, 4.2 points (0.15 of the body size). The +1 in the pitch is
-fixed.
+The +1 is the pitch extra. However narrow the room, the bar shows at least one lamp. Lamps past the right edge are not
+drawn, and there is no count caption at all (R093): the command `/agents` answers with the number of active agents in
+one bubble (part 10). The gap between lamps is `transcript_style.scanner_gap`, 4.2 points (0.15 of the body size).
 
 ### The head: curve and motion
 
@@ -207,7 +202,7 @@ curve is `[[0, 0], [0.5, 1], [1, 0]]`: left to right in 0.75 s, right to left in
 
 Between keyframes the head moves as `transcript_style.scanner_motion` says:
 
-- `"ease"` (shipped): a half cosine, `(1 - cos(π t)) / 2` (fixed shape). The head is fastest in the middle and slows
+- `"ease"` (shipped): a half cosine, `(1 - cos(π t)) / 2`. The head is fastest in the middle and slows
   to a stop at each end, then turns at zero speed with no hold. A pause at the ends is a curve with repeated values, for
   example `[[0, 0], [0.1, 0], [0.5, 1], [0.6, 1], [1, 0]]`.
 - `"linear"`: constant speed, reversing at once (not the default, R085).
@@ -217,7 +212,7 @@ values 0 to 1.
 
 ### The light on each lamp
 
-Each lamp takes a Gaussian of the head (fixed shape): `exp(-0.5 × (distance / scanner_spread)²)`, distance in lamps.
+Each lamp takes a Gaussian of the head: `exp(-0.5 × (distance / scanner_spread)²)`, distance in lamps.
 With `ui_style.scanner_spread` 0.55 the head's lamp is at 1, its neighbours at about 0.19 and the next at about 0.001:
 a narrow light.
 
@@ -225,16 +220,16 @@ a narrow light.
 
 Every lamp the head lit keeps that light and lets it die away to 1/e in `ui_style.scanner_decay_seconds`, 0.35 s
 shipped. A lamp's light is the largest of the head's light on it now and, for each moment of the past, the head's light
-then times `e^(-age / decay)`. The past is walked in 1/120 s steps (fixed); within a step the head moves along a
+then times `e^(-age / decay)`. The past is walked in steps of the afterglow step; within a step the head moves along a
 straight segment and each lamp takes the light of the segment's nearest point, so a fast head leaves no gaps. The walk
-stops where the glow falls below half an 8-bit level, `decay × ln 510` seconds back (fixed; about 2.18 s), or at the
+stops where the glow falls below half an 8-bit level, `decay × ln 510` seconds back (about 2.18 s), or at the
 sweep's start. So the head drags a tail of cooling lamps, and the tail flips side when the head turns.
 
 ### One lamp: the pulse in place
 
 A row of one lamp does not sweep. Its light is `lerp(scanner_pulse_floor, 1, curve(phase))` over the same cycle and
 curve: shipped, it breathes from 0.12 to full and back every 1.5 s, easing at both ends. The caret is the same pulse
-half a cycle later on the same clock, so when the blue pip is bright the caret is dim (R077; part 05).
+half a cycle out of phase, on its own clock (R077; part 05).
 
 ### Pips come and go whole
 
@@ -261,27 +256,30 @@ settled, with the light where it would be had it never been left. A nudge restar
 | `transcript_style.scanner_count_hold` | 0.25 (0 to 3) |
 | `ui_style.scanner_spread` | 0.55 (at least 0.01) |
 | `ui_style.scanner_decay_seconds` | 0.35 (0 to 3; 0 leaves no tail) |
+| (fixed) pitch extra | 1 point |
+| (fixed) ease shape, lamp light shape | half cosine; Gaussian `exp(-0.5 × (distance / spread)²)` |
+| (fixed) afterglow step, reach | 1/120 s; `decay × ln 510` |
 
 ## 6.5 The lamp: glow and bloom
 
 Each lamp is drawn as an incandescent bulb (R084). For a lamp at light `l` (0 to 1):
 
 1. **Brightness.** In linear light the lamp is the ink times `gain = lerp(scanner_dim_gain, peak, l²)`. The square
-   (fixed) makes a lamp the head leaves fall fast and then linger dim, as a bulb cools. An unlit lamp while working is
+   makes a lamp the head leaves fall fast and then linger dim, as a bulb cools. An unlit lamp while working is
    the ink at `scanner_dim_gain` (0.09): the dark housing.
 2. **White core.** The lamp's fill is the ink moved toward white by `scanner_core × l³` (0.7 at the head), then times
-   the gain. The cube (fixed) makes the white go first as the lamp cools.
+   the gain. The cube makes the white go first as the lamp cools.
 3. **Rim.** Where the core is whiter than the body, an inset shadow in the body colour (the ink at the gain, no white)
-   is drawn inside the lamp's edge: blur 0.55 of the cell's width, spread 0.06 of it (fixed). So a hot lamp reads as a
+   is drawn inside the lamp's edge: blur and spread the rim's shares of the cell's width. So a hot lamp reads as a
    white filament in blue glass.
-4. **Glow.** Two outer box shadows in the body colour: a tight halo, blur `0.45 × reach` at `0.7 × strength` alpha,
-   and a wide bloom, blur `1.1 × reach` at `0.55 × strength` alpha (fixed factors). While working,
+4. **Glow.** Two outer box shadows in the body colour: a tight halo and a wide bloom, each blur a share of `reach`
+   at an alpha share of `strength`. While working,
    `strength = scanner_glow_strength × l²` and `reach = scanner_glow_radius × k`; an unlit lamp has none. As the row
    settles to grey, both move linearly with activity to `cursor_glow_strength` and `cursor_glow_radius`. The strength
-   is quantised to 1/64 (fixed).
+   is quantised to 1/64.
 5. **Stacking.** A brighter lamp's glow lies over its dimmer neighbour: each lamp's stacking level is its 8-bit light
-   divided by 32 (fixed).
-6. **HDR peak.** `peak = clamp(display headroom, 1, transcript_style.scanner_peak)`, quantised to 1/64 (fixed). On a
+   divided by 32.
+6. **HDR peak.** `peak = clamp(display headroom, 1, transcript_style.scanner_peak)`, quantised to 1/64. On a
    display with extended range the head reaches up to 3 times SDR white; on an SDR display the peak is 1. Headroom above
    1 is reported on macOS, iOS, and Windows in HDR mode; Linux and Android report 1 (11.11).
 
@@ -297,6 +295,11 @@ the Lost outline has none.
 | `ui_style.scanner_core` | 0.7 (0 to 1) |
 | `ui_style.scanner_glow_radius` | 9 (0 to 64) |
 | `ui_style.scanner_glow_strength` | 0.75 (0 to 1) |
+| (fixed) brightness, core exponents | 2 (`l²`), 3 (`l³`) |
+| (fixed) rim blur, spread | 0.55, 0.06 of the cell's width |
+| (fixed) halo blur, alpha | `0.45 × reach`, `0.7 × strength` |
+| (fixed) bloom blur, alpha | `1.1 × reach`, `0.55 × strength` |
+| (fixed) glow strength step, peak step, stacking divisor | 1/64, 1/64, 32 |
 
 ## 6.6 Transitions
 
@@ -305,7 +308,7 @@ transition is cut short by another.
 
 1. **Stopped to working.** The clock starts, the count shows at once, the colour is lit at once (activity 1), and the
    row spreads out of the one cell: every lamp starts on the first lamp's place and the spacing grows toward its full
-   pitch with time constant `transcript_style.scanner_ease` (1/30 s), snapping when within 0.008 (fixed). The row
+   pitch with time constant `transcript_style.scanner_ease` (1/30 s), snapping within the spread snap. The row
    unfolds in about a tenth of a second while the head starts from the left.
 2. **Working to stopped, mid-sweep.** The sweep freezes where it was, its clock stopped at the moment the server said
    stopped. The row stays spread for `transcript_style.scanner_pause` (0.1 s), then folds into the first cell with the
@@ -350,27 +353,15 @@ transition is cut short by another.
 | `transcript_style.scanner_ease` | 1/30 (0.005 to 2) |
 | `transcript_style.scanner_pause` | 0.1 (0 to 3) |
 | `transcript_style.scanner_fade` | 0.17 (0.005 to 3) |
+| (fixed) spread snap | 0.008 |
 
 ## 6.7 The nudge
 
 ### What triggers it
 
-The client policy plans a nudge for these presses in an AI tab's prompt (the LOCKED table, R043, R044; part 05 owns
-the keys). "Working" here is Busy, Working or Credits check as the server reports it, never the pressed look.
-
-| Press | Prompt | Held bubble | AI | Plan | Pokes the AI |
-|---|---|---|---|---|---|
-| Enter | empty | none | working, sent and unread | nudge, take | yes: one take (R047) |
-| Enter | empty | none | working, nothing unread | nudge | no (R051) |
-| Enter | empty | none | not working | nudge | no (R051) |
-| Command-Enter | empty | none | any | nudge | no (R055) |
-| Command-Enter | any | yes | working | nudge, interrupt, release | yes: the send, then a take (R052) |
-| Command-Enter | any | yes | not working | nudge, release | yes: the send only (R053) |
-| Command-Shift-Enter | any | any | working | nudge, interrupt, release | yes: the send, then a take (R056) |
-| Command-Shift-Enter | any | any | not working | nudge, release | yes: the send only (R053) |
-
-Off macOS, Command is Alt (R162). On the press the window plays `sounds.nudge` (part 09) and records the moment of the
-nudge for the tab's row. A tab with no row yet has nothing to flash.
+The presses that nudge, their plan and which of them poke the AI are 5.7's table (see 5.7; the LOCKED table, R043,
+R044). Off macOS, Command is Alt (R162). On the press the window plays `sounds.nudge` (part 09) and records the
+moment of the nudge for the tab's row. A tab with no row yet has nothing to flash.
 
 ### What it looks like while working
 
@@ -378,7 +369,7 @@ From the press (R087, R089):
 
 1. **Flash.** Every lamp lights to `transcript_style.scanner_nudge_peak` (1: the head's full light, white core, full
    bloom, HDR peak) at once.
-2. **Fade.** The light falls as `peak × (1 - t / scanner_nudge_seconds)²` (fixed shape): fast at first, settling
+2. **Fade.** The light falls as `peak × (1 - t / scanner_nudge_seconds)²`: fast at first, settling
    gently, to dark at 0.3 s (R088).
 3. **Dark.** Every lamp stays at its dark housing for `scanner_nudge_dark_seconds`, 0.055 s (R090). No sweep lamp is
    lit from the press to the restart.
@@ -417,6 +408,7 @@ still plays.
 | `transcript_style.scanner_nudge_peak` | 1 (0 to 1) |
 | `transcript_style.scanner_nudge_seconds` | 0.3 (0.05 to 2) |
 | `transcript_style.scanner_nudge_dark_seconds` | 0.055 (0 to 2) |
+| (fixed) nudge fade shape | `peak × (1 - t / seconds)²` |
 
 ## 6.8 Feedback without poking
 
@@ -424,23 +416,14 @@ Every press is answered on screen and in the speaker on the press itself; the AI
 carries something it needs to read (R081, R022). The window repeats its answer as often as the person presses; the
 server sees a message only when there is work in it, and decides again itself.
 
-1. **The answer is local and first.** The nudge's sound and flash, the send sound and the hold sound play in the press
-   handler, before any action goes to the server, never on its echo. The echo of a send is silent, and the prompt a
-   take merges makes no second send sound.
-2. **The cosmetic nudge sends nothing.** It plays the sound and the flash, clears a whitespace-only draft, and sends no
+1. **The cosmetic nudge sends nothing.** It plays the sound and the flash, clears a whitespace-only draft, and sends no
    action. Pressed every second, it is a sound and a flash every second, nothing else.
-3. **The real nudge pokes once.** With prompts sent and unread, the empty Enter adds one take. The server hands the AI
+2. **The real nudge pokes once.** With prompts sent and unread, the empty Enter adds one take. The server hands the AI
    the sent and unread prompts as one message only while a turn is open and something is unread, and otherwise does
    nothing. Every shipped harness writes it into the running turn, read at the AI's next tool boundary; nothing stops
    and no child agent ends (R050). A second Enter before the window hears the server's queue emptied sends a second
    take, which finds nothing and reaches no AI.
-4. **The keys read the server, not the look.** A press that only made the bar look busy can never turn the next empty
-   Enter into an interrupt.
-5. **One press, one action.** Key repeats of Enter, Command-Enter and Command-Shift-Enter are dropped (R091).
-6. **The pressed look is a look.** It sends nothing more.
-7. **No phantom pips.** A count that comes back within `scanner_count_hold` moves nothing (R086).
-8. **Stops are never filtered.** Command-Escape always sends a stop; the server drops one that finds nothing running,
-   so repeating it is safe (R158; part 10).
+3. **The pressed look is a look.** It sends nothing more.
 
 **The AI is poked** by a send (a typed prompt, a held bubble released), a take (the real nudge, a full send while
 working), a stop, and a slash command the server runs. **Only the bar and the speaker move** for the cosmetic nudge,
@@ -453,12 +436,16 @@ The bar animates only while idle animation is allowed: `transcript_style.idle_an
 Motion off, and the battery rule (`transcript_style.battery_animation_idle_seconds`; part 08 owns these keys). When it
 is not:
 
-- The head stands still at the curve's quarter cycle (fixed 0.25): with the shipped curve and ease, the middle of the
+- The head stands still at the curve's still phase: with the shipped curve and ease, the middle of the
   row, `(lamps - 1) × curve(0.25)`. No afterglow.
 - A single lamp is held fully lit; so is the caret.
 - No spread animation (the row snaps open and shut), no pause, no colour fade (activity goes to 0 at once).
 - No nudge flash or dark: the nudge only restarts the clock, which a still head does not show. The sound still plays.
 - The grey, red and outline cells are still anyway.
+
+| key | value |
+|---|---|
+| (fixed) still phase | 0.25 of the cycle |
 
 ## 6.10 Many agents, narrow windows, platforms
 
@@ -472,9 +459,9 @@ is not:
 ## 6.11 Session lights
 
 In the session menu under an AI's tab (part 07 owns the menu), each row starts with a round light for that session's
-state: a circle `round(0.5 em)` of the tab label's role across, `round(0.5 em)` before the label (both fixed), radius
-half its size. The row of the session the tab shows takes the tab's own cursor, so a prompt just sent, or a session
-just asked for, shows working at once; other rows take the server's state for their session.
+state: a circle of the light size across, the light gap before the label, radius half its size. The row of the session
+the tab shows takes the tab's own cursor, so a prompt just sent, or a session just asked for, shows working at once, and
+during a credits check it shows no light, as the cursor shows none; other rows take the server's state.
 
 Build this: each session-menu light is steady, never breathing: blue while its AI works (Busy or Working), grey
 stopped, red down (R035).
@@ -484,30 +471,24 @@ stopped, red down (R035).
 | Busy, Working | `ui_style.cursor_busy_bright_*`, about `#8ddcff`, light blue |
 | Idle, None (including idle out of credits) | `prompt_style.fill`, the prompt's grey |
 | Down | `ui_style.cursor_down_*`, about `#ea3d38`, red |
-| Credits check | `ui_style.cursor_down_*`, red |
+| Credits check | none: no light (the tab's cursor draws none, 6.3) |
 | Lost | a hollow ring in the prompt's grey (R032) |
 
-The light is drawn at the top of the cursor's breath (32 levels, fixed), so only the bright colour of Busy shows.
+The light is drawn at the top of the cursor's breath, so only the bright colour of Busy shows.
 
 | key | value |
 |---|---|
 | `ui_style.cursor_busy_bright_lightness` | 0.86 |
 | `ui_style.cursor_busy_bright_chroma` | 0.1 |
 | `ui_style.cursor_busy_bright_hue` | 235 |
+| (fixed) light size, light gap | `round(0.5 em)` of the tab label's role, each |
+| (fixed) breath levels | 32 |
 
 ### Keys that draw nothing in vanilla
 
 `ui_style.cursor_busy_dim_*` (0.66, 0.1, 235), `cursor_working_*` (0.76, 0.16, 62, an orange), `cursor_idle_*` (0.5,
 0.15, 262, a dark blue) and `cursor_lost_*` (0.42, 0, 0) are read and validated, but the vanilla window draws none of
 them; a fork may. On the bar, Busy and Working are `scanner_ink`.
-
-### How the values reach the window
-
-`ui_style` passes through as `config.json` has it; its built-in fallbacks are generated from `config.json`. The window
-refuses a `scanner_spread` below 0.01, a `scanner_decay_seconds` above 3, a glow radius above 64, and a glow strength
-or `scanner_core` above 1. `transcript_style` goes through the client policy, which adds `scanner_curve` and
-`scanner_motion`; in vanilla `config.json` supplies `scanner_nudge_*` and `scanner_count_hold`, and the other
-`scanner_*` keys take the built-in defaults given here. A person's layer or a fork may change every key (part 01).
 
 ## 6.12 Keys
 

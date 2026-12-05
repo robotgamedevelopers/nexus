@@ -270,7 +270,7 @@ one tab; the strip shows which exist and which one shows. It shows while `show_t
 | Just selected | The pill flashes, then breathes (8 owns it); steady with idle animations off, Reduce Motion, or on battery after the idle time. |
 | Selected by a key | Until the pointer moves or presses, every other tab's fill is cleared (fixed). |
 | Focused | Focus never rests on a tab but the active one. The keyboard focus ring is 11.3's. Build this: the ring follows the pill's corners, `selected_radius` × k plus its offset (R020). |
-| Dragged | With `reorder_tabs`, within its group (11.6); a drop in another group leaves it in place. Escape cancels the drag and hides nothing. |
+| Dragged | With `reorder_tabs`, within its group (11.6); a drop in another group leaves it in place. Escape cancels the drag (10.11). |
 | Menu open | The selected AI tab and its session menu draw as one shape, rounded where they join (R138; 7). |
 
 No tab carries a dot or other attention mark (R012). A tab change plays `sounds.tab` (9). A click on the dashboard tab,
@@ -278,7 +278,7 @@ selected or not, takes its page home.
 
 ### 3.7.3 Keys of the tab strip
 
-Every tab action has a key (R019); 10 owns the chords. Command is Alt on Windows and Linux.
+Every tab action has a key (R019); 10 owns the chords. Command is Alt off macOS.
 
 | action | key |
 |---|---|
@@ -377,8 +377,9 @@ Every shape nexus draws has rounded corners, and where two shapes join their edg
 | `ui_style.default_zoom_desktop` | `1` (within min..max) |
 
 k (the glossary's) is one scale for every tab; every size, gap and radius "× k" scales together (R171). A saved scale
-outside the range is held to it. Keys: `zoom_in`, `zoom_out` (Command-=, Command-Shift-+, Command--; 10). Not scaled:
-`tab_divider_height`, `strip_border_height`, `tablet_edge`. A terminal's cells are `ui_style.terminal_size` × k.
+outside the range is held to it. Keys: `zoom_in`, `zoom_out` (Command-=, Command-Shift-+, Command--; 10); a reset
+(proposed key: 10.10). Not scaled: `tab_divider_height`, `strip_border_height`, `tablet_edge`. A terminal's cells are
+`ui_style.terminal_size` × k.
 
 ## 3.11 Faces and text roles
 

@@ -85,15 +85,18 @@ Kinds of sent, which share the sent look:
 
 Never write "queued" for the server's queue. The code's `queue` and the `Queue` action both mean sent.
 
-- **Full send**: one press that sends the held bubble, then any draft, and interrupts the AI if it works. **Force full
-  send**: the same, with or without a held bubble.
+- **Release** (the policy's `release`): the held bubble, then any draft, is sent: how Enter on an empty prompt sends
+  the held bubble, and how a full send sends. **Take** (`take_queue`): the LOCKED table's "the server takes what was
+  sent and unread and the AI reads it now"; the real nudge is a take.
+- **Full send**: one press that releases, then takes if the AI works (the interrupt). **Force full send**: the same,
+  with or without a held bubble.
 
 ### Windows, cards and menus
 
 - **Modal**: a card centred on the whole window that takes all input until it is dismissed, and that Escape dismisses
   with `sounds.cancel`. The help sheet, every dialog and every picker are modals. (`kModalKinds`)
 - **Card**: the rounded box a modal or a notice is drawn in, centred on the whole window. A card with no cancel
-  (Disconnected, the lock card, sign-in, a load failure) holds its tab. Escape does not close it.
+  (Disconnected, the lock card, sign-in, a load failure) holds its tab, Escape does not close it, and it is not a modal.
 - **Dialog**: a modal with fields or a question to answer: secret, server, account, logout, "Archive session?".
 - **Picker**: a modal list to choose from: model, effort, account. Pressing the model or effort key again steps to the
   next choice.

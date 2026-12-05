@@ -169,12 +169,13 @@ Line numbers are v1.0.19 (tag v1.0.19, commit 8ed00239) throughout. The body of 
 
 ## 05 Prompt entry
 
-- 5.2: the person's bubbles always stand beside the state row however far the bar reaches; nothing moves them to the line above past 50% of the row, and no key sets the share (R076) (src/view.cpp:5519-5545)
+- 5.2: the person's bubbles always stand beside the state row however far the bar reaches; nothing moves them to the line above past 50% of the row, and there is no `ui_style.scanner_share_percent` key (R076) (src/view.cpp:5519-5545)
 - 5.2: the phone's microphone button has no key (R019) (src/view.cpp:1745-1760; policy/rules/client/window.star:743-766)
 - 5.3: stale C++ fallbacks for `prompt_style` disagree with config.json, which the shipped policy supplies: fill `0x303030` (config `#272728`), text_peak 1 (1.8), caret_gap 0 (2), caret_offset_y 0 (2), caret_seconds 1.5 (1.8), caret_fall_ratio 0.5 (2) (src/window_app.h:63-70)
 - 5.3: stale fallback width `style::kPromptPercent` 82; the shipped policy supplies 98 (src/style.h:74; src/window_app.h:64)
 - 5.4: stale `window.star` `_prompt_style` fallbacks caret_seconds 1.5 and caret_fall_ratio 0.5; config.json supplies 1.8 and 2 (policy/rules/client/window.star:29, :32)
 - 5.4: only the shown session's draft and the tab's held bubble are saved (`composers.txt`); the drafts of a tab's other sessions live in memory only and a quit or crash loses them (src/sync/mirror.h:121; src/sync/mirror.cpp:94-101; src/tab_order.h:343-380)
+- 5.4: the caret's clock counts from the shown AI's last start of work, or the tab's first frame if later, not from the tab first shown (src/view.cpp:5476-5491, :5972-5977)
 - 5.4: the prompt's selection fill and the code highlight past the 64th span are square (R020) (src/view.cpp:6697-6703, :6411-6413; prax lib/layout/src/layout_paint.cpp:2478-2484)
 - 5.4: the comment calls the kit's frame "3 px corners"; the toolkit draws it square (src/view.cpp:1761)
 - 5.5: Command-N waits for the server's state before showing the new session, sends no `ui_text.session_new_prompt` first message, and a second press prints "A new session with <AI> is being made." (R145, R147) (src/frame_host.cpp:1919-1934; src/sync/tab_sessions.cpp:19)
@@ -203,6 +204,7 @@ Line numbers are v1.0.19 (tag v1.0.19, commit 8ed00239) throughout. The body of 
 - 6.7: stale doc: `docs/policy.md` says a take "is a send and does not flash" and that the sweep holds "briefly at each end"; the code flashes on the take and the shipped curve has no hold (docs/policy.md:1156, :1165-1166)
 - 6.11: a session whose harness waits on tools or child agents (Working) is lit orange, `cursor_working_*`, not blue (src/view.cpp:7288-7289, :763)
 - 6.11: a lost session's light is a solid dark-grey dot, `cursor_lost_*`, not a hollow ring (src/view.cpp:765, :7288-7289)
+- 6.11: a credits-check session's light is the Down red at the top of its breath, not none (src/view.cpp:7288-7289, :766-770)
 - 6.11: the stopped (and None) light is `tab_style.ink`, not the prompt's grey (src/view.cpp:7288-7289)
 
 ## 07 Cards, menus and bars
@@ -310,6 +312,7 @@ Line numbers are v1.0.19 (tag v1.0.19, commit 8ed00239) throughout. The body of 
 - 10.11: the session menu reads plain Up, Down, Enter and Escape from C++, not `ui_keys` (src/view.cpp:9321-9326); any other key closes it and goes on, with no `session_menu_passes` (src/frame_host.cpp:2541).
 - 10.11: Escape out of the session menu plays `sounds.cancel` (src/view.cpp:9346-9347).
 - 10.11: there is no policy modal in the modal order (src/view.cpp:9589-9597).
+- 10.11: during a tab drag, an Escape a binding holds (the find bar's close, the selection's dismiss) is that binding's and the drag goes on; the toolkit cancels a drag only on an unclaimed Escape (src/view.cpp:7521-7528).
 - 10.15: the account command is `/select` (`/select <email or name>` switches, `/select` alone opens the /select card); `/account` opens the accounts dialog (window.star:174, :1028-1035).
 - 10.15: `/switch` and `/login` answer naming `/select` (window.star:99).
 - 10.15: there is no `/name`; a `/name` line goes to the AI as a prompt (window.star:167-194, :1144; conversation.star:50).
@@ -325,3 +328,10 @@ Line numbers are v1.0.19 (tag v1.0.19, commit 8ed00239) throughout. The body of 
 - 11.3: Tab from the prompt has no lasting effect on desktop (the prompt takes the focus back every frame), so "show details" and other kit buttons in an AI tab have no keyboard path.
 - 11.5: /logout is a toolkit dialog whose close box takes the first focus: Enter or Space on opening closes it without logging out.
 - 11.9: every toolkit control (buttons, fields, the text area, menus, popovers, dialog cards, tabs, panels) is drawn with square corners.
+- 11.3: the focus ring is a square outline.
+- 11.4: every button's corners and fills are square.
+- 11.5: the dialog card and the account popover have square corners.
+- 11.6: an unchosen tab's hover and press fills are square full rectangles.
+- 11.9: text highlights (selection, find match, code highlight) are square rectangles per line piece.
+- 11.10: in the /select card an unselected account (caption role, never wraps) runs past the card's edge.
+- 11.12: on macOS, pressing or releasing a modifier alone no longer asks the system whether the event is a key repeat (v1.0.19's toolkit asked, and the system raised an error); nothing else in the toolkit differs (main).

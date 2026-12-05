@@ -99,7 +99,7 @@ else the shown one. A new session the server has not made yet closes at once (R1
 bubble, or sent and unread) is archived at once; a dirty one asks `archive_session` first (7.10) (R148, R149). With
 fewer than two live sessions it does nothing in vanilla.
 
-**Command-L** is Load: it brings an archived session back (R152). Its surface is 7.17's.
+**Command-L** is Load: an archived session back (R152; 7.17).
 
 **Pickers and accounts.** Bound while the prompt is open:
 
@@ -140,7 +140,7 @@ holds a command.
 Typing or pasting drops an AI selection. Starting a selection by key: 4.10.
 
 **Find** (7.21). The open chord is bound on an AI tab with its prompt open and no picker. Once the bar is open its keys
-are bound last, so they win over holding and sending, the selection's Enter and the overlay's Escape, and every
+are bound last, so they win over holding and sending and the selection's Enter (Escape: 10.11), and every
 account-switch binding is dropped. There is no find on the sprint tab or a terminal tab.
 
 | key | value |
@@ -154,7 +154,7 @@ account-switch binding is dropped. There is no find on the sprint tab or a termi
 - A click selects a tab. A click on the sprint tab, selected or not, takes its board home.
 - The tab cue (09) plays whenever the selected tab changes, whatever changed it.
 - A drag moves a tab within its group; a drop on another group is refused unless that group's `accepts_from` names
-  the first (3.7). Escape cancels a drag. On a tablet a finger's drag reorders when `reorder_tabs` is on (11.6).
+  the first (3.7). Escape cancels a drag (10.11). On a tablet a finger's drag reorders when `reorder_tabs` is on (11.6).
 - One click (not the second of a double-click) on the selected AI tab opens the session menu when its AI has two live
   sessions or more (R139). A finger never opens it; a double tap opens the account menu (7.18).
 
@@ -197,56 +197,69 @@ frame. The help sheet lists Command-Q on macOS only.
 A hardware keyboard is the input when attached, on the desktop's rules (R017). Without one, the touch column of
 10.2 to 10.4 gives each key's touch form: a tap on a tab or a phone list row for the tab keys, the account menu's rows
 (7.18), the phone list's rows (7.20), the iOS strip's "+" and terminal key row (7.22), a double tap for the
-double-click quote, and a finger on the help sheet's close box for its Escape.
-The account menu's key rows run exactly what the key runs and show only while it is bound, in the fixed order hide
-mode, model, effort. The phone list's rows are New terminal (while terminals can open), then Hide mode (fixed). A tap
-outside the prompt, not on a tab, ends editing and lowers the software keyboard; the next key, text or paste gives the
-prompt the focus again unless the find bar has it. Escape with nothing open does nothing: there is no overlay. The
-phone form hides the strip, turns reordering off and does not focus the prompt (10.12). Before the policy's first
-answer, tap-ends-editing is true and the window is a touch screen (fixed).
+double-click quote, and a finger on the help sheet's close box for its Escape. A key's row runs what the key runs.
+A tap outside the prompt, not on a tab, ends editing and lowers the software keyboard; the next key, text or paste
+gives the prompt the focus again unless the find bar has it. Escape with nothing open: 10.11. The phone form hides the
+strip, turns reordering off and does not focus the prompt (10.12). Before the policy's first answer, tap-ends-editing
+is true and the window is a touch screen (fixed).
 
 | key | value |
 |---|---|
 | `ui_flags.mobile_tap_ends_editing` | true |
 
-## 10.10 Keys still to build
+## 10.10 Proposed keys
 
-Every action has a key first (R019, R159). Build this: a key path (key not ruled) for each of these, which today only
-a pointer or finger reaches:
+Every action has a key first (R019, R159). Proposed (Rowan, 2026-12-05), not yet ruled, unless a row says ruled or
+existing. Conventions: Command is Alt off macOS, by position (10.1); Shift reverses; Enter acts; Escape leaves (10.11).
+Free: in v1.0.19 and main no `window_keys` (`_WINDOW_KEYS`), `ui_keys` or other `*_keys` group (config.json,
+window.star), no C++ chord (Command-C, Q, Escape, Alt-F4, a field's Command-A, C, X, V and arrows; 11.1) and no macOS
+menu key (Command-H, Option-Command-H, Command-Q; 11.12) holds it.
 
-- opening a link in the transcript (4.10);
-- a transcript control (a bus message's first line) and a notice's or driver error's Details (4.3.3);
-- quoting one table cell (4.10);
-- revealing a value on a vault page (7.8);
-- the phone's "Change server" (7.9) and microphones (7.24);
-- resetting the text scale (3.10);
-- reloading the sprint tab's page (`reload_dashboard_keys` ships empty).
+| action | key (macOS) | while | free because | status |
+|---|---|---|---|---|
+| show details (4.3.3) | Command-I: the selected block's Details shown or hidden, or its control acted | an AI selection (4.10) | unbound | proposed |
+| open link (4.10) | Tab, Shift-Tab light the next, previous link or table cell in the selected block; Enter opens a lit link | an AI selection | Tab binds only completion after `/model ` (10.3); selection keys beat the draft's (10.4) | proposed |
+| quote a table cell (4.10) | Tab, Shift-Tab to the cell; Enter quotes it | an AI selection | as above | proposed |
+| partial selection (4.10) | Shift-Right, Shift-Left grow, shrink a part of the selected block by word from its start; Enter quotes it, Command-C copies it | an AI selection | unbound; shadows the prompt's own as Shift-Up/Down do (10.4) | proposed |
+| Change server (7.9) | Command-, opens the server dialog | iOS, Android; a server kept | unbound | proposed |
+| microphones (7.24) | Tab, Shift-Tab reach the talk mic as a phone list row; Enter or Space presses it | the phone list | Tab, Enter already move and press its rows (7.20) | proposed |
+| voice turn (7.24) | Command-D, as a tap on either mic: idle, listen; listening, finish | `phone.voice` | unbound | proposed |
+| list filter | typing keeps the rows holding the text (case ignored), the first lit; Backspace takes a character back | Load (7.17), the pickers (7.11, 7.19) | they take typing and do nothing (10.3); not the session menu (7.16) | proposed |
+| Load (7.17) | Command-L | an AI tab | unbound in v1.0.19 and main | ruled (R152) |
+| reveal (7.8) | Enter held shows the value while held | the vault's Read page | Enter opens a name on the Names page only | proposed |
+| hide toggle (4.6) | Command-H | every tab | `hide_mode_keys` | existing (R097) |
+| reset text scale (3.10) | Command-Shift-0 (also `"Command+Shift+)"`, Windows' name) | every tab | unbound; Command-0 is `tab_10` | proposed |
+| reload the sprint page | Command-R | the sprint tab | unbound; `reload_dashboard_keys` ships empty | proposed |
 
 ## 10.11 Who gets a key first
 
-One key event is offered in this order; the first that takes it ends its journey:
+**Escape**, top wins: the first of these that is open takes it, and it goes no further. Escape is `ui_keys.dismiss`
+(Escape when that is empty, fixed). It acts on the press; once it closed something, its repeats and lift are taken
+(R165). It never touches the draft. Command-Escape is the stop (R158), never Escape.
 
-1. **Notices end.** On an AI tab a key that is not a modifier alone clears the window's line under the transcript and
-   ends the sign-in notice; a line the key itself writes still shows.
-2. **The lock card** (iOS): only plain Enter (`ui_keys.confirm`, unlock) and plain Escape (`ui_keys.dismiss`, hide)
-   and the pointer (7.6).
-3. **An open menu**: the session menu's keys and passes (7.16). A menu is not a modal; Escape closes it silently
-   (R187).
-4. **A modal's Escape.** `ui_keys.dismiss` closes the topmost modal with `sounds.cancel` on the press (R177), unless an
-   input method is composing. Order: help; secret ask or vault; server dialog; account dialog or account card; account
-   selector and the model and effort pickers; a policy modal, which also takes plain Enter as yes (7.3, 7.10). After a
-   press closed a modal, that key's repeats and lift are taken.
-5. **The help sheet** takes every input (7.14).
-6. **The Disconnected card**: plain Escape, `select_tab`, `open_terminal`, `close_terminal`, `close_tab`, `stop` and the
-   strip pass (7.5, R119).
-7. **The account picker's rows**: `ui_keys.previous`, `next` step them, wrapping.
-8. **The transcript's copy** (10.4).
-9. **A picker or the account selector**: its bindings run; all else is taken.
-10. **The frame's bindings**: the window's, then the AI tab's, the selection's and the find bar's; a later binding of a
-    chord replaces an earlier one.
-11. **The overlay's Escape** hides it when the tab is not a terminal, no picker, secret ask or account dialog shows, no
-    tab is dragged (Escape cancels the drag), no input method composes, and the window is the overlay (R160).
-12. **The focused field or page**: the prompt (5.7), a dialog's field, the board, a shell.
+1. An input method composing in the focused field: the composition is cancelled.
+2. The lock card (iOS): it hides the window (7.6).
+3. The session menu: it closes silently, back to the tab it opened on (R187; 7.16). Load (7.17) closes the same way.
+4. A modal, the topmost (R177): `sounds.cancel`, then it closes. Order: the help sheet; a policy modal (its no;
+   7.10); the secret ask or vault; the server dialog; the account dialog or account card; the account selector
+   (signed-out card, account picker) or the model or effort picker.
+5. A tab drag: cancelled, the tab where it was (R160).
+6. The find bar: it closes, the prompt focused (7.21).
+7. A lit link, cell or part inside the selected block (proposed, 10.10): unlit, the block still selected.
+8. An AI selection: dropped, the prompt focused (10.4).
+9. A prompt history browse: it ends, the text staying, and Escape goes on down this list (5.7).
+10. A terminal tab: the shell (R161).
+11. The Disconnected card has no cancel and is passed (R119).
+12. The overlay hides (R160). In `--windowed` nothing (R173); on a phone, back to the phone list (3.2.4); on a tablet,
+    nothing.
+
+**Every other key** goes in this order; the first that takes it ends its journey. On an AI tab any key but a modifier
+alone first clears the window's line under the transcript and ends the sign-in notice; a line the key writes still
+shows. Then: the lock card (7.6); the session menu (7.16); the help sheet, which takes every input (7.14); a policy
+modal (plain Enter is yes; 7.10); the Disconnected card (7.3, R119); the account picker's rows (`ui_keys.previous`,
+`next`, wrapping); the transcript's copy (10.4); a picker or the account selector (its bindings; all else taken); the
+frame's bindings (the window's, then the AI tab's, the selection's and the find bar's; a later binding of a chord
+replaces an earlier one); the focused field or page (the prompt 5.7, a dialog's field, the board, a shell).
 
 | key | value |
 |---|---|
@@ -263,11 +276,8 @@ the prompt therefore moves nothing for long (11.3).
 
 ## 10.13 What passes over a modal
 
-What each card lets through is 7.3. While the account dialog, the secret ask or the server dialog shows, no window
-binding runs. While the account selector or a picker shows, only `SelectTab`, `AccountAction`, `AccountPicker`,
-`AccountMenu` and `Help` bindings run (fixed), and only the picker and the strip take the pointer; a press outside it
-is swallowed and closes nothing. A press outside a dialog backs out of it (7.3, 11.5); one outside the session menu
-closes it; the help sheet ignores presses. The overlay hotkey always works. A dialog never moves native focus (R174).
+What each card lets through, keys and pointer, is 7.3 (the account selector's binding list is fixed). A press outside
+the session menu closes it. The overlay hotkey always works. A dialog never moves native focus (R174).
 
 ## 10.14 The overlay hides by itself
 

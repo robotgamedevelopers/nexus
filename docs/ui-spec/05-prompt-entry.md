@@ -12,14 +12,13 @@ This part owns `prompt_style.*`, the prompt's `ui_style` and `ui_keys` keys, the
 
 - **Instant.** Every key press is answered on the press. Its sound plays before the work it starts, never on the
   server's reply, and the frame that handles the press draws its result: the held or sending bubble, the emptied
-  prompt, the AI shown at work (R022). Enter jumps the transcript to its newest line.
+  prompt, the AI shown at work (R022).
 - **Never waiting.** No key waits on the server, a file or a decode (R024). A large paste becomes an attachment that
   loads while you type past it (R069). A held key acts once: holding Enter never sends twice.
 - **Nothing lost.** A draft and a held bubble are yours. Only your send or Command-Delete clears them, and they survive
   a quit, a crash, a kill, a reinstall and `/restart` (R060). A send the link cut comes back into the held bubble.
 - **Calm.** Nothing stands under or around the prompt but its box: no label, hint or placeholder (R062). What moves is
-  slow: the caret breathes on the scanner's 1.5 s cycle; the held bubble's dashes march one pattern every 2 s while its
-  text dims by a tenth and back over 2.8 s.
+  slow: the caret breathes and the held bubble's dashes march (5.4, 5.5).
 - **The eye rests in one place.** The prompt is pinned to the window's foot, and with one line the caret always stands
   in the same spot. What you hold or send appears just above it, at the right of the conversation panel's foot, with the
   AI's state cell on the same row at the left. The bubbles grow upward from there; the prompt does not move.
@@ -67,8 +66,8 @@ window, centred, so they share their left and right edges. The dashboard and ter
   It stands beside your last bubble, not under it, and takes no height: a bubble that comes or goes does not push the
   cell, and the cell does not push the bubbles.
 - The bar uses its row's full width (R092). Build this: the person's bubbles that share the bar's row stand beside it
-  until the bar passes 50% of the row, then move to the line above the bar (R076); the share is configurable (key to
-  be added).
+  until the bar passes 50% of the row, then move to the line above the bar (R076); the share is configurable:
+  `ui_style.scanner_share_percent` (to be added), shipped 50.
 - The bubbles at the foot stand, top to bottom: sent and unread (oldest first), then sending, then the held bubble,
   always lowest, nearest the prompt (fixed). Each is its own entry, `ui_style.entry_gap` apart.
 - Enter or Command-Enter with a draft or a held bubble jumps the transcript to its end on that press, with no glide
@@ -87,10 +86,10 @@ Widths are percentages, so the layout scales with the window; nexus sets no mini
 | phone | `prompt_style.width` | the full width, as above |
 
 On a phone the prompt takes no focus by itself (`focus_prompt` off); a tap brings up the software keyboard, and the
-window is laid out above it. An attached hardware keyboard is the input (R017). The phone's prompt
-box holds a microphone button at its right end, `prompt_style.gap` from the text, that dictates into the draft. Not
-determined: the microphone button's key (every action has a key, R019, and none is named). In a narrow window text
-wraps sooner, the balance picks a width no narrower than half the cap, and the prompt reaches its line limit sooner.
+window is laid out above it. An attached hardware keyboard is the input (R017). The phone's prompt box holds a
+microphone button at its right end, `prompt_style.gap` from the text, that dictates into the draft. Its key is not ruled
+(10.10). In a narrow window text wraps sooner, the balance picks a width no narrower than half the cap, and the prompt
+reaches its line limit sooner.
 
 ### Each state, sketched
 
@@ -166,10 +165,9 @@ Tab from it has no lasting effect (11.3). While the Disconnected card stands (07
 
 ### Editing
 
-Editing inside the box is the toolkit's text area: keys in 11.1, pointer, input method and clipboard in 11.2. The
-prompt has no undo or redo: Command-Z and Command-Shift-Z do nothing (11.1). Not determined: whether vanilla has an
-undo; no ruling names one. Shift-Enter puts a line feed at the caret (fixed). While an input method composes, Enter and
-Escape are the input method's.
+Editing inside the box is the toolkit's text area: keys in 11.1, pointer, input method and clipboard in 11.2. The prompt
+has no undo or redo: Command-Z and Command-Shift-Z do nothing (11.1). Shift-Enter puts a line feed at the caret (fixed).
+While an input method composes, Enter and Escape are the input method's.
 
 ### Markdown as it is typed
 
@@ -206,13 +204,12 @@ feed last) it stands `caret_gap` after the last character. Inside the text it is
 point (fixed rule). At the end of a hidden closing marker it takes its line's top and bottom from the last visible text.
 It shows only while the prompt has the focus, nothing is selected, and no picker or secret card takes the input.
 
-**Light.** Build this: the caret pulses in every state of the AI, idle included, on the shown AI's scanner clock:
-seconds since that AI last began working (or since the restart after its last nudge), running on after it stops, half
-a cycle out of phase with the one-pip pulse (fixed phase); with animation off it is held fully lit. So its cycle,
-curve, floor and HDR peak are the scanner's (`transcript_style.scanner_seconds` 1.5 s and the rest, 06): when the blue
-pip is bright the caret is dim, and it never blinks off. A nudge moves the clock's origin, so the caret's phase jumps
-at the press; it does not go dark with the bar. Animation is off with `transcript_style.idle_animations` off, with
-Reduce Motion, or under the battery rule (08).
+**Light.** Build this: the caret pulses in every state of the AI, idle included, on the shown tab's caret clock: seconds
+since the tab was first shown (or since the restart after its last nudge), half a cycle out of phase with the one-pip
+pulse (fixed phase); with animation off it is held fully lit. So its cycle, curve, floor and HDR peak are the scanner's
+(`transcript_style.scanner_seconds` 1.5 s and the rest, 06), and it never blinks off. A nudge moves the clock's origin,
+so the caret's phase jumps at the press; it does not go dark with the bar. Animation is off with
+`transcript_style.idle_animations` off, with Reduce Motion, or under the battery rule (08).
 
 | key | value |
 |---|---|
@@ -244,7 +241,7 @@ and `selection_pulse_amplitude` for the selection.
 
 A selection in the prompt is filled with `caret_ink` at the prompt pulse's gain, moving `selection_pulse_amplitude`
 of its range around its middle, at `selection_opacity`. Build this: the selection fill, and the plain code highlight
-past the 64th span, have rounded corners like every shape nexus draws (R020). Not determined: their corner radius.
+past the 64th span, have rounded corners like every shape nexus draws (R020), `message_card.selected_radius` × k.
 `prompt_style.selection` is the transcript's selection colour, not the prompt's. Command-Shift-Left and
 Command-Shift-Right select to the start or end of the whole draft, across lines. Shift with the arrows and the word
 keys extend a selection as 11.1 says. A selection holds a quote whole or not at all.
@@ -421,17 +418,31 @@ Across the table:
 The client policy's `prompt_key` decides; the window carries it out. "Empty" is whitespace only. Ready attachments
 count as held. "Something sent and unread" is the server's queue for the session shown. "Working" is the server's state
 alone, never the pressed look. The policy sees `Enter`, `Command+Enter` and `Command+Shift+Enter` whatever `ui_keys`
-binds (fixed). A hold joins the draft to the held bubble with a line feed; a send takes the held text and ready
-attachments as one message, shown sending; a nudge clears a whitespace draft. In a full send the draft joins the held
-bubble last, and the take follows the message while working. Command-Shift-Enter with nothing held and an empty draft
-sends nothing but still takes while working.
+binds (fixed); its "working" is Busy, Working or Credits check (06). A hold joins the draft to the held bubble with a
+line feed; a send takes the held text and ready attachments as one message, shown sending; a nudge clears a whitespace
+draft. In a full send the draft joins the held bubble last, and the take follows the message. Its plan and what reaches
+the AI (06 draws the nudge):
 
-**The order on each press.** The press is handled in the frame that receives it: the sound is requested first, then the
-held bubble, draft and sending bubble change, then the action is handed to the link without waiting. That frame draws
-the result: the held bubble appears or grows a line; or the same text stands in its place in the sent look, its dashes
-and breath stopped, nothing else moving; the prompt at one line; the AI at work; the nudge's flash. Only the link, the
-server's answer (which replaces the sending bubble in place, silently), the save to disk and decodes come later, and
-none holds input. Plain typing runs no policy code (R023).
+| press: prompt, held, AI | plan | pokes the AI |
+|---|---|---|
+| Enter: text, any, any | hold | no |
+| Enter: empty, yes, any | send | yes: the send |
+| Enter: empty, none, working, sent and unread | nudge, take | yes: one take (R047) |
+| Enter: empty, none, otherwise | nudge | no (R051) |
+| Command-Enter: text, none, any | send | yes: the send |
+| Command-Enter: empty, none, any | nudge | no (R055) |
+| Command-Enter: any, yes, working | nudge, interrupt, release | yes: the send, then a take (R052) |
+| Command-Enter: any, yes, not working | nudge, release | yes: the send only (R053) |
+| Command-Shift-Enter: empty, none, working | nudge, take | yes: one take, nothing sent (R056) |
+| Command-Shift-Enter: empty, none, not working | nudge | no |
+| Command-Shift-Enter: otherwise, working | nudge, interrupt, release | yes: the send, then a take (R056) |
+| Command-Shift-Enter: otherwise, not working | nudge, release | yes: the send only (R053) |
+
+**The order on each press.** In the frame that receives it, the sound is requested, then the held bubble, draft and
+sending bubble change, then the action goes to the link without waiting; that frame draws the result (5.1), a sent
+text standing where it was held, its dashes and breath stopped. The link, the server's answer (which replaces the
+sending bubble in place, silently), the save to disk and decodes come later and hold no input. Plain typing runs no
+policy code (R023).
 
 ### Every other key in the prompt
 
@@ -457,13 +468,12 @@ drops the system's repeats (R165); text editing repeats as the platform does. On
 | `hold_on_enter` | true |
 
 With `hold_on_enter` off (a fork), the hold rows go: Enter sends the draft and Command-Enter sends it as a queue
-action, both with the send sound; the empty Enter's nudge and take and the Command-Enter on nothing stay. The help
-sheet's rows follow it.
+action, both with the send sound; the nudge rows stay. The help sheet follows it.
 
 ### Prompt history
 
 Build this: in an empty prompt, Up and Down step through what was sent in this session, newest first, with no wrap and
-no cue; in text they move the caret one displayed line (R079). Up puts the newest in, the caret at its end, then each
+no cue (R079). Up puts the newest in, the caret at its end, then each
 older one, stopping at the oldest; Down goes back, past the newest to the empty prompt; held keys step on repeat. The
 list is the window's own: sent and unread messages, then the person's transcript entries, a run of one text once;
 nothing is stored. An edit, a send, a caret moved in a multi-line entry, Escape, or another tab or session ends the
@@ -481,14 +491,12 @@ never joins the held bubble: Enter runs it at once, Command-Enter sends it alone
 (R043 does not name commands; this keeps the live behaviour). A window command runs in the window and is never sent
 (10). A server command goes to the server as the person's text, with no sending bubble and no cue, except
 `/goal <text>`, whose text goes as a prompt with the send sound. Words after a window command that make no sense give
-one short line, and the draft stays. Tab completes `/model`, `/effort` and `/account` values.
+one short line, and the draft stays.
 
 ### Escape, a held key, and what holds the prompt
 
-- **Escape.** Build this: Escape closes the topmost modal (picker, dialog, help) and plays `sounds.cancel` once on the
-  press; in the session menu it closes silently; otherwise it drops an output selection or closes the find bar; with
-  nothing open it hides the overlay. It never touches the draft. On a terminal tab it goes to the shell (R160, R177,
-  R187).
+- **Escape.** Build this: Escape goes by 10.11's order. It never touches the draft. On a terminal tab it goes to the
+  shell (R160).
 - **A held key.** Enter, Command-Enter, Command-Shift-Enter, Command-N and every binding act once per press. The tab
   keys repeat (R166). Up and Down repeat in the session menu and in prompt history (R133, R079).
 - **The session menu open.** Build this: while the session menu is open, its keys are Up, Down, Enter and Escape; the
@@ -514,8 +522,7 @@ one short line, and the draft stays. Tab completes `/model`, `/effort` and `/acc
    plays a sound only if no press already did.
 7. Command-Enter with a held bubble is the full send: steps 2 and 4 in one press (R052).
 
-A message taken into the running turn stands in the transcript below all the AI's text shown then, and the AI's later
-text flows below it (R059).
+A message taken in stands as 5.5 says (R059).
 
 | key | value |
 |---|---|
@@ -528,7 +535,7 @@ Slot names only; values, playback, the 5 ms cut and ducking are in 09. One sound
 | event | slot |
 |---|---|
 | Enter on text joins the held bubble | `sounds.hold` |
-| a send that goes: empty Enter with a held bubble, Command-Enter with nothing held, a `hold_on_enter`-off send, `/goal <text>` | `sounds.send` |
+| a send that goes: empty Enter with a held bubble, Command-Enter with text, nothing held, a `hold_on_enter`-off send, `/goal <text>` | `sounds.send` |
 | every nudge, real or cosmetic, and every full and force full send | `sounds.nudge` |
 | Command-Delete with something to clear | `sounds.discard` |
 | copy or cut of a quote in the prompt | the copy cue (09) |

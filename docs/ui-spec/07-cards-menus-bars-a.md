@@ -51,20 +51,9 @@ limit offer.
 
 ## 7.3 Escape, and what a card lets through
 
-Escape backs out one context at a time; the last context is the overlay itself (R160). The order:
-
-1. the lock card (only plain Enter and plain Escape reach it; its Escape hides the overlay);
-2. an open menu (7.16), which closes silently;
-3. the topmost modal, in this order: help, secret (ask card, vault), server, account dialog or account card, account
-   selector (signed-out card, account picker, model and effort pickers), policy modal. It plays `sounds.cancel` once on
-   the press, then closes (R177). It does nothing while an input method composes. A held Escape's repeats and key-up
-   after it closed a modal are swallowed;
-4. the Disconnected card: plain Escape passes and hides the overlay;
-5. the find bar (7.21);
-6. nothing open: Escape hides the overlay, except on a terminal tab (R161), during a tab drag, while composing and in
-   `--windowed` (R173).
-
-Build this: backing out of a modal by a press outside plays `sounds.cancel` as Escape does (R179).
+Escape backs out one context at a time, the overlay last (R160); the one order is 10.11. A card with no cancel
+(Disconnected, the lock card) is not a modal. Build this: backing out of a modal by a press outside plays
+`sounds.cancel` as Escape does (R179).
 
 | card | keys that reach it | pointer |
 |---|---|---|
@@ -197,7 +186,8 @@ fixed); Message (`ui_text.vault_failed`, `vault_unavailable` or `vault_save_fail
 (11.5).
 
 **Keys inside.** Names: `ui_keys.previous` / `ui_keys.next` move, wrapping, press only (fixed); `ui_keys.confirm` opens
-the name. Build this (R019): on the Read page, holding `ui_keys.confirm` shows the value as holding the button does.
+the name. Build this (R019): on the Read page, holding `ui_keys.confirm` shows the value as holding the button does
+(proposed key: 10.10).
 **Closes.** Escape, the close box, a press outside, the tab's AI changing, a write saved. **Sounds.** `sounds.dialog`
 on show; `sounds.confirm` on opening a name; `sounds.cancel` on back out.
 
@@ -220,9 +210,9 @@ One field, email kind (an @ key, no auto capitals), focused, holding the kept se
 
 **Keys inside.** Typing clears the problem. `ui_keys.confirm` (press only) checks the address: a good one is kept and,
 the first time, starts the link and closes; a change while linked is kept for the next launch; a bad one stays with its
-reason. Build this (R019): `ui_text.change_server` is reachable from a hardware keyboard as by a tap. **Closes.**
-Backing out (Escape, close box, press outside) closes only when a server is kept; with none it opens again next frame.
-**Sounds.** `sounds.confirm` on Enter; `sounds.cancel` on back out.
+reason. Build this (R019): `ui_text.change_server` is reachable from a hardware keyboard (proposed key: 10.10).
+**Closes.** Backing out (Escape, close box, press outside) closes only when a server is kept; with none it opens again
+next frame. **Sounds.** `sounds.confirm` on Enter; `sounds.cancel` on back out.
 
 ## 7.10 Policy modals: archive_session and logout
 

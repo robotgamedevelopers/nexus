@@ -312,10 +312,9 @@ server's ("Switched to <email>", R038); the window recognises it by "Switched to
 | (fixed) not-shown | `<n>` earlier entry not shown / earlier entries not shown |
 
 `show_details` and `hide_details` are a button under a driver's error notice that shows or hides its technical text. A
-click toggles it; on desktop it has no lasting keyboard path, because the prompt takes the focus back each frame (see
-11.3). `bus_label` heads another AI's bus message. The out-of-credits bubble is `credits_out` in bold, the account under
-it, then `credits_resets_at` in local time with `clock.*` names (R102, R103). not-shown tops a transcript the server
-did not send whole.
+click or a key toggles it (proposed key: 10.10). `bus_label` heads another AI's bus message. The out-of-credits bubble
+is `credits_out` in bold, the account under it, then `credits_resets_at` in local time with `clock.*` names (R102,
+R103). not-shown tops a transcript the server did not send whole.
 
 **Tool lines.** The one-line summary of a tool call, by tool name (keys `transcript_style.tool_previews.<tool>`, written
 `…<tool>` below); a tool not listed shows its own summary.
@@ -436,7 +435,7 @@ The heading's `<what>` is `vault_title` on the list page, else the secret's name
 revealed. `secrets_usage` and `secrets_needs_account` are problem lines for `/secrets` with wrong words or off an AI
 with an account.
 
-Build this: the reveal also works from the keyboard (R019). Not determined: which key reveals.
+Build this: the reveal also works from the keyboard (R019) (proposed key: 10.10).
 
 ## 2.13 Server and connection
 

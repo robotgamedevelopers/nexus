@@ -24,18 +24,18 @@ is fixed by moving the wait off the frame thread, never by loosening the budget 
 (R023). A large paste or image loads in the background while typing goes on (R069, R070).
 
 A sent prompt shows the AI at work from the press ("pending", glossary). A new session shows at once, typable, with no
-line and no wait for the server (R145, R094); the close key on that new page closes it at once (R151). A prompt typed
-before its session exists is held and goes once the session is there.
+line and no wait for the server (R145, R094); the close key on that new page closes it at once (R151). On a page
+Command-N made, a prompt typed before its session exists is held and goes once the session is there.
 
 Example: the order of motion on each press (see 5.7); the toolkit's frame rounds (see 11.3).
 
 ### 0.2.2 Nothing the person made is lost
 
-Typed text, a held bubble, a draft, a waiting attachment and a pasted secret are the person's. Every session's draft
-and every held bubble are kept on disk and come back after a quit, a crash, a kill, a reinstall or `/restart`; only the
+Typed text, a held bubble, a draft, a waiting attachment and a pasted secret are the person's. Every session's draft and
+every held bubble are kept on disk and come back after a quit, a crash, a kill, a reinstall or `/restart`; only the
 person's send or Command-Delete clears them (R060, R061, R027). A reconnect, an AI removed and added again, or a switch
-of session loses nothing. A person pastes a key or signs in once; nexus never asks again. Under the Disconnected card,
-Enter leaves the draft (R119).
+of session loses nothing. A person pastes a key or signs in once; nexus never asks again while the credential is valid.
+Under the Disconnected card, Enter leaves the draft (R119).
 
 Example: draft keeping (see 5.4).
 
@@ -50,7 +50,7 @@ says only that something was a command or was not sent (R096). A broken AI is a 
 shows nothing in hide mode (R099). No tab carries an attention dot (R012). The window's own one-line answer under the
 transcript is not a transcript entry, and the person's next key clears it.
 
-Example: hide mode (see 4.6.2).
+Example: hide mode (see 4.6).
 
 ### 0.2.4 Grey means stopped
 
@@ -66,12 +66,11 @@ Example: the state cursor's states (part 06).
 
 ### 0.2.5 Every modal is one rounded thing, centred on the whole window
 
-A modal (glossary) is centred across and down the whole window, tab strip included, at any size and scroll (R116,
-R117). It and everything painted in it are rounded (R112). A confirm modal is a Starlark declaration drawn by one C++
-card (R113): the question alone, Enter yes, Escape no (R114). A card that takes all input has a thick outline pulsing
-in the caret's orange (R115). Escape backs out of any modal with `sounds.cancel`, once, on the key (R177, R179). The
-field modals (secret, server, account) may keep their own code until v2 (R202). A card with no cancel holds its tab;
-a menu is not a modal (glossary).
+A modal (glossary) is centred across and down the whole window, tab strip included, at any size and scroll (R116, R117).
+It and everything painted in it are rounded (R112). A confirm modal is a Starlark declaration drawn by one C++ card
+(R113): the question alone, Enter yes, Escape no (R114). A card that takes all input has a thick outline pulsing in the
+caret's orange (R115). Escape backs out of any modal with `sounds.cancel`, once, on the key (R177, R179). A card with no
+cancel holds its tab and, like a menu, is not a modal (glossary).
 
 Example: what every modal shares (part 07); the toolkit's dialogs (see 11.5).
 
@@ -89,8 +88,13 @@ Example: corner radii (part 03); the toolkit draws square (see 11.9).
 ### 0.2.7 Launch shows nothing until the hotkey
 
 At launch and relaunch nothing shows and focus does not move (R003). nexus connects in the background, and only the
-hotkey (`overlay_hotkey`, part 10), chosen by key position, shows it (R004), unless the hotkey fails to register. This
-is vanilla's default, not a lock (R005). The desktop asks for no nexus unlock (R011).
+hotkey (`overlay_hotkey`, part 10), chosen by key position, shows it (R004). This is vanilla's default, not a lock
+(R005). The desktop asks for no nexus unlock (R011).
+
+A hotkey that cannot register shows the overlay at launch, with no startup cue, and says why in one fixed line (02's
+hotkey-failed, not `ui_text`): macOS on standard error only; Windows also in a message box; Linux, whose hotkey is the
+desktop shortcut's `nexus --toggle` and fails only when the window cannot listen for it, also in a notification
+(10.20).
 
 Example: launch and the overlay (part 10).
 
@@ -104,18 +108,21 @@ Example: the overlay hides by itself (part 10; `ui_flags.protect_overlay_focus`,
 
 ### 0.2.9 Sounds only on real events
 
-A sound answers the person's press or an event they care about. One per press, never on repeat; a new sound cuts the
-old with a short fade and repeats duck, so nothing stacks or clips (R175, R091). The output stays open (R176). A press
-that changes nothing plays nothing: a step that moves no selection is silent (R185). Escape out of a menu is silent
-(R187); out of a modal it plays `sounds.cancel` (0.2.5). The server's echo of the person's act is silent. The cosmetic
-nudge is the one press that sounds with nothing done to the AI (R051).
+A sound answers the person's press or an event they care about: only the events in part 09's map. One per press, never
+on repeat; a new sound cuts the old with a short fade and repeats duck, so nothing stacks or clips (R175, R091). The
+output stays open (R176). A press that changes nothing plays nothing: a step that moves no selection is silent (R185).
+Escape out of a menu is silent (R187); out of a modal it plays `sounds.cancel` (0.2.5). The server's echo of the
+person's act is silent. The cosmetic nudge is the one press that sounds with nothing done to the AI (R051).
 
 Example: which event plays which cue (part 09).
 
 ### 0.2.10 A held key that creates never repeats
 
 A binding runs once, on the physical press (R165). Only chords in `repeating_keys` (part 10) run on repeats; by default
-the tab-selecting chords (R166). A held key that makes something makes one (R146).
+the tab-selecting chords (R166). Two more step on the OS's repeat, each by its flag: Up and Down in an empty prompt (the
+history, `ui_flags.prompt_history_repeat`; off, a repeat is taken while browsing, else the field's) and Up, Down,
+Command-Up and Command-Down in the open session menu (`ui_flags.session_menu_repeats`; off, taken). A held key that
+makes something makes one (R146).
 
 Example: one press, one act (part 10).
 
@@ -123,7 +130,7 @@ Example: one press, one act (part 10).
 
 A key that creates ships with keys that reach, leave and close what it made (R026); a surface a key opens ships with
 keys that move in it and leave it. The new-session key comes with the session menu's keys (R130) and the close key that
-archives (R148, R149).
+archives (R148, R149); Load (Command-L) comes with its list's keys (7.17).
 
 Example: the session menu (part 07).
 
@@ -132,26 +139,23 @@ Example: the session menu (part 07).
 Every action has a key, and the keyboard is the first way (R019, R159). Pointer and touch are second ways: dragging is
 never the only way, and a click never does what no key does (R072). Pop-ups open at once. The model and effort keys
 pressed again step to the next choice; the help key does nothing while help is open. Typing in an open picker or menu
-filters its list (R159).
+filters its list (R159), the session menu excepted (7.16).
 
-nexus's own chords use Command (Alt on a PC), never Control (R162). The exceptions are deliberate (R164):
-
-- with mac mode off on a PC, text editing takes Control as a PC's does;
-- a terminal tab keeps its platform's own copy and paste keys;
-- Control-Up and Control-Down also scroll the transcript to its ends;
-- on macOS, Control and a letter edit text fields as Command does, and Control-V pastes text only.
+nexus's own chords use Command (Alt on a PC), never Control (R162). The exceptions are deliberate (R164; 10.1): with
+mac mode off, a PC's text editing takes Control; a terminal keeps its platform's copy and paste keys; Control-Up and
+Control-Down also scroll the transcript to its ends; on macOS, Control and a letter edit a field as Command does, and
+Control-V pastes text only.
 
 Build this: every action has a keyboard path, including opening a transcript link, a driver error's Details, selecting
-part of a message, quoting one table cell, the phone's "Change server" and microphones, and filtering a list.
-Not determined: which keys these take; no ruling names them.
+part of a message, quoting one table cell, the phone's "Change server" and microphones, and filtering a list
+(proposed key: 10.10).
 
 Example: every key in the prompt (see 5.7).
 
 ### 0.2.13 Escape backs out one context
 
-Escape leaves the innermost open thing: a modal, a menu, a drag. With nothing open it hides the overlay (R160). On a
-terminal tab it goes to the terminal (R161). Only the stop key stops the AI, and the window never filters a stop
-(R158).
+Escape leaves the innermost open thing; a terminal tab gets it (R161); only with nothing open does it hide the overlay
+(R160). The one order is 10.11. Only the stop key stops the AI, and the window never filters a stop (R158).
 
 Example: focus and dismissal (part 10).
 
@@ -159,9 +163,10 @@ Example: focus and dismissal (part 10).
 
 Every fixed line is short: a verb and its object, no trailing explanation (R028); "no articles, no possessives" is a
 style aim, not a pass/fail rule. Nothing stands around the open prompt but its box: no labels, hints or placeholder
-(R062). Keys show as the person's keyboard prints them (R128).
+(R062). Keys show as the person's keyboard prints them (R128). Part 02 is the complete list of the words the window
+shows, and is the test: a line on screen that 02 lacks is a defect.
 
-Example: every sentence a person can read (part 02).
+Example: part 02.
 
 ### 0.2.15 The form factor decides, never the operating system
 
@@ -197,7 +202,7 @@ being the account picker (R122), takes the cards' fill, its email in the AI's li
 | key | meaning | part |
 |---|---|---|
 | `transcript_style.scanner_ink` | AI: the scanner's lit lamps (unset: the selected tab's fill) | 06 |
-| `ui_style.cursor_busy_dim_*`, `cursor_busy_bright_*`, `cursor_working_*` | AI: a session's light at work | 06 |
+| `ui_style.cursor_busy_bright_*` | AI: a session's light at work | 06 |
 | `transcript_style.command_ink`, `.tool_inks.*`, `.bus_ink`, `.switch_email_ink` | AI: work lines, messages between AIs, a switch's email | 04 |
 | `ui_colors.switch_*`; `transcript_style.compaction.*` | AI: the switch and compaction bubbles | 03, 04 |
 | `tab_style.selected_fill`; `account_menu.hover_fill`, `.mark_ink`; `message_card.email_ink` | AI (shared): selected tab, lit menu row and mark, sign-in email | 03, 07 |
@@ -207,9 +212,9 @@ being the account picker (R122), takes the cards' fill, its email in the AI's li
 | `ui_style.cursor_down_*`; `ui_colors.credits_*` | Broken: the red cursor (and its breathing in a credits check); the out-of-credits bubble | 06, 03 |
 | `ui_colors.background`, `.control_*`, `.clock_ink`, `.connecting_ink`; `transcript_style.panel_fill`, `.fill`, `.ink`, `.notice_ink`, `.status_ink`, `.code_fill`; `message_card.fill`, `.ink`; `tab_style.fill` | Neutral | 03, 04, 07 |
 | `ui_colors.find_match`, `.find_current` | Outside the scheme: find matches | 03 |
-| `ui_style.cursor_idle_*`, `cursor_lost_*` | Unused by vanilla | 06 |
+| `ui_style.cursor_idle_*`, `cursor_lost_*`, `cursor_busy_dim_*`, `cursor_working_*` | Unused by vanilla | 06 |
 
-The stopped grey has no key of its own: it is `prompt_style.fill` (fixed).
+The stopped grey has no key of its own: it is shared with `prompt_style.fill`.
 
 ## 0.4 Why Starlark for the UI
 
@@ -240,12 +245,10 @@ appendix "Fixed values index", the work left before the whole window is the pers
 ### 0.5.2 A change is live at once, by asking an AI
 
 A person changes their window by talking with their AI; slash commands and keys are for using nexus, and there are no
-settings screens (R197). A change is live within one poll of the window's policy reader plus one compile: the reader
-checks the files on a fixed interval (part 01), compiles off the frame thread, and the next frame drawn uses the change
-whole; with nothing animating, that is the next frame anything asks for. `overlay_blur`, `overlay_accessory`, the
-initial `window_width` and `window_height`, and `overlay_hotkey` take effect at the next launch. An AI changes the UI
-through the server's MCP tool, never by running a program (R204, R203). The owner's requests change vanilla's
-defaults in the repository (R199).
+settings screens (R197). A change is live (glossary; part 01); with nothing animating, the frame that shows it is the
+next one anything asks for. `overlay_blur`, `overlay_accessory`, the initial `window_width` and `window_height`, and
+`overlay_hotkey` take effect at the next launch. An AI changes the UI through the server's MCP tool, never by running a
+program (R204, R203). The owner's requests change vanilla's defaults in the repository (R199).
 
 Example: how a change goes live (see 1.6).
 

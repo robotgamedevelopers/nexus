@@ -487,7 +487,7 @@ the newest ruling; the v1.0.19 column gives v1.0.19's key where it differs. Conf
 - tests/window/test_input.cpp `busyStartsOnThePress`, `stopShowsNoGreyAheadOfTheServer`.
 - tests/sync/disconnected_test.cpp `lostShowsAfterTheGrace`, `shownNeverBlinks` (Lost, then the card).
 - models/Supervisor.tla `BrokenNeverBusy` on main (red in the step it breaks).
-- Manual: break a driver; the cell goes red at once and stays red through the recovery.
+- Manual: break a driver; the cell goes red at once and stays red until the recovery's turn opens, then works.
 
 ### 6.4
 - tests/window/scanner_glow_test.cpp `decaySettingDrivesTheGlow`, `noGlowBeforeTheSweep`, `sameTimeSameFrame`, `sweepNeverFlickers`, `aPipComesAndGoesWhole`, `caretIsTheOppositePip`, `motionIsTheSetting`, `aCountThatComesAndGoesDrawsNothing`, `aChangeThatHoldsShowsOnceWhole`.
@@ -517,7 +517,15 @@ the newest ruling; the v1.0.19 column gives v1.0.19's key where it differs. Conf
 - Manual: narrow the window until one lamp remains; zoom in and out and watch the lamp count follow.
 
 ### 6.11
-- Manual: open the session menu with sessions working (tools and child agents), stopped, down and lost; working rows are light blue, stopped grey, down red, lost a hollow ring; no light breathes.
+- Manual: open the session menu with sessions working (tools and child agents), stopped, down and lost; working rows are light blue, stopped grey, down red, lost a hollow ring; no light breathes; the shown session in a credits check has no light.
+
+### 6.11 How the values reach the window
+
+`ui_style` passes through as `config.json` has it; its built-in fallbacks are generated from `config.json`. The window
+refuses a `scanner_spread` below 0.01, a `scanner_decay_seconds` above 3, a glow radius above 64, and a glow strength
+or `scanner_core` above 1. `transcript_style` goes through the client policy, which adds `scanner_curve` and
+`scanner_motion`; in vanilla `config.json` supplies `scanner_nudge_*` and `scanner_count_hold`, and the other
+`scanner_*` keys take the built-in defaults given in 06. A person's layer or a fork may change every key (part 01).
 
 ### 6.12
 - tests/window/test_input.cpp `everyBindingRunsOncePerPress`.

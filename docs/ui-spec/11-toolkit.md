@@ -8,7 +8,7 @@ who rebuilds the window on another toolkit builds the behaviour written here.
 Values written "(fixed, toolkit)" are the toolkit's own and no nexus setting reaches them. Values nexus can change name
 their key with "configurable: <key>". Sizes are in points at scale 1 (the toolkit's pixels before the display's ratio).
 The toolkit does not scale its own control measures with the window's `ui_style` scale steps; nexus scales only what
-it sets itself. The build target is the toolkit v1.0.19 links; 11.16 says what the toolkit on `main` changes.
+it sets itself. The build target is the toolkit v1.0.19 links; where `main`'s toolkit differs is in the differs appendix.
 
 Sources for each section are in the appendix "Sources" (11-sources).
 
@@ -124,7 +124,8 @@ no keyboard path today. Build this: a keyboard path for it (R019; see 4.3 and 10
 rows and the back chevron, and Enter or Space activates them, unless a window binding captures the same chord.
 
 **Focus ring.** Shown only after a key press (not a modifier alone); any pointer press hides it. It is a 1-point solid
-outline in the palette's `accent`, 1 point outside the control, square (fixed, toolkit). A text field or area also
+outline in the palette's `accent`, 1 point outside the control, its corners the pill's, `tab_style.selected_radius` ×
+k plus its offset (R020, as part 03). A text field or area also
 turns its own border to `accent` while focused.
 
 **Activation.** A pointer activates a control on release, while still inside the control it was pressed on. Enter or
@@ -132,8 +133,8 @@ Space activates the focused control on the press.
 
 ## 11.4 Buttons
 
-nexus uses three variants. Their fills come from the palette (11.10). All corners are square and there is no shadow
-(fixed, toolkit); where nexus wants a radius it sets one itself (part 03).
+nexus uses three variants. Their fills come from the palette (11.10). Every corner is `message_card.selected_radius`
+(R020, R112), its fills alike; there is no shadow (fixed, toolkit).
 
 | Variant | Fill at rest / hover / press | Border | Text | Icon |
 |---|---|---|---|---|
@@ -177,14 +178,13 @@ at the top (iPad, part 07), centred across at the dialog inset from the top. The
 **Dialog** (the sign-out and account dialogs). A modal holding a card:
 
 - the card is `dialog_width` wide (configurable: `ui_style.dialog_width`), fill `bg1`, a 1-point `line3` border,
-  square corners, no shadow;
+  corners `message_card.radius` (R020), no shadow;
 - a header row: padding 8 by 10, fill `bg2`, a 1-point `line1` rule below, the title in the heading role (cut, not
   wrapped), and at its right a Ghost small close button with a 12-point close icon;
 - a body column with padding 10 and gap 10 (fixed, toolkit).
 
-Because the close button is the first focusable control, it takes the focus when the dialog opens. So, in the sign-out
-dialog, **Enter or Space on opening activates the close button: the dialog closes and nothing is signed out.** Tab
-moves close → Cancel → Sign out → close. Escape or a press outside cancels. Build this: the logout question is a policy modal, not this toolkit dialog: the question alone, Enter yes, Escape no (R114; see 7.10).
+The logout question is not this toolkit dialog but a policy modal: the question alone, Enter yes, Escape no (R114;
+see 7.10).
 
 **Menu inside a dialog** (the account dialog's list). Rows are 26 high with padding 8 across and gap 6: a 12-point
 check column (`accent` check for the current account), a body-role label that never wraps, then space. Fill: clear at
@@ -193,12 +193,13 @@ easing. Labels are `text1`, `text4` when disabled. nexus cuts long labels itself
 toolkit gives the menu no arrow keys: Tab reaches its rows and Enter or Space chooses one.
 
 **Popover** (the account menu under its control). Placed below the control's bottom-left, flipped above if it does not
-fit, slid to stay on screen. Fill `bg2`, a 1-point `line3` border, square, no shadow, no padding, no scrolling. Escape
+fit, slid to stay on screen. Fill `bg2`, a 1-point `line3` border, corners `message_card.radius` (R020), no shadow,
+no padding, no scrolling. Escape
 on it or on its control closes it and returns the focus to the control; a primary press outside both closes it. While
 it shows it holds the wheel. Up and Down move between its items only if the menu keeps focus; nexus's account menu
 does not (it drives its own keys, part 07).
 
-**The /select card's rows** are Ghost buttons. nexus focuses the lit row every frame, so Enter or Space (no modifier)
+**The /account card's rows** are Ghost buttons. nexus focuses the lit row every frame, so Enter or Space (no modifier)
 activates the lit row through the toolkit; the arrows are nexus's own keys.
 
 ## 11.6 Tabs and the strip
@@ -207,11 +208,12 @@ activates the lit row through the toolkit; the arrows are nexus's own keys.
   4. nexus uses the large size and sets the strip's height and each tab's width, height and margins itself (part 03).
 - A tab has padding 13 across, a 2-point bottom border and the body face (fixed, toolkit). nexus removes the bottom
   border and styles the active tab itself.
-- Unchosen tab: clear at rest, `bg2` on hover, `bg3` pressed, as square full rectangles; text `text3`. Chosen tab: no
+- Unchosen tab: clear at rest, `bg2` on hover, `bg3` pressed, each fill the pill's shape, `tab_style.selected_radius`
+  × k on every corner (R020, as part 03); text `text3`. Chosen tab: no
   fill, text `text1`.
 - A focused tab draws the focus ring (11.3). With a tab focused, Left and Right select and focus the neighbouring tab.
 - **Overflow.** The strip neither scrolls nor clips, and tabs never shrink below their width. Tabs that do not fit
-  run past the window's right edge and are cut by it. With no notch this is what shows. (Build this: as live.)
+  run past the window's right edge and are cut by it. With no notch this is what shows.
 - **Reordering by drag** (when `reorder_tabs` is on): a press arms a drag that starts after 4 points of movement
   (fixed, toolkit); a release before that is a click. A 2-point `accent` bar marks the drop place, before the first
   tab whose middle is past the pointer. A drop reorders and selects the moved tab. Escape cancels a drag. A finger is
@@ -265,8 +267,8 @@ The Dashboard is an HTML page in the toolkit's page view. nexus passes the page 
 
 ## 11.9 Drawing
 
-- **Text highlights** (the transcript's selection, the prompt's selection, find matches) are filled as one square
-  rectangle per line piece. No rounded corners and no joining across lines (fixed, toolkit). Text over a highlight
+- **Text highlights** (the transcript's selection, the prompt's selection, find matches, code highlights) are filled
+  as one rectangle per line piece, every corner `message_card.selected_radius` (R020), no joining across lines. Text over a highlight
   takes the highlight's ink.
 - **Shadows and glows**: a shadow's blur is a Gaussian with sigma = blur ÷ 2, reaching 4 sigma (fixed, toolkit).
   Shadows follow the box's rounded corners. Spread grows the shape and its corner radii; a corner smaller than the
@@ -275,8 +277,9 @@ The Dashboard is an HTML page in the toolkit's page view. nexus passes the page 
   pattern starts there. So the held bubble's dashes, whose offset nexus decreases over time, march clockwise: right
   along the top, down the right side. Where the perimeter is not a whole number of patterns, a seam shows at that
   start point.
-- **Corners of toolkit controls**: square everywhere (buttons, fields, the text area, menus, popovers, dialog cards,
-  tabs, panels). A 3-point radius exists in the toolkit but nothing applies it. Build this: every control nexus draws is rounded (R020); the radius keys are in 3.x and 7.x.
+- **Corners of controls**: every control nexus draws is rounded (R020): buttons, fields and controls inside a card at
+  `message_card.selected_radius`; dialog cards and popovers at `message_card.radius`; tab fills and the focus ring at
+  `tab_style.selected_radius` × k (part 03).
 - **The text area's box** (the prompt): padding 4 above and below and 6 at the right; a 1-point border on the right,
   top and bottom that nexus leaves invisible; nexus removes the left padding and border and draws the prompt's own
   rounded box around it (part 05). Its height is rows × line height + 10. It scrolls up and down, never across.
@@ -331,13 +334,12 @@ configurable: `ui_fonts.ui`, `ui_fonts.mono` (a family name).
 in vanilla. What it keeps from the toolkit is each role's tone and wrapping (fixed, toolkit):
 
 - the caption role (nexus's account rows) is muted (`text3`) and never wraps;
-- the meta role is faint (`text4`) and never wraps, unless a tone is given (the scanner's `+N` uses the status ink,
-  `axisZ`);
+- the meta role is faint (`text4`) and never wraps;
 - the two strong-mono and mono-number roles (nexus's tab titles) and mono never wrap;
 - every other role wraps, breaking anywhere in a long word when it must.
 
-So in the /select card an unselected account (caption role) stays on one line and can run past the card, while the
-selected one (strong role) wraps.
+So in the /account card an unselected account (caption role) stays on one line, while the selected one (strong role)
+wraps. A row never runs past the card: rows are clipped inside the card's rounded shape.
 
 ## 11.11 What the display and system report
 
@@ -427,9 +429,3 @@ On Windows the window's sounds play through the toolkit; on macOS, iOS, Linux an
 - shared mode (never exclusive), event-driven, with a 20 ms buffer, at "Pro Audio" thread priority (fixed, toolkit);
 - 32-bit float at the format nexus asks for, 48,000 Hz stereo; Windows converts to the device's own rate. So the
   format nexus gets back is always the one it asked for.
-
-## 11.16 Where main's toolkit differs
-
-`main` links a toolkit with one change: on macOS, pressing or releasing a modifier key alone (Shift, Control, Option,
-Command) no longer asks the system whether the event is a key repeat. The v1.0.19 toolkit asked, and the system
-raises an error for a modifier event. A modifier's own press is never a repeat. Nothing else in the toolkit differs.

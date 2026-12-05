@@ -87,7 +87,13 @@ leaves the front, a secret ask appears or the help opens.
 
 ## 7.17 Load (Command-L)
 
-Command-L is Load: it brings an archived session back (R152). Not determined: the surface Load shows and its keys.
+Command-L brings an archived session back (R152). Build this: on an AI tab it opens a list of that AI's archived
+sessions, newest first and lit, centred on the whole window, rows as 7.16's without the light; with none, nothing
+opens. Like a menu, it takes its keys and is not a modal. **Keys inside** (`ui_keys.previous`, `next`, `confirm`,
+`dismiss`): Up / Down move the light, stopping at the ends; Enter loads the lit session into the tab, live and shown;
+Escape closes, nothing changed; typing filters (proposed key: 10.10). **Closes.** Enter, Escape, the tab leaving the
+front, a modal. **Sounds.** Open `sounds.session_menu_open`; a move `sounds.step` (R185); Enter `sounds.confirm`;
+Escape `sounds.menu_close` (empty in vanilla).
 
 ## 7.18 Account menu (touch screens)
 
@@ -258,6 +264,6 @@ Listening: what is heard (Body). After a turn: who it went to (BodySmall), the r
 is primary and large, icon Stop while listening else Audio, selected while listening, labelled by state ("Allow…",
 "Done", "Talk over", "Talk": 02). The prompt mic is ghost, medium, selected while listening or asking permission.
 
-**Keys inside.** Not determined: which key presses the voice turn (R019 asks for one; none is bound). A tap on either
-mic presses the voice turn: idle, it asks permission the first time, then listens; listening, it stops and finishes.
-**Closes.** Not a popup. **Sounds.** None.
+**Keys inside.** Build this (R019): keys press the voice turn and reach either mic (proposed key: 10.10). A tap on
+either mic presses the voice turn: idle, it asks permission the first time, then listens; listening, it stops and
+finishes. **Closes.** Not a popup. **Sounds.** None.
