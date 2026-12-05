@@ -17,22 +17,22 @@ EXTENDS Integers, Sequences, TLC, SwapAdoptTraceData
 
 CONSTANTS Sessions, Bug
 
-VARIABLES open, slot, proc, img, record, bad, orphan, cut, l
+VARIABLES open, slot, proc, img, record, bad, orphan, cut, spoiled, stranded, l
 
 S == INSTANCE SwapAdopt
 
-specVars == <<open, slot, proc, img, record, bad, orphan, cut>>
-traceVars == <<open, slot, proc, img, record, bad, orphan, cut, l>>
+specVars == <<open, slot, proc, img, record, bad, orphan, cut, spoiled, stranded>>
+traceVars == <<open, slot, proc, img, record, bad, orphan, cut, spoiled, stranded, l>>
 
 Is(k) ==
     LET r == Trace[k] IN
     /\ open = r.open /\ slot = r.slot /\ proc = r.proc /\ img = r.img /\ record = r.record /\ bad = r.bad
-    /\ orphan = r.orphan /\ cut = r.cut
+    /\ orphan = r.orphan /\ cut = r.cut /\ spoiled = r.spoiled /\ stranded = r.stranded
 
 Becomes(k) ==
     LET r == Trace[k] IN
     /\ open' = r.open /\ slot' = r.slot /\ proc' = r.proc /\ img' = r.img /\ record' = r.record /\ bad' = r.bad
-    /\ orphan' = r.orphan /\ cut' = r.cut
+    /\ orphan' = r.orphan /\ cut' = r.cut /\ spoiled' = r.spoiled /\ stranded' = r.stranded
 
 TraceMatches == Is(l)
 
@@ -53,5 +53,6 @@ TypeOK == S!TypeOK
 RecordHeld == S!RecordHeld
 SwapKeepsAdoptable == S!SwapKeepsAdoptable
 NoOrphan == S!NoOrphan
+NoStranded == S!NoStranded
 
 =============================================================================

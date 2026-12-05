@@ -857,4 +857,6 @@ at 02:17 was named in the record of the swap at 02:24; both images refused it an
 | `WSwapAdoptRecordClosed` | the record names a closed session's supervisor, kept after its driver exited (`record_closed`) | `RecordHeld` |
 | `WSwapAdoptAllOrNone` | one entry not adopted refuses the whole record, and the build gone back ends every driver (`all_or_none`) | `SwapKeepsAdoptable` |
 | `WSwapAdoptBefore` | both, the code before 2026-12-05: an archived session in the record ends every driver (`before`) | `SwapKeepsAdoptable` |
+| `WSwapAdoptDropEarly` | a dropped entry's driver ended inside adopt: a refusal after it hands back a record with closed descriptors, and the build gone back ends every driver (`drop_early`) | `SwapKeepsAdoptable` |
+| `WSwapAdoptDroppedIdle` | a dropped entry of a session the store still holds is left with no supervisor, its open turn stranded (`dropped_idle`) | `NoStranded` |
 | `WSwapAdoptClosedLive` | a swap point while a closed session's driver is still ending: its process goes into the new image unowned (`closed_live`) | `NoOrphan` |

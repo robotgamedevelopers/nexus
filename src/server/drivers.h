@@ -215,8 +215,9 @@ public:
         // A planted fault for the swap record's reversed witnesses (models/SwapAdopt.tla, tests/server/swap_adopt_walk):
         // the code before 2026-12-05. RecordClosed names a closed session's supervisor in the record; AllOrNone refuses
         // the whole record for one entry it cannot adopt; ClosedLive takes a swap point while a closed session's driver
-        // is still ending.
-        enum class SwapFault { None, RecordClosed, AllOrNone, ClosedLive };
+        // is still ending; DropEarly ends a dropped entry's driver inside adopt, before the image is sure to serve;
+        // DroppedIdle leaves a dropped entry's session, still in the store, with no supervisor.
+        enum class SwapFault { None, RecordClosed, AllOrNone, ClosedLive, DropEarly, DroppedIdle };
         SwapFault swapFault = SwapFault::None;
     };
 
@@ -368,6 +369,11 @@ public:
     // code and helpers (Supervisor::adoptedFromSwap), and is retired at its next idle point, so the next prompt starts
     // one of this build (Supervisor::retireStale; retireStale below); one idle now is retired here.
     bool adopt(const std::vector<SwapSession>& sessions, std::string* why, std::string from = {});
+    // Once the image serves (the swap's point of no return): each entry adopt dropped is ended, its driver's whole tree
+    // as any driver's end, its driver collected by serve when it has exited (never waited for here), and a session the
+    // store still holds is started as start() starts one (an open turn recovered as after a restart). Returns how many
+    // drivers were adopted. False, with why, when the store fails.
+    bool endDropped(Millis now, std::size_t* adopted, std::string* why);
     // `nexus-server stale`: one line for each driver adopted from an older build that still runs, with why it is kept
     // (Supervisor::staleKept), or none.
     std::vector<std::string> staleReport() const;
@@ -503,6 +509,31 @@ private:
     // SIGTERM (its own group gets SIGKILL from collect), a sweep set for what outlives the grace, one line logged and,
     // for background jobs outside its group, a notice in the session and a note for the AI's next send.
     void endTree(sync::SessionId id, Slot& t, Output& out, Millis now);
+    // What endTree signals of a driver's tree, for any driver process (a slot's, or a swap record entry dropped:
+    // endDropped): its background jobs SIGTERM now, a sweep for SIGKILL after the grace, one line logged.
+    EndPlan endJobs(sync::SessionId id, Process& p, Millis now);
+    // One session as start() makes it: false when the store did not take a step.
+    bool startSession(sync::SessionId id, Millis now);
+    // The swap record's entries adopt() dropped, ended by endDropped once the image serves (never before: a refusal
+    // after adopt hands the record back whole, every descriptor open, to the build gone back).
+    struct Dropped {
+        sync::SessionId id = 0;
+        std::optional<SwapProcess> process;
+        std::string what;
+    };
+    std::vector<Dropped> dropped_;
+    // A dropped entry's driver, SIGKILLed: collected by serve once it has exited, never waited for; said loudly once
+    // when it outlives the grace.
+    struct Stray {
+        sync::SessionId id = 0;
+        pid_t pid = 0;
+        Millis deadline = 0;
+        bool told = false;
+    };
+    std::vector<Stray> strays_;
+    void collectStrays(Millis now);
+    std::map<sync::SessionId, Millis> closedAt_;   // when each closed session was closed (swappable's refusal line)
+    std::size_t adopted_ = 0;                      // drivers adopted from the record (endDropped's count)
     // SIGKILL for every sweep whose grace has passed, or for all of them (`all`: the server is ending them now).
     void sweep(Millis now, bool all);
     // The drivers' asks for secrets read this round, for the hub once every slot is served.

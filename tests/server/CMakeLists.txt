@@ -1595,7 +1595,8 @@ target_link_libraries(swap_adopt_walk PRIVATE nexus_drivers nexus_durable)
 target_compile_options(swap_adopt_walk PRIVATE ${warnings})
 add_dependencies(model_checks swap_adopt_walk)
 tlc_test(tlc_swap_adopt SwapAdopt SwapAdopt.cfg pass)
-foreach(witness RecordClosed:RecordHeld AllOrNone:SwapKeepsAdoptable Before:SwapKeepsAdoptable ClosedLive:NoOrphan)
+foreach(witness RecordClosed:RecordHeld AllOrNone:SwapKeepsAdoptable Before:SwapKeepsAdoptable ClosedLive:NoOrphan
+        DropEarly:SwapKeepsAdoptable DroppedIdle:NoStranded)
     string(REPLACE ":" ";" parts "${witness}")
     list(GET parts 0 fault)
     list(GET parts 1 property)
@@ -1606,9 +1607,9 @@ foreach(seed 1 2 3 4 5 6 7 8)
     tlc_test(tlc_swap_adopt_trace_seed_${seed} SwapAdoptTrace SwapAdoptTrace.cfg pass
              SIMPLEWALK swap_adopt_walk DATA SwapAdoptTraceData SEED ${seed} STEPS 300)
 endforeach()
-# Seed 1 swaps around an archived session (record-closed), spoils an entry's reader (all-or-none), and swaps
-# while an archived session's driver is still ending (closed-live).
-foreach(faulty record-closed:1 all-or-none:1 closed-live:1)
+# Seed 1 swaps around an archived session (record-closed), spoils an entry's reader (all-or-none), swaps while an
+# archived session's driver is still ending (closed-live), and restarts a spoiled entry's open session (dropped-idle).
+foreach(faulty record-closed:1 all-or-none:1 closed-live:1 dropped-idle:1)
     string(REPLACE ":" ";" parts "${faulty}")
     list(GET parts 0 fault)
     list(GET parts 1 seed)

@@ -17,6 +17,7 @@
 
 #include "accounts/registry.h"
 #include "driver/protocol.h"
+#include "server/driver_jobs.h"
 #include "server/drivers.h"
 #include "server/durable.h"
 #include "server/swap_record.h"
@@ -133,8 +134,14 @@ public:
         fds_.erase(it);
     }
 
+    // The process table processes() answers (a driver's tree, for a test of its end) and every group signalled.
+    std::vector<ProcRow> rows;
+    std::vector<pid_t> groupsSignalled;
+    std::vector<ProcRow> processes() override { return rows; }
+
     void killGroup(pid_t pid, int) override {
         if (frozen) return;
+        groupsSignalled.push_back(pid);
         auto it = procs_.find(pid);
         if (it != procs_.end()) {
             it->second.alive = false;
@@ -181,6 +188,8 @@ struct Image {
     std::optional<std::set<std::string>> retireAtIdle;
     // The swap record's planted fault (Drivers::Options::swapFault): swap_adopt_walk's faulty walks.
     Drivers::Options::SwapFault swapFault = Drivers::Options::SwapFault::None;
+    bool endDroppedAtOpen = true;    // false: the test calls endDropped itself, after looking between the two
+    std::size_t adoptedCount = 0;    // what endDropped counted
     // The accounts and AIs this image reads at its start: ada, limited, unless a test says otherwise.
     accounts::Registry registry = [] {
         accounts::Registry r;
@@ -218,7 +227,11 @@ struct Image {
         drivers->attach(*hub);
         hub->useAccounts(registry, nullptr);
         for (sync::SessionId id : presentFirst) drivers->present(id, true);
-        if (adopt != nullptr) return drivers->adopt(*adopt, why, from);
+        if (adopt != nullptr) {
+            if (!drivers->adopt(*adopt, why, from)) return false;
+            // The server ends the record's dropped entries once it serves (Server::run, Drivers::endDropped).
+            return !endDroppedAtOpen || drivers->endDropped(kNow, &adoptedCount, why);
+        }
         if (!drivers->start(kNow)) {
             *why = "drivers start failed";
             return false;

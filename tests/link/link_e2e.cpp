@@ -3542,7 +3542,7 @@ int swapKeepsWork(const std::string& binary, const std::string& dir, const std::
     const std::string logAtInstall = readFile(dir + "/server.log");
     // The archived session never reaches the record: nothing refused, nothing dropped.
     CHECK(logAtInstall.find("the swap record was refused") == std::string::npos);
-    CHECK(logAtInstall.find("the swap record's entry for this session was dropped") == std::string::npos);
+    CHECK(logAtInstall.find("the swap record's entry for this session is dropped") == std::string::npos);
     CHECK(refused || logAtInstall.find("the session was closed: its driver is ended") != std::string::npos);
     const std::size_t swapped = logAtInstall.find("swapped from " + hashA + ": 2 drivers, 0 services adopted");
     if (refused) {

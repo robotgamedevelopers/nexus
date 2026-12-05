@@ -545,12 +545,19 @@ handover **swaps** instead (`docs/roadmap.sexp`, `t-takeover-no-interrupt`; `Srv
   supervisor in the drivers after its driver has exited, and the store finds no closed session: so the record names a
   closed session's supervisor never, and there is no swap point while a closed session's driver is still ending. An
   entry the new image cannot adopt anyway (a session its store does not hold, a reader state that does not restore) is
-  dropped with a line in the log, `the swap record's entry for this session was dropped: <why>; its driver <pid> was
-  ended`, and every other driver is adopted; the build gone back, should it come to that, does the same. Until
+  dropped with a line in the log, `the swap record's entry for this session is dropped: <why>`, and every other driver
+  is adopted; the build gone back, should it come to that, does the same. Nothing of a dropped entry is touched until
+  the image serves, so a refusal before that hands the build gone back the record whole, every descriptor open. Then
+  its driver's whole tree is ended as any driver's end (its background jobs in groups of their own too), its exit is
+  collected when it comes and never waited for (one still running after the grace is said in the log), and a session
+  the store still holds is started as a start starts one, its open turn recovered by a fresh driver. A swap point
+  waiting on a closed session's ending driver names it and how long since the close; past the swap's deadline the
+  swap is given up and the server drains, as for any swap point that does not come. Until
   2026-12-05 one such entry refused the whole record: on the studio a session archived at 02:17 was named in the record
   of the swap at 02:24, both images refused it, and every driver ended with the server, a turn and four background
   agents among them (`models/SwapAdopt.tla` `RecordHeld`, `SwapKeepsAdoptable`, `NoOrphan`; witnesses
-  `WSwapAdoptRecordClosed`, `WSwapAdoptAllOrNone`, `WSwapAdoptBefore`, `WSwapAdoptClosedLive`; bound by
+  `WSwapAdoptRecordClosed`, `WSwapAdoptAllOrNone`, `WSwapAdoptBefore`, `WSwapAdoptClosedLive`, `WSwapAdoptDropEarly`,
+  `WSwapAdoptDroppedIdle`; bound by
   `swap_adopt_walk`). A swap that ends the server all the same is never reported as a quiet point: the handover says
   the server it asked to swap ended without serving again, and `install` fails (exit 1) saying the drivers' work was
   cut, even though the target serves.

@@ -229,9 +229,8 @@ void testRefusals() {
         r.image.drivers->release(kNow);
         CHECK(r.image.drivers->swappable(&why));
     }
-    // Adopt drops an entry for a session the store does not hold, and one whose reader the record cannot have come
-    // from, each loudly with its driver ended, and adopts every other entry: no single entry refuses the record
-    // (SwapAdopt.tla SwapKeepsAdoptable).
+    // Adopt drops an entry for a session the store does not hold, loudly, and adopts every other entry: no single entry
+    // refuses the record (SwapAdopt.tla SwapKeepsAdoptable). The count is of the drivers adopted.
     {
         Run r;
         r.begin();
@@ -245,23 +244,56 @@ void testRefusals() {
         Image other;
         CHECK(other.open(r.fs, r.host, &unknown, &why));
         CHECK(std::any_of(other.logged.begin(), other.logged.end(), [&](const std::string& l) {
-            return contains(l, "session " + std::to_string(r.id + 40) + ": the swap record's entry for this session was "
+            return contains(l, "session " + std::to_string(r.id + 40) + ": the swap record's entry for this session is "
                                "dropped: the store does not hold the session");
         }));
+        CHECK(other.adoptedCount == 1);
         CHECK(other.drivers->pid(r.id) == r.pid);
         CHECK(other.drivers->supervisor(r.id)->phase() == Phase::Working);
         CHECK(r.proc().alive);
         other.vanish(r.host);
-        std::vector<SwapSession> badReader = sessions;
-        badReader[0].process->reader.lineNumber = 0;
+    }
+    // An entry whose reader state does not restore, its session still held, mid-turn. Nothing of it is touched by
+    // adopt: its driver lives and its descriptors stay open until endDropped (the image serves), so a refusal in
+    // between hands the build gone back a whole record (witness WSwapAdoptDropEarly). Then its whole tree is ended (a
+    // background job in a group of its own included, as any driver's end), its driver collected once exited, and the
+    // session goes through the start's own path: its open turn is recovered by a fresh driver, never left idle
+    // (witness WSwapAdoptDroppedIdle).
+    {
+        Run r;
+        r.begin();
+        std::string why;
+        std::vector<SwapSession> sessions = r.image.drivers->swapSessions();
+        r.image.vanish(r.host);
+        sessions[0].process->reader.lineNumber = 0;
+        const pid_t job = 900;
+        r.host.rows = {ProcRow{r.pid, 1, r.pid, 1, "driver", false}, ProcRow{job, r.pid, job, 2, "zsh", false}};
         Image third;
-        CHECK(third.open(r.fs, r.host, &badReader, &why));
-        CHECK(std::any_of(third.logged.begin(), third.logged.end(), [](const std::string& l) {
-            return contains(l, "dropped: its driver output reader cannot be where the record says") &&
-                   contains(l, "was ended");
-        }));
-        CHECK(third.drivers->pid(r.id) <= 0);
+        third.endDroppedAtOpen = false;
+        const std::size_t eventsBefore = r.host.events.size();
+        CHECK(third.open(r.fs, r.host, &sessions, &why));
+        CHECK(r.proc().alive && r.proc().inOpen);
+        CHECK(r.host.events.size() == eventsBefore);   // nothing signalled, closed or started by adopt
+        CHECK(third.drivers->supervisor(r.id) == nullptr);
+        std::size_t adopted = 9;
+        CHECK(third.drivers->endDropped(kNow, &adopted, &why));
+        CHECK(adopted == 0);
         CHECK(!r.proc().alive);
+        CHECK(std::find(r.host.groupsSignalled.begin(), r.host.groupsSignalled.end(), job) !=
+              r.host.groupsSignalled.end());
+        CHECK(std::find(r.host.groupsSignalled.begin(), r.host.groupsSignalled.end(), r.pid) !=
+              r.host.groupsSignalled.end());
+        CHECK(std::any_of(third.logged.begin(), third.logged.end(), [](const std::string& l) {
+            return contains(l, "is dropped: its driver output reader cannot be where the record says");
+        }));
+        // The session recovered through start(): a supervisor, and a fresh driver for its open turn.
+        CHECK(third.drivers->supervisor(r.id) != nullptr);
+        CHECK(third.drivers->pid(r.id) > 0 && third.drivers->pid(r.id) != r.pid);
+        // The dropped driver is collected by serve, without waiting.
+        CHECK(third.serve());
+        CHECK(std::any_of(third.logged.begin(), third.logged.end(), [&](const std::string& l) {
+            return contains(l, "driver " + std::to_string(r.pid) + " of the dropped swap record entry exited");
+        }));
         third.vanish(r.host);
     }
 }
@@ -319,7 +351,8 @@ void testArchived() {
     CHECK(r.image.drivers->pid(archived) == archivedPid);
     // Its driver still ending (input closed, not yet exited): no swap point.
     CHECK(!r.image.drivers->swappable(&why));
-    CHECK(contains(why, "was closed and its driver is still ending"));
+    CHECK(contains(why, "was closed and its driver (process " + std::to_string(archivedPid) + ") is still ending"));
+    CHECK(contains(why, "ms after the close"));
     // It exits; its supervisor stays in the drivers, as before this fix, and the record leaves it out.
     ap->alive = false;
     CHECK(r.image.serve());
@@ -340,7 +373,7 @@ void testArchived() {
     r.image.vanish(r.host);
     CHECK(r.image.open(r.fs, r.host, &carried, &why));
     CHECK(std::any_of(r.image.logged.begin(), r.image.logged.end(), [&](const std::string& l) {
-        return contains(l, "session " + std::to_string(archived) + ": the swap record's entry for this session was "
+        return contains(l, "session " + std::to_string(archived) + ": the swap record's entry for this session is "
                            "dropped: the session is closed");
     }));
     // The working driver goes on: the same process, its turn open, nothing written to it, nothing killed.

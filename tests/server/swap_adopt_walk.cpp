@@ -7,7 +7,8 @@
 // that refuses it is followed by the build before, and one that cannot take it either ends every driver (the walk stops
 // there). Each step's state is written for TLC to check against SwapAdopt.tla.
 //
-//   swap_adopt_walk <seed> <steps> <out.tla> [--faulty-record-closed | --faulty-all-or-none | --faulty-closed-live]
+//   swap_adopt_walk <seed> <steps> <out.tla> [--faulty-record-closed | --faulty-all-or-none | --faulty-closed-live |
+//                                             --faulty-dropped-idle]
 //
 // Each --faulty-* plants that fault in the drivers (Drivers::Options::SwapFault), and TLC must reject its trace.
 
@@ -35,6 +36,7 @@ struct State {
     std::vector<int> bad;
     bool orphan = false;
     bool cut = false;
+    bool stranded = false;
 };
 
 std::string b(bool v) { return v ? "TRUE" : "FALSE"; }
@@ -49,7 +51,7 @@ std::string record(const State& s) {
     return "[open |-> <<" + b(s.open[0]) + ", " + b(s.open[1]) + ">>, slot |-> <<" + b(s.slot[0]) + ", " +
            b(s.slot[1]) + ">>, proc |-> <<\"" + s.proc[0] + "\", \"" + s.proc[1] + "\">>, img |-> \"" + s.img +
            "\", record |-> " + set(s.record) + ", bad |-> " + set(s.bad) + ", orphan |-> " + b(s.orphan) +
-           ", cut |-> " + b(s.cut) + "]";
+           ", cut |-> " + b(s.cut) + ", spoiled |-> FALSE, stranded |-> " + b(s.stranded) + "]";
 }
 
 }  // namespace
@@ -68,6 +70,7 @@ int main(int argc, char** argv) {
         if (std::strcmp(argv[i], "--faulty-record-closed") == 0) fault = Drivers::Options::SwapFault::RecordClosed;
         else if (std::strcmp(argv[i], "--faulty-all-or-none") == 0) fault = Drivers::Options::SwapFault::AllOrNone;
         else if (std::strcmp(argv[i], "--faulty-closed-live") == 0) fault = Drivers::Options::SwapFault::ClosedLive;
+        else if (std::strcmp(argv[i], "--faulty-dropped-idle") == 0) fault = Drivers::Options::SwapFault::DroppedIdle;
         else {
             std::fprintf(stderr, "swap_adopt_walk: unknown flag %s\n", argv[i]);
             return 2;
@@ -229,9 +232,28 @@ int main(int argc, char** argv) {
                 image->vanish(host);
             }
             if (adopted) {
+                // A spoiled entry's session, still open, is started again (Drivers::endDropped through startSession):
+                // stranded when it has no supervisor.
+                for (int k : s.bad) {
+                    if (s.open[k - 1] && image->drivers->supervisor(ids[k - 1]) == nullptr) s.stranded = true;
+                }
                 s.img = "serving";
                 s.record.clear();
                 s.bad.clear();
+                read();
+                snap();
+                // A driver started again for a recovered turn: its hello and credential, so it works (no step of the
+                // model: it is live already).
+                for (sync::SessionId sid : ids) {
+                    const pid_t pid = image->drivers->pid(sid);
+                    if (pid > 0 && image->drivers->supervisor(sid)->phase() == Phase::Starting && host.find(pid)) {
+                        host.find(pid)->out += driver::encode(driver::Hello{1, image->harness, {"limit"}}).line;
+                        host.find(pid)->out +=
+                            driver::encode(driver::Credential{driver::Billing::Subscription, "max"}).line;
+                    }
+                }
+                bool changed = false;
+                (void)image->drivers->serve(kNow, &changed);
                 read();
                 snap();
                 break;
