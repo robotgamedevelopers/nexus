@@ -942,6 +942,39 @@ void commandWClosesTheNewPageAtOnce() {
     }
 }
 
+// Glenn, 2026-12-04: "cmd-n does not repeat if held" / "only create on initial press. thanks": a held Command-N makes
+// one session, with one cue, however long it is held, even once the server has made it (so the "a new one is being
+// made" rule cannot be what stops a repeat). Plants: put "Command+N" in repeating_keys (the shipped window.star, or a
+// person's layer, as the second case does), or let a repeat run the binding in view.cpp: a second create and cue.
+void heldCommandNMakesOne() {
+    const auto creates = [](const Window& w) {
+        return std::count_if(w.link.sent.begin(), w.link.sent.end(),
+                             [](const sync::Action& a) { return a.kind == sync::ActionKind::Create; });
+    };
+    const auto hold = [](Window& w) {
+        w.command(true);
+        w.held(PrAppKey('N'), PrAppKeyCode_KeyN);
+        w.open.push_back({3, "made"});      // the server makes it while the key is still down
+        w.publish();
+        w.frames(2);
+        for (int i = 0; i < 6; ++i) w.held(PrAppKey('N'), PrAppKeyCode_KeyN, true);
+        w.command(false);
+    };
+    {
+        Window w({{1, "first"}, {2, "second"}});
+        w.names.clear();
+        hold(w);
+        CHECK(creates(w) == 1 && w.heardOf("new") == 1);
+    }
+    {   // The plant, kept as a check that the hold above would see a repeat: with Command+N repeating, it makes more.
+        Window w({{1, "first"}, {2, "second"}});
+        w.layer(R"({"repeating_keys":["Command+N"]})");
+        w.names.clear();
+        hold(w);
+        CHECK(creates(w) > 1);
+    }
+}
+
 // Command-Down opens the menu under the AI's tab in the frame of the press, before the key is let go: the shown session
 // lit, nothing shown yet, aligned left under the tab as a click opens it, the tab's text the AI's name alone, the caret
 // still in the prompt. Command-Up opens it the same way. Plants: open on the lift (KeyUp) rather than the press; light
@@ -1868,6 +1901,7 @@ int main(int argc, char** argv) {
     cleanArchivesWithoutAsking();
     newSessionIsInstant();
     commandWClosesTheNewPageAtOnce();
+    heldCommandNMakesOne();
     switchBackIsInstant();
     lastSessionKeepsCommandW();
     everyCloseRequestsTheCloseCueOnce();
