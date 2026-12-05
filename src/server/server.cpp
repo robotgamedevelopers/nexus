@@ -2326,7 +2326,7 @@ void Server::requestHarnessUpdate(sync::SessionId session, const sync::SessionIn
     CatalogRequest& req = catalogRequests_[key];
     req.sessions.insert(session);
     if (!req.command.program.empty()) return;
-    nexus::Command cmd{dirNow("venv/bin/python"), {"-I", "-B", "-m", "nexus_rpc.refresh_catalog", h, program}, h + " models"};
+    nexus::Command cmd{dirNow("venv/bin/python"), {"-I", "-B", "-m", "nexus_rpc.refresh_catalog", h, program, "--catalog-dir", dirNow("catalogs")}, h + " models"};
     if (scoped) cmd.arguments.insert(cmd.arguments.end(), {"--account", info.account});
     req.command = std::move(cmd);
 }
@@ -2349,7 +2349,10 @@ void Server::serveUpdates(Millis now) {
         if (i->second.result.wait_for(std::chrono::seconds(0)) != std::future_status::ready) { ++i; continue; }
         const auto r = i->second.result.get();
         std::string line = i->first.first + ": ";
-        if (r.end == CommandResult::End::Exited && r.code == 0) line += "model list refreshed.";
+        if (r.end == CommandResult::End::Exited && r.code == 0) {
+            line += r.out == "Model list is current.\n" ? "model list is current." : "model list refreshed.";
+            drivers_->catalogChanged(i->first.first);
+        }
         else if (r.end == CommandResult::End::TimedOut) line += "model check timed out after 60 seconds.";
         else if (r.end == CommandResult::End::Exited && r.code == 2 && !i->first.second.empty())
             line += "could not use this account for model discovery; check its sign-in with /account.";

@@ -268,6 +268,7 @@ public:
     std::vector<sync::SessionChange> queueGoal(sync::SessionId id, const std::string& prompt) override;
     std::vector<sync::SessionChange> resetContext(sync::SessionId, const sync::DriverState&, bool compact) override;
     std::string aiInfo(const std::string&) const override;
+    void catalogChanged(const std::string& harness) { catalogs_.erase(harness); }
     std::string catalog(const sync::SessionInfo&) const override;
     std::vector<sync::SessionChange> stop(sync::SessionId id) override;
     std::vector<sync::SessionChange> takeQueue(sync::SessionId id, const std::string& join) override;

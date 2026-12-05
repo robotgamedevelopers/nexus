@@ -99,6 +99,18 @@ class RefreshCatalog(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             asyncio.run(exercise(Path(tmp)))
 
+    def test_manual_refresh_reports_changes_in_the_servers_picker_directory(self):
+        with self.account("antigravity") as (root, home, fake):
+            (home / "acp-config-options").touch()
+            directory = root / "other-server" / "catalogs"
+            argv = ["antigravity", str(fake), "--account", "sample", "--catalog-dir", str(directory)]
+            for expected in ("Model list updated.", "Model list is current."):
+                with contextlib.redirect_stdout(io.StringIO()) as out:
+                    self.assertEqual(refresh_catalog.main(argv), 0)
+                self.assertEqual(out.getvalue().strip(), expected)
+            self.assertTrue((directory / "antigravity.json").is_file())
+            self.assertFalse((root / ".nexus/server/catalogs/antigravity.json").exists())
+
     def test_refusals_say_why(self):
         # Grok and Antigravity need a signed-in account; the others take none. Each refusal says what to do and
         # writes no catalog.
