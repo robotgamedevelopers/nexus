@@ -1409,3 +1409,59 @@ customization may change anything here (R209, R018).
 - Date: 2026-12-05. Source: live, to Rowan's coordinator.
 - Words: "can you please make sure when I go "enter" in archive session, it just plays the same "bloop" as tab selection? This is our generic "selection" sound see."
 - Rule: The tab's "bloop" is the generic selection sound, `sounds.select` (`sounds.tab` names it). Yes on "Archive session?" plays it once, alone, with no close or accept cue beside it; which cue a modal's yes plays is its declaration's `accept_cue` in Starlark.
+
+## Later rulings, 2026-12-05
+
+### R218 — Paste is a quote
+
+- Date: 2026-12-05. Source: live, to Rowan's coordinator; built in #1039.
+- Words: "Can you make it when I cut and paste (even manually, via select drag and drag, and from other sources...) it comes in as a quote? This way double click quote, and cut and paste have the same exact feel"
+- Rule: Text pasted or dropped into the prompt goes in as a double-click quote, through the same path; images, files and large pastes are unchanged (`ui_flags.paste_as_quote`, shipped on).
+
+### R219 — /load is Command-L
+
+- Date: 2026-12-05. Source: live, to Rowan's coordinator; built in #1040.
+- Words: "cmd-L and /load are the same!"
+- Rule: `/load` opens Load exactly as Command-L does.
+
+### R220 — Refusals are never shown
+
+- Date: 2026-12-05. Source: live, to Rowan's coordinator.
+- Words: "please don't show me stuff like this" / "this goes to the AI who did the request only."
+- Rule: A refused settings or policy change draws nothing in the window. Its reason goes to the log and to the requesting AI's tool answer only; with no requester, to the log only. Supersedes the on-screen notice of #998.
+
+### R221 — The archive question has no buttons
+
+- Date: 2026-12-05. Source: live, to Rowan's coordinator; built in #1031.
+- Words: "there is no "yes" ... nothing in it except "Archive <session name>?" and enter archives, esc cancels ... There is not any YES or NO buttons."
+- Rule: The archive modal shows only "Archive <session name>?"; Enter archives, Escape cancels; it has no buttons. Modals support having no buttons.
+
+### R222 — The nexus_ui tool is the way in
+
+- Date: 2026-12-05. Source: merged work, #1034 ("nexus_ui: configure the window by talking with your AI; nexus ui command removed"). Words: none verbatim.
+- Rule: An AI customizes the person's window through the `nexus_ui` MCP tool (show, set, unset, undo, history on the person's window layer; `who` required; locked keys refused). The `nexus ui` command is removed.
+
+### R223 — /agents is one table
+
+- Date: 2026-12-05. Source: merged work, #1033 ("/agents: the agents at work, a table by model and effort, on every harness"). Words: none verbatim.
+- Rule: `/agents` answers in one bubble holding one table with no heading line: a row per model (most agents first, then by name), Agents centred, a column per effort level present (low to high), and a bold Total row with the total on a light-blue chip.
+
+### R224 — Session choices are the session's own
+
+- Date: 2026-12-05. Source: merged work, #1035 and #1029. Words: none verbatim.
+- Rule: `/model`, `/effort` and `/account` affect only their session; every session keeps its own output-window state, bar and bubbles (R216).
+
+### R225 — Grok out of credits
+
+- Date: 2026-12-05. Source: merged work, #1037. Words: none verbatim.
+- Rule: Grok's used-up billing shows the same out-of-credits bubble as every harness (the email, the reset time).
+
+### R226 — A person's bubble shows headings as typed
+
+- Date: 2026-12-05. Source: merged work, #1032 ("what you type is what you see"). Words: none verbatim.
+- Rule: A person's bubble draws Markdown headings as the prompt showed them (`transcript_style.person_headings`).
+
+### R227 — Command-Up/Down step and wrap
+
+- Date: 2026-12-05. Source: merged work, #1027. Words: none verbatim.
+- Rule: Command-Up/Down light one step from the shown session and wrap at the ends; the tick stays on the current session.
