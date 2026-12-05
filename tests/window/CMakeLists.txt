@@ -46,7 +46,7 @@ if(NEXUS_WINDOW_LOGIC)
         set_tests_properties(ui_layer_unit PROPERTIES LABELS unit)
 
         # The travel keys and commands in the shipped profile, through the window's own validator (travel_keys_test.cpp):
-        # no account switch on the arrows (a person's own keys only), output selection on Shift+arrows, /select. Pure
+        # no account switch on the arrows (a person's own keys only), output selection on Shift+arrows, /account. Pure
         # logic; a person's layer is given as text, and the absent bundle it names is in its own working directory.
         add_executable(nexus_travel_keys_tests travel_keys_test.cpp)
         target_compile_options(nexus_travel_keys_tests PRIVATE ${NEXUS_WARNINGS})
@@ -613,9 +613,9 @@ if(NEXUS_WINDOW)
     add_test(NAME terminal_frames_unit COMMAND nexus_terminal_frames_tests)
     set_tests_properties(terminal_frames_unit PROPERTIES LABELS unit TIMEOUT 30)
 
-    # Switching an AI's account (src/account_menu.h): the menu a press on the active AI's tab opens under its highlight,
-    # its gesture, layout and still frames, and the /account, /select and /logout commands, over the real frame code, a
-    # kit with no window and a fake link. The system's fonts, made-up time.
+    # Switching an AI's account (src/account_menu.h): the touch screen's menu under the AI's tab, the signed-in accounts dialog, /account
+    # and /logout commands, and no account menu from a desktop's double-click on the tab, over the real frame code, a kit with no window and a fake link. The system's
+    # fonts, made-up time.
     add_executable(nexus_account_menu_tests test_account_menu.cpp)
     target_compile_options(nexus_account_menu_tests PRIVATE ${NEXUS_WARNINGS})
     target_include_directories(nexus_account_menu_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
@@ -632,6 +632,24 @@ if(NEXUS_WINDOW)
     target_link_libraries(nexus_disconnected_tests PRIVATE nexus_frame)
     add_test(NAME disconnected_unit COMMAND nexus_disconnected_tests)
     set_tests_properties(disconnected_unit PROPERTIES LABELS unit TIMEOUT 30)
+    # The menu of an AI's live sessions under its tab (view.cpp sessionDropMenu, routeSessionMenu; sync/tab_sessions.h),
+    # the tab's text (the AI's name alone, whatever its sessions), Command-N, and the menu Command-Up/Down open. With
+    # --step-shot FILE it draws three sessions after Command-Down to a PNG through the offscreen frame (src/offscreen.h).
+    add_executable(nexus_session_menu_tests test_session_menu.cpp ${PROJECT_SOURCE_DIR}/src/offscreen.cpp)
+    target_compile_options(nexus_session_menu_tests PRIVATE ${NEXUS_WARNINGS})
+    target_include_directories(nexus_session_menu_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+    target_link_libraries(nexus_session_menu_tests PRIVATE nexus_frame prax::png prax::gpu_select prax::draw_select
+        prax::image_select prax::compress_select)
+    add_test(NAME session_menu_unit COMMAND nexus_session_menu_tests)
+    set_tests_properties(session_menu_unit PROPERTIES LABELS unit TIMEOUT 30)
+    # The prompt's history (src/prompt_history.h, view.cpp routePromptHistory): Up and Down in an empty AI prompt
+    # through what the person sent in the session the tab shows, through the real FrameHost and View. Made-up time.
+    add_executable(nexus_prompt_history_tests test_prompt_history.cpp)
+    target_compile_options(nexus_prompt_history_tests PRIVATE ${NEXUS_WARNINGS})
+    target_include_directories(nexus_prompt_history_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+    target_link_libraries(nexus_prompt_history_tests PRIVATE nexus_frame)
+    add_test(NAME prompt_history_unit COMMAND nexus_prompt_history_tests)
+    set_tests_properties(prompt_history_unit PROPERTIES LABELS unit TIMEOUT 30)
 
     # The help sheet (/help; src/help_sheet.h, drawn by view.cpp, its input taken by FrameHost through helpInput):
     # opened and closed by its keys with the draft untouched, modal, still across open, held and close, scrolled by
@@ -648,6 +666,14 @@ if(NEXUS_WINDOW)
     # Where every popup stands (view.cpp popupLayer, Prax's centred dialogs): each kind's card at the window's middle,
     # across and down, at three window sizes, the transcript scrolled; over the real frame code as the desktop app
     # builds it, a kit with no window and a fake link. The system's fonts, made-up time.
+    # The policy's modals as the window reads them (window_app.h readModals): what it cannot draw is refused.
+    add_executable(nexus_modals_policy_tests modals_policy_test.cpp)
+    target_compile_options(nexus_modals_policy_tests PRIVATE ${NEXUS_WARNINGS})
+    target_include_directories(nexus_modals_policy_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+    target_link_libraries(nexus_modals_policy_tests PRIVATE nexus_frame)
+    add_test(NAME modals_policy_unit COMMAND nexus_modals_policy_tests)
+    set_tests_properties(modals_policy_unit PROPERTIES LABELS unit TIMEOUT 30)
+
     add_executable(nexus_popups_tests test_popups.cpp)
     target_compile_options(nexus_popups_tests PRIVATE ${NEXUS_WARNINGS})
     target_include_directories(nexus_popups_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
@@ -684,7 +710,8 @@ if(NEXUS_WINDOW)
         endforeach()
         # What a press shows ahead of the server (models/PressedLook.tla): FrameHost's sent-prompt look and pressed goal
         # walked over a fake server and link, each trace a behaviour of the spec; the walk of the first version of PR 721
-        # (a stop shown idle from the press: grey ahead of the server) rejected.
+        # (a stop shown idle from the press: grey ahead of the server) rejected. Command-N is walked too: its page shows
+        # the AI at work until its create is answered.
         add_executable(pressed_look_walk pressed_look_walk.cpp)
         target_compile_options(pressed_look_walk PRIVATE ${NEXUS_WARNINGS})
         target_link_libraries(pressed_look_walk PRIVATE nexus_frame)
@@ -750,7 +777,7 @@ if(NEXUS_WINDOW)
     target_link_libraries(nexus_url_opener_tests PRIVATE nexus_frame)
     # Its end over a test clock and stub handlers (no real time, no process): joined when done, a stuck call left after
     # the bound with nothing of the window's to borrow, a stuck handler left, and closing during a handler's wait.
-    set(url_opener_unit_cases done running borrow)
+    set(url_opener_unit_cases done running borrow handed)
     if(UNIX AND NOT APPLE)
         list(APPEND url_opener_unit_cases handler stuckchild closing)
     endif()
@@ -790,6 +817,25 @@ if(NEXUS_WINDOW)
             -DSTATE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/busy.state -DWORK=${CMAKE_CURRENT_BINARY_DIR}/ask_screenshot
             "-DEXTRA=--ask-code;--size;1600x1000" -P ${CMAKE_CURRENT_SOURCE_DIR}/state_screenshot.cmake)
         set_tests_properties(window_ask_screenshot PROPERTIES LABELS functional TIMEOUT 60)
+        # An AI with four live sessions (fixtures/sessions.state: busy.state's session and three more of its AI, at
+        # work, stopped and down): its tab shows the AI's name alone; with --session-menu, one click on the tab has
+        # opened the menu of them under it, newest first, each with its light.
+        add_test(NAME window_sessions_screenshot COMMAND ${CMAKE_COMMAND} -DNEXUS=$<TARGET_FILE:nexus>
+            -DSTATE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/sessions.state -DWORK=${CMAKE_CURRENT_BINARY_DIR}/sessions_screenshot
+            "-DEXTRA=--size;1600x1000" -P ${CMAKE_CURRENT_SOURCE_DIR}/state_screenshot.cmake)
+        set_tests_properties(window_sessions_screenshot PROPERTIES LABELS functional TIMEOUT 60)
+        add_test(NAME window_session_menu_screenshot COMMAND ${CMAKE_COMMAND} -DNEXUS=$<TARGET_FILE:nexus>
+            -DSTATE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/sessions.state
+            -DWORK=${CMAKE_CURRENT_BINARY_DIR}/session_menu_screenshot
+            "-DEXTRA=--size;1600x1000;--session-menu" -P ${CMAKE_CURRENT_SOURCE_DIR}/state_screenshot.cmake)
+        set_tests_properties(window_session_menu_screenshot PROPERTIES LABELS functional TIMEOUT 60)
+        # Command-W's modal (--archive-ask, view.cpp modalCard, window.star _modals archive_session): "Archive
+        # session?", yes and no, a rounded card centred over the dimmed window with the modal outline.
+        add_test(NAME window_archive_screenshot COMMAND ${CMAKE_COMMAND} -DNEXUS=$<TARGET_FILE:nexus>
+            -DSTATE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/sessions.state
+            -DWORK=${CMAKE_CURRENT_BINARY_DIR}/archive_screenshot
+            "-DEXTRA=--size;1600x1000;--archive-ask" -P ${CMAKE_CURRENT_SOURCE_DIR}/state_screenshot.cmake)
+        set_tests_properties(window_archive_screenshot PROPERTIES LABELS functional TIMEOUT 60)
         # A person's message holding a pasted image followed by text (--demo-image, fixtures/benchmarks.png, 1600 x 900):
         # the image its own rounded bubble, one footer_padding above the text's bubble.
         add_test(NAME window_image_bubble_screenshot COMMAND ${CMAKE_COMMAND} -DNEXUS=$<TARGET_FILE:nexus>
@@ -846,6 +892,29 @@ if(NEXUS_WINDOW AND APPLE)
         "-framework UserNotifications")
     add_test(NAME window_functional_foreground_priority COMMAND nexus_platform_priority_tests)
     set_tests_properties(window_functional_foreground_priority PROPERTIES LABELS functional TIMEOUT 15)
+
+    # The system hotkey's zoom and fade measured on the window server (src/toggle_motion.h, platform.h scaleOverlay):
+    # frames between hidden and whole, rising and ending exactly whole, nexus's own frame on each, a hide that leaves
+    # nothing behind, and nothing else animated (Glenn, 2026-12-04: "get it back, and lock that in.").
+    add_executable(nexus_toggle_zoom_tests toggle_zoom_test.mm ../../src/platform_mac.mm)
+    target_compile_options(nexus_toggle_zoom_tests PRIVATE ${NEXUS_WARNINGS} -fobjc-arc)
+    target_link_libraries(nexus_toggle_zoom_tests PRIVATE prax::surface nexus_model "-framework AppKit"
+        "-framework CoreGraphics" "-framework QuartzCore" "-framework UserNotifications")
+    add_test(NAME window_functional_toggle_zoom COMMAND nexus_toggle_zoom_tests)
+    set_tests_properties(window_functional_toggle_zoom PROPERTIES LABELS functional TIMEOUT 20)
+
+    # Launch shows nothing: the real nexus started as its login item starts it, watched on the window server
+    # (launch_watch.mm), its fixture profile binding the overlay to a key nobody presses and silencing its start.
+    add_executable(nexus_launch_watch launch_watch.mm)
+    target_compile_options(nexus_launch_watch PRIVATE ${NEXUS_WARNINGS} -fobjc-arc)
+    target_link_libraries(nexus_launch_watch PRIVATE "-framework AppKit" "-framework CoreGraphics")
+    if(TARGET nexus)
+        add_test(NAME window_functional_launch_shows_nothing COMMAND ${CMAKE_COMMAND} "-DTOOL=${policy_tool}"
+            -DNEXUS=$<TARGET_FILE:nexus> -DWATCH=$<TARGET_FILE:nexus_launch_watch>
+            "-DRULES=${PROJECT_SOURCE_DIR}/policy/rules" "-DROOT=${CMAKE_CURRENT_BINARY_DIR}/launch-shows-nothing"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/launch_shows_nothing.cmake")
+        set_tests_properties(window_functional_launch_shows_nothing PROPERTIES LABELS functional TIMEOUT 30)
+    endif()
 
     # Command-Escape through AppKit's real key path to the program (src/key_forward.h): the stop key of 2026-11-29.
     add_executable(nexus_key_forward_tests key_forward_test.mm ../../src/key_forward_mac.mm)

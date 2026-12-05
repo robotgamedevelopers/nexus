@@ -53,7 +53,7 @@ product a person knows its harness by (owner, 2026-12-01: "Claude", "ChatGPT", "
 | `mock` | Mock (the Mock provider, for testing nexus itself, never for a person: served only where the server's config says `mock-provider on`, [mock.md](mock.md#the-mock-provider)) |
 
 The table is `kProducts` in `src/accounts/product_names.h`, the one place nexus keeps it; a sixth harness is one line
-there. The sign-in card does not name a provider: it is the `/select` picker, titled "Account", with each account by
+there. The sign-in card does not name a provider: it is the `/account` picker, titled "Account", with each account by
 its email ([policy.md](policy.md)).
 
 - **A fresh install's tab.** The one tab setup makes, the primary conversation, is called the name its AI gave setup
@@ -255,7 +255,7 @@ you want to cycle them. Run `nexus-server config check` and
 `nexus-server config reload`. The same provider driver handles both logins. Each has its own
 sign-in and private account directory. Keep an enrolled account's name when adding another login.
 
-Choose between them with `/select` or the picker ("Switching accounts", below); Up and Down never switch the account. Other sessions keep their selections. **⌘↑** and **⌘↓** scroll the transcript.
+Choose between them with `/account` or the picker ("Switching accounts", below); Up and Down never switch the account. Other sessions keep their selections. **⌘↑** and **⌘↓** scroll the transcript.
 
 When the selected account needs a login, press **Enter** in the prompt or click **Sign in to**
 above it. The card shows the selected account’s label (or name) and its configured email on a separate line when available. This opens the selected account’s browser flow. An empty prompt works. Any draft
@@ -263,7 +263,7 @@ stays in the composer through sign-in. If the browser page closes or reports an 
 again in the window that opened it to reopen the active sign-in page. After the attempt expires, selecting the
 account starts a fresh attempt. Press **Enter** again after sign-in to send your draft.
 
-The card is the `/select` card: another account on it is chosen as with `/select`. A signed-in one moves the
+The card is the `/account` card: another account on it is chosen as with `/account`. A signed-in one moves the
 conversation to it at once, so a conversation left on a signed-out account is never stuck there while another of its
 AI's accounts works (stella, 2026-12-04, on a signed-out codex-main with codex-space signed in); a signed-out one signs in
 and then moves it. Only the conversation's own account is a sign-in alone (`models/WindowLogin.tla` Choose).
@@ -302,12 +302,12 @@ When the account has no configured email, the bubble shows its short name.
 
 ### Credits at a switch
 
-Switching a conversation's account yourself (`/select <email>`, the picker) checks
+Switching a conversation's account yourself (`/account <email>`, the picker) checks
 the new account's credits (Glenn, 2026-12-01: "when you switch, could you please check to see if the account has
 credits -- and if it does, go to a blue prompt (knight rider), otherwise, update the 'Out of credits' red dialog for
 the latest selected account."). An account with credits is ready: the blue cursor, no bubble. An account that is out
 shows the red "Out of credits" bubble at once, with its email and its own reset time, before any prompt is sent. So
-when one subscription runs out you can scrub through the others in the picker (`/select`, then Up or
+when one subscription runs out you can scrub through the others in the picker (`/account`, then Up or
 Down and Enter) and stop on one that has credits.
 
 | Account | Checked at a switch | Ready when | "Out of credits" when |
@@ -362,7 +362,7 @@ and `limit_choice_keys` in client policy.
 
 ### Signing in to the right Claude account
 
-Type `/select` in an AI’s prompt and press Enter to open the account card, or `/select <email>` to go to that account
+Type `/account` in an AI’s prompt and press Enter to open the account card, or `/account <email>` to go to that account
 directly: one signed out is signed in first, and the conversation moves to it once the login is there. Choose the
 address you want to use and sign in in the browser. That is all there is to it (Glenn,
 2026-12-01: "nexus says 'sign in with this account', i go to the browser and sign in to that account. the end.").
@@ -385,7 +385,7 @@ rule (SignInAs, LoginIsItsAccounts), and `link_e2e_verified_claude` runs it thro
 ### The server's login switch
 
 The server also takes a sign-in claim that names a session and another of its AI's linked accounts as a switch (the
-window's `/select` signs in first and then switches, below, "Switching accounts"). The conversation stays on its account until the new sign-in succeeds; then it moves at
+window's `/account` signs in first and then switches, below, "Switching accounts"). The conversation stays on its account until the new sign-in succeeds; then it moves at
 once, its driver ends as soon as no turn is open, and the next one starts on the new account's own login. A sign-in
 that fails, is declined on the page or expires changes nothing: the conversation stays where it was and is told so.
 An account that is signed in already needs no browser: the conversation moves to it at once. Each account's login is
@@ -395,10 +395,12 @@ the new one's driver reads. The old account's login is kept for switching back. 
 
 A Claude account with no `email` learns it from its first sign-in: the identity Claude reports for the login just
 completed is recorded as the account's `email` in `accounts.json` (a commit in the config repository), shown in the
-account menu, and told in the transcript ("Signed in to work as you@example.org."). From then on the account takes only
+account menu, and told in the server log ("account work: Signed in to work as you@example.org."), never in a
+conversation (AGENTS.md, "The server writes nothing of its own into a conversation"). From then on the account takes only
 that identity. A sign-in whose identity is already another Claude account's email is refused, and its login removed:
 a browser still signed in to one account (a personal session, say) cannot quietly become another account's login. The
-conversation is told why, and stays where it was. Without nexus-claude-auth beside the server, an account with no email
+conversation stays where it was; the server log says why ("Could not sign in to <account>: ..."), and nothing is
+written into the conversation (AGENTS.md, "The server writes nothing of its own into a conversation"). Without nexus-claude-auth beside the server, an account with no email
 signs in by the older `claude setup-token`, which proves no identity.
 
 Until then, the window's account rows show it by the email of the server machine's own Claude Code login when that
@@ -419,37 +421,51 @@ the identity for that slot. The upgrade preserves the old credential file and co
 
 ### Switching accounts
 
-Up and Down never switch the account (Glenn, 2026-12-02: "I want to remove the fast up/down switching. It's too easy for a casual user to accidentally do it, unintended."). In the prompt they are the text's: they move the caret a displayed line, and on the first or last line to the start or end of the text; on an empty prompt they do nothing. Switching is a deliberate act: `/select <email>` and the picker. Inside the picker, or the sign-in card, Up and Down move the highlight and Enter chooses. A person who wants keys for the previous and next account can bind their own (`account_switch_keys`, docs/ui-configuration.md "Keys for the previous and next account").
+Up and Down never switch the account (Glenn, 2026-12-02: "I want to remove the fast up/down switching. It's too easy for a casual user to accidentally do it, unintended."). In the prompt they are the text's: they move the caret a displayed line, and on the first or last line to the start or end of the text; on an empty prompt they do nothing. Switching is a deliberate act: `/account <email>` and the picker. Inside the picker, or the sign-in card, Up and Down move the highlight and Enter chooses. A person who wants keys for the previous and next account can bind their own (`account_switch_keys`, docs/ui-configuration.md "Keys for the previous and next account").
 
-Use `/select email` to choose a configured slot for the AI in this conversation, or `/select` to open the keyboard-accessible list. `/switch` is the same command by another name (`/switch email`, `/switch`); both stay, and both work while the conversation is out of credits: the switch clears the old account's "Out of credits" state and its queued prompts go on the new account, and the new account's own credits are checked ("Credits at a switch"). An email that is not one of the AI's accounts sends nothing, and the prompt says so, naming the accounts that are. A saved login switches immediately: the card goes on the choice, the prompt is the person's again at once, and what is
+Use `/account email` to choose a configured slot for the AI in this conversation, or `/account` to open the keyboard-accessible list (Glenn, 2026-12-04: change "/switch" to "/account", "which is a much better name"; it was `/select`, and `/select`, `/switch` and `/login` now each answer "Use /account <email>."). It works while the conversation is out of credits: the switch clears the old account's "Out of credits" state and its queued prompts go on the new account, and the new account's own credits are checked ("Credits at a switch"). An email that is not one of the AI's accounts sends nothing, and the prompt says so, naming the accounts that are. A saved login switches immediately: the card goes on the choice, the prompt is the person's again at once, and what is
 sent goes after the switch, in order; a switch the server refuses says why in the tab. A relative switch (an account command such as `next`) names no account ahead of the server, which may yet ask for a sign-in: until it answers, Enter keeps the draft and says so. Choosing a signed-out slot opens sign-in and switches this conversation after verification. Other conversations keep their own account selection.
 
 
 Each configured account has a credential slot. The AI's roster determines which slots its sessions can use.
 
-- **The menu under the tab.** Double-tap the AI’s tab and hold the second press (on iPhone, use the AI’s name). The
+- **The menu under the tab, on a touch screen.** On a tablet or a phone, double-tap the AI’s tab and hold the second
+  press (on iPhone, use the AI’s name). The
   menu opens at once, just below the tab's highlight, its left edge on the highlight's. It lists the AI's
   signed-in accounts, the current one marked, then **Log in to a new account…**, then the touch forms of three keys
   (docs/policy.md "Touch forms of the keys"): **Hide mode**, checked while it is on (Command-H), **Model: …**, which
   opens the model picker (Command-M), and **Effort: …**, which opens the effort picker (Command-E). Keep the finger down,
   slide onto an account and lift to select it for this conversation, or onto one of the last three to do what its key
-  does. The sign-in row opens the `/select` card, every account linked to this AI. Choosing a signed-out one signs in and selects it after verification. Lift anywhere else and the menu closes with no change;
+  does. The sign-in row opens the `/account` card, every account linked to this AI. Choosing a signed-out one signs in and selects it after verification. Lift anywhere else and the menu closes with no change;
   no menu stays open for a tap. Slide mostly sideways instead and the menu closes and the tab moves, as a drag of
   a tab always did. A press on another tab is unchanged: a tap switches to it, a drag moves it. The tab and its
   label look exactly the same throughout.
-- **`/account`** opens the same list as a dialog. Its last row opens the `/select` card.
-- **`/select`** opens the centered card listing every account linked to this AI, signed in or not, the current one
+- **No account menu on a desktop.** There a double-click on the AI's tab only selects it (Glenn, 2026-12-04: "remove
+  the account selection double click on tab for AIs"); one click on the tab when it is already selected opens the menu
+  of that AI's sessions instead (AGENTS.md "Sessions"). The accounts are reached by `/account`, `/logout`
+  and the account keys a person binds. The touch menu stays until the session menu has a touch form and the touch keys
+  have another home (docs/roadmap.sexp).
+- **`/account`** opens the centered card listing every account linked to this AI, signed in or not, the current one
   marked. Choose a signed-in one and the conversation switches to it; choose a signed-out one and its sign-in opens in
   the local browser, and the conversation switches to it once the login is verified. The conversation continues on its
   current account while the sign-in runs.
-- **`/select <email>`** (or the account's name in `accounts.json`) does the same at once, as choosing it on the card.
+- **`/account <email>`** (or the account's name in `accounts.json`) does the same at once, as choosing it on the card.
   It works with the sign-in card up and out of credits. An email that is none of this AI's accounts gets one line
-  naming the ones that are, and the draft stays. Tab completes the email after `/select `.
-- **`/login`** is gone (Glenn, 2026-12-02: "Maybe there is no need to have two separate commands. They both need to the
-  same thing exactly"): typed, it is never sent, and one line says "Use /select <email>.", as `/switch` does.
-- **`/logout`** asks first, naming the email, then deletes that account's saved login. The conversation keeps its binding and offers sign-in for the same account. Use `/select` to change slots.
+  naming the ones that are, and the draft stays. Tab completes the email after `/account `.
+- **`/select`**, **`/switch`** and **`/login`** are gone (`/login`: Glenn, 2026-12-02, "Maybe there is no need to have
+  two separate commands. They both need to the same thing exactly"; `/select` renamed `/account` on 2026-12-04): typed,
+  each is never sent, and one line says "Use /account <email>.".
+- **After a switch the AI goes on by itself.** When you switch a conversation to another account (`/account`, the card,
+  the touch menu, a sign-in that finishes a switch) and the AI has no turn running and nothing waiting, the server sends
+  it "Switched to another account. Please continue" as a system prompt, once, on the new account (Glenn, 2026-12-04:
+  "I would like you to push an implicit [Please continue] after I switch to a new account"). It never shows as your
+  message. A turn still running finishes on the old account and is not told again (a usage limit hands its work on by
+  itself); a prompt of yours waiting, or the server's own "please continue" already waiting, is enough; a switch the
+  server refuses sends nothing (`Supervisor::accountSwitched`; models/Supervisor.tla `SwitchContinues`).
+- **`/logout`** asks first, naming the email, then deletes that account's saved login. The conversation keeps its binding and offers sign-in for the same account. Use `/account` to change slots.
 
-The server checks slot membership and verified login status. The menu gesture is modelled in `models/AccountMenu.tla`.
+The server checks slot membership and verified login status. The touch menu's gesture is modelled in `models/AccountMenu.tla`, the
+session menu's in `models/SessionMenu.tla`.
 
 ## ais.json
 
@@ -901,7 +917,7 @@ has no refresh grant. nexus applies these checks to that login format.
 
 A start, a swap, a reconnect or a person's choice of the account asks for nothing: an account the server has not yet
 heard from counts as signed in, and a sign-in card appears only once its provider refuses a turn for auth in this run of
-the server (or the person signs out in nexus, or asks for the sign-in with `/select`). Choosing an account the server has
+the server (or the person signs out in nexus, or asks for the sign-in with `/account`). Choosing an account the server has
 not heard from moves the conversation to it and puts no card up (`signin_unit_hub_select_no_card`).
 
 ## Known limits
@@ -1226,5 +1242,5 @@ An AI with `"admin": true` in ais.json (above, "admin") runs commands with the o
 
 nexus checks the AI registry in the background (normally every 30 seconds).
 
-Slash commands in an AI conversation use that session and its selected account. Use `/select` to explicitly change its binding; the account menu and `/account` remain available. Run `/usage` to see only the bound account’s subscription limits. Claude shows the weekly and Fable percentages remaining separately. Grok shows the share of its plan's included credits left in the current billing period, Weekly or Monthly by the period's length, from the billing answer its driver already reads at each start (`_x.ai/billing`'s `config.creditUsagePercent` and `currentPeriod`). Antigravity's ACP reports its plan's tier and no quota, so `/usage` says "Antigravity does not report usage" (agy's own `/usage` and `/quota` show it).
+Slash commands in an AI conversation use that session and its selected account. Use `/account` to explicitly change its binding; the touch account menu remains available. Run `/usage` to see only the bound account’s subscription limits. Claude shows the weekly and Fable percentages remaining separately. Grok shows the share of its plan's included credits left in the current billing period, Weekly or Monthly by the period's length, from the billing answer its driver already reads at each start (`_x.ai/billing`'s `config.creditUsagePercent` and `currentPeriod`). Antigravity's ACP reports its plan's tier and no quota, so `/usage` says "Antigravity does not report usage" (agy's own `/usage` and `/quota` show it).
 nexus looks up a verified Claude or standard Codex RPC slot's usage only when a person asks, with `/usage` in a session using it or by switching a session to it ("Credits at a switch" above), at most once per account per five minutes, and once more after the account's reset time arrived; never on a timer, at a start, a swap or a deploy, nor at the server's own switch at a limit, so an account no session uses is never contacted. The one exception is a turn's own usage limit with no reset time: its driver reads that harness's usage once for it (docs/driver-protocol.md, `usage-limit`; Glenn, 2026-12-01: "You can add a load if you have something you can QUERY to get it (once)"). The lookup runs in the background, and the next `/usage` shows what it found; until then, the readings the harness reported on its own turns, or unreported. API-billed accounts are excluded. The command uses no model turn.

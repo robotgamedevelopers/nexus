@@ -1,3 +1,4 @@
+#include <algorithm>
 #include "sync/hub.h"
 #include "sync/codec.h"
 #include "server/durable.h"
@@ -221,18 +222,43 @@ void checks() {
         CHECK(n.hub->goalReported(1, "cleared", "", "") && n.info().goal.empty() && n.last() == "/goal clear");  // no "Goal stopped." line: the goal bar going away is the signal
         CHECK(!n.hub->goalReported(1, "cleared", "", ""));
         CHECK(n.command("/goal impossible") && n.hub->goalReported(1, "refused", "", "hooks are restricted"));
-        CHECK(n.info().goal.empty() && n.last().find("hooks are restricted") != std::string::npos);
+        CHECK(n.info().goal.empty() && n.last() == "/goal impossible");   // nothing written: the log has it
         // A goal the harness met and cleared by itself goes too.
         CHECK(n.command("/goal met") && n.hub->goalReported(1, "set", "met", "") && n.info().goal == "met");
         CHECK(n.hub->goalReported(1, "cleared", "", "") && n.info().goal.empty());
     }
+    // A goal command the harness refused: the person sees nothing (Glenn, 2026-12-04: "remove arll these, log only.",
+    // "I'm talking only about what i see."): the transcript is unchanged, the server log has the line, and the AI is
+    // told at its next turn in the return summary, which no window draws. Red with the transcript write planted back
+    // (the size check), with the log line removed, or with the owe() removed.
+    {
+        HarnessResponder r;
+        Fixture q("claude"); q.drive(r);
+        std::vector<std::string> lines;
+        q.hub->quietLogWith([&](const std::string& l) { lines.push_back(l); });
+        // A reply in it: a continuing conversation, so a return summary is due (a fresh one gets none).
+        CHECK(q.store.commit(1, {{std::make_shared<const sync::SessionEntry>(
+            sync::SessionEntry{EntryKind::AI, "earlier reply", false}), {}}}, {}, 0, nullptr));
+        CHECK(q.command("/goal impossible"));
+        const auto before = q.store.find(1)->transcript.size();
+        CHECK(q.hub->goalReported(1, "refused", "", "hooks are restricted"));
+        CHECK(q.store.find(1)->transcript.size() == before && q.last() == "/goal impossible" && q.info().goal.empty());
+        CHECK((lines == std::vector<std::string>{
+            "session 1 (test): goal command refused by the harness: hooks are restricted"}));
+        CHECK(q.hub->returnSummary(1).find("Your harness did not take the goal command: hooks are restricted. No goal "
+                                           "is set.") != std::string::npos);
+    }
     // An upgraded Codex session used to receive text reminders. Retire the timer once,
-    // including when the first native snapshot arrives before the server's maintenance tick.
+    // including when the first native snapshot arrives before the server's maintenance tick. Its end is told in the
+    // server log, never in the transcript (AGENTS.md): red with the old notice planted back.
     for (const bool snapshotFirst : {false, true}) {
         Fixture old("codex");
         CHECK(old.command("/goal verify the report") && old.sends() == 1 && old.info().goalNextMs);
         HarnessResponder native;
         old.drive(native);
+        std::vector<std::string> goalLines;
+        old.hub->goalsLogWith([&](const std::string& l) { goalLines.push_back(l); });
+        const auto before = old.store.find(1)->transcript.size();
         if (snapshotFirst) {
             CHECK(old.hub->goalReported(1, "set", "confirmed goal", ""));
             CHECK(old.info().goal == "confirmed goal");
@@ -240,7 +266,10 @@ void checks() {
             CHECK(old.hub->serveGoals() && old.info().goal.empty());
         }
         CHECK(old.info().goalNextMs == 0 && old.sends() == 1 && native.goalCommands == 0);
-        CHECK(old.last().find("/goal verify the report") != std::string::npos);
+        CHECK(old.store.find(1)->transcript.size() == before);
+        for (const auto& e : old.store.find(1)->transcript) CHECK(e->text.find("old text reminder") == std::string::npos);
+        CHECK(!goalLines.empty() && goalLines.front() == "session 1 (test): goal old text reminder ended (Codex holds "
+              "goals itself now: the person sets it with /goal), 17 bytes");
         old.restart();
         CHECK(!old.hub->serveGoals() && old.sends() == 1);
     }
@@ -254,13 +283,20 @@ void checks() {
         CHECK(t.command("/goal clear") && t.info().goal.empty() && t.sends() == 2);
     }
     // The goal set on 2026-12-02 shown in gold while nothing held it: a goal whose delivery the driver refused is not
-    // shown, and a notice says so. Red with Hub::applyMessage's admitted() check removed.
+    // shown, and the server log says so; nothing of the server's own is written under the refusal (AGENTS.md). Red with
+    // Hub::applyMessage's admitted() check removed, or with the old "The goal was not set" answer planted back.
     for (const auto* harness : {"codex", "claude", "grok"}) {
         HarnessResponder r; r.admit = false;
         Fixture d(harness); d.drive(r);
+        std::vector<std::string> goalLines;
+        d.hub->goalsLogWith([&](const std::string& l) { goalLines.push_back(l); });
         d.command("/goal dropped");
         CHECK(d.info().goal.empty() && d.info().goalNextMs == 0);
-        CHECK(d.last().find("The goal was not set") != std::string::npos);
+        CHECK(d.last() == "No driver runs the AI test.");
+        for (const auto& e : d.store.find(1)->transcript) CHECK(e->text.find("goal was not set") == std::string::npos);
+        CHECK(std::find_if(goalLines.begin(), goalLines.end(), [](const std::string& l) {
+            return l.starts_with("session 1 (test): goal not set: it did not reach the AI's driver");
+        }) != goalLines.end());
         d.now += sync::Hub::kGoalIntervalMs; CHECK(!d.hub->serveGoals());
         r.admit = true;
         CHECK(d.command("/goal delivered") && d.info().goal.empty());
@@ -302,7 +338,7 @@ void checks() {
     CHECK(help.delivery == policy::Delivery::Help);
     const std::string all = client.decide({}, "app.help", "{}", why);
     CHECK(why.empty());
-    for (const auto* word : {"/goal <text>", "/goal clear", "/select <email>", "/info", "Command+Escape", "Command+Delete",
+    for (const auto* word : {"/goal <text>", "/goal clear", "/account <email>", "/info", "Command+Escape", "Command+Delete",
                            "Shift+Enter", "PageUp", "Command+Shift+ArrowLeft", "Command+Enter"})
         CHECK(all.find(word) != std::string::npos);
 }

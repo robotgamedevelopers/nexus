@@ -20,6 +20,12 @@ NoKeepsOwedWork == FALSE
 \* WSupLimitStopUntold.cfg).
 NoLimitStopTells == FALSE
 
+\* For the witnesses of the person's switch of account that tells the AI nothing (`SwitchTold <- NoSwitchTold`:
+\* WSupSwitchUntold.cfg) and that tells it into an open turn or past what waits (`SwitchWhen <- AnySwitch`:
+\* WSupSwitchIntoTurn.cfg).
+NoSwitchTold == FALSE
+AnySwitch(x, a) == a # x.account
+
 \* For the witness of the server's prompt shown as the person's entry (`ShowsSystemPrompt <- YesShowsSystemPrompt`:
 \* WSupResumeAsPerson.cfg).
 YesShowsSystemPrompt == TRUE

@@ -1499,7 +1499,7 @@ void helpSheet(Window& w) {
     w.frames(3);
 }
 
-// The /model list and the /select account picker over a long history: each opened, stepped through and left.
+// The /model list and the /account account picker over a long history: each opened, stepped through and left.
 void modelAndAccountPickers(Window& w) {
     atTheStudiosSize(w);
     history(w.model, 1, 3000);
@@ -1524,7 +1524,7 @@ void modelAndAccountPickers(Window& w) {
         w.key(PrAppKey_Down, PrAppKeyCode_ArrowDown);
     w.key(PrAppKey_Escape, PrAppKeyCode_Escape);
     w.frames(3);
-    w.type("/select");
+    w.type("/account");
     w.key(PrAppKey_Enter, PrAppKeyCode_Enter);
     w.frames(3);
     for (int i = 0; i < 12; ++i)

@@ -10,9 +10,10 @@
 # unit tests and one end-to-end happy path per feature (tests/tiers.txt). Every other test is tier_nightly and runs in
 # the nightly, with no time limit, as do the sanitizers, the Claude driver's conformance and token walls, the Release
 # build with LTO and the largest model instances. Each test has exactly one tier, and every ctest call goes through
-# .github/ctest.sh, which fails a skipped test and a selection of none. The model checks run here too (models, below:
-# every reversed witness and trace check, and the spec instances of 30 s or less); the longer instances run in the
-# nightly alone.
+# .github/ctest.sh, which fails a skipped test and a selection of none. No job here starts TLC: every model check
+# (the specs, their reversed witnesses and the code's trace checks) runs in the nightly alone (Glenn, 2026-12-04:
+# "There is no need to run TLC in each PR. We run them nightly only."), in nightly.yml's model, model-large and
+# model-window jobs.
 # The Tailscale shim is built and its unit tests run separately on macOS and Linux (.github/workflows/tailscale.yml);
 # its functional tests and Windows run in the nightly.
 #
@@ -92,9 +93,6 @@ jobs:
       # planted cases (tests/ci/tiers) say so.
       - name: The tiers, as planted
         run: bash .github/tiers-selftest.sh
-      # The model jobs' packing (models, below): every test in one bin, witnesses and traces never left out.
-      - name: The model bins, as planted
-        run: python3 .github/model-bins.py --selftest
 
   # macOS Debug with the link (no LTO: Prax turns ThinLTO on for Release only; asserts on), built in the runner's own
   # build directory on the fleet Mac (Xcode, with its Metal toolchain for Prax's shaders), then the tier_pr tests. The
@@ -164,52 +162,6 @@ jobs:
           echo "ssh localhost works for $(id -un)"
       - name: The tier_pr tests that start the real server
         run: bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -L '^tier_pr$' -R "$NEXUS_MAC_LINK" -j "$TEST_JOBS" --output-on-failure
-
-  # The trace checks whose walks need the window's logic (the tab label, the account picker and the window's sign-in),
-  # which the Linux models jobs do not build: on the fleet Mac, in the macos job's kind of build directory, building only
-  # their three walks. They ran in the nightly's model-window alone until 2026-12-03.
-  models-macos:
-    runs-on: [self-hosted, nexus-pr, macOS, ARM64, xcode]
-    timeout-minutes: 2
-    env:
-      NEXUS_MAC_TRACES: '^tlc_(label_trace|window_account_picker_trace|window_login_trace)'
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-          submodules: recursive
-      - name: Java and the pinned TLC jar from the runner's machine
-        shell: bash
-        run: |
-          set -euo pipefail
-          java=""
-          for c in "$HOME/sdk/bin/java" /opt/homebrew/opt/openjdk/bin/java; do
-            if [ -x "$c" ] && "$c" -version >/dev/null 2>&1; then java=$c; break; fi
-          done
-          if [ -z "$java" ]; then
-            echo "::error::no working java on $(hostname -s) (looked at \$HOME/sdk/bin/java and /opt/homebrew/opt/openjdk/bin/java): install a JDK 21 on this runner's machine through the fleet play, then re-run"
-            exit 1
-          fi
-          dirname "$java" >> "$GITHUB_PATH"
-          jar="$HOME/sdk/tla/tla2tools.jar"
-          want=$(cut -d' ' -f1 .github/tla2tools.sha256)
-          if [ ! -f "$jar" ] || [ "$(shasum -a 256 "$jar" | cut -d' ' -f1)" != "$want" ]; then
-            echo "::error::no pinned tla2tools.jar v1.7.4 at $jar on $(hostname -s) (sha256 in .github/tla2tools.sha256; another fleet machine holds one)"
-            exit 1
-          fi
-          echo "TLA2TOOLS_JAR=$jar" >> "$GITHUB_ENV"
-      - name: Build directory and caches
-        uses: ./.github/actions/fleet-build
-        with:
-          name: mac-debug
-      - name: Configure and build
-        uses: ./.github/actions/nexus-build
-        with:
-          config: mac-debug
-          dir: ${{ env.NEXUS_BUILD }}
-          selection: -L ^model$ -R ${{ env.NEXUS_MAC_TRACES }}
-      - name: The window's trace checks
-        run: bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -L '^model$' -R "$NEXUS_MAC_TRACES" -j "$TEST_JOBS" --output-on-failure
 
   # The Python tests run in two jobs side by side, each in 2 minutes: server-policy (the policy host's tests and the Go
   # helpers' unit tests) and server-policy-rpc (the rpc drivers' tests, the larger part). .github/python-tests.py runs
@@ -862,121 +814,6 @@ jobs:
             echo "::error::the generated code differs from what schema at the pin makes of the schema files: run cmake -P cmake/schema.cmake (or build the target schema_generate) and commit schema/gen, and tests/wire/next/gen"
             exit 1
           fi
-
-  # The model checks of a pull request: every reversed witness and every trace check (they bind the code to its models,
-  # AGENTS.md, Models), and every spec instance measured at SPEC_LIMIT seconds or less (.github/model-bins.py), in BINS
-  # jobs of about the same measured time, so each job takes about a minute and none two. The bins are packed from
-  # .github/model-times.txt, each test's seconds as measured on a 2-core share, the same way on every job, so they
-  # partition the tests by construction, and a check that grows moves bins with the next refresh of the file. Nothing
-  # is handed between jobs: each builds what its own tests run in its runner's own build directory (fleet-build, warmed
-  # by cache-warm.yml; ccache shared by the machine's runners), which costs a few seconds where the build job's 100 MB
-  # artifact cost 12 to 60. The spec instances past SPEC_LIMIT (the *Wide and large ones) run in the nightly alone
-  # (nightly.yml, model and model-large), with no time limit; `python3 .github/model-bins.py --plan <build> <bins>`
-  # lists them with their times.
-  models:
-    name: models (${{ matrix.bin }}/${{ strategy.job-total }})
-    runs-on: [self-hosted, nexus-pr, Linux, X64]
-    timeout-minutes: 2
-    strategy:
-      fail-fast: false
-      matrix:
-        bin: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
-              21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40,
-              41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60,
-              61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80]
-    env:
-      CC: clang
-      CXX: clang++
-      MODEL_BINS: ${{ strategy.job-total }}  # the matrix's length: one bin a job
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-          submodules: recursive
-      - name: Build directory and caches
-        uses: ./.github/actions/fleet-build
-        with:
-          name: models-pr
-      - name: Java and the pinned TLC jar from the runner's machine
-        shell: bash
-        run: |
-          set -euo pipefail
-          java=""
-          for c in "$(command -v java || true)" "$HOME/sdk/bin/java" /opt/nova/sdk/bin/java /usr/bin/java; do
-            if [ -n "$c" ] && [ -x "$c" ] && "$c" -version >/dev/null 2>&1; then java=$c; break; fi
-          done
-          if [ -z "$java" ]; then
-            echo "::error::no working java on $(hostname -s) (looked on PATH, at \$HOME/sdk/bin/java, /opt/nova/sdk/bin/java and /usr/bin/java): install a JDK 21 on this runner's machine through the fleet play, then re-run"
-            exit 1
-          fi
-          dirname "$java" >> "$GITHUB_PATH"
-          jar=""
-          for c in "$HOME/sdk/tla/tla2tools.jar" /opt/tla/tla2tools.jar; do
-            if [ -f "$c" ]; then jar=$c; break; fi
-          done
-          if [ -z "$jar" ]; then
-            echo "::error::no TLC jar on $(hostname -s) (looked at \$HOME/sdk/tla/tla2tools.jar and /opt/tla/tla2tools.jar): place tla2tools.jar v1.7.4 there (sha256 in .github/tla2tools.sha256; another fleet machine holds one), then re-run"
-            exit 1
-          fi
-          want=$(cut -d' ' -f1 .github/tla2tools.sha256)
-          have=$(sha256sum "$jar" | cut -d' ' -f1)
-          if [ "$want" != "$have" ]; then
-            echo "::error::$jar on $(hostname -s) is not the pinned tla2tools.jar v1.7.4 (sha256 $have, want $want): replace it with the pinned jar, then re-run"
-            exit 1
-          fi
-          share=$(sh .github/job-cores.sh)
-          echo "this job takes $share cores: the build, ctest -j $share, and TLC runs of at most $share workers each"
-          {
-            echo "TLA2TOOLS_JAR=$jar"
-            echo "JOBS=$share"
-            echo "TEST_JOBS=$share"
-            echo "NEXUS_TLC_CORES=$share"
-          } >> "$GITHUB_ENV"
-      # The models-pr directory's configure (no window, its logic or the link's transport, which no check program uses;
-      # TLC's per-commit caps), Ninja once it exists; the watch's model tests take the jar from NEXUS_WATCH_TLC_JAR.
-      - name: Configure (Release)
-        shell: bash
-        run: |
-          set -euo pipefail
-          generator=()
-          if [ ! -f "$NEXUS_BUILD/CMakeCache.txt" ]; then generator=(-G Ninja); fi
-          cmake -S . -B "$NEXUS_BUILD" ${generator[@]+"${generator[@]}"} -DCMAKE_BUILD_TYPE=Release -DNEXUS_LINK=OFF \
-            -DNEXUS_WINDOW=OFF -DNEXUS_WINDOW_LOGIC=OFF -DCMAKE_LINKER_TYPE=LLD -DNEXUS_TLC_UNCAPPED=OFF \
-            "-DNEXUS_WATCH_TLC_JAR=$TLA2TOOLS_JAR" -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
-      - name: This bin's tests
-        id: bin
-        shell: bash
-        env:
-          BIN: ${{ matrix.bin }}
-        run: |
-          set -euo pipefail
-          python3 .github/model-bins.py "$NEXUS_BUILD" "$MODEL_BINS" "$BIN" > "$RUNNER_TEMP/bin.txt"
-          echo "MODEL_TESTS=$(sed -n 1p "$RUNNER_TEMP/bin.txt")" >> "$GITHUB_ENV"
-          sed -n 2p "$RUNNER_TEMP/bin.txt" >> "$GITHUB_OUTPUT"
-      # The Claude driver's trace checks (models/ClaudeDriverTrace.tla) run its unit tests and its walk under Node, from
-      # its build; the packing puts them in the first bins, so the others skip this.
-      - name: Node from the runner's machine, and the Claude driver built
-        if: steps.bin.outputs.node == 'true'
-        shell: bash
-        working-directory: drivers/claude
-        run: |
-          set -euo pipefail
-          if ! command -v node >/dev/null || ! command -v npm >/dev/null; then
-            echo "::error::no node or npm on $(hostname -s)'s runner PATH; the fleet installs Node (sdk/bin) on its runners"
-            exit 1
-          fi
-          npm ci --omit=optional --no-audit --no-fund
-          npm run build
-      - name: Build what this bin's tests run
-        shell: bash
-        run: |
-          set -euo pipefail
-          start=$(date +%s)
-          bash .github/build-tests.sh "$NEXUS_BUILD" -R "$MODEL_TESTS"
-          echo "built in $(( $(date +%s) - start )) s"
-      - name: Models, reversed witnesses and trace checks
-        shell: bash
-        run: bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -R "$MODEL_TESTS" -j "$TEST_JOBS" --output-on-failure
 
   # The Tailscale shim built alone on macOS and Linux, with its unit tests (.github/workflows/tailscale.yml, which says
   # how its caches are kept so that only a pin change is cold; its functional tests and Windows, tailscale-windows.yml,

@@ -1,4 +1,4 @@
-// Trace walk: drives the window's account state for one conversation (src/frame_host.cpp: startLogin through /select
+// Trace walk: drives the window's account state for one conversation (src/frame_host.cpp: startLogin through /account
 // and the sign-in card's own sign-in (loginAccount), activateSignIn through the sign-in card, accountAction through a
 // row of the card ("sign_in:"), switchAccount through the account menu, and pollLink's taking of
 // each state, a lost link and a cut action, with settleLogin after it) with a seeded random walk, and writes the trace

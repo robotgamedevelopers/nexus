@@ -5,6 +5,8 @@
 //   running   closing while the browser call is stuck waits the 2 s bound by the clock, then leaves the call; from the
 //             close on, the call can borrow nothing of the window (what it would have touched is freed by then)
 //   borrow    while the opener lives a borrow runs, so a failed link reaches the window's `unopened`
+//   handed    handedBrowser (Android's): each link goes to `open` as it is; one it took calls no `unopened`, one it
+//             refused (or no `open` at all) calls `unopened` once
 //   (Windows) windows      the browser over a stub ShellExecuteW: refused, or not UTF-8, reaches `unopened`
 //   (Linux)   handler      runOpener: exit 0 is true, non-zero is false, one that cannot start is false
 //   (Linux)   stuckchild   a handler that never exits: true once the wait passes by the clock, and it is left, not
@@ -280,6 +282,50 @@ void windows() {
 }
 #endif
 
+void handed() {
+    struct Seen {
+        std::mutex mutex;
+        std::vector<std::string> urls;
+        bool take = true;
+    };
+    auto seen = std::make_shared<Seen>();
+    auto unopened = std::make_shared<std::atomic<int>>(0);
+    TestClock time;
+    time.frozen = true;
+    {
+        UrlOpener urls(handedBrowser(
+                           [seen](const std::string& url) {
+                               std::lock_guard<std::mutex> lock(seen->mutex);
+                               seen->urls.push_back(url);
+                               return seen->take;
+                           },
+                           [unopened] { ++*unopened; }),
+                       time.clock());
+        urls.open("https://claude.ai/oauth/authorize?code=true&state=FAKEstate");
+        until([&] { return urls.opened() == 1; });
+        CHECK(*unopened == 0);
+        {
+            std::lock_guard<std::mutex> lock(seen->mutex);
+            seen->take = false;
+        }
+        urls.open("https://a.example/no-browser");
+        until([&] { return urls.opened() == 2; });
+    }
+    CHECK(*unopened == 1);
+    std::lock_guard<std::mutex> lock(seen->mutex);
+    CHECK((seen->urls ==
+           std::vector<std::string>{"https://claude.ai/oauth/authorize?code=true&state=FAKEstate",
+                                    "https://a.example/no-browser"}));
+    // Nothing handed: every link is said as not opened.
+    auto none = std::make_shared<std::atomic<int>>(0);
+    {
+        UrlOpener urls(handedBrowser({}, [none] { ++*none; }), time.clock());
+        urls.open("https://a.example/nothing-handed");
+        until([&] { return urls.opened() == 1; });
+    }
+    CHECK(*none == 1);
+}
+
 #if !defined(_WIN32) && !defined(__APPLE__)
 // Handlers that are never started: each answers poll() with what the test set, and records what the opener did.
 struct TestHandlers final : HandlerProcesses {
@@ -413,6 +459,7 @@ const Case kCases[] = {
     {"done", done},
     {"running", running},
     {"borrow", borrow},
+    {"handed", handed},
 #if defined(_WIN32)
     {"windows", windows},
 #endif

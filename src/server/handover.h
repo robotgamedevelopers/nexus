@@ -55,6 +55,14 @@ inline constexpr const char* kInterruptStoppedWork =
     "--interrupt: work still running after the grace was stopped (an open turn or background work); each AI with "
     "background work is told what was ended at its next prompt";
 
+// The line a handover writes when the process it asked to swap went away without serving again (the target refused
+// the record and the build gone back could not take it either, or it crashed): its drivers ended with it, and whatever
+// work they ran was cut. Install reads it: such a handover is never reported as a quiet point, and the install fails
+// (the studio, 2026-12-05: "handed over at a quiet point" printed after a swap that ended every driver).
+inline constexpr const char* kSwapEndedServer =
+    "the server asked to swap ended without serving again: its drivers ended with it, and any turn or background work "
+    "they ran was cut; see server.log";
+
 constexpr std::uint64_t kLockWaitMs = 60'000;
 constexpr std::uint64_t kLockRetryMs = 10;
 constexpr std::uint64_t kStartMs = 30'000;

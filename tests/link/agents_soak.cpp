@@ -757,10 +757,8 @@ private:
         for (const Entry& e : tab.transcript) {
             if (e.origin == 0 || !checkedOrigins_.insert((std::uint64_t(a.tab) << 48) | e.origin).second)
                 continue;
-            // "Stopped." answers the person's own stop (Command-Escape, or an empty Enter that stops the open turn).
-            const bool answersStop = e.text == "Stopped." &&
-                elapsed() - std::max(a.lastStop, a.lastTakeQueue) < 10000;
-            if (e.kind == EntryKind::Notice && e.text != kWakePrompt && !answersStop)
+            // A stop writes no line either (AGENTS.md "The server writes nothing of its own into a conversation").
+            if (e.kind == EntryKind::Notice && e.text != kWakePrompt)
                 violation("notice-" + a.name + "-" + std::to_string(e.origin), "no-system-chatter", a.name,
                     "a notice: \"" + e.text + "\"");
             if (e.kind == EntryKind::AI) {

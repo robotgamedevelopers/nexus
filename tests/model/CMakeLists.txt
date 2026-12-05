@@ -15,6 +15,12 @@ add_executable(overlay_test overlay_test.cpp)
 target_link_libraries(overlay_test PRIVATE nexus_model)
 target_compile_options(overlay_test PRIVATE ${warnings})
 
+# The system hotkey's zoom and fade (src/toggle_motion.h): its unit tests, and the walk whose traces
+# ToggleMotionTrace.tla checks.
+add_executable(toggle_motion_test toggle_motion_test.cpp)
+target_link_libraries(toggle_motion_test PRIVATE nexus_model)
+target_compile_options(toggle_motion_test PRIVATE ${warnings})
+
 # The client lock's rules (src/client_lock.h): their unit tests, and the walk whose traces ClientLockTrace.tla checks.
 add_executable(client_lock_test client_lock_test.cpp)
 target_link_libraries(client_lock_test PRIVATE nexus_model)
@@ -43,7 +49,7 @@ target_link_libraries(notice_tray_test PRIVATE nexus_model)
 target_compile_options(notice_tray_test PRIVATE ${warnings})
 
 # Every program the tests run, to build without the rest of the project: cmake --build <dir> --target model_checks
-add_custom_target(model_checks DEPENDS model_test overlay_test client_lock_test attachments_test prompt_quotes_test
+add_custom_target(model_checks DEPENDS model_test overlay_test toggle_motion_test client_lock_test attachments_test prompt_quotes_test
     reload_attempts_test notice_tray_test)
 
 # The walks whose traces TLC checks, which run on Linux and macOS only: a native Windows build has no TLC tests
@@ -87,6 +93,11 @@ if(NEXUS_SERVER_PARTS)
     add_executable(overlay_walk overlay_walk.cpp)
     target_link_libraries(overlay_walk PRIVATE nexus_model)
     target_compile_options(overlay_walk PRIVATE ${warnings})
+
+    add_executable(toggle_motion_walk toggle_motion_walk.cpp)
+    target_link_libraries(toggle_motion_walk PRIVATE nexus_model)
+    target_compile_options(toggle_motion_walk PRIVATE ${warnings})
+    add_dependencies(model_checks toggle_motion_walk)
 
     # The client lock's walk (src/client_lock.h), for ClientLockTrace.tla.
     add_executable(lock_walk lock_walk.cpp)
@@ -137,6 +148,11 @@ if(NEXUS_SERVER_PARTS)
     target_link_libraries(account_menu_walk PRIVATE nexus_sync)
     target_compile_options(account_menu_walk PRIVATE ${warnings})
 
+    # The session menu's gesture (src/session_menu.h), for SessionMenuTrace.tla.
+    add_executable(session_menu_walk session_menu_walk.cpp)
+    target_link_libraries(session_menu_walk PRIVATE nexus_sync)
+    target_compile_options(session_menu_walk PRIVATE ${warnings})
+
     add_executable(watch_walk watch_walk.cpp)
     target_link_libraries(watch_walk PRIVATE nexus_terminal_watch)
     target_compile_options(watch_walk PRIVATE ${warnings})
@@ -164,7 +180,7 @@ if(NEXUS_SERVER_PARTS)
     target_compile_options(readiness_walk PRIVATE ${warnings})
 
     add_dependencies(model_checks trace_walk glide_walk overlay_walk lock_walk ios_lock_walk strip_walk watch_walk
-        account_menu_walk)
+        account_menu_walk session_menu_walk)
     add_dependencies(model_checks reply_images_walk find_walk readiness_walk touch_pan_walk)
 
     # The prompt's pending attachments (src/attachments.h), for PromptAttachmentsTrace.tla.
@@ -184,6 +200,13 @@ if(NEXUS_SERVER_PARTS)
     target_link_libraries(notice_tray_walk PRIVATE nexus_model)
     target_compile_options(notice_tray_walk PRIVATE ${warnings})
     add_dependencies(model_checks notice_tray_walk)
+
+    # The prompt's history (src/prompt_history.h, header only), for PromptHistoryTrace.tla.
+    add_executable(prompt_history_walk prompt_history_walk.cpp)
+    target_include_directories(prompt_history_walk PRIVATE ${PROJECT_SOURCE_DIR}/src)
+    target_link_libraries(prompt_history_walk PRIVATE nexus_model)
+    target_compile_options(prompt_history_walk PRIVATE ${warnings})
+    add_dependencies(model_checks prompt_history_walk)
 
     # The find bar's cursor over a growing transcript (src/transcript_find.h), for FindCursorTrace.tla: its one source
     # file over the model alone, so the model shards (no window logic, no Prax) build it too.
@@ -212,6 +235,8 @@ add_test(NAME model_unit COMMAND model_test)
 set_tests_properties(model_unit PROPERTIES LABELS unit TIMEOUT 30)
 add_test(NAME overlay_unit COMMAND overlay_test)
 set_tests_properties(overlay_unit PROPERTIES LABELS unit TIMEOUT 30)
+add_test(NAME toggle_motion_unit COMMAND toggle_motion_test)
+set_tests_properties(toggle_motion_unit PROPERTIES LABELS unit TIMEOUT 30)
 add_test(NAME notice_tray_unit COMMAND notice_tray_test)
 set_tests_properties(notice_tray_unit PROPERTIES LABELS unit TIMEOUT 30)
 add_test(NAME client_lock_unit COMMAND client_lock_test)
@@ -294,11 +319,12 @@ function(tlc_test name module cfg expect)
     if(NOT NEXUS_SERVER_PARTS)
         return()
     endif()
-    set(options GOALTRACE ENROLLCANCELTRACE LOGINPREPTRACE SERVICETRACE PICKERTRACE PLUGINTRACE BOARDCHURN CHURN REPORTS SWAPS COMPACTIONS NIGHTLY LINKWALK LABEL OVERLAY LOCKWALK IOSLOCKWALK WATCHWALK GLIDEWALK PANWALK MENUWALK SUPWALK PASSWALK ACCWALK
+    set(options GOALTRACE ENROLLCANCELTRACE LOGINPREPTRACE SERVICETRACE PICKERTRACE PLUGINTRACE BOARDCHURN CHURN REPORTS SWAPS COMPACTIONS NIGHTLY LINKWALK LABEL OVERLAY LOCKWALK IOSLOCKWALK WATCHWALK GLIDEWALK PANWALK MENUWALK SESSIONMENUWALK SUPWALK PASSWALK ACCWALK
         SECWALK SIGNWALK PASTEWALK RECONNECTWALK RELAYWALK DRIVERWALK DRIVERTESTS AGENTSWALK STRIPWALK SHARD TSWALK SPRINTWALK CONFIGWALK NODEADLOCK BUSDELIVERYTRACE BUSPEERTRACE
         IMAGEWALK ATTACHWALK ATTENTIONWALK PYWALK READYWALK)
-    cmake_parse_arguments(T "${options}"
-        "CREDITMODE;PROPERTY;SEED;STEPS;AIS;BOARDS;WINDOWS;FAULTY;WORKERS;CAP;SPLIT;SPLITMODE;TEMPORALCFG;SIMPLEWALK;DATA;PYSCRIPT" "" ${ARGN})
+    set(one_value CREDITMODE PROPERTY SEED STEPS AIS BOARDS WINDOWS FAULTY WORKERS CAP SPLIT SPLITMODE TEMPORALCFG
+        SIMPLEWALK DATA PYSCRIPT PLANTED)
+    cmake_parse_arguments(T "${options}" "${one_value}" "SEEDS" ${ARGN})
     # SPLIT P=A+B: <name>_rest checks every property of the cfg but P, and <name>_temporal_1, _2 check A and B in its
     # place, each with every invariant (tlc.cmake, SPLIT); the spec defines A /\ B as P, so between them every property
     # of the cfg is checked. TEMPORALCFG optionally appends model configuration to just the temporal parts.
@@ -390,6 +416,15 @@ function(tlc_test name module cfg expect)
         list(APPEND defs -DIMAGEWALK=$<TARGET_FILE:reply_images_walk> -DSEED=${T_SEED} -DSTEPS=${T_STEPS})
     elseif(T_READYWALK)
         list(APPEND defs -DREADYWALK=$<TARGET_FILE:readiness_walk> -DSEED=${T_SEED} -DSTEPS=${T_STEPS})
+    elseif(T_SIMPLEWALK AND T_SEEDS)
+        # SEEDS: many walks in one TLC run (tlc.cmake), entries <seed> or <seed>:<fault>; PLANTED, the entry the run
+        # must name as the trace it found wrong.
+        string(REPLACE ";" "," seeds "${T_SEEDS}")
+        list(APPEND defs -DSIMPLEWALK=$<TARGET_FILE:${T_SIMPLEWALK}> -DDATA=${T_DATA} -DSEEDS=${seeds}
+             -DSTEPS=${T_STEPS})
+        if(T_PLANTED)
+            list(APPEND defs -DPLANTED=${T_PLANTED})
+        endif()
     elseif(T_SIMPLEWALK)
         list(APPEND defs -DSIMPLEWALK=$<TARGET_FILE:${T_SIMPLEWALK}> -DDATA=${T_DATA} -DSEED=${T_SEED} -DSTEPS=${T_STEPS})
     elseif(T_PLUGINTRACE)
@@ -447,6 +482,8 @@ function(tlc_test name module cfg expect)
         list(APPEND defs -DPASSWALK=$<TARGET_FILE:pass_walk> -DSEED=${T_SEED} -DSTEPS=${T_STEPS})
     elseif(T_MENUWALK)
         list(APPEND defs -DMENUWALK=$<TARGET_FILE:account_menu_walk> -DSEED=${T_SEED} -DSTEPS=${T_STEPS})
+    elseif(T_SESSIONMENUWALK)
+        list(APPEND defs -DSESSIONMENUWALK=$<TARGET_FILE:session_menu_walk> -DSEED=${T_SEED} -DSTEPS=${T_STEPS})
     elseif(T_GLIDEWALK)
         list(APPEND defs -DGLIDEWALK=$<TARGET_FILE:glide_walk> -DSEED=${T_SEED} -DSTEPS=${T_STEPS})
     elseif(T_PANWALK)
@@ -811,6 +848,48 @@ endforeach()
 tlc_test(tlc_account_menu_trace_faulty_sideways_rejected AccountMenuTrace AccountMenuTrace.cfg deadlock SEED 1
          STEPS 1000 MENUWALK FAULTY sideways)
 
+# The session menu's one gesture (src/session_menu.h): SessionMenu.tla on three rows, every property.
+tlc_test(tlc_session_menu_spec SessionMenu SessionMenu.cfg pass)
+# The same with the other settings: the rows wrap (ui_flags session_menu_wrap_sessions; shipped off) and the menu does not
+# follow a Command tab key (session_menu_follows_tab_step; shipped on).
+tlc_test(tlc_session_menu_spec_wrap SessionMenu SessionMenuWrap.cfg pass)
+# Its reversed witnesses: a click that leaves no menu open (the press-and-hold menu it replaced), a press on any tab
+# that opens it, a sideways move that keeps it, a slide across a row after the press went down that moves the tab, an
+# Escape that keeps it, arrows that wrap or clamp against the setting, a press off the rows that keeps it; and for Command-Up/Down, a
+# step that shows the session at once, a menu opened with its top row lit, an Escape that picks, a key that closes the
+# menu and goes on, and a keyed menu that loses its light to the pointer; for the Command tab keys, a menu left open on
+# the terminal, following that ends there, a session switched in the tab left behind, a menu opened unasked; for the
+# bindings that pass, every binding passing and a listed one swallowed.
+foreach(w "click_closes;ClickCloses;AClickLeavesItOpen" "any_tab_opens;AnyTabOpens;OpensOnlyOnTheActiveTab"
+        "sideways_keeps;SidewaysKeeps;SidewaysIsTheTabsMove" "decided_moves;DecidedMoves;DecidedStaysTheMenu"
+        "escape_keeps;EscapeKeeps;EscapeCloses" "arrows_clamp;ArrowsClamp;ArrowsClampUnlessWrap"
+        "arrows_wrap;ArrowsWrap;ArrowsClampUnlessWrap"
+        "outside_keeps;OutsideKeeps;PressOffTheRowsCloses" "command_switches;CommandSwitches;ShownOnlyByPick"
+        "command_opens_top;CommandOpensTop;CommandOpensOnTheShown" "escape_picks;EscapePicks;EscapeRestores"
+        "other_closes;OtherCloses;OpenIsModal" "keyed_loses;KeyedLoses;KeyedAlwaysLit"
+        "follow_stays_on_terminal;FollowStaysOnTerminal;MenuUnderTheSelectedAI"
+        "follow_forgets;FollowForgets;FollowLastsWhileHeld" "follow_switches;FollowSwitches;TabKeyIsStandard"
+        "follow_unasked;FollowUnasked;NoFollowUnasked" "unlisted_passes;UnlistedPasses;OnlyListedLeave"
+        "pass_swallowed;PassSwallowed;PassClosesOnTheAI")
+    list(GET w 0 name)
+    list(GET w 1 module)
+    list(GET w 2 property)
+    tlc_test(tlc_session_menu_witness_${name} WSessionMenu${module} WSessionMenu${module}.cfg invariant
+             PROPERTY ${property})
+endforeach()
+# Its code traces, each a behaviour of SessionMenu.tla; and a gesture that keeps the menu on a sideways move, one whose
+# click leaves no menu open, a host that shows the session Command-Up/Down lights at once, a gesture whose following
+# ends on the terminal, and an open menu that lets every binding through, rejected (no step of the
+# spec reaches its next state: a deadlock).
+foreach(seed 1 2 3 4 5)
+    tlc_test(tlc_session_menu_trace_seed_${seed} SessionMenuTrace SessionMenuTrace.cfg pass SEED ${seed} STEPS 1000
+             SESSIONMENUWALK)
+endforeach()
+foreach(fault sideways click command follow pass)
+    tlc_test(tlc_session_menu_trace_faulty_${fault}_rejected SessionMenuTrace SessionMenuTrace.cfg deadlock SEED 1
+             STEPS 1000 SESSIONMENUWALK FAULTY ${fault})
+endforeach()
+
 # The overlay (Overlay.tla): the whole state space, a witness per property, code traces, and faulty traces rejected.
 tlc_test(tlc_window_plugin_groups_trace PluginTabTrace PluginTabTrace.cfg pass PLUGINTRACE)
 tlc_test(tlc_window_plugin_groups PluginTabs PluginTabs.cfg pass)
@@ -977,18 +1056,35 @@ tlc_test(tlc_watch_trace_faulty_exec_rejected TerminalWatchTrace TerminalWatchTr
 
 # Several sessions of one AI (src/sync/tab_sessions.h, Mirror::show and awaitNew): TabSessions.tla on four session ids,
 # a witness per property (a receive that shows the AI's first session again, whatever was chosen; one that forgets the
-# new session Command-N asked for), code traces, and two faulty walks rejected (a deadlock each).
+# new session Command-N asked for; a closed session that gives way to the AI's first, not its neighbour), code traces,
+# and two faulty walks rejected (a deadlock each).
 tlc_test(tlc_tab_sessions_spec TabSessions TabSessions.cfg pass)
 tlc_test(tlc_tab_sessions_witness_first TabSessions witnesses/WTabSessionsFirst.cfg action PROPERTY ChoiceStays)
 tlc_test(tlc_tab_sessions_witness_lost TabSessions witnesses/WTabSessionsLost.cfg action PROPERTY NewIsShown)
 tlc_test(tlc_tab_sessions_witness_stuck TabSessions witnesses/WTabSessionsStuck.cfg action PROPERTY WaitEnds)
+tlc_test(tlc_tab_sessions_witness_oldest TabSessions witnesses/WTabSessionsOldest.cfg action PROPERTY NeighbourShown)
+# Command-W on the new page before its session came (CloseNew): with no other window making sessions, the closed page's
+# session never shown, archived once, only it; witnesses: the wait kept (shown when it comes), the create forgotten
+# (never archived), the archive sent at every state, an archived session given way to.
+tlc_test(tlc_tab_sessions_own TabSessions TabSessionsOwn.cfg pass)
+tlc_test(tlc_tab_sessions_witness_late TabSessions witnesses/WTabSessionsLate.cfg invariant PROPERTY NeverShowsClosed)
+tlc_test(tlc_tab_sessions_witness_forget TabSessions witnesses/WTabSessionsForget.cfg action PROPERTY ArchiveSent)
+tlc_test(tlc_tab_sessions_witness_again TabSessions witnesses/WTabSessionsAgain.cfg invariant PROPERTY ArchiveOnce)
+tlc_test(tlc_tab_sessions_witness_show TabSessions witnesses/WTabSessionsShow.cfg invariant PROPERTY ShownNotArchived)
+# Command-N's opening prompt (Open, Type; sync::PageQueue): witnesses: the typed prompts sent before it, it sent again
+# at a later state, a pick that sends one, a wait that ends with the session and sends none.
+tlc_test(tlc_tab_sessions_witness_early TabSessions witnesses/WTabSessionsEarly.cfg invariant PROPERTY OpeningFirst)
+tlc_test(tlc_tab_sessions_witness_twice TabSessions witnesses/WTabSessionsTwice.cfg invariant PROPERTY OpeningOnce)
+tlc_test(tlc_tab_sessions_witness_pickopens TabSessions witnesses/WTabSessionsPickOpens.cfg invariant
+         PROPERTY OpeningOnlyNew)
+tlc_test(tlc_tab_sessions_witness_noopening TabSessions witnesses/WTabSessionsNoOpening.cfg action PROPERTY OpeningSent)
 foreach(seed 1 2 3)
     tlc_test(tlc_tab_sessions_trace_seed_${seed} TabSessionsTrace TabSessionsTrace.cfg pass
-             SIMPLEWALK tab_sessions_walk DATA TabSessionsTraceData SEED ${seed} STEPS 400)
+             SIMPLEWALK tab_sessions_walk DATA TabSessionsTraceData SEED ${seed} STEPS 600)
 endforeach()
 foreach(fault new first)
     tlc_test(tlc_tab_sessions_trace_faulty_${fault}_rejected TabSessionsTrace TabSessionsTrace.cfg deadlock
-             SIMPLEWALK tab_sessions_walk DATA TabSessionsTraceData SEED 1 STEPS 400 FAULTY ${fault})
+             SIMPLEWALK tab_sessions_walk DATA TabSessionsTraceData SEED 1 STEPS 600 FAULTY ${fault})
 endforeach()
 
 # The helper that reads a Windows terminal tab's foreground process inside WSL2 (src/wsl_foreground.h,
@@ -1225,8 +1321,11 @@ tlc_test(tlc_window_account_picker_focus AccountPicker AccountPickerFocus.cfg pa
 # per rule: the first version of PR 721 (a stop shown idle from the press), a goal kept past its refusal, a sent bubble
 # kept past the server's state. Bound to FrameHost by tests/window/pressed_look_walk.cpp.
 tlc_test(tlc_pressed_look_spec PressedLook PressedLook.cfg pass WORKERS 4)
+# Command-N's page: the AI shown at work until its create is answered; witnesses: the old session's look on the page,
+# the loading look kept past the answer.
 foreach(row "stop_grey;StopGrey;GreyFromServerIdle" "goal_sticky;GoalSticky;GoalClears"
-            "send_stays;SendStays;PressEndsWhenHeld")
+            "send_stays;SendStays;PressEndsWhenHeld" "pending_grey;PendingGrey;PendingIsActive"
+            "pending_stays;PendingStays;PendingEndsWhenHeard")
     list(GET row 0 name)
     list(GET row 1 cfg)
     list(GET row 2 property)
@@ -1409,6 +1508,24 @@ tlc_test(tlc_ai_readiness_trace_faulty_stale AIReadinessTrace AIReadinessTrace.c
 tlc_test(tlc_ai_readiness_trace_faulty_timed AIReadinessTrace AIReadinessTrace.cfg invariant PROPERTY Matches
          READYWALK SEED 1 STEPS 1500 FAULTY timed)
 
+# The system hotkey's zoom and fade (src/toggle_motion.h, models/ToggleMotion.tla): the spec, its reversed witnesses
+# (a show seen before nexus's frame, as AppKit's grew the panel in; a hide that ends with the window left on the screen,
+# AppKit's afterimage; every show animating), the code's walks on three seeds, and the walk of a window left on the
+# screen after its fade rejected.
+tlc_test(tlc_toggle_motion_spec ToggleMotion ToggleMotion.cfg pass)
+tlc_test(tlc_toggle_motion_witness_stale_frame WToggleStaleFrame witnesses/WToggleStaleFrame.cfg invariant
+         PROPERTY VeiledIsDark)
+tlc_test(tlc_toggle_motion_witness_afterimage WToggleAfterimage witnesses/WToggleAfterimage.cfg invariant
+         PROPERTY StillIsWhole)
+tlc_test(tlc_toggle_motion_witness_every_show_moves WToggleEveryShowMoves witnesses/WToggleEveryShowMoves.cfg action
+         PROPERTY OnlyTheHotkeyVeilsToAnimate)
+foreach(seed 1 2 3)
+    tlc_test(tlc_toggle_motion_trace_${seed} ToggleMotionTrace ToggleMotionTrace.cfg pass SIMPLEWALK toggle_motion_walk
+             DATA ToggleMotionTraceData SEED ${seed} STEPS 1500)
+endforeach()
+tlc_test(tlc_toggle_motion_trace_faulty_linger ToggleMotionTrace ToggleMotionTrace.cfg invariant PROPERTY TraceMatches
+         SIMPLEWALK toggle_motion_walk DATA ToggleMotionTraceData SEED 1 STEPS 1500 FAULTY linger)
+
 # When the window tries an installed client module (src/client_reload_attempts.h, models/ReloadRetry.tla): the spec,
 # its reversed witness (an install marked seen before it is tried, so a failure is final), the code's walks on three
 # seeds, and the walk of attempts that give up at the first failure rejected.
@@ -1439,6 +1556,21 @@ foreach(fault stale keepicon)
     tlc_test(tlc_notice_tray_trace_faulty_${fault} NoticeTrayTrace NoticeTrayTrace.cfg invariant PROPERTY TraceMatches
              SIMPLEWALK notice_tray_walk DATA NoticeTrayTraceData SEED 1 STEPS 400 FAULTY ${fault})
 endforeach()
+
+# The prompt's history (src/prompt_history.h, models/PromptHistory.tla): the spec, its four reversed witnesses (a recall
+# over a draft, Up past the oldest, a browse kept through an edit, the oldest wrapping to the newest), the code's walks
+# on three seeds, and the walk of the host that tells the history a draft is empty rejected.
+tlc_test(tlc_prompt_history_spec PromptHistory PromptHistory.cfg pass)
+tlc_test(tlc_prompt_history_overwrite PromptHistory witnesses/WPromptHistoryOverwrite.cfg action PROPERTY NeverOverDraft)
+tlc_test(tlc_prompt_history_range PromptHistory witnesses/WPromptHistoryRange.cfg invariant PROPERTY InRange)
+tlc_test(tlc_prompt_history_edit PromptHistory witnesses/WPromptHistoryEdit.cfg invariant PROPERTY EditEnds)
+tlc_test(tlc_prompt_history_wrap PromptHistory witnesses/WPromptHistoryWrap.cfg action PROPERTY NoWrap)
+foreach(seed 1 2 3)
+    tlc_test(tlc_prompt_history_trace_${seed} PromptHistoryTrace PromptHistoryTrace.cfg pass SIMPLEWALK prompt_history_walk
+             DATA PromptHistoryTraceData SEED ${seed} STEPS 600)
+endforeach()
+tlc_test(tlc_prompt_history_trace_faulty_overwrite PromptHistoryTrace PromptHistoryTrace.cfg invariant PROPERTY TraceMatches
+         SIMPLEWALK prompt_history_walk DATA PromptHistoryTraceData SEED 1 STEPS 400 FAULTY overwrite)
 
 tlc_test(tlc_find_cursor_spec FindCursor FindCursor.cfg pass WORKERS 4)
 tlc_test(tlc_find_cursor_ordinal FindCursor witnesses/WFindOrdinal.cfg action PROPERTY Stable)

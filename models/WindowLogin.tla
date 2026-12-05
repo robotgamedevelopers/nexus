@@ -8,7 +8,7 @@
 (* need signing in, and each account's sign-in flow (none, offered to any  *)
 (* window, held by this window, or by another) are its; the window holds   *)
 (* only what it has asked for and not yet seen answered:                   *)
-(*   login   the sign-in the person started in this tab (/login, /select,  *)
+(*   login   the sign-in the person started in this tab (/login, /account,  *)
 (*           a pick in the card): its account, the account it switches     *)
 (*           from once signed in ("-": none, a /login), its claim's action *)
 (*           number (0: it reopened a flow this window held already) and  *)
@@ -198,7 +198,7 @@ Back ==
 ----------------------------------------------------------------------------
 \* The person's steps in the tab, on the state the window holds (the server's latest), link up.
 
-\* /select (sl) or /login of account x: FrameHost::startLogin, the step named `name`.
+\* /account (sl) or /login of account x: FrameHost::startLogin, the step named `name`.
 StartAs(x, sl, name) ==
     /\ link = "up" /\ UNCHANGED <<acct, need, offer, flows, applied, link>>
     /\ op' = name
@@ -225,8 +225,8 @@ StartAs(x, sl, name) ==
 
 Start(x, sl) == StartAs(x, sl, IF sl THEN "select" ELSE "login")
 
-\* A pick on the sign-in card or the /select picker, a row or its Enter (FrameHost::accountAction "sign_in:",
-\* chooseAccount): /select of x, but for the conversation's own account, which is its sign-in alone. Nothing while a
+\* A pick on the sign-in card or the /account picker, a row or its Enter (FrameHost::accountAction "sign_in:",
+\* chooseAccount): /account of x, but for the conversation's own account, which is its sign-in alone. Nothing while a
 \* switch is in flight (FrameHost::previewAccounts offers no picker then).
 Choose(x) ==
     IF sel # 0

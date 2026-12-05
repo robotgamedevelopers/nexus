@@ -89,7 +89,9 @@ account, a compaction): no block says "nothing". The harness's own automatic com
 so it gives no block; ask with `nexus_own list`.
 
 The block is a prefix of the turn's prompt, never a transcript entry: the person's window shows the turn as it always
-did. It is not added to a turn your harness woke itself for (a sub-agent's result); it waits for your next turn.
+did. It is how nexus tells the AI what the person does not see (the server started again, its harness fresh and its
+sub-agents ended; a goal command its harness refused): the person sees none of it, and the server log has
+each (AGENTS.md, "The server writes nothing of its own into a conversation"). It is not added to a turn your harness woke itself for (a sub-agent's result); it waits for your next turn.
 
 ## On duty, available, off duty: `nexus_duty`
 

@@ -59,7 +59,10 @@ std::string numbered(Notes& notes, const char* prefix) {
     return prefix + (notes.epoch.empty() ? std::string() : notes.epoch + "-") + std::to_string(notes.next++);
 }
 
-// ---- The stored form: "nexus-notes 1\n", then fields, each <length>:<bytes>, records starting with a kind field.
+// ---- The stored form: "nexus-notes <version>\n", then fields, each <length>:<bytes>, records starting with a kind
+// field. Version 1: next, epoch, wake, wake-session and note. Version 2 adds wake-every (a timer's period and first
+// time), and is written only while a timer is pending: a store with none stays version 1, which every build reads, so a
+// rollback to a build from before timers loses nothing unless a timer was set since (docs/notes.md, "Timers").
 
 void field(std::string& out, const std::string& v) {
     out += std::to_string(v.size());
@@ -94,6 +97,7 @@ struct Fields {
 };
 
 constexpr const char* kHeader = "nexus-notes 1\n";
+constexpr const char* kHeader2 = "nexus-notes 2\n";
 
 } // namespace
 
@@ -155,6 +159,17 @@ std::optional<std::uint64_t> parseDuration(const std::string& s) {
     return total;
 }
 
+std::string durationText(std::uint64_t ms) {
+    std::string out;
+    for (const auto& [unit, scale] : {std::pair{'d', 86'400'000ull}, {'h', 3'600'000ull}, {'m', 60'000ull}, {'s', 1000ull}}) {
+        if (ms >= scale) {
+            out += std::to_string(ms / scale) + unit;
+            ms %= scale;
+        }
+    }
+    return out.empty() ? std::string("0s") : out;
+}
+
 std::size_t characters(const std::string& text) {
     std::size_t n = 0;
     for (const char c : text) n += (static_cast<unsigned char>(c) & 0xC0) != 0x80;
@@ -184,6 +199,36 @@ std::optional<std::uint64_t> wakeTime(const std::string& at, const std::string& 
     return due;
 }
 
+std::optional<WakeTime> wakeSchedule(const std::string& at, const std::string& in, const std::string& every,
+                                     const std::string& key, std::uint64_t now, std::string* why) {
+    const auto refuse = [&](const std::string& w) -> std::optional<WakeTime> {
+        if (why) *why = w;
+        return std::nullopt;
+    };
+    if (every.empty()) {
+        const auto due = wakeTime(at, in, now, why);
+        if (!due) return std::nullopt;
+        return WakeTime{*due, 0};
+    }
+    const auto period = parseDuration(every);
+    if (!period) return refuse("Give `every` as a duration, such as 30m, 6h, 1d or 7d.");
+    if (*period < kMinEveryMs || *period > kMaxEveryMs)
+        return refuse("A timer repeats every 5m at the least and every 30d at the most; " + every + " is " +
+                      (*period < kMinEveryMs ? "shorter" : "longer") + ".");
+    if (key.empty())
+        return refuse("A timer needs a key (a slug, such as daily-review), so that setting it again replaces it rather "
+                      "than stacking a second one.");
+    if (at.empty() && in.empty()) return WakeTime{now + *period, *period};   // kMaxEveryMs is within 30 days
+    const auto due = wakeTime(at, in, now, why);
+    if (!due) return std::nullopt;
+    return WakeTime{*due, *period};
+}
+
+std::uint64_t nextDue(std::uint64_t start, std::uint64_t every, std::uint64_t now) {
+    if (every == 0 || now < start) return start;
+    return start + ((now - start) / every + 1) * every;
+}
+
 bool wakeKey(const std::string& key) {
     return !key.empty() && key.size() <= 64 && key[0] != '-' &&
            key.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789-") == std::string::npos;
@@ -191,7 +236,7 @@ bool wakeKey(const std::string& key) {
 
 std::string postWake(Notes& notes, const std::string& author, const std::string& to, const std::string& subject,
                      const std::string& body, std::uint64_t due, std::uint64_t now, bool toIsAI, std::string* why,
-                     const std::string& key, std::string* replaced, std::uint64_t session) {
+                     const std::string& key, std::string* replaced, std::uint64_t session, std::uint64_t every) {
     const auto refuse = [&](const std::string& w) {
         if (why) *why = w;
         return std::string();
@@ -204,6 +249,11 @@ std::string postWake(Notes& notes, const std::string& author, const std::string&
     if (due <= now || due > now + kMaxWakeAheadMs) return refuse("A wake is due after now and within 30 days.");
     if (!key.empty() && !wakeKey(key))
         return refuse("A wake's key is a slug: a-z, 0-9 and -, at most 64 characters, not starting with -.");
+    if (every != 0 && key.empty())
+        return refuse("A timer needs a key (a slug, such as daily-review), so that setting it again replaces it rather "
+                      "than stacking a second one.");
+    if (every != 0 && (every < kMinEveryMs || every > kMaxEveryMs))
+        return refuse("A timer repeats every 5m at the least and every 30d at the most.");
     // A key names one wake of its author's; of a wake an AI sets for itself, one per session it comes back to, so that
     // two sessions of one AI keep their timers apart (AGENTS.md "Sessions").
     const std::uint64_t comesTo = to == author ? session : 0;
@@ -215,7 +265,7 @@ std::string postWake(Notes& notes, const std::string& author, const std::string&
     if (static_cast<std::size_t>(open) >= kMaxOpenPerAuthor)
         return refuse("You have " + std::to_string(kMaxOpenPerAuthor) + " timed messages pending, the most one AI may "
                       "have; cancel one (nexus_bus_status scheduled lists them) or wait for one to be delivered.");
-    Wake w{numbered(notes, "nw-"), author, to, now, due, subject, body, key, comesTo};
+    Wake w{numbered(notes, "nw-"), author, to, now, due, subject, body, key, comesTo, every, every != 0 ? due : 0};
     if (same != notes.wakes.end()) {
         if (replaced) *replaced = same->id;
         notes.wakes.erase(same);
@@ -235,6 +285,21 @@ std::vector<Wake> dueWakes(const Notes& notes, std::uint64_t now) {
 WakeStep wakeStep(bool recipientBusy, bool delivered) {
     if (delivered) return WakeStep::Done;
     return recipientBusy ? WakeStep::Wait : WakeStep::Deliver;
+}
+
+std::string deliveryId(const Wake& w) {
+    return w.every == 0 ? w.id : w.id + "@" + std::to_string(w.due);
+}
+
+bool wakeDelivered(Notes& notes, const std::string& id, std::uint64_t now) {
+    const auto it = std::find_if(notes.wakes.begin(), notes.wakes.end(), [&](const Wake& w) { return w.id == id; });
+    if (it == notes.wakes.end()) return false;
+    if (it->every == 0) {
+        notes.wakes.erase(it);
+        return true;
+    }
+    it->due = nextDue(it->start, it->every, std::max(now, it->due));
+    return true;
 }
 
 bool removeWake(Notes& notes, const std::string& id) {
@@ -258,15 +323,19 @@ bool cancelWake(Notes& notes, const std::string& ai, const std::string& id, std:
 std::uint64_t waitingUntil(const Notes& notes, const std::string& ai) {
     std::uint64_t until = 0;
     for (const Wake& w : notes.wakes)
-        if (w.author == ai && w.to == ai && (until == 0 || w.due < until)) until = w.due;
+        if (w.author == ai && w.to == ai && w.every == 0 && (until == 0 || w.due < until)) until = w.due;
     return until;
 }
 
 std::string wakePrompt(const Wake& w) {
     // Its author's words between the marks of a bus envelope (sync/bus_envelope.h), as any message from an AI: nothing
     // in a note reads as the person's or as nexus's.
-    return busPrompt(BusEnvelope{"Note from " + w.author + ", set for " + utcTime(w.due) + " (posted " +
-                                     utcTime(w.posted) + "; id " + w.id + ")", w.author, {}, w.subject, w.body, {}, {}});
+    // A timer says so, with its key and period, so the AI knows it comes again (and how to stop it).
+    const std::string head = w.every == 0
+        ? "Note from " + w.author + ", set for " + utcTime(w.due) + " (posted " + utcTime(w.posted) + "; id " + w.id + ")"
+        : "Timer from " + w.author + ", due " + utcTime(w.due) + ", repeating every " + durationText(w.every) +
+              " (key " + w.key + "; set " + utcTime(w.posted) + "; id " + w.id + ", which cancel takes to stop it)";
+    return busPrompt(BusEnvelope{head, w.author, {}, w.subject, w.body, {}, {}});
 }
 
 std::string scheduledText(const Notes& notes, const std::string& ai) {
@@ -280,6 +349,7 @@ std::string scheduledText(const Notes& notes, const std::string& ai) {
         ++n;
         out += "\n" + w->id + "  " + utcTime(w->due) + "  " +
                (w->author == ai ? (w->to == ai ? std::string("to yourself") : "to " + w->to) : "from " + w->author) +
+               (w->every == 0 ? std::string() : "  every " + durationText(w->every)) +
                (w->key.empty() ? std::string() : "  key " + w->key) + "  " + firstLine(w->subject);
     }
     return n == 0 ? std::string("No timed messages pending.") : "Pending " + std::to_string(n) + out;
@@ -392,7 +462,8 @@ std::string readText(const BoardNote& n) {
 }
 
 std::string encodeNotes(const Notes& notes) {
-    std::string out = kHeader;
+    const bool timers = std::any_of(notes.wakes.begin(), notes.wakes.end(), [](const Wake& w) { return w.every != 0; });
+    std::string out = timers ? kHeader2 : kHeader;
     field(out, "next");
     field(out, notes.next);
     field(out, "epoch");
@@ -409,6 +480,12 @@ std::string encodeNotes(const Notes& notes) {
             field(out, "wake-session");
             field(out, w.id);
             field(out, w.session);
+        }
+        if (w.every != 0) {
+            field(out, "wake-every");
+            field(out, w.id);
+            field(out, w.every);
+            field(out, w.start);
         }
     }
     for (const BoardNote& n : notes.board) {
@@ -428,7 +505,9 @@ std::string encodeNotes(const Notes& notes) {
 }
 
 std::optional<Notes> decodeNotes(const std::string& text) {
-    if (!text.starts_with(kHeader)) return std::nullopt;
+    // Version 1 and 2 have headers of one length; a version 1 file is read as it is (it holds no timer).
+    const bool v2 = text.starts_with(kHeader2);
+    if (!v2 && !text.starts_with(kHeader)) return std::nullopt;
     Notes notes;
     Fields f{text, std::string(kHeader).size()};
     while (f.ok && !f.done()) {
@@ -453,6 +532,16 @@ std::optional<Notes> decodeNotes(const std::string& text) {
             const std::uint64_t session = f.num();
             if (notes.wakes.empty() || notes.wakes.back().id != id) return std::nullopt;   // follows its wake
             notes.wakes.back().session = session;
+        } else if (kind == "wake-every" && v2) {
+            const std::string id = f.str();
+            const std::uint64_t every = f.num();
+            const std::uint64_t start = f.num();
+            // Follows its wake; a period this build would take, and a cadence its due is on.
+            if (!f.ok || notes.wakes.empty() || notes.wakes.back().id != id || every < kMinEveryMs ||
+                    every > kMaxEveryMs || start > notes.wakes.back().due || (notes.wakes.back().due - start) % every != 0)
+                return std::nullopt;
+            notes.wakes.back().every = every;
+            notes.wakes.back().start = start;
         } else if (kind == "note") {
             BoardNote n;
             n.id = f.str();

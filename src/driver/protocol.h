@@ -320,8 +320,10 @@ struct BusSend {
     std::string nonce, to, subject, body, replyTo;
     // A timed message (sync/notes.h): `at`, a UTC time, or `in`, a duration; both empty: now.
     std::string at{}, in{};
-    // With at or in: its key (a slug); a pending wake of this AI with the same key is replaced.
+    // With at, in or every: its key (a slug); a pending wake of this AI with the same key is replaced.
     std::string key{};
+    // A timer (sync/notes.h): a duration it repeats at, with a key; sent only to a server naming "repeat-wakes".
+    std::string every{};
     bool operator==(const BusSend&) const = default;
 };
 

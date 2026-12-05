@@ -1357,6 +1357,31 @@ void test('nexus_bus_send from a turn the harness began itself, with no nexus tu
     assert.equal((await later).error, 'refused');
 });
 
+void test('nexus_bus_send with every goes to a server that repeats timed messages, and only to one (docs/notes.md, "Timers")', async () => {
+    const timer = {...kPeer, to: 'ada', at: '2026-12-05T08:00Z', every: '1d', key: 'standup'};
+    // A server that does not name repeat-wakes would hold every's first time as one wake and drop the repeat: refused
+    // here, with what to do, and nothing sent.
+    const old = await started();
+    old.driver.feed(line({kind: 'server', features: ['native-bus', 'bus-status']}));
+    old.driver.feed(line({kind: 'send', turn: 1, prompt: 'set a daily timer'}));
+    await settle();
+    old.host.take();
+    assert.match((await mail(old.host.harness.start)(timer)).error, /does not repeat timed messages \(every\): update nexus/u);
+    assert.ok(!old.host.take().some(m => m.kind === 'bus-send'));
+
+    const {host, driver} = await started();
+    driver.feed(line({kind: 'server', features: ['native-bus', 'bus-status', 'repeat-wakes']}));
+    driver.feed(line({kind: 'send', turn: 1, prompt: 'set a daily timer'}));
+    await settle();
+    host.take();
+    const answer = mail(host.harness.start)(timer);
+    const sent = host.take().find(m => m.kind === 'bus-send');
+    assert.ok(sent?.kind === 'bus-send');
+    assert.deepEqual(sent, {kind: 'bus-send', turn: 1, nonce: sent.nonce, ...timer});
+    driver.feed(line({kind: 'bus-result', nonce: sent.nonce, receipt: 'Scheduled timer nw-1', error: ''}));
+    assert.equal((await answer).receipt, 'Scheduled timer nw-1');
+});
+
 void test('nexus_bus_send is refused before any turn, without native-bus, while stopping, from a replaced harness, and after the end', async () => {
     const refusedLocally = async (send: Promise<{receipt: string; error: string}>, host: TestHost, why: RegExp) => {
         const r = await send;

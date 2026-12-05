@@ -9,7 +9,7 @@ import {served} from './served.js';
 const name = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/u;
 export const sendName = 'nexus_bus_send';
 
-export interface PeerMessage { to: string; subject: string; body: string; reply_to?: string | undefined; at?: string | undefined; in?: string | undefined; key?: string | undefined }
+export interface PeerMessage { to: string; subject: string; body: string; reply_to?: string | undefined; at?: string | undefined; in?: string | undefined; key?: string | undefined; every?: string | undefined }
 export type NativeSend = (args: PeerMessage) => Promise<{receipt: string; error: string}>;
 
 export type BusStatus = (query: BusQueryArgs) => Promise<{receipt: string; error: string}>;
@@ -111,9 +111,12 @@ export function nativeBusTool(send: NativeSend, legacy?: ReturnType<typeof busSe
             // outside nexus in the sending AI's bus roster; the server decides which, and refuses any other.
             const args = raw as unknown as PeerMessage;
             if (separator.test(args.subject)) return notOneLine;
-            const timed = args.at !== undefined || args.in !== undefined;
+            const timed = args.at !== undefined || args.in !== undefined || args.every !== undefined;
             if (args.key !== undefined && !timed)
-                return {isError: true, content: [{type: 'text' as const, text: 'A key names a timed message; give at or in with it.'}]};
+                return {isError: true, content: [{type: 'text' as const, text: 'A key names a timed message; give at, in or every with it.'}]};
+            // A timer (docs/notes.md, "Timers"): its key makes setting it again a replacement, never a second timer.
+            if (args.every !== undefined && args.key === undefined)
+                return {isError: true, content: [{type: 'text' as const, text: 'A timer needs a key (a slug, such as daily-review), so that setting it again replaces it rather than stacking a second one.'}]};
             if (timed && args.at !== undefined && args.in !== undefined)
                 return {isError: true, content: [{type: 'text' as const, text: 'Give at or in, not both.'}]};
             if (timed && legacy && supportsNative && !supportsNative())
