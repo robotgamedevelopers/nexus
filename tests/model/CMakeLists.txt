@@ -201,6 +201,13 @@ if(NEXUS_SERVER_PARTS)
     target_compile_options(notice_tray_walk PRIVATE ${warnings})
     add_dependencies(model_checks notice_tray_walk)
 
+    # The prompt's history (src/prompt_history.h, header only), for PromptHistoryTrace.tla.
+    add_executable(prompt_history_walk prompt_history_walk.cpp)
+    target_include_directories(prompt_history_walk PRIVATE ${PROJECT_SOURCE_DIR}/src)
+    target_link_libraries(prompt_history_walk PRIVATE nexus_model)
+    target_compile_options(prompt_history_walk PRIVATE ${warnings})
+    add_dependencies(model_checks prompt_history_walk)
+
     # The find bar's cursor over a growing transcript (src/transcript_find.h), for FindCursorTrace.tla: its one source
     # file over the model alone, so the model shards (no window logic, no Prax) build it too.
     add_executable(find_walk find_walk.cpp ${PROJECT_SOURCE_DIR}/src/transcript_find.cpp)
@@ -1530,6 +1537,21 @@ foreach(fault stale keepicon)
     tlc_test(tlc_notice_tray_trace_faulty_${fault} NoticeTrayTrace NoticeTrayTrace.cfg invariant PROPERTY TraceMatches
              SIMPLEWALK notice_tray_walk DATA NoticeTrayTraceData SEED 1 STEPS 400 FAULTY ${fault})
 endforeach()
+
+# The prompt's history (src/prompt_history.h, models/PromptHistory.tla): the spec, its four reversed witnesses (a recall
+# over a draft, Up past the oldest, a browse kept through an edit, the oldest wrapping to the newest), the code's walks
+# on three seeds, and the walk of the host that tells the history a draft is empty rejected.
+tlc_test(tlc_prompt_history_spec PromptHistory PromptHistory.cfg pass)
+tlc_test(tlc_prompt_history_overwrite PromptHistory witnesses/WPromptHistoryOverwrite.cfg action PROPERTY NeverOverDraft)
+tlc_test(tlc_prompt_history_range PromptHistory witnesses/WPromptHistoryRange.cfg invariant PROPERTY InRange)
+tlc_test(tlc_prompt_history_edit PromptHistory witnesses/WPromptHistoryEdit.cfg invariant PROPERTY EditEnds)
+tlc_test(tlc_prompt_history_wrap PromptHistory witnesses/WPromptHistoryWrap.cfg action PROPERTY NoWrap)
+foreach(seed 1 2 3)
+    tlc_test(tlc_prompt_history_trace_${seed} PromptHistoryTrace PromptHistoryTrace.cfg pass SIMPLEWALK prompt_history_walk
+             DATA PromptHistoryTraceData SEED ${seed} STEPS 600)
+endforeach()
+tlc_test(tlc_prompt_history_trace_faulty_overwrite PromptHistoryTrace PromptHistoryTrace.cfg invariant PROPERTY TraceMatches
+         SIMPLEWALK prompt_history_walk DATA PromptHistoryTraceData SEED 1 STEPS 400 FAULTY overwrite)
 
 tlc_test(tlc_find_cursor_spec FindCursor FindCursor.cfg pass WORKERS 4)
 tlc_test(tlc_find_cursor_ordinal FindCursor witnesses/WFindOrdinal.cfg action PROPERTY Stable)

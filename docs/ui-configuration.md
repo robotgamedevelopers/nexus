@@ -374,6 +374,8 @@ canonical, and `docs/policy.md` documents the existing style groups.
 | `next` | `"ArrowDown"` |
 | `previous_ai` | `"ArrowLeft"`: with the session menu open, the AI tab before (past other tabs; at the first, nothing, unless `ui_flags.session_menu_wrap_ais`), its menu open with its shown session lit |
 | `next_ai` | `"ArrowRight"`: the same, the AI tab after |
+| `history_previous` | `"ArrowUp"`: in an AI tab's empty prompt, the newest prompt the person sent in the session the tab shows; while the prompt holds a recalled entry, unedited, the one before it, stopping at the oldest (prompt history, `ui_flags.prompt_history`) |
+| `history_next` | `"ArrowDown"`: while browsing the prompt history, the one after, and past the newest the empty prompt |
 
 ## ui_flags
 
@@ -389,6 +391,8 @@ canonical, and `docs/policy.md` documents the existing style groups.
 | `session_menu_wrap_ais` | `false` (with the session menu open, Left on the first AI tab and Right on the last do nothing; `true` wraps round. Glenn, 2026-12-04: "Do not wrap the selection left/right in the tab group for AIs") |
 | `session_menu_repeats` | `true` (with the session menu open, a held Up or Down keeps stepping on the key's repeat, stopping at the ends; `false` steps once a press. Glenn, 2026-12-04: "repeats don't work in session menu up/down") |
 | `archive_clean_session_without_asking` | `true` (Command-W on a session nothing went into, as far as the window can tell: no entry but notices, nothing queued or held, nothing typed in the prompt, archives it at once with the close cue and no question; anything in it and Command-W asks "Archive session?". `false` always asks. Glenn, 2026-12-04: "When is the cmd-w on dirty not going to prompt?" / "on not dirty.") |
+| `prompt_history` | `true` (Up and Down in an AI tab's empty prompt step through what the person sent in the session the tab shows, newest first: the prompts the server still queues, then the person's messages of the transcript, a run of one text once; no wrap at either end, and a press that changes nothing plays nothing. Editing the recalled text, deleting it, sending it, moving the caret in a multi-line entry, Escape, or another tab or session ends the browse, and Up and Down move the caret again. A recall starts only from an empty prompt, so it never replaces a draft. Nothing is stored. `false`: Up and Down are only the caret's. Glenn, 2026-12-04: "In the prompt window, if the prompt is empty, can you plesae make up/down select through a list (with repeat) of things I have typed", "history is per-AI tab, per-session.") |
+| `prompt_history_repeat` | `true` (a held Up or Down steps on the OS's key repeat; `false`, one step per press) |
 | `overlay_blur` | `false` |
 | `overlay_accessory` | `true` |
 | `protect_overlay_focus` | `true` |

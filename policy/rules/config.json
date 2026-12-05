@@ -661,7 +661,9 @@
     "previous": "ArrowUp",
     "next": "ArrowDown",
     "previous_ai": "ArrowLeft",
-    "next_ai": "ArrowRight"
+    "next_ai": "ArrowRight",
+    "history_previous": "ArrowUp",
+    "history_next": "ArrowDown"
   },
   "ui_flags": {
     "overlay_blur": false,
@@ -682,7 +684,9 @@
     "session_menu_wrap_sessions": false,
     "session_menu_wrap_ais": false,
     "archive_clean_session_without_asking": true,
-    "session_menu_repeats": true
+    "session_menu_repeats": true,
+    "prompt_history": true,
+    "prompt_history_repeat": true
   },
   "ui_fonts": {
     "ui": "",
