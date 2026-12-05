@@ -890,20 +890,19 @@ bool roundedCard(Window& w, const std::string& kind) {
 }
 
 // The shipped modals are the question alone (Glenn, 2026-12-04: "no rounded yes/no buttons", "just the question.",
-// "enter/esc are implicit.", "we are MINIMAL here"): every modal window.star declares has no button and no line, and the
-// card it draws holds its title alone. Plant: give _MODAL_DEFAULTS a yes and a no again, or the logout modal its lines.
+// "enter/esc are implicit.", "we are MINIMAL here"; 2026-12-05: "There is not any YES or NO buttons."): every modal
+// window.star declares has no line, the policy reader takes no buttons, and the card it draws holds its title alone.
+// Plant: give the logout modal its lines.
 void shippedModalsAreTheQuestion() {
     Window w(kSizes[0]);
     const auto& modals = w.view.windowApp.surface.modals;
     CHECK(modals.count("archive_session") == 1 && modals.count("logout") == 1);
     for (const auto& [id, spec] : modals) {
-        if (!spec.buttons.empty() || !spec.lines.empty())
-            std::fprintf(stderr, "%s: %zu button(s), %zu line(s)\n", id.c_str(), spec.buttons.size(), spec.lines.size());
-        CHECK(spec.buttons.empty() && spec.lines.empty());
+        if (!spec.lines.empty()) std::fprintf(stderr, "%s: %zu line(s)\n", id.c_str(), spec.lines.size());
+        CHECK(spec.lines.empty());
     }
     CHECK(openAccountDialog(w.view, AccountMenuView::Dialog::Logout));
     w.frames(4);
-    CHECK(w.view.modalButtons.empty());
     CHECK(w.holds(w.popup("modal"), "Log out of person@home.test?"));
 }
 

@@ -265,17 +265,17 @@ def _account_menu(config):
 # starlark", "There should be no duplication across different models."). The window draws every one with the same code
 # (src/view.cpp modalCard): a rounded card centred on the whole window over the dimmed window, the pulsing orange
 # outline, and the question (Glenn, 2026-12-04: "no rounded yes/no buttons", "just the question.", "enter/esc are
-# implicit.", "we are MINIMAL here"): Enter is yes, Escape (or a press outside the card) is no, each on its press. A
-# declaration says only what differs from _MODAL_DEFAULTS: its title, its lines ({name} fields the window fills: {ai},
-# {account}), its buttons, the action its "yes" runs (one the window knows: window_app.h kModalActions), and own_cue
+# implicit.", "we are MINIMAL here"): Enter answers it, on its press, and Escape (or a press outside the card) backs out.
+# A modal has no buttons and nothing on its card confirms (Glenn, 2026-12-05: "There is not any YES or NO buttons.").
+# A declaration says only what differs from _MODAL_DEFAULTS: its title, its lines ({name} fields the window fills: {ai},
+# {account}, {session}), the action Enter runs (one the window knows: window_app.h kModalActions), and own_cue
 # when that action plays its own cue (a session closed plays the close cue, never the accept cue as well). Every modal
-# plays the same cancel cue (sounds.cancel); yes plays accept_cue, "confirm" (sounds.confirm) unless the declaration says
+# plays the same cancel cue (sounds.cancel); Enter plays accept_cue, "confirm" (sounds.confirm) unless the declaration says
 # "select", the generic selection sound (sounds.select, the tab's "bloop"). A fork rewords or adds one with `modals` in
 # its config, by id, over these.
 _MODAL_DEFAULTS = {
     "lines": [],
     "fields": [],
-    "buttons": [],
     "own_cue": False,
     "cancel_cue": True,
     "open_cue": False,
@@ -288,14 +288,18 @@ def _modals(config):
     text = config.get("ui_text", {})
     sign_out = text.get("sign_out_title", "Log out")
     declared = {
-        # Command-W on an AI's tab (Glenn, 2026-12-04: "Archive session?", "press enter, yes. cancel no.").
+        # Command-W on an AI's tab: "Archive <session name>?" and nothing else, the name the session menu shows ({session};
+        # its fresh-session word, ui_text session_unnamed, when it has none). Enter archives, Escape cancels; there are
+        # no buttons (Glenn, 2026-12-05: "there is no \"yes\". The archive is just a simple modal with nothing in it
+        # except \"Archive <session name>?\" and enter archives, esc cancels. Got it? There is not any YES or NO
+        # buttons.").
         # It shows with a cue of its own, the close cue's higher note (open_cue; Glenn, 2026-12-04: "or possibly, play the
         # sound when it shows?", "the higher pitched on", "then the exit sound makes sense"), so backing out has
         # something to answer.
-        # Yes (Enter, Return, a click or a tap) plays the generic selection sound alone, the tab's "bloop", never the close
+        # Enter plays the generic selection sound alone, the tab's "bloop", never the close
         # cue on top (Glenn, 2026-12-05: "can you please make sure when I go \"enter\" in archive session, it just plays
         # the same \"bloop\" as tab selection? This is our generic \"selection\" sound see.").
-        "archive_session": {"title": "Archive session?", "action": "archive_session", "accept_cue": "select", "open_cue": True},
+        "archive_session": {"title": "Archive {session}?", "action": "archive_session", "accept_cue": "select", "open_cue": True},
         # /logout: which account, in the question alone.
         "logout": {"title": sign_out + " of {account}?", "action": "logout"},
     }

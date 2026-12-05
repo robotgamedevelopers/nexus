@@ -763,7 +763,6 @@ struct View {
     };
     std::optional<ModalAsk> modal;
     bool modalShown = false;
-    std::vector<PrLayoutNode> modalButtons;     // the buttons drawn, in the declaration's order
     // shownSession names the session the tab in front shows (0 for none, or the primary's), for Command-W's modal.
     std::function<std::uint64_t()> shownSession;
     // The session archived (Command-W answered yes, or a clean one at once); `closeCue`: it plays the close cue
@@ -1101,7 +1100,7 @@ void answerModal(View& view, bool yes, bool cue = true);
 // accept close session, and the esc close session, shared across all dialogs when you go enter, vs. esc"): accepting
 // (Enter, yes, a pick) plays sounds.confirm, backing out (Escape, no) sounds.cancel, once, on the input. A policy modal's
 // yes plays its declaration's accept_cue: "confirm", or "select", the generic selection sound (sounds.select; Glenn,
-// 2026-12-05, of "Archive session?").
+// 2026-12-05, of "Archive <session name>?").
 void modalCue(View& view, bool accept, std::string_view acceptCue = "confirm");
 
 // The most a prompt holds, in bytes: the server's text limit (sync/hub.h Limits::text), past which the server refuses a

@@ -247,22 +247,10 @@ bool readModalsIn(const PrJson* d, std::map<std::string, ModalSpec>& modals, std
         const auto fields = prJsonMember(d, row, {"fields", 6});
         if (fields != kPrJsonMissing && (prJsonKind(d, fields) != PrJsonKind_Array || prJsonCount(d, fields) != 0))
             return refuse("fields must be an empty list: the window draws no field in a modal yet");
-        // Buttons are optional: the shipped modals have none (Enter is yes, Escape no).
-        const auto buttons = prJsonMember(d, row, {"buttons", 7});
-        if (buttons != kPrJsonMissing && (prJsonKind(d, buttons) != PrJsonKind_Array || prJsonCount(d, buttons) > 4))
-            return refuse("buttons must be a list of at most 4");
-        int yes = 0, no = 0;
-        for (uint32_t i = 0; i < prJsonCount(d, buttons); ++i) {
-            const auto b = prJsonElement(d, buttons, i);
-            ModalButton button{std::string(stringAt(d, prJsonMember(d, b, {"label", 5}))),
-                               std::string(stringAt(d, prJsonMember(d, b, {"role", 4})))};
-            if (!oneLine(button.label, 64)) return refuse("each button needs a label of 1 to 64 bytes of one line");
-            if (button.role == "yes") ++yes;
-            else if (button.role == "no") ++no;
-            else return refuse("a button's role is \"yes\" or \"no\"");
-            spec.buttons.push_back(std::move(button));
-        }
-        if (yes > 1 || no > 1) return refuse("at most one yes button and one no button");
+        // No buttons: Enter answers a modal and Escape backs out of it, and nothing on its card confirms (Glenn,
+        // 2026-12-05: "There is not any YES or NO buttons.").
+        if (prJsonMember(d, row, {"buttons", 7}) != kPrJsonMissing)
+            return refuse("a modal has no buttons: Enter answers it and Escape backs out; take \"buttons\" out");
         const auto own = prJsonMember(d, row, {"own_cue", 7});
         if (own != kPrJsonMissing && prJsonKind(d, own) != PrJsonKind_True && prJsonKind(d, own) != PrJsonKind_False)
             return refuse("own_cue must be a boolean");
