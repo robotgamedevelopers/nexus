@@ -3235,9 +3235,9 @@ bool Hub::signOutAction(const Action& action, std::string* why, const std::strin
     const auto flow = signIns_.flowOf(name);
     if (!account || session->info.account != name ||
             (!isPrimary(action.session) && !accounts_->linked(session->info.aiName, name))) {
-        error = "The account selection changed. Select the account to sign out and try again.";
+        error = "The account selection changed. Select the account to log out and try again.";
     } else if ((!enrollsByHelper(account->provider) && account->provider != "claude") || !signOut_) {
-        error = "This server cannot sign out this provider.";
+        error = "This server cannot log out this provider.";
     } else if (desk_.busy(name) || (flow && flow->second != SignInState::Needed)) {
         error = "Finish or cancel the open sign-in for this account, then retry /logout.";
     } else {

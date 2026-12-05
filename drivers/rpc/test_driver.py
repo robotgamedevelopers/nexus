@@ -191,8 +191,8 @@ class ParkedHost(unittest.IsolatedAsyncioTestCase):
         rpc = self.Rpc(script)
         turn.parked, turn.host, turn.released, turn.rpc = True, (None, rpc), False, rpc
 
-        async def release(stopped=False):
-            turn.released = True
+        async def release(stopped=False, why=None):
+            turn.released = why     # what ended it, for the next host's note (backends.reload_note)
             turn.host = None
         turn.release = release
         return turn, await turn.idle()
@@ -207,14 +207,14 @@ class ParkedHost(unittest.IsolatedAsyncioTestCase):
                 quiet = [self.update("usage_update"), self.update("available_commands_update")]
                 turn, prompt = await self.idle(quiet + [self.update(kind), self.update("usage_update")])
                 self.assertIsNone(prompt)
-                self.assertTrue(turn.released)
+                self.assertEqual(turn.released, driver.ENDED_OWN_WORK)
                 # Read to the work and no further.
                 self.assertEqual(len(turn.rpc.script), 1)
 
     async def test_it_ends_when_it_closes(self):
         turn, prompt = await self.idle([self.update("usage_update"), self.update("session_info_update")])
         self.assertIsNone(prompt)
-        self.assertTrue(turn.released)
+        self.assertEqual(turn.released, driver.ENDED_EXITED)
 
     def test_what_is_not_work(self):
         for method, params in (self.update("usage_update"), self.update("current_mode_update"),
@@ -1131,6 +1131,76 @@ class Protocol(unittest.TestCase):
                 self.assertEqual(events[-2]["code"], "no-credential", events)
                 self.assertEqual(p.wait(timeout=3), 1)
                 self.assertFalse((account / account_runtime.RECEIPT).exists())
+
+    def prompts_given(self, home):
+        """The last prompt's text as the harness took it (the fake keeps it in images.json)."""
+        return json.loads((home / "images.json").read_text())["text"]
+
+    def test_a_new_antigravity_host_says_the_restart_notice_is_not_one(self):
+        # agy tells the AI its subagents and background tasks were stopped by a server restart whenever it loads the
+        # conversation into a new process. Parked between turns that end well, its host still ends at a failed or
+        # stopped turn, and the next turn loads the conversation again: the driver's prompt then says there was no
+        # restart and what ended the old process (backends.reload_note; models/RpcChildAgents.tla NoFalseNotice).
+        with self.driver("antigravity") as (p, home):
+            self.assertEqual(self.reply(p, 1)[-1]["outcome"], "ok")
+            self.assertEqual(self.prompts_given(home), "Example?")
+            (home / "prompt-errors.json").write_text(json.dumps({"response": {"error": {"code": -32603,
+                                                                                       "message": "boom"}}}))
+            self.assertEqual(self.reply(p, 2)[-1]["outcome"], "error")
+            (home / "prompt-errors.json").unlink()
+            self.assertEqual(self.reply(p, 3)[-1]["outcome"], "ok")
+            text = self.prompts_given(home)
+            self.assertTrue(text.startswith("(nexus: if Antigravity told you just now that your subagents and "
+                                            "background tasks were stopped due to a server restart, there was no "
+                                            "restart. nexus started Antigravity again for this conversation because "
+                                            + driver.ENDED_FAILED + ";"), text)
+            self.assertTrue(text.endswith("\n\nExample?"), text)
+            methods = (home / "methods.log").read_text().splitlines()
+            self.assertEqual([m for m in methods if m in {"session/new", "session/load"}],
+                             ["session/new", "session/load"], methods)
+            # The next turn runs on the parked host: no load, no notice, no note.
+            self.assertEqual(self.reply(p, 4)[-1]["outcome"], "ok")
+            self.assertEqual(self.prompts_given(home), "Example?")
+
+    def test_the_first_antigravity_host_of_a_driver_follows_a_real_restart_and_has_no_note(self):
+        # A driver started again (the server's restart, or this AI's driver's) loads the conversation into a new
+        # process, and agy's notice is true then: the driver adds nothing.
+        with self.driver("antigravity", "--resume", "provider-session") as (p, home):
+            self.assertEqual(self.reply(p, 1)[-1]["outcome"], "ok")
+            self.assertEqual(self.prompts_given(home), "Example?")
+            self.assertIn("session/load", (home / "methods.log").read_text().splitlines())
+
+    def test_no_other_harness_is_given_a_restart_note(self):
+        # Codex, Grok and Muse say nothing of a restart on a new host (their own notices, checked against signed-in
+        # harnesses by drivers/rpc/live_restart_notice.py), so a new host after a failed turn gets the prompt as the
+        # server wrote it.
+        for harness in ("codex", "grok", "muse"):
+            with self.subTest(harness=harness), self.driver(harness) as (p, home):
+                self.assertEqual(self.reply(p, 1)[-1]["outcome"], "ok")
+                (home / "prompt-errors.json").write_text(json.dumps({"response": {"error": {"code": -32603,
+                                                                                           "message": "boom"}}}))
+                self.assertEqual(self.reply(p, 2)[-1]["outcome"], "error")
+                (home / "prompt-errors.json").unlink()
+                self.assertEqual(self.reply(p, 3)[-1]["outcome"], "ok")
+                self.assertEqual(self.prompts_given(home), "Example?")
+
+    def test_a_muse_child_closed_at_a_host_start_is_told_why_its_host_stopped(self):
+        # Muse keeps a child whose host stopped under it, and the driver closes it at the next host's start
+        # (backends.muse_sweep) with a reason the AI reads: a restart only when there was one (the driver's first host),
+        # else what ended the host in this driver's life.
+        with self.driver("muse") as (p, home):
+            (home / "muse-roster.json").write_text(json.dumps([{"subagentId": "subagent-1",
+                                                                 "controlStatus": "running"}]))
+            self.assertEqual(self.reply(p, 1)[-1]["outcome"], "ok")
+            (home / "prompt-errors.json").write_text(json.dumps({"response": {"error": {"code": -32603,
+                                                                                       "message": "boom"}}}))
+            self.assertEqual(self.reply(p, 2)[-1]["outcome"], "error")
+            (home / "prompt-errors.json").unlink()
+            self.assertEqual(self.reply(p, 3)[-1]["outcome"], "ok")
+            reasons = [json.loads(line) for line in (home / "close-reasons.jsonl").read_text().splitlines()]
+            self.assertIn("(nexus or this AI's driver was started again)", reasons[0])
+            self.assertIn(f"(nexus ended it because {driver.ENDED_FAILED})", reasons[-1])
+            self.assertTrue(all("a restart" not in r for r in reasons), reasons)
 
     def test_temporary_provider_failure_keeps_enrollment(self):
         with self.driver("codex") as (p, home):

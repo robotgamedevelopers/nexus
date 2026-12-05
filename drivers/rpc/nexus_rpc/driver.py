@@ -118,6 +118,21 @@ IDLE_GRACE = 30
 # server restart. ..." in front of the AI's prompt, however the last process ended. Reaped at every turn's end, every
 # turn was a restart to agy (Emma, 2026-12-01: 30 and more a day). models/RpcChildAgents.tla, Parks.
 PARKS = {"antigravity"}
+# The harnesses that tell the AI, at every load of a conversation into a new process, that a server restart stopped its
+# work (agy 1.5.20, above): the ones whose new host within a driver's life gets the driver's note (backends.reload_note).
+RELOAD_NOTICE = {"antigravity"}
+# Why the last host this driver ran ended, in words that finish "because ..." (Turn.host_ended; None until one ends):
+# a new host on a harness that parks loads the conversation into a new process, which agy tells the AI was a server
+# restart, so the driver's prompt to it says what really ended the old one (backends.reload_note;
+# docs/driver-protocol.md, "Antigravity's parked host"; models/RpcChildAgents.tla NoteOwed, NoFalseNotice). The first
+# host of a driver's life follows a real restart (the server's, or this AI's driver's), and agy's notice is true then.
+ENDED_STOPPED = "the person stopped your turn"
+ENDED_FAILED = "your last turn failed"
+ENDED_EXITED = "its process had ended by itself"
+ENDED_OWN_WORK = "it began work of its own between your turns, which nexus ends while you show stopped"
+ENDED_IDLE = "nothing of yours was left running on it"
+ENDED_SIGNED_OUT = "its account was signed out"
+ENDED_TOOLS = "its connection to your nexus tools closed and could not be reconnected"
 # Seconds nexus_health waits for the server's answer on the bus before it says the bus is not answering.
 HEALTH_WAIT = 5
 # How long the harness's no-model start in a check (its --version) may take before it counts as hung, in seconds.
@@ -458,7 +473,7 @@ class Turn:
             if not reader.done():
                 reader.cancel()
                 await asyncio.gather(reader, return_exceptions=True)
-        await self.release()
+        await self.release(why=ENDED_IDLE)
         return None
 
     async def parked_idle(self):
@@ -467,12 +482,14 @@ class Turn:
         stopped, and the next turn starts a new process (models/RpcChildAgents.tla Release, ParkedQuiet). A send cancels
         the read and runs the next turn on the host."""
         _, rpc = self.host
+        why = ENDED_EXITED
         try:
             while not own_work(*await rpc.event()):
                 pass
+            why = ENDED_OWN_WORK
         except (Failure, OSError, ValueError, TypeError, KeyError, AttributeError):
             pass
-        await self.release()
+        await self.release(why=why)
         return None
 
     def signed_in(self):
@@ -482,13 +499,16 @@ class Turn:
         except (OSError, ValueError):
             return False
 
-    async def release(self, stopped=False):
-        """Ends the kept host and everything it runs, its sub-agents among them (models/TurnStop.tla StopEndsTools)."""
+    async def release(self, stopped=False, why=ENDED_STOPPED):
+        """Ends the kept host and everything it runs, its sub-agents among them (models/TurnStop.tla StopEndsTools);
+        `why` is what ended it (host_ended)."""
         if self.host is None:
             return
         proc, rpc = self.host
         self.host = None
         self.parked = False
+        if not self.abandoned:
+            self.args.host_ended = why
         if self.tool_link is not None:
             self.tool_link.end()    # its connections end with the host: no drop (tool_link)
         await reap(proc, None, stopped=True)
@@ -813,14 +833,14 @@ class Turn:
         env = process_env(self.harness, home)
         if self.parked and not self.signed_in():
             # Signed out while parked: the host goes, and the turn starts as any does (and fails no-credential).
-            await self.release()
+            await self.release(why=ENDED_SIGNED_OUT)
         kept = self.host
         replaced = None
         if kept and self.tool_link is not None and self.tool_link.replace():
             # Its tools could not be reconnected: this turn runs on a new host, with a new connection (tool_link), and
             # the AI is told so with its first tool result (ToolLink.carry).
             replaced = self.tool_link
-            await self.release()
+            await self.release(why=ENDED_TOOLS)
             kept = self.host
         resources = self.resources if kept else AsyncExitStack()
         proc, rpc = kept if kept else (None, None)
@@ -1069,6 +1089,10 @@ class Turn:
                 if self.tool_link is not None:
                     self.tool_link.end()    # its connections end with the host: no drop (tool_link)
                 if proc is not None:
+                    if not self.abandoned:
+                        self.args.host_ended = (ENDED_STOPPED if outcome == "stopped" else ENDED_FAILED
+                                                if outcome != "ok" else ENDED_IDLE if proc.returncode is None
+                                                else ENDED_EXITED)
                     await reap(proc, rpc, stopped=outcome == "stopped" or self.abandoned,
                                interrupt=outcome == "stopped")
                 await resources.aclose()

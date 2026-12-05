@@ -1265,6 +1265,63 @@ void attentionReportsViewsAndNotifies() {
     CHECK(views().back() == 0);
 }
 
+// A notification of another of an AI's sessions (Command-N, AGENTS.md "Sessions") than the one its tab shows: the click
+// makes the tab show that session (Mirror::show) and the window views it, so its mark clears; it never lands on the
+// AI's other session, whose View would leave the mark standing. Plant: drop the Mirror::show pass in showSession.
+void notificationClickShowsItsSession() {
+    Window w("ada");
+    w.host.attending = [] { return true; };
+    std::vector<FrameHost::Notice> posted;
+    w.host.notify = [&](const FrameHost::Notice& n) { posted.push_back(n); };
+    sync::AttentionMark secondMark;
+    sync::SessionId believed = 0;
+    auto publish = [&] {
+        auto first = std::make_shared<sync::SessionView>();
+        first->id = 11;
+        first->info.aiName = "ada";
+        auto bo = std::make_shared<sync::SessionView>();
+        bo->id = 12;
+        bo->info.aiName = "bo";
+        auto second = std::make_shared<sync::SessionView>();
+        second->id = 13;
+        second->info.aiName = "ada";
+        second->attention = secondMark;
+        w.link.state.phase = sync::LinkPhase::Connected;
+        w.link.state.sessions = sync::Sessions({first, bo, second});
+        w.link.state.sessions.setAIs({{"ada"}, {"bo"}});
+        w.link.state.sessions.setViewing(believed);
+        w.link.state.sessions.setNextAction(w.link.sent.size() + 1);
+        w.link.changed = true;
+        w.host.pollBackground();
+    };
+    const auto views = [&] {
+        std::vector<sync::SessionId> out;
+        for (const auto& a : w.link.sent) if (a.kind == sync::ActionKind::View) out.push_back(a.session);
+        return out;
+    };
+    publish();
+    w.host.stepAttention(1000);
+    believed = 11;
+    publish();
+    const std::size_t ada = w.tabOf("ada");
+    CHECK(w.host.mirror.session(w.model.tab(ada).id) == 11);
+    // ada's second session asks something, and the person is on bo's tab.
+    w.model.select_tab(w.tabOf("bo"));
+    w.host.stepAttention(1500);
+    believed = 12;
+    secondMark = {sync::AttentionLevel::NeedsYou, sync::AttentionReason::Question, 4, "Which branch?"};
+    publish();
+    CHECK(posted.size() == 1 && posted[0].session == 13);
+    // The click: ada's tab, showing the session that asked, and the window views that session.
+    CHECK(w.host.showSession(13));
+    CHECK(w.model.active() == ada);
+    CHECK(w.host.mirror.session(w.model.tab(ada).id) == 13);
+    w.host.stepAttention(2000);
+    CHECK(views().back() == 13);
+    // A session no tab of its AI can show is no click.
+    CHECK(!w.host.showSession(99));
+}
+
 // The notification's sound and whether it shows while nexus is active are the profile's (ui_flags notification_sound,
 // notification_when_active), carried with each post. Plant: drop either assignment in stepAttention.
 void notificationFlagsAreCarried() {
@@ -1589,6 +1646,7 @@ int main() {
     attentionReportsViewsAndNotifies();
     touchAttendingIsActiveAndUnlocked();
     notificationFlagsAreCarried();
+    notificationClickShowsItsSession();
     dismissedAIRemainsLocal();
     lockedHostDropsInput();
     cutActionsAreShown();
