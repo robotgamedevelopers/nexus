@@ -245,10 +245,12 @@ and this build's own; reach other machines over the network. You cannot read the
 added), you are also kept out of other projects and other AIs' directories (`limitOf` in `drivers/claude/src/wall.ts`;
 `limitedWall` in `src/policy/host.h`). You never hold a secret in plain text: `nexus_secrets` runs a command with the
 secrets you name in its environment and shows their values back to you only as their names. Still open, among others
-listed in `docs/secrets.md`: shell start-up files are readable, and `/tmp` is shared. The environment your harness
-gets is not the server's: the Claude driver removes from it, by name, every variable that looks like a credential
-(`drivers/claude/src/env.ts`), and the rpc driver builds its harness's environment from nothing (`process_env` in
-`drivers/rpc/nexus_rpc/account_runtime.py`).
+listed in `docs/secrets.md`: shell start-up files are readable. Your temporary directory is your own (`TMPDIR`, which
+the server makes for each AI, `policy::aiTemp`): no harness's wall writes the machine's shared `/tmp` (the owner's
+sweep, 2026-11-30; `drivers/claude/src/wall.ts` `limitOf`, `drivers/rpc/nexus_rpc/project_tools.py` `shell_command`).
+The environment your harness gets is not the server's: the Claude driver removes from it, by name, every variable that
+looks like a credential (`drivers/claude/src/env.ts`), and the rpc driver builds its harness's environment from nothing
+(`process_env` in `drivers/rpc/nexus_rpc/account_runtime.py`).
 
 Start reading at: the header of `drivers/claude/src/wall.ts` and `Drivers::wallEnv`.
 
