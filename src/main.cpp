@@ -409,6 +409,7 @@ void carryOut(App& a, OverlayAct act, bool handOff = false, bool hotkey = false)
         prAppWindowSetPointerPassthrough(window, false);
         applyLook(window, a.toggle.look());
         if (a.toggle.moving()) prAppWindowRequestFrame(window);
+        a.play(a.view.windowApp.surface.openChirp);     // hidden to the person until now: a show, as a reveal's
     } else if (prAppWindowSurface(window, &surface) != PrStatus_Ok || !coverScreen(surface)) {
         std::fprintf(stderr, "nexus: the overlay could not be given the whole screen (no native view, window or "
             "screen), so it covers the screen's work area only, inside the menu bar or the taskbar\n");
