@@ -1057,9 +1057,10 @@ void everyBindingRunsOncePerPress() {
     {
         Harness h;
         table = h.view.windowApp.shortcuts;
-        // The keys Glenn named are press-only: Command-W, Command-T, Command-Escape, Command-H; tab switching repeats.
+        // The keys Glenn named are press-only: Command-W, Command-T, Command-Escape, Command-H, and stepping through an
+        // AI's sessions (Command-Up/Down); tab switching alone repeats.
         for (const auto command : {WindowCommand::CloseTab, WindowCommand::OpenTerminal, WindowCommand::Stop,
-                 WindowCommand::HideMode, WindowCommand::Help, WindowCommand::Zoom}) {
+                 WindowCommand::HideMode, WindowCommand::Help, WindowCommand::Zoom, WindowCommand::StepSession}) {
             const Shortcut* s = bindingOf(h, command);
             CHECK(s != nullptr && !s->repeats);
         }
@@ -1364,9 +1365,9 @@ void draftAndScrollStayWithTheirAI() {
     CHECK(position().offset.y.raw == position().range.top.raw);
     h.key(PrAppKey_Down, PrAppKeyCode_ArrowDown, PrAppModifierFlag_Control);
     CHECK(position().offset.y.raw == position().range.bottom.raw);
-    h.key(PrAppKey_Up, PrAppKeyCode_ArrowUp, style::kCommand);
+    h.key(PrAppKey_Up, PrAppKeyCode_ArrowUp, style::kCommand | style::kOption);
     CHECK(position().offset.y.raw == position().range.top.raw);
-    h.key(PrAppKey_Down, PrAppKeyCode_ArrowDown, style::kCommand);
+    h.key(PrAppKey_Down, PrAppKeyCode_ArrowDown, style::kCommand | style::kOption);
     CHECK(position().offset.y.raw == position().range.bottom.raw);
     CHECK(h.model.tab(0).draft == "for f2");
 }

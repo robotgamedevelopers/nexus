@@ -11,7 +11,8 @@
 //   - a press on a tab not selected only selects it, and a double-click on one selects it and opens nothing, in no
 //     frame (Glenn, 2026-12-04: "remove the account selection double click on tab for AIs");
 //   - a sideways drag from the tab is the tab's move, as ever;
-//   - Command-N sends one create, and the new session, once the server holds it, is at the top and shown.
+//   - Command-N sends one create, and the new session, once the server holds it, is at the top and shown;
+//   - Command-Up/Down step through the sessions in the menu's order, no wrap, one step a press, and open no menu.
 //
 // No clock (the frames' time is made up), no process, no socket, no network.
 
@@ -224,6 +225,25 @@ struct Window {
         e.keyboard.key = PrAppKey('N');
         e.keyboard.code = PrAppKeyCode_KeyN;
         input(e);
+        e.kind = PrAppEventKind_KeyUp;
+        input(e);
+        frame();
+    }
+    // Command-Up (`up`) or Down, pressed and released; `repeats` key repeats while held before the release.
+    void commandArrow(bool up, int repeats = 0, PrAppModifierFlags extra = 0) {
+        PrAppEvent e{};
+        e.kind = PrAppEventKind_KeyDown;
+        e.modifiers = style::kCommand | extra;
+        e.keyboard.key = up ? PrAppKey_Up : PrAppKey_Down;
+        e.keyboard.code = up ? PrAppKeyCode_ArrowUp : PrAppKeyCode_ArrowDown;
+        input(e);
+        frame();
+        for (int i = 0; i < repeats; ++i) {
+            e.keyboard.repeat = true;
+            input(e);
+            frame();
+        }
+        e.keyboard.repeat = false;
         e.kind = PrAppEventKind_KeyUp;
         input(e);
         frame();
@@ -445,6 +465,31 @@ void commandNMakesAndShows() {
     CHECK(w.view.prompt != kPrLayoutNodeNone && prUiFocus(w.ui) == w.view.prompt);
 }
 
+// Command-Up/Down: the session above or below the shown one in the menu's order, no wrap; a held key steps once, on its
+// press (bindings fire on press only); Command-Option-Up/Down step nothing (they scroll the transcript); no step opens
+// the menu, and one with the menu open closes it. The sessions have no names of their own (each is labelled by its
+// prompt). Plant: add "step_session" to the default repeating_keys; the held-key check fails.
+void commandArrowsStep() {
+    Window w({{1, "first"}, {2, "second"}, {3, "third"}, {4, "fourth"}});
+    CHECK(w.transcriptHas("first"));                 // the bottom row
+    w.commandArrow(false);
+    CHECK(w.transcriptHas("first"));                 // no wrap past the bottom
+    w.commandArrow(true);
+    CHECK(w.transcriptHas("second") && !w.menuShows());
+    w.commandArrow(true, 1);                         // pressed, then one repeat: one step (press only)
+    CHECK(w.transcriptHas("third"));
+    w.commandArrow(true);
+    CHECK(w.transcriptHas("fourth"));
+    w.commandArrow(true);
+    CHECK(w.transcriptHas("fourth"));                // no wrap past the top
+    w.commandArrow(false, 0, style::kOption);
+    CHECK(w.transcriptHas("fourth"));                // Command-Option-Down scrolls; the session stays
+    w.click(w.tabNode("rowan"));
+    CHECK(w.menuShows());
+    w.commandArrow(false);
+    CHECK(w.transcriptHas("third") && !w.menuShows());
+}
+
 // A closed session leaves the menu; with one left, the tab shows the AI's name alone and the tab opens nothing.
 // Plant: keep a closed session's row.
 void closedLeaves() {
@@ -476,6 +521,7 @@ int main() {
     aSidewaysDragMovesTheTab();
     theMenuFitsANarrowWindow();
     commandNMakesAndShows();
+    commandArrowsStep();
     closedLeaves();
     if (failures) {
         std::fprintf(stderr, "session menu window tests: %d failure(s)\n", failures);

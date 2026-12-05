@@ -1521,6 +1521,13 @@ void FrameHost::wire() {
                 link->requestHistory(session->id, session->info.contextEpoch, session->first);
         }
     };
+    // Command-Up/Down: the session above or below the shown one in the list (sync::stepSession), shown as a click would.
+    view->stepSession = [this](int step) {
+        if (!model->tab_count()) return;
+        const Tab& tab = model->tab(model->active());
+        const auto to = sync::stepSession(sync::sessionRows(accountState_, tab.name, mirror.session(tab.id)), step);
+        if (to && view->showSession) view->showSession(to);
+    };
     view->limitOffer = [this] { return currentLimit(); };
     view->resolveLimit = [this](const LimitOffer& shown, const std::string& choice) {
         if (!link || !shown.connected || !shown.request || shown.waiting || shown != currentLimit()) return;

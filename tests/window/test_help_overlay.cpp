@@ -1107,10 +1107,10 @@ void shippedEssentialsAndNoReload() {
     // Plants: the old Essentials; "Reading the conversation" back; a section heading back.
     const std::vector<std::pair<std::string, std::vector<std::string>>> groups{
         {"Essentials", {"overlay", "escape", "help"}},
-        {"AI", {"model", "effort", "stop", "hide_mode"}},
+        {"AI", {"model", "effort", "stop", "hide_mode", "scroll_top", "scroll_bottom"}},
         {"Sound", {"/quiet", "/loud"}},
         {"Prompt", {"hold", "send_now", "force_send", "newline", "clear_draft", "quote_click"}},
-        {"Tabs", {"tab_select", "tab_step", "session_new", "terminal_open", "tab_close", "tab_move"}},
+        {"Tabs", {"tab_select", "tab_step", "session_new", "session_step", "terminal_open", "tab_close", "tab_move"}},
         {"Conversation", {"/clear", "/compact", "/goal", "/goal", "/stop"}},
         {"Model and account", {"/account", "/model", "/effort", "/logout", "/usage", "/info"}},
     };
@@ -1144,6 +1144,16 @@ void shippedEssentialsAndNoReload() {
     const HelpRow* newSession = rowOf(sheet, "session_new");
     CHECK(newSession && newSession->text == "New session with this AI" &&
           newSession->chords == std::vector<std::string>{"Command+N"});
+    // Command-Up/Down step through the AI's sessions; the scroll to the transcript's ends is Command-Option-Up/Down.
+    const HelpRow* stepSession = rowOf(sheet, "session_step");
+    CHECK(stepSession && stepSession->text == "Previous or next session" &&
+          stepSession->chords == (std::vector<std::string>{"Command+ArrowUp", "Command+ArrowDown"}));
+    // Both are listed: the scroll moved to a chord nobody would guess. Plant: scroll_top back in _HELP_UNLISTED.
+    const HelpRow* top = rowOf(sheet, "scroll_top");
+    const HelpRow* bottom = rowOf(sheet, "scroll_bottom");
+    CHECK(top && std::find(top->chords.begin(), top->chords.end(), "Command+Option+ArrowUp") != top->chords.end());
+    CHECK(bottom && std::find(bottom->chords.begin(), bottom->chords.end(), "Command+Option+ArrowDown") !=
+          bottom->chords.end());
     const HelpSheet bound = sheetWith(R"({"reload_dashboard_keys":["Command+R"]})");
     CHECK(rowOf(bound, "dashboard_reload") != nullptr);
 }
