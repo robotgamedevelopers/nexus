@@ -599,9 +599,11 @@ an older reader skips the tag as any trailing extension (`store_unit_clean`, `du
 ### Archived sessions
 
 An archive (Command-W) is a close the person may undo (Command-L); a `/close` stays final. No format number moves:
-the record stays 3/3 and the snapshot 4/4. The store writes an optional tag `0xAA` and a u64, the time it was archived
-in milliseconds of the server's wall clock (0: not known), last of the info extensions (after `0xA9`'s names when
-there are any), in a framed SetInfo change and at the end of the session's snapshot frame, and only beside the closed
+the record stays 3/3 and the snapshot 4/4. The store writes an optional tag `0xAC` (the byte left for it beside the
+open turn's mail, `0xAA`) and a u64, the time it was archived in milliseconds of the server's wall clock (0: not
+known): last of a framed SetInfo change (after `0xA9`'s names and `0xAB`'s clean mark when there are any) and last of
+the session's snapshot frame (after the turn mail `0xAA` and ended work `0xAE`, which a build from before it reads
+first), and only beside the closed
 tag `0xA5`: without it the tag means nothing and is read as no archive (`store_unit_archived` pins the bytes). A
 load is one step: a SetInfo of the session's info with neither tag, its driver cleaned (no turn open, nothing
 waiting, no continuation or model choice owed), each queued prompt taken, and, when any prompts were not sent, a notice
@@ -618,7 +620,7 @@ such a page named: an older server has no `archived-page` (the command exits non
 lists no archived sessions), so it never reads a `Load`; were one to reach it, it reads the kind as None, counts it
 and changes nothing. An older window skips `archived_ms` and never sends a load.
 
-Rolling back to a build from before this one: an older reader skips `0xAA` as any trailing extension and reads the
+Rolling back to a build from before this one: an older reader skips `0xAC` as any trailing extension and reads the
 session by `0xA5` alone: closed, kept whole, never written again, as any closed session there. Rolling forward again
 it reads as archived, with its time. A loaded session carries neither tag and reads as open everywhere.
 ### Attention marks, the window's view and plain-language notices

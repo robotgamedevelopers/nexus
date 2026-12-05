@@ -44,7 +44,7 @@
 // end with 0xA1 and str session account. An absent owner makes a harness ID ineligible for resume. An info (a SetInfo
 // change, or a session's frame in the snapshot) of a closed session ends with the tag 0xA5, after every other tag; an
 // older reader skips it (the session reads as open there), and a frame without it is a session still open. An archived
-// session's info ends, after the names (0xA9), with 0xAA and u64 when it was archived: written only with 0xA5, so an
+// session's info ends, after the names (0xA9), with 0xAC and u64 when it was archived: written only with 0xA5, so an
 // older reader holds it closed and writes it no more, and this build may load it with an info that has neither.
 //
 // Across versions (docs/formats.md): a reader skips, in a framed format, what a later one adds at the end of a frame
@@ -138,7 +138,8 @@ struct Info {
     // clean.
     bool clean = false;
     // Archived (Command-W), with `closed`: kept, read-only to an older build, and loaded by this one (Command-L), which
-    // writes the info again with neither. When, in ms of the server's wall clock (0: not known). Tag 0xAA, after 0xA9.
+    // writes the info again with neither. When, in ms of the server's wall clock (0: not known). Tag 0xAC (0xAA is the
+    // turn mail), after 0xA9.
     bool archived = false;
     std::uint64_t archived_ms = 0;
     bool operator==(const Info&) const = default;

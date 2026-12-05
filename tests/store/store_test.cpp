@@ -2012,8 +2012,8 @@ void test_names() {
     }
 }
 
-// An archived session (Info::archived, archived_ms; the trailing tag 0xAA, written only beside the closed tag 0xA5):
-// the record carries 0xA5 then 0xAA and the time, so a reader from before, which skips the unknown tag, reads the
+// An archived session (Info::archived, archived_ms; the trailing tag 0xAC, written only beside the closed tag 0xA5):
+// the record carries 0xA5 then 0xAC and the time, so a reader from before, which skips the unknown tag, reads the
 // session as closed for good; across a crash and a compaction it reads back archived with its time; a load is the
 // info with neither tag, and the session reads back open; the tag without the closed one means nothing. Plants: drop
 // get_archived from the snapshot read (the compacted check fails); write the tag without 0xA5 (the record check fails).
@@ -2045,7 +2045,7 @@ void test_archived() {
         CHECK_OK(j.open(r));
         Writer tail;
         tail.u8(0xA5);
-        tail.u8(0xAA);
+        tail.u8(0xAC);
         tail.u64(1764892800123);
         const auto& want = tail.out();
         CHECK(r.records.size() >= 2);

@@ -342,7 +342,7 @@ void get_names(Reader& r, Info& info) {
     }
 }
 
-// Optional trailing tag, last of a SetDriver change and last of a session's snapshot frame (after 0xAA): what became
+// Optional trailing tag, last of a SetDriver change and of a session's snapshot frame (after 0xAA; before 0xAC): what became
 // of the session's last driver's work, owed to the AI until its driver confirms it received it. The driver-alive flag
 // (u8), the lines (u32 count, each str), the notice's id (u64), the turn that carried it (u64, 0: not yet written) and
 // why it is sent again (u8: 0 not, 1 a restart, 2 its driver ended), then newer evidence about its lines seen while
@@ -399,7 +399,7 @@ void get_clean(Reader& r, Info& info) {
 // known). It rides only with the closed tag 0xA5, so an older reader, which skips
 // it, reads the session as closed and writes it no more; this build reads the pair as archived. A load writes the
 // info with neither (store.h, docs/formats.md "Archived sessions").
-constexpr std::uint8_t kSessionArchived = 0xAA;
+constexpr std::uint8_t kSessionArchived = 0xAC;
 void put_archived(Writer& w, const Info& info) {
     if (!info.closed || !info.archived) return;
     w.u8(kSessionArchived);
