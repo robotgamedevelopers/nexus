@@ -1397,3 +1397,9 @@ customization may change anything here (R209, R018).
 - Date: 2026-12-05. Source: live, to Rowan.
 - Words: "This is meant as a specification for *vanilla* nexus." + "Not as something that must hold, after somebody forks and extends it and customizes it."
 - Rule: The spec describes vanilla nexus's shipped defaults; nothing in it binds a fork or a person's customization.
+
+### R210 — The generic selection sound
+
+- Date: 2026-12-05. Source: live, to Rowan's coordinator.
+- Words: "can you please make sure when I go "enter" in archive session, it just plays the same "bloop" as tab selection? This is our generic "selection" sound see."
+- Rule: The tab's "bloop" is the generic selection sound, `sounds.select` (`sounds.tab` names it). Yes on "Archive session?" plays it once, alone, with no close or accept cue beside it; which cue a modal's yes plays is its declaration's `accept_cue` in Starlark.

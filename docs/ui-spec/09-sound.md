@@ -107,13 +107,14 @@ attack to 0.1 ms, the gain to 1/65535 (a gain above 0 never rounds to 0) (fixed)
 
 ## 9.4 The slots
 
-The window has 20 slots; what plays each one is in 9.5. In words, then values (every value below is configurable at its key):
+The window has 21 slots (`tab` names `select`, so 20 sounds); what plays each one is in 9.5. In words, then values (every value below is configurable at its key):
 
 - **`startup`**: a synth swell from F#3 up 19 semitones to about C#5 over 850 ms, loudest at the middle, so it has no
   attack click. Warm and soft.
 - **`open`**: a struck sine from D#4 up almost an octave and a half to G#5 in 145 ms: quick, bright, upward.
 - **`close`**: the mirror of `open`, longer and lower: F5 falling 18 semitones to B3 in 165 ms.
-- **`tab`**: a short struck tap falling F5 to C5 in 42 ms.
+- **`select`**: the generic selection sound, the "bloop": a short struck tap falling F5 to C5 in 42 ms (R210).
+- **`tab`**: the name `"select"`: a tab selected plays the generic selection sound (R210).
 - **`step`**: the smallest cue: G#6 falling a little to F#6 in 24 ms at about -38 dBFS.
 - **`confirm`**: a struck sine rising a minor sixth, D5 to A#5, in 80 ms: "done".
 - **`cancel`**: Build this: a thin flat 285 Hz tone of 30 ms (an octave under the middle of the new-session note) that rises over
@@ -140,7 +141,8 @@ The window has 20 slots; what plays each one is in 9.5. In words, then values (e
 | `sounds.startup` | `from_hz` 185, `to_hz` 555, `duration_ms` 850, `gain` 0.11, `synth` true |
 | `sounds.open` | 310, 820, 145 ms, 0.11 |
 | `sounds.close` | 680, 245, 165 ms, 0.09 |
-| `sounds.tab` | 710, 510, 42 ms, 0.07 |
+| `sounds.select` | 710, 510, 42 ms, 0.07 |
+| `sounds.tab` | `"select"` (the same sound by name) |
 | `sounds.step` | 1660, 1440, 24 ms, 0.012 |
 | `sounds.confirm` | 580, 920, 80 ms, 0.09 |
 | `sounds.cancel` | 285, 285, 30 ms, 0.05, `attack_ms` 12, `decay_ms` 15 |
@@ -194,7 +196,8 @@ nudge having been its sound.
 |---|---|---|
 | the person changes the selected tab: a tab key, a number, a click, the touch tab list | the selection moved (a key at an end or the tab already selected plays nothing, R185), and the tab left still exists | `tab` |
 | a tab closes: Command-W on a terminal's or another closable tab | once, on the press, before the close; the tab then selected plays no `tab` | `session_close` |
-| an AI session closes: "Archive session?" answered yes, a clean session archived at once, or Command-W on a new session's page | once, on the press; in place of the accept cue, never both (R179, R180) | `session_close` |
+| "Archive session?" answered yes: Enter, Return, a click or a tap on yes | once, on the press; its `accept_cue` `"select"`, alone: no `session_close`, `confirm` or other cue beside it (R210) | `select` |
+| an AI session closes without a question: a clean session archived at once, or Command-W on a new session's page | once, on the press (R180) | `session_close` |
 | "Archive session?" shows | its `open_cue`; asking is otherwise silent | `modal_open` |
 | Command-N makes a new session, also from the open session menu | once, on the press, before the create goes; nothing on a held key's repeat, a second press while one is being made, or when the server brings the session (R182) | `session_new` |
 | an account finishes signing in | it needed sign-in in the last state and does not now | `ready` |
@@ -213,7 +216,7 @@ session close.
 | event | condition | slot |
 |---|---|---|
 | back out of any modal: Escape, or a press outside it (help sheet, ask card and vault, server dialog, account dialog and card, selector cards and pickers, policy modals) | a modal with a cancel; not a repeat; no input method composing (R177) | `cancel` |
-| accept in any modal: a policy modal's yes (Enter; /logout's question), the server dialog's Enter, a secret given, a vault name opened, a pick in the account dialog, a model, effort or `/select` pick, an account popover pick | an action with its own cue (`own_cue`: archive) plays only that | `confirm` |
+| accept in any modal: a policy modal's yes (Enter; /logout's question), the server dialog's Enter, a secret given, a vault name opened, a pick in the account dialog, a model, effort or `/select` pick, an account popover pick | a modal whose `accept_cue` is `"select"` (archive) plays `select` instead (R210); an action with its own cue (`own_cue`) plays only that | `confirm` |
 | a selector card, the account popover or the ask card appears | the first frame it shows | `dialog` |
 | the lit row of a selector, picker or the account popover moves | the card was already showing and the light moved (R185) | `step` |
 
