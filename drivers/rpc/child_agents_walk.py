@@ -27,7 +27,9 @@ only the walk moves (to pass Turn.idle's grace), and nothing leaves the process:
 --faulty-zero-on-success walks the driver before RpcChildAgents.tla, which wrote zero only when the parent's turn
 completed (ZeroOnSuccessSpec); --faulty-blind the driver that never saw an agent's start (BlindSpec);
 --faulty-park-reap the driver before parking, which reaped Antigravity's host at every turn's end (ParkReapSpec; walk
-it with seed 4). TLC must reject each one's trace with TraceMatches violated: the binding can fail.
+it with seed 4). TLC must reject each one's trace with TraceMatches violated: the binding can fail. --faulty-no-note
+walks the driver before backends.reload_note (NoNoteSpec; seed 4): a new Antigravity host after a stop, a failure or
+its own work says nothing of agy's restart notice, and TLC rejects its trace at that send (a deadlock).
 """
 
 import argparse
@@ -49,7 +51,8 @@ MAX_TURN = 1000     # RpcChildAgents.tla MaxTurn and MaxWork: bounds the walk ne
 MAX_WORK = 1000
 MAX_RUNNING = 3
 SID = "provider-session"
-FAULTS = ("zero-on-success", "blind", "park-reap")
+FAULTS = ("zero-on-success", "blind", "park-reap", "no-note")
+NOTE = "there was no restart"     # backends.reload_note's words: the prompt the harness is given carries the note
 PARKS = frozenset(driver.PARKS)     # the harnesses that park, whatever a fault makes the driver do
 TRACKERS = (backends.CodexAgents, backends.GrokAgents, backends.MuseAgents, backends.AntigravityAgents)
 KEY_PREFIX = {"codex": "thread-", "grok": "", "muse": "item-", "antigravity": "call-"}
@@ -71,9 +74,10 @@ class Harness:
     """The harness's process, in this process: answers the driver's calls, and writes what the walk tells it to. Each
     agent notification carries `_walk`, its kind, which no tracker reads: the walk's ledger of what was read."""
 
-    def __init__(self, name, rng):
+    def __init__(self, name, rng, noted=lambda: None):
         self.name = name
         self.rng = rng
+        self.noted = noted      # told when a prompt carries the driver's note (backends.reload_note)
         self.alive = True
         self.proc = Proc(self)
         self.tid = None
@@ -91,6 +95,8 @@ class Harness:
         if "id" not in msg or "method" not in msg or msg["id"] == -1:
             return      # a notification (initialized, session/cancel) or an interrupt
         m, p = msg["method"], msg.get("params") or {}
+        if m in ("session/prompt", "turn/start") and NOTE in json.dumps(p):
+            self.noted()
         result = self.answer(m, p, msg["id"])
         if result is False:
             return      # held
@@ -282,7 +288,7 @@ class Walk:
             return
         t = self.turn if self.up else None
         self.records.append({
-            "op": op, "a": a, "keep": keep, "up": self.up, "open": self.open, "host": self.host(),
+            "op": op, "a": a, "keep": keep, "noted": False, "up": self.up, "open": self.open, "host": self.host(),
             "running": sorted(self.running), "known": sorted(self.known()),
             "reported": t.children if t is not None else 0, "busy": t.busy if t is not None else False,
             "hq": list(self.hq), "dq": list(self.lines), "sOpen": self.s_open, "sCount": self.s_count,
@@ -290,6 +296,14 @@ class Walk:
 
     def reaped(self):
         self.running, self.on_host, self.hq = set(), set(), []
+
+    def noted(self):
+        """The prompt of the turn last sent carries the driver's note: its send record says so."""
+        sends = [r for r in self.records if r["op"] == "send"]
+        if not sends:
+            self.broken.append("child_agents_walk.py: a note came with no send")
+        else:
+            sends[-1]["noted"] = True
 
     # ---- The driver's process ----
 
@@ -345,6 +359,8 @@ class Walk:
         walk = self
         if self.faulty == "park-reap":
             driver.PARKS = set()    # the driver before parking: Antigravity's host reaped at every turn's end
+        if self.faulty == "no-note":
+            backends.reload_note = lambda turn, loaded: None    # the driver before the note
         real_init, real_run, real_idle = driver.Turn.__init__, driver.Turn.run, driver.Turn.idle
         real_release, real_child_agents, real_reaped = driver.Turn.release, driver.Turn.child_agents, driver.Turn.reaped
 
@@ -365,9 +381,9 @@ class Walk:
             finally:
                 walk.idling = False
 
-        async def release(turn, stopped=False):
+        async def release(turn, stopped=False, why=driver.ENDED_STOPPED):
             held = turn.host is not None
-            await real_release(turn, stopped)
+            await real_release(turn, stopped, why)
             if held and not turn.abandoned:
                 walk.reaped()
                 walk.record("release")
@@ -403,7 +419,7 @@ class Walk:
             cls.update = tracked(cls.update)
 
         async def subprocess_exec(*command, **kwargs):
-            walk.app = Harness(walk.harness, walk.rng)
+            walk.app = Harness(walk.harness, walk.rng, walk.noted)
             return walk.app.proc
 
         async def to_thread(f, *a, **k):
@@ -584,7 +600,8 @@ def write(records, out, keeps, parks):
         hq = ", ".join(f"[kind |-> {tla(k)}, agent |-> {tla(a)}]" for k, a in r["hq"])
         dq = ", ".join(f"[kind |-> {tla(k)}, n |-> {n}]" for k, n in r["dq"])
         rows.append(
-            f"[op |-> {tla(r['op'])}, a |-> {tla(r['a'])}, keep |-> {tla(r['keep'])}, up |-> {tla(r['up'])}, "
+            f"[op |-> {tla(r['op'])}, a |-> {tla(r['a'])}, keep |-> {tla(r['keep'])}, noted |-> {tla(r['noted'])}, "
+            f"up |-> {tla(r['up'])}, "
             f"open |-> {tla(r['open'])}, host |-> {tla(r['host'])}, running |-> {tla_set(r['running'])}, "
             f"known |-> {tla_set(r['known'])}, reported |-> {r['reported']}, busy |-> {tla(r['busy'])}, "
             f"hq |-> <<{hq}>>, dq |-> <<{dq}>>, sOpen |-> {tla(r['sOpen'])}, sCount |-> {r['sCount']}, "

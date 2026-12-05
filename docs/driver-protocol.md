@@ -540,6 +540,25 @@ nothing. A turn that fails or is stopped reaps the host as before; so does a sig
 account's receipt first). `models/RpcChildAgents.tla` models the park (`ParkedQuiet`, `NoFalseRestart`, reversed
 witnesses `WRpcParkReap` and `WRpcParkStale`), and drivers/rpc/child_agents_walk.py binds the driver to it.
 
+A parked host still ends at a stop, a failed turn, its own work between turns, a sign-out, or tools that cannot be
+reconnected, and the next turn loads the conversation into a new process, which agy reports as a server restart. The
+driver then puts a note at the start of that turn's prompt, after agy's notice: there was no restart, why nexus started
+Antigravity again (`Turn.host_ended`, the `ENDED_*` reasons), and that what ran in the old process ended with it
+(`backends.reload_note`, `driver.RELOAD_NOTICE`). The first host of a driver's life follows a real restart (the
+server's, or this AI's driver's), so agy's notice is true and gets no note. `models/RpcChildAgents.tla` owes the note
+exactly then (`NoteOwed`, `NoFalseNotice`, reversed witness `WRpcNoNote`), and the walk's trace records whether each
+prompt carried it.
+
+The same rule for every harness: the AI hears that its work was stopped only when it was, and never that a server
+restarted when none did. Codex, Grok and Muse say nothing of a restart on a new process, and the driver adds nothing.
+Muse keeps a child whose host stopped; the driver closes it with a reason that names a restart only after one, and
+otherwise says why the host ended (`backends.muse_close_reason`). Claude Code also says nothing of a new process. When
+the Claude driver starts one within its life (a renewed login, nexus tools that cannot be reconnected) while background
+commands or sub-agents were running, the next prompt says what stopped and why, and that there was no restart
+(`stoppedNote`). With nothing running, it says nothing. The harnesses' own side is checked live where each is signed
+in: `drivers/rpc/live_restart_notice.py` (Codex, Grok, Antigravity, Muse: `NEXUS_LIVE_HARNESS`, `NEXUS_LIVE_ACCOUNT`,
+`NEXUS_LIVE_BINARY`) and `npm run test:live` in drivers/claude. Both spend a subscription and never run in CI.
+
 `wake`, and `send`'s `wake`, came into version 1 as a kind and a field an older reader skips (rule 8): an older server
 skips a wake, and the AI then has the results with its next prompt; an older driver never writes one, so it is never
 sent a `wake` send. The Claude driver keeps its query between turns, and Claude Code begins a turn of its own with its background agents' results: the driver writes the wake at that turn's first message, holds the turn, and takes it as the wake's (`models/ClaudeDriver.tla`, `Wake` and `SendOwn`); a send that crossed the wake shows that turn first, and its own prompt goes in once that turn ends. The rpc driver (drivers/rpc) keeps the host for Muse, Grok and Codex. Codex begins no turn of its own and shows its model a sub-agent's result only through wait_agent, so the driver gathers each result from the sub-agent's own thread (its `turn/completed` items) and gives them in full as the wake turn's prompt, or ahead of the prompt of a send that crossed the wake (fixtures/codex-0.167.2-subagent-after-turn.json). Muse and Grok each begin a turn of their own with the results (Grok's is the prompt a `_x.ai/queue/changed` names, ended by its `turn_completed`, fixtures/grok-1.0.88-subagent-after-turn.json).

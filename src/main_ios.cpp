@@ -72,6 +72,7 @@
 #include "client_lock.h"
 #include "client_lock_platform.h"
 #include "client_home.h"
+#include "client_home_keep.h"
 #include "frame_host.h"
 #include "hitch.h"
 #include "frame_trace.h"
@@ -142,14 +143,9 @@ struct App {
     // The terminal tabs, whose shells run on the server (remote_terminals.h), while the window is open and linked.
     std::unique_ptr<RemoteTerminals> terminals;
     std::unique_ptr<VoiceWindow> voice;
-    // What the window keeps for its server (tab_order.h ServerKept), set up once the server is known (keepServer): the
-    // kept files' writer and stores, and what the AI strip starts from, as keepHome read it.
-    StoreWriter* writer = nullptr;
-    KeptDraftsStore keptDrafts;
-    ComposerStore composerStore;
-    std::vector<std::string> savedOrder;
-    std::string savedAI;                    // the saved tab's AI, which waits for its tab; empty: none waits
-    bool chose = false;                     // the strip's selection is the person's (AIStrip::personSelected)
+    // What the window keeps in its client home (client_home_keep.h), the server's part once the server is known
+    // (keepServer).
+    ClientHome homeKept;
     HitchDetector hitch{HitchClock{[](void*) { return prTimeMonotonicMilliseconds(); }, nullptr},
         HitchLog{[](void*, const char* line) { std::fprintf(stderr, "%s\n", line); }, nullptr}};
 };
@@ -300,28 +296,13 @@ void stopLock(App& a) {
     a.iosLock.reset();
 }
 
-// What the window keeps for `server`, the one its link is about to reach (main.cpp does the same at launch, where the
-// server is known from the start): the drafts kept for AIs without a tab, given back as each AI's tab arrives, and
-// every AI tab's held message and draft (tab_order.h ServerKept), each change then saved for that server. Before the
-// link starts no state has come, so the strip has taken nothing and is made again from what keepHome read.
+// What the window keeps for `server`, the one its link is about to reach (main.cpp reads it at launch, where the
+// server is known from the start): the drafts kept for AIs without a tab and every AI tab's held message and draft
+// (client_home_keep.h ClientHome::keepServer), each change then saved for that server.
 void keepServer(App& a, const std::string& server) {
     if (!a.home.empty()) a.sounds.keep(a.home, server);     // each conversation's /quiet, kept for this server
-    if (!a.host.keep || a.host.strip.taken()) return;
-    std::vector<std::string> warnings;
-    ServerKept kept = loadServerKept(a.keptDrafts, a.composerStore, server, &warnings);
-    for (const std::string& line : warnings) std::fprintf(stderr, "nexus: %s\n", line.c_str());
-    a.host.strip = sync::AIStrip(a.savedOrder, a.chose ? std::string() : a.savedAI, std::move(kept.drafts));
-    if (a.chose) a.host.strip.personSelected();
-    a.host.keptStore = kept.draftsReadable ? &a.keptDrafts : nullptr;
-    a.host.composers = ComposerKeeper(std::move(kept.composers));
-    a.host.composerStore = kept.composersReadable ? &a.composerStore : nullptr;
-}
-
-// Saves every AI tab's held message and draft as they are now and waits for the write: the app is leaving the
-// foreground or closing, and the system may end it without another frame (a swipe away in the app switcher).
-void keepNow(App& a) {
-    a.host.keepComposers();
-    if (a.writer) a.writer->flush();
+    for (const std::string& line : a.homeKept.keepServer(a.host, server))
+        std::fprintf(stderr, "nexus: %s\n", line.c_str());
 }
 
 // The app's own events (PrStudioAppDesc::event): the local clock's timer, the app's lifecycle, the screen lock, and the
@@ -337,7 +318,7 @@ void appEvent(void* context, PrStudioApp*, const PrAppEvent* e) {
     switch (e->kind) {
     case PrAppEventKind_LifecycleChanged:
         a.iosLock->lifecycle(iosLifecycle(prAppLifecycle(app)));
-        if (prAppLifecycle(app) != PrAppLifecycle_Active) keepNow(a);
+        if (prAppLifecycle(app) != PrAppLifecycle_Active) a.homeKept.keepNow(a.host);
         break;
     case PrAppEventKind_ScreenLocked: a.iosLock->screenLocked(); break;
     case PrAppEventKind_Timer: {
@@ -413,7 +394,7 @@ bool open(void* context, PrStudioWindow* window) {
 
 void closeWindow(void* context, PrStudioWindow*, PrStatus) {
     App& a = appOf(context);
-    keepNow(a);
+    a.homeKept.keepNow(a.host);
     a.frameTrace.flush();
     stopLock(a);
     a.window = nullptr;
@@ -526,93 +507,20 @@ void trace(void* context, const PrStudioWindowFrameTimes* t) {
     }
 }
 
-// The client home's files, as the desktop window reads and keeps them (main.cpp): the applied client policy
-// (policy.bundle.json, docs/policy.md), the AIs' saved order, the tab layout, the selected tab and the text scale.
+// The client home's files: the applied client policy (policy.bundle.json, docs/policy.md), the frame trace, and what
+// every window keeps (client_home_keep.h: the AIs' saved order, the tab layout, the selected tab, the text scale, hide
+// mode, and once the server is known its kept drafts and held messages).
 void keepHome(App& a, const std::string& home) {
     static StoreWriter writer;
-    a.writer = &writer;
-    static TabOrderStore order;
-    static TabOrderStore selection;
-    static TabOrderStore scale;
-    static TabOrderStore hideStore;
-    static TabOrderStore layoutStore;
     if (home.empty()) return;
     const auto traceStore = writer.wrap(frameTraceStore(home + "/performance.jsonl"));
     a.frameTrace.write = [traceStore](const std::string& batch) { std::string why; traceStore.write(batch, &why); };
     a.view.application->watch(home + "/policy.bundle.json");
-    order = writer.wrap(fileTabOrderStore());
-    selection = writer.wrap(fileSelectedTabStore());
-    scale = writer.wrap(fileTextScaleStore());
-    hideStore = writer.wrap(fileHideModeStore());
-    layoutStore = writer.wrap(fileLayoutStore());
-    a.keptDrafts = writer.wrap(fileKeptDraftsStore());
-    a.composerStore = writer.wrap(fileComposerStore());
-    std::string warning;
-    std::vector<std::string> savedOrder = loadTabOrderNames(order, &warning);
-    if (!warning.empty()) std::fprintf(stderr, "nexus: %s\n", warning.c_str());
-
-    SavedLayout savedLayout;
-    bool haveLayout = false;
-    bool layoutReadable = true;
-    std::string text, error;
-    if (layoutStore.read(&text, &error)) {
-        haveLayout = parseLayout(text, &savedLayout);
-        if (!haveLayout) error = "unrecognized or malformed layout";
-    }
-    if (!error.empty()) {
-        layoutReadable = false;
-        std::fprintf(stderr, "nexus: %s could not be restored (%s); leaving the file in place\n",
-            layoutStore.where.c_str(), error.c_str());
-    }
-    a.host.layout = TabLayout(std::move(savedLayout));
-    a.host.layoutStore = layoutReadable ? &layoutStore : nullptr;
-    a.view.restoreTabLayout = [&a] {
-        if (!a.view.windowApp.layoutGeneration) return;
-        a.host.groupPolicyReady = true;
-        a.host.restoreLayout();
-    };
-
-    SavedTab savedTab;
-    bool savedSelection = haveLayout && !a.host.layout.saved().selected.empty();
-    if (!haveLayout) {
-        warning.clear();
-        savedTab = loadSavedTab(selection, &warning, &savedSelection);
-        if (!warning.empty()) std::fprintf(stderr, "nexus: %s\n", warning.c_str());
-    }
-    // The strip as it starts; keepServer makes it again with the drafts kept for the server, once that is known.
-    const bool waitForSaved = savedTab.kind == TabKind::AI;
-    a.savedOrder = savedOrder;
-    a.savedAI = waitForSaved ? savedTab.name : std::string();
-    a.chose = savedSelection && !waitForSaved;
-    a.host.strip = sync::AIStrip(std::move(savedOrder), a.savedAI, {});
-    if (a.chose) a.host.strip.personSelected();
-    a.view.moved = [&a] {
-        if (!a.host.strip.taken()) return;
-        std::string why;
-        if (!saveTabOrder(order, *a.model, &why)) std::fprintf(stderr, "nexus: %s\n", why.c_str());
-    };
-    a.host.keep = true;
-    a.host.selectionStore = &selection;
-    a.view.selected = [&a] {
-        a.chose = true;
-        a.host.personSelected();
-    };
-    warning.clear();
-    a.view.askedTextSteps = loadTextScale(scale, -a.view.windowApp.surface.ui.stepsDown(), a.view.windowApp.surface.ui.stepsUp(), &warning,
-        a.view.windowApp.surface.ui.defaultSteps(true));
-    if (!warning.empty()) std::fprintf(stderr, "nexus: %s\n", warning.c_str());
-    a.view.scaled = [&a] {
-        std::string why;
-        if (!saveTextScale(scale, a.look.textSteps, &why)) std::fprintf(stderr, "nexus: %s\n", why.c_str());
-    };
-    // Hide mode (docs/policy.md "Hide mode"): on unless the person last turned it off, each change saved.
-    warning.clear();
-    a.view.hideMode = loadHideMode(hideStore, &warning);
-    if (!warning.empty()) std::fprintf(stderr, "nexus: %s\n", warning.c_str());
-    a.view.hideModeChanged = [&a] {
-        std::string why;
-        if (!saveHideMode(hideStore, a.view.hideMode, &why)) std::fprintf(stderr, "nexus: %s\n", why.c_str());
-    };
+    a.homeKept.openStores(writer, home);
+    ClientHomeRead what;
+    what.serverLater = true;
+    for (const std::string& line : a.homeKept.read(what)) std::fprintf(stderr, "nexus: %s\n", line.c_str());
+    a.homeKept.keep(a.host, true);
 }
 
 // The microphone's speech, with a recorded file in place of the microphone: the same on-device recognizer, permission

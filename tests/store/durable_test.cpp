@@ -11,6 +11,7 @@
 #include "store/fs.h"
 #include "store/journal.h"
 #include "sync/actions.h"
+#include "sync/client.h"
 #include "sync/bus_peer.h"
 #include "sync/hub.h"
 #include "sync/mirror.h"
@@ -944,7 +945,11 @@ void test_friend_status() {
     CHECK(has(hub.busStatus(ada, "status text Fixing\tthe CI"), "Fixing the CI"));
     CHECK(has(hub.busStatus(ada, "status busy"), "busy for new work"));
     CHECK(has(hub.busStatus(bo, "who ada"), "\nada\tsays\tFixing the CI\tbusy for new work\n"));
-    CHECK(hub.busStatus(ada, "status text " + std::string(300, 'x')).find(std::string(201, 'x')) == std::string::npos);
+    const std::string cut = hub.busStatus(ada, "status text " + std::string(300, 'x'));
+    CHECK(cut.find(std::string(201, 'x')) == std::string::npos);
+    CHECK(has(cut, "It was 300 bytes, cut to its first 200: friends read one line of at most 200 bytes."));
+    CHECK(!has(hub.busStatus(ada, "status text Fixing the CI, then the docs; (soon!)"), "cut"));
+    CHECK(has(hub.busStatus(bo, "who ada"), "\nada\tsays\tFixing the CI, then the docs; (soon!)\t"));
     CHECK(has(hub.busStatus(ada, "status clear"), "nothing said"));
     CHECK(hub.busStatus(ada, "status maybe").empty());
     // The messages bo sent ada, with their stages; one ada answered is answered, which proves it was delivered.
@@ -1138,6 +1143,12 @@ void test_friend_notes() {
         };
         CHECK(kindsHeld("ada") == "working delivery ");      // bo's start, and its own message stuck, once
         CHECK(kindsHeld("cy").find("delivery") == std::string::npos);
+        // When it reaches its turn its sender is told so, once; a message never told stuck tells nothing.
+        notes.observe(now += 1000, {ada, bo, cy, dee}, {}, offOf, {{"nx-1-x", "ada", "bo"}, {"nx-2-y", "ada", "bo"}});
+        notes.observe(now += 1000, {ada, bo, cy, dee}, {}, offOf, {{"nx-1-x", "ada", "bo"}});
+        CHECK(kindsHeld("ada") == "working delivery delivery ");
+        CHECK(notes.held().at("ada").events.back().line == "Your message nx-1-x to bo has now reached its turn.");
+        CHECK(kindsHeld("bo").find("delivery") == std::string::npos);
         // A friend that flips between working and idle all along (a child agent or background program counts as
         // working) is one line per recipient, its latest state; the real news among the flips is kept, in order.
         for (int i = 0; i < 60; ++i) {
@@ -1150,7 +1161,7 @@ void test_friend_notes() {
         const auto flips = notes.ready("bo", now + sync::kCoalesceMs);
         CHECK(flips.size() == 2 && flips[1].find("\n- dee is out of credits on a@example.com") != std::string::npos &&
               flips[1].find("\n- dee's context was compacted") != std::string::npos &&
-              flips[1].ends_with("\n- dee is idle since 1970-01-01T00:16:46Z (it went between working and idle 60 times "
+              flips[1].ends_with("\n- dee is idle since 1970-01-01T00:16:48Z (it went between working and idle 60 times "
                                  "since your last turn)."));
         // At most kMaxHeld held, and the note says how many went: real news past the cap (flips can no longer fill it).
         for (int i = 0; i < 60; ++i) {
@@ -1993,6 +2004,46 @@ void test_archive_writes_nothing() {
         for (const auto& e : kept->transcript) CHECK(e.text.find("archived") == std::string::npos);
 }
 
+// Glenn, 2026-12-04: "so there is a dirty flag per-session, and if not dirty, no confirm"; the owner: "there is only
+// archive". A session the server makes is clean until anything but a notice goes into it, and stays so across a
+// restart; a clean session archives like any other, and the store keeps it closed and not clean. Plant: drop
+// `out.clean = i.clean` from durable.cpp toInfo; session 3 reads dirty after the restart.
+void test_clean() {
+    store::MemFs fs;
+    store::StoreOptions options;
+    {
+        server::DurableStore ds;
+        CHECK(openOn(fs, ds, options));
+        Hub hub(ds);
+        std::string why;
+        CHECK(hub.apply(ensure(1, "ada"), &why, "w"));
+        CHECK(hub.apply(create(2, "ada", 1), &why, "w"));
+        CHECK(hub.apply(create(3, "ada", 1), &why, "w"));
+        CHECK(hub.apply(act(4, ActionKind::Send, 2, "hello"), &why, "w"));
+        CHECK(ds.find(1)->info.clean && !ds.find(2)->info.clean && ds.find(3)->info.clean);
+        CHECK(hub.state().find(3) != nullptr && hub.state().find(3)->info.clean);
+    }
+    fs.crash(fs.plan_all(false));
+    {
+        server::DurableStore ds;
+        CHECK(openOn(fs, ds, options));
+        Hub hub(ds);
+        std::string why;
+        CHECK(ds.find(1)->info.clean && !ds.find(2)->info.clean && ds.find(3)->info.clean);
+        CHECK(hub.state().find(3) != nullptr && hub.state().find(3)->info.clean);
+        CHECK(hub.apply(act(5, ActionKind::Close, 3, std::string(kArchiveClose)), &why, "w"));
+        CHECK(ds.closed(3) && ds.find(3) == nullptr && hub.state().find(3) == nullptr);
+    }
+    fs.crash(fs.plan_all(false));
+    {
+        std::unique_ptr<store::Store> raw;
+        CHECK(store::Store::open(fs, "store", {}, raw).is_ok());
+        const store::Session* archived = raw ? raw->session(3) : nullptr;
+        CHECK(archived != nullptr && archived->info.closed && !archived->info.clean);
+        CHECK(raw && raw->session(1)->info.clean && !raw->session(2)->info.clean && !raw->session(2)->info.closed);
+    }
+}
+
 // A close in a batch is told only after its flush; a crash before the flush loses it whole, and the session is open,
 // counted and shown again (the window never heard of the close).
 void test_close_batch() {
@@ -2101,7 +2152,7 @@ const Group kGroups[] = {{"restart", test_restart}, {"resend", test_resend}, {"c
                          {"friend_notes", test_friend_notes}, {"friend_notes_hub", test_friend_notes_hub},
                          {"native_bus_envelope", test_native_bus_envelope},
                          {"close", test_close}, {"archive_writes_nothing", test_archive_writes_nothing},
-                         {"close_batch", test_close_batch},
+                         {"clean", test_clean}, {"close_batch", test_close_batch},
                          {"several_sessions", test_several_sessions}};
 
 } // namespace

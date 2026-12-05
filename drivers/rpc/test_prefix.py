@@ -6,7 +6,9 @@ import unittest
 import prefix_table
 
 # Budgets: the measured numbers (2026-12-04, after the trim) plus about 3 percent of slack.
-BUDGET = {"codex": {"startup": 565, "tools": 7310}, "grok": {"startup": 795, "tools": 7520},
+# Grok's startup rose 26 tokens on 2026-12-05 for its line on tools nexus does not serve (driver.GROK_TOOLS_LINE): Grok
+# ends the turn of an agent whose call is refused, a sub-agent's too (Johnny's child calling open_page).
+BUDGET = {"codex": {"startup": 565, "tools": 7310}, "grok": {"startup": 820, "tools": 7520},
           "antigravity": {"startup": 740, "tools": 7520}, "muse": {"startup": 925, "tools": 7520}}
 
 
