@@ -826,7 +826,8 @@ void turnError(Server& s, const std::string& dir, const std::string& fake) {
     }
 }
 
-// The same error with recovery on (Supervisor kMaxRecoveries; Stella's resume, 2026-11-30): never red. After the
+// The same error with recovery on (Supervisor kMaxRecoveries; Stella's resume, 2026-11-30): red at once (Glenn,
+// 2026-11-29: "if the session is broken, just make the cursor red. the end."), the recovery owed underneath. After the
 // backoff the idle driver is ended, a fresh one resumes the harness session, and the AI is told to go on by a system
 // prompt that shows nothing (Glenn, 2026-11-30); that turn answers, its reply shows, and the AI is idle.
 void turnErrorRecovers(Server& s, const std::string& dir, const std::string& fake) {
@@ -840,7 +841,7 @@ void turnErrorRecovers(Server& s, const std::string& dir, const std::string& fak
         "on-start 2 emit {\"kind\":\"done\",\"outcome\":\"ok\"}\n");
     s.send("first");
     CHECK(s.serveUntil([&] { return s.sup().owed(); }, 10));
-    CHECK(s.activity() == sync::Activity::Busy);                         // owed a recovery: not red
+    CHECK(s.activity() == sync::Activity::Down);                         // broken: red, the recovery owed
     CHECK(s.serveUntil([&] { return idle(s) && s.transcript().size() == 2; }, 10));
     CHECK((s.transcript() == std::vector<std::string>{"P first", "F going on"}));
     CHECK(s.activity() == sync::Activity::Idle && s.sup().recoveries() == 1 && s.sup().failedStarts() == 0);

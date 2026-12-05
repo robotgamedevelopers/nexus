@@ -193,6 +193,13 @@ void ctest() {
     CHECK(testsPassed("No tests were found!!!\n", &why) == 0 && !why.empty());
     why.clear();
     CHECK(testsPassed("100% tests passed out of 0\n", &why) == 0 && has(why, "no test"));
+    // ctest's -j: the cores this process may use, never the machine's when a mask allows fewer.
+    CHECK(testJobs(64, 12) == 12);   // a container or `taskset -c 0-11` on a 64-core machine
+    CHECK(testJobs(8, 0) == 8);      // macOS: no mask
+    CHECK(testJobs(8, 8) == 8);
+    CHECK(testJobs(4, 16) == 4);     // a mask naming offline cores
+    CHECK(testJobs(-1, 6) == 6);
+    CHECK(testJobs(-1, 0) == 4);
 }
 
 void tree() {
@@ -310,11 +317,43 @@ void desktop() {
     o.loginItem = false;
     CHECK(run(ctx, o, ports, r) == kExitRefused && asked.empty() && !has(joined(r.err), "desktop session") &&
           has(joined(r.err), "CMakeCache.txt"));
-    // Linux: no such check.
-    o.loginItem = true;
+    // Linux: no desktop session check; the login item is a systemd user unit instead. A systemctl whose user manager
+    // does not answer (a container, su, a machine booted without systemd) is refused before anything is written,
+    // naming --no-login-item; --no-login-item asks nothing.
     ctx.macos = false;
     ctx.self = "/nowhere-h/build/nexus";
-    CHECK(run(ctx, o, ports, r) == kExitRefused && asked.empty() && !has(joined(r.err), "desktop session"));
+    o.loginItem = true;
+    ports.which = [](const std::string& program) {
+        return program == "systemctl" ? std::string("/usr/bin/systemctl") : std::string();
+    };
+    Run manager{1, "Failed to connect to bus: No medium found\n"};
+    ports.run = [&](const std::vector<std::string>& argv, const std::string&, bool) {
+        asked.push_back(argv);
+        return manager;
+    };
+    asked.clear();
+    CHECK(run(ctx, o, ports, r) == kExitRefused && r.out.empty() && !has(joined(r.err), "desktop session"));
+    CHECK(asked.size() == 1 && asked[0] == (std::vector<std::string>{"/usr/bin/systemctl", "--user", "show-environment"}));
+    CHECK(has(joined(r.err), "no systemd user manager") && has(joined(r.err), "No medium found") &&
+          has(joined(r.err), "--no-login-item"));
+    // A dry run is refused the same way: it would fail at the login item.
+    o.dryRun = true;
+    CHECK(run(ctx, o, ports, r) == kExitRefused && has(joined(r.err), "no systemd user manager"));
+    o.dryRun = false;
+    // A user manager that answers: past the check, to the next one (this is not a build tree).
+    manager = Run{0, "HOME=/nowhere-h\n"};
+    asked.clear();
+    CHECK(run(ctx, o, ports, r) == kExitRefused && asked.size() == 1 && !has(joined(r.err), "user manager") &&
+          has(joined(r.err), "CMakeCache.txt"));
+    // --no-login-item, and WSL with no systemd (no login item for the server there): nothing asked.
+    manager = Run{1, ""};
+    asked.clear();
+    o.loginItem = false;
+    CHECK(run(ctx, o, ports, r) == kExitRefused && asked.empty() && has(joined(r.err), "CMakeCache.txt"));
+    o.loginItem = true;
+    ctx.wsl = true;
+    ctx.systemd = false;
+    CHECK(run(ctx, o, ports, r) == kExitRefused && asked.empty() && has(joined(r.err), "CMakeCache.txt"));
 }
 
 // KDE Plasma's kglobalaccel, faked as the busctl calls setup makes of it: each action's key sequences, by its component
@@ -539,6 +578,16 @@ void kde() {
     fs::remove_all(home);
 }
 
+// The harnesses whose vendor program nexus fetches for itself (harness_fetch.py): Grok, Antigravity and Muse, by the
+// drivers' Python into the server directory's harness-binaries; Claude Code, Codex and the Mock are never fetched.
+void fetch() {
+    for (const char* h : {"grok", "antigravity", "muse"}) CHECK(fetchesHarness(h));
+    for (const char* h : {"claude", "codex", "mock", ""}) CHECK(!fetchesHarness(h));
+    CHECK((fetchCommand("/h/.nexus/server/venv/bin/python", "antigravity", "/h/.nexus/server") ==
+           std::vector<std::string>{"/h/.nexus/server/venv/bin/python", "-I", "-m", "nexus_rpc.harness_fetch",
+                                    "antigravity", "/h/.nexus/server/harness-binaries"}));
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -553,8 +602,9 @@ int main(int argc, char** argv) {
     else if (group == "wsl1") wsl1();
     else if (group == "desktop") desktop();
     else if (group == "kde") kde();
+    else if (group == "fetch") fetch();
     else {
-        std::fprintf(stderr, "usage: setup_test record|drivers|claude|ctest|tree|usage|name|wsl1|desktop|kde\n");
+        std::fprintf(stderr, "usage: setup_test record|drivers|claude|ctest|tree|usage|name|wsl1|desktop|kde|fetch\n");
         return 2;
     }
     if (failures) std::fprintf(stderr, "%d failure(s)\n", failures);

@@ -115,21 +115,22 @@ inline bool isServerPrompt(const std::string& prompt) {
 // The most of a driver's error cause, and of its fix, that goes into the session: one line of the driver's may be 1
 // MiB, and an entry stays far within the hub's text limit.
 constexpr std::size_t kReportBytes = 1024;
-
 // A session that breaks while the server runs recovers by itself (Glenn, 2026-11-30: "AIs should not go red cursor
 // overnight ideally."): a driver that fails (it exits, breaks the protocol or misses a deadline) or a turn that ends in
-// an error the driver reports (any but a usage or model limit, which have their own paths)
-// is owed a recovery. After a backoff the server ends an idle driver, starts a fresh one that resumes the same harness
-// session, and, when the AI was working, writes kInterruptedPrompt as a system prompt; when it was not, the red is
-// cleared and the next prompt starts what it needs. A recovery owed shows busy, never red. Red is shown only once
-// kMaxRecoveries recoveries have run within one window that has not yet passed: then the failure stays until the
-// person's next prompt. Only a turn that opens (the person's prompt, a queued one, the recovery's) settles what is
-// owed, and the server stopping drops it; while starting is held back (failed starts, no login) it waits for the hold
-// to lift. The prompt of a cut turn is never written again (each
-// prompt at most once), so the AI is told to go on, not given it. In memory only: a server's restart starts
-// with none owed (a turn it cut is told to go on by kInterruptedPrompt already). models/Supervisor.tla Recover,
-// ForgetRecoveries, RedOnlyAfterRepeats, RecoveryRuns. Judgements, not measured: three tries outlast a passing fault, and the
-// backoff gives a harness that is restarting (an update, a reboot of its service) two minutes in all.
+// an error the driver reports (any but a usage or model limit, which have their own paths) is owed a recovery. After a
+// backoff the server ends an idle driver, starts a fresh one that resumes the same harness session, and, when the AI
+// was working, writes kInterruptedPrompt as a system prompt; when it was not, the red is cleared and the next prompt
+// starts what it needs. The failure shows red in the step it happens and while its recovery is owed, never busy (Glenn,
+// 2026-11-29: "if the session is broken, just make the cursor red. the end."): the recovery runs underneath and what it
+// starts shows busy, as does one still owed once the break is mended (a sign-in). Once kMaxRecoveries recoveries have
+// run within one window that has not yet passed none is owed: then the failure stays until the person's next prompt.
+// Only a turn that opens (the person's prompt, a queued one, the recovery's) settles what is owed, and the server
+// stopping drops it; while starting is held back (failed starts, no login) it waits for the hold to lift. The prompt of
+// a cut turn is never written again (each prompt at most once), so the AI is told to go on, not given it. In memory
+// only: a server's restart starts with none owed (a turn it cut is told to go on by kInterruptedPrompt already).
+// models/Supervisor.tla Recover, ForgetRecoveries, BrokenNeverBusy, RecoveryRuns. Judgements, not measured: three tries
+// outlast a passing fault, and the backoff gives a harness that is restarting (an update, a reboot of its service) two
+// minutes in all.
 constexpr int kMaxRecoveries = 3;
 constexpr Millis kRecoveryWindow = 10 * 60'000;
 
@@ -466,8 +467,10 @@ public:
     bool peerTurn() const { return peerTurn_ && state_.openTurn != 0; }
     // What the AI is doing, for the window's state cursor (models/Supervisor.tla Activity): Down while starting is
     // held back (failed starts, or no credential); otherwise Busy while a turn is open or about to begin (a prompt
-    // waits with the instance here and the AI in ais.json, or a driver starts, or a recovery is owed with a driver
-    // configured, the instance here and the AI in ais.json); otherwise Down when no driver is
+    // waits with the instance here and the AI in ais.json, or a driver starts, or a recovery is owed with no failure
+    // shown, a driver configured, the instance here and the AI in ais.json: a broken session, its driver failed or its
+    // turn errored, is never busy for the recovery it is owed, models/Supervisor.tla BrokenNeverBusy); otherwise Down
+    // when no driver is
     // configured (nothing queued is taken, and a prompt reaches no driver), or the instance is on another machine (no
     // driver starts here), or the AI is not in ais.json (nothing runs for it), or when
     // the last driver failed (crashed, broke the protocol, missed a deadline) and none has
@@ -478,8 +481,8 @@ public:
 
     // What the window shows (Drivers::showOpen): activity(), but Down while idle after a turn that ended in an error the
     // driver reported (turnErrored), until the next turn opens (models/GreyCursor.tla ActivityIn). activity() already
-    // shows that turn down unless a recovery is owed for it (busy), so this is activity() itself; it stays the window's
-    // one name for what is shown.
+    // shows that turn down, a recovery owed or not, so this is activity() itself; it stays the window's one name for
+    // what is shown.
     sync::Activity shownActivity() const;
 
     // Whether the AI is out of credits (server/credits.h, models/OutOfCredits.tla): the window's one "Out of credits"

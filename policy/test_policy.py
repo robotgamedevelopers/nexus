@@ -457,9 +457,16 @@ class PersonalPolicy(unittest.TestCase):
         project = self.profile.parent / "project"
         project.mkdir()
         (project / "AGENTS.md").write_text("# Rules\nNever say friend.\n")
-        for harness in ("claude", "codex", "antigravity", "grok", "muse"):
-            with self.subTest(harness=harness):
-                context = self.launched_context(harness, project)
+        # Every harness of the shared corpus (tests/driver/agents_md_cases.json), and admin or not: a harness added to
+        # the corpus is launched here, and one the launcher cannot take fails.
+        corpus = json.loads((Path(__file__).resolve().parents[1] / "tests" / "driver" / "agents_md_cases.json").read_text())
+        harnesses = [case["harness"] for case in corpus["cases"]]
+        self.assertEqual(harnesses[0], "claude")
+        self.assertEqual(corpus["block"]["begin"], nexus_policy.PROJECT_AGENTS_BEGIN)
+        self.assertEqual(corpus["block"]["end"], nexus_policy.PROJECT_AGENTS_END)
+        for harness, admin in [(h, a) for h in harnesses for a in (False, True)]:
+            with self.subTest(harness=harness, admin=admin):
+                context = self.launched_context(harness, project, *(["--no-sandbox"] if admin else []))
                 self.assertIn("standing instructions", context)
                 self.assertEqual(context.count(nexus_policy.PROJECT_AGENTS_BEGIN), 1)
                 body = context.split(nexus_policy.PROJECT_AGENTS_BEGIN + "\n", 1)[1]
