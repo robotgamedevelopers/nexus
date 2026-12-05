@@ -238,7 +238,25 @@ void sessionInfoRows() {
     CHECK(chatSessionInfo("**Session info**\n\n").empty());
 }
 
+// A table cell written whole between `==` is highlighted, its markers gone, and a copy writes them back; `==` inside a
+// cell's words, a cell of `==` alone and code are text (/agents' total; ChatCell::highlight).
+void tableCellHighlight() {
+    const auto table = parseChatMarkdown("| Model | Agents |\n|:--|:-:|\n| a == b | ==**7**== |\n| ==== | `==x==` |\n"
+        "| ==6== | 6 |", true);
+    CHECK(table.size() == 1 && table.front().tableRows.size() == 4);
+    if (table.size() != 1 || table.front().tableRows.size() != 4) return;
+    const auto& rows = table.front().tableRows;
+    CHECK(!rows[1][0].highlight && rows[1][0].runs.size() == 1 && rows[1][0].runs[0].text == "a == b");
+    CHECK(rows[1][1].highlight && rows[1][1].runs.size() == 1 && rows[1][1].runs[0].text == "7" &&
+          rows[1][1].runs[0].role == PrKitTextRole_Strong);
+    CHECK(rows[1][1].align == PrKitTextAlign_Center);
+    CHECK(!rows[2][0].highlight && !rows[2][1].highlight);
+    CHECK(rows[3][0].highlight && rows[3][0].runs.size() == 1 && rows[3][0].runs[0].text == "6" && !rows[3][1].highlight);
+    CHECK(chatTableMarkdown(table.front()).find("| a == b | ==**7**== |") != std::string::npos);
+}
+
 int main() {
+    tableCellHighlight();
     quotes();
     busLines();
     finds();

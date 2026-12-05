@@ -501,18 +501,27 @@ class CodexAgents:
         self.family = {root}
         self.running = set()
         self.named = {}     # each agent's path as Codex gave it at its spawn (agentPath, "/root/hostname"): its label
+        self.models = {}    # each agent's (model, reasoningEffort) as its spawn's subAgentActivity gave them (/agents)
         self.calls = set()  # (thread, item) of commands still in their exec_command call (codex_programs)
 
-    def mark(self, child, running, path=None):
+    def mark(self, child, running, path=None, model=None, effort=None):
         if isinstance(child, str) and child != self.root:
             self.family.add(child)
             (self.running.add if running else self.running.discard)(child)
             if running and isinstance(path, str) and path:
                 self.named.setdefault(child, path)
+            if running and (isinstance(model, str) and model or isinstance(effort, str) and effort):
+                was = self.models.get(child, ("", ""))
+                self.models[child] = (model if isinstance(model, str) and model else was[0],
+                                      effort if isinstance(effort, str) and effort else was[1])
 
     def labels(self):
         """What each running agent works on, as Codex named it: its agentPath; "" where it gave none."""
         return [self.named.get(child, "") for child in sorted(self.running)]
+
+    def runs(self):
+        """Each running agent's (model, effort), as its subAgentActivity gave them; "" where it gave none."""
+        return [self.models.get(child, ("", "")) for child in sorted(self.running)]
 
     def update(self, method, params):
         """Takes one notification from the app server; returns the number of agents running."""
@@ -523,7 +532,8 @@ class CodexAgents:
         if isinstance(item, dict) and item.get("type") == "subAgentActivity":
             kind = item.get("kind")
             if kind in ("started", "interacted", "completed", "interrupted"):
-                self.mark(item.get("agentThreadId"), kind in ("started", "interacted"), item.get("agentPath"))
+                self.mark(item.get("agentThreadId"), kind in ("started", "interacted"), item.get("agentPath"),
+                          item.get("model"), item.get("reasoningEffort"))
         elif isinstance(item, dict) and item.get("type") == "collabAgentToolCall":
             states = item.get("agentsStates")
             for child, state in (states.items() if isinstance(states, dict) else ()):
@@ -743,6 +753,7 @@ class GrokAgents:
         self.root = root
         self.family = {root}
         self.running = {}   # child session: the description Grok gave it at its spawn
+        self.models = {}    # child session: the model Grok gave it at its spawn (/agents); Grok gives no effort
 
     def update(self, method, params):
         """Takes one notification from the harness; returns the number of agents running."""
@@ -755,13 +766,20 @@ class GrokAgents:
                 self.family.add(child)
                 said = update.get("description")
                 self.running[child] = said if isinstance(said, str) else ""
+                model = update.get("model")
+                self.models[child] = model if isinstance(model, str) else ""
             elif kind == "subagent_finished":
                 self.running.pop(child, None)
+                self.models.pop(child, None)
         return len(self.running)
 
     def labels(self):
         """What each running sub-agent works on: the description Grok reported at its spawn; "" where none."""
         return list(self.running.values())
+
+    def runs(self):
+        """Each running sub-agent's (model, effort): the model Grok reported at its spawn; it reports no effort."""
+        return [(self.models.get(child, ""), "") for child in self.running]
 
 
 class AntigravityAgents:

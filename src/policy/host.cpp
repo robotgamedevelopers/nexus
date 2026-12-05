@@ -178,6 +178,15 @@ bool messagePlan(Host& host, const std::string& path, bool client, const char* i
             }
             prJsonWriterEndObject(w.get());
         }
+        prJsonWriterKey(w.get(), pr("agents"));
+        prJsonWriterBeginArray(w.get());
+        for (const auto& [model, effort] : state.agents) {
+            prJsonWriterBeginObject(w.get());
+            field("model", model);
+            field("effort", effort);
+            prJsonWriterEndObject(w.get());
+        }
+        prJsonWriterEndArray(w.get());
     }
     prJsonWriterKey(w.get(), pr("queued"));
     prJsonWriterNumber(w.get(), static_cast<double>(state.queued));

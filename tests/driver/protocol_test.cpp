@@ -256,6 +256,15 @@ void encode_refusals() {
         const ChildAgents m = labelsOf(many + "]}");
         CHECK(m.count == 100 && m.labels.size() == kMaxChildLabels);
     }
+    // Each child's model and effort (/agents), read the same lenient way, and written back as read.
+    CHECK(labelsOf("{\"kind\":\"child-agents\",\"count\":2,\"models\":[\"gpt-5.5\",\"\"],\"efforts\":[\"high\"]}") ==
+          (ChildAgents{2, {}, {"gpt-5.5", ""}, {"high"}}));
+    CHECK(labelsOf("{\"kind\":\"child-agents\",\"count\":1,\"models\":[\"a\\nb\",\"c\"],\"efforts\":7}") ==
+          (ChildAgents{1, {}, {""}, {}}));
+    CHECK(labelsOf("{\"kind\":\"child-agents\",\"count\":1,\"models\":[\"" + std::string(kMaxChildModel + 1, 'm') +
+                   "\"]}") == (ChildAgents{1, {}, {""}, {}}));
+    CHECK(encode(DriverMessage(ChildAgents{2, {"w"}, {"opus", ""}, {"", "low"}})).error.empty());
+    CHECK(contains(encodeError(ChildAgents{1, {}, {"a", "b"}, {}}), "read back"));
     // An older driver's count alone is read as before: no labels.
     const Decoded<DriverMessage> old = decodeDriverMessage("{\"kind\":\"child-agents\",\"count\":2}");
     CHECK(old.message && *old.message == DriverMessage(ChildAgents{2}));

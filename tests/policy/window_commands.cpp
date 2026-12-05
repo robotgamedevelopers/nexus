@@ -132,7 +132,7 @@ int main() {
     // just ESC").
     auto all = commands(host);
     const std::vector<std::string> listed{"/quiet", "/loud", "/clear", "/compact", "/goal", "/name", "/stop", "/account",
-                                          "/model", "/effort", "/logout", "/usage", "/info"};   // Sound: column one
+                                          "/model", "/effort", "/logout", "/usage", "/agents", "/info"};   // Sound: column one
     CHECK(all == listed);
     if (all != listed)
         for (const auto& c : all) std::fprintf(stderr, "listed: %s\n", c.c_str());

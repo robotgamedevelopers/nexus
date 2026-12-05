@@ -118,6 +118,19 @@ struct Writer {
                 cell.markedStart = s.alignment == PrMarkdownAlignment_Left;
             }
             // A header cell keeps its runs' own looks (an italic name stays italic); the bubble draws the row heavier.
+            if (!enter) {
+                // A cell written whole between `==` is highlighted (ChatCell::highlight), its markers taken off.
+                auto& runs = paragraphs.back().tableRows.back().back().runs;
+                const bool marked = !runs.empty() && !runs.front().inlineCode && !runs.back().inlineCode &&
+                    runs.front().text.starts_with("==") && runs.back().text.ends_with("==") &&
+                    (runs.size() > 1 || runs.front().text.size() > 4);
+                if (marked) {
+                    runs.front().text.erase(0, 2);
+                    runs.back().text.erase(runs.back().text.size() - 2);
+                    std::erase_if(runs, [](const ChatRun& run) { return run.text.empty(); });
+                    paragraphs.back().tableRows.back().back().highlight = !runs.empty();
+                }
+            }
             break;
         case PrMarkdownNodeKind_SoftBreak:
             if (enter && link) heldBreak = preserveBreaks ? "\n" : " ";
@@ -390,7 +403,7 @@ std::string chatTableMarkdown(const ChatParagraph& table) {
             if (!run.href.empty() && run.href != run.text) words = "[" + words + "](" + run.href + ")";
             text += words;
         }
-        return text;
+        return cell.highlight ? "==" + text + "==" : text;
     };
     for (size_t r = 0; r < table.tableRows.size(); ++r) {
         if (r) out += "\n";

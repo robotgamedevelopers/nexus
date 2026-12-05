@@ -101,15 +101,92 @@ def _lookup_lines(lookup, harness):
     lines.append("Asking again is allowed now" if wait <= 0 else "Asking again is allowed in " + _minutes(wait, True) + " (one lookup per account every 5 minutes)")
     return lines
 
+# /agents (Glenn, 2026-12-05: "Just let me go /agents and you print out how may you have", "group them into models",
+# "for effort, I want you to have a column per-effort level", "totals at the bottom"): the agents the knight rider bar
+# draws, the AI's own turn among them, as one table: a row per model, most agents first and then by name, so the order
+# never changes between two asks; its count centred; a column per effort level some agent runs at, low to high, blank for
+# none; and a Total row, its count highlighted (`==...==`, a table cell's highlight: chat_markdown.h ChatCell).
+_AGENTS_WORDS = {
+    "model": "Model",
+    "agents": "Agents",
+    "total": "Total",
+    "unknown": "—",
+    "none": "No agents at work",
+}
+_EFFORT_ORDER = ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+
+def _short_model(name):
+    # "claude-opus-5-5" is "Opus 5.5": its family, then its version; a date after it is left out. Other harnesses'
+    # names are their own already ("gpt-5.5-codex", "grok-4").
+    if name.endswith("[1m]"):
+        name = name[:-4]
+    if not name.startswith("claude-"):
+        return name
+    parts = name[len("claude-"):].split("-")
+    words = [part for part in parts if not part.isdigit()]
+    numbers = [part for part in parts if part.isdigit() and len(part) < 8]
+    return " ".join([word.capitalize() for word in words] + ([".".join(numbers)] if numbers else []))
+
+def _sum(values):
+    total = 0
+    for value in values:
+        total += value
+    return total
+
+def _agents_table(state):
+    words = _AGENTS_WORDS
+    agents = state.get("agents", [])
+    if not agents:
+        return words["none"]
+    catalog = state.get("catalog", {})
+    resolved = catalog.get("resolved", {})
+    order = [m for m in catalog.get("order", catalog.get("models", {}).keys()) if m != "default"]
+    defaults = catalog.get("default_efforts", {})
+    rows = {}
+    levels = []
+    for agent in agents:
+        model = agent.get("model", "")
+        effort = agent.get("effort", "")
+        if model == "default" and order:
+            model = order[0]
+        if model and not effort:
+            effort = defaults.get(model, "")
+        name = _short_model(resolved.get(model) or model) if model else words["unknown"]
+        level = effort or words["unknown"]
+        row = rows.setdefault(name, {})
+        row[level] = row.get(level, 0) + 1
+        if level not in levels:
+            levels.append(level)
+    # Effort columns only when some agent's effort is known; then an unknown one has its own "—" column, last.
+    known = [level for level in levels if level != words["unknown"]]
+    columns = []
+    if known:
+        columns = [level for level in _EFFORT_ORDER if level in known] + sorted([level for level in known if level not in _EFFORT_ORDER])
+        if words["unknown"] in levels:
+            columns.append(words["unknown"])
+    names = sorted(rows.keys(), key = lambda name: (-_sum(rows[name].values()), name))
+    lines = ["| " + " | ".join([words["model"], words["agents"]] + columns) + " |",
+             "|" + "|".join([":--", ":-:"] + [":-:" for _ in columns]) + "|"]
+    for name in names:
+        counts = rows[name]
+        cells = [_text(name), str(_sum(counts.values()))] + [str(counts[level]) if counts.get(level, 0) else "" for level in columns]
+        lines.append("| " + " | ".join(cells) + " |")
+    totals = [_sum([rows[name].get(level, 0) for name in names]) for level in columns]
+    total = ["**" + words["total"] + "**", "==**" + str(len(agents)) + "**=="] + ["**" + str(n) + "**" if n else "" for n in totals]
+    lines.append("| " + " | ".join(total) + " |")
+    return "\n".join(lines)
+
 def _command(state, config):
     words = state["text"].split()
     if words and words[0].lower() in _PURCHASE_COMMANDS:
         return [{"op": "notice", "text": "nexus never buys usage, changes a plan or turns extra usage on. Do that in the provider's own settings, outside nexus."}]
     # The server's rows of the command table (client/window.star _COMMANDS, docs/policy.md "The command table"): each
     # is answered here in every state, out of credits, signed out and mid-turn, and never handed to the AI.
-    if not words or words[0] not in ["/clear", "/compact", "/model", "/effort", "/info", "/goal", "/name", "/usage"]:
+    if not words or words[0] not in ["/clear", "/compact", "/model", "/effort", "/info", "/goal", "/name", "/usage", "/agents"]:
         return None
     cmd = words[0]
+    if cmd == "/agents":
+        return [{"op": "notice", "text": _agents_table(state)}]
     # /usage and /info answer with words after them too: they ask for nothing else (Glenn, 2026-12-01, of the
     # window's commands: "Please do not show me noise like this").
     if cmd == "/usage":

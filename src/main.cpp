@@ -1542,6 +1542,7 @@ int nexusClientMain(int argc, char** argv) {
     bool tabGiven = false;
     bool demo = false;
     const char* demoImage = nullptr;    // --demo-image FILE.png: a person's message holding it
+    const char* demoNotice = nullptr;   // --demo-notice FILE: a server's answer (a notice) holding FILE's text
     std::vector<const char*> demoImageAlone;    // --demo-image-alone FILE.png: a person's message holding only it
     std::vector<const char*> demoPending;       // --demo-pending FILE: an attachment waiting above the prompt
     const char* demoHeld = nullptr;             // --demo-held TEXT: a held (queued) message
@@ -1616,6 +1617,8 @@ int nexusClientMain(int argc, char** argv) {
             bench = unsigned(std::strtoul(argv[++i], nullptr, 10));
         } else if (std::strcmp(argv[i], "--demo-image") == 0 && i + 1 < argc) {
             demoImage = argv[++i];
+        } else if (std::strcmp(argv[i], "--demo-notice") == 0 && i + 1 < argc) {
+            demoNotice = argv[++i];
         } else if (std::strcmp(argv[i], "--demo-image-alone") == 0 && i + 1 < argc) {
             demoImageAlone.push_back(argv[++i]);
         } else if (std::strcmp(argv[i], "--demo-pending") == 0 && i + 1 < argc) {
@@ -2162,6 +2165,13 @@ int nexusClientMain(int argc, char** argv) {
         }
     }
 #endif
+    // --demo-notice FILE: a server's answer holding FILE's text (/agents' table), last in the active AI tab.
+    if (demoNotice != nullptr && model.tab_count() != 0 && model.tab(model.active()).kind == TabKind::AI) {
+        std::ifstream in(demoNotice, std::ios::binary);
+        std::string text{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+        while (!text.empty() && text.back() == '\n') text.pop_back();
+        model.append(model.active(), Entry{EntryKind::Notice, text});
+    }
     // --demo: sample entries after what the state file holds, in the active tab if it is an AI's.
     if (demo && model.tab_count() != 0 && model.tab(model.active()).kind == TabKind::AI) {
         seedDemo(model, model.active());

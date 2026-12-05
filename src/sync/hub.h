@@ -470,8 +470,10 @@ public:
     using FriendStatus = sync::FriendStatus;
     std::vector<FriendStatus> friends() const;
     // What session `id`'s child agents are working on (Supervisor::childLabels; in memory only): `count` children,
-    // the first of them labelled by `labels`.
-    void setChildren(SessionId id, std::uint32_t count, const std::vector<std::string>& labels);
+    // the first of them labelled by `labels`; and each one's model and effort as its harness reported them ("" for none;
+    // /agents).
+    void setChildren(SessionId id, std::uint32_t count, const std::vector<std::string>& labels,
+        const std::vector<std::string>& models = {}, const std::vector<std::string>& efforts = {});
     // Why session `id`'s AI shows down now (Supervisor::downWhy; "" when it does not), and how its last driver ended
     // ("exited with status 0: its harness had no login it can use"; "" when none has): what nexus_bus_status who says of
     // a driver down (docs/continuity.md, "Why a driver is down"). In memory only.
@@ -1075,6 +1077,8 @@ private:
     std::uint64_t startedMs_ = 0;                              // when this hub first took its AIs (useAccounts)
     std::map<SessionId, std::pair<EntryRef, std::uint64_t>> toolSince_;
     std::map<SessionId, std::vector<std::string>> children_; // each session's child agents' labels ("": none)
+    // Each session's child agents' model and effort, in children_'s order ("": not reported; /agents).
+    std::map<SessionId, std::vector<std::pair<std::string, std::string>>> childRuns_;
     std::map<SessionId, std::pair<std::string, std::string>> driverEnds_;  // setDriverEnd: why down, how it last ended
     std::map<std::string, std::pair<std::string, std::string>> notes_; // by AI: its status text, and open or busy
     FriendNotes friendNotes_;
