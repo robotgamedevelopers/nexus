@@ -203,6 +203,9 @@ window               pr       -                                              -  
 # reversed witnesses and three faulty walks of credits_walk (now over the hub too), about 30 core-seconds: 9 slices.
 # 2026-12-02, the push of friend status: the catch-all window job gains tlc_friend_push_spec (21 s on hetzner2, 4
 # workers' share at 2), five reversed witnesses and seven traces of friend_push_walk (1-3 s each), about 45 core-seconds.
+# 2026-12-04, timers (models/RepeatWakes.tla): the catch-all window job gains tlc_repeat_wakes (18 s on the studio),
+# eight reversed witnesses and fourteen traces of notes_walk's timer walk (under 1 s each), about 35 core-seconds;
+# tlc_repeat_wakes_large is model_nightly (model-large; 91 s on 4 workers on the studio).
 pack models-store            store-lock relay
 pack models-journal          accounts-rest journal
 pack models-supervisor       supervisor-rest supervisor-ai-rest supervisor-stale

@@ -334,6 +334,7 @@ struct DriverEncoder {
         if (!m.at.empty()) w.str("at", m.at);
         if (!m.in.empty()) w.str("in", m.in);
         if (!m.key.empty()) w.str("key", m.key);
+        if (!m.every.empty()) w.str("every", m.every);
     }
     void operator()(const House& m) {
         w.str("kind", "house").turn(m.turn).str("nonce", m.nonce).str("action", m.action);
@@ -868,6 +869,7 @@ Decoded<DriverMessage> decodeDriverMessage(std::string_view line) {
         m.at = f.str("at", false);
         m.in = f.str("in", false);
         m.key = f.str("key", false);
+        m.every = f.str("every", false);
         return result<DriverMessage>(std::move(m), f);
     }
     if (kind == "ask-secret") {

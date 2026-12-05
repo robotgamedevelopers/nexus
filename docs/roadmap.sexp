@@ -48,6 +48,7 @@
      ("fa-session-touch" "Sessions on a touch screen: a session menu by tap under the AI's tab, and a home for the touch forms of Command-H/M/E once the touch account menu goes (the owner, 2026-12-04)")
      ("fa-continuity" "Continuity across driver restarts: every process a driver started ends with it, and the AI is told; a quiet point waits for background shells, agents and monitors; the pip glows while one runs; memory is the same after a restart or a new build; a driver down says why, and an AI with fleet admin starts it again, never past a sign-in (Rowan, Stella, the owner, 2026-12-02 and 12-04; docs/continuity.md)")
      ("fa-notes" "Wakes and the board: a timed message to yourself or a friend arrives as a turn at its time, never inside one, and keeps through restarts, swaps and installs; a board to put notes and files on and take them off, with one winner per take; a keyed wake set again replaces the pending one, and board lists the newest 20 open notes (board all: every one); attached files come only from the work dir and tmp less the wall's deny list, refused by their text before anything is opened, and copied off the server's loop (the owner, Stella, Johnny, Emma, 2026-12-02; docs/notes.md)")
+     ("fa-repeat-wakes" "Timers: nexus_bus_send with every (5m to 30d) and a key repeats a wake on its cadence, missed times one delivery, never inside a turn, kept through restarts, swaps and installs until cancelled, the same on every harness (the owner, 2026-12-04; docs/notes.md, Timers)")
      ("fa-hk-benches" "Benches keep house the same way: a nova-fleet play installs nexus-server and a timer running housekeep-run with the bench folders from the inventory record as roots (docs/housekeeping.md, Across the fleet)")
      ("fa-hk-status" "Every machine's last housekeeping run is readable from one place: the play's check prints each bench's housekeeping.status")
      ("fa-hk-rented" "The housekeeping timer reports rented machines past their return date and unattached volumes as listed lines for the fleet admin; it never deletes anything in a cloud")
@@ -96,6 +97,7 @@
      ("fa-session-touch" "done" "t-fa-session-touch")
      ("fa-continuity" "done" "t-fa-continuity")
      ("fa-notes" "done" "t-fa-notes")
+     ("fa-repeat-wakes" "done" "t-fa-repeat-wakes")
      ("fa-hk-benches" "done" "t-fa-hk-benches")
      ("fa-hk-status" "done" "t-fa-hk-status")
      ("fa-hk-rented" "done" "t-fa-hk-rented")
@@ -179,6 +181,8 @@
    :evidence ("models/DriverEnd.tla: ctest -L model tlc_driver_end*" "tests/server/driver_jobs_test.cpp: ctest -R drivers_unit_jobs" "tests/server/driver_jobs_functional.cpp: ctest -R drivers_functional_jobs_end" "drivers/claude/test/unit/busy.test.ts" "models/Supervisor.tla AdminStart, AdminNeverPastSignIn, AdminStartMends: ctest -R tlc_supervisor_admin_start tlc_supervisor_witness_admin_past_signin tlc_supervisor_trace" "tests/server/supervisor_test.cpp: ctest -R supervisor_unit_admin_start" "tests/server/notes_test.cpp adminStartsAFriend: ctest -R server_unit_notes" "tests/store/durable_test.cpp: ctest -R durable_unit_friend_status"))
   (:id "t-fa-notes" :type :task :title "Wakes and the board: timed messages delivered once at a turn boundary; put on, take off" :state :done
    :evidence ("models/Notes.tla NoMidTurn FiresOnce Survives OneTaker: ctest -L model tlc_notes tlc_notes_witness_*" "tests/server/notes_walk.cpp, models/NotesTrace.tla: tlc_notes_trace_seed_*, tlc_notes_trace_faulty_*_rejected" "tests/server/notes_test.cpp: ctest -R server_unit_notes (wake-from-others included)" "drivers/claude/test/unit/notes.test.ts: npm test" "drivers/rpc/test_driver.py NotesTools: python3 -m unittest test_driver.NotesTools" "docs/notes.md"))
+  (:id "t-fa-repeat-wakes" :type :task :title "Timers: wakes that repeat, every 5m to 30d with a key, on their cadence, missed times one delivery" :state :done
+   :evidence ("models/RepeatWakes.tla NoMidTurn FiresOnce NoBurst NextInFuture OnCadence OnePerKey CancelFinal Survives: ctest -L model tlc_repeat_wakes tlc_repeat_wakes_witness_*" "tests/server/notes_walk.cpp, models/RepeatWakesTrace.tla: tlc_repeat_wakes_trace_seed_*, tlc_repeat_wakes_trace_faulty_*_rejected" "tests/server/notes_test.cpp timers, storedTimers, timerThroughTheServer: ctest -R server_unit_notes" "drivers/claude/test/unit/notes.test.ts, driver.test.ts: npm test" "drivers/rpc/test_driver.py NotesTools: python3 -m unittest test_driver.NotesTools" "docs/notes.md, Timers"))
   (:id "t-fa-hk-benches" :type :task :title "Benches keep house through a nova-fleet play running housekeep-run" :state :todo)
   (:id "t-fa-hk-status" :type :task :title "Every machine's last housekeeping run is readable from one place" :state :todo)
   (:id "t-fa-hk-rented" :type :task :title "Housekeeping reports rented machines past their return date and unattached volumes" :state :todo)

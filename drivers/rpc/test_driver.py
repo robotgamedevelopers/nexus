@@ -1762,7 +1762,7 @@ class ChildLabels(unittest.TestCase):
 
 
 class NotesTools(unittest.TestCase):
-    """The notes on the rpc driver's tools (docs/notes.md): nexus_bus_send's at and in, and nexus_bus_status's
+    """The notes on the rpc driver's tools (docs/notes.md): nexus_bus_send's at, in, key and every, and nexus_bus_status's
     scheduled, cancel and board verbs, checked here and handed to the server with their arguments."""
 
     def test_a_send_takes_at_or_in_not_both(self):
@@ -1775,6 +1775,51 @@ class NotesTools(unittest.TestCase):
                     {"in": "40m", "key": "-x"}, {"in": "40m", "key": 3}):
             self.assertFalse(native_message({**base, **bad}), bad)
         self.assertTrue(native_message({**base, "in": "40m", "key": "ci-watch"}))
+
+    def test_a_timer_takes_every_with_a_key(self):
+        # docs/notes.md, "Timers": every, a duration in the grammar of in, with a key; the server checks 5m to 30d.
+        from nexus_rpc.bus_tool import native_message
+        base = {"to": "ada", "subject": "Standup", "body": "Read the night's CI."}
+        for good in ({"every": "1d", "key": "standup"}, {"every": "30m", "key": "q", "in": "10m"},
+                     {"every": "1d", "key": "standup", "at": "2026-12-05T08:00Z"}, {"every": "1h30m", "key": "k"}):
+            self.assertTrue(native_message({**base, **good}), good)
+        for bad in ({"every": "1d"}, {"every": "daily", "key": "k"}, {"every": "2w", "key": "k"}, {"every": 86400, "key": "k"},
+                    {"every": "1d", "key": "K"}, {"every": "1d", "key": "k", "at": "2026-12-05T08:00Z", "in": "1h"}):
+            self.assertFalse(native_message({**base, **bad}), bad)
+
+    def test_a_timer_goes_only_to_a_server_that_repeats(self):
+        base = {"to": "ada", "subject": "Standup", "body": "b", "at": "2026-12-05T08:00Z", "every": "1d", "key": "standup"}
+        asked = []
+
+        async def mail_request(kind, args, result):
+            asked.append((kind, args))
+            return result("Scheduled timer nw-1")
+
+        def turn(repeats):
+            t = driver.Turn.__new__(driver.Turn)
+            t.mail_request = mail_request
+            if repeats is not None:
+                t.repeat_wakes = repeats
+            return t
+        # A server that does not name repeat-wakes (or a driver told nothing): refused here, with what to do.
+        for old in (None, False):
+            answer = asyncio.run(turn(old).send_mail(base))
+            self.assertTrue(answer["isError"])
+            self.assertIn("does not repeat timed messages (every): update nexus", answer["content"][0]["text"])
+        # No key: refused in words, before anything else.
+        keyless = {k: v for k, v in base.items() if k != "key"}
+        answer = asyncio.run(turn(True).send_mail(keyless))
+        self.assertTrue(answer["isError"])
+        self.assertIn("needs a key", answer["content"][0]["text"])
+        self.assertEqual(asked, [])
+        answer = asyncio.run(turn(True).send_mail(base))
+        self.assertFalse(answer["isError"])
+        self.assertEqual(asked, [("bus-send", base)])
+        # A wake that does not repeat still goes to a server from before timers.
+        asked.clear()
+        once = {k: v for k, v in base.items() if k != "every"}
+        self.assertFalse(asyncio.run(turn(False).send_mail(once))["isError"])
+        self.assertEqual(asked, [("bus-send", once)])
 
     def test_the_notes_verbs_carry_their_arguments(self):
         from nexus_rpc.bus_tool import status_query
