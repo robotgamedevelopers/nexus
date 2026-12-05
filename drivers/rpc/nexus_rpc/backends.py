@@ -1112,8 +1112,9 @@ async def acp(rpc, turn):
     init = await rpc.call("initialize", {"protocolVersion": 1, "clientCapabilities": {}})
     options = {"cwd": turn.cwd, "mcpServers": []}
     if getattr(turn, "project_socket", None):
-        options["mcpServers"] = [{"name": "nexus_project", "command": "/usr/bin/nc",
-                                  "args": ["-U", str(turn.project_socket)], "env": []}]
+        # nc on the socket, or in a Linux wall nexus-sandbox dial (account_runtime.mcp_spec, dial.py).
+        spec = getattr(turn, "mcp_spec", None) or {"command": "/usr/bin/nc", "args": ["-U", str(turn.project_socket)]}
+        options["mcpServers"] = [{"name": "nexus_project", **spec, "env": []}]
     caps = init["agentCapabilities"]
     if turn.harness == "antigravity":
         if not caps.get("_meta", {}).get("antigravity", {}).get("systemPrompt", {}).get("append"):

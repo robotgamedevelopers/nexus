@@ -11,6 +11,8 @@ NoLimitChanges == FALSE
 
 \* For the witness of a session that breaks and stays broken (`Recovering <- NoRecovering`: WSupBrokenStays.cfg).
 NoRecovering == FALSE
+\* For the witness of a recovery owed shown busy (`OwedShowsBusy <- OwedBusy`: WSupOwedBusy.cfg).
+OwedBusy == TRUE
 
 \* For the witness of a recovery owed for work that a stop forgets (`KeepsOwedWork <- NoKeepsOwedWork`:
 \* WSupOwedWorkLost.cfg).
@@ -19,6 +21,12 @@ NoKeepsOwedWork == FALSE
 \* For the witness of the server's stop of a turn that leaves the AI untold (`LimitStopTells <- NoLimitStopTells`:
 \* WSupLimitStopUntold.cfg).
 NoLimitStopTells == FALSE
+
+\* For the witnesses of the person's switch of account that tells the AI nothing (`SwitchTold <- NoSwitchTold`:
+\* WSupSwitchUntold.cfg) and that tells it into an open turn or past what waits (`SwitchWhen <- AnySwitch`:
+\* WSupSwitchIntoTurn.cfg).
+NoSwitchTold == FALSE
+AnySwitch(x, a) == a # x.account
 
 \* For the witness of the server's prompt shown as the person's entry (`ShowsSystemPrompt <- YesShowsSystemPrompt`:
 \* WSupResumeAsPerson.cfg).

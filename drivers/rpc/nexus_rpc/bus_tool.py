@@ -15,7 +15,8 @@ BUS_ID = "[0-9]+-[0-9]+"   # a nova-bus message id, as the hook delivers it ("17
 # A native send's recipient: an AI of this Nexus by its name or as nexus/<name>, or an AI outside Nexus in the
 # sending AI's bus roster (names through 128 bytes); the server decides which, and refuses any other.
 NATIVE_TO = "^(?:nexus/)?[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
-# A timed message (docs/notes.md): at, a UTC time, or in, a duration; the server holds it and delivers it then.
+# A timed message (docs/notes.md): at, a UTC time, or in, a duration; the server holds it and delivers it then. A timer
+# (docs/notes.md, "Timers"): every, a duration in the grammar of in, with a key; the server checks its range (5m to 30d).
 AT = r"[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}(?::[0-9]{2})?Z"
 IN = r"(?:[0-9]{1,7}[smhd])+"
 KEY = r"[a-z0-9][a-z0-9-]{0,63}"   # a wake's key: one pending per author and key
@@ -28,12 +29,17 @@ def one_line(text):
     return not any(ord(c) < 0x20 or 0x7f <= ord(c) <= 0x9f or c in "  " for c in text)
 
 
+TIMER_NEEDS_KEY = ("A timer needs a key (a slug, such as daily-review), so that setting it again replaces it rather "
+                   "than stacking a second one.")
+NO_REPEAT = "This nexus server does not repeat timed messages (every): update nexus."
+
+
 def native_message(args):
     """Whether args are a native send the driver hands the server: a recipient as NATIVE_SCHEMA names one (an AI of this
     Nexus, also as nexus/<name>, or an AI outside Nexus, names through 128 bytes), a subject of one line through 4096
     bytes, a body, and a Nexus message id to reply to, if any (native_args has put a nova-bus id in the text). The
     server decides who the recipient is, and refuses any other."""
-    if not isinstance(args, dict) or set(args) - {"to", "subject", "body", "reply_to", "at", "in", "key"}:
+    if not isinstance(args, dict) or set(args) - {"to", "subject", "body", "reply_to", "at", "in", "key", "every"}:
         return False
     if "at" in args and "in" in args:
         return False
@@ -41,7 +47,9 @@ def native_message(args):
         return False
     if "in" in args and not (isinstance(args["in"], str) and re.fullmatch(IN, args["in"])):
         return False
-    if "key" in args and ("at" not in args and "in" not in args or
+    if "every" in args and ("key" not in args or not (isinstance(args["every"], str) and re.fullmatch(IN, args["every"]))):
+        return False
+    if "key" in args and ("at" not in args and "in" not in args and "every" not in args or
                           not (isinstance(args["key"], str) and re.fullmatch(KEY, args["key"]))):
         return False
     to, subject, body, reply = args.get("to"), args.get("subject"), args.get("body"), args.get("reply_to", "")

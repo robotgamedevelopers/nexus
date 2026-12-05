@@ -397,7 +397,7 @@ StopHeld ==
     /\ UNCHANGED hubVars
     /\ UNCHANGED <<model, modelOut>>
 
-\* The session's account changes while no turn runs (the person's /select, or the server's rotation): the credits that
+\* The session's account changes while no turn runs (the person's /account, or the server's rotation): the credits that
 \* ran out were the old account's, so they go, with the bubble, its reset time and both holds; the red of the limit's
 \* error goes, an error that breaks the session stays (either may be the last). Nothing opens a turn. "kept": the
 \* server before it, which left all of it on the new account.

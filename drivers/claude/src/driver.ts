@@ -52,7 +52,7 @@ import { reserveTool, type ReserveContext } from './reserve.js';
 import type { SessionToolContext } from './tool-helper.js';
 import { toolkitTool } from './toolkit.js';
 import { kNovaTimeoutMs, novaTools, type NovaContext } from './nova.js';
-import { brokerTools, type BrokerContext } from './broker.js';
+import { brokerTools, kBrokerTimeoutMs, type BrokerContext } from './broker.js';
 import { roadmapTool } from './roadmap.js';
 import { capped, type Spill, spillFor } from './result-cap.js';
 import { sprintTool, type SprintContext } from './sprint.js';
@@ -491,6 +491,13 @@ export const kSecretMcpToolName = `mcp__nexus__${kSecretToolName}`;
  * first. */
 export const kSecretToolTimeoutMs = servedTimeout(kSecretToolName) * 1000;
 
+/** How long the SDK's MCP server waits for one of its tools: the longest any may take (the nova tools' and the broker's
+ * ceiling of the AI's own timeoutSeconds, each with a minute's margin on top of tools.json's), and past the secret
+ * dialog's deadline, so each tool's own timeout answers first (roadmap t-fh-own-timeout). */
+export function mcpServerTimeoutMs(nova: boolean, broker: boolean): number {
+    return Math.max(kSecretToolTimeoutMs, nova ? kNovaTimeoutMs + 60000 : 0, broker ? kBrokerTimeoutMs + 60000 : 0);
+}
+
 /** The in-process SDK MCP server that gives Claude the nexus_ask_secret(account, what, why) tool (docs/secrets.md). */
 export function secretMcpServer(askSecret: HarnessStart['askSecret'], busSender?: string, sendMail?: NativeSend, supportsNativeMail?: () => boolean, roadmap?: () => string | undefined, cairn?: () => SessionToolContext | undefined, reserve?: () => ReserveContext | undefined, toolkit?: () => string | undefined, vault?: () => VaultContext | undefined, fleetConfig?: () => ReserveContext | undefined, queryBus?: BusStatus, sprint?: () => SprintContext | undefined, nova?: () => NovaContext | undefined, broker?: () => BrokerContext | undefined, ledger?: LedgerAsk, house?: HouseBinding, health?: () => Promise<string>, spill?: Spill): McpSdkServerConfigWithInstance {
     const mcp = createSdkMcpServer({
@@ -498,7 +505,7 @@ export function secretMcpServer(askSecret: HarnessStart['askSecret'], busSender?
         version: '0.1.0',
         alwaysLoad: true,
         // A play or a sandboxed build runs for hours (nova.ts); the secret dialog's own deadline still answers first.
-        timeout: nova ? Math.max(kSecretToolTimeoutMs, kNovaTimeoutMs + 60000) : kSecretToolTimeoutMs,
+        timeout: mcpServerTimeoutMs(Boolean(nova), Boolean(broker)),
         // Every nexus_* result is held to the answer limit, the whole of a larger one in the AI's work dir (result-cap.ts),
         // so the harness never spills one where the wall hides it.
         tools: [
@@ -612,6 +619,8 @@ export class Driver {
     private nativeBus = false;
     private busStatus = false;
     private ledger = false;
+    /** The server repeats timed messages: nexus_bus_send's `every` (docs/notes.md, "Timers"). */
+    private repeatWakes = false;
     private reserve: ReserveContext | undefined;
     private cairn: SessionToolContext | undefined;
     private vault: VaultContext | undefined;
@@ -768,6 +777,9 @@ export class Driver {
                 this.record('bus-refused');
                 return {receipt: '', error: 'Send from a live nexus session on a server with native messaging, after its first prompt and not while it is being stopped.'};
             }
+            // A server from before timers would take every's in or at as one wake and drop the repeat: refused here.
+            if (args.every !== undefined && !this.repeatWakes)
+                return {receipt: '', error: 'This nexus server does not repeat timed messages (every): update nexus.'};
             msg = {kind: 'bus-send' as const, turn: this.lastTurn, nonce, ...args};
         }
         return this.request(msg, () => { this.record('bus-send', {turn: msg.turn}); });
@@ -1293,6 +1305,7 @@ export class Driver {
                     this.nativeBus = m.features.includes('native-bus');
                     this.busStatus = m.features.includes('bus-status');
                     this.ledger = m.features.includes('ledger');
+                    this.repeatWakes = m.features.includes('repeat-wakes');
                     this.secrets = m.features.includes('secrets');
                     this.house = {house: m.features.includes('house'), ...(m.source !== undefined ? {source: m.source} : {}),
                         ...(m.build !== undefined ? {build: m.build} : {}), ...(m.version !== undefined ? {version: m.version} : {})};

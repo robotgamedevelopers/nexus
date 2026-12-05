@@ -91,6 +91,8 @@ keyboard's room is not kept for one. A hardware key's character is read from the
 before the input method sees it, since Prax's Android backend reports keys by position only; a key held with Control,
 Alt (Command, `style.h`) or Meta types nothing.
 
+**Links.** Prax's Android backend opens no URL, and the NDK cannot start an activity, so the window's link opener (`src/url_opener.h` `handedBrowser`) hands each link to `NexusActivity.openUrl` over JNI, on the opener's own thread (attached to Java for its life, detached as it ends): an `ACTION_VIEW` intent, `CATEGORY_BROWSABLE`, as a new task, so the device's browser opens a sign-in page, a chat's link or a board's. A link the system cannot take (no browser, or no activity open) is said in the log by its length alone.
+
 **A finger's drag.** On the tablet a finger's drag over the transcript scrolls it and does not select, as on iPad
 (`View::touchPans`): `src/touch_pan.h` turns a touch that moves past the slop into a cancelled pointer and a pan of
 `Scroll` events, and a lift at speed into a coast with UIScrollView's decay (`src/finger_scroll.h`), the events Prax's
@@ -151,7 +153,7 @@ rate and ratio), its first frame (size and safe area), and whenever it cannot dr
 ## Sounds
 
 The window plays the same cues as the desktop's and the iOS app's (`sounds` in `docs/policy.md`: send, hold, nudge,
-copy, tab, dialog, confirm, cancel, discard, step, ready), through the same voice (`src/ui_sounds.h`). Its output is an
+copy, tab, session_close, session_new, dialog, confirm, cancel, discard, step, ready), through the same voice (`src/ui_sounds.h`). Its output is an
 AAudio stream of nexus's own (`src/ui_audio_aaudio.h`, `src/ui_audio_android.cpp`), playback only: float frames, shared
 with other apps and never exclusive, low latency, opened when a cue comes and kept open while cues follow. The stream
 is the system's own sounds (usage `ASSISTANCE_SONIFICATION`, content `SONIFICATION`, as a key's click), so the system's

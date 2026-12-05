@@ -19,7 +19,7 @@ from contextlib import AsyncExitStack
 from pathlib import Path
 
 from . import reach, secret_tool
-from .account_runtime import enrolled, home_for, process_env, remove_receipt_if_current
+from .account_runtime import enrolled, home_for, linux_wall, mcp_spec, process_env, remove_receipt_if_current, walled
 from .ai_dirs import Refused, memory_text, place_text
 from . import backends
 from .backends import (BACKENDS, IDLE, PROMPTS, RESET_QUERIES, Failure, own_work, quota_reset, rate_limit, turn_quota,
@@ -27,6 +27,28 @@ from .backends import (BACKENDS, IDLE, PROMPTS, RESET_QUERIES, Failure, own_work
 from .tool_link import RECONNECT, ToolLink
 from .codex_account import work_temp_parent
 from .codex_goal import goal_request
+
+# The words this driver adds to an AI's standing instructions (startup context), named so the prefix measure
+# (test_prefix.py, docs/accounts.md "What an AI starts with") counts what is really sent.
+BUS_SENDER_LINE = ("\nUse nexus_bus_send to send or reply as yourself. Keep routine sends and their receipts out of the "
+                   "conversation unless the person asks.")
+NO_SANDBOX_LINE = "\nThis nexus server has no packaged sandbox, so you have no project shell."
+MUSE_SHELL_LINE = ("\nMuse's own shell and file tools are off here by design: your shell is the"
+                   " nexus MCP tool mcp__nexus__project_shell.")
+GROK_TOOLS_LINE = ("\nYour nexus tools are MCP tools of the nexus_project server: find them with"
+                   " search_tool and call them with use_tool by their full names, for example"
+                   " nexus_project__project_shell. A sub-agent you start in the background keeps"
+                   " running after your reply ends, and when it finishes nexus gives you its"
+                   " result in a new turn.")
+ANTIGRAVITY_WORKER_LINE = ("\nYou can start sub-agents with invoke_subagent, TypeName nexus-worker: each has"
+                           " your nexus tools and no others.")
+NATIVE_BUS_LINE = "\nUse nexus_bus_send to contact another configured nexus AI."
+
+
+def project_line(project):
+    return (f"\nYour assigned project is {project}. Use the nexus_project project_shell tool there for files, Git, "
+            "builds, tests and your project initialization.")
+
 
 LIMIT = 1 << 20
 # How long the one query of a harness's usage read after a usage limit may take (Turn.ask_reset), in seconds.
@@ -574,9 +596,14 @@ class Turn:
     async def send_mail(self, args):
         def result(message, failed=False):
             return {"isError": failed, "content": [{"type": "text", "text": message}]}
-        from .bus_tool import native_message
+        from .bus_tool import native_message, NO_REPEAT, TIMER_NEEDS_KEY
+        if isinstance(args, dict) and "every" in args and "key" not in args:
+            return result(TIMER_NEEDS_KEY, True)
         if not native_message(args):
             return result("Supply a recipient, a subject and a message body.", True)
+        # A server from before timers would take every's in or at as one wake and drop the repeat: refused here.
+        if "every" in args and not getattr(self, "repeat_wakes", False):
+            return result(NO_REPEAT, True)
         return await self.mail_request("bus-send", args, result)
 
     async def query_bus(self, args, wait=30):
@@ -834,7 +861,7 @@ class Turn:
                 # The default project needs the sandbox packaged with the server; a named project root fails loudly
                 # without it (project_tools), the default says so to the AI and runs on without the shell.
                 project = False
-                self.instructions += "\nThis nexus server has no packaged sandbox, so you have no project shell."
+                self.instructions += NO_SANDBOX_LINE
             if getattr(self, "memory_dir", None):
                 # Codex's own tools reach it (its profile grants it), as the project shell does (project_tools); with
                 # neither, the AI has its index and no way to change it this conversation.
@@ -873,6 +900,9 @@ class Turn:
                     or nova or asker or source or house):
                 from .project_tools import project_tools
                 self.tool_link = ToolLink(self.harness).carry(replaced)
+                # A harness walled whole on Linux reaches no unix socket: its MCP command is nexus-sandbox dial, over
+                # a descriptor the driver passes it (dial.py); elsewhere nc on the socket.
+                dial_wall = linux_wall() if getattr(self.provider, "LINUX_WALL", False) and sys.platform.startswith("linux") else None
                 room, socket = await resources.enter_async_context(project_tools(
                     home, self.cwd if project else None, self.keep_out, getattr(self, "bus_sender", None),
                     native_send=self.send_mail if native else None, health=self.health, query_bus=self.query_bus if getattr(self, "bus_status", False) else None,
@@ -888,32 +918,32 @@ class Turn:
                     # A nexus-worker sub-agent's definition carries them: it inherits none of the parent's.
                     instructions=self.instructions if self.harness == "antigravity" else None,
                     ask_secret=asker.ask if asker else None,
-                    write_dirs=getattr(self, "write_dir", []), read_dirs=getattr(self, "read_dir", [])))
+                    write_dirs=getattr(self, "write_dir", []), read_dirs=getattr(self, "read_dir", []),
+                    mcp=mcp_spec(None, dial_wall) if dial_wall else None))
                 self.room = room
                 self.project_socket = socket
+                self.mcp_spec = mcp_spec(socket, dial_wall)
+                if dial_wall:
+                    from .dial import dial_link
+                    self.dial_fd = await resources.enter_async_context(dial_link(socket))
+                    options["dial_fd"] = self.dial_fd
                 self.project_enabled = bool(project)
                 options["project_socket"] = socket
                 if project:
-                    self.instructions += f"\nYour assigned project is {Path(self.cwd).resolve()}. Use the nexus_project project_shell tool there for files, Git, builds, tests and your project initialization."
+                    self.instructions += project_line(Path(self.cwd).resolve())
                 if self.harness == "muse" and project:
-                    self.instructions += ("\nMuse's own shell and file tools are off here by design: your shell is the"
-                                          " nexus MCP tool mcp__nexus__project_shell, which runs in your assigned project.")
+                    self.instructions += MUSE_SHELL_LINE
                 if self.harness == "muse":
                     # The host outlives the turn while a sub-agent runs, and their results come as a new turn (Turn.run).
                     from .muse_account import subagent_instructions
                     self.instructions += subagent_instructions()
                 if self.harness == "grok":
-                    self.instructions += ("\nYour nexus tools are MCP tools of the nexus_project server: find them with"
-                                          " search_tool and call them with use_tool by their full names, for example"
-                                          " nexus_project__project_shell. A sub-agent you start in the background keeps"
-                                          " running after your reply ends, and when it finishes nexus gives you its"
-                                          " result in a new turn.")
+                    self.instructions += GROK_TOOLS_LINE
                 if self.harness == "antigravity":
                     self.cwd = str(room)
-                    self.instructions += ("\nYou can start sub-agents with invoke_subagent, TypeName nexus-worker: each has"
-                                          " your nexus tools and no others.")
+                    self.instructions += ANTIGRAVITY_WORKER_LINE
                 if native:
-                    self.instructions += "\nUse nexus_bus_send to contact another configured nexus AI. Include reply_to to reply to its original conversation."
+                    self.instructions += NATIVE_BUS_LINE
             try:
                 command = await asyncio.to_thread(
                     self.provider.chat_command, self.binary, home, self.cwd, **options
@@ -938,11 +968,13 @@ class Turn:
             # Its stderr's last lines, for a refused login to be told from a network that is not there (reach.cut).
             started = time.time()
             tail, stderr = await reach.Tail.open()
+            dial_fd = options.get("dial_fd")
             try:
                 proc = await asyncio.create_subprocess_exec(
-                    *command,
+                    *walled(command, env),
                     env=env,
                     cwd=self.cwd,
+                    pass_fds=(dial_fd,) if dial_fd is not None else (),
                     stdin=-1,
                     stdout=-1,
                     stderr=stderr,
@@ -1337,6 +1369,7 @@ async def serve(args, reader=None):
                 args.asker.features(msg["features"])
                 args.bus_status = "bus-status" in msg["features"]
                 args.ledger_ask = "ledger" in msg["features"]
+                args.repeat_wakes = "repeat-wakes" in msg["features"]   # nexus_bus_send's every (docs/notes.md)
                 # The house (docs/house.md): the build's source folder, read by this driver, and the house kind.
                 from .house_tool import server_source
                 args.source = server_source(msg)
@@ -1403,17 +1436,54 @@ def check_cwd(cwd):
         raise CheckFailure("cwd", cause, fix, **os_fields(exc, cwd)) from exc
 
 
-def check_sandbox(args, provider, supports_limit):
-    """A harness whose conversations run only inside the macOS sandbox cannot run on this machine without it: said
-    before the account's login is looked at, so an AI on a Linux server (WSL2 on Windows too) is never sent to a
-    sign-in that cannot help it (captain, 2026-12-04: Grok's check said only "needs a provider sign-in", and its
-    sign-in then ended without a word)."""
-    if getattr(provider, "NEEDS_SANDBOX", False) and not supports_limit and not args.no_sandbox:
-        name = NAMES[args.harness]
+def check_sandbox(args, provider, supports_limit, platform=None, env=None):
+    """A harness whose conversations run only inside its wall cannot run on this machine without it: said before the
+    account's login is looked at, so an AI is never sent to a sign-in that cannot help it (captain, 2026-12-04: Grok's
+    check said only "needs a provider sign-in", and its sign-in then ended without a word). Its wall is the macOS
+    sandbox, or on Linux (WSL2 on Windows too) for Grok and Antigravity this build's nexus-sandbox, whose own check says
+    whether this kernel can hold it."""
+    if not getattr(provider, "NEEDS_SANDBOX", False) or args.no_sandbox:
+        return
+    platform = platform or sys.platform
+    name = NAMES[args.harness]
+    walled_on_linux = getattr(provider, "LINUX_WALL", False)
+    if not (walled_on_linux and platform.startswith("linux")):
+        if platform == "darwin" and os.path.isfile("/usr/bin/sandbox-exec"):
+            return
+        if walled_on_linux:
+            cause = (f"{name} conversations run only inside the macOS sandbox or, on Linux, nexus-sandbox, and this "
+                     "machine has neither.")
+            fix = "Run this AI's nexus-server on a Mac, or on Linux (on Windows, inside WSL2)."
+        else:
+            cause = (f"{name} conversations run only inside the macOS sandbox, and this machine has no "
+                     "/usr/bin/sandbox-exec.")
+            fix = f"Run this AI on a Mac, where the sandbox {name} needs is available."
+        raise CheckFailure("harness", cause, fix, path="/usr/bin/sandbox-exec", errno="ENOENT")
+    wall = linux_wall(env)
+    variable = (os.environ if env is None else env).get("NEXUS_SANDBOX_BIN", "")
+    if wall is None:
+        where = str(Path(variable).parent / "nexus-sandbox") if os.path.isabs(variable) else "nexus-sandbox"
         raise CheckFailure(
-            "harness", f"{name} conversations run only inside the macOS sandbox, and this machine has no "
-            "/usr/bin/sandbox-exec.", f"Run this AI on a Mac, where the sandbox {name} needs is available.",
-            path="/usr/bin/sandbox-exec", errno="ENOENT")
+            "harness", f"{name} conversations on Linux run only inside nexus-sandbox, and this server's build has none "
+            f"at {where}.", "Install a complete nexus-server build (nexus-sandbox is staged beside nexus-server).",
+            path=where, errno="ENOENT")
+    try:
+        run = subprocess.run([str(wall), "check"], stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                             timeout=CHECK_DEADLINE, start_new_session=True)
+    except subprocess.TimeoutExpired:
+        raise CheckFailure("harness", f"nexus-sandbox did not say within {CHECK_DEADLINE:g} seconds whether this "
+                           f"machine can hold {name}'s wall.", "Run nexus-sandbox check on this machine.",
+                           path=str(wall), errno="ETIMEDOUT") from None
+    except OSError as exc:
+        raise CheckFailure("harness", f"nexus-sandbox {wall} could not be started ({exc.strerror or exc}).",
+                           "Install a complete nexus-server build.", **os_fields(exc, str(wall))) from exc
+    if run.returncode:
+        said = (run.stdout.strip() or run.stderr.strip() or f"exit status {run.returncode}").splitlines()[0]
+        raise CheckFailure(
+            "harness", f"{name} conversations on Linux run only inside nexus-sandbox, and this machine cannot hold "
+            f"its wall: {said}.", "nexus-sandbox needs Landlock ABI 6 or newer (Linux 6.12; on WSL2, wsl --update "
+            "brings a kernel that has it), with Landlock among the kernel's security modules.",
+            path=str(wall), status=run.returncode)
 
 
 def check_harness(args, provider, supports_limit):
@@ -1512,8 +1582,9 @@ def check_session(args, provider):
         started = time.time()
         tail, stderr = await reach.Tail.open()
         try:
+            env = process_env(args.harness, home)
             proc = await asyncio.create_subprocess_exec(
-                *command, env=process_env(args.harness, home), cwd=str(home / "room"), stdin=-1, stdout=-1,
+                *walled(command, env), env=env, cwd=str(home / "room"), stdin=-1, stdout=-1,
                 stderr=stderr, start_new_session=True, umask=0o077, limit=4 * LIMIT)
         except BaseException:
             tail.close()
@@ -1658,7 +1729,7 @@ def main():
             step = "arguments"
             from .bus_tool import validate
             validate(args.bus_sender)
-            args.instructions += "\nUse nexus_bus_send to send or reply as yourself. Keep routine sends and their receipts out of the conversation unless the person asks."
+            args.instructions += BUS_SENDER_LINE
         step = "definition"
         if args.primary_context_fd is None:
             setup_guide = Path(__file__).with_name("ai-setup.txt").read_text(encoding="utf-8").strip()

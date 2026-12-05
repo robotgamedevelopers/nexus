@@ -1057,9 +1057,11 @@ void everyBindingRunsOncePerPress() {
     {
         Harness h;
         table = h.view.windowApp.shortcuts;
-        // The keys Glenn named are press-only: Command-W, Command-T, Command-Escape, Command-H; tab switching repeats.
-        for (const auto command : {WindowCommand::CloseTab, WindowCommand::OpenTerminal, WindowCommand::Stop,
-                 WindowCommand::HideMode, WindowCommand::Help, WindowCommand::Zoom}) {
+        // The keys Glenn named are press-only: Command-W, Command-T, Command-Escape, Command-H, and stepping through an
+        // AI's sessions (Command-Up/Down); tab switching alone repeats. On an AI's tab, as here, Command-W asks to archive
+        // the session (ArchiveSession) rather than closing a tab.
+        for (const auto command : {WindowCommand::ArchiveSession, WindowCommand::OpenTerminal, WindowCommand::Stop,
+                 WindowCommand::HideMode, WindowCommand::Help, WindowCommand::Zoom, WindowCommand::StepSession}) {
             const Shortcut* s = bindingOf(h, command);
             CHECK(s != nullptr && !s->repeats);
         }
@@ -1364,9 +1366,9 @@ void draftAndScrollStayWithTheirAI() {
     CHECK(position().offset.y.raw == position().range.top.raw);
     h.key(PrAppKey_Down, PrAppKeyCode_ArrowDown, PrAppModifierFlag_Control);
     CHECK(position().offset.y.raw == position().range.bottom.raw);
-    h.key(PrAppKey_Up, PrAppKeyCode_ArrowUp, style::kCommand);
+    h.key(PrAppKey_Up, PrAppKeyCode_ArrowUp, style::kCommand | style::kOption);
     CHECK(position().offset.y.raw == position().range.top.raw);
-    h.key(PrAppKey_Down, PrAppKeyCode_ArrowDown, style::kCommand);
+    h.key(PrAppKey_Down, PrAppKeyCode_ArrowDown, style::kCommand | style::kOption);
     CHECK(position().offset.y.raw == position().range.bottom.raw);
     CHECK(h.model.tab(0).draft == "for f2");
 }
@@ -5060,7 +5062,7 @@ void signInCardInTheShippedMenu() {
     CHECK(h.view.transcript != kPrLayoutNodeNone);
     CHECK(h.view.accountMenu != kPrLayoutNodeNone && h.view.accountAnchor == kPrLayoutNodeNone);
     if (h.view.accountMenu == kPrLayoutNodeNone) return;
-    // The card is the /select picker itself (Glenn, 2026-12-03: "it's the same as \"/select\" innit"): its "Account"
+    // The card is the /account picker itself (Glenn, 2026-12-03: "it's the same as \"/select\" innit"): its "Account"
     // title and the accounts by their emails, never a "Please sign in to <harness>" card of its own.
     CHECK(h.hasText(h.view.accountMenu, "Account") && h.hasText(h.view.accountMenu, email));
     CHECK(!h.hasText(h.window(), "Please sign in"));
@@ -5100,7 +5102,7 @@ void signInCardInTheShippedMenu() {
     CHECK(h.hasText(h.window(), "A reply.") && !h.hasText(h.window(), "Please sign in"));
 }
 
-// A machine with one account (as Terra's, with Cairn's one Claude login): the signed-out card is the /select picker with
+// A machine with one account (as Terra's, with Cairn's one Claude login): the signed-out card is the /account picker with
 // exactly one row, that account's email, and it is the selected one; Enter signs in to it.
 void signInCardWithOneAccount() {
     Harness h(aisNamed(1), true, true);
@@ -5525,8 +5527,8 @@ void goalShowsOnThePress() {
     h.frame();
     CHECK((w.played == std::vector<std::string>{"send"}));
     CHECK(h.view.goal(w.tab) == "ship the release" && h.view.goalBox != kPrLayoutNodeNone);
-    // Another goal the server refuses (an answer saying why, the AI left idle): it shows from the press, then goes, and
-    // the server's goal shows again.
+    // Another goal the server refuses (the refusal saying why, the AI left idle): it shows from the press, then goes,
+    // and the server's goal shows again.
     w.activity = sync::Activity::Idle;
     w.applied();
     w.played.clear();
@@ -5534,7 +5536,7 @@ void goalShowsOnThePress() {
     h.enter();
     CHECK((w.played == std::vector<std::string>{"send"}));
     CHECK(h.view.goal(w.tab) == "another");
-    w.add(EntryKind::Notice, "The goal was not set.", true);
+    w.add(EntryKind::Notice, "No driver runs the AI ada.", true);
     w.applied();
     CHECK(h.view.goal(w.tab) == "ship the release");
     // A native goal: taken, the AI at work, and shown by the server only once its harness says so. The overlay holds
@@ -11572,7 +11574,7 @@ void helpIsASheet() {
         }
     CHECK(rows >= 30);
     const std::string help = helpText(sheet);
-    for (const char* word : {"/goal <text>", "/select <email>", "/loud", "Command+Escape", "Shift+Enter",
+    for (const char* word : {"/goal <text>", "/account <email>", "/loud", "Command+Escape", "Shift+Enter",
                              "Command+Backspace", "double-click", "Quote in prompt"})
         CHECK(help.find(word) != std::string::npos);
     // Click-drag is off the sheet (Glenn, 2026-12-02: "Remove click drag from help. that's obvious."; 2afa4f0a).
@@ -13900,10 +13902,10 @@ int main(int argc, char** argv) {
         h.frame();
         h.key(PrAppKey_Backspace, PrAppKeyCode_Backspace, style::kCommand);
         h.frame();
-        h.type("/select");
+        h.type("/account");
         h.enter();
         h.frame();
-        // /select opens the account card of the account menu, never the account picker.
+        // /account opens the account card of the account menu, never the account picker.
         CHECK(h.active().draft.empty() && !h.view.accountPicker);
         CHECK(h.view.accounts.dialog == AccountMenuView::Dialog::Select);
         CHECK(link.sent.size() == sent);
@@ -13921,7 +13923,7 @@ int main(int argc, char** argv) {
         CHECK(h.view.help.open);
         CHECK(helpText(h.view.help.sheet).find("Hide or show AI chatter") != std::string::npos);
         CHECK(helpText(h.view.help.sheet).find("Open terminal") != std::string::npos);
-        CHECK(helpText(h.view.help.sheet).find("/select <email>") != std::string::npos);
+        CHECK(helpText(h.view.help.sheet).find("/account <email>") != std::string::npos);
         CHECK(h.hasText(h.view.help.layer, "Essentials") && h.hasText(h.view.help.layer, "/goal <text>"));
         closeHelp(h.view);   // as Escape does (FrameHost: test_help_overlay.cpp)
         h.frame();

@@ -241,6 +241,21 @@ struct Window {
         }
         return taken;
     }
+    // A finger's tap: down and up by a touch pointer at one place; `cancel` ends it as a pan would (the system took it).
+    bool tap(PrVec2 at, bool cancel = false) {
+        PrAppEvent e{};
+        e.kind = PrAppEventKind_PointerDown;
+        e.pointer.position = at;
+        e.pointer.type = PrAppPointerType_Touch;
+        e.pointer.primary = true;
+        e.pointer.clicks = 1;
+        bool taken = input(e);
+        frame();
+        e.kind = cancel ? PrAppEventKind_PointerCancel : PrAppEventKind_PointerUp;
+        taken = input(e) && taken;
+        frame();
+        return taken;
+    }
     bool enter(PrAppModifierFlags modifiers = 0) { return key(PrAppKey_Enter, PrAppKeyCode_Enter, modifiers); }
     bool escape() { return key(PrAppKey_Escape, PrAppKeyCode_Escape); }
     // Command-? as macOS reports it: "?" with Command and Shift held.
@@ -396,6 +411,37 @@ void modal() {
     CHECK(!w.view.help.open);
     w.frame();
     CHECK(w.promptFocused() && w.ai().draft == "keep");
+}
+
+// A touch screen with no keyboard has no Escape: there the esc key in the card's corner is Escape, a finger's tap on it
+// closing the sheet. Fully modal otherwise (Glenn, 2026-12-02: "fully model. nothing until you esc."): a tap outside the
+// card or on it elsewhere, a press taken for a pan, a mouse's click on the key, and a tap on the key while a keyboard
+// is attached close nothing. Plants: the key closes on a mouse's click; it closes with a keyboard attached; a tap
+// outside closes; the key never closes.
+void theEscKeyIsATouchScreensEscape() {
+    Window w;
+    w.commandQuestion();
+    w.frame();
+    CHECK(w.view.help.open && w.valid(w.view.help.card) && w.valid(w.view.help.closeKey));
+    const PrRect card = w.bounds(w.view.help.card), key = w.bounds(w.view.help.closeKey);
+    const PrVec2 onKey{(key.left + key.right) / 2, (key.top + key.bottom) / 2};
+    CHECK(key.left >= card.left && key.right <= card.right && key.top >= card.top && key.bottom <= card.bottom);
+    CHECK(w.tap(PrVec2{4, w.extent.y - 4}));
+    CHECK(w.view.help.open);                                                   // outside: nothing
+    CHECK(w.tap(PrVec2{(card.left + card.right) / 2, (card.top + card.bottom) / 2}));
+    CHECK(w.view.help.open);                                                   // on the card elsewhere: nothing
+    CHECK(w.click(onKey));
+    CHECK(w.view.help.open);                                                   // a mouse: nothing
+    CHECK(w.tap(onKey, true));
+    CHECK(w.view.help.open);                                                   // a pan: nothing
+    w.view.device.hardwareKeyboard = true;
+    CHECK(w.tap(onKey));
+    CHECK(w.view.help.open);                                                   // a keyboard attached: Escape is its own
+    w.view.device.hardwareKeyboard = false;
+    CHECK(w.tap(onKey));
+    CHECK(!w.view.help.open);                                                  // no keyboard: the key is Escape
+    w.frame();
+    CHECK(w.promptFocused());
 }
 
 // The popup (Glenn, 2026-12-02: "Maybe just fit it in as a popup over the overlay?", "it does 50% darken the rest of
@@ -1029,18 +1075,21 @@ void shippedEssentialsAndNoReload() {
     // /loud is the one way listed to turn sounds back on (Glenn: "Please remove duplicate /quiet off. /loud is fine").
     CHECK(helpText(sheet).find("/quiet off") == std::string::npos && rowOf(sheet, "/loud") != nullptr);
     // One row a command, its argument shown, the optional effort too (Glenn: "don't duplicate model", "make sure to
-    // document /model <model> <effort>"); /account is configuration, done by talking with your AI, and is not listed (it still works typed).
+    // document /model <model> <effort>"); /account is the account command (2026-12-04: change "/switch" to "/account",
+    // "which is a much better name"), listed.
     const std::string text = helpText(sheet);
     CHECK(text.find("/model <model> <effort>  Switch model") != std::string::npos);
     // /goal alone shows what is already on the screen (Glenn, 2026-12-02: "show goal is not needed.... it's on the
     // screen dummy."), and the set row says no more than it sets ("Remove (repeated every 5m)").
     CHECK(text.find("/goal <text>  Set goal\n") != std::string::npos && text.find("/goal clear  Clear goal") != std::string::npos);
     CHECK(text.find("Show goal") == std::string::npos && text.find("repeated") == std::string::npos);
-    CHECK(text.find("/select <email>  Select account") != std::string::npos);
-    // /switch and /login are gone (Glenn: "Standardize on /select <account>", "remove switch"; "Maybe there is no need to
-    // have two separate commands"); /secrets is configuration ("Secrets are handled by talking with you. That's
-    // configuration.").
-    for (const char* gone : {"/account", "/switch", "/login", "/secrets"}) {
+    // The account row is /account (Glenn, 2026-12-04: "Make sure the help is updated."), and the groups below put it
+    // first in "Model and account". Plant: put "/select <email>" back in _COMMAND_HELP, or move "/account" down its group.
+    CHECK(text.find("/account <email>  Switch account") != std::string::npos);
+    // /select, /switch and /login are gone (Glenn: "Standardize on /select <account>", "remove switch"; "Maybe there is
+    // no need to have two separate commands"; /select renamed /account on 2026-12-04); /secrets is configuration
+    // ("Secrets are handled by talking with you. That's configuration.").
+    for (const char* gone : {"/select", "/switch", "/login", "/secrets"}) {
         if (text.find(gone) != std::string::npos) std::fprintf(stderr, "the sheet lists %s\n", gone);
         CHECK(text.find(gone) == std::string::npos);
     }
@@ -1058,12 +1107,12 @@ void shippedEssentialsAndNoReload() {
     // Plants: the old Essentials; "Reading the conversation" back; a section heading back.
     const std::vector<std::pair<std::string, std::vector<std::string>>> groups{
         {"Essentials", {"overlay", "escape", "help"}},
-        {"AI", {"model", "effort", "stop", "hide_mode"}},
+        {"AI", {"model", "effort", "stop", "prompt_history", "hide_mode", "scroll_top", "scroll_bottom"}},
         {"Sound", {"/quiet", "/loud"}},
         {"Prompt", {"hold", "send_now", "force_send", "newline", "clear_draft", "quote_click"}},
-        {"Tabs", {"tab_select", "tab_step", "session_new", "terminal_open", "tab_close", "tab_move"}},
-        {"Conversation", {"/clear", "/compact", "/goal", "/goal", "/stop"}},
-        {"Model and account", {"/select", "/model", "/effort", "/logout", "/usage", "/info"}},
+        {"Tabs", {"tab_select", "tab_step", "session_new", "session_archive", "session_step", "terminal_open", "tab_close", "tab_move"}},
+        {"Conversation", {"/clear", "/compact", "/goal", "/goal", "/name", "/stop"}},
+        {"Model and account", {"/account", "/model", "/effort", "/logout", "/usage", "/info"}},
     };
     std::vector<std::pair<std::string, std::vector<std::string>>> drawn;
     for (const auto& group : all.groups) {
@@ -1095,6 +1144,16 @@ void shippedEssentialsAndNoReload() {
     const HelpRow* newSession = rowOf(sheet, "session_new");
     CHECK(newSession && newSession->text == "New session with this AI" &&
           newSession->chords == std::vector<std::string>{"Command+N"});
+    // Command-Up/Down open the session menu and move its light; the scroll to the ends is Command-Option-Up/Down.
+    const HelpRow* stepSession = rowOf(sheet, "session_step");
+    CHECK(stepSession && stepSession->text == "Session menu: previous or next" &&
+          stepSession->chords == (std::vector<std::string>{"Command+ArrowUp", "Command+ArrowDown"}));
+    // Both are listed: the scroll moved to a chord nobody would guess. Plant: scroll_top back in _HELP_UNLISTED.
+    const HelpRow* top = rowOf(sheet, "scroll_top");
+    const HelpRow* bottom = rowOf(sheet, "scroll_bottom");
+    CHECK(top && std::find(top->chords.begin(), top->chords.end(), "Command+Option+ArrowUp") != top->chords.end());
+    CHECK(bottom && std::find(bottom->chords.begin(), bottom->chords.end(), "Command+Option+ArrowDown") !=
+          bottom->chords.end());
     const HelpSheet bound = sheetWith(R"({"reload_dashboard_keys":["Command+R"]})");
     CHECK(rowOf(bound, "dashboard_reload") != nullptr);
 }
@@ -1355,6 +1414,7 @@ int main(int argc, char** argv) {
     }
     opensAndCloses();
     modal();
+    theEscKeyIsATouchScreensEscape();
     popupOverADimmedWindow();
     stillFrames();
     scrolling();

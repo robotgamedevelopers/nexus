@@ -215,11 +215,16 @@ Prax's ordinary text-editing keys and OS-reserved shortcuts remain platform beha
 
 Every binding runs once for each press of its key: the repeats of a held key run nothing, on every platform (Prax's
 key repeat flag: macOS `isARepeat`, Windows' previous-state bit, Android's repeat count, the Linux backends' repeat).
-Holding Command-H hides once; holding Enter sends once. The one exception is tab switching: the chords in
-`repeating_keys` run again at each repeat. By default it is every chord bound to `select_tab` (`tab_navigation` and
-the `tab_1` to `tab_10` keys of `window_keys`), whatever chord a person binds there; a client `config.json` that sets
+Holding Command-H hides once; holding Enter sends once; holding Command-Up moves the session menu's light one row. The exception is tab
+switching: the chords in `repeating_keys` run again at each repeat. By default it is every chord bound to `select_tab`
+(`tab_navigation` and the `tab_1` to `tab_10` keys of `window_keys`), whatever chord a person binds there; a client `config.json` that sets
 `repeating_keys` (a list of chords) replaces the list, and `[]` makes tab switching press-only too. Typing and editing
 inside a text field are the field's, not bindings, and repeat as the platform does.
+
+While the session menu is open it takes every key, with the window actions in `session_menu_passes` the exception:
+their bindings still run, and the menu closes. By default they are `new_session` (Command-N: a new session of the AI
+whose menu is open, shown), `archive_session` (Command-W: asks to archive the session lit in the menu), `help`, and
+`select_tab` (Command-Left/Right and Command-1/2/3: the tab, as with no menu). A client `config.json` that sets `session_menu_passes` (a list of window actions) replaces the list.
 
 Native code retains rendering algorithms, protocol/resource limits, privacy filtering and state validation.
 These are implementation invariants, not presentation defaults. CMake generates `nexus_ui_defaults.inc` from the
@@ -252,6 +257,7 @@ canonical, and `docs/policy.md` documents the existing style groups.
 | `zoom_step` | `0.1` |
 | `zoom_min` | `0.5` |
 | `zoom_max` | `2` |
+| `sessions_kept_per_tab` | `4` (how many sessions an AI's tab keeps the contents of after switching away from them, by Command-N, Command-W's fall-back or the session menu, so that switching back shows them in the same frame, the least recently left going first; 0 to 64, 0 keeps none. Glenn, 2026-12-04: "the old session should maintain its contents so i can switch to it instantly.") |
 | `default_zoom_desktop` | `1` |
 | `default_zoom_mobile` | `0.8` |
 | `tablet_edge` | `20` |
@@ -332,6 +338,9 @@ canonical, and `docs/policy.md` documents the existing style groups.
 | `notification_interval_seconds` | `60` |
 | `credits_outline_width` | `1` (the out-of-credits and account-switch bubbles' outline, in points; at most 16) |
 | `dashboard_retry_seconds` | `10` (how long after a failed load the dashboard tries again; at least 1) |
+| `overlay_show_seconds` | `0.12` (the system hotkey's show: how long the overlay zooms and fades in, from nexus's own frame; at most 1; 0 shows it at once) |
+| `overlay_hide_seconds` | `0.12` (the system hotkey's hide: how long it zooms and fades out before it leaves the screen; at most 1; 0 hides it at once) |
+| `overlay_scale_from` | `0.98` (its size, as a fraction of the screen, as a show starts and a hide ends; from 0.5 to 1) |
 
 ## ui_colors
 
@@ -363,6 +372,8 @@ canonical, and `docs/policy.md` documents the existing style groups.
 | `dismiss` | `"Escape"` |
 | `previous` | `"ArrowUp"` |
 | `next` | `"ArrowDown"` |
+| `history_previous` | `"ArrowUp"`: in an AI tab's empty prompt, the newest prompt the person sent in the session the tab shows; while the prompt holds a recalled entry, unedited, the one before it, stopping at the oldest (prompt history, `ui_flags.prompt_history`) |
+| `history_next` | `"ArrowDown"`: while browsing the prompt history, the one after, and past the newest the empty prompt |
 
 ## ui_flags
 
@@ -374,6 +385,12 @@ canonical, and `docs/policy.md` documents the existing style groups.
 | `notifications` | `true` |
 | `notification_sound` | `true` (the system's notification sound with each notification on macOS, Windows and Linux; `false` keeps it quiet) |
 | `notification_when_active` | `true` (a banner and sound while nexus is the active app too; off, a notice posted while nexus is active shows no banner and plays no sound, and waits in macOS's notification list, the Linux desktop's history, or behind the Windows notification-area icon) |
+| `session_menu_wrap_sessions` | `false` (Up and Down, plain or with Command, stop at the top and bottom rows of the open session menu; `true` wraps round. Glenn, 2026-12-04: "up/down might not wrap either, i'll have to see how it feels. maybe it should not wrap. yes.") |
+| `session_menu_repeats` | `true` (with the session menu open, a held Up or Down keeps stepping on the key's repeat, stopping at the ends; `false` steps once a press. Glenn, 2026-12-04: "repeats don't work in session menu up/down") |
+| `session_menu_follows_tab_step` | `true` (with the session menu open, a Command tab key, Command-Left/Right or Command-1/2/3, selects its tab as always and the menu follows: under the tab when it is an AI's, its shown session lit, none on any other tab, for as long as Command stays held; `false` closes the menu on those keys instead. Glenn, 2026-12-04: "holding cmd, if you go left/right, and you already have an ai session menu open, for each AI tab you select, open its session menu too when selected. close when not selected. stick with standard cmd-left/right behavior (all tab groups)"; "when i go cmd-1/2/3, if i have had a session menu up, and have not let go of cmd, and the tab selected is an AI, open its session menu. thx") |
+| `archive_clean_session_without_asking` | `true` (Command-W on a session nothing went into, as far as the window can tell: no entry but notices, nothing queued or held, nothing typed in the prompt, archives it at once with the close cue and no question; anything in it and Command-W asks "Archive session?". `false` always asks. Glenn, 2026-12-04: "When is the cmd-w on dirty not going to prompt?" / "on not dirty.") |
+| `prompt_history` | `true` (Up and Down in an AI tab's empty prompt step through what the person sent in the session the tab shows, newest first: the prompts the server still queues, then the person's messages of the transcript, a run of one text once; no wrap at either end, and a press that changes nothing plays nothing. Editing the recalled text, deleting it, sending it, moving the caret in a multi-line entry, Escape, or another tab or session ends the browse, and Up and Down move the caret again. A recall starts only from an empty prompt, so it never replaces a draft. Nothing is stored. `false`: Up and Down are only the caret's. Glenn, 2026-12-04: "In the prompt window, if the prompt is empty, can you plesae make up/down select through a list (with repeat) of things I have typed", "history is per-AI tab, per-session.") |
+| `prompt_history_repeat` | `true` (a held Up or Down steps on the OS's key repeat; `false`, one step per press) |
 | `overlay_blur` | `false` |
 | `overlay_accessory` | `true` |
 | `protect_overlay_focus` | `true` |
@@ -469,6 +486,8 @@ checks every row of this table with the setting on and off for Linux and Windows
 | `cancel` | `"Cancel"` |
 | `logout_confirmation` | `"Sign {ai} out of {account}? This deletes its saved login."` |
 | `logout_failed` | `"Could not sign out. Your account is unchanged."` |
+| `session_new_prompt` | `"Let's begin"` (the prompt the window sends by itself to a session Command-N made, first, as if typed and sent: it shows as the person's message and names no session; `""` sends nothing) |
+| `session_unnamed` | `"new session"` (the name a session has in its AI's session menu until it has one: the person's `/name`, the harness's, or the person's first typed prompt) |
 | `no_linked_accounts` | `"No accounts are linked to this AI."` |
 | `no_signed_in_account` | `"{ai} has no signed-in account."` |
 | `sign_in_another` | `"Sign in to another account…"` |
@@ -478,7 +497,7 @@ checks every row of this table with the setting on and off for Linux and Windows
 | `effort_item` | `"Effort: {effort}"`: the account menu's row that opens the effort picker, as Command-E does |
 | `effort_item_unknown` | `"Effort"`: that row while the session's effort is not known |
 | `server_title` | `"Server"` |
-| `server_description` | `"Your login on the machine that runs nexus-server, then @ and its name: on a tailnet, its Tailscale name."` |
+| `server_description` | `"Your login and the server's name, as user@host."` |
 | `server_placeholder` | `"you@your-mac.your-tailnet.ts.net"` |
 | `service_required` | `"Connect to a server and configure a service for this tab type."` |
 | `renderer_unavailable` | `"The native renderer for this tab is unavailable. Check its registration."` |
@@ -548,12 +567,9 @@ checks every row of this table with the setting on and off for Linux and Windows
 | `sign_in_code_hint` | `"Paste the code here"` |
 | `vault_title` | `"Secrets"` |
 | `vault_enter_value` | `"Enter the value, then press Return to save."` |
-| `vault_saving` | `"Saving…"` |
-| `vault_opening` | `"Opening…"` |
 | `vault_save_failed` | `"Could not save. Press Return to retry."` |
 | `vault_unavailable` | `"The vault is unavailable. Close and try again."` |
 | `vault_failed` | `"The vault request failed."` |
-| `vault_saved` | `"Saved."` |
 | `vault_empty` | `"No stored secrets. Use /secrets set NAME to add one."` |
 
 A paste of 4 KiB of text or more, a clipboard image, a clipboard file, and a
@@ -605,12 +621,13 @@ What the sheet lists, and how it names keys:
 - **What a person uses.** Slash commands and keys are for using nexus; configuring it is done by talking with your AI
   (Glenn, 2026-12-02: "I want to make the way we configure nexus to be TALKING WITH YOUR AI", "using nexus via slash
   and hotkeys is great", "but we don't configure it that way, TALKING WITH YOUR AI is the UI"; "Secrets are handled by
-  talking with you. That's configuration." "Same with fleet."). `/account` and `/secrets` work when typed and are not
+  talking with you. That's configuration." "Same with fleet."). `/secrets` works when typed and is not
   listed (`_UNLISTED_COMMANDS`). A secret is still entered only in the vault's own field, never in the chat. One row a
   command, its argument shown: `/model <model> <effort>` (the effort optional: `/model fable high` or `/model fable`;
-  Glenn, 2026-12-02: "since that will be common path"), `/select <email>`. `/switch` and `/login` are gone (`/login`:
-  Glenn, 2026-12-02, "Maybe there is no need to have two separate commands"): typed, each answers "Use /select
-  <email>." and is never sent. `/help`, `/restart`, `/close` and `/quit` work typed and are
+  Glenn, 2026-12-02: "since that will be common path"), `/account <email>` (Glenn, 2026-12-04: change "/switch" to "/account", "which is a much better name"; it was
+  `/select`; its row reads "Switch account", and after the switch the AI is sent "Switched to another account. Please
+  continue" by itself: docs/accounts.md). `/select`, `/switch` and `/login` are gone (`/login`: Glenn, 2026-12-02, "Maybe there is no need to have
+  two separate commands"): typed, each answers "Use /account <email>." and is never sent. `/help`, `/restart`, `/close` and `/quit` work typed and are
   left off (Glenn, 2026-12-02: "like closing session, quit window -- these are just ESC"); the one row that closes
   anything is ⌘W "Close terminal", with the terminal's rows (Glenn: "there is no close tab!", "only the fucking
   terminal", "cmd-w").
@@ -648,12 +665,15 @@ What the sheet lists, and how it names keys:
   or one that only a colour emoji face draws.
 
 `window_keys` is the window's own keys on every tab, by action (the whole map; default below). Actions: `tab_1` to
-`tab_10`, `zoom_in`, `zoom_out`, `open_terminal`, `close_tab` (closes the front tab where its group can be closed: a
+`tab_10`, `zoom_in`, `zoom_out`, `open_terminal`, `new_session` (a new session with the AI in front),
+`previous_session` and `next_session` (open the AI's session menu under its tab with the shown session lit, then move the light up or down a row, stopping at the ends unless `ui_flags.session_menu_wrap_sessions`; Enter shows the lit session, Escape closes it with no change), `close_tab` (closes the front tab where its group can be closed: a
 terminal, or a tab type that declares `close`; nothing on the dashboard or an AI's tab), `stop`.
 
 ```
 {"Command+1": "tab_1", ..., "Command+0": "tab_10", "Command+=": "zoom_in", "Command+Shift++": "zoom_in",
- "Command+-": "zoom_out", "Command+T": "open_terminal", "Command+W": "close_tab", "Command+Escape": "stop"}
+ "Command+-": "zoom_out", "Command+T": "open_terminal", "Command+N": "new_session",
+ "Command+ArrowUp": "previous_session", "Command+ArrowDown": "next_session", "Command+W": "close_tab",
+ "Command+Escape": "stop"}
 ```
 
 Not configurable today, and listed as fixed: the prompt's own editing keys (Shift-Return for a new line, Option-arrows,
@@ -684,12 +704,12 @@ leaves them off (above). Every one uses Command, as the overlay's keys do.
 | `find_bar_keys` | `Enter` (`next`), `Shift+Enter` (`previous`), `Escape` (`close`) | While the find bar is open. |
 
 How the keys fit with the others: plain `ArrowUp`/`ArrowDown` are the prompt's and switch no account (below).
-`Command`+`ArrowUp`/`ArrowDown` scroll to the transcript's top and bottom. `Shift`+arrows stay the output selection's. A focused selection's `Enter` (quote) is bound after `/select`'s, so it wins while a selection is
-focused; `Command+Enter` stays `/select`'s. While the find bar is open its `Enter`, `Shift+Enter` and `Escape` are bound
+`Command`+`ArrowUp`/`ArrowDown` scroll to the transcript's top and bottom. `Shift`+arrows stay the output selection's. A focused selection's `Enter` (quote) is bound after `/account`'s, so it wins while a selection is
+focused; `Command+Enter` stays `/account`'s. While the find bar is open its `Enter`, `Shift+Enter` and `Escape` are bound
 last: Enter steps instead of holding or sending, and Escape closes the bar before it would hide the overlay. Terminal and
 dashboard tabs bind none of these.
 
-**Keys for the previous and next account.** None by default (Glenn, 2026-12-02: "I want to remove the fast up/down switching. It's too easy for a casual user to accidentally do it, unintended."; and "we cant use cmd-up/down because that top/bottom of output window"). Switching is `/select <email>` and the picker. A person who wants keys for it binds them in their layer, a chord to `-1` (previous) or `1` (next):
+**Keys for the previous and next account.** None by default (Glenn, 2026-12-02: "I want to remove the fast up/down switching. It's too easy for a casual user to accidentally do it, unintended."; and "we cant use cmd-up/down because that top/bottom of output window"). Switching is `/account <email>` and the picker. A person who wants keys for it binds them in their layer, a chord to `-1` (previous) or `1` (next):
 
 ```
 Nexus ui set account_switch_keys '{"Control+Alt+ArrowUp": -1, "Control+Alt+ArrowDown": 1}'
@@ -697,7 +717,7 @@ Nexus ui set account_switch_keys '{"Control+Alt+ArrowUp": -1, "Control+Alt+Arrow
 
 They switch the conversation to the previous or next signed-in account, wrapping, on an empty prompt only: while the
 draft holds any text they are not bound, whatever has the focus, so a key that edits text never switches. Pick chords
-nothing else uses: a chord bound here takes the place of its other binding on an AI tab (`Command+ArrowUp` would no longer
+nothing else uses: a chord bound here takes the place of its other binding on an AI tab (`Command+Option+ArrowUp` would no longer
 scroll to the top). `/help` lists them under "Model and account" once bound. `Nexus ui unset account_switch_keys` removes them.
 
 **Bus messages.** A bus (AI-to-AI) message always shows whole in the conversation (Glenn, 2026-11-29: "I would like AI

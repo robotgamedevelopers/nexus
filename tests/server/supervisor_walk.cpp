@@ -6,7 +6,7 @@
 //   supervisor_walk <seed> <steps> [--ais-churn] [--reports] [--swaps] [--compactions] [--faulty-turn | --faulty-resume | --faulty-queue |
 //                                   --faulty-setting | --faulty-account | --faulty-activity | --faulty-dir |
 //                                   --faulty-limit | --faulty-interrupt | --faulty-recover | --faulty-remove |
-//                                   --faulty-unknown | --faulty-continue] <out.tla>
+//                                   --faulty-unknown | --faulty-continue | --faulty-switch] <out.tla>
 //
 // The steps it records, each with the supervisor's whole state after it, the sends it wrote so far, and the entries
 // the step appended to the tab:
@@ -70,6 +70,8 @@
 //                    Drivers::listed did when it read no registry as every AI listed
 //   --faulty-continue (with --reports) a restart finds no continuation, as if the store had not kept it: the work a
 //                    limit handed on is lost
+//   --faulty-switch  the person's switch of account tells the AI nothing (accountSwitched never called), as the code
+//                    before 2026-12-04
 //
 // The walk plays one step of the server's own beside the supervisor: a restart while the AI has no driver configured
 // drops the prompts that waited, with a notice, as Drivers::start does before the supervisor starts (Supervisor.tla
@@ -105,7 +107,7 @@ constexpr std::size_t kMaxAdopts = 6;    // swaps in a walk (the model's MaxAdop
 constexpr int kMaxRecoveries = 2;   // the walk's recoveries in a window (Config::maxRecoveries; the model's MaxRecoveries)
 
 enum class Fault { None, Turn, Resume, Queue, Setting, Account, Activity, Dir, Limit, Remove, Unknown, Interrupt,
-                   Recover, Continue };
+                   Recover, Continue, Switch };
 
 // The prefix a continuation's send carries before its prompt (Supervisor::sendWaiting), after its context: the
 // walk's continuationContext is the summary, as Drivers::config gives the conversation so far.
@@ -178,13 +180,16 @@ const char* effectKind(Effect::What w) {
     return "?";
 }
 
-// The id of the server's prompt that waits or runs (Supervisor.tla Resumes): the restart that wrote it, negated. At
-// most one is ever waiting or open (OneResumeAtATime), so the text names it.
+// The id of the server's prompt that waits (Supervisor.tla ServerPrompts): the restart, the limit stop, the recovery or
+// the person's switch of account that wrote it. At most one waits at a time (OneResumeAtATime), so the text names it;
+// one may run while another waits (a limit stop of a turn that runs one), and the one that runs is named by its turn
+// (Walk::openId).
 long long resumeId = 0;
 
-// "p7" is prompt 7; the server's own prompt (kInterruptedPrompt) the restart's that wrote it; anything else 0.
+// "p7" is prompt 7; the server's own prompt (kInterruptedPrompt, kSwitchedPrompt) the step's that wrote it; anything
+// else 0.
 long long promptId(const std::string& text) {
-    if (text == kInterruptedPrompt) {
+    if (isServerPrompt(text)) {
         return resumeId;
     }
     return text.size() > 1 && text[0] == 'p' ? static_cast<long long>(std::strtoull(text.c_str() + 1, nullptr, 10)) : 0;
@@ -193,7 +198,7 @@ long long promptId(const std::string& text) {
 // How many of the server's prompts wait: a system prompt makes no effect (Supervisor::putFirst), so the walk sees the
 // one a step wrote by this count rising.
 std::size_t resumesWaiting(const sync::DriverState& d) {
-    return static_cast<std::size_t>(std::count(d.waiting.begin(), d.waiting.end(), std::string(kInterruptedPrompt)));
+    return static_cast<std::size_t>(std::count_if(d.waiting.begin(), d.waiting.end(), isServerPrompt));
 }
 
 [[noreturn]] void fail(const std::string& why) {
@@ -228,8 +233,7 @@ public:
         if (reports_) {
             // The session on an account from its first step, so a limit can hand its work on.
             ++switches_;
-            account_ = "x";
-            take("account", "", 0, account_, sup_->setAccount(account_, now_));
+            switchAccount("x");
         }
     }
 
@@ -348,6 +352,8 @@ public:
     std::size_t resumes() const { return resumes_; }
     std::size_t marked() const { return marked_; }
     std::size_t recovered() const { return recovered_; }
+    std::size_t switchTold() const { return switchTold_; }
+    std::size_t switchesUntold() const { return switchesUntold_; }
     std::size_t unreachables() const { return unreachables_; }
     std::size_t told() const { return told_; }
     std::size_t broken() const { return broken_; }
@@ -473,8 +479,34 @@ private:
     bool account(Rng& rng) {
         ++switches_;
         const char* accounts[] = {"", "x", "y"};
-        account_ = accounts[rng.below(3)];
-        return take("account", "", 0, account_, sup_->setAccount(account_, now_));
+        return switchAccount(accounts[rng.below(3)]);
+    }
+
+    // The person's switch of account, as Drivers is given it once the hub committed it: setAccount (configured), then,
+    // when the account changed (Hub::set's `switched`), accountSwitched, in one step (Supervisor.tla SetAccount,
+    // Switched). The server's prompt it puts first is the model's SwitchOf(switches).
+    bool switchAccount(const std::string& account) {
+        const bool changed = account != account_;
+        if (changed && fault_ == Fault::Switch && sup_->state().openTurn == 0 && sup_->state().waiting.empty() &&
+                sup_->state().continuationPrompt.empty() && !sup_->shuttingDown() && sup_->present()) {
+            ++switchesUntold_;
+        }
+        account_ = account;
+        Output out = sup_->setAccount(account_, now_);
+        if (changed && fault_ != Fault::Switch) {
+            const std::size_t before = resumesWaiting(sup_->state());
+            Output told = sup_->accountSwitched(now_);
+            if (resumesWaiting(sup_->state()) > before) {
+                resumeId = -static_cast<long long>(kMaxRestarts + switches_);
+                ++switchTold_;
+            }
+            for (Effect& e : told.effects) out.effects.push_back(std::move(e));
+            for (Command& c : told.commands) out.commands.push_back(std::move(c));
+            out.durable = out.durable || told.durable;
+            out.taken += told.taken;
+            out.staleRetired = out.staleRetired || told.staleRetired;
+        }
+        return take("account", "", 0, account_, std::move(out));
     }
 
     bool prompt() {
@@ -861,6 +893,21 @@ private:
         }
     }
 
+    // The id of the open turn's prompt: the server's own is the one written for that turn, since a limit stop of it
+    // writes the next one while it still runs (Supervisor.tla LimitSet; promptId names only the one that waits).
+    long long openId() const {
+        const std::string& text = sup_->openPrompt();
+        const std::uint64_t open = sup_->state().openTurn;
+        if (isServerPrompt(text) && open != 0) {
+            for (auto w = written_.rbegin(); w != written_.rend(); ++w) {
+                if (w->t == open) {
+                    return w->p;
+                }
+            }
+        }
+        return promptId(text);
+    }
+
     std::string record(const char* op, const std::string& kind, std::uint64_t t, const std::string& v,
                        const Output& out) const {
         const Supervisor& s = *sup_;
@@ -870,7 +917,7 @@ private:
         o << "[op |-> " << str(op) << ", kind |-> " << str(kind) << ", t |-> " << t << ", v |-> " << value
           << ", sent |-> " << sent_ << ", restarts |-> " << restarts_ << ", phase |-> " << str(phaseName(s.phase()))
           << ", stage |-> " << str(stageName(s.stage())) << ", open |-> " << s.state().openTurn << ", prompt |-> "
-          << promptId(s.openPrompt()) << ", next |-> " << s.state().nextTurn << ", waiting |-> <<";
+          << openId() << ", next |-> " << s.state().nextTurn << ", waiting |-> <<";
         for (std::size_t i = 0; i < s.state().waiting.size(); ++i) {
             o << (i ? ", " : "") << promptId(s.state().waiting[i]);
         }
@@ -956,6 +1003,9 @@ private:
     std::size_t resumes_ = 0;   // restarts that told an interrupted AI to go on
     std::size_t marked_ = 0;    // restarts that found only the working mark (the stop had cut the turn)
     std::size_t recovered_ = 0; // recoveries run (the model's rcs)
+    std::size_t switchTold_ = 0;    // switches of account that told the AI to go on (Supervisor::accountSwitched)
+    std::size_t switchesUntold_ = 0;    // with --faulty-switch: switches that would have told it
+                                        // (Supervisor.tla SwitchTells)
     std::size_t unreachables_ = 0;  // errors of a provider not reached (ErrorCode::Unreachable) the driver said
     std::size_t told_ = 0;      // of them, the ones that told the AI to go on
     std::size_t broken_ = 0;      // steps that left the session broken: crashed or a turn errored
@@ -1014,7 +1064,7 @@ int walk(std::uint64_t seed, std::uint64_t steps, Fault fault, bool churn, bool 
     const char* faults[] = {"", ", faulty turn", ", faulty resume", ", faulty queue", ", faulty setting",
                             ", faulty account", ", faulty activity", ", faulty dir", ", faulty limit",
                             ", faulty remove", ", faulty unknown", ", faulty interrupt", ", faulty recover",
-                            ", faulty continue"};
+                            ", faulty continue", ", faulty switch"};
     out << "---- MODULE SupervisorTraceData ----\nEXTENDS Integers   \\* the resume prompts are negative ids (Supervisor.tla Resumes)\n";
     out << "\\* Written by tests/server/supervisor_walk: seed " << seed << ", " << steps << " steps"
         << (churn ? ", AIs churn" : "") << (reports ? ", reports" : "") << (swaps ? ", swaps" : "") << faults[static_cast<int>(fault)] << ".\n";
@@ -1046,14 +1096,16 @@ int walk(std::uint64_t seed, std::uint64_t steps, Fault fault, bool churn, bool 
     std::printf("supervisor_walk: seed %llu, %llu steps%s: %zu records, %zu prompts (%zu queued, %zu taken), "
                 "%zu written, %zu stops, %zu replies, "
                 "%zu tools, %zu stopped, %zu cut, %zu notices, %zu restarts (%zu resumed, %zu by the mark), %zu removals, "
-                "%zu broken, %zu recoveries (%zu told to go on), %zu unreachable, %zu stops with no turn open, %zu continued, "
-                "%zu swaps (%zu stale drivers retired) -> %s\n",
+                "%zu broken, %zu recoveries (%zu told to go on), %zu switches of account told to go on, "
+                "%zu unreachable, "
+                "%zu stops with no turn open, %zu continued, %zu swaps (%zu stale drivers retired) -> %s\n",
                 static_cast<unsigned long long>(seed), static_cast<unsigned long long>(steps),
                 faults[static_cast<int>(fault)], records.size(), w.sent(), w.queued(), w.taken(), w.written(), w.stops(),
                 w.count(Effect::What::Reply),
                 w.count(Effect::What::Tool), w.count(Effect::What::Stopped), w.count(Effect::What::Cut),
                 w.count(Effect::What::Notice), w.restarts(), w.resumes(), w.marked(), w.removals(), w.broken(),
-                w.recovered(), w.told(), w.unreachables(), w.agentStops(), w.continued(), w.adopts(), w.retiredStale(), path);
+                w.recovered(), w.told(), w.switchTold(), w.unreachables(), w.agentStops(), w.continued(), w.adopts(),
+                w.retiredStale(), path);
     // The plain walks (tlc_supervisor_trace_seed_*) bind it; the others have their own steps to cover.
     if (fault == Fault::None && !churn && !reports && !swaps && !compactions && w.unreachables() == 0) {
         std::fprintf(stderr, "supervisor_walk: the walk never said a provider was not reached (ErrorCode::Unreachable), "
@@ -1080,6 +1132,11 @@ int walk(std::uint64_t seed, std::uint64_t steps, Fault fault, bool churn, bool 
     if (fault == Fault::Continue && w.lost() == 0) {
         std::fprintf(stderr, "supervisor_walk: the faulty walk never restarted with a continuation owed; try another "
                              "seed\n");
+        return 1;
+    }
+    if (fault == Fault::Switch && w.switchesUntold() == 0) {
+        std::fprintf(stderr, "supervisor_walk: the faulty walk never switched the account with nothing running; try "
+                             "another seed\n");
         return 1;
     }
     if (fault == Fault::Unknown && w.unknowns() == 0) {
@@ -1148,6 +1205,9 @@ int main(int argc, char** argv) {
         } else if (a == "--faulty-recover") {
             fault = Fault::Recover;
             ++faults;
+        } else if (a == "--faulty-switch") {
+            fault = Fault::Switch;
+            ++faults;
         } else {
             rest.push_back(a);
         }
@@ -1159,7 +1219,7 @@ int main(int argc, char** argv) {
                      "--faulty-resume | --faulty-queue | --faulty-setting | --faulty-account | --faulty-activity | "
                      "--faulty-dir | --faulty-limit | --faulty-interrupt | --faulty-recover | --faulty-remove | "
                      "--faulty-unknown (both "
-                     "with --ais-churn) | --faulty-continue (with --reports)] "
+                     "with --ais-churn) | --faulty-continue (with --reports) | --faulty-switch] "
                      "<out.tla>\n");
         return 2;
     }

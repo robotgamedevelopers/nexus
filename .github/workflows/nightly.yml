@@ -78,8 +78,10 @@ jobs:
       - name: The largest instances
         run: bash .github/ctest.sh --test-dir build -L '^model_nightly$' -j "$TEST_JOBS" --output-on-failure
 
-  # Every model shard (.github/model-shards.txt), with no time limit and TLC uncapped: the pr shards every pull request
-  # runs with its 2 minutes (ci.yml, models).
+  # Every model shard (.github/model-shards.txt), with no time limit and TLC uncapped: every test labelled `model`, the
+  # reversed witnesses and the code's trace checks included. No pull request starts TLC (Glenn, 2026-12-04: "There is
+  # no need to run TLC in each PR. We run them nightly only."), so this, model-large and model-window are where every
+  # model check runs.
   model:
     if: (!inputs.only || contains(format(' {0} ', inputs.only), ' model '))
     uses: ./.github/workflows/models.yml
@@ -88,6 +90,50 @@ jobs:
       actions: read
     with:
       prime: true
+
+  # nexus 2's core (core/ on the v2 branch): its TLA+ checks (core/models: each model, its reversed witnesses, and the
+  # code's trace checks with their reversed trace witnesses), which no pull request runs (Glenn, 2026-12-04: "There is
+  # no need to run TLC in each PR. We run them nightly only."). A schedule fires only from the default branch, so this
+  # job lives here and checks out v2. NEXUS_TLC_UNCAPPED=ON takes the checks' ctest TIMEOUT off (core/models).
+  core-models-v2:
+    if: (!inputs.only || contains(format(' {0} ', inputs.only), ' core-models-v2 '))
+    runs-on: [self-hosted, nexus-nightly, Linux, X64, tlc]
+    timeout-minutes: 7200
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          ref: v2
+          # Core builds alone: core/ and the scripts are all it reads.
+          sparse-checkout: |
+            core
+            .github
+      - name: Prepare the pinned TLC jar
+        shell: bash
+        run: |
+          set -euo pipefail
+          java="$HOME/sdk/bin/java"
+          [ -x "$java" ] || { echo "::error::no $java on $(hostname -s): the fleet's sdk-toolchain installs the JDK"; exit 1; }
+          "$java" -version
+          dirname "$java" >> "$GITHUB_PATH"
+          echo "JAVA=$java" >> "$GITHUB_ENV"
+          jar="$RUNNER_TEMP/tla2tools.jar"
+          curl -fsSL --retry 3 https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar -o "$jar"
+          echo "$(cut -d' ' -f1 .github/tla2tools.sha256)  $jar" | sha256sum -c -
+          echo "TLA2TOOLS_JAR=$jar" >> "$GITHUB_ENV"
+      - name: Build core, its walks and its model checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake -S core -B "$RUNNER_TEMP/core-models" -DCMAKE_BUILD_TYPE=Release -DNEXUS_CORE_MODELS=ON -DNEXUS_TLC_UNCAPPED=ON
+          cmake --build "$RUNNER_TEMP/core-models" --parallel "$(sh .github/job-cores.sh)"
+      - name: The models, their reversed witnesses and the code's trace checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          share=$(sh .github/job-cores.sh)
+          NEXUS_TLC_CORES=2 bash .github/ctest.sh --test-dir "$RUNNER_TEMP/core-models" -L '^model$' \
+            -j "$(( share > 2 ? share / 2 : 1 ))" --output-on-failure
 
   # The tab label's trace checks (TabLabelTrace.tla), whose walk needs the window's logic: on macOS, as the model job
   # ran them before it moved to Linux.
@@ -983,6 +1029,10 @@ jobs:
     if: (!inputs.only || contains(format(' {0} ', inputs.only), ' macos-release '))
     runs-on: [self-hosted, nexus-nightly, macOS, ARM64, xcode]
     timeout-minutes: 7200
+    # The tests that reach the window server (a window, the keyboard focus, a sound: tests/window/display_guard.h) run
+    # here only: the nightly's Mac is a bench no person works at. No pull-request job sets this; its Macs are the Studio's.
+    env:
+      NEXUS_TEST_DISPLAY: "1"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -1031,6 +1081,10 @@ jobs:
     if: (!inputs.only || contains(format(' {0} ', inputs.only), ' macos-debug '))
     runs-on: [self-hosted, nexus-nightly, macOS, ARM64, xcode]
     timeout-minutes: 7200
+    # The tests that reach the window server (a window, the keyboard focus, a sound: tests/window/display_guard.h) run
+    # here only: the nightly's Mac is a bench no person works at. No pull-request job sets this; its Macs are the Studio's.
+    env:
+      NEXUS_TEST_DISPLAY: "1"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:

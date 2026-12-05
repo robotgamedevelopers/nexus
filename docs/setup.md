@@ -186,8 +186,9 @@ cmake --build build -j "$(nproc)"
 
 On a server, the same without `-DNEXUS_WINDOW=ON`.
 
-It worked when the last command exits 0 and `build/nexus` is there. On a server, `build/nexus` with no words says this
-build has no window and exits 2: that is right there.
+The first build takes 5 to 20 minutes, by the machine's cores (about 4 on 32 cores, about 15 on 12). It worked when the
+last command exits 0 and `build/nexus` is there. On a server, `build/nexus` with no words says this build has no window
+and exits 2: that is right there.
 
 ### 3. Set up
 
@@ -203,7 +204,9 @@ as the server's login item. On a desktop it also:
 - binds the hotkey. No Wayland program can take a key by itself, so the desktop's own shortcut runs
   `nexus --toggle`. On GNOME setup binds Alt-\` (Alt and the key left of 1) to it, and takes that key from GNOME's
   "switch windows of an application", which keeps Super-\`; it also takes Alt-Escape, nexus's stop key, from GNOME's
-  "switch windows directly" (Alt-Tab still switches). On KDE Plasma setup binds Alt-\` through KWin's own shortcut
+  "switch windows directly" (Alt-Tab still switches). For each key it takes it prints the line that gives it back,
+  `hotkey: to give Alt-Escape back to GNOME, run: gsettings set org.gnome.desktop.wm.keybindings cycle-windows ...`,
+  with the exact list GNOME had. On KDE Plasma setup binds Alt-\` through KWin's own shortcut
   service (kglobalaccel, on the session bus): it takes Alt-\` from KWin's "Walk Through Windows of Current
   Application" and Alt-~ from its reverse, which keep Meta-\` and Meta-~; it writes
   `~/.local/share/applications/nexus-toggle.desktop`, which runs `nexus --toggle`; and it gives Alt-\` to that, as
@@ -213,8 +216,8 @@ as the server's login item. On a desktop it also:
   pass that line on to the person. Run setup from a terminal in the Plasma session: where KWin does not answer, it
   binds nothing and prints the steps in System Settings instead. On any other desktop it prints the one line to bind,
   by the desktop's name in `XDG_CURRENT_DESKTOP`; add it to the desktop's shortcuts. With `<nexus>` standing for
-  `~/.nexus/server/current/bin/nexus`: sway, `bindsym Mod1+grave exec <nexus> --toggle` in the sway config, then
-  `swaymsg reload`; Hyprland, `bind = ALT, grave, exec, <nexus> --toggle`; river and labwc get their own line too.
+  `~/.nexus/server/current/bin/nexus`: sway, `bindsym Mod1+grave exec <nexus> --toggle` in `~/.config/sway/config`, then
+  `swaymsg reload` (with no such file, copy `/etc/sway/config` there first: sway reads yours in place of its own); Hyprland, `bind = ALT, grave, exec, <nexus> --toggle`; river and labwc get their own line too.
   Tested live on GNOME 46 and sway 1.9 (Ubuntu 24.04), at scales 1, 1.25 and 2, and on KDE Plasma 6.6 (Ubuntu 26.04).
   Beside that line, on Hyprland the window itself asks the desktop's GlobalShortcuts portal for the key (not on GNOME
   or KDE, whose key setup binds, nor on sway, river or labwc, which have no such portal); Hyprland binds what its
@@ -225,7 +228,8 @@ as the server's login item. On a desktop it also:
   here), so install one (`sudo apt install firefox`) or set one (`xdg-settings set default-web-browser
   firefox.desktop`) before the person signs in.
 
-On a machine with no systemd user manager (`systemctl --user` fails), run `build/nexus-server setup --no-login-item`:
+On a machine with no systemd user manager (`systemctl --user` fails: a container, `su`, a machine booted without
+systemd), setup stops with exit 3 before anything is done and says so; run `build/nexus-server setup --no-login-item`:
 it starts the server from this session, and it does not come back after a restart. To keep the server running while
 nobody is logged in, the person (or you) runs `loginctl enable-linger` once; it may ask for their password. On a
 desktop, `--no-login-item` leaves out the window's login item and nothing else: setup still binds the hotkey and checks

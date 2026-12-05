@@ -15,7 +15,7 @@ import tempfile
 
 from . import broker_tools, bus_tool, secret_tool, config_tool, house_tool, vault_tool, registry_tool, cairn_tool, nova_tool, reserve_tool, roadmap_tool, roots, sprint_tool, toolkit
 from . import result_cap
-from .account_runtime import cache_env, nova_reserve_dir, nova_stand_ins
+from .account_runtime import cache_env, mcp_spec, nova_reserve_dir, nova_stand_ins
 from .tool_link import with_note
 from .antigravity_account import write_project_agents
 from .git_grant import SOCKET_ROOT, push_guard, with_push_guard
@@ -23,6 +23,8 @@ from .grok_account import WORKER as GROK_WORKER
 
 COMMAND = "project_shell"
 TOOL = served.tool(COMMAND)
+# The AI's own timeoutSeconds for a command (roadmap t-fh-own-timeout): tools.json's timeoutArg, default and ceiling.
+SHELL_SECONDS, SHELL_MAX_SECONDS = served.lever(COMMAND)
 
 
 def permission(params, session, tools):
@@ -388,9 +390,14 @@ def shell_command(wall, root, scratch, command, setup=None):
     return [*argv, "--", "/bin/sh", "-c", command], env
 
 
-async def shell(wall, root, scratch, command, setup=None, banner=None):
+async def shell(wall, root, scratch, command, setup=None, banner=None, timeout=None, limit=asyncio.timeout):
+    """One command in the project. `timeout` is the call's own timeoutSeconds (SHELL_SECONDS when None); `limit` makes
+    the deadline from it (asyncio.timeout; a test gives one it can fire at once, with no real time)."""
     if not isinstance(command, str) or not command.strip() or len(command.encode()) > 131072:
         raise ValueError("Supply a nonempty project command")
+    seconds = SHELL_SECONDS if timeout is None else timeout
+    if isinstance(seconds, bool) or not isinstance(seconds, int) or not 1 <= seconds <= SHELL_MAX_SECONDS:
+        raise ValueError(f"timeoutSeconds is a whole number of seconds from 1 to {SHELL_MAX_SECONDS}.")
     # The root rule (roots.py): a command that acts on /, ~, /Users, /Volumes, /Library, /System or a directory above
     # the AI's own is refused before it runs, with the rule's words, for the admin with no wall too.
     why = roots.refusal(command, str(root), str(root), os.environ.get("HOME") or pwd.getpwuid(os.getuid()).pw_dir)
@@ -401,11 +408,14 @@ async def shell(wall, root, scratch, command, setup=None, banner=None):
         *argv, cwd=root, env=env, start_new_session=True,
         stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
     output = ShellOutput(walled=wall is not None)
+    timed_out = False
     try:
-        async with asyncio.timeout(600):
+        async with limit(seconds):
             while chunk := await proc.stdout.read(32768):
                 output.feed(chunk)
             await proc.wait()
+    except TimeoutError:
+        timed_out = True
     finally:
         try:
             os.killpg(proc.pid, signal.SIGKILL)
@@ -413,6 +423,11 @@ async def shell(wall, root, scratch, command, setup=None, banner=None):
             pass
         await proc.wait()
     show = banner is None or banner.show(output.wall_line(), proc.returncode, output)
+    if timed_out:
+        said = (f"Timed out: the command was stopped, its process group with it, when its timeoutSeconds of {seconds} s "
+                f"ran out. Run it again with a higher timeoutSeconds (up to {SHELL_MAX_SECONDS}) if it needs longer. "
+                f"Its output so far:\n")
+        return {"content": [{"type": "text", "text": said + output.text(wall=show)}], "isError": True}
     return {"content": [{"type": "text", "text": f"Exit {proc.returncode}\n{output.text(wall=show)}"}],
             "isError": proc.returncode != 0}
 
@@ -754,12 +769,13 @@ def keep_room(room, sid):
 
 
 @asynccontextmanager
-async def project_tools(home, cwd, keep_out, sender=None, *, health=None, native_send=None, query_bus=None, ledger=None, source=None, house=None, roadmap=None, fleet_config=None, vault=None, cairn=None, reserve=None, toolkit_path=None, wall=None, routes=None, admin=False, git_grant=None, broker=None, sprint=None, nova=None, resume=None, link=None, conversation=None, instructions=None, banner=SESSION_BANNER, memory=None, ask_secret=None, write_dirs=(), read_dirs=()):
+async def project_tools(home, cwd, keep_out, sender=None, *, health=None, native_send=None, query_bus=None, ledger=None, source=None, house=None, roadmap=None, fleet_config=None, vault=None, cairn=None, reserve=None, toolkit_path=None, wall=None, routes=None, admin=False, git_grant=None, broker=None, sprint=None, nova=None, resume=None, link=None, conversation=None, instructions=None, banner=SESSION_BANNER, memory=None, ask_secret=None, write_dirs=(), read_dirs=(), mcp=None):
     """`conversation`, for an Antigravity AI's walled shell: a call that returns its conversation id, for the grants
     of its own harness data (antigravity_grants). `instructions`: the AI's standing instructions, for the room's
     sub-agent definition (antigravity_account.write_project_agents). `banner`: when a result carries the wall's line
     (WallBanner). `memory`: the AI's own memory directory (memory.open_memory_dir), which its shell writes
-    (with_memory)."""
+    (with_memory). `mcp`: the command the harness starts to reach these tools, when it is not `nc -U` on the socket
+    (account_runtime.mcp_spec: nexus-sandbox dial in a Linux wall)."""
     # nexus_sandbox runs the packaged sandbox, an admin's session included (whose shell has no wall).
     sandbox = wall
     # nexus_fleet's context: the admin mark, and the server's fleet-config directory and the AI's name.
@@ -847,7 +863,8 @@ async def project_tools(home, cwd, keep_out, sender=None, *, health=None, native
                                                   progress_to(send, params), fleet=nova_fleet, work_dir=root)
                 elif method == "tools/call" and root and params.get("name") == COMMAND:
                     result = await shell(wall, root, scratch, params["arguments"]["command"],
-                                         conversation_setup(setup, home, None if admin else conversation), banner)
+                                         conversation_setup(setup, home, None if admin else conversation), banner,
+                                         params["arguments"].get("timeoutSeconds"))
                 elif method == "tools/call" and health and params.get("name") == HEALTH:
                     result = await health()
                 elif method == "tools/call" and ledger and params.get("name") in (bus_tool.OWN, bus_tool.DUTY):
@@ -892,7 +909,7 @@ async def project_tools(home, cwd, keep_out, sender=None, *, health=None, native
 
         server = await asyncio.start_unix_server(serve, str(socket), limit=2**20)
         async with server:
-            spec = {"command": "/usr/bin/nc", "args": ["-U", str(socket)]}
+            spec = mcp or mcp_spec(socket)
             write_project_agents(room / ".agents", json.dumps({"mcpServers": {"nexus_project": spec}}),
                                  instructions=instructions, project=str(root) if root else None)
             try:

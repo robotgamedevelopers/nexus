@@ -77,6 +77,9 @@
 #endif
 
 #include <fcntl.h>
+#if defined(__linux__)
+#include <sched.h>
+#endif
 
 #include <cerrno>
 #include <cstdint>
@@ -435,8 +438,12 @@ int nexusServerMain(int argc, char** argv) {
             if (const char* distro = std::getenv("WSL_DISTRO_NAME")) ctx.distro = distro;
         }
 #endif
-        const long cores = sysconf(_SC_NPROCESSORS_ONLN);
-        ctx.cores = cores > 0 ? static_cast<unsigned>(cores) : 4;
+        long allowed = 0;
+#if defined(__linux__)
+        cpu_set_t mask;
+        if (sched_getaffinity(0, sizeof mask, &mask) == 0) allowed = CPU_COUNT(&mask);
+#endif
+        ctx.cores = nexus::server::setup::testJobs(sysconf(_SC_NPROCESSORS_ONLN), allowed);
         nexus::server::setup::Result r;
         const int code = nexus::server::setup::command(ctx, configArgs, r);
         for (const std::string& line : r.out) {
