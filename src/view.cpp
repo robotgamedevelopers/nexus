@@ -1399,12 +1399,13 @@ struct Builder {
     // orange thick outline, like the cursor OK?" / "This indicates full modal."; "or that should have the same
     // treatment?" / "(modal including tabs)"): a solid outline, transcript_style.modal_outline_width points, inside the
     // card's edge so its size does not change, in the prompt caret's lamp (promptLamp: its colour and its pulse, so the two
-    // breathe together). Reduced motion holds it lit. 0 wide draws none.
-    void modalOutline(PrLayoutNode card) {
+    // breathe together). Reduced motion holds it lit, and so does `still` (the Disconnected card's: it never blinks). 0
+    // wide draws none.
+    void modalOutline(PrLayoutNode card, bool still = false) {
         if (card == kPrLayoutNodeNone || look.transcriptStyle.modalOutlineWidth <= 0) return;
         // Its own, slower breath (Glenn, 2026-12-02: "make the nexus help thick outline pulse MUCH slower" / "maybe
         // 5X"): the caret's pulse, transcript_style.modal_pulse_slowdown times longer.
-        const bool animate = idleAnimation(view.lastInput) && !view.stillModalOutline;
+        const bool animate = idleAnimation(view.lastInput) && !view.stillModalOutline && !still;
         view.energyAnimating |= animate;
         PipPulse pulse = pipPulse();
         pulse.seconds *= std::max(1.0f, look.transcriptStyle.modalPulseSlowdown);
@@ -5615,7 +5616,10 @@ struct Builder {
                     : lights.empty() ? std::exp(-0.5 * distance * distance) : lights[i];
                 const auto steps = static_cast<int16_t>(look.textSteps);
                 const auto level = uint8_t(std::lround((nudging ? nudge.light(sinceNudge) : light) * 255));
-                const auto lit = uint8_t(std::lround(activity * 255));
+                // The nudge is the knight rider on every cell it lands on, the stopped (grey) one too: an idle AI's cosmetic
+                // nudge (AGENTS.md "Prompts and sending", LOCKED: "nudge sound + knight rider") lights the lamp for
+                // its flash and dark, and the grey comes back when they end.
+                const auto lit = uint8_t(std::lround((nudging ? 1.0 : activity) * 255));
                 const auto peak = uint16_t(std::lround(gain * 64));
                 const auto record = pr::uiStyle(ui, look, BoxRecipe{Part::ScannerSegment, steps},
                     ScannerLight{level, steps, peak, lit});
@@ -5919,10 +5923,11 @@ struct Builder {
             const bool queue = plan.delivery == policy::Delivery::Queue;
             // The send blip first, on the press, never when the server shows the prompt (Glenn, 2026-12-02: "every
             // effect and sound should be triggered *immediately* not after any action that is done..."). `/goal <text>`
-            // is a send like any other (its text goes to the AI), so it blips too; no other command does. A send this
+            // is a send like any other (its text goes to the AI), so it blips too; no other Nexus command
+            // (prompt_command) does, and a "/" line that is no command is a prompt, which does. A send this
             // window refuses (sendRefused: local, instant) makes no sound: the refusal is decided first.
             if ((plan.delivery == policy::Delivery::Send || queue) && model.tab(active).kind == TabKind::AI &&
-                    ((!sent.empty() && (sent.front() != '/' || !View::goalSetText(sent).empty())) ||
+                    ((!sent.empty() && (!view.windowApp.surface.promptCommand || !View::goalSetText(sent).empty())) ||
                      (view.attachments && view.attachments->readyIn(tab.id))) &&
                     !(view.sendRefused && view.sendRefused(active, sent)))
                 view.chirp(view.windowApp.surface.sendChirp);
@@ -8479,7 +8484,9 @@ struct Builder {
     // for the wire format (View::refusal, sync/formats.h) is the same card with its line in place of the label.
     void disconnectedCard() {
         const auto card = element(popupLayer(true), Part::MessageCard);
-        modalOutline(card);     // modal within its tab
+        // Modal within its tab, its outline held lit: the card "never blinks while the loss lasts" (AGENTS.md;
+        // transcript_style disconnected_outline_still).
+        modalOutline(card, look.transcriptStyle.disconnectedOutlineStill);
         auto large = textStyle(PrKitTextRole_Display, PrKitTone_Inverse, PrKitTextAlign_Center);
         large.wrap = PrKitWrap_Wrap;
         const bool refused = !view.refusal.empty();
