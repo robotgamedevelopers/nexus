@@ -1593,52 +1593,13 @@ struct Builder {
         if (modal) selectorModalCard(card, look.messageCard.selectorWidthEm, true);
         else modalOutline(element(card, Part::SelectorBackground));
         const float lineHeight = kit->theme.types[PrKitTextRole_Body].lineHeight;
-        // Typing filters the list (view.h selectionFilter): the rows whose words hold what is typed, case aside. While
-        // it filters, the lit row is the window's (filterLit, among the rows kept) and Enter picks it (filterPick).
-        const std::string heading = items.front().action.empty() ? items.front().text : std::string();
-        if (heading != view.selectionHeading) {     // another dialog: its own filter
-            view.selectionFilter.clear();
-            view.filterLit = 0;
-        }
-        view.selectionHeading = heading;
-        view.selectionShown = true;
-        const auto lower = [](std::string t) {
-            for (auto& c : t) c = char(std::tolower(static_cast<unsigned char>(c)));
-            return t;
-        };
-        const std::string filter = lower(view.selectionFilter);
-        std::vector<const AccountItem*> kept;
-        for (const auto& item : items)
-            if (!item.action.empty() && (filter.empty() || lower(item.text).find(filter) != std::string::npos))
-                kept.push_back(&item);
-        view.filterVisible = kept.size();
-        if (!kept.empty()) view.filterLit = std::min(view.filterLit, kept.size() - 1);
-        if (!filter.empty() && std::exchange(view.filterPick, false) && !kept.empty()) {
-            const std::string action = kept[view.filterLit]->action;
-            view.selectionFilter.clear();
-            view.filterLit = 0;
-            selectorAction(action);
-            return;
-        }
-        view.filterPick = false;
         bool afterHeading = false;
-        bool headed = false;
-        for (const auto& source : items) {
-            if (source.action.empty()) {
-                label(card, source.text, textStyle(PrKitTextRole_Display, PrKitTone_Inverse, PrKitTextAlign_Center));
+        for (const auto& item : items) {
+            if (item.action.empty()) {
+                label(card, item.text, textStyle(PrKitTextRole_Display, PrKitTone_Inverse, PrKitTextAlign_Center));
                 afterHeading = true;
-                // What is typed, under the first heading, while it filters.
-                if (!headed && !filter.empty()) {
-                    auto typed = textStyle(PrKitTextRole_Body, PrKitTone_Inverse, PrKitTextAlign_Center);
-                    ink(label(card, view.selectionFilter, typed), look.messageCard.emailInk);
-                }
-                headed = true;
                 continue;
             }
-            const auto at = std::find(kept.begin(), kept.end(), &source);
-            if (at == kept.end()) continue;
-            AccountItem item = source;
-            if (!filter.empty()) item.selected = std::size_t(at - kept.begin()) == view.filterLit;
             const auto row = prKitButton(kit, card, {.key = prHashString(sv(item.action), 0)},
                                          {.variant = PrKitButtonVariant_Ghost});
             PrKitPlace place{};
@@ -2217,7 +2178,6 @@ struct Builder {
         view.accountAnchor = kPrLayoutNodeNone;
         view.accountMenu = kPrLayoutNodeNone;
         view.accountRows.clear();
-        view.selectionShown = false;
         view.menuAnchor = view.menuAnchorText = kPrLayoutNodeNone;
         view.headerTabs = kPrLayoutNodeNone;
         view.headerHeight = 0;
@@ -7871,12 +7831,6 @@ struct Builder {
         serverDialog(window);
         policyModal(window);
         archivedDialog(window);
-        if (!view.selectionShown) {     // no selection dialog: nothing filters
-            view.selectionFilter.clear();
-            view.selectionHeading.clear();
-            view.filterLit = 0;
-            view.filterPick = false;
-        }
         view.help.bannerNode = kPrLayoutNodeNone;
         if (view.help.open) helpSheet(window);
         else {

@@ -755,14 +755,6 @@ struct View {
     PrLayoutNode accountAnchor = kPrLayoutNodeNone;
     PrLayoutNode accountMenu = kPrLayoutNodeNone;
     std::vector<PrLayoutNode> accountRows;
-    // Typing filters every selection dialog (AGENTS.md: "typing filters the list"; view.cpp accountSelector): what is
-    // typed while one shows (FrameHost::event), its rows kept only where their words hold it, case aside. While it is
-    // not empty the window steps and picks over the rows it keeps (filterLit, filterPick) in place of the dialog's own
-    // keys. It clears when the dialog goes or another shows (selectionHeading, the dialog's first heading).
-    bool selectionShown = false;            // a selection dialog was drawn in the last round
-    std::string selectionFilter, selectionHeading;
-    std::size_t filterLit = 0, filterVisible = 0;
-    bool filterPick = false;
     // The last /info card drawn (sessionInfo in view.cpp): its labels and its values, for the tests that measure it.
     std::vector<PrLayoutNode> sessionInfoLabels, sessionInfoValues;
     std::string lastHighlightedAccount;

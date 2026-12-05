@@ -2832,41 +2832,6 @@ bool FrameHost::route(const PrAppEvent& e) {
             return true;
         }
     }
-    // Typing filters every selection dialog (view.h selectionFilter; AGENTS.md "typing filters the list"): text typed while
-    // one shows goes to its filter, Backspace takes the last character off, and while the filter holds anything the
-    // arrows step and Enter picks among the rows it keeps (view.cpp accountSelector), in place of the dialog's own keys.
-    if (view->selectionShown && !view->help.open && (e.kind == PrAppEventKind_Text || e.kind == PrAppEventKind_KeyDown)) {
-        const auto modifiers = PrAppModifierFlags(e.modifiers & ~(PrAppModifierFlag_CapsLock | PrAppModifierFlag_Shift));
-        auto& filter = view->selectionFilter;
-        bool taken = false;
-        if (e.kind == PrAppEventKind_Text && modifiers == 0 && e.input.text.size) {
-            const std::string_view typed(e.input.text.data, e.input.text.size);
-            if (std::none_of(typed.begin(), typed.end(), [](unsigned char c) { return c < 32 || c == 127; })) {
-                filter += typed;
-                view->filterLit = 0;
-                taken = true;
-            }
-        } else if (e.kind == PrAppEventKind_KeyDown && modifiers == 0 && e.keyboard.key == PrAppKey_Backspace &&
-                   !filter.empty()) {
-            {
-                std::size_t cut = filter.size() - 1;
-                while (cut > 0 && (static_cast<unsigned char>(filter[cut]) & 0xC0) == 0x80) --cut;   // one code point
-                filter.resize(cut);
-                view->filterLit = 0;
-            }
-            taken = true;
-        } else if (e.kind == PrAppEventKind_KeyDown && modifiers == 0 && !filter.empty() && !e.keyboard.repeat &&
-                   (e.keyboard.key == PrAppKey_Up || e.keyboard.key == PrAppKey_Down || e.keyboard.key == PrAppKey_Enter)) {
-            const std::size_t count = view->filterVisible;
-            if (e.keyboard.key == PrAppKey_Enter) view->filterPick = count > 0;
-            else if (count) view->filterLit = (view->filterLit + (e.keyboard.key == PrAppKey_Up ? count - 1 : 1)) % count;
-            taken = true;
-        }
-        if (taken) {
-            if (ui) prUiRequestFrame(ui);
-            return true;
-        }
-    }
     // While the help sheet is open (view.h HelpOverlay) it is modal over the whole window: Escape and the help keys
     // close it, the scrolling keys and the wheel scroll it, and nothing reaches the prompt, the transcript, the
     // dashboard, a terminal or the strip.

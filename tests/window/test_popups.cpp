@@ -1088,53 +1088,6 @@ void vaultNamesKeys() {
     CHECK((w.secrets.opened == std::vector<std::string>{"show:two"}));
 }
 
-// Typing filters every selection dialog (AGENTS.md: "typing filters the list"): the vault's names, the signed-in
-// accounts, the limit offer, the model picker. What is typed keeps the rows that hold it, case aside, and shows under
-// the heading; Down steps among the kept rows, wrapping; Enter picks the lit one; Backspace takes a character off.
-// Plants: ignore text while a selection dialog shows; let the dialog's own Enter pick its unfiltered row.
-void typingFilters() {
-    {
-        Window w(kSizes[0]);
-        openVaultPage(w, VaultPage::Names, "Vault", "", {"GH_GATE_TOKEN", "OPENAI_KEY", "STRIPE_TEST", "OPENAI_ORG"});
-        w.frames(4);
-        CHECK(w.view.accountRows.size() == 4);
-        w.typeText("openai");
-        w.frames(2);
-        CHECK(w.view.selectionFilter == "openai" && w.view.accountRows.size() == 2);
-        CHECK(w.holds(w.popup("secret"), "openai"));
-        w.key(PrAppKey_Down, PrAppKeyCode_ArrowDown);
-        w.frames(2);
-        w.key(PrAppKey_Enter, PrAppKeyCode_Enter);
-        w.frames(2);
-        CHECK((w.secrets.opened == std::vector<std::string>{"show:OPENAI_ORG"}));
-    }
-    {
-        Window w(kSizes[0]);
-        openVaultPage(w, VaultPage::Names, "Vault", "", {"one", "two", "three"});
-        w.frames(4);
-        w.typeText("tx");
-        w.frames(2);
-        CHECK(w.view.accountRows.empty());                     // nothing holds it
-        w.key(PrAppKey_Backspace, PrAppKeyCode_Backspace);
-        w.frames(2);
-        CHECK(w.view.selectionFilter == "t" && w.view.accountRows.size() == 2);
-        w.key(PrAppKey_Enter, PrAppKeyCode_Enter);
-        w.frames(2);
-        CHECK((w.secrets.opened == std::vector<std::string>{"show:two"}));
-    }
-    {
-        Window w(kSizes[0]);
-        CHECK(openAccountDialog(w.view, AccountMenuView::Dialog::Account));
-        w.frames(4);
-        w.typeText("WORK");
-        w.frames(2);
-        CHECK(w.view.accountRows.size() == 1);
-        w.key(PrAppKey_Escape, PrAppKeyCode_Escape);
-        w.frames(2);
-        CHECK(w.view.accounts.dialog == AccountMenuView::Dialog::None && w.view.selectionFilter.empty());
-    }
-}
-
 // A stored entry shows masked; a press held on the masked value shows it, and it is masked again when the press lifts
 // (docs/secrets.md: reveal by holding). Nothing else on the card reveals it, and Enter does nothing. Plant: show the
 // value unheld; or reveal on a button of its own again (a press on the dots then shows nothing).
@@ -1295,7 +1248,6 @@ int main(int argc, char** argv) {
     vaultNamesKeys();
     vaultEntryRevealsWhileHeld();
     serverDialogKeys();
-    typingFilters();
     if (failures) {
         std::fprintf(stderr, "popup tests: %d failure(s)\n", failures);
         return 1;
