@@ -102,27 +102,34 @@ each (AGENTS.md, "The server writes nothing of its own into a conversation"). It
 ## What became of your previous driver's background work
 
 When your driver ends (the server stops, a restart, a swap that drops it, a retirement, a crash of the harness), nexus
-writes down what became of each piece of the background work it ran, and tells you once, at the front of your next
-prompt, in a block headed `[nexus: what became of your previous driver's background work. nexus started none of it
-again for you, and reading this starts nothing; ...]`. Each line is one job (by name and pid) or one sub-agent (by the
-name its harness gave), and exactly one of:
+writes down what became of each piece of the background work it ran, and tells you at the front of your next prompt,
+in a block headed `[nexus: notice ended-work-<n>, what became of your previous driver's background work. nexus started
+none of it again for you, and reading this starts nothing; ...]`. Each line is one process (by name and pid) or one
+sub-agent (by the name its harness gave), and says no more than nexus has evidence for:
 
-- **ended by nexus at <time>**: nexus signalled it when the driver ended (SIGTERM, then SIGKILL after the grace), or it
-  was a sub-agent inside the harness nexus ended;
-- **finished on its own before <time>**: nexus saw it running and then saw it gone, before the end; it did not see how;
-- **unknown**: nexus cannot say. A process the end leaves running on purpose (it left its job's group, as a daemon or a
-  batch started with `setsid` does, or it is nexus's own program) is named with its pid and "still running at <time>,
-  left running by nexus". A driver no server saw end (the server crashed, was killed, lost power, or a swap failed)
-  is one line: "your previous driver, and the background programs and sub-agents it ran: unknown"; nexus never says
-  that such work ended.
+- **ended**: "nexus asked it to stop at <time>, and it was gone at <time>": nexus signalled it when the driver ended
+  (SIGTERM, then SIGKILL after the grace) and a later read of the process table showed that process (the same pid and
+  start time) gone;
+- **finished on its own before <time>**: a read showed it gone before the end, before nexus asked anything of it; nexus
+  does not know how it ended;
+- **asked, outcome unknown**: "nexus asked it to stop at <time> (SIGTERM); outcome unknown" until a read shows it gone.
+  It stays so when the server ended before that read, or the read failed. One still running after its SIGKILL is
+  "unknown: still running at <time>, after nexus asked it to stop ... and then killed it";
+- **unknown**: a process the end leaves running on purpose (it left its job's group, as a daemon or a batch started
+  with `setsid` does, or it is nexus's own program), named with its pid and "still running at <time>, left running by
+  nexus"; a sub-agent or task of your harness ("nexus ended its driver at <time>; outcome unknown", or "its driver
+  exited by itself at <time>; ..."), since the driver's end is the only observation of it; and a driver no server saw
+  end (the server crashed, was killed, lost power, or a swap failed): "your previous driver, and the background
+  programs and sub-agents it ran: unknown". nexus never says that such work ended.
 
-A sub-agent of a harness that exited by itself is "ended at <time> with your driver, which exited by itself": nexus
-saw the harness end, so what ran inside it ended too, but not by nexus.
-
-The facts are in the server's store (the driver record's tag `0xAA`, docs/formats.md) from the step that ends the
-driver until the step that sends the prompt carrying them, which clears them: a restart in between still tells them,
-and a second restart never repeats them. At most 16 lines are kept; past that the oldest are counted, and the server
-log has every one. Nothing is restarted for you, and nothing of it is in the person's transcript.
+The notice is kept in the server's store (the driver record's tag `0xAA`, docs/formats.md) from the step that ends
+the driver until your driver confirms the turn that carried it (it says anything about that turn). A restart or a
+driver's end before that confirmation sends it again with your next prompt, with the same id, labelled "possibly
+repeated (nexus restarted before it was confirmed)" or "(its driver ended before it was confirmed)": it may reach you
+twice, never zero times. Until it is confirmed, `nexus_own list` shows it. A read made after the notice was written
+waits for its confirmation and comes as the next notice. At most 16 lines are kept; past that the oldest are counted,
+and the server log has every one. Nothing is restarted for you, and nothing of it is in the person's transcript
+(`models/EndedWork.tla`).
 
 ## On duty, available, off duty: `nexus_duty`
 

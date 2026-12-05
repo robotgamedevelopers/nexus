@@ -282,19 +282,23 @@ server's state is.
   positions (`u32`) of marked waiting prompts. While the held queue contains goal commands, tag `0xA8` follows with
   their count and sorted zero-based positions (all `u32`). Identical neighboring prompts can have different origins.
   Absent `0xA7`, every prompt is ordinary input. Absent `0xA8`, every held prompt is ordinary input.
-- What became of the background work of a session's last driver, owed to its AI once, and whether a driver was started
-  that nexus has not seen end: tag `0xAA`, then the driver-alive flag (`u8`, 0 or 1), the count (`u32`) and each line
-  (`str`), last in a SetDriver change (after `0xA7`/`0xA8`) and last in a session's snapshot frame (after `0xA9`).
-  Written only when a line is owed or a driver is alive. Absent: **nothing owed and no driver alive**, as in every
-  older record; that claims least, since a server that reads no mark says nothing rather than guessing. A server that
-  restores a session whose mark says a driver is alive never saw that driver end, so it tells the AI that driver's
-  work is unknown (docs/coming-back.md, "What became of your previous driver's background work"). The send that
-  carries the lines clears them in its own step. An older reader skips the tag as any trailing extension; an older
-  server that rewrites the store drops it, so its AI is not told (it is told by no server before this one either). The
-  swap record carries the lines as the optional trailing `ended-work` list of a session (written only when there are
-  some, so a record without them reads in a build before them; one with them is refused there and the swap goes back),
-  and no mark: the adopting image takes a driver alive from its phase. Not in `schema/Nexus.schema` (the store is not
-  on schema's tables yet, as `0xA6` to `0xA9` are not): `sync::kSchemaBuild` does not move.
+- What became of the background work of a session's last driver, owed to its AI until its driver confirms it, and
+  whether a driver was started that nexus has not seen end: tag `0xAA`, then the driver-alive flag (`u8`, 0 or 1),
+  the count (`u32`) and each line (`str`), the notice's id (`u64`: the session's next turn number when it was made;
+  0, no notice pending), the turn that carried it (`u64`, 0: not yet written to a driver) and why it is being sent
+  again (`u8`: 0 it is not, 1 nexus restarted, 2 its driver ended, before that turn was confirmed); last in a
+  SetDriver change (after `0xA7`/`0xA8`) and last in a session's snapshot frame (after `0xA9`). Written only when a
+  notice is pending or a driver is alive. Absent: **nothing owed and no driver alive**, as in every older record; that
+  claims least, since a server that reads no mark says nothing rather than guessing. A server that restores a session
+  whose mark says a driver is alive never saw that driver end, so it tells the AI that driver's work is unknown; one
+  whose notice was carried and not confirmed sends it again, labelled possibly repeated (docs/coming-back.md, "What
+  became of your previous driver's background work"). Only the driver's confirmation of the carrying turn clears the
+  lines. An older reader skips the tag as any trailing extension; an older server that rewrites the store drops it,
+  so its AI is not told. The swap record carries a pending notice as the optional trailing `ended-work` list and
+  `ended-work-id`, `ended-work-turn`, `ended-work-repeat` lines of a session (written only when a notice is pending,
+  so a record without one reads in a build before them; one with one is refused there and the swap goes back), and
+  no alive mark: the adopting image takes a driver alive from its phase. Not in `schema/Nexus.schema` (the store is
+  not on schema's tables yet, as `0xA6` to `0xA9` are not): `sync::kSchemaBuild` does not move.
 - Absent summary flag: **none owed**. An absent session account means the owner of the harness ID is unknown.
   The server starts a new harness session and provides recent transcript entries on its first send. An explicitly
   empty account identifies the accountless harness. A known account may resume in the same working directory,
