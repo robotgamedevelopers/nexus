@@ -9,6 +9,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -19,6 +20,7 @@ type ran struct {
 	argv, env []string
 	dir       string
 	deadline  bool
+	left      time.Duration // how far off the deadline was when the command started
 }
 
 // execHost is a store_exec host over the harness's fake sops, with a command runner that prints print and exits code.
@@ -26,8 +28,8 @@ func execHost(h *harness, print string, code int, runs *[]ran) storeExecHost {
 	environ := append([]string{"NOVA_SECRETS_STORE=" + h.store, "NOVA_SECRETS_KEY=" + h.key, "NOVA_SECRETS_SEAT=ada"}, h.environ...)
 	return storeExecHost{h.home, "/bin", environ,
 		func(ctx context.Context, argv, env []string, dir string, out io.Writer) (int, error) {
-			_, has := ctx.Deadline()
-			*runs = append(*runs, ran{argv, env, dir, has})
+			at, has := ctx.Deadline()
+			*runs = append(*runs, ran{argv, env, dir, has, time.Until(at)})
 			_, err := io.WriteString(out, print)
 			return code, err
 		},

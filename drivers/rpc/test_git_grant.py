@@ -1045,14 +1045,15 @@ class SshJobs(unittest.TestCase):
         result, _, log = self.call({"action": "run", "host": "hetzner2", "command": "x"}, (None, b"", False))
         self.assertTrue(result["isError"])
         self.assertIn(f"job {JOB}, timeoutSeconds 0", result["content"][0]["text"])
-        self.assertIn("result=failed: timeout", log)
+        self.assertIn("result=timeout", log)
 
     def test_timeout_seconds_and_the_job_are_checked_before_ssh_runs(self):
         schema = next(t for t in broker_tools.TOOLS if t["name"] == "nexus_ssh")["inputSchema"]["properties"]
-        self.assertEqual((schema["timeoutSeconds"]["minimum"], schema["timeoutSeconds"]["maximum"]), (0, 14400))
+        self.assertEqual(schema["timeoutSeconds"]["minimum"], 0)
+        self.assertNotIn("maximum", schema["timeoutSeconds"], "no ceiling (Glenn, 2026-12-05)")
         self.assertIn("wait", schema["action"]["enum"])
         for bad in ({"action": "run", "host": "hetzner2", "command": "x", "timeoutSeconds": -1},
-                    {"action": "run", "host": "hetzner2", "command": "x", "timeoutSeconds": 14401},
+                    {"action": "run", "host": "hetzner2", "command": "x", "timeoutSeconds": 1.5},
                     {"action": "run", "host": "hetzner2", "command": "x", "timeoutSeconds": True},
                     {"action": "run", "host": "hetzner2", "command": "x", "timeoutSeconds": "60"},
                     {"action": "wait", "host": "hetzner2"},

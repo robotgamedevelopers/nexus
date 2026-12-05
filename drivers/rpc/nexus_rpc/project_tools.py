@@ -23,8 +23,9 @@ from .grok_account import WORKER as GROK_WORKER
 
 COMMAND = "project_shell"
 TOOL = served.tool(COMMAND)
-# The AI's own timeoutSeconds for a command (roadmap t-fh-own-timeout): tools.json's timeoutArg, default and ceiling.
-SHELL_SECONDS, SHELL_MAX_SECONDS = served.lever(COMMAND)
+# The AI's own timeoutSeconds for a command (roadmap t-fh-own-timeout): any length, no ceiling; tools.json's timeoutArg
+# default when it names none.
+SHELL_SECONDS = served.lever(COMMAND)[0]
 
 
 def permission(params, session, tools):
@@ -395,9 +396,7 @@ async def shell(wall, root, scratch, command, setup=None, banner=None, timeout=N
     the deadline from it (asyncio.timeout; a test gives one it can fire at once, with no real time)."""
     if not isinstance(command, str) or not command.strip() or len(command.encode()) > 131072:
         raise ValueError("Supply a nonempty project command")
-    seconds = SHELL_SECONDS if timeout is None else timeout
-    if isinstance(seconds, bool) or not isinstance(seconds, int) or not 1 <= seconds <= SHELL_MAX_SECONDS:
-        raise ValueError(f"timeoutSeconds is a whole number of seconds from 1 to {SHELL_MAX_SECONDS}.")
+    seconds = served.seconds(timeout, SHELL_SECONDS)
     # The root rule (roots.py): a command that acts on /, ~, /Users, /Volumes, /Library, /System or a directory above
     # the AI's own is refused before it runs, with the rule's words, for the admin with no wall too.
     why = roots.refusal(command, str(root), str(root), os.environ.get("HOME") or pwd.getpwuid(os.getuid()).pw_dir)
@@ -410,7 +409,7 @@ async def shell(wall, root, scratch, command, setup=None, banner=None, timeout=N
     output = ShellOutput(walled=wall is not None)
     timed_out = False
     try:
-        async with limit(seconds):
+        async with limit(served.deadline(seconds)):
             while chunk := await proc.stdout.read(32768):
                 output.feed(chunk)
             await proc.wait()
@@ -424,9 +423,9 @@ async def shell(wall, root, scratch, command, setup=None, banner=None, timeout=N
         await proc.wait()
     show = banner is None or banner.show(output.wall_line(), proc.returncode, output)
     if timed_out:
-        said = (f"Timed out: the command was stopped, its process group with it, when its timeoutSeconds of {seconds} s "
-                f"ran out. Run it again with a higher timeoutSeconds (up to {SHELL_MAX_SECONDS}) if it needs longer. "
-                f"Its output so far:\n")
+        said = (f"Timed out after {seconds} s (the limit), killed: the command was stopped, its process group with it, "
+                f"when its timeoutSeconds ran out. Run it again with a higher timeoutSeconds if it needs longer (any "
+                f"length; there is no upper limit). Its output so far:\n")
         return {"content": [{"type": "text", "text": said + output.text(wall=show)}], "isError": True}
     return {"content": [{"type": "text", "text": f"Exit {proc.returncode}\n{output.text(wall=show)}"}],
             "isError": proc.returncode != 0}
@@ -861,9 +860,13 @@ async def project_tools(home, cwd, keep_out, sender=None, *, health=None, native
                     result = await nova_tool.call(nova, sandbox, params["name"], params.get("arguments", {}),
                                                   progress_to(send, params), fleet=nova_fleet, work_dir=root)
                 elif method == "tools/call" and root and params.get("name") == COMMAND:
-                    result = await shell(wall, root, scratch, params["arguments"]["command"],
-                                         conversation_setup(setup, home, None if admin else conversation), banner,
-                                         params["arguments"].get("timeoutSeconds"))
+                    try:
+                        result = await shell(wall, root, scratch, params["arguments"]["command"],
+                                             conversation_setup(setup, home, None if admin else conversation), banner,
+                                             params["arguments"].get("timeoutSeconds"))
+                    except ValueError as error:
+                        # A timeoutSeconds or a command the shell refused is answered in its own words.
+                        result = {"content": [{"type": "text", "text": str(error)}], "isError": True}
                 elif method == "tools/call" and health and params.get("name") == HEALTH:
                     result = await health()
                 elif method == "tools/call" and ledger and params.get("name") in (bus_tool.OWN, bus_tool.DUTY):
@@ -894,8 +897,11 @@ async def project_tools(home, cwd, keep_out, sender=None, *, health=None, native
                     if isinstance(name, str) and name.startswith("nexus_"):
                         result = await asyncio.to_thread(result_cap.cap, name, result, spill)
                     reply["result"] = with_note(result, link) if method == "tools/call" else result
-            except (KeyError, TypeError, OSError, ValueError, TimeoutError):
-                reply["error"] = {"code": -32603, "message": "Project tool failed or timed out"}
+            except TimeoutError:
+                # A timeout is never worded as a failure (project_shell says its own, with its limit, in shell).
+                reply["error"] = {"code": -32603, "message": "Project tool timed out"}
+            except (KeyError, TypeError, OSError, ValueError):
+                reply["error"] = {"code": -32603, "message": "Project tool failed"}
             return reply
 
         async def serve(reader, writer):
