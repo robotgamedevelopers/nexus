@@ -3710,7 +3710,7 @@ int swapKeepsWork(const std::string& binary, const std::string& dir, const std::
         if (freshSends.size() == 1) std::printf("bo's first send on the fresh driver: %s\n", freshSends[0].c_str());
         CHECK(freshSends.size() == 1 &&
               (freshSends[0].find("\"prompt\":\"again") != std::string::npos ||
-               (freshSends[0].find("\"prompt\":\"[nexus: what became of your previous driver's background work") !=
+               (freshSends[0].find("\"prompt\":\"[nexus: notice ended-work-") !=
                     std::string::npos && freshSends[0].find("again\"") != std::string::npos)));
     }
     const std::string sentAgain = readFile(sentAda);
