@@ -84,6 +84,7 @@ _COMMAND_HELP = [
     # docs say the AI is told to go on after the switch (docs/accounts.md "After a switch the AI goes on by itself").
     (["/account <email>"], "/account", "Switch account"),
     (["/logout"], "/logout", "Log out"),
+    (["/update"], "/update", "Check harness and models"),
     (["/usage"], "/usage", "Show usage"),
     (["/agents"], "/agents", "Show agents"),
     (["/info"], "/info", "Show info"),
@@ -180,6 +181,7 @@ _COMMANDS = {
     # Where the person stands.
     "/help": ("window", False),
     "/info": ("server", False),
+    "/update": ("server", False),
     "/usage": ("server", False),
     "/agents": ("server", False),
     # The way out: another account (signed in, or signed in to first: /account), a sign-out.
@@ -423,7 +425,7 @@ _HELP_GROUPS = [
                "tab_move", "dashboard_reload", "tab_type"]},
     {"title": "Conversation", "items": ["session_load", "/load", "/clear", "/compact", "/goal", "/name", "/stop"]},
     # The account command first: "It's the first thing you should know about." (Glenn, 2026-12-02, of it as /select)
-    {"title": "Model and account", "items": ["/account", "/model", "/effort", "/logout", "/usage", "/agents", "/info"]},
+    {"title": "Model and account", "items": ["/account", "/model", "/effort", "/logout", "/usage", "/update", "/agents", "/info"]},
 ]
 
 # The sheet's look and layout (docs/ui-configuration.md, "The help sheet"). Sizes are points at the reference window,

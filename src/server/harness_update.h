@@ -128,7 +128,7 @@ public:
     void use(const std::string& harness, const std::string& program);
     // The next step for `harness` at `now`, if one is due; it takes the step in the book (a check or an update is then
     // running until checked() or updated()). `quiet`: no turn open and no background work on any AI of the harness.
-    std::optional<Step> next(const std::string& harness, std::uint64_t now, const Policy& policy, bool quiet);
+    std::optional<Step> next(const std::string& harness, std::uint64_t now, const Policy& policy, bool quiet, bool requested = false);
     // An AI on the harness was refused a start for a version too old (its readiness check said so).
     void refusedStart(const std::string& harness);
     // A check's or a look's answer. The log line.

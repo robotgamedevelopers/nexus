@@ -35,8 +35,8 @@ async def account_catalog(provider, binary, home):
                 result = await rpc.call("session/new", {"cwd":str(room), "mcpServers":[]})
                 efforts = None
                 if provider == "antigravity":
-                    from .backends import acp_efforts
-                    efforts, _ = await acp_efforts(rpc, result["sessionId"], result.get("configOptions", []))
+                    from .backends import account_efforts
+                    efforts, _ = await account_efforts(rpc, result["sessionId"], result.get("configOptions", []), home, force=True)
                 return acp_catalog(provider, result, efforts)
             else:
                 await rpc.call("initialize", {"clientInfo":{"name":"nexus","version":"1"}, "capabilities":{"experimentalApi":True}})
@@ -83,14 +83,13 @@ async def refresh(provider, binary):
                             rows = response.get("response", {}).get("models", [])
                             if not rows:
                                 raise ValueError("Claude did not advertise its models")
-                            save(provider, [(r["value"], r.get("supportedEffortLevels"), r["value"] == "default") for r in rows])
-                            return
+                            return save(provider, [(r["value"], r.get("supportedEffortLevels"), r["value"] == "default") for r in rows])
                     raise ValueError("Claude closed the discovery stream")
                 rpc = Rpc(proc)
                 await rpc.call("initialize", {"clientInfo": {"name": "nexus", "version": "1"},
                                               "capabilities": {"experimentalApi": True}})
                 await rpc.notify("initialized", {})
-                await discover(rpc, provider)
+                return await discover(rpc, provider)
         finally:
             if proc.returncode is None:
                 proc.kill()
@@ -113,7 +112,8 @@ def main(argv=None):
     if args.provider not in SIGNED_IN:
         if args.account:
             parser.error(f"{args.provider} lists its models with no login: leave out --account")
-        asyncio.run(refresh(args.provider, binary))
+        if not asyncio.run(refresh(args.provider, binary)):
+            raise SystemExit(f"{args.provider} listed no models, so its catalog was not written")
         return 0
     if not args.account:
         parser.error(f"{args.provider} lists its models only to a signed-in session: name its account with --account")

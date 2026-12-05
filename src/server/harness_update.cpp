@@ -200,7 +200,7 @@ bool Engine::installable(const Book& b, const Updater& u, const std::string& v) 
 }
 
 // HarnessUpdate.tla Check, Look, Begin; one step of the book a call.
-std::optional<Step> Engine::next(const std::string& harness, std::uint64_t now, const Policy& policy, bool quiet) {
+std::optional<Step> Engine::next(const std::string& harness, std::uint64_t now, const Policy& policy, bool quiet, bool requested) {
     Book* b = book(harness);
     const Updater* u = updater(harness);
     if (b == nullptr || u == nullptr || b->program.empty()) return std::nullopt;
@@ -223,7 +223,7 @@ std::optional<Step> Engine::next(const std::string& harness, std::uint64_t now, 
         b->from = b->installed;
         return Step{StepKind::Update, b->target};
     }
-    const bool timer = policy.everyMs > 0 && (!b->lastCheck || now >= *b->lastCheck + policy.everyMs);
+    const bool timer = requested || (policy.everyMs > 0 && (!b->lastCheck || now >= *b->lastCheck + policy.everyMs));
     const bool old = b->tooOld && b->tooOldSeen != b->installed;
     const bool held = !b->held.empty() && b->held == b->installed;
     if (!u->automatic() || held || (!u->canCheck() && !u->ceiling.empty())) {

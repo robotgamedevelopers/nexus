@@ -1,5 +1,6 @@
 """refresh_catalog's command line, for every harness: the offline fake harness (fake_harness.py) answers it."""
 
+import asyncio
 import contextlib
 import io
 import json
@@ -10,7 +11,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from nexus_rpc import account_runtime, antigravity_account, catalog, grok_account, refresh_catalog
+from nexus_rpc import account_runtime, antigravity_account, backends, catalog, grok_account, refresh_catalog
 
 HERE = Path(__file__).resolve().parent
 
@@ -63,6 +64,40 @@ class RefreshCatalog(unittest.TestCase):
                 methods = (account / "methods.log").read_text().split()
                 self.assertIn("session/new", methods)
                 self.assertNotIn("session/prompt", methods)
+
+    def test_effort_discovery_is_daily_per_account_and_manual_refresh_bypasses_it(self):
+        async def exercise(root):
+            first, second = root / "one", root / "two"
+            first.mkdir()
+            second.mkdir()
+            configs = [{"id": "model", "currentValue": "one", "options": [{"value": "one"}]},
+                       {"id": "effort", "options": [{"value": "high"}]}]
+            async def discover(*_args):
+                await asyncio.sleep(0)
+                return {m["value"]: ["high"] for m in configs[0]["options"]}, configs
+
+            with mock.patch.object(backends, "acp_efforts", side_effect=discover) as sweep, \
+                    mock.patch.object(backends.time, "time", return_value=1000) as clock:
+                def get(home, force=False):
+                    return backends.account_efforts(None, "session", configs, home, force=force)
+
+                await asyncio.gather(get(first), get(first))
+                self.assertEqual(sweep.await_count, 1)
+                clock.return_value += 86399
+                await get(first)
+                self.assertEqual(sweep.await_count, 1)
+                clock.return_value += 1
+                await get(first)
+                self.assertEqual(sweep.await_count, 2)
+                await get(second)
+                self.assertEqual(sweep.await_count, 3)
+                await get(first, force=True)
+                configs[0]["options"].append({"value": "new"})
+                await get(first)
+                self.assertEqual(sweep.await_count, 5)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            asyncio.run(exercise(Path(tmp)))
 
     def test_refusals_say_why(self):
         # Grok and Antigravity need a signed-in account; the others take none. Each refusal says what to do and

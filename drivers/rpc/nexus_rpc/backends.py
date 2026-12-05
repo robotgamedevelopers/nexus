@@ -2,6 +2,9 @@
 
 import asyncio
 import base64
+import fcntl
+import json
+import tempfile
 from datetime import datetime
 import os
 import re
@@ -1110,6 +1113,43 @@ async def acp_efforts(rpc, sid, configs):
     return efforts, last
 
 
+async def account_efforts(rpc, sid, configs, home, *, force=False):
+    """Reuse this account's successful discovery for a day; ACP reports the available models on session open."""
+    model = acp_option(configs, "model") or {}
+    offered = list(acp_values(model.get("options", [])))
+    if not offered:
+        return await acp_efforts(rpc, sid, configs)
+    path = Path(home) / "nexus-model-efforts.json"
+    current = model.get("currentValue")
+    current_levels = list(acp_values((acp_option(configs, "effort") or {}).get("options", [])))
+
+    def recent():
+        try:
+            data = json.loads(path.read_text())
+            levels = data["levels"]
+            if (0 <= time.time() - data["checked"] < 86400 and data["offered"] == offered
+                    and isinstance(levels, dict) and levels.get(current) == current_levels
+                    and all(isinstance(group, list) and all(isinstance(v, str) for v in group)
+                            for group in levels.values())):
+                return levels
+        except (OSError, ValueError, TypeError, KeyError):
+            pass
+        return None
+
+    # A second session waiting on the same account can reuse the first session's completed check.
+    with path.with_suffix(".lock").open("a") as lock:
+        await asyncio.to_thread(fcntl.flock, lock, fcntl.LOCK_EX)
+        cached = None if force else recent()
+        if cached is not None:
+            return cached, configs
+        levels, restored = await acp_efforts(rpc, sid, configs)
+        if levels is not None:
+            with tempfile.NamedTemporaryFile("w", dir=path.parent, delete=False) as tmp:
+                json.dump({"checked": time.time(), "offered": offered, "levels": levels}, tmp)
+            os.replace(tmp.name, path)
+        return levels, restored
+
+
 def served_methods(turn):
     """The tools the driver serves this turn (project_tools): the only ones a harness's approval request may run."""
     # The same list project_tools serves (listed_tools), so a tool it lists is never refused here: Grok ends the
@@ -1200,7 +1240,7 @@ async def acp(rpc, turn):
     known = True
     if turn.harness == "antigravity":
         try:
-            efforts, configs = await acp_efforts(rpc, sid, configs)
+            efforts, configs = await account_efforts(rpc, sid, configs, turn.account_home)
             # The first model listed is the catalog's default, as for the other harnesses.
             first = acp_catalog(turn.harness, result, efforts)
             turn.model = turn.model or first

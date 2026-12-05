@@ -162,7 +162,7 @@ int main() {
     // /load sits in Conversation after Command-L's row (Glenn, 2026-12-05: "cmd-L and /load are the same!").
     // /help is listed first, in Essentials, since the help key went (2026-12-05).
     const std::vector<std::string> listed{"/help", "/quiet", "/loud", "/load", "/clear", "/compact", "/goal", "/name", "/stop", "/account",
-                                          "/model", "/effort", "/logout", "/usage", "/agents", "/info"};   // Sound: column one
+                                          "/model", "/effort", "/logout", "/usage", "/update", "/agents", "/info"};   // Sound: column one
     CHECK(all == listed);
     if (all != listed)
         for (const auto& c : all) std::fprintf(stderr, "listed: %s\n", c.c_str());
@@ -194,6 +194,8 @@ int main() {
             CHECK(quiet(p));
         }
     }
+    CHECK(plan(server, "send", "/update", false).delivery == nexus::policy::Delivery::UpdateHarness);
+    CHECK(plan(server, "send", "/update all", false).delivery == nexus::policy::Delivery::None);
     const auto usage = plan(server, "send", "/usage now", false);
     CHECK(usage.notices.size() == 1 && usage.notices.front().starts_with("**Usage**"));
     const auto info = plan(server, "send", "/info please", false);

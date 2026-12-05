@@ -260,6 +260,14 @@ bool messagePlan(Host& host, const std::string& path, bool client, const char* i
         } else if (name == "sign_out" && client && !text.data && prJsonCount(d, 0) == 1 &&
                    std::string_view(intent) == "Enter" && state.text == "/logout") {
             plan.delivery = Delivery::SignOut;
+        } else if (!client && name == "update_harness" && !text.data) {
+            const auto first = state.text.find_first_not_of(" \t\r\n");
+            const auto last = state.text.find_last_not_of(" \t\r\n");
+            if (first == std::string::npos || std::string_view(state.text).substr(first, last - first + 1) != "/update") {
+                why = "update_harness requires an explicit /update";
+                return false;
+            }
+            plan.delivery = Delivery::UpdateHarness;
         } else if (!client && name == "name" && text.data && text.size <= 1024) {
             plan.delivery = Delivery::Name;
             plan.text.emplace(text.data, text.size);
