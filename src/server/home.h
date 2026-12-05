@@ -129,6 +129,16 @@ void addMemoryDir(std::vector<std::string>* command, const std::string& harness,
 void addMemory(std::vector<std::string>* command, const std::string& harness, const std::string& home,
                const accounts::Registry* registry, const std::string& name);
 
+// Whether `harness`'s driver takes "--max-subagents <n>", the sub-agents its AI runs at once (ais.json
+// "max_subagents", docs/accounts.md "How many sub-agents an AI runs"): every driver that takesMemoryDir. Each hands it
+// to its harness by the harness's own setting, where it has one (docs/driver-protocol.md).
+bool takesMaxSubagents(const std::string& harness);
+
+// `command` (a driver's) with "--max-subagents <n>" for the AI `name` (Registry::maxSubagents; with no registry,
+// accounts::kDefaultMaxSubagents) when `harness` takes it; a value the command already gives is replaced.
+void addMaxSubagents(std::vector<std::string>* command, const std::string& harness, const accounts::Registry* registry,
+                     const std::string& name);
+
 // One home (docs/one-home.md): every AI lives in <home_root>/<name>, its own repository checked out there, its memory
 // and its cairns inside it, and its nexus work directory that home. home_root is ais.json's "home_root", else the
 // server's HOME with kHomeRootUnderHome. Kept apart from ~/.nexus, the server's own state, by name: "nexus" is not

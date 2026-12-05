@@ -41,6 +41,7 @@ struct FriendStatus {
     std::string note;                      // what it says it works on (status text), "" for nothing said
     std::string taking;                    // "open" or "busy" as it said (status open|busy), "" for not said
     std::vector<std::string> seat;         // what its seat in ais.json grants, by name only: admin, limited
+    unsigned maxSubagents = 32;            // the sub-agents it may run at once (ais.json max_subagents, Registry::maxSubagents)
     bool driven = false;                   // a person typed a prompt to it within kDrivenMs
     unsigned contextResets = 0;            // its compactions and clears since the server started
     // Online, or offline and why (Glenn, 2026-12-02: "who is online, who is offline"): "" online; else "never started",

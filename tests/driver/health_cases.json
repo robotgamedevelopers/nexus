@@ -10,8 +10,8 @@
     "error": false,
     "text": "Waiting 0"
    },
-   "capacity": "Sub-agents: none running; claude reports no slot limit to nexus.",
-   "answer": "Tools: up (this call came over them).\nBus: delivering; 0 messages waiting for this turn.\nSub-agents: none running; claude reports no slot limit to nexus.",
+   "capacity": "Sub-agents: none running; at most 32 at once.",
+   "answer": "Tools: up (this call came over them).\nBus: delivering; 0 messages waiting for this turn.\nSub-agents: none running; at most 32 at once.",
    "agents": []
   },
   {
@@ -23,8 +23,8 @@
     "error": false,
     "text": "Waiting 1\nNexus message from emma  card 12"
    },
-   "capacity": "Sub-agents: 1 running; claude reports no slot limit to nexus.\nHeld by:\n- Audit the sprint store",
-   "answer": "Tools: up (this call came over them).\nBus: delivering; 1 message waiting for this turn.\nSub-agents: 1 running; claude reports no slot limit to nexus.\nHeld by:\n- Audit the sprint store",
+   "capacity": "Sub-agents: 1 running; at most 32 at once.\nHeld by:\n- Audit the sprint store",
+   "answer": "Tools: up (this call came over them).\nBus: delivering; 1 message waiting for this turn.\nSub-agents: 1 running; at most 32 at once.\nHeld by:\n- Audit the sprint store",
    "agents": [
     "Audit the sprint store"
    ]
@@ -38,8 +38,8 @@
     "error": true,
     "text": "nexus did not confirm delivery in time."
    },
-   "capacity": "Sub-agents: none running; claude reports no slot limit to nexus.",
-   "answer": "Tools: up (this call came over them).\nBus: not answering: nexus did not confirm delivery in time.\nSub-agents: none running; claude reports no slot limit to nexus.",
+   "capacity": "Sub-agents: none running; at most 32 at once.",
+   "answer": "Tools: up (this call came over them).\nBus: not answering: nexus did not confirm delivery in time.\nSub-agents: none running; at most 32 at once.",
    "agents": []
   },
   {
@@ -49,8 +49,8 @@
    "bus": {
     "kind": "native"
    },
-   "capacity": "Sub-agents: none running; claude reports no slot limit to nexus.",
-   "answer": "Tools: up (this call came over them).\nBus: nexus_bus_send is yours; delivery is not checked here (this nexus server answers no bus query: update it).\nSub-agents: none running; claude reports no slot limit to nexus.",
+   "capacity": "Sub-agents: none running; at most 32 at once.",
+   "answer": "Tools: up (this call came over them).\nBus: nexus_bus_send is yours; delivery is not checked here (this nexus server answers no bus query: update it).\nSub-agents: none running; at most 32 at once.",
    "agents": []
   },
   {
@@ -60,8 +60,8 @@
    "bus": {
     "kind": "sender"
    },
-   "capacity": "Sub-agents: none running; claude reports no slot limit to nexus.",
-   "answer": "Tools: up (this call came over them).\nBus: you send over the message bus (nexus_bus_send); delivery is not checked here.\nSub-agents: none running; claude reports no slot limit to nexus.",
+   "capacity": "Sub-agents: none running; at most 32 at once.",
+   "answer": "Tools: up (this call came over them).\nBus: you send over the message bus (nexus_bus_send); delivery is not checked here.\nSub-agents: none running; at most 32 at once.",
    "agents": []
   },
   {
@@ -71,8 +71,8 @@
    "bus": {
     "kind": "none"
    },
-   "capacity": "Sub-agents: none running; claude reports no slot limit to nexus.",
-   "answer": "Tools: up (this call came over them).\nBus: none for this AI.\nSub-agents: none running; claude reports no slot limit to nexus.",
+   "capacity": "Sub-agents: none running; at most 32 at once.",
+   "answer": "Tools: up (this call came over them).\nBus: none for this AI.\nSub-agents: none running; at most 32 at once.",
    "agents": []
   },
   {
@@ -84,8 +84,8 @@
     "error": false,
     "text": "Waiting 3 (2 in driver, oldest 18m)"
    },
-   "capacity": "Sub-agents: 2 running; codex reports no slot limit to nexus.\nHeld by:\n- /root/a\n- /root/b",
-   "answer": "Tools: up (this call came over them).\nBus: delivering; 3 messages waiting for this turn (2 in driver, oldest 18m).\nSub-agents: 2 running; codex reports no slot limit to nexus.\nHeld by:\n- /root/a\n- /root/b"
+   "capacity": "Sub-agents: 2 running; at most 32 at once.\nHeld by:\n- /root/a\n- /root/b",
+   "answer": "Tools: up (this call came over them).\nBus: delivering; 3 messages waiting for this turn (2 in driver, oldest 18m).\nSub-agents: 2 running; at most 32 at once.\nHeld by:\n- /root/a\n- /root/b"
   },
   {
    "name": "muse, its tools dropped twice",
@@ -122,8 +122,8 @@
     "error": true,
     "text": "nexus did not confirm delivery before the timeout."
    },
-   "capacity": "Sub-agents: none running; grok reports no slot limit to nexus.",
-   "answer": "Tools: up (this call came over them). They dropped and came back 1 time on this host; the last cause: the socket closed.\nBus: not answering: nexus did not confirm delivery before the timeout.\nSub-agents: none running; grok reports no slot limit to nexus."
+   "capacity": "Sub-agents: none running; at most 32 at once.",
+   "answer": "Tools: up (this call came over them). They dropped and came back 1 time on this host; the last cause: the socket closed.\nBus: not answering: nexus did not confirm delivery before the timeout.\nSub-agents: none running; at most 32 at once."
   },
   {
    "name": "antigravity, no bus",
@@ -132,8 +132,8 @@
    "bus": {
     "kind": "none"
    },
-   "capacity": "Sub-agents: 1 running; antigravity reports no slot limit to nexus.\nHeld by:\n- nexus-worker",
-   "answer": "Tools: up (this call came over them).\nBus: none for this AI.\nSub-agents: 1 running; antigravity reports no slot limit to nexus.\nHeld by:\n- nexus-worker"
+   "capacity": "Sub-agents: 1 running; antigravity has no setting for how many run at once, so nexus sets none.\nHeld by:\n- nexus-worker",
+   "answer": "Tools: up (this call came over them).\nBus: none for this AI.\nSub-agents: 1 running; antigravity has no setting for how many run at once, so nexus sets none.\nHeld by:\n- nexus-worker"
   }
  ]
 }
