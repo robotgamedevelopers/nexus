@@ -1298,6 +1298,104 @@ void eachSessionKeepsItsOutputWindow() {
     CHECK(scroll().second && !w.view.find.open && !w.view.openDetails.contains({tab, 3}));
 }
 
+// Glenn, 2026-12-05: "sometimes when I switch to another session tab, I see a little bit of a flash as the session
+// updates. It must not do this. The session should be correct right away when I switch to it, the exception being
+// sometimes the session has to load stuff in first, that's OK": six sessions of long, wrapping entries, the first
+// scrolled up, the second at work with three agents; each way a tab switches session (a pick in the menu, a
+// notification's click, Command-L's load of a session held) goes A, B, A, and more sessions than the tab keeps. The
+// first frame after each switch is the target's own and final: its transcript, scroll, cursor and bar, the same in
+// every frame after it, never empty, never the hollow "lost" cursor. Plant: drop mirror.apply from
+// FrameHost::switchSession; the notification's and the load's first frames are empty under the lost cursor.
+void aSwitchIsCompleteInItsFirstFrame() {
+    std::vector<std::pair<sync::SessionId, std::string>> sessions;
+    for (sync::SessionId id = 1; id <= 6; ++id) sessions.push_back({id, "s" + std::to_string(id)});
+    Window w(sessions);
+    w.layer(R"({"ui_text":{"session_new_prompt":""}})");
+    for (sync::SessionId id = 1; id <= 6; ++id)
+        for (int k = 0; k < 40; ++k) {
+            std::string t = "S" + std::to_string(id) + " entry " + std::to_string(k) + ": ";
+            for (int r = 0; r < 1 + (k * 7 + int(id)) % 9; ++r) t += "a long sentence that wraps across the column, ";
+            w.history[id].push_back(t);
+        }
+    w.activity[2] = sync::Activity::Working;
+    w.agents[2] = 3;
+    w.publish();
+    w.frames(4);
+    const auto tab = w.ai().id;
+    struct Look {
+        sync::SessionId shown = 0;
+        std::string text;
+        float offset = -1;
+        bool atEnd = false;
+        CursorState cursor = CursorState::None;
+        unsigned lamps = 0;
+        bool operator==(const Look&) const = default;
+    };
+    const auto look = [&] {
+        Look l;
+        PrLayoutScrollInfo info{};
+        const bool has = w.view.transcript != kPrLayoutNodeNone && prLayoutNodeScrollInfo(w.tree, w.view.transcript, &info);
+        l.shown = w.mirrorSession();
+        l.text = w.textOf(w.view.transcript);
+        l.offset = has ? prLayoutUnitToPx(info.offset.y) : -1;
+        l.atEnd = has && info.offset.y.raw >= info.range.bottom.raw;
+        l.cursor = w.view.cursor(tab);
+        const auto* bar = w.view.scannerOf(tab);
+        l.lamps = bar ? bar->count : 0;
+        return l;
+    };
+    enum class Way { Pick, Notification, Load };
+    const auto go = [&](sync::SessionId id, Way way, const char* what) {
+        if (way == Way::Pick) w.view.showSession(id);
+        else if (way == Way::Notification) w.host.showSession(id);
+        else w.view.loadSession(id);
+        w.frame();
+        const Look first = look();
+        w.frames(3);
+        const Look settled = look();
+        const std::string mark = "S" + std::to_string(id) + " entry";
+        const bool ok = first.shown == id && first == settled && first.text.find(mark) != std::string::npos &&
+            first.cursor != CursorState::Lost && first.cursor != CursorState::None;
+        if (!ok)
+            std::fprintf(stderr, "%s to %llu: first frame shown %llu, %zu chars, cursor %d, lamps %u, offset %.1f; "
+                "settled %zu chars, cursor %d, lamps %u, offset %.1f\n", what, (unsigned long long)id,
+                (unsigned long long)first.shown, first.text.size(), int(first.cursor), first.lamps, first.offset,
+                settled.text.size(), int(settled.cursor), settled.lamps, settled.offset);
+        CHECK(ok);
+        return first;
+    };
+    for (const Way way : {Way::Pick, Way::Notification, Way::Load}) {
+        const char* what = way == Way::Pick ? "a pick" : way == Way::Notification ? "a notification" : "a load";
+        go(1, Way::Pick, what);
+        prLayoutNodeSetScroll(w.tree, w.view.transcript, PrLayoutVec{prLayoutUnitFromPx(0), prLayoutUnitFromPx(1500)});
+        w.frames(2);
+        const Look a = look();
+        CHECK(!a.atEnd);
+        const Look b = go(2, way, what);
+        CHECK(b.atEnd && b.lamps == 3 && b.cursor != CursorState::Idle);
+        const Look back = go(1, way, what);
+        CHECK(back.offset == a.offset && back.text == a.text);   // A as it was left, scrolled up
+    }
+    for (sync::SessionId id = 3; id <= 6; ++id) go(id, Way::Notification, "past the sessions kept");
+    go(1, Way::Notification, "back to one no longer kept");
+    // Another AI's tab and back (Command-1/2/3): each tab's first frame is its own and final too.
+    for (const char* name : {"stella", "rowan", "stella", "rowan"}) {
+        w.model.select_tab(w.tabOf(name));
+        w.frame();
+        const std::string firstText = w.textOf(w.view.transcript);
+        const CursorState firstCursor = w.view.cursor(w.model.tab(w.model.active()).id);
+        PrLayoutScrollInfo info{};
+        prLayoutNodeScrollInfo(w.tree, w.view.transcript, &info);
+        const float firstOffset = prLayoutUnitToPx(info.offset.y);
+        w.frames(3);
+        prLayoutNodeScrollInfo(w.tree, w.view.transcript, &info);
+        const bool same = firstText == w.textOf(w.view.transcript) && firstOffset == prLayoutUnitToPx(info.offset.y) &&
+            firstCursor == w.view.cursor(w.model.tab(w.model.active()).id);
+        if (!same) std::fprintf(stderr, "the tab %s: its first frame is not its settled one\n", name);
+        CHECK(same);
+    }
+}
+
 // Glenn, 2026-12-04: "Please always go to activity of the AI in the knight rider pip while you are loading that AI in
 // the new session. always flashing like active. otherwise, seems like not working, doing anything.": from Command-N's
 // press until the window hears its create answered, the tab's cursor is the AI at work (FrameHost::cursorShown,
@@ -2631,6 +2729,7 @@ int main(int argc, char** argv) {
             {"eachSessionKeepsItsOwnQueue", eachSessionKeepsItsOwnQueue},
             {"eachSessionKeepsItsOutputWindow", eachSessionKeepsItsOutputWindow},
             {"commandNShowsTheAIAtWork", commandNShowsTheAIAtWork},
+            {"aSwitchIsCompleteInItsFirstFrame", aSwitchIsCompleteInItsFirstFrame},
         };
         const auto test = named.find(argv[2]);
         if (test == named.end()) return 2;
@@ -2668,6 +2767,7 @@ int main(int argc, char** argv) {
     eachSessionHasItsOwnScanner();
     eachSessionKeepsItsOwnQueue();
     eachSessionKeepsItsOutputWindow();
+    aSwitchIsCompleteInItsFirstFrame();
     switchBackIsInstant();
     lastSessionKeepsCommandW();
     everyCloseRequestsTheCloseCueOnce();
