@@ -1454,15 +1454,18 @@ int stepShot(const char* path) {
     return shot.write(path, false) ? 0 : 1;
 }
 
-// Command-W always asks first, with the policy's archive_session modal (window.star _modals; Glenn, 2026-12-04:
-// "Archive session?", "press enter, yes. cancel no.", "no rounded yes/no buttons", "just the question.", "enter/esc
-// are implicit.", "we are MINIMAL here"): the card holds the one question "Archive session?" and nothing else, no
-// button, and nothing is sent while it asks. Escape and a press outside the card leave the session; Enter archives it
+// Command-W always asks first, with the policy's archive_session modal (window.star _modals; Glenn, 2026-12-04: "no
+// rounded yes/no buttons", "just the question.", "enter/esc are implicit.", "we are MINIMAL here"; 2026-12-05: "there is
+// no \"yes\". The archive is just a simple modal with nothing in it except \"Archive <session name>?\" and enter
+// archives, esc cancels. Got it? There is not any YES or NO buttons."): the card holds the one question "Archive <the
+// name its session menu row shows>?" and nothing else, and nothing is sent while it asks. Escape and a press outside the
+// card leave the session; a press on the card does nothing; Enter alone archives it
 // (a stop, a close that says "archive", and an ensure of the AI). Y and N are not answers. A key's answer takes the
 // modal down in the frame it is pressed in. Once the server holds the session no more, the tab shows its neighbour,
 // the next older session. Plants: send the close on the press of Command-W (the first "nothing sent" check fails);
 // drop Enter from FrameHost::route (the Enter check fails); show the AI's first session after a close (the neighbour
-// check fails); give the shipped modal buttons again (the question-only check fails).
+// check fails); word it "Archive session?" again (the question check fails); let a press on the card confirm (the
+// card-press check fails).
 void archiveAsksFirst() {
     Window w({{1, "first"}, {2, "second"}, {3, "third"}});
     w.pick(0);                                    // "third"
@@ -1471,12 +1474,19 @@ void archiveAsksFirst() {
     w.commandW();
     CHECK(w.view.modal && w.view.modal->id == "archive_session" && w.view.modal->subject == 3);
     CHECK(openModal(w.view) != nullptr && std::string(openModal(w.view)) == "modal");
-    CHECK(w.view.modalButtons.empty());
-    // The question, once, and nothing else in the card.
+    // The question, once, and nothing else in the card: the session's name as its menu row shows it.
     PrLayoutNode card = kPrLayoutNodeNone;
     for (const auto& p : w.view.popups)
         if (p.kind == "modal") card = p.card;
-    CHECK(w.textOf(card) == "Archive session?");
+    std::string name;
+    for (const auto& row : w.view.sessionList()) if (row.id == 3) name = row.label;
+    CHECK(!name.empty() && w.textOf(card) == "Archive " + name + "?");
+    if (w.textOf(card) != "Archive " + name + "?") std::fprintf(stderr, "  the card says \"%s\"\n", w.textOf(card).c_str());
+    // A press on the card confirms nothing: no button, and still asking.
+    const PrRect inside = w.bounds(card);
+    w.click(PrVec2{(inside.left + inside.right) / 2, (inside.top + inside.bottom) / 2});
+    w.frames(2);
+    CHECK(w.view.modal && w.link.sent.size() == sent);
     CHECK(w.link.sent.size() == sent);            // nothing sent while it asks
     w.key(PrAppKey('A'), PrAppKeyCode_KeyA);      // any other key: still asking, nothing typed or sent
     CHECK(w.view.modal && w.link.sent.size() == sent && w.ai().draft.empty());
@@ -1494,7 +1504,7 @@ void archiveAsksFirst() {
     sent = w.link.sent.size();
     w.commandW();
     w.key(PrAppKey_Enter, PrAppKeyCode_Enter);
-    CHECK(!w.view.modal && w.view.modalButtons.empty() && w.closesOf(sent, 3) == 1);
+    CHECK(!w.view.modal && w.closesOf(sent, 3) == 1);
     // In order: the stop of its turn, the archive, the ensure.
     std::vector<sync::ActionKind> kinds;
     for (std::size_t i = sent; i < w.link.sent.size(); ++i) kinds.push_back(w.link.sent[i].kind);

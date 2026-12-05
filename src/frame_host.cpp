@@ -1645,7 +1645,7 @@ void FrameHost::wire() {
             return;
         }
         // The close cue, once, before the sends (view.h), unless the question's yes played its accept cue in its place
-        // (Glenn, 2026-12-05: Enter on "Archive session?" plays the generic selection sound alone).
+        // (Glenn, 2026-12-05: Enter on "Archive <session name>?" plays the generic selection sound alone).
         if (closeCue) view->chirpClosed();
         for (auto action : actions) link->send(std::move(action));
     };
@@ -2766,9 +2766,10 @@ bool FrameHost::route(const PrAppEvent& e) {
     // close it, the scrolling keys and the wheel scroll it, and nothing reaches the prompt, the transcript, the
     // dashboard, a terminal or the strip.
     if (view->help.open && isInputEvent(e)) return helpInput(*view, ui, e);
-    // While a policy modal shows (view.cpp modalCard; window.star _modals): Enter is its yes, on its press, and it is
-    // gone in the frame it is pressed in (Glenn, 2026-12-04: "press enter, yes. cancel no."; Escape, above, dismissModal,
-    // is its no). A press reaches its buttons through Prax, and no other key reaches anything.
+    // While a policy modal shows (view.cpp modalCard; window.star _modals): Enter answers it, on its press, and it is
+    // gone in the frame it is pressed in (Glenn, 2026-12-05: "enter archives, esc cancels"; Escape, above, dismissModal,
+    // backs out). A press goes to Prax, which backs out of the modal on a press outside the card; the card has no buttons
+    // and a press on it confirms nothing ("There is not any YES or NO buttons."). No other key reaches anything.
     if (view->modal && isInputEvent(e)) {
         if (e.kind == PrAppEventKind_PointerDown || e.kind == PrAppEventKind_PointerUp ||
                 e.kind == PrAppEventKind_PointerMove)

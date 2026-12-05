@@ -47,14 +47,9 @@ struct MenuRow {
 // one the same way. Its title and the lines under it ({name} fields the window fills from what opened it); its buttons,
 // if any (the shipped modals have none: "enter/esc are implicit."), each with its words and its role: "yes" runs the
 // modal's action as Enter does, "no" closes it as Escape does.
-struct ModalButton {
-    std::string label, role;
-    bool operator==(const ModalButton&) const = default;
-};
 struct ModalSpec {
     std::string title;
     std::vector<std::string> lines;
-    std::vector<ModalButton> buttons;
     std::string action;     // run on yes: one of kModalActions
     // The action plays its own cue (own_cue), and the modal's accept cue does not play: an action that closes a session
     // or a tab plays the close cue instead (Glenn, 2026-12-04: "iconic, for closing a session, and distinct from other
@@ -65,7 +60,7 @@ struct ModalSpec {
     // open_cue: the modal shows with sounds.modal_open. False unless the declaration says so.
     bool openCue = false;
     // accept_cue: the sounds entry yes plays, one of kModalAcceptCues: "confirm" (sounds.confirm, the default) or
-    // "select" (sounds.select, the generic selection sound; Glenn, 2026-12-05, of Enter on "Archive session?": "it just
+    // "select" (sounds.select, the generic selection sound; Glenn, 2026-12-05, of Enter on "Archive <session name>?": "it just
     // plays the same \"bloop\" as tab selection?"). Not played when own_cue says the action plays its own.
     std::string acceptCue = "confirm";
     // title_align: "center" (the default) or "left".

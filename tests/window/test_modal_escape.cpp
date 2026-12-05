@@ -334,7 +334,7 @@ void accountDialogs() {
     backsOut(w, "account_modal", "account_modal");
 }
 
-// The policy's modals (view.cpp modalCard; window.star _modals): Command-W's "Archive session?" and /logout's. Plant:
+// The policy's modals (view.cpp modalCard; window.star _modals): Command-W's "Archive <session name>?" and /logout's. Plant:
 // leave "modal" out of openModal; Escape no longer reaches them.
 void archive() {
     {
@@ -373,7 +373,7 @@ void modalCues() {
             w.frames(4);
             w.heard.clear();
         };
-        // Yes on "Archive session?" plays the generic selection sound alone, the tab's bloop (accept_cue "select"; Glenn,
+        // Enter on "Archive <session name>?" plays the generic selection sound alone, the tab's bloop (accept_cue "select"; Glenn,
         // 2026-12-05: "it just plays the same \"bloop\" as tab selection? This is our generic \"selection\" sound
         // see."), never the close cue: the cue chosen for archive-confirm is sounds.select, which sounds.tab names.
         const Chirp accepted = std::string(id) == "archive_session" ? w.view.windowApp.surface.selectChirp : confirm;
@@ -388,7 +388,6 @@ void modalCues() {
         once(w, accepted, "Enter");
         CHECK(!w.view.modal);
         open();
-        CHECK(w.view.modalButtons.empty());     // the question alone
         std::vector<Chirp> onKey;
         w.escape(onKey);
         once(w, cancel, "Escape");
