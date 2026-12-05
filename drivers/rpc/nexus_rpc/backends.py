@@ -439,6 +439,9 @@ def grok_quota(turn, billing):
     turn.quota(minutes, used)
     # The period used up resets when it ends: that is when the credits come back. Nothing else is read as a reset.
     turn.resets_at = int(end) if used >= 100 and 0 < end <= 2**53 else None
+    # Used up with no on-demand billing to run on: the account is out of credits (Turn.grok_refused). With on-demand
+    # billing on, the owner pays for usage past the plan (AGENTS.md, extra usage), so nothing is claimed.
+    turn.credits_out = used >= 100 and billing.get("on_demand_enabled") is not True
 
 
 def codex_quota(turn, limits):

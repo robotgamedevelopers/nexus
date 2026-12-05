@@ -1416,6 +1416,52 @@ class Protocol(unittest.TestCase):
                 self.reply(p, 4)
                 self.assertEqual(asked() - third, start + query, "a limit after credits came back asked nothing")
 
+    def test_grok_internal_error_with_used_up_billing_is_out_of_credits(self):
+        # johnny, 2026-12-05 from 17:18Z: grok 1.0.100 refused every prompt with only "Internal error", and nexus showed
+        # a red cursor where Glenn wanted "Out of credits" with the account's email and when it comes back. Grok's own
+        # billing decides: used up (and no on-demand billing) is out of credits, its period's end the reset time; a
+        # billing that says otherwise leaves the refusal as it was. The read this turn's start made counts; else one
+        # query, once until a turn is answered with no error. The refusal's data reaches the log, redacted.
+        fault = json.dumps({"response": {"error": {"code": -32603, "message": "Internal error", "data": {
+            "detail": "credits for person@example.com via token sk-abcdefghijklmnopqrstuvwxyz0123456789"}}}})
+        used_up = {"config": {"creditUsagePercent": 100, "currentPeriod": {"start": "2026-11-30T00:00:00Z",
+                                                                             "end": "2026-12-07T00:00:00Z"}}}
+        end = 1796601600   # 2026-12-07T00:00:00Z
+        cases = (
+            ("used up", used_up, "usage-limit", end),
+            ("on-demand billing", {**used_up, "on_demand_enabled": True}, "harness", None),
+            ("credits left", None, "harness", None),
+            ("no reading", {"config": {}}, "harness", None),
+        )
+        for name, billing, code, resets in cases:
+            with self.subTest(case=name), self.driver("grok") as (p, home):
+                if billing is not None:
+                    (home / "usage-answers.json").write_text(json.dumps({"_x.ai/billing": billing}))
+                (home / "prompt-errors.json").write_text(fault)
+
+                def billed():
+                    log = home / "methods.log"
+                    return log.read_text().split().count("_x.ai/billing") if log.exists() else 0
+
+                reply = self.reply(p, 1)
+                self.assertEqual(reply[-2]["code"], code, reply)
+                self.assertEqual(reply[-2].get("resets_at"), resets, reply)
+                first = billed()
+                # The turn's start read it; used up said so at once, and anything else asked once more.
+                self.assertEqual(first, 1 if code == "usage-limit" else 2, (home / "methods.log").read_text())
+                reply = self.reply(p, 2)
+                self.assertEqual(reply[-2]["code"], code, reply)
+                self.assertEqual(billed() - first, 1, "a second refusal queried the billing again")
+                p.stdin.close()
+                p.wait(timeout=10)
+                log = p.stderr.read()
+                self.assertIn("session/prompt refused: code -32603, The harness refused session/prompt: Internal "
+                              "error; data", log)
+                self.assertIn("[email]", log)
+                self.assertIn("[redacted]", log)
+                self.assertNotIn("person@example.com", log)
+                self.assertNotIn("sk-abcdefghijklmnopqrstuvwxyz0123456789", log)
+
     def test_acp_transcript_and_success_message_cannot_request_rotation(self):
         for provider in ("antigravity", "grok"):
             with self.subTest(provider=provider), self.driver(provider) as (p, home):
