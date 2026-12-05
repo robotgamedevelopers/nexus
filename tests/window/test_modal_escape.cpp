@@ -193,7 +193,7 @@ struct Window {
         e.pointer.position = at;
         e.pointer.clicks = 1;
         e.pointer.primary = true;
-        for (const auto kind : {PrAppEventKind_PointerMove, PrAppEventKind_PointerDown, PrAppEventKind_PointerUp}) {
+        for (const PrAppEventKind kind : {PrAppEventKind{PrAppEventKind_PointerMove}, PrAppEventKind{PrAppEventKind_PointerDown}, PrAppEventKind{PrAppEventKind_PointerUp}}) {
             e.kind = kind;
             if (!host.event(e)) prUiPushEvent(ui, kPrUiViewportMain, &e);
             frame();

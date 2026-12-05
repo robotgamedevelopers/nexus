@@ -1461,7 +1461,7 @@ int screenshot(App& a, const char* path, PrVec2 extent, float ratio) {
         click.pointer.position = PrVec2{(tab.left + tab.right) / 2, (tab.top + tab.bottom) / 2};
         click.pointer.clicks = 1;
         click.pointer.primary = true;
-        for (const auto kind : {PrAppEventKind_PointerDown, PrAppEventKind_PointerUp}) {
+        for (const PrAppEventKind kind : {PrAppEventKind{PrAppEventKind_PointerDown}, PrAppEventKind{PrAppEventKind_PointerUp}}) {
             click.kind = kind;
             routeSessionMenu(a.view, off.ui(), click);
         }
