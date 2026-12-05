@@ -1480,7 +1480,8 @@ void findInALongTranscript(Window& w) {
     w.frames(5);
 }
 
-// The help sheet (/help and Command-?) over a long history at the studio's size, opened, scrolled and closed.
+// The help sheet (/help) over a long history at the studio's size, opened, scrolled and closed; then the old help key
+// (Command-?, which opens nothing since 2026-12-05) pressed twice.
 void helpSheet(Window& w) {
     atTheStudiosSize(w);
     history(w.model, 1, 3000);

@@ -64,7 +64,7 @@ own and reports every hitch with its frame and phases.
 | `long_reply` | a 5,000-line reply (headings, lists, prose, 400-line code blocks: eight 32 KB entries, as the server cuts it) arrives over 200 entries at the studio's size (2560 by 1440), is read from its end to its top a screen a frame and back, then Command-Up and Command-Down |
 | `big_table` | a 2,000-row table (four 32 KB entries) arrives at the studio's size and is scrolled through a screen a frame |
 | `find_in_a_long_transcript` | Command-F over 5,000 entries and the 5,000-line reply, a query typed a key a frame, five Enters, a reply streaming 60 frames with the bar open, Escape |
-| `help_sheet` | `/help` and Command-? over 3,000 entries at the studio's size, scrolled and closed |
+| `help_sheet` | `/help` over 3,000 entries at the studio's size, scrolled and closed |
 | `model_and_account_pickers` | `/model` with a catalog and `/account` with 12 accounts, opened, stepped through and closed |
 | `two_hundred_tabs_of_history` | 200 AIs with 300 entries each, Command-Right through all of them and back |
 | `shown_after_replies` | three AIs with 3,000 entries each; while no frame is drawn (the window hidden) each gets 200 entries and a long reply; then frames, Command-Shift-C and tab switches |

@@ -331,10 +331,9 @@ def _modals(config):
 # rebuild. A row no group names still shows, in a last group of its section (help.more_title), and the sheet lists it
 # under "ungrouped", which the shipped sheet keeps empty (tests/policy/help_sheet.cpp).
 
-# The keys that open and close the sheet from any tab: Command-?. macOS reports Command-Shift-/ as "?" with Shift held
-# (Prax's AppKit input keeps Shift in the key), so both spellings bind; the sheet shows the first. A fork changes or
-# empties them with help_keys in its config.
-_HELP_KEYS = ["Command+Shift+?", "Command+Shift+/"]
+# No key opens the sheet: /help does (Glenn, 2026-12-05: "I don't believe the help hotkey works. or at least, I can't
+# get it to work. I don't think we need a hotkey for help anyway so please remove it."). Command-? and the help_keys
+# setting are gone; the window event binds no "help" command (tests/policy/window_commands.cpp: no shortcut binds help).
 
 # How a chord reads in the sheet, part by part, as a Mac keyboard prints it (Glenn, 2026-12-02: "When you are on a mac,
 # you should show keys as on a mac.", "or on mac, shift-return :)", "again cmd-delete", "i have to whatever that key is
@@ -365,8 +364,8 @@ _HELP_KEY_NAMES_PC = {
     "Backquote": "`", "-": "−",
 }
 
-# On a PC keyboard a chord with Shift names the key pressed, not the symbol Shift makes of it: Command-? is
-# "Alt+Shift+/" (Linux reports the key's first level, "/"; Windows the shifted "?"; help_keys binds both).
+# On a PC keyboard a chord with Shift names the key pressed, not the symbol Shift makes of it: Command-Shift-? reads
+# "Alt+Shift+/" (Linux reports the key's first level, "/"; Windows the shifted "?").
 _HELP_PC_SHIFTED = {"?": "/", "+": "="}
 
 def _pc_keys(platform):
@@ -405,11 +404,12 @@ _HELP_SECTIONS = [
 # "So maybe \"Prompt\" and \"AI\" is better.", "the essentials of keys are... how to work with prompts and quote and
 # send your shit"). In this order they fall into three columns of nearly one height: Essentials, AI and Sound; Prompt
 # and Tabs; Conversation and Model and account. The rows a fork may list back (help.unlisted) keep a place in the group
-# they belong to.
+# they belong to. With the help key gone (2026-12-05) Essentials is a row shorter, so /stop sits beside Stop AI in the AI
+# group, keeping the three columns within two rows of each other (help_overlay_unit popupOverADimmedWindow).
 _HELP_GROUPS = [
-    {"title": "Essentials", "items": ["overlay", "escape", "help", "hide_app", "zoom_in", "zoom_out"]},
+    {"title": "Essentials", "items": ["overlay", "escape", "hide_app", "zoom_in", "zoom_out"]},
     {"title": "AI",
-     "items": ["model", "effort", "stop", "prompt_history", "hide_mode", "account_switch", "account_shortcut",
+     "items": ["model", "effort", "stop", "/stop", "prompt_history", "hide_mode", "account_switch", "account_shortcut",
                "account_picker_shortcut", "picker", "complete", "limit_account", "limit_model", "scroll_page",
                "scroll_top", "scroll_bottom", "find_open", "find_next", "find_previous", "find_bar_step",
                "find_bar_close"]},
@@ -421,7 +421,7 @@ _HELP_GROUPS = [
     {"title": "Tabs",
      "items": ["tab_select", "tab_step", "session_new", "session_archive", "session_step", "terminal_open", "tab_close",
                "tab_move", "dashboard_reload", "tab_type"]},
-    {"title": "Conversation", "items": ["session_load", "/load", "/clear", "/compact", "/goal", "/name", "/stop"]},
+    {"title": "Conversation", "items": ["session_load", "/load", "/clear", "/compact", "/goal", "/name"]},
     # The account command first: "It's the first thing you should know about." (Glenn, 2026-12-02, of it as /select)
     {"title": "Model and account", "items": ["/account", "/model", "/effort", "/logout", "/usage", "/agents", "/info"]},
 ]
@@ -565,8 +565,6 @@ def _help_key_rows(config, names, pc = False, platform = "macos"):
     row("stop", window_keys.get("stop", []), "Stop AI")
     row("escape", [dismiss], "Close menu or hide nexus")
     row("overlay", [hotkey.get("modifiers", "Command") + "+" + _code_key(hotkey.get("code", "Backquote"))], "Show or hide nexus")
-    help_keys = config.get("help_keys", _HELP_KEYS)
-    row("help", help_keys, "Show help", [_chord_label(help_keys[0], names, pc)] if help_keys else None)
     # Model and account.
     for chord, kind in config.get("model_effort_keys", _MODEL_EFFORT_KEYS).items():
         if kind in ["model", "effort"]:
@@ -793,13 +791,13 @@ _WINDOW_KEYS = dict([("Command+" + digit, "tab_" + str(pos + 1)) for pos, digit 
 # The window actions that still run while the session menu is open: each closes the menu, and acts as it does with the
 # menu shut, on the tab the menu was under (Left and Right move it to another AI's). Glenn, 2026-12-04: "even while I
 # have the menu open for the AI session menu, cmd-N should work". new_session makes a new session of that AI and shows
-# it; archive_session asks to archive the session lit in the menu (the archive_session modal); help opens the help;
+# it; archive_session asks to archive the session lit in the menu (the archive_session modal);
 # select_tab is the tab keys, tab_navigation (Command-Left/Right) and the tab_1 to tab_10 keys (Command-1/2/3...), which
 # select their tab as always; the menu follows them to an AI's tab while Command is held (ui_flags
 # session_menu_follows_tab_step, src/view.cpp followSessionMenu), and they close it when that is off. Every other key
 # (typing, the other bindings) is the open menu's and does nothing (src/view.cpp routeSessionMenu;
 # models/SessionMenu.tla PassKey, OnlyListedLeave). A fork replaces the list with session_menu_passes in its config.
-_SESSION_MENU_PASSES = ["new_session", "archive_session", "help", "select_tab"]
+_SESSION_MENU_PASSES = ["new_session", "archive_session", "select_tab"]
 
 def _window_command(action):
     # A window_keys action as the window's command, or None for one it does not know.
@@ -935,8 +933,6 @@ def handle(event, state, config):
         shortcuts = _shortcuts(config)
         for chord in config.get("hide_mode_keys", _HIDE_MODE_KEYS):
             shortcuts = _bind(shortcuts, chord, ["hide_mode"])
-        for chord in config.get("help_keys", _HELP_KEYS):
-            shortcuts = _bind(shortcuts, chord, ["help"])
         count = state.get("tab_count", 0)
         if count:
             for chord, direction in config.get("tab_navigation", {"Command+ArrowLeft": -1, "Command+ArrowRight": 1}).items():

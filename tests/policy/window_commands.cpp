@@ -14,6 +14,7 @@
 #include "policy/host.h"
 
 #include <cstdio>
+#include <regex>
 #include <string>
 #include <vector>
 
@@ -117,6 +118,32 @@ int main() {
     CHECK(plan(host, "Enter", "/quit").delivery == Delivery::Quit);
     CHECK(plan(host, "Enter", "/help").delivery == Delivery::Help);
     CHECK(plan(host, "Enter", "/load").delivery == Delivery::Load);
+    // No key opens help; /help does (Glenn, 2026-12-05: "I don't believe the help hotkey works. or at least, I can't get
+    // it to work. I don't think we need a hotkey for help anyway so please remove it."). On every tab, signed in or
+    // not, the window event binds no shortcut to the help command, Command-? (either spelling) is bound to nothing, and
+    // the sheet has no help row. Plant: bind help_keys again in window.star's window event.
+    for (const char* tab : {"ai", "dashboard", "terminal"}) {
+        for (const char* signIn : {"false", "true"}) {
+            std::string why;
+            const auto window = host.decide({}, "app.window",
+                std::string(R"({"tab":")") + tab + R"(","type":"","prompt_open":true,"has_status":false,"active_tab":0,)"
+                    R"("account_picker_open":false,"needs_sign_in":)" + signIn + R"(,"tab_count":2,"group":"","ui":{},)"
+                    R"("sign_in_account":null})",
+                why);
+            if (!why.empty()) std::fprintf(stderr, "app.window (%s): %s\n", tab, why.c_str());
+            CHECK(why.empty() && window.find("\"shortcuts\"") != std::string::npos);
+            const bool help = std::regex_search(window, std::regex(R"re(\[\s*"[^"]*"\s*,\s*"help"\s*\])re"));
+            const bool chord = std::regex_search(window, std::regex(R"re("Command\+Shift\+[?/]")re"));
+            if (help || chord) std::fprintf(stderr, "a key opens help on the %s tab (sign-in %s)\n", tab, signIn);
+            CHECK(!help && !chord);
+        }
+    }
+    {
+        std::string why;
+        const auto sheet = host.decide({}, "app.help", "{}", why);
+        CHECK(why.empty() && sheet.find("\"id\": \"help\"") == std::string::npos &&
+              sheet.find("\"id\":\"help\"") == std::string::npos && sheet.find("Show help") == std::string::npos);
+    }
     // A server command goes up as the person's text: the server answers it and hands it to no driver.
     CHECK(sent(plan(host, "Enter", "/info")));
     CHECK(sent(plan(host, "Enter", "/model sonnet")));
@@ -133,7 +160,8 @@ int main() {
     // just ESC").
     auto all = commands(host);
     // /load sits in Conversation after Command-L's row (Glenn, 2026-12-05: "cmd-L and /load are the same!").
-    const std::vector<std::string> listed{"/quiet", "/loud", "/load", "/clear", "/compact", "/goal", "/name", "/stop", "/account",
+    // /stop sits in AI beside Stop AI since the help key left Essentials (2026-12-05: the columns' balance).
+    const std::vector<std::string> listed{"/stop", "/quiet", "/loud", "/load", "/clear", "/compact", "/goal", "/name", "/account",
                                           "/model", "/effort", "/logout", "/usage", "/agents", "/info"};   // Sound: column one
     CHECK(all == listed);
     if (all != listed)

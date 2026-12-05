@@ -459,7 +459,7 @@ private:
 
 // The help sheet (help_sheet.h) while it is open: a popup card in the window's middle over a layer darkening the whole
 // window, the strip included (help.dim), fully modal.
-// Opened by /help or the policy's help_keys (Command-?), closed by Escape alone; the draft stays as it was
+// Opened by /help (no key opens it), closed by Escape alone; the draft stays as it was
 // (but for a typed /help, which ran). While it is open no input reaches the prompt, the transcript, the dashboard or a
 // terminal (FrameHost::event gives every input event to helpInput); it scrolls when it does not fit.
 struct HelpOverlay {

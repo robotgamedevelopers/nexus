@@ -1224,9 +1224,11 @@ void rowsFromTheRoster() {
 
 } // namespace
 
-// The sign-in card is a new person's first screen, and help opens over it (the cold runs, 2026-12-02: Command-? did
-// nothing there). Escape closes help and leaves the card up; Enter on the card then still starts the sign-in, and
-// Escape still puts the card aside.
+// The sign-in card is a new person's first screen, and help opens over it (the cold runs, 2026-12-02). No key opens help
+// any more (Glenn, 2026-12-05: "I don't think we need a hotkey for help anyway so please remove it."): the old Command-?,
+// in either spelling, does nothing over the card, its keys staying its own. Opened (as /help's plan opens it), Escape
+// closes help and leaves the card up; Enter on the card then still starts the sign-in, and Escape still puts the card
+// aside.
 void helpOpensOverTheSignInCard() {
     constexpr auto kCommandShift = PrAppModifierFlags(style::kCommand | PrAppModifierFlag_Shift);
     auto key = [](Window& w, PrAppKey k, PrAppKeyCode code, PrAppModifierFlags modifiers = 0) {
@@ -1238,6 +1240,10 @@ void helpOpensOverTheSignInCard() {
         w.send(up);
         w.frame();
     };
+    auto open = [](Window& w) {
+        CHECK(openHelp(w.view));
+        w.frame();
+    };
     for (const PrAppKey help : {PrAppKey('?'), PrAppKey('/')}) {
         Window w;
         w.rowan[0].needsSignIn = true;
@@ -1245,14 +1251,16 @@ void helpOpensOverTheSignInCard() {
         for (int i = 0; i < 3; ++i) w.frame();
         CHECK(w.view.selectorVisible());
         key(w, help, PrAppKeyCode_Slash, kCommandShift);
-        if (!w.view.help.open) std::fprintf(stderr, "help did not open over the sign-in card (key '%c')\n", char(help));
+        if (w.view.help.open) std::fprintf(stderr, "a key opened help over the sign-in card (key '%c')\n", char(help));
+        CHECK(!w.view.help.open && w.view.selectorVisible() && w.switches().empty());
+        open(w);
         CHECK(w.view.help.open);
         CHECK(w.switches().empty());
         // Escape closes help, and the card is still there, its keys its own.
         key(w, PrAppKey_Escape, PrAppKeyCode_Escape);
         CHECK(!w.view.help.open && w.view.selectorVisible() && w.switches().empty());
-        // Help again: modal until Escape (the help key again does nothing), Enter not reaching the card under it.
-        key(w, help, PrAppKeyCode_Slash, kCommandShift);
+        // Help again: modal until Escape (the old help key does nothing), Enter not reaching the card under it.
+        open(w);
         CHECK(w.view.help.open);
         key(w, help, PrAppKeyCode_Slash, kCommandShift);
         w.enter();

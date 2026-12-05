@@ -8446,7 +8446,8 @@ struct Builder {
                 toggleHideMode();
                 break;
             case WindowCommand::Help:
-                // Command-? opens the sheet from any tab; while it is open its input is helpInput's, which closes it.
+                // No key binds it (client/window.star: /help opens the sheet); a menu row's help command still does.
+                // While it is open its input is helpInput's, which closes it.
                 (void)openHelp(view);
                 break;
             case WindowCommand::ReloadDashboard:
