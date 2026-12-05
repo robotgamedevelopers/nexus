@@ -63,7 +63,8 @@ enum class ToggleShow {
 
 class ToggleMotion {
 public:
-    // A show (main.cpp carryOut Show) at `now`, by the person's hotkey or not; `onScreen`: the window is on screen.
+    // A show (main.cpp carryOut Show) at `now`, by the person's hotkey or not; `onScreen`: the window is on screen. A
+    // veiled window takes look(): alpha 0, and for the hotkey's show the size its zoom starts from.
     ToggleShow show(bool hotkey, bool onScreen, double now, const ToggleTiming& timing);
 
     // nexus's own frame is drawn on the veiled window, at `now`: the look to give it. The hotkey's show starts here,

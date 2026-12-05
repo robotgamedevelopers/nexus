@@ -59,7 +59,8 @@ ToggleShow ToggleMotion::show(bool hotkey, bool onScreen, double now, const Togg
     animate_ = hotkey && timing.showSeconds > 0;
     pressed_ = now;
     timing_ = timing;
-    look_ = {0, 1};
+    // Unseen until nexus's frame is on it; the hotkey's at the size its zoom starts from.
+    look_ = {0, animate_ ? scaleAt(timing, 0) : 1};
     return ToggleShow::Veil;
 }
 

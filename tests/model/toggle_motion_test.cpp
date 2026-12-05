@@ -46,7 +46,7 @@ struct Window {
         switch (motion.show(hotkey, onScreen, now, kShipped)) {
         case ToggleShow::Veil:
             onScreen = true;
-            give({0, 1});
+            give(motion.look());
             give(motion.revealed(now + drawn));
             break;
         case ToggleShow::Reverse:

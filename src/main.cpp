@@ -419,7 +419,7 @@ void carryOut(App& a, OverlayAct act, bool handOff = false, bool hotkey = false)
         a.preparingReveal = true;
         a.revealFrameReady = false;
         a.boardRevealStep.reset();
-        prAppWindowSetOpacity(window, 0);
+        applyLook(window, a.toggle.look());     // alpha 0 until nexus's own frame is drawn (trace)
         prAppWindowSetVisible(window, true);
         prAppWindowRequestUnpacedFrame(window);
         // A locked window claims no sign-in: the browser opens only for an owner who has unlocked (window_lock.h).
