@@ -154,12 +154,25 @@
       "to_hz": 245
     },
     "session_close": {
-      "duration_ms": 110,
-      "from_hz": 587,
-      "gain": 0.04125,
-      "notes": 2,
-      "synth": true,
-      "to_hz": 392
+      "parts": [
+        {
+          "attack_ms": 1,
+          "decay_ms": 45,
+          "duration_ms": 50,
+          "from_hz": 590,
+          "gain": 0.0207,
+          "synth": true,
+          "to_hz": 590
+        },
+        {
+          "attack_ms": 3,
+          "decay_ms": 70,
+          "duration_ms": 60,
+          "from_hz": 300,
+          "gain": 0.0292,
+          "to_hz": 270
+        }
+      ]
     },
     "confirm": {
       "duration_ms": 80,
