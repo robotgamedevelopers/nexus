@@ -476,6 +476,10 @@ void tapOutsideCloses() {
                  if (w.view.pickerCommand) w.view.pickerCommand("open");
              }},
             {"modal", "modal", [](Window& w) { CHECK(openModalCard(w.view, "archive_session", kRowan)); }},     // a policy modal's question
+            {"archived", "archived", [](Window& w) {     // Command-L's list of archived sessions, to load one
+                 w.view.archived = ArchivedListView{};
+                 w.view.archived.tab = w.model.tab(w.model.active()).id;
+             }},
         };
         for (const auto& c : cases) {
             walkedByTouch.insert(c.kind);
