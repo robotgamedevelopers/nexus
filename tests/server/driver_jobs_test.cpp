@@ -492,6 +492,16 @@ void dump(const char* what, const std::vector<std::string>& lines) {
     for (const auto& l : lines) std::fprintf(stderr, "  [%s]\n", l.c_str());
 }
 
+// Every turn the drivers have open, done, until the session is idle (the prompt to go on that a stop with work
+// running owes comes first, then what was sent).
+void finishAll(Rig& g) {
+    for (int i = 0; i < 6; ++i) {
+        const std::uint64_t turn = g.drivers->supervisor(g.id)->state().openTurn;
+        if (turn == 0) return;
+        g.driverSays(driver::Done{turn, driver::Outcome::Ok, std::nullopt, std::nullopt});
+    }
+}
+
 // A planned restart (docs/coming-back.md "What became of your previous driver's background work"; Stella, 2026-12-04,
 // rough edges re-de245ee5 and re-2df00a28). The driver ran a background shell with a child (nexus ends both), a tail
 // that finished on its own before the end, a JVM batch that left its shell's group (nexus leaves it running: unknown),
@@ -553,19 +563,21 @@ void aRestartTellsWhatEndedOnce() {
         CHECK(contains({sent}, "tail (pid 107): finished on its own before " + kAt));
         CHECK(contains({sent}, "java (pid 106): unknown: still running at " + kAt));
         CHECK(contains({sent}, "\\\"review the PR\\\" of your harness: ended by nexus at " + kAt));
-        CHECK(sent.find("what became of your previous driver") < sent.find("what now?"));
+        CHECK(sent.find("what became of your previous driver") < sent.find("Please continue"));
         CHECK(!contains({sent}, "have ended") && !contains({sent}, "may be gone"));
         CHECK(g.host.started.size() == 1);    // the one driver for the prompt: nothing else was started
         const sync::StoredSession* s = g.store.find(g.id);
         CHECK(s != nullptr && s->driver.endedWork.empty());
-        const std::uint64_t turn = g.drivers->supervisor(g.id)->state().openTurn;
-        g.driverSays(driver::Done{turn, driver::Outcome::Ok, std::nullopt, std::nullopt});
-        // A later ordinary prompt does not say it again.
+        // The stop found a sub-agent at work, so the first turn is the prompt to go on, and the block opens it; then
+        // "what now?" goes, and neither it nor a later ordinary prompt says it again.
+        finishAll(g);
+        CHECK(count(writtenSince(g, from), "what became of your previous driver") == 1);
+        CHECK(contains({writtenSince(g, from)}, "what now?"));
         const std::size_t later = g.host.written.size();
         g.send("and then?");
         CHECK(!contains({writtenSince(g, later)}, "what became of your previous driver"));
-        const std::uint64_t again = g.drivers->supervisor(g.id)->state().openTurn;
-        g.driverSays(driver::Done{again, driver::Outcome::Ok, std::nullopt, std::nullopt});
+        CHECK(contains({writtenSince(g, later)}, "and then?"));
+        finishAll(g);
         CHECK(g.drivers->shutdown(g.now));
         for (int i = 0; i < 4 && g.drivers->alive(); ++i) g.serve();
         CHECK(!g.drivers->alive());
@@ -609,11 +621,11 @@ void aCrashSaysUnknownOnce() {
         CHECK(contains({sent}, "your previous driver, and the background programs and sub-agents it ran: unknown. nexus "
                                "did not see that driver end"));
         CHECK(!contains({sent}, "ended by nexus") && !contains({sent}, "have ended"));
-        const std::uint64_t turn = g.drivers->supervisor(g.id)->state().openTurn;
-        g.driverSays(driver::Done{turn, driver::Outcome::Ok, std::nullopt, std::nullopt});
+        finishAll(g);
         const std::size_t later = g.host.written.size();
         g.send("and now?");
         CHECK(!contains({writtenSince(g, later)}, "what became of your previous driver"));
+        CHECK(contains({writtenSince(g, later)}, "and now?"));
     }
 }
 

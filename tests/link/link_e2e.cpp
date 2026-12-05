@@ -3705,7 +3705,13 @@ int swapKeepsWork(const std::string& binary, const std::string& dir, const std::
               freshStart[0].find("--check") == std::string::npos);
         const std::vector<std::string> freshSends =
             linesWith(readFile(state + "/input"), {std::to_string(boFresh) + " ", "\"kind\":\"send\""});
-        CHECK(freshSends.size() == 1 && freshSends[0].find("\"prompt\":\"again") != std::string::npos);
+        // The fresh driver's first send is "again", opened (once) by what became of the retired driver's background
+        // work when it ran any (Supervisor::noteEndedWork; docs/coming-back.md).
+        if (freshSends.size() == 1) std::printf("bo's first send on the fresh driver: %s\n", freshSends[0].c_str());
+        CHECK(freshSends.size() == 1 &&
+              (freshSends[0].find("\"prompt\":\"again") != std::string::npos ||
+               (freshSends[0].find("\"prompt\":\"[nexus: what became of your previous driver's background work") !=
+                    std::string::npos && freshSends[0].find("again\"") != std::string::npos)));
     }
     const std::string sentAgain = readFile(sentAda);
     CHECK(count(sentAgain, "send ") == 3 && count(sentAgain, "\ngo\n") == 1 && count(sentAgain, "\nagain\n") == 1);
