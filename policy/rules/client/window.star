@@ -1116,7 +1116,7 @@ def handle(event, state, config):
                     texts = [row["label"] for row in sessions]
                     selected = ui.get("choice_value")
                     index = values.index(selected) if selected in values else 0
-                    items = [{"text": text.get("load_title", "Load")}]
+                    items = [{"text": text.get("load_title", "Load Session")}]
                     if not values and ui.get("archived_end", False) and not ui.get("archived_failed", False):
                         items.append({"text": text.get("load_empty", "No archived sessions")})
                     # Wrapping past the end waits for the whole list: until then Down stops at the last row held.
