@@ -1,4 +1,6 @@
-// Exercise the real macOS scheduling calls without displaying or activating a window.
+// Exercise the real macOS scheduling calls without displaying or activating a window. It still connects to the window
+// server (NSApplication, NSWindow), so it runs only where display_guard.h allows.
+#include "display_guard.h"
 #include "platform.h"
 #include <cstdio>
 #include <cmath>
@@ -329,8 +331,11 @@ static int run() {
         if (const int failed = focusHandBack()) return failed;
         if (const int failed = launcherOpens()) return failed;
         // The overlay's panel as Prax makes it (borderless, non-activating), never shown here: prepareOverlayPanel
-        // turns off AppKit's order in and order out animation (the zoom and fade that drew the panel after a hide and
-        // before a show's frame, 2026-11-30) and its restoration.
+        // turns off AppKit's own order in and order out animation, whose zoom and fade ran apart from nexus's frames
+        // (it drew the panel before a show's frame and after a hide, the flash of 2026-11-30), and its restoration.
+        // The toggle's zoom and fade is not gone with it: nexus draws it itself, from its own frame (toggle_motion.h,
+        // scaleOverlay; Glenn, 2026-12-04: "get it back, and lock that in."), measured on the window server by
+        // window_functional_toggle_zoom. Here scaleOverlay refuses a window that is not on the window server yet.
         auto* panel = [[NSPanel alloc] initWithContentRect:NSMakeRect(0, 0, 100, 100)
             styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel backing:NSBackingStoreBuffered
             defer:YES];
@@ -341,16 +346,18 @@ static int run() {
         if (panel.animationBehavior != NSWindowAnimationBehaviorNone) return 31;
         if (panel.restorable) return 32;
         if (panel.isVisible) return 33;   // it changes nothing on screen
+        if (nexus::scaleOverlay({}, 0.5)) return 34;     // no surface: nothing
         nexus::prepareOverlayPanel({});   // no surface: nothing
         [panel close];
     }
     std::puts("foreground scheduling, notch coordinate conversion, the focus hand-back, a listed launcher's hide and "
               "the overlay panel's "
-              "animation passed");
+              "animation (AppKit's off, nexus's own toggle zoom kept) passed");
     return 0;
 }
 
 int main() {
+    if (const int refused = nexus_test::refuseWithoutTestDisplay("nexus_platform_priority_tests")) return refused;
     const int failed = run();
     if (failed) std::fprintf(stderr, "nexus_platform_priority_tests: check %d failed\n", failed);
     return failed;

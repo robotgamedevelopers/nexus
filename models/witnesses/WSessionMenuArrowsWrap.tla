@@ -1,17 +1,16 @@
 ----------------------- MODULE WSessionMenuArrowsWrap -----------------------
-\* Reversed witness, the arrows' arithmetic: Down from the last row wraps to the top and Up from the top to the last.
-\* ArrowsStepOneRow must reject it.
+\* Reversed witness, the arrows' arithmetic with WrapRows off, as shipped: Down on the last row goes to the top and Up on
+\* the top to the last (Glenn, 2026-12-04: "maybe it should not wrap. yes."). ArrowsClampUnlessWrap must reject it.
 EXTENDS SessionMenu
 
-Wrap(k) == IF hovered = None THEN Order[1]
-           ELSE IF k = "down" THEN Order[(Idx(hovered) % Len(Order)) + 1]
-           ELSE Order[IF Idx(hovered) = 1 THEN Len(Order) ELSE Idx(hovered) - 1]
+WrapStep(k) == Wrapped(hovered, k)
 
 BrokenKey == \E k \in Keys :
     /\ moving' = FALSE
     /\ IF phase = "open"
-         THEN CASE k \in {"up", "down"} -> hovered' = Wrap(k) /\ chosen' = None /\ UNCHANGED <<phase, decided>>
+         THEN CASE k \in {"up", "down"} -> hovered' = WrapStep(k) /\ chosen' = None /\ UNCHANGED <<phase, decided>>
                 [] k = "enter" -> chosen' = hovered /\ Close
+                [] k = "other" -> chosen' = None /\ UNCHANGED <<phase, hovered, decided>>
                 [] OTHER -> chosen' = None /\ Close
          ELSE chosen' = None /\ UNCHANGED <<phase, hovered, decided>>
     /\ Did(k, "off")

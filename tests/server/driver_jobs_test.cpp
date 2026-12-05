@@ -352,10 +352,11 @@ void endsEverythingItStarted() {
     CHECK(g.host.procs.contains(200));   // never another tree's
     CHECK(contains(g.host.signals, "group 102 15") && contains(g.host.signals, "group 102 9"));
     CHECK(!contains(g.host.signals, "group 200") && !contains(g.host.signals, "pid 200"));
-    // One line in the log for the driver, naming what ended; one notice in the session.
+    // One line in the log for the driver, naming what ended; nothing in the session (AGENTS.md "The server writes
+    // nothing of its own into a conversation"): red with the old notice planted back in Drivers::endTree.
     CHECK(contains(g.logged, "driver 100 ended: 2 processes: sleep, zsh of its background jobs ended with it"));
     CHECK(contains(g.logged, "1 process: sleep still running after the grace: SIGKILL"));
-    CHECK(contains(g.notices(), "nexus ended the background work ada's driver had started, with the driver (2 processes: sleep, zsh)"));
+    CHECK(!contains(g.notices(), "background work") && !contains(g.notices(), "sleep, zsh"));
     // The AI's next send is told, once.
     CHECK(g.drivers->supervisor(g.id)->endedJobs() == "2 processes: sleep, zsh");
 }

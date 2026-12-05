@@ -171,6 +171,13 @@ struct DriverPaths {
 };
 std::string driversText(const Options& o, const std::string& workspace, const DriverPaths& p);
 
+// The harnesses whose vendor program nexus fetches for itself when --binary names none (drivers/rpc/nexus_rpc/
+// harness_fetch.py): Grok, Antigravity and Muse, each the vendor's build for this machine's platform, verified, kept in
+// the server directory's harness-binaries. Claude Code and Codex are the person's own installs.
+bool fetchesHarness(const std::string& harness);
+// The command that fetches it, run with the drivers' Python: its path is the last line it prints.
+std::vector<std::string> fetchCommand(const std::string& python, const std::string& harness, const std::string& dir);
+
 // What the primary conversation's tab is called, as setup prints it: "tab: Rowan" for --name Rowan, else "tab: Claude
 // (no name given)", the harness's product (docs/accounts.md, "An AI's name").
 std::string tabLine(const Options& o);
@@ -185,6 +192,10 @@ std::string claudeRefusal(const Run& r, const std::string& path, std::string* ve
 
 // `ctest` output: the number of tests that ran when all passed, else 0 with why.
 std::size_t testsPassed(const std::string& ctestOutput, std::string* why);
+// ctest's -j: the cores this process may run on (`allowed`, Linux's affinity mask; 0 where there is none, as on macOS),
+// never more than are online. A container, a CI runner's cpuset or `taskset` gives fewer than are online, and a run
+// as wide as the machine there times out the window's unit tests (the cold run of 2026-12-04: -j 64 on 12 cores).
+unsigned testJobs(long online, long allowed);
 
 // The build tree and the checkout of a build tree's program (`self`): false with why when it is not one.
 bool buildTreeOf(const std::string& self, bool macos, std::string* build, std::string* source, std::string* why);

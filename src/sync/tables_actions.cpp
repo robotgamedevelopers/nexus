@@ -104,6 +104,7 @@ std::string writeActionsTables(std::uint64_t start, const std::vector<Action>& h
         x->kind = actionOut(a.kind);
         x->pastes_code = a.pastesCode;
         x->off_machine = a.offMachine;
+        x->opening = a.opening;
         x->session = a.session;
         putText(b.main, x->ai_name, a.aiName, scratch);
         putText(b.main, x->text, a.text, scratch);
@@ -155,6 +156,7 @@ std::vector<Action> readActionsTables(const std::string& diff, int* unknown) {
         if (a.kind != ActionKind::Unknown) {
             a.pastesCode = x.pastes_code;
             a.offMachine = x.off_machine;
+            a.opening = x.opening;
             a.session = x.session;
             a.aiName = textOf(x.ai_name);
             a.text = textOf(x.text);

@@ -230,6 +230,9 @@ bool messagePlan(Host& host, const std::string& path, bool client, const char* i
         } else if (name == "sign_out" && client && !text.data && prJsonCount(d, 0) == 1 &&
                    std::string_view(intent) == "Enter" && state.text == "/logout") {
             plan.delivery = Delivery::SignOut;
+        } else if (!client && name == "name" && text.data && text.size <= 1024) {
+            plan.delivery = Delivery::Name;
+            plan.text.emplace(text.data, text.size);
         } else if (!client && name == "goal") {
             plan.delivery = Delivery::Goal;
             if (text.data) plan.text.emplace(text.data, text.size);

@@ -124,8 +124,8 @@ int main() {
         CHECK(anySwitch(window) == nullptr);
         CHECK(bound(window, "ArrowUp") == nullptr);
         CHECK(bound(window, "ArrowDown") == nullptr);
-        CHECK(is(bound(window, "Command+ArrowUp"), WindowCommand::ScrollTranscript, "top"));
-        CHECK(is(bound(window, "Command+ArrowDown"), WindowCommand::ScrollTranscript, "bottom"));
+        CHECK(is(bound(window, "Command+Option+ArrowUp"), WindowCommand::ScrollTranscript, "top"));
+        CHECK(is(bound(window, "Command+Option+ArrowDown"), WindowCommand::ScrollTranscript, "bottom"));
     }
     // The help sheet names no account-switch key when none is bound, and still accounts for Up/Down as the prompt's
     // line keys and the picker's keys: off the sheet, in its unlisted keys (help.unlisted, Glenn, 2026-12-02).
@@ -156,8 +156,8 @@ int main() {
             describe(custom, window, R"("signed_in_accounts":["a1","a2","a3"],"current":"a2","ai_selection":false,"draft":"")");
             CHECK(is(bound(window, up), WindowCommand::AccountAction, "switch:a1"));
             CHECK(is(bound(window, down), WindowCommand::AccountAction, "switch:a3"));
-            CHECK(is(bound(window, "Command+ArrowUp"), WindowCommand::ScrollTranscript, "top"));
-            CHECK(is(bound(window, "Command+ArrowDown"), WindowCommand::ScrollTranscript, "bottom"));
+            CHECK(is(bound(window, "Command+Option+ArrowUp"), WindowCommand::ScrollTranscript, "top"));
+            CHECK(is(bound(window, "Command+Option+ArrowDown"), WindowCommand::ScrollTranscript, "bottom"));
         }
         {
             nexus::WindowApplication window;

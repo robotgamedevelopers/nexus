@@ -384,6 +384,7 @@ struct FrameHost {
     bool isDismissKey(const PrAppEvent& e) const;   // the policy's ui_keys.dismiss (Escape), no other modifier
     bool composingInField() const;                  // an input method composes in the focused text field
     bool dismissLift_ = false;              // the Escape that backed out of a modal is down: its lift is taken too
+    std::optional<PrVec2> outsideTap_;      // a finger went down outside an open picker's card, here: its lift closes it
     bool stripPress_ = false;               // the press under way began in the tab strip, while the card held the tab
     PrUi* ui = nullptr;                     // the window's tree's context, while the window is open; null cuts nothing
     // One round of the window under `root`.
@@ -535,13 +536,21 @@ private:
     std::map<sync::SessionId, PressedGoal> pressedGoals_;
     void settlePressed();       // drops what the server's state has answered (pollLink)
     // The cursor a tab shows: the server's (sync::cursorOf), save that a send pressed and not yet applied shows the AI at
-    // work over the server's idle (PressedLook.tla Shown). Nothing pressed ever shows idle (GreyFromServerIdle).
+    // work over the server's idle, and a new session's page shows it at work until its create is answered (PressedLook.tla
+    // Shown, PendingIsActive). Nothing pressed ever shows idle (GreyFromServerIdle).
     CursorState cursorShown(std::size_t tabId) const;
     // Whether submit would refuse a send of `text` from tab `i` before anything reaches the link (View::sendRefused).
     bool sendRefused(std::size_t i, const std::string& text) const;
     void sendAfterChoice(const sync::Sessions& state);
     struct AfterChoice { std::size_t tab; sync::Action action; };
     std::map<sync::SessionId, std::vector<AfterChoice>> afterChoice_;   // sent while a limit choice is on its way
+    // Entered on a new session's page before the server made it (Command-N), by Tab::id, behind the opening prompt
+    // Command-N puts there first (queueOpening): sent once it is made (sendAfterCreate).
+    sync::PageQueue afterCreate_;
+    sync::SessionWords sessionWords() const;    // ui_text session_unnamed and session_new_prompt
+    void queueOpening(std::size_t tabId);
+    void sendAfterCreate();
+    void newPagesAfterApply();
     // Whether an Enter in the active tab would go to sign-in rather than send (activateSignIn's answer, without acting).
     bool signInTakesEnter() const;
     struct LimitSelection { uint64_t request, action; };

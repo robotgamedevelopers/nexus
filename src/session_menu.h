@@ -13,6 +13,24 @@
 // becomes the tab's move, as a drag of a tab always was; the first movement past the threshold decides, and once it
 // went down onto the menu the press is the menu's until the lift. Nothing here changes how the tab is drawn.
 //
+// Command-Up and Command-Down open the same menu from the keyboard, the shown session lit, and move the light one row a
+// press, wrapping at the ends; the shown session does not change while the light moves. Enter shows the lit session and
+// closes the menu; Escape closes it and leaves everything as it was (Glenn, 2026-12-04: "OK cmd-up/down should show the
+// menu under the AI, and select it there, so i know which session i'm using", "i then press enter to select", "or esc
+// to abort", "i want the up/down to wrap around, not clamp on sessions"). Plain Up and Down move the light too. An open
+// menu is modal for keys, however it opened: no other key reaches anything until Enter or Escape. A menu the keys
+// opened keeps its light when the pointer moves off the rows.
+//
+// Command-Left and Command-Right, and Command-1/2/3..., select a tab as they always do, across every tab group; with the
+// menu open, the menu follows the selection: on an AI's tab it opens under it, its shown session lit; on any other tab no
+// menu shows; nothing of the menu left behind is applied. This lasts for as long as Command is held after a step from an
+// open menu, so AI, terminal, AI opens the menu again on the second AI (Glenn, 2026-12-04: "holding cmd, if you go
+// left/right, and you already have an ai session menu open, for each AI tab you select, open its session menu too when
+// selected. close when not selected. stick with standard cmd-left/right behavior (all tab groups)"; asked whether it
+// lasts while Command is held, "correct."; "when i go cmd-1/2/3, if i have had a session menu up, and have not let go of
+// cmd, and the tab selected is an AI, open its session menu. thx"). Plain Left and Right are no keys of the menu ("skip the left/right without
+// cmd"): an open menu takes them and does nothing, as any other key.
+//
 // On a touch screen the double-tap account menu (account_menu.h AccountMenuGesture) stays, with the touch forms of
 // Command-H, Command-M and Command-E; this menu is the pointer's.
 
@@ -42,7 +60,8 @@ inline SessionMenuLayout layoutSessionMenu(const MenuBox& highlight, std::size_t
 class SessionMenuGesture {
 public:
     enum class Phase : std::uint8_t { Closed, Held, Open, TabMove };
-    enum class Key : std::uint8_t { Up, Down, Enter, Escape };
+    // Other: any key but the menu's own (a letter, Tab, a chord), which an open menu takes and does nothing with.
+    enum class Key : std::uint8_t { Up, Down, Enter, Escape, Other };
 
     struct Step {
         bool consumed = false;          // the event is the menu's: nothing under it sees it
@@ -59,9 +78,15 @@ public:
     // Whether the menu shows: held or open.
     bool open() const { return phase_ == Phase::Held || phase_ == Phase::Open; }
     std::optional<std::size_t> hovered() const { return hovered_; }
+    // Whether Command-Up or Command-Down opened the open menu (its light stays when the pointer leaves the rows).
+    bool keyed() const { return keyed_; }
     float originX() const { return ox_; }
     float originY() const { return oy_; }
     void setThreshold(float t) { threshold_ = t; }
+    // Whether Up and Down (and Command-Up/Down) wrap at the ends of the rows: ui_flags session_menu_wrap_sessions, read
+    // each frame, shipped false (Glenn, 2026-12-04: "up/down might not wrap either, i'll have to see how it feels. maybe
+    // it should not wrap. yes.").
+    void setWrap(bool wrap) { wrap_ = wrap; }
 
     // A press. `onActiveAnchor`: one click (not the second of a double-click) on the selected AI's tab, and that AI has
     // sessions to show; only that press opens the menu. While the menu is open, a press on a row is held for the lift
@@ -71,6 +96,7 @@ public:
         if (phase_ == Phase::Open) {
             if (const auto row = layout.rowAt(x, y)) {
                 phase_ = Phase::Held;
+                keyed_ = false;
                 decided_ = true;            // a press in the menu is the menu's: it never moves the tab
                 hovered_ = row;
                 ox_ = x;
@@ -98,7 +124,8 @@ public:
     Step move(float x, float y, const SessionMenuLayout& layout) {
         Step s;
         if (phase_ == Phase::Open) {
-            hovered_ = layout.rowAt(x, y);
+            const auto row = layout.rowAt(x, y);
+            if (row || !keyed_) hovered_ = row;     // a menu the keys opened keeps its light off the rows
             s.consumed = layout.menu.contains(x, y);
             return s;
         }
@@ -140,25 +167,100 @@ public:
         return s;
     }
 
-    // A key while the menu is open (never while held): Up and Down light the row above or below, the top one when none
-    // is lit, and stop at the ends; Enter picks the lit row, if any, and closes; Escape closes.
+    // A key while the menu is open (never while held): Up and Down light the row above or below, stopping at the ends
+    // unless setWrap (Down from none lit lights the top, Up the bottom); Enter picks the lit row, if any, and closes; Escape closes with
+    // nothing picked; any other key is taken and does nothing (the menu is modal for keys).
     Step key(Key k, std::size_t count) {
         Step s;
         if (phase_ != Phase::Open) return s;
         s.consumed = true;
         switch (k) {
             case Key::Up:
-                if (count) hovered_ = !hovered_ ? 0 : (*hovered_ > 0 ? *hovered_ - 1 : 0);
-                return s;
             case Key::Down:
-                if (count) hovered_ = !hovered_ ? 0 : std::min(*hovered_ + 1, count - 1);
+                hovered_ = wrap(k == Key::Down, count);
                 return s;
             case Key::Enter:
                 s.chosen = hovered_;
                 return close(s);
             case Key::Escape:
                 return close(s);
+            case Key::Other:
+                return s;
         }
+        return s;
+    }
+
+    // Command-Up (`down` false) or Command-Down. Closed, with `count` rows: the menu opens, keyed, the shown row lit (the
+    // top one if none is shown), and nothing is picked. Open: the light moves one row, as Up and Down do. Held,
+    // or a tab's move: nothing.
+    Step command(bool down, std::size_t count, std::optional<std::size_t> shown) {
+        Step s;
+        if (phase_ == Phase::Open) {
+            hovered_ = wrap(down, count);
+            s.consumed = true;
+            return s;
+        }
+        if (phase_ != Phase::Closed || count == 0) return s;
+        phase_ = Phase::Open;
+        keyed_ = true;
+        decided_ = false;
+        hovered_ = shown && *shown < count ? *shown : 0;
+        s.opened = s.consumed = true;
+        return s;
+    }
+
+    // A Command tab key (Command-Left/Right, Command-1/2/3...) selected a tab, as it always does (`moved`; false when the
+    // selection stays: at an end, or the tab already selected). `follows` (ui_flags session_menu_follows_tab_step): with
+    // the menu open, or following since such a key found it open, the menu follows the selection: on an AI's tab
+    // (`toAI`) with `count` rows it opens, keyed, the shown row lit (the top one if none is shown); on any other tab it is
+    // closed; following lasts until Command is let go (unfollow). Not following, a menu that shows closes. Nothing is
+    // picked. When the selection stays, nothing changes.
+    Step tabStep(bool follows, bool moved, bool toAI, std::size_t count, std::optional<std::size_t> shown) {
+        Step s;
+        // A press held on the menu or a tab's move is the pointer's: the key changes nothing of it here (the view
+        // closes a held menu whose tab went).
+        if (phase_ == Phase::Held || phase_ == Phase::TabMove) return s;
+        const bool on = follows && (phase_ == Phase::Open || following_);
+        following_ = on;
+        if (!moved) {
+            s.consumed = phase_ == Phase::Open;
+            return s;
+        }
+        const bool was = phase_ == Phase::Open;
+        phase_ = Phase::Closed;
+        hovered_.reset();
+        decided_ = false;
+        keyed_ = false;
+        if (on && toAI && count) {
+            phase_ = Phase::Open;
+            keyed_ = true;
+            hovered_ = shown && *shown < count ? *shown : 0;
+            s.opened = !was;
+        } else {
+            s.closed = was;
+        }
+        return s;
+    }
+
+    // Whether a Command tab key carries the menu along (tabStep): since such a key found the menu open, for as long as
+    // Command stays held.
+    bool following() const { return following_; }
+    // Command pressed or let go: the menu follows no more until a tab key finds it open again.
+    void unfollow() { following_ = false; }
+
+    // A window binding pressed on the open menu. `listed` (the window answer's session_menu_passes): the menu closes and
+    // the key is not consumed, so the binding runs as it does with the menu shut (Glenn, 2026-12-04: "even while I have
+    // the menu open for the AI session menu, cmd-N should work"). Unlisted: the menu takes it and does nothing, as any
+    // other key. Only an open menu takes keys.
+    Step pass(bool listed) {
+        Step s;
+        if (phase_ != Phase::Open) return s;
+        if (!listed) {
+            s.consumed = true;
+            return s;
+        }
+        s = close(s);
+        s.consumed = false;
         return s;
     }
 
@@ -175,13 +277,24 @@ public:
         phase_ = Phase::Closed;
         hovered_.reset();
         decided_ = false;
+        keyed_ = false;
     }
 
 private:
+    // The row an arrow lights from the lit one: the next down or up, stopping at the ends unless wrap_ (setWrap); from
+    // none, the top going down and the bottom going up.
+    std::optional<std::size_t> wrap(bool down, std::size_t count) const {
+        if (count == 0) return hovered_;
+        if (!hovered_ || *hovered_ >= count) return down ? 0 : count - 1;
+        if (!wrap_) return down ? std::min(*hovered_ + 1, count - 1) : (*hovered_ ? *hovered_ - 1 : 0);
+        return down ? (*hovered_ + 1) % count : (*hovered_ + count - 1) % count;
+    }
+
     Step close(Step s) {
         phase_ = Phase::Closed;
         hovered_.reset();
         decided_ = false;
+        keyed_ = false;
         s.closed = s.consumed = true;
         return s;
     }
@@ -190,6 +303,9 @@ private:
     float ox_ = 0, oy_ = 0;
     float threshold_;
     bool decided_ = false;
+    bool keyed_ = false;
+    bool wrap_ = false;
+    bool following_ = false;
     std::optional<std::size_t> hovered_;
 };
 
