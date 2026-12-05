@@ -3851,6 +3851,11 @@ void hub_reopen_an_archived_session() {
     CHECK((ids == std::vector<SessionId>{2, 3}));
     CHECK(store.find(2)->driver.openTurn == 0 && store.find(2)->queue.empty());
     CHECK(hub.state().find(2)->entries.back()->text.find("\u2022 later") != std::string::npos);
+    // ada's 1, archived idle with nothing waiting, comes back silent: its transcript as it was, no line saying so.
+    CHECK(hub.apply(act(ActionKind::Close, 3, ""), &why));
+    const auto lines = store.archivedSession(1)->transcript.size();
+    CHECK(hub.apply(act(ActionKind::Reopen, 1, ""), &why));
+    CHECK(store.find(1) != nullptr && store.find(1)->transcript.size() == lines);
     CHECK(hub.archivedPage("bo", 0).sessions().empty());
     // The action crosses the wire under its own name, the shown session with it.
     Actions held(1);

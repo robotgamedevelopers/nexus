@@ -609,7 +609,7 @@ bool Hub::closeSession(const Action& action, std::string* why, const std::string
 // the window's tab showed (`action.request`), when it holds it. Its driver's state is cleaned in the same step: the
 // archive ended its driver, maybe mid-turn, so no turn is open, nothing waits for a driver, and no continuation or
 // model choice is owed (CleanReopen). Prompts that waited or were queued when it was archived are not sent: they are
-// listed in the notice that says it was reopened, for the person to send again (AGENTS.md "Sessions"). The driver
+// listed in a notice, for the person to send again (and with none, nothing is written into the transcript) (AGENTS.md "Sessions"). The driver
 // starts again as a restart starts it, on the harness's own session, at the next prompt (Responder::reopened).
 bool Hub::reopenSession(const Action& action, std::string* why, const std::string& client) {
     const SessionId id = action.session;
@@ -654,13 +654,14 @@ bool Hub::reopenSession(const Action& action, std::string* why, const std::strin
     driver.driver = clean;
     changes.push_back(std::move(driver));
     for (std::size_t i = 0; i < kept->queue.size(); ++i) changes.push_back(takeQueued());
-    std::string said = "This session was reopened.";
+    // Nothing says it was reopened: the tab showing it is the answer (Glenn, 2026-12-04, of a line /name wrote: "i
+    // don't want to see shit like that."). Only prompts it would otherwise lose are listed.
     if (!unsent.empty()) {
-        said += " These prompts were waiting in it when it was archived, and were not sent; send again any you still "
-            "want:";
+        std::string said = "Not sent: these prompts were waiting when this session was archived; send again any you "
+            "still want:";
         for (const auto& prompt : unsent) said += "\n\u2022 " + prompt;
+        changes.push_back({entry(EntryKind::Notice, said), {}});
     }
-    changes.push_back({entry(EntryKind::Notice, said), {}});
     std::string failed;
     if (!store_.commit(id, changes, client, action.num, &failed)) {
         if (why != nullptr) *why = "session " + std::to_string(id) + " not reopened: " + failed;

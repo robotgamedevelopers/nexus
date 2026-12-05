@@ -2007,7 +2007,7 @@ void test_reopen() {
                   two->driver.exhaustedAccounts.empty() && two->queue.empty());
             CHECK(two->driver.session == "harness-session");    // the harness's own session resumes, as on a restart
             const std::string said = two->transcript.empty() ? std::string() : two->transcript.back()->text;
-            CHECK(said.find("This session was reopened.") == 0);
+            CHECK(said.find("Not sent: ") == 0);
             CHECK(said.find("\u2022 go on\n\u2022 waiting one\n\u2022 later") != std::string::npos);
             CHECK(two->transcript.size() >= 2 && two->transcript[0]->text == "hello");
         }

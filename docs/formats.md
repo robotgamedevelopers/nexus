@@ -563,8 +563,8 @@ in milliseconds of the server's wall clock (0: not known), last of the info exte
 there are any), in a framed SetInfo change and at the end of the session's snapshot frame, and only beside the closed
 tag `0xA5`: without it the tag means nothing and is read as no archive (`store_unit_archived` pins the bytes). A
 reopen is one step: a SetInfo of the session's info with neither tag, its driver cleaned (no turn open, nothing
-waiting, no continuation or model choice owed), each queued prompt taken, and a notice that says it was reopened and
-lists the prompts that were not sent, then the window's counter, all or none; the id is the session's own, and none
+waiting, no continuation or model choice owed), each queued prompt taken, and, when any prompts were not sent, a notice
+listing them, then the window's counter, all or none; the id is the session's own, and none
 is minted (`models/SessionLife.tla` `Reopen`).
 
 The wire: `SessionInfo.archived_ms` is an appended field and `Reopen` an appended `ActionKind` (read through, rule 5;
