@@ -726,7 +726,8 @@ void testQueuedGoal() {
 // idle, it is retired, and a prompt queued while it ends starts the new build's driver.
 void testStaleWorking() {
     // A working Codex driver from the earlier build may ignore the new field. The person's
-    // command is refused with a visible notice until the replacement can receive it intact.
+    // command is not sent until the replacement can receive it intact; the server log says so, and nothing of the
+    // server's own is written into the conversation (AGENTS.md): red with the old notice planted back.
     {
         Run codex;
         codex.image.harness = "codex";
@@ -739,9 +740,9 @@ void testStaleWorking() {
         codex.send("/goal clear");
         CHECK(codex.host.events == before);
         auto* tab = codex.image.store->find(codex.id);
-        CHECK(tab && tab->transcript.size() >= 2);
-        if (tab && tab->transcript.size() >= 2)
-            CHECK(contains(tab->transcript[tab->transcript.size() - 2]->text, "older build"));
+        CHECK(tab && !tab->transcript.empty() && tab->transcript.back()->text == "/goal clear");
+        if (tab)
+            for (const auto& e : tab->transcript) CHECK(!contains(e->text, "older build"));
         codex.proc().out += driver::encode(driver::Done{codex.turn, driver::Outcome::Ok, {}, {}}).line;
         CHECK(codex.image.serve());
         CHECK(codex.image.serve());  // collect the retiring process

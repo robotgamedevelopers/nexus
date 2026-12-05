@@ -227,6 +227,9 @@ struct Effect {
     // opened, before anything the person wrote into it; or, on a bus message's Prompt, that the message opens its own
     // turn or goes into such a turn. Never on the person's prompt, a notice, an error or a cut.
     bool peer = false;
+    // A line of the server's own that the person is not shown (AGENTS.md "The server writes nothing of its own into a
+    // conversation"; Glenn, 2026-12-04: "remove arll these, log only."): the server log has it (Drivers::hiddenFailure).
+    bool logOnly = false;
     bool operator==(const Effect&) const = default;
 };
 
@@ -234,7 +237,8 @@ struct Effect {
 EntryKind entryKind(Effect::What what);
 
 // Whether an effect becomes a transcript entry (Drivers::changes): every one but a failure the person is not told
-// there (server/driver_messages.h MessageShown Quiet or Broken: a usage limit among them) and a turn cut short.
+// there (server/driver_messages.h MessageShown Quiet or Broken: a usage limit among them), a turn cut short, a turn
+// stopped (the person stopped it and sees the cursor go idle: no "Stopped." line), and a line marked logOnly.
 bool shownInTranscript(const Effect& e);
 
 struct Output {

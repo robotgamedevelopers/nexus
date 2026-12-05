@@ -485,12 +485,10 @@ void Drivers::endTree(sync::SessionId id, Slot& t, Output& out, Millis now) {
     if (plan.targets.empty()) return;
     sweeps_.push_back(Sweep{id, plan, now + options_.timing.termGrace});
     const std::string what = describeEnded(plan.targets);
+    // The AI is told at its next prompt (noteEndedJobs); the person has nothing to do, and the log line above has it
+    // (AGENTS.md "The server writes nothing of its own into a conversation").
     t.sup.noteEndedJobs(what);
-    Effect notice;
-    notice.what = Effect::What::Notice;
-    notice.text = "nexus ended the background work " + aiOf(id) + "'s driver had started, with the driver (" + what +
-        "); " + aiOf(id) + " is told at its next prompt.";
-    out.effects.push_back(std::move(notice));
+    (void)out;
 }
 
 void Drivers::sweep(Millis now, bool all) {
@@ -1108,8 +1106,10 @@ std::vector<sync::SessionChange> Drivers::preparePrompt(sync::SessionId id, cons
     if (goalCommand && sup.staleBuild() && sup.phase() != Phase::Ending && sup.phase() != Phase::None) {
         pendingSup_.reset();
         pendingOut_ = Output{};
-        return {{entry(EntryKind::Person, prompt), {}}, {entry(EntryKind::Notice,
-            "This Codex driver is still running an older build. Retry /goal once its replacement starts."), {}}};
+        // Not written into the conversation: the server log says it (AGENTS.md; Glenn, 2026-12-04: "log only.").
+        log(id, "goal command not sent: the driver is still running an older build; /goal again once its replacement "
+            "starts");
+        return {{entry(EntryKind::Person, prompt), {}}};
     }
     // Another AI's message never overtakes an older one that waits (Supervisor::bus).
     const bool into = sup.phase() == Phase::Working && sup.driverSteers();
@@ -1163,8 +1163,10 @@ std::vector<sync::SessionChange> Drivers::prepareQueued(sync::SessionId id, cons
     if (goalCommand && sup.staleBuild() && sup.phase() != Phase::Ending && sup.phase() != Phase::None) {
         pendingSup_.reset();
         pendingOut_ = Output{};
-        return {{entry(EntryKind::Notice, "The native goal was not queued: this driver is still running an older build. "
-            "Retry /goal once its replacement starts."), {}}};
+        // Not written into the conversation: the server log says it (AGENTS.md; Glenn, 2026-12-04: "log only.").
+        log(id, "goal command not queued: the driver is still running an older build; /goal again once its "
+            "replacement starts");
+        return {};
     }
     append(pendingOut_, sup.queued(prompt, now, goalCommand));
     for (sync::SessionChange& c : changes(pendingOut_, sup)) {
@@ -1702,18 +1704,22 @@ std::vector<sync::SessionChange> Drivers::changes(const Output& out, const Super
     return changes;
 }
 
-// A failure the person is not told in the transcript (server/driver_messages.h MessageShown): a turn cut short (the
-// server restarted, the driver went, a message written into it may not have arrived) and every failure of a driver but
-// the ones that answer the person's own ask. Each goes to the server log with its cause, so nothing fails silently; a
-// failure that breaks the session shows in the state cursor, red until it works again (showOpen).
+// What the person is not told in the transcript (server/driver_messages.h MessageShown): a turn cut short (the
+// server restarted, the driver went, a message written into it may not have arrived), a turn stopped, a line of the
+// server's own marked logOnly, and every failure of a driver but the ones that answer the person's own ask. Each goes
+// to the server log with its cause, so nothing fails silently; a failure that breaks the session shows in the state
+// cursor, red until it works again (showOpen).
 bool Drivers::hiddenFailure(sync::SessionId id, const Effect& e) const {
     if (shownInTranscript(e)) {
         return false;
     }
     const MessageShown how = e.problemCode.empty() ? MessageShown::Quiet :
         driverMessageShown(driverMessageId(e.problemCode, e.problemCause));
-    log(id, std::string(how == MessageShown::Broken ? "failure (session broken)" : "turn cut short") + ": " +
-        e.text + (e.problemCause.empty() ? std::string() : " [" + e.problemCode + ": " + e.problemCause + "]"));
+    const std::string cause = e.problemCause.empty() ? std::string() : " [" + e.problemCode + ": " + e.problemCause + "]";
+    if (how == MessageShown::Broken) log(id, "failure (session broken): " + e.text + cause);
+    else if (e.what == Effect::What::Stopped) log(id, "turn stopped");
+    else if (e.what == Effect::What::Cut || !e.problemCode.empty()) log(id, "turn cut short: " + e.text + cause);
+    else log(id, e.text + cause);
     return true;
 }
 

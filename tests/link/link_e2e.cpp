@@ -1156,8 +1156,14 @@ int secret(const std::string& binary, const std::string& dir, const std::string&
     CHECK(settle([&] {
         const sync::SessionView* v = w.session->state().find(sid("ada"));
         return w.session->allAcknowledged() && w.session->state().requests().empty() && v != nullptr &&
-            v->activity == sync::Activity::Idle && v->total() >= 3;
+            v->activity == sync::Activity::Idle && v->total() >= 2 && !v->entries.empty() &&
+            v->entries.back()->kind == EntryKind::AI;
     }));
+    // The prompt and the AI's answer, and no note of the stored secret: the server log has it (AGENTS.md "The server
+    // writes nothing of its own into a conversation"; Glenn, 2026-12-04: "remove arll these, log only.").
+    if (const sync::SessionView* v = w.session->state().find(sid("ada"))) {
+        for (const sync::EntryRef& e : v->entries) CHECK(e->kind != EntryKind::Notice);
+    }
     states.push_back(w.session->state().init_diff());
     CHECK(readFile(heard).find("\"stored\"") != std::string::npos);
     CHECK(readFile(file) == value);
@@ -2050,7 +2056,7 @@ std::vector<std::string> filesHolding(const std::string& root, const std::string
 //   2. the conversation switched from a1 to a2 while its driver runs: it stays on a1 until a2's sign-in succeeds, then
 //      moves; its next driver runs on a2's login, and a1's login is nowhere but a1's own file;
 //   7. a sign-in to a2 in a browser signed in as a1@example.test (the personal session left in the browser) is refused:
-//      a1's identity never becomes a2's login, a2 learns no email, and the conversation stays on a1 and is told why;
+//      a1's identity never becomes a2's login, a2 learns no email, and the conversation stays on a1 (the server log says why);
 //   4. a sign-in to a3 declined on the page changes nothing: the conversation stays on a2 and is told; a second try
 //      signs a3 in and moves it;
 //   3. back to a1 with no sign-in: a1's login was kept, so the conversation moves at once and no flow is offered;
@@ -2200,7 +2206,12 @@ int accountSwitch(const std::string& binary, const std::string& dir, const std::
     CHECK(needsSignIn(w.session->state(), "a1") == false && emailShown("a1").empty());
     CHECK(login("a1", "a1"));
     CHECK(until([&] { return needsSignIn(w.session->state(), "a1") == false && emailShown("a1") == "a1@example.test"; }));
-    CHECK(notices("Signed in to a1 as a1@example.test.") == 1);
+    // Signed in: the server log has it, never the conversation (AGENTS.md "The server writes nothing of its own into a
+    // conversation"; Glenn, 2026-12-04: "remove arll these, log only."); the card's email is what the person sees.
+    CHECK(until([&] {
+        return readFile(dir + "/server.log").find("Signed in to a1 as a1@example.test.") != std::string::npos;
+    }));
+    CHECK(notices("Signed in to") == 0);
     CHECK(readFile(config + "/accounts.json").find("\"a1@example.test\"") != std::string::npos);
     CHECK(prompt());
     CHECK(lastLogin() == "login a1=" + tokenOf("a1"));
@@ -2210,7 +2221,13 @@ int accountSwitch(const std::string& binary, const std::string& dir, const std::
     const std::size_t startsOnA1 = count(readFile(logins), "login a1=");
     // 7 first: the browser is still signed in as a1@example.test. That is a1's login, so a2 refuses it.
     CHECK(login("a2", "a1") && accountNow() == "a1");
-    CHECK(until([&] { return notices("which is a1's login") >= 1; }));
+    // Refused, and told in the server log, never in the conversation (AGENTS.md "The server writes nothing of its own
+    // into a conversation"; Glenn, 2026-12-04: "remove arll these, log only.").
+    CHECK(until([&] { return readFile(dir + "/server.log").find("which is a1's login") != std::string::npos; }));
+    // The switch it was waiting on is dropped in the conversation, with its own cause (Hub::dropSwitches), never the
+    // "Could not sign in" line.
+    CHECK(until([&] { return notices("The sign-in to a2 was refused") == 1; }));
+    CHECK(notices("stays on a1") == 1 && notices("Could not sign in") == 0);
     CHECK(accountNow() == "a1" && !std::filesystem::exists(loginFile("a2")));
     CHECK(needsSignIn(w.session->state(), "a2") == false && emailShown("a2").empty());
     CHECK(readFile(config + "/accounts.json").find("\"a2@example.test\"") == std::string::npos);
@@ -2218,7 +2235,10 @@ int accountSwitch(const std::string& binary, const std::string& dir, const std::
     // The person signs in as a2's own identity: the switch goes through.
     CHECK(login("a2", "a2") && accountNow() == "a1");
     CHECK(until([&] { return accountNow() == "a2" && emailShown("a2") == "a2@example.test"; }));
-    CHECK(needsSignIn(w.session->state(), "a2") == false && notices("Signed in to a2 as a2@example.test.") == 1);
+    CHECK(needsSignIn(w.session->state(), "a2") == false && notices("Signed in to") == 0);
+    CHECK(until([&] {
+        return readFile(dir + "/server.log").find("Signed in to a2 as a2@example.test.") != std::string::npos;
+    }));
     CHECK(prompt());
     CHECK(lastLogin() == "login a2=" + tokenOf("a2"));
     CHECK(count(readFile(logins), "login a1=") == startsOnA1);

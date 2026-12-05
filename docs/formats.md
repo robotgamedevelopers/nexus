@@ -651,8 +651,8 @@ Appended within format 7 (`schema/Nexus.schema`, docs/compaction.md, `models/Com
   window skips it and shows nothing while it runs. The server holds it in memory only (`Hub::setCompacting`), like the
   activity, and the store never writes it; a state file carries it as a link's state does.
 - `EntryChange.compaction` (`bool`, appended after `peer`) and `StoreEntry.compaction` (`bool`, appended after
-  `peer`): a Notice that records a compaction that ended, the harness's or Nexus's own `/compact` answer (which is
-  marked `answer` too); the window draws it as the light blue "Compacted" bubble. Absent: an ordinary notice. An older
+  `peer`): a Notice that records a compaction that ended (the harness's; Nexus's own `/compact` writes no entry since
+  2026-12-04, and one stored before then is marked `answer` too); the window draws it as the light blue "Compacted" bubble. Absent: an ordinary notice. An older
   window skips it and draws the notice as the text it carries ("Context compacted."). It reads through: no format
   number moves (`sync::kSchemaBuild`). The store writes it in a Notice's tail as one byte 1 after the answer byte (the
   detail written as 0 and the answer byte as 0 when they are not set); a notice never carries the `peer` byte, so the

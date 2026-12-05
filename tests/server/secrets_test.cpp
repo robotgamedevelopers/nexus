@@ -547,12 +547,14 @@ void hub() {
         CHECK(s.store.applied(sync::kSecretIdsClient) == 1);
         const std::vector<sync::SecretRequest>& open = s.hub->state().requests();
         CHECK(open.size() == 1 && open[0].id == 1 && open[0].askerName == "f" && open[0].why == "the login expired");
-        CHECK(holds(s.transcript(1), "secret request 1: a1's oauth-token was asked for"));
+        // The card asks; nothing is written into the asker's session, the server log has it (AGENTS.md "The server
+        // writes nothing of its own into a conversation"): red with the note written into the session again.
+        CHECK(!holds(s.transcript(1), "was asked for") && !s.events.log.empty() && s.events.log.back().event == "asked");
         // Answered by a window: the login is kept, the asker hears stored, the account is signed in at once.
         CHECK(s.hub->apply(numbered(1, answer(1, kValue)), &why, "c1"));
         CHECK(k.files["a1/oauth-token"] == kValue && s.events.replies.size() == 1 && s.events.replies[0].stored);
         CHECK(s.responder.logins == std::vector<std::string>{"a1"} && s.hub->signedIn().count("a1") == 1);
-        CHECK(s.hub->state().requests().empty() && holds(s.transcript(1), "a1's oauth-token was stored"));
+        CHECK(s.hub->state().requests().empty() && !holds(s.transcript(1), "was stored"));
         CHECK(s.store.applied("c1") == 1);
         // Another, left open across the restart.
         CHECK(s.hub->askSecret(asker(0, 0), "a2", kToken, "", &why));
@@ -597,7 +599,7 @@ void hub() {
         CHECK(s.store.applied(sync::kSecretIdsClient) == 1 && s.hub->state().requests().size() == 1);
         CHECK(s.events.replies.size() == 1 && s.events.replies[0].id == 0 && s.events.replies[0].asker == asker(1, 2) &&
               s.events.replies[0].reason == sync::reason::kBusy);
-        CHECK(holds(s.transcript(1), "a2's oauth-token was not asked for: one of its asks is open already"));
+        CHECK(!holds(s.transcript(1), "was not asked for"));      // the AI has its answer; the log has it
         // nexus itself is not held to it.
         CHECK(s.hub->askSecret(asker(0, 0), "a2", kToken, "", &why) && s.hub->state().requests().size() == 2);
         CHECK(s.hub->apply(numbered(1, cancel(1)), &why, "c1"));
@@ -614,7 +616,7 @@ void hub() {
         CHECK(s.hub->askSecret(asker(1, 9), "a1", kToken, "", &why));
         CHECK(s.store.applied(sync::kSecretIdsClient) == minted && s.events.replies.size() == 1 &&
               s.events.replies[0].id == 0 && s.events.replies[0].reason == sync::reason::kBusy);
-        CHECK(holds(s.transcript(1), "it asked 5 times in the last minute"));
+        CHECK(!holds(s.transcript(1), "it asked 5 times in the last minute"));
         s.now += sync::kSecretAskWindowMs - 1;
         CHECK(s.hub->askSecret(asker(1, 10), "a1", kToken, "", &why) && s.store.applied(sync::kSecretIdsClient) == minted);
         s.now += 1;
@@ -634,7 +636,7 @@ void hub() {
         CHECK(s.events.replies.empty() && s.responder.logins.empty() && s.hub->state().requests().empty());
         CHECK(s.hub->secretRetryAt() == s.now + sync::kSecretRetryFirstMs &&
               s.hub->secretWake() == s.hub->secretRetryAt());
-        CHECK(holds(s.transcript(1), "nothing needs pasting again"));
+        CHECK(!holds(s.transcript(1), "nothing needs pasting again"));   // held, nothing needed: the log only
         // The account's own sign-in asks nothing while its value is held.
         s.hub->reportSignedIn("a1", false);
         CHECK(s.hub->state().requests().empty() && s.store.applied(sync::kSecretIdsClient) == 1);
@@ -904,7 +906,7 @@ void leak() {
         s.hub->dropSecrets();
         flush(s, windows, out);
         out.add("the asker's session", s.transcript(1));
-        CHECK(holds(s.transcript(1), "was stored"));
+        CHECK(!holds(s.transcript(1), "was stored"));
     }
     // The store's files on disk, every byte, and the account files beside the one written.
     std::vector<std::string> storeFiles = names(storeFs, "store");
@@ -917,8 +919,9 @@ void leak() {
     CHECK(names(accountsFs, "accounts/a1") == std::vector<std::string>{"oauth-token"});
     CHECK(names(accountsFs, "accounts/a2").empty());
     CHECK(readFile(accountsFs, "accounts/a1/oauth-token") == kValue);
-    // The search sees plain text: the store holds the session lines, the windows' states the asker's reason.
-    CHECK(holds(storeBytes, "a1's oauth-token was stored"));
+    // The search sees plain text: the windows' states the asker's reason. The store holds no secret note now (they
+    // are in server.log alone: AGENTS.md "The server writes nothing of its own into a conversation").
+    CHECK(!holds(storeBytes, "a1's oauth-token was stored"));
     CHECK(holds(windows[0].received.front(), "the login expired"));
     // And no value is anywhere else.
     for (const std::string& text : out.texts) {

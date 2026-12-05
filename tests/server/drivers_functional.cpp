@@ -379,7 +379,7 @@ void closed(Server& s, const std::string& dir, const std::string& fake) {
     CHECK(!s.hub->apply(s.action(sync::ActionKind::Send, "anyone?"), &why) && why.find("is closed") != std::string::npos);
 }
 
-// Stopped mid-turn: the text so far, then the stopped notice; the driver stays up for the next prompt.
+// Stopped mid-turn: the text so far, and no line for the stop; the driver stays up for the next prompt.
 void stop(Server& s, const std::string& dir, const std::string& fake) {
     setUp(dir, fake, std::string(kHello) + "send\nemit {\"kind\":\"text\",\"delta\":\"Work\"}\nawait-stop\n"
         "emit {\"kind\":\"text\",\"delta\":\"ing\"}\nemit {\"kind\":\"text-end\"}\n"
@@ -394,7 +394,7 @@ void stop(Server& s, const std::string& dir, const std::string& fake) {
     CHECK(s.activity() == sync::Activity::Busy);     // stopping
     CHECK(s.serveUntil([&] { return idle(s); }, 10));
     CHECK(s.activity() == sync::Activity::Idle);
-    CHECK((s.transcript() == std::vector<std::string>{"P go", "F Working", "N Stopped."}));
+    CHECK((s.transcript() == std::vector<std::string>{"P go", "F Working"}));
     const pid_t first = s.drivers->pid(kAda);
     s.send("again");
     CHECK(s.serveUntil([&] { return s.driver().nextTurn == 3 && idle(s); }, 10));
@@ -420,7 +420,7 @@ void stopLogged(Server& s, const std::string& dir, const std::string& fake) {
     CHECK(s.hub->apply(s.action(sync::ActionKind::Stop, "")));          // Command-Escape pressed again
     CHECK(count("session 1: stop: turn 1 is already being stopped") == 1);
     CHECK(s.serveUntil([&] { return idle(s); }, 10));
-    CHECK((s.transcript() == std::vector<std::string>{"P go", "F Work", "N Stopped."}));
+    CHECK((s.transcript() == std::vector<std::string>{"P go", "F Work"}));
 
     sync::SessionId id = 0;
     std::string why;
@@ -462,7 +462,7 @@ void steerIntoTurn(Server& s, const std::string& dir, const std::string& fake) {
     const auto t = s.transcript();
     CHECK(std::count(t.begin(), t.end(), "P look at the log first") == 1);
     CHECK(std::count(t.begin(), t.end(), "P and tell me what you find") == 1);
-    CHECK(std::find(t.begin(), t.end(), "N Stopped.") != t.end());
+    CHECK(std::find(t.begin(), t.end(), "N Stopped.") == t.end());    // a stop writes no line (AGENTS.md)
     CHECK(s.driver().waiting.empty());              // taken in at the boundary: not kept for another turn
 }
 
@@ -552,7 +552,7 @@ void queue(Server& s, const std::string& dir, const std::string& fake) {
     CHECK((s.transcript() == std::vector<std::string>{"P go"}));
     CHECK(s.hub->apply(s.action(sync::ActionKind::Stop, "")));
     CHECK(s.serveUntil([&] { return s.driver().nextTurn == 3 && idle(s); }, 10));
-    CHECK((s.transcript() == std::vector<std::string>{"P go", "F Work", "N Stopped.", "P next", "F Second"}));
+    CHECK((s.transcript() == std::vector<std::string>{"P go", "F Work", "P next", "F Second"}));
     CHECK(s.store.find(kAda)->queue.empty());
     v = s.hub->state().find(kAda);
     CHECK(v != nullptr && v->entries.back()->closed);
@@ -580,7 +580,7 @@ void stopHammered(Server& s, const std::string& dir, const std::string& fake) {
     s.send("never");
     CHECK(s.sup().phase() == Phase::Starting);
     stops(3);
-    CHECK((s.transcript() == std::vector<std::string>{"P never", "N Stopped."}));
+    CHECK((s.transcript() == std::vector<std::string>{"P never"}));
     CHECK(s.driver().waiting.empty() && s.driver().nextTurn == 1);
     s.send("go");
     CHECK(s.serveUntil([&] { return s.sup().gathering(); }, 10));
@@ -595,8 +595,8 @@ void stopHammered(Server& s, const std::string& dir, const std::string& fake) {
     CHECK(s.store.find(kAda)->queue.empty() && idle(s));
     s.send("last");
     CHECK(s.serveUntil([&] { return s.driver().nextTurn == 5 && idle(s); }, 10));
-    CHECK((s.transcript() == std::vector<std::string>{"P never", "N Stopped.", "P go", "F Work", "N Stopped.",
-        "P q1", "F A", "N Stopped.", "P q2", "F B", "P last"}));
+    CHECK((s.transcript() == std::vector<std::string>{"P never", "P go", "F Work",
+        "P q1", "F A", "P q2", "F B", "P last"}));
 }
 
 // The drivers file loses ada mid-turn: a prompt queued then stays queued at the turn's end, since there is no driver
@@ -613,14 +613,14 @@ void queueUnconfigured(Server& s, const std::string& dir, const std::string& fak
     CHECK(s.hub->apply(s.action(sync::ActionKind::Queue, "next")));
     CHECK(s.hub->apply(s.action(sync::ActionKind::Stop, "")));
     CHECK(s.serveUntil([&] { return idle(s); }, 10));
-    CHECK((s.transcript() == std::vector<std::string>{"P go", "F Work", "N Stopped."}));
+    CHECK((s.transcript() == std::vector<std::string>{"P go", "F Work"}));
     CHECK(s.store.find(kAda)->queue == std::vector<std::string>{"next"});
     CHECK(s.driver().waiting.empty());
     CHECK(s.activity() == sync::Activity::Down);    // a driver idle, but none configured: nothing queued is taken
     std::filesystem::rename(table + ".away", table);
     CHECK(s.hub->apply(s.action(sync::ActionKind::Queue, "later")));
     CHECK(s.serveUntil([&] { return s.driver().nextTurn == 4 && idle(s); }, 10));
-    CHECK((s.transcript() == std::vector<std::string>{"P go", "F Work", "N Stopped.", "P next", "F Second",
+    CHECK((s.transcript() == std::vector<std::string>{"P go", "F Work", "P next", "F Second",
         "P later"}));
     CHECK(s.store.find(kAda)->queue.empty());
 }
@@ -1004,11 +1004,11 @@ void account(Server& s, const std::string& dir, const std::string& fake) {
     CHECK(s.hub->apply(s.action(sync::ActionKind::Stop, "")));
     CHECK(s.serveUntil([&] { return none(s) && s.driver().openTurn == 0; }, 10));
     CHECK(s.sup().failedStarts() == 0);
-    CHECK((s.transcript() == std::vector<std::string>{"P first", "N Switched to play", "F one", "N Stopped."}));
+    CHECK((s.transcript() == std::vector<std::string>{"P first", "N Switched to play", "F one"}));
     s.send("second");
     CHECK(s.serveUntil([&] { return idle(s) && s.driver().nextTurn == 3; }, 10));
     CHECK(s.drivers->pid(kAda) != before && s.drivers->pid(kAda) > 0);
-    CHECK(s.transcript().size() == 5 && !has(s.transcript().back(), "belongs to a different account"));   // the fresh start is in the log only
+    CHECK(s.transcript().size() == 5 - 1 && !has(s.transcript().back(), "belongs to a different account"));   // no "Stopped." line   // the fresh start is in the log only
     CHECK(s.store.size() == 1 && s.store.find(kAda)->info.account == "play");
     CHECK(!has(readFile(dir + "/starts.log"), "resume=s-1"));
     CHECK(s.drivers->retireForSignOut("unrelated").empty() && idle(s));
@@ -1539,10 +1539,11 @@ void aiRemoved(Server& s, const std::string& dir, const std::string& fake) {
     CHECK(s.hub->applyAccounts(without, "reload", &report));
     CHECK(s.serveUntil([&] { return none(s); }, 10));
     std::vector<std::string> t = s.transcript();
-    // The notice is committed at the reload; the text gathered so far is committed when the stopped turn ends.
+    // The text gathered so far is committed when the stopped turn ends; the removal and the stop write nothing (the
+    // server log has them: AGENTS.md "The server writes nothing of its own into a conversation").
     // (First, the notice of setUpAccounts' relink: ada's session moved off work, the account it was made on.)
-    CHECK(t.size() == 5 && has(t[0], "The account work is no longer one of ada's accounts") && t[1] == "P go" &&
-          has(t[2], "ada was taken out of ais.json") && t[3] == "F Work" && t[4] == "N Stopped.");
+    CHECK(t.size() == 3 && has(t[0], "The account work is no longer one of ada's accounts") && t[1] == "P go" &&
+          t[2] == "F Work");
     CHECK(s.store.find(kAda)->queue == std::vector<std::string>{"next"} && s.store.find(kAda)->info.account == "a1");
     s.send("now?");
     CHECK(has(s.transcript().back(), "ada is not in ais.json, so the prompt was not sent"));
@@ -2477,7 +2478,7 @@ void isolation(Server& s, const std::string& dir, const std::string& fake) {
     CHECK(apply(stop3));
     CHECK(s.serveUntil([&] {
         return transcriptOf(kAda).size() == 4 && activity(kAda) == sync::Activity::Idle &&
-               activity(kAda3) == sync::Activity::Idle && transcriptOf(kAda3).size() >= 5;
+               activity(kAda3) == sync::Activity::Idle && transcriptOf(kAda3).size() >= 4;
     }, 10));
     receive();
     reconnect();     // and once more, with nothing new: nothing is shown again
@@ -2488,9 +2489,9 @@ void isolation(Server& s, const std::string& dir, const std::string& fake) {
     CHECK(activity(kBob) == sync::Activity::Down && activity(kAda) == sync::Activity::Idle &&
           activity(kAda3) == sync::Activity::Idle);
     const std::vector<std::string> three = transcriptOf(kAda3);
-    CHECK(three.size() >= 5 && three[0] == "P c1" && three[1] == "F reply to c1" && three[2] == "P c2" &&
+    CHECK(three.size() >= 4 && three[0] == "P c1" && three[1] == "F reply to c1" && three[2] == "P c2" &&
           three[3] == "F partial c2");
-    CHECK(std::count(three.begin(), three.end(), "N Stopped.") == 1);
+    CHECK(std::count(three.begin(), three.end(), "N Stopped.") == 0);   // a stop writes no line (AGENTS.md)
     for (const std::string& t : {"a1", "a2", "b1", "c1", "c2"}) {
         int seen = 0;
         for (sync::SessionId id : {kAda, kBob, kAda3}) {
