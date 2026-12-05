@@ -9575,7 +9575,7 @@ bool commandSessionMenu(View& view, PrLayoutTree* tree, int step) {
     menu.tab = menu.homeTab = view.model->tab(view.model->active()).id;
     menu.rows = std::move(rows);
     menu.layout = {};
-    if (view.playChirp) view.playChirp(view.windowApp.surface.openChirp);
+    if (view.playChirp && view.windowApp.surface.menuOpenChirp.gain > 0) view.playChirp(view.windowApp.surface.menuOpenChirp);  // sounds.menu_open: never the overlay's open cue; silent unless configured
     return true;
 }
 
@@ -9762,7 +9762,7 @@ bool routeSessionMenu(View& view, PrUi* ui, const PrAppEvent& event) {
                 menu.tab = menu.homeTab = view.model->tab(view.model->active()).id;
                 menu.rows = std::move(rows);
                 menu.layout = {};
-                if (view.playChirp) view.playChirp(view.windowApp.surface.openChirp);
+                if (view.playChirp && view.windowApp.surface.menuOpenChirp.gain > 0) view.playChirp(view.windowApp.surface.menuOpenChirp);  // sounds.menu_open: never the overlay's open cue; silent unless configured
             }
             break;
         }
@@ -9849,7 +9849,7 @@ bool routeAccountMenu(View& view, PrUi* ui, const PrAppEvent& event) {
                 menu.tab = view.model->tab(view.model->active()).id;
                 menu.rows = std::move(*rows);
                 menu.layout = {};
-                if (view.playChirp) view.playChirp(view.windowApp.surface.openChirp);
+                if (view.playChirp && view.windowApp.surface.menuOpenChirp.gain > 0) view.playChirp(view.windowApp.surface.menuOpenChirp);  // sounds.menu_open: never the overlay's open cue; silent unless configured
             }
             break;
         }
