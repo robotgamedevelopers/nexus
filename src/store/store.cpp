@@ -258,6 +258,24 @@ bool get_goal_commands(Reader& r, Driver& d) {
     return r.ok();
 }
 
+// Optional framed tail, last in a SetDriver change and last in a session's snapshot frame (after the clean tag): the ids
+// of the Nexus AIs' messages written in the open turn (sync::DriverState::turnMail), in the record that opened it or
+// wrote into it. Old readers skip it; no tag, none.
+constexpr std::uint8_t kTurnMail = 0xAA;
+void put_turn_mail(Writer& w, const Driver& d) {
+    if (d.turn_mail.empty()) return;
+    w.u8(kTurnMail);
+    w.u32(std::uint32_t(d.turn_mail.size()));
+    for (const auto& id : d.turn_mail) w.str(id);
+}
+void get_turn_mail(Reader& r, Driver& d) {
+    Reader extension = r;
+    if (r.done() || extension.u8() != kTurnMail) return;
+    const auto count = extension.u32();
+    for (std::uint32_t i = 0; i < count && extension.ok(); ++i) d.turn_mail.push_back(extension.str());
+    r = extension;
+}
+
 // Optional trailing tag. Older records and snapshots retain their named account as a pin.
 constexpr std::uint8_t kAutoAccount = 0xA2;
 
@@ -324,6 +342,43 @@ void get_names(Reader& r, Info& info) {
     }
 }
 
+// Optional trailing tag, last of a SetDriver change and last of a session's snapshot frame (after 0xAA): what became
+// of the session's last driver's work, owed to the AI until its driver confirms it received it. The driver-alive flag
+// (u8), the lines (u32 count, each str), the notice's id (u64), the turn that carried it (u64, 0: not yet written) and
+// why it is sent again (u8: 0 not, 1 a restart, 2 its driver ended), then newer evidence about its lines seen while
+// it was in flight (u32 count, each str). Absent: no driver alive, nothing owed, no notice
+// ever (every older record). Older readers skip it.
+constexpr std::uint8_t kEndedWork = 0xAE;
+void put_ended_work(Writer& w, const Driver& d) {
+    if (d.ended_work.empty() && !d.driver_live && d.ended_work_id == 0 && d.ended_work_later.empty()) return;
+    w.u8(kEndedWork);
+    w.u8(d.driver_live ? 1 : 0);
+    w.u32(std::uint32_t(d.ended_work.size()));
+    for (const auto& line : d.ended_work) w.str(line);
+    w.u64(d.ended_work_id);
+    w.u64(d.ended_work_turn);
+    w.u8(d.ended_work_repeat);
+    w.u32(std::uint32_t(d.ended_work_later.size()));
+    for (const auto& line : d.ended_work_later) w.str(line);
+}
+bool get_ended_work(Reader& r, Driver& d) {
+    Reader extension = r;
+    if (r.done() || extension.u8() != kEndedWork) return true;
+    const auto live = extension.u8();
+    if (live > 1) return false;
+    d.driver_live = live != 0;
+    const auto count = extension.u32();
+    for (std::uint32_t i = 0; i < count && extension.ok(); ++i) d.ended_work.push_back(extension.str());
+    d.ended_work_id = extension.u64();
+    d.ended_work_turn = extension.u64();
+    d.ended_work_repeat = extension.u8();
+    if (d.ended_work_repeat > 2) return false;
+    const auto later = extension.u32();
+    for (std::uint32_t i = 0; i < later && extension.ok(); ++i) d.ended_work_later.push_back(extension.str());
+    r = extension;
+    return r.ok();
+}
+
 // Optional trailing tag, after the names in a SetInfo change and at the end of a session's snapshot frame: the session
 // is clean (0xAB, no payload). Old readers skip it; no tag, not clean: an older session reads dirty, so Command-W asks.
 constexpr std::uint8_t kSessionClean = 0xAB;
@@ -382,6 +437,8 @@ void put_change(Writer& w, const Change& c) {
         put_continuation(w, c.driver);
         put_working(w, c.driver);
         put_goal_commands(w, c.driver);
+        put_turn_mail(w, c.driver);
+        put_ended_work(w, c.driver);
     } else if (c.kind == Change::Kind::SetInfo) {
         put_info(w, c.info);
         put_info_tail(w, c.info);
@@ -882,6 +939,8 @@ Status Store::replay_record(std::span<const std::uint8_t> rec, std::uint64_t seq
                 get_continuation(in, c.driver);
                 get_working(in, c.driver);
                 if (!get_goal_commands(in, c.driver)) return unreadable(dir_, what, "invalid native goal positions");
+                get_turn_mail(in, c.driver);
+                if (!get_ended_work(in, c.driver)) return unreadable(dir_, what, "a driver's ended work is unreadable");
             }
         } else if (kind == std::uint8_t(Change::Kind::Dequeue)) {
             c.kind = Change::Kind::Dequeue;
@@ -978,7 +1037,9 @@ Bytes Store::encode_snapshot() const {
         put_goal_commands(frame, t.driver);
         put_names(frame, t.info);
         put_clean(frame, t.info);
-        put_archived(frame, t.info);
+        put_turn_mail(frame, t.driver);
+        put_ended_work(frame, t.driver);
+        put_archived(frame, t.info);    // last: a build from before it reads the rest first
         w.bytes(frame.out());
     }
     w.u32(std::uint32_t(applied_.size()));
@@ -1071,6 +1132,9 @@ Status Store::replay_snapshot(std::span<const std::uint8_t> snap) {
                 return unreadable(dir_, what, "invalid native goal positions");
             get_names(in, t.info);
             get_clean(in, t.info);
+            get_turn_mail(in, t.driver);
+            if (!get_ended_work(in, t.driver))
+                return unreadable(dir_, what, "session " + std::to_string(id) + " has unreadable ended work");
             get_archived(in, t.info);
         }
         // A framed session may go on with what a later format adds, which is skipped.

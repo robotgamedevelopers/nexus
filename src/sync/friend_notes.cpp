@@ -196,6 +196,23 @@ void FriendNotes::given(const std::string& recipient, std::uint64_t now) {
         held_.erase(it);
 }
 
+void FriendNotes::returned(std::uint64_t now, const std::string& sender, const std::string& to) {
+    auto& held = held_[sender];
+    if (held.events.empty()) held.first = now;
+    auto it = std::find_if(held.events.begin(), held.events.end(), [&](const FriendEvent& e) {
+        return e.kind == NoteKind::AiRemoved && e.about == to;
+    });
+    if (it == held.events.end()) {
+        held.events.push_back(FriendEvent{NoteKind::AiRemoved, to, {}, sender});
+        it = std::prev(held.events.end());
+    }
+    ++it->returned;
+    it->only = sender;
+    it->line = to + " was removed from this nexus. " + std::to_string(it->returned) + " of your messages to it " +
+               (it->returned == 1 ? "was" : "were") + " returned: a restart cut the turn they were given in, so " + to +
+               " may never have read them (nexus_bus_status delivery <id> says RETURNED for each).";
+}
+
 std::vector<std::string> FriendNotes::toWake(const std::function<bool(const std::string&)>& working) const {
     std::vector<std::string> out;
     for (const auto& [to, events] : joined_)

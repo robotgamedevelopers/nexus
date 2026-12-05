@@ -42,6 +42,9 @@ namespace {
 // posix_spawn's way to start a child with no descriptor of ours but the ones its file actions name: on macOS the flag
 // POSIX_SPAWN_CLOEXEC_DEFAULT (and addinherit_np for one to keep as it is); on Linux, glibc's addclosefrom_np(3) after
 // the other file actions, which leaves 0 to 2 as they are.
+// How long a due wake refused for a cause that may pass waits before it is tried again (Drivers::serveWakes).
+constexpr std::uint64_t kWakeRetryMs = 60'000;
+
 #if defined(__APPLE__)
 constexpr short kSpawnCloseOthers = POSIX_SPAWN_CLOEXEC_DEFAULT;
 #else
@@ -103,6 +106,10 @@ void append(Output& into, Output from) {
         into.notes.push_back(std::move(note));
     }
     into.taken += from.taken;
+    // What was written to the driver: the hub's delivered marks and the open turn's messages (Drivers::changes) follow
+    // it, merged or not.
+    for (std::string& text : from.busWritten) into.busWritten.push_back(std::move(text));
+    for (std::string& id : from.busIds) into.busIds.push_back(std::move(id));
 }
 
 // The temporary directories a process wall writes (Glenn, 2026-11-30: "and tmp dirs"): TMPDIR as given and resolved,
@@ -453,7 +460,7 @@ Drivers::~Drivers() {
         }
         // Every process it started goes with it, now: nothing waits for a grace here (models/DriverEnd.tla).
         lookAtTrees(t.proc.get());
-        sweeps_.push_back(Sweep{id, planEnd(t.proc->tracked, t.proc->pid), 0});
+        sweeps_.push_back(Sweep{id, planEnd(t.proc->tracked, t.proc->pid), 0, {}, false});
         host_->killGroup(t.proc->pid, SIGKILL);
         host_->reap(t.proc->pid);
     }
@@ -463,24 +470,35 @@ Drivers::~Drivers() {
 void Drivers::lookAtTrees(Process* only) {
     const std::vector<ProcRow> table = host_->processes();
     if (table.empty()) return;
+    // Each look keeps what ended on its own of the background jobs it followed, for what endJobs tells the AI.
+    const auto look = [&](Process& p) {
+        Tracked next = track(p.tracked, table, p.pid);
+        for (const ProcRow& r : p.tracked)
+            if (r.job && p.finished.size() < kMaxEndedWork &&
+                std::none_of(next.begin(), next.end(),
+                             [&](const ProcRow& x) { return x.pid == r.pid && x.start == r.start; }))
+                p.finished.push_back(r);
+        p.tracked = std::move(next);
+    };
     if (only != nullptr) {
-        only->tracked = track(only->tracked, table, only->pid);
+        look(*only);
         return;
     }
     for (auto& [id, t] : slots_) {
-        if (t.proc) t.proc->tracked = track(t.proc->tracked, table, t.proc->pid);
+        if (t.proc) look(*t.proc);
     }
 }
 
 void Drivers::endTree(sync::SessionId id, Slot& t, Millis now) {
-    const EndPlan plan = endJobs(id, *t.proc, now);
-    if (plan.targets.empty()) return;
-    // The AI is told at its next prompt (noteEndedJobs); the person has nothing to do, and endJobs's log line has it
-    // (AGENTS.md "The server writes nothing of its own into a conversation").
-    t.sup.noteEndedJobs(describeEnded(plan.targets));
+    std::vector<std::string> lines;
+    (void)endJobs(id, *t.proc, now, &lines);
+    // The AI is told at its next prompt, once, even across a restart (Supervisor::noteEndedWork, durable); the person
+    // has nothing to do, and endJobs's log line has it (AGENTS.md "The server writes nothing of its own into a
+    // conversation").
+    if (!lines.empty()) t.sup.noteEndedWork(std::move(lines));
 }
 
-EndPlan Drivers::endJobs(sync::SessionId id, Process& p, Millis now) {
+EndPlan Drivers::endJobs(sync::SessionId id, Process& p, Millis now, std::vector<std::string>* lines) {
     lookAtTrees(&p);
     // The harness's background jobs (its shells, monitors and what runs in their groups), nothing else of the tree; never
     // nexus's own program (an install the AI ran) nor what it started (planEnd; models/DriverEnd.tla Spared).
@@ -490,7 +508,9 @@ EndPlan Drivers::endJobs(sync::SessionId id, Process& p, Millis now) {
     log(id, "driver " + std::to_string(p.pid) + " ended: " + (plan.targets.empty() ? std::string("no background job it "
         "started was still running") : describeEnded(plan.targets) + " of its background jobs ended with it (SIGTERM, "
         "then SIGKILL after " + std::to_string(options_.timing.termGrace) + " ms)"));
-    if (!plan.targets.empty()) sweeps_.push_back(Sweep{id, plan, now + options_.timing.termGrace});
+    const std::string at = sync::utcOf(wallNow());
+    if (!plan.targets.empty()) sweeps_.push_back(Sweep{id, plan, now + options_.timing.termGrace, at, false});
+    if (lines != nullptr) *lines = endedWorkLines(p.finished, p.tracked, plan, p.pid, at);
     return plan;
 }
 
@@ -498,6 +518,9 @@ void Drivers::sweep(Millis now, bool all) {
     if (sweeps_.empty()) return;
     std::vector<ProcRow> table;
     bool read = false;
+    std::vector<Sweep> again;
+    // What the reads show, applied once the walk over sweeps_ is done (a run may end a driver, which adds a sweep).
+    std::vector<std::pair<sync::SessionId, std::vector<std::pair<std::string, std::string>>>> evidence;
     for (auto it = sweeps_.begin(); it != sweeps_.end();) {
         if (!all && now < it->deadline) {
             ++it;
@@ -507,18 +530,63 @@ void Drivers::sweep(Millis now, bool all) {
             table = host_->processes();
             read = true;
         }
+        // A read that failed (no rows) is no evidence: nothing is killed on it, and what the AI was told stays
+        // "outcome unknown" (endedWorkLines).
+        if (table.empty()) {
+            if (!all)
+                log(it->id, describeEnded(it->plan.targets) + ": the process table could not be read; their outcome "
+                    "is unknown");
+            it = sweeps_.erase(it);
+            continue;
+        }
         // What still runs of what the end signalled (by pid and start: the driver is gone, and a pid may name another
         // process now); a group only while a member it hit still runs in it.
         const Tracked left = stillRunning(it->plan.targets, table);
-        for (pid_t g : it->plan.groups)
-            if (std::any_of(left.begin(), left.end(), [&](const ProcRow& r) { return r.pgid == g; }))
-                host_->killGroup(g, SIGKILL);
-        for (pid_t pid : it->plan.pids)
-            if (std::any_of(left.begin(), left.end(), [&](const ProcRow& r) { return r.pid == pid; }))
-                host_->killOne(pid, SIGKILL);
-        if (!left.empty()) log(it->id, describeEnded(left) + " still running after the grace: SIGKILL");
+        // Fresh evidence: each target this read shows gone (the same pid and start) ended; the AI is told so, durably,
+        // in place of "outcome unknown" (Supervisor::endedWorkSeen). Never on the destructor's last pass.
+        if (!all) {
+            if (slots_.contains(it->id)) {
+                const std::string at = sync::utcOf(wallNow());
+                std::vector<std::pair<std::string, std::string>> seen;
+                for (const ProcRow& r : it->plan.targets) {
+                    const bool running =
+                        std::any_of(left.begin(), left.end(), [&](const ProcRow& x) { return x.pid == r.pid; });
+                    const std::string key = jobKey(r);
+                    if (!running)
+                        seen.emplace_back(key, key + ": ended: nexus asked it to stop at " + it->asked + ", and it was "
+                                          "gone at " + at);
+                    else if (it->killed)
+                        seen.emplace_back(key, key + ": unknown: still running at " + at + ", after nexus asked it to "
+                                          "stop at " + it->asked + " and then killed it (SIGKILL)");
+                }
+                if (!seen.empty()) evidence.emplace_back(it->id, std::move(seen));
+            }
+        }
+        if (!left.empty() && !it->killed) {
+            for (pid_t g : it->plan.groups)
+                if (std::any_of(left.begin(), left.end(), [&](const ProcRow& r) { return r.pgid == g; }))
+                    host_->killGroup(g, SIGKILL);
+            for (pid_t pid : it->plan.pids)
+                if (std::any_of(left.begin(), left.end(), [&](const ProcRow& r) { return r.pid == pid; }))
+                    host_->killOne(pid, SIGKILL);
+            log(it->id, describeEnded(left) + " still running after the grace: SIGKILL");
+            // One more read after the kill, for evidence of each one's end (not on the destructor's last pass).
+            if (!all) {
+                Sweep next = *it;
+                next.plan.targets = left;
+                next.killed = true;
+                next.deadline = now + kKillLookMs;
+                again.push_back(std::move(next));
+            }
+        } else if (!left.empty() && !all) {
+            log(it->id, describeEnded(left) + " still running after SIGKILL: their outcome is unknown");
+        }
         it = sweeps_.erase(it);
     }
+    for (Sweep& s : again) sweeps_.push_back(std::move(s));
+    for (auto& [id, seen] : evidence)
+        if (auto slot = slots_.find(id); slot != slots_.end())
+            (void)run(id, slot->second.sup.endedWorkSeen(std::move(seen)), now, false);
 }
 
 std::string Drivers::aiOf(sync::SessionId id) const {
@@ -993,12 +1061,44 @@ bool Drivers::startSession(sync::SessionId id, Millis now) {
         showResolved(id, r);
         return true;
     }
+    // A turn a restart cut: the messages from other AIs written in it wait again, given once more under their own ids
+    // and saying so (their bytes may not have reached the driver before the server died: Hub::cutTurnMail;
+    // models/BusMail.tla Crash). To an AI no longer of this nexus, each goes back to its sender instead.
+    if (state.openTurn != 0 && hub_ != nullptr) {
+        const auto cut = hub_->cutTurnMail(id, state);
+        if (!cut) {
+            log(id, "the store did not take a step of giving a cut turn's messages again");
+            return false;
+        }
+        const bool gone = hub_->accounts() != nullptr && hub_->accounts()->aiNamed(stored->info.aiName) == nullptr;
+        std::vector<std::string> replay;
+        for (const sync::Hub::CutMail& c : *cut) {
+            if (!gone) {
+                replay.push_back(sync::Hub::replayPrompt(c.prompt));
+                continue;
+            }
+            // The notice to its sender and the RETURNED mark in one record (Hub::returnCutMail).
+            if (!hub_->returnCutMail(id, c, stored->info.aiName)) {
+                log(id, "the store did not take the return of message " + c.id + " to its sender");
+                return false;
+            }
+        }
+        sync::Hub::putBack(state, replay, isServerPrompt);
+    }
     std::string dropped;
     if (!r.problem.empty() && !state.waiting.empty()) {
-        dropped = std::to_string(state.waiting.size()) + " prompt" + (state.waiting.size() == 1 ? "" : "s") +
-            " waiting for " + stored->info.aiName + " when nexus-server stopped could not be sent: " +
-            r.problem;
-        state.waiting.clear();
+        // Messages from other AIs stay, held with the session until its driver resolves again (the supervisor starts
+        // nothing without one): given to it already, they have nowhere else to go. The rest cannot be sent.
+        std::vector<std::string> kept;
+        std::size_t lost = 0;
+        for (std::string& w : state.waiting) {
+            if (sync::busPrompt(w)) kept.push_back(std::move(w));
+            else ++lost;
+        }
+        if (lost != 0)
+            dropped = std::to_string(lost) + " prompt" + (lost == 1 ? "" : "s") + " waiting for " +
+                stored->info.aiName + " when nexus-server stopped could not be sent: " + r.problem;
+        state.waiting = std::move(kept);
         state.waitingGoals.clear();
     }
     Output out;
@@ -1144,7 +1244,7 @@ std::vector<sync::SessionChange> Drivers::preparePrompt(sync::SessionId id, cons
         submitted.effects.erase(admitted);
     }
     append(pendingOut_, std::move(submitted));
-    return changes(pendingOut_, sup);
+    return changes(pendingOut_, sup, 0, id);
 }
 
 // The prompt at the end of the queue first: the supervisor's output follows it, and takes from the head.
@@ -1182,7 +1282,7 @@ std::vector<sync::SessionChange> Drivers::prepareQueued(sync::SessionId id, cons
         return {};
     }
     append(pendingOut_, sup.queued(prompt, now, goalCommand));
-    for (sync::SessionChange& c : changes(pendingOut_, sup)) {
+    for (sync::SessionChange& c : changes(pendingOut_, sup, 0, id)) {
         out.push_back(std::move(c));
     }
     return out;
@@ -1235,7 +1335,7 @@ std::vector<sync::SessionChange> Drivers::resetContext(sync::SessionId id, const
     if (slot == slots_.end()) return Responder::resetContext(id, state, compact);
     pendingSup_ = slot->second.sup;
     pendingOut_ = pendingSup_->resetContext(compact, options_.clock());
-    return changes(pendingOut_, *pendingSup_);
+    return changes(pendingOut_, *pendingSup_, 0, id);
 }
 
 std::vector<sync::SessionChange> Drivers::stop(sync::SessionId id) {
@@ -1255,7 +1355,7 @@ std::vector<sync::SessionChange> Drivers::stop(sync::SessionId id) {
         : before == Phase::Stopping ? "stop: turn " + std::to_string(turn) + " is already being stopped"
         : pendingOut_.effects.empty() ? "stop: no turn running, nothing to stop"
         : "stop: the waiting work was cancelled");
-    return changes(pendingOut_, *pendingSup_);
+    return changes(pendingOut_, *pendingSup_, 0, id);
 }
 
 // An empty Enter the server policy took: the open turn stopped, the queue the next turn's one prompt. Logged like a
@@ -1285,7 +1385,7 @@ std::vector<sync::SessionChange> Drivers::takeQueue(sync::SessionId id, const st
             " queued go as the next turn's one prompt"
         : t + " runs on (" + std::to_string(agents) + " child agents, which a stop would end); the " +
             std::to_string(queued) + " queued go as the next turn's one prompt at its end");
-    return changes(pendingOut_, *pendingSup_);
+    return changes(pendingOut_, *pendingSup_, 0, id);
 }
 
 void Drivers::sent(sync::SessionId id, bool committed) {
@@ -1748,14 +1848,34 @@ bool Drivers::endDropped(Millis now, std::size_t* adopted, std::string* why) {
             // own group, its descriptors closed; its exit collected by serve, never waited for here.
             Process p;
             p.pid = d.process->pid;
+            std::vector<std::string> lines;
             if (options_.swapFault != Options::SwapFault::DropEarly) {
-                (void)endJobs(d.id, p, now);
+                (void)endJobs(d.id, p, now, &lines);
                 host_->close(d.process->in);
                 host_->close(d.process->out);
             }
             host_->killGroup(p.pid, SIGKILL);
             strays_.push_back(Stray{d.id, p.pid, now + options_.timing.termGrace, false});
             log(d.id, "driver " + std::to_string(p.pid) + " of the dropped swap record entry ended (SIGKILL)");
+            // Owed to the AI, durably, before its session is started again over the store: nexus saw this driver end,
+            // so what it ran is said as it is, never as unknown (Supervisor::noteEndedWork).
+            if (const sync::StoredSession* stored = store_.find(d.id); stored != nullptr && hub_ != nullptr && !slots_.contains(d.id)) {
+                sync::DriverState state = stored->driver;
+                state.driverLive = false;
+                if (state.endedWorkId == 0) state.endedWorkId = state.nextTurn;
+                if (state.endedWorkTurn != 0) {
+                    state.endedWorkTurn = 0;
+                    state.endedWorkRepeat = 2;
+                    sync::supersedeEndedWork(state.endedWork, std::exchange(state.endedWorkLater, {}), true);
+                }
+                state.endedWork.push_back("your previous driver (pid " + std::to_string(p.pid) + "), and the "
+                    "sub-agents it ran in its harness: nexus killed it at " + sync::utcOf(wallNow()) + " (its swap "
+                    "record entry was dropped); outcome unknown");
+                for (auto& line : lines) state.endedWork.push_back(std::move(line));
+                std::string failed;
+                if (!hub_->commit(d.id, {sync::SessionChange{nullptr, {}, std::move(state)}}, &failed))
+                    log(d.id, "what ended with the dropped driver was not kept for the AI: " + failed);
+            }
         }
         // A session the store still holds goes through the start's own path: an open turn is recovered, what waits
         // is started, as after a restart; nothing of it shows idle with work stranded (SwapAdopt.tla NoStranded,
@@ -1806,7 +1926,8 @@ pid_t Drivers::pid(sync::SessionId id) const {
 
 // An output as the changes of one step of the store: the prompts it took from the queue's head, its entries, and the
 // supervisor's durable state when it changed.
-std::vector<sync::SessionChange> Drivers::changes(const Output& out, const Supervisor& sup, sync::SessionId id) const {
+std::vector<sync::SessionChange> Drivers::changes(const Output& out, const Supervisor& sup, sync::SessionId id,
+                                                  sync::SessionId session) const {
     std::vector<sync::SessionChange> changes;
     for (std::size_t i = 0; i < out.taken; ++i) {
         changes.push_back(sync::takeQueued());
@@ -1832,8 +1953,15 @@ std::vector<sync::SessionChange> Drivers::changes(const Output& out, const Super
         }
         changes.push_back(sync::SessionChange{plain ? plain : entry(entryKind(e.what), e.text, e.continues), {}});
     }
-    if (out.durable) {
-        changes.push_back(sync::SessionChange{nullptr, {}, sup.state()});
+    // The driver's state with the step's effects, and with it the Nexus AIs' messages written in the open turn: in this
+    // one record, so that no durable prefix of the store holds the turn without them (a write into a running turn
+    // changes no other state, and is recorded for them alone; Hub::turnMailAfter, Hub::cutTurnMail).
+    if (out.durable || !out.busWritten.empty()) {
+        sync::DriverState state = sup.state();
+        const sync::StoredSession* stored = store_.find(session != 0 ? session : id);
+        state.turnMail = sync::Hub::turnMailAfter(stored != nullptr ? stored->driver : sync::DriverState{}, state,
+                                                  out.busIds);
+        changes.push_back(sync::SessionChange{nullptr, {}, std::move(state)});
     }
     return changes;
 }
@@ -1995,10 +2123,11 @@ bool Drivers::run(sync::SessionId id, Output out, Millis now, bool committed, bo
         if (hub_ != nullptr) {
             // Other AIs' messages written to the driver are delivered; ones that wait when its start failed met a
             // failed wake (Hub::busWritten, Hub::busWakeFailed; models/BusMail.tla Open, WakeFail).
-            for (const std::string& text : o.busWritten) {
-                hub_->busWritten(id, text);
-            }
             const Supervisor& sup = slots_.at(id).sup;
+            if (!hub_->busWritten(id, o.busIds)) {
+                log(id, "the store did not take a message's delivered mark");
+                return false;
+            }
             const bool failed = std::any_of(o.effects.begin(), o.effects.end(),
                 [](const Effect& e) { return !e.problemCode.empty(); });
             if (failed && sup.state().openTurn == 0 && !sup.state().waiting.empty()) {
@@ -2079,6 +2208,8 @@ void Drivers::carryOut(sync::SessionId id, Slot& t, const Command& c, std::vecto
         }
         case Command::Kind::Write:
             if (p != nullptr) {
+                // Its harness is alive to tell the AI of the jobs that finished so far: endJobs names only later ones.
+                p->finished.clear();
                 p->pending += c.line;
                 if (holding_) {
                     held_.push_back(Held{p->pid, 0});
@@ -2948,6 +3079,7 @@ bool Drivers::serveWakes(bool* changed) {
     const std::uint64_t now = wallNow();
     if (notes_ == nullptr || now == 0 || notes_->notes().wakes.empty()) return true;
     for (const sync::Wake& w : sync::dueWakes(notes_->notes(), now)) {
+        if (const auto retry = wakeRetry_.find(w.id); retry != wakeRetry_.end() && now < retry->second) continue;
         // Never into a turn (models/Notes.tla NoMidTurn): its recipient's driver, if one runs, has no turn open and is
         // not starting; the hub checks the stored turn and what else holds a message back.
         // A wake an AI set for itself goes back to the session it was set in (Hub::wakeSession).
@@ -2957,7 +3089,9 @@ bool Drivers::serveWakes(bool* changed) {
         if (running && (it->second.sup.phase() == Phase::Starting || it->second.sup.state().openTurn != 0)) continue;
         // From another AI, to one that takes no wakes from others: only while a driver of its own runs (it is up for
         // something else), never by starting one.
-        if (w.author != w.to && options_.wakesFromOthers && !options_.wakesFromOthers(w.to) && !running) continue;
+        if (w.author != w.to && w.author != sync::kNexusAuthor && options_.wakesFromOthers &&
+                !options_.wakesFromOthers(w.to) && !running)
+            continue;
         std::string why;
         const std::string display = (w.every == 0 ? "Note, set for " + sync::utcTime(w.due)
                                                   : "Timer, due " + sync::utcTime(w.due) + ", every " +
@@ -2968,14 +3102,29 @@ bool Drivers::serveWakes(bool* changed) {
                                          w.session);
         if (hub_->failed()) return false;
         if (r == sync::Hub::NoteDelivery::NotNow) continue;
-        log(session, r == sync::Hub::NoteDelivery::Delivered ?
-            "wake " + w.id + " from " + w.author + " delivered to " + w.to :
-            "wake " + w.id + " from " + w.author + " to " + w.to + " could not be delivered (" + why + "); dropped");
+        // Refused for a cause that may pass (no AIs list held, a drivers-file problem, a config reload under way, the
+        // store): kept as it is, timer or not, and tried again a minute on; said once in the log.
+        if (r == sync::Hub::NoteDelivery::Refused) {
+            if (!wakeRetry_.contains(w.id))
+                log(session, "wake " + w.id + " from " + w.author + " to " + w.to + " could not be delivered now (" +
+                    why + "); kept, and tried again each minute");
+            wakeRetry_[w.id] = now + kWakeRetryMs;
+            continue;
+        }
+        wakeRetry_.erase(w.id);
         // Delivered: one delivered once goes, a timer's next time is the first of its cadence after now (missed times
-        // are this one delivery, never a burst; models/RepeatWakes.tla). Refused (its recipient gone): it goes, timer
-        // or not.
-        if (r == sync::Hub::NoteDelivery::Delivered) sync::wakeDelivered(notes_->notes(), w.id, now);
-        else sync::removeWake(notes_->notes(), w.id);
+        // are this one delivery, never a burst; models/RepeatWakes.tla). Gone (its recipient is no longer an AI of this
+        // nexus): it goes, timer or not, and its author, another AI still here, is told once by a note from nexus put
+        // in its place in the same write (sync::dropWakeGone).
+        if (r == sync::Hub::NoteDelivery::Delivered) {
+            log(session, "wake " + w.id + " from " + w.author + " delivered to " + w.to);
+            sync::wakeDelivered(notes_->notes(), w.id, now);
+        } else {
+            const bool tell = hub_->accounts() != nullptr && hub_->accounts()->aiNamed(w.author) != nullptr;
+            const std::string notice = sync::dropWakeGone(notes_->notes(), w.id, now, tell, nullptr);
+            log(session, "wake " + w.id + " from " + w.author + " to " + w.to + " dropped (" + why + ")" +
+                (notice.empty() ? std::string() : "; its author is told by " + notice));
+        }
         std::string failed;
         // Not kept: it is in the store's receipts, so the next server's pass finds it delivered and drops it then (a
         // timer: moves it on).

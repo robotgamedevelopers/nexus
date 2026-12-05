@@ -2354,8 +2354,11 @@ void testInterrupted() {
     Supervisor idle = working("hi");
     idle.message(Done{1, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 2);
     idle.shutdown(kStart + 3);
-    make(committed(idle), &first);
-    CHECK(first.effects.empty() && !first.durable && first.commands.empty());
+    // (No exit was seen for its driver here, so the next server owes it an "unknown" for that driver's work, a line
+    // of its next send: no prompt, no effect, nothing started. Supervisor::noteEndedWork.)
+    Supervisor fromIdle = make(committed(idle), &first);
+    CHECK(first.effects.empty() && first.commands.empty() && fromIdle.state().waiting.empty());
+    CHECK(fromIdle.state().endedWork.size() == 1 && !fromIdle.state().driverLive);
 
     // A driver that exits while the server runs (its own restart) cuts the turn and clears the mark: nothing is
     // written in, then or at the next server's start.
@@ -4091,7 +4094,9 @@ void testSteering() {
         s.prompt("/goal clear", kStart + 1, false);
         s.prompt("/goal clear", kStart + 2, true, true);
         s.stop(kStart + 3);
-        auto resumed = make(s.state());
+        auto stopped = s.state();
+        stopped.driverLive = false;     // its driver's end was seen: nothing of its work is owed here
+        auto resumed = make(stopped);
         CHECK(sends(resumed.message(Hello{1, "h"}, kStart + 4), 1, "/goal clear"));
         CHECK((written(resumed.message(doneOf(1), kStart + 5)) ==
             std::vector<ServerMessage>{Send{2, "/goal clear", false, true}}));
@@ -4106,7 +4111,7 @@ void testSteering() {
         old.summary = true;
         Output initial;
         Supervisor s(c, old, kStart, &initial);
-        s.noteEndedJobs("worker 42");
+        s.noteEndedWork({"worker 42"});
         auto native = written(s.message(Hello{1, "h"}, kStart + 1));
         CHECK((native == std::vector<ServerMessage>{Send{1, "/goal clear", false, true}}));
         auto literal = written(s.message(doneOf(1), kStart + 2));
@@ -4115,7 +4120,10 @@ void testSteering() {
             const auto& next = std::get<Send>(literal.front());
             CHECK(!next.goalCommand && contains(next.prompt, "worker 42") && next.prompt.ends_with("SUMMARY next"));
         }
-        CHECK(!s.state().summary && s.endedJobs().empty());
+        // Kept until the driver confirms the turn that carried it, then gone (models/EndedWork.tla Confirm).
+        CHECK(!s.state().summary && !s.endedWork().empty() && s.state().endedWorkTurn == 2);
+        s.message(doneOf(2), kStart + 3);
+        CHECK(s.endedWork().empty() && s.state().endedWorkTurn == 0 && s.state().endedWorkId == 0);
     }
     // Wakes, bus prompts and server reminders cannot become native operations by copying the command.
     {

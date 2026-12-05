@@ -104,6 +104,15 @@ struct Driver {
     std::vector<std::uint64_t> waiting_goals{};
     bool goal_turn = false;
     std::vector<std::uint64_t> queued_goals{};
+    std::vector<std::string> turn_mail{};   // the Nexus AIs' messages written in the open turn (tag 0xAA)
+    // What ended with the session's last driver, owed to the AI once (tag 0xAE), and whether a driver was started that
+    // nexus has not yet seen end (sync::DriverState::endedWork, driverLive).
+    std::vector<std::string> ended_work{};
+    bool driver_live = false;
+    std::uint64_t ended_work_id = 0;        // the notice's stable id, the turn that carried it, why it is sent again
+    std::uint64_t ended_work_turn = 0;
+    std::uint8_t ended_work_repeat = 0;
+    std::vector<std::string> ended_work_later{};  // newer evidence about lines of the notice in flight
     bool operator==(const Driver&) const = default;
 };
 

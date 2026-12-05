@@ -259,12 +259,13 @@
       "gain": 0.012,
       "to_hz": 1440
     },
-    "tab": {
+    "select": {
       "duration_ms": 42,
       "from_hz": 710,
       "gain": 0.07,
       "to_hz": 510
-    }
+    },
+    "tab": "select"
   },
   "tab_labels": {
     "sprint": "Dashboard"

@@ -7778,9 +7778,8 @@ struct Builder {
     // configuration passed in from starlark"; "no rounded yes/no buttons", "just the question.", "enter/esc are
     // implicit.", "we are MINIMAL here"): Prax's modal over the dimmed window, centred on the whole window, its card the
     // message card's (selectorModalCard: message_card's fill, ink and radius, the pulsing orange outline), no title bar
-    // and no close box; its title, its lines under it, and buttons only if it declares some (the shipped ones do not),
-    // each a control (`control`). Enter and Escape answer it in FrameHost::route and dismissModal, on their press; a press
-    // outside the card is no. Nothing under it takes input while it shows.
+    // and no close box; its title and its lines under it, and no buttons. Enter answers it in FrameHost::route and Escape
+    // backs out in dismissModal, on their press; a press outside the card backs out, and a press on it does nothing. Nothing under it takes input while it shows.
     void modalCard(PrLayoutNode window) {
         const ModalSpec* spec = nullptr;
         if (view.modal) {
@@ -7790,7 +7789,6 @@ struct Builder {
             if (it == modals.end() || !here || asking != nullptr) view.modal.reset();
             else spec = &it->second;
         }
-        view.modalButtons.clear();
         if (!view.modal) {
             if (view.modalShown) prKitSetOpen(kit, window, false);
             view.modalShown = false;
@@ -7822,31 +7820,8 @@ struct Builder {
             style.wrap = PrKitWrap_Wrap;
             label(card, uiFormat(line, view.modal->fields), style);
         }
-        if (spec->buttons.empty()) return;  // the question alone: Enter and Escape answer it
-        PrKitBoxStyle row{};
-        row.direction = PrKitDirection_Row;
-        row.align = PrKitAlign_Center;
-        row.gap = look.ui.bubble_padding_y * k();
-        row.place.margin.top = look.messageCard.headingGap * kit->theme.types[PrKitTextRole_Body].lineHeight;
-        const auto buttons = prKitStack(kit, card, {.key = prHashString(sv("modal-buttons"), 0)}, row);
-        std::optional<bool> answer;
-        for (const auto& b : spec->buttons) {
-            const auto button = control(prKitButton(kit, buttons, {.key = prHashString(sv("modal-button/" + b.role), 0),
-                .text = sv(b.label)}, {.variant = PrKitButtonVariant(b.role == "yes" ? PrKitButtonVariant_Primary :
-                                                                     PrKitButtonVariant_Default)}));
-            // As tall as a line of the body's text and the bubbles' padding, with that padding at its ends: Prax's
-            // control height is for its own small text, and the body's size ran past it.
-            const float line = kit->theme.types[PrKitTextRole_Body].lineHeight;
-            auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, button));
-            auto box = prLayoutBoxStyleRecord(tree, record.groups[PrLayoutGroup_Box]);
-            box.height = box.minHeight = px(line + look.ui.bubble_padding_y * k());
-            box.padding[PrRectSide_Left] = box.padding[PrRectSide_Right] = px(look.ui.bubble_padding_x * k());
-            record.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(tree, &box);
-            prLayoutTreeFrameSetStyle(tree, button, prLayoutStyleIntern(tree, &record));
-            view.modalButtons.push_back(button);
-            if (prKitActivated(kit, button)) answer = b.role == "yes";
-        }
-        if (answer) answerModal(view, *answer);
+        // The question alone: Enter answers it and Escape backs out; nothing on the card confirms (Glenn, 2026-12-05:
+        // "There is not any YES or NO buttons.").
     }
 
     // Command-L's list (AGENTS.md "Sessions"; view.h ArchivedListView): a modal of Prax's over the dimmed window, the
@@ -8451,10 +8426,16 @@ struct Builder {
                 if (view.windowApp.surface.flags.archive_clean_session_without_asking && tab.draft.empty() &&
                         tab.held.empty() && tab.queue.empty() && view.sessionLooksClean && view.sessionLooksClean(id) &&
                         view.archiveSession) {
-                    view.archiveSession(id);    // its close cue: FrameHost's archiveSession, View::chirpClosed
+                    view.archiveSession(id, true);  // its close cue: FrameHost's archiveSession, View::chirpClosed
                     break;
                 }
-                openModalCard(view, "archive_session", id);
+                // "Archive <session name>?": the name its row in the session menu shows, else the fresh-session word
+                // (Glenn, 2026-12-05: "nothing in it except \"Archive <session name>?\"").
+                std::string name;
+                if (view.sessionList)
+                    for (const auto& row : view.sessionList()) if (row.id == id) name = row.label;
+                if (name.empty()) name = view.look->words.session_unnamed;
+                openModalCard(view, "archive_session", id, {{"session", name}});
                 break;
             }
         }
@@ -9715,28 +9696,30 @@ bool openModalCard(View& view, std::string id, std::uint64_t subject, std::map<s
     return true;
 }
 
-void modalCue(View& view, bool accept) {
-    view.chirp(accept ? view.windowApp.surface.confirmChirp : view.windowApp.surface.cancelChirp);
+void modalCue(View& view, bool accept, std::string_view acceptCue) {
+    const auto& s = view.windowApp.surface;
+    view.chirp(!accept ? s.cancelChirp : acceptCue == "select" ? s.selectChirp : s.confirmChirp);
 }
 
 void answerModal(View& view, bool yes, bool cue) {
     if (!view.modal) return;
     const View::ModalAsk ask = std::move(*view.modal);
     view.modal.reset();
-    view.modalButtons.clear();
     const auto& modals = view.windowApp.surface.modals;
     const auto it = modals.find(ask.id);
     // The modals' one pair of cues, but an action that plays its own (own_cue) plays it instead of the accept cue.
     // ... and a modal whose declaration says cancel_cue false leaves quietly on no (Glenn, 2026-12-04: "Archive session
     // popup, don't play anything on exit (esc)").
     const bool known = it != modals.end();
-    if (cue && !(yes && known && it->second.ownCue) && !(!yes && known && !it->second.cancelCue)) modalCue(view, yes);
+    if (cue && !(yes && known && it->second.ownCue) && !(!yes && known && !it->second.cancelCue))
+        modalCue(view, yes, known ? std::string_view(it->second.acceptCue) : std::string_view("confirm"));
     if (!yes || it == modals.end()) return;
     const std::string& action = it->second.action;
     if (action == "archive_session") {
-        // A session closes: its close cue comes from the one close point, FrameHost's archiveSession (View::chirpClosed),
-        // in place of the accept cue (own_cue).
-        if (view.archiveSession) view.archiveSession(ask.subject);
+        // A session closes: with own_cue its close cue comes from the one close point, FrameHost's archiveSession
+        // (View::chirpClosed), in place of the accept cue; without (the shipped archive_session, accept_cue "select":
+        // Glenn, 2026-12-05) the accept cue above is its one sound.
+        if (view.archiveSession) view.archiveSession(ask.subject, known && it->second.ownCue);
     } else if (action == "logout") {
         if (view.logout && !view.logout() && view.problem.empty()) view.problem = view.look->words.logout_failed;
     }

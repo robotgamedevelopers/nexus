@@ -172,7 +172,8 @@ struct Window {
             const auto& s = view.windowApp.surface;
             names.push_back(&cue == &s.sessionCloseChirp ? "close" : &cue == &s.cancelChirp ? "cancel" :
                             &cue == &s.confirmChirp ? "confirm" : &cue == &s.closeChirp ? "overlay close" :
-                            &cue == &s.sessionNewChirp ? "new" : &cue == &s.tabChirp ? "tab" : "other");
+                            &cue == &s.sessionNewChirp ? "new" : &cue == &s.tabChirp ? "tab" :
+                            &cue == &s.selectChirp ? "select" : "other");
         };
         publish();
         for (int i = 0; i < 3; ++i) frame();
@@ -1453,15 +1454,18 @@ int stepShot(const char* path) {
     return shot.write(path, false) ? 0 : 1;
 }
 
-// Command-W always asks first, with the policy's archive_session modal (window.star _modals; Glenn, 2026-12-04:
-// "Archive session?", "press enter, yes. cancel no.", "no rounded yes/no buttons", "just the question.", "enter/esc
-// are implicit.", "we are MINIMAL here"): the card holds the one question "Archive session?" and nothing else, no
-// button, and nothing is sent while it asks. Escape and a press outside the card leave the session; Enter archives it
+// Command-W always asks first, with the policy's archive_session modal (window.star _modals; Glenn, 2026-12-04: "no
+// rounded yes/no buttons", "just the question.", "enter/esc are implicit.", "we are MINIMAL here"; 2026-12-05: "there is
+// no \"yes\". The archive is just a simple modal with nothing in it except \"Archive <session name>?\" and enter
+// archives, esc cancels. Got it? There is not any YES or NO buttons."): the card holds the one question "Archive <the
+// name its session menu row shows>?" and nothing else, and nothing is sent while it asks. Escape and a press outside the
+// card leave the session; a press on the card does nothing; Enter alone archives it
 // (a stop, a close that says "archive", and an ensure of the AI). Y and N are not answers. A key's answer takes the
 // modal down in the frame it is pressed in. Once the server holds the session no more, the tab shows its neighbour,
 // the next older session. Plants: send the close on the press of Command-W (the first "nothing sent" check fails);
 // drop Enter from FrameHost::route (the Enter check fails); show the AI's first session after a close (the neighbour
-// check fails); give the shipped modal buttons again (the question-only check fails).
+// check fails); word it "Archive session?" again (the question check fails); let a press on the card confirm (the
+// card-press check fails).
 void archiveAsksFirst() {
     Window w({{1, "first"}, {2, "second"}, {3, "third"}});
     w.pick(0);                                    // "third"
@@ -1470,12 +1474,19 @@ void archiveAsksFirst() {
     w.commandW();
     CHECK(w.view.modal && w.view.modal->id == "archive_session" && w.view.modal->subject == 3);
     CHECK(openModal(w.view) != nullptr && std::string(openModal(w.view)) == "modal");
-    CHECK(w.view.modalButtons.empty());
-    // The question, once, and nothing else in the card.
+    // The question, once, and nothing else in the card: the session's name as its menu row shows it.
     PrLayoutNode card = kPrLayoutNodeNone;
     for (const auto& p : w.view.popups)
         if (p.kind == "modal") card = p.card;
-    CHECK(w.textOf(card) == "Archive session?");
+    std::string name;
+    for (const auto& row : w.view.sessionList()) if (row.id == 3) name = row.label;
+    CHECK(!name.empty() && w.textOf(card) == "Archive " + name + "?");
+    if (w.textOf(card) != "Archive " + name + "?") std::fprintf(stderr, "  the card says \"%s\"\n", w.textOf(card).c_str());
+    // A press on the card confirms nothing: no button, and still asking.
+    const PrRect inside = w.bounds(card);
+    w.click(PrVec2{(inside.left + inside.right) / 2, (inside.top + inside.bottom) / 2});
+    w.frames(2);
+    CHECK(w.view.modal && w.link.sent.size() == sent);
     CHECK(w.link.sent.size() == sent);            // nothing sent while it asks
     w.key(PrAppKey('A'), PrAppKeyCode_KeyA);      // any other key: still asking, nothing typed or sent
     CHECK(w.view.modal && w.link.sent.size() == sent && w.ai().draft.empty());
@@ -1493,7 +1504,7 @@ void archiveAsksFirst() {
     sent = w.link.sent.size();
     w.commandW();
     w.key(PrAppKey_Enter, PrAppKeyCode_Enter);
-    CHECK(!w.view.modal && w.view.modalButtons.empty() && w.closesOf(sent, 3) == 1);
+    CHECK(!w.view.modal && w.closesOf(sent, 3) == 1);
     // In order: the stop of its turn, the archive, the ensure.
     std::vector<sync::ActionKind> kinds;
     for (std::size_t i = sent; i < w.link.sent.size(); ++i) kinds.push_back(w.link.sent[i].kind);
@@ -1747,9 +1758,11 @@ void archivedListLoads() {
 // when closed. iconic, for closing a session, and distinct from other sounds."; "please don't play the close overlay
 // sound when i go cmd-w on an ai session"): sounds.session_close, requested exactly once by each close and by nothing
 // else, on the press. Command-W on a terminal's tab closes it with the cue and no tab blip; the archive question
-// answered yes (Enter) requests it once and never the accept cue or the overlay's close beside it; backed out of by
-// Escape it requests `cancel` alone, by a press outside no close cue. Plants: drop View::chirpClosed from view.cpp's
-// CloseTab (the terminal check fails) or from FrameHost's archiveSession (each yes check fails); call it twice (every
+// answered yes (Enter) plays the generic selection sound alone, sounds.select, the tab's "bloop", and never the close cue
+// beside it (Glenn, 2026-12-05: "can you please make sure when I go \"enter\" in archive session, it just plays the same
+// \"bloop\" as tab selection? This is our generic \"selection\" sound see."); backed out of by Escape it requests
+// `cancel` alone, by a press outside no close cue. Plants: drop View::chirpClosed from view.cpp's CloseTab (the
+// terminal check fails); play the close cue on the archive's yes as well (each yes check fails); call it twice (every
 // "exactly once" fails); play the tab blip for the neighbour a close leaves selected (the terminal check fails).
 void everyCloseRequestsTheCloseCueOnce() {
     Window w({{1, "first"}, {2, "second"}, {3, "third"}, {4, "fourth"}});
@@ -1783,7 +1796,10 @@ void everyCloseRequestsTheCloseCueOnce() {
         w.names.clear();
         w.key(PrAppKey_Enter, PrAppKeyCode_Enter);
         CHECK(!w.view.modal && w.closesOf(sent, shown) == 1);
-        CHECK((w.names == std::vector<std::string>{"close"}));
+        CHECK((w.names == std::vector<std::string>{"select"}));
+        CHECK(w.heard.size() >= 1 && w.heard.back().startHz == w.view.windowApp.surface.tabChirp.startHz &&
+              w.heard.back().endHz == w.view.windowApp.surface.tabChirp.endHz &&
+              w.heard.back().durationMs == w.view.windowApp.surface.tabChirp.durationMs);  // the tab's own bloop
         w.open.erase(std::remove_if(w.open.begin(), w.open.end(), [shown](const auto& o) { return o.first == shown; }),
                      w.open.end());
         w.publish();

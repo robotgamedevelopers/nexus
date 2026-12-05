@@ -132,6 +132,9 @@ constexpr std::size_t kReportBytes = 1024;
 // outlast a passing fault, and the backoff gives a harness that is restarting (an update, a reboot of its service) two
 // minutes in all.
 constexpr int kMaxRecoveries = 3;
+// The most lines of ended work a session keeps for its AI's next send (Supervisor::noteEndedWork): a judgement, so a
+// driver that keeps failing to start cannot grow the store or the prompt without bound.
+constexpr std::size_t kMaxEndedWork = 16;
 constexpr Millis kRecoveryWindow = 10 * 60'000;
 
 // Which AI, how to start its driver, and the bounds.
@@ -270,6 +273,10 @@ struct Output {
     // Other AIs' messages written to the driver in this step (a turn's prompt, or into the running turn), each as
     // written: the hub marks each Nexus AI's message in it delivered (Hub::busWritten; models/BusMail.tla Open).
     std::vector<std::string> busWritten{};
+    // The ids of the Nexus AIs' messages written in this step, each from its own envelope's header (sync::busHeaderId),
+    // a batch's members each from theirs: what the hub marks delivered and the store keeps as the turn's messages
+    // (Hub::busWritten, Hub::turnMailAfter). A header quoted in a body is never one of them.
+    std::vector<std::string> busIds{};
     bool staleRetired = false;  // the step ended a driver adopted from an older build (retireStale): log it
     // What the step says in the server log alone, never in the transcript: a compaction that failed, or one left open
     // when its turn or its driver ended (models/Compaction.tla).
@@ -654,11 +661,21 @@ public:
     // calls it when the driver does not wait for a secret it asked for (Drivers::serve, preparePrompt, adopt).
     // Supervisor.tla RetireStale, StaleRetireNeverCutsWork, StaleEventuallyFresh.
     Output retireStale(Millis now);
-    // Processes the ended driver had started, ended with it (Drivers::collect, server/driver_jobs.h describeEnded):
-    // said to the AI at the front of its next send, in this server's memory only (a restarted server's AI hears it
-    // from its harness: Claude Code says on resume which background tasks it marked stopped, now true).
-    void noteEndedJobs(std::string what) { endedJobs_ = std::move(what); }
-    const std::string& endedJobs() const { return endedJobs_; }
+    // What became of the ended driver's background work (Drivers::endTree, server/driver_jobs.h endedWorkLines; and its
+    // reported sub-agents, exited()), one line each, never more than the evidence says. Kept in the session's durable
+    // driver state (sync::DriverState::endedWork) as one notice with a stable id: written at the front of the AI's
+    // next send (endedWorkBlock), and kept in the store until the driver confirms that turn (any line it sends for
+    // it). A restart or a driver's end before that sends it again, labelled possibly repeated. At most kMaxEndedWork
+    // lines are kept: the newest, after one line counting the rest.
+    void noteEndedWork(std::vector<std::string> lines);
+    const std::vector<std::string>& endedWork() const { return state_.endedWork; }
+    // Fresh evidence about lines already kept (Drivers::sweep: a read of the process table after the end), each a key
+    // (jobKey, "zsh (pid 102)") and the line that replaces the one opening with it. Applied to the notice not yet
+    // written; held until the notice is confirmed when it is in flight (so nothing written is changed under it).
+    Output endedWorkSeen(std::vector<std::pair<std::string, std::string>> seen);
+    // The block a send opens with: the notice's id, whether it is possibly repeated and why, then each line.
+    static std::string endedWorkBlock(const std::vector<std::string>& lines, std::uint64_t id = 0,
+                                      std::uint8_t repeat = 0);
 
     // ---- Why a driver is down, and an admin's start (docs/continuity.md, "Why a driver is down") ----
     // How the last driver ended: its exit as the host said it ("exited with status 0", "killed by signal 9"), and the
@@ -690,7 +707,10 @@ public:
     // nothing waiting the AI shows idle and its next prompt or message starts its driver. Never a login asked: a hold
     // for a sign-in is never lifted (Supervisor.tla AdminStart, AdminNeverPastSignIn, AdminStartMends).
     Output adminStart(Millis now);
-    // Said to the AI at the front of its next send, once, as noteEndedJobs is: who started its driver again, and why it
+    // The notice in flight will not be confirmed (a restart: why 1; its driver ended: why 2): it is to be sent again,
+    // labelled, with the newer evidence seen meanwhile over the lines it supersedes.
+    void resendEndedWork(std::uint8_t why);
+    // Said to the AI at the front of its next send, once: who started its driver again, and why it
     // was down (Drivers, after adminStart). In this server's memory only.
     void noteStartedBy(std::string what) { startedBy_ = std::move(what); }
 
@@ -734,6 +754,7 @@ private:
     void startDriver(Millis now);
     void writeNext();
     bool batchBus();
+    std::vector<std::string> batchIds_;     // the members' header ids of the batch batchBus last joined
     void retire(Millis now);
     bool weaker() const;
     void stopWeaker(Millis now);
@@ -757,7 +778,6 @@ private:
     bool continuing_ = false;           // gathered_ goes on the block the last Reply cut (a steer, the entry limit)
     std::uint32_t childAgents_ = 0;
     std::vector<std::string> childLabels_;
-    std::string endedJobs_;             // noteEndedJobs, until the next send carries it
     std::string startedBy_;             // noteStartedBy, until the next send carries it
     Ended lastEnd_;                     // how the last driver ended (lastEnd), not carried by a swap
     std::string ending_;                // why the server is ending the driver alive, for lastEnd_ at its exit

@@ -1647,7 +1647,7 @@ void FrameHost::wire() {
     // Command-W, answered yes: a stop of the session's turn, then the session archived (a close that says so, carried
     // out while its AI works too) and an ensure of its AI (sync::closeActions). The tab shows the neighbour.
     // The session is the one the tab shows, or (Command-W from the open session menu) another live session of its AI.
-    view->archiveSession = [this](std::uint64_t id) {
+    view->archiveSession = [this](std::uint64_t id, bool closeCue) {
         if (!model->tab_count() || !link) return;
         const bool shown = mirror.session(model->tab(model->active()).id) == id;
         bool live = shown;
@@ -1659,7 +1659,9 @@ void FrameHost::wire() {
             view->problem = "This tab shows no session that can be archived.";
             return;
         }
-        view->chirpClosed();    // the close cue, once, in place of any accept cue, before the sends (view.h)
+        // The close cue, once, before the sends (view.h), unless the question's yes played its accept cue in its place
+        // (Glenn, 2026-12-05: Enter on "Archive <session name>?" plays the generic selection sound alone).
+        if (closeCue) view->chirpClosed();
         for (auto action : actions) link->send(std::move(action));
     };
     // Command-L: a page of the AI's archived sessions (LinkPort::requestArchived; stepArchived takes the answers).
@@ -2817,9 +2819,10 @@ bool FrameHost::route(const PrAppEvent& e) {
     // close it, the scrolling keys and the wheel scroll it, and nothing reaches the prompt, the transcript, the
     // dashboard, a terminal or the strip.
     if (view->help.open && isInputEvent(e)) return helpInput(*view, ui, e);
-    // While a policy modal shows (view.cpp modalCard; window.star _modals): Enter is its yes, on its press, and it is
-    // gone in the frame it is pressed in (Glenn, 2026-12-04: "press enter, yes. cancel no."; Escape, above, dismissModal,
-    // is its no). A press reaches its buttons through Prax, and no other key reaches anything.
+    // While a policy modal shows (view.cpp modalCard; window.star _modals): Enter answers it, on its press, and it is
+    // gone in the frame it is pressed in (Glenn, 2026-12-05: "enter archives, esc cancels"; Escape, above, dismissModal,
+    // backs out). A press goes to Prax, which backs out of the modal on a press outside the card; the card has no buttons
+    // and a press on it confirms nothing ("There is not any YES or NO buttons."). No other key reaches anything.
     if (view->modal && isInputEvent(e)) {
         if (e.kind == PrAppEventKind_PointerDown || e.kind == PrAppEventKind_PointerUp ||
                 e.kind == PrAppEventKind_PointerMove)

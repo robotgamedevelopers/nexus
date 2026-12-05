@@ -1437,7 +1437,13 @@ void Server::control(int fd) {
         handoverStop_ = true;
         return;
     }
+    // Refused while a swap is pending (Handover.tla SwapNotDraining): the swap ends first, by itself.
     if (request == "drain") {
+        if (const std::string refused = drainRefusal(swapTarget_); !refused.empty()) {
+            std::fprintf(stderr, "nexus-server: `drain` refused: a swap to build %s is pending\n", swapTarget_.c_str());
+            writeAll(fd, refused + "\n");
+            return;
+        }
         drain_.request(static_cast<std::uint64_t>(nowMs()));
         writeAll(fd, "OK\n");
         return;

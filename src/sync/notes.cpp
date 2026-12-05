@@ -309,6 +309,44 @@ bool removeWake(Notes& notes, const std::string& id) {
     return true;
 }
 
+std::string dropWakeGone(Notes& notes, const std::string& id, std::uint64_t now, bool tellAuthor, bool* removed) {
+    if (removed) *removed = false;
+    const auto it = std::find_if(notes.wakes.begin(), notes.wakes.end(), [&](const Wake& w) { return w.id == id; });
+    if (it == notes.wakes.end()) return std::string();
+    const Wake gone = *it;
+    notes.wakes.erase(it);
+    if (removed) *removed = true;
+    if (!tellAuthor || gone.author == gone.to || gone.author == kNexusAuthor) return std::string();
+    // Its subject, cut to a line's worth at a character's edge, names it; the id is what scheduled showed.
+    std::string subject = gone.subject;
+    if (subject.size() > 200) {
+        std::size_t cut = 200;
+        while (cut > 0 && (static_cast<unsigned char>(subject[cut]) & 0xC0) == 0x80) --cut;
+        subject = subject.substr(0, cut) + "...";
+    }
+    const std::string what = gone.every == 0 ? "timed message " : "timer (every " + durationText(gone.every) + ", key " +
+                                                                      gone.key + ") ";
+    return postNexusNote(notes, gone.author, "Your " + what + gone.id + " to " + gone.to + " was dropped",
+                         "Your " + what + gone.id + " to " + gone.to + " (\"" + subject + "\") was dropped, undelivered: " +
+                             gone.to + " is no longer an AI of this nexus. Nothing of it will come again; set it anew "
+                             "to another AI if it is still wanted.",
+                         now);
+}
+
+std::string postNexusNote(Notes& notes, const std::string& to, const std::string& subject, const std::string& body,
+                          std::uint64_t now) {
+    std::string text = body;
+    if (characters(subject) + characters(text) > kMaxNoteChars) {
+        std::size_t cut = std::min(text.size(), kMaxNoteChars > characters(subject) + 3 ?
+                                                    kMaxNoteChars - characters(subject) - 3 : std::size_t{0});
+        while (cut > 0 && (static_cast<unsigned char>(text[cut]) & 0xC0) == 0x80) --cut;
+        text = text.substr(0, cut) + "...";
+    }
+    Wake w{numbered(notes, "nw-"), kNexusAuthor, to, now, now, subject, text, {}, 0, 0, 0};
+    notes.wakes.push_back(w);
+    return w.id;
+}
+
 bool cancelWake(Notes& notes, const std::string& ai, const std::string& id, std::string* why) {
     const auto it = std::find_if(notes.wakes.begin(), notes.wakes.end(), [&](const Wake& w) { return w.id == id; });
     if (it == notes.wakes.end() || (it->author != ai && it->to != ai)) {

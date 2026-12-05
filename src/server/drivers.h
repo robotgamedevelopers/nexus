@@ -91,6 +91,10 @@ constexpr std::size_t kMaxDriverInput = 2 * (driver::kMaxQueued + 2) * driver::k
 // alive between turns, and its driver reports neither.
 inline constexpr std::array<std::string_view, 4> kRetireAtIdleHarnesses{"codex", "muse", "grok", "antigravity"};
 
+// How long after its SIGKILL a driver's end reads the process table again, for evidence that what it killed is gone
+// (Drivers::sweep). A judgement: a SIGKILL takes effect at once, and the read costs about a millisecond.
+constexpr Millis kKillLookMs = 100;
+
 class Drivers : public sync::Responder {
 public:
     // Process and pipe seam so tests and trace walks (tests/server/pass_walk.cpp) run Drivers over in-memory pipes
@@ -416,6 +420,7 @@ private:
         std::string broken;             // which: "output" or "input"
         bool brokenTold = false;        // the supervisor was told
         Tracked tracked;                // every process it started, seen so far (server/driver_jobs.h track)
+        Tracked finished;               // background jobs seen to end on their own since its last write (endJobs)
     };
     struct Slot {
         explicit Slot(Supervisor s) : sup(std::move(s)) {}
@@ -459,7 +464,9 @@ private:
     std::vector<sync::SessionChange> preparePrompt(sync::SessionId id, const std::string& prompt, std::string* busRefusal,
                                                    bool person, bool goalCommand = false);
     // `id` given (the driver's own step, commit): a failure is told in plain words (plainEntry); else as it is.
-    std::vector<sync::SessionChange> changes(const Output& out, const Supervisor& sup, sync::SessionId id = 0) const;
+    // `session`: the session whose stored state the step follows (its turnMail; 0: `id`).
+    std::vector<sync::SessionChange> changes(const Output& out, const Supervisor& sup, sync::SessionId id = 0,
+                                             sync::SessionId session = 0) const;
     bool hiddenFailure(sync::SessionId id, const Effect& e) const;
     sync::EntryRef plainEntry(sync::SessionId id, const Effect& e) const;
     bool showOpen(sync::SessionId id, const Slot& t);
@@ -507,6 +514,8 @@ private:
         sync::SessionId id = 0;
         EndPlan plan;   // what the end signalled (planEnd): its targets are what the sweep may end
         Millis deadline = 0;
+        std::string asked;      // when nexus asked them to stop (SIGTERM), for what the AI is told
+        bool killed = false;    // SIGKILL sent to what was left: the next read is the last look
     };
     std::vector<Sweep> sweeps_;
     Millis nextLook_ = 0;       // the next look at the drivers' trees (kJobRefreshMs)
@@ -518,7 +527,7 @@ private:
     void endTree(sync::SessionId id, Slot& t, Millis now);
     // What endTree signals of a driver's tree, for any driver process (a slot's, or a swap record entry dropped:
     // endDropped): its background jobs SIGTERM now, a sweep for SIGKILL after the grace, one line logged.
-    EndPlan endJobs(sync::SessionId id, Process& p, Millis now);
+    EndPlan endJobs(sync::SessionId id, Process& p, Millis now, std::vector<std::string>* lines = nullptr);
     // One session as start() makes it: false when the store did not take a step.
     bool startSession(sync::SessionId id, Millis now);
     // The swap record's entries adopt() dropped, ended by endDropped once the image serves (never before: a refusal
@@ -567,6 +576,9 @@ private:
     // The wakes and the board (sync/notes.h, server/note_store.h; docs/notes.md): read at the first use.
     std::unique_ptr<NoteStore> notes_;
     bool notesTried_ = false;
+    // A due wake refused for a cause that may pass (Hub::NoteDelivery::Refused): kept, and tried again no sooner than
+    // this wall time; logged once per wake, not on every pass.
+    std::map<std::string, std::uint64_t> wakeRetry_;
     NoteStore* noteBook();
     std::uint64_t wallNow() const { return options_.wall ? options_.wall() : 0; }
     // nexus_bus_status's notes verbs: scheduled, cancel, board, board post | read | save | take. Empty: not one. A verb
