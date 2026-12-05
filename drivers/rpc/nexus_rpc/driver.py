@@ -214,6 +214,17 @@ def end_tree(tree, keep=()):
             pass
 
 
+_EMAIL = re.compile(r"[^\s\"'<>(),;:]+@[^\s\"'<>(),;:]+")
+_TOKENISH = re.compile(r"[A-Za-z0-9_\-+/=.~]{24,}")
+
+
+def redacted(text):
+    """A harness's error text for the server's log: one line, at most 600 characters, every address and every run that
+    could be a token or key (24 or more token characters) replaced."""
+    line = " ".join(str(text or "").split())
+    return _TOKENISH.sub("[redacted]", _EMAIL.sub("[email]", line))[:600]
+
+
 def refused(method, err):
     """The harness refused a call: which, and its own words for why (one line, at most 300 characters), so a person
     sees the reason rather than only that it refused."""
@@ -385,6 +396,8 @@ class Rpc:
                     # harness says why.
                     failure.ambiguous = code == "no-credential"
                     failure.detail = json.dumps(err.get("data"))[:2000] if err.get("data") is not None else ""
+                    failure.method = method
+                    failure.rpc_code = err.get("code")
                     raise failure
                 return msg["result"]
 
@@ -434,6 +447,7 @@ class Turn:
         self.results = {}       # sub-agents' results the AI has not had, for the next turn (backends.codex_gather)
         self.paths = {}         # each Codex sub-agent's path, by its thread (backends.codex_gather)
         self.resets_at = None   # when an exhausted quota window resets, Unix seconds, as the harness said (codex_quota)
+        self.credits_out = False  # Grok's billing, read this turn, said the included credits are used up (grok_quota)
         self.usage = {}         # the turn's token counts as the harness reported them, for its done (Turn.tokens)
         self.session_cost = None  # the harness's own estimate of the whole session's cost in USD, for its done
         # The model (and, on ACP, the effort) the harness session was set to; a kept host's next turn sets what the
@@ -752,6 +766,25 @@ class Turn:
                   file=sys.stderr, flush=True)
             return None
         return self.resets_at
+
+    async def grok_refused(self, rpc, exc, code, cause):
+        """Grok 1.0.100 refuses a prompt on an account whose included credits are used up with only a JSON-RPC
+        "Internal error" (johnny, 2026-12-05 from 17:18Z: every prompt, the server log saying nothing else), never a
+        typed limit (turn_quota). Glenn, 2026-12-05: "I think Johnny is out of credits, but due to something specific to
+        Grok we are not picking up on it." The refusal's own data goes to the server's log (redacted), so the next one
+        is diagnosable. Grok's own billing then decides: the read this turn's start made (grok_quota), else the one
+        query of it (ask_reset: once, until a turn is answered with no error, so never a loop). Used up, and no
+        on-demand billing: out of credits, with the period's end as the reset time. Anything else, or a read that
+        cannot tell: the refusal stays what it was, never a cause made up."""
+        print(f"nexus-rpc-driver: grok turn {self.number}: session/prompt refused: code {getattr(exc, 'rpc_code', None)}, "
+              f"{redacted(cause)}; data {redacted(getattr(exc, 'detail', '')) or 'none'}", file=sys.stderr, flush=True)
+        if not self.credits_out:
+            await self.ask_reset(rpc)
+        if not self.credits_out:
+            return code, cause
+        print(f"nexus-rpc-driver: grok turn {self.number}: its billing says the included credits are used up: "
+              f"out of credits", file=sys.stderr, flush=True)
+        return "usage-limit", str(usage_limit())
 
     def missing(self):
         self.args.resume = None
@@ -1072,6 +1105,8 @@ class Turn:
                 except (OSError, ValueError):
                     code = "other"
                     cause = "The provider refused the login, and nexus could not update its enrollment receipt."
+            if code == "harness" and self.harness == "grok" and getattr(exc, "method", None) == "session/prompt":
+                code, cause = await self.grok_refused(rpc, exc, code, cause)
             # Out of credits: when they come back, only as the harness said it (docs/driver-protocol.md resets_at):
             # its failure's own time, else the usage it reported on the turn, else one query of its usage read.
             at = None
