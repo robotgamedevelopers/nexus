@@ -1367,7 +1367,7 @@ The window checks the bytes again when they arrive, shows at most eight images a
 
 The optional `sounds` entries `open`, `close`, `dialog`, `confirm`, `cancel`, and `ready` use the same chirp fields. The client remembers /quiet across launches. /quiet off and /loud restore sound.
 
-Copying selected transcript text clears its highlight and plays `sounds.copy`. All cues pass through the client audio player, where `/quiet` mutes cues for the selected session and account.
+Copying selected transcript text clears its highlight and plays `sounds.copy`. All cues pass through the client audio player, where `/quiet` mutes cues for the selected session and account. With `NEXUS_SILENT=1` in its environment the window plays no cue at all (its audio output is never opened) and posts no system notification: every test, screenshot, mock and bench run sets it, so tests and benches make no sound and show nothing (AGENTS.md).
 
 In an AI chat, `transcript_scroll_keys` maps key chords to `top`, `bottom`, `page_up` or `page_down`. Command-Option-Up and Command-Option-Down (and Control-Up and Control-Down) snap to the oldest and newest displayed output. Page Up and Page Down move one viewport. The prompt retains focus.
 

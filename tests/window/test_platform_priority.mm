@@ -1,4 +1,6 @@
-// Exercise the real macOS scheduling calls without displaying or activating a window.
+// Exercise the real macOS scheduling calls without displaying or activating a window. It still connects to the window
+// server (NSApplication, NSWindow), so it runs only where display_guard.h allows.
+#include "display_guard.h"
 #include "platform.h"
 #include <cstdio>
 #include <cmath>
@@ -351,6 +353,7 @@ static int run() {
 }
 
 int main() {
+    if (const int refused = nexus_test::refuseWithoutTestDisplay("nexus_platform_priority_tests")) return refused;
     const int failed = run();
     if (failed) std::fprintf(stderr, "nexus_platform_priority_tests: check %d failed\n", failed);
     return failed;
