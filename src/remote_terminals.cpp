@@ -294,6 +294,26 @@ std::string RemoteTerminals::title(std::size_t id) {
     return t->now && !t->now->title.empty() ? t->now->title : std::string("Terminal");
 }
 
+bool RemoteTerminals::reopenable(std::size_t id) {
+    const Tab* t = find(id);
+    return t != nullptr && t->terminal != 0 && t->fate == sync::TerminalFate::Running && !t->closedElsewhere &&
+        t->refused.empty();
+}
+
+bool RemoteTerminals::rekey(std::size_t from, std::size_t to) {
+    auto it = tabs_.find(from);
+    if (it == tabs_.end() || from == to || tabs_.count(to) != 0) return false;
+    auto node = tabs_.extract(it);
+    node.key() = to;
+    tabs_.insert(std::move(node));
+    if (auto s = scales_.find(from); s != scales_.end()) {
+        scales_[to] = s->second;
+        scales_.erase(from);
+    }
+    closeAsked_.erase(from);
+    return true;
+}
+
 void RemoteTerminals::setTextScale(float k) {
     scale_ = k;
 }

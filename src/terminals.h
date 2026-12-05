@@ -88,6 +88,9 @@ public:
     std::string programTitle(std::size_t id);
     void setTextScale(float k) override;
     void setFontFamily(const std::string& family) override;
+    // Undo close (view.h Terminals): a shell started and running in its tab, with no line in its place.
+    bool reopenable(std::size_t id) override;
+    bool rekey(std::size_t from, std::size_t to) override;
 
     void closeAll();
     // Reads each terminal's foreground process and title, once a frame at the frame's `time` in seconds, for its label.
