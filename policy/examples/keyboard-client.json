@@ -80,8 +80,5 @@
   },
   "centered_account_menu": true,
   "sign_in_on_select": true,
-  "account_picker_shortcuts": {
-    "Command+ArrowUp": "previous",
-    "Command+ArrowDown": "next"
-  }
+  "account_picker_shortcuts": {}
 }

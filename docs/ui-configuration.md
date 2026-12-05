@@ -241,7 +241,6 @@ canonical, and `docs/policy.md` documents the existing style groups.
 | `bubble_max_percent` | `83` |
 | `person_bubble_max_percent` | `50` |
 | `attachment_stamp_size` | `72` (a pending attachment's stamp, a square) |
-| `attachment_stamp_offset` | `14` (no longer drawn: pending attachments stand in a row, `footer_padding` apart, since 2026-12-03) |
 | `attachment_stamp_stack` | `4` (how many stamps show in the row, the newest; a count says how many more there are) |
 | `column_inset` | `16.8` |
 | `tool_size` | `21.84` |
@@ -456,19 +455,17 @@ checks every row of this table with the setting on and off for Linux and Windows
 | `disconnected_label` | `"Disconnected"`: the card over every dashboard and AI tab while the server is lost (terminal tabs show none) |
 | `prompt_failure` | `"Prompt application: {reason}"` |
 | `prompt_limit` | `"draft exceeds the prompt limit"` |
-| `connect_sign_out` | `"Connect to the nexus server to sign out."` |
+| `connect_sign_out` | `"Connect to the nexus server to log out."` |
 | `enable_sign_out` | `"Enable the sign_out operation in the client prompt policy to use /logout."` |
 | `combined_message_limit` | `"The combined message exceeds 32 KB. Shorten the current line before adding it."` |
 | `logout_needs_sign_in` | `"{ai} will ask you to sign in."` |
 | `account_switch_pending` | `"{ai} has no accounts on this server, or a switch is on its way."` |
-| `secret_requested_by_app` | `"asked by nexus"` |
-| `secret_requested_by` | `"asked by {asker}"` |
 | `account_title` | `"Account"` |
 | `sign_in_title` | `"Sign in"` |
 | `sign_out_title` | `"Sign out"` |
 | `cancel` | `"Cancel"` |
-| `logout_confirmation` | `"Sign {ai} out of {account}? This deletes its saved login."` |
-| `logout_failed` | `"Could not sign out. Your account is unchanged."` |
+| `logout_confirmation` | `"Log {ai} out of {account}? This deletes its saved login."` |
+| `logout_failed` | `"Could not log out. Your account is unchanged."` |
 | `no_linked_accounts` | `"No accounts are linked to this AI."` |
 | `no_signed_in_account` | `"{ai} has no signed-in account."` |
 | `sign_in_another` | `"Sign in to another account…"` |
