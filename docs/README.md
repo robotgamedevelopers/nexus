@@ -99,8 +99,9 @@ the Keychain, the environment or another tool's directory (`~/.claude` included)
 ```
 ~/.nexus/client/                the window
     config                      its settings: `nova-config <path>`, `server <host>`
-    tab-order.txt, selected-tab.txt, text-scale.txt, terminals.txt
-                                its saved order, selection, text size and terminals
+    tab-order.txt, tab-layout.json, selected-tab.txt, text-scale.txt, hide-mode.txt, terminals.txt
+                                its saved order, layout, selection, text size, hide mode and terminals (every
+                                window, desktop, iOS and Android, keeps these through src/client_home_keep.h)
     kept-drafts.txt, kept-drafts.lock
                                 the drafts of AIs taken off a server, kept by server and name until they return,
                                 and the lock every window's change of them takes
