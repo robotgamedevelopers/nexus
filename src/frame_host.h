@@ -384,6 +384,7 @@ struct FrameHost {
     bool isDismissKey(const PrAppEvent& e) const;   // the policy's ui_keys.dismiss (Escape), no other modifier
     bool composingInField() const;                  // an input method composes in the focused text field
     bool dismissLift_ = false;              // the Escape that backed out of a modal is down: its lift is taken too
+    std::optional<PrVec2> outsideTap_;      // a finger went down outside an open picker's card, here: its lift closes it
     bool stripPress_ = false;               // the press under way began in the tab strip, while the card held the tab
     PrUi* ui = nullptr;                     // the window's tree's context, while the window is open; null cuts nothing
     // One round of the window under `root`.
