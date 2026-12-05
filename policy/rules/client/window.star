@@ -402,9 +402,9 @@ _HELP_SECTIONS = [
 _HELP_GROUPS = [
     {"title": "Essentials", "items": ["overlay", "escape", "help", "hide_app", "zoom_in", "zoom_out"]},
     {"title": "AI",
-     "items": ["model", "effort", "stop", "prompt_history", "hide_mode", "session_load", "account_switch",
-               "account_shortcut", "account_picker_shortcut", "picker", "complete", "limit_account", "limit_model",
-               "scroll_page", "scroll_top", "scroll_bottom", "find_open", "find_next", "find_previous", "find_bar_step",
+     "items": ["model", "effort", "stop", "prompt_history", "hide_mode", "account_switch", "account_shortcut",
+               "account_picker_shortcut", "picker", "complete", "limit_account", "limit_model", "scroll_page",
+               "scroll_top", "scroll_bottom", "find_open", "find_next", "find_previous", "find_bar_step",
                "find_bar_close"]},
     {"title": "Sound", "items": ["/quiet", "/loud"]},
     {"title": "Prompt",
@@ -414,7 +414,7 @@ _HELP_GROUPS = [
     {"title": "Tabs",
      "items": ["tab_select", "tab_step", "session_new", "session_archive", "session_step", "terminal_open", "tab_close",
                "tab_move", "dashboard_reload", "tab_type"]},
-    {"title": "Conversation", "items": ["/clear", "/compact", "/goal", "/name", "/stop"]},
+    {"title": "Conversation", "items": ["session_load", "/clear", "/compact", "/goal", "/name", "/stop"]},
     # The account command first: "It's the first thing you should know about." (Glenn, 2026-12-02, of it as /select)
     {"title": "Model and account", "items": ["/account", "/model", "/effort", "/logout", "/usage", "/info"]},
 ]
