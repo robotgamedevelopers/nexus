@@ -5549,6 +5549,31 @@ struct PressWindow {
     bool scannerBusy() { return h.view.scannerOf(tab) != nullptr && h.view.scannerOf(tab)->busy; }
 };
 
+// One full send must reach the busy turn before the server has echoed the bubble.
+void commandEnterNudgesBeforeQueueEcho() {
+    PressWindow w;
+    auto& h = w.h;
+    w.activity = sync::Activity::Working;
+    w.publish();
+    h.type("first");
+    h.enter();
+    h.enter();
+    CHECK(w.sent() == 1 && w.link.sent.back().kind == sync::ActionKind::Queue);
+    CHECK(h.active().held.empty() && h.active().queue.empty());
+    w.played.clear();
+    h.enter(style::kCommand);
+    CHECK(w.sent() == 2 && w.link.sent.back().kind == sync::ActionKind::TakeQueue);
+    CHECK(w.link.sent.back().session == w.session);
+    CHECK((w.played == std::vector<std::string>{"nudge"}));
+    h.type("also this");
+    h.enter(style::kCommand);
+    CHECK(w.sent() == 4);
+    if (w.sent() == 4) {
+        CHECK(w.link.sent[w.base + 2].kind == sync::ActionKind::Queue && w.link.sent[w.base + 2].text == "also this");
+        CHECK(w.link.sent.back().kind == sync::ActionKind::TakeQueue);
+    }
+}
+
 // "/goal <text>" is a send: the sent bubble and the send blip on the press, and the gold goal overlay with them, before
 // any server state. The server taking it is silent and the overlay stays; a goal the server refuses goes. "/goal" alone
 // and "/goal clear" are commands: no bubble, no blip. Plant: drop the goal from the blip's test in view.cpp promptKey, or
@@ -13620,6 +13645,7 @@ const InputCase kInputCases[] = {
     {"longUnbrokenTextWraps", [] { longUnbrokenTextWraps(); }},
     {"noAIsShowsTheNotice", [] { noAIsShowsTheNotice(); }},
     {"primaryChatUsesTheOrdinaryComposer", [] { primaryChatUsesTheOrdinaryComposer(); }},
+    {"commandEnterNudgesBeforeQueueEcho", [] { commandEnterNudgesBeforeQueueEcho(); }},
     {"sentWhileWorkingShowsQueuedThenTheSecondEnterNudges", [] { sentWhileWorkingShowsQueuedThenTheSecondEnterNudges(); }},
     {"goalShowsOnThePress", [] { goalShowsOnThePress(); }},
     {"stopShowsNoGreyAheadOfTheServer", [] { stopShowsNoGreyAheadOfTheServer(); }},
@@ -13817,7 +13843,7 @@ int main(int argc, char** argv) {
     if (argc >= 3 && std::string(argv[1]) == "--scanner-frames") return scannerFrames(argc, argv);
     if (argc == 3 && std::string(argv[1]) == "--nudge-shot") return nudgeShot(argv[2]);
     if ((argc == 3 || argc == 4) && std::string(argv[1]) == "--queue-shot") return queueShot(argv[2], argc == 4);
-    if (argc == 2 && std::string(argv[1]) == "--nudge") { emptyEnterWhileWorkingTakesTheQueue(); emptyEnterNudgeFlashesTheScanner(); idleNudgeFlashesTheStoppedCell(); sentWhileWorkingShowsQueuedThenTheSecondEnterNudges(); if (failures) std::fprintf(stderr, "%d checks failed\n", failures); return failures ? 1 : 0; }
+    if (argc == 2 && std::string(argv[1]) == "--nudge") { commandEnterNudgesBeforeQueueEcho(); emptyEnterWhileWorkingTakesTheQueue(); emptyEnterNudgeFlashesTheScanner(); idleNudgeFlashesTheStoppedCell(); sentWhileWorkingShowsQueuedThenTheSecondEnterNudges(); if (failures) std::fprintf(stderr, "%d checks failed\n", failures); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--immediate") {
         goalShowsOnThePress();
         stopShowsNoGreyAheadOfTheServer();

@@ -1308,9 +1308,11 @@ def handle(event, state, config):
         # LOCKED (AGENTS.md, Stopping). Glenn, 2026-12-02: "the interrupt sound and fx (knight rider) on the actual
         # nudge." "(and cosmetic, if notihng to interrupt... ai is not working)" "(or nothing that the interrupt would
         # advance the AI too...)": idle, or working with nothing sent and unread, the nudge is cosmetic.
-        # Command-Enter on nothing is the cosmetic nudge, never a take (Glenn, 2026-12-03: "cmd-enter on nothing."
-        # "--> cosmetic nudge."; the one interrupt stays the empty Enter).
+        # A full send also takes bubbles already on the link or waiting on the server.
+        # The server checks its open turn and queue together when the take arrives.
         if state["key"] == "Command+Enter" and not state["text"].strip() and not state.get("held", False):
+            if state.get("queued", 0) > 0:
+                return [{"op": "nudge"}, {"op": "take_queue"}]
             return [{"op": "nudge"}]
         if state["key"] == "Enter" and not state["text"].strip() and not state.get("held", False):
             if state.get("busy", False) and state.get("queued", 0) > 0:
@@ -1330,8 +1332,9 @@ def handle(event, state, config):
             # with nothing to interrupt they are cosmetic (Glenn, 2026-12-02: "If there is NOTHING to interrupt the AI
             # for. play the fucking sound and thing and make it cosmetic."; "i did a full send on a queue of 3 bubbles.
             # no nudge. no interrupt sound."). There is no silent full send.
-            if state["key"] == "Command+Shift+Enter" or (state["key"] == "Command+Enter" and state.get("held", False)):
-                if state.get("busy", False):
+            full_send = state["key"] == "Command+Enter" and (state.get("held", False) or state.get("queued", 0) > 0)
+            if full_send or state["key"] == "Command+Shift+Enter":
+                if full_send or state.get("busy", False):
                     return [{"op": "nudge"}, {"op": "interrupt"}, {"op": "release"}]
                 return [{"op": "nudge"}, {"op": "release"}]
             if state["key"] == "Command+Enter" or (state["key"] == "Enter" and not state["text"].strip()):

@@ -594,6 +594,7 @@ struct View {
         std::string text;
         bool hidden = false;
         uint64_t session = 0;
+        bool wakeOnSend = false;
     };
     // Whether a sending bubble shows on tab `tab` now: its tab's, of the session the tab shows (tabSession; unset: every
     // one of its tab's).
