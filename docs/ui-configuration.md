@@ -565,12 +565,9 @@ checks every row of this table with the setting on and off for Linux and Windows
 | `sign_in_code_hint` | `"Paste the code here"` |
 | `vault_title` | `"Secrets"` |
 | `vault_enter_value` | `"Enter the value, then press Return to save."` |
-| `vault_saving` | `"Saving…"` |
-| `vault_opening` | `"Opening…"` |
 | `vault_save_failed` | `"Could not save. Press Return to retry."` |
 | `vault_unavailable` | `"The vault is unavailable. Close and try again."` |
 | `vault_failed` | `"The vault request failed."` |
-| `vault_saved` | `"Saved."` |
 | `vault_empty` | `"No stored secrets. Use /secrets set NAME to add one."` |
 
 A paste of 4 KiB of text or more, a clipboard image, a clipboard file, and a
