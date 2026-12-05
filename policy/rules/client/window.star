@@ -232,6 +232,51 @@ def _close_words(config):
     words.update(config.get("close_session", {}))
     return words
 
+# The window's modals, as data (Glenn, 2026-12-04: "There should be standardized code that can just be called by
+# starlark to create these type of model dialogs", "All modals should be one thing, with configuration passed in from
+# starlark", "There should be no duplication across different models."). The window draws every one with the same code
+# (src/view.cpp modalCard): a rounded card centred on the whole window over the dimmed window, the pulsing orange
+# outline, and the question (Glenn, 2026-12-04: "no rounded yes/no buttons", "just the question.", "enter/esc are
+# implicit.", "we are MINIMAL here"): Enter is yes, Escape (or a press outside the card) is no, each on its press. A
+# declaration says only what differs from _MODAL_DEFAULTS: its title, its lines ({name} fields the window fills: {ai},
+# {account}), its buttons, the action its "yes" runs (one the window knows: window_app.h kModalActions), and own_cue
+# when that action plays its own cue (a session closed plays the close cue, never the accept cue as well). Every modal
+# plays the same accept and cancel cues (sounds.confirm, sounds.cancel); no declaration chooses its own. A fork
+# rewords or adds one with `modals` in its config, by id, over these.
+_MODAL_DEFAULTS = {
+    "lines": [],
+    "fields": [],
+    "buttons": [],
+    "own_cue": False,
+    "cancel_cue": True,
+    "open_cue": False,
+    # The title is centred across the card (Glenn, 2026-12-04: "CENTER THE TITLE HORIZONTALLY"); "left" is the other.
+    "title_align": "center",
+}
+
+def _modals(config):
+    text = config.get("ui_text", {})
+    sign_out = text.get("sign_out_title", "Log out")
+    declared = {
+        # Command-W on an AI's tab (Glenn, 2026-12-04: "Archive session?", "press enter, yes. cancel no.").
+        # It shows with a cue of its own, the close cue's higher note (open_cue; Glenn, 2026-12-04: "or possibly, play the
+        # sound when it shows?", "the higher pitched on", "then the exit sound makes sense"), so backing out has
+        # something to answer.
+        "archive_session": {"title": "Archive session?", "action": "archive_session", "own_cue": True, "open_cue": True},
+        # /logout: which account, in the question alone.
+        "logout": {"title": sign_out + " of {account}?", "action": "logout"},
+    }
+    for name, change in config.get("modals", {}).items():
+        merged = dict(declared.get(name, {}))
+        merged.update(change)
+        declared[name] = merged
+    modals = {}
+    for name, declaration in declared.items():
+        modal = dict(_MODAL_DEFAULTS)
+        modal.update(declaration)
+        modals[name] = modal
+    return modals
+
 # /help: a full-window sheet over the whole page (Glenn, 2026-12-01: "I suggest a full screen popup over the whole page,
 # with cancel on ESC to leave it. And separate out a nice display of the slash commands and the keyboard commands,
 # grouped nicely by function if possible."). The policy answers the help event with the sheet, as data: its words, its
@@ -320,9 +365,10 @@ _HELP_SECTIONS = [
 _HELP_GROUPS = [
     {"title": "Essentials", "items": ["overlay", "escape", "help", "hide_app", "zoom_in", "zoom_out"]},
     {"title": "AI",
-     "items": ["model", "effort", "stop", "hide_mode", "account_switch", "account_shortcut", "account_picker_shortcut",
-               "picker", "complete", "limit_account", "limit_model", "scroll_page", "scroll_top", "scroll_bottom",
-               "find_open", "find_next", "find_previous", "find_bar_step", "find_bar_close"]},
+     "items": ["model", "effort", "stop", "prompt_history", "hide_mode", "account_switch", "account_shortcut",
+               "account_picker_shortcut", "picker", "complete", "limit_account", "limit_model", "scroll_page",
+               "scroll_top", "scroll_bottom", "find_open", "find_next", "find_previous", "find_bar_step",
+               "find_bar_close"]},
     {"title": "Sound", "items": ["/quiet", "/loud"]},
     {"title": "Prompt",
      "items": ["hold", "send_now", "force_send", "newline", "clear_draft", "quote_click", "select_edge", "word_move",
@@ -504,7 +550,7 @@ def _help_key_rows(config, names, pc = False, platform = "macos"):
     row("tab_step", step.get("-1", []) + step.get("1", []), "Previous or next tab")
     row("session_new", window_keys.get("new_session", []), "New session with this AI")
     row("session_step", window_keys.get("previous_session", []) + window_keys.get("next_session", []),
-        "Previous or next session")
+        "Session menu: previous or next")
     row("terminal_open", window_keys.get("open_terminal", []), "Open terminal")
     # The one row that closes anything: the window's close key closes a terminal's tab, and does nothing on an AI's or
     # the sprint's (their groups are not closable, _BUILTINS). Glenn, 2026-12-02: "there is no close tab!", "only the
@@ -541,6 +587,11 @@ def _help_key_rows(config, names, pc = False, platform = "macos"):
     row("find_bar_close", bar.get("close", []), "Close find")
     # Editing the prompt: the text area's own keys, and the bindings that act on the draft.
     row("newline", ["Shift+Enter"], "New line")
+    # The prompt's history: in an empty prompt, Up recalls what was sent in this session, Down goes back (ui_flags
+    # prompt_history; Glenn, 2026-12-04: "make up/down select through a list (with repeat) of things I have typed").
+    if config.get("ui_flags", {}).get("prompt_history", True):
+        row("prompt_history", [ui_keys.get("history_previous", "ArrowUp"), ui_keys.get("history_next", "ArrowDown")],
+            "Prompt history (empty prompt)")
     row("clear_draft", config.get("clear_draft_keys", ["Command+Backspace", "Command+Delete"]), "Clear prompt, queue and attachments")
     edge = _by_value(config.get("prompt_selection_shortcuts", {"Command+Shift+ArrowLeft": "start", "Command+Shift+ArrowRight": "end"}))
     row("select_edge", edge.get("start", []) + edge.get("end", []), "Select to start or end")
@@ -572,7 +623,7 @@ def _help_key_rows(config, names, pc = False, platform = "macos"):
 # return/esc, copy message. all dumb.", "cmd-H and double click are the only real things to do in output window mate",
 # "and click drag."); the window commands are left out ("like closing session, quit window -- these are just ESC").
 # help.unlisted replaces the list. The transcript's top and bottom are listed again since they moved from Command-Up/Down
-# (which step through the AI's sessions now) to Command-Option-Up/Down, a chord nobody would guess.
+# (which open the session menu now) to Command-Option-Up/Down, a chord nobody would guess.
 _HELP_UNLISTED = [
     "picker", "complete", "limit_account", "limit_model", "scroll_page", "find_open",
     "find_next", "find_previous", "find_bar_step", "find_bar_close", "select_edge", "word_move", "word_delete",
@@ -674,14 +725,30 @@ _WINDOW_KEYS = dict([("Command+" + digit, "tab_" + str(pos + 1)) for pos, digit 
     # A new session of the AI whose tab is in front, shown in that tab (Glenn, 2026-12-04; AGENTS.md "Sessions";
     # src/sync/tab_sessions.h newSession). Nothing was bound to it before.
     ("Command+N", "new_session"),
-    # The previous or next of the AI's live sessions in its tab's list (newest at the top: src/sync/tab_sessions.h
-    # stepSession), no wrap; one step a press (not in repeating_keys). They scrolled the transcript to its top and bottom
-    # before, which moved to Command-Option-Up and Down (transcript_scroll_keys).
+    # The session menu under the AI's tab, from the keyboard: the first press opens it with the shown session lit, each
+    # press after moves the light up or down a row, stopping at the ends unless ui_flags session_menu_wrap_sessions;
+    # Enter shows the lit session, Escape closes it with no change (src/view.cpp commandSessionMenu, routeSessionMenu;
+    # Glenn, 2026-12-04: "OK cmd-up/down should show the menu under the AI, and select it there, so i know which session
+    # i'm using", "i then press enter to select", "or esc to abort"; "up/down might not wrap either, i'll have to see
+    # how it feels. maybe it should not wrap. yes."). One step a press (not in repeating_keys). They
+    # scrolled the transcript to its top and bottom before, which moved to Command-Option-Up and Down
+    # (transcript_scroll_keys).
     ("Command+ArrowUp", "previous_session"),
     ("Command+ArrowDown", "next_session"),
     ("Command+W", "close_tab"),
     ("Command+Escape", "stop"),
 ])
+
+# The window actions that still run while the session menu is open: each closes the menu, and acts as it does with the
+# menu shut, on the tab the menu was under (Left and Right move it to another AI's). Glenn, 2026-12-04: "even while I
+# have the menu open for the AI session menu, cmd-N should work". new_session makes a new session of that AI and shows
+# it; archive_session asks to archive the session lit in the menu (the archive_session modal); help opens the help;
+# select_tab is the tab keys, tab_navigation (Command-Left/Right) and the tab_1 to tab_10 keys (Command-1/2/3...), which
+# select their tab as always; the menu follows them to an AI's tab while Command is held (ui_flags
+# session_menu_follows_tab_step, src/view.cpp followSessionMenu), and they close it when that is off. Every other key
+# (typing, the other bindings) is the open menu's and does nothing (src/view.cpp routeSessionMenu;
+# models/SessionMenu.tla PassKey, OnlyListedLeave). A fork replaces the list with session_menu_passes in its config.
+_SESSION_MENU_PASSES = ["new_session", "archive_session", "help", "select_tab"]
 
 def _window_command(action):
     # A window_keys action as the window's command, or None for one it does not know.
@@ -947,6 +1014,7 @@ def handle(event, state, config):
             "notification_quiet_ais": config.get("notification_quiet_ais", []),
             "hide_when_apps_open": config.get("hide_when_apps_open", ["com.blacktree.Quicksilver"]),
             "account_menu": config.get("account_menu", {}),
+            "modals": _modals(config),
             "overlay_opacity": config.get("overlay_opacity", 0.60),
             "tab_groups": groups,
             "closable": closable,
@@ -1031,9 +1099,9 @@ def handle(event, state, config):
                     else:
                         continue
                     window["shortcuts"] = _bind(window["shortcuts"], "Tab", ["replace_draft", command + next_value])
-        # On an AI's tab the close key (Command-W) archives the session it shows, after the window asks "Do you really
-        # want to archive this session?" (src/view.cpp archiveDialog; AGENTS.md "Sessions"). With the AI's last live
-        # session the window does what close_tab did there before, unchanged (view.cpp ArchiveSession).
+        # On an AI's tab the close key (Command-W) archives the session it shows, after the window asks with the
+        # archive_session modal (_modals; AGENTS.md "Sessions"). With the AI's last live session the window does what
+        # close_tab did there before, unchanged (view.cpp ArchiveSession).
         if state["tab"] == "ai":
             for chord, action in config.get("window_keys", _WINDOW_KEYS).items():
                 if action == "close_tab":
@@ -1107,8 +1175,9 @@ def handle(event, state, config):
         # should be keyed only on PRESS"; a held Command-H flickered hide mode). Tab switching is an exception ("for
         # tab switching, it's OK to let them race"): the chords listed here run again at each repeat of a held key. A
         # fork replaces the list with repeating_keys in its config; by default it is every chord that selects a tab.
-        # Command-Up and Down, which step through an AI's sessions, are press-only: one step a press.
+        # Command-Up and Down, which open the session menu and move its light, are press-only: one step a press.
         window["repeating_keys"] = config.get("repeating_keys", [b[0] for b in window["shortcuts"] if b[1] == "select_tab"])
+        window["session_menu_passes"] = config.get("session_menu_passes", _SESSION_MENU_PASSES)
         return window
     if event == "prompt_key":
         # Words after a window command do the obvious thing where there is one (/help anything opens help, /stop

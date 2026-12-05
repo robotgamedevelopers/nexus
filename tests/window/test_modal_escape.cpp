@@ -174,6 +174,32 @@ struct Window {
 
     // Escape as the app hands it on (main.cpp): to the host first, then, unless the host took it, to the tree. The
     // cues heard on the key down, before its lift and before any frame, go into `onKey`.
+    // Enter as the app hands it on, then frames.
+    void enter() {
+        PrAppEvent e{};
+        e.kind = PrAppEventKind_KeyDown;
+        e.time = time;
+        e.keyboard.key = PrAppKey_Enter;
+        e.keyboard.code = PrAppKeyCode_Enter;
+        if (!host.event(e)) prUiPushEvent(ui, kPrUiViewportMain, &e);
+        e.kind = PrAppEventKind_KeyUp;
+        if (!host.event(e)) prUiPushEvent(ui, kPrUiViewportMain, &e);
+        frames(4);
+    }
+    // A primary click at a point, then frames.
+    void clickAt(PrVec2 at) {
+        PrAppEvent e{};
+        e.time = time;
+        e.pointer.position = at;
+        e.pointer.clicks = 1;
+        e.pointer.primary = true;
+        for (const PrAppEventKind kind : {PrAppEventKind{PrAppEventKind_PointerMove}, PrAppEventKind{PrAppEventKind_PointerDown}, PrAppEventKind{PrAppEventKind_PointerUp}}) {
+            e.kind = kind;
+            if (!host.event(e)) prUiPushEvent(ui, kPrUiViewportMain, &e);
+            frame();
+        }
+        frames(3);
+    }
     void escape(std::vector<Chirp>& onKey) {
         PrAppEvent e{};
         e.kind = PrAppEventKind_KeyDown;
@@ -277,11 +303,11 @@ void secretAndServer() {
     }
 }
 
-// the signed-in accounts dialog, /logout (its confirmation) and /account. Plant: leave the account dialog out of openModal.
+// the signed-in accounts dialog and /account. Plant: leave the account dialog out of openModal.
 void accountDialogs() {
-    for (const auto dialog : {AccountMenuView::Dialog::Account, AccountMenuView::Dialog::Logout}) {
+    {
         Window w(kSize);
-        if (!openAccountDialog(w.view, dialog)) { CHECK(false); continue; }
+        CHECK(openAccountDialog(w.view, AccountMenuView::Dialog::Account));
         w.frames(4);
         backsOut(w, "account_dialog", "account_dialog");
     }
@@ -291,14 +317,68 @@ void accountDialogs() {
     backsOut(w, "account_modal", "account_modal");
 }
 
-// Command-W's question, "Do you really want to archive this session?" (view.cpp archiveDialog). Plant: leave "archive" out
-// of openModal; Escape no longer reaches it.
+// The policy's modals (view.cpp modalCard; window.star _modals): Command-W's "Archive session?" and /logout's. Plant:
+// leave "modal" out of openModal; Escape no longer reaches them.
 void archive() {
+    {
+        Window w(kSize);
+        CHECK(openModalCard(w.view, "archive_session", kRowan));
+        w.frames(4);
+        backsOut(w, "modal", "modal");
+        CHECK(!w.view.modal);
+    }
     Window w(kSize);
-    w.view.archiveAsk = kRowan;
+    CHECK(openAccountDialog(w.view, AccountMenuView::Dialog::Logout));
     w.frames(4);
-    backsOut(w, "archive", "archive");
-    CHECK(w.view.archiveAsk == 0);
+    backsOut(w, "modal", "modal");
+    CHECK(!w.view.modal);
+}
+
+// The modals' one pair of cues (view.cpp modalCue; Glenn, 2026-12-04: "there should be a standard sound when pressing
+// enter on the accept close session, and the esc close session, shared across all dialogs when you go enter, vs. esc"):
+// every way to accept a modal (Enter; the server dialog's Enter) plays sounds.confirm once, and every way to back out
+// (Escape, a press outside the card) sounds.cancel once; the same pair for every modal. Plants: drop the cue from
+// answerModal (the logout Enter and the outside checks fail), or play it in modalCard as well (twice: the count checks
+// fail).
+void modalCues() {
+    const auto once = [](Window& w, const Chirp& cue, const char* what) {
+        const bool ok = w.heard.size() == 1 && sameCue(w.heard[0], cue);
+        if (!ok) std::fprintf(stderr, "%s: %zu cue(s)\n", what, w.heard.size());
+        CHECK(ok);
+    };
+    for (const char* id : {"archive_session", "logout"}) {
+        Window w(kSize);
+        const Chirp confirm = w.view.windowApp.surface.confirmChirp, cancel = w.view.windowApp.surface.cancelChirp;
+        CHECK(confirm.gain > 0 && !sameCue(confirm, cancel));
+        const auto open = [&] {
+            if (std::string(id) == "logout") CHECK(openAccountDialog(w.view, AccountMenuView::Dialog::Logout));
+            else CHECK(openModalCard(w.view, id, kRowan));
+            w.frames(4);
+            w.heard.clear();
+        };
+        // Archiving closes a session: its own cue (own_cue), the close cue, instead of the accept cue.
+        const Chirp accepted = std::string(id) == "archive_session" ? w.view.windowApp.surface.sessionCloseChirp : confirm;
+        open();
+        w.enter();
+        once(w, accepted, "Enter");
+        CHECK(!w.view.modal);
+        open();
+        CHECK(w.view.modalButtons.empty());     // the question alone
+        std::vector<Chirp> onKey;
+        w.escape(onKey);
+        once(w, cancel, "Escape");
+        CHECK(!w.view.modal);
+        open();
+        w.clickAt(PrVec2{4, kSize.y - 4});      // a press outside the card: no
+        once(w, cancel, "outside");
+        CHECK(!w.view.modal);
+    }
+    Window w(kSize);
+    w.server.on = true;
+    w.frames(4);
+    w.heard.clear();
+    w.enter();
+    once(w, w.view.windowApp.surface.confirmChirp, "server Enter");
 }
 
 // The model and effort pickers (Command-M, Command-E). Plant: play the cancel cue again in selectorAction's picker:close.
@@ -384,6 +464,7 @@ int main() {
     secretAndServer();
     accountDialogs();
     archive();
+    modalCues();
     choicePickers();
     accountSelector();
     noCancelNoCue();
