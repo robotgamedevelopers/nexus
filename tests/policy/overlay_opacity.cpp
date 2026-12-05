@@ -41,7 +41,13 @@ double number(const std::string& text, const std::string& pattern) {
 int main() {
     nexus::policy::Host client("client");
     std::string why;
-    const auto window = client.decide({}, "app.window", "{}", why);
+    // The same minimal state src/window_app.cpp's windowPolicyProblem passes for the AI tab.
+    const auto window = client.decide({}, "app.window",
+        R"({"tab":"ai","type":"","prompt_open":true,"has_status":false,"active_tab":0,)"
+        R"("account_picker_open":false,"needs_sign_in":false,"tab_count":1,"group":"","ui":{},)"
+        R"("sign_in_account":null})",
+        why);
+    if (!why.empty()) std::fprintf(stderr, "app.window: %s\n", why.c_str());
     CHECK(why.empty());
     const double shipped = number(window, R"("overlay_opacity"\s*:\s*([0-9.eE+-]+))");
     std::printf("shipped overlay_opacity: %g\n", shipped);
