@@ -117,6 +117,8 @@ constexpr Millis kNow = 5000;
 constexpr Millis kFar = 1000000000;
 constexpr Millis kGrace = 1000;
 constexpr pid_t kDriver = 100;
+constexpr std::uint64_t kWall = 1796440320000;     // 2026-12-05T03:12:00Z, the wall clock every rig reads
+const std::string kAt = "2026-12-05T03:12:00Z";
 
 // The driver and every process it starts, in memory. Closing the driver's input ends it and its harness (the
 // harness's group goes with the driver), and orphans its shells; signals end what they reach, but a process that
@@ -129,6 +131,7 @@ public:
         std::uint64_t start = 0;
         std::string name;
         bool ignoresTerm = false;
+        bool immortal = false;      // no signal ends it
     };
     std::map<pid_t, Proc> procs;
     bool alive = false;
@@ -147,11 +150,13 @@ public:
         procs[kDriver] = Proc{50, kDriver, 1, "node"};
         return kDriver;
     }
-    ssize_t write(int fd, const char*, std::size_t size, int* err) override {
+    std::string written;    // every byte written to the drivers, in order
+    ssize_t write(int fd, const char* data, std::size_t size, int* err) override {
         if (fd != 10 || !alive || !inOpen) {
             *err = EPIPE;
             return -1;
         }
+        if (!swallow) written.append(data, size);
         *err = 0;
         return static_cast<ssize_t>(size);
     }
@@ -188,7 +193,7 @@ public:
     }
     void signal(pid_t pid, int sig) {
         auto it = procs.find(pid);
-        if (it == procs.end() || (sig == SIGTERM && it->second.ignoresTerm)) return;
+        if (it == procs.end() || it->second.immortal || (sig == SIGTERM && it->second.ignoresTerm)) return;
         procs.erase(it);
     }
     void killGroup(pid_t pg, int sig) override {
@@ -214,7 +219,10 @@ public:
         procs.erase(kDriver);
         return "exited with status 0";
     }
+    bool blind = false;     // the process table cannot be read (no rows)
+    bool swallow = false;   // what is written is lost on its way (a crash between the store's commit and the pipe)
     std::vector<ProcRow> processes() override {
+        if (blind) return {};
         std::vector<ProcRow> rows;
         for (const auto& [pid, p] : procs) rows.push_back(ProcRow{pid, p.ppid, p.pgid, p.start, p.name});
         return rows;
@@ -249,6 +257,7 @@ struct Rig {
         o.home = home;
         o.timing = Timing{kFar, kFar, kFar, kGrace};
         o.clock = [this] { return now; };
+        o.wall = [] { return kWall; };
         o.machine = "box";
         o.host = &host;
         o.readTable = [](std::string* text, std::string*) {
@@ -347,6 +356,10 @@ void endsEverythingItStarted() {
     CHECK(g.drivers->alive());   // the server waits for the sweep before it exits
     g.now += kGrace;
     g.serve();
+    // After the SIGKILL, one more read: the evidence that the waiter is gone.
+    CHECK(g.drivers->alive());
+    g.now += kKillLookMs;
+    g.serve();
     CHECK(!g.drivers->alive());
     CHECK(g.host.onlyOthers());
     CHECK(g.host.procs.contains(200));   // never another tree's
@@ -357,8 +370,13 @@ void endsEverythingItStarted() {
     CHECK(contains(g.logged, "driver 100 ended: 2 processes: sleep, zsh of its background jobs ended with it"));
     CHECK(contains(g.logged, "1 process: sleep still running after the grace: SIGKILL"));
     CHECK(!contains(g.notices(), "background work") && !contains(g.notices(), "sleep, zsh"));
-    // The AI's next send is told, once.
-    CHECK(g.drivers->supervisor(g.id)->endedJobs() == "2 processes: sleep, zsh");
+    // The AI's next send is told, once: each job by name and pid, "ended" only on a read that showed it gone (the
+    // shell at the grace's read, the waiter at the read after its SIGKILL), and the background task its harness
+    // reported, of which the driver's end is the only observation: unknown.
+    CHECK((g.drivers->supervisor(g.id)->endedWork() == std::vector<std::string>{
+        "zsh (pid 102): ended: nexus asked it to stop at " + kAt + ", and it was gone at " + kAt,
+        "sleep (pid 103): ended: nexus asked it to stop at " + kAt + ", and it was gone at " + kAt,
+        "1 unnamed sub-agent or task of your harness: nexus ended its driver at " + kAt + "; outcome unknown"}));
 }
 
 // An install the AI ran from its shell, and the server it started, outlive the driver's end; so does a daemon that
@@ -470,6 +488,368 @@ void memoryIsTheSameAcrossRestarts() {
     fs::remove_all(home);
 }
 
+// The lines of the prompt the drivers were written, from `from` on: each send's prompt is in the protocol's JSON, so the
+// test reads the text it carries.
+std::string writtenSince(const Rig& g, std::size_t from) { return g.host.written.substr(from); }
+
+std::size_t count(const std::string& text, const std::string& part) {
+    std::size_t n = 0;
+    for (auto at = text.find(part); at != std::string::npos; at = text.find(part, at + 1)) ++n;
+    return n;
+}
+
+void dump(const char* what, const std::vector<std::string>& lines) {
+    std::fprintf(stderr, "%s:\n", what);
+    for (const auto& l : lines) std::fprintf(stderr, "  [%s]\n", l.c_str());
+}
+
+// Every turn the drivers have open, done, until the session is idle (the prompt to go on that a stop with work
+// running owes comes first, then what was sent).
+void finishAll(Rig& g) {
+    for (int i = 0; i < 6; ++i) {
+        const std::uint64_t turn = g.drivers->supervisor(g.id)->state().openTurn;
+        if (turn == 0) return;
+        g.driverSays(driver::Done{turn, driver::Outcome::Ok, std::nullopt, std::nullopt});
+    }
+}
+
+// One turn with a background shell (102, a group of its own) running a waiter (103): "sleep", or "stubborn", which no
+// signal ends.
+void oneTurnWithShell(Rig& g, bool immortal) {
+    g.send("start the shell");
+    g.driverSays(driver::Hello{1, "claude", {"limit"}});
+    g.driverSays(driver::Credential{driver::Billing::Subscription, "max"});
+    g.host.procs[101] = FakeHost::Proc{kDriver, kDriver, 2, "claude"};
+    g.host.procs[102] = FakeHost::Proc{101, 102, 3, "zsh"};
+    g.host.procs[103] = FakeHost::Proc{102, 102, 4, immortal ? "stubborn" : "sleep", false, immortal};
+    g.host.procs[200] = FakeHost::Proc{1, 200, 5, "other"};    // another tree's: a read is never empty but on failure
+    finishAll(g);
+    g.now += kJobRefreshMs;
+    g.serve();
+}
+
+// A planned restart (docs/coming-back.md "What became of your previous driver's background work"; Stella, 2026-12-04,
+// rough edges re-de245ee5 and re-2df00a28). The driver ran a background shell with a child (nexus ends both), a tail
+// that finished on its own before the end, a JVM batch that left its shell's group (nexus leaves it running: unknown),
+// and a sub-agent its harness named. The server stops cleanly; the facts are in the store. The server starts again:
+// the AI's first prompt opens with them, once, each ended by nexus at its time, finished, or unknown, and says nothing
+// was started again; the store then holds none. A second restart says nothing of them.
+void aRestartTellsWhatEndedOnce() {
+    store::MemFs shared;
+    std::uint64_t next = 1;
+    {
+        Rig g(&shared);
+        g.send("run the batch");
+        g.driverSays(driver::Hello{1, "claude", {"limit"}});
+        g.driverSays(driver::Credential{driver::Billing::Subscription, "max"});
+        g.host.procs[101] = FakeHost::Proc{kDriver, kDriver, 2, "claude"};
+        g.host.procs[102] = FakeHost::Proc{101, 102, 3, "zsh"};
+        g.host.procs[103] = FakeHost::Proc{102, 102, 4, "sleep"};
+        g.host.procs[106] = FakeHost::Proc{102, 106, 5, "java"};
+        g.host.procs[107] = FakeHost::Proc{101, 107, 6, "tail"};
+        g.driverSays(driver::ChildAgents{1, {"review the PR"}});
+        const std::uint64_t turn = g.drivers->supervisor(g.id)->state().openTurn;
+        g.driverSays(driver::Done{turn, driver::Outcome::Ok, std::nullopt, std::nullopt});
+        g.now += kJobRefreshMs;
+        g.serve();
+        g.host.procs.erase(107);    // the tail finishes on its own
+        CHECK(g.drivers->shutdown(g.now));
+        for (int i = 0; i < 4 && g.drivers->alive() && !g.host.inOpen; ++i) g.serve();
+        g.now += kGrace;
+        g.serve();
+        CHECK(!g.drivers->alive());
+        CHECK(g.host.procs.contains(106));     // the JVM batch runs on
+        const sync::StoredSession* s = g.store.find(g.id);
+        CHECK(s != nullptr);
+        if (s != nullptr) {
+            CHECK(!s->driver.driverLive);
+            dump("ended work kept", s->driver.endedWork);
+            CHECK((s->driver.endedWork == std::vector<std::string>{
+                "zsh (pid 102): ended: nexus asked it to stop at " + kAt + ", and it was gone at " + kAt,
+                "sleep (pid 103): ended: nexus asked it to stop at " + kAt + ", and it was gone at " + kAt,
+                "tail (pid 107): finished on its own before " + kAt,
+                "java (pid 106): unknown: still running at " + kAt + ", left running by nexus (it left its job's group, "
+                "or is nexus's own); check it before starting it again",
+                "sub-agent or task \"review the PR\" of your harness: nexus ended its driver at " + kAt +
+                "; outcome unknown"}));
+            CHECK(s->driver.endedWorkId != 0 && s->driver.endedWorkTurn == 0 && s->driver.endedWorkRepeat == 0);
+            // Nothing of it in the person's transcript.
+            CHECK(!contains(g.notices(), "nexus asked it") && !contains(g.notices(), "java"));
+        }
+        next = g.num;
+    }
+    {
+        Rig g(&shared, {}, "/home", next);
+        const std::size_t from = g.host.written.size();
+        g.send("what now?");
+        g.driverSays(driver::Hello{1, "claude", {"limit"}});
+        g.driverSays(driver::Credential{driver::Billing::Subscription, "max"});
+        const std::string sent = writtenSince(g, from);
+        // Once, ahead of the prompt, every fact as it was kept; reading it starts nothing.
+        CHECK(count(sent, "what became of your previous driver's background work") == 1);
+        CHECK(contains({sent}, "nexus started none of it again for you, and reading this starts nothing"));
+        CHECK(contains({sent}, "sleep (pid 103): ended: nexus asked it to stop at " + kAt));
+        CHECK(contains({sent}, "tail (pid 107): finished on its own before " + kAt));
+        CHECK(contains({sent}, "java (pid 106): unknown: still running at " + kAt));
+        CHECK(contains({sent}, "\\\"review the PR\\\" of your harness: nexus ended its driver at " + kAt));
+        CHECK(!contains({sent}, "possibly repeated"));
+        CHECK(sent.find("what became of your previous driver") < sent.find("Please continue"));
+        CHECK(!contains({sent}, "have ended") && !contains({sent}, "may be gone"));
+        CHECK(g.host.started.size() == 1);    // the one driver for the prompt: nothing else was started
+        // Written, not yet confirmed: still in the store, with the turn that carried it.
+        const sync::StoredSession* s = g.store.find(g.id);
+        CHECK(s != nullptr && s->driver.endedWork.size() == 5 && s->driver.endedWorkTurn != 0);
+        // The stop found a sub-agent at work, so the first turn is the prompt to go on, and the block opens it; then
+        // "what now?" goes, and neither it nor a later ordinary prompt says it again.
+        finishAll(g);
+        s = g.store.find(g.id);
+        CHECK(s != nullptr && s->driver.endedWork.empty() && s->driver.endedWorkTurn == 0);   // confirmed: gone
+        CHECK(count(writtenSince(g, from), "what became of your previous driver") == 1);
+        CHECK(contains({writtenSince(g, from)}, "what now?"));
+        const std::size_t later = g.host.written.size();
+        g.send("and then?");
+        CHECK(!contains({writtenSince(g, later)}, "what became of your previous driver"));
+        CHECK(contains({writtenSince(g, later)}, "and then?"));
+        finishAll(g);
+        CHECK(g.drivers->shutdown(g.now));
+        for (int i = 0; i < 4 && g.drivers->alive(); ++i) g.serve();
+        CHECK(!g.drivers->alive());
+        next = g.num;
+    }
+    {
+        // A second restart: nothing ran in the background, and nothing is said of the first's.
+        Rig g(&shared, {}, "/home", next);
+        const std::size_t from = g.host.written.size();
+        g.send("still there?");
+        g.driverSays(driver::Hello{1, "claude", {"limit"}});
+        g.driverSays(driver::Credential{driver::Billing::Subscription, "max"});
+        const std::string sent = writtenSince(g, from);
+        if (!contains({sent}, "still there?")) dump("third server wrote", {sent, g.logged.empty() ? "" : g.logged.back()});
+        CHECK(contains({sent}, "still there?"));
+        CHECK(!contains({sent}, "what became of your previous driver") && !contains({sent}, "java"));
+    }
+}
+
+// A crash, a kill or a failed swap: the server ended without seeing its driver end, so it has no evidence of how the
+// driver's work ended. The next server says so, plainly, as unknown, once, and never that it ended.
+void aCrashSaysUnknownOnce() {
+    store::MemFs shared;
+    std::uint64_t next = 1;
+    {
+        Rig g(&shared);
+        oneTurn(g, "start the build");
+        const sync::StoredSession* s = g.store.find(g.id);
+        CHECK(s != nullptr && s->driver.driverLive);    // durable while the driver lives
+        next = g.num;
+        // The rig ends here with its driver alive, as a crash ends a server: no step of the store is taken after.
+    }
+    {
+        Rig g(&shared, {}, "/home", next);
+        const std::size_t from = g.host.written.size();
+        g.send("back?");
+        g.driverSays(driver::Hello{1, "claude", {"limit"}});
+        g.driverSays(driver::Credential{driver::Billing::Subscription, "max"});
+        const std::string sent = writtenSince(g, from);
+        CHECK(count(sent, "what became of your previous driver's background work") == 1);
+        CHECK(contains({sent}, "your previous driver, and the background programs and sub-agents it ran: unknown. nexus "
+                               "did not see that driver end"));
+        CHECK(!contains({sent}, "ended by nexus") && !contains({sent}, "have ended"));
+        finishAll(g);
+        const std::size_t later = g.host.written.size();
+        g.send("and now?");
+        CHECK(!contains({writtenSince(g, later)}, "what became of your previous driver"));
+        CHECK(contains({writtenSince(g, later)}, "and now?"));
+    }
+}
+
+// "Ended" only on fresh evidence (Stella's review of #1015): a target that outlives both its SIGTERM and its SIGKILL
+// stays unknown, said with what nexus did; a read of the process table that fails is no evidence and changes nothing.
+void endedOnlyOnEvidence() {
+    {
+        Rig g;
+        oneTurnWithShell(g, /*immortal=*/true);
+        CHECK(g.drivers->shutdown(g.now));
+        for (int i = 0; i < 4 && g.drivers->alive() && !g.host.inOpen; ++i) g.serve();
+        // Asked, not yet seen: unknown.
+        CHECK(contains(g.drivers->supervisor(g.id)->endedWork(),
+                       "stubborn (pid 103): nexus asked it to stop at " + kAt + " (SIGTERM); outcome unknown"));
+        g.now += kGrace;
+        g.serve();      // the first read: the shell gone, the waiter alive: SIGKILL
+        g.now += kKillLookMs;
+        g.serve();      // the second read: still alive
+        CHECK(g.host.procs.contains(103));
+        const auto& ended = g.drivers->supervisor(g.id)->endedWork();
+        dump("after both reads", ended);
+        CHECK(contains(ended, "zsh (pid 102): ended: nexus asked it to stop at " + kAt + ", and it was gone at " + kAt));
+        CHECK(contains(ended, "stubborn (pid 103): unknown: still running at " + kAt + ", after nexus asked it to stop "
+                              "at " + kAt + " and then killed it (SIGKILL)"));
+        CHECK(!contains(ended, "stubborn (pid 103): ended"));
+    }
+    {
+        Rig g;
+        oneTurnWithShell(g, /*immortal=*/false);
+        CHECK(g.drivers->shutdown(g.now));
+        for (int i = 0; i < 4 && g.drivers->alive() && !g.host.inOpen; ++i) g.serve();
+        g.host.blind = true;     // the read at the grace fails
+        g.now += kGrace;
+        g.serve();
+        const auto& ended = g.drivers->supervisor(g.id)->endedWork();
+        CHECK(contains(ended, "zsh (pid 102): nexus asked it to stop at " + kAt + " (SIGTERM); outcome unknown"));
+        CHECK(!contains(ended, ": ended:"));
+        CHECK(contains(g.logged, "the process table could not be read; their outcome is unknown"));
+    }
+}
+
+// A crash before the sweep's read: the next server says what nexus did, and that the outcome is unknown.
+void aCrashBeforeTheSweepSaysUnknown() {
+    store::MemFs shared;
+    std::uint64_t next = 1;
+    {
+        Rig g(&shared);
+        oneTurnWithShell(g, /*immortal=*/false);
+        CHECK(g.drivers->shutdown(g.now));
+        for (int i = 0; i < 4 && g.drivers->alive() && !g.host.inOpen; ++i) g.serve();
+        next = g.num;
+        // The server ends here, before the grace: no read, no step of the store after it.
+    }
+    Rig g(&shared, {}, "/home", next);
+    const std::size_t from = g.host.written.size();
+    g.send("back");
+    g.driverSays(driver::Hello{1, "claude", {"limit"}});
+    const std::string sent = writtenSince(g, from);
+    CHECK(contains({sent}, "zsh (pid 102): nexus asked it to stop at " + kAt + " (SIGTERM); outcome unknown"));
+    CHECK(!contains({sent}, ": ended:"));
+}
+
+// A crash between the store's commit of the send that carries the notice and its write to the pipe (Stella's review
+// of #1015): the notice stays in the store until the driver confirms its turn, so the next server sends the original
+// named lines again, labelled possibly repeated; meanwhile nexus_own list shows them.
+void aCrashBetweenCommitAndPipeLosesNothing() {
+    store::MemFs shared;
+    std::uint64_t next = 1;
+    std::string line;
+    {
+        Rig g(&shared);
+        oneTurnWithShell(g, /*immortal=*/false);
+        // The driver exits by itself; nexus ends its shell, and the grace's read sees it gone.
+        g.host.endDriver();
+        for (int i = 0; i < 8 && g.drivers->pid(g.id) != -1; ++i) {
+            g.now += 10;
+            g.serve();
+        }
+        CHECK(g.drivers->pid(g.id) == -1);
+        g.now += kGrace;
+        g.serve();
+        const std::vector<std::string> owed = g.drivers->supervisor(g.id)->endedWork();
+        dump("owed before the crash", owed);
+        CHECK(owed.size() == 2);
+        if (!owed.empty()) line = owed.front();
+        CHECK(line == "zsh (pid 102): ended: nexus asked it to stop at " + kAt + ", and it was gone at " + kAt);
+        // The next prompt: its step is committed, and then the bytes are lost on their way to the driver.
+        g.send("and now?");
+        g.host.swallow = true;
+        g.driverSays(driver::Hello{1, "claude", {"limit"}});
+        const sync::StoredSession* s = g.store.find(g.id);
+        CHECK(s != nullptr && s->driver.endedWork == owed && s->driver.endedWorkTurn != 0);
+        // Readable meanwhile.
+        std::string why;
+        sync::Hub::LedgerAsk ask;
+        ask.action = "list";
+        const std::string list = g.hub->ledgerAsk(g.id, ask, why);
+        CHECK(contains({list}, "not yet confirmed received") && contains({list}, line));
+        next = g.num;
+        // The server crashes here.
+    }
+    Rig g(&shared, {}, "/home", next);
+    const std::size_t from = g.host.written.size();
+    g.send("still there?");
+    g.driverSays(driver::Hello{1, "claude", {"limit"}});
+    const std::string sent = writtenSince(g, from);
+    dump("sent after the crash", {sent});
+    CHECK(contains({sent}, line));
+    CHECK(contains({sent}, "possibly repeated (nexus restarted before it was confirmed)"));
+    finishAll(g);
+    const sync::StoredSession* s = g.store.find(g.id);
+    CHECK(s != nullptr && s->driver.endedWork.empty());
+}
+
+// Newer evidence while a notice is in flight (Stella's review of #1015 at 4fab5a91): the notice "asked; outcome
+// unknown" is written to a driver's turn, then the grace's read shows the process gone. The evidence is kept in the
+// store in the sweep's own step, apart from the notice; a restart before the turn is confirmed loses nothing: nexus_own
+// list shows the better evidence, and the next driver gets it once, over the line it supersedes, marked as an update.
+void newerEvidenceSurvivesARestart() {
+    store::MemFs shared;
+    std::uint64_t next = 1;
+    const std::string asked = "zsh (pid 102): nexus asked it to stop at " + kAt + " (SIGTERM); outcome unknown";
+    const std::string ended = "zsh (pid 102): ended: nexus asked it to stop at " + kAt + ", and it was gone at " + kAt;
+    {
+        Rig g(&shared);
+        oneTurnWithShell(g, /*immortal=*/false);
+        g.host.endDriver();     // the driver exits by itself: nexus asks its shell to stop
+        for (int i = 0; i < 8 && g.drivers->pid(g.id) != -1; ++i) {
+            g.now += 10;
+            g.serve();
+        }
+        CHECK(contains(g.drivers->supervisor(g.id)->endedWork(), asked));
+        // The next prompt carries the notice, before the grace's read.
+        g.send("go on");
+        g.driverSays(driver::Hello{1, "claude", {"limit"}});
+        CHECK(contains({g.host.written}, asked));
+        const sync::StoredSession* s = g.store.find(g.id);
+        CHECK(s != nullptr && s->driver.endedWorkTurn != 0);
+        // The grace's read: gone. Kept in the store now, beside the notice in flight.
+        g.now += kGrace;
+        g.serve();
+        s = g.store.find(g.id);
+        CHECK(s != nullptr && s->driver.endedWorkTurn != 0 && contains(s->driver.endedWork, asked));
+        CHECK(s != nullptr && contains(s->driver.endedWorkLater, ended));
+        next = g.num;
+        // The server ends here, before the driver confirms the turn.
+    }
+    Rig g(&shared, {}, "/home", next);
+    std::string why;
+    sync::Hub::LedgerAsk ask;
+    ask.action = "list";
+    const std::string list = g.hub->ledgerAsk(g.id, ask, why);
+    CHECK(contains({list}, ended + std::string(sync::kEndedWorkUpdate)));
+    CHECK(!contains({list}, asked));
+    const std::size_t from = g.host.written.size();
+    g.send("back");
+    g.driverSays(driver::Hello{1, "claude", {"limit"}});
+    const std::string sent = writtenSince(g, from);
+    dump("sent after the restart", {sent});
+    CHECK(count(sent, "zsh (pid 102)") == 1);
+    CHECK(contains({sent}, ended + std::string(sync::kEndedWorkUpdate)));
+    CHECK(contains({sent}, "possibly repeated (nexus restarted before it was confirmed)"));
+    finishAll(g);
+    const sync::StoredSession* s = g.store.find(g.id);
+    CHECK(s != nullptr && s->driver.endedWork.empty() && s->driver.endedWorkLater.empty());
+}
+
+// The same evidence when the turn is confirmed first: it is the next notice, marked as an update, once.
+void newerEvidenceAfterConfirmationIsTheNextNotice() {
+    Rig g;
+    oneTurnWithShell(g, /*immortal=*/false);
+    g.host.endDriver();
+    for (int i = 0; i < 8 && g.drivers->pid(g.id) != -1; ++i) {
+        g.now += 10;
+        g.serve();
+    }
+    g.send("go on");
+    g.driverSays(driver::Hello{1, "claude", {"limit"}});
+    g.now += kGrace;
+    g.serve();
+    finishAll(g);       // confirmed: the update becomes the next notice
+    const std::string ended = "zsh (pid 102): ended: nexus asked it to stop at " + kAt + ", and it was gone at " + kAt;
+    CHECK(contains(g.drivers->supervisor(g.id)->endedWork(), ended + std::string(sync::kEndedWorkUpdate)));
+    const std::size_t from = g.host.written.size();
+    g.send("and?");
+    const std::string sent = writtenSince(g, from);
+    CHECK(count(sent, "zsh (pid 102)") == 1 && !contains({sent}, "possibly repeated"));
+    finishAll(g);
+    CHECK(g.drivers->supervisor(g.id)->endedWork().empty());
+}
+
 }  // namespace
 
 int main() {
@@ -478,6 +858,13 @@ int main() {
     sparesNexusAndDaemons();
     anIdleDriverWithNoJobsSaysSo();
     memoryIsTheSameAcrossRestarts();
+    aRestartTellsWhatEndedOnce();
+    aCrashSaysUnknownOnce();
+    endedOnlyOnEvidence();
+    aCrashBeforeTheSweepSaysUnknown();
+    aCrashBetweenCommitAndPipeLosesNothing();
+    newerEvidenceSurvivesARestart();
+    newerEvidenceAfterConfirmationIsTheNextNotice();
     if (failures != 0) {
         for (const std::string& l : lastLog) std::fprintf(stderr, "log: %s\n", l.c_str());
         std::fprintf(stderr, "driver_jobs_test: %d check(s) failed\n", failures);

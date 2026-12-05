@@ -459,7 +459,7 @@ Drivers::~Drivers() {
         }
         // Every process it started goes with it, now: nothing waits for a grace here (models/DriverEnd.tla).
         lookAtTrees(t.proc.get());
-        sweeps_.push_back(Sweep{id, planEnd(t.proc->tracked, t.proc->pid), 0});
+        sweeps_.push_back(Sweep{id, planEnd(t.proc->tracked, t.proc->pid), 0, {}, false});
         host_->killGroup(t.proc->pid, SIGKILL);
         host_->reap(t.proc->pid);
     }
@@ -469,24 +469,35 @@ Drivers::~Drivers() {
 void Drivers::lookAtTrees(Process* only) {
     const std::vector<ProcRow> table = host_->processes();
     if (table.empty()) return;
+    // Each look keeps what ended on its own of the background jobs it followed, for what endJobs tells the AI.
+    const auto look = [&](Process& p) {
+        Tracked next = track(p.tracked, table, p.pid);
+        for (const ProcRow& r : p.tracked)
+            if (r.job && p.finished.size() < kMaxEndedWork &&
+                std::none_of(next.begin(), next.end(),
+                             [&](const ProcRow& x) { return x.pid == r.pid && x.start == r.start; }))
+                p.finished.push_back(r);
+        p.tracked = std::move(next);
+    };
     if (only != nullptr) {
-        only->tracked = track(only->tracked, table, only->pid);
+        look(*only);
         return;
     }
     for (auto& [id, t] : slots_) {
-        if (t.proc) t.proc->tracked = track(t.proc->tracked, table, t.proc->pid);
+        if (t.proc) look(*t.proc);
     }
 }
 
 void Drivers::endTree(sync::SessionId id, Slot& t, Millis now) {
-    const EndPlan plan = endJobs(id, *t.proc, now);
-    if (plan.targets.empty()) return;
-    // The AI is told at its next prompt (noteEndedJobs); the person has nothing to do, and endJobs's log line has it
-    // (AGENTS.md "The server writes nothing of its own into a conversation").
-    t.sup.noteEndedJobs(describeEnded(plan.targets));
+    std::vector<std::string> lines;
+    (void)endJobs(id, *t.proc, now, &lines);
+    // The AI is told at its next prompt, once, even across a restart (Supervisor::noteEndedWork, durable); the person
+    // has nothing to do, and endJobs's log line has it (AGENTS.md "The server writes nothing of its own into a
+    // conversation").
+    if (!lines.empty()) t.sup.noteEndedWork(std::move(lines));
 }
 
-EndPlan Drivers::endJobs(sync::SessionId id, Process& p, Millis now) {
+EndPlan Drivers::endJobs(sync::SessionId id, Process& p, Millis now, std::vector<std::string>* lines) {
     lookAtTrees(&p);
     // The harness's background jobs (its shells, monitors and what runs in their groups), nothing else of the tree; never
     // nexus's own program (an install the AI ran) nor what it started (planEnd; models/DriverEnd.tla Spared).
@@ -496,7 +507,9 @@ EndPlan Drivers::endJobs(sync::SessionId id, Process& p, Millis now) {
     log(id, "driver " + std::to_string(p.pid) + " ended: " + (plan.targets.empty() ? std::string("no background job it "
         "started was still running") : describeEnded(plan.targets) + " of its background jobs ended with it (SIGTERM, "
         "then SIGKILL after " + std::to_string(options_.timing.termGrace) + " ms)"));
-    if (!plan.targets.empty()) sweeps_.push_back(Sweep{id, plan, now + options_.timing.termGrace});
+    const std::string at = sync::utcOf(wallNow());
+    if (!plan.targets.empty()) sweeps_.push_back(Sweep{id, plan, now + options_.timing.termGrace, at, false});
+    if (lines != nullptr) *lines = endedWorkLines(p.finished, p.tracked, plan, p.pid, at);
     return plan;
 }
 
@@ -504,6 +517,9 @@ void Drivers::sweep(Millis now, bool all) {
     if (sweeps_.empty()) return;
     std::vector<ProcRow> table;
     bool read = false;
+    std::vector<Sweep> again;
+    // What the reads show, applied once the walk over sweeps_ is done (a run may end a driver, which adds a sweep).
+    std::vector<std::pair<sync::SessionId, std::vector<std::pair<std::string, std::string>>>> evidence;
     for (auto it = sweeps_.begin(); it != sweeps_.end();) {
         if (!all && now < it->deadline) {
             ++it;
@@ -513,18 +529,63 @@ void Drivers::sweep(Millis now, bool all) {
             table = host_->processes();
             read = true;
         }
+        // A read that failed (no rows) is no evidence: nothing is killed on it, and what the AI was told stays
+        // "outcome unknown" (endedWorkLines).
+        if (table.empty()) {
+            if (!all)
+                log(it->id, describeEnded(it->plan.targets) + ": the process table could not be read; their outcome "
+                    "is unknown");
+            it = sweeps_.erase(it);
+            continue;
+        }
         // What still runs of what the end signalled (by pid and start: the driver is gone, and a pid may name another
         // process now); a group only while a member it hit still runs in it.
         const Tracked left = stillRunning(it->plan.targets, table);
-        for (pid_t g : it->plan.groups)
-            if (std::any_of(left.begin(), left.end(), [&](const ProcRow& r) { return r.pgid == g; }))
-                host_->killGroup(g, SIGKILL);
-        for (pid_t pid : it->plan.pids)
-            if (std::any_of(left.begin(), left.end(), [&](const ProcRow& r) { return r.pid == pid; }))
-                host_->killOne(pid, SIGKILL);
-        if (!left.empty()) log(it->id, describeEnded(left) + " still running after the grace: SIGKILL");
+        // Fresh evidence: each target this read shows gone (the same pid and start) ended; the AI is told so, durably,
+        // in place of "outcome unknown" (Supervisor::endedWorkSeen). Never on the destructor's last pass.
+        if (!all) {
+            if (slots_.contains(it->id)) {
+                const std::string at = sync::utcOf(wallNow());
+                std::vector<std::pair<std::string, std::string>> seen;
+                for (const ProcRow& r : it->plan.targets) {
+                    const bool running =
+                        std::any_of(left.begin(), left.end(), [&](const ProcRow& x) { return x.pid == r.pid; });
+                    const std::string key = jobKey(r);
+                    if (!running)
+                        seen.emplace_back(key, key + ": ended: nexus asked it to stop at " + it->asked + ", and it was "
+                                          "gone at " + at);
+                    else if (it->killed)
+                        seen.emplace_back(key, key + ": unknown: still running at " + at + ", after nexus asked it to "
+                                          "stop at " + it->asked + " and then killed it (SIGKILL)");
+                }
+                if (!seen.empty()) evidence.emplace_back(it->id, std::move(seen));
+            }
+        }
+        if (!left.empty() && !it->killed) {
+            for (pid_t g : it->plan.groups)
+                if (std::any_of(left.begin(), left.end(), [&](const ProcRow& r) { return r.pgid == g; }))
+                    host_->killGroup(g, SIGKILL);
+            for (pid_t pid : it->plan.pids)
+                if (std::any_of(left.begin(), left.end(), [&](const ProcRow& r) { return r.pid == pid; }))
+                    host_->killOne(pid, SIGKILL);
+            log(it->id, describeEnded(left) + " still running after the grace: SIGKILL");
+            // One more read after the kill, for evidence of each one's end (not on the destructor's last pass).
+            if (!all) {
+                Sweep next = *it;
+                next.plan.targets = left;
+                next.killed = true;
+                next.deadline = now + kKillLookMs;
+                again.push_back(std::move(next));
+            }
+        } else if (!left.empty() && !all) {
+            log(it->id, describeEnded(left) + " still running after SIGKILL: their outcome is unknown");
+        }
         it = sweeps_.erase(it);
     }
+    for (Sweep& s : again) sweeps_.push_back(std::move(s));
+    for (auto& [id, seen] : evidence)
+        if (auto slot = slots_.find(id); slot != slots_.end())
+            (void)run(id, slot->second.sup.endedWorkSeen(std::move(seen)), now, false);
 }
 
 std::string Drivers::aiOf(sync::SessionId id) const {
@@ -1767,14 +1828,34 @@ bool Drivers::endDropped(Millis now, std::size_t* adopted, std::string* why) {
             // own group, its descriptors closed; its exit collected by serve, never waited for here.
             Process p;
             p.pid = d.process->pid;
+            std::vector<std::string> lines;
             if (options_.swapFault != Options::SwapFault::DropEarly) {
-                (void)endJobs(d.id, p, now);
+                (void)endJobs(d.id, p, now, &lines);
                 host_->close(d.process->in);
                 host_->close(d.process->out);
             }
             host_->killGroup(p.pid, SIGKILL);
             strays_.push_back(Stray{d.id, p.pid, now + options_.timing.termGrace, false});
             log(d.id, "driver " + std::to_string(p.pid) + " of the dropped swap record entry ended (SIGKILL)");
+            // Owed to the AI, durably, before its session is started again over the store: nexus saw this driver end,
+            // so what it ran is said as it is, never as unknown (Supervisor::noteEndedWork).
+            if (const sync::StoredSession* stored = store_.find(d.id); stored != nullptr && hub_ != nullptr && !slots_.contains(d.id)) {
+                sync::DriverState state = stored->driver;
+                state.driverLive = false;
+                if (state.endedWorkId == 0) state.endedWorkId = state.nextTurn;
+                if (state.endedWorkTurn != 0) {
+                    state.endedWorkTurn = 0;
+                    state.endedWorkRepeat = 2;
+                    sync::supersedeEndedWork(state.endedWork, std::exchange(state.endedWorkLater, {}), true);
+                }
+                state.endedWork.push_back("your previous driver (pid " + std::to_string(p.pid) + "), and the "
+                    "sub-agents it ran in its harness: nexus killed it at " + sync::utcOf(wallNow()) + " (its swap "
+                    "record entry was dropped); outcome unknown");
+                for (auto& line : lines) state.endedWork.push_back(std::move(line));
+                std::string failed;
+                if (!hub_->commit(d.id, {sync::SessionChange{nullptr, {}, std::move(state)}}, &failed))
+                    log(d.id, "what ended with the dropped driver was not kept for the AI: " + failed);
+            }
         }
         // A session the store still holds goes through the start's own path: an open turn is recovered, what waits
         // is started, as after a restart; nothing of it shows idle with work stranded (SwapAdopt.tla NoStranded,
@@ -2107,6 +2188,8 @@ void Drivers::carryOut(sync::SessionId id, Slot& t, const Command& c, std::vecto
         }
         case Command::Kind::Write:
             if (p != nullptr) {
+                // Its harness is alive to tell the AI of the jobs that finished so far: endJobs names only later ones.
+                p->finished.clear();
                 p->pending += c.line;
                 if (holding_) {
                     held_.push_back(Held{p->pid, 0});

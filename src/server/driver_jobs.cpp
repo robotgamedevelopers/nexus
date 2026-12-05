@@ -99,6 +99,29 @@ std::string describeEnded(const Tracked& ended) {
     return text;
 }
 
+std::string jobKey(const ProcRow& r) {
+    return (r.name.empty() ? std::string("?") : r.name) + " (pid " + std::to_string(r.pid) + ")";
+}
+
+std::vector<std::string> endedWorkLines(const Tracked& before, const Tracked& after, const EndPlan& plan, pid_t root,
+                                        const std::string& at) {
+    const auto same = [](const ProcRow& a, const ProcRow& b) { return a.pid == b.pid && a.start == b.start; };
+    const auto in = [&](const Tracked& rows, const ProcRow& r) {
+        return std::any_of(rows.begin(), rows.end(), [&](const ProcRow& x) { return same(x, r); });
+    };
+    std::vector<std::string> out;
+    // Asked, not seen: a signal is no evidence of an end (the sweep's next read is: Supervisor::endedWorkSeen).
+    for (const ProcRow& r : plan.targets)
+        out.push_back(jobKey(r) + ": nexus asked it to stop at " + at + " (SIGTERM); outcome unknown");
+    for (const ProcRow& r : before)
+        if (r.job && !in(after, r)) out.push_back(jobKey(r) + ": finished on its own before " + at);
+    for (const ProcRow& r : after)
+        if (r.pgid != root && !in(plan.targets, r))
+            out.push_back(jobKey(r) + ": unknown: still running at " + at + ", left running by nexus (it left its job's "
+                          "group, or is nexus's own); check it before starting it again");
+    return out;
+}
+
 bool holdsWork(const WorkSeen& w) {
     return w.openTurn || w.starting || w.backgroundTasks != 0 || w.harnessBusy;
 }

@@ -75,6 +75,28 @@ struct DriverState {
     // The ids of the Nexus AIs' messages written in the open turn, kept in the same record as the step that opened it
     // or wrote into it (Hub::turnMailAfter), so that a restart that cuts it gives them again (Hub::cutTurnMail).
     std::vector<std::string> turnMail{};
+    // What became of the background work of the session's last driver, as nexus knows it, one line per job or group
+    // ("zsh (pid 102): ended: nexus asked it to stop at ..., and it was gone at ...", "...: finished on its own ...",
+    // "...: outcome unknown"): owed to the AI at the front of its next send (Supervisor::endedWorkBlock), and kept until
+    // its driver confirms that turn. Durable, so a restart before then still tells it (store tag 0xAE).
+    std::vector<std::string> endedWork{};
+    // A driver was started for this session and nexus has not seen it end. Durable: a server that restores a session
+    // with it set never saw that driver end (a crash, a kill, a power loss, a failed swap), so what it ran is unknown,
+    // and is said so (Supervisor's constructor), never guessed.
+    bool driverLive = false;
+    // The notice those lines are, until the AI's driver confirms it received it (Supervisor::message): its stable id
+    // (the session's next turn number when the notice was made, so never reused in the session; 0: no notice
+    // pending), the turn that carried it (0: not yet written to a driver), and why it is being sent again, when it is
+    // (0: it is not; 1: nexus restarted, 2: its driver ended, before the turn that carried it was confirmed). The
+    // lines stay in the store until then.
+    std::uint64_t endedWorkId = 0;
+    std::uint64_t endedWorkTurn = 0;
+    std::uint8_t endedWorkRepeat = 0;
+    // Newer evidence about lines of a notice in flight (a read after the end showed a process gone), kept durably in
+    // the step that saw it, apart from the notice, so neither a restart nor the notice's confirmation loses it: it
+    // supersedes the matching line, marked as an update, when the notice is sent again, and becomes the next notice
+    // once the one in flight is confirmed (sync::supersedeEndedWork; models/EndedWork.tla Verify).
+    std::vector<std::string> endedWorkLater{};
     bool operator==(const DriverState&) const = default;
 };
 
