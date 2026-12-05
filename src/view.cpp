@@ -900,6 +900,24 @@ constexpr PrKitTone kNoticeTone = PrKitTone_AxisY;
 constexpr PrKitTone kStatusTone = PrKitTone_AxisZ;
 
 // The dashed outline of the held bubble, not yet sent (pending_outline_width, its dashes marching).
+// Command-L on an AI's tab, or /load typed in it (Glenn, 2026-12-05: "cmd-L and /load are the same!"): its archived
+// sessions, newest first, the first page asked at once. The one path for both. True when the modal opened.
+bool openArchivedSessions(View& view, Model& model) {
+    if (!model.tab_count() || model.tab(model.active()).kind != TabKind::AI) return false;
+    const Tab& tab = model.tab(model.active());
+    if (tab.primaryChat()) {
+        view.problem = "The primary conversation is one session: it has no archived sessions.";
+        return false;
+    }
+    if (!view.askArchived) return false;
+    view.archived.close();
+    view.archived.tab = tab.id;
+    view.archived.ai = tab.name;
+    view.archived.asking = true;
+    view.askArchived(tab.name, 0);
+    return true;
+}
+
 void paintBubbleOutline(const View& view, PrVec2 size, PrDrawList* list) {
     const auto& look = *view.look;
     const auto& settings = look.transcriptStyle;
@@ -5932,6 +5950,14 @@ struct Builder {
             }
             return;
         }
+        if (plan.delivery == policy::Delivery::Load) {
+            // /load: the Load modal, as Command-L opens it; the typed command ran, so it leaves the draft.
+            if (openArchivedSessions(view, model)) {
+                model.set_draft(active, {});
+                view.problem.clear();
+            }
+            return;
+        }
         if (plan.delivery == policy::Delivery::ClearLocal) {
             model.clear_transcript(active);
             model.set_draft(active, {});
@@ -8494,19 +8520,7 @@ struct Builder {
                     view.newSession();
                 break;
             case WindowCommand::ArchivedSessions:
-                // Command-L on an AI's tab: its archived sessions, newest first, the first page asked at once.
-                if (model.tab_count() && model.tab(model.active()).kind == TabKind::AI) {
-                    const Tab& tab = model.tab(model.active());
-                    if (tab.primaryChat()) {
-                        view.problem = "The primary conversation is one session: it has no archived sessions.";
-                    } else if (view.askArchived) {
-                        view.archived.close();
-                        view.archived.tab = tab.id;
-                        view.archived.ai = tab.name;
-                        view.archived.asking = true;
-                        view.askArchived(tab.name, 0);
-                    }
-                }
+                openArchivedSessions(view, model);
                 break;
             case WindowCommand::StepSession:
                 // Command-Up/Down: the session menu opens under the AI's tab, the shown session lit, in this round

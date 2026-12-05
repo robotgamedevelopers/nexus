@@ -1062,6 +1062,7 @@ the person's next key, as every line under the transcript does. `/usage` and `/i
 | `/loud <anything>` | one line: it takes nothing after it |
 | `/secrets <name>`, `/secrets set <name>` | the vault; anything else: one line with the forms |
 | `/stop <anything>` | stops |
+| `/load <anything>` | one line: it takes nothing after it |
 | `/close <anything>` | one line: type `/close` alone, it asks first |
 | `/restart <anything>`, `/quit <anything>` | one line: it takes nothing after it |
 | `/select <anything>` | renamed (Glenn, 2026-12-04: change "/switch" to "/account", "which is a much better name"): one line, "Use /account <email>.", never sent |
@@ -1085,6 +1086,7 @@ the person's next key, as every line under the transcript does. `/usage` and `/i
 | `/quiet`, `/quiet off`, `/loud` | window | no | sets | sets |
 | `/secrets` | window | no | opens the vault | opens the vault |
 | `/stop` | window | no | stops | stops |
+| `/load` | window | no | opens the Load modal, as Command-L does | opens the Load modal, as Command-L does |
 | `/close` | window | no | asks, then closes | asks, then closes |
 | `/restart` | window | no | restarts the window | restarts the window |
 | `/quit` | window | no | quits the window | quits the window |

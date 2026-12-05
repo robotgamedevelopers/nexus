@@ -1816,6 +1816,39 @@ void lastSessionKeepsCommandW() {
     CHECK(w.transcriptHas("only"));
 }
 
+// /load is Command-L typed (Glenn, 2026-12-05: "/load is a nexus feature", "cmd-L and /load are the same!"): Enter on
+// it opens the same Load modal, asking the first page as Command-L does, sends nothing to the AI, and leaves the
+// prompt empty; Escape closes it with nothing sent. Words after it open nothing and send nothing. Plants: drop the
+// /load row from window.star prompt_key (it goes to the AI as a prompt); open a modal of its own (the asked check).
+void slashLoadIsCommandL() {
+    Window w({{1, "first"}, {4, "fourth"}});
+    w.frames(2);
+    const auto sent = w.link.sent.size();
+    w.model.set_draft(w.model.active(), "/load");
+    w.frames(1);
+    w.key(PrAppKey_Enter, PrAppKeyCode_Enter);
+    w.frames(2);
+    CHECK(w.view.archived.open() && openModal(w.view) != nullptr && std::string(openModal(w.view)) == "archived");
+    CHECK((w.link.asked == std::vector<std::pair<std::string, sync::SessionId>>{{"rowan", 0}}));
+    CHECK(w.link.sent.size() == sent && !w.transcriptHas("/load"));
+    CHECK(w.ai().draft.empty());
+    w.key(PrAppKey_Escape, PrAppKeyCode_Escape);
+    w.frames(2);
+    CHECK(!w.view.archived.open() && w.link.sent.size() == sent);
+    // The same as Command-L: the same modal, the same first ask.
+    w.key(PrAppKey('L'), PrAppKeyCode_KeyL, style::kCommand);
+    CHECK(w.view.archived.open() && w.link.asked.size() == 2 && w.link.asked.back().second == 0);
+    w.key(PrAppKey_Escape, PrAppKeyCode_Escape);
+    w.frames(2);
+    // Words after it: one line, nothing opened, nothing sent, the draft kept.
+    w.model.set_draft(w.model.active(), "/load please");
+    w.frames(1);
+    w.key(PrAppKey_Enter, PrAppKeyCode_Enter);
+    w.frames(2);
+    CHECK(!w.view.archived.open() && w.link.sent.size() == sent && w.link.asked.size() == 2);
+    CHECK(w.ai().draft == "/load please" && !w.transcriptHas("/load please"));
+}
+
 // Command-L on an AI's tab: the list of its archived sessions opens and asks the server for the first page (below no
 // id); the rows come newest first, each with its archive time; Down past the last row asks the next page below the
 // oldest held, and an empty page ends the asking; Up and Down move the highlight on the press only; Escape closes and
@@ -2617,6 +2650,7 @@ int main(int argc, char** argv) {
     lastSessionKeepsCommandW();
     everyCloseRequestsTheCloseCueOnce();
     archivedListLoads();
+    slashLoadIsCommandL();
     closedLeaves();
     wrapIsASetting();
     tabStepAtTheEndsIsQuiet();

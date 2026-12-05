@@ -73,6 +73,8 @@ _COMMAND_HELP = [
     # popupOverADimmedWindow).
     (["/name <words>"], "/name", "Name session"),
     (["/stop"], "/stop", "Stop AI"),
+    # Command-L typed (Glenn, 2026-12-05: "/load is a nexus feature", "cmd-L and /load are the same!").
+    (["/load"], "/load", "Load session"),
     # The effort is optional (/model fable works); shown because it is the common path (Glenn, 2026-12-02: "make sure
     # to document /model <model> <effort>", "since that will be common path", "for example: /model fable high").
     (["/model <model> <effort>"], "/model", "Switch model"),
@@ -143,6 +145,7 @@ _COMMAND_PROBLEMS = {
     "/quiet": "/quiet takes nothing after it: /quiet mutes sounds and /loud turns them back on.",
     "/loud": "/loud takes nothing after it: it turns sounds back on.",
     "/quit": "/quit takes nothing after it: type /quit alone to quit this window.",
+    "/load": "/load takes nothing after it: it opens this AI's archived sessions, as Command-L does.",
     "/logout": "/logout takes nothing after it: it signs out of this conversation's account.",
     "/secrets": "Use /secrets, /secrets NAME or /secrets set NAME.",
 }
@@ -199,6 +202,8 @@ _COMMANDS = {
     "/secrets": ("window", False),
     # Control of the session and the window.
     "/stop": ("window", False),
+    # /load opens the Load modal of the AI's archived sessions, as Command-L does (the same window command).
+    "/load": ("window", False),
     "/close": ("window", False),
     "/restart": ("window", False),
     "/quit": ("window", False),
@@ -416,7 +421,7 @@ _HELP_GROUPS = [
     {"title": "Tabs",
      "items": ["tab_select", "tab_step", "session_new", "session_archive", "session_step", "terminal_open", "tab_close",
                "tab_move", "dashboard_reload", "tab_type"]},
-    {"title": "Conversation", "items": ["session_load", "/clear", "/compact", "/goal", "/name", "/stop"]},
+    {"title": "Conversation", "items": ["session_load", "/load", "/clear", "/compact", "/goal", "/name", "/stop"]},
     # The account command first: "It's the first thing you should know about." (Glenn, 2026-12-02, of it as /select)
     {"title": "Model and account", "items": ["/account", "/model", "/effort", "/logout", "/usage", "/agents", "/info"]},
 ]
@@ -1241,6 +1246,10 @@ def handle(event, state, config):
             return [{"op": "loud" if " ".join(state["text"].split()) in ["/quiet off", "/loud"] else "quiet"}]
         if state["key"] in ["Enter", "Command+Enter"] and state["text"].split()[:1] == ["/stop"]:
             return [{"op": "stop"}]
+        # /load is Command-L typed (Glenn, 2026-12-05: "/load is a nexus feature", "cmd-L and /load are the same!"):
+        # the same Load modal, never sent to the AI.
+        if state["key"] in ["Enter", "Command+Enter"] and state["text"].strip() == "/load":
+            return [{"op": "load"}]
         if state["key"] in ["Enter", "Command+Enter"] and state["text"].strip() == "/quit":
             return [{"op": "quit"}]
         close = _close_words(config)
