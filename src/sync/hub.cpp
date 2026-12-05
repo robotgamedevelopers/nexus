@@ -1078,7 +1078,7 @@ std::vector<Hub::FriendStatus> Hub::friends() const {
             else if (shown->credits.out)
                 f.offline = "out of credits, back " + resetText(shown->credits.resetAt);
             f.goal = cut(shown->info.goal, 200);
-            f.status = cut(statusLine(shown->status), 300);
+            f.status = shown->status ? cut(statusLine(*shown->status), 300) : std::string();
             f.model = shown->info.model;
             f.effort = shown->info.effort;
             f.harness = shown->info.harness;

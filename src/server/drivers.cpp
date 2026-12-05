@@ -2040,7 +2040,10 @@ bool Drivers::showOpen(sync::SessionId id, const Slot& t) {
     if (credits) keepBook(t);
     // The "Compacting…" bubble while the harness compacts (Supervisor::compacting; models/Compaction.tla).
     const bool compacting = hub_->setCompacting(id, t.sup.compacting());
-    return open || activity || credits || compacting;
+    // What the AI is doing in the status vocabulary: the driver's typed report, preferred, and the server's own facts
+    // (sync/program_status.h). After the activity and the credits, which it resolves against.
+    const bool status = hub_->setStatus(id, t.sup.statusFacts());
+    return open || activity || credits || compacting || status;
 }
 
 // A session's credits into the book (server/credits_book.h): out with a reset time puts its account in, until then;

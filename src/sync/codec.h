@@ -60,6 +60,7 @@ struct SessionChange {
     AttentionMark attention{};
     Credits credits{};
     bool compacting = false;            // SessionView::compacting: the tables only; none before
+    std::optional<ProgramStatus> status{};  // SessionView::status: the tables only; none before, or a state not known
 };
 
 // One terminal of a diff (sync/terminal_state.h). Unchanged: the state diffed from holds it as it is, and only its id is

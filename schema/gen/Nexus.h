@@ -112,6 +112,58 @@ inline const char * EnumName( AttentionReason value )
     }
 }
 
+// enum StatusState — None = 0 implicit, variants dense from 1, wire range [0, 4] (SPEC §4.2)
+enum class StatusState : uint8_t
+{
+    None = 0,
+    Idle = 1,
+    Working = 2,
+    Done = 3,
+    Blocked = 4,
+    Max = 4, // the exported extent (SPEC §4.2)
+};
+
+// EnumName: debug/log name for any StatusState value, out-of-set included
+inline const char * EnumName( StatusState value )
+{
+    switch ( value )
+    {
+        case StatusState::None: return "None";
+        case StatusState::Idle: return "Idle";
+        case StatusState::Working: return "Working";
+        case StatusState::Done: return "Done";
+        case StatusState::Blocked: return "Blocked";
+        default: return "???";
+    }
+}
+
+// enum BlockedKind — None = 0 implicit, variants dense from 1, wire range [0, 5] (SPEC §4.2)
+enum class BlockedKind : uint8_t
+{
+    None = 0,
+    Auth = 1,
+    Permission = 2,
+    Question = 3,
+    Credits = 4,
+    Error = 5,
+    Max = 5, // the exported extent (SPEC §4.2)
+};
+
+// EnumName: debug/log name for any BlockedKind value, out-of-set included
+inline const char * EnumName( BlockedKind value )
+{
+    switch ( value )
+    {
+        case BlockedKind::None: return "None";
+        case BlockedKind::Auth: return "Auth";
+        case BlockedKind::Permission: return "Permission";
+        case BlockedKind::Question: return "Question";
+        case BlockedKind::Credits: return "Credits";
+        case BlockedKind::Error: return "Error";
+        default: return "???";
+    }
+}
+
 // enum Readiness — None = 0 implicit, variants dense from 1, wire range [0, 4] (SPEC §4.2)
 enum class Readiness : uint8_t
 {

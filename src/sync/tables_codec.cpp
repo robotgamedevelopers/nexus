@@ -166,6 +166,13 @@ std::string writeTables(const SessionsChange& change) {
         x->credits_reset_at = s.credits.out ? s.credits.resetAt : 0;
         if (s.credits.out) putText(b.main, x->credits_account, s.credits.account, scratch);
         x->compacting = s.compacting;
+        if (s.status) {
+            // The wire's values are the vocabulary's from 1 (0 is None, which a reader takes as no status at all).
+            x->status.state = static_cast<wire::StatusState>(static_cast<std::uint8_t>(s.status->state) + 1);
+            x->status.kind = static_cast<wire::BlockedKind>(s.status->kind);
+            putText(b.main, x->status.msg, s.status->msg, scratch);
+            x->status.resets_at = s.status->resetsAt;
+        }
         if (s.attention.level != AttentionLevel::None) {
             x->attention.level = static_cast<wire::Attention>(s.attention.level);
             x->attention.reason = static_cast<wire::AttentionReason>(s.attention.reason);
@@ -349,6 +356,16 @@ SessionsChange readTables(const std::string& diff, int* unknown) {
             s.credits = Credits{x.out_of_credits, x.out_of_credits ? x.credits_reset_at : 0,
                                 x.out_of_credits ? textOf(x.credits_account) : std::string()};
             s.compacting = x.compacting;
+            // A state this build does not know, or none (an older server's), is no status: never idle (Rex's rule). A
+            // kind it does not know on a blocked state is the same: it cannot say what the AI waits on.
+            if (const auto state = static_cast<std::uint8_t>(x.status.state); state >= 1 && state <= 4) {
+                const auto kind = static_cast<std::uint8_t>(x.status.kind);
+                const bool blocked = state == 4;
+                if (!blocked || (kind >= 1 && kind <= static_cast<std::uint8_t>(driver::BlockedKind::Error)))
+                    s.status = ProgramStatus{static_cast<driver::StatusState>(state - 1),
+                        blocked ? static_cast<driver::BlockedKind>(kind) : driver::BlockedKind::None,
+                        textOf(x.status.msg), blocked ? x.status.resets_at : 0};
+            }
             // A level or reason this build does not know reads None (schema's rule): no mark, or a mark of no reason.
             if (x.attention.level == wire::Attention::NeedsYou) {      // an Unread from an older server is no mark
                 s.attention.level = AttentionLevel::NeedsYou;

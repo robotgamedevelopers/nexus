@@ -63,6 +63,7 @@ codec::SessionChange sessionChange(const SessionView& b, const SessionView* a, b
     c.attention = b.attention;
     c.credits = b.credits;
     c.compacting = b.compacting;
+    c.status = b.status;
     c.first = b.first;
     std::uint64_t k = b.first;
     while (k < b.total()) {
@@ -100,6 +101,7 @@ SessionRef applySession(codec::SessionChange&& c, const SessionView* a) {
     t->attention = std::move(c.attention);
     t->credits = c.credits;
     t->compacting = c.compacting;
+    t->status = std::move(c.status);
     t->first = c.first;
     const std::uint64_t k = c.keepFrom;
     const std::uint64_t count = c.entries.size();

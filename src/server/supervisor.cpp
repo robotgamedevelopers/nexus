@@ -69,6 +69,8 @@ std::string kindOf(const DriverMessage& message) {
             return "compaction";
         } else if constexpr (std::is_same_v<M, SessionName>) {
             return "name";
+        } else if constexpr (std::is_same_v<M, Status>) {
+            return "status";
         } else {
             return m.kind;
         }
@@ -734,6 +736,17 @@ Output Supervisor::signedIn(Millis now) {
     return finish();
 }
 
+sync::StatusFacts Supervisor::statusFacts() const {
+    sync::StatusFacts f;
+    if (reportedStatus_)
+        f.reported = sync::ProgramStatus{reportedStatus_->state, reportedStatus_->kind, reportedStatus_->msg,
+                                         reportedStatus_->resetsAt.value_or(0)};
+    f.signedOut = signInHeld_ || noCredential_;
+    f.downWhy = downWhy();
+    f.finished = finishedTurns_;
+    return f;
+}
+
 std::string Supervisor::downWhy() const {
     if (shownActivity() != sync::Activity::Down) return {};
     if (!config_.present) return "its AI is not in ais.json";
@@ -1103,6 +1116,10 @@ void Supervisor::receive(const DriverMessage& message, Millis now) {
         harnessBusy_ = busy->busy;
     } else if (const auto* goal = std::get_if<GoalReport>(&message)) {
         out_.goals.push_back(*goal);    // the hub's alone (Hub::goalReported): nothing of the turn changes
+    } else if (const auto* st = std::get_if<Status>(&message)) {
+        // What the AI is doing, as its driver says it in the status vocabulary: the hub prefers it to what the server
+        // works out (sync/program_status.h resolveStatus). Nothing of the turn changes.
+        reportedStatus_ = *st;
     } else if (const auto* n = std::get_if<SessionName>(&message)) {
         out_.harnessName = n->text;     // the hub's alone (Hub::harnessNamed): nothing of the turn changes
     } else if (const auto* c = std::get_if<Compaction>(&message)) {
@@ -1178,6 +1195,9 @@ void Supervisor::receive(const DriverMessage& message, Millis now) {
             out_.sessionCostUsd = done->sessionCostUsd;
         }
         // A turn answered with no error: the credits are back, and the bubble goes (OutOfCredits.tla Answered).
+        if (done->outcome == Outcome::Ok && !turnErrored_) ++finishedTurns_;
+        // A working report was the turn's: it ends with it (a driver whose harness works on says so again after).
+        if (reportedStatus_ && reportedStatus_->state == driver::StatusState::Working) reportedStatus_.reset();
         if (done->outcome == Outcome::Ok && !turnErrored_) {
             credits_.answered();
             out_.answeredOn = driverAccount_;
@@ -1453,6 +1473,7 @@ Output Supervisor::exited(const std::string& how, Millis now) {
     childModels_.clear();
     childEfforts_.clear();
     harnessBusy_ = false;
+    reportedStatus_.reset();
     compactionCleared("its driver ended");
     if (phase_ == Phase::None) {
         return finish();
@@ -1895,6 +1916,7 @@ void Supervisor::writeNext() {
     heldWake_.reset();
     state_.nextTurn = turn + 1;
     state_.openTurn = turn;
+    reportedStatus_.reset();    // the driver says again what this turn is; until it does, the turn is working
     turnErrored_ = false;
     turnErrorRecovers_ = false;
     owed_ = false;          // a turn opens: what was owed is settled, and a failure of this one is owed anew

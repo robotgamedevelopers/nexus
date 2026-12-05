@@ -78,6 +78,39 @@ table AttentionMark
     text   *string
 }
 
+// What a session's AI is doing in the status vocabulary every driver speaks (src/driver/status.h; docs/driver-
+// protocol.md `status`; Rex's Program Status Protocol): idle, working, done (finished, and the person has not seen the
+// session since) or blocked. Absent or unknown reads None, and a window then holds no status at all: a state added
+// later never reads as idle.
+enum StatusState
+{
+    Idle,
+    Working,
+    Done,
+    Blocked
+}
+
+// What a blocked AI waits on: a login, leave for a tool, an answer to its question, credits, or an error in the
+// harness's own words. Absent or unknown reads None.
+enum BlockedKind
+{
+    Auth,
+    Permission,
+    Question,
+    Credits,
+    Error
+}
+
+// A session's status (sync::ProgramStatus): its state, with blocked what it waits on, one line saying why (at most 400
+// bytes), and with credits when they come back (Unix seconds; 0, not said).
+table ProgramStatus
+{
+    state     StatusState
+    kind      BlockedKind
+    msg       *string
+    resets_at uint64
+}
+
 // What a session is (sync::SessionInfo, store::Info): its AI, harness, account, model and effort, and which of
 // its AI's instances it belongs to. Empty account, model or effort: the harness's default; empty instance: the
 // AI's default. `name` is the person's (/name), `harness_name` the harness's own for the session, `prompt_name` a short
@@ -180,6 +213,11 @@ table SessionChange
     // stores one entry marked `compaction`. In memory only on the server, like the activity. Absent, as an older server
     // leaves it: not compacting; an older window skips it.
     compacting       bool
+    // What its AI is doing in the status vocabulary (server/supervisor.h statusFacts, sync/program_status.h): the
+    // driver's typed report where it gave one, else what the server works out, and done until a window views the
+    // session. In memory only on the server, like the activity. Absent, as an older server leaves it, or a state this
+    // build does not know: no status, never idle; an older window skips it. The window's look still reads `activity`.
+    status           ProgramStatus
 }
 
 // An open secret request as every window that can take one receives it (sync/secrets.h): its id, its account, the file

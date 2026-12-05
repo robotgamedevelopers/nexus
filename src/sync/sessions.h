@@ -196,7 +196,9 @@ struct SessionView {
     std::uint32_t activeAgents = 0;
     Credits credits{};                  // out of credits, and when they reset (server's alone)
     bool compacting = false;            // its harness is compacting the AI's context now (server's alone, in memory)
-    ProgramStatus status{};             // what its AI is doing, in the status vocabulary (server's alone, in memory)
+    // What its AI is doing, in the status vocabulary (server's alone, in memory). None from a server before it, or a
+    // state this build does not know: never read as idle.
+    std::optional<ProgramStatus> status{};
     // Visible bus senders, sorted and unique. An older server supplies no roster.
     std::optional<std::vector<std::string>> busSenders{};
     AttentionMark attention{};          // whether it wants the person (sync/attention.h); the server's alone

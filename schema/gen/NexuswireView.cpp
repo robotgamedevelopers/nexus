@@ -67,6 +67,14 @@ const UnitViewInfo * UnitView()
         { 3, "Finished", 0xbb99d4ec27fbb263ull, NULL, NULL, NULL, TableDocNone, 0, NULL },
         { 4, "Failed", 0xbf9c5c5a8e5efad4ull, NULL, NULL, NULL, TableDocNone, 0, NULL },
     };
+    static const ViewVariant BlockedKind_view_variants[] = {
+        { 0, "None", 0, NULL, NULL, NULL, TableDocNone, 0, NULL },
+        { 1, "Auth", 0xdb737b8b3c97642full, NULL, NULL, NULL, TableDocNone, 0, NULL },
+        { 2, "Permission", 0xc5fb00b25c7f5a02ull, NULL, NULL, NULL, TableDocNone, 0, NULL },
+        { 3, "Question", 0xb4f593d4c6b311a5ull, NULL, NULL, NULL, TableDocNone, 0, NULL },
+        { 4, "Credits", 0x7a391ae3182a86b5ull, NULL, NULL, NULL, TableDocNone, 0, NULL },
+        { 5, "Error", 0x5f343a43e7ea9f91ull, NULL, NULL, NULL, TableDocNone, 0, NULL },
+    };
     static const ViewVariant EntryKind_view_variants[] = {
         { 0, "None", 0, NULL, NULL, NULL, TableDocNone, 0, NULL },
         { 1, "Person", 0x40d76f1f51639ec0ull, NULL, NULL, NULL, TableDocNone, 0, NULL },
@@ -81,6 +89,13 @@ const UnitViewInfo * UnitView()
         { 2, "Checking", 0x29d3b9fb142caed1ull, NULL, NULL, NULL, TableDocNone, 0, NULL },
         { 3, "Ready", 0x9c13a2548d254014ull, NULL, NULL, NULL, TableDocNone, 0, NULL },
         { 4, "NotReady", 0xc9c866a389922491ull, NULL, NULL, NULL, TableDocNone, 0, NULL },
+    };
+    static const ViewVariant StatusState_view_variants[] = {
+        { 0, "None", 0, NULL, NULL, NULL, TableDocNone, 0, NULL },
+        { 1, "Idle", 0xc92905d14a9421f3ull, NULL, NULL, NULL, TableDocNone, 0, NULL },
+        { 2, "Working", 0x2e0c68be1fa79ae8ull, NULL, NULL, NULL, TableDocNone, 0, NULL },
+        { 3, "Done", 0x0379fc73608ab971ull, NULL, NULL, NULL, TableDocNone, 0, NULL },
+        { 4, "Blocked", 0xf59d9197d2e50c93ull, NULL, NULL, NULL, TableDocNone, 0, NULL },
     };
     static const TableFieldInfo Change_view_arm_fields[] = {
     { "enqueue", "enqueue", "string", 0x0c88bce25446069dull, 17, false, true, []( const void * slot ) -> const void * { return (const void *) TableBlobAt( *(const TableRef *) slot ); }, NULL, false, false, 0, (uint32_t) offsetof( Change, enqueue ), (uint32_t) sizeof( TableRef ), 0xffffffffu, 0xffffffffu, NULL, false, 0.0, 0.0, 0, 0, 0, 0, 0, NULL, -1, NULL, NULL, NULL, NULL, NULL, NULL, NULL, "", TableDocNone, 0, NULL, false, false, 0, 0, false },
@@ -98,8 +113,10 @@ const UnitViewInfo * UnitView()
         { "Activity", "Nexus.schema", 4, 8, 5, Activity_view_variants, TableDocNone, 0, NULL },
         { "Attention", "Nexus.schema", 2, 8, 3, Attention_view_variants, TableDocNone, 0, NULL },
         { "AttentionReason", "Nexus.schema", 4, 8, 5, AttentionReason_view_variants, TableDocNone, 0, NULL },
+        { "BlockedKind", "Nexus.schema", 5, 8, 6, BlockedKind_view_variants, TableDocNone, 0, NULL },
         { "EntryKind", "Nexus.schema", 5, 8, 6, EntryKind_view_variants, TableDocNone, 0, NULL },
         { "Readiness", "Nexus.schema", 4, 8, 5, Readiness_view_variants, TableDocNone, 0, NULL },
+        { "StatusState", "Nexus.schema", 4, 8, 5, StatusState_view_variants, TableDocNone, 0, NULL },
     };
     static const ViewVocabulary unions[] = {
         { "Change", "Nexus.schema", 5, 8, 6, Change_view_variants, TableDocNone, 0, NULL },
@@ -115,6 +132,7 @@ const UnitViewInfo * UnitView()
         { "Driver", "Nexus.schema", true, DriverTableType(), TableDocNone, 0, NULL },
         { "EntryChange", "Nexus.schema", true, EntryChangeTableType(), TableDocNone, 0, NULL },
         { "Hello", "Nexus.schema", true, HelloTableType(), TableDocNone, 0, NULL },
+        { "ProgramStatus", "Nexus.schema", true, ProgramStatusTableType(), TableDocNone, 0, NULL },
         { "Record", "Nexus.schema", true, RecordTableType(), TableDocNone, 0, NULL },
         { "SecretRequest", "Nexus.schema", true, SecretRequestTableType(), TableDocNone, 0, NULL },
         { "SessionChange", "Nexus.schema", true, SessionChangeTableType(), TableDocNone, 0, NULL },
@@ -129,8 +147,8 @@ const UnitViewInfo * UnitView()
     };
     static const UnitViewInfo info = { "nexuswire", 0xcb24df40c7376c7dull,
         0, NULL,
-        21, tables,
-        6, enums,
+        22, tables,
+        8, enums,
         0, NULL,
         1, unions,
         0, NULL };

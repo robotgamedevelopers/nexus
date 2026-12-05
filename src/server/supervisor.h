@@ -553,6 +553,10 @@ public:
     // "Compacting…" bubble. Cleared by the end, by the end of the turn open then or after, and by the driver's end;
     // in memory only, so a server that starts again shows none (models/Compaction.tla NeverStuck).
     bool compacting() const { return compacting_; }
+    // What the server knows of the session's status beyond its activity and credits (sync/program_status.h; Hub::
+    // setStatus): the driver's last typed status report (driver::Status), the reason it is down and whether that is a
+    // sign-in, and the turns that finished well. In memory only.
+    sync::StatusFacts statusFacts() const;
     // Whether this session holds work a handover must wait for (Drivers::busy; Handover.tla Work): an open turn, a
     // driver starting, a background task its driver reports (a sub-agent, a background shell, a monitor), or a turn
     // its harness runs of its own (server/driver_jobs.h holdsWork; models/DriverEnd.tla QuietMeansNoJobs).
@@ -838,6 +842,12 @@ private:
     // the rest of a compaction, never leave it standing.
     bool compacting_ = false;
     void compactionCleared(const char* why);
+    // The driver's last status line (driver::Status; docs/driver-protocol.md `status`), while it holds: cleared when a
+    // turn opens (the driver says again what that turn is), when the turn of a working report ends, and when the driver
+    // ends. Not carried by a swap: the adopted driver's next line says it again, and until then the server's own facts
+    // stand. finishedTurns_: the turns that ended with outcome ok and no error, which the hub sees as done until seen.
+    std::optional<driver::Status> reportedStatus_;
+    std::uint64_t finishedTurns_ = 0;
     bool driverSteers_ = false;         // the alive driver's hello named steer, follow-up, settled
     bool driverFollowsUp_ = false;
     bool driverSettles_ = false;
