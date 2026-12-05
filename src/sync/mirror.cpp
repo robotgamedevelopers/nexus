@@ -277,7 +277,7 @@ bool Mirror::leavePage(Model& model, std::size_t i, const Sessions& state) {
 bool Mirror::awaitLoadShown(Model& model, std::size_t i, SessionId id) {
     if (id == 0 || i >= model.tab_count()) return false;
     const std::size_t tabId = model.tab(i).id;
-    if (loading(tabId) == id || (!pending(tabId) && session(tabId) == id)) return false;
+    if (session(tabId) == 0 || loading(tabId) == id || (!pending(tabId) && session(tabId) == id)) return false;
     // The tab is on no pending page here (FrameHost left it first, leavePage), so the page it leaves is the shown
     // session's, kept as awaitNewShown keeps it; the load's page shows at once.
     awaitNewShown(model, i, std::max<SessionId>(session(tabId), 1), 0);

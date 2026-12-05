@@ -150,6 +150,11 @@ public:
     // Whether a create or load of the tab's, left or closed, is still with the server unanswered as far as the window
     // has seen (dropping, for a create; or a load's): a new create or load of the tab's waits for it.
     bool outstanding(std::size_t tabId) const { return dropped_.contains(tabId); }
+    // The session the left or closed page's load names, while it is outstanding; 0 for a create's, or none.
+    SessionId droppingLoad(std::size_t tabId) const {
+        const auto it = dropped_.find(tabId);
+        return it == dropped_.end() ? 0 : it->second.back;
+    }
     // Off a pending page (a new session's or a load's) before its session came, for another press that brings its own
     // page at once (Command-N on a load's page, Command-L on any): as a pick leaves it (show), the wait ends Left, a
     // create or load already sent is kept in mind until answered (its session kept, never archived), one deferred is

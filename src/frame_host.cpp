@@ -1670,7 +1670,9 @@ void FrameHost::wire() {
         if (!model->tab_count()) return;
         const std::size_t i = model->active();
         const std::size_t tabId = model->tab(i).id;
-        if (model->tab(i).kind != TabKind::AI || model->tab(i).primaryChat() || mirror.loading(tabId) == id) return;
+        if (model->tab(i).kind != TabKind::AI || model->tab(i).primaryChat() || mirror.loading(tabId) == id ||
+                mirror.session(tabId) == 0)
+            return;
         if (accountState_.find(id) != nullptr) {
             if (mirror.show(*model, i, id, accountState_)) sendAfterCreate();
             return;

@@ -4,7 +4,7 @@
 (* sessions (src/sync/tab_sessions.h, src/sync/mirror.h) is a behaviour of *)
 (* TabSessions.tla. The trace is written by                                *)
 (* tests/model/tab_sessions_walk.cpp (a seeded random walk over the real   *)
-(* Mirror and Model, and newSession) as                                   *)
+(* Mirror and Model, and newSession; Command-L's loads too) as          *)
 (* TabSessionsTraceData.tla beside this module. Each record names the step *)
 (* and the code's state after it. A step is the spec's, by the branch that *)
 (* ends in the code's state; a choice the code refused (nopick, nonew)     *)
@@ -13,13 +13,13 @@
 (***************************************************************************)
 EXTENDS Integers, Sequences, TLC, TabSessionsTraceData
 
-VARIABLES open, nextId, held, shown, want, asked, answered, drop, dropAsked, dropAnswered, dropKeep, deferred, archived, twice, lastMade, doomed, doomedAll, due, typed, opened, newMade, early, openedTwice, ev, l
+VARIABLES open, nextId, held, shown, want, asked, answered, drop, dropAsked, dropAnswered, dropKeep, deferred, archived, twice, lastMade, doomed, doomedAll, due, typed, opened, newMade, early, openedTwice, gone, back, dropBack, fate, ev, l
 
 S == INSTANCE TabSessions WITH MaxId <- TraceMaxId, MaxOpen <- TraceMaxOpen, Bug <- "none", OthersMake <- TRUE
 
 ASSUME Len(Trace) >= 1
 
-stateVars == <<open, nextId, held, shown, want, asked, answered, drop, dropAsked, dropAnswered, dropKeep, deferred, archived, twice, lastMade, doomed, doomedAll, due, typed, opened, newMade, early, openedTwice, ev>>
+stateVars == <<open, nextId, held, shown, want, asked, answered, drop, dropAsked, dropAnswered, dropKeep, deferred, archived, twice, lastMade, doomed, doomedAll, due, typed, opened, newMade, early, openedTwice, gone, back, dropBack, fate, ev>>
 
 Step(r) ==
     CASE r.op = "make"     -> S!Make
@@ -30,6 +30,9 @@ Step(r) ==
       [] r.op = "pick"     -> S!Pick(r.arg)
       [] r.op = "closenew" -> S!CloseNew
       [] r.op = "type"     -> S!Type
+      [] r.op = "load"     -> S!Load(r.arg)
+      [] r.op = "unarchive" -> S!Unarchive(r.arg)
+      [] r.op = "noload"   -> ~ENABLED S!Load(r.arg) /\ UNCHANGED stateVars
       [] r.op = "nopick"   -> ~ENABLED S!Pick(r.arg) /\ UNCHANGED stateVars
       [] r.op = "nonew"    -> ~ENABLED S!New /\ UNCHANGED stateVars
       [] OTHER             -> FALSE
@@ -43,6 +46,7 @@ Is(r) ==
     /\ doomedAll = r.doomedAll
     /\ due = r.due /\ typed = r.typed /\ opened = r.opened /\ newMade = r.newMade /\ early = r.early
     /\ openedTwice = r.openedTwice
+    /\ gone = r.gone /\ back = r.back /\ dropBack = r.dropBack /\ fate = r.fate
 
 IsNext(r) ==
     /\ open' = r.open /\ nextId' = r.nextId /\ held' = r.held /\ shown' = r.shown /\ want' = r.want
@@ -52,10 +56,11 @@ IsNext(r) ==
     /\ doomedAll' = r.doomedAll
     /\ due' = r.due /\ typed' = r.typed /\ opened' = r.opened /\ newMade' = r.newMade /\ early' = r.early
     /\ openedTwice' = r.openedTwice
+    /\ gone' = r.gone /\ back' = r.back /\ dropBack' = r.dropBack /\ fate' = r.fate
 
 TraceMatches == Is(Trace[l])
 
-traceVars == <<open, nextId, held, shown, want, asked, answered, drop, dropAsked, dropAnswered, dropKeep, deferred, archived, twice, lastMade, doomed, doomedAll, due, typed, opened, newMade, early, openedTwice, ev, l>>
+traceVars == <<open, nextId, held, shown, want, asked, answered, drop, dropAsked, dropAnswered, dropKeep, deferred, archived, twice, lastMade, doomed, doomedAll, due, typed, opened, newMade, early, openedTwice, gone, back, dropBack, fate, ev, l>>
 
 TraceInit == S!Init /\ l = 1
 
@@ -80,4 +85,6 @@ OpeningOnlyNew == S!OpeningOnlyNew
 OpeningOnce == S!OpeningOnce
 OpeningFirst == S!OpeningFirst
 OpeningSent == S!OpeningSent
+LoadShown == S!LoadShown
+NoTypedLost == S!NoTypedLost
 =============================================================================

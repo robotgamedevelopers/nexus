@@ -3906,9 +3906,12 @@ void hub_load_an_archived_session() {
           parsed[0].request == 3);
 }
 
-// Command-L's pick in the window (Mirror::awaitLoad; models/TabSessions.tla LoadShown): the tab shows the loaded
-// session once a state holds it, by its id and not as the newest; a state past the action that holds none ends the
-// wait (refused); the person's pick replaces it.
+// Command-L's pick in the window (Mirror::awaitLoadShown; models/TabSessions.tla Load, LoadShown): the load's page at
+// once, pending, its prompt empty; with nothing out it may go at once (loadSent); the tab shows the loaded session once
+// a state holds it, by its id and not as the newest, with what was typed on the page kept; a state past the action
+// that holds none ends the wait (refused), the tab back on the session it showed with its draft; a pick replaces it; a
+// load of the session already awaited, or of the one shown, does nothing. Plant: match the newest above 0 rather than
+// the id (the "six" check fails); clear the draft when the session comes (the "typed" check fails).
 void mirror_awaits_a_loaded_session() {
     Model m(ais2());
     Mirror mirror;
@@ -3920,27 +3923,130 @@ void mirror_awaits_a_loaded_session() {
     const Sessions one({view(1, "ada", "one"), view(5, "ada", "five")});
     mirror.apply(m, one);
     CHECK(mirror.show(m, 0, 5, one));
-    mirror.awaitLoad(ada, 3, 7);
-    CHECK(mirror.loading(ada) == 3 && mirror.awaiting(ada) == 0);
+    m.set_draft(0, "kept for five");
+    CHECK(mirror.awaitLoadShown(m, 0, 3));
+    CHECK(!mirror.awaitLoadShown(m, 0, 3));                 // the same load again: nothing
+    CHECK(mirror.pending(ada) && mirror.loading(ada) == 3 && mirror.awaiting(ada) == 0);
+    CHECK(m.tab(0).transcript.empty() && m.tab(0).draft.empty());   // the page at once
+    CHECK(!mirror.outstanding(ada) && mirror.createDue(ada));       // nothing out: it may go now
+    mirror.loadSent(ada, 7);
+    CHECK(!mirror.createDue(ada) && mirror.loading(ada) == 3);
+    m.set_draft(0, "typed");
     // Another session made meanwhile, newer than 3, is not it.
     Sessions newer({view(1, "ada", "one"), view(5, "ada", "five"), view(6, "ada", "six")});
     newer.setNextAction(7);
     mirror.apply(m, newer);
-    CHECK(mirror.session(ada) == 5 && mirror.loading(ada) == 3);
+    CHECK(mirror.session(ada) == 5 && mirror.loading(ada) == 3 && mirror.pending(ada));
     Sessions back({view(1, "ada", "one"), view(3, "ada", "three"), view(5, "ada", "five"), view(6, "ada", "six")});
     back.setNextAction(8);
     CHECK(mirror.apply(m, back));
-    CHECK(mirror.session(ada) == 3 && mirror.loading(ada) == 0);
+    CHECK(mirror.session(ada) == 3 && mirror.loading(ada) == 0 && !mirror.pending(ada));
+    CHECK(mirror.takeWaitEnd(ada) == std::make_pair(Mirror::WaitEnd::Made, SessionId(3)));
     CHECK(m.tab(0).transcript.size() == 1 && m.tab(0).transcript[0].text == "three");
-    // Refused: answered with no session 2; the tab stays.
-    mirror.awaitLoad(ada, 2, 9);
+    CHECK(m.tab(0).draft == "typed");
+    CHECK(!mirror.awaitLoadShown(m, 0, 3));                 // the one shown: nothing
+    // Refused: answered with no session 2; the tab goes back to 3, its draft with what was typed on the page.
+    CHECK(mirror.awaitLoadShown(m, 0, 2));
+    mirror.loadSent(ada, 9);
+    m.set_draft(0, "on the page");
     Sessions refused({view(1, "ada", "one"), view(3, "ada", "three"), view(5, "ada", "five")});
     refused.setNextAction(10);
     mirror.apply(m, refused);
-    CHECK(mirror.loading(ada) == 0 && mirror.session(ada) == 3);
-    // A pick ends the wait.
-    mirror.awaitLoad(ada, 2, 11);
+    CHECK(mirror.loading(ada) == 0 && mirror.session(ada) == 3 && !mirror.pending(ada));
+    CHECK(mirror.takeWaitEnd(ada).first == Mirror::WaitEnd::Refused);
+    CHECK(m.tab(0).draft == "typed\non the page");
+    CHECK(m.tab(0).transcript.size() == 1 && m.tab(0).transcript[0].text == "three");
+    // A pick ends the wait; the load sent is kept in mind until answered, its session kept.
+    m.set_draft(0, std::string());
+    CHECK(mirror.awaitLoadShown(m, 0, 2));
+    mirror.loadSent(ada, 11);
     CHECK(mirror.show(m, 0, 1, refused) && mirror.loading(ada) == 0);
+    CHECK(mirror.outstanding(ada) && mirror.droppingLoad(ada) == 2);
+}
+
+// One create or load of a tab's with the server at a time (Rowan, 2026-12-05, inside Glenn's "command-l = LOAD";
+// models/TabSessions.tla OneCreateOut, Load): Command-L pressed while Command-N's create is out shows the load's page
+// at once and holds the load back; the create's page is left as a pick leaves it (its session kept when it comes,
+// never shown, never archived). The load goes once the create is answered, made or refused, and its session takes
+// the tab with what was typed on its page. Command-N on a load's page leaves it likewise and its create waits for the
+// load. A closed load page's session is archived again when it comes. Plants: send the load while a create is out
+// (createDue true at once: the first check fails); match Command-N's session by its mark only (the loaded session 2,
+// above the mark 1 once it is back, is taken for the new one: the "four" check fails); drop the left page's create
+// (outstanding false: "held back" fails).
+void mirror_load_waits_for_the_create() {
+    Model m(ais2());
+    Mirror mirror;
+    const std::size_t ada = m.tab(0).id;
+    auto view = [](SessionId id, const std::string& text) {
+        return std::make_shared<const SessionView>(tailOf(id, infoOf("ada"), {entry(EntryKind::Person, text)}, {},
+                                                          Tail{}));
+    };
+    Sessions first({view(1, "one")});
+    first.setNextAction(1);
+    mirror.apply(m, first);
+    CHECK(mirror.session(ada) == 1);
+    // Command-N: create 1 is out, awaiting above 1.
+    mirror.awaitNewShown(m, 0, 1, 1);
+    CHECK(mirror.pending(ada) && mirror.awaiting(ada) == 1);
+    // Command-L on its page, for archived 2 (above the mark): left, the load's page at once, held back.
+    CHECK(mirror.leavePage(m, 0, first));
+    CHECK(mirror.takeWaitEnd(ada).first == Mirror::WaitEnd::Left);
+    CHECK(mirror.awaitLoadShown(m, 0, 2));
+    CHECK(mirror.pending(ada) && mirror.loading(ada) == 2 && mirror.deferred(ada));
+    CHECK(mirror.outstanding(ada) && !mirror.createDue(ada));      // held back
+    m.set_draft(0, "for two");
+    // A state before the create's answer: nothing goes.
+    mirror.apply(m, first);
+    CHECK(!mirror.createDue(ada) && mirror.pending(ada) && mirror.session(ada) == 1);
+    // The create answered with session 4: kept, not shown, not archived; now the load may go.
+    Sessions made({view(1, "one"), view(4, "four")});
+    made.setNextAction(2);
+    mirror.apply(m, made);
+    CHECK(!mirror.outstanding(ada) && mirror.createDue(ada) && mirror.takeArchives().empty());
+    CHECK(mirror.session(ada) == 1 && mirror.pending(ada));
+    mirror.loadSent(ada, 2);
+    // Session 2 back: it takes the tab (not 4, the AI's first above the old mark), with what was typed.
+    Sessions loaded({view(1, "one"), view(2, "two"), view(4, "four")});
+    loaded.setNextAction(3);
+    mirror.apply(m, loaded);
+    CHECK(mirror.session(ada) == 2 && !mirror.pending(ada) && m.tab(0).draft == "for two");
+    CHECK(m.tab(0).transcript.size() == 1 && m.tab(0).transcript[0].text == "two");
+    // A refused create lets the load go too: Command-N (create 3), then Command-L for archived 5 (refused create).
+    m.set_draft(0, std::string());
+    mirror.awaitNewShown(m, 0, 4, 3);
+    CHECK(mirror.leavePage(m, 0, loaded) && mirror.awaitLoadShown(m, 0, 5) && !mirror.createDue(ada));
+    Sessions refusedCreate({view(1, "one"), view(2, "two"), view(4, "four")});
+    refusedCreate.setNextAction(4);
+    mirror.apply(m, refusedCreate);
+    CHECK(mirror.createDue(ada) && mirror.loading(ada) == 5);
+    mirror.loadSent(ada, 4);
+    // Command-N on the load's page: newSession sees no new session on its way; the page is left, the load kept in
+    // mind, and the create waits for it.
+    CHECK(mirror.newOnItsWay(ada) == 0);
+    CHECK(mirror.leavePage(m, 0, refusedCreate));
+    CHECK(mirror.outstanding(ada) && mirror.droppingLoad(ada) == 5);
+    mirror.awaitNewDeferred(m, 0);
+    CHECK(mirror.deferred(ada) && mirror.loading(ada) == 0 && !mirror.createDue(ada));
+    // The load answered (5 back, kept, never archived): the create may go, above 5.
+    Sessions five({view(1, "one"), view(2, "two"), view(4, "four"), view(5, "five")});
+    five.setNextAction(5);
+    mirror.apply(m, five);
+    CHECK(mirror.createDue(ada) && mirror.takeArchives().empty() && !mirror.archived(5));
+    mirror.createSent(ada, 5, 5);
+    CHECK(mirror.awaiting(ada) == 5);
+    // A closed load page: its session archived again when it comes, and never shown.
+    Sessions six({view(1, "one"), view(2, "two"), view(4, "four"), view(5, "five"), view(6, "six")});
+    six.setNextAction(6);
+    mirror.apply(m, six);
+    CHECK(mirror.session(ada) == 6);
+    CHECK(mirror.awaitLoadShown(m, 0, 3));
+    mirror.loadSent(ada, 6);
+    CHECK(mirror.closeNewPage(m, 0, six) && mirror.session(ada) == 6);
+    Sessions three({view(1, "one"), view(2, "two"), view(3, "three"), view(4, "four"), view(5, "five"),
+                    view(6, "six")});
+    three.setNextAction(7);
+    mirror.apply(m, three);
+    CHECK((mirror.takeArchives() == std::vector<SessionId>{3}) && mirror.session(ada) == 6);
 }
 
 // What a confirmed /close sends: a close of the session the tab shows, then an ensure of its AI; nothing from a tab that
@@ -4070,6 +4176,7 @@ const Case kCases[] = {
     {"mirror_shows_first_session", mirror_shows_first_session},
     {"mirror_shows_a_chosen_session", mirror_shows_a_chosen_session},
     {"mirror_awaits_a_new_session", mirror_awaits_a_new_session},
+    {"mirror_load_waits_for_the_create", mirror_load_waits_for_the_create},
     {"session_rows_newest_first", session_rows_newest_first},
     {"session_names", session_names},
     {"session_label_passes_the_opening_prompt", session_label_passes_the_opening_prompt},
