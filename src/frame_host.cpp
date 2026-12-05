@@ -1507,13 +1507,6 @@ void FrameHost::wire() {
                 link->requestHistory(session->id, session->info.contextEpoch, session->first);
         }
     };
-    // Command-Up/Down: the session above or below the shown one in the list (sync::stepSession), shown as a click would.
-    view->stepSession = [this](int step) {
-        if (!model->tab_count()) return;
-        const Tab& tab = model->tab(model->active());
-        const auto to = sync::stepSession(sync::sessionRows(accountState_, tab.name, mirror.session(tab.id)), step);
-        if (to && view->showSession) view->showSession(to);
-    };
     // The session the tab in front shows, for Command-W's question; 0 for none or the primary conversation's.
     view->shownSession = [this]() -> std::uint64_t {
         if (!model->tab_count()) return 0;
@@ -2551,9 +2544,12 @@ bool FrameHost::route(const PrAppEvent& e) {
     // While locked (View::lockScreen) no input reaches anything but the lock screen: no key reaches a terminal's shell,
     // the Dashboard's page or the prompt, and nothing is pasted or dropped. What is not input (a resize, a timer) passes.
     if (view->lockScreen && isInputEvent(e)) return !lockScreenTakes(e);
-    // The open session menu (routeSessionMenu) takes its keys first: the arrows, Enter and Escape are its own while it
-    // shows, and any other key closes it and goes on.
-    if ((e.kind == PrAppEventKind_KeyDown || e.kind == PrAppEventKind_KeyUp) && routeSessionMenu(*view, ui, e)) return true;
+    // The open session menu (routeSessionMenu) takes its keys first: it is modal for keys while it shows (the arrows,
+    // Command-Up/Down, Enter and Escape are its own; any other key, text, paste or composition is taken and does
+    // nothing), so Escape there closes it and never hides the overlay.
+    if ((e.kind == PrAppEventKind_KeyDown || e.kind == PrAppEventKind_KeyUp || e.kind == PrAppEventKind_Text ||
+            e.kind == PrAppEventKind_Paste || e.kind == PrAppEventKind_CompositionUpdate ||
+            e.kind == PrAppEventKind_CompositionEnd) && routeSessionMenu(*view, ui, e)) return true;
     // Escape out of any modal (view.h kModalKinds) goes one way, dismissModal: its sound on this key event, then the
     // modal closes (Glenn, 2026-12-03: "Feels like we should have a consistent sound when you esc backout of a modal
     // popup"). The key's lift goes with it. An input method composing in a dialog's field keeps its own Escape.

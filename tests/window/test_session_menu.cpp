@@ -14,16 +14,23 @@
 //     frame (Glenn, 2026-12-04: "remove the account selection double click on tab for AIs");
 //   - a sideways drag from the tab is the tab's move, as ever;
 //   - Command-N sends one create, and the new session, once the server holds it, is at the top and shown;
-//   - Command-Up/Down step through the sessions in the menu's order, no wrap, one step a press, and open no menu.
+//   - Command-Up/Down open the menu under the tab in the frame of the press, the shown session lit, one session or
+//     many; each press moves the light a row, wrapping, and shows nothing; Enter shows the lit session, Escape closes
+//     with no change and hides nothing; releasing Command does nothing; plain Up/Down move the light too; the open menu
+//     is modal for keys; the pointer leaving the rows keeps a keyed menu's light (Glenn, 2026-12-04: "OK cmd-up/down
+//     should show the menu under the AI, and select it there, so i know which session i'm using", "i then press enter
+//     to select", "or esc to abort", "i want the up/down to wrap around, not clamp on sessions").
 //   - Command-W asks before it archives, and the neighbour shows after; with one session it asks nothing.
 //
-// No clock (the frames' time is made up), no process, no socket, no network.
+// No clock (the frames' time is made up), no process, no socket, no network. `nexus_session_menu_tests --step-shot
+// FILE` draws three sessions after Command-Down to a PNG through the window's offscreen frame (src/offscreen.h).
 
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <optional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -39,6 +46,7 @@
 #include "pr/ui.h"
 
 #include "frame_host.h"
+#include "offscreen.h"
 #include "ui_compositor.h"
 #include "model.h"
 #include "style.h"
@@ -241,6 +249,43 @@ struct Window {
         input(e);
         frame();
     }
+    // One key event of Command-Up (`up`) or Down, then a frame.
+    void commandKey(PrAppEventKind kind, bool up, bool repeat = false, PrAppModifierFlags extra = 0) {
+        PrAppEvent e{};
+        e.kind = kind;
+        e.modifiers = style::kCommand | extra;
+        e.keyboard.key = up ? PrAppKey_Up : PrAppKey_Down;
+        e.keyboard.code = up ? PrAppKeyCode_ArrowUp : PrAppKeyCode_ArrowDown;
+        e.keyboard.repeat = repeat;
+        input(e);
+        frame();
+    }
+    // The Command key itself let go, then a frame.
+    void releaseCommand() {
+        PrAppEvent e{};
+        e.kind = PrAppEventKind_KeyUp;
+        e.keyboard.key = PrAppKey_Meta;
+        e.keyboard.code = PrAppKeyCode_MetaLeft;
+        input(e);
+        frame();
+    }
+    // A letter typed: its key, its text, its lift, then a frame.
+    void type(char c) {
+        PrAppEvent e{};
+        e.kind = PrAppEventKind_KeyDown;
+        e.keyboard.key = PrAppKey(c >= 'a' && c <= 'z' ? c - 'a' + 'A' : c);
+        e.keyboard.code = PrAppKeyCode_KeyA;
+        input(e);
+        const char text[2] = {c, 0};
+        PrAppEvent t{};
+        t.kind = PrAppEventKind_Text;
+        t.input.text = PrStringView{text, 1};
+        input(t);
+        e.kind = PrAppEventKind_KeyUp;
+        input(e);
+        frame();
+    }
+    std::optional<std::size_t> lit() const { return view.sessionMenu.gesture.hovered(); }
     // Command-Up (`up`) or Down, pressed and released; `repeats` key repeats while held before the release.
     void commandArrow(bool up, int repeats = 0, PrAppModifierFlags extra = 0) {
         PrAppEvent e{};
@@ -433,20 +478,27 @@ void clickOnARowShowsIt() {
     CHECK(w.transcriptHas("first") && w.ai().draft == "for the first");
 }
 
-// The keys of the open menu: Down lights the top row, then the next, stopping at the end; Up goes back; Enter shows the
-// lit row; Escape closes and changes nothing; the keys reach nothing else (the draft is untouched). Plants: wrap the
-// arrows; let Escape pass the open menu.
+// The keys of the open menu: Down lights the top row, then the next, wrapping from the last to the top; Up wraps from
+// the top to the last; Enter shows the lit row; Escape closes and changes nothing; the menu is modal for keys, so a
+// letter typed while it is open reaches nothing and leaves it open (the draft is untouched). Plants: clamp the arrows
+// at the ends (session_menu.h wrap); let Escape pass the open menu; close the menu on any other key and pass it on.
 void keysPickAndEscapeCloses() {
     Window w({{1, "first"}, {2, "second"}, {3, "third"}});
     w.model.set_draft(w.model.active(), "draft");
     w.click(w.tabNode("rowan"));
     CHECK(w.menuShows() && !w.view.sessionMenu.gesture.hovered());
     w.key(PrAppKey_Down, PrAppKeyCode_ArrowDown);
-    CHECK(w.view.sessionMenu.gesture.hovered() == std::optional<std::size_t>(0));
-    for (int i = 0; i < 3; ++i) w.key(PrAppKey_Down, PrAppKeyCode_ArrowDown);
-    CHECK(w.view.sessionMenu.gesture.hovered() == std::optional<std::size_t>(2));
+    CHECK(w.lit() == std::optional<std::size_t>(0));
+    for (int i = 0; i < 2; ++i) w.key(PrAppKey_Down, PrAppKeyCode_ArrowDown);
+    CHECK(w.lit() == std::optional<std::size_t>(2));
+    w.key(PrAppKey_Down, PrAppKeyCode_ArrowDown);
+    CHECK(w.lit() == std::optional<std::size_t>(0));    // Down on the last row: the top
     w.key(PrAppKey_Up, PrAppKeyCode_ArrowUp);
-    CHECK(w.view.sessionMenu.gesture.hovered() == std::optional<std::size_t>(1));
+    CHECK(w.lit() == std::optional<std::size_t>(2));    // Up on the top row: the last
+    w.key(PrAppKey_Up, PrAppKeyCode_ArrowUp);
+    CHECK(w.lit() == std::optional<std::size_t>(1));
+    w.type('x');
+    CHECK(w.menuShows() && w.lit() == std::optional<std::size_t>(1));
     CHECK(w.ai().draft == "draft");
     w.key(PrAppKey_Enter, PrAppKeyCode_Enter);
     w.frames(2);
@@ -548,29 +600,181 @@ void commandNMakesAndShows() {
     CHECK(w.view.prompt != kPrLayoutNodeNone && prUiFocus(w.ui) == w.view.prompt);
 }
 
-// Command-Up/Down: the session above or below the shown one in the menu's order, no wrap; a held key steps once, on its
-// press (bindings fire on press only); Command-Option-Up/Down step nothing (they scroll the transcript); no step opens
-// the menu, and one with the menu open closes it. The sessions have no names of their own (each is labelled by its
-// prompt). Plant: add "step_session" to the default repeating_keys; the held-key check fails.
-void commandArrowsStep() {
-    Window w({{1, "first"}, {2, "second"}, {3, "third"}, {4, "fourth"}});
-    CHECK(w.transcriptHas("first"));                 // the bottom row
+// Command-Down opens the menu under the AI's tab in the frame of the press, before the key is let go: the shown session
+// lit, nothing shown yet, aligned left under the tab as a click opens it, the tab's text the AI's name alone, the caret
+// still in the prompt. Command-Up opens it the same way. Plants: open on the lift (KeyUp) rather than the press; light
+// the top row (session_menu.h command: hovered_ = 0); show the session on the step (#941's switch).
+void commandOpensTheMenuOnTheShown() {
+    for (const bool up : {false, true}) {
+        Window w({{1, "first"}, {2, "second"}, {3, "third"}});
+        w.frames(2);
+        const auto focus = prUiFocus(w.ui);
+        CHECK(w.transcriptHas("first") && !w.menuShows());
+        w.commandKey(PrAppEventKind_KeyDown, up);
+        CHECK(w.menuShows());                                   // in the frame of the press
+        CHECK(w.view.sessionMenu.gesture.keyed());
+        CHECK(w.lit() == std::optional<std::size_t>(2));        // "first", the oldest, is the bottom row
+        CHECK((w.rows() == std::vector<std::string>{"third", "second", "first"}));
+        CHECK(w.transcriptHas("first"));
+        const PrRect tab = w.bounds(w.tabNode("rowan")), menu = w.bounds(w.view.sessionMenu.node);
+        CHECK(menu.top >= tab.bottom && menu.top - tab.bottom <= 8 && std::fabs(menu.left - tab.left) <= 0.5f);
+        CHECK(w.tabText("rowan") == "Rowan");
+        CHECK(prUiFocus(w.ui) == focus && focus == w.view.prompt);
+        w.commandKey(PrAppEventKind_KeyUp, up);
+        CHECK(w.menuShows() && w.lit() == std::optional<std::size_t>(2) && w.transcriptHas("first"));
+    }
+}
+
+// Each press of Command-Up or Down moves the light one row, wrapping at both ends, and shows nothing; a held key moves
+// it once (bindings fire on press only); releasing Command does nothing; Enter shows the lit session and closes the
+// menu. Plants: clamp at the ends; show the lit session on each step; close on the Command key's lift (an app switcher).
+void commandMovesTheLightAndEnterShows() {
+    Window w({{1, "first"}, {2, "second"}, {3, "third"}});
+    w.frames(2);
+    w.commandArrow(false);                                  // opens on "first", the bottom row
+    CHECK(w.lit() == std::optional<std::size_t>(2));
     w.commandArrow(false);
-    CHECK(w.transcriptHas("first"));                 // no wrap past the bottom
+    CHECK(w.lit() == std::optional<std::size_t>(0));        // Command-Down on the last row: the top
+    CHECK(w.transcriptHas("first"));
     w.commandArrow(true);
-    CHECK(w.transcriptHas("second") && !w.menuShows());
-    w.commandArrow(true, 1);                         // pressed, then one repeat: one step (press only)
-    CHECK(w.transcriptHas("third"));
+    CHECK(w.lit() == std::optional<std::size_t>(2));        // Command-Up on the top row: the last
+    w.commandArrow(true, 3);                                // pressed, then three repeats: one step
+    CHECK(w.lit() == std::optional<std::size_t>(1));
+    CHECK(w.transcriptHas("first") && !w.transcriptHas("second"));
+    w.releaseCommand();
+    CHECK(w.menuShows() && w.lit() == std::optional<std::size_t>(1) && w.transcriptHas("first"));
+    w.key(PrAppKey_Enter, PrAppKeyCode_Enter);
+    w.frames(2);
+    CHECK(!w.menuShows() && w.transcriptHas("second") && !w.transcriptHas("first"));
+    CHECK(w.tabText("rowan") == "Rowan");
+    // Opened again, it lights the session now shown.
     w.commandArrow(true);
-    CHECK(w.transcriptHas("fourth"));
-    w.commandArrow(true);
-    CHECK(w.transcriptHas("fourth"));                // no wrap past the top
+    CHECK(w.lit() == std::optional<std::size_t>(1));
+}
+
+// Escape on a menu Command-Down opened and moved closes it and changes nothing: the same session, no light, and the
+// overlay stays (Escape backs out one context). Plants: pick the lit row on Escape; let Escape go on to hide.
+void escapeAbortsAndHidesNothing() {
+    Window w({{1, "first"}, {2, "second"}, {3, "third"}});
+    int hidden = 0;
+    w.view.hide = [&] { ++hidden; };
+    w.model.set_draft(w.model.active(), "draft");
+    w.frames(2);
+    w.commandArrow(false);
+    w.commandArrow(false);
+    CHECK(w.menuShows() && w.lit() == std::optional<std::size_t>(0));
+    w.key(PrAppKey_Escape, PrAppKeyCode_Escape);
+    w.frames(2);
+    CHECK(!w.menuShows() && !w.view.sessionMenu.gesture.open() && !w.view.sessionMenu.gesture.keyed());
+    CHECK(w.transcriptHas("first") && !w.transcriptHas("third"));
+    CHECK(hidden == 0);
+    CHECK(w.ai().draft == "draft");
+    w.key(PrAppKey_Escape, PrAppKeyCode_Escape);            // with nothing open, Escape hides as ever
+    CHECK(hidden == 1);
+}
+
+// The menu Command-Down opened is modal for keys: a letter typed reaches nothing, Command-N makes no session, and the
+// menu stays with its light; plain Up and Down move the light, wrapping; the pointer moving off the rows keeps it; a
+// press off the menu closes it with no change. Command-Option-Down scrolls and opens nothing. Plants: pass other keys
+// on (#940's close-and-go-on); clear a keyed menu's light off the rows (session_menu.h move).
+void commandMenuIsModal() {
+    Window w({{1, "first"}, {2, "second"}, {3, "third"}});
+    w.model.set_draft(w.model.active(), "draft");
+    w.frames(2);
     w.commandArrow(false, 0, style::kOption);
-    CHECK(w.transcriptHas("fourth"));                // Command-Option-Down scrolls; the session stays
-    w.click(w.tabNode("rowan"));
-    CHECK(w.menuShows());
+    CHECK(!w.menuShows());
     w.commandArrow(false);
-    CHECK(w.transcriptHas("third") && !w.menuShows());
+    CHECK(w.lit() == std::optional<std::size_t>(2));
+    const auto sent = w.link.sent.size();
+    w.type('a');
+    w.commandN();
+    CHECK(w.menuShows() && w.lit() == std::optional<std::size_t>(2));
+    CHECK(w.ai().draft == "draft" && w.link.sent.size() == sent);
+    w.key(PrAppKey_Down, PrAppKeyCode_ArrowDown);
+    CHECK(w.lit() == std::optional<std::size_t>(0));
+    w.key(PrAppKey_Up, PrAppKeyCode_ArrowUp);
+    CHECK(w.lit() == std::optional<std::size_t>(2));
+    w.key(PrAppKey_Up, PrAppKeyCode_ArrowUp);
+    CHECK(w.lit() == std::optional<std::size_t>(1));
+    w.slide(PrVec2{w.extent.x / 2, w.extent.y - 40});
+    CHECK(w.menuShows() && w.lit() == std::optional<std::size_t>(1));
+    w.click(PrVec2{w.extent.x / 2, w.extent.y / 2});
+    CHECK(!w.menuShows() && w.transcriptHas("first"));
+    // Opened again and closed by Escape, the prompt has its keys again (the caret never left it).
+    if (w.view.prompt != kPrLayoutNodeNone) prUiSetFocus(w.ui, w.view.prompt);
+    w.frame();
+    w.commandArrow(false);
+    CHECK(w.menuShows() && prUiFocus(w.ui) == w.view.prompt);
+    w.key(PrAppKey_Escape, PrAppKeyCode_Escape);
+    w.type('b');
+    CHECK(!w.menuShows() && w.ai().draft.size() == 6 && w.ai().draft.find('b') != std::string::npos);
+}
+
+// One session: Command-Down still opens the menu, its one row lit; Enter changes nothing. Plant: ask for two rows or
+// more, as the click does; the first check fails.
+void commandOpensOneRow() {
+    Window w({{1, "the only one"}});
+    w.frames(2);
+    w.commandArrow(false);
+    CHECK(w.menuShows() && w.rows().size() == 1 && w.lit() == std::optional<std::size_t>(0));
+    w.commandArrow(false);
+    CHECK(w.lit() == std::optional<std::size_t>(0));        // wraps onto itself
+    w.key(PrAppKey_Enter, PrAppKeyCode_Enter);
+    CHECK(!w.menuShows() && w.transcriptHas("the only one"));
+}
+
+// No flicker: from the press that opens it, the menu is drawn on every frame, in the same place with the same rows, the
+// light where the last press put it; 120 frames with no input change nothing, and the strip never moves. Plants: draw
+// the menu a frame late (open on the lift); dismiss it on the Command key's repeat.
+void commandMenuIsStill() {
+    Window w({{1, "first"}, {2, "second"}, {3, "third"}});
+    w.frames(2);
+    const PrRect tab = w.bounds(w.tabNode("rowan"));
+    w.commandKey(PrAppEventKind_KeyDown, false);
+    CHECK(w.menuShows());
+    const PrRect menu = w.bounds(w.view.sessionMenu.node);
+    const auto rows = w.rows();
+    int missing = 0, moved = 0;
+    const auto look = [&](std::optional<std::size_t> want) {
+        const PrRect now = w.bounds(w.view.sessionMenu.node), t = w.bounds(w.tabNode("rowan"));
+        missing += !w.menuShows();
+        moved += std::memcmp(&now, &menu, sizeof(PrRect)) != 0 || std::memcmp(&t, &tab, sizeof(PrRect)) != 0 ||
+            w.rows() != rows || w.lit() != want;
+    };
+    look(2);
+    w.commandKey(PrAppEventKind_KeyDown, false, true);      // a repeat
+    look(2);
+    w.commandKey(PrAppEventKind_KeyUp, false);
+    look(2);
+    for (int i = 0; i < 120; ++i) {
+        w.frame();
+        look(2);
+    }
+    w.commandKey(PrAppEventKind_KeyDown, true);
+    look(1);
+    w.commandKey(PrAppEventKind_KeyUp, true);
+    look(1);
+    w.releaseCommand();
+    look(1);
+    for (int i = 0; i < 30; ++i) {
+        w.frame();
+        look(1);
+    }
+    CHECK(missing == 0 && moved == 0);
+}
+
+// `--step-shot FILE`: rowan with three sessions after Command-Down, at 2x as the window draws it (offscreen.h).
+int stepShot(const char* path) {
+    Window w({{1, "first: plan the release"}, {2, "second: review the session menu"}, {3, "third: fix the nightly"}});
+    w.frames(2);
+    w.commandArrow(false);
+    if (!w.menuShows()) {
+        std::fprintf(stderr, "step shot: the menu did not open\n");
+        return 2;
+    }
+    OffscreenFrame shot(w.view, w.fonts, w.extent, 2, false);
+    for (int i = 0; i < 4; ++i) shot.frame();
+    return shot.write(path, false) ? 0 : 1;
 }
 
 // Command-W always asks "Do you really want to archive this session?" with yes and no, and sends nothing while it
@@ -666,7 +870,8 @@ void closedLeaves() {
 
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    if (argc == 3 && std::string(argv[1]) == "--step-shot") return stepShot(argv[2]);
     noSidebarAtAnySize();
     oneSessionNoMenuNoName();
     theTabIsTheAINameAlone();
@@ -678,7 +883,12 @@ int main() {
     aSidewaysDragMovesTheTab();
     theMenuFitsANarrowWindow();
     commandNMakesAndShows();
-    commandArrowsStep();
+    commandOpensTheMenuOnTheShown();
+    commandMovesTheLightAndEnterShows();
+    escapeAbortsAndHidesNothing();
+    commandMenuIsModal();
+    commandOpensOneRow();
+    commandMenuIsStill();
     archiveAsksFirst();
     lastSessionKeepsCommandW();
     closedLeaves();

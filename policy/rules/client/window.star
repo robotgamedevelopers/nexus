@@ -504,7 +504,7 @@ def _help_key_rows(config, names, pc = False, platform = "macos"):
     row("tab_step", step.get("-1", []) + step.get("1", []), "Previous or next tab")
     row("session_new", window_keys.get("new_session", []), "New session with this AI")
     row("session_step", window_keys.get("previous_session", []) + window_keys.get("next_session", []),
-        "Previous or next session")
+        "Session menu: previous or next")
     row("terminal_open", window_keys.get("open_terminal", []), "Open terminal")
     # The one row that closes anything: the window's close key closes a terminal's tab, and does nothing on an AI's or
     # the sprint's (their groups are not closable, _BUILTINS). Glenn, 2026-12-02: "there is no close tab!", "only the
@@ -572,7 +572,7 @@ def _help_key_rows(config, names, pc = False, platform = "macos"):
 # return/esc, copy message. all dumb.", "cmd-H and double click are the only real things to do in output window mate",
 # "and click drag."); the window commands are left out ("like closing session, quit window -- these are just ESC").
 # help.unlisted replaces the list. The transcript's top and bottom are listed again since they moved from Command-Up/Down
-# (which step through the AI's sessions now) to Command-Option-Up/Down, a chord nobody would guess.
+# (which open the session menu now) to Command-Option-Up/Down, a chord nobody would guess.
 _HELP_UNLISTED = [
     "picker", "complete", "limit_account", "limit_model", "scroll_page", "find_open",
     "find_next", "find_previous", "find_bar_step", "find_bar_close", "select_edge", "word_move", "word_delete",
@@ -674,9 +674,13 @@ _WINDOW_KEYS = dict([("Command+" + digit, "tab_" + str(pos + 1)) for pos, digit 
     # A new session of the AI whose tab is in front, shown in that tab (Glenn, 2026-12-04; AGENTS.md "Sessions";
     # src/sync/tab_sessions.h newSession). Nothing was bound to it before.
     ("Command+N", "new_session"),
-    # The previous or next of the AI's live sessions in its tab's list (newest at the top: src/sync/tab_sessions.h
-    # stepSession), no wrap; one step a press (not in repeating_keys). They scrolled the transcript to its top and bottom
-    # before, which moved to Command-Option-Up and Down (transcript_scroll_keys).
+    # The session menu under the AI's tab, from the keyboard: the first press opens it with the shown session lit, each
+    # press after moves the light up or down a row, wrapping; Enter shows the lit session, Escape closes it with no
+    # change (src/view.cpp commandSessionMenu, routeSessionMenu; Glenn, 2026-12-04: "OK cmd-up/down should show the menu
+    # under the AI, and select it there, so i know which session i'm using", "i then press enter to select", "or esc to
+    # abort", "i want the up/down to wrap around, not clamp on sessions"). One step a press (not in repeating_keys). They
+    # scrolled the transcript to its top and bottom before, which moved to Command-Option-Up and Down
+    # (transcript_scroll_keys).
     ("Command+ArrowUp", "previous_session"),
     ("Command+ArrowDown", "next_session"),
     ("Command+W", "close_tab"),
@@ -1107,7 +1111,7 @@ def handle(event, state, config):
         # should be keyed only on PRESS"; a held Command-H flickered hide mode). Tab switching is an exception ("for
         # tab switching, it's OK to let them race"): the chords listed here run again at each repeat of a held key. A
         # fork replaces the list with repeating_keys in its config; by default it is every chord that selects a tab.
-        # Command-Up and Down, which step through an AI's sessions, are press-only: one step a press.
+        # Command-Up and Down, which open the session menu and move its light, are press-only: one step a press.
         window["repeating_keys"] = config.get("repeating_keys", [b[0] for b in window["shortcuts"] if b[1] == "select_tab"])
         return window
     if event == "prompt_key":

@@ -724,7 +724,6 @@ struct View {
     // menu's rows (routeSessionMenu). Unset: no menu.
     std::function<std::vector<SessionMenuRow>()> sessionList;
     std::function<void(std::uint64_t)> showSession;  // a row picked: the tab in front shows that session
-    std::function<void(int)> stepSession;            // Command-Up (-1) or Down (1): the session above or below in the menu
                                                      // (sync/mirror.h Mirror::show); unset, nothing
     // Command-W on an AI's tab: the session it asks about ("Do you really want to archive this session?", view.cpp
     // archiveDialog), 0 while it asks nothing; yes (Enter, Y or a click) calls archiveSession with it, no (Escape, N
@@ -1099,8 +1098,15 @@ bool routePromptPointer(View& view, PrUi* ui, const PrAppEvent& event);
 // The session menu's gesture (session_menu.h), ahead of the tree: true when the event is the menu's. One click on the
 // selected AI's tab opens the menu; a sideways drag past the threshold becomes the tab's move, given to the tree as a
 // press at the origin and the movement; a click on a row, or Enter on the lit row, shows that session; Up and Down
-// light a row; Escape, or a click off the rows, closes it.
+// light a row, wrapping; Escape, or a click off the rows, closes it. While it is open it is modal for keys: the window's
+// Command-Up/Down chord moves the light as Up and Down do, any other key is taken and does nothing, and nothing typed,
+// pasted or composed reaches the prompt. On a touch screen it takes the keys alone, and a press anywhere closes it.
 bool routeSessionMenu(View& view, PrUi* ui, const PrAppEvent& event);
+// Command-Up (`step` -1) or Command-Down (1), the window's binding: a closed session menu opens under the selected AI's
+// tab, as `tree`'s last layout placed the tab, with the shown session lit and nothing picked, one session or many; an
+// open one moves its light one row, wrapping. True when the menu took it. (Glenn, 2026-12-04: "OK cmd-up/down should
+// show the menu under the AI, and select it there, so i know which session i'm using".)
+bool commandSessionMenu(View& view, PrLayoutTree* tree, int step);
 // The account menu's gesture (account_menu.h), ahead of the tree, on a touch screen only (View::touchScreen):
 // true when the event is the menu's. A double tap held on the active AI's tab (the phone's AI name) opens the menu; a
 // sideways drag past the threshold becomes the tab's move, given to the tree as a press at the origin and the movement;

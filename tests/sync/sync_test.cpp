@@ -3037,19 +3037,6 @@ void session_rows_newest_first() {
     CHECK(oldRows.size() == 2 && oldRows[0].label == "new session" && oldRows[1].label == "fix it");
 }
 
-// Command-Up/Down: the session above or below the shown one in the list, none past either end (no wrap).
-void session_step_no_wrap() {
-    auto rows = [](SessionId shown) {
-        std::vector<SessionRow> out;
-        for (const SessionId id : {6, 5, 3, 1}) out.push_back(SessionRow{id, "", Activity::Idle, id == shown});
-        return out;
-    };
-    CHECK(stepSession(rows(3), -1) == 5 && stepSession(rows(3), 1) == 1);
-    CHECK(stepSession(rows(6), -1) == 0 && stepSession(rows(6), 1) == 5);
-    CHECK(stepSession(rows(1), 1) == 0 && stepSession(rows(1), -1) == 3);
-    CHECK(stepSession(rows(0), 1) == 0 && stepSession(rows(3), 2) == 0 && stepSession({}, 1) == 0);
-}
-
 // A session's name: the person's (/name) over the harness's over the first prompt's, kept on the server. The first
 // prompt names it once (a slash command names nothing, a later prompt changes nothing); /name <words> names it and /name
 // alone clears it, and nothing goes to the AI; a new session copies no name. The name is written in the prompt's own
@@ -3924,7 +3911,6 @@ const Case kCases[] = {
     {"mirror_shows_a_chosen_session", mirror_shows_a_chosen_session},
     {"mirror_awaits_a_new_session", mirror_awaits_a_new_session},
     {"session_rows_newest_first", session_rows_newest_first},
-    {"session_step_no_wrap", session_step_no_wrap},
     {"session_names", session_names},
     {"link_status_lines", link_status_lines},
     {"take_prompt_rules", take_prompt_rules},

@@ -633,11 +633,13 @@ if(NEXUS_WINDOW)
     add_test(NAME disconnected_unit COMMAND nexus_disconnected_tests)
     set_tests_properties(disconnected_unit PROPERTIES LABELS unit TIMEOUT 30)
     # The menu of an AI's live sessions under its tab (view.cpp sessionDropMenu, routeSessionMenu; sync/tab_sessions.h),
-    # the tab's text (the AI's name alone, whatever its sessions) and Command-N.
-    add_executable(nexus_session_menu_tests test_session_menu.cpp)
+    # the tab's text (the AI's name alone, whatever its sessions), Command-N, and the menu Command-Up/Down open. With
+    # --step-shot FILE it draws three sessions after Command-Down to a PNG through the offscreen frame (src/offscreen.h).
+    add_executable(nexus_session_menu_tests test_session_menu.cpp ${PROJECT_SOURCE_DIR}/src/offscreen.cpp)
     target_compile_options(nexus_session_menu_tests PRIVATE ${NEXUS_WARNINGS})
     target_include_directories(nexus_session_menu_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
-    target_link_libraries(nexus_session_menu_tests PRIVATE nexus_frame)
+    target_link_libraries(nexus_session_menu_tests PRIVATE nexus_frame prax::png prax::gpu_select prax::draw_select
+        prax::image_select prax::compress_select)
     add_test(NAME session_menu_unit COMMAND nexus_session_menu_tests)
     set_tests_properties(session_menu_unit PROPERTIES LABELS unit TIMEOUT 30)
 

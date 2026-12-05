@@ -8093,9 +8093,10 @@ struct Builder {
                     view.newSession();
                 break;
             case WindowCommand::StepSession:
-                // Command-Up/Down: the session above or below the shown one in the tab's list; none past either end.
-                if (model.tab_count() && model.tab(model.active()).kind == TabKind::AI && view.stepSession)
-                    view.stepSession(key.argument);
+                // Command-Up/Down: the session menu opens under the AI's tab, the shown session lit, in this round
+                // (routeSessionMenu moves the light while it is open). Nothing is shown until Enter.
+                if (model.tab_count() && model.tab(model.active()).kind == TabKind::AI)
+                    (void)commandSessionMenu(view, tree, key.argument);
                 break;
             case WindowCommand::ArchiveSession: {
                 // Command-W on an AI's tab whose AI has two live sessions or more: ask first, always (archiveDialog); the
@@ -9366,11 +9367,76 @@ static void addKeyRows(View& view, std::vector<AccountMenuRow>& rows) {
     }
 }
 
-bool routeSessionMenu(View& view, PrUi* ui, const PrAppEvent& event) {
-    // The pointer's menu: on a touch screen the double-tap account menu stays under the tab (routeAccountMenu).
-    if (view.touchScreen) return false;
+// The highlight of the selected AI's tab and its label's inset, as the last round laid them out: where the session menu
+// drops from. False when the round drew no AI tab.
+static bool sessionMenuAnchor(View& view, PrLayoutTree* tree, MenuBox& box, float& textInset) {
+    if (view.menuAnchor == kPrLayoutNodeNone || !prLayoutNodeIsValid(tree, view.menuAnchor)) return false;
+    const auto r = prLayoutRectToPx(prLayoutNodeBounds(tree, view.menuAnchor, PrLayoutCoordinates_Viewport));
+    box = MenuBox{r.left, r.top, r.right, r.bottom};
+    textInset = -1;
+    if (view.menuAnchorText != kPrLayoutNodeNone && prLayoutNodeIsValid(tree, view.menuAnchorText)) {
+        const auto t = prLayoutRectToPx(prLayoutNodeBounds(tree, view.menuAnchorText, PrLayoutCoordinates_Viewport));
+        textInset = std::max(0.0f, t.left - box.left);
+    }
+    return true;
+}
+
+// Whether nothing modal is up that the session menu would open over: no dialog, secret, picker, choice or help sheet.
+static bool sessionMenuFree(const View& view) {
+    return view.accounts.dialog == AccountMenuView::Dialog::None &&
+        (view.secrets == nullptr || view.secrets->showing() == nullptr) && !view.accountPicker &&
+        view.choiceKind.empty() && !view.help.open && view.archiveAsk == 0;
+}
+
+bool commandSessionMenu(View& view, PrLayoutTree* tree, int step) {
     auto& menu = view.sessionMenu;
     auto& gesture = menu.gesture;
+    if (step != -1 && step != 1) return false;
+    if (gesture.phase() == SessionMenuGesture::Phase::Open) {
+        // Open (by the keys or a click): the light moves one row, wrapping; nothing is shown until Enter.
+        if (!gesture.command(step > 0, menu.rows.size(), std::nullopt).consumed) return false;
+        if (view.playChirp) view.playChirp(view.windowApp.surface.stepChirp);
+        return true;
+    }
+    if (gesture.phase() != SessionMenuGesture::Phase::Closed || !sessionMenuFree(view) || !view.model ||
+            !view.model->tab_count() || view.model->tab(view.model->active()).kind != TabKind::AI || !view.sessionList)
+        return false;
+    MenuBox box;
+    float inset = -1;
+    if (!sessionMenuAnchor(view, tree, box, inset)) return false;
+    auto rows = view.sessionList();
+    if (rows.empty()) return false;
+    const auto shown = std::find_if(rows.begin(), rows.end(), [](const SessionMenuRow& r) { return r.shown; });
+    const std::optional<std::size_t> at = shown == rows.end() ? std::nullopt :
+        std::optional<std::size_t>(std::size_t(shown - rows.begin()));
+    if (!gesture.command(step > 0, rows.size(), at).opened) return false;
+    menu.anchor = box;
+    menu.textInset = inset;
+    menu.tab = view.model->tab(view.model->active()).id;
+    menu.rows = std::move(rows);
+    menu.layout = {};
+    if (view.playChirp) view.playChirp(view.windowApp.surface.openChirp);
+    return true;
+}
+
+bool routeSessionMenu(View& view, PrUi* ui, const PrAppEvent& event) {
+    auto& menu = view.sessionMenu;
+    auto& gesture = menu.gesture;
+    // The pointer's menu: on a touch screen the double-tap account menu stays under the tab (routeAccountMenu). There
+    // the session menu opens by Command-Up/Down alone; its keys are below, and a press anywhere closes it.
+    if (view.touchScreen && event.kind != PrAppEventKind_KeyDown && event.kind != PrAppEventKind_KeyUp &&
+            !(gesture.open() && (event.kind == PrAppEventKind_Text || event.kind == PrAppEventKind_Paste ||
+                                 event.kind == PrAppEventKind_CompositionUpdate ||
+                                 event.kind == PrAppEventKind_CompositionEnd))) {
+        if (event.kind == PrAppEventKind_PointerDown && gesture.open()) {
+            gesture.dismiss();
+            menu.tab = ~std::size_t(0);
+            menu.rows.clear();
+            if (ui) prUiRequestFrame(ui);
+            return true;
+        }
+        return false;
+    }
     gesture.setThreshold(view.windowApp.surface.accountMenu.tabMoveThreshold);
     const PrVec2 p = event.pointer.position;
     SessionMenuGesture::Step step;
@@ -9384,28 +9450,38 @@ bool routeSessionMenu(View& view, PrUi* ui, const PrAppEvent& event) {
         view.showSession(row.id);
     };
     switch (event.kind) {
+        case PrAppEventKind_Text:
+        case PrAppEventKind_Paste:
+        case PrAppEventKind_CompositionUpdate:
+        case PrAppEventKind_CompositionEnd:
+            // Modal for keys: nothing typed, pasted or composed reaches the prompt while the menu shows.
+            return gesture.open();
         case PrAppEventKind_KeyDown:
         case PrAppEventKind_KeyUp: {
             if (gesture.phase() != SessionMenuGesture::Phase::Open) return false;
             const auto key = event.keyboard.key;
+            // A modifier alone is no key: it passes, so the chords after it read right.
+            if (key == PrAppKey_Shift || key == PrAppKey_Control || key == PrAppKey_Alt || key == PrAppKey_Meta ||
+                    key == PrAppKey_CapsLock || key == PrAppKey_Fn)
+                return false;
             const bool plain = (event.modifiers & ~PrAppModifierFlag_CapsLock) == 0;
+            // The window's previous or next session chord (Command-Up/Down by default: window.star _WINDOW_KEYS)
+            // moves the light as Up and Down do.
+            const auto modifiers = event.modifiers & ~PrAppModifierFlag_CapsLock;
+            const auto bound = std::find_if(view.windowApp.shortcuts.begin(), view.windowApp.shortcuts.end(),
+                [&](const Shortcut& s) {
+                    return s.command == WindowCommand::StepSession && s.key == key && s.modifiers == modifiers;
+                });
             std::optional<SessionMenuGesture::Key> k;
-            if (plain && key == PrAppKey_Up) k = SessionMenuGesture::Key::Up;
+            if (bound != view.windowApp.shortcuts.end()) k = bound->argument > 0 ? SessionMenuGesture::Key::Down
+                                                                                  : SessionMenuGesture::Key::Up;
+            else if (plain && key == PrAppKey_Up) k = SessionMenuGesture::Key::Up;
             else if (plain && key == PrAppKey_Down) k = SessionMenuGesture::Key::Down;
             else if (plain && key == PrAppKey_Enter) k = SessionMenuGesture::Key::Enter;
             else if (plain && key == PrAppKey_Escape) k = SessionMenuGesture::Key::Escape;
-            if (!k) {
-                // Any other key closes the menu, nothing picked, and goes on as it would have (Command-N, Command-Up).
-                const bool modifier = key == PrAppKey_Shift || key == PrAppKey_Control || key == PrAppKey_Alt ||
-                    key == PrAppKey_Meta || key == PrAppKey_CapsLock || key == PrAppKey_Fn;
-                if (event.kind == PrAppEventKind_KeyDown && !modifier) {
-                    gesture.dismiss();
-                    menu.tab = ~std::size_t(0);
-                    menu.rows.clear();
-                    if (ui) prUiRequestFrame(ui);
-                }
-                return false;
-            }
+            // Any other key is the menu's and does nothing: it is modal for keys until Enter or Escape (Glenn,
+            // 2026-12-04, "i then press enter to select", "or esc to abort"; agreed "sure" to the modal menu).
+            else k = SessionMenuGesture::Key::Other;
             // The menu's keys are its own, the lift too; they act on the press only, as every binding.
             if (event.kind == PrAppEventKind_KeyUp || event.keyboard.repeat) return true;
             const auto rows = menu.rows;
@@ -9424,27 +9500,17 @@ bool routeSessionMenu(View& view, PrUi* ui, const PrAppEvent& event) {
             // double-click is not one click, so a double-click on a tab selects it and opens nothing.
             bool onAnchor = false;
             std::vector<SessionMenuRow> rows;
-            const bool free = view.accounts.dialog == AccountMenuView::Dialog::None &&
-                (view.secrets == nullptr || view.secrets->showing() == nullptr) && !view.accountPicker &&
-                view.choiceKind.empty() && !view.help.open && view.archiveAsk == 0;
-            if (ui && free && !gesture.open() && event.pointer.button == 0 && event.pointer.clicks == 1 && view.model &&
-                    view.model->tab_count() && view.model->tab(view.model->active()).kind == TabKind::AI &&
+            if (ui && sessionMenuFree(view) && !gesture.open() && event.pointer.button == 0 && event.pointer.clicks == 1 &&
+                    view.model && view.model->tab_count() && view.model->tab(view.model->active()).kind == TabKind::AI &&
                     view.sessionList) {
-                auto* tree = prUiTree(ui);
-                if (view.menuAnchor != kPrLayoutNodeNone && prLayoutNodeIsValid(tree, view.menuAnchor)) {
-                    const auto r = prLayoutRectToPx(prLayoutNodeBounds(tree, view.menuAnchor, PrLayoutCoordinates_Viewport));
-                    const MenuBox box{r.left, r.top, r.right, r.bottom};
-                    // A menu to pick from: two live sessions or more (one has nothing else to show).
-                    if (box.contains(p.x, p.y) && (rows = view.sessionList()).size() >= 2) {
-                        onAnchor = true;
-                        menu.anchor = box;
-                        menu.textInset = -1;
-                        if (view.menuAnchorText != kPrLayoutNodeNone && prLayoutNodeIsValid(tree, view.menuAnchorText)) {
-                            const auto t = prLayoutRectToPx(prLayoutNodeBounds(tree, view.menuAnchorText,
-                                                                               PrLayoutCoordinates_Viewport));
-                            menu.textInset = std::max(0.0f, t.left - box.left);
-                        }
-                    }
+                MenuBox box;
+                float inset = -1;
+                // A menu to pick from: two live sessions or more (one has nothing else to show).
+                if (sessionMenuAnchor(view, prUiTree(ui), box, inset) && box.contains(p.x, p.y) &&
+                        (rows = view.sessionList()).size() >= 2) {
+                    onAnchor = true;
+                    menu.anchor = box;
+                    menu.textInset = inset;
                 }
             }
             if (!gesture.open() && event.pointer.button != 0) return false;

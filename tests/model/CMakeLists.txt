@@ -832,24 +832,29 @@ tlc_test(tlc_account_menu_trace_faulty_sideways_rejected AccountMenuTrace Accoun
 tlc_test(tlc_session_menu_spec SessionMenu SessionMenu.cfg pass)
 # Its reversed witnesses: a click that leaves no menu open (the press-and-hold menu it replaced), a press on any tab
 # that opens it, a sideways move that keeps it, a slide across a row after the press went down that moves the tab, an
-# Escape that keeps it, arrows that wrap, a press off the rows that keeps it.
+# Escape that keeps it, arrows that clamp at the ends, a press off the rows that keeps it; and for Command-Up/Down, a
+# step that shows the session at once, a menu opened with its top row lit, an Escape that picks, a key that closes the
+# menu and goes on, and a keyed menu that loses its light to the pointer.
 foreach(w "click_closes;ClickCloses;AClickLeavesItOpen" "any_tab_opens;AnyTabOpens;OpensOnlyOnTheActiveTab"
         "sideways_keeps;SidewaysKeeps;SidewaysIsTheTabsMove" "decided_moves;DecidedMoves;DecidedStaysTheMenu"
-        "escape_keeps;EscapeKeeps;EscapeCloses" "arrows_wrap;ArrowsWrap;ArrowsStepOneRow"
-        "outside_keeps;OutsideKeeps;PressOffTheRowsCloses")
+        "escape_keeps;EscapeKeeps;EscapeCloses" "arrows_clamp;ArrowsClamp;ArrowsWrap"
+        "outside_keeps;OutsideKeeps;PressOffTheRowsCloses" "command_switches;CommandSwitches;ShownOnlyByPick"
+        "command_opens_top;CommandOpensTop;CommandOpensOnTheShown" "escape_picks;EscapePicks;EscapeRestores"
+        "other_closes;OtherCloses;OpenIsModal" "keyed_loses;KeyedLoses;KeyedAlwaysLit")
     list(GET w 0 name)
     list(GET w 1 module)
     list(GET w 2 property)
     tlc_test(tlc_session_menu_witness_${name} WSessionMenu${module} WSessionMenu${module}.cfg invariant
              PROPERTY ${property})
 endforeach()
-# Its code traces, each a behaviour of SessionMenu.tla; and a gesture that keeps the menu on a sideways move, and one
-# whose click leaves no menu open, rejected (no step of the spec reaches its next state: a deadlock).
+# Its code traces, each a behaviour of SessionMenu.tla; and a gesture that keeps the menu on a sideways move, one whose
+# click leaves no menu open, and a host that shows the session Command-Up/Down lights at once, rejected (no step of the
+# spec reaches its next state: a deadlock).
 foreach(seed 1 2 3 4 5)
     tlc_test(tlc_session_menu_trace_seed_${seed} SessionMenuTrace SessionMenuTrace.cfg pass SEED ${seed} STEPS 1000
              SESSIONMENUWALK)
 endforeach()
-foreach(fault sideways click)
+foreach(fault sideways click command)
     tlc_test(tlc_session_menu_trace_faulty_${fault}_rejected SessionMenuTrace SessionMenuTrace.cfg deadlock SEED 1
              STEPS 1000 SESSIONMENUWALK FAULTY ${fault})
 endforeach()

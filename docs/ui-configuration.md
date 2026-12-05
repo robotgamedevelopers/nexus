@@ -215,7 +215,7 @@ Prax's ordinary text-editing keys and OS-reserved shortcuts remain platform beha
 
 Every binding runs once for each press of its key: the repeats of a held key run nothing, on every platform (Prax's
 key repeat flag: macOS `isARepeat`, Windows' previous-state bit, Android's repeat count, the Linux backends' repeat).
-Holding Command-H hides once; holding Enter sends once; holding Command-Up steps one session. The exception is tab
+Holding Command-H hides once; holding Enter sends once; holding Command-Up moves the session menu's light one row. The exception is tab
 switching: the chords in `repeating_keys` run again at each repeat. By default it is every chord bound to `select_tab`
 (`tab_navigation` and the `tab_1` to `tab_10` keys of `window_keys`), whatever chord a person binds there; a client `config.json` that sets
 `repeating_keys` (a list of chords) replaces the list, and `[]` makes tab switching press-only too. Typing and editing
@@ -650,7 +650,7 @@ What the sheet lists, and how it names keys:
 
 `window_keys` is the window's own keys on every tab, by action (the whole map; default below). Actions: `tab_1` to
 `tab_10`, `zoom_in`, `zoom_out`, `open_terminal`, `new_session` (a new session with the AI in front),
-`previous_session` and `next_session` (the session above or below in the AI's list, no wrap), `close_tab` (closes the front tab where its group can be closed: a
+`previous_session` and `next_session` (open the AI's session menu under its tab with the shown session lit, then move the light up or down a row, wrapping; Enter shows the lit session, Escape closes it with no change), `close_tab` (closes the front tab where its group can be closed: a
 terminal, or a tab type that declares `close`; nothing on the dashboard or an AI's tab), `stop`.
 
 ```

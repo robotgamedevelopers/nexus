@@ -45,10 +45,6 @@ struct SessionRow {
 // conversation's tab, which is one session.
 std::vector<SessionRow> sessionRows(const Sessions& state, std::string_view ai, SessionId shown);
 
-// Command-Up (`step` -1) or Down (1) in `rows` (sessionRows: newest at the top): the session above or below the shown
-// one, or 0 at either end (no wrap), with none shown, or for any other step.
-SessionId stepSession(const std::vector<SessionRow>& rows, int step);
-
 // A session's name in its AI's list (AGENTS.md "Sessions"): the person's own (/name), else the harness's, else the
 // one the server took from the person's first prompt in it (SessionInfo promptName); for a session from before names,
 // the first prompt the state holds that is not a slash command; "new session" for one with none.

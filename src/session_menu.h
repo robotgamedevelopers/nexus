@@ -13,6 +13,14 @@
 // becomes the tab's move, as a drag of a tab always was; the first movement past the threshold decides, and once it
 // went down onto the menu the press is the menu's until the lift. Nothing here changes how the tab is drawn.
 //
+// Command-Up and Command-Down open the same menu from the keyboard, the shown session lit, and move the light one row a
+// press, wrapping at the ends; the shown session does not change while the light moves. Enter shows the lit session and
+// closes the menu; Escape closes it and leaves everything as it was (Glenn, 2026-12-04: "OK cmd-up/down should show the
+// menu under the AI, and select it there, so i know which session i'm using", "i then press enter to select", "or esc
+// to abort", "i want the up/down to wrap around, not clamp on sessions"). Plain Up and Down move the light too. An open
+// menu is modal for keys, however it opened: no other key reaches anything until Enter or Escape. A menu the keys
+// opened keeps its light when the pointer moves off the rows.
+//
 // On a touch screen the double-tap account menu (account_menu.h AccountMenuGesture) stays, with the touch forms of
 // Command-H, Command-M and Command-E; this menu is the pointer's.
 
@@ -42,7 +50,8 @@ inline SessionMenuLayout layoutSessionMenu(const MenuBox& highlight, std::size_t
 class SessionMenuGesture {
 public:
     enum class Phase : std::uint8_t { Closed, Held, Open, TabMove };
-    enum class Key : std::uint8_t { Up, Down, Enter, Escape };
+    // Other: any key but the menu's own (a letter, Tab, a chord), which an open menu takes and does nothing with.
+    enum class Key : std::uint8_t { Up, Down, Enter, Escape, Other };
 
     struct Step {
         bool consumed = false;          // the event is the menu's: nothing under it sees it
@@ -59,6 +68,8 @@ public:
     // Whether the menu shows: held or open.
     bool open() const { return phase_ == Phase::Held || phase_ == Phase::Open; }
     std::optional<std::size_t> hovered() const { return hovered_; }
+    // Whether Command-Up or Command-Down opened the open menu (its light stays when the pointer leaves the rows).
+    bool keyed() const { return keyed_; }
     float originX() const { return ox_; }
     float originY() const { return oy_; }
     void setThreshold(float t) { threshold_ = t; }
@@ -71,6 +82,7 @@ public:
         if (phase_ == Phase::Open) {
             if (const auto row = layout.rowAt(x, y)) {
                 phase_ = Phase::Held;
+                keyed_ = false;
                 decided_ = true;            // a press in the menu is the menu's: it never moves the tab
                 hovered_ = row;
                 ox_ = x;
@@ -98,7 +110,8 @@ public:
     Step move(float x, float y, const SessionMenuLayout& layout) {
         Step s;
         if (phase_ == Phase::Open) {
-            hovered_ = layout.rowAt(x, y);
+            const auto row = layout.rowAt(x, y);
+            if (row || !keyed_) hovered_ = row;     // a menu the keys opened keeps its light off the rows
             s.consumed = layout.menu.contains(x, y);
             return s;
         }
@@ -140,25 +153,45 @@ public:
         return s;
     }
 
-    // A key while the menu is open (never while held): Up and Down light the row above or below, the top one when none
-    // is lit, and stop at the ends; Enter picks the lit row, if any, and closes; Escape closes.
+    // A key while the menu is open (never while held): Up and Down light the row above or below, wrapping at the ends
+    // (Down from none lit lights the top, Up the bottom); Enter picks the lit row, if any, and closes; Escape closes with
+    // nothing picked; any other key is taken and does nothing (the menu is modal for keys).
     Step key(Key k, std::size_t count) {
         Step s;
         if (phase_ != Phase::Open) return s;
         s.consumed = true;
         switch (k) {
             case Key::Up:
-                if (count) hovered_ = !hovered_ ? 0 : (*hovered_ > 0 ? *hovered_ - 1 : 0);
-                return s;
             case Key::Down:
-                if (count) hovered_ = !hovered_ ? 0 : std::min(*hovered_ + 1, count - 1);
+                hovered_ = wrap(k == Key::Down, count);
                 return s;
             case Key::Enter:
                 s.chosen = hovered_;
                 return close(s);
             case Key::Escape:
                 return close(s);
+            case Key::Other:
+                return s;
         }
+        return s;
+    }
+
+    // Command-Up (`down` false) or Command-Down. Closed, with `count` rows: the menu opens, keyed, the shown row lit (the
+    // top one if none is shown), and nothing is picked. Open: the light moves one row, wrapping, as Up and Down do. Held,
+    // or a tab's move: nothing.
+    Step command(bool down, std::size_t count, std::optional<std::size_t> shown) {
+        Step s;
+        if (phase_ == Phase::Open) {
+            hovered_ = wrap(down, count);
+            s.consumed = true;
+            return s;
+        }
+        if (phase_ != Phase::Closed || count == 0) return s;
+        phase_ = Phase::Open;
+        keyed_ = true;
+        decided_ = false;
+        hovered_ = shown && *shown < count ? *shown : 0;
+        s.opened = s.consumed = true;
         return s;
     }
 
@@ -175,13 +208,23 @@ public:
         phase_ = Phase::Closed;
         hovered_.reset();
         decided_ = false;
+        keyed_ = false;
     }
 
 private:
+    // The row an arrow lights from the lit one: the next down or up, wrapping (Glenn, 2026-12-04: "i want the up/down
+    // to wrap around, not clamp on sessions"); from none, the top going down and the bottom going up.
+    std::optional<std::size_t> wrap(bool down, std::size_t count) const {
+        if (count == 0) return hovered_;
+        if (!hovered_ || *hovered_ >= count) return down ? 0 : count - 1;
+        return down ? (*hovered_ + 1) % count : (*hovered_ + count - 1) % count;
+    }
+
     Step close(Step s) {
         phase_ = Phase::Closed;
         hovered_.reset();
         decided_ = false;
+        keyed_ = false;
         s.closed = s.consumed = true;
         return s;
     }
@@ -190,6 +233,7 @@ private:
     float ox_ = 0, oy_ = 0;
     float threshold_;
     bool decided_ = false;
+    bool keyed_ = false;
     std::optional<std::size_t> hovered_;
 };
 

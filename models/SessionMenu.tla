@@ -18,7 +18,21 @@
 (* the gesture's; hovered the row lit; chosen the row picked (None after   *)
 (* any other event); moving that the press became the tab's move; decided *)
 (* that the press went down onto the menu; last the event, where, the      *)
-(* phase it found, decided then and the row lit then.                      *)
+(* phase it found, decided then, the row lit then, the shown row then and  *)
+(* keyed then.                                                             *)
+(*                                                                         *)
+(* Command-Up and Command-Down (CmdKey) open the menu from the keyboard,   *)
+(* "keyed", the shown row lit; open, they move the light as Up and Down    *)
+(* do, wrapping at the ends; the shown row does not change while the light *)
+(* moves. Enter shows the lit row; Escape closes and leaves the state as   *)
+(* it was before the keys opened it. An open menu is modal for keys: any   *)
+(* other key ("other") is taken and does nothing. A keyed menu keeps its   *)
+(* light when the pointer moves off the rows. shownRow is the session the  *)
+(* tab shows, which the host changes to the row picked (Follow); keyed     *)
+(* lasts while the menu stays open. (Glenn, 2026-12-04: "OK cmd-up/down    *)
+(* should show the menu under the AI, and select it there, so i know which *)
+(* session i'm using", "i then press enter to select", "or esc to abort",  *)
+(* "i want the up/down to wrap around, not clamp on sessions".)            *)
 (*                                                                         *)
 (* SessionMenuTrace.tla checks a random walk of the code against it        *)
 (* (tests/model/session_menu_walk.cpp); witnesses/WSessionMenu*.tla are    *)
@@ -35,15 +49,17 @@ Rows == {Order[i] : i \in 1..Len(Order)}
 Idx(r) == CHOOSE i \in 1..Len(Order) : Order[i] = r
 Places == {"active", "other", "off"} \cup Rows
 Ways == {"still", "down", "sideways"}
-Keys == {"up", "down", "enter", "esc"}
+Keys == {"up", "down", "enter", "esc", "other"}
+CmdOps == {"cmdup", "cmddown"}
+Arrows == {"up", "down"} \cup CmdOps
 Phases == {"closed", "held", "open", "tabmove"}
 Shows == {"held", "open"}
 Min(a, b) == IF a < b THEN a ELSE b
 Max(a, b) == IF a > b THEN a ELSE b
 
-VARIABLES phase, hovered, chosen, moving, decided, last
+VARIABLES phase, hovered, chosen, moving, decided, keyed, shownRow, last
 
-vars == <<phase, hovered, chosen, moving, decided, last>>
+vars == <<phase, hovered, chosen, moving, decided, keyed, shownRow, last>>
 
 Init ==
     /\ phase = "closed"
@@ -51,9 +67,19 @@ Init ==
     /\ chosen = None
     /\ moving = FALSE
     /\ decided = FALSE
-    /\ last = [op |-> "init", at |-> "off", from |-> "closed", decided |-> FALSE, lit |-> None]
+    /\ keyed = FALSE
+    /\ shownRow \in Rows
+    /\ last = [op |-> "init", at |-> "off", from |-> "closed", decided |-> FALSE, lit |-> None, shown |-> shownRow,
+               keyed |-> FALSE]
 
-Did(op, at) == last' = [op |-> op, at |-> at, from |-> phase, decided |-> decided, lit |-> hovered]
+Did(op, at) == last' = [op |-> op, at |-> at, from |-> phase, decided |-> decided, lit |-> hovered, shown |-> shownRow,
+                        keyed |-> keyed]
+
+\* What follows every step but the command keys': the tab shows the row picked, if any (the host's pick); keyed lasts
+\* while the menu stays open.
+Follow ==
+    /\ shownRow' = IF chosen' # None THEN chosen' ELSE shownRow
+    /\ keyed' = (keyed /\ phase' = "open")
 
 Close == phase' = "closed" /\ hovered' = None /\ decided' = FALSE
 
@@ -73,12 +99,14 @@ PressAt(at) ==
                 /\ decided' = FALSE
     /\ Did("press", at)
 
-\* The pointer moves. Open: the row under it is lit. Held and undecided, sideways past the threshold: the menu closes and
+\* The pointer moves. Open: the row under it is lit; off the rows, none is, but a keyed menu keeps its light. Held
+\* and undecided, sideways past the threshold: the menu closes and
 \* the tab moves. Held otherwise: the row under it is lit, and a move down past the threshold decides the press.
 MoveTo(at, way) ==
     /\ chosen' = None
     /\ CASE phase = "open" ->
-              /\ hovered' = (IF at \in Rows THEN at ELSE None) /\ UNCHANGED <<phase, moving, decided>>
+              /\ hovered' = (IF at \in Rows THEN at ELSE IF keyed THEN hovered ELSE None)
+              /\ UNCHANGED <<phase, moving, decided>>
          [] phase = "held" /\ way = "sideways" /\ ~decided ->
               /\ phase' = "tabmove" /\ hovered' = None /\ moving' = TRUE /\ UNCHANGED decided
          [] phase = "held" ->
@@ -98,20 +126,36 @@ LiftAt(at) ==
          [] OTHER -> chosen' = None /\ UNCHANGED <<phase, hovered, decided>>
     /\ Did("lift", at)
 
-\* The row the arrow lights: the top one when none is lit; one step up or down, stopping at the ends.
-Step(k) == IF hovered = None THEN Order[1]
-           ELSE IF k = "down" THEN Order[Min(Idx(hovered) + 1, Len(Order))]
-           ELSE Order[Max(Idx(hovered) - 1, 1)]
+\* The row the arrow lights: one step up or down, wrapping at the ends; from none lit, the top going down and the
+\* bottom going up.
+Wrapped(lit, k) ==
+    IF lit = None THEN (IF k = "down" THEN Order[1] ELSE Order[Len(Order)])
+    ELSE IF k = "down" THEN Order[(Idx(lit) % Len(Order)) + 1]
+    ELSE Order[IF Idx(lit) = 1 THEN Len(Order) ELSE Idx(lit) - 1]
+Step(k) == Wrapped(hovered, k)
 
-\* A key, which only an open menu takes.
+\* A key, which only an open menu takes: the arrows move the light, Enter picks the lit row, Escape closes, and any
+\* other key is taken and does nothing (modal).
 KeyPress(k) ==
     /\ moving' = FALSE
     /\ IF phase = "open"
          THEN CASE k \in {"up", "down"} -> hovered' = Step(k) /\ chosen' = None /\ UNCHANGED <<phase, decided>>
                 [] k = "enter" -> chosen' = hovered /\ Close
+                [] k = "other" -> chosen' = None /\ UNCHANGED <<phase, hovered, decided>>
                 [] OTHER -> chosen' = None /\ Close
          ELSE chosen' = None /\ UNCHANGED <<phase, hovered, decided>>
     /\ Did(k, "off")
+
+\* Command-Up (k "up") or Command-Down. Closed: the menu opens, keyed, the shown row lit. Open: the light moves, as the
+\* arrows move it. Held or a tab's move: nothing. Never a pick: the shown row stays.
+CmdKey(k) ==
+    /\ chosen' = None
+    /\ CASE phase = "closed" ->
+              phase' = "open" /\ hovered' = shownRow /\ keyed' = TRUE /\ decided' = FALSE
+         [] phase = "open" -> hovered' = Step(k) /\ UNCHANGED <<phase, decided, keyed>>
+         [] OTHER -> UNCHANGED <<phase, hovered, decided, keyed>>
+    /\ UNCHANGED <<moving, shownRow>>
+    /\ Did(IF k = "up" THEN "cmdup" ELSE "cmddown", "off")
 
 \* The system takes the pointer: a held menu closes; the tab's move ends; an open menu stays.
 Cancel ==
@@ -125,8 +169,10 @@ Press == \E at \in Places : PressAt(at)
 Move == \E at \in Places, way \in Ways : MoveTo(at, way)
 Lift == \E at \in Places : LiftAt(at)
 Key == \E k \in Keys : KeyPress(k)
+Command == \E k \in {"up", "down"} : CmdKey(k)
 
-NextWith(P, M, L, K) == P \/ M \/ L \/ K \/ Cancel
+NextWithCommand(P, M, L, K, C) == ((P \/ M \/ L \/ K \/ Cancel) /\ Follow) \/ C
+NextWith(P, M, L, K) == NextWithCommand(P, M, L, K, Command)
 Next == NextWith(Press, Move, Lift, Key)
 Spec == Init /\ [][Next]_vars
 
@@ -136,8 +182,11 @@ TypeOK ==
     /\ chosen \in Rows \cup {None}
     /\ moving \in BOOLEAN
     /\ decided \in BOOLEAN
-    /\ last.op \in {"init", "press", "move", "side", "lift", "cancel"} \cup Keys
+    /\ keyed \in BOOLEAN
+    /\ shownRow \in Rows
+    /\ last.op \in {"init", "press", "move", "side", "lift", "cancel"} \cup Keys \cup CmdOps
     /\ last.at \in Places /\ last.from \in Phases /\ last.decided \in BOOLEAN /\ last.lit \in Rows \cup {None}
+    /\ last.shown \in Rows /\ last.keyed \in BOOLEAN
 
 \* Only a click on the selected AI's tab, with no menu up, opens the menu.
 OpensOnlyOnTheActiveTab == last.op = "press" /\ last.from \in {"closed", "tabmove"} /\ phase \in Shows => last.at = "active"
@@ -159,12 +208,29 @@ PressOffTheRowsCloses == last.op = "press" /\ last.from = "open" /\ last.at \not
 \* Escape closes an open menu.
 EscapeCloses == last.op = "esc" /\ last.from = "open" => phase = "closed"
 
-\* An arrow lights the next row up or down, the top one when none was lit, and stops at the ends: never wraps.
-ArrowsStepOneRow ==
-    last.op \in {"up", "down"} /\ last.from = "open" =>
-        IF last.lit = None THEN hovered = Order[1]
-        ELSE LET i == Idx(last.lit) IN
-             hovered = Order[IF last.op = "down" THEN Min(i + 1, Len(Order)) ELSE Max(i - 1, 1)]
+\* An arrow, plain or with Command, on an open menu lights the next row up or down, wrapping at the ends (Glenn,
+\* 2026-12-04: "i want the up/down to wrap around, not clamp on sessions"); from none lit, the top going down and the
+\* bottom going up.
+ArrowsWrap ==
+    last.op \in Arrows /\ last.from = "open" =>
+        hovered = Wrapped(last.lit, IF last.op \in {"down", "cmddown"} THEN "down" ELSE "up")
+
+\* Command-Up or Command-Down on a closed menu opens it, keyed, with the shown session lit ("so i know which session
+\* i'm using").
+CommandOpensOnTheShown == last.op \in CmdOps /\ last.from = "closed" => phase = "open" /\ keyed /\ hovered = shownRow
+
+\* The session shown changes only by a pick: Enter on the lit row, or a lift on a row. Moving the light never does.
+ShownOnlyByPick == shownRow # last.shown => last.op \in {"enter", "lift"} /\ shownRow = chosen
+
+\* Escape on an open menu restores the state before it opened: closed, nothing lit, not keyed, the same session shown.
+EscapeRestores ==
+    last.op = "esc" /\ last.from = "open" => phase = "closed" /\ hovered = None /\ ~keyed /\ shownRow = last.shown
+
+\* An open menu is modal for keys: any other key leaves it open with the same light.
+OpenIsModal == last.op = "other" /\ last.from = "open" => phase = "open" /\ hovered = last.lit
+
+\* A keyed menu is open and always lights a row (a live session): the pointer leaving the rows never takes it.
+KeyedAlwaysLit == keyed => phase = "open" /\ hovered \in Rows
 
 \* A press that became the tab's move never picks, and never shows the menu again before the lift.
 TabMoveNeverChooses == moving => phase \notin Shows /\ chosen = None
