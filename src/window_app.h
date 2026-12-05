@@ -132,7 +132,7 @@ struct AccountSurface {
     std::string clockText;
     UiClockNames clockNames;    // the profile's clock names (clock: weekdays, months, am, pm), for dates the window words
     Chirp copyChirp{1600, 480, 32, 0.04f};
-    Chirp tabChirp, confirmChirp, openChirp, closeChirp, sessionCloseChirp, menuOpenChirp, dialogChirp, cancelChirp, readyChirp, holdChirp, discardChirp, sendChirp, stepChirp, startupChirp;
+    Chirp tabChirp, confirmChirp, openChirp, closeChirp, sessionCloseChirp, menuOpenChirp, menuCloseChirp, dialogChirp, cancelChirp, readyChirp, holdChirp, discardChirp, sendChirp, stepChirp, startupChirp;
     Chirp nudgeChirp;   // an empty Enter that interrupts a working AI to read its queue (frame_host.cpp takeQueue)
     // sessionCloseChirp (sounds.session_close): a tab or an AI session closed, Command-W on a closable tab, an AI session
     // archived; played by View::chirpClosed alone, never `close`, which is the overlay hiding.

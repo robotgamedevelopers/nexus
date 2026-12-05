@@ -9731,7 +9731,9 @@ bool routeSessionMenu(View& view, PrUi* ui, const PrAppEvent& event) {
             if (*k == SessionMenuGesture::Key::Up || *k == SessionMenuGesture::Key::Down) {
                 stepCue(view, before, gesture.hovered());
             } else if (*k == SessionMenuGesture::Key::Escape) {
-                view.chirp(view.windowApp.surface.cancelChirp);    // the sound of backing out of a modal
+                // Escape out of the session menu is silent unless sounds.menu_close is configured (Glenn, 2026-12-04:
+                // "Please no sound when I esc out of the session menu").
+                if (view.windowApp.surface.menuCloseChirp.gain > 0) view.chirp(view.windowApp.surface.menuCloseChirp);
                 // Escape goes back to the tab the menu first opened on, its session as it was: Left and Right moved
                 // the menu, never a session.
                 if (step.closed && view.model && home != menu.tab)
