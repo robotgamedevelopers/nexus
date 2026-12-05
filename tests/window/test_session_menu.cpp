@@ -1229,9 +1229,16 @@ void eachSessionKeepsItsOwnQueue() {
     CHECK(w.ai().held == "a1\na2");
     show(2);
     CHECK(w.ai().held == "b1");
-    const auto sent = w.link.sent.size();
+    // The prompts the window sent, in order, with their sessions (a switch sends its own actions besides).
+    const auto prompts = [&] {
+        std::vector<std::pair<sync::SessionId, std::string>> out;
+        for (const auto& a : w.link.sent)
+            if (a.kind == sync::ActionKind::Send || a.kind == sync::ActionKind::Queue) out.emplace_back(a.session, a.text);
+        return out;
+    };
+    const auto sent = prompts().size();
     w.key(PrAppKey_Enter, PrAppKeyCode_Enter);           // B's goes to B
-    CHECK(w.link.sent.size() == sent + 1 && w.link.sent.back().session == 2 && w.link.sent.back().text == "b1");
+    CHECK(prompts().size() == sent + 1 && prompts().back() == std::make_pair(sync::SessionId(2), std::string("b1")));
     CHECK(w.ai().held.empty());
     const auto tab = w.ai().id;
     const auto shownHere = [&] {
@@ -1243,7 +1250,7 @@ void eachSessionKeepsItsOwnQueue() {
     show(1);
     CHECK(shownHere() == 0 && w.ai().held == "a1\na2");  // B's sending bubble is B's
     w.key(PrAppKey_Enter, PrAppKeyCode_Enter);           // A's goes to A
-    CHECK(w.link.sent.size() == sent + 2 && w.link.sent.back().session == 1 && w.link.sent.back().text == "a1\na2");
+    CHECK(prompts().size() == sent + 2 && prompts().back() == std::make_pair(sync::SessionId(1), std::string("a1\na2")));
     CHECK(w.ai().held.empty() && shownHere() == 1);
 }
 
@@ -1272,14 +1279,14 @@ void eachSessionKeepsItsOutputWindow() {
     };
     show(1);
     CHECK(scroll().second);                                   // a session never scrolled: at its end
-    prLayoutNodeSetScroll(w.tree, w.view.transcript, PrLayoutVec{prLayoutUnitFromPx(0), prLayoutUnitFromPx(0)});
-    w.frames(2);
-    CHECK(scroll().first == 0 && !scroll().second);
     w.key(PrAppKey('F'), PrAppKeyCode_KeyF, style::kCommand);
     for (const char c : std::string("apple")) w.type(c);
     w.frames(2);
     CHECK(w.view.find.open && w.view.find.tab == tab && w.view.find.matches.query() == "apple");
     w.view.openDetails.insert({tab, 3});
+    prLayoutNodeSetScroll(w.tree, w.view.transcript, PrLayoutVec{prLayoutUnitFromPx(0), prLayoutUnitFromPx(0)});
+    w.frames(2);
+    CHECK(scroll().first == 0 && !scroll().second);
     show(2);
     CHECK(scroll().second);                                   // B's own: at its end
     CHECK(!w.view.find.open && !w.view.openDetails.contains({tab, 3}));
@@ -2469,6 +2476,20 @@ void lettingGoOfCommandEndsTheFollowOnEveryKeyboard() {
 int main(int argc, char** argv) {
     if (argc == 3 && std::string(argv[1]) == "--step-shot") return stepShot(argv[2]);
     if (argc == 3 && std::string(argv[1]) == "--ai-shot") return aiShot(argv[2]);
+    // One test by name (--only <name>), for a quick run of the per-session cases.
+    if (argc == 3 && std::string(argv[1]) == "--only") {
+        const std::map<std::string, void (*)()> named{
+            {"eachSessionHasItsOwnScanner", eachSessionHasItsOwnScanner},
+            {"eachSessionKeepsItsOwnQueue", eachSessionKeepsItsOwnQueue},
+            {"eachSessionKeepsItsOutputWindow", eachSessionKeepsItsOutputWindow},
+            {"commandNShowsTheAIAtWork", commandNShowsTheAIAtWork},
+        };
+        const auto test = named.find(argv[2]);
+        if (test == named.end()) return 2;
+        test->second();
+        std::printf("%s: %s\n", argv[2], failures ? "failed" : "passed");
+        return failures ? 1 : 0;
+    }
     noSidebarAtAnySize();
     oneSessionNoMenuNoName();
     theTabIsTheAINameAlone();
