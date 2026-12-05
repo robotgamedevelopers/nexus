@@ -106,6 +106,9 @@ struct Driver {
     // nexus has not yet seen end (sync::DriverState::endedWork, driverLive).
     std::vector<std::string> ended_work{};
     bool driver_live = false;
+    std::uint64_t ended_work_id = 0;        // the notice's stable id, the turn that carried it, why it is sent again
+    std::uint64_t ended_work_turn = 0;
+    std::uint8_t ended_work_repeat = 0;
     bool operator==(const Driver&) const = default;
 };
 

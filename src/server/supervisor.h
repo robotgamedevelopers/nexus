@@ -655,15 +655,20 @@ public:
     // Supervisor.tla RetireStale, StaleRetireNeverCutsWork, StaleEventuallyFresh.
     Output retireStale(Millis now);
     // What became of the ended driver's background work (Drivers::endTree, server/driver_jobs.h endedWorkLines; and its
-    // reported sub-agents, exited()), one line each: ended by nexus at a time, finished, or unknown, never a guess.
-    // Kept in the session's durable driver state (sync::DriverState::endedWork), so a restart before the AI's next
-    // send still tells it; that send carries it at its front, once, and clears it in the same step of the store
-    // (endedWorkBlock). At most kMaxEndedWork lines are kept: the newest, after one line counting the rest.
+    // reported sub-agents, exited()), one line each, never more than the evidence says. Kept in the session's durable
+    // driver state (sync::DriverState::endedWork) as one notice with a stable id: written at the front of the AI's
+    // next send (endedWorkBlock), and kept in the store until the driver confirms that turn (any line it sends for
+    // it). A restart or a driver's end before that sends it again, labelled possibly repeated. At most kMaxEndedWork
+    // lines are kept: the newest, after one line counting the rest.
     void noteEndedWork(std::vector<std::string> lines);
     const std::vector<std::string>& endedWork() const { return state_.endedWork; }
-    // The block a send opens with when ended work is owed (empty when none): its head says that nexus restarted
-    // nothing, then each line.
-    static std::string endedWorkBlock(const std::vector<std::string>& lines);
+    // Fresh evidence about lines already kept (Drivers::sweep: a read of the process table after the end), each a key
+    // (jobKey, "zsh (pid 102)") and the line that replaces the one opening with it. Applied to the notice not yet
+    // written; held until the notice is confirmed when it is in flight (so nothing written is changed under it).
+    Output endedWorkSeen(std::vector<std::pair<std::string, std::string>> seen);
+    // The block a send opens with: the notice's id, whether it is possibly repeated and why, then each line.
+    static std::string endedWorkBlock(const std::vector<std::string>& lines, std::uint64_t id = 0,
+                                      std::uint8_t repeat = 0);
 
     // ---- Why a driver is down, and an admin's start (docs/continuity.md, "Why a driver is down") ----
     // How the last driver ended: its exit as the host said it ("exited with status 0", "killed by signal 9"), and the
@@ -763,6 +768,7 @@ private:
     std::uint32_t childAgents_ = 0;
     std::vector<std::string> childLabels_;
     std::string startedBy_;             // noteStartedBy, until the next send carries it
+    std::vector<std::pair<std::string, std::string>> endedSeenLater_;   // endedWorkSeen while its notice is in flight
     Ended lastEnd_;                     // how the last driver ended (lastEnd), not carried by a swap
     std::string ending_;                // why the server is ending the driver alive, for lastEnd_ at its exit
     bool signInHeld_ = false;           // starting is held for a sign-in (signInHeld)

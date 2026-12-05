@@ -187,6 +187,12 @@ Supervisor::Supervisor(Config config, sync::DriverState state, Millis now, Outpu
     }
     // A driver this session had that no server saw end (the server ended without ending it: a crash, a kill, a power
     // loss, a failed swap): what it ran is unknown, and said so, never guessed (docs/coming-back.md).
+    // A notice of ended work written to a driver that never confirmed it: sent again, labelled possibly repeated.
+    if (state_.endedWorkTurn != 0) {
+        state_.endedWorkTurn = 0;
+        state_.endedWorkRepeat = 1;
+        out_.durable = true;
+    }
     if (state_.driverLive) {
         state_.driverLive = false;
         noteEndedWork({"your previous driver, and the background programs and sub-agents it ran: unknown. nexus did not "
@@ -880,6 +886,28 @@ Output Supervisor::message(const DriverMessage& message, Millis now) {
     if (phase_ == Phase::Ending) {
         return finish();    // being ended: its turn is closed already, and what it says is dropped
     }
+    // The driver speaks of the turn that carried the notice of ended work: it has it. The notice leaves the store now,
+    // and what was seen of its lines meanwhile becomes the next one (models/EndedWork.tla Confirm).
+    if (state_.endedWorkTurn != 0) {
+        const std::uint64_t said = std::visit([](const auto& m) -> std::uint64_t {
+            using M = std::decay_t<decltype(m)>;
+            if constexpr (std::is_same_v<M, Text> || std::is_same_v<M, Tool> || std::is_same_v<M, Done> ||
+                          std::is_same_v<M, Settled>)
+                return m.turn;
+            else
+                return 0;
+        }, message);
+        if (said == state_.endedWorkTurn) {
+            state_.endedWork.clear();
+            state_.endedWorkId = 0;
+            state_.endedWorkTurn = 0;
+            state_.endedWorkRepeat = 0;
+            out_.durable = true;
+            std::vector<std::string> later;
+            for (auto& kv : std::exchange(endedSeenLater_, {})) later.push_back(std::move(kv.second));
+            noteEndedWork(std::move(later));
+        }
+    }
     if (phase_ == Phase::Starting && !limitRefusal_.empty()) {
         // The line after a hello that lacked "limit" on a limited start: an error is the real reason the driver
         // cannot run, and is what the session is told; anything else, the limit refusal held back.
@@ -1393,10 +1421,13 @@ Output Supervisor::closed(const std::string& what, Millis now) {
 Output Supervisor::exited(const std::string& how, Millis now) {
     // The sub-agents its harness reported ran inside it, so they ended with it: by nexus when nexus ended the driver,
     // else with the harness, which ended by itself (nexus saw it end, not how each of them stood).
+    // The sub-agents its harness reported: the driver's exit is the only observation of them, which is no evidence of
+    // how each one stood, so each is unknown, with what nexus did.
     if (childAgents_ != 0 && phase_ != Phase::None) {
         const std::string at = sync::utcOf(config_.wallMs ? config_.wallMs() : 0);
-        const std::string fate = phase_ == Phase::Ending ? "ended by nexus at " + at + ", with your driver"
-                                                         : "ended at " + at + " with your driver, which exited by itself";
+        const std::string fate = phase_ == Phase::Ending
+            ? "nexus ended its driver at " + at + "; outcome unknown"
+            : "its driver exited by itself at " + at + "; outcome unknown";
         std::vector<std::string> lines;
         for (const auto& label : childLabels_)
             lines.push_back("sub-agent or task \"" + label + "\" of your harness: " + fate);
@@ -1406,6 +1437,12 @@ Output Supervisor::exited(const std::string& how, Millis now) {
                             " unnamed sub-agents or tasks") + " of your harness: " + fate);
         }
         noteEndedWork(std::move(lines));
+    }
+    // A notice written to this driver and not confirmed by it: sent again with the next send, labelled.
+    if (state_.endedWorkTurn != 0) {
+        state_.endedWorkTurn = 0;
+        state_.endedWorkRepeat = 2;
+        out_.durable = true;
     }
     if (state_.driverLive) {
         state_.driverLive = false;      // nexus saw it end: a restart now owes no "unknown" for it
@@ -1832,10 +1869,13 @@ void Supervisor::writeNext() {
         if (!wake && !state_.goalTurn && config_.returnSummary) prefix = config_.returnSummary(state_.waiting) + prefix;
     }
     if (!state_.goalTurn) state_.summary = false;  // A native operation has no model prompt for the summary.
-    // What became of the work of the driver before this one (noteEndedWork): told once, plainly, ahead of everything
-    // else, and cleared in this send's step (out_.durable below), so neither a restart nor a later send repeats it.
-    if (!state_.goalTurn && !state_.endedWork.empty())
-        prefix = endedWorkBlock(std::exchange(state_.endedWork, {})) + prefix;
+    // What became of the work of the driver before this one (noteEndedWork): told plainly, ahead of everything else,
+    // and kept in the store, with the turn that carries it, until the driver confirms that turn: a crash between this
+    // step's commit and the write to the pipe loses nothing (models/EndedWork.tla Write, Confirm).
+    if (!state_.goalTurn && !state_.endedWork.empty() && state_.endedWorkTurn == 0) {
+        prefix = endedWorkBlock(state_.endedWork, state_.endedWorkId, state_.endedWorkRepeat) + prefix;
+        state_.endedWorkTurn = turn;    // kept until the driver confirms this turn (message)
+    }
     // Who started its driver again, and why it was down (noteStartedBy): told once, first of all.
     if (!state_.goalTurn && !startedBy_.empty()) prefix = "[nexus: " + std::exchange(startedBy_, std::string()) + "]\n\n" + prefix;
     driver::Send send = sendOf(turn, prefix + openPrompt_);
@@ -2090,6 +2130,12 @@ void Supervisor::putFirst(std::string prompt) {
 
 void Supervisor::noteEndedWork(std::vector<std::string> lines) {
     if (lines.empty()) return;
+    if (state_.endedWorkId == 0) state_.endedWorkId = state_.nextTurn;    // a new notice: its id
+    if (state_.endedWorkTurn != 0) {
+        // Lines for a notice in flight (its driver ended before confirming it): the whole notice goes again.
+        state_.endedWorkTurn = 0;
+        state_.endedWorkRepeat = 2;
+    }
     // Past kMaxEndedWork the oldest go, counted in a first line: "<n> more, earlier: in nexus-server's log".
     static constexpr std::string_view kEarlier = " more, earlier: in nexus-server's log";
     auto& kept = state_.endedWork;
@@ -2108,11 +2154,34 @@ void Supervisor::noteEndedWork(std::vector<std::string> lines) {
     out_.durable = true;
 }
 
-std::string Supervisor::endedWorkBlock(const std::vector<std::string>& lines) {
+Output Supervisor::endedWorkSeen(std::vector<std::pair<std::string, std::string>> seen) {
+    if (state_.endedWorkTurn != 0) {
+        for (auto& s : seen) endedSeenLater_.push_back(std::move(s));
+        return finish();
+    }
+    std::vector<std::string> added;
+    for (auto& [key, line] : seen) {
+        auto it = std::find_if(state_.endedWork.begin(), state_.endedWork.end(),
+                               [&](const std::string& l) { return l.starts_with(key + ": "); });
+        if (it != state_.endedWork.end()) {
+            *it = std::move(line);
+            out_.durable = true;
+        } else {
+            added.push_back(std::move(line));   // told already: what is seen now is a line of its own
+        }
+    }
+    noteEndedWork(std::move(added));
+    return finish();
+}
+
+std::string Supervisor::endedWorkBlock(const std::vector<std::string>& lines, std::uint64_t id, std::uint8_t repeat) {
     if (lines.empty()) return {};
-    std::string text = "[nexus: what became of your previous driver's background work. nexus started none of it again "
-                       "for you, and reading this starts nothing; start again only what you still need, after checking "
-                       "that it is not still running:";
+    std::string text = "[nexus: notice ended-work-" + std::to_string(id) + ", what became of your previous driver's "
+                       "background work";
+    if (repeat == 1) text += "; possibly repeated (nexus restarted before it was confirmed)";
+    if (repeat == 2) text += "; possibly repeated (its driver ended before it was confirmed)";
+    text += ". nexus started none of it again for you, and reading this starts nothing; start again only what you "
+            "still need, after checking that it is not still running:";
     for (const auto& line : lines) text += "\n- " + line;
     return text + "]\n\n";
 }

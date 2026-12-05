@@ -81,6 +81,14 @@ struct DriverState {
     // with it set never saw that driver end (a crash, a kill, a power loss, a failed swap), so what it ran is unknown,
     // and is said so (Supervisor's constructor), never guessed.
     bool driverLive = false;
+    // The notice those lines are, until the AI's driver confirms it received it (Supervisor::message): its stable id
+    // (the session's next turn number when the notice was made, so never reused in the session; 0: no notice
+    // pending), the turn that carried it (0: not yet written to a driver), and why it is being sent again, when it is
+    // (0: it is not; 1: nexus restarted, 2: its driver ended, before the turn that carried it was confirmed). The
+    // lines stay in the store until then.
+    std::uint64_t endedWorkId = 0;
+    std::uint64_t endedWorkTurn = 0;
+    std::uint8_t endedWorkRepeat = 0;
     bool operator==(const DriverState&) const = default;
 };
 

@@ -98,6 +98,9 @@ struct LedgerView {
     std::vector<Mail> sent;                 // messages it sent not yet given to their recipient, oldest first
     std::vector<Mail> waiting;              // messages waiting for it, oldest first
     std::size_t personQueued = 0;           // the person's prompts queued for it
+    // nexus_own list only: each notice of ended work not yet confirmed received by a driver of the AI's (its head,
+    // then its lines), so the facts stay readable while they wait (Supervisor::noteEndedWork).
+    std::vector<std::string> endedWork{};
     Presence presence;
 };
 

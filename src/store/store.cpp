@@ -324,17 +324,21 @@ void get_names(Reader& r, Info& info) {
     }
 }
 
-// Optional trailing tag, last of a SetDriver change and last of a session's snapshot frame (after 0xA9): the work that
-// ended with the session's last driver, owed to the AI at its next send (one line each), and whether a driver was
-// started that nexus has not yet seen end. Absent: nothing owed, no driver alive (every older record). Older readers
-// skip it.
+// Optional trailing tag, last of a SetDriver change and last of a session's snapshot frame (after 0xA9): what became
+// of the session's last driver's work, owed to the AI until its driver confirms it received it. The driver-alive flag
+// (u8), the lines (u32 count, each str), the notice's id (u64), the turn that carried it (u64, 0: not yet written) and
+// why it is sent again (u8: 0 not, 1 a restart, 2 its driver ended). Absent: no driver alive, nothing owed, no notice
+// ever (every older record). Older readers skip it.
 constexpr std::uint8_t kEndedWork = 0xAA;
 void put_ended_work(Writer& w, const Driver& d) {
-    if (d.ended_work.empty() && !d.driver_live) return;
+    if (d.ended_work.empty() && !d.driver_live && d.ended_work_id == 0) return;
     w.u8(kEndedWork);
     w.u8(d.driver_live ? 1 : 0);
     w.u32(std::uint32_t(d.ended_work.size()));
     for (const auto& line : d.ended_work) w.str(line);
+    w.u64(d.ended_work_id);
+    w.u64(d.ended_work_turn);
+    w.u8(d.ended_work_repeat);
 }
 bool get_ended_work(Reader& r, Driver& d) {
     Reader extension = r;
@@ -344,6 +348,10 @@ bool get_ended_work(Reader& r, Driver& d) {
     d.driver_live = live != 0;
     const auto count = extension.u32();
     for (std::uint32_t i = 0; i < count && extension.ok(); ++i) d.ended_work.push_back(extension.str());
+    d.ended_work_id = extension.u64();
+    d.ended_work_turn = extension.u64();
+    d.ended_work_repeat = extension.u8();
+    if (d.ended_work_repeat > 2) return false;
     r = extension;
     return r.ok();
 }

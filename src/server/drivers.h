@@ -503,6 +503,8 @@ private:
         sync::SessionId id = 0;
         EndPlan plan;   // what the end signalled (planEnd): its targets are what the sweep may end
         Millis deadline = 0;
+        std::string asked;      // when nexus asked them to stop (SIGTERM), for what the AI is told
+        bool killed = false;    // SIGKILL sent to what was left: the next read is the last look
     };
     std::vector<Sweep> sweeps_;
     Millis nextLook_ = 0;       // the next look at the drivers' trees (kJobRefreshMs)
@@ -515,6 +517,8 @@ private:
     // What endTree signals of a driver's tree, for any driver process (a slot's, or a swap record entry dropped:
     // endDropped): its background jobs SIGTERM now, a sweep for SIGKILL after the grace, one line logged.
     EndPlan endJobs(sync::SessionId id, Process& p, Millis now, std::vector<std::string>* lines = nullptr);
+    // How long after its SIGKILL the sweep reads the process table again, for evidence that what it killed is gone.
+    static constexpr Millis kKillLookMs = 100;
     // One session as start() makes it: false when the store did not take a step.
     bool startSession(sync::SessionId id, Millis now);
     // The swap record's entries adopt() dropped, ended by endDropped once the image serves (never before: a refusal

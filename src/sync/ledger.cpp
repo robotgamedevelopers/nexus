@@ -213,7 +213,7 @@ std::string presenceLine(const Presence& presence, std::uint64_t now) {
 
 bool inFlight(const LedgerView& view) {
     return !view.owned.empty() || !view.sent.empty() || !view.waiting.empty() || !view.working.empty() ||
-           view.personQueued != 0;
+           view.personQueued != 0 || !view.endedWork.empty();
 }
 
 std::string renderLedger(const LedgerView& view, std::string_view head, std::size_t sentNamed) {
@@ -243,6 +243,10 @@ std::string renderLedger(const LedgerView& view, std::string_view head, std::siz
         if (view.personQueued != 0)
             out += "\n- the person: " + std::to_string(view.personQueued) +
                    (view.personQueued == 1 ? " prompt queued" : " prompts queued");
+    }
+    if (!view.endedWork.empty()) {
+        part("What became of your previous drivers' background work, not yet confirmed received:");
+        for (const auto& line : view.endedWork) out += "\n" + line;
     }
     if (!view.working.empty() || !view.owned.empty()) {
         part("What you left running:");

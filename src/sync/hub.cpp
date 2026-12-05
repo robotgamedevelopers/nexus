@@ -4609,7 +4609,16 @@ std::string Hub::ledgerAsk(SessionId from, const LedgerAsk& ask, std::string& wh
     const auto& ai = source->info.aiName;
     const auto now = goalClock_();
     if (ask.action == "duty") return setDuty(from, ai, ask, why);
-    if (ask.action == "list") return renderLedger(ledgerView(from), kLedgerHead);
+    if (ask.action == "list") {
+        auto view = ledgerView(from);
+        for (const auto id : store_.ids())
+            if (const auto* s = store_.find(id); s && s->info.aiName == ai && !s->driver.endedWork.empty()) {
+                view.endedWork.push_back("- notice ended-work-" + std::to_string(s->driver.endedWorkId) +
+                                         ", conversation " + std::to_string(id) + ":");
+                for (const auto& line : s->driver.endedWork) view.endedWork.push_back("  - " + line);
+            }
+        return renderLedger(view, kLedgerHead);
+    }
     if (ask.action == "declare") {
         if (!oneLine(ask.what, kMaxOwnWhat)) {
             why = "Say what you own in what: one line of at most " + std::to_string(kMaxOwnWhat) + " bytes.";
