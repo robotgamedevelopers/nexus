@@ -213,7 +213,7 @@
      ("pl-muse-check" "The Muse health check opens a real Muse session (session/start) on its 30 s and 15 min timers and at a start, whether or not a session uses the account; making the check local conflicts with the locked rule that an AI that cannot run says so before any prompt, so it needs the owner's word, or a session probe run only on a change (a sign-in, the drivers file, check-ais)")
      ("pl-muse-mint" "Muse mints a key (usage/refresh) at every turn start; read account/read and usage/read on a turn instead, and mint only at sign-in or after an auth failure")
      ("pl-muse-grant" "The Muse check after sign-in retries up to 7 times in about 8 s, each a key mint; one attempt, or one retry after at least 30 s")
-     ("pl-antigravity-sweep" "Antigravity sweeps up to 32 model switches on every turn to learn its efforts; sweep only when the saved list is missing or the offered models changed")
+     ("pl-antigravity-sweep" "Antigravity reuses each account's effort catalog for a day and refreshes on changed offerings or /update")
      ("pl-one-login" "Codex, Grok, Muse and Antigravity run one vendor program per turn on the account's shared login, with no limit on how many at once; one exclusive lock per account where the vendor's design allows it")
      ("pl-claude-version" "Whether the Claude health check's claude --version contacts the network is unverified; check it, and set DISABLE_NONESSENTIAL_TRAFFIC there if it does")
      ("pl-antigravity-usage" "Antigravity's ACP reports its tier and no quota, so /usage says it does not report usage; agy's print mode reads its per-model quota without a turn (agy -p /quota --output-format json): look it up as Codex's is, only on a person's /usage and at most once per five minutes, once its output and its login refresh beside a running host are checked offline")
@@ -235,7 +235,8 @@
    :evidence ("models/AIReadiness.tla ContactsOnEvents, witness WReadyTimedSession: tlc_ai_readiness_provider, tlc_ai_readiness_witness_timed_session, tlc_ai_readiness_trace_faulty_timed" "tests/server/ai_health_test.cpp providerChecks" "drivers/rpc/test_check.py test_a_check_reaches_the_provider_only_when_asked"))
   (:id "t-pl-muse-mint" :type :task :title "Muse mints a key (usage/refresh) at every turn start; read account/read and usage/read on a turn" :state :todo)
   (:id "t-pl-muse-grant" :type :task :title "The Muse check after sign-in retries up to 7 times in about 8 s, each a key mint; one attempt, or" :state :todo)
-  (:id "t-pl-antigravity-sweep" :type :task :title "Antigravity sweeps up to 32 model switches on every turn to learn its efforts; sweep only when the" :state :todo)
+  (:id "t-pl-antigravity-sweep" :type :task :title "Antigravity reuses model-effort discovery across sessions for 24 hours" :state :done
+   :evidence ("drivers/rpc/test_refresh_catalog.py test_effort_discovery_is_daily_per_account_and_manual_refresh_bypasses_it; docs/harness-updates.md"))
   (:id "t-pl-one-login" :type :task :title "Codex, Grok, Muse and Antigravity run one vendor program per turn on the account's shared login," :state :todo)
   (:id "t-pl-claude-version" :type :task :title "Whether the Claude health check's claude --version contacts the network is unverified; check it," :state :todo)
   ; Glenn, live, 2026-11-30: "Please add all these to roadmap". The fleet worker security layers (plan:

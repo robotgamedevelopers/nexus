@@ -1896,6 +1896,8 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
         const auto start = text->find_first_not_of(" \t\r\n");
         const bool usageCommand = start != std::string::npos && text->compare(start, 6, "/usage") == 0 &&
             (start + 6 == text->size() || text->find_first_of(" \t\r\n", start + 6) == start + 6);
+        const bool updateCommand = start != std::string::npos && text->compare(start, 7, "/update") == 0 &&
+            (start + 7 == text->size() || text->find_first_of(" \t\r\n", start + 7) == start + 7);
         if (accounts_ && usageCommand) {
             const auto now = goalClock_();
             const auto* row = accounts_->account(session.info.account);
@@ -1962,7 +1964,7 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
         const auto path = bundlePath_();
         bool planned = policy::messagePlan(application_, path, false, intent, state, plan, refused);
         // Older applied policies forward every unknown slash command. Usage belongs to Nexus even on those hosts.
-        if (usageCommand && planned && !path.empty() &&
+        if ((usageCommand || updateCommand) && planned && !path.empty() && plan.delivery != policy::Delivery::UpdateHarness &&
                 (plan.delivery != policy::Delivery::None || plan.notices.empty()))
             planned = policy::messagePlan(application_, {}, false, intent, state, plan, refused);
         if (!planned) {
@@ -1975,6 +1977,15 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
             // /name: the session's own name, or none (sync/tab_sessions.h sessionName), kept on the server; never a prompt.
             // Silent: the session menu shows the name, and nothing goes into the transcript (Glenn, 2026-12-04, of a
             // line saying the name: "i don't want to see shit like that.").
+            if (plan.delivery == policy::Delivery::UpdateHarness) {
+                const auto info = session.info;
+                if (!commit({{answer(harnessUpdateRequest_ ? "Checking " + info.harness + " and its models."
+                                                           : "Harness updates are unavailable on this server."), {}}}))
+                    return false;
+                if (harnessUpdateRequest_) harnessUpdateRequest_(action.session, info);
+                refresh(action.session);
+                return true;
+            }
             if (plan.delivery == policy::Delivery::Name) {
                 auto info = session.info;
                 info.name = shortName(plan.text ? *plan.text : std::string());
@@ -3945,6 +3956,14 @@ void Hub::dropSwitches(const std::string& account, const std::string& why) {
             refresh(id);
         }
     }
+}
+
+void Hub::harnessUpdateAnswer(SessionId session, const std::string& line) {
+    const auto* s = store_.find(session);
+    if (!s || s->info.archivedMs) return;
+    std::string why;
+    if (store_.commit(session, {{answer(line), {}}}, {}, 0, &why)) refresh(session);
+    else std::fprintf(stderr, "nexus-server: update receipt: %s\n", why.c_str());
 }
 
 void Hub::tellAccount(const std::string& account, const std::string& text) {

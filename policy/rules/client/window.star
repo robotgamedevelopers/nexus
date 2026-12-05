@@ -84,6 +84,7 @@ _COMMAND_HELP = [
     # docs say the AI is told to go on after the switch (docs/accounts.md "After a switch the AI goes on by itself").
     (["/account <email>"], "/account", "Switch account"),
     (["/logout"], "/logout", "Log out"),
+    (["/update"], "/update", "Check harness and models"),
     (["/usage"], "/usage", "Show usage"),
     (["/agents"], "/agents", "Show agents"),
     (["/info"], "/info", "Show info"),
@@ -180,6 +181,7 @@ _COMMANDS = {
     # Where the person stands.
     "/help": ("window", False),
     "/info": ("server", False),
+    "/update": ("server", False),
     "/usage": ("server", False),
     "/agents": ("server", False),
     # The way out: another account (signed in, or signed in to first: /account), a sign-out.
@@ -409,7 +411,7 @@ _HELP_SECTIONS = [
 _HELP_GROUPS = [
     {"title": "Essentials", "items": ["overlay", "escape", "/help", "hide_app", "zoom_in", "zoom_out"]},
     {"title": "AI",
-     "items": ["model", "effort", "stop", "prompt_history", "hide_mode", "account_switch", "account_shortcut",
+     "items": ["model", "effort", "/update", "stop", "prompt_history", "hide_mode", "account_switch", "account_shortcut",
                "account_picker_shortcut", "picker", "complete", "limit_account", "limit_model", "scroll_page",
                "scroll_top", "scroll_bottom", "find_open", "find_next", "find_previous", "find_bar_step",
                "find_bar_close"]},

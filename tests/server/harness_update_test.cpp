@@ -249,6 +249,13 @@ void testEngine() {
         CHECK(!e.next("claude", 1000, daily, true));          // running: nothing more
         CHECK(contains(e.checked("claude", 1001, answer("2.1.333", "2.1.333")), "up to date at 2.1.333"));
         CHECK(!e.next("claude", 1000 + 23 * kHour, daily, true));
+        Engine manual = e;
+        CHECK(!manual.next("claude", 1001, Policy{0, {{"claude", "pinned"}}}, true, true));
+        const auto forced = manual.next("claude", 1001, daily, false, true);
+        CHECK(forced && forced->kind == StepKind::Check);
+        CHECK(!manual.next("claude", 1001, daily, false, true)); // same check in flight
+        manual.checked("claude", 1002, {true, "1.0.0", "2.0.0", {}});
+        CHECK(!manual.next("claude", 1003, daily, false, true)); // a manual check cannot cut a turn
         s = e.next("claude", 1000 + 24 * kHour, daily, true);
         CHECK(s && s->kind == StepKind::Check);
         e.checked("claude", 0, answer("2.1.333", "2.1.333"));

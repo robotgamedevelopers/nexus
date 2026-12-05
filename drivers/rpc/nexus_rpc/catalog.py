@@ -25,7 +25,7 @@ def private_dirs(path):
             pass
 
 
-def save(provider, rows, resolved=None, default_efforts=None):
+def save(provider, rows, resolved=None, default_efforts=None, *, directory=None):
     models = {}
     for name, efforts, selected in rows:
         if not isinstance(name, str) or not IDENTIFIER.fullmatch(name):
@@ -40,7 +40,7 @@ def save(provider, rows, resolved=None, default_efforts=None):
     data = json.dumps(catalog, separators=(",", ":"))
     if len(data) > 16384:
         return
-    root = Path.home() / ".nexus/server/catalogs"
+    root = directory or Path.home() / ".nexus/server/catalogs"
     private_dirs(root)
     with tempfile.NamedTemporaryFile(mode="w", dir=root, delete=False) as temp:
         temp.write(data)
@@ -48,7 +48,7 @@ def save(provider, rows, resolved=None, default_efforts=None):
     return next(iter(models))
 
 
-async def discover(rpc, provider):
+async def discover(rpc, provider, *, directory=None):
     rows = []
     targets = {}
     efforts = {}
@@ -71,7 +71,7 @@ async def discover(rpc, provider):
             return
         seen.add(cursor)
         params = {"cursor": cursor}
-    return save(provider, rows, targets, efforts)
+    return save(provider, rows, targets, efforts, directory=directory)
 
 
 def acp_values(options):
@@ -89,7 +89,7 @@ def acp_option(configs, kind):
     return next((c for c in configs if c.get("category") == category or c.get("id") in names), None)
 
 
-def acp_catalog(provider, session, efforts=None):
+def acp_catalog(provider, session, efforts=None, *, directory=None):
     """Save an ACP session's models. efforts maps a model to the levels it was seen to offer; without it only
     the session's current model has the effort levels the session lists, since ACP lists them for that model alone."""
     configs = session.get("configOptions", [])
@@ -100,4 +100,4 @@ def acp_catalog(provider, session, efforts=None):
     current = model.get("currentValue") or legacy.get("currentModelId")
     if efforts is None:
         efforts = {current: list(acp_values(effort.get("options", [])))}
-    return save(provider, [(value, efforts.get(value, []), value == current) for value in offered])
+    return save(provider, [(value, efforts.get(value, []), value == current) for value in offered], directory=directory)

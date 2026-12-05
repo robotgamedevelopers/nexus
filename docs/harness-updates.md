@@ -7,6 +7,18 @@ itself, so a person never has to know that an AI needs a newer harness. It is on
 The owner, 2026-12-01: "OK I think i would like nexus to do the claude update (and equivalent updates for command line
 harnesses automatically)."
 
+## Checking from a conversation
+
+Type `/update` in the conversation whose harness you want to check. Nexus answers in that conversation, even during a
+turn. It asks the binary updater to check now and refreshes the model picker. Binary pins still apply. Grok and
+Antigravity need a signed-in account to list models. Their binary updaters check by running the update at a safe
+moment. Muse reports its installed version and needs a manual install. A release found by a check follows the same
+idle-time install and rollback rules as a scheduled update.
+
+Antigravity reuses a successful model-effort discovery for the same account for 24 hours. A newly opened session
+that advertises a changed model list or changed effort levels for its current model refreshes sooner. An explicit
+`/update` requests fresh discovery even within that interval.
+
 ## What it does
 
 - **A check at most once a day.** For each harness an AI uses, the server reads the version installed (its program's

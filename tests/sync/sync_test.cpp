@@ -1201,7 +1201,7 @@ void every_command_answered_out_of_credits_and_signed_out() {
             return R"({"default":"m0","models":{"m0":["low"],"m1":["high"]}})";
         }
     };
-    const std::vector<std::string> commands{"/info", "/usage", "/agents", "/model", "/model m1", "/model m1 high", "/effort",
+    const std::vector<std::string> commands{"/info", "/usage", "/update", "/update all", "/agents", "/model", "/model m1", "/model m1 high", "/effort",
         "/effort high", "/goal", "/goal clear", "/goal off", "/name Physics", "/name clear", "/name", "/compact", "/clear"};
     enum class State { OutOfCredits, SignedOut, MidTurn };
     for (const State state : {State::OutOfCredits, State::SignedOut, State::MidTurn}) {
@@ -1211,6 +1211,12 @@ void every_command_answered_out_of_credits_and_signed_out() {
             CatalogResponder responder;
             MemoryStore store;
             Hub hub(store, Limits{}, &responder, [] { return std::string(); });
+            int updateCalls = 0;
+            hub.onHarnessUpdate([&](SessionId id, const SessionInfo& info) {
+                CHECK(id == 1 && info.harness == "claude" && info.account == "home");
+                ++updateCalls;
+                hub.harnessUpdateAnswer(id, "Models refreshed.");
+            });
             withSessions(hub, {"ada"});
             nexus::accounts::Registry registry;
             // Signed out: an account whose email needs a verified login (Hub::needsVerifiedLogin), which no probe gives here.
@@ -1233,6 +1239,7 @@ void every_command_answered_out_of_credits_and_signed_out() {
             // Enter sends and Command+Enter queues: a command is answered either way, busy or not (Glenn, 2026-11-30:
             // "Rowan was busy. Typing "/info" did nothing.").
             hub.apply(act(kind, 1, command));
+            CHECK(updateCalls == (command == "/update" ? 1 : 0));
             const auto* s = store.find(1);
             bool prompted = !s->queue.empty() || !s->driver.waiting.empty();
             for (std::size_t i = before; i < s->transcript.size(); ++i)

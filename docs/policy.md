@@ -1075,6 +1075,7 @@ the person's next key, as every line under the transcript does. `/usage` and `/i
 |:--|:--|:--|:--|:--|
 | `/help` | window | no | runs | runs |
 | `/info` | server | no | answers | answers |
+| `/update` | server | no | checks this harness and its models | answers in the current conversation |
 | `/usage` | server | no | answers what is known | answers what is known |
 | `/agents` | server | no | answers | answers |
 | `/account`, `/account <email>` | window | no | its card, or switches to the email given (signing in first) | its card, or switches |

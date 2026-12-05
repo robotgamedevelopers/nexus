@@ -850,6 +850,9 @@ public:
     // Where an action's settle tells what it moved (server.log): an instance moved or taken, a limit changed, an
     // account moved, an AI removed; the lines a reload's settle hands back to its caller (applyAccounts), told the
     // same way (Glenn, 2026-11-29: an instance moved is told in the log, never the transcript).
+    using HarnessUpdateRequest = std::function<void(SessionId, const SessionInfo&)>;
+    void onHarnessUpdate(HarnessUpdateRequest handler) { harnessUpdateRequest_ = std::move(handler); }
+    void harnessUpdateAnswer(SessionId session, const std::string& line);
     void settlesLogWith(std::function<void(const std::string&)> log) { settleLog_ = std::move(log); }
     // A notice, `text`, in every session on `account` (its login's end coming, say), and in server.log.
     void tellAccount(const std::string& account, const std::string& text);
@@ -1195,6 +1198,7 @@ private:
 
     std::map<SessionId, std::deque<std::uint64_t>> askTimes_;   // each asker's asks in the last kSecretAskWindowMs
     std::function<LoginAsk(const accounts::Account&)> loginAsk_;
+    HarnessUpdateRequest harnessUpdateRequest_;
     std::function<void(const std::string&)> settleLog_;
     std::function<void(const std::string&)> goalLog_;
     std::function<void(const std::string&)> quietLog_;
