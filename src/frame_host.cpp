@@ -2787,6 +2787,9 @@ bool FrameHost::route(const PrAppEvent& e) {
         }
         if (routePromptPointer(*view, ui, e) || output) return true;
     }
+    // Up and Down in an empty AI prompt recall what the person sent in that session (view.cpp routePromptHistory); every
+    // menu, modal, find bar and picker above has taken its keys already.
+    if (routePromptHistory(*view, ui, e)) return true;
     if (e.kind == PrAppEventKind_KeyDown || e.kind == PrAppEventKind_KeyUp) {
         for (const auto& binding : view->windowApp.shortcuts) {
             if (binding.key == e.keyboard.key && binding.modifiers == (e.modifiers & ~PrAppModifierFlag_CapsLock))

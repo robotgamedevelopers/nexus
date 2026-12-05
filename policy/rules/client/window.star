@@ -365,9 +365,10 @@ _HELP_SECTIONS = [
 _HELP_GROUPS = [
     {"title": "Essentials", "items": ["overlay", "escape", "help", "hide_app", "zoom_in", "zoom_out"]},
     {"title": "AI",
-     "items": ["model", "effort", "stop", "hide_mode", "account_switch", "account_shortcut", "account_picker_shortcut",
-               "picker", "complete", "limit_account", "limit_model", "scroll_page", "scroll_top", "scroll_bottom",
-               "find_open", "find_next", "find_previous", "find_bar_step", "find_bar_close"]},
+     "items": ["model", "effort", "stop", "prompt_history", "hide_mode", "account_switch", "account_shortcut",
+               "account_picker_shortcut", "picker", "complete", "limit_account", "limit_model", "scroll_page",
+               "scroll_top", "scroll_bottom", "find_open", "find_next", "find_previous", "find_bar_step",
+               "find_bar_close"]},
     {"title": "Sound", "items": ["/quiet", "/loud"]},
     {"title": "Prompt",
      "items": ["hold", "send_now", "force_send", "newline", "clear_draft", "quote_click", "select_edge", "word_move",
@@ -586,6 +587,11 @@ def _help_key_rows(config, names, pc = False, platform = "macos"):
     row("find_bar_close", bar.get("close", []), "Close find")
     # Editing the prompt: the text area's own keys, and the bindings that act on the draft.
     row("newline", ["Shift+Enter"], "New line")
+    # The prompt's history: in an empty prompt, Up recalls what was sent in this session, Down goes back (ui_flags
+    # prompt_history; Glenn, 2026-12-04: "make up/down select through a list (with repeat) of things I have typed").
+    if config.get("ui_flags", {}).get("prompt_history", True):
+        row("prompt_history", [ui_keys.get("history_previous", "ArrowUp"), ui_keys.get("history_next", "ArrowDown")],
+            "Earlier or later prompt (empty prompt)")
     row("clear_draft", config.get("clear_draft_keys", ["Command+Backspace", "Command+Delete"]), "Clear prompt, queue and attachments")
     edge = _by_value(config.get("prompt_selection_shortcuts", {"Command+Shift+ArrowLeft": "start", "Command+Shift+ArrowRight": "end"}))
     row("select_edge", edge.get("start", []) + edge.get("end", []), "Select to start or end")

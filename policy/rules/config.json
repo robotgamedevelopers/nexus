@@ -662,7 +662,9 @@
     "confirm": "Enter",
     "dismiss": "Escape",
     "previous": "ArrowUp",
-    "next": "ArrowDown"
+    "next": "ArrowDown",
+    "history_previous": "ArrowUp",
+    "history_next": "ArrowDown"
   },
   "ui_flags": {
     "overlay_blur": false,
@@ -683,7 +685,9 @@
     "session_menu_wrap_sessions": false,
     "session_menu_follows_tab_step": true,
     "archive_clean_session_without_asking": true,
-    "session_menu_repeats": true
+    "session_menu_repeats": true,
+    "prompt_history": true,
+    "prompt_history_repeat": true
   },
   "ui_fonts": {
     "ui": "",

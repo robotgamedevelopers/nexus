@@ -36,6 +36,7 @@
 
 #include "account_menu.h"
 #include "session_menu.h"
+#include "prompt_history.h"
 #include "attachments.h"
 #include "account_picker.h"
 #include "chat_markdown.h"
@@ -506,6 +507,8 @@ struct View {
     void chirpNewSession() const { chirp(windowApp.surface.sessionNewChirp); }
     AccountMenuView accounts;
     SessionMenuView sessionMenu;
+    // The prompt's history browse (prompt_history.h): Up and Down in an empty AI prompt (routePromptHistory).
+    PromptHistory promptHistory;
     // What the menu shows, decided from the server's state (frame_host.cpp). Unset, there is no menu and the commands
     // say why.
     // The active AI's menu rows (its signed-in accounts and the sign-in row); none while it has no accounts, the link is
@@ -1132,6 +1135,13 @@ void quoteIntoPrompt(View& view, PrUi* ui, std::string_view text, bool atCaret);
 // The active tab's draft as the prompt shows it (prompt_quotes.h), made again when the draft changed.
 const PromptShown& promptShownOf(View& view, const std::string& draft);
 bool routePromptPointer(View& view, PrUi* ui, const PrAppEvent& event);
+// The prompt's history (prompt_history.h), ahead of the text area: true when the key was the history's. In an AI tab
+// whose prompt has the focus, with no menu, modal, find bar or picker over it (FrameHost::route has taken those first),
+// ui_keys history_previous (Up) in an empty prompt recalls the newest prompt the person sent in the session the tab
+// shows, and history_previous and history_next (Down) step through them while the prompt holds the unedited entry; the
+// text shows in the frame of the press, the caret at its end. Off with ui_flags prompt_history; a held key repeats
+// unless ui_flags prompt_history_repeat is off. The dismiss key ends a browse and goes on to what it does.
+bool routePromptHistory(View& view, PrUi* ui, const PrAppEvent& event);
 // The session menu's gesture (session_menu.h), ahead of the tree: true when the event is the menu's. One click on the
 // selected AI's tab opens the menu; a sideways drag past the threshold becomes the tab's move, given to the tree as a
 // press at the origin and the movement; a click on a row, or Enter on the lit row, shows that session; Up and Down

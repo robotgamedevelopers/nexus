@@ -6908,6 +6908,14 @@ struct Builder {
             prUiTextEditSetSelection(ui, edit, PrUiTextSelection{end, end});
             view.promptAnchorBefore = view.promptCaretBefore = end;
         }
+        // The prompt's history sees this round's draft and caret, so a browse an edit, a send or a caret move ended is
+        // over by the next key (routePromptHistory; prompt_history.h observe).
+        if (!pickerInput && !prUiTextEditIsComposing(ui, edit)) {
+            const auto selection = prUiTextEditSelection(ui, edit);
+            const auto& draft = model.tab(active).draft;
+            view.promptHistory.observe({model.tab(active).id, view.shownSession ? view.shownSession() : 0, draft,
+                selection.anchor == selection.caret && selection.caret == promptShownOf(view, draft).text.size()});
+        }
     }
 
     // The secret dialog (docs/secrets.md), over whatever tab shows. A value asked for (a secret an AI asks for, the
@@ -9355,6 +9363,63 @@ void quoteIntoPrompt(View& view, PrUi* ui, std::string_view text, bool atCaret) 
     view.prompted = ~std::size_t(0);
     if (ui && tree && view.prompt != kPrLayoutNodeNone && prLayoutNodeIsValid(tree, view.prompt))
         prUiSetFocus(ui, view.prompt);
+}
+
+bool routePromptHistory(View& view, PrUi* ui, const PrAppEvent& event) {
+    if (event.kind != PrAppEventKind_KeyDown || !ui || !view.model || !view.model->tab_count()) return false;
+    Model& model = *view.model;
+    const auto active = model.active();
+    const Tab& tab = model.tab(active);
+    auto& history = view.promptHistory;
+    const auto& surface = view.windowApp.surface;
+    if (tab.kind != TabKind::AI || !surface.flags.prompt_history) {
+        history.end();
+        return false;
+    }
+    PrLayoutTree* tree = prUiTree(ui);
+    const bool focused = view.prompt != kPrLayoutNodeNone && prLayoutNodeIsValid(tree, view.prompt) &&
+        prUiFocus(ui) == view.prompt;
+    if (!focused || view.find.open || view.selectorVisible() || view.accountPicker || !view.choiceKind.empty() ||
+            prUiTextEditIsComposing(ui, view.prompt))
+        return false;
+    const auto& draft = tab.draft;
+    const auto selection = prUiTextEditSelection(ui, view.prompt);
+    const auto end = promptShownOf(view, draft).text.size();
+    // A draft this round has not shown yet (a recall a moment ago) comes back with the caret at its end.
+    const bool caretAtEnd = view.prompted != tab.id || (selection.anchor == selection.caret && selection.caret == end);
+    const PromptHistory::Place at{tab.id, view.shownSession ? view.shownSession() : 0, draft, caretAtEnd};
+    const auto modifiers = PrAppModifierFlags(event.modifiers & ~PrAppModifierFlag_CapsLock);
+    const auto is = [&](const std::string& name) {
+        PrAppKey k{};
+        PrAppModifierFlags m{};
+        return !name.empty() && uiChord(name, k, m) && k == event.keyboard.key && m == modifiers;
+    };
+    // Escape ends a browse, the text staying the person's draft, and goes on to what it does (hides the overlay).
+    if (is(surface.keys.dismiss)) {
+        history.end();
+        return false;
+    }
+    const bool older = is(surface.keys.history_previous);
+    if (!older && !is(surface.keys.history_next)) {
+        history.observe(at);
+        return false;
+    }
+    // A held key steps on the OS's repeat ("with repeat"), unless ui_flags prompt_history_repeat is off: then a repeat
+    // is taken while browsing and steps nothing, and passes to the text area otherwise.
+    if (event.keyboard.repeat && !surface.flags.prompt_history_repeat) {
+        history.observe(at);
+        return history.browsing();
+    }
+    auto step = history.key(older ? PromptHistory::Key::Older : PromptHistory::Key::Newer, at, promptHistoryOf(tab));
+    if (step.changed) {
+        // The text shows in this frame, the caret at its end (the build takes the draft back as quoteIntoPrompt's does).
+        // No cue: a step plays nothing, and a press that changes nothing changes nothing.
+        model.set_draft(active, std::move(step.draft));
+        view.promptCaret = static_cast<uint32_t>(model.tab(active).draft.size());
+        view.prompted = ~std::size_t(0);
+        prUiRequestFrame(ui);
+    }
+    return step.taken;
 }
 
 bool routePromptPointer(View& view, PrUi* ui, const PrAppEvent& event) {
