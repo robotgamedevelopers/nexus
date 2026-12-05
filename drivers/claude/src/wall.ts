@@ -861,8 +861,7 @@ export function toolRefusal(tool: string, input: Record<string, unknown>, wall: 
         if (limit !== undefined) {
             const places = kWriters.test(tool) ? limit.roots : [...limit.roots, ...limit.reads];
             if (!reals.every((r) => places.some((p) => within(r, p)))) {
-                return `nexus limits this AI to its directory, ${limit.roots[0] ?? cwd}: ${raw} is outside it `
-                    + '(docs/accounts.md, "limit")';
+                return limitedRefusal(raw, kWriters.test(tool), limit, cwd);
             }
         }
         const id = fs.identity(reals[0] ?? raw);
@@ -885,6 +884,30 @@ export function toolRefusal(tool: string, input: Record<string, unknown>, wall: 
         }
     }
     return undefined;
+}
+
+/**
+ * The end of every capability refusal nexus gives an AI: who grants it, how, and how to ask (`how` the change that
+ * grants it, `what` what the AI names when it asks). The words are defined once, in tests/policy/refusal_cases.json
+ * (site way-out), and said the same by tools/capabilities (WayOut), src/accounts/way_out.h and credentials.star.
+ */
+export function wayOut(how: string, what: string): string {
+    return `the person, or the AI marked admin in ais.json, grants it by ${how}; ask for it with nexus_bus_send to the `
+        + `admin AI, or ask the person in your tab, naming ${what} and what you need it for`;
+}
+
+/**
+ * A limited AI's file tool refused a path outside its directory: never a dead end (cold reader's audit, 2026-12-05),
+ * it says where the tool does reach (`write`: the places it writes, else the places it reads), that the shell also
+ * writes the AI's own temporary directory, and who grants another directory and how to ask.
+ */
+export function limitedRefusal(raw: string, write: boolean, limit: Pick<Limit, 'roots' | 'reads'>, cwd: string): string {
+    const places = [...new Set(write ? limit.roots : [...limit.roots, ...limit.reads])];
+    return `nexus limits this AI to its directory, ${limit.roots[0] ?? cwd}: ${raw} is outside it (docs/accounts.md, `
+        + `"limit"). Its file tools ${write ? 'write' : 'read'} ${places.join(', ') || cwd} only; its shell also writes `
+        + 'its own temporary directory, $TMPDIR (never /tmp). For another directory, '
+        + wayOut('adding it to this AI\'s startup.writable_dirs (to write) or startup.readable_dirs (to read only) in '
+            + 'nova-config, which its next start takes', 'the directory');
 }
 
 /**
