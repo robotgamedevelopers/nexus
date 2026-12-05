@@ -131,6 +131,7 @@ struct Window {
     PrAppUserPreferences preferences{};
     PrVec2 extent;
     std::string current = "a1";
+    bool limit = false;     // publish an out-of-Fable limit offer
     std::string catalog;
 
     explicit Window(PrVec2 size, bool scrolledTranscript = true) : extent(size) {
@@ -184,6 +185,11 @@ struct Window {
             r->entries.push_back(e);
         }
         r->info = {"rowan", "claude", current, "", ""};
+        if (limit) {    // out of Fable: the limit offer (view.cpp limitPanel), its choices the selection dialog
+            r->info.limitRequest = 87;
+            r->info.limitAccount = "a2";
+            r->info.limitModel = "opus";
+        }
         r->info.catalog = catalog;
         link.state.phase = sync::LinkPhase::Connected;
         link.state.heardMsAgo = 0;
@@ -393,6 +399,13 @@ void dialogs() {
         CHECK(openAccountDialog(w.view, AccountMenuView::Dialog::Logout));   // /logout's, the same modal
         w.frames(3);
         CHECK(w.centred("modal"));
+        w.key(PrAppKey_Escape, PrAppKeyCode_Escape);
+        w.frames(2);
+
+        w.limit = true;     // the limit offer's choices, the selection dialog
+        w.publish();
+        w.frames(3);
+        CHECK(w.centred("limit"));
     }
 }
 
@@ -743,7 +756,7 @@ void lines() {
 void everyKindWalked() {
     const std::set<std::string> walked = {"disconnected", "refusal", "account_selector", "sign_in",
         "account_dialog", "account_modal", "secret", "server", "lock", "dashboard_failed", "connecting",
-        "terminal_problem", "no_tabs", "help", "modal",
+        "terminal_problem", "no_tabs", "help", "modal", "limit",
         "archived"};  // Command-L's list: walked in tests/window/test_session_menu.cpp archivedListLoads
     std::set<std::string> named;
     for (const char* kind : kPopupKinds) named.insert(kind);
@@ -1020,6 +1033,7 @@ void roundedEverywhere() {
     checkOn("modal", [&] { CHECK(openAccountDialog(w.view, AccountMenuView::Dialog::Logout)); }, esc);
     checkOn("account_dialog", [&] { CHECK(openAccountDialog(w.view, AccountMenuView::Dialog::Account)); }, esc);
     checkOn("account_modal", [&] { CHECK(openAccountDialog(w.view, AccountMenuView::Dialog::Select)); }, esc);
+    checkOn("limit", [&] { w.limit = true; w.publish(); }, [&] { w.limit = false; w.publish(); });
     checkOn("server", [&] { w.server.on = true; }, [&] { w.server.on = false; });
     checkOn("secret", [&] { w.secrets.on = true; }, [&] { w.secrets.on = false; });
     checkOn("secret", [&] {
@@ -1424,6 +1438,7 @@ void noToolkitDialogs() {
         {"/account", "account_modal",
          [](Window& w) { CHECK(openAccountDialog(w.view, AccountMenuView::Dialog::Select)); }, {}, 3},
         {"secret", "secret", [](Window& w) { w.secrets.on = true; }, {}, 0},
+        {"limit offer", "limit", [](Window& w) { w.limit = true; w.publish(); }, {}, 2},
     };
     for (const auto& c : cases) {
         Window w(kSizes[0]);
@@ -1587,6 +1602,7 @@ int dialogsShot(const std::string& dir) {
         }},
         {"server", [](Window& w) { w.server.text.clear(); w.server.on = true; }},
         {"server-typed", [](Window& w) { w.server.on = true; }},
+        {"limit-offer", [](Window& w) { w.limit = true; w.publish(); for (int i = 0; i < 3; ++i) w.frame(); w.view.limitShown = false; }},
     };
     int failed = 0;
     for (const auto& shot : shots) {
