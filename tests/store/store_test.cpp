@@ -13,6 +13,7 @@
 #include "store/store.h"
 #include "fixtures/main_store.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -1844,6 +1845,119 @@ void test_closed() {
     }
 }
 
+// A session's names (Info::name, harness_name, prompt_name; the trailing tag 0xA9): after every other tag in a SetInfo
+// change and at the end of a session's snapshot frame, so a reader from before skips them; across a crash and a
+// compaction they read back as written, and a session with none writes no tag. Plant: drop get_names from the snapshot
+// read; the compacted check fails.
+void test_names() {
+    MemFs fs;
+    StoreOptions small;
+    small.compact_bytes = 1;
+    {
+        Opened o = open_store(fs);
+        CHECK_OK(o.st);
+        CHECK_OK(o.s->commit(1, made("ada", {append("hello")})));
+        CHECK_OK(o.s->commit(2, made("ada")));
+        Change c = info("ada");
+        c.info.name = "Physics";
+        c.info.harness_name = "physics-step";
+        c.info.prompt_name = "Profile the physics step";
+        CHECK_OK(o.s->commit(1, std::vector<Change>{c}, "w1", 1));
+        CHECK(o.s->session(1)->info.name == "Physics" && o.s->session(2)->info.name.empty());
+    }
+    {
+        Journal j(fs, "store");
+        Journal::Recovery r;
+        CHECK_OK(j.open(r));
+        // The record ends with the tag, its three strings, then the client and its number.
+        Writer tail;
+        tail.u8(0xA9);
+        tail.str("Physics");
+        tail.str("physics-step");
+        tail.str("Profile the physics step");
+        const auto& want = tail.out();
+        const auto& last = r.records.empty() ? want : r.records.back();
+        CHECK(!r.records.empty() && std::search(last.begin(), last.end(), want.begin(), want.end()) != last.end());
+    }
+    fs.crash(fs.plan_all(false));
+    {
+        Opened o = open_store(fs, small);
+        CHECK_OK(o.st);
+        CHECK(o.s != nullptr && o.s->session(1)->info.name == "Physics" &&
+              o.s->session(1)->info.harness_name == "physics-step" &&
+              o.s->session(1)->info.prompt_name == "Profile the physics step");
+        CHECK_OK(o.s->commit(3, made("cy")));    // compacts: the snapshot carries the tag
+    }
+    fs.crash(fs.plan_all(false));
+    {
+        Opened o = open_store(fs, small);
+        CHECK_OK(o.st);
+        CHECK(o.s != nullptr && o.s->session(1)->info.name == "Physics" &&
+              o.s->session(1)->info.prompt_name == "Profile the physics step" &&
+              o.s->session(2)->info.name.empty() && o.s->session(2)->info.prompt_name.empty());
+    }
+}
+
+// A session's clean tag (Info::clean 0xAB; AGENTS.md "Sessions": "so there is a dirty flag per-session, and if not
+// dirty, no confirm"). Only the info that makes a session sets clean; a later info that says clean keeps it as held; a
+// notice keeps it; any other entry, or a queued prompt, clears it for good; a close clears it. The same on commit, on
+// replay of the log and from a snapshot. Plants: drop the `dirtied` clear in Store::apply (the session with a prompt
+// reads clean), or let a later info set clean (the session reads clean again); each fails here.
+void test_clean() {
+    MemFs fs;
+    StoreOptions small;
+    small.compact_bytes = 1;
+    const auto clean = [](const std::string& ai) {
+        std::vector<Change> step = made(ai);
+        step[0].info.clean = true;
+        return step;
+    };
+    const auto check = [](const Store& s, const char* when) {
+        const bool ok = s.session(1)->info.clean && !s.session(2)->info.clean && !s.session(3)->info.clean &&
+            !s.session(4)->info.clean && !s.session(5)->info.clean && s.session(5)->info.closed &&
+            !s.session(6)->info.clean;
+        if (!ok) std::fprintf(stderr, "clean: %s\n", when);
+        CHECK(ok);
+    };
+    {
+        Opened o = open_store(fs);
+        CHECK_OK(o.st);
+        CHECK_OK(o.s->commit(1, clean("ada"))); // clean
+        CHECK_OK(o.s->commit(1, std::vector<Change>{append("Session made.", 2)})); // a notice: still clean
+        CHECK(o.s->session(1)->info.clean);
+        CHECK_OK(o.s->commit(2, clean("ada")));
+        CHECK_OK(o.s->commit(2, std::vector<Change>{append("hello", 0)})); // the person's prompt: dirty
+        CHECK_OK(o.s->commit(3, clean("ada")));
+        CHECK_OK(o.s->commit(3, std::vector<Change>{enqueue("later")})); // a queued prompt: dirty
+        Change again = info("ada");
+        again.info.clean = true;
+        CHECK_OK(o.s->commit(3, std::vector<Change>{again}));                   // a later info cannot make it clean
+        CHECK_OK(o.s->commit(4, made("ada")));                                  // made without the tag: not clean
+        CHECK_OK(o.s->commit(5, clean("ada")));
+        Change archived = info("ada");
+        archived.info.closed = true;
+        archived.info.clean = true;                                             // a close clears it whatever it says
+        CHECK_OK(o.s->commit(5, std::vector<Change>{append("This session was archived.", 2), archived}));
+        std::vector<Change> both = clean("ada");                                // made with a prompt in the step
+        both.push_back(append("first", 0));
+        CHECK_OK(o.s->commit(6, both));
+        check(*o.s, "on commit");
+    }
+    fs.crash(fs.plan_all(false));
+    {
+        Opened o = open_store(fs, small);
+        CHECK_OK(o.st);
+        check(*o.s, "replayed from the log");
+        CHECK_OK(o.s->commit(7, made("cy")));    // compacts: the snapshot carries the tag
+    }
+    fs.crash(fs.plan_all(false));
+    {
+        Opened o = open_store(fs, small);
+        CHECK_OK(o.st);
+        check(*o.s, "read from the snapshot");
+    }
+}
+
 // ---- lock ----
 
 // The store's lock (Fs::lock, Store::open, Store::inspect; models/store/StoreLock.tla) on MemFs: on the store's
@@ -2163,6 +2277,8 @@ const Group kGroups[] = {
     {"dequeue", test_dequeue},
     {"instance", test_instance},
     {"closed", test_closed},
+    {"names", test_names},
+    {"clean", test_clean},
     {"formats", test_formats},
     {"lock", test_lock},
     {"start_order", test_start_order},

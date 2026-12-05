@@ -229,14 +229,17 @@ func mcpVaultOn(machine func() (storeExecHost, error), args []string, in io.Read
 	case "exec":
 		if len(q.Command) > 0 || len(q.Only) > 0 {
 			// Checked before anything else, so an AI without it learns nothing about the store, not even a name.
-			if !adminAI(root, ai, account) && !capabilities.Granted(root, ai, execGrant) {
+			admin := adminAI(root, ai, account)
+			if !admin && !capabilities.Granted(root, ai, execGrant) {
 				return capabilities.Refusal(root, ai, execGrant)
 			}
 			host, err := machine()
 			if err != nil {
 				return err
 			}
-			text, status := storeExec(host, storeExecRequest{q.Only, q.Command, q.Cwd, seconds}, project)
+			// Every AI but the admin, whose driver runs unwalled by design, runs the command inside the wall
+			// (exec_wall.go): a grant hands it secrets, never the server login's files.
+			text, status := storeExec(host, storeExecRequest{q.Only, q.Command, q.Cwd, seconds, !admin, root}, project)
 			if status != 0 {
 				return errors.New(strings.TrimRight(text, "\n"))
 			}

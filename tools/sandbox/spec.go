@@ -27,6 +27,9 @@ type spec struct {
 	reads, writes, netAllow, passEnv []string
 	denies                           []string // --deny: never reachable, even inside a grant
 	denySockets                      []string // --deny-sockets: no unix socket in it reachable, even inside a --write
+	execs                            []string // --exec: the only files that run
+	netTCP                           []string // --net-tcp: the only TCP ports connected to, on any host
+	dialFd                           string   // --dial-fd: the caller's socket the command reaches it by
 	netDeny, gpu                     bool
 	argv                             []string
 	outer                            *outerWall // the caller's outer wall (outer.go), or nil
@@ -42,6 +45,12 @@ type wall struct {
 	netDeny, gpu  bool
 	noUnix        bool     // no unix socket even inside a --write: the caller named an outer wall (outer.go)
 	netPorts      []uint16 // --net-allow, loopback only
+	execs         []string // --exec as resolved, and the ELF interpreter each names: the only files that run
+	netTCP        []uint16 // --net-tcp: TCP connects to these ports only, any host; no TCP bind
+	netEphemeral  bool     // --net-tcp ephemeral: bind and listen on an ephemeral port, connect to that range
+	ephemeralLow  uint16   // the host's ephemeral range, set by planLinux for --net-tcp ephemeral
+	ephemeralHigh uint16
+	dialFd        int      // --dial-fd: the caller's unix stream socket, the command's descriptor 3; 0 none
 	passEnv       []string // --env names, beyond PATH, HOME, LANG and TERM
 	command       string
 	argv          []string
@@ -55,6 +64,7 @@ func build(s spec, goos string) (*wall, []refusal) {
 	if s.gpu && goos != "darwin" {
 		bad = append(bad, refuse("bad_gpu", "--gpu is macOS only; on Linux grant the device directory itself, e.g. --write /dev/dri"))
 	}
+	bad = append(bad, buildLinuxOnly(s, goos, w)...)
 	if len(s.netAllow) > 0 && !s.netDeny {
 		bad = append(bad, refuse("bad_net", "--net-allow reopens a port under --net-deny and means nothing without it"))
 	}
@@ -175,7 +185,9 @@ func build(s spec, goos string) (*wall, []refusal) {
 		switch {
 		case rf != nil:
 			bad = append(bad, *rf)
-		case !underAny(target, w.reach(goos)):
+		case len(w.execs) > 0 && !slices.Contains(w.execs, target):
+			bad = append(bad, refuse("bad_exec", "%s is not among the --exec files, the only ones that run; name it with --exec", target))
+		case len(w.execs) == 0 && !underAny(target, w.reach(goos)):
 			bad = append(bad, refuse("bad_read", "%s is under no system root, --read or --write; name its directory with --read", target))
 		case badPath(goos, spelled) != "":
 			bad = append(bad, refuse("bad_read", "the command %s %s", spelled, badPath(goos, spelled)))
@@ -260,6 +272,22 @@ func wallLine(w *wall) string {
 	net := "open"
 	if w.netDeny {
 		net = "denied"
+	}
+	if len(w.netTCP) > 0 || w.netEphemeral {
+		var ports []string
+		for _, p := range w.netTCP {
+			ports = append(ports, strconv.Itoa(int(p)))
+		}
+		if w.netEphemeral {
+			ports = append(ports, "ephemeral")
+		}
+		net = "tcp:" + strings.Join(ports, ",")
+	}
+	if len(w.execs) > 0 {
+		net += " exec=" + strings.Join(w.execs, ",")
+	}
+	if w.dialFd > 0 {
+		net += " dial=3"
 	}
 	if len(w.reads)+len(w.writes) == 0 {
 		return "WALL grants=none net=" + net

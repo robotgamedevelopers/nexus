@@ -4,6 +4,7 @@
 #include "setting_shown.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <functional>
 #include <sstream>
@@ -299,8 +300,9 @@ void LinkSignIn::submitCode() {
     wipeCode();
     codeProvider_[id] = ask->provider;
     codeSent_[id] = port->send(std::move(action));
-    problemAccount = account;
-    problem = "Code submitted. Waiting for " + providerName(ask->provider) + " to finish signing in…";
+    // No "Code submitted. Waiting for …" caption: the card goes as the code is sent, and the sign-in's end is the
+    // answer (AGENTS.md: a sign-in's card carries no status text; the window's own confirmations, 2026-12-04).
+    problem.clear();
 }
 
 void LinkSignIn::received(const sync::Sessions& state) {
@@ -712,6 +714,8 @@ void FrameHost::pollLink() {
         takeDashboards(s.sessions);
     }
     mirror.apply(*model, s.sessions);
+    newPagesAfterApply();
+    sendAfterCreate();
     attentionChanged_ = true;
     // The server's terminals, for a window whose terminal tabs are the server's (remote_terminals.h).
     if (view->terminals != nullptr)
@@ -762,7 +766,10 @@ void FrameHost::pollLink() {
     refreshPicker();
     heardMsAgo = s.heardMsAgo;
     view->connecting = s.phase == sync::LinkPhase::Connecting;
-    view->status = sync::linkStatus(s.phase, host, s.heardMsAgo, s.problem);
+    // A quiet link ("No contact with <host> for N s") draws no caption: the Disconnected card says it a second later
+    // (sync/disconnected.h kDisconnectedGraceMs), and one line saying it twice is chatter (2026-12-04).
+    view->status = s.phase == sync::LinkPhase::Connected ? std::string() :
+        sync::linkStatus(s.phase, host, s.heardMsAgo, s.problem);
     view->refusal = s.refused && s.phase == sync::LinkPhase::Failed ? s.problem : std::string();
 }
 
@@ -797,7 +804,7 @@ void LinkSecrets::fetchVault() {
     if (port && port->startVault(binding_.session, binding_.ai, binding_.account, operation_, vaultName_,
                                  sync::SecretValue(vaultValue_.bytes()))) {
         vault_.page = VaultPage::Waiting;
-        vault_.why = operation_ == "set" ? text().vault_saving : text().vault_opening;
+        vault_.why.clear();     // no "Saving…"/"Opening…": it confirms the person's Return (2026-12-04)
     } else {
         vault_.page = operation_ == "set" ? VaultPage::Write : VaultPage::Message;
         vault_.why = operation_ == "set" ? text().vault_save_failed : text().vault_unavailable;
@@ -817,8 +824,11 @@ const SecretAsk* LinkSecrets::showing() {
                     vault_.why = text().vault_save_failed;
                 } else if (!ok) vault_.why = text().vault_failed;
                 else if (operation_ == "set") {
-                    vaultValue_.clear();
-                    vault_.why = text().vault_saved;
+                    // Saved: the card closes, with no "Saved." (the person pressed Return; nothing more is said:
+                    // AGENTS.md "The server writes nothing of its own into a conversation" and the window's own
+                    // confirmations, 2026-12-04).
+                    vault_.page = VaultPage::None;
+                    closeVault();
                 }
                 else if (operation_ == "show") {
                     vaultValue_ = std::move(result);
@@ -831,7 +841,7 @@ const SecretAsk* LinkSecrets::showing() {
                     vault_.why = vault_.names.empty() ? text().vault_empty : "";
                 }
             }
-            return &vault_;
+            if (vault_.page != VaultPage::None) return &vault_;
         }
     }
     if (const sync::SignInOffer* ask = signIn != nullptr ? signIn->codeAsk() : nullptr) {
@@ -1020,9 +1030,96 @@ void FrameHost::sendAfterChoice(const sync::Sessions& state) {
     }
 }
 
+// After a state is applied: each session made by the create of a new session's page the person closed (Command-W,
+// Mirror::closeNewPage) is archived, once, as Command-W's yes archives (a stop, the close that says archive, an ensure);
+// and a Command-N that waited for that create to be answered (Mirror::awaitNewDeferred) sends its create now, copying
+// the session the tab shows, or, refused by newSession (the sessions full), goes back as a refused create does.
+void FrameHost::newPagesAfterApply() {
+    for (const sync::SessionId id : mirror.takeArchives()) {
+        const auto* session = accountState_.find(id);
+        if (!session || !link) continue;
+        for (std::size_t i = 0; i < model->tab_count(); ++i) {
+            if (model->tab(i).kind != TabKind::AI || model->tab(i).name != session->info.aiName) continue;
+            for (auto action : sync::closeActions(*model, i, mirror, true, id)) link->send(std::move(action));
+            break;
+        }
+    }
+    for (std::size_t i = 0; i < model->tab_count(); ++i) {
+        const Tab& tab = model->tab(i);
+        if (tab.kind != TabKind::AI || !mirror.createDue(tab.id)) continue;
+        sync::Action create;
+        sync::SessionId mark = 0;
+        std::string why;
+        if (link && sync::newSession(accountState_, tab.name, mirror.session(tab.id), 0, &create, &mark, &why)) {
+            mirror.createSent(tab.id, mark, link->send(std::move(create)));
+            continue;
+        }
+        mirror.createRefused(*model, i, accountState_);
+        if (!why.empty()) view->problem = why;
+    }
+}
+
+// What was entered on a new session's page before the server made it (submit, Mirror::awaitNewShown): once it is made,
+// sent to it in order, each sending bubble given its action; if the create was refused, or the person went to another
+// session, each goes back to the tab's held bubble, in order, and the window says so. Nothing typed is lost.
+// The words a session's label takes from ui_text (sync::SessionWords): its fresh name, and the opening prompt.
+sync::SessionWords FrameHost::sessionWords() const {
+    if (!view || !view->look) return {"new session", ""};
+    return {view->look->words.session_unnamed, view->look->words.session_new_prompt};
+}
+
+// Command-N's opening prompt (Glenn, 2026-12-04: "When I load a new session with cmd-n, please implicitly put in as if
+// i typed it "Let's begin""): ui_text session_new_prompt, sent to the new session first, once it is made, as a send
+// the person made: it shows sending, then as the person's message. It names no session (Action::opening). "" sends
+// nothing. Only here, for a session Command-N made: a switch, a reopen or a session the server made sends nothing.
+void FrameHost::queueOpening(std::size_t tabId) {
+    if (!mirror.pending(tabId) || !afterCreate_.open(tabId, sessionWords().opening)) return;
+    view->outgoing.push_back({tabId, 0, sessionWords().opening});
+}
+
+void FrameHost::sendAfterCreate() {
+    for (const auto tab : afterCreate_.tabs()) {
+        const auto [end, made] = mirror.takeWaitEnd(tab);
+        if (end == sync::Mirror::WaitEnd::None && mirror.pending(tab)) continue;
+        const bool sent = end == sync::Mirror::WaitEnd::Made && link;
+        auto settled = afterCreate_.settle(tab, sent, made);
+        const auto bubbleOf = [&](const sync::Action& action) {
+            return std::find_if(view->outgoing.begin(), view->outgoing.end(), [&](const auto& b) {
+                return b.tab == tab && b.action == 0 && b.text == action.text;
+            });
+        };
+        for (auto& action : settled.send) {
+            auto bubble = bubbleOf(action);
+            // Each blipped already, or never will: a typed prompt on the press (view.cpp), the opening prompt not at
+            // all (no added sound); the prompt that shows for it makes no blip (pollLink).
+            if (action.opening || action.text.empty() || action.text.front() != '/' ||
+                    !View::goalSetText(action.text).empty())
+                ++blipped_[made];
+            const auto number = link->send(sync::Action(action));
+            if (bubble != view->outgoing.end()) bubble->action = number;
+        }
+        // The opening is the window's own: its bubble goes, and it never goes into the person's held bubble.
+        for (const auto& action : settled.dropped)
+            if (auto bubble = bubbleOf(action); bubble != view->outgoing.end()) view->outgoing.erase(bubble);
+        // Back to the held bubble newest first: restore_held puts each before what it holds, so the order stays.
+        for (auto action = settled.back.rbegin(); action != settled.back.rend(); ++action) {
+            if (auto bubble = bubbleOf(*action); bubble != view->outgoing.end()) view->outgoing.erase(bubble);
+            for (std::size_t i = 0; i < model->tab_count(); ++i)
+                if (model->tab(i).id == tab) model->restore_held(i, action->text);
+        }
+        if (!settled.back.empty())
+            view->problem = end == sync::Mirror::WaitEnd::Left
+                ? "Left the new session before it was made: what you entered is held, unsent."
+                : end == sync::Mirror::WaitEnd::Closed
+                ? "Closed the new session before it was made: what you entered is held, unsent."
+                : "The new session was not made: what you entered is held, unsent.";
+    }
+}
+
 bool FrameHost::sendRefused(std::size_t i, const std::string& text) const {
     // submit's own refusals, in its order, each local and instant: none waits on the server.
     if (i >= model->tab_count() || text == "/logout") return true;
+    if (model->tab(i).kind == TabKind::AI && mirror.pending(model->tab(i).id)) return upload_.valid();
     const sync::SessionId session = sync::sessionOf(*model, i, mirror);
     const auto* current = accountState_.find(session);
     const bool command = i == model->active() && view->windowApp.surface.promptCommand;
@@ -1045,7 +1142,14 @@ CursorState FrameHost::cursorShown(std::size_t tabId) const {
     const sync::Activity* served = mirror.activity(tabId);
     sync::Activity pressed{};
     const sync::Activity* shown = served;
-    if (served != nullptr && mirror.session(tabId) != 0 && *served == sync::Activity::Idle &&
+    if (mirror.pending(tabId)) {
+        // A new session's page (Command-N) until the window hears the server's answer to its create: the AI shown at
+        // work, from the press, whatever the session shown before is doing (Glenn, 2026-12-04: "Please always go to
+        // activity of the AI in the knight rider pip while you are loading that AI in the new session. always flashing
+        // like active. otherwise, seems like not working, doing anything."; PressedLook.tla PendingIsActive). The
+        // strip is the tab's, so the server's own look of the new session takes over with no restarted sweep.
+        shown = &(pressed = sync::Activity::Busy);
+    } else if (served != nullptr && mirror.session(tabId) != 0 && *served == sync::Activity::Idle &&
             std::any_of(view->outgoing.begin(), view->outgoing.end(), [&](const auto& b) { return b.tab == tabId; })) {
         // A prompt sent and not yet in the server's state: the AI shown at work from the press.
         shown = &(pressed = sync::Activity::Busy);
@@ -1080,8 +1184,7 @@ bool FrameHost::activateSignIn() {
     if (view->accountPicker) return true;
     if (!link) return false;
     if (model->tab_count() && accountSelections_.contains(mirror.session(model->tab(model->active()).id))) {
-        signInFeedback_.progress(selectedSession(), "Switching accounts. Your draft is kept.");
-        return true;
+        return true;    // the switch already runs: no "Switching accounts." caption (the window's confirmations, 2026-12-04)
     }
     const auto* choice = activeChoice();
     if (!choice) return false;
@@ -1114,13 +1217,10 @@ bool FrameHost::activateSignIn() {
     }
     signIn.choose(choice->name);
     if (pendingClaims_.contains(choice->name)) {
-        signInFeedback_.progress(selectedSession(), "Waiting for the server to open sign-in…");
-        return true;
+        return true;    // the claim is on its way: no caption (the window's confirmations, 2026-12-04)
     }
-    // The press shows that sign-in started at once, in the words /account's sign-in uses (startLogin), not only when
-    // the server opens the flow (Glenn, 2026-12-02: every visual change driven by input happens on the input event). It
-    // is a progress notice: it ends on the next action, or when the claim is answered and nothing runs any more.
-    signInFeedback_.progress(selectedSession(), "Signing in to " + accountShownAs(*choice) + "…");
+    // No "Signing in to …" caption (Glenn, 2026-12-01: "Stop showing me status text in the popup"; the window's own
+    // confirmations, 2026-12-04): the press opens the sign-in itself, its visible change on the input event.
     sync::Action action;
     action.kind = sync::ActionKind::SignInClaim;
     action.pastesCode = true;
@@ -1310,8 +1410,7 @@ void FrameHost::startLogin(const std::string& account, bool select) {
     }
     auto& login = pendingLogins_[session];
     login = {account, select ? std::optional(current->info.account) : std::nullopt};
-    signIn.choose(account);
-    signInFeedback_.progress(selectedSession(), "Signing in to " + accountShownAs(*it) + "…");
+    signIn.choose(account);     // no "Signing in to …" caption (as activateSignIn)
     if (offer && offer->opener == signIn.opener.token()) {
         // It rides that flow: when the flow ends unsigned, so does it (settleLogin), never left pending to switch the
         // conversation whenever the account is signed in later (models/WindowLogin.tla FlowLive).
@@ -1448,7 +1547,7 @@ void FrameHost::wireAccountMenu() {
         const auto* choice = activeChoice();
         if (!choice || !model->tab_count() || model->tab(model->active()).id != view->accounts.dialogTab ||
             choice->name != view->accounts.logoutAccount) {
-            view->problem = "The selection changed. Open /logout in the conversation you want to sign out.";
+            view->problem = "The selection changed. Open /logout in the conversation you want to log out of.";
             return false;
         }
         return view->signOut && view->signOut();
@@ -1485,7 +1584,8 @@ void FrameHost::wire() {
         if (!model->tab_count()) return rows;
         const Tab& tab = model->tab(model->active());
         if (tab.kind != TabKind::AI) return rows;
-        for (const auto& row : sync::sessionRows(accountState_, tab.name, mirror.session(tab.id))) {
+        for (const auto& row : sync::sessionRows(accountState_, tab.name, mirror.session(tab.id), sessionWords())) {
+            if (mirror.archived(row.id)) continue;     // closed while it was being made: on its way out, never shown
             const auto* session = accountState_.find(row.id);
             const CursorState state = row.shown ? cursorShown(tab.id)
                 : sync::withCredits(sync::cursorFrom(phase, heardMsAgo, &row.activity),
@@ -1493,20 +1593,6 @@ void FrameHost::wire() {
             rows.push_back({row.id, row.label, state, row.shown});
         }
         return rows;
-    };
-    // After an AI tab's name, the session it shows, when its AI has two live sessions or more (view.cpp tab strip).
-    view->sessionTitle = [this](std::size_t tabId) -> std::string {
-        for (std::size_t i = 0; i < model->tab_count(); ++i) {
-            const Tab& tab = model->tab(i);
-            if (tab.id != tabId) continue;
-            if (tab.kind != TabKind::AI) return {};
-            const auto rows = sync::sessionRows(accountState_, tab.name, mirror.session(tab.id));
-            if (rows.size() < 2) return {};
-            for (const auto& row : rows)
-                if (row.shown) return row.label;
-            return {};
-        }
-        return {};
     };
     // A row picked in the menu: the tab in front shows that session, from its start, its own draft back (Mirror::show).
     view->showSession = [this](std::uint64_t id) {
@@ -1520,6 +1606,52 @@ void FrameHost::wire() {
             if (session && session->first && mirror.missingHistory(tabId) && link)
                 link->requestHistory(session->id, session->info.contextEpoch, session->first);
         }
+    };
+    // The session the tab in front shows, for Command-W's question; 0 for none or the primary conversation's.
+    view->shownSession = [this]() -> std::uint64_t {
+        if (!model->tab_count()) return 0;
+        const Tab& tab = model->tab(model->active());
+        if (tab.kind != TabKind::AI || tab.primaryChat() || mirror.pending(tab.id)) return 0;
+        return mirror.session(tab.id);
+    };
+    // Command-W, answered yes: a stop of the session's turn, then the session archived (a close that says so, carried
+    // out while its AI works too) and an ensure of its AI (sync::closeActions). The tab shows the neighbour.
+    // The session is the one the tab shows, or (Command-W from the open session menu) another live session of its AI.
+    view->archiveSession = [this](std::uint64_t id) {
+        if (!model->tab_count() || !link) return;
+        const bool shown = mirror.session(model->tab(model->active()).id) == id;
+        bool live = shown;
+        if (!live && view->sessionList)
+            for (const auto& row : view->sessionList()) live = live || row.id == id;
+        if (!live) return;   // the tab moved on while it asked, or the session went
+        const auto actions = sync::closeActions(*model, model->active(), mirror, true, shown ? 0 : id);
+        if (actions.empty()) {
+            view->problem = "This tab shows no session that can be archived.";
+            return;
+        }
+        view->chirpClosed();    // the close cue, once, in place of any accept cue, before the sends (view.h)
+        for (auto action : actions) link->send(std::move(action));
+    };
+    // Command-W on the new session's page before the server made it (Glenn, 2026-12-04: "please always, immediately,
+    // close that new session window, clean it up in the background as needed. user input cmd-w must have instant
+    // feedback."): in the frame of the press the tab is back on the session it showed, as it kept it, the close cue
+    // once and no question; what was entered on the page goes back to the held bubble (sendAfterCreate, Closed); the
+    // session the create makes is archived when it comes (newPagesAfterApply) and never shown. False when the tab in
+    // front shows no such page.
+    view->closeNewSession = [this] {
+        if (!model->tab_count() || model->tab(model->active()).kind != TabKind::AI) return false;
+        if (!mirror.closeNewPage(*model, model->active(), accountState_)) return false;
+        view->chirpClosed();    // the close cue, once, on the press (view.h)
+        attentionChanged_ = true;
+        sendAfterCreate();
+        return true;
+    };
+    // Clean: nothing in it but notices and, first, the opening prompt Command-N sent by itself (sendAfterCreate), so
+    // Command-W archives it with no question (Glenn, 2026-12-04: "Let's begin" is sent "as if i typed it"; it is still
+    // "new session until i actually type something").
+    view->sessionLooksClean = [this](std::uint64_t id) {
+        const auto* session = accountState_.find(id);
+        return session != nullptr && sync::archivesWithoutAsking(*session, sessionWords().opening);
     };
     view->limitOffer = [this] { return currentLimit(); };
     view->resolveLimit = [this](const LimitOffer& shown, const std::string& choice) {
@@ -1757,7 +1889,7 @@ void FrameHost::connect(LinkPort* port, const std::string& serverHost) {
     };
     view->submit = [this](std::size_t i, bool queue) {
         if (i < model->tab_count() && model->tab(i).draft == "/logout") {
-            view->problem = "Use Enter in the AI prompt to sign out.";
+            view->problem = "Use Enter in the AI prompt to log out.";
             return;
         }
         const auto* current = accountState_.find(sync::sessionOf(*model, i, mirror));
@@ -1777,6 +1909,23 @@ void FrameHost::connect(LinkPort* port, const std::string& serverHost) {
         // The session the tab shows, the window's own choice; none until the server's state has one of the AI's
         // (the window ensured one as the tab was added), and until then the draft stays.
         const sync::SessionId session = sync::sessionOf(*model, i, mirror);
+        // A new session's page the server has not made yet (Command-N, Mirror::awaitNewShown): the prompt is taken
+        // now, shown sending, and goes in order once the session exists (sendAfterCreate).
+        if (i < model->tab_count() && mirror.pending(model->tab(i).id)) {
+            if (sync::takePrompt(*model, i, sync::Limits{}.text, &text, &why)) {
+                view->problem.clear();
+                model->set_draft(i, std::string());
+                const auto tabId = model->tab(i).id;
+                view->outgoing.push_back({tabId, 0, text});
+                sync::Action action;
+                action.kind = queue ? sync::ActionKind::Queue : sync::ActionKind::Send;
+                action.text = std::move(text);
+                afterCreate_.enter(tabId, std::move(action));
+            } else if (!why.empty()) {
+                view->problem = why;
+            }
+            return;
+        }
         takes_.erase(session);      // the next prompt that shows may be this one, which blips as any send does
         if (session == 0 && i < model->tab_count() && model->tab(i).kind == TabKind::AI) {
             why = "No session with " + std::string(model->tab(i).displayName()) + " yet: the prompt is kept.";
@@ -1927,13 +2076,30 @@ void FrameHost::connect(LinkPort* port, const std::string& serverHost) {
         sync::Action create;
         sync::SessionId mark = 0;
         std::string why;
-        if (!sync::newSession(accountState_, tab.name, mirror.session(tab.id), mirror.awaiting(tab.id), &create, &mark,
-                              &why)) {
-            view->problem = why;
+        if (!sync::newSession(accountState_, tab.name, mirror.session(tab.id), mirror.newOnItsWay(tab.id), &create,
+                              &mark, &why)) {
+            // A press while one is being made is ignored: nothing printed, no cue; the log says why.
+            if (why.empty())
+                std::fprintf(stderr, "nexus: Command-N on %s ignored: a new session is already being made\n",
+                             tab.name.c_str());
+            else
+                view->problem = why;
+            return;
+        }
+        view->chirpNewSession();    // the new-session cue, once, before the create goes (view.h)
+        sendAfterCreate();          // a page left before its session came: its entries settled before this page's
+        if (mirror.dropping(tab.id)) {
+            // A page closed before its session came has its create with the server still: this one's page at once,
+            // its create once that one is answered (newPagesAfterApply), so the two sessions are told apart.
+            mirror.awaitNewDeferred(*model, model->active());
+            queueOpening(model->tab(model->active()).id);
             return;
         }
         const std::uint64_t number = link->send(std::move(create));
-        mirror.awaitNew(tab.id, mark, number);
+        // Its page and empty prompt at once; what is typed and entered before the server makes it waits in
+        // afterCreate_ and goes in order once it does (sendAfterCreate).
+        mirror.awaitNewShown(*model, model->active(), mark, number);
+        queueOpening(model->tab(model->active()).id);
     };
     // A confirmed /close: a close of the session the tab shows, and an ensure of its AI, for the server to decide.
     view->closeSession = [this] {
@@ -2093,6 +2259,15 @@ bool FrameHost::showSession(sync::SessionId session) {
             return true;
         }
     }
+    // Another session of an AI whose tab shows one of its others (Command-N, AGENTS.md "Sessions"): that tab, made to
+    // show it (Mirror::show), so the click lands on the session that wants the person, never only on its AI.
+    for (std::size_t i = 0; i < model->tab_count(); ++i) {
+        if (mirror.show(*model, i, session, accountState_)) {
+            model->select_tab(i);
+            attentionChanged_ = true;
+            return true;
+        }
+    }
     return false;
 }
 
@@ -2101,6 +2276,9 @@ void FrameHost::beginFrame(PrKit* kit, PrFontSet* fonts, double time, const PrAp
     // a native child takes the keyboard, which correctly triggers the overlay's hide-on-focus-loss rule.
     // Prax still owns modal focus, Escape, and input routing; the client lock covers the whole surface.
     if (view && view->look && view->look->overlay) prUiSetHost(kit->ui, nullptr);
+    // How many left sessions each AI tab keeps the contents of (sync::Mirror::setKept), read each frame: a layer's
+    // change is live with no rebuild.
+    if (view) mirror.setKept(static_cast<std::size_t>(view->windowApp.surface.ui.sessions_kept_per_tab));
     // Another tab chosen: its prompt takes the focus, as a switch does (View::promptDismissed).
     if (view->promptDismissed && (model->tab_count() == 0 || model->tab(model->active()).id != tapTab_))
         view->promptDismissed = false;
@@ -2396,6 +2574,7 @@ bool FrameHost::disconnectedPasses(const PrAppEvent& e) {
             case WindowCommand::OpenTerminal:       // Command-T
             case WindowCommand::CloseTerminal:      // Command-W
             case WindowCommand::CloseTab:
+            case WindowCommand::ArchiveSession:     // Command-W on an AI's tab (it asks first)
             case WindowCommand::Stop:               // Command-Escape: a stop always goes (AGENTS.md, locked)
                 return true;
             default:
@@ -2538,9 +2717,12 @@ bool FrameHost::route(const PrAppEvent& e) {
     // While locked (View::lockScreen) no input reaches anything but the lock screen: no key reaches a terminal's shell,
     // the Dashboard's page or the prompt, and nothing is pasted or dropped. What is not input (a resize, a timer) passes.
     if (view->lockScreen && isInputEvent(e)) return !lockScreenTakes(e);
-    // The open session menu (routeSessionMenu) takes its keys first: the arrows, Enter and Escape are its own while it
-    // shows, and any other key closes it and goes on.
-    if ((e.kind == PrAppEventKind_KeyDown || e.kind == PrAppEventKind_KeyUp) && routeSessionMenu(*view, ui, e)) return true;
+    // The open session menu (routeSessionMenu) takes its keys first: it is modal for keys while it shows (the arrows,
+    // Command-Up/Down, Enter and Escape are its own; any other key, text, paste or composition is taken and does
+    // nothing), so Escape there closes it and never hides the overlay.
+    if ((e.kind == PrAppEventKind_KeyDown || e.kind == PrAppEventKind_KeyUp || e.kind == PrAppEventKind_Text ||
+            e.kind == PrAppEventKind_Paste || e.kind == PrAppEventKind_CompositionUpdate ||
+            e.kind == PrAppEventKind_CompositionEnd) && routeSessionMenu(*view, ui, e)) return true;
     // Escape out of any modal (view.h kModalKinds) goes one way, dismissModal: its sound on this key event, then the
     // modal closes (Glenn, 2026-12-03: "Feels like we should have a consistent sound when you esc backout of a modal
     // popup"). The key's lift goes with it. An input method composing in a dialog's field keeps its own Escape.
@@ -2560,6 +2742,18 @@ bool FrameHost::route(const PrAppEvent& e) {
     // close it, the scrolling keys and the wheel scroll it, and nothing reaches the prompt, the transcript, the
     // dashboard, a terminal or the strip.
     if (view->help.open && isInputEvent(e)) return helpInput(*view, ui, e);
+    // While a policy modal shows (view.cpp modalCard; window.star _modals): Enter is its yes, on its press, and it is
+    // gone in the frame it is pressed in (Glenn, 2026-12-04: "press enter, yes. cancel no."; Escape, above, dismissModal,
+    // is its no). A press reaches its buttons through Prax, and no other key reaches anything.
+    if (view->modal && isInputEvent(e)) {
+        if (e.kind == PrAppEventKind_PointerDown || e.kind == PrAppEventKind_PointerUp ||
+                e.kind == PrAppEventKind_PointerMove)
+            return false;
+        if (e.kind == PrAppEventKind_KeyDown && !e.keyboard.repeat && e.keyboard.key == PrAppKey_Enter &&
+                (e.modifiers & ~PrAppModifierFlag_CapsLock) == 0)
+            answerModal(*view, true);
+        return true;
+    }
     // While the "Disconnected" card holds the tab that shows (view.h disconnectedHolds), only the strip and the keys
     // that leave the tab or hide the overlay pass; the rest is taken here and goes nowhere: no key, text or paste
     // reaches the prompt, and no press, double-click or scroll the transcript or the dashboard.
@@ -2614,9 +2808,27 @@ bool FrameHost::route(const PrAppEvent& e) {
         // Only the picker and the tab strip accept pointer input. The registered keyboard
         // shortcuts and focused row still go through Prax, including Escape and Enter.
         if (e.kind == PrAppEventKind_PointerDown || e.kind == PrAppEventKind_PointerUp ||
-                e.kind == PrAppEventKind_PointerMove) {
-            return e.pointer.position.y >= view->headerHeight &&
-                   (!ui || !inside(prUiTree(ui), view->accountMenu, e.pointer.position));
+                e.kind == PrAppEventKind_PointerMove || e.kind == PrAppEventKind_PointerCancel) {
+            const bool away = e.pointer.position.y >= view->headerHeight &&
+                              (!ui || !inside(prUiTree(ui), view->accountMenu, e.pointer.position));
+            // A finger's tap outside the card does what Escape does (dismissModal), so that a picker is never a trap
+            // on a screen with no keyboard (t-ios-modal-touch-exit). A press that moved past the slop, a pan the
+            // system took, and a mouse's click close nothing.
+            constexpr float kTapSlop = 10;
+            if (e.pointer.type == PrAppPointerType_Touch) {
+                if (e.kind == PrAppEventKind_PointerDown) {
+                    outsideTap_ = away ? std::optional<PrVec2>(e.pointer.position) : std::nullopt;
+                } else if (e.kind == PrAppEventKind_PointerMove) {
+                    if (outsideTap_ && std::hypot(e.pointer.position.x - outsideTap_->x,
+                                                  e.pointer.position.y - outsideTap_->y) > kTapSlop)
+                        outsideTap_.reset();
+                } else if (e.kind == PrAppEventKind_PointerUp) {
+                    if (std::exchange(outsideTap_, std::nullopt) && away) dismissModal(*view, ui);
+                } else {
+                    outsideTap_.reset();
+                }
+            }
+            return e.kind == PrAppEventKind_PointerCancel || away;
         }
         if (e.kind == PrAppEventKind_Scroll)
             return !ui || !inside(prUiTree(ui), view->accountMenu, e.scroll.position);
@@ -2689,6 +2901,9 @@ bool FrameHost::route(const PrAppEvent& e) {
         }
         if (routePromptPointer(*view, ui, e) || output) return true;
     }
+    // Up and Down in an empty AI prompt recall what the person sent in that session (view.cpp routePromptHistory); every
+    // menu, modal, find bar and picker above has taken its keys already.
+    if (routePromptHistory(*view, ui, e)) return true;
     if (e.kind == PrAppEventKind_KeyDown || e.kind == PrAppEventKind_KeyUp) {
         for (const auto& binding : view->windowApp.shortcuts) {
             if (binding.key == e.keyboard.key && binding.modifiers == (e.modifiers & ~PrAppModifierFlag_CapsLock))

@@ -218,14 +218,15 @@ jobs:
           runtime=$(mktemp -d "$RUNNER_TEMP/nexus-rpc.XXXXXX")
           trap 'rm -rf "$runtime"' EXIT
           go=$(command -v go || echo "$HOME/sdk/bin/go")
-          for helper in roadmap cairn reserve; do
+          # The sandbox too: Grok's and Antigravity's wall on Linux, whose dial the driver's end is tested against.
+          for helper in roadmap cairn reserve sandbox; do
             (cd "tools/$helper" && CGO_ENABLED=0 GOTOOLCHAIN=local "$go" build -trimpath -buildvcs=false -o "$runtime/nexus-$helper" .) &
           done
           python3 -m venv "$runtime/venv"
           "$runtime/venv/bin/python" -I -m pip --disable-pip-version-check install ./policy ./drivers/rpc
           for build in $(jobs -p); do wait "$build"; done
           export NEXUS_TEST_ROADMAP="$runtime/nexus-roadmap" NEXUS_TEST_CAIRN="$runtime/nexus-cairn"
-          export NEXUS_TEST_RESERVE="$runtime/nexus-reserve"
+          export NEXUS_TEST_RESERVE="$runtime/nexus-reserve" NEXUS_TEST_SANDBOX="$runtime/nexus-sandbox"
           # A fleet runner closes /tmp and /var/tmp to its jobs (they write only their own directory) and gives them a
           # short TMPDIR. The drivers' sockets then go to a short directory of the job's own beside its TMPDIR, never in
           # it (git_grant.socket_root): every sandbox writes TMPDIR.
@@ -757,6 +758,41 @@ jobs:
           fi
           git push -q --force origin HEAD:refs/heads/roadmap
           echo "published the roadmap rendered from $GITHUB_SHA on the branch roadmap"
+
+  # The fleet plays nexus packages (tools/toolkit/assets/fleet, and drivers/fleet when staged) are the pinned nova-tools
+  # commit's, byte for byte (tools/fleet/stage.py REV): a copy edited apart from its pin, or a pin moved without its
+  # copies, is red here. First a copy with one byte changed, which the check must refuse.
+  fleet-pin:
+    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: The pinned nova-tools commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          rev=$(sed -n 's/^REV = "\([0-9a-f]\{40\}\)"$/\1/p' tools/fleet/stage.py)
+          git init -q "$RUNNER_TEMP/nova-tools"
+          git -C "$RUNNER_TEMP/nova-tools" fetch -q --depth 1 https://github.com/mas-bandwidth/nova-tools.git "$rev"
+      - name: The check refuses a planted difference
+        shell: bash
+        run: |
+          set -uo pipefail
+          f=tools/toolkit/assets/fleet/github-runners.yml
+          cp "$f" "$RUNNER_TEMP/fleet-pin-saved.yml" || exit 1
+          printf '\n' >> "$f"
+          rc=0
+          python3 -I tools/fleet/check_pin.py --source "$RUNNER_TEMP/nova-tools" || rc=$?
+          cp "$RUNNER_TEMP/fleet-pin-saved.yml" "$f" || exit 1
+          if [ "$rc" != 1 ]; then
+            echo "::error::check_pin exited $rc on a planted difference, not 1"
+            exit 1
+          fi
+          echo "the check refused the planted copy (exit 1), as it should"
+      - name: The packaged fleet plays are the pinned commit's
+        run: python3 -I tools/fleet/check_pin.py --source "$RUNNER_TEMP/nova-tools"
 
   schema-generated:
     runs-on: [self-hosted, nexus-pr, Linux, X64]

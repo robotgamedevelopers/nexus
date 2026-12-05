@@ -4,8 +4,10 @@
 // are adopted through policy::Host::adopt, as the window's watcher adopts them: no watcher thread, no clock, no
 // network; the bundles are files in the test's own working directory.
 
+#include <cstdint>
 #include <cstdio>
 #include <fstream>
+#include <iterator>
 #include <string>
 
 #include "policy/host.h"
@@ -43,6 +45,28 @@ const std::string kUi = R"({"tabs":[)"
     R"({"kind":"ai","label":"stella","group":"","type":""}],)"
     R"("dismissed":false,"help_visible":false,"draft":"","logout":false})";
 
+// The window's verdict beside the bundles (policy.verdict.json), as `nexus-policy apply client` reads it.
+std::string verdict() {
+    std::ifstream in("policy.verdict.json");
+    return std::string(std::istreambuf_iterator<char>(in), {});
+}
+
+// A bundle file's stamp as the policy runtime gives it (lib.rs stamp): FNV-1a over its bytes, 16 hex digits.
+std::string stampOf(const std::string& path) {
+    std::ifstream in(path, std::ios::binary);
+    const std::string bytes((std::istreambuf_iterator<char>(in)), {});
+    std::uint64_t h = 0xcbf29ce484222325ull;
+    for (const unsigned char c : bytes) {
+        h ^= c;
+        h *= 0x100000001b3ull;
+    }
+    char hex[17];
+    std::snprintf(hex, sizeof hex, "%016llx", static_cast<unsigned long long>(h));
+    return hex;
+}
+
+bool has(const std::string& text, const std::string& part) { return text.find(part) != std::string::npos; }
+
 void update(nexus::policy::Host& host, nexus::WindowApplication& window, std::size_t tab) {
     window.update(host, "ai", "", true, false, tab, 2, "", {}, false, {}, kUi);
 }
@@ -70,6 +94,9 @@ int main() {
     CHECK(window.transcriptStyle.scannerMotion == nexus::Motion::Linear);
     CHECK(window.surface.prompt.caretMotion == nexus::Motion::Linear);
     CHECK(window.refused.empty());
+    // Taken: the verdict beside it says so, for that bundle.
+    CHECK(has(verdict(), "\"bundle\":\"" + stampOf(linear) + "\"") && has(verdict(), "\"applied\":true"));
+    CHECK(window.refusals == 0);
 
     // An edit whose answer is invalid is refused whole: the last good policy stays, and one line says why.
     const auto bad = bundleWith(packaged, R"("transcript_style":{"scanner_motion":"wobbly"})", "bad.bundle.json");
@@ -79,6 +106,16 @@ int main() {
     CHECK(window.surface.prompt.caretMotion == nexus::Motion::Linear);
     CHECK(window.refused.find("scanner_motion must be \"ease\" or \"linear\"") != std::string::npos);
     if (!window.refused.empty()) std::printf("refused: %s\n", window.refused.c_str());
+    // The person sees it: one short line (ui_text policy_refused) the window puts under the transcript once, which their
+    // next key clears (View::problem). And whoever applied it gets the same reason back (the owner, 2026-12-04: "yes.
+    // if you can't update it, you fall back and try again."): the verdict for that bundle, refused, with the reason.
+    CHECK(window.refusals == 1);
+    const std::string line = nexus::policyRefusedLine(window);
+    std::printf("on screen: %s\nverdict: %s\n", line.c_str(), verdict().c_str());
+    CHECK(line.rfind("Settings edit refused: ", 0) == 0 && has(line, "scanner_motion must be") &&
+          has(line, "The last good settings stay.") && line.find('\n') == std::string::npos);
+    CHECK(has(verdict(), "\"bundle\":\"" + stampOf(bad) + "\"") && has(verdict(), "\"applied\":false") &&
+          has(verdict(), "scanner_motion must be"));
     // The good policy is the one in use, not a copy of its last answer: another tab's answer is still the good one's.
     update(host, window, 1);
     CHECK(window.transcriptStyle.scannerMotion == nexus::Motion::Linear);
@@ -96,6 +133,9 @@ int main() {
     update(host, window, 0);
     CHECK(window.transcriptStyle.scannerMotion == nexus::Motion::Ease);
     CHECK(window.refused.empty());
+    // Fixed and applied again, it is live with no restart, and its verdict says it was taken; no new line on screen.
+    CHECK(has(verdict(), "\"bundle\":\"" + stampOf(ease) + "\"") && has(verdict(), "\"applied\":true"));
+    CHECK(window.refusals == 1);
 
     // A bad edit with nothing good before it in this host (the first answer read) is not a live refusal: the window uses
     // the packaged rules, as before.

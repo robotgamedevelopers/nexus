@@ -1,4 +1,4 @@
-"""Account-private Grok device enrollment and text-only ACP on macOS."""
+"""Account-private Grok device enrollment and text-only ACP, walled whole: sandbox-exec on macOS, nexus-sandbox on Linux."""
 
 import errno
 import json
@@ -11,12 +11,14 @@ from contextlib import ExitStack
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from .account_runtime import DIRECTORY, process_env
+from .account_runtime import DIRECTORY, linux_wall, process_env, wall_command, walled
 
 
-SUPPORTS_LIMIT = sys.platform == "darwin" and Path("/usr/bin/sandbox-exec").is_file()
-# A conversation starts only inside the macOS sandbox, limited or not (_command).
+LINUX = sys.platform.startswith("linux")
+SUPPORTS_LIMIT = (sys.platform == "darwin" and Path("/usr/bin/sandbox-exec").is_file()) or (LINUX and linux_wall() is not None)
+# A conversation starts only inside its wall, limited or not (_command): the macOS sandbox, or on Linux nexus-sandbox.
 NEEDS_SANDBOX = True
+LINUX_WALL = True
 # The Grok release whose native model-facing schema has been checked, as its --version prints it.
 AUDITED_VERSION = b"grok 1.0.88 (2fe3608f7398)"
 
@@ -136,13 +138,25 @@ def project_profile(profile):
             '(allow network-outbound (literal (param "SOCKET")))\n')
 
 
-def _command(binary, home, project_socket=None):
+def _command(binary, home, project_socket=None, dial_fd=None):
     sandbox = Path("/usr/bin/sandbox-exec")
-    if sys.platform != "darwin" or not sandbox.is_file():
-        raise ValueError("Isolated Grok accounts require the macOS sandbox.")
+    wall = linux_wall() if LINUX else None
+    if LINUX and wall is None:
+        raise ValueError("Isolated Grok accounts on Linux need this build's nexus-sandbox (NEXUS_SANDBOX_BIN).")
+    if not LINUX and (sys.platform != "darwin" or not sandbox.is_file()):
+        raise ValueError("Isolated Grok accounts require the macOS sandbox, or nexus-sandbox on Linux.")
+    if wall is not None and project_socket and dial_fd is None:
+        raise ValueError("Grok's project tools on Linux need the driver's dial descriptor.")
     _prepare(home, bus=bool(project_socket))
     home = home.resolve(strict=True)
     executable = Path(binary).resolve(strict=True)
+    if wall is not None:
+        # The profile below, as Linux says it (nexus-sandbox): Grok alone runs, and nexus-sandbox dial for the project
+        # tools (the profile's /usr/bin/nc); it reads its account (the room and its agent profiles are in it) and
+        # writes only its own data, its temporary directory among it (GROK_HOME, TMPDIR: process_env); TCP to port 443
+        # only, on any host. DNS goes over UDP, which the kernel cannot narrow by port: macOS allows mDNSResponder.
+        return wall_command(wall, executable, reads=[home], writes=[home / ".grok"], net=["443"],
+                            dial_fd=dial_fd if project_socket else None)
     paths = {"BINARY": executable, "ACCOUNT": home, "ROOM": home / "room",
              "DATA": home / ".grok", "AGENT": home / ("nexus-bus-agent.md" if project_socket else "nexus-agent.md")}
     profile = _SANDBOX
@@ -222,12 +236,15 @@ def grant_stamp(home: Path) -> str | None:
         raise
 
 
-def chat_command(binary, home: Path, cwd: str, *, project_socket=None) -> list[str]:
-    cmd = _command(binary, home, project_socket)
+def chat_command(binary, home: Path, cwd: str, *, project_socket=None, dial_fd=None) -> list[str]:
+    cmd = _command(binary, home, project_socket, dial_fd)
     # Grok can fall back to its built-in coding tools on unrecognized profile
-    # fields. Permit releases whose native model-facing schema has been checked.
+    # fields. Permit releases whose native model-facing schema has been checked. On Linux the probe has no dial
+    # descriptor (it is passed to the harness's own start only), so it runs in the wall without one.
+    probe = _command(binary, home) if LINUX else cmd
+    env = process_env("grok", home)
     version = subprocess.run(
-        [*cmd, "--version"], env=process_env("grok", home), cwd=home / "room",
+        walled([*probe, "--version"], env), env=env, cwd=home / "room",
         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
         timeout=5, check=False,
     )

@@ -77,6 +77,16 @@ struct SessionInfo {
     std::string primaryName{}; // the primary conversation's AI's own name (setup --name), projected for windows only
     std::string goal{};
     std::uint64_t goalNextMs = 0; // server wall-clock deadline, persisted with the goal and accepted turn
+    // The session's names (AGENTS.md "Sessions"; sync/tab_sessions.h sessionName): the person's own (/name), the
+    // harness's for it (following its renames), and a short one the server took from the person's first prompt in it;
+    // the window shows the first that is not empty.
+    std::string name{};
+    std::string harnessName{};
+    std::string promptName{};
+    // Clean: made new, and nothing in it yet but notices (AGENTS.md "Sessions": "so there is a dirty flag per-session,
+    // and if not dirty, no confirm"). The server keeps it (store::Info::clean, applyStoredStep): only the info that makes
+    // a session sets it, and an entry of any kind but a notice, a queued prompt, or a cleared context clears it for good.
+    bool clean = false;
     bool operator==(const SessionInfo&) const = default;
 };
 
@@ -167,6 +177,32 @@ struct SessionView {
 };
 
 using SessionRef = std::shared_ptr<const SessionView>;
+
+// Whether Command-W archives the session with no question, as far as its state tells (AGENTS.md "Sessions": "so there
+// is a dirty flag per-session, and if not dirty, no confirm"): the server holds it clean (SessionInfo::clean), or, from
+// what the window holds, every entry of it from its transcript's start is a notice and nothing is queued, but for
+// `opening` first, Command-N's opening prompt (ui_text session_new_prompt) the window sent by itself, sent or queued:
+// Glenn, 2026-12-04, it is still "new session until i actually type something", though the server, which holds any
+// prompt as work, reads it dirty. An empty `opening` is none. The window adds its own prompt's draft, queue and held
+// message (view.cpp ArchiveSession).
+inline bool archivesWithoutAsking(const SessionView& v, std::string_view opening = {}) {
+    if (v.info.clean) return true;
+    if (v.first != 0) return false;
+    bool first = true;
+    const auto isOpening = [&](std::string_view text) {
+        const bool was = first;
+        first = false;
+        return was && !opening.empty() && text == opening;
+    };
+    for (const EntryRef& e : v.entries) {
+        if (!e) return false;
+        if (e->kind == EntryKind::Notice) continue;
+        if (e->kind != EntryKind::Person || !isOpening(e->text)) return false;
+    }
+    for (const std::string& q : v.queue)
+        if (!isOpening(q)) return false;
+    return true;
+}
 
 // Whether the serialized sender and body of a Bus entry may be displayed under this session's roster.
 bool visibleBus(std::string_view text, const SessionView& view);

@@ -12,4 +12,5 @@ TraceNext == IF cursor < Len(Trace)
 TraceSpec == TraceInit /\ [][TraceNext]_allVars
 Matches == LET r == Trace[cursor] IN
            /\ next = r.next /\ open = r.open /\ closed = r.closed /\ count = r.count
+           /\ {i \in open : i \notin work} = r.clean
 =============================================================================

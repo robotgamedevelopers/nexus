@@ -19,6 +19,7 @@ char* nexus_star_watch_v1(NexusPolicyHost*, const char* path);
 uint64_t nexus_star_refresh_v1(NexusPolicyHost*);
 uint64_t nexus_star_adopt_v1(NexusPolicyHost*, const char* path, const char* layer, char** error);
 bool nexus_star_reject_v1(NexusPolicyHost*);
+char* nexus_star_verdict_v1(NexusPolicyHost*, bool applied, const char* why);
 void nexus_star_close_v1(NexusPolicyHost*);
 void nexus_star_free_v1(char*);
 char* nexus_star_stale_v1(const char* side, const char* path);
@@ -81,6 +82,10 @@ uint64_t Host::adoptLayer(const std::string& path, const std::string& layer, std
 }
 
 bool Host::reject() { return host_ && nexus_star_reject_v1(host_); }
+
+std::string Host::verdict(bool applied, const std::string& why) {
+    return host_ ? take(nexus_star_verdict_v1(host_, applied, why.c_str())) : std::string("no policy host");
+}
 
 std::string Host::decide(const std::string& path, const char* event, const std::string& context, std::string& why) {
     if (!host_) {
@@ -230,6 +235,9 @@ bool messagePlan(Host& host, const std::string& path, bool client, const char* i
         } else if (name == "sign_out" && client && !text.data && prJsonCount(d, 0) == 1 &&
                    std::string_view(intent) == "Enter" && state.text == "/logout") {
             plan.delivery = Delivery::SignOut;
+        } else if (!client && name == "name" && text.data && text.size <= 1024) {
+            plan.delivery = Delivery::Name;
+            plan.text.emplace(text.data, text.size);
         } else if (!client && name == "goal") {
             plan.delivery = Delivery::Goal;
             if (text.data) plan.text.emplace(text.data, text.size);

@@ -107,6 +107,7 @@
 #include "board.h"
 #include "paste_read.h"
 #include "client_home.h"
+#include "client_home_keep.h"
 #include "client_lock.h"
 #include "client_restart.h"
 #include "client_lock_platform.h"
@@ -121,6 +122,7 @@
 #include "no_core.h"
 #include "offscreen.h"
 #include "overlay.h"
+#include "toggle_motion.h"
 #if defined(__linux__)
 #include "hotkey_portal.h"
 #include "overlay_toggle.h"
@@ -214,10 +216,12 @@ struct App {
     std::string home;               // the client home, where the toggle's socket is
 #endif
     OverlayRules rules;             // when the overlay shows and hides (overlay.h)
+    ToggleMotion motion;            // the system hotkey's zoom and fade (toggle_motion.h), carried out on macOS
     bool demoTerminal = false;      // --demo-terminal: the screenshot shows a terminal tab after a command
     std::unique_ptr<PromptAttachments> demoPending;     // --demo-pending: the attachments shown above the prompt
     bool backdrop = false;          // --backdrop: the screenshot is see-through over stripes
     bool sessionMenuShot = false;   // --session-menu: the screenshot shows the session menu open (routeSessionMenu)
+    bool archiveShot = false;       // --archive-ask: the screenshot shows Command-W's modal (view.cpp modalCard)
     std::unique_ptr<PraxTerminals> terminals;   // over the window's kit, from open() to close()
     std::vector<Machine> machines;  // the fleet's machines, which name a terminal tab in ssh to one (remote.h)
     std::unique_ptr<PraxBoard> board;           // the sprint tab's page, over the window's kit, from open() to close()
@@ -227,11 +231,8 @@ struct App {
     unsigned bench = 0;     // with --bench, frames to draw back to back before stopping
     FrameStats stats;
     FrameTrace frameTrace;
-    // Kept across launches (tab_order.h); a screenshot keeps nothing. The terminal tabs reopened at launch, by Tab::id,
-    // with the directory each starts in, are opened with the window.
-    bool keep = false;
-    const TabOrderStore* terminalStore = nullptr;
-    const TabOrderStore* selectionStore = nullptr;
+    // The terminal tabs reopened at launch (client_home_keep.h), by Tab::id, with the directory each starts in, are
+    // opened with the window.
     std::vector<std::pair<std::size_t, std::string>> reopen;
     std::atomic<bool> browserMissing{false};   // the opener's thread found no browser (url_opener.h unopened)
     std::atomic<PrApp*> wakeApp{nullptr};   // while the window is open: for the link's thread to wake it
@@ -306,20 +307,52 @@ double lockNow() {
     return double(prTimeMonotonicMilliseconds()) / 1000.0;
 }
 
+// The system hotkey's zoom and fade, live from the profile (ui_style overlay_show_seconds, overlay_hide_seconds,
+// overlay_scale_from; toggle_motion.h).
+ToggleTiming toggleTiming(const App& a) {
+    const auto& ui = a.view.windowApp.surface.ui;
+    return {ui.overlay_show_seconds, ui.overlay_hide_seconds, ui.overlay_scale_from};
+}
+
+// The window's scale about its centre, on macOS (platform.h scaleOverlay); elsewhere it is always whole.
+void scaleWindow(PrAppWindow* window, double scale) {
+#if NEXUS_MACOS
+    PrSurface surface{};
+    if (prAppWindowSurface(window, &surface) == PrStatus_Ok) scaleOverlay(surface, scale);
+#else
+    (void)window;
+    (void)scale;
+#endif
+}
+
+// The look the toggle gives the window: its alpha and its scale.
+void applyLook(PrAppWindow* window, ToggleLook look) {
+    prAppWindowSetOpacity(window, static_cast<float>(look.alpha));
+    scaleWindow(window, look.scale);
+}
+
 // Does what the overlay's rules answered. Show covers the screen with the window, shows it and gives it the keyboard
 // (prAppWindowFocus shows a hidden window first, and gives an overlay the keyboard without activating nexus), then
 // checks after kKeyCheckSeconds that it has the keyboard. Hide hides it and, on macOS, gives the keyboard back to the
 // app the person was in when the overlay showed, if the overlay held the keyboard and the hide is no `handOff` to the
 // browser (overlay.h overlayReturnsFocus, platform.h returnOverlayFocus).
-void carryOut(App& a, OverlayAct act, bool handOff = false) {
+// `hotkey`: the act is the person's system hotkey. On macOS its show zooms and fades in from nexus's own frame, and its
+// hide zooms and fades out, the window passing clicks and hidden to the rules until it is off the screen (toggle_motion.h;
+// Glenn, 2026-12-04: "get it back, and lock that in. we don't lose that."). Every other show and hide is at once.
+void carryOut(App& a, OverlayAct act, bool handOff = false, bool hotkey = false) {
     if (act == OverlayAct::None || a.window == nullptr)
         return;
     PrAppWindow* window = prStudioWindowAppWindow(a.window);
     PrApp* app = prStudioWindowApp(a.window);
+#if !NEXUS_MACOS
+    hotkey = false;     // Windows and Linux: roadmap overlay-toggle-zoom-windows, overlay-toggle-zoom-linux
+#endif
+    // Whether the person sees it as shown: a window fading out after the hotkey's hide is hidden already.
+    const bool shown = prAppWindowIsVisible(window) && !a.motion.hiding();
     // Check idle before any reveal or sign-in claim. macOS authenticates while the overlay stays hidden.
     if (a.lock && act != OverlayAct::Hide) a.lock->tick(lockNow());
 #ifdef __APPLE__
-    if ((act == OverlayAct::Hide) == bool(prAppWindowIsVisible(window))) prioritizeOverlayTransition(a.view.windowApp.surface.flags.foreground_priority);
+    if ((act == OverlayAct::Hide) == shown) prioritizeOverlayTransition(a.view.windowApp.surface.flags.foreground_priority);
 #endif
     if (act == OverlayAct::Hide) {
         a.host.secrets.closeVault();
@@ -331,10 +364,20 @@ void carryOut(App& a, OverlayAct act, bool handOff = false) {
         a.boardRevealStep.reset();
         a.view.accountPicker.reset();
         prAppTimerCancel(app, kKeyCheckTag);
-        if (prAppWindowIsVisible(window)) a.play(a.view.windowApp.surface.closeChirp);
+        if (shown) a.play(a.view.windowApp.surface.closeChirp);
         // Read before the hide, which takes the keyboard from the window.
-        const bool hadKeyboard = prAppWindowIsVisible(window) && prAppWindowIsActive(window);
-        prAppWindowSetVisible(window, false);
+        const bool hadKeyboard = shown && prAppWindowIsActive(window);
+        // The hotkey's hide of the window nexus's frame is on zooms and fades out on screen, ended by a frame
+        // (beginFrame); every other hide, and one over a hide still fading, takes it off the screen now.
+        const bool fades = a.motion.hide(hotkey, prAppWindowIsVisible(window), lockNow(), toggleTiming(a));
+        if (fades) {
+            prAppWindowSetPointerPassthrough(window, true);
+            prAppWindowRequestFrame(window);
+        } else {
+            prAppWindowSetVisible(window, false);
+            prAppWindowSetPointerPassthrough(window, false);
+            scaleWindow(window, 1);
+        }
 #if NEXUS_MACOS || defined(_WIN32)
         if (prAppWindowSurface(window, &focusSurface) == PrStatus_Ok)
             returnOverlayFocus(focusSurface, overlayReturnsFocus(hadKeyboard, handOff));
@@ -358,16 +401,25 @@ void carryOut(App& a, OverlayAct act, bool handOff = false) {
     // its screen as a fullscreen window (platform.h).
     prAppWindowSetState(window, PrAppWindowState_Fullscreen);
 #endif
-    if (prAppWindowSurface(window, &surface) != PrStatus_Ok || !coverScreen(surface))
+    const ToggleShow step = a.motion.show(hotkey, prAppWindowIsVisible(window), lockNow(), toggleTiming(a));
+    if (step == ToggleShow::Reverse) {
+        // Still on screen, fading out after the hotkey's hide: it takes clicks again and zooms back in from where it is
+        // (or, for a show not the hotkey's, is whole at once); the keyboard is given below.
+        prAppWindowSetPointerPassthrough(window, false);
+        applyLook(window, a.motion.look());
+        if (a.motion.moving()) prAppWindowRequestFrame(window);
+        a.play(a.view.windowApp.surface.openChirp);     // hidden to the person until now: a show, as a reveal's
+    } else if (prAppWindowSurface(window, &surface) != PrStatus_Ok || !coverScreen(surface)) {
         std::fprintf(stderr, "nexus: the overlay could not be given the whole screen (no native view, window or "
             "screen), so it covers the screen's work area only, inside the menu bar or the taskbar\n");
-    if (!prAppWindowIsVisible(window)) {
+    }
+    if (step == ToggleShow::Veil) {
         if (!a.view.lockScreen && a.board && a.model->tab_count() && a.model->tab(a.model->active()).kind == TabKind::Dashboard)
             a.board->prepare({});
         a.preparingReveal = true;
         a.revealFrameReady = false;
         a.boardRevealStep.reset();
-        prAppWindowSetOpacity(window, 0);
+        applyLook(window, a.motion.look());     // alpha 0 until nexus's own frame is drawn (trace)
         prAppWindowSetVisible(window, true);
         prAppWindowRequestUnpacedFrame(window);
         // A locked window claims no sign-in: the browser opens only for an owner who has unlocked (window_lock.h).
@@ -380,12 +432,13 @@ void carryOut(App& a, OverlayAct act, bool handOff = false) {
     }
 }
 
+// A window fading out after the hotkey's hide (toggle_motion.h) is hidden, to the rules and to the person.
 bool overlayVisible(const App& a) {
-    return a.window != nullptr && prAppWindowIsVisible(prStudioWindowAppWindow(a.window));
+    return a.window != nullptr && prAppWindowIsVisible(prStudioWindowAppWindow(a.window)) && !a.motion.hiding();
 }
 
 bool overlayActive(const App& a) {
-    return a.window != nullptr && prAppWindowIsActive(prStudioWindowAppWindow(a.window));
+    return a.window != nullptr && prAppWindowIsActive(prStudioWindowAppWindow(a.window)) && !a.motion.hiding();
 }
 
 void requestFrame(App& a) {
@@ -960,7 +1013,19 @@ void beginFrame(void* context, PrStudioWindow* window, const PrAppFrame* f) {
         a.revealFrameReady = !sprint || (a.boardRevealStep && a.board->readyToReveal(*a.boardRevealStep));
         return;
     }
-    if (a.overlay) {
+    // The hotkey's zoom and fade, one step a frame; a hide's last frame takes the window off the screen, at alpha 0, so
+    // nothing of it stays after (toggle_motion.h).
+    if (a.overlay && a.motion.moving()) {
+        PrAppWindow* moving = prStudioWindowAppWindow(window);
+        const ToggleMotion::Frame step = a.motion.frame(lockNow());
+        applyLook(moving, step.look);
+        if (step.orderOut) {
+            prAppWindowSetVisible(moving, false);
+            prAppWindowSetPointerPassthrough(moving, false);
+            scaleWindow(moving, 1);
+        }
+    }
+    if (a.overlay && !a.motion.hiding()) {
         PrSurface focusSurface{};
         if (prAppWindowSurface(prStudioWindowAppWindow(window), &focusSurface) == PrStatus_Ok)
             protectOverlayFocus(focusSurface, a.view.windowApp.surface.flags.protect_overlay_focus, a.rules.keyed());
@@ -1154,7 +1219,9 @@ void appEvent(void* context, PrStudioApp* studio, const PrAppEvent* e) {
         return;
     }
     if (e->kind == PrAppEventKind_Hotkey && e->tag == kHotkeyTag) {
-        carryOut(a, a.preparingReveal ? OverlayAct::Hide : a.rules.hotkey(overlayVisible(a), overlayActive(a)));
+        // The person's hotkey: its show and hide zoom and fade (carryOut), starting in this event.
+        carryOut(a, a.preparingReveal ? OverlayAct::Hide : a.rules.hotkey(overlayVisible(a), overlayActive(a)), false,
+            true);
     } else if (e->kind == PrAppEventKind_Timer && e->tag == kPolicyCheckTag) {
         const auto generation = a.view.application->refresh();
         if (generation == a.hotkeyGeneration) return;
@@ -1238,6 +1305,7 @@ void build(void* context, PrStudioWindow* window, PrLayoutNode root, PrVec2 exte
 
 bool laidOut(void* context, PrStudioWindow* window) {
     App& a = appOf(context);
+    if (a.motion.moving()) return true;     // a frame for each step of the toggle's zoom and fade
     if (a.bench == 0) {
 #if defined(__APPLE__)
         if (a.module) return a.module->wantsFrame(a.view);
@@ -1271,8 +1339,11 @@ void trace(void* context, const PrStudioWindowFrameTimes* t) {
                 // without taking the keyboard or asking; Return or a click asks.
                 prAppWindowSetOpacity(window, 1);
             } else {
-                // The completed frame must be visible before AppKit is asked to give the panel the keyboard.
-                prAppWindowSetOpacity(window, 1);
+                // The completed frame must be visible before AppKit is asked to give the panel the keyboard. The
+                // hotkey's show starts its zoom and fade here, from this frame, already part of the way in
+                // (toggle_motion.h revealed); any other show is whole at once.
+                applyLook(window, a.motion.revealed(lockNow()));
+                if (a.motion.moving()) prAppWindowRequestFrame(window);
                 prAppWindowFocus(window);
                 a.play(a.view.windowApp.surface.openChirp);
                 prAppTimerSet(prStudioWindowApp(a.window), kKeyCheckTag, kKeyCheckSeconds, 0);
@@ -1388,7 +1459,7 @@ int screenshot(App& a, const char* path, PrVec2 extent, float ratio) {
         click.pointer.position = PrVec2{(tab.left + tab.right) / 2, (tab.top + tab.bottom) / 2};
         click.pointer.clicks = 1;
         click.pointer.primary = true;
-        for (const auto kind : {PrAppEventKind_PointerDown, PrAppEventKind_PointerUp}) {
+        for (const PrAppEventKind kind : {PrAppEventKind{PrAppEventKind_PointerDown}, PrAppEventKind{PrAppEventKind_PointerUp}}) {
             click.kind = kind;
             routeSessionMenu(a.view, off.ui(), click);
         }
@@ -1398,6 +1469,22 @@ int screenshot(App& a, const char* path, PrVec2 extent, float ratio) {
         }
         for (int i = 0; i < 4; ++i)
             frame();
+    }
+    // --archive-ask: Command-W's modal over the AI's tab (window.star _modals archive_session), as Command-W opens it
+    // on the session the tab shows.
+    if (a.archiveShot) {
+        const std::uint64_t shown = a.view.shownSession ? a.view.shownSession() : 0;
+        if (shown == 0) {
+            std::fprintf(stderr, "nexus: --archive-ask needs an AI's tab in front that shows a session\n");
+            menuFailed = true;
+        } else {
+            if (!openModalCard(a.view, "archive_session", shown)) {
+                std::fprintf(stderr, "nexus: --archive-ask: the policy declares no archive_session modal\n");
+                menuFailed = true;
+            }
+            for (int i = 0; i < 4; ++i)
+                frame();
+        }
     }
     const int code = menuFailed ? 2 : off.write(path, a.backdrop) ? 0 : 1;
     a.view.board = nullptr;
@@ -1471,6 +1558,7 @@ int nexusClientMain(int argc, char** argv) {
     bool helpShot = false;          // --help-sheet: the screenshot shows the help sheet open (help_sheet.h)
     bool askShot = false;           // --ask-code: the screenshot shows the sign-in code's ask card (view.cpp askCard)
     bool sessionMenuShot = false;   // --session-menu: the screenshot shows the menu of the AI's sessions open
+    bool archiveShot = false;       // --archive-ask: the screenshot shows Command-W's question
     float helpScroll = 0;           // --help-scroll PX: scrolled that far down
     float shotWidth = 0, shotHeight = 0;    // --size WxH: the screenshot's size in points
     bool usage = false;
@@ -1504,6 +1592,8 @@ int nexusClientMain(int argc, char** argv) {
             askShot = true;
         } else if (std::strcmp(argv[i], "--session-menu") == 0) {
             sessionMenuShot = true;
+        } else if (std::strcmp(argv[i], "--archive-ask") == 0) {
+            archiveShot = true;
         } else if (std::strcmp(argv[i], "--help-sheet") == 0) {
             helpShot = true;
         } else if (std::strcmp(argv[i], "--help-scroll") == 0 && i + 1 < argc) {
@@ -1579,7 +1669,7 @@ int nexusClientMain(int argc, char** argv) {
     if (usage) {
         std::fprintf(stderr, "usage: nexus [--windowed] [--tab N] [--demo] [--demo-terminal] [--demo-image FILE.png] [--demo-image-alone FILE.png] "
             "[--demo-pending FILE] [--demo-held TEXT] [--screenshot PATH.png "
-            "[--backdrop] [--locked] [--size WxH] [--state FILE [--lost] [--hide-mode] [--help-sheet [--help-scroll PX]] [--ask-code] [--session-menu]]] [--bench FRAMES] [--print-window-config] [--server HOST]\n"
+            "[--backdrop] [--locked] [--size WxH] [--state FILE [--lost] [--hide-mode] [--help-sheet [--help-scroll PX]] [--ask-code] [--session-menu] [--archive-ask]]] [--bench FRAMES] [--print-window-config] [--server HOST]\n"
             "             [--server-command WORDS]\n");
         return 2;
     }
@@ -1695,51 +1785,21 @@ int nexusClientMain(int argc, char** argv) {
         else
             std::fprintf(stderr, "nexus: %s\n", machines.error.c_str());
     }
-    // The order the person last left the AI tabs in (tab_order.h), which the server's AIs take as they arrive.
-    // The stores of what the window keeps across launches are each a file in its home, which a screenshot of a state
-    // file never reads. They are read here, before the window shows, and written by the writer's thread, so that no
-    // frame waits on the disk; the writer makes every waiting write before nexus exits.
+    // What the window keeps across launches (client_home_keep.h): the AIs' order, the layout, the selected tab, the
+    // terminals, the text scale, hide mode, and the server's kept drafts and held messages, each a file in its home,
+    // which a screenshot of a state file never reads. They are read here, before the window shows, and written by the
+    // writer's thread, so that no frame waits on the disk; the writer makes every waiting write before nexus exits.
     static StoreWriter writer;
-    static TabOrderStore order;
-    static TabOrderStore terminalStore;
-    static TabOrderStore selection;
-    static TabOrderStore scale;
-    static TabOrderStore hideStore;
-    static KeptDraftsStore keptDrafts;
-    static ComposerStore composerStore;
-    std::vector<std::string> savedOrder;
-    sync::KeptDrafts kept;
-    bool keptReadable = false;
-    std::map<std::string, Composer> composers;
-    bool composersReadable = false;
+    static ClientHome clientHomeKept;
+    const bool live = shot == nullptr;
     if (!fromState) {
-        order = writer.wrap(fileTabOrderStore());
-        terminalStore = writer.wrap(fileTerminalsStore());
-        selection = writer.wrap(fileSelectedTabStore());
-        scale = writer.wrap(fileTextScaleStore());
-        hideStore = writer.wrap(fileHideModeStore());
-        keptDrafts = writer.wrap(fileKeptDraftsStore());
-        composerStore = writer.wrap(fileComposerStore());
-        std::string orderWarning;
-        savedOrder = loadTabOrderNames(order, &orderWarning);
-        if (!orderWarning.empty())
-            std::fprintf(stderr, "nexus: %s\n", orderWarning.c_str());
-        // The drafts kept for this window's server only: a draft goes back to an AI of that name on that server.
-        if (server != nullptr && keptServer(server)) {
-            std::string keptWarning;
-            kept = loadKeptDrafts(keptDrafts, server, &keptReadable, &keptWarning);
-            if (!keptWarning.empty())
-                std::fprintf(stderr, "nexus: %s\n", keptWarning.c_str());
-            // Every AI tab's held message and draft as the last window on this server left them (tab_order.h
-            // ComposerKeeper), given back as each AI's tab arrives.
-            std::string composerWarning;
-            composers = loadComposers(composerStore, server, &composersReadable, &composerWarning);
-            if (!composerWarning.empty())
-                std::fprintf(stderr, "nexus: %s\n", composerWarning.c_str());
-        } else if (server != nullptr) {
-            std::fprintf(stderr, "nexus: the server \"%s\" holds a space or a control character, so the drafts of "
-                "AIs taken off it are kept in this window only, until it quits\n", loggable(server).c_str());
-        }
+        clientHomeKept.openStores(writer, home);
+        ClientHomeRead what;
+        what.layout = live;
+        what.tabGiven = tabGiven;
+        what.terminals = live;
+        if (server != nullptr) what.server = server;
+        for (const std::string& line : clientHomeKept.read(what)) std::fprintf(stderr, "nexus: %s\n", line.c_str());
     }
     // What the window being restarted showed (client_restart.h): its drafts are given back with the kept ones (once
     // each), and the file goes once read.
@@ -1749,7 +1809,7 @@ int nexusClientMain(int argc, char** argv) {
         std::string text, why;
         RestartState saved;
         if (fileTabOrderStore(path).read(&text, &why) && parseRestartState(text, &saved, &why)) {
-            carryRestartDrafts(&kept, saved.drafts);
+            carryRestartDrafts(&clientHomeKept.keptDrafts(), saved.drafts);
             restored = std::move(saved);
         } else if (!why.empty()) {
             std::fprintf(stderr, "nexus: %s could not be restored (%s)\n", path.c_str(), why.c_str());
@@ -1769,39 +1829,19 @@ int nexusClientMain(int argc, char** argv) {
         if (!tabGiven) tab = model.active() + 1;
     }
 #endif
-    const bool live = shot == nullptr;
-    TabOrderStore layoutStore;
-    SavedLayout savedLayout;
-    bool haveLayout = false;
-    bool layoutReadable = true;
-    if (live) {
-        layoutStore = writer.wrap(fileLayoutStore());
-        std::string text, error;
-        if (layoutStore.read(&text, &error)) {
-            haveLayout = parseLayout(text, &savedLayout);
-            if (!haveLayout) error = "unrecognized or malformed layout";
-        }
-        if (!error.empty()) {
-            layoutReadable = false;
-            std::fprintf(stderr, "nexus: %s could not be restored (%s); leaving the file in place\n",
-                         layoutStore.where.c_str(), error.c_str());
-        }
-    }
-    TabLayout layout(std::move(savedLayout));
-    if (tabGiven) layout.personSelected();
+    // The terminals the window reopens: the saved layout's, or where there is none, the terminals' file's.
     std::vector<std::pair<std::size_t, std::string>> reopen;
+    const bool haveLayout = clientHomeKept.kept().haveLayout;
     if (haveLayout) {
+        TabLayout& layout = clientHomeKept.layout();
         reopen = layout.reopenTerminals(model);
         const auto savedTerminals = std::count_if(layout.saved().tabs.begin(), layout.saved().tabs.end(),
             [](const auto& row) { return row.key.starts_with("terminal:"); });
         if (static_cast<std::size_t>(savedTerminals) > reopen.size())
             std::fprintf(stderr, "nexus: the saved layout contains %zu terminals; reopening the first %zu\n",
                          static_cast<std::size_t>(savedTerminals), reopen.size());
-    } else if (live) {
-        std::string terminalsWarning;
-        for (const std::string& dir : loadTerminals(terminalStore, &terminalsWarning))
-            reopen.emplace_back(model.add_terminal(), dir);
-        if (!terminalsWarning.empty()) std::fprintf(stderr, "nexus: %s\n", terminalsWarning.c_str());
+    } else {
+        for (const std::string& dir : clientHomeKept.kept().terminals) reopen.emplace_back(model.add_terminal(), dir);
     }
     App a;  // Destroy the embedded VM before process-level thread-local teardown.
 #if defined(__linux__)
@@ -1830,16 +1870,15 @@ int nexusClientMain(int argc, char** argv) {
             if (!note.log.empty()) std::fprintf(stderr, "nexus: %s\n", note.log.c_str());
             if (!note.transcript.empty()) a.view.problem = note.transcript;
         }
-        a.host.layout = std::move(layout);
-        a.host.layoutStore = layoutReadable ? &layoutStore : nullptr;
-        a.view.restoreTabLayout = [&a] {
-            if (!a.view.windowApp.layoutGeneration) return;
-            a.host.groupPolicyReady = true;
-            a.host.restoreLayout();
-        };
         a.view.windowApp.update(*a.view.application, "dashboard", {}, false, false, 0, model.tab_count(), {});
         model.set_tab_groups(a.view.windowApp.groups);
         model.select_tab(savedTabPosition(model, SavedTab{}));
+        // The client home kept (client_home_keep.h): the AI strip, the layout, the text scale (the policy's range,
+        // now in) and hide mode, and each change of them, the selected tab, the terminals, the kept drafts and every
+        // AI tab's held message and draft saved as it happens, so a quit of any kind leaves them saved. A screenshot
+        // saves nothing. A saved AI's tab is selected when the server's AIs arrive; until then nothing overwrites it.
+        clientHomeKept.keep(a.host, false);
+        a.reopen = std::move(reopen);
         a.view.restoreTabLayout();
         if (haveLayout && !tabGiven) tab = model.active() + 1;
     }
@@ -1854,15 +1893,7 @@ int nexusClientMain(int argc, char** argv) {
     // selected once the server's AIs arrive (sync/ai_strip.h). A --tab past the tabs there at launch, with a
     // server, is judged once the server's AIs have arrived (below, after the link starts). A screenshot without
     // --tab uses the state file's primary chat when present, or the first tab.
-    SavedTab savedTab;
-    bool savedSelection = haveLayout && !a.host.layout.saved().selected.empty();
-    if (!tabGiven && live && !haveLayout) {
-        std::string selectionWarning;
-        savedTab = loadSavedTab(selection, &selectionWarning, &savedSelection);
-        if (!selectionWarning.empty())
-            std::fprintf(stderr, "nexus: %s\n", selectionWarning.c_str());
-        tab = savedTabPosition(model, savedTab) + 1;
-    }
+    if (!tabGiven && live && !haveLayout) tab = savedTabPosition(model, clientHomeKept.kept().savedTab) + 1;
     const bool tabWaits = sync::tabWaitsForAIs(tabGiven, server != nullptr, tab, model.tab_count());
     if ((model.tab_count() != 0 || tabGiven) && !tabWaits) {
         if (tab < 1 || !model.select_tab(tab - 1)) {
@@ -1881,61 +1912,10 @@ int nexusClientMain(int argc, char** argv) {
     // Escape hides the overlay, as the hotkey does; a normal window has nothing to hide.
     if (a.overlay)
         a.view.hide = [&a] { carryOut(a, a.rules.escape(overlayVisible(a))); };
-    // The AIs' order is saved as the person moves a tab, once the server's AIs are in the strip: a move before
-    // them (a terminal's) leaves the saved order as it was.
-    if (!fromState) {
-        a.view.moved = [&a] {
-            a.host.keepTerminals();
-            if (!a.host.strip.taken()) {
-                return;
-            }
-            std::string error;
-            if (!saveTabOrder(order, model, &error))
-                std::fprintf(stderr, "nexus: %s\n", error.c_str());
-        };
-    }
-    // Each change of the selected tab, and of the terminal tabs, is saved as it happens, so a quit of any kind leaves
-    // them saved. A screenshot saves nothing.
-    // A saved AI's tab is selected when the server's AIs arrive; until then nothing overwrites it. The drafts
-    // kept for AIs without a tab are saved as they change, unless their file did not read (tab_order.h).
-    const bool waitForSaved = live && server != nullptr && savedTab.kind == TabKind::AI;
-    a.host.strip = sync::AIStrip(std::move(savedOrder), waitForSaved ? savedTab.name : std::string(),
-        std::move(kept));
-    if (tabGiven || (savedSelection && !waitForSaved)) a.host.strip.personSelected();
-    if (live) {
-        a.host.keep = true;
-        a.host.terminalStore = &terminalStore;
-        a.host.selectionStore = &selection;
-        a.host.keptStore = keptReadable ? &keptDrafts : nullptr;
-        a.host.composers = ComposerKeeper(std::move(composers));
-        a.host.composerStore = composersReadable ? &composerStore : nullptr;
-        a.reopen = std::move(reopen);
-        a.view.selected = [&a] { a.host.personSelected(); };
-    }
-    // The text scale the person last chose, applied at the first frame, and each change saved as it is applied. A
-    // screenshot draws at the default scale and saves nothing.
-    if (live) {
-        std::string scaleWarning;
-        a.view.askedTextSteps = loadTextScale(scale, -a.view.windowApp.surface.ui.stepsDown(), a.view.windowApp.surface.ui.stepsUp(), &scaleWarning,
-            a.view.windowApp.surface.ui.defaultSteps(false));
-        if (!scaleWarning.empty())
-            std::fprintf(stderr, "nexus: %s\n", scaleWarning.c_str());
-        a.view.scaled = [&a] {
-            std::string error;
-            if (!saveTextScale(scale, a.look.textSteps, &error))
-                std::fprintf(stderr, "nexus: %s\n", error.c_str());
-        };
-        // Hide mode (Command-H, docs/policy.md "Hide mode"): on unless the person last turned it off, and each change
-        // saved as it is made. A screenshot shows every entry and saves nothing.
-        std::string hideWarning;
-        a.view.hideMode = loadHideMode(hideStore, &hideWarning);
-        if (!hideWarning.empty())
-            std::fprintf(stderr, "nexus: %s\n", hideWarning.c_str());
-        a.view.hideModeChanged = [&a] {
-            std::string error;
-            if (!saveHideMode(hideStore, a.view.hideMode, &error))
-                std::fprintf(stderr, "nexus: %s\n", error.c_str());
-        };
+    // A screenshot's strip: the state file's AIs, or the saved order; it keeps nothing.
+    if (!live) {
+        a.host.strip = clientHomeKept.strip();
+        if (tabGiven) a.host.strip.personSelected();
     }
     a.host.hitch = &a.hitch;
     a.restartFrom = std::move(restartFrom);
@@ -2111,12 +2091,17 @@ int nexusClientMain(int argc, char** argv) {
         // that AI's tab.
         a.host.attending = [&a] { return a.window != nullptr && overlayVisible(a) && overlayActive(a); };
 #if NEXUS_MACOS || defined(_WIN32) || defined(__linux__)
-        notificationsStart(options.wake);
-        // `active`: whether nexus's window has the keyboard as the notice is posted (notice_look.h).
-        a.host.notify = [&a](const FrameHost::Notice& n) {
-            postNotification(n.session, n.title, n.body, n.sound, n.whenActive, a.window != nullptr && overlayActive(a));
-        };
-        a.host.withdrawNotice = [](sync::SessionId session) { withdrawNotification(session); };
+        // A silent run (NEXUS_SILENT=1: tests, screenshots, the mock, benches; ui_audio_output.h) posts no system
+        // notification: no banner and no sound on the machine it runs on.
+        if (!uiAudioSilenced(std::getenv(kUiAudioSilentVariable))) {
+            notificationsStart(options.wake);
+            // `active`: whether nexus's window has the keyboard as the notice is posted (notice_look.h).
+            a.host.notify = [&a](const FrameHost::Notice& n) {
+                postNotification(n.session, n.title, n.body, n.sound, n.whenActive,
+                    a.window != nullptr && overlayActive(a));
+            };
+            a.host.withdrawNotice = [](sync::SessionId session) { withdrawNotification(session); };
+        }
 #endif
 #if NEXUS_LINK
         a.link = std::make_unique<link::ClientPort>(std::move(options));
@@ -2245,6 +2230,7 @@ int nexusClientMain(int argc, char** argv) {
     a.machines = std::move(machines.machines);
     a.demoTerminal = demoTerminal;
     a.sessionMenuShot = sessionMenuShot && fromState;
+    a.archiveShot = archiveShot && fromState;
     a.backdrop = backdrop && shot != nullptr;
     if (a.backdrop)
         a.look.overlay = true;

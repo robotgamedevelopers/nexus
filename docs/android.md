@@ -40,8 +40,8 @@ key that prints (`src/link/client.h`).
   `no_backup`, the app's no-backup files directory, with backups off (`allowBackup="false"`): a file of nexus's, as
   AGENTS.md has every key, and never in a backup. Its public line goes into the server's
   `~/.ssh/authorized_keys` behind `tools/nexus-ios-gate`, exactly as an iPhone's does.
-- **The server's host key** is trusted on first use and kept in `known_hosts` in the client home; a different key later
-  is refused.
+- **The server's host key** is trusted on first use and kept in `known_hosts` in `no_backup`, beside the device's key
+  (`src/main_android.cpp` gives the in-app ssh that directory); a different key later is refused.
 
 `android_ssh_unit` runs iOS's own cases of the in-app ssh (`tests/ios/ssh_unit.cpp`) through qemu.
 `android_ssh_functional` runs it end to end through qemu against iOS's fixture (`tests/ios/sshd_fixture.sh`): an sshd
@@ -128,10 +128,14 @@ adb shell am start -S -n com.robotgamedevelopers.nexus/.NexusActivity --es serve
 adb exec-out screencap -p > shot.png
 ```
 
-With no server named and none kept, the window asks for one (`src/server_choice.h`) and keeps it.
+With no server named and none kept, the window asks for one (`src/server_choice.h`) and keeps it; a server named with
+`--es server` is kept when none is, as on iOS, so the next launch from the launcher does not ask.
 
 **Where it keeps its files.** The client home is `files/.nexus/client` (HOME is the app's files directory, set before
-anything reads it); the device's key and `known_hosts` are in `no_backup`; the key's public line is copied to
+anything reads it), and it keeps there what every window keeps (`src/client_home_keep.h`): the AIs' order, the tab
+layout, the selected tab, the text scale, hide mode, and for its server the kept drafts and every AI tab's held message
+and draft, read as the link starts and written as they change and whenever the app leaves the foreground. The
+device's key and `known_hosts` are in `no_backup`; the key's public line is copied to
 `/storage/emulated/0/Android/data/com.robotgamedevelopers.nexus/files/nexus-ssh-key.pub`, which `adb pull` reads.
 
 **The log.** stdout and stderr go to the system log under the tag `nexus`, and Prax's own under `prax`:
@@ -153,7 +157,7 @@ rate and ratio), its first frame (size and safe area), and whenever it cannot dr
 ## Sounds
 
 The window plays the same cues as the desktop's and the iOS app's (`sounds` in `docs/policy.md`: send, hold, nudge,
-copy, tab, dialog, confirm, cancel, discard, step, ready), through the same voice (`src/ui_sounds.h`). Its output is an
+copy, tab, session_close, session_new, dialog, confirm, cancel, discard, step, ready), through the same voice (`src/ui_sounds.h`). Its output is an
 AAudio stream of nexus's own (`src/ui_audio_aaudio.h`, `src/ui_audio_android.cpp`), playback only: float frames, shared
 with other apps and never exclusive, low latency, opened when a cue comes and kept open while cues follow. The stream
 is the system's own sounds (usage `ASSISTANCE_SONIFICATION`, content `SONIFICATION`, as a key's click), so the system's

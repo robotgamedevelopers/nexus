@@ -4,6 +4,7 @@
 #include "sync/bus_envelope.h"
 #include "sync/notes.h"
 #include "sync/bus_peer.h"
+#include "sync/tab_sessions.h"
 #include "policy/session.h"
 
 #include <algorithm>
@@ -106,6 +107,27 @@ void applyStoredChange(StoredSession& s, const SessionChange& c) {
     }
 }
 
+void applyStoredStep(StoredSession& s, bool made, const std::vector<SessionChange>& changes) {
+    bool clean = s.info.clean;
+    bool dirtied = false;
+    for (std::size_t i = 0; i < changes.size(); ++i) {
+        const SessionChange& c = changes[i];
+        applyStoredChange(s, c);
+        if (c.close || c.clearTranscript) {
+            dirtied = true;     // a close, and a cleared context (an entry of its own kind in the store)
+        } else if (c.take) {
+        } else if (c.info) {
+            clean = made && i == 0 ? c.info->clean : clean;
+        } else if (c.driver) {
+        } else if (c.entry) {
+            dirtied = dirtied || c.entry->kind != EntryKind::Notice;
+        } else {
+            dirtied = true;     // a queued prompt
+        }
+    }
+    s.info.clean = clean && !dirtied;
+}
+
 const StoredSession* MemoryStore::find(SessionId id) const {
     auto it = sessions_.find(id);
     return it == sessions_.end() ? nullptr : &it->second;
@@ -151,13 +173,12 @@ bool MemoryStore::commit(SessionId id, const std::vector<SessionChange>& changes
         return false;
     }
     if (!changes.empty()) {
-        if (find(id) == nullptr) {
+        const bool made = find(id) == nullptr;
+        if (made) {
             ++next_;
         }
         StoredSession& s = sessions_[id];
-        for (const SessionChange& c : changes) {
-            applyStoredChange(s, c);
-        }
+        applyStoredStep(s, made, changes);
         if (changes.back().close) {
             closed_.emplace(id, std::move(s));
             sessions_.erase(id);
@@ -428,6 +449,10 @@ bool Hub::createSession(const Action& action, std::string* why, const std::strin
         return counted(action, "New session application: " + error, why, client);
     info.goal.clear();
     info.goalNextMs = 0;
+    // A new session has no name of its own yet: none is copied from the session it copies (sessionName).
+    info.name.clear();
+    info.harnessName.clear();
+    info.promptName.clear();
     if (requireDefault && !onDefaultInstance(info.instance, f))
         return counted(action, "The new session policy must select the recipient's default instance for bus delivery.", why, client);
     if (info.autoAccount) {
@@ -456,7 +481,11 @@ bool Hub::createSession(const Action& action, std::string* why, const std::strin
 // what it holds now: a session the AI works in, or with prompts waiting, is not closed, and says why.
 bool Hub::closeSession(const Action& action, std::string* why, const std::string& client) {
     const SessionId id = action.session;
-    if (!action.text.empty())
+    // An archive (Command-W, confirmed in the window): the same close, carried out while the AI works in the session
+    // too; closing ends its driver (Responder::closed), and with it the turn, as the stop key would. The transcript,
+    // queue and driver state are kept as they are.
+    const bool archive = action.text == kArchiveClose;
+    if (!action.text.empty() && !archive)
         return counted(action, "a close carries no text", why, client);
     if (store_.closed(id))
         return counted(action, "session " + std::to_string(id) + " is closed already", why, client);
@@ -485,8 +514,8 @@ bool Hub::closeSession(const Action& action, std::string* why, const std::string
         if (why != nullptr) *why = refused;
         return false;
     }
-    if (working || driver.openTurn != 0 || !driver.waiting.empty() || !driver.continuationPrompt.empty() ||
-            driver.modelLimitPending || !session->queue.empty()) {
+    if (!archive && (working || driver.openTurn != 0 || !driver.waiting.empty() || !driver.continuationPrompt.empty() ||
+            driver.modelLimitPending || !session->queue.empty())) {
         // Named by its command, not a key: the server does not know the keyboard the line is read on (a Mac's ⌘ esc is
         // Alt+Esc on a PC).
         const std::string refused = "This session was not closed: " + session->info.aiName +
@@ -502,12 +531,15 @@ bool Hub::closeSession(const Action& action, std::string* why, const std::string
         return false;
     }
     std::string failed;
-    if (!store_.commit(id, {{entry(EntryKind::Notice, "Session " + std::to_string(id) + " was closed. Its "
-            "transcript is kept on the server; its place is free for a new session."), {}}, closeChange()},
-            client, action.num, &failed)) {
+    // Nothing is written into the conversation: the server log says it (Glenn, 2026-12-04: "remove arll these, log
+    // only."; AGENTS.md "The server writes nothing of its own into a conversation").
+    const std::string ai = session->info.aiName;
+    if (!store_.commit(id, {closeChange()}, client, action.num, &failed)) {
         if (why != nullptr) *why = "session " + std::to_string(id) + " not closed: " + failed;
         return false;
     }
+    logQuiet(id, ai, archive ? "archived; the server keeps it, its transcript included" :
+                               "closed; its transcript is kept on the server, its place free for a new session");
     open_.erase(id);
     activity_.erase(id);
     activitySince_.erase(id);
@@ -641,19 +673,25 @@ std::string Hub::busStatus(SessionId from, const std::string& action,
     if (action.starts_with("status ")) {
         auto& [note, taking] = notes_[source->info.aiName];
         const std::string what = action.substr(7);
+        // Friends read one line of at most kStatusBytes: a longer text is kept to its first kStatusBytes (never in the
+        // middle of a character), and the answer says so (Johnny, 2026-12-05: a status cut with nothing said).
+        constexpr std::size_t kStatusBytes = 200;
+        std::string cut;
         if (what == "open" || what == "busy") taking = what;
         else if (what == "clear") note.clear(), taking.clear();
         else if (what.starts_with("text ")) {
             note = what.substr(5);
             for (auto& c : note) if (c == '\n' || c == '\r' || c == '\t') c = ' ';
-            if (note.size() > 200) {
-                std::size_t end = 200;
+            if (note.size() > kStatusBytes) {
+                std::size_t end = kStatusBytes;
                 while (end > 0 && (static_cast<unsigned char>(note[end]) & 0xC0) == 0x80) --end;
+                cut = " It was " + std::to_string(note.size()) + " bytes, cut to its first " + std::to_string(end) +
+                      ": friends read one line of at most " + std::to_string(kStatusBytes) + " bytes.";
                 note.resize(end);
             }
         } else return {};
         return "Your status, as friends read it with who: " + (note.empty() ? std::string("nothing said") : note) +
-               (taking.empty() ? "" : "; " + taking + " for new work") + ".";
+               (taking.empty() ? "" : "; " + taking + " for new work") + "." + cut;
     }
     if (action == "notify" || action.starts_with("notify on ") || action.starts_with("notify off ")) {
         // Which friend notes this AI gets (Glenn, 2026-12-02: "OK so each AI can filter them then"): every kind on
@@ -977,7 +1015,7 @@ bool Hub::wakeWithNotes(SessionId id) {
     return given;
 }
 
-std::vector<Undelivered> Hub::undelivered(std::uint64_t now) {
+std::vector<Undelivered> Hub::undelivered(std::uint64_t now, std::vector<Undelivered>* landed) {
     // The Nexus messages not yet in their recipient's turn: held by Nexus, or given to the driver and waiting; each
     // stuck once kStuckMs has passed since it was first seen so.
     std::vector<Undelivered> out;
@@ -992,8 +1030,10 @@ std::vector<Undelivered> Hub::undelivered(std::uint64_t now) {
         seen.insert(id);
         const auto [at, fresh] = stuckSeen_.try_emplace(id, now);
         (void)fresh;
-        if (now >= at->second + kStuckMs)
+        if (now >= at->second + kStuckMs) {
             out.push_back({id, prompt.substr(head.size(), open - head.size()), s->info.aiName});
+            stuckTold_.insert_or_assign(id, std::pair{session, out.back()});
+        }
     };
     readHeld();
     for (const auto& h : held_) look(h.session, h.prompt);
@@ -1001,6 +1041,13 @@ std::vector<Undelivered> Hub::undelivered(std::uint64_t now) {
         if (const auto* s = store_.find(id))
             for (const auto& waiting : s->driver.waiting) look(id, waiting);
     std::erase_if(stuckSeen_, [&](const auto& item) { return !seen.contains(item.first); });
+    // A message reported stuck and no longer waiting: its sender is told when it reached a turn (FriendNotes), and
+    // nothing when it went another way.
+    std::erase_if(stuckTold_, [&](const auto& item) {
+        if (seen.contains(item.first)) return false;
+        if (landed && store_.applied(deliveredKey(item.second.first, item.first))) landed->push_back(item.second.second);
+        return true;
+    });
     return out;
 }
 
@@ -1022,7 +1069,9 @@ void Hub::observeFriends() {
     friendsDirty_ = false;
     friendsRead_ = true;
     friendsReadMs_ = now;
-    friendNotes_.observe(now, friends(), undelivered(now), [&](const std::string& ai) { return notifyOff(ai); });
+    std::vector<Undelivered> landed;
+    const auto stuck = undelivered(now, &landed);
+    friendNotes_.observe(now, friends(), stuck, [&](const std::string& ai) { return notifyOff(ai); }, landed);
 }
 
 bool Hub::wakeFriends() {
@@ -1204,11 +1253,8 @@ bool Hub::deliverBus(const std::string& recipient, const std::string& key, const
     auto bus = std::make_shared<SessionEntry>(SessionEntry{EntryKind::Bus, label + "\n" + displayBody, true});
     bus->peer = responder_->busPeer();     // peer talk, where it opens a turn or goes into one (models/PeerTalk.tla)
     at = changes.insert(at, SessionChange{std::move(bus), prompt});
-    if (!notes.empty()) {
-        std::string shown;
-        for (const auto& note : notes) shown += (shown.empty() ? "" : "\n\n") + note;
-        changes.insert(at + 1, SessionChange{entry(EntryKind::Bus, std::string(kNativeBusPrefix) + "friends\n" + shown), {}});
-    }
+    // The friend notes ride in the prompt to the AI and are never drawn for the person (AGENTS.md "The server writes
+    // nothing of its own into a conversation").
     const bool accepted = store_.commit(sessionId, changes, receipt, 1, &problem);
     if (accepted && !notes.empty()) friendNotes_.given(recipient, goalClock_());
     if (accepted && native) mailTimes_[std::to_string(sessionId) + ":" + key].given = goalClock_();
@@ -1586,6 +1632,18 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
                 notices.emplace_back(answer(notice), std::string());
             if (plan.text)
                 text = &*plan.text;
+            // /name: the session's own name, or none (sync/tab_sessions.h sessionName), kept on the server; never a prompt.
+            // Silent: the session menu shows the name, and nothing goes into the transcript (Glenn, 2026-12-04, of a
+            // line saying the name: "i don't want to see shit like that.").
+            if (plan.delivery == policy::Delivery::Name) {
+                auto info = session.info;
+                info.name = shortName(plan.text ? *plan.text : std::string());
+                std::vector<SessionChange> changes;
+                if (info != session.info) changes.push_back(infoChange(std::move(info)));
+                const bool ok = commit(changes);
+                if (ok) refresh(action.session);
+                return ok;
+            }
             // Per harness (docs/goals.md, Glenn, 2026-12-02: "Per-harness. Goals are supposed to use the native goal
             // support, and only do it via text, if the harness doesn't have goal"): a harness with its own goal gets
             // its own command, and the goal shows only once the harness says it holds it (goalReported); Nexus sends
@@ -1643,17 +1701,15 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
                         SessionChange reset{};
                         reset.clearTranscript = true;
                         changes.push_back(reset);
-                    } else {
-                        // The same light blue bubble as a harness's own compaction (docs/compaction.md): one presentation
-                        // of a compacted context, whichever did it; still an answer, so an older window shows it too.
-                        auto said = std::make_shared<SessionEntry>(*answer("Context compacted for the next turn."));
-                        said->compaction = true;
-                        changes.push_back({said, {}});
                     }
+                    // A /compact the person typed writes nothing into the conversation (AGENTS.md "The server writes
+                    // nothing of its own into a conversation"; docs/compaction.md): the server log says it, and the AI
+                    // is told at its next turn (owe, below).
                     const bool ok = commit(changes);
                     if (responder_) responder_->sent(action.session, ok);
                     if (ok) {
                         ++contextResets_[ai];
+                        if (compact) logQuiet(action.session, ai, "compacted by the person's /compact");
                         // Compacted, its next turn opens with the ledger (docs/coming-back.md): the AI goes on with
                         // less of its context. Cleared, the person chose a fresh start: it is owed nothing.
                         if (compact)
@@ -1742,15 +1798,9 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
         const auto person = std::find_if(changes.begin(), changes.end(), [&](const SessionChange& c) {
             return c.entry && c.entry->kind == EntryKind::Person && c.entry->text == prompt;
         });
-        std::string shown;
-        for (const auto& note : notes) shown += (shown.empty() ? "" : "\n\n") + note;
-        const SessionChange display{entry(EntryKind::Bus, std::string(kNativeBusPrefix) + "friends\n" + shown), {}};
-        if (person != changes.end()) {
-            person->entry = entry(EntryKind::Person, *text);
-            changes.insert(person, display);
-        } else {
-            changes.insert(changes.begin(), display);
-        }
+        // The notes go to the AI in its prompt; the person's entry is their own words, and nothing of the notes is
+        // drawn (AGENTS.md "The server writes nothing of its own into a conversation").
+        if (person != changes.end()) person->entry = entry(EntryKind::Person, *text);
     } else if (kind == ActionKind::Send && responder_ != nullptr) {
         if (goalAsked) changes = responder_->sendGoal(action.session, *text);
         else if (goalReminder) changes = responder_->remind(action.session, *text);
@@ -1759,7 +1809,9 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
         // the AI not in ais.json) is not set: no goal is shown that the AI never got, and the notice says so.
         if ((goalSet || goalAsked) && !goalReminder && !responder_->admitted()) {
             if (goalChange) notices.erase(notices.begin() + std::ptrdiff_t(goalChange - 1));
-            changes.push_back({answer("The goal was not set: it did not reach " + ai + " (the notice above says why)."), {}});
+            // Not written into the conversation: the server log says it (AGENTS.md). The AI has no driver to tell.
+            logGoal("not set: it did not reach the AI's driver (the refusal says why)", action.session, ai,
+                    goalSet ? goalSet : goalAsked);
             goalSet = goalAsked = 0;
         }
     } else if (kind == ActionKind::Send) {
@@ -1773,6 +1825,12 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
         changes = responder_->stop(action.session);
     }
     changes.insert(changes.begin(), notices.begin(), notices.end());
+    // The person's first prompt in the session names it until it has a name of its own or the harness's (sessionLabel):
+    // taken once, kept on the server, in the prompt's own record; a slash command names nothing, and nor does the
+    // prompt a window sends by itself to a session Command-N made (Action::opening; Glenn, 2026-12-04: "Do not call
+    // the session let's begin :)", "it is new session until i actually type something").
+    if (!goalReminder && !action.opening && (kind == ActionKind::Send || kind == ActionKind::Queue))
+        nameFromPrompt(session, action.text, changes);
     const bool committed = commit(changes);
     if (responder_ != nullptr) {
         responder_->sent(action.session, committed);
@@ -1794,21 +1852,22 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
     return true;
 }
 
+void Hub::logQuiet(SessionId id, const std::string& ai, const std::string& what) const {
+    if (quietLog_) quietLog_("session " + std::to_string(id) + " (" + ai + "): " + what);
+}
+
 void Hub::logGoal(const char* what, SessionId id, const std::string& ai, std::size_t length) const {
     if (goalLog_) goalLog_("session " + std::to_string(id) + " (" + ai + "): goal " + what + ", " +
         std::to_string(length) + " bytes");
 }
 
 // A stored Codex text reminder predates native goals. Only the person can submit the
-// objective as a native command. Keep the former objective in the session's transcript.
+// objective as a native command. Its end goes to the server log, never into the transcript (AGENTS.md).
 static bool codexTextReminder(SessionId id, const SessionInfo& info, const Responder* responder) {
     return info.harness == "codex" && info.goalNextMs && !info.goal.empty() &&
         responder && !responder->nativeGoal(id, info).empty();
 }
 
-static SessionChange retiredCodexReminder(const SessionInfo& info) {
-    return {answer("The old text reminder ended. To set this goal in Codex, enter /goal " + info.goal), {}};
-}
 
 bool Hub::goalReported(SessionId id, const std::string& state, const std::string& text, const std::string& cause) {
     const auto* session = store_.find(id);
@@ -1818,9 +1877,10 @@ bool Hub::goalReported(SessionId id, const std::string& state, const std::string
     std::vector<SessionChange> changes;
     std::size_t length = 0;
     const char* what = nullptr;
+    std::string refusedBy;
     // The driver's first snapshot can arrive before serveGoals visits the session.
-    if ((state == "set" || state == "cleared") && codexTextReminder(id, info, responder_))
-        changes.push_back(retiredCodexReminder(info));
+    const bool retired = (state == "set" || state == "cleared") && codexTextReminder(id, info, responder_);
+    const std::size_t retiredLength = info.goal.size();
     if (state == "set") {
         if (text.empty() || (info.goal == text && info.goalNextMs == 0)) return false;
         info.goal = text;
@@ -1838,13 +1898,20 @@ bool Hub::goalReported(SessionId id, const std::string& state, const std::string
         if (!notice.empty()) changes.push_back({answer(notice), {}});   // the policy may stay silent
         what = "stopped";
     } else {
-        // Loud, with the harness's own words: a goal the harness did not take is never shown as active.
-        changes.push_back({answer("The goal command was not taken by " + ai + "'s harness: " +
-            (cause.empty() ? std::string("it gave no reason") : cause)), {}});
+        // A goal the harness did not take is never shown as active. Nothing is written into the conversation: the
+        // server log says it, and the AI is told at its next turn, in the return summary, which never renders
+        // (docs/coming-back.md; AGENTS.md "The server writes nothing of its own into a conversation").
+        refusedBy = cause.empty() ? std::string("it gave no reason") : cause;
         length = text.size();
         what = "command refused by the harness";
     }
-    if (!store_.commit(id, changes, {}, 0, nullptr)) return false;
+    if (!changes.empty() && !store_.commit(id, changes, {}, 0, nullptr)) return false;
+    if (retired) logGoal("old text reminder ended (Codex holds goals itself now: the person sets it with /goal)", id, ai,
+                         retiredLength);
+    if (!refusedBy.empty()) {
+        logQuiet(id, ai, "goal command refused by the harness: " + refusedBy);
+        owe(id, "Your harness did not take the goal command: " + refusedBy + ". No goal is set.", true);
+    }
     logGoal(what, id, ai, length);
     refresh(id);
     return true;
@@ -1860,10 +1927,12 @@ bool Hub::serveGoals() {
                 (session->info.aiName == kPrimaryChat && !isPrimary(id))) continue;
         if (codexTextReminder(id, session->info, responder_)) {
             auto info = session->info;
-            auto notice = retiredCodexReminder(info);
+            const std::size_t length = info.goal.size();
             info.goal.clear();
             info.goalNextMs = 0;
-            if (!store_.commit(id, {std::move(notice), infoChange(std::move(info))}, {}, 0, nullptr)) break;
+            if (!store_.commit(id, {infoChange(std::move(info))}, {}, 0, nullptr)) break;
+            logGoal("old text reminder ended (Codex holds goals itself now: the person sets it with /goal)", id,
+                    session->info.aiName, length);
             refresh(id);
             changed = true;
             continue;
@@ -1901,7 +1970,9 @@ bool Hub::make(const Action& action, const SessionInfo& info, std::string* why, 
     }
     const SessionId id = store_.nextId();
     std::string failed;
-    if (!store_.commit(id, {infoChange(info)}, client, action.num, &failed)) {
+    SessionInfo made = info;
+    made.clean = true;      // nothing in it yet (SessionInfo::clean)
+    if (!store_.commit(id, {infoChange(made)}, client, action.num, &failed)) {
         if (why != nullptr) {
             *why = "no session made for " + action.aiName + ": " + failed;
         }
@@ -2049,6 +2120,19 @@ bool Hub::set(const Action& action, std::string* why, const std::string& client,
         if (switched) responder_->accountSwitched(action.session);
     }
     return true;
+}
+
+void Hub::nameFromPrompt(const StoredSession& session, const std::string& prompt, std::vector<SessionChange>& changes) {
+    // The info as this step leaves it: a change earlier in the step (a goal set, say) is built on, never undone.
+    const SessionInfo* now = &session.info;
+    for (const auto& c : changes)
+        if (c.info) now = &*c.info;
+    if (!now->promptName.empty()) return;
+    const auto start = prompt.find_first_not_of(" \t\r\n");
+    if (start == std::string::npos || prompt[start] == '/') return;
+    auto info = *now;
+    info.promptName = shortName(prompt);
+    if (!info.promptName.empty()) changes.push_back(infoChange(std::move(info)));
 }
 
 bool Hub::commit(SessionId id, const std::vector<SessionChange>& changes, std::string* why) {
@@ -2233,17 +2317,13 @@ bool Hub::settle(std::vector<std::string>* report, const std::string& cause, con
     return true;
 }
 
-// A session whose AI a change took out of ais.json: one notice, then its responder stops what runs in it. Its
-// account, instance, transcript and queue are kept as they are.
+// A session whose AI a change took out of ais.json: one server log line (never a transcript entry: AGENTS.md "The
+// server writes nothing of its own into a conversation"), then its responder stops what runs in it. Its account,
+// instance, transcript and queue are kept as they are.
 bool Hub::removed(SessionId id, const std::string& aiName, const std::string& cause,
                   std::vector<std::string>* report) {
-    const std::string notice = aiName + " was taken out of ais.json (" + cause + "), so nexus-server stopped "
-        "any work running in this session and ended its driver. This session, its transcript and its queued prompts "
-        "are kept, and the queued prompts go on if " + aiName + " is added to ais.json again.";
-    std::string failed;
-    if (!store_.commit(id, {SessionChange{entry(EntryKind::Notice, notice), {}}}, std::string(), 0, &failed)) {
-        return false;
-    }
+    logQuiet(id, aiName, "taken out of ais.json (" + cause + "): its work was stopped and its driver ended; the "
+             "session, its transcript and its queued prompts are kept, and go on if it is added again");
     refresh(id);
     if (report != nullptr) {
         report->push_back("session " + std::to_string(id) + " (" + aiName + "): its AI was removed, so its work "
@@ -2999,9 +3079,14 @@ void Hub::signInEnrolled(const std::string& account, const std::string& provider
         }
         if (!refused.empty()) {
             if (signOut_) signOut_(*a);
+            // Nothing is written into a conversation: the server log says it (AGENTS.md; Glenn, 2026-12-04). The
+            // sign-in card asks again (signInExited, needSignIn).
             const std::string said = "Could not sign in to " + account + ": " + refused;
-            dropSwitches(account, said);
-            tellAccount(account, said + ".");
+            if (quietLog_) quietLog_("account " + account + ": " + said);
+            if (secretEvents_ != nullptr) secretEvents_->logged(SecretLog{0, account, "login", said + "."});
+            // The switch the person asked for did not happen: the sessions waiting on it are told, with a cause of
+            // their own (KEEP: silent, the person believes the work and the billing moved).
+            dropSwitches(account, "The sign-in to " + account + " was refused (" + refused + ")");
             signInExited(account, id, refused);
             return;
         }
@@ -3085,6 +3170,7 @@ void Hub::signInExited(const std::string& account, std::uint64_t id, const std::
     auto effects = signIns_.exited(account, id, why);
     const auto* a = accounts_ ? accounts_->account(account) : nullptr;
     if (a && (a->requiresVerifiedEmail() || (a->provider == "codex" && !a->email.empty())) && !effects.notes.empty() && !why.empty()) {
+        // A sign-in note is logged, never written into a conversation (noteAccount; AGENTS.md).
         effects.notes.front().text = "Could not sign in to " + a->email + ". " + why;
     }
     signInEffects(effects);
@@ -3171,9 +3257,9 @@ bool Hub::signOutAction(const Action& action, std::string* why, const std::strin
     const auto flow = signIns_.flowOf(name);
     if (!account || session->info.account != name ||
             (!isPrimary(action.session) && !accounts_->linked(session->info.aiName, name))) {
-        error = "The account selection changed. Select the account to sign out and try again.";
+        error = "The account selection changed. Select the account to log out and try again.";
     } else if ((!enrollsByHelper(account->provider) && account->provider != "claude") || !signOut_) {
-        error = "This server cannot sign out this provider.";
+        error = "This server cannot log out this provider.";
     } else if (desk_.busy(name) || (flow && flow->second != SignInState::Needed)) {
         error = "Finish or cancel the open sign-in for this account, then retry /logout.";
     } else {
@@ -3367,7 +3453,16 @@ bool repeatsNewest(const std::vector<EntryRef>& transcript, const std::string& a
 
 } // namespace
 
+// A line about an account's login that the person is not shown (a sign-in captured, declined, expired or needed; a
+// login stored; signed in as its email): the server log has it, and no session's transcript (AGENTS.md "The server
+// writes nothing of its own into a conversation"; the sign-in card asks by itself). The AI is not told it either: it
+// is about the person's sign-in.
 void Hub::noteAccount(const std::string& account, const std::string& text) {
+    if (secretEvents_ != nullptr) secretEvents_->signInLogged("account " + account + ": " + text);
+}
+
+// A line every session on the account is shown, once (a value the person gave that was dropped).
+void Hub::writeAccount(const std::string& account, const std::string& text) {
     for (SessionId id : store_.ids()) {
         const StoredSession* s = store_.find(id);
         if (s == nullptr || s->info.account != account || repeatsNewest(s->transcript, account, text)) {
@@ -3639,6 +3734,9 @@ void Hub::secretEffects(const SecretEffects& effects) {
         if (secretEvents_ != nullptr) {
             secretEvents_->noted(n);
         }
+        // Only a value the person gave that was dropped is shown (SecretNote::told); every other note is in the
+        // server log already (SecretEffects::log) and the asking AI has its tool answer (AGENTS.md).
+        if (!n.told) continue;
         if (n.asker != 0 && store_.find(n.asker) != nullptr) {
             std::string failed;
             if (store_.commit(n.asker, {SessionChange{entry(EntryKind::Notice, n.text), {}}}, std::string(), 0,
@@ -3647,7 +3745,7 @@ void Hub::secretEffects(const SecretEffects& effects) {
             }
         }
         if (n.toAccount) {
-            noteAccount(n.account, n.text);
+            writeAccount(n.account, n.text);
         }
     }
     if (effects.changed) {
@@ -4361,6 +4459,11 @@ void Hub::serverStarted() {
         std::string said = "The nexus server started again at " + utcOf(now) + " (a restart, a crash or a swap to a new "
             "build). Your harness started fresh, so any programs and sub-agents it ran before then have ended.";
         if (s->driver.working || s->driver.openTurn) said += " You were working when it stopped: that turn was cut.";
+        // Never a transcript entry: the AI is told at its next turn, in the return summary, a prefix of that turn's
+        // prompt that no window draws (docs/coming-back.md); the person sees nothing, and the server log has it
+        // (Glenn, 2026-12-04: "remove arll these, log only.", "I'm talking only about what i see.").
+        logQuiet(id, s->info.aiName, std::string("the server started again; its harness starts fresh") +
+                 (s->driver.working || s->driver.openTurn ? ", and the turn it was working on was cut" : ""));
         owe(id, std::move(said), true);
     }
 }

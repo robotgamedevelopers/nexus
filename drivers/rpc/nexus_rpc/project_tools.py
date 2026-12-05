@@ -15,7 +15,7 @@ import tempfile
 
 from . import broker_tools, bus_tool, secret_tool, config_tool, house_tool, vault_tool, registry_tool, cairn_tool, nova_tool, reserve_tool, roadmap_tool, roots, sprint_tool, toolkit
 from . import result_cap
-from .account_runtime import cache_env, nova_reserve_dir, nova_stand_ins
+from .account_runtime import cache_env, mcp_spec, nova_reserve_dir, nova_stand_ins
 from .tool_link import with_note
 from .antigravity_account import write_project_agents
 from .git_grant import SOCKET_ROOT, push_guard, with_push_guard
@@ -80,9 +80,6 @@ def muse_choice(params, session, tools):
 # The login's private state: never the workspace, and never opened to the shell as a toolchain.
 PROTECTED = (".nexus", ".ssh", ".config", ".codex", ".claude", ".gemini", ".grok", ".local/share", "Library")
 # The PATH a shell gets when the person's own shell startup gives none.
-# The machine's /tmp, which every walled command writes (shell_command). A name so the process wall's functional test can
-# put it beside its stand-in home: a checkout under /tmp would otherwise have the home inside it.
-MACHINE_TMP = Path("/tmp")
 SYSTEM_PATH = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 # Directories the wall reads without a grant, so a PATH folder in one needs none.
 # An allow-list, the wall's own (tools/sandbox darwinRoots, models/MCProcessWall.tla): never /System, /Library or
@@ -382,10 +379,8 @@ def shell_command(wall, root, scratch, command, setup=None):
     # The GitHub grant's sockets (git_grant): the wall reaches a unix socket only inside a --write.
     for write in setup.get("writes", []):
         argv += ["--write", str(write)]
-    # The machine's /tmp, as it resolves (/private/tmp on macOS): written, as AGENTS.md has it (the work dir and tmp),
-    # and none of its unix sockets reached, since tmux's and the ssh agent's live there (nexus-sandbox --deny-sockets).
-    tmp = str(MACHINE_TMP.resolve())
-    argv += ["--write", tmp, "--deny-sockets", tmp]
+    # No shared temporary directory: the AI's own tmp (scratch, its TMPDIR) is the only one written, as in every other
+    # harness's wall (owner's security sweep, 2026-11-30: tmp in every wall is a per-AI tmp, never /tmp).
     for name in dict.fromkeys([*caches, *setup["env"]]):
         argv += ["--env", name]
     return [*argv, "--", "/bin/sh", "-c", command], env
@@ -768,12 +763,13 @@ def keep_room(room, sid):
 
 
 @asynccontextmanager
-async def project_tools(home, cwd, keep_out, sender=None, *, health=None, native_send=None, query_bus=None, ledger=None, source=None, house=None, roadmap=None, fleet_config=None, vault=None, cairn=None, reserve=None, toolkit_path=None, wall=None, routes=None, admin=False, git_grant=None, broker=None, sprint=None, nova=None, resume=None, link=None, conversation=None, instructions=None, banner=SESSION_BANNER, memory=None, ask_secret=None, write_dirs=(), read_dirs=()):
+async def project_tools(home, cwd, keep_out, sender=None, *, health=None, native_send=None, query_bus=None, ledger=None, source=None, house=None, roadmap=None, fleet_config=None, vault=None, cairn=None, reserve=None, toolkit_path=None, wall=None, routes=None, admin=False, git_grant=None, broker=None, sprint=None, nova=None, resume=None, link=None, conversation=None, instructions=None, banner=SESSION_BANNER, memory=None, ask_secret=None, write_dirs=(), read_dirs=(), mcp=None):
     """`conversation`, for an Antigravity AI's walled shell: a call that returns its conversation id, for the grants
     of its own harness data (antigravity_grants). `instructions`: the AI's standing instructions, for the room's
     sub-agent definition (antigravity_account.write_project_agents). `banner`: when a result carries the wall's line
     (WallBanner). `memory`: the AI's own memory directory (memory.open_memory_dir), which its shell writes
-    (with_memory)."""
+    (with_memory). `mcp`: the command the harness starts to reach these tools, when it is not `nc -U` on the socket
+    (account_runtime.mcp_spec: nexus-sandbox dial in a Linux wall)."""
     # nexus_sandbox runs the packaged sandbox, an admin's session included (whose shell has no wall).
     sandbox = wall
     # nexus_fleet's context: the admin mark, and the server's fleet-config directory and the AI's name.
@@ -835,9 +831,9 @@ async def project_tools(home, cwd, keep_out, sender=None, *, health=None, native
                     result = await ask_secret(params.get("arguments"))
                 elif method == "tools/call" and broker and params.get("name") in broker_tools.NAMES:
                     # GitHub and ssh on the person's logins, run here outside the AI's sandbox (broker_tools).
-                    # A copy reads from or lands in the AI's work directory or its tmp (its TMPDIR and /tmp).
+                    # A copy reads from or lands in the AI's work directory or its own tmp (its TMPDIR).
                     result = await broker_tools.call(params["name"], params.get("arguments"), **broker,
-                                                     tmp=(scratch, "/tmp"))
+                                                     tmp=(scratch,))
                 elif method == "tools/call" and toolkit_path and params.get("name") == toolkit.NAME:
                     result = await asyncio.to_thread(toolkit.call, toolkit_path, params.get("arguments", {}))
                 elif method == "tools/call" and reserve and params.get("name") == reserve_tool.NAME:
@@ -914,7 +910,7 @@ async def project_tools(home, cwd, keep_out, sender=None, *, health=None, native
 
         server = await asyncio.start_unix_server(serve, str(socket), limit=2**20)
         async with server:
-            spec = {"command": "/usr/bin/nc", "args": ["-U", str(socket)]}
+            spec = mcp or mcp_spec(socket)
             write_project_agents(room / ".agents", json.dumps({"mcpServers": {"nexus_project": spec}}),
                                  instructions=instructions, project=str(root) if root else None)
             try:

@@ -156,6 +156,9 @@ struct SecretNote {
     std::string account;
     std::string text;
     bool toAccount = false;     // a login nexus captured itself: the note goes in every session on the account
+    // Shown to the person: a value they gave that was dropped (AGENTS.md "The server writes nothing of its own into a
+    // conversation" keeps only these). Every other note is in server.log alone, with its SecretLog.
+    bool told = false;
 };
 
 // A line of server.log: the request id, the account, what happened (one word: "asked", "stored", "holding", "late",

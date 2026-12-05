@@ -43,8 +43,9 @@ its C++ interfaces or its build configuration take effect on the next launch. In
 build with this support also takes one relaunch. A Developer ID build requires the replacement to
 meet its signing requirement. Local builds use ad-hoc signing by default.
 
-On a Mac with an active graphical login, `python3 tests/window/client_reload_mac.py build` exercises
-an isolated window and temporary app copies using a single-configuration Ninja build.
+On a Mac with an active graphical login that no person is using, `NEXUS_TEST_DISPLAY=1 python3
+tests/window/client_reload_mac.py build` exercises an isolated window and temporary app copies using a
+single-configuration Ninja build; without `NEXUS_TEST_DISPLAY=1` it refuses, as every test that opens a window does.
 
 The overlay is a see-through window over the whole screen, above other apps and their fullscreen
 Spaces, with no Dock icon.
@@ -99,8 +100,9 @@ the Keychain, the environment or another tool's directory (`~/.claude` included)
 ```
 ~/.nexus/client/                the window
     config                      its settings: `nova-config <path>`, `server <host>`
-    tab-order.txt, selected-tab.txt, text-scale.txt, terminals.txt
-                                its saved order, selection, text size and terminals
+    tab-order.txt, tab-layout.json, selected-tab.txt, text-scale.txt, hide-mode.txt, terminals.txt
+                                its saved order, layout, selection, text size, hide mode and terminals (every
+                                window, desktop, iOS and Android, keeps these through src/client_home_keep.h)
     kept-drafts.txt, kept-drafts.lock
                                 the drafts of AIs taken off a server, kept by server and name until they return,
                                 and the lock every window's change of them takes
