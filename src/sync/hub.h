@@ -488,8 +488,19 @@ public:
     // until one cannot be. Returns whether any went. The server calls it on every pass.
     bool deliverHeld();
     // Session `id`'s driver was written `text`, a turn's prompt or a message into its running turn: each Nexus AI's
-    // message in it is delivered, now (Supervisor Output::busWritten).
-    void busWritten(SessionId id, const std::string& text);
+    // message in it is delivered, now (Supervisor Output::busWritten), in turn `turn` (the turn open after the write;
+    // 0 for none), which is kept beside it so that a restart that cuts that turn finds it (putBackCutTurn).
+    void busWritten(SessionId id, const std::string& text, std::uint64_t turn = 0);
+    // The turn `state.openTurn` of session `id` was cut by a restart (Supervisor: "nexus-server restarted while ... was
+    // answering"): "delivered" was recorded when its writes were decided (busWritten, in the store's batch), and their
+    // bytes go to the driver only after the batch's flush, so a server that died between the two left them unread
+    // though their senders were told DELIVERED. Each Nexus AI's message written in that turn goes back to wait, once,
+    // ahead of what waits (after a leading prompt `keepFirst` says is the server's own) and in the order it was sent,
+    // and what its id says is queued again until it is written again (models/BusMail.tla Crash, NoneOnlyInACutTurn).
+    // A message the AI did read before the cut is given again too: the cut turn never finished with it. Returns how
+    // many went back. The caller builds the session's supervisor over `state` (Drivers::startSession).
+    std::size_t putBackCutTurn(SessionId id, DriverState& state,
+                               const std::function<bool(const std::string&)>& keepFirst);
     // Session `id`'s driver could not be started while `waiting` waited for it: each Nexus AI's message among them is
     // marked, and stays queued for the next start.
     void busWakeFailed(SessionId id, const std::vector<std::string>& waiting);
@@ -877,6 +888,13 @@ private:
     static std::string heldKey(SessionId session, const std::string& id);
     static std::string mailKey(SessionId session, const std::string& id);
     static std::string deliveredKey(SessionId session, const std::string& id);
+    // How many times a message was put back after a restart cut its turn (putBackCutTurn): delivered while
+    // deliveredKey's count is past this one's.
+    static std::string againKey(SessionId session, const std::string& id);
+    // That a message was written in turn `turn` of its session (busWritten), for putBackCutTurn.
+    static std::string turnMailKey(SessionId session, std::uint64_t turn, const std::string& id);
+    // Whether a message given to session `session` is delivered now: written in a turn not cut since.
+    bool mailDelivered(SessionId session, const std::string& id) const;
     static std::string wakeFailedKey(SessionId session, const std::string& id);
     std::vector<SignInOffer> publicOffers() const;
     void needSignIn(const std::string& account);

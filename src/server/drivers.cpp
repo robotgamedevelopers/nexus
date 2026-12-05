@@ -993,6 +993,9 @@ bool Drivers::startSession(sync::SessionId id, Millis now) {
         showResolved(id, r);
         return true;
     }
+    // A turn a restart cut: the messages from other AIs written in it wait again, given once more (their bytes may not
+    // have reached the driver before the server died: Hub::putBackCutTurn; models/BusMail.tla Crash).
+    if (state.openTurn != 0 && hub_ != nullptr) hub_->putBackCutTurn(id, state, isServerPrompt);
     std::string dropped;
     if (!r.problem.empty() && !state.waiting.empty()) {
         dropped = std::to_string(state.waiting.size()) + " prompt" + (state.waiting.size() == 1 ? "" : "s") +
@@ -1976,10 +1979,10 @@ bool Drivers::run(sync::SessionId id, Output out, Millis now, bool committed, bo
         if (hub_ != nullptr) {
             // Other AIs' messages written to the driver are delivered; ones that wait when its start failed met a
             // failed wake (Hub::busWritten, Hub::busWakeFailed; models/BusMail.tla Open, WakeFail).
-            for (const std::string& text : o.busWritten) {
-                hub_->busWritten(id, text);
-            }
             const Supervisor& sup = slots_.at(id).sup;
+            for (const std::string& text : o.busWritten) {
+                hub_->busWritten(id, text, sup.state().openTurn);
+            }
             const bool failed = std::any_of(o.effects.begin(), o.effects.end(),
                 [](const Effect& e) { return !e.problemCode.empty(); });
             if (failed && sup.state().openTurn == 0 && !sup.state().waiting.empty()) {

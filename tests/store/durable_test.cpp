@@ -1413,7 +1413,7 @@ void test_native_bus_held() {
               "what waits.");
         clock += 1000;
         hub.busWritten(bo, "2 messages from other AIs waited for you.\n\n[1 of 2]\n" + driver.given[0] + "\n\n[2 of 2]\n" +
-                           driver.given[1]);
+                           driver.given[1], 4);
         CHECK(hub.busDelivery(1, first) == "DELIVERED at 2025-12-01T12:03:11Z: bo was given it in a turn.");
         CHECK(hub.busDelivery(1, second) == "DELIVERED at 2025-12-01T12:03:11Z: bo was given it in a turn.");
         // The sender asks by the status query; an id it did not send is answered so, in words.
@@ -1442,6 +1442,39 @@ void test_native_bus_held() {
     hub.useAccounts(registry, nullptr);
     CHECK(hub.busDelivery(1, first) == "DELIVERED at a time not known (before the server last started): bo was given it "
           "in a turn.");
+
+    // The restart cut turn 4, the one they were written in (cold audit 2026-12-05: "delivered" was recorded when the
+    // write was decided, and a server that died before the bytes went left them unread). Both wait again, after the
+    // server's own prompt to go on and in the order they were sent; the third, given and not yet written, is where it
+    // was. What their ids say is queued again, and says why.
+    DriverState cut;
+    cut.openTurn = 4;
+    cut.waiting = {"go on", "later prompt"};
+    cut.waitingGoals = {1};
+    const auto serverFirst = [](const std::string& p) { return p == "go on"; };
+    CHECK(hub.putBackCutTurn(bo, cut, serverFirst) == 2);
+    CHECK(cut.waiting.size() == 4 && cut.waiting[0] == "go on" && has(cut.waiting[1], "(id " + first + ")") &&
+          has(cut.waiting[2], "(id " + second + ")") && cut.waiting[3] == "later prompt");
+    CHECK(cut.waitingGoals == std::vector<std::uint64_t>{3});
+    const std::string again = hub.busDelivery(1, first);
+    CHECK(again.starts_with("QUEUED ") && has(again, "A restart of nexus cut the turn it was written in"));
+    // Put back already (its supervisor's state kept): not twice.
+    CHECK(hub.putBackCutTurn(bo, cut, serverFirst) == 0 && cut.waiting.size() == 4);
+    // A restart again before that state was kept: put back again, counted once.
+    DriverState twice;
+    twice.openTurn = 4;
+    CHECK(hub.putBackCutTurn(bo, twice, serverFirst) == 2 && twice.waiting.size() == 2);
+    CHECK(hub.busDelivery(1, first).starts_with("QUEUED "));
+    // Written again, in turn 5: delivered, once more than it was put back.
+    hub.busWritten(bo, cut.waiting[1], 5);
+    hub.busWritten(bo, cut.waiting[2], 5);
+    CHECK(hub.busDelivery(1, first).starts_with("DELIVERED ") && hub.busDelivery(1, second).starts_with("DELIVERED "));
+    // A turn with no message of theirs cut later: nothing goes back; no turn open: nothing.
+    DriverState later;
+    later.openTurn = 6;
+    CHECK(hub.putBackCutTurn(bo, later, serverFirst) == 0 && later.waiting.empty());
+    later.openTurn = 0;
+    CHECK(hub.putBackCutTurn(bo, later, serverFirst) == 0);
 }
 
 // Coming back (docs/coming-back.md; models/Ledger.tla): what an AI declares it owns, its presence, the ledger and the
