@@ -204,9 +204,10 @@ feed last) it stands `caret_gap` after the last character. Inside the text it is
 point (fixed rule). At the end of a hidden closing marker it takes its line's top and bottom from the last visible text.
 It shows only while the prompt has the focus, nothing is selected, and no picker or secret card takes the input.
 
-**Light.** Build this: the caret pulses in every state of the AI, idle included, on the shown tab's caret clock: seconds
-since the tab was first shown (or since the restart after its last nudge), half a cycle out of phase with the one-pip
-pulse (fixed phase); with animation off it is held fully lit. So its cycle, curve, floor and HDR peak are the scanner's
+**Light.** Build this: the caret pulses in every state of the AI, idle included, half a cycle out of phase with the
+one-pip pulse (fixed phase, R077). While the AI works, the caret runs on the pip's clock, so when the pip is bright the
+caret is dim. While the AI is idle, the caret's clock runs from the tab's first showing (or from the restart after its
+last nudge). With animation off it is held fully lit. So its cycle, curve, floor and HDR peak are the scanner's
 (`transcript_style.scanner_seconds` 1.5 s and the rest, 06), and it never blinks off. A nudge moves the clock's origin,
 so the caret's phase jumps at the press; it does not go dark with the bar. Animation is off with
 `transcript_style.idle_animations` off, with Reduce Motion, or under the battery rule (08).

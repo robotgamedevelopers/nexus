@@ -229,7 +229,8 @@ sweep's start. So the head drags a tail of cooling lamps, and the tail flips sid
 
 A row of one lamp does not sweep. Its light is `lerp(scanner_pulse_floor, 1, curve(phase))` over the same cycle and
 curve: shipped, it breathes from 0.12 to full and back every 1.5 s, easing at both ends. The caret is the same pulse
-half a cycle out of phase, on its own clock (R077; part 05).
+half a cycle out of phase (R077): while the AI works it runs on the pip's clock, so when the pip is bright the caret
+is dim; while idle its clock runs from the tab's first showing (part 05).
 
 ### Pips come and go whole
 
@@ -461,7 +462,8 @@ is not:
 In the session menu under an AI's tab (part 07 owns the menu), each row starts with a round light for that session's
 state: a circle of the light size across, the light gap before the label, radius half its size. The row of the session
 the tab shows takes the tab's own cursor, so a prompt just sent, or a session just asked for, shows working at once, and
-during a credits check it shows no light, as the cursor shows none; other rows take the server's state.
+during a credits check or while idle out of credits it shows no light, as the cursor shows none; other rows take the
+server's state.
 
 Build this: each session-menu light is steady, never breathing: blue while its AI works (Busy or Working), grey
 stopped, red down (R035).
@@ -469,7 +471,8 @@ stopped, red down (R035).
 | State | Light |
 |---|---|
 | Busy, Working | `ui_style.cursor_busy_bright_*`, about `#8ddcff`, light blue |
-| Idle, None (including idle out of credits) | `prompt_style.fill`, the prompt's grey |
+| Idle, None | `prompt_style.fill`, the prompt's grey |
+| Out of credits, idle | none: no light (the tab's cursor draws none, 6.3) |
 | Down | `ui_style.cursor_down_*`, about `#ea3d38`, red |
 | Credits check | none: no light (the tab's cursor draws none, 6.3) |
 | Lost | a hollow ring in the prompt's grey (R032) |
