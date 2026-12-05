@@ -14,9 +14,12 @@
 //     frame (Glenn, 2026-12-04: "remove the account selection double click on tab for AIs");
 //   - a sideways drag from the tab is the tab's move, as ever;
 //   - Command-N sends one create, and the new session, once the server holds it, is at the top and shown;
-//   - Command-Up/Down open the menu under the tab in the frame of the press, the shown session lit, one session or
-//     many; each press moves the light a row, stopping at the ends (ui_flags session_menu_wrap_sessions, shipped false:
-//     "up/down might not wrap either, i'll have to see how it feels. maybe it should not wrap. yes."; true wraps), and
+//   - Command-Up/Down open the menu under the tab in the frame of the press, the light one step from the shown session
+//     (Down the next, Up the previous; the tick stays on the shown one; Glenn, 2026-12-05: "always go +1 or -1 from the
+//     current session"), one session or
+//     many; each press moves the light a row, wrapping at the ends (ui_flags session_menu_wrap_sessions, shipped true
+//     since 2026-12-05, "let's add wrapping around"; false before:
+//     "maybe it should not wrap. yes."; false stops), and
 //     shows nothing, with no cue when the light stays; Enter shows the lit session, Escape closes
 //     with no change and hides nothing; releasing Command does nothing; plain Up/Down move the light too; the open menu
 //     is modal for keys; the pointer leaving the rows keeps a keyed menu's light (Glenn, 2026-12-04: "OK cmd-up/down
@@ -417,6 +420,7 @@ struct Window {
         frames(2);
     }
     void wrapRows() { layer(R"({"ui_flags":{"session_menu_wrap_sessions":true}})"); }
+    void stopRows() { layer(R"({"ui_flags":{"session_menu_wrap_sessions":false}})"); }
     // A key with Command held, as AppKit hands it over while Command stays down: its press (`repeat`: a held key's
     // repeat), a frame, and no lift (AppKit sends none for a Command chord).
     void held(PrAppKey k, PrAppKeyCode code, bool repeat = false) {
@@ -623,13 +627,14 @@ void clickOnARowShowsIt() {
     CHECK(w.transcriptHas("first") && w.ai().draft == "for the first");
 }
 
-// The keys of the open menu, as shipped: Down lights the top row, then the next, and stops on the last; Up stops on the
-// top; a step that stops plays no cue; Enter shows the lit row; Escape closes and changes nothing; the menu is modal
+// The keys of the open menu with the wrap off (ui_flags session_menu_wrap_sessions false; shipped on since 2026-12-05,
+// commandWrapsBothWays): Down lights the top row, then the next, and stops on the last; Up stops on the top; a step that stops plays no cue; Enter shows the lit row; Escape closes and changes nothing; the menu is modal
 // for keys, so a letter typed while it is open reaches nothing and leaves it open (the draft is untouched). Plants: wrap
 // the arrows at the ends (session_menu.h wrap); cue every step (view.cpp stepCue); let Escape pass the open menu; close
 // the menu on any other key and pass it on.
 void keysPickAndEscapeCloses() {
     Window w({{1, "first"}, {2, "second"}, {3, "third"}});
+    w.stopRows();
     w.model.set_draft(w.model.active(), "draft");
     w.click(w.tabNode("rowan"));
     CHECK(w.menuShows() && !w.view.sessionMenu.gesture.hovered());
@@ -1199,7 +1204,10 @@ void commandOpensTheMenuOnTheShown() {
         w.commandKey(PrAppEventKind_KeyDown, up);
         CHECK(w.menuShows());                                   // in the frame of the press
         CHECK(w.view.sessionMenu.gesture.keyed());
-        CHECK(w.lit() == std::optional<std::size_t>(2));        // "first", the oldest, is the bottom row
+        // "first", the oldest and shown, is the bottom row, its tick kept; the light is one step from it: Down wraps
+        // to the top, Up is the row above (Glenn, 2026-12-05: "always go +1 or -1 from the current session").
+        const std::optional<std::size_t> step(up ? 1 : 0);
+        CHECK(w.lit() == step && w.shownRow() == std::optional<std::size_t>(2));
         CHECK((w.rows() == std::vector<std::string>{"third", "second", "first"}));
         CHECK(w.transcriptHas("first"));
         const PrRect tab = w.bounds(w.tabNode("rowan")), menu = w.bounds(w.view.sessionMenu.node);
@@ -1207,7 +1215,7 @@ void commandOpensTheMenuOnTheShown() {
         CHECK(w.tabText("rowan") == "Rowan");
         CHECK(prUiFocus(w.ui) == focus && focus == w.view.prompt);
         w.commandKey(PrAppEventKind_KeyUp, up);
-        CHECK(w.menuShows() && w.lit() == std::optional<std::size_t>(2) && w.transcriptHas("first"));
+        CHECK(w.menuShows() && w.lit() == step && w.transcriptHas("first"));
     }
 }
 
@@ -1273,7 +1281,8 @@ void commandWrapsBothWays() {
 void commandMovesTheLightAndEnterShows() {
     Window w({{1, "first"}, {2, "second"}, {3, "third"}});
     w.frames(2);
-    w.commandArrow(false);                                  // opens on "first", the bottom row
+    w.stopRows();                                           // the wrap off: the ends stop
+    w.commandArrow(false);                                  // one step down from "first", the bottom row: stays there
     CHECK(w.lit() == std::optional<std::size_t>(2));
     int cues = w.cues;
     w.commandArrow(false);
@@ -1295,9 +1304,9 @@ void commandMovesTheLightAndEnterShows() {
     w.frames(2);
     CHECK(!w.menuShows() && w.transcriptHas("second") && !w.transcriptHas("first"));
     CHECK(w.tabText("rowan") == "Rowan");
-    // Opened again, it lights the session now shown.
+    // Opened again, it lights the row one step up from the session now shown ("second", row 1).
     w.commandArrow(true);
-    CHECK(w.lit() == std::optional<std::size_t>(1));
+    CHECK(w.lit() == std::optional<std::size_t>(0) && w.shownRow() == std::optional<std::size_t>(1));
 }
 
 // Escape on a menu Command-Down opened and moved closes it and changes nothing: the same session, no light, and the
@@ -1308,10 +1317,10 @@ void escapeAbortsAndHidesNothing() {
     w.view.hide = [&] { ++hidden; };
     w.model.set_draft(w.model.active(), "draft");
     w.frames(2);
-    w.commandArrow(false);
-    w.commandArrow(true);
-    w.commandArrow(true);
-    CHECK(w.menuShows() && w.lit() == std::optional<std::size_t>(0));
+    w.commandArrow(false);                                  // "third", one step down from "first", wrapped
+    w.commandArrow(true);                                   // "first", wrapped back
+    w.commandArrow(true);                                   // "second"
+    CHECK(w.menuShows() && w.lit() == std::optional<std::size_t>(1));
     w.key(PrAppKey_Escape, PrAppKeyCode_Escape);
     w.frames(2);
     CHECK(!w.menuShows() && !w.view.sessionMenu.gesture.open() && !w.view.sessionMenu.gesture.keyed());
@@ -1332,20 +1341,20 @@ void commandMenuIsModal() {
     w.frames(2);
     w.commandArrow(false, 0, style::kOption);
     CHECK(!w.menuShows());
-    w.commandArrow(false);
-    CHECK(w.lit() == std::optional<std::size_t>(2));
+    w.commandArrow(false);                                  // one step down from "first", the bottom row: the top
+    CHECK(w.lit() == std::optional<std::size_t>(0));
     const auto sent = w.link.sent.size();
     const bool hideMode = w.view.hideMode;
     w.type('a');
     w.key(PrAppKey('H'), PrAppKeyCode_KeyH, style::kCommand);
-    CHECK(w.menuShows() && w.lit() == std::optional<std::size_t>(2));
+    CHECK(w.menuShows() && w.lit() == std::optional<std::size_t>(0));
     CHECK(w.ai().draft == "draft" && w.link.sent.size() == sent && w.view.hideMode == hideMode);
     w.key(PrAppKey_Down, PrAppKeyCode_ArrowDown);
-    CHECK(w.lit() == std::optional<std::size_t>(2));
-    w.key(PrAppKey_Up, PrAppKeyCode_ArrowUp);
     CHECK(w.lit() == std::optional<std::size_t>(1));
+    w.key(PrAppKey_Up, PrAppKeyCode_ArrowUp);
+    CHECK(w.lit() == std::optional<std::size_t>(0));
     w.slide(PrVec2{w.extent.x / 2, w.extent.y - 40});
-    CHECK(w.menuShows() && w.lit() == std::optional<std::size_t>(1));
+    CHECK(w.menuShows() && w.lit() == std::optional<std::size_t>(0));
     w.click(PrVec2{w.extent.x / 2, w.extent.y / 2});
     CHECK(!w.menuShows() && w.transcriptHas("first"));
     // Opened again and closed by Escape, the prompt has its keys again (the caret never left it).
@@ -1389,24 +1398,24 @@ void commandMenuIsStill() {
         moved += std::memcmp(&now, &menu, sizeof(PrRect)) != 0 || std::memcmp(&t, &tab, sizeof(PrRect)) != 0 ||
             w.rows() != rows || w.lit() != want;
     };
-    look(2);
-    w.commandKey(PrAppEventKind_KeyDown, false, true);      // a repeat
-    look(2);
+    look(0);                                                // one step down from "first", the bottom row, wrapped
+    w.commandKey(PrAppEventKind_KeyDown, false, true);      // a repeat steps on (ui_flags session_menu_repeats)
+    look(1);
     w.commandKey(PrAppEventKind_KeyUp, false);
-    look(2);
+    look(1);
     for (int i = 0; i < 120; ++i) {
         w.frame();
-        look(2);
+        look(1);
     }
     w.commandKey(PrAppEventKind_KeyDown, true);
-    look(1);
+    look(0);
     w.commandKey(PrAppEventKind_KeyUp, true);
-    look(1);
+    look(0);
     w.releaseCommand();
-    look(1);
+    look(0);
     for (int i = 0; i < 30; ++i) {
         w.frame();
-        look(1);
+        look(0);
     }
     CHECK(missing == 0 && moved == 0);
 }
@@ -1711,14 +1720,17 @@ void closedLeaves() {
 
 } // namespace
 
-// With the wrap on (ui_flags session_menu_wrap_sessions, a person's layer, live with no rebuild), Down on the last row
-// lights the top and Up on the top the last, plain or with Command, each with its cue; the shipped default is off. Plants: ignore the setting (session_menu.h wrap: never wrap); ship it on.
+// The wrap is a setting (ui_flags session_menu_wrap_sessions, a person's layer, live with no rebuild), shipped on since
+// 2026-12-05 (Glenn: "let's add wrapping around"): on, Down on the last row lights the top and Up on the top the last,
+// plain or with Command, each with its cue; off, they stop there with no cue. Plants: ignore the setting (session_menu.h
+// wrap: never wrap); ship it off.
 void wrapIsASetting() {
     Window w({{1, "first"}, {2, "second"}, {3, "third"}});
-    CHECK(!w.view.windowApp.surface.flags.session_menu_wrap_sessions);
-    w.wrapRows();
+    w.frames(2);
     CHECK(w.view.windowApp.surface.flags.session_menu_wrap_sessions);
-    w.commandArrow(false);                                  // opens on "first", the bottom row
+    w.commandArrow(true);                                   // one step up from "first", the bottom row
+    CHECK(w.lit() == std::optional<std::size_t>(1));
+    w.key(PrAppKey_Down, PrAppKeyCode_ArrowDown);
     CHECK(w.lit() == std::optional<std::size_t>(2));
     int cues = w.cues;
     w.commandArrow(false);
@@ -1727,11 +1739,14 @@ void wrapIsASetting() {
     CHECK(w.lit() == std::optional<std::size_t>(2));        // Up on the top row: the last
     w.key(PrAppKey_Down, PrAppKeyCode_ArrowDown);
     CHECK(w.lit() == std::optional<std::size_t>(0));
-    w.layer(R"({"ui_flags":{"session_menu_wrap_sessions":false}})");
-    CHECK(w.menuShows());
+    w.stopRows();
+    CHECK(w.menuShows() && !w.view.windowApp.surface.flags.session_menu_wrap_sessions);
     cues = w.cues;
     w.key(PrAppKey_Up, PrAppKeyCode_ArrowUp);
-    CHECK(w.lit() == std::optional<std::size_t>(0) && w.cues == cues);    // off again: stops, no cue
+    CHECK(w.lit() == std::optional<std::size_t>(0) && w.cues == cues);    // off: stops, no cue
+    w.wrapRows();
+    w.key(PrAppKey_Up, PrAppKeyCode_ArrowUp);
+    CHECK(w.lit() == std::optional<std::size_t>(2) && w.cues == cues + 1); // on again, live
 }
 
 // Tab stepping by Command-Left/Right with no menu: on the first tab Command-Left changes nothing and plays no cue, a
@@ -1798,8 +1813,8 @@ void listedKeysPassTheMenu() {
     {
         Window w({{1, "first"}, {2, "second"}, {3, "third"}});
         w.frames(2);
-        w.commandArrow(false);                              // "first" lit, the one shown
-        w.key(PrAppKey_Up, PrAppKeyCode_ArrowUp);           // "second" lit
+        w.commandArrow(false);                              // "third" lit, one step down from "first", wrapped
+        w.key(PrAppKey_Down, PrAppKeyCode_ArrowDown);       // "second" lit
         const auto sent = w.link.sent.size();
         w.commandW();
         CHECK(!w.menuShows() && w.view.modal && w.view.modal->id == "archive_session" && w.view.modal->subject == 2);
@@ -1823,7 +1838,8 @@ void listedKeysPassTheMenu() {
 void theMenuIsRounded() {
     Window w({{1, "first"}, {2, "second"}, {3, "third"}});
     w.frames(2);
-    w.commandArrow(false);                                  // opens on "first", the bottom row, lit
+    w.commandArrow(false);                                  // opens on "third", the top row, lit
+    w.key(PrAppKey_Up, PrAppKeyCode_ArrowUp);               // wraps to "first", the bottom row
     CHECK(w.menuShows() && w.lit() == std::optional<std::size_t>(2) && w.view.sessionMenu.rowNodes.size() == 3);
     if (w.view.sessionMenu.rowNodes.size() != 3) return;
     const auto radii = [&](PrLayoutNode node) {
@@ -2061,7 +2077,9 @@ void heldUpDownRepeatsInTheMenu() {
         w.extra = 2;
         w.publish();
         w.frames(3);
-        if (!repeats) w.layer(R"({"ui_flags":{"session_menu_repeats":false}})");
+        // The wrap off, so the held key stops at the end (shipped on: commandWrapsBothWays).
+        w.layer(repeats ? R"({"ui_flags":{"session_menu_wrap_sessions":false}})"
+                        : R"({"ui_flags":{"session_menu_wrap_sessions":false,"session_menu_repeats":false}})");
         w.commandArrow(false);
         CHECK(w.menuShows() && w.lit());
         const auto rows = w.view.sessionMenu.rows.size();
@@ -2167,14 +2185,19 @@ void commandTabKeysCarryTheMenu() {
         return id;
     };
     const auto rowanShown = shownOf(rowan), stellaShown = shownOf(stella);
-    const auto under = [&](std::size_t tab) {
+    // `stepped`: opened by Command-Down, the light one step below the shown row (wrapped from the bottom: the top);
+    // carried by a tab key, on the shown row.
+    const auto under = [&](std::size_t tab, bool stepped = false) {
         const PrRect t = w.bounds(w.view.tabNodes[tab]), menu = w.bounds(w.view.sessionMenu.node);
+        const auto shown = w.shownRow();
+        const auto want = stepped && shown ? std::optional<std::size_t>((*shown + 1) % w.view.sessionMenu.rows.size())
+                                           : shown;
         return w.menuShows() && w.model.active() == tab && menu.top >= t.bottom && menu.top - t.bottom <= 8 &&
-               std::fabs(menu.left - t.left) <= 0.5f && w.view.sessionMenu.gesture.keyed() && w.lit() == w.shownRow();
+               std::fabs(menu.left - t.left) <= 0.5f && w.view.sessionMenu.gesture.keyed() && w.lit() == want;
     };
     w.command(true);
     w.held(PrAppKey_Down, PrAppKeyCode_ArrowDown);
-    CHECK(under(rowan));
+    CHECK(under(rowan, true));
     int cues = w.cues;
     w.held(PrAppKey_Right, PrAppKeyCode_ArrowRight);            // checked in the frame of the press
     CHECK(under(stella) && w.cues == cues + 1);
@@ -2214,7 +2237,7 @@ void commandTabKeysCarryTheMenu() {
 }
 
 // At an end the Command tab key changes nothing, the carried menu included: on the first tab Command-Left leaves
-// rowan's menu open with its light where Up put it, and plays nothing; the same tab by number likewise. Plant: reopen
+// rowan's menu open with its light where Down put it, and plays nothing; the same tab by number likewise. Plant: reopen
 // the menu at an end (its light back on the shown row).
 void commandTabKeyAtAnEndKeepsTheMenu() {
     Window w({{1, "first"}, {2, "second"}, {3, "third"}});
@@ -2225,8 +2248,8 @@ void commandTabKeyAtAnEndKeepsTheMenu() {
     CHECK(rowan == 0);
     if (rowan != 0) return;
     w.command(true);
-    w.held(PrAppKey_Down, PrAppKeyCode_ArrowDown);
-    w.key(PrAppKey_Up, PrAppKeyCode_ArrowUp);
+    w.held(PrAppKey_Down, PrAppKeyCode_ArrowDown);          // "third", one step down from "first", wrapped
+    w.key(PrAppKey_Down, PrAppKeyCode_ArrowDown);           // "second"
     const auto lit = w.lit();
     CHECK(w.menuShows() && lit != w.shownRow());
     const int cues = w.cues;
