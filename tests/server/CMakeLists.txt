@@ -1804,8 +1804,9 @@ endif()
 # Setup, the first install from a build tree (src/server/setup.h, docs/setup.md):
 #   unit        setup_test: the record, the drivers file the server reads (the Claude driver with --claude, the
 #               person's own), the Claude setup accepts (it runs, Claude Code 2.1.322 or newer), ctest's summary (a
-#               failure or no test run is never a pass), the build tree's refusals, the command line, WSL1 refused
-#               before any step, macOS outside the desktop session refused before any step (launchctl faked); KDE's
+#               failure or no test run is never a pass) and its -j (the cores allowed), the build tree's refusals,
+#               the command line, WSL1 refused before any step, macOS outside the desktop session refused before any
+#               step (launchctl faked); KDE's
 #               hotkey (setup_unit_kde) against a fake kglobalaccel and a fake HOME in its working directory: KWin's
 #               walk loses Alt-` and Alt-~ only, Nexus gets Alt-`, the printed undo puts it all back, a second run
 #               changes nothing. No time, processes or sockets, and no file outside the working directory.
