@@ -642,8 +642,7 @@ What the sheet lists, and how it names keys:
   command, its argument shown: `/model <model> <effort>` (the effort optional: `/model fable high` or `/model fable`;
   Glenn, 2026-12-02: "since that will be common path"), `/account <email>` (Glenn, 2026-12-04: change "/switch" to "/account", "which is a much better name"; it was
   `/select`; its row reads "Switch account", and after the switch the AI is sent "Switched to another account. Please
-  continue" by itself: docs/accounts.md). `/select`, `/switch` and `/login` are gone (`/login`: Glenn, 2026-12-02, "Maybe there is no need to have
-  two separate commands"): typed, each answers "Use /account <email>." and is never sent. `/restart`, `/close` and `/quit` work typed and are
+  continue" by itself: docs/accounts.md). `/select` opens the same picker as `/account`. The retired `/switch` and `/login` commands direct the person to `/account`. `/restart`, `/close` and `/quit` work typed and are
   left off; `/help` is listed in Essentials, the one way to open the sheet since its key went on 2026-12-05 (Glenn, 2026-12-02: "like closing session, quit window -- these are just ESC"); the one row that closes
   anything is ⌘W "Close terminal", with the terminal's rows (Glenn: "there is no close tab!", "only the fucking
   terminal", "cmd-w").
