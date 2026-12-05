@@ -2,7 +2,7 @@
 #
 # Each machine's runners are its record's runner_scopes (nova-config machine set <m> --runner_scopes
 # '<url>=<count>[:<label>+<label>],...'), each a service that starts at boot with the record's runner_env, labelled with
-# fleet, the machine's roles, os and arch and the scope's labels. A runner on the machine that the record does not name is
+# fleet, the machine's roles, os and arch, the scope's labels and its own name. A runner on the machine that the record does not name is
 # retired, and an offline GitHub entry of the machine's that it does not name is deleted. cmd/nova-fleet/README.md,
 # "github-runners".
 #

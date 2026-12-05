@@ -989,6 +989,21 @@ export function widenToWall(limit: Limit, wide: { read: readonly string[]; write
     }
 }
 
+/**
+ * The push guard's directory the launcher gave this driver (nexus_policy push_guard: core.hooksPath, the last one named
+ * among the GIT_CONFIG pairs, in `<guard>/git-hooks`): `<guard>`, or undefined. The RPC drivers' pushGuard
+ * (git_grant.push_guard) answers the same for the same environment.
+ */
+export function pushGuardOf(env: Readonly<Record<string, string | undefined>>): string | undefined {
+    const count = Number(env['GIT_CONFIG_COUNT'] ?? 0);
+    let hooks: string | undefined;
+    for (let i = 0; Number.isSafeInteger(count) && i < count; i++) {
+        const value = env[`GIT_CONFIG_VALUE_${String(i)}`];
+        if (env[`GIT_CONFIG_KEY_${String(i)}`] === 'core.hooksPath' && value !== undefined && isAbsolute(value)) hooks = value;
+    }
+    return hooks === undefined ? undefined : dirname(hooks);
+}
+
 /** The options of query() that build the wall (the rest are the driver's own: main.ts). */
 export type WallOptions = Required<Pick<Options, 'spawnClaudeCodeProcess' | 'sandbox' | 'settings' | 'hooks'>>;
 
@@ -1091,6 +1106,15 @@ export function wallOptions(account: Account, home: string, cwd: string, stderr:
             limit.allowRead.push(m);
             limit.allowWrite.push(m);
             limit.roots.push(m);
+        }
+    }
+    // The push guard's hooks and what they run are read in the wall, as the RPC drivers' walls read them: a hook the
+    // shell cannot read is a push that fails, never one that is checked (docs/security.md, "The push guard").
+    const guard = limit ? pushGuardOf(env) : undefined;
+    if (limit && guard !== undefined) {
+        for (const g of bothForms(guard)) {
+            limit.allowRead.push(g);
+            limit.reads.push(g);
         }
     }
     // Claude's own limit on its file tools takes the memory as one of its working directories.
