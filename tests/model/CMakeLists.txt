@@ -843,19 +843,27 @@ tlc_test(tlc_account_menu_trace_faulty_sideways_rejected AccountMenuTrace Accoun
 
 # The session menu's one gesture (src/session_menu.h): SessionMenu.tla on three rows, every property.
 tlc_test(tlc_session_menu_spec SessionMenu SessionMenu.cfg pass)
+# The same with both wraps on (ui_flags session_menu_wrap_sessions and session_menu_wrap_ais; shipped off).
+tlc_test(tlc_session_menu_spec_wrap SessionMenu SessionMenuWrap.cfg pass)
 # Its reversed witnesses: a click that leaves no menu open (the press-and-hold menu it replaced), a press on any tab
 # that opens it, a sideways move that keeps it, a slide across a row after the press went down that moves the tab, an
-# Escape that keeps it, arrows that clamp at the ends, a press off the rows that keeps it; and for Command-Up/Down, a
+# Escape that keeps it, arrows that wrap or clamp against the setting, a press off the rows that keeps it; and for Command-Up/Down, a
 # step that shows the session at once, a menu opened with its top row lit, an Escape that picks, a key that closes the
-# menu and goes on, and a keyed menu that loses its light to the pointer.
+# menu and goes on, and a keyed menu that loses its light to the pointer; for Left/Right, a menu left under the old tab,
+# a clamp with the wrap on and a wrap with it off, an Escape that stays on the AI; for the bindings that pass, every
+# binding passing, a listed one swallowed, and one that goes home first. The arrows likewise: a clamp with the wrap on,
+# a wrap with it off.
 foreach(w "click_closes;ClickCloses;AClickLeavesItOpen" "any_tab_opens;AnyTabOpens;OpensOnlyOnTheActiveTab"
         "sideways_keeps;SidewaysKeeps;SidewaysIsTheTabsMove" "decided_moves;DecidedMoves;DecidedStaysTheMenu"
-        "escape_keeps;EscapeKeeps;EscapeCloses" "arrows_clamp;ArrowsClamp;ArrowsWrap"
+        "escape_keeps;EscapeKeeps;EscapeCloses" "arrows_clamp;ArrowsClamp;ArrowsClampUnlessWrap"
+        "arrows_wrap;ArrowsWrap;ArrowsClampUnlessWrap"
         "outside_keeps;OutsideKeeps;PressOffTheRowsCloses" "command_switches;CommandSwitches;ShownOnlyByPick"
         "command_opens_top;CommandOpensTop;CommandOpensOnTheShown" "escape_picks;EscapePicks;EscapeRestores"
         "other_closes;OtherCloses;OpenIsModal" "keyed_loses;KeyedLoses;KeyedAlwaysLit"
-        "ai_leaves_menu;AILeavesMenu;MenuUnderTheSelectedAI" "ai_clamps;AIClamps;AIStepWraps"
-        "escape_stays_on_ai;EscapeStaysOnAI;EscapeRestores")
+        "ai_leaves_menu;AILeavesMenu;MenuUnderTheSelectedAI" "ai_clamps;AIClamps;AIStepClampsUnlessWrap"
+        "ai_wraps;AIWraps;AIStepClampsUnlessWrap"
+        "escape_stays_on_ai;EscapeStaysOnAI;EscapeRestores" "unlisted_passes;UnlistedPasses;OnlyListedLeave"
+        "pass_swallowed;PassSwallowed;PassClosesOnTheAI" "pass_goes_home;PassGoesHome;PassClosesOnTheAI")
     list(GET w 0 name)
     list(GET w 1 module)
     list(GET w 2 property)
@@ -869,7 +877,7 @@ foreach(seed 1 2 3 4 5)
     tlc_test(tlc_session_menu_trace_seed_${seed} SessionMenuTrace SessionMenuTrace.cfg pass SEED ${seed} STEPS 1000
              SESSIONMENUWALK)
 endforeach()
-foreach(fault sideways click command escape)
+foreach(fault sideways click command escape pass)
     tlc_test(tlc_session_menu_trace_faulty_${fault}_rejected SessionMenuTrace SessionMenuTrace.cfg deadlock SEED 1
              STEPS 1000 SESSIONMENUWALK FAULTY ${fault})
 endforeach()

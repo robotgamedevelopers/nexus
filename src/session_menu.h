@@ -52,12 +52,16 @@ inline SessionMenuLayout layoutSessionMenu(const MenuBox& highlight, std::size_t
 }
 
 // The tab Left (`step` -1) or Right (1) moves the open menu to from tab `active`: the next AI's tab that way
-// (`isAI[i]`), wrapping at the ends and passing over every other tab; `active` itself when no other tab is an AI's.
-// None when `active` is out of range or `step` is neither.
-inline std::optional<std::size_t> stepAITab(const std::vector<bool>& isAI, std::size_t active, int step) {
+// (`isAI[i]`), passing over every other tab. Past the first or last AI: none, unless `wrap` (ui_flags
+// session_menu_wrap_ais, shipped false: Glenn, 2026-12-04: "Do not wrap the selection left/right in the tab group for
+// AIs"), when it goes round to the other end (`active` itself when no other tab is an AI's). None too when `active` is
+// out of range or `step` is neither.
+inline std::optional<std::size_t> stepAITab(const std::vector<bool>& isAI, std::size_t active, int step,
+                                            bool wrap = false) {
     const std::size_t n = isAI.size();
     if (active >= n || (step != -1 && step != 1)) return std::nullopt;
     for (std::size_t k = 1; k <= n; ++k) {
+        if (!wrap && (step > 0 ? active + k >= n : k > active)) return std::nullopt;
         const std::size_t i = step > 0 ? (active + k) % n : (active + n - k % n) % n;
         if (isAI[i]) return i;
     }
@@ -93,6 +97,10 @@ public:
     float originX() const { return ox_; }
     float originY() const { return oy_; }
     void setThreshold(float t) { threshold_ = t; }
+    // Whether Up and Down (and Command-Up/Down) wrap at the ends of the rows: ui_flags session_menu_wrap_sessions, read
+    // each frame, shipped false (Glenn, 2026-12-04: "up/down might not wrap either, i'll have to see how it feels. maybe
+    // it should not wrap. yes.").
+    void setWrap(bool wrap) { wrap_ = wrap; }
 
     // A press. `onActiveAnchor`: one click (not the second of a double-click) on the selected AI's tab, and that AI has
     // sessions to show; only that press opens the menu. While the menu is open, a press on a row is held for the lift
@@ -173,8 +181,8 @@ public:
         return s;
     }
 
-    // A key while the menu is open (never while held): Up and Down light the row above or below, wrapping at the ends
-    // (Down from none lit lights the top, Up the bottom); Enter picks the lit row, if any, and closes; Escape closes with
+    // A key while the menu is open (never while held): Up and Down light the row above or below, stopping at the ends
+    // unless setWrap (Down from none lit lights the top, Up the bottom); Enter picks the lit row, if any, and closes; Escape closes with
     // nothing picked; any other key is taken and does nothing (the menu is modal for keys).
     Step key(Key k, std::size_t count) {
         Step s;
@@ -197,7 +205,7 @@ public:
     }
 
     // Command-Up (`down` false) or Command-Down. Closed, with `count` rows: the menu opens, keyed, the shown row lit (the
-    // top one if none is shown), and nothing is picked. Open: the light moves one row, wrapping, as Up and Down do. Held,
+    // top one if none is shown), and nothing is picked. Open: the light moves one row, as Up and Down do. Held,
     // or a tab's move: nothing.
     Step command(bool down, std::size_t count, std::optional<std::size_t> shown) {
         Step s;
@@ -227,6 +235,22 @@ public:
         return s;
     }
 
+    // A window binding pressed on the open menu. `listed` (the window answer's session_menu_passes): the menu closes and
+    // the key is not consumed, so the binding runs as it does with the menu shut (Glenn, 2026-12-04: "even while I have
+    // the menu open for the AI session menu, cmd-N should work"). Unlisted: the menu takes it and does nothing, as any
+    // other key. Only an open menu takes keys.
+    Step pass(bool listed) {
+        Step s;
+        if (phase_ != Phase::Open) return s;
+        if (!listed) {
+            s.consumed = true;
+            return s;
+        }
+        s = close(s);
+        s.consumed = false;
+        return s;
+    }
+
     // The system took the pointer: a held menu closes with no choice. An open one stays, as the pointer left it.
     Step cancel() {
         Step s;
@@ -244,11 +268,12 @@ public:
     }
 
 private:
-    // The row an arrow lights from the lit one: the next down or up, wrapping (Glenn, 2026-12-04: "i want the up/down
-    // to wrap around, not clamp on sessions"); from none, the top going down and the bottom going up.
+    // The row an arrow lights from the lit one: the next down or up, stopping at the ends unless wrap_ (setWrap); from
+    // none, the top going down and the bottom going up.
     std::optional<std::size_t> wrap(bool down, std::size_t count) const {
         if (count == 0) return hovered_;
         if (!hovered_ || *hovered_ >= count) return down ? 0 : count - 1;
+        if (!wrap_) return down ? std::min(*hovered_ + 1, count - 1) : (*hovered_ ? *hovered_ - 1 : 0);
         return down ? (*hovered_ + 1) % count : (*hovered_ + count - 1) % count;
     }
 
@@ -266,6 +291,7 @@ private:
     float threshold_;
     bool decided_ = false;
     bool keyed_ = false;
+    bool wrap_ = false;
     std::optional<std::size_t> hovered_;
 };
 

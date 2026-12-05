@@ -23,25 +23,39 @@
 (*                                                                         *)
 (* Command-Up and Command-Down (CmdKey) open the menu from the keyboard,   *)
 (* "keyed", the shown row lit; open, they move the light as Up and Down    *)
-(* do, wrapping at the ends; the shown row does not change while the light *)
-(* moves. Enter shows the lit row; Escape closes and leaves the state as   *)
-(* it was before the keys opened it. An open menu is modal for keys: any   *)
-(* other key ("other") is taken and does nothing. A keyed menu keeps its   *)
-(* light when the pointer moves off the rows. shownRow is the session the  *)
-(* tab shows, which the host changes to the row picked (Follow); keyed     *)
-(* lasts while the menu stays open. (Glenn, 2026-12-04: "OK cmd-up/down    *)
-(* should show the menu under the AI, and select it there, so i know which *)
-(* session i'm using", "i then press enter to select", "or esc to abort",  *)
-(* "i want the up/down to wrap around, not clamp on sessions".)            *)
+(* do, stopping at the ends unless WrapRows; the shown row does not change *)
+(* while the light moves. Enter shows the lit row; Escape closes and       *)
+(* leaves the state as it was before the keys opened it. An open menu is   *)
+(* modal for keys: any other key ("other") is taken and does nothing. A    *)
+(* keyed menu keeps its light when the pointer moves off the rows.         *)
+(* shownRow is the session the tab shows, which the host changes to the    *)
+(* row picked (Follow); keyed lasts while the menu stays open. (Glenn,     *)
+(* 2026-12-04: "OK cmd-up/down should show the menu under the AI, and      *)
+(* select it there, so i know which session i'm using", "i then press      *)
+(* enter to select", "or esc to abort"; on the ends, "up/down might not    *)
+(* wrap either, i'll have to see how it feels. maybe it should not wrap.   *)
+(* yes.", after "i want the up/down to wrap around, not clamp on           *)
+(* sessions".)                                                             *)
 (*                                                                         *)
 (* Left and Right on the open menu (AIKey) select the AI tab before or     *)
-(* after, wrapping, and the menu moves under it, keyed, that AI's shown    *)
-(* row lit (Glenn, 2026-12-04: "OK when I have sessions select menu up,    *)
-(* left/right should go to prev/next AI and open up the session menu for   *)
-(* that AI OK? this creates easy nav."). ai is the selected AI tab, home   *)
-(* the one the menu first opened on, menuAI the one it drops from (None    *)
-(* while it does not show), shownOf each AI's shown row. Escape goes back  *)
-(* to home. SelectAI is the tab changing while no menu shows.              *)
+(* after, not wrapping unless WrapAIs ("Do not wrap the selection          *)
+(* left/right in the tab group for AIs": at the ends they do nothing), and *)
+(* the menu moves under it, keyed, that AI's shown row lit (Glenn,         *)
+(* 2026-12-04: "OK when I have sessions select menu up, left/right should  *)
+(* go to prev/next AI and open up the session menu for that AI OK? this    *)
+(* creates easy nav."). ai is the selected AI tab, home the one the menu   *)
+(* first opened on, menuAI the one it drops from (None while it does not   *)
+(* show), shownOf each AI's shown row. Escape goes back to home. SelectAI  *)
+(* is the tab changing while no menu shows.                                *)
+(*                                                                         *)
+(* A window binding pressed on the open menu (PassKey) is one of Actions; *)
+(* the listed ones (Passes: window.star session_menu_passes) close the     *)
+(* menu and run as they do with it shut, on the selected AI's tab: no      *)
+(* going home, and new_session shows a new session there (Glenn,           *)
+(* 2026-12-04: "even while I have the menu open for the AI session menu,   *)
+(* cmd-N should work"). An unlisted one is taken and does nothing. Only    *)
+(* Enter, Escape, a press off the rows and a listed action close an open   *)
+(* menu (OnlyListedLeave).                                                 *)
 (*                                                                         *)
 (* SessionMenuTrace.tla checks a random walk of the code against it        *)
 (* (tests/model/session_menu_walk.cpp); witnesses/WSessionMenu*.tla are    *)
@@ -49,7 +63,13 @@
 (***************************************************************************)
 EXTENDS Naturals, Sequences, FiniteSets
 
-CONSTANTS Order, None
+CONSTANTS Order, None, WrapRows, WrapAIs
+
+\* WrapRows and WrapAIs are ui_flags session_menu_wrap_sessions and session_menu_wrap_ais, read each frame: whether Up
+\* and Down wrap at the ends of the rows, and Left and Right at the ends of the AI tabs. Both ship false (Glenn,
+\* 2026-12-04: "Do not wrap the selection left/right in the tab group for AIs"; "up/down might not wrap either, i'll
+\* have to see how it feels. maybe it should not wrap. yes."). A run checks one setting of each.
+ASSUME WrapRows \in BOOLEAN /\ WrapAIs \in BOOLEAN
 
 \* The rows the configurations check, top to bottom (a .cfg cannot write a sequence: Order <- ThreeRows).
 ThreeRows == <<"r1", "r2", "r3">>
@@ -59,6 +79,9 @@ Rows == {Order[i] : i \in 1..Len(Order)}
 AIOrder == <<"a1", "a2">>
 AIs == {AIOrder[i] : i \in 1..Len(AIOrder)}
 AIdx(a) == CHOOSE i \in 1..Len(AIOrder) : AIOrder[i] = a
+\* The AI tab Left or Right goes to: none past the first or last (Glenn, 2026-12-04: "Do not wrap the selection
+\* left/right in the tab group for AIs").
+AtEnd(a, d) == ~WrapAIs /\ IF d = "right" THEN AIdx(a) = Len(AIOrder) ELSE AIdx(a) = 1
 NextAI(a, d) == IF d = "right" THEN AIOrder[(AIdx(a) % Len(AIOrder)) + 1]
                 ELSE AIOrder[IF AIdx(a) = 1 THEN Len(AIOrder) ELSE AIdx(a) - 1]
 AIOps == {"aileft", "airight"}
@@ -68,6 +91,10 @@ Ways == {"still", "down", "sideways"}
 Keys == {"up", "down", "enter", "esc", "other"}
 CmdOps == {"cmdup", "cmddown"}
 Arrows == {"up", "down"} \cup CmdOps
+\* Window bindings a key may run (a sample: hide_mode stands for every binding not listed), and the ones listed to pass
+\* through an open menu (window.star _SESSION_MENU_PASSES).
+Actions == {"new_session", "archive_session", "help", "hide_mode"}
+Passes == {"new_session", "archive_session", "help"}
 Phases == {"closed", "held", "open", "tabmove"}
 Shows == {"held", "open"}
 Min(a, b) == IF a < b THEN a ELSE b
@@ -159,7 +186,13 @@ Wrapped(lit, k) ==
     IF lit = None THEN (IF k = "down" THEN Order[1] ELSE Order[Len(Order)])
     ELSE IF k = "down" THEN Order[(Idx(lit) % Len(Order)) + 1]
     ELSE Order[IF Idx(lit) = 1 THEN Len(Order) ELSE Idx(lit) - 1]
-Step(k) == Wrapped(hovered, k)
+\* The same without the wrap: the ends stay lit.
+Clamped(lit, k) ==
+    IF lit = None THEN (IF k = "down" THEN Order[1] ELSE Order[Len(Order)])
+    ELSE IF k = "down" THEN Order[Min(Idx(lit) + 1, Len(Order))]
+    ELSE Order[Max(Idx(lit) - 1, 1)]
+Stepped(lit, k) == IF WrapRows THEN Wrapped(lit, k) ELSE Clamped(lit, k)
+Step(k) == Stepped(hovered, k)
 
 \* A key, which only an open menu takes: the arrows move the light, Enter picks the lit row, Escape closes, and any
 \* other key is taken and does nothing (modal).
@@ -191,17 +224,34 @@ CmdKey(k) ==
     /\ CmdFollow
     /\ Did(IF k = "up" THEN "cmdup" ELSE "cmddown", "off")
 
-\* Left (d "left") or Right on the open menu: the AI tab that way is selected, wrapping, and the menu drops from it,
-\* keyed, its shown row lit. No session changes; home stays.
+\* Left (d "left") or Right on the open menu: the AI tab that way is selected and the menu drops from it, keyed, its
+\* shown row lit; past the first or last AI nothing changes. No session changes; home stays.
 AIKey(d) ==
     /\ phase = "open"
-    /\ ai' = NextAI(ai, d)
-    /\ menuAI' = ai'
-    /\ hovered' = shownOf[ai']
-    /\ keyed' = TRUE
-    /\ chosen' = None
+    /\ IF AtEnd(ai, d)
+         THEN UNCHANGED <<ai, menuAI, hovered, keyed>> /\ chosen' = None
+         ELSE /\ ai' = NextAI(ai, d)
+              /\ menuAI' = ai'
+              /\ hovered' = shownOf[ai']
+              /\ keyed' = TRUE
+              /\ chosen' = None
     /\ UNCHANGED <<phase, moving, decided, shownOf, home>>
     /\ Did(IF d = "left" THEN "aileft" ELSE "airight", "off")
+
+\* A window binding pressed on the open menu. Listed: the menu closes with nothing picked, on the AI it was under (no
+\* going home), and the binding runs as with the menu shut: new_session shows a new session of that AI (some row: the
+\* rows stand for its sessions), archive_session asks about the row lit (outside this model), help opens the help.
+\* Unlisted: taken, and nothing changes.
+PassWith(a, listed) ==
+    /\ phase = "open"
+    /\ chosen' = None
+    /\ IF listed
+         THEN /\ Close /\ keyed' = FALSE /\ menuAI' = None
+              /\ IF a = "new_session" THEN shownOf' \in {[shownOf EXCEPT ![ai] = r] : r \in Rows} ELSE UNCHANGED shownOf
+         ELSE UNCHANGED <<phase, hovered, decided, keyed, menuAI, shownOf>>
+    /\ UNCHANGED <<moving, ai, home>>
+    /\ Did(a, "off")
+PassKey(a) == PassWith(a, a \in Passes)
 
 \* Another tab is selected while no menu shows (a click on its tab, Command-Left/Right, a number key).
 SelectAI(a) ==
@@ -227,8 +277,10 @@ Key == \E k \in Keys : KeyPress(k)
 Command == \E k \in {"up", "down"} : CmdKey(k)
 AIStep == \E d \in {"left", "right"} : AIKey(d)
 Select == \E a \in AIs : SelectAI(a)
+Pass == \E a \in Actions : PassKey(a)
 
-NextWithAll(P, M, L, K, C, A, F) == ((P \/ M \/ L \/ K \/ Cancel) /\ F) \/ C \/ A \/ Select
+NextWithPass(P, M, L, K, C, A, F, B) == ((P \/ M \/ L \/ K \/ Cancel) /\ F) \/ C \/ A \/ Select \/ B
+NextWithAll(P, M, L, K, C, A, F) == NextWithPass(P, M, L, K, C, A, F, Pass)
 NextWithCommand(P, M, L, K, C) == NextWithAll(P, M, L, K, C, AIStep, Follow)
 NextWith(P, M, L, K) == NextWithCommand(P, M, L, K, Command)
 Next == NextWith(Press, Move, Lift, Key)
@@ -243,7 +295,7 @@ TypeOK ==
     /\ keyed \in BOOLEAN
     /\ shownOf \in [AIs -> Rows]
     /\ ai \in AIs /\ home \in AIs /\ menuAI \in AIs \cup {None}
-    /\ last.op \in {"init", "press", "move", "side", "lift", "cancel", "select"} \cup Keys \cup CmdOps \cup AIOps
+    /\ last.op \in {"init", "press", "move", "side", "lift", "cancel", "select"} \cup Keys \cup CmdOps \cup AIOps \cup Actions
     /\ last.at \in Places /\ last.from \in Phases /\ last.decided \in BOOLEAN /\ last.lit \in Rows \cup {None}
     /\ last.shown \in [AIs -> Rows] /\ last.keyed \in BOOLEAN /\ last.ai \in AIs /\ last.home \in AIs
 
@@ -267,12 +319,12 @@ PressOffTheRowsCloses == last.op = "press" /\ last.from = "open" /\ last.at \not
 \* Escape closes an open menu.
 EscapeCloses == last.op = "esc" /\ last.from = "open" => phase = "closed"
 
-\* An arrow, plain or with Command, on an open menu lights the next row up or down, wrapping at the ends (Glenn,
-\* 2026-12-04: "i want the up/down to wrap around, not clamp on sessions"); from none lit, the top going down and the
-\* bottom going up.
-ArrowsWrap ==
+\* An arrow, plain or with Command, on an open menu lights the next row up or down, stopping at the ends unless
+\* WrapRows (the shipped setting stops: "maybe it should not wrap. yes."; before it, "i want the up/down to wrap around,
+\* not clamp on sessions"); from none lit, the top going down and the bottom going up.
+ArrowsClampUnlessWrap ==
     last.op \in Arrows /\ last.from = "open" =>
-        hovered = Wrapped(last.lit, IF last.op \in {"down", "cmddown"} THEN "down" ELSE "up")
+        hovered = Stepped(last.lit, IF last.op \in {"down", "cmddown"} THEN "down" ELSE "up")
 
 \* Command-Up or Command-Down on a closed menu opens it, keyed, with the shown session lit ("so i know which session
 \* i'm using").
@@ -281,7 +333,9 @@ CommandOpensOnTheShown == last.op \in CmdOps /\ last.from = "closed" => phase = 
 \* The session shown changes only by a pick, in the selected AI's tab alone: Enter on the lit row, or a lift on a row.
 \* Moving the light, or the menu to another AI, never does.
 ShownOnlyByPick ==
-    shownOf # last.shown => last.op \in {"enter", "lift"} /\ shownOf = [last.shown EXCEPT ![last.ai] = chosen]
+    shownOf # last.shown =>
+        \/ last.op \in {"enter", "lift"} /\ shownOf = [last.shown EXCEPT ![last.ai] = chosen]
+        \/ last.op = "new_session" /\ shownOf = [last.shown EXCEPT ![last.ai] = shownOf[last.ai]]
 
 \* Escape on an open menu restores the state before it opened: closed, nothing lit, not keyed, every AI's session as it
 \* was, and the tab it first opened on selected again.
@@ -292,15 +346,30 @@ EscapeRestores ==
 \* The menu always drops from the selected AI's tab.
 MenuUnderTheSelectedAI == phase \in Shows => menuAI = ai
 
-\* Left or Right on the open menu selects the AI tab that way, wrapping, and the menu stays open, keyed, that AI's shown
-\* session lit.
-AIStepWraps ==
+\* Left or Right on the open menu selects the AI tab that way and the menu stays open, keyed, that AI's shown session
+\* lit; unless WrapAIs, on the first AI Left, and on the last Right, changes nothing.
+AIStepClampsUnlessWrap ==
+    LET d == IF last.op = "aileft" THEN "left" ELSE "right" IN
     last.op \in AIOps /\ last.from = "open" =>
-        /\ ai = NextAI(last.ai, IF last.op = "aileft" THEN "left" ELSE "right")
-        /\ phase = "open" /\ keyed /\ hovered = shownOf[ai]
+        /\ phase = "open"
+        /\ IF AtEnd(last.ai, d)
+             THEN ai = last.ai /\ hovered = last.lit /\ keyed = last.keyed
+             ELSE ai = NextAI(last.ai, d) /\ keyed /\ hovered = shownOf[ai]
 
 \* An open menu is modal for keys: any other key leaves it open with the same light.
 OpenIsModal == last.op = "other" /\ last.from = "open" => phase = "open" /\ hovered = last.lit
+
+\* Only Enter, Escape, a press off the rows and a listed window action close an open menu: every other binding is taken.
+OnlyListedLeave == last.from = "open" /\ phase = "closed" => last.op \in {"enter", "esc", "press"} \cup Passes
+
+\* A listed action on the open menu closes it on the AI it was under, nothing picked, every session as it was but the
+\* new one new_session shows there; an unlisted one leaves the menu as it was.
+PassClosesOnTheAI ==
+    /\ last.op \in Passes /\ last.from = "open" =>
+        /\ phase = "closed" /\ hovered = None /\ ~keyed /\ chosen = None /\ ai = last.ai
+        /\ (last.op # "new_session" => shownOf = last.shown)
+    /\ last.op \in Actions \ Passes /\ last.from = "open" =>
+        phase = "open" /\ hovered = last.lit /\ ai = last.ai /\ shownOf = last.shown
 
 \* A keyed menu is open and always lights a row (a live session): the pointer leaving the rows never takes it.
 KeyedAlwaysLit == keyed => phase = "open" /\ hovered \in Rows

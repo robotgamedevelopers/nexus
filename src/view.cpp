@@ -8194,6 +8194,8 @@ struct Builder {
                 // Command-W on an AI's tab whose AI has two live sessions or more: ask first, always (archiveDialog); the
                 // primary conversation is never archived. With its last live session (or none), Command-W does what it
                 // did on an AI's tab before sessions, unchanged: the close key's rule (CloseTab, below), and asks nothing.
+                // From the open session menu (session_menu_passes), the session lit there; otherwise the one shown.
+                const std::uint64_t lit = std::exchange(view.sessionMenu.archiveRow, 0);
                 if (!model.tab_count() || model.tab(model.active()).kind != TabKind::AI) break;
                 const std::size_t live = view.sessionList ? view.sessionList().size() : 0;
                 if (live < 2) {
@@ -8202,7 +8204,7 @@ struct Builder {
                     shortcut(close);
                     break;
                 }
-                const std::uint64_t id = view.shownSession ? view.shownSession() : 0;
+                const std::uint64_t id = lit ? lit : view.shownSession ? view.shownSession() : 0;
                 if (id == 0) view.problem = "This tab shows no session that can be archived.";
                 else openModalCard(view, "archive_session", id);
                 break;
@@ -9517,14 +9519,25 @@ static bool sessionMenuFree(const View& view) {
         view.choiceKind.empty() && !view.help.open && !view.modal;
 }
 
+// The step cue of a menu's Up/Down: only when the light moved. A step that leaves it where it was (stopped at an end)
+// plays nothing (Glenn, 2026-12-04: "if i go up/down in the menu, but no selection is change, do not play the tink
+// sound. this applies to all up/down menus. and all left/right tab selection :)"). The account menu's and the
+// pickers' steps, and the tab cue (Builder: only when the selected tab changed), already play on a change alone.
+static void stepCue(View& view, std::optional<std::size_t> before, std::optional<std::size_t> after) {
+    if (before != after && view.playChirp) view.playChirp(view.windowApp.surface.stepChirp);
+}
+
 bool commandSessionMenu(View& view, PrLayoutTree* tree, int step) {
     auto& menu = view.sessionMenu;
     auto& gesture = menu.gesture;
     if (step != -1 && step != 1) return false;
+    gesture.setWrap(view.windowApp.surface.flags.session_menu_wrap_sessions);
     if (gesture.phase() == SessionMenuGesture::Phase::Open) {
-        // Open (by the keys or a click): the light moves one row, wrapping; nothing is shown until Enter.
+        // Open (by the keys or a click): the light moves one row, stopping at the ends unless ui_flags
+        // session_menu_wrap_sessions; nothing is shown until Enter.
+        const auto before = gesture.hovered();
         if (!gesture.command(step > 0, menu.rows.size(), std::nullopt).consumed) return false;
-        if (view.playChirp) view.playChirp(view.windowApp.surface.stepChirp);
+        stepCue(view, before, gesture.hovered());
         return true;
     }
     if (gesture.phase() != SessionMenuGesture::Phase::Closed || !sessionMenuFree(view) || !view.model ||
@@ -9559,7 +9572,9 @@ static bool moveSessionMenuAI(View& view, PrUi* ui, int step) {
     std::vector<bool> isAI;
     for (std::size_t i = 0; i < model.tab_count(); ++i)
         isAI.push_back(model.tab(i).kind == TabKind::AI && !model.tab(i).primaryChat());
-    const auto to = stepAITab(isAI, model.active(), step);
+    // Past the first or last AI nothing moves, unless ui_flags session_menu_wrap_ais (read each frame; shipped false:
+    // Glenn, 2026-12-04, "Do not wrap the selection left/right in the tab group for AIs").
+    const auto to = stepAITab(isAI, model.active(), step, view.windowApp.surface.flags.session_menu_wrap_ais);
     if (!to || *to >= view.tabNodes.size()) return false;
     auto* tree = prUiTree(ui);
     const PrLayoutNode node = view.tabNodes[*to];
@@ -9604,6 +9619,7 @@ bool routeSessionMenu(View& view, PrUi* ui, const PrAppEvent& event) {
         }
         return false;
     }
+    gesture.setWrap(view.windowApp.surface.flags.session_menu_wrap_sessions);
     gesture.setThreshold(view.windowApp.surface.accountMenu.tabMoveThreshold);
     const PrVec2 p = event.pointer.position;
     SessionMenuGesture::Step step;
@@ -9631,8 +9647,8 @@ bool routeSessionMenu(View& view, PrUi* ui, const PrAppEvent& event) {
             if (key == PrAppKey_Shift || key == PrAppKey_Control || key == PrAppKey_Alt || key == PrAppKey_Meta ||
                     key == PrAppKey_CapsLock || key == PrAppKey_Fn)
                 return false;
-            // The menu's keys are config's (ui_keys previous, next, confirm, dismiss, previous_ai, next_ai and the
-            // _ai_command forms), and the window's previous or next session chord (window.star _WINDOW_KEYS
+            // The menu's keys are config's (ui_keys previous, next, confirm, dismiss, previous_ai and next_ai: plain
+            // Left and Right), and the window's previous or next session chord (window.star _WINDOW_KEYS
             // previous_session, next_session: Command-Up/Down) moves the light as Up and Down do.
             const auto modifiers = PrAppModifierFlags(event.modifiers & ~PrAppModifierFlag_CapsLock);
             const auto is = [&](const std::string& name) {
@@ -9641,6 +9657,26 @@ bool routeSessionMenu(View& view, PrUi* ui, const PrAppEvent& event) {
                 return !name.empty() && uiChord(name, k, m) && k == key && m == modifiers;
             };
             const auto& keys = view.windowApp.surface.keys;
+            // A window binding listed in session_menu_passes (window.star _SESSION_MENU_PASSES: Command-N, Command-W,
+            // help, and the tab keys Command-Left/Right and Command-1/2/3) still runs: the menu closes on its press,
+            // nothing of it applied, and the key goes on to the binding, from the tab the menu was under. Command-W asks
+            // about the session lit in the menu, not the one shown (Glenn, 2026-12-04: "even while I have the menu open
+            // for the AI session menu, cmd-N should work"; "When the menu is open for an AI tab session, cmd-left/right
+            // goes left right (ignoring the menu), and cmd-1/2/3 just selects (again ignoring the menu).")
+            const auto passing = std::find_if(view.windowApp.shortcuts.begin(), view.windowApp.shortcuts.end(),
+                [&](const Shortcut& s) { return s.passesSessionMenu && s.key == key && s.modifiers == modifiers; });
+            if (passing != view.windowApp.shortcuts.end()) {
+                if (event.kind == PrAppEventKind_KeyUp || event.keyboard.repeat) return true;
+                const auto lit = gesture.hovered();
+                const auto rows = menu.rows;
+                if (gesture.pass(true).consumed) return true;
+                menu.archiveRow = passing->command == WindowCommand::ArchiveSession && lit && *lit < rows.size()
+                    ? rows[*lit].id : 0;
+                menu.tab = ~std::size_t(0);
+                menu.rows.clear();
+                if (ui) prUiRequestFrame(ui);
+                return false;
+            }
             const auto bound = std::find_if(view.windowApp.shortcuts.begin(), view.windowApp.shortcuts.end(),
                 [&](const Shortcut& s) {
                     return s.command == WindowCommand::StepSession && s.key == key && s.modifiers == modifiers;
@@ -9653,8 +9689,8 @@ bool routeSessionMenu(View& view, PrUi* ui, const PrAppEvent& event) {
             else if (is(keys.next)) k = SessionMenuGesture::Key::Down;
             else if (is(keys.confirm)) k = SessionMenuGesture::Key::Enter;
             else if (is(keys.dismiss)) k = SessionMenuGesture::Key::Escape;
-            else if (is(keys.previous_ai) || is(keys.previous_ai_command)) toAI = -1;
-            else if (is(keys.next_ai) || is(keys.next_ai_command)) toAI = 1;
+            else if (is(keys.previous_ai)) toAI = -1;
+            else if (is(keys.next_ai)) toAI = 1;
             // Any other key is the menu's and does nothing: it is modal for keys until Enter or Escape (Glenn,
             // 2026-12-04, "i then press enter to select", "or esc to abort"; agreed "sure" to the modal menu).
             else k = SessionMenuGesture::Key::Other;
@@ -9668,10 +9704,11 @@ bool routeSessionMenu(View& view, PrUi* ui, const PrAppEvent& event) {
             }
             const auto rows = menu.rows;
             const auto home = menu.homeTab;
+            const auto before = gesture.hovered();
             step = gesture.key(*k, rows.size());
             pick(rows, step.chosen);
             if (*k == SessionMenuGesture::Key::Up || *k == SessionMenuGesture::Key::Down) {
-                if (view.playChirp) view.playChirp(view.windowApp.surface.stepChirp);
+                stepCue(view, before, gesture.hovered());
             } else if (*k == SessionMenuGesture::Key::Escape) {
                 view.chirp(view.windowApp.surface.cancelChirp);    // the sound of backing out of a modal
                 // Escape goes back to the tab the menu first opened on, its session as it was: Left and Right moved

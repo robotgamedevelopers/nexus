@@ -1,13 +1,13 @@
 ------------------------ MODULE WSessionMenuAIClamps ------------------------
-\* Reversed witness: Right on the last AI's tab, or Left on the first, stays there (a clamp, where the owner wants the
-\* up/down "to wrap around, not clamp"). AIStepWraps must reject it.
+\* Reversed witness with WrapAIs on (ui_flags session_menu_wrap_ais true): Right on the last AI's tab, or Left on the
+\* first, stays there, a clamp the setting turns off. AIStepClampsUnlessWrap must reject it.
 EXTENDS SessionMenu
 
-Clamped(a, d) == IF d = "right" THEN AIOrder[Min(AIdx(a) + 1, Len(AIOrder))] ELSE AIOrder[Max(AIdx(a) - 1, 1)]
+ClampedAI(a, d) == IF d = "right" THEN AIOrder[Min(AIdx(a) + 1, Len(AIOrder))] ELSE AIOrder[Max(AIdx(a) - 1, 1)]
 
 BrokenAIKey == \E d \in {"left", "right"} :
     /\ phase = "open"
-    /\ ai' = Clamped(ai, d)
+    /\ ai' = ClampedAI(ai, d)
     /\ menuAI' = ai'
     /\ hovered' = shownOf[ai']
     /\ keyed' = TRUE

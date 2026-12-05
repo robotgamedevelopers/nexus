@@ -15,16 +15,27 @@
 //   - a sideways drag from the tab is the tab's move, as ever;
 //   - Command-N sends one create, and the new session, once the server holds it, is at the top and shown;
 //   - Command-Up/Down open the menu under the tab in the frame of the press, the shown session lit, one session or
-//     many; each press moves the light a row, wrapping, and shows nothing; Enter shows the lit session, Escape closes
+//     many; each press moves the light a row, stopping at the ends (ui_flags session_menu_wrap_sessions, shipped false:
+//     "up/down might not wrap either, i'll have to see how it feels. maybe it should not wrap. yes."; true wraps), and
+//     shows nothing, with no cue when the light stays; Enter shows the lit session, Escape closes
 //     with no change and hides nothing; releasing Command does nothing; plain Up/Down move the light too; the open menu
 //     is modal for keys; the pointer leaving the rows keeps a keyed menu's light (Glenn, 2026-12-04: "OK cmd-up/down
 //     should show the menu under the AI, and select it there, so i know which session i'm using", "i then press enter
 //     to select", "or esc to abort", "i want the up/down to wrap around, not clamp on sessions");
-//   - with the menu open, Left/Right and Command-Left/Right select the AI tab before or after, wrapping, past tabs that
-//     are not an AI's, and the menu opens under it in the frame of the press with that AI's shown session lit; Enter
+//   - with the menu open, Left/Right select the AI tab before or after, stopping at the first and last (ui_flags
+//     session_menu_wrap_ais, shipped false: "Do not wrap the selection left/right in the tab group for AIs"), past tabs
+//     that are not an AI's, and the menu opens under it in the frame of the press with that AI's shown session lit; Enter
 //     shows it there; Escape goes back to the first tab and its session (Glenn, 2026-12-04: "OK when I have sessions
 //     select menu up, left/right should go to prev/next AI and open up the session menu for that AI OK? this creates
 //     easy nav.").
+//   - with the menu open, the window bindings window.star _SESSION_MENU_PASSES lists still run and close it: Command-N
+//     makes and shows a new session of the AI the menu is under, Command-W asks about the lit session, help opens, and
+//     Command-Left/Right and Command-1/2/3 select their tab as with no menu (Glenn, 2026-12-04: "even while I have the
+//     menu open for the AI session menu, cmd-N should work"; "When the menu is open for an AI tab session,
+//     cmd-left/right goes left right (ignoring the menu), and cmd-1/2/3 just selects (again ignoring the menu).");
+//     every other key is the menu's;
+//   - the lit first and last rows take the menu's rounded corners (Glenn, 2026-12-04: "Can you please make the AI tab
+//     session menu rounded");
 //   - Command-W asks before it archives, and the neighbour shows after; with one session it asks nothing.
 //
 // No clock (the frames' time is made up), no process, no socket, no network. `nexus_session_menu_tests --step-shot
@@ -92,6 +103,7 @@ struct Window {
     // The server's sessions with rowan: id, the person's prompt in it; and stella's one session (kStella).
     std::vector<std::pair<sync::SessionId, std::string>> open;
     bool withClaude = false;    // a third AI, "claude", with as many sessions as stella
+    int cues = 0;               // the cues the window asked to play (view.playChirp)
     std::size_t extra = 0;      // more sessions each of stella and claude holds, besides their first
 
     explicit Window(std::vector<std::pair<sync::SessionId, std::string>> sessions, PrVec2 size = {1600, 1000},
@@ -112,6 +124,7 @@ struct Window {
         host.view = &view;
         host.ui = ui;
         host.connect(&link, "server.test");
+        view.playChirp = [this](const Chirp&) { ++cues; };
         publish();
         for (int i = 0; i < 3; ++i) frame();
         model.select_tab(tabOf("rowan"));
@@ -334,6 +347,16 @@ struct Window {
         frame();
     }
     void commandW() { key(PrAppKey('W'), PrAppKeyCode_KeyW, style::kCommand); frame(); }
+    // A person's layer over the shipped settings, as `nexus ui set` writes it (given as text: the bundle it names is
+    // absent), live at the next frame.
+    void layer(const std::string& settings) {
+        std::string why;
+        CHECK(view.application->adoptLayer("./session-menu-test.bundle.json",
+                                           R"({"version":1,"settings":)" + settings + "}", why) != 0 && why.empty());
+        if (!why.empty()) std::fprintf(stderr, "adoptLayer: %s\n", why.c_str());
+        frames(2);
+    }
+    void wrapBoth() { layer(R"({"ui_flags":{"session_menu_wrap_sessions":true,"session_menu_wrap_ais":true}})"); }
     std::size_t closesOf(std::size_t from, sync::SessionId id) const {
         std::size_t n = 0;
         for (std::size_t i = from; i < link.sent.size(); ++i)
@@ -506,10 +529,11 @@ void clickOnARowShowsIt() {
     CHECK(w.transcriptHas("first") && w.ai().draft == "for the first");
 }
 
-// The keys of the open menu: Down lights the top row, then the next, wrapping from the last to the top; Up wraps from
-// the top to the last; Enter shows the lit row; Escape closes and changes nothing; the menu is modal for keys, so a
-// letter typed while it is open reaches nothing and leaves it open (the draft is untouched). Plants: clamp the arrows
-// at the ends (session_menu.h wrap); let Escape pass the open menu; close the menu on any other key and pass it on.
+// The keys of the open menu, as shipped: Down lights the top row, then the next, and stops on the last; Up stops on the
+// top; a step that stops plays no cue; Enter shows the lit row; Escape closes and changes nothing; the menu is modal
+// for keys, so a letter typed while it is open reaches nothing and leaves it open (the draft is untouched). Plants: wrap
+// the arrows at the ends (session_menu.h wrap); cue every step (view.cpp stepCue); let Escape pass the open menu; close
+// the menu on any other key and pass it on.
 void keysPickAndEscapeCloses() {
     Window w({{1, "first"}, {2, "second"}, {3, "third"}});
     w.model.set_draft(w.model.active(), "draft");
@@ -519,11 +543,16 @@ void keysPickAndEscapeCloses() {
     CHECK(w.lit() == std::optional<std::size_t>(0));
     for (int i = 0; i < 2; ++i) w.key(PrAppKey_Down, PrAppKeyCode_ArrowDown);
     CHECK(w.lit() == std::optional<std::size_t>(2));
+    int cues = w.cues;
     w.key(PrAppKey_Down, PrAppKeyCode_ArrowDown);
-    CHECK(w.lit() == std::optional<std::size_t>(0));    // Down on the last row: the top
+    CHECK(w.lit() == std::optional<std::size_t>(2) && w.cues == cues);  // Down on the last row: stays, no cue
     w.key(PrAppKey_Up, PrAppKeyCode_ArrowUp);
-    CHECK(w.lit() == std::optional<std::size_t>(2));    // Up on the top row: the last
+    CHECK(w.lit() == std::optional<std::size_t>(1) && w.cues == cues + 1);
     w.key(PrAppKey_Up, PrAppKeyCode_ArrowUp);
+    cues = w.cues;
+    w.key(PrAppKey_Up, PrAppKeyCode_ArrowUp);
+    CHECK(w.lit() == std::optional<std::size_t>(0) && w.cues == cues);  // Up on the top row: stays, no cue
+    w.key(PrAppKey_Down, PrAppKeyCode_ArrowDown);
     CHECK(w.lit() == std::optional<std::size_t>(1));
     w.type('x');
     CHECK(w.menuShows() && w.lit() == std::optional<std::size_t>(1));
@@ -653,20 +682,27 @@ void commandOpensTheMenuOnTheShown() {
     }
 }
 
-// Each press of Command-Up or Down moves the light one row, wrapping at both ends, and shows nothing; a held key moves
-// it once (bindings fire on press only); releasing Command does nothing; Enter shows the lit session and closes the
-// menu. Plants: clamp at the ends; show the lit session on each step; close on the Command key's lift (an app switcher).
+// Each press of Command-Up or Down moves the light one row, stopping at both ends as shipped (no cue then), and shows
+// nothing; a held key moves it once (bindings fire on press only); releasing Command does nothing; Enter shows the lit
+// session and closes the menu. Plants: wrap at the ends; cue a step that stays; show the lit session on each step;
+// close on the Command key's lift (an app switcher).
 void commandMovesTheLightAndEnterShows() {
     Window w({{1, "first"}, {2, "second"}, {3, "third"}});
     w.frames(2);
     w.commandArrow(false);                                  // opens on "first", the bottom row
     CHECK(w.lit() == std::optional<std::size_t>(2));
+    int cues = w.cues;
     w.commandArrow(false);
-    CHECK(w.lit() == std::optional<std::size_t>(0));        // Command-Down on the last row: the top
+    CHECK(w.lit() == std::optional<std::size_t>(2) && w.cues == cues);  // Command-Down on the last row: stays
     CHECK(w.transcriptHas("first"));
     w.commandArrow(true);
-    CHECK(w.lit() == std::optional<std::size_t>(2));        // Command-Up on the top row: the last
+    CHECK(w.lit() == std::optional<std::size_t>(1));
     w.commandArrow(true, 3);                                // pressed, then three repeats: one step
+    CHECK(w.lit() == std::optional<std::size_t>(0));
+    cues = w.cues;
+    w.commandArrow(true);
+    CHECK(w.lit() == std::optional<std::size_t>(0) && w.cues == cues);  // Command-Up on the top row: stays
+    w.commandArrow(false);
     CHECK(w.lit() == std::optional<std::size_t>(1));
     CHECK(w.transcriptHas("first") && !w.transcriptHas("second"));
     w.releaseCommand();
@@ -689,7 +725,8 @@ void escapeAbortsAndHidesNothing() {
     w.model.set_draft(w.model.active(), "draft");
     w.frames(2);
     w.commandArrow(false);
-    w.commandArrow(false);
+    w.commandArrow(true);
+    w.commandArrow(true);
     CHECK(w.menuShows() && w.lit() == std::optional<std::size_t>(0));
     w.key(PrAppKey_Escape, PrAppKeyCode_Escape);
     w.frames(2);
@@ -701,8 +738,8 @@ void escapeAbortsAndHidesNothing() {
     CHECK(hidden == 1);
 }
 
-// The menu Command-Down opened is modal for keys: a letter typed reaches nothing, Command-N makes no session, and the
-// menu stays with its light; plain Up and Down move the light, wrapping; the pointer moving off the rows keeps it; a
+// The menu Command-Down opened is modal for keys: a letter typed reaches nothing, a window binding not listed to pass
+// (Command-H, hide mode) does nothing, and the menu stays with its light; plain Up and Down move the light; the pointer moving off the rows keeps it; a
 // press off the menu closes it with no change. Command-Option-Down scrolls and opens nothing. Plants: pass other keys
 // on (#940's close-and-go-on); clear a keyed menu's light off the rows (session_menu.h move).
 void commandMenuIsModal() {
@@ -714,13 +751,12 @@ void commandMenuIsModal() {
     w.commandArrow(false);
     CHECK(w.lit() == std::optional<std::size_t>(2));
     const auto sent = w.link.sent.size();
+    const bool hideMode = w.view.hideMode;
     w.type('a');
-    w.commandN();
+    w.key(PrAppKey('H'), PrAppKeyCode_KeyH, style::kCommand);
     CHECK(w.menuShows() && w.lit() == std::optional<std::size_t>(2));
-    CHECK(w.ai().draft == "draft" && w.link.sent.size() == sent);
+    CHECK(w.ai().draft == "draft" && w.link.sent.size() == sent && w.view.hideMode == hideMode);
     w.key(PrAppKey_Down, PrAppKeyCode_ArrowDown);
-    CHECK(w.lit() == std::optional<std::size_t>(0));
-    w.key(PrAppKey_Up, PrAppKeyCode_ArrowUp);
     CHECK(w.lit() == std::optional<std::size_t>(2));
     w.key(PrAppKey_Up, PrAppKeyCode_ArrowUp);
     CHECK(w.lit() == std::optional<std::size_t>(1));
@@ -746,7 +782,7 @@ void commandOpensOneRow() {
     w.commandArrow(false);
     CHECK(w.menuShows() && w.rows().size() == 1 && w.lit() == std::optional<std::size_t>(0));
     w.commandArrow(false);
-    CHECK(w.lit() == std::optional<std::size_t>(0));        // wraps onto itself
+    CHECK(w.lit() == std::optional<std::size_t>(0));        // stays: the one row
     w.key(PrAppKey_Enter, PrAppKeyCode_Enter);
     CHECK(!w.menuShows() && w.transcriptHas("the only one"));
 }
@@ -792,28 +828,35 @@ void commandMenuIsStill() {
 }
 
 // The pure step over the strip (session_menu.h stepAITab): over tabs AI, terminal, AI, terminal, Right from the first AI
-// skips the terminal to the second, Right again wraps past the end to the first, Left wraps back to the second; one AI
-// alone steps to itself; no AI, an active past the end or a step of 0 is none. Plants: take the next tab whatever its
-// kind; clamp at the ends.
-void stepAITabSkipsAndWraps() {
+// skips the terminal to the second; as shipped (no wrap) Right past the last AI and Left before the first are none;
+// with wrap they go round to the other end, and one AI alone steps to itself; no AI, an active past the end or a step of
+// 0 is none. Plants: take the next tab whatever its kind; wrap when not asked.
+void stepAITabSkipsAndClamps() {
     const std::vector<bool> strip{true, false, true, false};
     CHECK(stepAITab(strip, 0, 1) == std::optional<std::size_t>(2));
-    CHECK(stepAITab(strip, 2, 1) == std::optional<std::size_t>(0));
-    CHECK(stepAITab(strip, 0, -1) == std::optional<std::size_t>(2));
+    CHECK(!stepAITab(strip, 2, 1));
+    CHECK(!stepAITab(strip, 0, -1));
     CHECK(stepAITab(strip, 2, -1) == std::optional<std::size_t>(0));
     CHECK(stepAITab(strip, 1, 1) == std::optional<std::size_t>(2));
-    CHECK(stepAITab(strip, 3, 1) == std::optional<std::size_t>(0));
-    CHECK(stepAITab({false, true, false}, 1, 1) == std::optional<std::size_t>(1));
-    CHECK(!stepAITab({false, false}, 0, 1));
+    CHECK(!stepAITab(strip, 3, 1));
+    CHECK(stepAITab(strip, 3, -1) == std::optional<std::size_t>(2));
+    CHECK(!stepAITab({false, true, false}, 1, 1));
+    CHECK(stepAITab(strip, 2, 1, true) == std::optional<std::size_t>(0));
+    CHECK(stepAITab(strip, 0, -1, true) == std::optional<std::size_t>(2));
+    CHECK(stepAITab(strip, 3, 1, true) == std::optional<std::size_t>(0));
+    CHECK(stepAITab({false, true, false}, 1, 1, true) == std::optional<std::size_t>(1));
+    CHECK(!stepAITab({false, false}, 0, 1, true));
     CHECK(!stepAITab(strip, 4, 1));
     CHECK(!stepAITab(strip, 0, 0));
 }
 
-// Rowan with three sessions, then stella and claude with three each: Command-Down opens rowan's menu; Right selects
-// stella's tab and the menu is under it in the frame of the press, stella's shown session lit, aligned left on the tab;
-// Right again claude's; Right again wraps to rowan; Left wraps back to claude; Command-Left moves it too. No session
-// changes on the way. Plants: leave the menu under the tab it was under (drop menu.anchor in moveSessionMenuAI); clamp
-// at the ends (session_menu.h stepAITab); light the top row (retarget: hovered_ = 0).
+// Rowan with three sessions, then stella and claude with three each: Command-Down opens rowan's menu; Right selects the
+// next AI's tab and the menu is under it in the frame of the press, that AI's shown session lit, aligned left on the
+// tab, each step with its cue; on the last AI Right does nothing, no cue, the menu where it was; Left goes back the
+// same way and stops on the first, no cue. No session changes on the way. Then with the wrap on (ui_flags
+// session_menu_wrap_ais, a person's layer, live), Right on the last goes round to the first. Plants: leave the menu under
+// the tab it was under (drop menu.anchor in moveSessionMenuAI); wrap at the ends (stepAITab); light the top row
+// (retarget: hovered_ = 0).
 void leftRightMoveTheMenuToTheNextAI() {
     Window w({{1, "first"}, {2, "second"}, {3, "third"}});
     w.withClaude = true;
@@ -835,30 +878,40 @@ void leftRightMoveTheMenuToTheNextAI() {
         const PrRect tab = w.bounds(w.tabNode(name)), menu = w.bounds(w.view.sessionMenu.node);
         return w.menuShows() && menu.top >= tab.bottom && menu.top - tab.bottom <= 8 && std::fabs(menu.left - tab.left) <= 0.5f;
     };
-    w.commandArrow(false);
-    CHECK(w.activeName() == "rowan" && under("rowan"));
-    std::string expect = "rowan";
-    for (int i = 0; i < 4; ++i) {
-        expect = order[(at(expect) + 1) % 3];
+    // One press of an arrow, checked in the frame of the press.
+    const auto press = [&](PrAppKey k, PrAppKeyCode code, const std::string& expect, bool moves) {
+        const int cues = w.cues;
         PrAppEvent e{};
         e.kind = PrAppEventKind_KeyDown;
-        e.keyboard.key = PrAppKey_Right;
-        e.keyboard.code = PrAppKeyCode_ArrowRight;
+        e.keyboard.key = k;
+        e.keyboard.code = code;
         w.input(e);
         w.frame();
-        CHECK(w.activeName() == expect);                    // in the frame of the press
+        CHECK(w.activeName() == expect);
         CHECK(under(expect));
-        CHECK(w.view.sessionMenu.gesture.keyed() && w.lit().has_value() && w.lit() == w.shownRow());
+        CHECK(w.view.sessionMenu.gesture.keyed() && w.lit().has_value());
+        CHECK(moves ? w.cues > cues : w.cues == cues);
         e.kind = PrAppEventKind_KeyUp;
         w.input(e);
         w.frame();
+    };
+    w.commandArrow(false);
+    CHECK(w.activeName() == "rowan" && under("rowan"));
+    for (std::size_t i = at("rowan"); i + 1 < order.size(); ++i) {
+        press(PrAppKey_Right, PrAppKeyCode_ArrowRight, order[i + 1], true);
+        CHECK(w.lit() == w.shownRow());
     }
-    w.left();
-    CHECK(w.activeName() == order[(at(expect) + 2) % 3] && under(w.activeName()));
-    const std::string before = w.activeName();
-    w.left(style::kCommand);
-    CHECK(w.activeName() == order[(at(before) + 2) % 3] && under(w.activeName()));
+    w.key(PrAppKey_Down, PrAppKeyCode_ArrowDown);       // a light moved by hand stays through a Right that stops
+    const auto lit = w.lit();
+    press(PrAppKey_Right, PrAppKeyCode_ArrowRight, order.back(), false);
+    CHECK(w.lit() == lit);
+    for (std::size_t i = order.size() - 1; i > 0; --i) press(PrAppKey_Left, PrAppKeyCode_ArrowLeft, order[i - 1], true);
+    press(PrAppKey_Left, PrAppKeyCode_ArrowLeft, order.front(), false);
     CHECK(w.menuShows());
+    w.wrapBoth();
+    CHECK(w.menuShows());
+    press(PrAppKey_Left, PrAppKeyCode_ArrowLeft, order.back(), true);
+    press(PrAppKey_Right, PrAppKeyCode_ArrowRight, order.front(), true);
 }
 
 // Right then Enter shows the lit session of the AI it moved to, there, and closes the menu; Right, Down, then Escape
@@ -885,7 +938,7 @@ void enterShowsThereEscapeGoesHome() {
     w.commandArrow(false);
     w.right();
     CHECK(w.activeName() == "stella");
-    w.key(PrAppKey_Down, PrAppKeyCode_ArrowDown);       // wraps or moves: another of stella's sessions lit
+    w.key(PrAppKey_Down, PrAppKeyCode_ArrowDown);       // moves or stops: Escape changes nothing either way
     w.key(PrAppKey_Escape, PrAppKeyCode_Escape);
     w.frames(2);
     CHECK(!w.menuShows() && w.activeName() == "rowan" && hidden == 0);
@@ -894,6 +947,7 @@ void enterShowsThereEscapeGoesHome() {
     w.commandArrow(false);
     w.right();
     w.key(PrAppKey_Up, PrAppKeyCode_ArrowUp);
+    if (w.lit() == w.shownRow()) w.key(PrAppKey_Down, PrAppKeyCode_ArrowDown);  // stopped on the top: the other way
     const auto lit = w.lit();
     CHECK(lit.has_value());
     const auto id = lit && *lit < w.view.sessionMenu.rows.size() ? w.view.sessionMenu.rows[*lit].id : 0;
@@ -1061,6 +1115,140 @@ void closedLeaves() {
 
 } // namespace
 
+// With the wraps on (ui_flags session_menu_wrap_sessions, a person's layer, live with no rebuild), Down on the last row
+// lights the top and Up on the top the last, plain or with Command, each with its cue; the shipped defaults are both
+// off. Plants: ignore the setting (session_menu.h wrap: never wrap); ship it on.
+void wrapIsASetting() {
+    Window w({{1, "first"}, {2, "second"}, {3, "third"}});
+    CHECK(!w.view.windowApp.surface.flags.session_menu_wrap_sessions && !w.view.windowApp.surface.flags.session_menu_wrap_ais);
+    w.wrapBoth();
+    CHECK(w.view.windowApp.surface.flags.session_menu_wrap_sessions && w.view.windowApp.surface.flags.session_menu_wrap_ais);
+    w.commandArrow(false);                                  // opens on "first", the bottom row
+    CHECK(w.lit() == std::optional<std::size_t>(2));
+    int cues = w.cues;
+    w.commandArrow(false);
+    CHECK(w.lit() == std::optional<std::size_t>(0) && w.cues == cues + 1);  // Command-Down on the last row: the top
+    w.key(PrAppKey_Up, PrAppKeyCode_ArrowUp);
+    CHECK(w.lit() == std::optional<std::size_t>(2));        // Up on the top row: the last
+    w.key(PrAppKey_Down, PrAppKeyCode_ArrowDown);
+    CHECK(w.lit() == std::optional<std::size_t>(0));
+    w.layer(R"({"ui_flags":{"session_menu_wrap_sessions":false}})");
+    CHECK(w.menuShows());
+    cues = w.cues;
+    w.key(PrAppKey_Up, PrAppKeyCode_ArrowUp);
+    CHECK(w.lit() == std::optional<std::size_t>(0) && w.cues == cues);    // off again: stops, no cue
+}
+
+// Tab stepping by Command-Left/Right with no menu: on the first tab Command-Left changes nothing and plays no cue, a
+// step that moves plays the tab cue, and on the last tab Command-Right plays none (Glenn, 2026-12-04: "and all left/right
+// tab selection :)"). Plant: play the tab cue on every Command-Left/Right (Builder: the selected tab's change test).
+void tabStepAtTheEndsIsQuiet() {
+    Window w({{1, "first"}, {2, "second"}});
+    w.model.select_tab(0);
+    w.frames(3);
+    int cues = w.cues;
+    w.key(PrAppKey_Left, PrAppKeyCode_ArrowLeft, style::kCommand);
+    w.frames(2);
+    CHECK(w.model.active() == 0 && w.cues == cues);
+    w.key(PrAppKey_Right, PrAppKeyCode_ArrowRight, style::kCommand);
+    w.frames(2);
+    CHECK(w.model.active() == 1 && w.cues == cues + 1);
+    w.model.select_tab(w.model.tab_count() - 1);
+    w.frames(3);
+    cues = w.cues;
+    w.key(PrAppKey_Right, PrAppKeyCode_ArrowRight, style::kCommand);
+    w.frames(2);
+    CHECK(w.model.active() == w.model.tab_count() - 1 && w.cues == cues);
+}
+
+// The bindings window.star _SESSION_MENU_PASSES lists run through the open menu and close it, nothing of the menu
+// applied: Command-N after Right makes a session of the AI the menu moved to and shows it; Command-W asks about the
+// session lit, not the one shown; Command-Left selects the tab left of the one the menu was under, and Command-1 the
+// first tab, as with no menu; help opens. Plants: swallow every key (no pass); go home first, as Escape does; archive
+// the shown session; keep the menu open under the new tab.
+void listedKeysPassTheMenu() {
+    {
+        Window w({{1, "first"}, {2, "second"}, {3, "third"}});
+        w.withClaude = true;
+        w.extra = 2;
+        w.publish();
+        w.frames(3);
+        w.commandArrow(false);
+        w.right();
+        const std::string to = w.activeName();
+        CHECK(to != "rowan" && w.menuShows());
+        const auto sent = w.link.sent.size();
+        w.commandN();
+        CHECK(!w.menuShows() && !w.view.sessionMenu.gesture.open() && w.activeName() == to);
+        CHECK(w.link.sent.size() == sent + 1 && w.link.sent.back().kind == sync::ActionKind::Create &&
+              w.link.sent.back().aiName == to);
+        // Command-Left: the tab to the left of the one the menu was under; then Command-1: the first tab.
+        w.commandArrow(false);
+        w.right();
+        const std::size_t under = w.model.active();
+        CHECK(w.menuShows() && under > 0);
+        w.key(PrAppKey_Left, PrAppKeyCode_ArrowLeft, style::kCommand);
+        w.frames(2);
+        CHECK(!w.menuShows() && !w.view.sessionMenu.gesture.open() && w.model.active() == under - 1);
+        w.model.select_tab(w.tabOf("rowan"));
+        w.frames(3);
+        w.commandArrow(false);
+        w.right();
+        CHECK(w.menuShows());
+        w.key(PrAppKey('1'), PrAppKeyCode_Digit1, style::kCommand);
+        w.frames(2);
+        CHECK(!w.menuShows() && !w.view.sessionMenu.gesture.open() && w.model.active() == 0);
+    }
+    {
+        Window w({{1, "first"}, {2, "second"}, {3, "third"}});
+        w.frames(2);
+        w.commandArrow(false);                              // "first" lit, the one shown
+        w.key(PrAppKey_Up, PrAppKeyCode_ArrowUp);           // "second" lit
+        const auto sent = w.link.sent.size();
+        w.commandW();
+        CHECK(!w.menuShows() && w.view.modal && w.view.modal->id == "archive_session" && w.view.modal->subject == 2);
+        w.key(PrAppKey_Enter, PrAppKeyCode_Enter);
+        CHECK(!w.view.modal && w.closesOf(sent, 2) == 1 && w.closesOf(sent, 1) == 0);
+    }
+    {
+        Window w({{1, "first"}, {2, "second"}, {3, "third"}});
+        w.frames(2);
+        w.commandArrow(false);
+        w.key(PrAppKey('?'), PrAppKeyCode_Slash, PrAppModifierFlags(style::kCommand | PrAppModifierFlag_Shift));
+        w.frames(2);
+        CHECK(!w.menuShows() && w.view.help.open);
+    }
+}
+
+// Rounded (Glenn, 2026-12-04: "Can you please make the AI tab session menu rounded"): the menu's box has the menu radius
+// on all four corners; with the bottom row lit, that row's bottom corners carry the same radius and its top corners
+// none; the top row's top corners carry it too, so neither end squares off the box. Plants: drop the last row's bottom
+// radius (sessionDropMenu placeRow); square the menu's bottom corners.
+void theMenuIsRounded() {
+    Window w({{1, "first"}, {2, "second"}, {3, "third"}});
+    w.frames(2);
+    w.commandArrow(false);                                  // opens on "first", the bottom row, lit
+    CHECK(w.menuShows() && w.lit() == std::optional<std::size_t>(2) && w.view.sessionMenu.rowNodes.size() == 3);
+    if (w.view.sessionMenu.rowNodes.size() != 3) return;
+    const auto radii = [&](PrLayoutNode node) {
+        const auto record = prLayoutStyleRecord(w.tree, prLayoutNodeStyle(w.tree, node));
+        const auto d = prLayoutDecorationStyleRecord(w.tree, record.groups[PrLayoutGroup_Decoration]);
+        std::vector<std::uint32_t> out;
+        for (const auto& l : d.radii) out.push_back(l.bits);
+        return out;
+    };
+    const auto box = radii(w.view.sessionMenu.node);
+    const auto top = radii(w.view.sessionMenu.rowNodes[0]);
+    const auto middle = radii(w.view.sessionMenu.rowNodes[1]);
+    const auto bottom = radii(w.view.sessionMenu.rowNodes[2]);
+    CHECK(std::all_of(box.begin(), box.end(), [&](std::uint32_t r) { return r == box[0]; }));
+    CHECK(box[0] != middle[0]);                             // a radius, not none
+    for (int i = 0; i < 8; ++i) {
+        CHECK(bottom[i] == (i < 4 ? middle[i] : box[0]));   // the lit last row: rounded at the bottom only
+        CHECK(top[i] == (i < 4 ? box[0] : middle[i]));      // the first row: rounded at the top only
+    }
+}
+
 int main(int argc, char** argv) {
     if (argc == 3 && std::string(argv[1]) == "--step-shot") return stepShot(argv[2]);
     if (argc == 3 && std::string(argv[1]) == "--ai-shot") return aiShot(argv[2]);
@@ -1081,13 +1269,17 @@ int main(int argc, char** argv) {
     commandMenuIsModal();
     commandOpensOneRow();
     commandMenuIsStill();
-    stepAITabSkipsAndWraps();
+    stepAITabSkipsAndClamps();
     leftRightMoveTheMenuToTheNextAI();
     enterShowsThereEscapeGoesHome();
     aiStepIsStill();
     archiveAsksFirst();
     lastSessionKeepsCommandW();
     closedLeaves();
+    wrapIsASetting();
+    tabStepAtTheEndsIsQuiet();
+    listedKeysPassTheMenu();
+    theMenuIsRounded();
     if (failures) {
         std::fprintf(stderr, "session menu window tests: %d failure(s)\n", failures);
         return 1;

@@ -25,7 +25,9 @@ EXTENDS Naturals, Sequences, SessionMenuTraceData
 
 VARIABLES phase, hovered, chosen, moving, decided, keyed, shownOf, ai, home, menuAI, last, l
 
-M == INSTANCE SessionMenu WITH Order <- <<"r1", "r2", "r3">>, None <- "none"
+\* The walk's settings of the wraps (TraceWrapRows, TraceWrapAIs: a pure function of its seed) are the spec's.
+M == INSTANCE SessionMenu WITH Order <- <<"r1", "r2", "r3">>, None <- "none", WrapRows <- TraceWrapRows,
+                               WrapAIs <- TraceWrapAIs
 
 ASSUME Len(Trace) >= 1 /\ Trace[1].op = "init"
 
@@ -43,6 +45,7 @@ Step(s) ==
       [] s.op = "cmd"    -> M!CmdKey(s.key)
       [] s.op = "ai"     -> M!AIKey(s.key)
       [] s.op = "select" -> M!SelectAI(s.ai)
+      [] s.op = "pass"   -> M!PassKey(s.action)
       [] OTHER           -> FALSE
 
 TraceInit == l = 1 /\ M!Init /\ shownOf = Trace[1].shown /\ ai = Trace[1].ai
@@ -65,14 +68,16 @@ AClickLeavesItOpen == M!AClickLeavesItOpen
 LiftNeverHolds == M!LiftNeverHolds
 PressOffTheRowsCloses == M!PressOffTheRowsCloses
 EscapeCloses == M!EscapeCloses
-ArrowsWrap == M!ArrowsWrap
+ArrowsClampUnlessWrap == M!ArrowsClampUnlessWrap
 CommandOpensOnTheShown == M!CommandOpensOnTheShown
 ShownOnlyByPick == M!ShownOnlyByPick
 EscapeRestores == M!EscapeRestores
 OpenIsModal == M!OpenIsModal
+OnlyListedLeave == M!OnlyListedLeave
+PassClosesOnTheAI == M!PassClosesOnTheAI
 KeyedAlwaysLit == M!KeyedAlwaysLit
 MenuUnderTheSelectedAI == M!MenuUnderTheSelectedAI
-AIStepWraps == M!AIStepWraps
+AIStepClampsUnlessWrap == M!AIStepClampsUnlessWrap
 TabMoveNeverChooses == M!TabMoveNeverChooses
 SidewaysIsTheTabsMove == M!SidewaysIsTheTabsMove
 DecidedStaysTheMenu == M!DecidedStaysTheMenu

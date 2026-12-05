@@ -221,6 +221,11 @@ switching: the chords in `repeating_keys` run again at each repeat. By default i
 `repeating_keys` (a list of chords) replaces the list, and `[]` makes tab switching press-only too. Typing and editing
 inside a text field are the field's, not bindings, and repeat as the platform does.
 
+While the session menu is open it takes every key, with the window actions in `session_menu_passes` the exception:
+their bindings still run, and the menu closes. By default they are `new_session` (Command-N: a new session of the AI
+whose menu is open, shown), `archive_session` (Command-W: asks to archive the session lit in the menu), `help`, and
+`select_tab` (Command-Left/Right and Command-1/2/3: the tab, as with no menu). A client `config.json` that sets `session_menu_passes` (a list of window actions) replaces the list.
+
 Native code retains rendering algorithms, protocol/resource limits, privacy filtering and state validation.
 These are implementation invariants, not presentation defaults. CMake generates `nexus_ui_defaults.inc` from the
 shipped JSON; do not edit the generated file. The following tables inventory the new profile fields; the JSON is
@@ -366,10 +371,8 @@ canonical, and `docs/policy.md` documents the existing style groups.
 | `dismiss` | `"Escape"` |
 | `previous` | `"ArrowUp"` |
 | `next` | `"ArrowDown"` |
-| `previous_ai` | `"ArrowLeft"`: with the session menu open, the AI tab before (wrapping, past other tabs), its menu open with its shown session lit |
+| `previous_ai` | `"ArrowLeft"`: with the session menu open, the AI tab before (past other tabs; at the first, nothing, unless `ui_flags.session_menu_wrap_ais`), its menu open with its shown session lit |
 | `next_ai` | `"ArrowRight"`: the same, the AI tab after |
-| `previous_ai_command` | `"Command+ArrowLeft"`: a second chord for `previous_ai` |
-| `next_ai_command` | `"Command+ArrowRight"`: a second chord for `next_ai` |
 
 ## ui_flags
 
@@ -381,6 +384,8 @@ canonical, and `docs/policy.md` documents the existing style groups.
 | `notifications` | `true` |
 | `notification_sound` | `true` (the system's notification sound with each notification on macOS, Windows and Linux; `false` keeps it quiet) |
 | `notification_when_active` | `true` (a banner and sound while nexus is the active app too; off, a notice posted while nexus is active shows no banner and plays no sound, and waits in macOS's notification list, the Linux desktop's history, or behind the Windows notification-area icon) |
+| `session_menu_wrap_sessions` | `false` (Up and Down, plain or with Command, stop at the top and bottom rows of the open session menu; `true` wraps round. Glenn, 2026-12-04: "up/down might not wrap either, i'll have to see how it feels. maybe it should not wrap. yes.") |
+| `session_menu_wrap_ais` | `false` (with the session menu open, Left on the first AI tab and Right on the last do nothing; `true` wraps round. Glenn, 2026-12-04: "Do not wrap the selection left/right in the tab group for AIs") |
 | `overlay_blur` | `false` |
 | `overlay_accessory` | `true` |
 | `protect_overlay_focus` | `true` |
@@ -657,7 +662,7 @@ What the sheet lists, and how it names keys:
 
 `window_keys` is the window's own keys on every tab, by action (the whole map; default below). Actions: `tab_1` to
 `tab_10`, `zoom_in`, `zoom_out`, `open_terminal`, `new_session` (a new session with the AI in front),
-`previous_session` and `next_session` (open the AI's session menu under its tab with the shown session lit, then move the light up or down a row, wrapping; Enter shows the lit session, Escape closes it with no change), `close_tab` (closes the front tab where its group can be closed: a
+`previous_session` and `next_session` (open the AI's session menu under its tab with the shown session lit, then move the light up or down a row, stopping at the ends unless `ui_flags.session_menu_wrap_sessions`; Enter shows the lit session, Escape closes it with no change), `close_tab` (closes the front tab where its group can be closed: a
 terminal, or a tab type that declares `close`; nothing on the dashboard or an AI's tab), `stop`.
 
 ```

@@ -237,6 +237,9 @@ The fork can return `prompt_command` for a draft that should bypass the account 
 `repeating_keys` lists the chords whose bindings run again at each repeat of a held key (by default the tab-switching
 chords; Command-Up/Down, which open the session menu and move its light, run once per press); every other binding runs once per press (`docs/ui-configuration.md`).
 
+`session_menu_passes` lists the window actions whose bindings still run while the session menu is open, closing it (by
+default `new_session`, `archive_session`, `help` and `select_tab`); the open menu takes every other key and does nothing with it.
+
 `draft_commands_only: true` says the answer reads a `draft` whose first character is neither `/` nor whitespace
 only as "not empty": the window then asks `app.window` again for a keystroke into such a draft only when the draft
 starts or stops being one, so typing plain text runs no Starlark and never waits on the rules (Glenn, 2026-12-02:

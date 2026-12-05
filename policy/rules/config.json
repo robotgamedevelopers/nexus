@@ -610,9 +610,7 @@
     "previous": "ArrowUp",
     "next": "ArrowDown",
     "previous_ai": "ArrowLeft",
-    "next_ai": "ArrowRight",
-    "previous_ai_command": "Command+ArrowLeft",
-    "next_ai_command": "Command+ArrowRight"
+    "next_ai": "ArrowRight"
   },
   "ui_flags": {
     "overlay_blur": false,
@@ -629,7 +627,9 @@
     "notifications": true,
     "mac_mode": true,
     "notification_sound": true,
-    "notification_when_active": true
+    "notification_when_active": true,
+    "session_menu_wrap_sessions": false,
+    "session_menu_wrap_ais": false
   },
   "ui_fonts": {
     "ui": "",

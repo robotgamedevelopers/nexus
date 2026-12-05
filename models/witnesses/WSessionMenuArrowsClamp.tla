@@ -1,6 +1,6 @@
 ----------------------- MODULE WSessionMenuArrowsClamp -----------------------
-\* Reversed witness, the arrows' arithmetic: Down on the last row stays there and Up on the top stays there (the clamp
-\* the owner replaced, 2026-12-04: "i want the up/down to wrap around, not clamp on sessions"). ArrowsWrap must reject it.
+\* Reversed witness, the arrows' arithmetic with WrapRows on (ui_flags session_menu_wrap_sessions true): Down on the last
+\* row stays there and Up on the top stays there, a clamp the setting turns off. ArrowsClampUnlessWrap must reject it.
 EXTENDS SessionMenu
 
 Clamp(k) == IF hovered = None THEN Order[1]

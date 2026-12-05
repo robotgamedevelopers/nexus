@@ -316,7 +316,10 @@ struct SessionMenuRow {
 struct SessionMenuView {
     SessionMenuGesture gesture;
     std::size_t tab = ~std::size_t(0);          // the Tab::id the menu drops from, while it shows
-    std::size_t homeTab = ~std::size_t(0);      // the Tab::id it first opened on: Escape goes back to it
+    std::size_t homeTab = ~std::size_t(0);
+    // The session lit when Command-W passed through the open menu (session_menu_passes): the archive asks about it, not
+    // the session shown; read once by the binding, in the same round. 0: none.
+    std::uint64_t archiveRow = 0;      // the Tab::id it first opened on: Escape goes back to it
     std::vector<SessionMenuRow> rows;           // the rows it opened with, newest first
     SessionMenuLayout layout;                   // as the last round laid it out, for the pointer and the keys
     MenuBox anchor;                             // the highlight it drops from, as the press found it

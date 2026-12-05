@@ -713,10 +713,11 @@ _WINDOW_KEYS = dict([("Command+" + digit, "tab_" + str(pos + 1)) for pos, digit 
     # src/sync/tab_sessions.h newSession). Nothing was bound to it before.
     ("Command+N", "new_session"),
     # The session menu under the AI's tab, from the keyboard: the first press opens it with the shown session lit, each
-    # press after moves the light up or down a row, wrapping; Enter shows the lit session, Escape closes it with no
-    # change (src/view.cpp commandSessionMenu, routeSessionMenu; Glenn, 2026-12-04: "OK cmd-up/down should show the menu
-    # under the AI, and select it there, so i know which session i'm using", "i then press enter to select", "or esc to
-    # abort", "i want the up/down to wrap around, not clamp on sessions"). One step a press (not in repeating_keys). They
+    # press after moves the light up or down a row, stopping at the ends unless ui_flags session_menu_wrap_sessions;
+    # Enter shows the lit session, Escape closes it with no change (src/view.cpp commandSessionMenu, routeSessionMenu;
+    # Glenn, 2026-12-04: "OK cmd-up/down should show the menu under the AI, and select it there, so i know which session
+    # i'm using", "i then press enter to select", "or esc to abort"; "up/down might not wrap either, i'll have to see
+    # how it feels. maybe it should not wrap. yes."). One step a press (not in repeating_keys). They
     # scrolled the transcript to its top and bottom before, which moved to Command-Option-Up and Down
     # (transcript_scroll_keys).
     ("Command+ArrowUp", "previous_session"),
@@ -724,6 +725,16 @@ _WINDOW_KEYS = dict([("Command+" + digit, "tab_" + str(pos + 1)) for pos, digit 
     ("Command+W", "close_tab"),
     ("Command+Escape", "stop"),
 ])
+
+# The window actions that still run while the session menu is open: each closes the menu, and acts as it does with the
+# menu shut, on the tab the menu was under (Left and Right move it to another AI's). Glenn, 2026-12-04: "even while I
+# have the menu open for the AI session menu, cmd-N should work". new_session makes a new session of that AI and shows
+# it; archive_session asks to archive the session lit in the menu (the archive_session modal); help opens the help;
+# select_tab is the tab keys, tab_navigation (Command-Left/Right) and the tab_1 to tab_10 keys (Command-1/2/3...), which
+# select their tab as with no menu (Glenn, 2026-12-04: "When the menu is open for an AI tab session, cmd-left/right goes
+# left right (ignoring the menu), and cmd-1/2/3 just selects (again ignoring the menu)."). Every other key (typing, the other bindings) is the open menu's and does nothing (src/view.cpp routeSessionMenu;
+# models/SessionMenu.tla PassKey, OnlyListedLeave). A fork replaces the list with session_menu_passes in its config.
+_SESSION_MENU_PASSES = ["new_session", "archive_session", "help", "select_tab"]
 
 def _window_command(action):
     # A window_keys action as the window's command, or None for one it does not know.
@@ -1152,6 +1163,7 @@ def handle(event, state, config):
         # fork replaces the list with repeating_keys in its config; by default it is every chord that selects a tab.
         # Command-Up and Down, which open the session menu and move its light, are press-only: one step a press.
         window["repeating_keys"] = config.get("repeating_keys", [b[0] for b in window["shortcuts"] if b[1] == "select_tab"])
+        window["session_menu_passes"] = config.get("session_menu_passes", _SESSION_MENU_PASSES)
         return window
     if event == "prompt_key":
         # Words after a window command do the obvious thing where there is one (/help anything opens help, /stop

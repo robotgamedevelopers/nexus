@@ -1166,6 +1166,27 @@ bool readWindow(const std::string& answer, std::string_view tab, bool promptOpen
                 if (binding.key == key && binding.modifiers == modifiers) binding.repeats = true;
         }
     }
+    // session_menu_passes: the window actions whose bindings still run while the session menu is open, which closes
+    // it (policy/rules/client/window.star _SESSION_MENU_PASSES; Glenn, 2026-12-04: "even while I have the menu open for
+    // the AI session menu, cmd-N should work"). Every other key is the open menu's. Absent, none pass.
+    if (const auto passes = prJsonMember(d, 0, {"session_menu_passes", 19}); passes != kPrJsonMissing) {
+        if (prJsonKind(d, passes) != PrJsonKind_Array || prJsonCount(d, passes) > 32) {
+            why = "session_menu_passes must be a list of at most 32 window actions";
+            return false;
+        }
+        for (uint32_t i = 0; i < prJsonCount(d, passes); ++i) {
+            const auto item = prJsonElement(d, passes, i);
+            WindowCommand command{};
+            const bool selectTab = prJsonKind(d, item) == PrJsonKind_String && stringAt(d, item) == "select_tab";
+            if (selectTab) command = WindowCommand::SelectTab;
+            if (!selectTab && (prJsonKind(d, item) != PrJsonKind_String || !plainCommand(stringAt(d, item), command))) {
+                why = "session_menu_passes entry " + std::to_string(i) + " is not a window action (such as \"new_session\")";
+                return false;
+            }
+            for (auto& binding : keys)
+                if (binding.command == command) binding.passesSessionMenu = true;
+        }
+    }
     for (uint32_t i = 0; i < prJsonCount(d, list); ++i) {
         const auto panelName = stringAt(d, prJsonElement(d, list, i));
         Panel panel;

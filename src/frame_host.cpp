@@ -1516,10 +1516,15 @@ void FrameHost::wire() {
     };
     // Command-W, answered yes: a stop of the session's turn, then the session archived (a close that says so, carried
     // out while its AI works too) and an ensure of its AI (sync::closeActions). The tab shows the neighbour.
+    // The session is the one the tab shows, or (Command-W from the open session menu) another live session of its AI.
     view->archiveSession = [this](std::uint64_t id) {
         if (!model->tab_count() || !link) return;
-        if (mirror.session(model->tab(model->active()).id) != id) return;   // the tab moved on while it asked
-        const auto actions = sync::closeActions(*model, model->active(), mirror, true);
+        const bool shown = mirror.session(model->tab(model->active()).id) == id;
+        bool live = shown;
+        if (!live && view->sessionList)
+            for (const auto& row : view->sessionList()) live = live || row.id == id;
+        if (!live) return;   // the tab moved on while it asked, or the session went
+        const auto actions = sync::closeActions(*model, model->active(), mirror, true, shown ? 0 : id);
         if (actions.empty()) {
             view->problem = "This tab shows no session that can be archived.";
             return;

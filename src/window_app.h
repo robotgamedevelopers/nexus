@@ -28,6 +28,10 @@ struct Shortcut {
     // Whether a held key's repeats run it again (the window answer's repeating_keys: by default the tab-switching
     // chords). Otherwise it runs once for each press, and its repeats run nothing.
     bool repeats = false;
+    // Whether it still runs while the session menu is open, closing the menu (the window answer's session_menu_passes:
+    // by default new_session, archive_session, help and select_tab). Otherwise the open menu takes its key and does
+    // nothing.
+    bool passesSessionMenu = false;
 };
 // Menu and Back are the phone's form (docs/voice.md): the list of AIs with its microphone, and the way back to it from
 // a tab.
