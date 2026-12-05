@@ -721,7 +721,7 @@ bool readSurface(const PrJson* doc, AccountSurface& surface, std::string* why = 
     const auto fail = [&]() {
         if (why) *why = where.empty() ? std::string("a setting has a value the window cannot take") :
             where.find(' ') != std::string::npos ? where : where + " has a value the window cannot take";
-        return fail();
+        return false;
     };
     surface = {};
     const auto sounds = prJsonMember(doc, 0, {"sounds", 6}); whereIs("sounds");
@@ -921,7 +921,6 @@ bool readSurface(const PrJson* doc, AccountSurface& surface, std::string* why = 
 #define NEXUS_UI_KEYS(key, value) #key,
 #include "nexus_ui_defaults.inc"
 #undef NEXUS_UI_KEYS
-    whereIs("the ui_style and ui_scroll values together (a zoom, size or time out of its range)");
         };
         for (auto i = prJsonFirst(doc, keys); i != kPrJsonMissing; i = prJsonAfter(doc, keys, i))
             if (!allowed.contains(stringAt(doc, i))) {
@@ -1002,6 +1001,7 @@ bool readSurface(const PrJson* doc, AccountSurface& surface, std::string* why = 
 #undef NEXUS_UI_COLORS
 #undef NEXUS_UI_TEXT
 #undef NEXUS_UI_KEYS
+    whereIs("the ui_style and ui_scroll values together (a zoom, size or time out of its range)");
     if (surface.scroll.coast_decay_per_ms >= 1) return fail();
     if (surface.ui.dashboard_retry_seconds < 1 || surface.ui.credits_outline_width > 16) return fail();
     if (surface.ui.overlay_show_seconds > 1 || surface.ui.overlay_hide_seconds > 1 ||
@@ -1027,7 +1027,7 @@ bool readSurface(const PrJson* doc, AccountSurface& surface, std::string* why = 
         metricsValue.default_zoom_mobile < metricsValue.zoom_min || metricsValue.default_zoom_mobile > metricsValue.zoom_max) return fail();
     // The clock's names (config.json clock), for the dates the window words itself ("Resets at", credits_bubble.h).
     whereIs("clock");
-    if (const auto clock = prJsonMember(doc, 0, {"clock", 5}); whereIs("clock"); clock != kPrJsonMissing) {
+    if (const auto clock = prJsonMember(doc, 0, {"clock", 5}); clock != kPrJsonMissing) {
         if (prJsonKind(doc, clock) != PrJsonKind_Object) return fail();
         const auto names = [&](PrStringView key, auto& into) {
             const auto list = prJsonMember(doc, clock, key);
