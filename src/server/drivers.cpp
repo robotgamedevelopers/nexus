@@ -472,14 +472,16 @@ void Drivers::lookAtTrees(Process* only) {
 }
 
 void Drivers::endTree(sync::SessionId id, Slot& t, Millis now) {
-    const EndPlan plan = endJobs(id, *t.proc, now);
-    if (plan.targets.empty()) return;
-    // The AI is told at its next prompt (noteEndedJobs); the person has nothing to do, and endJobs's log line has it
-    // (AGENTS.md "The server writes nothing of its own into a conversation").
-    t.sup.noteEndedJobs(describeEnded(plan.targets));
+    std::vector<std::string> lines;
+    (void)endJobs(id, *t.proc, now, &lines);
+    // The AI is told at its next prompt, once, even across a restart (Supervisor::noteEndedWork, durable); the person
+    // has nothing to do, and endJobs's log line has it (AGENTS.md "The server writes nothing of its own into a
+    // conversation").
+    if (!lines.empty()) t.sup.noteEndedWork(std::move(lines));
 }
 
-EndPlan Drivers::endJobs(sync::SessionId id, Process& p, Millis now) {
+EndPlan Drivers::endJobs(sync::SessionId id, Process& p, Millis now, std::vector<std::string>* lines) {
+    const Tracked before = p.tracked;
     lookAtTrees(&p);
     // The harness's background jobs (its shells, monitors and what runs in their groups), nothing else of the tree; never
     // nexus's own program (an install the AI ran) nor what it started (planEnd; models/DriverEnd.tla Spared).
@@ -490,6 +492,8 @@ EndPlan Drivers::endJobs(sync::SessionId id, Process& p, Millis now) {
         "started was still running") : describeEnded(plan.targets) + " of its background jobs ended with it (SIGTERM, "
         "then SIGKILL after " + std::to_string(options_.timing.termGrace) + " ms)"));
     if (!plan.targets.empty()) sweeps_.push_back(Sweep{id, plan, now + options_.timing.termGrace});
+    if (lines != nullptr)
+        *lines = endedWorkLines(before, p.tracked, plan, p.pid, sync::utcOf(wallNow()));
     return plan;
 }
 
@@ -1726,14 +1730,28 @@ bool Drivers::endDropped(Millis now, std::size_t* adopted, std::string* why) {
             // own group, its descriptors closed; its exit collected by serve, never waited for here.
             Process p;
             p.pid = d.process->pid;
+            std::vector<std::string> lines;
             if (options_.swapFault != Options::SwapFault::DropEarly) {
-                (void)endJobs(d.id, p, now);
+                (void)endJobs(d.id, p, now, &lines);
                 host_->close(d.process->in);
                 host_->close(d.process->out);
             }
             host_->killGroup(p.pid, SIGKILL);
             strays_.push_back(Stray{d.id, p.pid, now + options_.timing.termGrace, false});
             log(d.id, "driver " + std::to_string(p.pid) + " of the dropped swap record entry ended (SIGKILL)");
+            // Owed to the AI, durably, before its session is started again over the store: nexus saw this driver end,
+            // so what it ran is said as it is, never as unknown (Supervisor::noteEndedWork).
+            if (const sync::StoredSession* stored = store_.find(d.id); stored != nullptr && hub_ != nullptr && !slots_.contains(d.id)) {
+                sync::DriverState state = stored->driver;
+                state.driverLive = false;
+                state.endedWork.push_back("your previous driver (pid " + std::to_string(p.pid) + "), and the "
+                    "sub-agents it ran in its harness: ended by nexus at " + sync::utcOf(wallNow()) +
+                    " (its swap record entry was dropped)");
+                for (auto& line : lines) state.endedWork.push_back(std::move(line));
+                std::string failed;
+                if (!hub_->commit(d.id, {sync::SessionChange{nullptr, {}, std::move(state)}}, &failed))
+                    log(d.id, "what ended with the dropped driver was not kept for the AI: " + failed);
+            }
         }
         // A session the store still holds goes through the start's own path: an open turn is recovered, what waits
         // is started, as after a restart; nothing of it shows idle with work stranded (SwapAdopt.tla NoStranded,

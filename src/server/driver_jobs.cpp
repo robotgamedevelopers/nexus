@@ -99,6 +99,45 @@ std::string describeEnded(const Tracked& ended) {
     return text;
 }
 
+namespace {
+
+// "zsh (2 processes, pid 41, 42)" for rows of one name: at most 4 pids named.
+std::string handles(const std::string& name, const std::vector<pid_t>& pids) {
+    std::string text = name + " (";
+    if (pids.size() > 1) text += std::to_string(pids.size()) + " processes, ";
+    text += pids.size() > 1 ? "pids " : "pid ";
+    for (std::size_t i = 0; i < pids.size() && i < 4; ++i) text += (i ? ", " : "") + std::to_string(pids[i]);
+    if (pids.size() > 4) text += ", ...";
+    return text + ")";
+}
+
+void byName(const Tracked& rows, const std::string& how, std::vector<std::string>& out) {
+    std::map<std::string, std::vector<pid_t>> names;
+    for (const ProcRow& r : rows) names[r.name.empty() ? std::string("?") : r.name].push_back(r.pid);
+    for (const auto& [name, pids] : names) out.push_back(handles(name, pids) + ": " + how);
+}
+
+} // namespace
+
+std::vector<std::string> endedWorkLines(const Tracked& before, const Tracked& after, const EndPlan& plan, pid_t root,
+                                        const std::string& at) {
+    const auto same = [](const ProcRow& a, const ProcRow& b) { return a.pid == b.pid && a.start == b.start; };
+    const auto in = [&](const Tracked& rows, const ProcRow& r) {
+        return std::any_of(rows.begin(), rows.end(), [&](const ProcRow& x) { return same(x, r); });
+    };
+    Tracked finished, left;
+    for (const ProcRow& r : before)
+        if (r.job && !in(after, r)) finished.push_back(r);
+    for (const ProcRow& r : after)
+        if (r.pgid != root && !in(plan.targets, r)) left.push_back(r);
+    std::vector<std::string> out;
+    byName(plan.targets, "ended by nexus at " + at, out);
+    byName(finished, "finished on its own before " + at, out);
+    byName(left, "unknown: still running at " + at + ", left running by nexus (it left its job's group, or is "
+           "nexus's own); check it before starting it again", out);
+    return out;
+}
+
 bool holdsWork(const WorkSeen& w) {
     return w.openTurn || w.starting || w.backgroundTasks != 0 || w.harnessBusy;
 }

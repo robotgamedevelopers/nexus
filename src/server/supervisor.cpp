@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <iterator>
 #include <type_traits>
 #include <utility>
@@ -184,6 +185,15 @@ Supervisor::Supervisor(Config config, sync::DriverState state, Millis now, Outpu
         state_.working = false;     // in this step, with the prompt: never told twice for one stop
         out_.durable = true;
     }
+    // A driver this session had that no server saw end (the server ended without ending it: a crash, a kill, a power
+    // loss, a failed swap): what it ran is unknown, and said so, never guessed (docs/coming-back.md).
+    if (state_.driverLive) {
+        state_.driverLive = false;
+        noteEndedWork({"your previous driver, and the background programs and sub-agents it ran: unknown. nexus did not "
+                       "see that driver end (the server ended without ending it: a crash, a kill, a power loss or a "
+                       "failed swap), so it cannot say whether any of it still runs, or how it ended; check before "
+                       "starting anything again"});
+    }
     // Out of credits before the restart (Config::outAtStart): out now, before anything starts, so that nothing but the
     // person's own prompt goes to the account until its reset time. The start is held as after the limit itself
     // (rotationExhausted): work the server owes (the prompt that tells the AI to go on) waits, and the person's prompt,
@@ -212,6 +222,8 @@ Supervisor Supervisor::adopt(Config config, Snapshot s) {
     sup.state_ = std::move(s.state);
     sup.queue_ = std::move(s.queue);
     sup.phase_ = s.phase;
+    // A driver adopted alive is one nexus has not seen end (the swap record carries no mark: it is the phase).
+    sup.state_.driverLive = s.phase != Phase::None;
     sup.stage_ = s.stage;
     sup.deadline_ = s.deadline;
     sup.openPrompt_ = std::move(s.openPrompt);
@@ -1376,6 +1388,24 @@ Output Supervisor::closed(const std::string& what, Millis now) {
 }
 
 Output Supervisor::exited(const std::string& how, Millis now) {
+    // The sub-agents its harness reported ran inside it, so they ended with it: by nexus when nexus ended the driver,
+    // else with the harness, which ended by itself (nexus saw it end, not how each of them stood).
+    if (childAgents_ != 0 && phase_ != Phase::None) {
+        const std::string at = sync::utcOf(config_.wallMs ? config_.wallMs() : 0);
+        const std::string how = phase_ == Phase::Ending ? "ended by nexus at " + at + ", with your driver"
+                                                        : "ended at " + at + " with your driver, which exited by itself";
+        std::vector<std::string> lines;
+        for (const auto& label : childLabels_) lines.push_back("sub-agent or task \"" + label + "\" of your harness: " + how);
+        if (childAgents_ > childLabels_.size())
+            lines.push_back(std::to_string(childAgents_ - childLabels_.size()) + " unnamed sub-agent" +
+                            (childAgents_ - childLabels_.size() == 1 ? "" : "s") + " or task" +
+                            (childAgents_ - childLabels_.size() == 1 ? "" : "s") + " of your harness: " + how);
+        noteEndedWork(std::move(lines));
+    }
+    if (state_.driverLive) {
+        state_.driverLive = false;      // nexus saw it end: a restart now owes no "unknown" for it
+        out_.durable = true;
+    }
     childAgents_ = 0;
     childLabels_.clear();
     harnessBusy_ = false;
@@ -1706,6 +1736,12 @@ void Supervisor::startDriver(Millis now) {
     }
     const bool named = !argv.empty();
     command(Command::Kind::Start, std::move(argv));
+    // Durable before the start is carried out (the step commits first): a server that ends without seeing this driver
+    // end leaves the mark, and the next one says what it ran is unknown (the constructor).
+    if (!state_.driverLive) {
+        state_.driverLive = true;
+        out_.durable = true;
+    }
     phase_ = Phase::Starting;
     stage_ = Stage::None;
     deadline_ = now + config_.timing.hello;
@@ -1791,12 +1827,10 @@ void Supervisor::writeNext() {
         if (!wake && !state_.goalTurn && config_.returnSummary) prefix = config_.returnSummary(state_.waiting) + prefix;
     }
     if (!state_.goalTurn) state_.summary = false;  // A native operation has no model prompt for the summary.
-    // What ended with the driver before this one (noteEndedJobs): told once, plainly, ahead of everything else.
-    if (!state_.goalTurn && !endedJobs_.empty()) {
-        prefix = "[nexus: your previous driver ended, and nexus ended the processes it had started with it (" +
-            std::exchange(endedJobs_, std::string()) + "). Start again any background work you still need.]\n\n" +
-            prefix;
-    }
+    // What became of the work of the driver before this one (noteEndedWork): told once, plainly, ahead of everything
+    // else, and cleared in this send's step (out_.durable below), so neither a restart nor a later send repeats it.
+    if (!state_.goalTurn && !state_.endedWork.empty())
+        prefix = endedWorkBlock(std::exchange(state_.endedWork, {})) + prefix;
     // Who started its driver again, and why it was down (noteStartedBy): told once, first of all.
     if (!state_.goalTurn && !startedBy_.empty()) prefix = "[nexus: " + std::exchange(startedBy_, std::string()) + "]\n\n" + prefix;
     driver::Send send = sendOf(turn, prefix + openPrompt_);
@@ -2047,6 +2081,35 @@ void Supervisor::putFirst(std::string prompt) {
     for (auto& pos : state_.waitingGoals) ++pos;
     state_.waiting.insert(state_.waiting.begin(), std::move(prompt));
     out_.durable = true;
+}
+
+void Supervisor::noteEndedWork(std::vector<std::string> lines) {
+    if (lines.empty()) return;
+    // Past kMaxEndedWork the oldest go, counted in a first line: "<n> more, earlier: in nexus-server's log".
+    static constexpr std::string_view kEarlier = " more, earlier: in nexus-server's log";
+    auto& kept = state_.endedWork;
+    std::size_t earlier = 0;
+    if (!kept.empty() && kept.front().ends_with(kEarlier)) {
+        earlier = std::strtoull(kept.front().c_str(), nullptr, 10);
+        kept.erase(kept.begin());
+    }
+    for (auto& line : lines) kept.push_back(std::move(line));
+    if (kept.size() > (earlier != 0 ? kMaxEndedWork - 1 : kMaxEndedWork)) {
+        const std::size_t drop = kept.size() - (kMaxEndedWork - 1);
+        earlier += drop;
+        kept.erase(kept.begin(), kept.begin() + static_cast<std::ptrdiff_t>(drop));
+    }
+    if (earlier != 0) kept.insert(kept.begin(), std::to_string(earlier) + std::string(kEarlier));
+    out_.durable = true;
+}
+
+std::string Supervisor::endedWorkBlock(const std::vector<std::string>& lines) {
+    if (lines.empty()) return {};
+    std::string text = "[nexus: what became of your previous driver's background work. nexus started none of it again "
+                       "for you, and reading this starts nothing; start again only what you still need, after checking "
+                       "that it is not still running:";
+    for (const auto& line : lines) text += "\n- " + line;
+    return text + "]\n\n";
 }
 
 Output Supervisor::finish() {

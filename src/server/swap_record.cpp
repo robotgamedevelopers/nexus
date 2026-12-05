@@ -145,6 +145,13 @@ public:
         if (!rest.starts_with(std::string(key) + " ")) return true;
         return flag(key, out);
     }
+    // A list written only when it has items (an older build writes none): read when the next line is its count.
+    bool listIfThere(std::string_view key, std::vector<std::string>* out) {
+        out->clear();
+        if (!why_.empty() || pos_ >= text_.size()) return why_.empty();
+        if (!text_.substr(pos_).starts_with(std::string(key) + "s ")) return true;
+        return list(key, out);
+    }
     bool fd(std::string_view key, int* out) {
         std::string v;
         if (!get(key, &v)) return false;
@@ -381,6 +388,9 @@ void putSup(Writer& w, const Supervisor::Snapshot& s, std::uint32_t version) {
         w.flag("sign-in-held", true);
         w.put("sign-in-account", s.signInAccount);
     }
+    // The same: what ended with the session's last driver, still owed to its AI (Supervisor::noteEndedWork). Whether a
+    // driver is alive is not written: the adopting image takes it from the phase (Supervisor::adopt).
+    if (!s.state.endedWork.empty()) w.list("ended-work", s.state.endedWork);
 }
 
 bool getPhase(Reader& r, Phase* p) {
@@ -457,7 +467,8 @@ bool getSup(Reader& r, Supervisor::Snapshot* s, std::uint32_t version) {
            r.num("forget-at", &s->forgetAt) && r.flag("owed", &s->owed) && r.flag("owed-work", &s->owedWork) &&
            r.num("recover-at", &s->recoverAt) && r.flagIfThere("continuing", &s->continuing) &&
            r.flagIfThere("sign-in-held", &s->signInHeld) &&
-           (!s->signInHeld || r.str("sign-in-account", &s->signInAccount));
+           (!s->signInHeld || r.str("sign-in-account", &s->signInAccount)) &&
+           r.listIfThere("ended-work", &s->state.endedWork);
 }
 
 void putProcess(Writer& w, const SwapProcess& p) {

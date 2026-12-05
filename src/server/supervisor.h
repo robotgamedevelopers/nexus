@@ -132,6 +132,9 @@ constexpr std::size_t kReportBytes = 1024;
 // outlast a passing fault, and the backoff gives a harness that is restarting (an update, a reboot of its service) two
 // minutes in all.
 constexpr int kMaxRecoveries = 3;
+// The most lines of ended work a session keeps for its AI's next send (Supervisor::noteEndedWork): a judgement, so a
+// driver that keeps failing to start cannot grow the store or the prompt without bound.
+constexpr std::size_t kMaxEndedWork = 16;
 constexpr Millis kRecoveryWindow = 10 * 60'000;
 
 // Which AI, how to start its driver, and the bounds.
@@ -651,11 +654,16 @@ public:
     // calls it when the driver does not wait for a secret it asked for (Drivers::serve, preparePrompt, adopt).
     // Supervisor.tla RetireStale, StaleRetireNeverCutsWork, StaleEventuallyFresh.
     Output retireStale(Millis now);
-    // Processes the ended driver had started, ended with it (Drivers::collect, server/driver_jobs.h describeEnded):
-    // said to the AI at the front of its next send, in this server's memory only (a restarted server's AI hears it
-    // from its harness: Claude Code says on resume which background tasks it marked stopped, now true).
-    void noteEndedJobs(std::string what) { endedJobs_ = std::move(what); }
-    const std::string& endedJobs() const { return endedJobs_; }
+    // What became of the ended driver's background work (Drivers::endTree, server/driver_jobs.h endedWorkLines; and its
+    // reported sub-agents, exited()), one line each: ended by nexus at a time, finished, or unknown, never a guess.
+    // Kept in the session's durable driver state (sync::DriverState::endedWork), so a restart before the AI's next
+    // send still tells it; that send carries it at its front, once, and clears it in the same step of the store
+    // (endedWorkBlock). At most kMaxEndedWork lines are kept: the newest, after one line counting the rest.
+    void noteEndedWork(std::vector<std::string> lines);
+    const std::vector<std::string>& endedWork() const { return state_.endedWork; }
+    // The block a send opens with when ended work is owed (empty when none): its head says that nexus restarted
+    // nothing, then each line.
+    static std::string endedWorkBlock(const std::vector<std::string>& lines);
 
     // ---- Why a driver is down, and an admin's start (docs/continuity.md, "Why a driver is down") ----
     // How the last driver ended: its exit as the host said it ("exited with status 0", "killed by signal 9"), and the
@@ -754,7 +762,6 @@ private:
     bool continuing_ = false;           // gathered_ goes on the block the last Reply cut (a steer, the entry limit)
     std::uint32_t childAgents_ = 0;
     std::vector<std::string> childLabels_;
-    std::string endedJobs_;             // noteEndedJobs, until the next send carries it
     std::string startedBy_;             // noteStartedBy, until the next send carries it
     Ended lastEnd_;                     // how the last driver ended (lastEnd), not carried by a swap
     std::string ending_;                // why the server is ending the driver alive, for lastEnd_ at its exit

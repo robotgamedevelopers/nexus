@@ -4418,7 +4418,8 @@ void Hub::serverStarted() {
         const auto* s = store_.find(id);
         if (!s || s->driver.nextTurn <= 1) continue;     // a conversation that never had a turn left nothing behind
         std::string said = "The nexus server started again at " + utcOf(now) + " (a restart, a crash or a swap to a new "
-            "build). Your harness started fresh, so any programs and sub-agents it ran before then have ended.";
+            "build). Your harness starts fresh from its saved conversation. nexus restarted none of your background work; "
+            "what it knows of each piece (ended by nexus, finished, or unknown) is said just above this, when any ran.";
         if (s->driver.working || s->driver.openTurn) said += " You were working when it stopped: that turn was cut.";
         // Never a transcript entry: the AI is told at its next turn, in the return summary, a prefix of that turn's
         // prompt that no window draws (docs/coming-back.md); the person sees nothing, and the server log has it
@@ -4491,9 +4492,15 @@ LedgerView Hub::ledgerView(SessionId id, const std::vector<std::string>* waiting
             if (!held && (!given || store_.applied(deliveredKey(other, ids[0])))) continue;
             const auto h = busHeaderOf(prompt);
             view.sent.push_back({s->info.aiName, h ? h->subject : std::string(), h ? h->sent : "a time not known",
-                                 busDelivery(id, ids[0])});
+                                 busDelivery(id, ids[0]), ids[0]});
         }
     }
+    // Oldest first by the time each was sent (an ISO time sorts as text; one not known goes first), so the summary's
+    // "newest" are the newest.
+    std::stable_sort(view.sent.begin(), view.sent.end(), [](const LedgerView::Mail& a, const LedgerView::Mail& b) {
+        const auto key = [](const LedgerView::Mail& m) { return !m.sent.empty() && m.sent[0] >= '0' && m.sent[0] <= '9' ? m.sent : std::string(); };
+        return key(a) < key(b);
+    });
     for (const auto& h : held_) {
         const auto* s = store_.find(h.session);
         if (!s || s->info.aiName != ai) continue;
@@ -4539,7 +4546,7 @@ std::string Hub::returnSummary(SessionId id, const std::vector<std::string>* wai
     auto view = ledgerView(id, waiting);
     if (!owed.hard && !inFlight(view)) return {};
     view.changed = std::move(owed.said);
-    return renderLedger(view, kReturnHead) + "\n\n";
+    return renderLedger(view, kReturnHead, kReturnSentNamed) + "\n\n";
 }
 
 std::string Hub::setDuty(SessionId from, const std::string& ai, const LedgerAsk& ask, std::string& why) {

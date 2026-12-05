@@ -1,5 +1,6 @@
 #include "sync/ledger.h"
 
+#include <algorithm>
 #include <charconv>
 #include <cstdio>
 #include <map>
@@ -215,31 +216,14 @@ bool inFlight(const LedgerView& view) {
            view.personQueued != 0;
 }
 
-std::string renderLedger(const LedgerView& view, std::string_view head) {
+std::string renderLedger(const LedgerView& view, std::string_view head, std::size_t sentNamed) {
+    // New requests first: what changed (short), then who is waiting for the AI, then what it left running, then what
+    // it sent that is not yet given, which after a long outage can be a long and old list (docs/coming-back.md).
     std::string out(head);
     const auto part = [&](std::string_view title) { out += "\n"; out += title; };
     if (!view.changed.empty()) {
         part("What changed while you were away:");
         for (const auto& line : view.changed) out += "\n- " + line;
-    }
-    if (!view.working.empty() || !view.owned.empty()) {
-        part("What you left running:");
-        for (const auto& line : view.working) out += "\n- " + line;
-        for (const auto& own : view.owned) {
-            out += "\n- " + own.id + ": " + own.what + " (declared " + utcOf(own.since);
-            if (own.until != 0)
-                out += own.until <= view.now ? ", past its until time " + utcOf(own.until) : ", until " + utcOf(own.until);
-            out += "). To stop: " + (own.howToStop.empty() ? std::string("not given") : own.howToStop);
-        }
-    }
-    if (!view.sent.empty()) {
-        part("You sent, not yet given to its recipient:");
-        for (std::size_t i = 0; i < view.sent.size() && i < kMaxLedgerMail; ++i) {
-            const auto& m = view.sent[i];
-            out += "\n- to " + m.who + ", sent " + m.sent + ", \"" + m.subject + "\": " + m.where;
-        }
-        if (view.sent.size() > kMaxLedgerMail)
-            out += "\n- and " + std::to_string(view.sent.size() - kMaxLedgerMail) + " more";
     }
     if (!view.waiting.empty() || view.personQueued != 0) {
         part("Waiting for you, oldest first:");
@@ -259,6 +243,32 @@ std::string renderLedger(const LedgerView& view, std::string_view head) {
         if (view.personQueued != 0)
             out += "\n- the person: " + std::to_string(view.personQueued) +
                    (view.personQueued == 1 ? " prompt queued" : " prompts queued");
+    }
+    if (!view.working.empty() || !view.owned.empty()) {
+        part("What you left running:");
+        for (const auto& line : view.working) out += "\n- " + line;
+        for (const auto& own : view.owned) {
+            out += "\n- " + own.id + ": " + own.what + " (declared " + utcOf(own.since);
+            if (own.until != 0)
+                out += own.until <= view.now ? ", past its until time " + utcOf(own.until) : ", until " + utcOf(own.until);
+            out += "). To stop: " + (own.howToStop.empty() ? std::string("not given") : own.howToStop) +
+                   ". Its state now: unknown to nexus, which cannot see it; check it before starting it again";
+        }
+    }
+    if (!view.sent.empty()) {
+        const std::size_t named = std::min(sentNamed, view.sent.size());
+        part(named < view.sent.size()
+                 ? "You sent " + std::to_string(view.sent.size()) + " messages not yet given to their recipients; " +
+                       (named == 0 ? std::string("none named here")
+                                   : "the newest " + std::to_string(named) + " named here") +
+                       ", every one in nexus_own list, each one's place by nexus_bus_status delivery with its id:"
+                 : std::string("You sent, not yet given to its recipient:"));
+        for (std::size_t i = view.sent.size() - named; i < view.sent.size(); ++i) {
+            const auto& m = view.sent[i];
+            out += "\n- to " + m.who + ", sent " + m.sent + ", \"" + m.subject + "\"";
+            if (!m.id.empty()) out += " (id " + m.id + ")";
+            out += ": " + m.where;
+        }
     }
     if (!inFlight(view)) out += "\nNothing is in flight.";
     out += "\nYour presence: " + presenceLine(view.presence, view.now) + ".";

@@ -93,6 +93,7 @@ struct LedgerView {
         std::string subject;
         std::string sent;                   // "2026-12-01T14:03:07Z", or "a time not known"
         std::string where;                  // sent: where it is and why ("QUEUED ..."); waiting: "held" or "given"
+        std::string id{};                   // sent: its message id, for nexus_bus_status delivery (empty: not known)
     };
     std::vector<Mail> sent;                 // messages it sent not yet given to their recipient, oldest first
     std::vector<Mail> waiting;              // messages waiting for it, oldest first
@@ -103,7 +104,13 @@ struct LedgerView {
 // Whether anything is in flight (owned, sent, waiting, working, the person's queue).
 bool inFlight(const LedgerView& view);
 // The ledger as text, under `head`: each part only when it has something; "Nothing is in flight." when nothing is.
-std::string renderLedger(const LedgerView& view, std::string_view head);
+// In this order: what changed, who is waiting for the AI (new requests), what it left running (declared work marked
+// unknown to nexus), what it sent not yet given, its presence. Of what it sent, the newest `sentNamed` are named one
+// by one and the rest counted, with where to read every one. Pure: rendering changes nothing it lists.
+std::string renderLedger(const LedgerView& view, std::string_view head, std::size_t sentNamed = kMaxLedgerMail);
+// How many of the messages the AI sent and not yet given its return summary names one by one: after a long outage
+// they are old, and the requests waiting for it come first (Glenn, 2026-12-05, from Stella's swap of 2026-12-04).
+inline constexpr std::size_t kReturnSentNamed = 3;
 // The head of the return summary, and of nexus_own list.
 inline constexpr std::string_view kReturnHead = "[nexus: since you were last here]";
 inline constexpr std::string_view kLedgerHead = "[nexus: your ledger]";

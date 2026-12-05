@@ -513,7 +513,7 @@ private:
     void endTree(sync::SessionId id, Slot& t, Millis now);
     // What endTree signals of a driver's tree, for any driver process (a slot's, or a swap record entry dropped:
     // endDropped): its background jobs SIGTERM now, a sweep for SIGKILL after the grace, one line logged.
-    EndPlan endJobs(sync::SessionId id, Process& p, Millis now);
+    EndPlan endJobs(sync::SessionId id, Process& p, Millis now, std::vector<std::string>* lines = nullptr);
     // One session as start() makes it: false when the store did not take a step.
     bool startSession(sync::SessionId id, Millis now);
     // The swap record's entries adopt() dropped, ended by endDropped once the image serves (never before: a refusal
