@@ -101,7 +101,7 @@ def _lookup_lines(lookup, harness):
     lines.append("Asking again is allowed now" if wait <= 0 else "Asking again is allowed in " + _minutes(wait, True) + " (one lookup per account every 5 minutes)")
     return lines
 
-def _command(state):
+def _command(state, config):
     words = state["text"].split()
     if words and words[0].lower() in _PURCHASE_COMMANDS:
         return [{"op": "notice", "text": "nexus never buys usage, changes a plan or turns extra usage on. Do that in the provider's own settings, outside nexus."}]
@@ -157,9 +157,23 @@ def _command(state):
         # anyone is shown; it still clears, unlisted, for a window from before that sends it for Command-Delete.
         return [{"op": "goal", "text": "" if text in ["clear", "off"] else text}]
     if cmd == "/name":
-        # /name <words> names the session; /name alone clears its name (the harness's own, or the first prompt's,
-        # shows again). The server keeps it (SessionInfo name).
-        return [{"op": "name", "text": state["text"].strip()[len(cmd):].strip()}]
+        # /name <words> names the session and /name clear clears its name (the harness's own, or the first prompt's,
+        # shows again), both silently; the server keeps it (SessionInfo name). "/name clear" mirrors "/goal clear"
+        # (Glenn, 2026-12-02: "don't duplicate /goal off/clear -- /goal clear"), so no session can be named "clear".
+        # /name alone changes nothing and answers with the name the session menu shows, the way /usage answers
+        # (Glenn, 2026-12-05: "when I go "/name" without a name, I want you to just print out the name in a bubble.
+        # Like for usage.").
+        text = state["text"].strip()[len(cmd):].strip()
+        if text == "clear":
+            return [{"op": "name", "text": ""}]
+        if text:
+            return [{"op": "name", "text": text}]
+        words = config.get("ui_text", {})
+        name = state.get("session_name", "")
+        # The prompt a window sends by itself to a session Command-N made names nothing (sync/tab_sessions.h).
+        if name and name == words.get("session_new_prompt", "").strip():
+            name = ""
+        return [{"op": "notice", "text": "**Name**\n" + _text(name or words.get("session_unnamed", "new session"))}]
     if cmd in ["/clear", "/compact"]:
         if len(words) == 1:
             return [{"op": "clear_context" if cmd == "/clear" else "compact_context"}]
@@ -256,7 +270,7 @@ def handle(event, state, config):
     if event == "new_session":
         return new_session(state, config)
     if event == "message":
-        command = _command(state)
+        command = _command(state, config)
         if command != None:
             return command
         service = config.get("services", {}).get(state["ai"])

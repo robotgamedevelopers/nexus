@@ -47,5 +47,6 @@ struct MessageState {
     bool creditsAvailable = false;
     std::optional<UsageLookupState> usageLookup{};
     bool held = false;    // the window holds something to release (held messages, attachments ready)
+    std::string sessionName{};  // the name the session menu shows (sync/tab_sessions.h sessionLabel), "" for none
 };
 } // namespace nexus::policy

@@ -1638,6 +1638,13 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
             }
         }
         if (responder_ && text->find("/info") != std::string::npos) state.aiInfo = responder_->aiInfo(session.info.aiName);
+        // A bare /name answers with the name the session menu shows (the policy words one with none, ui_text
+        // session_unnamed): the person's own, the harness's or the first prompt's.
+        if (text->find("/name") != std::string::npos) {
+            if (const SessionView* view = state_.find(action.session)) state.sessionName = sessionLabel(*view, SessionWords{});
+            else for (const std::string* name : {&session.info.name, &session.info.harnessName, &session.info.promptName})
+                if (state.sessionName.empty()) state.sessionName = *name;
+        }
         const auto intent = kind == ActionKind::Queue ? "queue" : "send";
         const auto path = bundlePath_();
         bool planned = policy::messagePlan(application_, path, false, intent, state, plan, refused);
