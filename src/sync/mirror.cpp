@@ -81,12 +81,49 @@ void Mirror::forget(std::size_t id) {
     session_.erase(id);
     seen_.erase(id);
     awaiting_.erase(id);
+    waitEnds_.erase(id);
+    dropped_.erase(id);
+    std::erase_if(kept_, [&](const auto& k) { return k.first.first == id; });
 }
 
-void Mirror::restart(Model& model, std::size_t i, const SessionView& view) {
+void Mirror::keep(Model& model, std::size_t i, SessionId from) {
     const std::size_t id = model.tab(i).id;
+    if (keptPerTab_ > 0) {
+        auto shown = seen_.find(id);
+        Kept leaving{model.tab(i).transcript, shown == seen_.end() ? Shown{} : std::move(shown->second), ++switches_};
+        kept_[{id, from}] = std::move(leaving);
+        std::size_t count = 0;
+        for (const auto& [key, k] : kept_) count += key.first == id;
+        while (count > keptPerTab_) {
+            auto oldest = kept_.end();
+            for (auto it = kept_.begin(); it != kept_.end(); ++it)
+                if (it->first.first == id && (oldest == kept_.end() || it->second.left < oldest->second.left))
+                    oldest = it;
+            kept_.erase(oldest);
+            --count;
+        }
+    }
+}
+
+void Mirror::restart(Model& model, std::size_t i, const SessionView& view, bool keepLeaving) {
+    const std::size_t id = model.tab(i).id;
+    // The session it leaves keeps its contents (setKept), the least recently left of the tab's going past the bound.
+    if (const auto from = session_.find(id); keepLeaving && from != session_.end() && from->second != view.id)
+        keep(model, i, from->second);
     session_[id] = view.id;
     model.clear_output(i);  // the transcript only: what the person holds to send stays
+    // One it kept comes back as it was, in this frame, and the next apply goes on from where it left off; never a
+    // blank page while the window holds its contents. A context cleared since starts it over.
+    if (const auto back = kept_.find({id, view.id}); back != kept_.end()) {
+        Kept k = std::move(back->second);
+        kept_.erase(back);
+        if (k.seen.epoch == view.info.contextEpoch) {
+            for (Entry& e : k.transcript) model.append(i, std::move(e));
+            seen_[id] = std::move(k.seen);
+            seen_[id].held = false;     // its activity and the rest come from the next state applied
+            return;
+        }
+    }
     seen_[id] = {};
     seen_[id].epoch = view.info.contextEpoch;
 }
@@ -100,13 +137,37 @@ void Mirror::swapDraft(Model& model, std::size_t i, SessionId to) {
     if (kept != drafts_.end()) drafts_.erase(kept);
 }
 
+void Mirror::leaveNewPage(Model& model, std::size_t i, SessionId to) {
+    // Off the new session's page before it came: the draft `to` kept comes back, and what was typed on the page
+    // after it, so neither is lost.
+    std::string draft;
+    if (const auto kept = drafts_.find(to); kept != drafts_.end()) {
+        draft = std::move(kept->second);
+        drafts_.erase(kept);
+    }
+    const std::string& typed = model.tab(i).draft;
+    if (!typed.empty()) draft = draft.empty() ? typed : draft + "\n" + typed;
+    model.set_draft(i, std::move(draft));
+}
+
 bool Mirror::show(Model& model, std::size_t i, SessionId id, const Sessions& state) {
     if (i >= model.tab_count()) return false;
     const Tab& tab = model.tab(i);
     if (tab.kind != TabKind::AI || tab.primaryChat()) return false;
     const SessionView* view = state.find(id);
-    if (view == nullptr || view->info.aiName != tab.name) return false;
+    if (view == nullptr || view->info.aiName != tab.name || archived_.contains(id)) return false;
+    const bool wasPending = pending(tab.id);
+    const Awaited awaited = wasPending ? awaiting_.at(tab.id) : Awaited{};
     awaiting_.erase(tab.id);
+    if (wasPending) {
+        // The page it leaves is the new session's, blank; the one it showed before was kept at the press. Its create,
+        // if sent, is kept in mind until answered (dropped_, keep: its session stays, not archived).
+        if (!awaited.deferred) dropped_[tab.id] = Dropped{awaited.above, awaited.action, true};
+        waitEnds_[tab.id] = {WaitEnd::Left, 0};
+        leaveNewPage(model, i, id);
+        restart(model, i, *view, false);
+        return true;
+    }
     if (session(tab.id) == id) return false;
     swapDraft(model, i, id);
     restart(model, i, *view);
@@ -117,9 +178,96 @@ void Mirror::awaitNew(std::size_t tabId, SessionId above, std::uint64_t action) 
     if (above != 0) awaiting_[tabId] = Awaited{above, action};
 }
 
+void Mirror::awaitNewShown(Model& model, std::size_t i, SessionId above, std::uint64_t action) {
+    if (above == 0 || i >= model.tab_count()) return;
+    const std::size_t tabId = model.tab(i).id;
+    awaitNew(tabId, above, action);
+    awaiting_[tabId].pending = true;
+    waitEnds_.erase(tabId);
+    // The new session's page at once: the one it leaves keeps its contents and its draft, and the prompt is empty.
+    if (const SessionId from = session(tabId); from != 0) {
+        keep(model, i, from);
+        if (!model.tab(i).draft.empty()) drafts_[from] = model.tab(i).draft;
+    }
+    model.set_draft(i, std::string());
+    model.clear_output(i);
+    seen_[tabId] = {};
+}
+
+bool Mirror::pending(std::size_t tabId) const {
+    const auto it = awaiting_.find(tabId);
+    return it != awaiting_.end() && it->second.pending;
+}
+
+std::pair<Mirror::WaitEnd, SessionId> Mirror::takeWaitEnd(std::size_t tabId) {
+    const auto it = waitEnds_.find(tabId);
+    if (it == waitEnds_.end()) return {WaitEnd::None, 0};
+    const auto end = it->second;
+    waitEnds_.erase(it);
+    return end;
+}
+
 SessionId Mirror::awaiting(std::size_t tabId) const {
     const auto it = awaiting_.find(tabId);
-    return it == awaiting_.end() ? 0 : it->second.above;
+    return it == awaiting_.end() || it->second.deferred ? 0 : it->second.above;
+}
+
+SessionId Mirror::newOnItsWay(std::size_t tabId) const {
+    const auto it = awaiting_.find(tabId);
+    if (it == awaiting_.end()) return 0;
+    return it->second.deferred ? std::max<SessionId>(it->second.above, 1) : it->second.above;
+}
+
+SessionId Mirror::dropping(std::size_t tabId) const {
+    const auto it = dropped_.find(tabId);
+    return it == dropped_.end() ? 0 : it->second.above;
+}
+
+bool Mirror::deferred(std::size_t tabId) const {
+    const auto it = awaiting_.find(tabId);
+    return it != awaiting_.end() && it->second.deferred;
+}
+
+bool Mirror::createDue(std::size_t tabId) const { return deferred(tabId) && !dropped_.contains(tabId); }
+
+void Mirror::awaitNewDeferred(Model& model, std::size_t i) {
+    if (i >= model.tab_count()) return;
+    const std::size_t tabId = model.tab(i).id;
+    // The page as awaitNewShown makes it; the wait has no mark until its create goes (createSent).
+    awaitNewShown(model, i, std::max<SessionId>(session(tabId), 1), 0);
+    awaiting_[tabId].deferred = true;
+}
+
+void Mirror::createSent(std::size_t tabId, SessionId above, std::uint64_t action) {
+    const auto it = awaiting_.find(tabId);
+    if (it == awaiting_.end() || !it->second.deferred) return;
+    it->second = Awaited{above, action, true, false};
+}
+
+void Mirror::createRefused(Model& model, std::size_t i, const Sessions& state) {
+    if (i >= model.tab_count()) return;
+    const std::size_t tabId = model.tab(i).id;
+    if (!deferred(tabId)) return;
+    awaiting_.erase(tabId);
+    waitEnds_[tabId] = {WaitEnd::Refused, 0};
+    leaveNewPage(model, i, session(tabId));
+    if (const SessionView* back = state.find(session(tabId))) restart(model, i, *back, false);
+}
+
+bool Mirror::closeNewPage(Model& model, std::size_t i, const Sessions& state) {
+    if (i >= model.tab_count()) return false;
+    const std::size_t tabId = model.tab(i).id;
+    const auto it = awaiting_.find(tabId);
+    if (it == awaiting_.end() || !it->second.pending) return false;
+    // A create already with the server: its session is archived when it comes. A deferred one never goes, and the
+    // closed page before it stays the one remembered.
+    if (!it->second.deferred) dropped_[tabId] = Dropped{it->second.above, it->second.action};
+    awaiting_.erase(it);
+    waitEnds_[tabId] = {WaitEnd::Closed, 0};
+    leaveNewPage(model, i, session(tabId));
+    if (const SessionView* back = state.find(session(tabId))) restart(model, i, *back, false);
+    else seen_[tabId] = {};     // gone meanwhile: the next apply gives the tab its neighbour
+    return true;
 }
 
 bool Mirror::reconcileBus(Model& model, std::size_t tab, Shown& seen, const SessionView& view) {
@@ -157,25 +305,75 @@ bool Mirror::reconcileBus(Model& model, std::size_t tab, Shown& seen, const Sess
     return true;
 }
 
+namespace {
+// The AI's session that takes the place of `gone`, which `state` no longer holds: the next older (the row below it in
+// the list), else the AI's first (models/TabSessions.tla Neighbour).
+// A session the window archived (`archived`: closed by the person while it was being made, Mirror::closeNewPage) is
+// never one: it is on its way out and never shown again (models/TabSessions.tla ShownNotArchived).
+const SessionView* neighbour(const Sessions& state, const std::string& ai, SessionId gone,
+                             const std::set<SessionId>& archived) {
+    const SessionView* older = nullptr;
+    const SessionView* first = nullptr;
+    for (const auto& s : state.sessions()) {
+        if (s->info.aiName != ai || archived.contains(s->id)) continue;
+        if (!first) first = s.get();    // in id order: the first found has the lowest id
+        if (s->id < gone && (!older || s->id > older->id)) older = s.get();
+    }
+    return older ? older : first;
+}
+} // namespace
+
 bool Mirror::apply(Model& model, const Sessions& state) {
     bool changed = false;
+    // A kept session the server holds no more (closed) is let go: nothing switches back to it.
+    std::erase_if(kept_, [&](const auto& k) { return state.find(k.first.second) == nullptr; });
+    std::erase_if(archived_, [&](SessionId id) { return state.find(id) == nullptr; });
     for (std::size_t i = 0; i < model.tab_count(); ++i) {
         const Tab& tab = model.tab(i);
         if (tab.kind != TabKind::AI) {
             continue;
+        }
+        // A closed page's create (closeNewPage): once a state shows it answered, the AI's first session above its mark
+        // the window has not archived is archived, once, and never shown; with none (refused, or closed already)
+        // nothing is. Before the tab's own wait, which never takes it (models/TabSessions.tla Receive).
+        // Only once the state shows the create answered: before that a session above the mark may be another
+        // window's, and the window's own create must not have a second beside it (createDue).
+        // A session a state held before the answer is not the create's (another window's): the mark rises past it.
+        if (const auto drop = dropped_.find(tab.id); drop != dropped_.end()) {
+            if (drop->second.action != 0 && state.nextAction() > drop->second.action) {
+                for (const auto& s : state.sessions())
+                    if (!drop->second.keep && s->id > drop->second.above && s->info.aiName == tab.name &&
+                            !archived_.contains(s->id)) {
+                        archived_.insert(s->id);
+                        archives_.push_back(s->id);
+                        break;
+                    }
+                dropped_.erase(drop);
+            } else {
+                for (const auto& s : state.sessions())
+                    if (s->info.aiName == tab.name) drop->second.above = std::max(drop->second.above, s->id);
+            }
         }
         const SessionView* view = nullptr;
         // A new session the person made in this tab (Command-N, awaitNew): the AI's first above the mark, once the
         // state holds it, from its start, the draft and held messages kept.
         // A state that shows the create answered (its action number passed) and holds no such session ends the wait:
         // the server refused it, or it was closed before this window saw it (models/TabSessions.tla WaitEnds).
-        if (const auto wanted = awaiting_.find(tab.id); wanted != awaiting_.end()) {
+        if (const auto wanted = awaiting_.find(tab.id); wanted != awaiting_.end() && !wanted->second.deferred) {
             const Awaited awaited = wanted->second;
             bool came = false;
             for (const auto& s : state.sessions()) {
-                if (s->id > awaited.above && s->info.aiName == tab.name) {
+                if (s->id > awaited.above && s->info.aiName == tab.name && !archived_.contains(s->id)) {
                     came = true;
-                    if (session(tab.id) != s->id) {
+                    if (awaited.pending) {
+                        // Its page and prompt were there from the press: it takes the tab with nothing cleared or
+                        // swapped, so what was typed meanwhile stays and the page does not flicker.
+                        session_[tab.id] = s->id;
+                        seen_[tab.id] = {};
+                        seen_[tab.id].epoch = s->info.contextEpoch;
+                        waitEnds_[tab.id] = {WaitEnd::Made, s->id};
+                        changed = true;
+                    } else if (session(tab.id) != s->id) {
                         swapDraft(model, i, s->id);
                         restart(model, i, *s);
                         changed = true;
@@ -183,18 +381,37 @@ bool Mirror::apply(Model& model, const Sessions& state) {
                     break;
                 }
             }
-            if (came || (awaited.action != 0 && state.nextAction() > awaited.action)) awaiting_.erase(wanted);
+            const bool ended = came || (awaited.action != 0 && state.nextAction() > awaited.action);
+            if (ended) awaiting_.erase(wanted);
+            if (ended && !came && awaited.pending) {
+                // The create was refused: the tab goes back to the session it showed, as it kept it, with its draft
+                // and what was typed after it; what was entered goes to the held bubble (FrameHost).
+                waitEnds_[tab.id] = {WaitEnd::Refused, 0};
+                leaveNewPage(model, i, session(tab.id));
+                if (const SessionView* back = state.find(session(tab.id))) restart(model, i, *back, false);
+                changed = true;
+            }
+        }
+        if (pending(tab.id)) {
+            // The new session's page, blank until the session comes. The session it will go back to, if the page is
+            // closed or refused, gives way to its neighbour now if it was closed meanwhile (models/TabSessions.tla
+            // Shows), so the tab never names a session the server holds no more.
+            if (const auto back = session_.find(tab.id);
+                    back != session_.end() && !tab.primaryChat() && state.find(back->second) == nullptr)
+                if (const SessionView* n = neighbour(state, tab.name, back->second, archived_)) back->second = n->id;
+            continue;
         }
         auto shows = session_.find(tab.id);
         if (shows != session_.end()) {
             view = state.find(shows->second);
-            if (view == nullptr && !tab.primaryChat() && (view = state.first(tab.name)) != nullptr) {
-                // The session it showed was closed (the server holds it no more): the tab shows the AI's first
-                // session now, from its start, as a new tab does. The draft and held messages stay.
+            if (view == nullptr && !tab.primaryChat() && (view = neighbour(state, tab.name, shows->second, archived_)) != nullptr) {
+                // The session it showed was closed (archived, Command-W; the server holds it no more): the tab shows
+                // its neighbour in the list now (models/TabSessions.tla Neighbour: the next older, else the AI's
+                // first), from its start, as a new tab does. The draft and held messages stay.
                 restart(model, i, *view);
                 changed = true;
             }
-        } else if ((view = state.first(tab.name)) != nullptr) {
+        } else if ((view = neighbour(state, tab.name, 0, archived_)) != nullptr) {
             session_[tab.id] = view->id;     // the AI's first session, from now on
         }
         if (view == nullptr) {

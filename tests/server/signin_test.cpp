@@ -997,6 +997,71 @@ void hubSwitch() {
     CHECK(!claim("a3", "w3") && on() == "a1");
 }
 
+// A sign-in refused is told in the server log, never in a conversation (Glenn, 2026-12-04, of "Could not sign in to
+// …: …": "remove arll these, log only."; AGENTS.md "The server writes nothing of its own into a conversation"). The
+// one line kept is the switch that did not happen, in the session that asked for it, with a cause of its own (silent,
+// the person believes the work moved). Red with tellAccount planted back in Hub::signInEnrolled, the old "Could not
+// sign in" cause given to dropSwitches, or a note written into a session in Hub::signInExited.
+void hubSignInRefusalsLogOnly() {
+    // Claude reported no identity for a1 (Hub::signInEnrolled): session 1, on a2, was waiting to switch to a1.
+    {
+        store::MemFs fs;
+        Keeper k;
+        Server s(fs, k);
+        std::vector<std::string> logged;
+        s.hub->quietLogWith([&](const std::string& l) { logged.push_back(l); });
+        s.hub->identityWith([](const accounts::Account&) { return std::string(); });
+        std::string why;
+        auto claim = [&](const std::string& account) {
+            sync::Action a;
+            a.num = ++s.num;
+            a.kind = sync::ActionKind::SignInClaim;
+            a.session = 1;
+            a.account = account;
+            a.text = "w1";
+            return s.hub->apply(a, &why, "c1");
+        };
+        CHECK(claim("a2") && s.store.find(1)->info.account == "a2");
+        CHECK(claim("a1") && s.hub->switchesWaiting().count("a1") == 1);
+        const auto flow = s.hub->signIns().flowOf("a1");
+        CHECK(flow.has_value());
+        if (!flow) return;
+        s.hub->signInEnrolled("a1", "claude", flow->first);
+        CHECK(s.hub->signedIn().count("a1") == 0 && s.store.find(1)->info.account == "a2");
+        CHECK(s.hub->switchesWaiting().count("a1") == 0);
+        CHECK(!holds(s.transcript(1), "Could not sign in"));
+        CHECK(holds(s.transcript(1), "The sign-in to a1 was refused (Claude did not report who signed in); this "
+                                     "conversation stays on a2.\n"));
+        CHECK((logged == std::vector<std::string>{
+            "account a1: Could not sign in to a1: Claude did not report who signed in"}));
+    }
+    // A sign-in to an account with an email that ended without its login (Hub::signInExited): nothing is said in
+    // the session on it.
+    {
+        store::MemFs fs;
+        Keeper k;
+        Server s(fs, k);
+        accounts::Registry r;
+        accounts::Account withEmail{"a1", "claude"};
+        withEmail.email = "a1@example.test";
+        r.accounts = {withEmail, accounts::Account{"a2", "claude"}, accounts::Account{"a3", "other"}};
+        r.ais = {accounts::AI{"f", {"a1", "a2", "a3"}, "a1"}};
+        CHECK(s.hub->useAccounts(r, nullptr).empty());
+        CHECK(s.store.find(1)->info.account == "a1");
+        std::string said;
+        CHECK(s.hub->requestSignIn("a1", &said));
+        const auto own = s.hub->signIns().flowOf("a1");
+        CHECK(own.has_value());
+        if (!own) return;
+        CHECK(s.act(sync::ActionKind::SignInClaim, own->first, "w1"));
+        const std::string refused = "You signed in to Claude as other@example.test, and no account here has that email.";
+        s.hub->signInExited("a1", own->first, refused);
+        CHECK(!holds(s.transcript(1), "Could not sign in") && !holds(s.transcript(1), "other@example.test"));
+        CHECK(std::find(s.events.lines.begin(), s.events.lines.end(),
+                        "account a1: Could not sign in to a1@example.test. " + refused) != s.events.lines.end());
+    }
+}
+
 // The person signed in as another of the AI's accounts than the one the sign-in was started for (Glenn, 2026-12-01:
 // "nexus says 'sign in with this account', i go to the browser and sign in to that account. the end." and "Stop with
 // the silly cross-account shit."). The login is that account's and the helper kept it there: that account is signed
@@ -1115,7 +1180,10 @@ void hub() {
         const std::vector<sync::SignInOffer>& o = s.hub->state().offers();
         CHECK(o.size() == 1 && o[0].id == 1 && o[0].account == "a1" && o[0].host == "studio.local");
         CHECK(s.store.applied(sync::kSignInIdsClient) == 1 && s.runner.started.empty());
-        CHECK(s.hub->state().requests().empty() && holds(s.transcript(1), "a1 needs signing in"));
+        // The card asks; nothing is written into the session (AGENTS.md), the server log has it.
+        CHECK(s.hub->state().requests().empty() && !holds(s.transcript(1), "a1 needs signing in"));
+        CHECK(std::find(s.events.lines.begin(), s.events.lines.end(), "account a1: " + sync::signInNeededNotice("a1")) !=
+              s.events.lines.end());
         // Session refreshes (the drivers setting activity at startup, a connecting window ensuring an AI's session)
         // keep the live offers intact in state() and stateFor().
         CHECK(s.hub->setActivity(1, sync::Activity::Down));
@@ -1181,7 +1249,7 @@ void hub() {
         CHECK(s.responder.logins == std::vector<std::string>{"a1"} && s.hub->state().offers().empty());
         CHECK(s.hub->signIns().stateOf(2) == sync::SignInState::Captured && s.events.replies.empty());
         CHECK(s.hub->requestSignIn("a1", &said) && said == "signed in");
-        CHECK(holds(s.transcript(1), "from the browser's sign-in was stored"));
+        CHECK(!holds(s.transcript(1), "from the browser's sign-in was stored"));   // the log only
         // A login printed after its flow ended, with no flow live: stored all the same (the person signed in).
         k.files.clear();
         s.hub->signInPrinted("a1", secret(kToken));
@@ -1208,7 +1276,7 @@ void hub() {
         s.hub->signInPrinted("a1", secret(kToken));
         CHECK(k.files.empty() && s.hub->secrets().holding().size() == 1 && s.hub->state().offers().empty());
         CHECK(s.hub->state().requests().empty() && s.hub->signedIn().count("a1") == 0);
-        CHECK(holds(s.transcript(1), "nothing needs signing in again"));
+        CHECK(!holds(s.transcript(1), "nothing needs signing in again"));   // nothing needed: the log only
         s.hub->reportSignedIn("a1", false);
         CHECK(s.hub->state().offers().empty() && s.store.applied(sync::kSignInIdsClient) == 4);
         CHECK(s.hub->requestSignIn("a1", &said) && holds(said, "being stored"));
@@ -1570,9 +1638,9 @@ std::size_t occurrences(const std::string& text, const std::string& part) {
     return n;
 }
 
-// Abandoned sign-ins do not pile up (Hub::noteAccount): an account notice the session's newest entry already says is not
-// written again. Each failure writes "ended without a login" and then the fresh flow's "needs signing in", which the window
-// hides, so two failures in a row leave one of each; another entry in between, and the next failure shows again.
+// Abandoned sign-ins write nothing into a conversation (Hub::noteAccount; AGENTS.md "The server writes nothing of its
+// own into a conversation"): each failure's "ended without a login" and the fresh flow's "needs signing in" go to the
+// server log, and the sign-in card asks again by itself. Red with noteAccount writing into the session again.
 void hub_notice_once() {
     store::MemFs fs;
     Keeper k;
@@ -1586,20 +1654,18 @@ void hub_notice_once() {
         s.hub->signInPrinted("a1", secret(kApiKey));
         CHECK(s.hub->signIns().stateOf(id) == sync::SignInState::Failed);
     };
-    const std::size_t needsAtStart = occurrences(s.transcript(1), needs);
-    CHECK(needsAtStart == 1);
-    fail(1);
-    CHECK(occurrences(s.transcript(1), ended) == 1 && occurrences(s.transcript(1), needs) == 2);
+    const auto logged = [&](const std::string& part) {
+        std::size_t n = 0;
+        for (const auto& l : s.events.lines) n += occurrences(l, part);
+        return n;
+    };
+    CHECK(occurrences(s.transcript(1), needs) == 0 && logged(needs) == 1);
     const std::size_t entries = s.store.find(1)->transcript.size();
-    // Two identical in a row: the second failure's notice, and its flow's, are not written.
+    fail(1);
     fail(2);
-    CHECK(occurrences(s.transcript(1), ended) == 1 && occurrences(s.transcript(1), needs) == 2);
+    CHECK(occurrences(s.transcript(1), ended) == 0 && occurrences(s.transcript(1), needs) == 0);
     CHECK(s.store.find(1)->transcript.size() == entries);
-    // Another entry between: the next failure is written again, then its flow's notice.
-    s.hub->tellAccount("a1", "a1 notice between");
-    fail(3);
-    CHECK(occurrences(s.transcript(1), ended) == 2 && occurrences(s.transcript(1), needs) == 3);
-    CHECK(s.store.find(1)->transcript.size() == entries + 3);
+    CHECK(logged(ended) == 2 && logged(needs) == 3);
 }
 
 // The window's account rows: each account by its email. A Claude account with no email in accounts.json shows this
@@ -2587,7 +2653,7 @@ struct Group {
 
 const Group kGroups[] = {
     {"urls", urls}, {"desk", desk}, {"opener", opener}, {"gate", gate}, {"scanner", scanner},
-    {"codecs", codecs}, {"hub", [] { hub(); hub_slot_enrollment(); hub_enrolled(); signOut(); }}, {"hub_switch", [] { hubSwitch(); hubEnrolledAs(); }}, {"hub_late", hub_late}, {"hub_check_login", hub_check_login}, {"hub_older", hub_older}, {"hub_notice_once", hub_notice_once}, {"hub_own_email", hub_own_email}, {"hub_restart_no_card", hub_restart_no_card}, {"hub_select_no_card", hub_select_no_card}, {"leak", leak}, {"leak_scan", leak_scan},
+    {"codecs", codecs}, {"hub", [] { hub(); hub_slot_enrollment(); hub_enrolled(); signOut(); }}, {"hub_switch", [] { hubSwitch(); hubEnrolledAs(); hubSignInRefusalsLogOnly(); }}, {"hub_late", hub_late}, {"hub_check_login", hub_check_login}, {"hub_older", hub_older}, {"hub_notice_once", hub_notice_once}, {"hub_own_email", hub_own_email}, {"hub_restart_no_card", hub_restart_no_card}, {"hub_select_no_card", hub_select_no_card}, {"leak", leak}, {"leak_scan", leak_scan},
     {"paste", paste},
 };
 

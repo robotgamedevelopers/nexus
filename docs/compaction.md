@@ -15,7 +15,8 @@ compacting as a green bubble?", "bold white text", "a new color -- not used yet.
 - **A failed compaction** shows nothing. The server log names it.
 - **Two compactions in a row**, with nothing shown between them, are one bubble. It reads "Compacting…" again while
   the second runs, then "Compacted". They never stack.
-- **Nexus's own `/compact`** answers with the same light blue "Compacted" bubble.
+- **Nexus's own `/compact`** writes nothing into the conversation (changed 2026-12-04 under the owner's ruling "remove
+  arll these, log only."): the server log says it, and the AI is told at its next turn, in its return summary.
 - **"Compacting…" never outlives its turn, its driver, its harness process or the server.** If any of them ends before
   the harness says the compaction ended, the bubble goes, nothing is stored, and the server log says why.
 

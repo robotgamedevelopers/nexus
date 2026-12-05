@@ -21,7 +21,7 @@ class Recorder:
     def __init__(self, code, lines):
         self.code, self.lines, self.calls = code, lines, []
 
-    async def __call__(self, command, body, progress):
+    async def __call__(self, command, body, progress, timeout=None):
         self.calls.append((command, json.loads(body)))
         for line in self.lines:
             if progress:

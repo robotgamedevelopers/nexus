@@ -29,6 +29,7 @@ table Action
     field columns id=0x861b700c73cdd49c kind=8
     field rows id=0xa3a7061ff10a8138 kind=8
     field off_machine id=0x084d5ff5e330bb5c kind=1
+    field opening id=0xf904a6cfcdb92317 kind=1
 
 table ActionsDiff
     field start id=0xee5d97ad45ad251f kind=9
@@ -133,6 +134,9 @@ table SessionInfo
     field catalog id=0xf9928605e9a2ddd8 kind=17 type=string
     field goal id=0x9cf9f2720eaf1cb6 kind=17 type=string
     field goal_next_ms id=0x5d94d1e2f4690a17 kind=9
+    field name id=0xc4bcadba8e631b86 kind=17 type=string
+    field harness_name id=0xe5001c84f2c90957 kind=17 type=string
+    field prompt_name id=0x5e11d9eeabdd3c27 kind=17 type=string
 
 table SessionsDiff
     field sessions id=0xacebadbd2040ebac kind=14 elem=13 type=SessionChange array=unbounded
@@ -373,4 +377,10 @@ union Change
 - no compatibility-affecting edits; the wire absorbs the rest
 
 ### 2026-12-03 (UTC) — Action.off_machine: a claim says its window is off the server's machine
+- no compatibility-affecting edits; the wire absorbs the rest
+
+### 2026-12-04 (UTC) — session names: name, harness_name, prompt_name appended to SessionInfo
+- no compatibility-affecting edits; the wire absorbs the rest
+
+### 2026-12-05 (UTC) — Action.opening: Command-N's opening prompt names no session
 - no compatibility-affecting edits; the wire absorbs the rest

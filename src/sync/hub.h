@@ -351,8 +351,8 @@ public:
     // text; a create copying a session the store does not hold; a stop carrying text; a close of a session closed
     // already, of the primary conversation, or carrying text. Refused with a notice in the session's transcript: a
     // prompt empty or past the limits, a setting too long or not printable, a close while the AI works in the session
-    // or prompts wait in it. A close takes the session out of the state, its transcript kept in the store (with a
-    // notice that says it was closed), and tells the responder (Responder::closed). Either way, with
+    // or prompts wait in it. A close takes the session out of the state, its transcript kept in the store (nothing
+    // written into it: the server log says it was closed or archived), and tells the responder (Responder::closed). Either way, with
     // `client` given, the store's counter for it becomes action.num in the same step, and `why` says why. Returns
     // false when refused, or when the store did not take the step (failed() then says whether it can take any more).
     bool apply(const Action& action, std::string* why = nullptr, const std::string& client = std::string());
@@ -362,6 +362,11 @@ public:
     // Where a goal's life is told (server.log): set, a reminder sent or passed over, stopped. Each line names the session
     // and its AI and gives the goal's length, never its text, as no prompt's text goes to the log (docs/goals.md).
     void goalsLogWith(std::function<void(const std::string&)> log) { goalLog_ = std::move(log); }
+    // Where the server tells what it once wrote into a conversation and no longer does (server.log): a session
+    // archived or closed, a goal not set or refused by the harness, a sign-in refused, the server started again. The
+    // server writes nothing of its own into a conversation; it logs (AGENTS.md; Glenn, 2026-12-04: "remove arll these,
+    // log only."). One line each, "session <id> (<ai>): <what>", or "account <name>: <what>".
+    void quietLogWith(std::function<void(const std::string&)> log) { quietLog_ = std::move(log); }
     bool serveGoals(); // due reminders, without reinterpreting their text as application commands
     // What the harness of session `id` said of its native goal (Responder::nativeGoal; driver::GoalReport): `state`
     // "set" with the goal's text, "cleared" (by /goal clear, or met), or "refused" with the harness's cause. Only this
@@ -499,6 +504,11 @@ public:
     // Changes that come from the server rather than a client (an AI's reply), in one step of the store, to a session
     // it holds. False, with why, when the store did not take it.
     bool commit(SessionId id, const std::vector<SessionChange>& changes, std::string* why = nullptr);
+    // The person's prompt `prompt` in `session`, whose step so far is `changes`: when the session has no prompt name
+    // yet, the info change that gives it one (SessionInfo promptName), appended to `changes` so it is written in the
+    // prompt's own record (one record per client action: models/LoopPass.tla, bound by pass_walk). A slash command,
+    // or a prompt with nothing on it, names nothing.
+    static void nameFromPrompt(const StoredSession& session, const std::string& prompt, std::vector<SessionChange>& changes);
 
     // The AI's text still growing in session `id`, its open entry, after the stored transcript (empty: none). In
     // memory only. A session the store does not hold has none. Within the hub's text limit: longer text is refused
@@ -871,7 +881,8 @@ private:
     // Windows that take a paste are linked, and none reads sign-ins: a paste is asked for instead of a sign-in.
     bool pasteInstead() const;
     void askPasteLogin(const std::string& account);
-    void noteAccount(const std::string& account, const std::string& text);  // a notice in each session on it
+    void noteAccount(const std::string& account, const std::string& text);   // the server log only
+    void writeAccount(const std::string& account, const std::string& text);  // a notice in each session on it
     // A sign-in refusal as a notice in `session`, the one the window acted in, only when that session is on `account`:
     // the session id comes from the window and is checked, never trusted. The caller passes the live flow's account,
     // or, once the flow is gone, the account the window's own action names (then it is the window's word alone, and
@@ -1053,6 +1064,8 @@ private:
     std::function<LoginAsk(const accounts::Account&)> loginAsk_;
     std::function<void(const std::string&)> settleLog_;
     std::function<void(const std::string&)> goalLog_;
+    std::function<void(const std::string&)> quietLog_;
+    void logQuiet(SessionId id, const std::string& ai, const std::string& what) const;
     void logGoal(const char* what, SessionId id, const std::string& ai, std::size_t length) const;
     std::deque<std::pair<std::string, std::string>> reask_;     // nexus's own asks to make again: account, what
     SignInDesk signIns_;
