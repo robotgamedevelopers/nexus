@@ -486,7 +486,7 @@ Tabs
   One listed form a command (`/account <email>`, `/model <model> <effort>` with the effort optional, `/goal clear`;
   owner: "Standardize on /select <account>", "remove switch", "Use /select <email>", "Maybe there is no need to have
   two separate commands" (of /login and /select: /login is gone), change "/switch" to "/account", "which is a much
-  better name" (the listed command is /account; /select also opens its picker, while /switch and /login direct the person to /account),
+  better name" (/account is the only account-selection command),
   "don't duplicate
   /goal off/clear -- /goal clear", "make sure to document /model <model> <effort>"). The sheet lists no window
   commands (`/restart`, `/close`, `/quit` work typed; owner: "these are just ESC") but `/help`, Essentials' "show help"
