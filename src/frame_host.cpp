@@ -1651,20 +1651,7 @@ void FrameHost::wire() {
     // "new session until i actually type something").
     view->sessionLooksClean = [this](std::uint64_t id) {
         const auto* session = accountState_.find(id);
-        if (session == nullptr || session->first != 0) return false;
-        const std::string opening = sessionWords().opening;
-        bool first = true;
-        const auto isOpening = [&](const std::string& text) {
-            return std::exchange(first, false) && !opening.empty() && text == opening;
-        };
-        for (const auto& e : session->entries) {
-            if (!e) return false;
-            if (e->kind == EntryKind::Notice) continue;
-            if (e->kind != EntryKind::Person || !isOpening(e->text)) return false;
-        }
-        for (const auto& q : session->queue)
-            if (!isOpening(q)) return false;
-        return true;
+        return session != nullptr && sync::archivesWithoutAsking(*session, sessionWords().opening);
     };
     view->limitOffer = [this] { return currentLimit(); };
     view->resolveLimit = [this](const LimitOffer& shown, const std::string& choice) {

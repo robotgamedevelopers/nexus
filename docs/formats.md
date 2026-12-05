@@ -559,6 +559,18 @@ Rolling back to a build from before this one: an older reader skips the tag as i
 closed session reads there as open again, with its transcript, and counts toward that build's limit of 16 as every
 session did then; nothing is lost. A SetInfo that build writes to such a session (a settle of its account, say)
 carries no tag, so after rolling forward again that session stays open.
+
+### Clean sessions
+
+`SessionInfo.clean` (bool) is an appended table field (read through: no format number moves). The server sets it on a
+session it makes and clears it for good once anything but a notice goes into it (`sync::applyStoredStep`); Command-W
+archives a clean session with no question, the same archive as a confirmed one (`sync::archivesWithoutAsking`). A
+reader from before skips the field; a writer from before leaves it false, and the window then judges from the entries
+it holds. The store appends an optional tag `0xAB` (no payload) after the names (`0xA9`), in a framed SetInfo change
+and at the end of the session's snapshot frame. Only the SetInfo that makes a session can set it; a later one keeps it
+as held; a step with an append of any kind but a notice (2), or an enqueue, clears it, as does a close, on commit and
+on replay alike (`Store::apply`). A session without the tag reads as not clean, so every older store reads as before;
+an older reader skips the tag as any trailing extension (`store_unit_clean`, `durable_unit_clean`).
 ### Attention marks, the window's view and plain-language notices
 
 Appended within format 5 (`schema/Nexus.schema`, `src/sync/attention.h`, `models/Attention.tla`):

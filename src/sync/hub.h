@@ -138,6 +138,10 @@ bool stepFits(SessionId id, const StoredSession* had, SessionId next, const std:
 
 // Apply a validated, committed change to either store's in-memory session.
 void applyStoredChange(StoredSession& session, const SessionChange& change);
+// A step's changes, in order, to a session the store holds (`made`: the step makes it), with the rule that keeps
+// SessionInfo::clean, the same as store::Store::apply's on commit and replay: the info that makes the session sets it,
+// any later info keeps it as held, and an entry but a notice, a queued prompt, a cleared context or a close clears it.
+void applyStoredStep(StoredSession& session, bool made, const std::vector<SessionChange>& changes);
 
 class MemoryStore : public SessionStore {
 public:
