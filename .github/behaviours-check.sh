@@ -14,6 +14,8 @@
 #
 # Run from the repository's root. Exits 1 with one ::error line per finding. Needs git, awk and (for --selftest) cmake.
 set -uo pipefail
+# One collation for sort, comm and join on every runner.
+export LC_ALL=C
 
 table=tests/behaviours.txt
 # Where a mark is not a mark: the table, the guard and its planted cases, and the documents that describe the mark.
