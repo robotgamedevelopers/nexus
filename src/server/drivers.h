@@ -91,6 +91,10 @@ constexpr std::size_t kMaxDriverInput = 2 * (driver::kMaxQueued + 2) * driver::k
 // alive between turns, and its driver reports neither.
 inline constexpr std::array<std::string_view, 4> kRetireAtIdleHarnesses{"codex", "muse", "grok", "antigravity"};
 
+// How long after its SIGKILL a driver's end reads the process table again, for evidence that what it killed is gone
+// (Drivers::sweep). A judgement: a SIGKILL takes effect at once, and the read costs about a millisecond.
+constexpr Millis kKillLookMs = 100;
+
 class Drivers : public sync::Responder {
 public:
     // Process and pipe seam so tests and trace walks (tests/server/pass_walk.cpp) run Drivers over in-memory pipes
@@ -517,8 +521,6 @@ private:
     // What endTree signals of a driver's tree, for any driver process (a slot's, or a swap record entry dropped:
     // endDropped): its background jobs SIGTERM now, a sweep for SIGKILL after the grace, one line logged.
     EndPlan endJobs(sync::SessionId id, Process& p, Millis now, std::vector<std::string>* lines = nullptr);
-    // How long after its SIGKILL the sweep reads the process table again, for evidence that what it killed is gone.
-    static constexpr Millis kKillLookMs = 100;
     // One session as start() makes it: false when the store did not take a step.
     bool startSession(sync::SessionId id, Millis now);
     // The swap record's entries adopt() dropped, ended by endDropped once the image serves (never before: a refusal

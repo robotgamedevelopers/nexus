@@ -452,7 +452,7 @@ Drivers::~Drivers() {
         }
         // Every process it started goes with it, now: nothing waits for a grace here (models/DriverEnd.tla).
         lookAtTrees(t.proc.get());
-        sweeps_.push_back(Sweep{id, planEnd(t.proc->tracked, t.proc->pid), 0});
+        sweeps_.push_back(Sweep{id, planEnd(t.proc->tracked, t.proc->pid), 0, {}, false});
         host_->killGroup(t.proc->pid, SIGKILL);
         host_->reap(t.proc->pid);
     }
@@ -501,7 +501,7 @@ EndPlan Drivers::endJobs(sync::SessionId id, Process& p, Millis now, std::vector
         "started was still running") : describeEnded(plan.targets) + " of its background jobs ended with it (SIGTERM, "
         "then SIGKILL after " + std::to_string(options_.timing.termGrace) + " ms)"));
     const std::string at = sync::utcOf(wallNow());
-    if (!plan.targets.empty()) sweeps_.push_back(Sweep{id, plan, now + options_.timing.termGrace, at});
+    if (!plan.targets.empty()) sweeps_.push_back(Sweep{id, plan, now + options_.timing.termGrace, at, false});
     if (lines != nullptr) *lines = endedWorkLines(p.finished, p.tracked, plan, p.pid, at);
     return plan;
 }

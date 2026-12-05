@@ -358,7 +358,7 @@ void endsEverythingItStarted() {
     g.serve();
     // After the SIGKILL, one more read: the evidence that the waiter is gone.
     CHECK(g.drivers->alive());
-    g.now += Drivers::kKillLookMs;
+    g.now += kKillLookMs;
     g.serve();
     CHECK(!g.drivers->alive());
     CHECK(g.host.onlyOthers());
@@ -674,7 +674,7 @@ void endedOnlyOnEvidence() {
                        "stubborn (pid 103): nexus asked it to stop at " + kAt + " (SIGTERM); outcome unknown"));
         g.now += kGrace;
         g.serve();      // the first read: the shell gone, the waiter alive: SIGKILL
-        g.now += Drivers::kKillLookMs;
+        g.now += kKillLookMs;
         g.serve();      // the second read: still alive
         CHECK(g.host.procs.contains(103));
         const auto& ended = g.drivers->supervisor(g.id)->endedWork();
