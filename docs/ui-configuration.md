@@ -89,7 +89,7 @@ background, so it blends into a Mac display notch. The strip is 80.8 points tall
 shorter than the earlier 86.8); the tab pills keep their own height (`tab_style.tab_height`, 45.5), so hit targets are
 unchanged, and the clock stays centred on the tab labels.
 
-The outer AI-chat canvas is sRGB `#202020` with `overlay_opacity: 0.9` (10% transparency). The output panel uses
+The outer AI-chat canvas is sRGB `#202020` with `overlay_opacity: 1`, fully opaque (Glenn, 2026-12-04: "100% opacity the end. go."). The output panel uses
 `transcript_style.panel_fill: "#272728"` at full opacity. Prompt, user bubbles, work bubbles and app information
 bubbles retain independently configurable fills. An ordinary window remains opaque.
 

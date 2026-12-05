@@ -948,7 +948,7 @@ def handle(event, state, config):
             "notification_quiet_ais": config.get("notification_quiet_ais", []),
             "hide_when_apps_open": config.get("hide_when_apps_open", ["com.blacktree.Quicksilver"]),
             "account_menu": config.get("account_menu", {}),
-            "overlay_opacity": config.get("overlay_opacity", 0.60),
+            "overlay_opacity": config.get("overlay_opacity", 1),  # fully opaque (Glenn, 2026-12-04: "100% opacity the end. go.")
             "tab_groups": groups,
             "closable": closable,
             "shortcuts": shortcuts,

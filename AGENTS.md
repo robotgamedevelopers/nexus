@@ -79,7 +79,7 @@ Glenn, 2026-11-25: "I am changing the settings for users to have when they start
 Each rule here has a test or a model behind it. A change that breaks one is a regression, not a redesign. Only the owner changes a rule, and the change is recorded here in the same pull request.
 
 Launch and the overlay
-- nexus is an overlay: a borderless panel above other apps, on every Space and beside fullscreen apps. Its dark background defaults to 90% opacity, configurable by client policy. It covers the whole screen including the menu bar, and runs as an Accessory app with no Dock icon. `--windowed` gives an ordinary opaque window instead, in which Escape does nothing.
+- nexus is an overlay: a borderless panel above other apps, on every Space and beside fullscreen apps. Its dark background is fully opaque, 100% (`overlay_opacity` 1, shipped and as the fallback when a profile omits it) (Glenn, 2026-12-04: "100% opacity the end. go."), configurable by client policy (`policy_unit_overlay_opacity`). It covers the whole screen including the menu bar, and runs as an Accessory app with no Dock icon. `--windowed` gives an ordinary opaque window instead, in which Escape does nothing.
 - One live client owns each user’s client home. Command-Q hides the macOS overlay, and Alt+F4 the Windows one (Windows' key for the same act), and it keeps its server connection active.
 - A normal app launch reads the server host from client config, including after macOS relaunches the app for a permission change. Dashboard keeps connection and roster diagnostics out of the overlay.
 - The macOS client starts at GUI login in overlay mode. Keep example plugins, their services, groups and bindings in isolated test fixtures.
@@ -247,7 +247,7 @@ Sign-in (`models/SignIn.tla`, `docs/secrets.md` "Sign-in")
 - `/account` and the account menu’s sign-in entry use the same centered account-card appearance as automatic sign-in, including the configured `message_card` typography, spacing and highlight. It lists every linked account, including saved logins. Its keys take precedence over the page underneath. Up/Down selects, Enter switches to the account (signing it in first if it needs it; owner, 2026-12-02: "select if you can, log in if you can't"), and Escape dismisses without hiding nexus.
 - For a MacBook connected to Studio, the Codex and Antigravity sign-in pages open in the MacBook browser. Studio stores the selected account’s login. For a private helper page the desktop forwards its validated loopback port over SSH. For Antigravity’s Google flow it opens the vendor page directly and accepts the return code in the owning tab’s masked field.
 - The selected account’s sign-in action appears in a centered opaque rounded white card in the AI tab. When an email is configured, it appears in light blue between the account title and the activation hint. Enter in the prompt or clicking the card opens sign-in for that account and keeps the draft. The window opens the browser off its frame thread (`window_frame_budget`).
-- The default overlay darkens the desktop at 60% opacity. The person’s messages and the AI’s replies use dark bubbles. The fork can set outgoing text color independently using `transcript_style.person_ink`. Routine authentication notices are hidden; remaining transcript notices use neutral text. Tool output and status labels use light neutral text on a dark bubble. The centered sign-in action alone uses the white card with large black text. The fork can change `transcript_style`, `overlay_opacity` and `message_card` through the client application without rebuilding either binary.
+- The default overlay is fully opaque, 100% (Glenn, 2026-12-04: "100% opacity the end. go."). The person’s messages and the AI’s replies use dark bubbles. The fork can set outgoing text color independently using `transcript_style.person_ink`. Routine authentication notices are hidden; remaining transcript notices use neutral text. Tool output and status labels use light neutral text on a dark bubble. The centered sign-in action alone uses the white card with large black text. The fork can change `transcript_style`, `overlay_opacity` and `message_card` through the client application without rebuilding either binary.
 
 The sprint tab
 - It keeps nova-sprint's original branding and logo. The app itself is called "nexus" (its bundle display name), but the board is not rebranded.
@@ -448,7 +448,7 @@ Tabs
 - Work-operation text uses the scanner's bright blue without HDR, with separate shell and per-tool color settings. Tool colors, work chevrons,
   goal presentation and idle animation behavior live in the shipped profile; pulsing continues on battery by default.
 
-- The outer canvas is `#0c0f13` at 100% opacity; the AI output panel is opaque `#15171b`. Prompt and message fills
+- The outer canvas is `#0c0f13` at 100% opacity (Glenn, 2026-12-04: "100% opacity the end. go."); the AI output panel is opaque `#15171b`. Prompt and message fills
   remain independently configurable. The local clock sits at the top right above the strip divider, formatted
   `Fri 27 Nov 10:45 AM`. Typography, colors, strings, interaction tuning, window options and the clock are fork-owned
   in Starlark/config; see `docs/ui-configuration.md`. Native code validates and renders these values.

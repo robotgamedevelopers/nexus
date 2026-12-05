@@ -83,9 +83,9 @@ nexus-policy apply client /path/to/my-profile
 
 ## Overlay opacity
 
-Set `"overlay_opacity": 0.60` in the client’s `config.json` and apply the client profile. The shipped
-`client/window.star` returns it as a number from 0 (clear) through 1 (opaque). A profile that omits the field
-gets 0.60. The overlay and terminal use the same dark background. Text and the ordinary window stay opaque.
+The shipped value is 1, fully opaque (Glenn, 2026-12-04: "100% opacity the end. go."), and a profile that omits the
+field gets 1 too. To see through it, set `"overlay_opacity"` lower in the client’s `config.json` and apply the client
+profile: the shipped `client/window.star` returns it as a number from 0 (clear) through 1 (opaque). The overlay and terminal use the same dark background. Text and the ordinary window stay opaque.
 
 
 ## Tab and account navigation
