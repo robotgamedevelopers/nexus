@@ -488,7 +488,7 @@ checks every row of this table with the setting on and off for Linux and Windows
 | `cancel` | `"Cancel"` |
 | `logout_confirmation` | `"Log {ai} out of {account}? This deletes its saved login."` |
 | `logout_failed` | `"Could not log out. Your account is unchanged."` |
-| `session_new_prompt` | `"Let's begin"` (the prompt the window sends by itself to a session Command-N made, first, as if typed and sent: it shows as the person's message and names no session; `""` sends nothing) |
+| `session_new_prompt` | `"Let's begin"` (the prompt the window sends by itself to a session Command-N made, first, as if typed and sent: it goes to the AI only, never shown in the window, and names no session; `""` sends nothing) |
 | `session_unnamed` | `"new session"` (the name a session has in its AI's session menu until it has one: the person's `/name`, the harness's, or the person's first typed prompt) |
 | `no_linked_accounts` | `"No accounts are linked to this AI."` |
 | `no_signed_in_account` | `"{ai} has no signed-in account."` |

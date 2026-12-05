@@ -3131,6 +3131,57 @@ void session_names() {
     CHECK(sessionRows(hub.state(), "ada", 1, kSessionWords).at(0).label == "Tune the solver");
 }
 
+// Command-N's opening prompt goes to the AI and is never on the screen (Glenn, 2026-12-05: "when a new session starts
+// with cmd-N, I don't want to see this. 'Let's begin' should only go to the AI, not on the screen."): the responder is
+// sent it as any prompt (its driver gets it as the first prompt) and the transcript keeps no person's entry of it, so
+// no state any window loads holds it; what the send makes after it (the reply) is kept. A send that is not the opening,
+// of the same text, still shows; and a hub with no responder writes no entry for it either. Plants: drop the erase in
+// Hub::applyMessage (the opening shows); erase every person's entry of the step (the typed one goes too); drop the
+// `!action.opening` in the no-responder branch.
+void opening_prompt_reaches_the_ai_unseen() {
+    struct PromptsResponder : RecordingResponder {
+        std::vector<std::string> prompts;
+        std::vector<SessionChange> send(SessionId id, const std::string& prompt) override {
+            prompts.push_back(prompt);
+            return RecordingResponder::send(id, prompt);
+        }
+    };
+    const auto people = [](const StoredSession* s) {
+        std::vector<std::string> out;
+        for (const auto& e : s->transcript)
+            if (e->kind == EntryKind::Person) out.push_back(e->text);
+        return out;
+    };
+    {
+        PromptsResponder responder;
+        MemoryStore store;
+        Hub hub(store, Limits{}, &responder, [] { return std::string(); });
+        withSessions(hub, {"ada"});
+        auto opening = act(ActionKind::Send, 1, "Let's begin");
+        opening.opening = true;
+        CHECK(hub.apply(opening));
+        CHECK((responder.prompts == std::vector<std::string>{"Let's begin"}));
+        CHECK(people(store.find(1)).empty());
+        CHECK(!store.find(1)->transcript.empty() && store.find(1)->transcript.back()->kind == EntryKind::AI);
+        for (const auto& view : hub.state().sessions())
+            for (const auto& e : view->entries) CHECK(!(e->kind == EntryKind::Person && e->text == "Let's begin"));
+        // The person's own prompt shows as ever, even the same words.
+        CHECK(hub.apply(act(ActionKind::Send, 1, "Let's begin")));
+        CHECK(hub.apply(act(ActionKind::Send, 1, "Fix the build")));
+        CHECK((responder.prompts == std::vector<std::string>{"Let's begin", "Let's begin", "Fix the build"}));
+        CHECK((people(store.find(1)) == std::vector<std::string>{"Let's begin", "Fix the build"}));
+    }
+    {   // No responder: the placeholder reply alone.
+        MemoryStore store;
+        Hub hub(store);
+        withSessions(hub, {"ada"});
+        auto opening = act(ActionKind::Send, 1, "Let's begin");
+        opening.opening = true;
+        CHECK(hub.apply(opening));
+        CHECK(people(store.find(1)).empty() && store.find(1)->transcript.size() == 1);
+    }
+}
+
 // A server from before Action::opening names the session from Command-N's opening prompt: the window passes that name
 // and that first prompt over, and labels it from the person's first typed prompt, else the unnamed word; a session whose
 // state starts past its first entry is labelled as before. Plant: drop the promptName check in sessionLabel, and the
@@ -4037,6 +4088,7 @@ const Case kCases[] = {
     {"session_rows_newest_first", session_rows_newest_first},
     {"session_names", session_names},
     {"session_label_passes_the_opening_prompt", session_label_passes_the_opening_prompt},
+    {"opening_prompt_reaches_the_ai_unseen", opening_prompt_reaches_the_ai_unseen},
     {"link_status_lines", link_status_lines},
     {"take_prompt_rules", take_prompt_rules},
     {"actions_stop_kind", actions_stop_kind},
