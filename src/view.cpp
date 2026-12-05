@@ -7192,7 +7192,11 @@ struct Builder {
     }
 
     // A row's box inside the menu: its height, and its fill (the row under the finger is lit).
-    void placeRow(PrLayoutNode node, float height, float left, float right, std::optional<unsigned> fill, float opacity) {
+    // The first row's top corners and the last row's bottom corners take the menu's own corner (`top`, `bottom`), so a
+    // lit row never squares off the rounded menu (Glenn, 2026-12-04: "Can you please make the AI tab session menu
+    // rounded").
+    void placeRow(PrLayoutNode node, float height, float left, float right, std::optional<unsigned> fill, float opacity,
+                  float top = 0, float bottom = 0) {
         auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, node));
         auto& boxGroup = record.groups[PrLayoutGroup_Box];
         auto box = prLayoutBoxStyleRecord(tree, boxGroup);
@@ -7213,6 +7217,8 @@ struct Builder {
         auto& decorationGroup = record.groups[PrLayoutGroup_Decoration];
         auto decoration = prLayoutDecorationStyleRecord(tree, decorationGroup);
         decoration.background = fill ? prColor16FromColor(faded(rgb(*fill), opacity)) : prColor16FromColor(PrColor{0, 0, 0, 0});
+        // radii: horizontal then vertical for each corner, from the top left clockwise.
+        for (int i = 0; i < 8; ++i) decoration.radii[i] = px(i < 4 ? top : bottom);
         decorationGroup = prLayoutDecorationStyleIntern(tree, &decoration);
         prLayoutTreeFrameSetStyle(tree, node, prLayoutStyleIntern(tree, &record));
     }
@@ -7256,7 +7262,8 @@ struct Builder {
                                           style(ui, look, Part::SelectorLayer), 0);
             const bool lit = hovered && *hovered == i;
             placeRow(node, menu.layout.rows[i].height(), placed.paddingX, s.paddingX,
-                     lit ? std::optional<unsigned>(s.hoverFill) : std::nullopt, s.hoverOpacity);
+                     lit ? std::optional<unsigned>(s.hoverFill) : std::nullopt, s.hoverOpacity,
+                     i == 0 ? s.radius : 0, i + 1 == menu.rows.size() ? s.radius : 0);
             {
                 // The light, then the label from the left; the mark at the right end.
                 auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, node));
@@ -7345,7 +7352,8 @@ struct Builder {
                                           style(ui, look, Part::SelectorLayer), 0);
             const bool lit = hovered && *hovered == i;
             placeRow(node, menu.layout.rows[i].height(), placed.paddingX, s.paddingX,
-                     lit ? std::optional<unsigned>(s.hoverFill) : std::nullopt, s.hoverOpacity);
+                     lit ? std::optional<unsigned>(s.hoverFill) : std::nullopt, s.hoverOpacity,
+                     i == 0 ? s.radius : 0, i + 1 == menu.rows.size() ? s.radius : 0);
             const float room = menu.layout.textMax - (row.current ? markWidth : 0);
             const auto shown = ellipsize(row.signIn ? look.words.sign_in_another : row.text, room, [&](std::string_view t) { return menuTextWidth(t); });
             auto appearance = textStyle(kTabRole, PrKitTone_Primary);
