@@ -14,7 +14,7 @@
 // twice, and no swap while it runs.
 //
 //   drivers_swap_test           runs every group
-//   drivers_swap_test <group>   runs one: midturn refusals relay
+//   drivers_swap_test <group>   runs one: midturn refusals relay archived ...
 
 #include <errno.h>
 #include <sys/stat.h>
@@ -41,6 +41,7 @@
 #include "store/fs.h"
 #include "sync/actions.h"
 #include "sync/hub.h"
+#include "drivers_swap_rig.h"
 
 namespace {
 
@@ -57,214 +58,7 @@ int failures = 0;
         }                                                                                 \
     } while (0)
 
-constexpr Millis kNow = 5000;
-constexpr Millis kFar = 1000000000;
-
-bool contains(const std::string& s, const std::string& part) { return s.find(part) != std::string::npos; }
-
-// Driver processes in memory: what the server writes is read back as driver messages; what a test puts in a
-// process's `out` is what the server reads. Frozen, closes, kills and reaps change nothing (an exec runs no
-// destructor).
-class FakeHost : public Drivers::Host {
-public:
-    struct Proc {
-        bool alive = true;
-        bool inOpen = true;
-        driver::ServerReader reader;
-        std::string out;
-        std::vector<driver::ServerMessage> got;  // every message, for the tests that read their fields
-    };
-
-    bool frozen = false;
-    // Every line the drivers were told, in order: a send or a stop by its turn (and prompt), any other line by its
-    // kind, so a line a swap adds or drops shows in the comparisons below.
-    std::vector<std::string> events;
-    std::vector<std::vector<std::string>> spawned;   // the command of each driver started, in order
-
-    pid_t spawn(const std::vector<std::string>& argv, int* in, int* out, std::string* why) override {
-        if (argv.empty()) {
-            *why = "no program";
-            return -1;
-        }
-        spawned.push_back(argv);
-        const pid_t pid = next_++;
-        *in = fd_++;
-        *out = fd_++;
-        fds_[*in] = {pid, true};
-        fds_[*out] = {pid, false};
-        procs_[pid] = Proc{};
-        events.push_back("spawn " + std::to_string(pid));
-        return pid;
-    }
-
-    ssize_t write(int fd, const char* data, std::size_t size, int* err) override {
-        auto it = fds_.find(fd);
-        if (it == fds_.end() || !it->second.second) {
-            *err = EBADF;
-            return -1;
-        }
-        Proc& p = procs_.at(it->second.first);
-        if (!p.alive || !p.inOpen) {
-            *err = EPIPE;
-            return -1;
-        }
-        std::vector<driver::ServerReader::Item> items;
-        p.reader.feed(std::string_view(data, size), items);
-        for (const auto& item : items) {
-            if (!item.message) {
-                events.push_back("invalid " + item.error);
-                continue;
-            }
-            p.got.push_back(*item.message);
-            if (const auto* s = std::get_if<driver::Send>(&*item.message))
-                events.push_back("send " + std::to_string(s->turn) + " " + s->prompt);
-            else if (const auto* st = std::get_if<driver::Stop>(&*item.message))
-                events.push_back("stop " + std::to_string(st->turn));
-            else
-                events.push_back("line " + std::to_string(item.message->index()));
-        }
-        *err = 0;
-        return static_cast<ssize_t>(size);
-    }
-
-    ssize_t read(int fd, char* data, std::size_t size, int* err) override {
-        auto it = fds_.find(fd);
-        if (it == fds_.end() || it->second.second) {
-            *err = EBADF;
-            return -1;
-        }
-        Proc& p = procs_.at(it->second.first);
-        if (!p.out.empty()) {
-            const std::size_t n = std::min(size, p.out.size());
-            std::memcpy(data, p.out.data(), n);
-            p.out.erase(0, n);
-            *err = 0;
-            return static_cast<ssize_t>(n);
-        }
-        if (p.alive) {
-            *err = EAGAIN;
-            return -1;
-        }
-        *err = 0;
-        return 0;
-    }
-
-    void close(int fd) override {
-        if (frozen) return;
-        auto it = fds_.find(fd);
-        if (it == fds_.end()) return;
-        Proc& p = procs_.at(it->second.first);
-        if (it->second.second) {
-            p.inOpen = false;
-            p.alive = false;
-        }
-        fds_.erase(it);
-    }
-
-    void killGroup(pid_t pid, int) override {
-        if (frozen) return;
-        auto it = procs_.find(pid);
-        if (it != procs_.end()) {
-            it->second.alive = false;
-            events.push_back("kill " + std::to_string(pid));
-        }
-    }
-
-    bool exited(pid_t pid) override {
-        auto it = procs_.find(pid);
-        return it != procs_.end() && !it->second.alive;
-    }
-
-    std::string reap(pid_t) override { return "exited with status 0"; }
-
-    Proc* find(pid_t pid) {
-        auto it = procs_.find(pid);
-        return it == procs_.end() ? nullptr : &it->second;
-    }
-
-private:
-    pid_t next_ = 100;
-    int fd_ = 10;
-    std::map<pid_t, Proc> procs_;
-    std::map<int, std::pair<pid_t, bool>> fds_;  // fd -> (pid, is its input)
-};
-
-// One server image: its store, drivers and hub, over a filesystem and a host that outlive it.
-struct Image {
-    std::unique_ptr<DurableStore> store;
-    std::unique_ptr<Drivers> drivers;
-    std::unique_ptr<sync::Hub> hub;
-    // Sessions the hub tells present before the drivers adopt or start, as the server's start does for the primary
-    // conversation (Hub::ensurePrimary) before Drivers::adopt.
-    std::vector<sync::SessionId> presentFirst;
-    BusRelay::Runner busRun;     // nova-bus, for a send to an AI outside Nexus: none unless a test gives one
-    BusRelay::Spawn busSpawn;
-    std::string build;           // the build this image runs (Options::build)
-    std::string harness = "claude";
-    std::string driverLine;      // the drivers file's `driver` line for `harness`; "/fake/driver" when empty
-    std::string toolkit;         // its helper, told to each driver at its hello (Options::toolkit)
-    std::string from;            // the build the swap adopts from (Drivers::adopt)
-    std::vector<std::string> logged;   // the drivers' log lines (Options::logged)
-    // The harnesses retired at idle (Options::retireAtIdle): the default, without which claude (ada's) is kept.
-    std::optional<std::set<std::string>> retireAtIdle;
-    // The accounts and AIs this image reads at its start: ada, limited, unless a test says otherwise.
-    accounts::Registry registry = [] {
-        accounts::Registry r;
-        r.ais.push_back(accounts::AI{"ada", {}, std::string()});
-        return r;
-    }();
-
-    // Opens over `fs` and `host`: the drivers started as a boot starts them, or, with `adopt`, adopting those.
-    bool open(store::MemFs& fs, FakeHost& host, const std::vector<SwapSession>* adopt, std::string* why) {
-        store = std::make_unique<DurableStore>();
-        if (!store->open(fs, "/store", why)) return false;
-        Drivers::Options o;
-        o.table = "/drivers";
-        o.home = "/home";
-        o.timing = Timing{kFar, kFar, kFar, kFar};
-        o.clock = [] { return kNow; };
-        o.machine = "box";
-        o.host = &host;
-        o.readTable = [this](std::string* text, std::string*) {
-            *text = "driver " + harness + " " + (driverLine.empty() ? "/fake/driver" : driverLine) + "\nai ada " + harness +
-                    " /work\n";
-            return true;
-        };
-        o.quiet = true;
-        o.busRun = busRun;
-        o.busSpawn = busSpawn;
-        o.build = build;
-        o.toolkit = toolkit;
-        o.logged = [this](const std::string& line) { logged.push_back(line); };
-        if (retireAtIdle) o.retireAtIdle = *retireAtIdle;
-        drivers = std::make_unique<Drivers>(*store, std::move(o));
-        sync::Limits limits;
-        hub = std::make_unique<sync::Hub>(*store, limits, drivers.get());
-        drivers->attach(*hub);
-        hub->useAccounts(registry, nullptr);
-        for (sync::SessionId id : presentFirst) drivers->present(id, true);
-        if (adopt != nullptr) return drivers->adopt(*adopt, why, from);
-        if (!drivers->start(kNow)) {
-            *why = "drivers start failed";
-            return false;
-        }
-        return true;
-    }
-
-    bool serve() {
-        bool changed = false;
-        return drivers->serve(kNow, &changed);
-    }
-
-    // The exec, stood in for: nothing of this image is closed, killed or reaped.
-    void vanish(FakeHost& host) {
-        host.frozen = true;
-        drivers.reset();
-        hub.reset();
-        store.reset();
-        host.frozen = false;
-    }
-};
+using namespace swap_rig;
 
 struct Run {
     store::MemFs fs;
@@ -435,7 +229,8 @@ void testRefusals() {
         r.image.drivers->release(kNow);
         CHECK(r.image.drivers->swappable(&why));
     }
-    // Adopt refuses a session the store does not hold, and a reader the record cannot have come from.
+    // Adopt drops an entry for a session the store does not hold, loudly, and adopts every other entry: no single entry
+    // refuses the record (SwapAdopt.tla SwapKeepsAdoptable). The count is of the drivers adopted.
     {
         Run r;
         r.begin();
@@ -443,19 +238,153 @@ void testRefusals() {
         std::vector<SwapSession> sessions = r.image.drivers->swapSessions();
         r.image.vanish(r.host);
         std::vector<SwapSession> unknown = sessions;
-        unknown[0].id = r.id + 40;
+        unknown.push_back(sessions[0]);
+        unknown[1].id = r.id + 40;
+        unknown[1].process.reset();
         Image other;
-        CHECK(!other.open(r.fs, r.host, &unknown, &why));
-        CHECK(contains(why, "which the store does not hold"));
+        CHECK(other.open(r.fs, r.host, &unknown, &why));
+        CHECK(std::any_of(other.logged.begin(), other.logged.end(), [&](const std::string& l) {
+            return contains(l, "session " + std::to_string(r.id + 40) + ": the swap record's entry for this session is "
+                               "dropped: the store does not hold the session");
+        }));
+        CHECK(other.adoptedCount == 1);
+        CHECK(other.drivers->pid(r.id) == r.pid);
+        CHECK(other.drivers->supervisor(r.id)->phase() == Phase::Working);
+        CHECK(r.proc().alive);
         other.vanish(r.host);
-        std::vector<SwapSession> badReader = sessions;
-        badReader[0].process->reader.lineNumber = 0;
-        CHECK(!other.open(r.fs, r.host, &badReader, &why));
-        CHECK(contains(why, "reader"));
-        other.vanish(r.host);
-        CHECK(r.image.open(r.fs, r.host, &sessions, &why));
-        CHECK(r.image.drivers->supervisor(r.id)->phase() == Phase::Working);
     }
+    // An entry whose reader state does not restore, its session still held, mid-turn. Nothing of it is touched by
+    // adopt: its driver lives and its descriptors stay open until endDropped (the image serves), so a refusal in
+    // between hands the build gone back a whole record (witness WSwapAdoptDropEarly). Then its whole tree is ended (a
+    // background job in a group of its own included, as any driver's end), its driver collected once exited, and the
+    // session goes through the start's own path: its open turn is recovered by a fresh driver, never left idle
+    // (witness WSwapAdoptDroppedIdle).
+    {
+        Run r;
+        r.begin();
+        std::string why;
+        std::vector<SwapSession> sessions = r.image.drivers->swapSessions();
+        r.image.vanish(r.host);
+        sessions[0].process->reader.lineNumber = 0;
+        const pid_t job = 900;
+        r.host.rows = {ProcRow{r.pid, 1, r.pid, 1, "driver", false}, ProcRow{job, r.pid, job, 2, "zsh", false}};
+        Image third;
+        third.endDroppedAtOpen = false;
+        const std::size_t eventsBefore = r.host.events.size();
+        CHECK(third.open(r.fs, r.host, &sessions, &why));
+        CHECK(r.proc().alive && r.proc().inOpen);
+        CHECK(r.host.events.size() == eventsBefore);   // nothing signalled, closed or started by adopt
+        CHECK(third.drivers->supervisor(r.id) == nullptr);
+        std::size_t adopted = 9;
+        CHECK(third.drivers->endDropped(kNow, &adopted, &why));
+        CHECK(adopted == 0);
+        CHECK(!r.proc().alive);
+        CHECK(std::find(r.host.groupsSignalled.begin(), r.host.groupsSignalled.end(), job) !=
+              r.host.groupsSignalled.end());
+        CHECK(std::find(r.host.groupsSignalled.begin(), r.host.groupsSignalled.end(), r.pid) !=
+              r.host.groupsSignalled.end());
+        CHECK(std::any_of(third.logged.begin(), third.logged.end(), [](const std::string& l) {
+            return contains(l, "is dropped: its driver output reader cannot be where the record says");
+        }));
+        // The session recovered through start(): a supervisor, and a fresh driver for its open turn.
+        CHECK(third.drivers->supervisor(r.id) != nullptr);
+        CHECK(third.drivers->pid(r.id) > 0 && third.drivers->pid(r.id) != r.pid);
+        // The dropped driver is collected by serve, without waiting.
+        CHECK(third.serve());
+        CHECK(std::any_of(third.logged.begin(), third.logged.end(), [&](const std::string& l) {
+            return contains(l, "driver " + std::to_string(r.pid) + " of the dropped swap record entry exited");
+        }));
+        third.vanish(r.host);
+    }
+}
+
+// A session archived (Command-W: a close that says "archive") while another session's driver works, then a swap
+// (the studio, 2026-12-05: session 6 archived at 02:17, its supervisor kept after its driver exited and named in the
+// record of the swap at 02:24; the image swapped to, whose store holds no closed session, refused it, the build gone
+// back to refused it too, and every driver ended). No swap point while the archived session's driver is still ending;
+// once it has exited the record names only open sessions; and an image given a record that names the closed session
+// anyway (a build before this fix wrote it) drops that entry and adopts the working driver, its turn going on
+// (SwapAdopt.tla RecordHeld, SwapKeepsAdoptable; witnesses WSwapAdoptRecordClosed, WSwapAdoptAllOrNone,
+// WSwapAdoptClosedLive).
+void testArchived() {
+    Run r;
+    r.begin();   // ada's first session, its driver in a turn
+    std::string why;
+    // A second session of ada's, its driver started and idle.
+    sync::Action create;
+    create.num = ++r.num;
+    create.kind = sync::ActionKind::Create;
+    create.aiName = "ada";
+    CHECK(r.image.hub->apply(create, &why, "window"));
+    CHECK(r.image.serve());
+    const std::vector<sync::SessionId> ids = r.image.store->ids();
+    CHECK(ids.size() == 2);
+    if (ids.size() != 2) return;
+    const sync::SessionId archived = ids[0] == r.id ? ids[1] : ids[0];
+    sync::Action prompt;
+    prompt.num = ++r.num;
+    prompt.kind = sync::ActionKind::Send;
+    prompt.session = archived;
+    prompt.text = "hello";
+    CHECK(r.image.hub->apply(prompt, &why, "window"));
+    CHECK(r.image.serve());
+    const pid_t archivedPid = r.image.drivers->pid(archived);
+    CHECK(archivedPid > 0 && archivedPid != r.pid);
+    FakeHost::Proc* ap = r.host.find(archivedPid);
+    CHECK(ap != nullptr);
+    if (ap == nullptr) return;
+    ap->out += driver::encode(driver::Hello{1, r.image.harness, {"limit"}}).line;
+    CHECK(r.image.serve());
+    const std::uint64_t at = r.image.drivers->supervisor(archived)->state().openTurn;
+    ap->out += driver::encode(driver::Done{at, driver::Outcome::Ok, {}, {}}).line;
+    CHECK(r.image.serve());
+    CHECK(r.image.drivers->supervisor(archived)->phase() == Phase::Idle);
+
+    // The archive: the store closes the session, and its driver is told to end.
+    sync::Action close;
+    close.num = ++r.num;
+    close.kind = sync::ActionKind::Close;
+    close.session = archived;
+    close.text = "archive";   // sync/client.h kArchiveClose
+    CHECK(r.image.hub->apply(close, &why, "window"));
+    CHECK(r.image.store->closed(archived));
+    CHECK(r.image.drivers->pid(archived) == archivedPid);
+    // Its driver still ending (input closed, not yet exited): no swap point.
+    CHECK(!r.image.drivers->swappable(&why));
+    CHECK(contains(why, "was closed and its driver (process " + std::to_string(archivedPid) + ") is still ending"));
+    CHECK(contains(why, "ms after the close"));
+    // It exits; its supervisor stays in the drivers, as before this fix, and the record leaves it out.
+    ap->alive = false;
+    CHECK(r.image.serve());
+    CHECK(r.image.drivers->pid(archived) <= 0);
+    CHECK(r.image.drivers->swappable(&why));
+    const std::vector<SwapSession> sessions = throughText(r.image.drivers->swapSessions());
+    CHECK(sessions.size() == 1);
+    CHECK(!sessions.empty() && sessions[0].id == r.id);
+
+    // A record from a build before the fix names the archived session too.
+    std::vector<SwapSession> before = sessions;
+    SwapSession named;
+    named.id = archived;
+    named.sup = r.image.drivers->supervisor(archived)->snapshot();
+    before.push_back(named);
+    const std::vector<SwapSession> carried = throughText(before);
+    const std::vector<std::string> toldBefore = r.host.events;
+    r.image.vanish(r.host);
+    CHECK(r.image.open(r.fs, r.host, &carried, &why));
+    CHECK(std::any_of(r.image.logged.begin(), r.image.logged.end(), [&](const std::string& l) {
+        return contains(l, "session " + std::to_string(archived) + ": the swap record's entry for this session is "
+                           "dropped: the session is closed");
+    }));
+    // The working driver goes on: the same process, its turn open, nothing written to it, nothing killed.
+    CHECK(r.host.events == toldBefore);
+    CHECK(r.image.drivers->pid(r.id) == r.pid);
+    CHECK(r.proc().alive);
+    CHECK(r.image.drivers->supervisor(r.id)->phase() == Phase::Working);
+    CHECK(r.image.drivers->supervisor(r.id)->state().openTurn == r.turn);
+    r.outputBeforeCut();
+    r.finishTurn();
+    for (const std::string& e : r.host.events) CHECK(e.rfind("kill " + std::to_string(r.pid), 0) != 0);
 }
 
 // A session told present before the drivers adopt (the start tells the primary conversation so before adoption), with
@@ -918,7 +847,7 @@ int main(int argc, char** argv) {
                             {"presentfirst", testPresentFirst}, {"relay", testRelay}, {"newconfig", testNewConfig},
                             {"stale_idle", testStaleIdle}, {"stale_working", testStaleWorking}, {"queued_goal", testQueuedGoal},
                             {"stale_kept_claude", testStaleKeptClaude}, {"stale_held", testStaleHeld},
-                            {"pinned_claude", testPinnedClaude}};
+                            {"pinned_claude", testPinnedClaude}, {"archived", testArchived}};
     bool ran = false;
     for (const Group& g : groups) {
         if (argc > 1 && std::strcmp(argv[1], g.name) != 0) continue;

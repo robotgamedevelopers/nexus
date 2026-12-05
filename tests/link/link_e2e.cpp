@@ -2637,8 +2637,10 @@ struct ThisProcessJob final : server::install::Manager {
 // A build tree of `binary` in `stage`: bin/nexus-server, its formats (`formats`, what `builds formats` printed), and a
 // driver tree told apart by `marker` (so two stages are two builds), with its test evidence beside it. Its hash, or
 // empty.
+// `extra` are files copied into its bin/ (swap_keeps_work: the rpc driver's launcher, so a driver's resolved path names
+// the build it was started from).
 std::string stageBuild(const std::string& binary, const std::string& stage, const std::string& marker,
-                       const std::string& formats) {
+                       const std::string& formats, const std::vector<std::string>& extra = {}) {
     for (const std::string& d : {stage, stage + "/bin", stage + "/drivers"}) {
         if (::mkdir(d.c_str(), 0755) != 0 && errno != EEXIST) return {};
     }
@@ -2668,6 +2670,11 @@ std::string stageBuild(const std::string& binary, const std::string& stage, cons
         return {};
     }
     if (!writeFile(stage + "/formats", formats) || !writeFile(stage + "/drivers/marker", marker + "\n")) return {};
+    for (const std::string& file : extra) {
+        const std::string to = stage + "/bin/" + std::filesystem::path(file).filename().string();
+        std::error_code ec;
+        if (!std::filesystem::copy_file(file, to, ec) || ::chmod(to.c_str(), 0755) != 0) return {};
+    }
     // A helper of the build's own, so a driver's ServerInfo names this build's folder (`toolkit`).
     const std::string helper = stage + "/bin/nexus-tools";
     if (!writeFile(helper, "#!/bin/sh\nexit 0\n") || ::chmod(helper.c_str(), 0755) != 0) return {};
@@ -3240,6 +3247,462 @@ int installSwap(const std::string& binary, const std::string& dir, const std::st
     return failures == 0 ? 0 : 1;   // the link shuts down, then the Server stops the swapped server
 }
 
+// ---- swap_keeps_work: a swap keeps both kinds of AI's work: open turns, background agents, their wakes ----
+// ---- swap_refused_keeps_work: a target that takes no swap: the install defers, and nothing is cut ----
+
+namespace {
+
+// Each line of `text` that holds every one of `parts`.
+std::vector<std::string> linesWith(const std::string& text, const std::vector<std::string>& parts) {
+    std::vector<std::string> out;
+    std::size_t at = 0;
+    while (at < text.size()) {
+        std::size_t end = text.find('\n', at);
+        if (end == std::string::npos) end = text.size();
+        const std::string line = text.substr(at, end - at);
+        bool all = true;
+        for (const std::string& p : parts) all = all && line.find(p) != std::string::npos;
+        if (all) out.push_back(line);
+        at = end + 1;
+    }
+    return out;
+}
+
+} // namespace
+
+// Two placed builds of this server under <dir>, the first current and serving as this test's child (this process the
+// service manager's job, as in install_swap), with two AIs, one of each kind of harness nexus retires differently:
+//
+//   ada  harness `claude`, on the fake driver scripted as the Claude driver reports a turn with a background task
+//        (docs/driver-protocol.md, child-agents, busy, "Waking the AI"): child-agents 1 mid-turn, the turn's done with
+//        the task still counted, then at the test's moment child-agents 0, busy and the wake its result gives. The real
+//        Claude driver runs offline only over its scripted query (drivers/claude/test/fake-main.ts), which scripts no
+//        background task, and only after `npm ci && npm run build`, which the functional jobs do not run.
+//   bo   harness `codex`, on the real rpc driver (drivers/rpc) over the offline Codex fake (fake_harness.py) replaying
+//        Codex 0.167.2's own recording of a sub-agent that outlives its turn (tests/link/swap_rpc_driver.py).
+//
+// A prompt to each opens a turn held open, each with a background agent running; mid-turn `install` swaps the server
+// to the second build. Then: the same server process, of the second build; the same two driver processes; each turn
+// goes on to its done with every word after the swap, its agent still counted after it (`nexus-server stale` says why
+// each adopted driver is kept); each agent then ends and its result comes back as a wake, whose turn the new image
+// opens on the adopted driver and which ends with its reply. Each driver's whole input (ada's echoed into the server's
+// log, bo's copied by its launcher) holds the prompt once, the wake's send after the swap and nothing else: no prompt
+// again, no settings line, no "please continue" (kInterruptedPrompt). The person's entries are only the prompts the
+// test sent, and nothing is shown as a notice. Then bo's adopted driver, idle, is retired at idle (rpc harnesses
+// report all their live work) and its next prompt starts a fresh driver, another process, from the second build's
+// bin/; ada's is never retired (a Claude driver does not report Monitor watchers or schedules): it is kept, said so,
+// and its next prompt runs on the same adopted process, written once.
+//
+// `refused` (swap_refused_keeps_work): the second build's formats state no server-swap, so the server is never swapped
+// to it: the handover asks a drain (NEXUS_DRAIN_MS 0.5 s), both turns and agents outlast it, and install defers (exit
+// 6). Then: the same server process of the first build, the same drivers, both turns done with every word, both wakes
+// arriving and answered, nothing written again, and the server still serving after the AIs are idle.
+int swapKeepsWork(const std::string& binary, const std::string& dir, const std::string& fake, const std::string& python,
+                  const std::string& rpc, const std::string& launcher, bool refused) {
+    Server stopper(binary, dir);
+    // Each line out as it is written, so a run cut short by its timeout still says how far it came.
+    std::setvbuf(stdout, nullptr, _IOLBF, 0);
+    CHECK(::mkdir(dir.c_str(), 0700) == 0);
+    for (const char* d : {"/home", "/logs", "/bo", "/work-ada", "/work-bo"}) CHECK(::mkdir((dir + d).c_str(), 0700) == 0);
+    const auto began = std::chrono::steady_clock::now();
+    const char* name = refused ? "swap_refused_keeps_work" : "swap_keeps_work";
+    auto mark = [&](const char* phase) {
+        std::printf("link_e2e: %s at %.2f s\n", phase,
+                    std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count());
+        std::fflush(stdout);
+    };
+    const CommandResult formats = runCommand(Command{binary, {"builds", "formats"}, "builds formats"}, 30);
+    CHECK(formats.end == CommandResult::End::Exited && formats.code == 0 &&
+          formats.out.find("format server-swap ") != std::string::npos);
+    if (failures != 0) return 1;
+    // refused: the target's formats without server-swap, which the handover never swaps to (docs/builds.md, The swap).
+    std::string formatsB;
+    for (const std::string& line : linesWith(formats.out, {})) {
+        if (!refused || line.rfind("format server-swap ", 0) != 0) formatsB += line + "\n";
+    }
+    const std::string hashA = stageBuild(binary, dir + "/stage-a", "a", formats.out, {launcher});
+    const std::string hashB = stageBuild(binary, dir + "/stage-b", "b", formatsB, {launcher});
+    CHECK(!hashA.empty() && !hashB.empty() && hashA != hashB);
+    if (failures != 0) return 1;
+    for (const std::string& stage : {dir + "/stage-a", dir + "/stage-b"}) {
+        const CommandResult placed = runCommand(Command{binary, {"builds", "place", stage, "--evidence", stage + ".evidence",
+                                                                 "--dir", dir}, "builds place"}, 60);
+        CHECK(placed.code == 0 && placed.out.find("tested") != std::string::npos);
+    }
+    CHECK(runCommand(Command{binary, {"builds", "current", hashA, "--dir", dir}, "builds current"}, 60).code == 0);
+    if (failures != 0) return 1;
+    mark("two builds staged and placed");
+
+    // bo's account, harness fake and recording (swap_rpc_driver.py prepare): the sub-agent's path and result.
+    const std::string state = dir + "/bo";
+    const CommandResult prepared =
+        runCommand(Command{python, {launcher, "prepare", rpc, state, dir + "/home"}, "swap_rpc_driver.py prepare"}, 60);
+    CHECK(prepared.end == CommandResult::End::Exited && prepared.code == 0);
+    const std::vector<std::string> said = linesWith(prepared.out, {});
+    CHECK(said.size() == 2);
+    if (failures != 0) {
+        std::fprintf(stderr, "link_e2e: swap_rpc_driver.py prepare: %s%s\n", prepared.out.c_str(), prepared.err.c_str());
+        return 1;
+    }
+    const std::string agentPath = said[0];
+    const std::string agentResult = said[1];
+
+    // ada's script: the turn's first half, its background task counted, held until the install has ended (go-on), the
+    // second half and the done with the task still counted; held again until the test lets the task end (ada-agent-go),
+    // then the task's end, busy, and the wake, as the Claude driver writes them; the wake's turn and "again" answered.
+    std::string words;
+    std::string firstHalf;
+    for (int i = 1; i <= 30; ++i) {
+        words += "w" + std::to_string(i) + " ";
+        if (i == 15) firstHalf = words;
+    }
+    const std::string secondHalf = words.substr(firstHalf.size());
+    const std::string goOn = dir + "/go-on";
+    const std::string adaAgentGo = dir + "/ada-agent-go";
+    const std::string sentAda = dir + "/sent-ada";
+    const std::string adaWake = "1 sub-agent finished:\\n- watcher: BG-RESULT-ADA";
+    if (refused) ::setenv("NEXUS_DRAIN_MS", "500", 1);
+    CHECK(writeFile(dir + "/ada.script",
+        "option echo-input\n"
+        "emit {\"kind\":\"hello\",\"protocol\":1,\"harness\":\"claude\",\"features\":[\"limit\"]}\n"
+        "emit {\"kind\":\"credential\",\"billing\":\"subscription\",\"plan\":\"max\"}\n"
+        "prompt go\nrecord-send " + sentAda + "\nstream 30 \"" + firstHalf + "\"\n"
+        "emit {\"kind\":\"child-agents\",\"count\":1,\"labels\":[\"watcher\"]}\n"
+        "await-file " + goOn + "\nstream 10 \"" + secondHalf + "\"\nemit {\"kind\":\"done\",\"outcome\":\"ok\"}\n"
+        "await-file " + adaAgentGo + "\nemit {\"kind\":\"child-agents\",\"count\":0}\n"
+        "emit {\"kind\":\"busy\",\"busy\":true}\nemit {\"kind\":\"wake\",\"prompt\":\"" + adaWake + "\"}\n"
+        "prompt again\nrecord-send " + sentAda + "\nstream 0 \"again-ada \"\nemit {\"kind\":\"done\",\"outcome\":\"ok\"}\n"
+        "send\nrecord-send " + sentAda + "\nemit {\"kind\":\"busy\",\"busy\":false}\nstream 0 \"woke-ada \"\n"
+        "emit {\"kind\":\"done\",\"outcome\":\"ok\"}\n"));
+    // bo's driver through current/: a driver started after the swap runs the second build's launcher.
+    CHECK(writeFile(dir + "/drivers",
+        "driver claude " + fake + " --script " + dir + "/ada.script\n"
+        "driver codex " + python + " " + dir + "/current/bin/swap_rpc_driver.py " + rpc + " " + state + "\n"
+        "ai ada claude " + dir + "/work-ada\nai bo codex " + dir + "/work-bo\n" +
+        (refused ? std::string() : "driver grok " + fake + " --script " + dir + "/cy.script\nai cy grok " + dir + "/work-cy\n")));
+    // cy (not refused): a session archived (Command-W) after its driver answered one prompt, just before the swap. Its
+    // supervisor stays in the drivers after its driver ends, and the store holds no closed session: a record naming it
+    // was refused by both images and ended every driver (the studio, 2026-12-05; models/SwapAdopt.tla RecordHeld).
+    CHECK(refused || (::mkdir((dir + "/work-cy").c_str(), 0700) == 0 &&
+        writeFile(dir + "/cy.script",
+            "emit {\"kind\":\"hello\",\"protocol\":1,\"harness\":\"grok\",\"features\":[\"limit\"]}\n"
+            "emit {\"kind\":\"credential\",\"billing\":\"subscription\",\"plan\":\"max\"}\n"
+            "prompt hi\nstream 0 \"cy-done \"\nemit {\"kind\":\"done\",\"outcome\":\"ok\"}\n")));
+
+    const pid_t pid = startServe(dir + "/current/bin/nexus-server", dir);
+    CHECK(pid > 0);
+    CHECK(waitFor([&] { return answering(dir); }, kStallSeconds));
+    if (failures != 0) return 1;
+    std::unique_ptr<server::install::Control> control = server::install::makeControl(dir);
+
+    Model model(kAIs, {"sprint"});
+    sync::Mirror mirror;
+    link::ClientLink::Options linkOptions;
+    linkOptions.bootstrap = stopper.bootstrap("localhost");
+    linkOptions.bootstrap.local = true;
+    link::ClientLink link(linkOptions);
+    link::ClientLink::Snapshot s;
+    auto pump = [&] {
+        if (link.poll(&s)) mirror.apply(model, s.sessions);
+    };
+    auto view = [&](const char* ai) { return s.sessions.find(sid(ai)); };
+    // Progress is the two transcripts growing (entries and text), never the state number alone: a driver started and
+    // ended over and over (a fault this test exists to catch) changes the state for ever and shows nothing, and the
+    // wait fails kStallSeconds after the last word.
+    auto grown = [&] {
+        std::uint64_t n = 0;
+        for (const char* ai : {"ada", "bo"}) {
+            if (const sync::SessionView* v = view(ai)) {
+                n += v->total();
+                for (const sync::EntryRef& e : v->entries) n += e->text.size();
+            }
+        }
+        return n;
+    };
+    auto until = [&](const std::function<bool()>& done) {
+        return whileProgressing([&] { pump(); return done(); }, grown,
+            [] { std::this_thread::sleep_for(std::chrono::milliseconds(5)); });
+    };
+    auto text = [&](const char* ai) {
+        std::string out;
+        if (const sync::SessionView* v = view(ai)) {
+            for (const sync::EntryRef& e : v->entries)
+                if (e->kind == EntryKind::AI) out += e->text;
+        }
+        return out;
+    };
+    auto agents = [&](const char* ai) {
+        const sync::SessionView* v = view(ai);
+        return v == nullptr ? 0u : v->activeAgents;
+    };
+    auto idle = [&](const char* ai) {
+        const sync::SessionView* v = view(ai);
+        return v != nullptr && v->activity == sync::Activity::Idle && v->activeAgents == 0 && v->queue.empty();
+    };
+    auto persons = [&](const char* ai) {
+        std::vector<std::string> out;
+        if (const sync::SessionView* v = view(ai)) {
+            for (const sync::EntryRef& e : v->entries)
+                if (e->kind == EntryKind::Person) out.push_back(e->text);
+        }
+        return out;
+    };
+    auto notices = [&](const char* ai) {
+        std::size_t n = 0;
+        if (const sync::SessionView* v = view(ai)) {
+            for (const sync::EntryRef& e : v->entries) n += e->kind == EntryKind::Notice ? 1 : 0;
+        }
+        return n;
+    };
+    CHECK(waitFor([&] { pump(); return s.phase == sync::LinkPhase::Connected; }, 10 + kStallSeconds * 2));
+    if (s.phase != sync::LinkPhase::Connected) {
+        std::fprintf(stderr, "link_e2e: the link did not connect: %s\n", s.problem.c_str());
+        return 1;
+    }
+    for (const sync::Action& a : ensures()) link.send(a);
+    link.send(act(sync::ActionKind::Send, sid("ada"), "go"));
+    link.send(act(sync::ActionKind::Send, sid("bo"), "go"));
+    // Both turns open, each with its background agent counted (the session's active agents: the turn and the agent):
+    // ada's first half shown, bo's sub-agent started and its first words shown (the recording's turn up to its end,
+    // held there).
+    const std::string boReply = "Reply \xe2\x9c\x85";
+    const bool opened = until([&] {
+        return text("ada") == firstHalf && agents("ada") == 2 && agents("bo") == 2 && text("bo") == "bo-before-swap ";
+    });
+    CHECK(opened);
+    if (!opened) {
+        std::fprintf(stderr, "link_e2e: the turns did not open: ada %u agents, \"%s\"; bo %u agents, \"%s\"\n%s\n",
+                     agents("ada"), text("ada").c_str(), agents("bo"), text("bo").c_str(),
+                     readFile(dir + "/server.log").c_str());
+        return 1;
+    }
+    const std::string boAtSwap = text("bo");
+    mark("both turns open, each with a background agent");
+    if (!refused) {
+        // cy answers one prompt, then its session is archived: its driver ends, and the swap comes after.
+        link.send(act(sync::ActionKind::Send, sid("cy"), "hi"));
+        const bool cyDone = waitFor([&] {
+            pump();
+            const sync::SessionView* v = view("cy");
+            if (v == nullptr || v->activity != sync::Activity::Idle) return false;
+            for (const sync::EntryRef& e : v->entries)
+                if (e->kind == EntryKind::AI && e->text == "cy-done ") return true;
+            return false;
+        }, kStallSeconds);
+        CHECK(cyDone);
+        if (!cyDone) {
+            std::fprintf(stderr, "link_e2e: cy did not answer\n%s\n", readFile(dir + "/server.log").c_str());
+            return 1;
+        }
+        const sync::SessionId cy = sid("cy");
+        link.send(act(sync::ActionKind::Close, cy, "archive"));
+        CHECK(waitFor([&] { pump(); return view("cy") == nullptr; }, kStallSeconds));
+        mark("cy's session archived");
+    }
+
+    server::install::Processes before;
+    bool known = false;
+    std::string why;
+    CHECK(control->processes(&before, &known, &why));
+    CHECK(before.pid == pid && before.drivers.count(sid("ada")) == 1 && before.drivers.count(sid("bo")) == 1);
+    if (failures != 0) return 1;
+    const pid_t adaDriver = before.drivers.at(sid("ada"));
+    const pid_t boDriver = before.drivers.at(sid("bo"));
+
+    // The install, on a thread, while the window's link runs on.
+    ::setenv("HOME", (dir + "/home").c_str(), 1);
+    ThisProcessJob job;
+    server::install::Result result;
+    std::atomic<bool> installed{false};
+    int rc = -1;
+    std::thread installer([&] {
+        server::install::Options options;
+        options.session = server::install::thisSession();
+        rc = server::install::installPlaced(dir, dir + "/home", hashB, job, result, options);
+        installed = true;
+    });
+    while (!installed) {
+        pump();
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    installer.join();
+    mark("install ended");
+    for (const std::string& line : result.out) std::printf("install: %s\n", line.c_str());
+    for (const std::string& line : result.err) std::fprintf(stderr, "install: %s\n", line.c_str());
+    std::printf("install exit %d, the job asked to start %d times\n", rc, job.starts);
+    CHECK(job.starts == 0);
+    const std::string hashNow = refused ? hashA : hashB;
+    CHECK(rc == (refused ? server::install::kExitDeferred : server::install::kExitOk));
+    server::ServerSeen seen;
+    CHECK(control->status(&seen).is_ok() && seen.serving && seen.build == hashNow && seen.pid == pid);
+    server::install::Processes after;
+    CHECK(control->processes(&after, &known, &why));
+    CHECK(after.pid == pid && after.drivers.count(sid("ada")) == 1 && after.drivers.at(sid("ada")) == adaDriver);
+    CHECK(after.drivers.count(sid("bo")) == 1 && after.drivers.at(sid("bo")) == boDriver);
+    const std::string logAtInstall = readFile(dir + "/server.log");
+    // The archived session never reaches the record: nothing refused, nothing dropped.
+    CHECK(logAtInstall.find("the swap record was refused") == std::string::npos);
+    CHECK(logAtInstall.find("the swap record's entry for this session is dropped") == std::string::npos);
+    CHECK(refused || logAtInstall.find("the session was closed: its driver is ended") != std::string::npos);
+    const std::size_t swapped = logAtInstall.find("swapped from " + hashA + ": 2 drivers, 0 services adopted");
+    if (refused) {
+        CHECK(logAtInstall.find("swapped from") == std::string::npos);
+    } else {
+        CHECK(swapped != std::string::npos);
+        // Both adopted drivers kept while their turns are open.
+        const CommandResult listed = runCommand(Command{binary, {"stale", "--dir", dir}, "nexus-server stale"}, 30);
+        std::printf("nexus-server stale: %s", listed.out.c_str());
+        CHECK(listed.code == 0 && linesWith(listed.out, {" ada (claude): driver ", "runs build " + hashA}).size() == 1 &&
+              linesWith(listed.out, {" bo (codex): driver ", "runs build " + hashA, "kept: a turn is open"}).size() == 1);
+    }
+    // Nothing of either turn's rest has come: each was held open across the install.
+    CHECK(text("ada") == firstHalf && text("bo") == boAtSwap && text("bo").find(boReply) == std::string::npos);
+    if (failures != 0) {
+        std::fprintf(stderr, "%s\n", readFile(dir + "/server.log").c_str());
+        return 1;
+    }
+
+    // The turns go on: every word, then each done, with each background agent still counted after it (one active agent
+    // and no turn: working, not idle).
+    CHECK(writeFile(goOn, "go on\n"));
+    CHECK(writeFile(state + "/turn-go", "go on\n"));
+    CHECK(until([&] {
+        return text("ada") == words && text("bo").size() > boAtSwap.size() && text("bo").find(boReply) != std::string::npos;
+    }));
+    CHECK(until([&] {
+        const sync::SessionView* a = view("ada");
+        const sync::SessionView* b = view("bo");
+        return a != nullptr && b != nullptr && a->activity != sync::Activity::Idle &&
+               b->activity != sync::Activity::Idle && agents("ada") == 1 && agents("bo") == 1;
+    }));
+    std::printf("ada's turn at its done: \"%s\"; bo's: \"%s\"\n", text("ada").c_str(), text("bo").c_str());
+    CHECK(text("bo") == boAtSwap + boReply);
+    if (!refused) {
+        const CommandResult listed = runCommand(Command{binary, {"stale", "--dir", dir}, "nexus-server stale"}, 30);
+        std::printf("nexus-server stale: %s", listed.out.c_str());
+        CHECK(linesWith(listed.out, {" ada (claude): driver " + std::to_string(adaDriver),
+                                     "kept: its harness runs work between turns its driver does not report"}).size() == 1);
+        CHECK(linesWith(listed.out, {" bo (codex): driver " + std::to_string(boDriver),
+                                     "kept: 1 child agents or background programs run"}).size() == 1);
+    }
+    mark("both turns done, their agents running");
+
+    // The agents end: each result comes back as a wake, its turn opened on the adopted driver and answered.
+    CHECK(writeFile(adaAgentGo, "go\n"));
+    CHECK(writeFile(state + "/agent-go", "go\n"));
+    CHECK(until([&] {
+        return text("ada") == words + "woke-ada " && count(text("bo"), boReply) == 2 && idle("ada") && idle("bo");
+    }));
+    std::printf("after the wakes: ada \"%s\"; bo \"%s\"\n", text("ada").c_str(), text("bo").c_str());
+    mark("both wakes answered");
+
+    // Sent once. ada's input, echoed into the server's log: the prompt's send before the swap, the wake's after, and
+    // nothing else written after the swap.
+    const std::string sentAdaText = readFile(sentAda);
+    CHECK(count(sentAdaText, "send ") == 2 && count(sentAdaText, "\ngo\n") == 1);
+    const std::string log = readFile(dir + "/server.log");
+    const std::string adaReads = "fake driver read:";
+    CHECK(linesWith(log, {adaReads, "\"kind\":\"send\"", "\"prompt\":\"go"}).size() == 1);
+    const std::vector<std::string> adaWakes = linesWith(log, {adaReads, "\"kind\":\"send\"", "\"wake\":true"});
+    CHECK(adaWakes.size() == 1 && adaWakes[0].find("BG-RESULT-ADA") != std::string::npos);
+    if (!refused && swapped != std::string::npos) {
+        const std::string afterSwap = log.substr(swapped);
+        const std::vector<std::string> readAfter = linesWith(afterSwap, {adaReads});
+        CHECK(readAfter.size() == 1 && readAfter[0].find("\"wake\":true") != std::string::npos);
+    }
+    for (const std::string& line : linesWith(log, {adaReads})) {
+        CHECK(line.find("\"kind\":\"settings\"") == std::string::npos && line.find("Please continue") == std::string::npos);
+    }
+    // bo's whole input, as its launcher copied it: the adopted driver's prompt once, its wake's send carrying the
+    // sub-agent's result, and no settings line or "please continue".
+    const std::string boInput = readFile(state + "/input");
+    const std::string boPid = std::to_string(boDriver) + " ";
+    const std::vector<std::string> boSends = linesWith(boInput, {boPid, "\"kind\":\"send\""});
+    std::printf("bo's driver %d read %zu sends\n", static_cast<int>(boDriver), boSends.size());
+    CHECK(boSends.size() == 2);
+    if (boSends.size() == 2) {
+        CHECK(boSends[0].find("\"prompt\":\"go") != std::string::npos && boSends[0].find("\"wake\":true") == std::string::npos);
+        CHECK(boSends[1].find("\"wake\":true") != std::string::npos && boSends[1].find(agentResult) != std::string::npos &&
+              boSends[1].find(agentPath) != std::string::npos);
+    }
+    CHECK(linesWith(boInput, {"\"kind\":\"settings\""}).empty() && boInput.find("Please continue") == std::string::npos);
+    CHECK(log.find("Please continue") == std::string::npos && log.find("turn cut short") == std::string::npos);
+    // The person's entries are the prompts the test sent, and nothing was shown.
+    CHECK(persons("ada") == std::vector<std::string>{"go"} && persons("bo") == std::vector<std::string>{"go"});
+    CHECK(notices("ada") == 0 && notices("bo") == 0);
+
+    if (refused) {
+        // Nothing was cut and nothing changed: the same server, of the first build, serving after the AIs went idle,
+        // with the same drivers.
+        server::ServerSeen still;
+        CHECK(control->status(&still).is_ok() && still.serving && !still.draining && still.build == hashA &&
+              still.pid == pid);
+        server::install::Processes end;
+        CHECK(control->processes(&end, &known, &why));
+        CHECK(end.drivers.count(sid("ada")) == 1 && end.drivers.at(sid("ada")) == adaDriver);
+        CHECK(end.drivers.count(sid("bo")) == 1 && end.drivers.at(sid("bo")) == boDriver);
+        CHECK(readFile(dir + "/server.log").find("swapped from") == std::string::npos);
+        mark("checked");
+        std::printf("%s: %s\n", name, failures == 0 ? "ok" : "FAILED");
+        return failures == 0 ? 0 : 1;
+    }
+
+    // bo's adopted driver, idle, retired at idle; ada's kept (a Claude driver is never retired).
+    const std::string boRetired = "driver " + std::to_string(boDriver) + " retired at idle: it runs build " + hashA +
+                                  ", the server " + hashB;
+    CHECK(waitFor([&] { return readFile(dir + "/server.log").find(boRetired) != std::string::npos; }, kStallSeconds));
+    server::install::Processes retired;
+    CHECK(waitFor([&] {
+        return control->processes(&retired, &known, &why) && retired.drivers.count(sid("bo")) == 0;
+    }, kStallSeconds));
+    CHECK(retired.drivers.count(sid("ada")) == 1 && retired.drivers.at(sid("ada")) == adaDriver);
+    CHECK(readFile(dir + "/server.log").find("driver " + std::to_string(adaDriver) + " retired") == std::string::npos);
+    const CommandResult listed = runCommand(Command{binary, {"stale", "--dir", dir}, "nexus-server stale"}, 30);
+    std::printf("nexus-server stale: %s", listed.out.c_str());
+    CHECK(linesWith(listed.out, {" ada (claude): driver " + std::to_string(adaDriver),
+                                 "kept: its harness runs work between turns its driver does not report"}).size() == 1);
+    CHECK(linesWith(listed.out, {" bo (codex)"}).empty());
+
+    // The next prompt to each: bo's on a fresh driver started from the second build's bin/, ada's on her adopted one.
+    link.send(act(sync::ActionKind::Send, sid("bo"), "again"));
+    link.send(act(sync::ActionKind::Send, sid("ada"), "again"));
+    CHECK(until([&] {
+        return count(text("bo"), boReply) == 3 && text("ada") == words + "woke-ada again-ada " && idle("ada") && idle("bo");
+    }));
+    server::install::Processes fresh;
+    CHECK(control->processes(&fresh, &known, &why));
+    CHECK(fresh.pid == pid && fresh.drivers.count(sid("ada")) == 1 && fresh.drivers.at(sid("ada")) == adaDriver);
+    CHECK(fresh.drivers.count(sid("bo")) == 1 && fresh.drivers.at(sid("bo")) != boDriver);
+    if (fresh.drivers.count(sid("bo")) == 1) {
+        const pid_t boFresh = fresh.drivers.at(sid("bo"));
+        const std::string starts = readFile(state + "/starts");
+        std::printf("bo's driver starts:\n%s", starts.c_str());
+        const std::string launcherA = "/builds/" + hashA + "/bin/swap_rpc_driver.py ";
+        const std::string launcherB = "/builds/" + hashB + "/bin/swap_rpc_driver.py ";
+        CHECK(linesWith(starts, {"start " + std::to_string(boDriver) + " ", launcherA}).size() == 1);
+        const std::vector<std::string> freshStart = linesWith(starts, {"start " + std::to_string(boFresh) + " "});
+        CHECK(freshStart.size() == 1 && freshStart[0].find(launcherB) != std::string::npos &&
+              freshStart[0].find("--check") == std::string::npos);
+        const std::vector<std::string> freshSends =
+            linesWith(readFile(state + "/input"), {std::to_string(boFresh) + " ", "\"kind\":\"send\""});
+        CHECK(freshSends.size() == 1 && freshSends[0].find("\"prompt\":\"again") != std::string::npos);
+    }
+    const std::string sentAgain = readFile(sentAda);
+    CHECK(count(sentAgain, "send ") == 3 && count(sentAgain, "\ngo\n") == 1 && count(sentAgain, "\nagain\n") == 1);
+    const std::string finalLog = readFile(dir + "/server.log");
+    if (swapped != std::string::npos) {
+        const std::vector<std::string> readAfter = linesWith(finalLog.substr(swapped), {adaReads});
+        CHECK(readAfter.size() == 2);
+        for (const std::string& line : readAfter) CHECK(line.find("\"kind\":\"send\"") != std::string::npos);
+    }
+    CHECK(finalLog.find("Please continue") == std::string::npos && finalLog.find("turn cut short") == std::string::npos);
+    CHECK((persons("ada") == std::vector<std::string>{"go", "again"}) && (persons("bo") == std::vector<std::string>{"go", "again"}));
+    CHECK(notices("ada") == 0 && notices("bo") == 0);
+    mark("checked");
+    std::printf("%s: %s\n", name, failures == 0 ? "ok" : "FAILED");
+    return failures == 0 ? 0 : 1;
+}
+
 int main(int argc, char** argv) {
     if (argc >= 4 && std::strcmp(argv[2], "stop") == 0) {
         int status = 0;
@@ -3297,13 +3760,19 @@ int main(int argc, char** argv) {
     if (argc == 5 && std::strcmp(argv[3], "install_interrupt") == 0) {
         return installSwap(argv[1], argv[2], argv[4], false, true);
     }
+    if (argc == 8 && (std::strcmp(argv[3], "swap_keeps_work") == 0 || std::strcmp(argv[3], "swap_refused_keeps_work") == 0)) {
+        return swapKeepsWork(argv[1], argv[2], argv[4], argv[5], argv[6], argv[7],
+                             std::strcmp(argv[3], "swap_refused_keeps_work") == 0);
+    }
     std::fprintf(stderr, "usage: link_e2e <nexus-server> <dir> roundtrip <host> <nexus-fake-driver> | outage | "
                          "soak <clients> <prompts> | restart | older_server | flush <nexus-fake-driver> |\n"
                          "       secret <nexus-fake-driver> | AIs <nexus-fake-driver> | "
                          "signin <fake claude> [leaky] | helper-signin <python> <fixture> <provider> <fake vendor> | verified-claude <fake claude> | account-switch <fake claude> <fake driver> | takeover |\n"
                          "       install_swap <nexus-fake-driver> | install_swap_idle <nexus-fake-driver> |\n"
                          "       install_stale_supervisor <nexus-fake-driver> | install_rollback_supervised <nexus-fake-driver> |\n"
-                         "       install_interrupt <nexus-fake-driver>\n"
+                         "       install_interrupt <nexus-fake-driver> |\n"
+                         "       swap_keeps_work | swap_refused_keeps_work <nexus-fake-driver> <python> <drivers/rpc> "
+                         "<swap_rpc_driver.py>\n"
                          "       link_e2e <nexus-server> stop <dir>...\n");
     return 2;
 }
