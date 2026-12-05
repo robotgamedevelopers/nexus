@@ -145,10 +145,12 @@
       "to_hz": 245
     },
     "session_close": {
-      "duration_ms": 120,
-      "from_hz": 900,
-      "gain": 0,
-      "to_hz": 150
+      "duration_ms": 110,
+      "from_hz": 587,
+      "gain": 0.165,
+      "notes": 2,
+      "synth": true,
+      "to_hz": 392
     },
     "confirm": {
       "duration_ms": 80,
