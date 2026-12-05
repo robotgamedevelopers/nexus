@@ -1154,6 +1154,14 @@ struct Handover::Run {
                         break;
                     }
                     if (!seen.serving) {
+                        // The process asked to swap is gone without serving again: the swap ended it, and its
+                        // drivers with it. The start brings the server back; the line makes sure nothing after says
+                        // the handover came at a quiet point.
+                        if (swapPid > 0) {
+                            r.out.push_back(kSwapEndedServer);
+                            r.err.push_back("the server (process " + std::to_string(swapPid) + ") asked to swap to " +
+                                            rtgt + " ended without serving again; see server.log");
+                        }
                         next = Step::WStart;
                         break;
                     }

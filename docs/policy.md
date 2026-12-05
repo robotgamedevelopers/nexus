@@ -95,7 +95,7 @@ The client window event supplies `active_tab` (zero-based) and `tab_count` in cu
 end by default. Set `tab_navigation_wrap` to `true` in client `config.json` to wrap around. Numbered shortcuts still select positions directly. In client `config.json`, `tab_navigation` maps chords
 to signed offsets.
 
-On an AI tab, Command-Up and Command-Down scroll to the transcript edges. Plain Up and Down are the prompt's and switch no account (Glenn, 2026-12-02: "I want to remove the fast up/down switching. It's too easy for a casual user to accidentally do it, unintended."): the shipped `account_switch_keys` map is empty. A person's own map (chord to -1 or 1) binds keys that cycle through signed-in accounts in roster order for the current session, on an empty prompt only: with any text in the draft they are not bound, whatever has the focus. Use `/login` to enroll a configured slot and `/logout` to sign out the active account.
+On an AI tab, Command-Option-Up and Command-Option-Down scroll to the transcript edges; Command-Up and Command-Down open the session menu (AGENTS.md "Sessions"). Plain Up and Down are the prompt's and switch no account (Glenn, 2026-12-02: "I want to remove the fast up/down switching. It's too easy for a casual user to accidentally do it, unintended."): the shipped `account_switch_keys` map is empty. A person's own map (chord to -1 or 1) binds keys that cycle through signed-in accounts in roster order for the current session, on an empty prompt only: with any text in the draft they are not bound, whatever has the focus. Use `/login` to enroll a configured slot and `/logout` to sign out the active account.
 
 When the server offers automatic selection for an AI with multiple linked accounts, the first menu row is
 **auto**. The tab caption also shows the concrete account currently in use. The sign-in card always identifies
@@ -235,7 +235,10 @@ pair. Not supported on iOS yet, where it says so.
 The fork can return `prompt_command` for a draft that should bypass the account reminder.
 
 `repeating_keys` lists the chords whose bindings run again at each repeat of a held key (by default the tab-switching
-chords; Command-Up/Down, which step through an AI's sessions, run once per press); every other binding runs once per press (`docs/ui-configuration.md`).
+chords; Command-Up/Down, which open the session menu and move its light, run once per press); every other binding runs once per press (`docs/ui-configuration.md`).
+
+`session_menu_passes` lists the window actions whose bindings still run while the session menu is open, closing it (by
+default `new_session`, `archive_session`, `help` and `select_tab`); the open menu takes every other key and does nothing with it.
 
 `draft_commands_only: true` says the answer reads a `draft` whose first character is neither `/` nor whitespace
 only as "not empty": the window then asks `app.window` again for a keystroke into such a draft only when the draft
@@ -1366,7 +1369,9 @@ An AI's reply that holds a Markdown image of an absolute path, `![what](/dir/fil
 
 The window checks the bytes again when they arrive, shows at most eight images a reply and holds at most 64 MiB of them, letting go of the least recently drawn. An image that is not shown says why in its place, in one line: what the server refused and its reason, bytes that were no image, the server unreachable after three tries, or a server too old to send images. Only an AI's own reply shows images; a path in a person's message or another AI's bus message stays words. Nothing here shows the person what the AI could not already show: the AI can read every file under its working directory and could put its bytes in a reply as text. The window's record of the images is `src/reply_images.h`, modelled in `models/ReplyImages.tla`; the reading is `src/server/reply_image.h`.
 
-The optional `sounds` entries `open`, `close`, `dialog`, `confirm`, `cancel`, and `ready` use the same chirp fields. The client remembers /quiet across launches. /quiet off and /loud restore sound.
+The optional `sounds` entries `open`, `close`, `dialog`, `confirm`, `cancel`, `ready`, `session_close` and `session_new` use the same chirp fields, with `notes` (1 to 4, a whole number: that many struck notes stepping from `from_hz` to `to_hz` instead of one glide) and `synth` (a layered, bell-like timbre). `open` and `close` are the overlay showing and hiding. `session_close` is the close cue: a tab or an AI session closed (Command-W on a terminal's or another closable tab, a session archived), requested once per close on the press, in place of a dialog's accept cue when a dialog accepted the close; a question backed out of plays `cancel` alone. It ships as two parts, high then low: a struck bell at 590 Hz for 50 ms, then a plain tone falling 300 Hz to 270 Hz for 60 ms. `cancel` is a thin flat 285 Hz tone of 60 ms that rises over 25 ms and dissolves, so backing out never sounds like something was done.
+
+A cue may be shaped, and may be several parts in a row. A shaped part (any of `attack_ms`, `decay_ms`, `sweep_ms` or `noise`; one note) rises linearly over `attack_ms` (0–100, tenths of a millisecond kept), falls exponentially to -60 dB `decay_ms` after that (0–4000), and fades over its last millisecond so it never clicks off; with `sweep_ms` (0–1000) its pitch moves from `from_hz` towards `to_hz` exponentially, nearly there by `sweep_ms`, and holds (a drum's kick); with `noise: true` it is seeded white noise, the same samples every time, and its pitch fields do nothing (a tick). `gap_ms` (0–1000) is silence before a part. `"parts": [...]` (2 to 4, and nothing else beside it) plays its parts in order as one cue; each is an object with these fields, or the name of another `sounds` entry that is one part, so two cues share it: the shipped `chick`, a noise tick of 8 ms, is not played alone. `session_new` is Command-N making a new session, played once on the press (Glenn, 2026-12-04: "cmd-n should have a sound too", "rising in tone", "chick-ah", "new_n1 is great. ship that"): the chick, then a short rising note, 500 Hz to 650 Hz over 60 ms with a 6 ms rise, 10 ms after it.
 
 Copying selected transcript text clears its highlight and plays `sounds.copy`. All cues pass through the client audio player, where `/quiet` mutes cues for the selected session and account.
 

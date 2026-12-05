@@ -10,8 +10,11 @@
 
 #pragma once
 
+#include <cstddef>
+#include <map>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "sync/actions.h"
@@ -43,20 +46,93 @@ struct SessionRow {
 // "sessions are strictly in the order of creation, newest at top"): ids only grow, so a session reopened later stands
 // where it was made. Only live sessions: a closed one is not in the state. Empty for the primary
 // conversation's tab, which is one session.
-std::vector<SessionRow> sessionRows(const Sessions& state, std::string_view ai, SessionId shown);
-
-// Command-Up (`step` -1) or Down (1) in `rows` (sessionRows: newest at the top): the session above or below the shown
-// one, or 0 at either end (no wrap), with none shown, or for any other step.
-SessionId stepSession(const std::vector<SessionRow>& rows, int step);
+// The words a session's label takes from the window's configuration (ui_text): `unnamed`, the name of a session with
+// none (session_unnamed, "new session"); `opening`, the prompt the window sends by itself to a session Command-N made
+// (session_new_prompt), which names nothing (Glenn, 2026-12-04: "Do not call the session let's begin :)", "it is new
+// session until i actually type something").
+struct SessionWords {
+    std::string unnamed;
+    std::string opening;
+};
+std::vector<SessionRow> sessionRows(const Sessions& state, std::string_view ai, SessionId shown,
+                                    const SessionWords& words);
 
 // A session's name in its AI's list (AGENTS.md "Sessions"): the person's own (/name), else the harness's, else the
 // one the server took from the person's first prompt in it (SessionInfo promptName); for a session from before names,
-// the first prompt the state holds that is not a slash command; "new session" for one with none.
+// the first prompt the state holds that is not a slash command; words.unnamed for one with none. The opening prompt
+// (words.opening) names nothing: a promptName that is its short name (a server from before Action::opening took it)
+// and a first prompt that is it are passed over.
 inline constexpr std::size_t kSessionLabelChars = 48;
-std::string sessionLabel(const SessionView& view);
+std::string sessionLabel(const SessionView& view, const SessionWords& words);
 
 // A name made from `text`: its first line with anything on it, without the spaces around it, at most
 // kSessionLabelChars characters, cut between UTF-8 sequences with "…"; empty for text with nothing on it.
 std::string shortName(std::string_view text);
+
+// What waits on a new session's page (Command-N, Mirror::awaitNewShown) for the server to make the session, by
+// Tab::id: first the opening prompt the window sends by itself (ui_text session_new_prompt; Glenn, 2026-12-04: "When I
+// load a new session with cmd-n, please implicitly put in as if i typed it "Let's begin""), then what the person
+// entered there, in order. FrameHost::sendAfterCreate settles it when Mirror::takeWaitEnd says the wait ended: made,
+// everything goes to the session in order, the opening first and once; otherwise the opening is dropped and the
+// person's entries go back to the held bubble. models/TabSessions.tla (Open, Type) is its model, bound by
+// tests/model/tab_sessions_walk.cpp.
+class PageQueue {
+public:
+    // Command-N's page: the opening prompt `text` goes first ("" sends nothing). A Send marked Action::opening, which
+    // the server names no session from. True if one was queued.
+    bool open(std::size_t tab, const std::string& text) {
+        if (text.empty()) return false;
+        Action action;
+        action.kind = ActionKind::Send;
+        action.text = text;
+        action.opening = true;
+        auto& queued = queued_[tab];
+        queued.insert(queued.begin(), std::move(action));
+        return true;
+    }
+    // What the person entered on the page, after what waits already.
+    void enter(std::size_t tab, Action action) { queued_[tab].push_back(std::move(action)); }
+    // The tabs with something waiting.
+    std::vector<std::size_t> tabs() const {
+        std::vector<std::size_t> out;
+        for (const auto& [tab, queued] : queued_) out.push_back(tab);
+        return out;
+    }
+    // Whether the opening waits on the tab's page; whether something the person entered does.
+    bool due(std::size_t tab) const { return any(tab, true); }
+    bool typed(std::size_t tab) const { return any(tab, false); }
+    struct Settled {
+        std::vector<Action> send;   // made: everything, in order, to the session
+        std::vector<Action> back;   // not made: the person's entries, in order, for the held bubble
+        std::vector<Action> dropped;    // not made: the opening, never the person's
+    };
+    // The tab's wait ended: `made`, the session `session` exists and takes everything; else nothing is sent. The
+    // tab then holds nothing.
+    Settled settle(std::size_t tab, bool made, SessionId session) {
+        Settled out;
+        const auto it = queued_.find(tab);
+        if (it == queued_.end()) return out;
+        for (auto& action : it->second) {
+            if (made) {
+                action.session = session;
+                out.send.push_back(std::move(action));
+            } else {
+                (action.opening ? out.dropped : out.back).push_back(std::move(action));
+            }
+        }
+        queued_.erase(it);
+        return out;
+    }
+
+private:
+    bool any(std::size_t tab, bool opening) const {
+        const auto it = queued_.find(tab);
+        if (it == queued_.end()) return false;
+        for (const auto& action : it->second)
+            if (action.opening == opening) return true;
+        return false;
+    }
+    std::map<std::size_t, std::vector<Action>> queued_;
+};
 
 } // namespace nexus::sync

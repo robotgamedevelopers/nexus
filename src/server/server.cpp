@@ -1533,6 +1533,9 @@ void Server::control(int fd) {
             for (const auto& [id, pid] : drivers_->retiredAtIdle()) {
                 p.retired[static_cast<std::uint64_t>(id)] = pid;
             }
+            for (const sync::SessionId id : drivers_->closedSessions()) {
+                p.closed.insert(static_cast<std::uint64_t>(id));
+            }
         }
         if (services_) {
             for (const SwapService& s : services_->snapshot()) {
@@ -2986,8 +2989,13 @@ int Server::run() {
     if (const std::optional<std::uint64_t> ms = seams::drainMs()) drain_ = Drain(*ms);   // the test build alone
     std::fprintf(stderr, "nexus-server: serving on %s\n", paths_.socket.c_str());
     if (adopting_) {
+        // The point of no return: this image serves. Only now are the record's dropped entries ended (Drivers::adopt
+        // touched none of them, so a refusal before here handed the record back whole), and the count is of the
+        // drivers actually adopted.
         std::size_t drivers = 0;
-        for (const SwapSession& s : adopting_->sessions) drivers += s.process ? 1 : 0;
+        std::string droppedWhy;
+        if (!drivers_->endDropped(static_cast<Millis>(nowMs()), &drivers, &droppedWhy))
+            std::fprintf(stderr, "nexus-server: %s\n", droppedWhy.c_str());
         std::fprintf(stderr, "nexus-server: swapped from %s: %zu driver%s, %zu service%s adopted\n",
             adopting_->from.empty() ? "no placed build" : adopting_->from.c_str(), drivers, drivers == 1 ? "" : "s",
             adopting_->services.size(), adopting_->services.size() == 1 ? "" : "s");
