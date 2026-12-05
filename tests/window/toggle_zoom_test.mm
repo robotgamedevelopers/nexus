@@ -50,9 +50,9 @@ struct Seen {
     CGRect bounds{};
 };
 
-Seen seenOf(CGWindowID id) {
+Seen seenOf(CGWindowID wid) {
     Seen s;
-    CFArrayRef list = CGWindowListCopyWindowInfo(kCGWindowListOptionIncludingWindow, id);
+    CFArrayRef list = CGWindowListCopyWindowInfo(kCGWindowListOptionIncludingWindow, wid);
     if (list != nullptr && CFArrayGetCount(list) > 0) {
         NSDictionary* d = (__bridge NSDictionary*)CFArrayGetValueAtIndex(list, 0);
         s.listed = true;
@@ -67,11 +67,11 @@ Seen seenOf(CGWindowID id) {
 // The window's own pixels, as the window server holds them (this process's own window: no permission). The function is
 // looked up by name: macOS 15's headers mark it unavailable, and it still answers for a process's own windows.
 using CreateImage = CGImageRef (*)(CGRect, CGWindowListOption, CGWindowID, CGWindowImageOption);
-std::vector<std::uint8_t> pixelsOf(CGWindowID id) {
+std::vector<std::uint8_t> pixelsOf(CGWindowID wid) {
     static const auto create = reinterpret_cast<CreateImage>(dlsym(RTLD_DEFAULT, "CGWindowListCreateImage"));
     std::vector<std::uint8_t> out;
     if (create == nullptr) return out;
-    CGImageRef image = create(CGRectNull, kCGWindowListOptionIncludingWindow, id, kCGWindowImageBoundsIgnoreFraming);
+    CGImageRef image = create(CGRectNull, kCGWindowListOptionIncludingWindow, wid, kCGWindowImageBoundsIgnoreFraming);
     if (image == nullptr) return out;
     // Drawn into a small bitmap of fixed format, so that two captures compare byte for byte.
     const size_t w = 64, h = 36;
@@ -134,23 +134,23 @@ int main() {
         CHECK(panel.animationBehavior == NSWindowAnimationBehaviorNone);
 
         // Launch: the window exists and is never on the screen until a show.
-        const CGWindowID id = CGWindowID(panel.windowNumber);
+        const CGWindowID wid = CGWindowID(panel.windowNumber);
         for (int i = 0; i < 25; ++i) {
             pump(kStep);
-            CHECK(!seenOf(id).onScreen);
+            CHECK(!seenOf(wid).onScreen);
         }
 
         // The frame shown without any animation: what the show must end at, byte for byte.
         panel.alphaValue = 1;
         [panel orderFrontRegardless];
         pump(0.15);
-        const Seen whole = seenOf(id);
-        const auto frame = pixelsOf(id);
+        const Seen whole = seenOf(wid);
+        const auto frame = pixelsOf(wid);
         CHECK(whole.onScreen && whole.alpha == 1.0);
         CHECK(!frame.empty());
         [panel orderOut:nil];
         pump(0.1);
-        CHECK(!seenOf(id).onScreen);
+        CHECK(!seenOf(wid).onScreen);
 
         const nexus::ToggleTiming timing{};     // the shipped ui_style: 0.12 s, 0.12 s, 0.98
         nexus::ToggleMotion motion;
@@ -166,12 +166,12 @@ int main() {
         panel.alphaValue = 0;
         [panel orderFrontRegardless];
         pump(kStep);
-        CHECK(seenOf(id).alpha == 0);   // veiled: nothing of the window seen before nexus's frame is on it
+        CHECK(seenOf(wid).alpha == 0);   // veiled: nothing of the window seen before nexus's frame is on it
         apply(motion.revealed(nowSeconds()));
         for (int i = 0; i < 400; ++i) {
             pump(kStep);
             const double t = nowSeconds() - pressed;
-            in.push_back({t, seenOf(id), pixelsOf(id) == frame});
+            in.push_back({t, seenOf(wid), pixelsOf(wid) == frame});
             if (!motion.moving()) break;
             apply(motion.frame(nowSeconds()).look);
         }
@@ -194,7 +194,7 @@ int main() {
         CHECK(partial >= 3);    // frames between hidden and whole: the show is animated
         CHECK(in.back().seen.alpha == 1.0);
         CHECK(CGRectEqualToRect(in.back().seen.bounds, whole.bounds));
-        CHECK(pixelsOf(id) == frame);   // the last frame is the one shown without the animation
+        CHECK(pixelsOf(wid) == frame);   // the last frame is the one shown without the animation
         std::printf("show: %zu steps, %d between hidden and whole, whole at %.0f ms after the press\n", in.size(),
             partial, in.back().t * 1000);
         for (const Sample& s : in)
@@ -214,7 +214,7 @@ int main() {
                 offAt = nowSeconds() - hid;
             }
             pump(kStep);
-            out.push_back({nowSeconds() - hid, seenOf(id), false});
+            out.push_back({nowSeconds() - hid, seenOf(wid), false});
             if (f.orderOut) break;
         }
         CHECK(offAt >= timing.hideSeconds);
@@ -233,7 +233,7 @@ int main() {
         // No afterimage and no second flash: off the screen from the end on.
         for (int i = 0; i < 75; ++i) {
             pump(kStep);
-            CHECK(!seenOf(id).onScreen);
+            CHECK(!seenOf(wid).onScreen);
         }
         std::printf("hide: %zu steps, %d between whole and gone, off the screen %.0f ms after the press\n", out.size(),
             partial, offAt * 1000);
@@ -250,13 +250,13 @@ int main() {
         CHECK(!motion.moving());
         for (int i = 0; i < 25; ++i) {
             pump(kStep);
-            const Seen s = seenOf(id);
+            const Seen s = seenOf(wid);
             CHECK(s.onScreen && s.alpha == 1.0 && CGRectEqualToRect(s.bounds, whole.bounds));
         }
         CHECK(!motion.hide(false, true, nowSeconds(), timing));
         [panel orderOut:nil];
         pump(kStep);
-        CHECK(!seenOf(id).onScreen);
+        CHECK(!seenOf(wid).onScreen);
         [panel close];
     }
     if (failures != 0) {
