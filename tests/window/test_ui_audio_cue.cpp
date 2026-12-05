@@ -379,8 +379,8 @@ void partsReadAsSaid() {
 
 // The new-session cue (Glenn, 2026-12-04: "cmd-n should have a sound too", "rising in tone", "ah is up"; then "remove
 // the high click from the cmd-n session. rest is ok"): the "ah" alone, one short open note that rises from 500 Hz up,
-// 60 to 120 ms with a soft attack, no noise and no part before it; at least 3 of the 9 margins from every other cue,
-// `open` and `tab` among them; as loud as the family. Plants: make the ah fall (the rise check fails); put the `chick`
+// 60 to 120 ms with a soft attack, no noise and no part before it; different from every other cue, and at least 3 of
+// the 9 margins from `open`, `close`, `tab` and `session_close`; as loud as the family. Plants: make the ah fall (the rise check fails); put the `chick`
 // back in front as a part (the no-click check fails); set it to open's numbers (the margin check fails).
 void sessionNewIsTheAhAlone() {
     AccountSurface surface;
@@ -394,7 +394,10 @@ void sessionNewIsTheAhAlone() {
         if (other == &cue || other->gain <= 0) continue;
         const int d = differences(cue, *other, 2, 1.25);
         std::printf("session_new vs %s: %d of 9 margins differ\n", name.c_str(), d);
-        check(d >= 3, "session_new too like " + name, __LINE__);
+        // Without its click the note sits near `dialog` and `send` (one margin, its shape): the owner's choice, so it
+        // need only differ from each; the overlay's and the tabs' cues stay three margins off.
+        check(d >= (name == "open" || name == "close" || name == "tab" || name == "session_close" ? 3 : 1),
+              "session_new too like " + name, __LINE__);
     }
     const double loud = cueDecibels(levelOf(cue).loudest);
     std::printf("session_new: loudest 50 ms %.2f dBFS, peak %.2f dBFS, %zu samples\n", loud,
