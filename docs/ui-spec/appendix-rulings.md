@@ -1404,7 +1404,7 @@ customization may change anything here (R209, R018).
 - Words: "This is meant as a specification for *vanilla* nexus." + "Not as something that must hold, after somebody forks and extends it and customizes it."
 - Rule: The spec describes vanilla nexus's shipped defaults; nothing in it binds a fork or a person's customization.
 
-### R210 — The generic selection sound
+### R217 — The generic selection sound
 
 - Date: 2026-12-05. Source: live, to Rowan's coordinator.
 - Words: "can you please make sure when I go "enter" in archive session, it just plays the same "bloop" as tab selection? This is our generic "selection" sound see."

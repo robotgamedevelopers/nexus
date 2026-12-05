@@ -113,8 +113,8 @@ The window has 21 slots (`tab` names `select`, so 20 sounds); what plays each on
   attack click. Warm and soft.
 - **`open`**: a struck sine from D#4 up almost an octave and a half to G#5 in 145 ms: quick, bright, upward.
 - **`close`**: the mirror of `open`, longer and lower: F5 falling 18 semitones to B3 in 165 ms.
-- **`select`**: the generic selection sound, the "bloop": a short struck tap falling F5 to C5 in 42 ms (R210).
-- **`tab`**: the name `"select"`: a tab selected plays the generic selection sound (R210).
+- **`select`**: the generic selection sound, the "bloop": a short struck tap falling F5 to C5 in 42 ms (R217).
+- **`tab`**: the name `"select"`: a tab selected plays the generic selection sound (R217).
 - **`step`**: the smallest cue: G#6 falling a little to F#6 in 24 ms at about -38 dBFS.
 - **`confirm`**: a struck sine rising a minor sixth, D5 to A#5, in 80 ms: "done".
 - **`cancel`**: Build this: a thin flat 285 Hz tone of 30 ms (an octave under the middle of the new-session note) that rises over
@@ -196,7 +196,7 @@ nudge having been its sound.
 |---|---|---|
 | the person changes the selected tab: a tab key, a number, a click, the touch tab list | the selection moved (a key at an end or the tab already selected plays nothing, R185), and the tab left still exists | `tab` |
 | a tab closes: Command-W on a terminal's or another closable tab | once, on the press, before the close; the tab then selected plays no `tab` | `session_close` |
-| "Archive session?" answered yes: Enter, Return, a click or a tap on yes | once, on the press; its `accept_cue` `"select"`, alone: no `session_close`, `confirm` or other cue beside it (R210) | `select` |
+| "Archive session?" answered yes: Enter, Return, a click or a tap on yes | once, on the press; its `accept_cue` `"select"`, alone: no `session_close`, `confirm` or other cue beside it (R217) | `select` |
 | an AI session closes without a question: a clean session archived at once, or Command-W on a new session's page | once, on the press (R180) | `session_close` |
 | "Archive session?" shows | its `open_cue`; asking is otherwise silent | `modal_open` |
 | Command-N makes a new session, also from the open session menu | once, on the press, before the create goes; nothing on a held key's repeat, a second press while one is being made, or when the server brings the session (R182) | `session_new` |
@@ -216,7 +216,7 @@ session close.
 | event | condition | slot |
 |---|---|---|
 | back out of any modal: Escape, or a press outside it (help sheet, ask card and vault, server dialog, account dialog and card, selector cards and pickers, policy modals) | a modal with a cancel; not a repeat; no input method composing (R177) | `cancel` |
-| accept in any modal: a policy modal's yes (Enter; /logout's question), the server dialog's Enter, a secret given, a vault name opened, a pick in the account dialog, a model, effort or `/select` pick, an account popover pick | a modal whose `accept_cue` is `"select"` (archive) plays `select` instead (R210); an action with its own cue (`own_cue`) plays only that | `confirm` |
+| accept in any modal: a policy modal's yes (Enter; /logout's question), the server dialog's Enter, a secret given, a vault name opened, a pick in the account dialog, a model, effort or `/select` pick, an account popover pick | a modal whose `accept_cue` is `"select"` (archive) plays `select` instead (R217); an action with its own cue (`own_cue`) plays only that | `confirm` |
 | a selector card, the account popover or the ask card appears | the first frame it shows | `dialog` |
 | the lit row of a selector, picker or the account popover moves | the card was already showing and the light moved (R185) | `step` |
 
