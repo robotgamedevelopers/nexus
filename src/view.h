@@ -54,6 +54,7 @@
 #include "scanner_glow.h"
 #include "sync/disconnected.h"
 #include "sync/problem_lines.h"
+#include "terminal_undo.h"
 #include "transcript_find.h"
 #include "window_app.h"
 #include "window_clock.h"
@@ -127,6 +128,20 @@ struct Terminals {
     // view then closes its tab as Command-W does. The desktop's terminals have none.
     virtual bool takeCloseAsked(std::size_t id) {
         (void)id;
+        return false;
+    }
+    // Undo close (terminal_undo.h): whether the terminal id's shell can be kept running with no tab, to come back with
+    // Command-Shift-T: it runs, and its tab shows it (not a shell still starting, one that failed, or a line in its
+    // place). False: Command-W ends it at once, as before.
+    virtual bool reopenable(std::size_t id) {
+        (void)id;
+        return false;
+    }
+    // The terminal `from`, kept with no tab, is the terminal of the tab `to` from now on, its shell, screen and
+    // scrollback as they were; `from` names nothing after. False, and no change, if `from` names no terminal.
+    virtual bool rekey(std::size_t from, std::size_t to) {
+        (void)from;
+        (void)to;
         return false;
     }
 };
@@ -1123,6 +1138,10 @@ struct View {
     std::optional<std::uint32_t> promptCaret;   // where the caret goes when the draft comes back (a quote's end); its end
                                                 // when none
     std::size_t terminalShown = ~std::size_t(0); // the terminal (Tab::id) shown last round
+    // Terminals whose tab Command-W closed and whose shell is kept, to come back with Command-Shift-T (terminal_undo.h):
+    // each round services them unseen, and ends each once its shell ended or the window answer's
+    // terminal_undo_close_seconds are past.
+    ClosedTerminals closedTerminals;
     uint32_t promptRows = 1;                    // lines of text the prompt showed at the last layout
     PrLayoutNode prompt = kPrLayoutNodeNone;    // the prompt's text area, as the last round built it
     PrLayoutNode promptBox = kPrLayoutNodeNone; // the rounded box that holds the text area
