@@ -195,10 +195,12 @@ void personHeadingsAsPrompt() {
         CHECK(person->front().runs[0].text == "x" && person->front().runs[0].role == PrKitTextRole_Body);
         CHECK(!chatHeading(person->front()));
     }
-    // A heading's inline looks stay (its bold, its code); text that holds no heading is left as it is.
+    // As the prompt draws a heading's text (the same parse: inside a heading its bold reads as the heading, so the
+    // prompt draws it plain): plain, and its code still code. Text that holds no heading is left as it is.
     const auto mixed = chatAsPrompt(parseChatMarkdown("# a **b** `c`", true));
-    CHECK(mixed && mixed->front().runs.size() == 3 && mixed->front().runs[0].role == PrKitTextRole_Body &&
-          mixed->front().runs[1].role == PrKitTextRole_Strong && mixed->front().runs[2].role == PrKitTextRole_Mono);
+    CHECK(mixed && mixed->front().runs.size() == 2 && mixed->front().runs[0].role == PrKitTextRole_Body &&
+          mixed->front().runs[0].text.starts_with("a b") && mixed->front().runs[1].role == PrKitTextRole_Mono &&
+          mixed->front().runs[1].text == "c");
     CHECK(!chatAsPrompt(parseChatMarkdown("plain, **bold** and *italic*\nsecond line", true)));
 
     // The person's bubble (bubbleParagraphs, which View::message draws): as the prompt by default; an AI's, a notice's
