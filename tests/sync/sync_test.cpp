@@ -934,6 +934,78 @@ public:
     std::vector<std::pair<SessionId, SessionInfo>> configuredTo;
 };
 
+// /model, /effort and /account are the session's own (Glenn, 2026-12-05: "it should go without saying, but stuff like
+// "/model" and "/effort" and "/account" are specific only to the tab and session that they are entered into OK?"):
+// each changes the one session it was typed in. Another session of the same AI, a session of another AI, the AI's
+// default account (ais.json's preferred), the drivers of other sessions, and a session made later with no source keep
+// theirs; a session made later from another session (Command-N) copies that session's. Plants: write the AI's default
+// on a switch (Hub::set); configure every session of the AI (Responder::configured).
+void settings_are_the_sessions_own() {
+    class CatalogResponder : public RecordingResponder {
+        std::string catalog(const SessionInfo&) const override {
+            return R"({"default":"m0","models":{"m0":["low"],"m1":["high","low"],"m2":[]}})";
+        }
+    } responder;
+    MemoryStore store;
+    Hub hub(store, Limits{}, &responder, [] { return std::string(); });
+    nexus::accounts::Registry registry;
+    registry.accounts = {{"one", "claude"}, {"two", "claude"}};
+    registry.ais = {{"ada", {"one", "two"}, "one"}, {"bea", {"one", "two"}, "one"}};
+    hub.useAccounts(registry, nullptr);
+    hub.reportSignedIn("one", true);
+    hub.reportSignedIn("two", true);
+    withSessions(hub, {"ada", "bea"});
+    CHECK(hub.apply(create(0, "ada", 0)));                 // ada's second session, made from nothing
+    const SessionId mine = 1, sibling = 3, other = 2;
+    CHECK(store.find(sibling) && store.find(sibling)->info.aiName == "ada" && store.find(other)->info.aiName == "bea");
+    for (const SessionId id : {mine, sibling, other}) CHECK(store.find(id)->info.account == "one");
+    const SessionInfo siblingWas = store.find(sibling)->info, otherWas = store.find(other)->info;
+    const auto untouched = [&] {
+        return store.find(sibling)->info == siblingWas && store.find(other)->info == otherWas;
+    };
+    const auto configuredOnlyMine = [&] {
+        for (const auto& [id, info] : responder.configuredTo)
+            if (id != mine) return false;
+        return true;
+    };
+    responder.configuredTo.clear();
+    // /model: this session alone.
+    CHECK(hub.apply(act(ActionKind::Send, mine, "/model m1 high")));
+    CHECK(store.find(mine)->info.model == "m1" && store.find(mine)->info.effort == "high");
+    CHECK(untouched() && configuredOnlyMine());
+    // /effort: this session alone.
+    CHECK(hub.apply(act(ActionKind::Send, mine, "/effort low")));
+    CHECK(store.find(mine)->info.effort == "low");
+    CHECK(untouched() && configuredOnlyMine());
+    // /account (and the picker, which sends the same action for the tab's own session): this session alone. The AI's
+    // default account stays as ais.json has it, and only this session is told to go on on the new account.
+    CHECK(hub.apply(act(ActionKind::SetAccount, mine, "two")));
+    CHECK(store.find(mine)->info.account == "two");
+    CHECK(untouched() && configuredOnlyMine());
+    CHECK(responder.switchedTo == std::vector<SessionId>{mine});
+    CHECK(hub.accounts() && hub.accounts()->aiNamed("ada")->preferred == "one");
+    // The relative form (/account next) likewise.
+    CHECK(hub.apply(act(ActionKind::SetAccount, mine, "+next")));
+    CHECK(store.find(mine)->info.account == "one" && untouched() && configuredOnlyMine());
+    CHECK(hub.apply(act(ActionKind::SetAccount, mine, "two")));
+    // A session made later from nothing takes the AI's defaults, not what this session was set to.
+    const auto before = store.ids().size();
+    CHECK(hub.apply(create(0, "ada", 0)));
+    const SessionId later = store.ids().back();
+    CHECK(store.ids().size() == before + 1 && later != mine);
+    CHECK(store.find(later)->info.account == "one" && store.find(later)->info.model == siblingWas.model &&
+          store.find(later)->info.effort == siblingWas.effort);
+    // Command-N from the sibling copies the sibling's settings; from this session, this session's.
+    CHECK(hub.apply(create(0, "ada", sibling)));
+    const SessionId fromSibling = store.ids().back();
+    CHECK(store.find(fromSibling)->info.account == "one" && store.find(fromSibling)->info.model == siblingWas.model);
+    CHECK(hub.apply(create(0, "ada", mine)));
+    const SessionId fromMine = store.ids().back();
+    CHECK(store.find(fromMine)->info.account == "two" && store.find(fromMine)->info.model == "m1" &&
+          store.find(fromMine)->info.effort == "low");
+    CHECK(untouched() && store.find(mine)->info.account == "two");
+}
+
 void conversation_commands() {
     class CatalogResponder : public RecordingResponder {
         std::string catalog(const SessionInfo&) const override {
@@ -4151,6 +4223,7 @@ const Case kCases[] = {
     {"hub_unknown_session_refused", hub_unknown_session_refused},
     {"hub_settings", hub_settings},
     {"conversation_commands", conversation_commands},
+    {"settings_are_the_sessions_own", settings_are_the_sessions_own},
     {"usage_of_acp_harnesses", usage_of_acp_harnesses},
     {"every_command_answered_out_of_credits_and_signed_out", every_command_answered_out_of_credits_and_signed_out},
     {"model_command_forms", model_command_forms},
