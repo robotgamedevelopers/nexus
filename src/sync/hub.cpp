@@ -2044,6 +2044,9 @@ bool Hub::set(const Action& action, std::string* why, const std::string& client,
     refresh(action.session);
     if (responder_ != nullptr) {
         responder_->configured(action.session, info);
+        // Glenn, 2026-12-04: "I would like you to push an implicit \"Please continue\" after I switch to a new
+        // account".
+        if (switched) responder_->accountSwitched(action.session);
     }
     return true;
 }

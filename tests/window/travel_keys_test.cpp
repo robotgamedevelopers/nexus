@@ -10,12 +10,12 @@
 //     switch on an empty prompt only, wrapping and never to the account in use, and never while the draft holds any
 //     text, whatever has the focus; the help sheet lists what is bound, and nothing when nothing is.
 //   - Shift+ArrowUp / Shift+ArrowDown move an AI output selection, Escape dismisses it and Enter quotes it into the
-//     prompt (output_selection_keys), ahead of /select's Enter.
-//   - /select, typed, binds Enter and Command+Enter to the account menu's select ("account_menu", "select").
+//     prompt (output_selection_keys), ahead of /account's Enter.
+//   - /account, typed, binds Enter and Command+Enter to the account menu's select ("account_menu", "select").
 //   - Command+F opens the find bar (find_keys); while it is open Enter / Shift+Enter and Command+G / Command+Shift+G
 //     step through its matches and Escape closes it (find_bar_keys), and plain arrows switch no account.
 //   - Command+Shift+C copies a message (copy_message_keys).
-// Pure logic: no files, no clock, no network. tests/window/test_account_menu.cpp drives /select through the window.
+// Pure logic: no files, no clock, no network. tests/window/test_account_menu.cpp drives /account through the window.
 
 #include <algorithm>
 #include <cstdio>
@@ -193,15 +193,15 @@ int main() {
         CHECK(is(bound(window, "Escape"), WindowCommand::OutputSelection, "dismiss"));
         CHECK(is(bound(window, "Enter"), WindowCommand::OutputSelection, "quote"));
     }
-    // A focused AI selection keeps Enter for its quote even with /select in the draft; Command+Enter stays /select's.
+    // A focused AI selection keeps Enter for its quote even with /account in the draft; Command+Enter stays /account's.
     {
         nexus::WindowApplication window;
-        describe(host, window, R"("signed_in_accounts":["a1","a2"],"current":"a1","ai_selection":true,"draft":"/select")");
+        describe(host, window, R"("signed_in_accounts":["a1","a2"],"current":"a1","ai_selection":true,"draft":"/account")");
         CHECK(is(bound(window, "Enter"), WindowCommand::OutputSelection, "quote"));
         CHECK(is(bound(window, "Command+Enter"), WindowCommand::AccountMenu, "select"));
     }
-    // /select typed, alone or with an account (Glenn, 2026-12-02: "Standardize on /select <account>", "remove switch"): Enter and Command+Enter open the account menu's select, and the description is accepted.
-    for (const char* draft : {"/select", "/select a2@example.test"}) {
+    // /account typed, alone or with an account (Glenn, 2026-12-02: "Standardize on /select <account>", "remove switch"): Enter and Command+Enter open the account menu's select, and the description is accepted.
+    for (const char* draft : {"/account", "/account a2@example.test"}) {
         nexus::WindowApplication window;
         describe(host, window, std::string(R"("signed_in_accounts":["a1","a2"],"current":"a1","ai_selection":false,"draft":")") +
             draft + "\"");
@@ -209,11 +209,11 @@ int main() {
         CHECK(is(bound(window, "Enter"), WindowCommand::AccountMenu, "select"));
         CHECK(is(bound(window, "Command+Enter"), WindowCommand::AccountMenu, "select"));
     }
-    // Signed out with the sign-in reminder's card up, /select with an email typed (Glenn, 2026-12-01:
+    // Signed out with the sign-in reminder's card up, /account with an email typed (Glenn, 2026-12-01:
     // "/switch glenn.fiedler@gmail.com" never ran): Enter is still the account menu's select, not the card's sign-in
     // and never a send. Plant: guard the account-command block in window.star with `not window.get("account_items")`
     // again.
-    for (const char* draft : {"/select a2@example.test", "/select", "/account"}) {
+    for (const char* draft : {"/account a2@example.test", "/account"}) {
         nexus::WindowApplication window;
         nexus::SignInAccount account{"a1", "A1", "a1@example.test"};
         const std::string ui = R"({"tabs":[{"kind":"ai","label":"rowan","group":"","type":""}],)"
@@ -223,10 +223,8 @@ int main() {
             std::string(draft) + "\"}";
         window.update(host, "ai", "", true, false, 0, 1, "", account, false, {}, ui);
         CHECK(!window.shortcuts.empty());
-        const std::string verb = std::string(draft).substr(1, std::string(draft).find(' ') - 1);
-        const std::string type = verb == "switch" ? "select" : verb;
-        CHECK(is(bound(window, "Enter"), WindowCommand::AccountMenu, type));
-        CHECK(is(bound(window, "Command+Enter"), WindowCommand::AccountMenu, type));
+        CHECK(is(bound(window, "Enter"), WindowCommand::AccountMenu, "select"));
+        CHECK(is(bound(window, "Command+Enter"), WindowCommand::AccountMenu, "select"));
     }
     // The card up and nothing typed: Enter is still the card's (a Nexus command alone moves it).
     {
@@ -276,6 +274,6 @@ int main() {
         return 1;
     }
     std::printf("travel keys: no key switches the account by default, a person's own switch keys, output selection, "
-                "/select and the reading keys\n");
+                "/account and the reading keys\n");
     return 0;
 }

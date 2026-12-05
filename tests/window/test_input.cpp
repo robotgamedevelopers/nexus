@@ -5060,7 +5060,7 @@ void signInCardInTheShippedMenu() {
     CHECK(h.view.transcript != kPrLayoutNodeNone);
     CHECK(h.view.accountMenu != kPrLayoutNodeNone && h.view.accountAnchor == kPrLayoutNodeNone);
     if (h.view.accountMenu == kPrLayoutNodeNone) return;
-    // The card is the /select picker itself (Glenn, 2026-12-03: "it's the same as \"/select\" innit"): its "Account"
+    // The card is the /account picker itself (Glenn, 2026-12-03: "it's the same as \"/select\" innit"): its "Account"
     // title and the accounts by their emails, never a "Please sign in to <harness>" card of its own.
     CHECK(h.hasText(h.view.accountMenu, "Account") && h.hasText(h.view.accountMenu, email));
     CHECK(!h.hasText(h.window(), "Please sign in"));
@@ -5100,7 +5100,7 @@ void signInCardInTheShippedMenu() {
     CHECK(h.hasText(h.window(), "A reply.") && !h.hasText(h.window(), "Please sign in"));
 }
 
-// A machine with one account (as Terra's, with Cairn's one Claude login): the signed-out card is the /select picker with
+// A machine with one account (as Terra's, with Cairn's one Claude login): the signed-out card is the /account picker with
 // exactly one row, that account's email, and it is the selected one; Enter signs in to it.
 void signInCardWithOneAccount() {
     Harness h(aisNamed(1), true, true);
@@ -11572,7 +11572,7 @@ void helpIsASheet() {
         }
     CHECK(rows >= 30);
     const std::string help = helpText(sheet);
-    for (const char* word : {"/goal <text>", "/select <email>", "/loud", "Command+Escape", "Shift+Enter",
+    for (const char* word : {"/goal <text>", "/account <email>", "/loud", "Command+Escape", "Shift+Enter",
                              "Command+Backspace", "double-click", "Quote in prompt"})
         CHECK(help.find(word) != std::string::npos);
     // Click-drag is off the sheet (Glenn, 2026-12-02: "Remove click drag from help. that's obvious."; 2afa4f0a).
@@ -13900,10 +13900,10 @@ int main(int argc, char** argv) {
         h.frame();
         h.key(PrAppKey_Backspace, PrAppKeyCode_Backspace, style::kCommand);
         h.frame();
-        h.type("/select");
+        h.type("/account");
         h.enter();
         h.frame();
-        // /select opens the account card of the account menu, never the account picker.
+        // /account opens the account card of the account menu, never the account picker.
         CHECK(h.active().draft.empty() && !h.view.accountPicker);
         CHECK(h.view.accounts.dialog == AccountMenuView::Dialog::Select);
         CHECK(link.sent.size() == sent);
@@ -13921,7 +13921,7 @@ int main(int argc, char** argv) {
         CHECK(h.view.help.open);
         CHECK(helpText(h.view.help.sheet).find("Hide or show AI chatter") != std::string::npos);
         CHECK(helpText(h.view.help.sheet).find("Open terminal") != std::string::npos);
-        CHECK(helpText(h.view.help.sheet).find("/select <email>") != std::string::npos);
+        CHECK(helpText(h.view.help.sheet).find("/account <email>") != std::string::npos);
         CHECK(h.hasText(h.view.help.layer, "Essentials") && h.hasText(h.view.help.layer, "/goal <text>"));
         closeHelp(h.view);   // as Escape does (FrameHost: test_help_overlay.cpp)
         h.frame();

@@ -99,6 +99,19 @@ constexpr int kMaxFailedStarts = 3;
 // notice (Supervisor::putFirst; Supervisor.tla NoSystemPromptAsPerson).
 inline constexpr const char* kInterruptedPrompt = "The session was interrupted. Please continue";
 
+// What the server writes to an AI after the person switched its session to another account (Glenn, 2026-12-04: "I would
+// like you to push an implicit \"Please continue\" after I switch to a new account"): the same system prompt, by the
+// same path (putFirst), worded for why, so the AI that ran out of credits goes on by itself on the new account. Written
+// once per switch, only with no turn open, no continuation owed and nothing waiting (Supervisor::accountSwitched;
+// Supervisor.tla Switched, SwitchContinues).
+inline constexpr const char* kSwitchedPrompt = "Switched to another account. Please continue";
+
+// Whether a waiting prompt is one of the server's own prompts to go on: one is enough, whichever wrote it
+// (Supervisor.tla FirstIsServers, OneResumeAtATime).
+inline bool isServerPrompt(const std::string& prompt) {
+    return prompt == kInterruptedPrompt || prompt == kSwitchedPrompt;
+}
+
 // The most of a driver's error cause, and of its fix, that goes into the session: one line of the driver's may be 1
 // MiB, and an entry stays far within the hub's text limit.
 constexpr std::size_t kReportBytes = 1024;
@@ -347,6 +360,13 @@ public:
     // open turn runs to its end first), never counted as a failed start; the next starts under this account.
     Output setAccount(std::string account, Millis now, bool automatic = false,
                       const std::vector<std::string>* command = nullptr);
+    // The person switched the session to another account, and the hub committed it (after setAccount, in the same
+    // pass): the AI is told to go on by kSwitchedPrompt, first among the waiting prompts, a system prompt that shows
+    // nothing, so the next driver, started under the new account, is sent it as its first turn. Only with no turn open
+    // (a turn still running finishes on the old account, and a usage limit hands its work on by itself: never into an
+    // open turn), no continuation owed, nothing waiting (a prompt of the person's, or the server's own, is enough), the
+    // server not stopping and the AI in ais.json. Nothing otherwise. Supervisor.tla Switched, SwitchContinues.
+    Output accountSwitched(Millis now);
     // A model-limit choice was committed to the store together with its new account or model.
     void acceptModelChoice(const sync::DriverState& durable);
     bool awaitingRotation() const;

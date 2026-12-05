@@ -73,7 +73,10 @@ _COMMAND_HELP = [
     # to document /model <model> <effort>", "since that will be common path", "for example: /model fable high").
     (["/model <model> <effort>"], "/model", "Switch model"),
     (["/effort <level>"], "/effort", "Set effort"),
-    (["/select <email>"], "/select", "Select account"),
+    # Glenn, 2026-12-04: "change \"/switch\" to \"/account\" which is a much better name" (the account command, then
+    # /select), and "Make sure the help is updated.". The row is verb and object (AGENTS.md "Fixed text is short"); the
+    # docs say the AI is told to go on after the switch (docs/accounts.md "After a switch the AI goes on by itself").
+    (["/account <email>"], "/account", "Switch account"),
     (["/logout"], "/logout", "Log out"),
     (["/usage"], "/usage", "Show usage"),
     (["/info"], "/info", "Show info"),
@@ -88,15 +91,16 @@ _COMMAND_HELP = [
 # The commands the sheet leaves out: they work when typed, but the sheet lists what a person uses, and configuring nexus
 # is done by talking with your AI (Glenn, 2026-12-02: "I want to make the way we configure nexus to be TALKING WITH
 # YOUR AI", "using nexus via slash and hotkeys is great", "but we don't configure it that way, TALKING WITH YOUR AI is
-# the UI"; "Secrets are handled by talking with you. That's configuration." "Same with fleet."). /account manages an
-# AI's accounts, and /secrets opens the vault (a secret is still entered only in the vault's own field, never in
-# the chat): both configuration.
-_UNLISTED_COMMANDS = ["/account", "/secrets"]
+# the UI"; "Secrets are handled by talking with you. That's configuration." "Same with fleet."). /secrets opens the
+# vault (a secret is still entered only in the vault's own field, never in the chat): configuration.
+_UNLISTED_COMMANDS = ["/secrets"]
 
 # Commands taken out, and the one line a person who types one is told instead (never sent to the AI). Glenn,
-# 2026-12-02: "Standardize on /select <account>", "remove switch", "Use /select <email>"; of /login and /select, "Maybe
-# there is no need to have two separate commands. They both need to the same thing exactly".
-_REMOVED_COMMANDS = {"/switch": "Use /select <email>.", "/login": "Use /select <email>."}
+# 2026-12-02: "Standardize on /select <account>", "remove switch"; of /login and /select, "Maybe there is no need to
+# have two separate commands. They both need to the same thing exactly"; 2026-12-04, the one account command renamed:
+# "change \"/switch\" to \"/account\" which is a much better name".
+_REMOVED_COMMANDS = {"/select": "Use /account <email>.", "/switch": "Use /account <email>.",
+                     "/login": "Use /account <email>."}
 
 # Forms the sheet leaves out because what they show is already on the screen (Glenn, 2026-12-02: "show goal is not
 # needed.... it's on the screen dummy."). Typed, they still work.
@@ -142,7 +146,7 @@ def _command_problem(words):
     name = words[0]
     if name in _COMMAND_PROBLEMS:
         return _COMMAND_PROBLEMS[name]
-    if name in ["/account", "/select"]:
+    if name == "/account":
         # Their keys bind whenever the prompt is open and no picker is (handle, "window"): a picker is up.
         return "Close the open picker first, then press Enter on " + name + "."
     usage = _command_usage(name)
@@ -169,9 +173,8 @@ _COMMANDS = {
     "/help": ("window", False),
     "/info": ("server", False),
     "/usage": ("server", False),
-    # The way out: another account (signed in, or signed in to first: /select), a sign-out.
+    # The way out: another account (signed in, or signed in to first: /account), a sign-out.
     "/account": ("window", False),
-    "/select": ("window", False),
     "/logout": ("window", False),
     # The conversation's own settings. /model and /effort alone open the window's picker, whose choice the server sets.
     # /goal <text> stores the goal (a setting), and its text then goes as the person's own prompt, as any prompt does.
@@ -322,8 +325,8 @@ _HELP_GROUPS = [
     {"title": "Tabs",
      "items": ["tab_select", "tab_step", "session_new", "terminal_open", "tab_close", "tab_move", "dashboard_reload", "tab_type"]},
     {"title": "Conversation", "items": ["/clear", "/compact", "/goal", "/stop"]},
-    # /select first: "It's the first thing you should know about." (Glenn, 2026-12-02)
-    {"title": "Model and account", "items": ["/select", "/model", "/effort", "/logout", "/usage", "/info"]},
+    # The account command first: "It's the first thing you should know about." (Glenn, 2026-12-02, of it as /select)
+    {"title": "Model and account", "items": ["/account", "/model", "/effort", "/logout", "/usage", "/info"]},
 ]
 
 # The sheet's look and layout (docs/ui-configuration.md, "The help sheet"). Sizes are points at the reference window,
@@ -993,11 +996,11 @@ def handle(event, state, config):
                                  "ArrowDown": "point:" + values[(index+1) % len(values)], "Enter": "choose:" + values[index]})
                 for chord, operation in keys.items():
                     window["shortcuts"] = _bind(window["shortcuts"], chord, ["account_action", operation])
-            # Tab completes an account's email after /select from this AI's linked accounts, the /select card's rows
+            # Tab completes an account's email after /account from this AI's linked accounts, the /account card's rows
             # in server order (ui.login_accounts, src/view.cpp).
             accounts = ui.get("login_accounts", [])
             completions = [("/model ", order), ("/effort ", efforts),
-                           ("/select ", accounts)]
+                           ("/account ", accounts)]
             if len(words) >= 2 and words[0] == "/model" and words[1] in models:
                 completions.append(("/model " + words[1] + " ", models[words[1]]))
             for command, choices in completions:
@@ -1023,16 +1026,13 @@ def handle(event, state, config):
         # reminder's card does not (_COMMANDS: a Nexus command runs signed out too), so they bind with the card up.
         if state["tab"] == "ai" and state["prompt_open"] and not state.get("account_picker_open") and not state.get("ui", {}).get("choice_kind"):
             command = state.get("ui", {}).get("draft", "").strip()
-            # Words after one are the window's too: /select <email or name> switches to that account, signing in to it
-            # first when it is signed out (src/view.cpp AccountMenu, FrameHost::startLogin), and /account <anything>
-            # opens the account dialog, as alone.
+            # Words after it are the window's too: /account <email or name> switches to that account, signing in to it
+            # first when it is signed out (src/view.cpp AccountMenu, FrameHost::startLogin); /account alone opens the
+            # card of every linked account.
             verb = command.split()[:1]
-            if verb == ["/select"]:
+            if verb == ["/account"]:
                 for chord in ["Enter", "Command+Enter"]:
                     window["shortcuts"] = _bind(window["shortcuts"], chord, ["account_menu", "select"])
-            elif verb == ["/account"]:
-                for chord in ["Enter", "Command+Enter"]:
-                    window["shortcuts"] = _bind(window["shortcuts"], chord, ["account_menu", verb[0][1:]])
         if state["tab"] == "ai" and state["prompt_open"] and not state.get("account_picker_open") and not window.get("account_items") and not state.get("ui", {}).get("choice_kind"):
             ui = state.get("ui", {})
             saved = ui.get("signed_in_accounts", [])
@@ -1049,7 +1049,7 @@ def handle(event, state, config):
                         if saved[index] != current:
                             window["shortcuts"] = _bind(window["shortcuts"], chord, ["account_action", "switch:" + saved[index]])
             # A focused AI selection owns its keys over the draft's: Enter quotes it into the prompt even while the
-            # draft holds /select, and its Shift+Up/Down are not the plain Up/Down of account switching.
+            # draft holds /account, and its Shift+Up/Down are not the plain Up/Down of account switching.
             if ui.get("ai_selection"):
                 for chord, op in config.get("output_selection_keys", _OUTPUT_SELECTION_KEYS).items():
                     window["shortcuts"] = _bind(window["shortcuts"], chord, ["output_selection", op])

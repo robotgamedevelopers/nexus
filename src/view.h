@@ -325,9 +325,9 @@ struct SessionMenuView {
     std::vector<PrLayoutNode> rowTexts;         // each row's text
 };
 
-// The account menu that drops from the active AI's tab on a touch screen, and the /account, /select and /logout dialogs
-// (account_menu.h, docs/accounts.md "Switching accounts"). The menu's gesture is fed the pointer by routeAccountMenu
-// before the tab strip sees it; the menu draws below the tab's highlight and changes nothing about the tab. On a desktop
+// The account menu that drops from the active AI's tab on a touch screen, and the signed-in accounts dialog, the /account
+// card and the /logout dialog (account_menu.h, docs/accounts.md "Switching accounts"). The menu's gesture is fed the
+// pointer by routeAccountMenu before the tab strip sees it; the menu draws below the tab's highlight and changes nothing about the tab. On a desktop
 // the pointer's menu under the tab is the session menu (SessionMenuView) and a double-click opens no account menu.
 struct AccountMenuView {
     enum class Dialog : std::uint8_t { None, Account, Select, Logout };
@@ -495,12 +495,12 @@ struct View {
     // The active AI's menu rows (its signed-in accounts and the sign-in row); none while it has no accounts, the link is
     // down, or a switch is on its way.
     std::function<std::optional<std::vector<AccountMenuRow>>()> accountMenuRows;
-    // The /select card's rows: every account linked to the active AI, signed in or not, the current one marked.
+    // The /account card's rows: every account linked to the active AI, signed in or not, the current one marked.
     std::function<std::vector<AccountMenuRow>()> accountLoginRows;
     std::function<void(const std::string&)> switchAccount;          // the active AI's session goes to this account
     // Signs in to the account and leaves the session where it is (the sign-in card's own sign-in, FrameHost::startLogin).
     std::function<void(const std::string&)> loginAccount;
-    // /select: the session goes to the account, signed in to first when it is signed out (FrameHost::startLogin).
+    // /account: the session goes to the account, signed in to first when it is signed out (FrameHost::startLogin).
     std::function<void(const std::string&)> selectAccount;
     // /logout: the active AI's current account, its email, and where the AI goes after (empty: the sign-in prompt).
     std::function<bool(std::string&, std::string&, std::string&)> logoutTarget;
@@ -1028,9 +1028,9 @@ void closeHelp(View& view);
 bool helpInput(View& view, PrUi* ui, const PrAppEvent& e);
 
 // Every modal popup that Escape (the policy's `ui_keys.dismiss`) backs out of, by kind, topmost first: the help sheet,
-// the secret and server dialogs, the /account and /logout dialog, the /select card, and the account selector (the model
-// and effort pickers, the signed-out sign-in card, or the account picker however it shows). One list with kPopupKinds:
-// each kind here is a kPopupKinds kind, the same name the placement and outline tests use, so a modal is centred
+// the secret and server dialogs, the signed-in accounts and /logout dialogs, the /account card, and the account selector
+// (the model and effort pickers, the signed-out sign-in card, or the account picker however it shows). One list with
+// kPopupKinds: each kind here is a kPopupKinds kind, the same name the placement and outline tests use, so a modal is centred
 // (centreOverWholeWindow), outlined (modalOutline) and dismissed (dismissModal) under one name. The popups that have no
 // cancel (the Disconnected card, the lock screen, the lone centred lines) are not here: Escape hides the overlay over
 // them, as ever. The Escape test (tests/window/test_modal_escape.cpp) walks every kind and holds both lists together; a
@@ -1098,7 +1098,8 @@ bool routeSessionMenu(View& view, PrUi* ui, const PrAppEvent& event);
 // sideways drag past the threshold becomes the tab's move, given to the tree as a press at the origin and the movement;
 // a lift on a row chooses it.
 bool routeAccountMenu(View& view, PrUi* ui, const PrAppEvent& event);
-// Opens a dialog on the active AI's tab: Account (/account), Select (/select) or Logout (/logout). False, with
+// Opens a dialog on the active AI's tab: Account (the signed-in accounts, reached by no command), Select (/account)
+// or Logout (/logout). False, with
 // view.problem saying why, when there is nothing to show.
 bool openAccountDialog(View& view, AccountMenuView::Dialog dialog);
 void buildWindow(View& view, PrKit* kit, PrLayoutNode parent);

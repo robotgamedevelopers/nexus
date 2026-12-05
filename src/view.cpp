@@ -174,8 +174,8 @@ constexpr PrKitTextRole kAccountRole = PrKitTextRole_Caption;
 // label's em, cut with "…", after the separator.
 constexpr float kSessionTitleEm = 12;
 constexpr const char* kSessionTitleSeparator = " \xC2\xB7 ";
-// The text of a menu item in the kit's dialogs (the /account and /select rows), and the room kept either side of a dialog
-// whose rows are cut to fit (accountDialog).
+// The text of a menu item in the kit's dialogs (the signed-in accounts dialog's and the /account card's rows), and the
+// room kept either side of a dialog whose rows are cut to fit (accountDialog).
 constexpr PrKitTextRole kDialogRowRole = PrKitTextRole_Body;
 
 // The AI's text an item of the transcript draws as one (TranscriptItems): the text of its first entry `entry`, then of
@@ -1463,10 +1463,10 @@ struct Builder {
         }
     }
 
-    // A selector card as a modal's content (Prax's modal puts it in the window's middle): the /select card's look
+    // A selector card as a modal's content (Prax's modal puts it in the window's middle): the /account card's look
     // (Part::SelectorCard: its fill, corners and type), `widthEm` body-font units wide and never wider than the window
     // leaves, with the pulsing orange modal outline (modalOutline). With `face`, the card's face is its background
-    // (SelectorBackground: past the card's own box by message_card's extensions), as /select draws it, and the outline
+    // (SelectorBackground: past the card's own box by message_card's extensions), as /account draws it, and the outline
     // goes on the face, or the face would cover it (Glenn, 2026-12-03: "Please give the select and login pages the
     // golden outline treatment"); without, the card is its own face, the same padding all round (the ask card).
     void selectorModalCard(PrLayoutNode card, float widthEm, bool face) {
@@ -1508,7 +1508,7 @@ struct Builder {
         // The card's face is its background (SelectorBackground: the fill and the corner, past the card's own box by
         // message_card's extensions), painted over the card's own box; so the modal outline goes on the face, or the
         // face would cover it (Glenn, 2026-12-03: "Please give the select and login pages the golden outline
-        // treatment"). Every selector: /select's modal, the signed-out selector, and the model, effort and AI choices.
+        // treatment"). Every selector: /account's modal, the signed-out selector, and the model, effort and AI choices.
         if (modal) selectorModalCard(card, look.messageCard.selectorWidthEm, true);
         else modalOutline(element(card, Part::SelectorBackground));
         const float lineHeight = kit->theme.types[PrKitTextRole_Body].lineHeight;
@@ -6988,7 +6988,7 @@ struct Builder {
 
     // The ask card (Glenn, 2026-12-03: "It could be just a simple wide rounded box with one text and a big entry
     // dialog.", "so just give me a place to paste that, and then go ENTER", "it's a simple full modal", "as soon as you
-    // paste the code in, the modal disappears"): a full modal, the /select card's modal and face (selectorModalCard), in
+    // paste the code in, the modal disappears"): a full modal, the /account card's modal and face (selectorModalCard), in
     // the window's middle with the pulsing orange outline; one centred line saying what to paste (askLine) and one long
     // pill of a field, masked, focused. Nothing else: no title bar, no close button, no "asked by", no reveal. Enter
     // gives what is typed; a paste gives itself at once; either closes the card in that round, never waiting on the
@@ -7076,8 +7076,9 @@ struct Builder {
         std::vector<Shortcut> pressed;
         for (const auto& binding : view.windowApp.shortcuts) {
             // The account commands typed in the prompt are bound over the card's keys (client/window.star: a Nexus
-            // command runs signed out too), so they fire with the card up; dropping them here left /select <email>
-            // with no key at all while the card showed (Glenn, 2026-12-02: "/select glenn@spacegame.dev" did nothing).
+            // command runs signed out too), so they fire with the card up; dropping them here left /account <email>
+            // with no key at all while the card showed (Glenn, 2026-12-02, of it as /select:
+            // "/select glenn@spacegame.dev" did nothing).
             // Help opens over the card too: the card is a new person's first screen (the cold runs, 2026-12-02); once
             // open, the sheet takes every key (FrameHost::route), so the card's Escape and Enter wait under it.
             if (view.selectorVisible() && binding.command != WindowCommand::SelectTab &&
@@ -7366,9 +7367,9 @@ struct Builder {
         }
     }
 
-    // The /account, /select and /logout dialogs (openAccountDialog): Prax's dialog, over the AI's page. /account lists the
-    // signed-in accounts, the current one checked, and look.words.sign_in_another; /select all linked accounts, signed in
-    // or not; /logout asks to confirm, naming the email. Closing one changes nothing.
+    // The signed-in accounts dialog, the /account card and the /logout dialog (openAccountDialog): Prax's dialog, over the
+    // AI's page. The first lists the signed-in accounts, the current one checked, and look.words.sign_in_another; /account
+    // all linked accounts, signed in or not; /logout asks to confirm, naming the email. Closing one changes nothing.
     void accountDialog(PrLayoutNode window) {
         auto& menu = view.accounts;
         using Dialog = AccountMenuView::Dialog;
@@ -7704,7 +7705,7 @@ struct Builder {
                 prJsonWriterEndArray(w);
             }
         }
-        // What /select takes after it, as the /select card shows it: Tab completes it (window.star).
+        // What /account takes after it, as the /account card shows it: Tab completes it (window.star).
         if (active && active->kind == TabKind::AI && view.accountLoginRows) {
             const auto rows = view.accountLoginRows();
             if (!rows.empty()) {
@@ -7946,10 +7947,10 @@ struct Builder {
                     std::istringstream input(model.tab(model.active()).draft);
                     std::string command, address, extra;
                     input >> command >> address;
-                    if (command != "/select") break;
+                    if (command != "/account") break;
                     if (!address.empty()) {
-                        // /select <account> switches to it, signing in to it first when it is signed out, the same as
-                        // the /select card's row (FrameHost::startLogin), and the card shows it as the one signing in.
+                        // /account <account> switches to it, signing in to it first when it is signed out, the same as
+                        // the /account card's row (FrameHost::startLogin), and the card shows it as the one signing in.
                         auto& act = view.selectAccount;
                         if (input >> extra) { view.problem = uiFormat(look.words.select_usage, {{"command", command}}); break; }
                         const auto rows = view.accountLoginRows ? view.accountLoginRows() : std::vector<AccountMenuRow>{};
@@ -9254,8 +9255,9 @@ bool openAccountDialog(View& view, AccountMenuView::Dialog dialog) {
                 view.look->words.connect_choose_account;
             return false;
         }
-        // /select lists every linked account, signed in or not (the /login card folded in: Glenn, 2026-12-02, "They
-        // both need to the same thing exactly"); /account the signed-in ones and the row that opens /select.
+        // /account lists every linked account, signed in or not (the /login card folded in: Glenn, 2026-12-02, "They
+        // both need to the same thing exactly"; named /account since 2026-12-04); the signed-in accounts dialog the
+        // signed-in ones and the row that opens the /account card.
         menu.dialogRows = dialog == Dialog::Select && view.accountLoginRows ? view.accountLoginRows() : *rows;
     } else if (dialog == Dialog::Logout) {
         if (!view.logoutTarget || !view.logoutTarget(menu.logoutAccount, menu.logoutShown, menu.logoutNext)) {

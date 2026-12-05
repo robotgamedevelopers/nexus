@@ -262,6 +262,7 @@ public:
     std::optional<sync::AccountRoutes> accountRoutes() const override;
     sync::SessionInfo defaults(const std::string& aiName) const override;
     void configured(sync::SessionId id, const sync::SessionInfo& info) override;
+    void accountSwitched(sync::SessionId id) override;
     void settingChanged(sync::SessionId id, const std::string& line) override { log(id, line); }
     // sync::Responder: a session just made shows down when its AI has no driver configured.
     void made(sync::SessionId id) override;

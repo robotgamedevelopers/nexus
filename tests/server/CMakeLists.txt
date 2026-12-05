@@ -173,7 +173,7 @@ add_dependencies(model_checks resume_walk)
 foreach(group start turns waiting waiting_unbounded bus_backlog coming_back protocol deadlines text failed_starts credential stop stop_hammered ai_removed
               hub_ai_removed queue take_queue take_queue_keeps_agents steer_place peer_talk shutdown restart continuation settings account place limit activity
               holds_work wake busy interrupted recover recover_limits recover_restart recover_ending_restart throttle_not_recovered throttle_held system_prompts server_stops signin steering out_of_credits credits_held credits_at_start unreachable fable_only_limit
-              credits_kept credits_switch credits_cursor stale_build stale_kept compaction admin_start)
+              credits_kept credits_switch account_switched credits_cursor stale_build stale_kept compaction admin_start)
     add_test(NAME supervisor_unit_${group} COMMAND supervisor_test ${group})
     set_tests_properties(supervisor_unit_${group} PROPERTIES LABELS unit TIMEOUT 30)
 endforeach()
@@ -515,6 +515,13 @@ tlc_test(tlc_supervisor_witness_throttle_recovers WSupThrottleRecovers WSupThrot
 # NoSystemPromptAsPerson; Glenn, 2026-11-30), and its reversed witness: the code before, which showed it.
 tlc_test(tlc_supervisor_witness_resume_as_person WSupResumeAsPerson WSupResumeAsPerson.cfg invariant
          PROPERTY NoSystemPromptAsPerson)
+# The person's switch of account tells the AI to go on, once, only with nothing running or waiting (Supervisor.tla
+# Switched, SwitchContinues; Glenn, 2026-12-04: "I would like you to push an implicit [Please continue] after I switch
+# to a new account"), and its reversed witnesses: the code before, which told nothing, and a switch that tells it into
+# an open turn or past what waits.
+tlc_test(tlc_supervisor_witness_switch_untold WSupSwitchUntold WSupSwitchUntold.cfg action PROPERTY SwitchContinues)
+tlc_test(tlc_supervisor_witness_switch_into_turn WSupSwitchIntoTurn WSupSwitchIntoTurn.cfg action
+         PROPERTY SwitchContinues)
 
 # A driver adopted from an older build by a swap is retired at its next idle point, never cutting work, and always in
 # the end unless child agents or its harness's own work run on, its harness does not report all its work, or its AI is
@@ -604,15 +611,16 @@ foreach(seed 3 12 13)
              SEED ${seed} STEPS 1000)
 endforeach()
 # With swaps among the steps: the driver adopted alive, its harness reporting all its work or not and its AI held or
-# not, the hold flipped while stale, then retired at its idle point (AdoptWith, SetHoldWith, RetireStale). Seeds 1, 5
+# not, the hold flipped while stale, then retired at its idle point (AdoptWith, SetHoldWith, RetireStale). Seeds 1, 8
 # and 12 retire one, one and two stale drivers, keep drivers of a harness that does not report across later swaps, and
-# flip the hold; reports seed 6 retires one with agents and the harness's work about.
-foreach(seed 1 5 12)
+# flip the hold; reports seed 26 retires one with agents and the harness's work about. (Seeds 5 and reports 6 retired
+# none once a switch of account told the AI to go on, which changed their walks.)
+foreach(seed 1 8 12)
     tlc_test(tlc_supervisor_trace_swaps_seed_${seed} SupervisorTrace SupervisorTrace.cfg pass SUPWALK SWAPS
              SEED ${seed} STEPS 600)
 endforeach()
-tlc_test(tlc_supervisor_trace_swaps_reports_seed_6 SupervisorTrace SupervisorTrace.cfg pass SUPWALK SWAPS REPORTS
-         SEED 6 STEPS 1000)
+tlc_test(tlc_supervisor_trace_swaps_reports_seed_26 SupervisorTrace SupervisorTrace.cfg pass SUPWALK SWAPS REPORTS
+         SEED 26 STEPS 1000)
 # With the harness's compactions among the steps (Supervisor.tla CompactionReports): a start, an end ok or failed, in a
 # turn or between turns; an ok end appends its one entry ("C") after the text gathered so far. Their own rules are
 # models/Compaction.tla's (tlc_compaction_*); here the supervisor's whole trace still matches with them in it, reports too.
@@ -664,6 +672,11 @@ tlc_test(tlc_supervisor_trace_faulty_unknown_rejected SupervisorTrace Supervisor
 # A supervisor that runs no recovery (a broken session stays broken) must be rejected: the model owes one.
 tlc_test(tlc_supervisor_trace_faulty_recover_rejected SupervisorTrace SupervisorTrace.cfg invariant
          PROPERTY TraceMatches SUPWALK SEED 1 STEPS 600 FAULTY recover)
+# A switch of account that tells the AI nothing (the code before 2026-12-04) must be rejected: the model writes the
+# server's prompt to go on. Churn seed 15's walk switches the account once with nothing running or waiting (seeds 19
+# and reports 3, 12 and 13 tell it in the walks above).
+tlc_test(tlc_supervisor_trace_faulty_switch_rejected SupervisorTrace SupervisorTrace.cfg invariant
+         PROPERTY TraceMatches SUPWALK CHURN SEED 15 STEPS 600 FAULTY switch)
 
 # An empty Enter with prompts queued (models/TakeQueue.tla): the spec on six prompts, two driver exits and a child agent
 # at a time, with drivers that steer and drivers that do not, every property; a reversed witness each for an Enter that

@@ -13,7 +13,7 @@
 // launch, with TEXT typed in its field and, when TEXT is not an address, the reason under it. --accounts gives every AI
 // of the state three accounts (two signed in, the first current, and one that needs signing in) and shows the account
 // menu (docs/accounts.md, "Switching accounts"): menu, a finger pressed on the active AI's tab and slid straight down
-// onto the second account (routeAccountMenu, as the window feeds it the pointer); dialog, the /account dialog.
+// onto the second account (routeAccountMenu, as the window feeds it the pointer); dialog, the signed-in accounts dialog.
 
 #include <algorithm>
 #include <cstdio>
@@ -255,7 +255,7 @@ int main(int argc, char** argv) {
             off.frame();
         if (accounts != nullptr && std::strcmp(accounts, "dialog") == 0) {
             if (!nexus::openAccountDialog(view, nexus::AccountMenuView::Dialog::Account))
-                std::fprintf(stderr, "nexus_ios_shot: the /account dialog did not open\n");
+                std::fprintf(stderr, "nexus_ios_shot: the signed-in accounts dialog did not open\n");
         } else if (accounts != nullptr) {
             PrLayoutTree* tree = prUiTree(off.ui());
             if (view.menuAnchor == kPrLayoutNodeNone || !prLayoutNodeIsValid(tree, view.menuAnchor)) {

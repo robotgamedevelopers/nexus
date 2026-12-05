@@ -957,7 +957,7 @@ void FrameHost::selectSignInAccount() {
     signIn.activeAccount = signInTarget().value_or(std::string{});
 }
 
-// The account whose sign-in page this window opens for the AI that shows: one /select or the card signs in, else the account the
+// The account whose sign-in page this window opens for the AI that shows: one /account or the card signs in, else the account the
 // AI's session is on.
 std::optional<std::string> FrameHost::signInTarget() const {
     if (const auto it = pendingLogins_.find(selectedSession()); it != pendingLogins_.end())
@@ -1117,7 +1117,7 @@ bool FrameHost::activateSignIn() {
         signInFeedback_.progress(selectedSession(), "Waiting for the server to open sign-in…");
         return true;
     }
-    // The press shows that sign-in started at once, in the words /select's sign-in uses (startLogin), not only when
+    // The press shows that sign-in started at once, in the words /account's sign-in uses (startLogin), not only when
     // the server opens the flow (Glenn, 2026-12-02: every visual change driven by input happens on the input event). It
     // is a progress notice: it ends on the next action, or when the claim is answered and nothing runs any more.
     signInFeedback_.progress(selectedSession(), "Signing in to " + accountShownAs(*choice) + "…");
@@ -1157,7 +1157,7 @@ void FrameHost::setAccount(sync::SessionId session, const std::string& target, c
     action.account = previous;
     action.text = target;
     const auto number = link->send(std::move(action));
-    // A named account shows as the session's from this press (accountCaption, the /select card's mark); a relative
+    // A named account shows as the session's from this press (accountCaption, the /account card's mark); a relative
     // command ("+next") or the automatic mode names none ahead of the server.
     const bool named = !target.empty() && target.front() != '+' && target != sync::kAutoAccountTarget;
     if (accountState_.nextAction()) accountSelections_[session] = {number, named ? target : std::string()};
@@ -1247,7 +1247,8 @@ const sync::ServerAI* FrameHost::rosterOf(sync::SessionId id) const {
     return session->info.aiName == kPrimaryChat ? primaryRoster(session) : nullptr;
 }
 
-// Claim enrollment for the selected account, or request the server's saved-account switch from /account.
+// Claim enrollment for the selected account, or request the server's saved-account switch from the signed-in accounts
+// dialog.
 std::uint64_t FrameHost::claimAccount(sync::SessionId session, const std::string& account, const std::string& ai,
                                       bool offMachine) {
     if (!link) return 0;
@@ -1395,7 +1396,8 @@ void FrameHost::settleLogin(sync::SessionId id) {
         if (landedElsewhere) {
             signInFeedback_.end(id);
         } else {
-            signInFeedback_.outcome(id, "The sign-in to " + accountShownAs(*choice) + " did not finish. Retry /select for this account.");
+            signInFeedback_.outcome(id, "The sign-in to " + accountShownAs(*choice) +
+                                            " did not finish. Retry /account for this account.");
         }
     }
 }
@@ -1557,7 +1559,7 @@ void FrameHost::wire() {
         } else if (op == "select" || op == "sign_in") {
             view->chirp(view->windowApp.surface.confirmChirp);
             view->accountPicker.reset();
-            // A row of the card is /select of that account (docs/accounts.md "Switching accounts"): a signed-in one
+            // A row of the card is /account of that account (docs/accounts.md "Switching accounts"): a signed-in one
             // switches the conversation at once, a signed-out one signs in and then switches; only the conversation's
             // own account is a sign-in alone. Before 2026-12-04 every row was a sign-in alone, so a signed-in row did
             // nothing at all: stella on a signed-out codex-main could not be taken back to the signed-in codex-space

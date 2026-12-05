@@ -44,7 +44,7 @@
 #               or click for the one whose click on the tab never leaves the menu open
 #   SUPWALK     optional, in place of WALK: tests/server's supervisor_walk; it is run first and writes
 #               SupervisorTraceData.tla into WORK, with SEED and STEPS, FAULTY one of turn, resume, queue,
-#               limit, setting, account, activity, dir, interrupt, recover, remove or unknown (both with CHURN), or
+#               limit, setting, account, activity, dir, interrupt, recover, switch, remove or unknown (both with CHURN), or
 #               continue (with REPORTS), CHURN ON for the AI taken out of ais.json and put back (supervisor_walk
 #               --ais-churn), REPORTS ON for the driver's reports of child agents, busy and limits (--reports),
 #               SWAPS ON for swaps that adopt the driver alive and the stale driver's retirement (--swaps), and
@@ -493,11 +493,12 @@ elseif(DEFINED SUPWALK AND NOT "${SUPWALK}" STREQUAL "")
     if(FAULTY STREQUAL "turn" OR FAULTY STREQUAL "resume" OR FAULTY STREQUAL "queue" OR FAULTY STREQUAL "setting" OR
             FAULTY STREQUAL "account" OR FAULTY STREQUAL "activity" OR FAULTY STREQUAL "dir" OR
             FAULTY STREQUAL "limit" OR FAULTY STREQUAL "remove" OR FAULTY STREQUAL "unknown" OR
-            FAULTY STREQUAL "interrupt" OR FAULTY STREQUAL "recover" OR FAULTY STREQUAL "continue")
+            FAULTY STREQUAL "interrupt" OR FAULTY STREQUAL "recover" OR FAULTY STREQUAL "continue" OR
+            FAULTY STREQUAL "switch")
         list(APPEND walk_args "--faulty-${FAULTY}")
     elseif(DEFINED FAULTY AND NOT FAULTY STREQUAL "")
         message(FATAL_ERROR "tlc.cmake: FAULTY is ${FAULTY}, not turn, resume, queue, setting, account, activity, dir, "
-            "limit, remove, unknown, interrupt, recover or continue")
+            "limit, remove, unknown, interrupt, recover, continue or switch")
     endif()
     if(CHURN)
         list(APPEND walk_args "--ais-churn")

@@ -250,6 +250,11 @@ public:
     virtual void sent(SessionId id, bool committed) = 0;
     // Session `id` is now `info` (its account, model or effort changed), durable: from its next turn on.
     virtual void configured(SessionId id, const SessionInfo& info) = 0;
+    // The person switched session `id` to another account (a SetAccount the hub committed: /account, the card, the
+    // touch menu, a sign-in that finishes a switch), just after configured(): the AI is told to go on there
+    // (Supervisor::accountSwitched). Never for a refused switch, a change of model or effort, or the server's own
+    // change of account (a rotation at a limit, a reload).
+    virtual void accountSwitched(SessionId id) { (void)id; }
     // A person's /model or /effort took, in the server's log (Glenn, 2026-11-30: "the server log has no model-change
     // line"): `line` reads as the confirmation does, "model: <id>, effort <level>".
     virtual void settingChanged(SessionId id, const std::string& line) { (void)id; (void)line; }

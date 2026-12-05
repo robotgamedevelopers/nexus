@@ -73,7 +73,7 @@ set_tests_properties(window_ios_server_dialog_empty_planted PROPERTIES LABELS "f
     WILL_FAIL TRUE)
 
 # window_ios_account_menu_<device>: the account menu dropped from the active AI's tab, a finger slid onto the second
-# account, at an iPhone's and an iPad's size; window_ios_account_dialog: the /account dialog on an iPad (docs/accounts.md,
+# account, at an iPhone's and an iPad's size; window_ios_account_dialog: the signed-in accounts dialog on an iPad (docs/accounts.md,
 # "Switching accounts"). Their reversed witness, window_ios_account_menu_planted, is the iPad's frame with the dialog
 # in place of the menu, which must not match the menu's golden.
 foreach(device_size "iphone;402;874;3" "ipad;1032;1376;2")

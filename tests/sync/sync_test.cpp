@@ -918,6 +918,12 @@ public:
     void configured(SessionId id, const SessionInfo& info) override {
         configuredTo.push_back({id, info});
     }
+    void accountSwitched(SessionId id) override {
+        switchedTo.push_back(id);
+        // Always after configured() for the same session, which gave its supervisor the new account first.
+        CHECK(!configuredTo.empty() && configuredTo.back().first == id);
+    }
+    std::vector<SessionId> switchedTo;
     bool deliver = false;
     SessionId pending = 0;
     std::vector<SessionId> stopped;
@@ -1386,7 +1392,10 @@ void hub_unknown_session_refused() {
 }
 
 // A set changes the session's account, model or effort, durably, and only then tells the responder; a value too long
-// or not printable is refused with a notice; the value it already has changes nothing.
+// or not printable is refused with a notice; the value it already has changes nothing. A change of account is the
+// person's switch, told to the responder once after configured() (accountSwitched: the AI is told to go on; Glenn,
+// 2026-12-04); a refused switch, the same account again or a change of model is not. Plant: drop the accountSwitched
+// call in Hub::set, or make it unconditional.
 void hub_settings() {
     MemoryStore store;
     RecordingResponder r;
@@ -1403,9 +1412,13 @@ void hub_settings() {
     CHECK(!hub.apply(numbered(5, act(ActionKind::SetAccount, 1, "a\nb")), &why, "w"));
     CHECK(hub.state().find(1)->entries.size() == 2 && hub.state().find(1)->entries[1]->kind == EntryKind::Notice);
     CHECK(store.find(1)->info.effort == "e0" && store.find(1)->info.account == "acct");
+    CHECK(r.switchedTo.empty());                                                        // a model, a refusal: none
     CHECK(hub.apply(numbered(6, act(ActionKind::SetAccount, 1, "")), &why, "w"));      // back to the default
     CHECK(store.find(1)->info.account.empty() && r.configuredTo.size() == 2);
-    CHECK(store.applied("w") == 6);
+    CHECK(r.switchedTo == std::vector<SessionId>{1});                                  // the switch: once
+    CHECK(hub.apply(numbered(7, act(ActionKind::SetAccount, 1, "")), &why, "w"));      // already so
+    CHECK(r.switchedTo == std::vector<SessionId>{1});
+    CHECK(store.applied("w") == 7);
 }
 
 // A pending model-specific limit survives a reconnect. A stale or duplicate choice

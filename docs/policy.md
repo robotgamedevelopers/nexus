@@ -145,16 +145,16 @@ style, never bigger; a long email is cut with "…", never wrapped.
 | `padding_x` | 14 | points either side of a row's text |
 | `radius` | 10 | the menu's corner radius |
 | `max_width_em` | 22 | the widest the menu grows, in the tab label's em |
-| `dialog_text_em` | 16 | the widest a row's text is in the `/account` and `/select` dialogs, in their text's em; longer is cut with "…" |
+| `dialog_text_em` | 16 | the widest a row's text is in the signed-in accounts dialog and the `/account` card, in their text's em; longer is cut with "…" |
 | `tab_move_threshold` | 12 | points sideways from the press past which the press becomes the tab's move |
 | `fill`, `ink` | `#2a2a2a`, `#ffffff` | the menu and its text |
 | `hover_fill`, `hover_opacity` | `#86c5ff`, 0.5 | the row under the finger |
 | `mark`, `mark_ink` | `✓`, `#86c5ff` | the current account's mark |
 
-`/account` and `/select` are bound in stock `client/window.star` to the `account_menu` shortcut op, whose
-argument is `account`, `select` or `logout`, with or without words after them; they fire with the sign-in card up
-too. The window's `ui` carries `login_accounts`, the `/select` card's rows as shown (emails), which Tab completes
-after `/select `.
+`/account` is bound in stock `client/window.star` to the `account_menu` shortcut op with the argument `select` (the
+op also takes `account`, the signed-in accounts dialog, and `logout`), with or without words after it; they fire with the sign-in card up
+too. The window's `ui` carries `login_accounts`, the `/account` card's rows as shown (emails), which Tab completes
+after `/account `.
 
 ### Editing sign-in and tabs in Starlark
 
@@ -782,7 +782,7 @@ A heading stands a paragraph's blank line below what is above it and `transcript
 Markdown list items share a marker column. Set `transcript_style.list_gap_em` to change the space between the marker and the text at every zoom level (0–4, default 0.4).
 
 When the selected account needs sign-in, the shipped client policy shows a centered sign-in card and the composer.
-The card is the `/select` picker itself: its title is `ui_text.account_title` ("Account") and its rows are the AI's
+The card is the `/account` picker itself: its title is `ui_text.account_title` ("Account") and its rows are the AI's
 accounts, each by its email, the current one selected; there is no separate "Please sign in to ..." card.
 A client profile can customize this card by setting `message_card` in
 `config.json` or returning it from `app.window`. Its defaults are
@@ -1010,7 +1010,7 @@ notice, "nexus never buys usage, changes a plan or turns extra usage on. Do that
 outside nexus.", and is never sent to the AI or its harness (`sync_unit`).
 
 A window row is never sent, in any state (Glenn, 2026-12-01: a typed account switch with an email went to the AI). The
-account commands (`/select`, `/account`) bind Enter and Command-Enter whenever the prompt is open
+account command (`/account`) binds Enter and Command-Enter whenever the prompt is open
 and no picker is (the sign-in reminder's card up too). Words after a window command do the obvious thing where there
 is one, and otherwise get one short line saying what is wrong with them, the draft kept; no line ever says that the
 command was a command or was not sent (Glenn, 2026-12-01: "Please do not show me noise like this"). The line goes on
@@ -1020,8 +1020,7 @@ the person's next key, as every line under the transcript does. `/usage` and `/i
 | Typed | Does |
 |:--|:--|
 | `/help <anything>` | opens help |
-| `/account <anything>` | opens the account dialog |
-| `/select <email>` | switches to that account (its email or name), signing in to it first when it is signed out, as choosing it on the card does; none of this AI's: "No account x here. Accounts: a, b" |
+| `/account <email>` | switches to that account (its email or name), signing in to it first when it is signed out, as choosing it on the card does; none of this AI's: "No account x here. Accounts: a, b" |
 | `/logout <anything>` | one line: it takes nothing after it |
 | `/quiet on`, `/quiet off` | mutes, unmutes; any other word: one line |
 | `/loud <anything>` | one line: it takes nothing after it |
@@ -1029,16 +1028,16 @@ the person's next key, as every line under the transcript does. `/usage` and `/i
 | `/stop <anything>` | stops |
 | `/close <anything>` | one line: type `/close` alone, it asks first |
 | `/restart <anything>`, `/quit <anything>` | one line: it takes nothing after it |
-| `/switch <anything>` | removed (Glenn, 2026-12-02: "Standardize on /select <account>", "remove switch"): one line, "Use /select <email>.", never sent |
-| `/login <anything>` | removed (Glenn, 2026-12-02: "Maybe there is no need to have two separate commands. They both need to the same thing exactly"): one line, "Use /select <email>.", never sent |
+| `/select <anything>` | renamed (Glenn, 2026-12-04: change "/switch" to "/account", "which is a much better name"): one line, "Use /account <email>.", never sent |
+| `/switch <anything>` | removed (Glenn, 2026-12-02: "Standardize on /select <account>", "remove switch"): one line, "Use /account <email>.", never sent |
+| `/login <anything>` | removed (Glenn, 2026-12-02: "Maybe there is no need to have two separate commands. They both need to the same thing exactly"): one line, "Use /account <email>.", never sent |
 
 | Command | Answered by | Needs the model | Out of credits | Signed out |
 |:--|:--|:--|:--|:--|
 | `/help` | window | no | runs | runs |
 | `/info` | server | no | answers | answers |
 | `/usage` | server | no | answers what is known | answers what is known |
-| `/account` | window | no | opens its dialog | opens its dialog |
-| `/select`, `/select <email>` | window | no | its card, or switches to the email given (signing in first) | its card, or switches |
+| `/account`, `/account <email>` | window | no | its card, or switches to the email given (signing in first) | its card, or switches |
 | `/logout` | window | no | asks, naming the email | asks, naming the email |
 | `/model`, `/effort` | server (the picker: window) | no | lists, sets for the next turn | lists, sets |
 | `/goal`, `/goal clear` | server | no | answers, stops | answers, stops |
@@ -1229,10 +1228,13 @@ take the work (the session is pinned, or Auto finds no other signed-in subscript
   they go on. A prompt the person queued is theirs and goes as before. With no reset time, a prompt or a wake is
   the check, as above (`Supervisor::creditsHeld`).
 - **Back.** A turn answered with no error brings the credits back: the bubble goes and the cursor is as ever.
-- **Another account.** The credits that ran out were the account's. When the session's account changes (`/select
+- **Another account.** The credits that ran out were the account's. When the session's account changes (`/account
   <email>`, the account picker, or the rotation), the bubble, its reset time and its hold go, the limit's red goes,
-  and a hold the limit put on starting lifts, so the prompts the person queued go on the new account. Nothing else is
-  sent: the switch is the person's, or the server's rotation (`Supervisor::setAccount`, `Credits::accountChanged`).
+  and a hold the limit put on starting lifts, so the prompts the person queued go on the new account. The person's
+  switch also tells the AI to go on, once, with "Switched to another account. Please continue" as a system prompt, when
+  no turn runs and nothing waits (Glenn, 2026-12-04; docs/accounts.md "Switching accounts"). Nothing else is sent, and
+  the server's rotation sends nothing of its own: the work it hands on goes as its continuation
+  (`Supervisor::setAccount`, `Supervisor::accountSwitched`, `Credits::accountChanged`).
 
 Out with a reset time still ahead is kept across a start: the server writes each such account and its reset time to
 `<dir>/credits` (`src/server/credits_book.h`), and the next server's supervisor for a session on that account starts
@@ -1257,7 +1259,7 @@ account is the session's), and so does a restart, by the credits book (`HoldOutl
 Glenn, 2026-12-01: "when you switch, could you please check to see if the account has credits -- and if it does, go to
 a blue prompt (knight rider), otherwise, update the 'Out of credits' red dialog for the latest selected account." and
 "This will fix the common case where one sub runs out, and then i want to quickly scrub my other accounts to switch to
-one that has credits available, see". A person's switch of a session's account (`/select <email>`, the picker, or keys
+one that has credits available, see". A person's switch of a session's account (`/account <email>`, the picker, or keys
 the person bound) is an ask for the new account's credits ("My own switch is an ask for the credits on teh
 account. yes. correct."). The server answers it from what it knows, or looks the account's usage up
 (`src/sync/credit_checks.h`, `Hub::set`, `Hub::usageLooked`):
