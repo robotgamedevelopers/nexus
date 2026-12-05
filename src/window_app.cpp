@@ -451,7 +451,7 @@ bool readTranscriptStyle(const PrJson* d, Index obj, TranscriptStyle& style, std
                 key != "panel_fill" && key != "link_ink" && key != "pending_text_pulse" && key != "pending_text_seconds" && key != "pending_dash_seconds" && key != "pending_outline_width" && key != "modal_outline_width" && key != "modal_pulse_slowdown" && key != "disconnected_outline_still" && key != "sent_outline_width" && key != "sent_outline_ink" && key != "read_path_ink" && key != "command_ink" && key != "code_ink" && key != "code_fill" &&
                 key != "code_background" && key != "code_padding" && key != "code_radius" && key != "code_size_offset" &&
                 key != "glyph_peak" && key != "glyph_seconds" && key != "glyph_stagger" &&
-                key != "person_bold" && key != "person_flash_peak" && key != "person_flash_seconds" &&
+                key != "person_bold" && key != "person_headings" && key != "person_flash_peak" && key != "person_flash_seconds" &&
                 key != "scanner_curve" && key != "scanner_motion" && key != "scanner_pause" && key != "scanner_ease" && key != "scanner_fade" &&
                 key != "scanner_gap" && key != "highlight_seconds" && key != "flash_seconds" &&
                 key != "scanner_ink" && key != "scanner_seconds" && key != "scanner_peak" && key != "scanner_pulse_floor" && key != "scanner_nudge_peak" && key != "scanner_nudge_seconds" && key != "scanner_nudge_dark_seconds" && key != "scanner_count_hold" && key != "highlight_energy" &&
@@ -501,6 +501,17 @@ bool readTranscriptStyle(const PrJson* d, Index obj, TranscriptStyle& style, std
             if (text.empty() || text.size() > 256) return invalid();
             style.hiddenToolPrefixes.emplace_back(text);
         }
+    }
+    // person_headings: "as_prompt" (stock) or "headings" (docs/policy.md).
+    const auto personHeadings = prJsonMember(d, obj, {"person_headings", 15});
+    if (personHeadings != kPrJsonMissing) {
+        const std::string value = prJsonKind(d, personHeadings) == PrJsonKind_String ?
+            std::string(stringAt(d, personHeadings)) : std::string();
+        if (value != "as_prompt" && value != "headings") {
+            why = "transcript_style.person_headings must be \"as_prompt\" or \"headings\"";
+            return false;
+        }
+        style.personHeadingsAsPrompt = value == "as_prompt";
     }
     // hide_mode: {"kinds": ["tool", "bus", "notice"], "notice_fragments": [...]} (docs/policy.md "Hide mode"). The AI's
     // prose and the person's messages are never hidden, so "ai" and "person" are no kinds it takes.
@@ -1289,8 +1300,9 @@ bool readWindow(const std::string& answer, std::string_view tab, bool promptOpen
 }
 } // namespace
 
-std::optional<ChatMarkdown> bubbleParagraphs(const TranscriptStyle&, EntryKind, const ChatMarkdown&) {
-    return std::nullopt;
+std::optional<ChatMarkdown> bubbleParagraphs(const TranscriptStyle& style, EntryKind speaker, const ChatMarkdown& parsed) {
+    if (speaker != EntryKind::Person || !style.personHeadingsAsPrompt) return std::nullopt;
+    return chatAsPrompt(parsed);
 }
 
 bool readTranscriptStyleJson(const std::string& json, TranscriptStyle& style, std::string& why) {
