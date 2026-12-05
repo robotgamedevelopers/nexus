@@ -435,6 +435,19 @@ if(NEXUS_WINDOW)
             prax::image_select prax::compress_select nexus_supervisor)
         target_compile_definitions(nexus_input_queue_shot PRIVATE NEXUS_TAKE_QUEUE_SHOT)
     endif()
+    # The system hotkey's zoom and fade on Windows and Linux, where nexus draws it in its own frame (src/toggle_frame.h):
+    # the motion stepped on the real clock as main.cpp steps it, nexus's real window drawn at each step on the CPU, and
+    # what the screen shows read from the pixels: frames rising from nothing to exactly whole, a hide that leaves
+    # nothing, nothing else animated (Glenn, 2026-12-04: "we need to get this working on the other platforms too...
+    # =p"). The test of the same name on macOS measures the window server (toggle_zoom_test.mm).
+    if(NOT APPLE)
+        add_executable(nexus_toggle_zoom_frame_tests toggle_zoom_frame_test.cpp ${PROJECT_SOURCE_DIR}/src/offscreen.cpp)
+        target_compile_options(nexus_toggle_zoom_frame_tests PRIVATE ${NEXUS_WARNINGS})
+        target_link_libraries(nexus_toggle_zoom_frame_tests PRIVATE nexus_frame prax::png prax::gpu_select
+            prax::draw_select prax::image_select prax::compress_select)
+        add_test(NAME window_functional_toggle_zoom COMMAND nexus_toggle_zoom_frame_tests)
+        set_tests_properties(window_functional_toggle_zoom PROPERTIES LABELS functional TIMEOUT 30)
+    endif()
     add_test(NAME window_application COMMAND ${CMAKE_COMMAND} "-DTOOL=${policy_tool}" "-DCHECK=$<TARGET_FILE:nexus_input_tests>"
         "-DROOT=${CMAKE_CURRENT_BINARY_DIR}/window-application" "-DRULES=${PROJECT_SOURCE_DIR}/policy/rules"
         -P "${PROJECT_SOURCE_DIR}/tests/policy/window.cmake")

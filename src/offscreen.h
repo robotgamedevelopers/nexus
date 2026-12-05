@@ -60,6 +60,11 @@ public:
     // The display's headroom (app_display.h), as an XDR display gives it: the window draws its scanner brighter with it.
     void setHeadroom(float headroom) { display_.headroom = display_.potentialHeadroom = headroom; }
 
+    // Builds the window under a panel that fills the viewport and paints nothing, as the live overlay's studio window
+    // does over its transparent backdrop (Prax studio_window.cpp build), rather than as the tree's root: so that what
+    // is drawn on the window part (the toggle's zoom and fade, View::toggleLook) is drawn as the live window draws it.
+    void setUnderPanel(bool under) { underPanel_ = under; }
+
 private:
     bool render(std::vector<uint8_t>& bytes, bool stripes, PrPixelFormat format, size_t pixelBytes);
     View& view_;
@@ -77,6 +82,7 @@ private:
     PrKit* kit_ = nullptr;
     PrAppDisplay display_{};
     int frames_ = 0;
+    bool underPanel_ = false;
 };
 
 } // namespace nexus

@@ -16,8 +16,9 @@
 // check, the lock, shutdown) are at once, as since fd33e8d2.
 //
 // The rules alone: time is an argument, and where the window is (on screen or not) comes in from the window
-// (prAppWindowIsVisible). main.cpp carries out the answers: the window's alpha (prAppWindowSetOpacity), its scale
-// (platform.h scaleOverlay), its order out (prAppWindowSetVisible). Model: models/ToggleMotion.tla;
+// (prAppWindowIsVisible). main.cpp carries out the answers: on macOS the window's alpha (prAppWindowSetOpacity) and its
+// scale (platform.h scaleOverlay); on Windows and Linux both inside nexus's own frame (toggle_frame.h); and on every
+// desktop its order out (prAppWindowSetVisible). Model: models/ToggleMotion.tla;
 // tests/model/toggle_motion_walk.cpp writes traces that models/ToggleMotionTrace.tla checks against it.
 
 #pragma once
@@ -88,6 +89,8 @@ public:
     bool moving() const { return phase_ == TogglePhase::In || phase_ == TogglePhase::Out; }
     bool hiding() const { return phase_ == TogglePhase::Out; }
     ToggleLook look() const { return look_; }
+    // Veiled: the show is the hotkey's and will zoom and fade in (toggle_frame.h reads it for the frame drawn first).
+    bool animates() const { return phase_ == TogglePhase::Veiled && animate_; }
 
     // The most of the time between the press and nexus's frame that counts as the show's: one frame at 60 Hz.
     static constexpr double kLead = 1.0 / 60.0;

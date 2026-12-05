@@ -49,6 +49,7 @@
 #include "finger_scroll.h"
 #include "hitch.h"
 #include "model.h"
+#include "toggle_motion.h"
 #include "prompt_quotes.h"
 #include "scanner_glow.h"
 #include "sync/disconnected.h"
@@ -841,6 +842,11 @@ struct View {
         found->second.spans.clear();     // the sweep's cycles count again from the nudge
     }
     double time = 0;                            // the frame's time in seconds, for the busy cursor's breathe
+    // The system hotkey's zoom and fade as nexus draws it in its own frame, on Windows and Linux (toggle_frame.h): the
+    // window part at this alpha, scaled about its centre. Whole ({1, 1}) draws the window as it is; macOS keeps it whole
+    // (its window server fades and scales the window).
+    ToggleLook toggleLook{1, 1};
+    float toggleScaleLaidOut = 1;               // the window part's scale at its last round (view.cpp windowPart)
     size_t energyTab = SIZE_MAX;
     std::string energyAccount;
     double tabEnergyTime = -100, accountEnergyTime = -100;
