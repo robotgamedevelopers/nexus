@@ -475,6 +475,7 @@ void tapOutsideCloses() {
             {"account_selector", "account_selector", [](Window& w) {     // the account picker of a signed-in AI
                  if (w.view.pickerCommand) w.view.pickerCommand("open");
              }},
+            {"modal", "modal", [](Window& w) { CHECK(openModalCard(w.view, "archive_session", kRowan)); }},     // a policy modal's question
         };
         for (const auto& c : cases) {
             walkedByTouch.insert(c.kind);
