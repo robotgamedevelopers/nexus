@@ -876,11 +876,11 @@ Arguments readArguments(int argc, char** argv, bool mock, bool* check) {
         if ((a == "--cwd" || a == "--resume" || (a == "--script" && !mock) || (a == "--ai" && mock) ||
                 a == "--account" || a == "--limit" || a == "--account-email" || a == "--verified-helper" ||
                 a == "--auth-claude" || a == "--model" || a == "--effort" || a == "--memory-dir" ||
-                ((a == "--keep-out" || a == "--startup-context-fd") && mock)) && i + 1 < argc) {
+                a == "--max-subagents" || ((a == "--keep-out" || a == "--startup-context-fd") && mock)) && i + 1 < argc) {
             const char* value = argv[++i];
-            if (a == "--model" || a == "--effort" || a == "--keep-out") {
-                // the session's model and effort at its start, and what a limited AI is kept out of: a script plays
-                // the same whatever they are
+            if (a == "--model" || a == "--effort" || a == "--keep-out" || a == "--max-subagents") {
+                // the session's model and effort at its start, what a limited AI is kept out of, and how many
+                // sub-agents it runs at once (src/server/home.h addMaxSubagents): a script plays the same whatever they are
             } else if (a == "--startup-context-fd") {
                 ::close(std::atoi(value));      // the AI launcher's standing instructions: a script has no use for them
             } else if (a == "--memory-dir") {
@@ -907,7 +907,7 @@ Arguments readArguments(int argc, char** argv, bool mock, bool* check) {
         } else {
             scriptBug("unknown or incomplete argument " + std::string(a) + "; the arguments are --cwd <dir>, "
                 "--resume <session id>, --account <name>, --limit cwd, --keep-out <dir>, --model <model>, --effort "
-                "<level>, " + (mock ? "--ai <name>" : "--script <file>") + ", --memory-dir <dir>, "
+                "<level>, " + (mock ? "--ai <name>" : "--script <file>") + ", --memory-dir <dir>, --max-subagents <n>, "
                 "--startup-context-fd <fd>, --no-sandbox, and --account-email, --verified-helper and --auth-claude "
                 "together, and --check");
         }

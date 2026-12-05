@@ -1,0 +1,15 @@
+{
+ "about": "How many sub-agents an AI runs at once, handed to every harness the same (Glenn, 2026-12-05: \"I would like you to do this, when you run claude inside nexus. Also, for all other AIs. They should each have 32 max (this should be configurable).\"). The server gives every driver --max-subagents <n> (ais.json max_subagents, 32 unless it says; src/server/home.h addMaxSubagents); each driver hands it to its harness by the harness's own setting: an environment variable, or a setting on its command line. A harness with no such setting (knob null) is given nothing and says so in its readout. Defined once, here; every case is answered by its harness's driver: drivers/rpc/test_subagent_limit_cases.py for Codex, Grok, Antigravity and Muse (nexus_rpc.subagent_limit), drivers/claude/test/unit/subagent-limit-cases.test.ts for Claude (subagents.ts). A harness with no case, or a case no driver answers, fails both tests. Each knob was read from its harness, never guessed: Claude 2.1.337's CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS (its built-in default 20); Codex's agents.max_concurrent_threads_per_session (codex-rs config: the sub-agents, the root's thread not counted; multi-agent v2 adds the root's one); Grok 1.0.100's GROK_MAX_CONCURRENT_SUBAGENTS (its subagents.max_concurrent); Muse 1.4.25's agents.execution_capacity (the root's own slot counted, so n + 1); Antigravity (agy) has none: its settings, flags and environment name no limit on concurrent sub-agents.",
+ "default": 32,
+ "cases": [
+  {"name": "claude at the default", "harness": "claude", "max_subagents": 32, "knob": "CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS", "env": {"CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS": "32"}, "args": []},
+  {"name": "claude at an AI's own value", "harness": "claude", "max_subagents": 5, "knob": "CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS", "env": {"CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS": "5"}, "args": []},
+  {"name": "codex at the default", "harness": "codex", "max_subagents": 32, "knob": "agents.max_concurrent_threads_per_session", "env": {}, "args": ["-c", "agents.max_concurrent_threads_per_session=32"]},
+  {"name": "codex at the most", "harness": "codex", "max_subagents": 1024, "knob": "agents.max_concurrent_threads_per_session", "env": {}, "args": ["-c", "agents.max_concurrent_threads_per_session=1024"]},
+  {"name": "grok at the default", "harness": "grok", "max_subagents": 32, "knob": "GROK_MAX_CONCURRENT_SUBAGENTS", "env": {"GROK_MAX_CONCURRENT_SUBAGENTS": "32"}, "args": []},
+  {"name": "grok at one", "harness": "grok", "max_subagents": 1, "knob": "GROK_MAX_CONCURRENT_SUBAGENTS", "env": {"GROK_MAX_CONCURRENT_SUBAGENTS": "1"}, "args": []},
+  {"name": "muse at the default, its own slot counted", "harness": "muse", "max_subagents": 32, "knob": "agents.execution_capacity", "env": {}, "args": ["-c", "agents.execution_capacity=33"]},
+  {"name": "muse at seven, its old default", "harness": "muse", "max_subagents": 7, "knob": "agents.execution_capacity", "env": {}, "args": ["-c", "agents.execution_capacity=8"]},
+  {"name": "antigravity has no setting", "harness": "antigravity", "max_subagents": 32, "knob": null, "env": {}, "args": []}
+ ]
+}

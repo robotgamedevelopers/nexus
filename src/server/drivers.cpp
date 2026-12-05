@@ -657,6 +657,8 @@ ResolvedDriver Drivers::resolveUnpinned(sync::SessionId id) const {
     }
     // The AI's own memory, the same whatever account the session is on (docs/accounts.md, "Where an AI's memory lives").
     addMemory(&r.command, harness, options_.home, hub_ != nullptr ? hub_->accounts() : nullptr, aiName);
+    // How many sub-agents it runs at once (ais.json "max_subagents"), handed to its harness by its driver.
+    addMaxSubagents(&r.command, harness, hub_ != nullptr ? hub_->accounts() : nullptr, aiName);
     return r;
 }
 

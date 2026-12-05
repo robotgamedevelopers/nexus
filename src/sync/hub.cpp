@@ -781,6 +781,10 @@ std::string Hub::busStatus(SessionId from, const std::string& action,
                 std::string seat;
                 for (const auto& name : f.seat) seat += (seat.empty() ? "" : ", ") + name;
                 line(f.name + "\tseat\t" + (seat.empty() ? "no grants" : seat));
+                // The limit its driver gave its harness (ais.json max_subagents; docs/accounts.md "How many sub-agents
+                // an AI runs"), beside what runs now: its child agents and background programs.
+                line(f.name + "\tsub-agents\tat most " + std::to_string(f.maxSubagents) + " at once\t" +
+                     std::to_string(f.children.size()) + " children running now");
                 for (const auto& sent : sentLines(source->info.aiName, f.name, 5)) line(f.name + "\tfrom you\t" + sent);
             }
             for (const auto& child : f.children) line(f.name + "\tchild\t" + (child.empty() ? "unlabelled" : child));
@@ -863,6 +867,7 @@ std::vector<Hub::FriendStatus> Hub::friends() const {
         if (const auto said = notes_.find(ai.name); said != notes_.end()) std::tie(f.note, f.taking) = said->second;
         if (ai.admin) f.seat.push_back("admin");
         if (ai.limit) f.seat.push_back("limited");
+        f.maxSubagents = accounts_->maxSubagents(ai.name);
         if (const auto typed = typed_.find(ai.name); typed != typed_.end() && now < typed->second + kDrivenMs)
             f.driven = true;
         if (const auto resets = contextResets_.find(ai.name); resets != contextResets_.end())
