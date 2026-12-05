@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "accounts/registry.h"
+#include "policy/host.h"
 #include "driver/protocol.h"
 #include "server/drivers.h"
 #include "server/durable.h"
@@ -514,7 +515,7 @@ void storeOutsideUnopened() {
         CHECK(!book.check({path}, scope, &none, &why));
         return why.compare(0, path.size(), path) == 0 ? why.substr(path.size()) : why;
     };
-    const std::string outsideWords = " is outside your work directory and the temporary directory; attach only "
+    const std::string outsideWords = " is outside your work directory and your own temporary directory; attach only "
                                      "files from those (nexus's file rule).";
     CHECK(said((outside / "there.txt").string()) == outsideWords);
     CHECK(said((outside / "missing.txt").string()) == outsideWords);
@@ -1118,6 +1119,46 @@ void boardAttachScope() {
     fs::remove_all(root);
 }
 
+// Attach takes the AI's own temporary directory (its wall's TMPDIR, policy::aiTemp) and no other: never another AI's
+// own temporary directory beside it in the server's TMPDIR, nor a loose file in that TMPDIR.
+void boardAttachOwnTempOnly() {
+    const fs::path root = fs::current_path() / "attach-own-temp";
+    fs::remove_all(root);
+    fs::create_directories(root / "tmp");
+    const fs::path tmp = fs::canonical(root / "tmp");
+    const char* was = std::getenv("TMPDIR");
+    const std::string saved = was == nullptr ? std::string() : was;
+    ::setenv("TMPDIR", tmp.c_str(), 1);
+    store::MemFs shared;
+    std::uint64_t num = 1;
+    writeFile(root / "work-ada" / "mine.txt", "ok");
+    fs::create_directories(root / "work-cy");
+    const fs::path adaTemp = policy::aiTemp(tmp.string(), (root / "work-ada").string());
+    const fs::path boTemp = policy::aiTemp(tmp.string(), (root / "work-bo").string());
+    writeFile(adaTemp / "own.txt", "ada's scratch");
+    fs::permissions(adaTemp, fs::perms::owner_all, fs::perm_options::replace);
+    writeFile(boTemp / "secret.txt", "bo's scratch");
+    writeFile(tmp / "loose.txt", "anyone's");
+    {
+        Rig g(shared, root, num);
+        g.prompt("ada", "post");
+        const auto post = [&](const std::string& path) {
+            driver::BusQuery q{0, {}, "board post"};
+            q.text = "t";
+            q.attach = {path};
+            return g.query("ada", q);
+        };
+        CHECK(has(post((boTemp / "secret.txt").string()), "outside your work directory"));
+        CHECK(has(post((tmp / "loose.txt").string()), "outside your work directory"));
+        CHECK(has(post((adaTemp / "own.txt").string()), "Posted"));
+        CHECK(has(post("mine.txt"), "Posted"));
+        g.done("ada");
+    }
+    if (was == nullptr) ::unsetenv("TMPDIR");
+    else ::setenv("TMPDIR", saved.c_str(), 1);
+    fs::remove_all(root);
+}
+
 // The copying runs off the server's loop: a post or a take with files is answered when its copy is done, and the loop
 // answers others meanwhile (second review 2026-12-02: up to 20 files of 10 MB, with fsyncs, were copied on the loop).
 void boardCopiesOffTheLoop() {
@@ -1400,6 +1441,7 @@ int main() {
     timerThroughTheServer();
     theBoard();
     boardAttachScope();
+    boardAttachOwnTempOnly();
     boardCopiesOffTheLoop();
     adminStartsAFriend();
     if (failures != 0) {
