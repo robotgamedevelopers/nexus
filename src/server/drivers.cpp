@@ -105,6 +105,9 @@ void append(Output& into, Output from) {
         into.notes.push_back(std::move(note));
     }
     into.taken += from.taken;
+    // What was written to the driver: the hub's delivered marks and the open turn's messages (Drivers::changes) follow
+    // it, merged or not.
+    for (std::string& text : from.busWritten) into.busWritten.push_back(std::move(text));
 }
 
 // The temporary directories a process wall writes (Glenn, 2026-11-30: "and tmp dirs"): TMPDIR as given and resolved,

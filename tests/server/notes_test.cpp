@@ -610,7 +610,12 @@ public:
     };
     std::map<pid_t, Proc> procs;
     pid_t next = 100;
-    pid_t spawn(const std::vector<std::string>&, int* in, int* out, std::string*) override {
+    pid_t spawn(const std::vector<std::string>& argv, int* in, int* out, std::string* why) override {
+        // As the real spawn: no program (no driver resolved), no process.
+        if (argv.empty()) {
+            *why = "no program is configured";
+            return -1;
+        }
         const pid_t pid = next++;
         *in = 2 * pid;
         *out = 2 * pid + 1;
@@ -1165,7 +1170,7 @@ void cutTurnReturnedWhenTheAIIsGone() {
         CHECK(count(g.toDriver("ada"), "was returned: a restart of nexus cut the turn it was given in") == 1);
         CHECK(has(g.toDriver("ada"), id));
         g.prompt("ada", "where is it");
-        CHECK(has(g.query("ada", driver::BusQuery{0, {}, "delivery", {}, {}, id}), "RETURNED"));
+        CHECK(has(g.query("ada", driver::BusQuery{0, {}, "delivery " + id}), "RETURNED"));
         g.done("ada");
     }
     fs::remove_all(root);
