@@ -342,8 +342,8 @@ void get_names(Reader& r, Info& info) {
     }
 }
 
-// Optional trailing tag, last of a SetDriver change and of a session's snapshot frame (after 0xAA; before 0xAC): what became
-// of the session's last driver's work, owed to the AI until its driver confirms it received it. The driver-alive flag
+// Optional trailing tag, last of a SetDriver change and of a session's snapshot frame but for the archive's 0xAC (after
+// 0xAA): what became of the session's last driver's work, owed to the AI until its driver confirms it received it. The driver-alive flag
 // (u8), the lines (u32 count, each str), the notice's id (u64), the turn that carried it (u64, 0: not yet written) and
 // why it is sent again (u8: 0 not, 1 a restart, 2 its driver ended), then newer evidence about its lines seen while
 // it was in flight (u32 count, each str). Absent: no driver alive, nothing owed, no notice
