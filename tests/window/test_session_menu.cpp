@@ -1609,6 +1609,42 @@ int stepShot(const char* path) {
     return shot.write(path, false) ? 0 : 1;
 }
 
+// `--load-shot FILE`: rowan's Command-L list over five archived sessions, at 2x as the window draws it (offscreen.h).
+int loadShot(const char* path) {
+    Window w({{1, "first"}, {9, "now"}});
+    w.pick(0);
+    w.frames(2);
+    w.key(PrAppKey('L'), PrAppKeyCode_KeyL, style::kCommand);
+    std::vector<sync::SessionRef> rows;
+    const char* names[] = {"plan the v1 release", "review the session menu", "fix the nightly TLC run",
+                           "fixed-point variant of the sprint card", "paste as a quote"};
+    const std::uint64_t now = 1764964800000;
+    for (int i = 0; i < 5; ++i) {
+        auto v = std::make_shared<sync::SessionView>();
+        v->id = sync::SessionId(8 - i);
+        v->info = {"rowan", "claude", "", "", ""};
+        v->info.archivedMs = now - std::uint64_t(i) * 3'600'000ull * 7;
+        v->entries.push_back(std::make_shared<const sync::SessionEntry>(
+            sync::SessionEntry{EntryKind::Person, names[i], true}));
+        rows.push_back(sync::SessionRef(v));
+    }
+    w.link.pages.push_back({"rowan", 0, rows, false, {}});
+    w.frames(2);
+    w.link.pages.push_back({"rowan", 4, {}, true, "the server lists no archived sessions (it is older than this window, or not running)"});
+    w.frames(3);
+    w.key(PrAppKey_Down, PrAppKeyCode_ArrowDown);
+    if (!w.view.archived.open() || w.view.archived.rows.size() != 5) {
+        std::fprintf(stderr, "load shot: the list is not open with its five rows (open %d, rows %zu)\n",
+                     int(w.view.archived.open()), w.view.archived.rows.size());
+        return 2;
+    }
+    // The offscreen frame is a context of its own: a dialog opened in the window's opens again in it.
+    w.view.archived.shown = false;
+    OffscreenFrame shot(w.view, w.fonts, w.extent, 2, false);
+    for (int i = 0; i < 8; ++i) shot.frame();
+    return shot.write(path, false) ? 0 : 1;
+}
+
 // Command-W always asks first, with the policy's archive_session modal (window.star _modals; Glenn, 2026-12-04: "no
 // rounded yes/no buttons", "just the question.", "enter/esc are implicit.", "we are MINIMAL here"; 2026-12-05: "there is
 // no \"yes\". The archive is just a simple modal with nothing in it except \"Archive <session name>?\" and enter
@@ -1940,6 +1976,132 @@ void archivedListLoads() {
     w.frames(2);
     CHECK(!w.view.archived.open() && w.link.sent.back().kind == sync::ActionKind::Load &&
           w.link.sent.back().session == 3);
+}
+
+// Command-L's list is the model picker's selector (Glenn, 2026-12-05: "I dislike the archived sessions load dialog.
+// It's too cluttered.", then "It should just be a standard selection dialog, like with models, and for the current AI
+// only", "it should scroll and wrap around", "up/down"): the window's one selector card, centred, with no title bar,
+// close button or other button, a row per archived session of the tab's AI by name, and nothing said of a page the server
+// could not give. The empty line shows only when the list is known to be empty. Plain Up and Down move the highlight,
+// wrapping at the ends, the rows scrolling so that the highlighted one is always shown.
+namespace load {
+
+sync::SessionRef archivedRow(sync::SessionId id, const std::string& name) {
+    auto v = std::make_shared<sync::SessionView>();
+    v->id = id;
+    v->info = {"rowan", "claude", "", "", ""};
+    v->info.archivedMs = 1764892800000;
+    v->entries.push_back(std::make_shared<const sync::SessionEntry>(sync::SessionEntry{EntryKind::Person, name, true}));
+    return sync::SessionRef(v);
+}
+
+// The text of the selector card that shows, or "" when none does.
+std::string selectorText(Window& w) {
+    for (const auto& p : w.view.popups)
+        if (p.kind == "account_selector") return w.textOf(p.card);
+    return {};
+}
+
+bool anyPopupHas(Window& w, std::string_view text) {
+    for (const auto& p : w.view.popups)
+        if (w.textOf(p.card).find(text) != std::string::npos) return true;
+    return false;
+}
+
+} // namespace load
+
+void loadListIsTheModelSelector() {
+    Window w({{1, "first"}, {4, "fourth"}});
+    w.pick(0);
+    w.key(PrAppKey('L'), PrAppKeyCode_KeyL, style::kCommand);
+    // The tab's AI alone is asked.
+    CHECK((w.link.asked == std::vector<std::pair<std::string, sync::SessionId>>{{"rowan", 0}}));
+    w.link.pages.push_back({"rowan", 0, {load::archivedRow(3, "third"), load::archivedRow(2, "second")}, false, {}});
+    w.frames(2);
+    // The next page fails: said nowhere on the card.
+    w.link.pages.push_back({"rowan", 2, {}, true, "the server lists no archived sessions (it is older than this window, "
+                                                  "or not running)"});
+    w.frames(3);
+    const std::string card = load::selectorText(w);
+    if (card.empty() || card.find("third") == std::string::npos)
+        std::fprintf(stderr, "  the selector says \"%s\"\n", card.c_str());
+    CHECK(card.find("third") != std::string::npos && card.find("second") != std::string::npos);
+    CHECK(!load::anyPopupHas(w, "lists no archived sessions") && !load::anyPopupHas(w, "older than this window"));
+    CHECK(!load::anyPopupHas(w, "Archived sessions") && !load::anyPopupHas(w, "×") &&
+          !load::anyPopupHas(w, "archived Sat") && !load::anyPopupHas(w, "No archived sessions"));
+    for (const auto& p : w.view.popups) CHECK(p.kind != "archived");    // no dialog of its own: the selector
+    // Plain Down, then Enter: the second loads.
+    const auto sent = w.link.sent.size();
+    w.key(PrAppKey_Down, PrAppKeyCode_ArrowDown);
+    w.frames(2);
+    CHECK(w.view.archived.highlight == 1);
+    w.key(PrAppKey_Enter, PrAppKeyCode_Enter);
+    w.frames(2);
+    CHECK(!w.view.archived.open() && w.link.sent.size() == sent + 1);
+    if (w.link.sent.size() == sent + 1)
+        CHECK(w.link.sent.back().kind == sync::ActionKind::Load && w.link.sent.back().session == 2);
+}
+
+void loadEmptyLineOnlyWhenEmpty() {
+    {
+        // Known empty: the one line.
+        Window w({{1, "first"}, {4, "fourth"}});
+        w.pick(0);
+        w.key(PrAppKey('L'), PrAppKeyCode_KeyL, style::kCommand);
+        w.link.pages.push_back({"rowan", 0, {}, false, {}});
+        w.frames(3);
+        CHECK(load::selectorText(w).find("No archived sessions") != std::string::npos);
+        w.key(PrAppKey_Escape, PrAppKeyCode_Escape);
+        w.frames(2);
+        CHECK(!w.view.archived.open() && load::selectorText(w).empty());
+    }
+    {
+        // A server that cannot answer: nothing more than the card, no line of why, no empty line.
+        Window w({{1, "first"}, {4, "fourth"}});
+        w.pick(0);
+        w.key(PrAppKey('L'), PrAppKeyCode_KeyL, style::kCommand);
+        w.link.pages.push_back({"rowan", 0, {}, true, "the server was not reached for its archived sessions"});
+        w.frames(3);
+        CHECK(!load::anyPopupHas(w, "not reached") && !load::anyPopupHas(w, "No archived sessions"));
+    }
+}
+
+void loadWrapsAndScrolls() {
+    Window w({{1, "first"}, {40, "newest"}});
+    w.pick(0);
+    w.key(PrAppKey('L'), PrAppKeyCode_KeyL, style::kCommand);
+    std::vector<sync::SessionRef> rows;
+    for (int i = 0; i < 30; ++i) rows.push_back(load::archivedRow(sync::SessionId(39 - i), "session " + std::to_string(i)));
+    w.link.pages.push_back({"rowan", 0, rows, false, {}});
+    w.frames(2);
+    w.link.pages.push_back({"rowan", 10, {}, false, {}});
+    w.frames(3);
+    CHECK(w.view.archived.rows.size() == 30 && w.view.archived.end);
+    const auto shows = [&](int i) {
+        const std::string card = load::selectorText(w);
+        return card.find("session " + std::to_string(i)) != std::string::npos;
+    };
+    CHECK(w.view.archived.highlight == 0 && shows(0) && !shows(29));
+    // Plain Up from the first: the last, in sight.
+    w.key(PrAppKey_Up, PrAppKeyCode_ArrowUp);
+    w.frames(2);
+    CHECK(w.view.archived.highlight == 29);
+    CHECK(shows(29) && !shows(0));
+    // Plain Down from the last: the first, in sight.
+    w.key(PrAppKey_Down, PrAppKeyCode_ArrowDown);
+    w.frames(2);
+    CHECK(w.view.archived.highlight == 0);
+    CHECK(shows(0) && !shows(29));
+    // Plain Down through the list: each step one row, the highlighted one always shown.
+    for (int i = 1; i < 30; ++i) {
+        w.key(PrAppKey_Down, PrAppKeyCode_ArrowDown);
+        w.frames(1);
+        if (w.view.archived.highlight != std::size_t(i) || !shows(i)) {
+            std::fprintf(stderr, "  step %d: highlight %zu\n", i, w.view.archived.highlight);
+            CHECK(false);
+            break;
+        }
+    }
 }
 
 // The close cue (Glenn, 2026-12-04: "we should have a sound for cmd-w, same for on tabs when closed, and AI session
@@ -2601,6 +2763,7 @@ void lettingGoOfCommandEndsTheFollowOnEveryKeyboard() {
 
 int main(int argc, char** argv) {
     if (argc == 3 && std::string(argv[1]) == "--step-shot") return stepShot(argv[2]);
+    if (argc == 3 && std::string(argv[1]) == "--load-shot") return loadShot(argv[2]);
     if (argc == 3 && std::string(argv[1]) == "--ai-shot") return aiShot(argv[2]);
     // One test by name (--only <name>), for a quick run of the per-session cases.
     if (argc == 3 && std::string(argv[1]) == "--only") {
@@ -2650,6 +2813,9 @@ int main(int argc, char** argv) {
     lastSessionKeepsCommandW();
     everyCloseRequestsTheCloseCueOnce();
     archivedListLoads();
+    loadListIsTheModelSelector();
+    loadEmptyLineOnlyWhenEmpty();
+    loadWrapsAndScrolls();
     slashLoadIsCommandL();
     closedLeaves();
     wrapIsASetting();
