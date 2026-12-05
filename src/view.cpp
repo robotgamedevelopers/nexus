@@ -2287,6 +2287,57 @@ struct Builder {
         return false;
     }
 
+    // The tab's output state goes with the session it shows (View::sessionOutputs; Glenn, 2026-12-05: "Everything inside
+    // the output window of a session, belongs to that session."): when the tab now shows another session than the one
+    // whose state it holds, the leaving session keeps its scroll, hide-mode anchor, open details and find bar, and the
+    // coming one's come back (a session never shown here: at its newest entry, nothing open, no find bar). The prompt
+    // and its draft are not part of it.
+    void followSession(const Tab& tab) {
+        if (tab.kind != TabKind::AI || !view.sessionOf) return;
+        const std::uint64_t now = view.sessionOf(tab.id);
+        auto [at, fresh] = view.outputSession.try_emplace(tab.id, now);
+        if (fresh || at->second == now) return;
+        const std::uint64_t was = at->second;
+        at->second = now;
+        if (view.shown == tab.id) leaveTranscript();     // the scroller's offset is `was`'s
+        const std::size_t size = std::max(model.tab_count(), tab.id + 1);
+        if (view.scrolls.size() < size) view.scrolls.resize(size, View::kAtEnd);
+        if (view.hideAnchors.size() < size) view.hideAnchors.resize(size);
+        View::SessionOutput leaving;
+        leaving.scroll = view.scrolls[tab.id];
+        leaving.anchor = view.hideAnchors[tab.id];
+        for (auto it = view.openDetails.begin(); it != view.openDetails.end();) {
+            if (it->first != tab.id) {
+                ++it;
+                continue;
+            }
+            leaving.details.insert(it->second);
+            it = view.openDetails.erase(it);
+        }
+        if (view.find.open && view.find.tab == tab.id) leaving.find = view.find.matches.query();
+        if (was != 0) view.sessionOutputs[was] = std::move(leaving);
+        View::SessionOutput coming;
+        if (const auto kept = view.sessionOutputs.find(now); now != 0 && kept != view.sessionOutputs.end()) {
+            coming = std::move(kept->second);
+            view.sessionOutputs.erase(kept);
+        }
+        view.scrolls[tab.id] = coming.scroll;
+        view.hideAnchors[tab.id] = coming.anchor;
+        for (const std::size_t index : coming.details) view.openDetails.insert({tab.id, index});
+        if (coming.find) {
+            view.find.open = true;
+            view.find.tab = tab.id;
+            view.find.matches.setQuery(*coming.find);
+            view.find.matches.forget();     // the entries it searches are the coming session's
+            view.findStale = true;
+        } else if (view.find.tab == tab.id && view.find.open) {
+            view.find.open = false;
+            view.find.field = kPrLayoutNodeNone;
+        }
+        // The layout puts the coming session's scroll back as a switch of tab does (keepScroll).
+        if (view.shown == tab.id) view.shown = ~std::size_t(0);
+    }
+
     // Keeps the scroll of the AI the transcript showed last round (by Tab::id; the AIs' ids are 0 to the number
     // of AIs less one, below tab_count()).
     void leaveTranscript() {
@@ -5189,6 +5240,7 @@ struct Builder {
             return;
         }
         const Tab& tab = model.tab(model.active());
+        followSession(tab);
         const std::string* growing = view.growing ? view.growing(tab.id) : nullptr;
         const bool sending = std::any_of(view.outgoing.begin(), view.outgoing.end(),
             [&](const auto& bubble) { return view.showsOutgoing(bubble, tab.id) && !bubble.hidden; });
@@ -5480,6 +5532,9 @@ struct Builder {
             // A session no longer live (archived, or gone from the server) keeps no strip: the memory stays bounded.
             std::erase_if(view.scanners, [&](const auto& kept) {
                 return (kept.first & View::kSessionScanner) != 0 && !live.contains(kept.first);
+            });
+            std::erase_if(view.sessionOutputs, [&](const auto& kept) {
+                return !live.contains(kept.first | View::kSessionScanner);
             });
         }
         if (view.cursor) {

@@ -1241,6 +1241,50 @@ void eachSessionKeepsItsOwnQueue() {
     CHECK(w.ai().held.empty() && shownHere() == 1);
 }
 
+// Glenn, 2026-12-05: "Everything inside the output window of a session, belongs to that session.": A scrolled to its
+// top, its find bar open on "apple", a notice's details open; B at its end with none of them. Shown A, B, A, B: each
+// time each session's own scroll, find bar and query, and open details come back, and none of A's shows in B. The prompt
+// is not part of it. Plants: return at once from Builder::followSession (B shows A's scroll, find bar and details).
+void eachSessionKeepsItsOutputWindow() {
+    Window w({{1, "first"}, {2, "second"}});
+    w.layer(R"({"ui_text":{"session_new_prompt":""}})");
+    for (const sync::SessionId id : {1, 2})
+        for (int k = 0; k < 80; ++k) w.history[id].push_back("apple line " + std::to_string(k) + " of " + std::to_string(id));
+    w.publish();
+    w.frames(3);
+    const auto tab = w.ai().id;
+    const auto show = [&](sync::SessionId id) {
+        w.view.showSession(id);
+        w.frames(3);
+        CHECK(w.mirrorSession() == id);
+    };
+    const auto scroll = [&]() -> std::pair<float, bool> {
+        PrLayoutScrollInfo info{};
+        if (w.view.transcript == kPrLayoutNodeNone || !prLayoutNodeScrollInfo(w.tree, w.view.transcript, &info))
+            return {-1, false};
+        return {prLayoutUnitToPx(info.offset.y), info.offset.y.raw >= info.range.bottom.raw};
+    };
+    show(1);
+    CHECK(scroll().second);                                   // a session never scrolled: at its end
+    prLayoutNodeSetScroll(w.tree, w.view.transcript, PrLayoutVec{prLayoutUnitFromPx(0), prLayoutUnitFromPx(0)});
+    w.frames(2);
+    CHECK(scroll().first == 0 && !scroll().second);
+    w.key(PrAppKey('F'), PrAppKeyCode_KeyF, style::kCommand);
+    for (const char c : std::string("apple")) w.type(c);
+    w.frames(2);
+    CHECK(w.view.find.open && w.view.find.tab == tab && w.view.find.matches.query() == "apple");
+    w.view.openDetails.insert({tab, 3});
+    show(2);
+    CHECK(scroll().second);                                   // B's own: at its end
+    CHECK(!w.view.find.open && !w.view.openDetails.contains({tab, 3}));
+    show(1);
+    CHECK(scroll().first == 0 && !scroll().second);           // A's top again
+    CHECK(w.view.find.open && w.view.find.tab == tab && w.view.find.matches.query() == "apple");
+    CHECK(w.view.openDetails.contains({tab, 3}));
+    show(2);
+    CHECK(scroll().second && !w.view.find.open && !w.view.openDetails.contains({tab, 3}));
+}
+
 // Glenn, 2026-12-04: "Please always go to activity of the AI in the knight rider pip while you are loading that AI in
 // the new session. always flashing like active. otherwise, seems like not working, doing anything.": from Command-N's
 // press until the window hears its create answered, the tab's cursor is the AI at work (FrameHost::cursorShown,
@@ -2358,6 +2402,7 @@ int main(int argc, char** argv) {
     commandNShowsTheAIAtWork();
     eachSessionHasItsOwnScanner();
     eachSessionKeepsItsOwnQueue();
+    eachSessionKeepsItsOutputWindow();
     switchBackIsInstant();
     lastSessionKeepsCommandW();
     everyCloseRequestsTheCloseCueOnce();

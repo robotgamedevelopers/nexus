@@ -872,6 +872,20 @@ struct View {
     };
     std::function<std::vector<SessionLook>()> sessionScanners;
     std::unordered_map<std::size_t, std::uint64_t> scannerTabKeys;   // each tab's scanner key at the last round
+    // Everything inside a session's output window belongs to that session (Glenn, 2026-12-05: "Everything inside the
+    // output window of a session, belongs to that session."; the prompt window is separate: "Notice that the prompt
+    // window however, is separate :)"). An AI tab holds the output state of the session it shows (its scroll in
+    // `scrolls`, its hide-mode anchor, the notices whose details are open, the find bar and its query); switching the
+    // tab to another session keeps the leaving session's here and puts the coming one's back (Builder::followSession),
+    // so switching back shows exactly what that session had. Dropped with the session (sessionScanners' live list).
+    struct SessionOutput {
+        float scroll = -1;                          // kAtEnd
+        std::optional<HideAnchor> anchor;
+        std::set<std::size_t> details;              // transcript indexes whose details are open (openDetails)
+        std::optional<std::string> find;            // the find bar's query, while it was open
+    };
+    std::unordered_map<std::uint64_t, SessionOutput> sessionOutputs;
+    std::unordered_map<std::size_t, std::uint64_t> outputSession;   // tab -> the session whose output state it holds
     std::uint64_t scannerKey(std::size_t tab) const {
         const std::uint64_t session = sessionOf ? sessionOf(tab) : 0;
         return session != 0 ? (session | kSessionScanner) : std::uint64_t(tab);
