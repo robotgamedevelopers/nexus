@@ -108,6 +108,29 @@ void test('each child agent carries its task\'s own description, for nexus_bus_s
     assert.ok(!said.flat().some((label) => label.includes('\n')));
 });
 
+void test('each agent carries the model it runs, for /agents: its Agent call\'s, then its own messages\'', async () => {
+    // The Agent call names a model (an alias): the child-agents line at its start says it; the agent's own first message
+    // (parent_tool_use_id) names the model it runs, which replaces it, once; a shell and an agent with neither say "".
+    // Claude Code reports no sub-agent's effort.
+    const { host } = await started();
+    const base = {type: 'system', uuid: '00000000-0000-0000-0000-000000000000', session_id: S} as const;
+    host.harness.emit(toolUse(S, 'm1', 'Agent', { description: 'probe', prompt: 'x', model: 'sonnet' }),
+        { ...base, subtype: 'task_started', task_type: 'local_agent', task_id: 'a1', tool_use_id: 'tool-m1', description: 'probe' } as const);
+    await settle();
+    assert.deepEqual(host.take().filter((m) => m.kind === 'child-agents'),
+        [{kind: 'child-agents', count: 1, labels: ['probe'], models: ['sonnet']}]);
+    const own = { type: 'assistant', parent_tool_use_id: 'tool-m1', session_id: S, uuid: '00000000-0000-0000-0000-000000000001',
+        message: { id: 'sub1', model: 'claude-sonnet-5-5', content: [{ type: 'text', text: 'working' }] } } as unknown as SDKMessage;
+    host.harness.emit(own, own);
+    await settle();
+    assert.deepEqual(host.take().filter((m) => m.kind === 'child-agents'),
+        [{kind: 'child-agents', count: 1, labels: ['probe'], models: ['claude-sonnet-5-5']}]);
+    host.harness.emit({ ...base, subtype: 'task_started', task_type: 'local_agent', task_id: 'a2', description: 'plain' } as const);
+    await settle();
+    assert.deepEqual(host.take().filter((m) => m.kind === 'child-agents'),
+        [{kind: 'child-agents', count: 2, labels: ['probe', 'plain'], models: ['claude-sonnet-5-5', '']}]);
+});
+
 void test('a shell is labelled only by a description its call named, and at most 64 labels go', async () => {
     // Claude Code labels a shell whose Bash call named no description with its command: friends never read that.
     const { host } = await started();
@@ -231,7 +254,10 @@ void test('wake: Claude Code 2.1.322 recorded end to end, a background agent fin
     await settle();
     host.harness.emit(...rec.slice(0, end));
     await settle();
-    assert.deepEqual(host.take().map((m) => m.kind), ['tool', 'child-agents', 'text', 'text-end', 'done']);
+    // The agent's start, then its first message, which names the model it runs (/agents).
+    const firstTurn = host.take();
+    assert.deepEqual(firstTurn.map((m) => m.kind), ['tool', 'child-agents', 'child-agents', 'text', 'text-end', 'done']);
+    assert.deepEqual(firstTurn[2], {kind: 'child-agents', count: 1, labels: ['wait a while'], models: ['claude-opus-5-5']});
     host.harness.emit(...rec.slice(end));
     await settle();
     const prompt = '1 sub-agent finished:\n- wait a while: done';

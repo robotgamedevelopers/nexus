@@ -1953,10 +1953,11 @@ export class Driver {
             case 'assistant':
                 if (m.parent_tool_use_id === null) {
                     this.assistant(m);
-                } else if (typeof m.message.model === 'string' && m.message.model !== ''
-                    && this.toolModels.get(m.parent_tool_use_id) !== m.message.model) {
+                } else if (typeof (m.message as {model?: unknown}).model === 'string'
+                    && (m.message as {model: string}).model !== ''
+                    && this.toolModels.get(m.parent_tool_use_id) !== (m.message as {model: string}).model) {
                     // A sub-agent's own message: the model it runs (/agents), told once it changes what was said.
-                    this.toolModels.set(m.parent_tool_use_id, m.message.model);
+                    this.toolModels.set(m.parent_tool_use_id, (m.message as {model: string}).model);
                     if (this.toolModels.size > 256) this.toolModels.delete(this.toolModels.keys().next().value ?? '');
                     const ids = [...this.children.keys()].slice(0, 64);
                     const models = ids.map((id) => cut(this.toolModels.get(this.taskTools.get(id) ?? '') ?? '', 120));
