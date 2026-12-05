@@ -9171,6 +9171,8 @@ bool beginWindowFrame(View& view, PrKit* kit, PrFontSet* fonts) {
         view.board->setBackgroundUpdates(surface.flags.dashboard_background_updates);
         view.board->setRetrySeconds(surface.ui.dashboard_retry_seconds);
     }
+    // The phone's list under the finger moves by the same ui_scroll as the board (finger_scroll.h).
+    view.menuScroll.tuning = surface.scroll;
     const UiMetrics askedMetrics = askedUiOf(view);
     const bool uiChanged = look.ui != askedMetrics || look.colors != surface.colors || look.words != surface.words || look.fonts != surface.fonts || look.flags != surface.flags;
     const bool scaleChanged = look.textSteps != view.askedTextSteps || look.ui != askedMetrics;
