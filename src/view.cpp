@@ -8218,6 +8218,10 @@ struct Builder {
                 // From the open session menu (session_menu_passes), the session lit there; otherwise the one shown.
                 const std::uint64_t lit = std::exchange(view.sessionMenu.archiveRow, 0);
                 if (!model.tab_count() || model.tab(model.active()).kind != TabKind::AI) break;
+                // The new session's page, before the server made it (Command-N just pressed): closed in this frame,
+                // with no question, however many sessions the AI has (FrameHost closeNewSession; Glenn, 2026-12-04:
+                // "user input cmd-w must have instant feedback.").
+                if (!lit && view.closeNewSession && view.closeNewSession()) break;
                 const std::size_t live = view.sessionList ? view.sessionList().size() : 0;
                 if (live < 2) {
                     Shortcut close = key;

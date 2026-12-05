@@ -849,6 +849,99 @@ void newSessionIsInstant() {
     }
 }
 
+// Glenn, 2026-12-04: "When I go cmd-N, i am not allowed to have cmd-W work, until the new session has initialized or done
+// something (yet it still makes noise). please always, immediately, close that new session window, clean it up in the
+// background as needed. user input cmd-w must have instant feedback.": Command-W on the new session's page before the
+// server made it closes it in the frame of the press (Mirror::closeNewPage, FrameHost closeNewSession): the session
+// shown before is back with its contents, the close cue once, no question; the session the create makes is archived
+// once when a state holds it and is never shown or listed; a refused create leaves nothing to archive; Command-N again
+// at once works, its create going once the closed one is answered (Mirror::awaitNewDeferred). Plants: drop the
+// closeNewSession call in view.cpp ArchiveSession (nothing closes: the page stays, as before); keep the wait in
+// closeNewPage (the made session is shown); push the archive twice (two closes); let the second wait take the closed
+// session (Mirror::apply without the archived_ check, or createDue ignoring dropped_).
+void commandWClosesTheNewPageAtOnce() {
+    for (const bool one : {true, false}) {   // the AI with one session before Command-N, and with two
+        Window w(one ? std::vector<std::pair<sync::SessionId, std::string>>{{1, "first"}}
+                     : std::vector<std::pair<sync::SessionId, std::string>>{{1, "first"}, {2, "second"}});
+        w.frames(2);
+        CHECK(w.transcriptHas("first"));
+        w.commandN();
+        CHECK(!w.transcriptHas("first"));       // the new page
+        const auto sent = w.link.sent.size();
+        w.heard.clear();
+        w.names.clear();
+        w.key(PrAppKey('W'), PrAppKeyCode_KeyW, style::kCommand);   // the very next frame, no server reply
+        CHECK(w.transcriptHas("first") && w.mirrorSession() == 1);  // back, in the press's frame
+        CHECK(!w.view.modal && openModal(w.view) == nullptr);
+        CHECK(w.heardOf("close") == 1 && w.names.size() == 1);
+        CHECK(w.link.sent.size() == sent && w.view.problem.empty());
+        // The server makes it later: one archive, never shown, never in the menu.
+        const sync::SessionId made = one ? 2 : 3;
+        w.open.push_back({made, "made"});
+        w.clean.insert(made);
+        w.publish();
+        w.frames(3);
+        CHECK(w.closesOf(sent, made) == 1 && w.mirrorSession() == 1 && w.transcriptHas("first"));
+        const auto rows = w.view.sessionList ? w.view.sessionList() : std::vector<SessionMenuRow>{};
+        CHECK(!rows.empty() && std::none_of(rows.begin(), rows.end(), [&](const SessionMenuRow& r) { return r.id == made; }));
+        w.publish();                            // a later state that still holds it
+        w.frames(3);
+        CHECK(w.closesOf(sent, made) == 1 && w.mirrorSession() == 1 && w.heardOf("close") == 1);
+    }
+    {   // Refused: nothing to archive, nothing shown.
+        Window w({{1, "first"}, {2, "second"}});
+        w.commandN();
+        const auto sent = w.link.sent.size();
+        w.commandW();
+        w.publish();                            // answered, no session made
+        w.frames(3);
+        CHECK(w.mirrorSession() == 1 && w.view.problem.empty());
+        for (std::size_t k = sent; k < w.link.sent.size(); ++k)     // nothing but the window's view of what it shows
+            CHECK(w.link.sent[k].kind == sync::ActionKind::View);
+    }
+    {   // What was entered on the page is held again, unsent, said plainly; nothing typed is lost.
+        Window w({{1, "first"}, {2, "second"}});
+        w.commandN();
+        for (const char c : std::string("keep me")) w.type(c);
+        w.key(PrAppKey_Enter, PrAppKeyCode_Enter);
+        w.key(PrAppKey_Enter, PrAppKeyCode_Enter);   // sent: waits for the session
+        w.commandW();
+        CHECK(w.mirrorSession() == 1 && w.ai().held == "keep me" && w.view.problem.find("Closed") != std::string::npos);
+    }
+    {   // Command-N, Command-W, Command-N again: the second page at once; its create goes once the first is answered,
+        // and it takes its own session, never the closed one.
+        Window w({{1, "first"}, {2, "second"}});
+        w.commandN();
+        const auto creates = [&] {
+            return std::count_if(w.link.sent.begin(), w.link.sent.end(),
+                                 [](const sync::Action& a) { return a.kind == sync::ActionKind::Create; });
+        };
+        CHECK(creates() == 1);
+        w.commandW();
+        const auto news = w.heardOf("new");
+        w.commandN();
+        CHECK(!w.transcriptHas("first") && w.heardOf("new") == news + 1 && creates() == 1);   // the page, no create yet
+        // A state from before the first create was answered: the second still waits.
+        std::uint64_t first = 0;
+        for (std::size_t k = 0; k < w.link.sent.size(); ++k)
+            if (w.link.sent[k].kind == sync::ActionKind::Create) first = k + 1;
+        w.publish();
+        w.link.state.sessions.setNextAction(first);
+        w.frames(2);
+        CHECK(creates() == 1 && !w.transcriptHas("first"));
+        const auto sent = w.link.sent.size();
+        w.open.push_back({3, "closed one"});
+        w.clean.insert(3);
+        w.publish();                            // the first create answered: session 3
+        w.frames(2);
+        CHECK(w.closesOf(sent, 3) == 1 && creates() == 2 && !w.transcriptHas("closed one"));
+        w.open.push_back({4, "wanted"});
+        w.publish();
+        w.frames(2);
+        CHECK(w.transcriptHas("wanted") && !w.transcriptHas("closed one") && w.closesOf(sent, 4) == 0);
+    }
+}
+
 // Command-Down opens the menu under the AI's tab in the frame of the press, before the key is let go: the shown session
 // lit, nothing shown yet, aligned left under the tab as a click opens it, the tab's text the AI's name alone, the caret
 // still in the prompt. Command-Up opens it the same way. Plants: open on the lift (KeyUp) rather than the press; light
@@ -1774,6 +1867,7 @@ int main(int argc, char** argv) {
     archiveAsksFirst();
     cleanArchivesWithoutAsking();
     newSessionIsInstant();
+    commandWClosesTheNewPageAtOnce();
     switchBackIsInstant();
     lastSessionKeepsCommandW();
     everyCloseRequestsTheCloseCueOnce();

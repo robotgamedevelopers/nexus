@@ -545,6 +545,7 @@ private:
     // Entered on a new session's page before the server made it (Command-N), by Tab::id: sent once it is made.
     std::map<std::size_t, std::vector<sync::Action>> afterCreate_;
     void sendAfterCreate();
+    void newPagesAfterApply();
     // Whether an Enter in the active tab would go to sign-in rather than send (activateSignIn's answer, without acting).
     bool signInTakesEnter() const;
     struct LimitSelection { uint64_t request, action; };

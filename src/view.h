@@ -764,6 +764,8 @@ struct View {
     // transcript is a notice, from its first, and nothing is queued (sync::SessionView). False when it cannot tell (not
     // in the state, or its transcript's start not held); unset, always false. For Command-W's no-question archive.
     std::function<bool(std::uint64_t)> sessionLooksClean;
+    // Command-W on a new session's page the server has not made yet: closed at once (FrameHost); false for none.
+    std::function<bool()> closeNewSession;
     std::function<void()> closeSession;         // /close confirmed on an AI's tab: a close of the session it shows,
                                                 // for the server to decide (sync/client.h closeActions); unset, none
     // With a server: the AI's text still growing in the session an AI's tab (by Tab::id) shows, the open entry

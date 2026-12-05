@@ -13,11 +13,13 @@
 (***************************************************************************)
 EXTENDS Integers, Sequences, TLC, TabSessionsTraceData
 
-VARIABLES open, nextId, held, shown, want, asked, answered, ev, l
+VARIABLES open, nextId, held, shown, want, asked, answered, drop, dropAsked, dropAnswered, dropKeep, deferred, archived, twice, lastMade, doomed, doomedAll, ev, l
 
-S == INSTANCE TabSessions WITH MaxId <- TraceMaxId, MaxOpen <- TraceMaxOpen, Bug <- "none"
+S == INSTANCE TabSessions WITH MaxId <- TraceMaxId, MaxOpen <- TraceMaxOpen, Bug <- "none", OthersMake <- TRUE
 
 ASSUME Len(Trace) >= 1
+
+stateVars == <<open, nextId, held, shown, want, asked, answered, drop, dropAsked, dropAnswered, dropKeep, deferred, archived, twice, lastMade, doomed, doomedAll, ev>>
 
 Step(r) ==
     CASE r.op = "make"     -> S!Make
@@ -26,22 +28,29 @@ Step(r) ==
       [] r.op = "receive"  -> S!Receive
       [] r.op = "new"      -> S!New
       [] r.op = "pick"     -> S!Pick(r.arg)
-      [] r.op = "nopick"   -> ~ENABLED S!Pick(r.arg) /\ UNCHANGED <<open, nextId, held, shown, want, asked, answered, ev>>
-      [] r.op = "nonew"    -> ~ENABLED S!New /\ UNCHANGED <<open, nextId, held, shown, want, asked, answered, ev>>
+      [] r.op = "closenew" -> S!CloseNew
+      [] r.op = "nopick"   -> ~ENABLED S!Pick(r.arg) /\ UNCHANGED stateVars
+      [] r.op = "nonew"    -> ~ENABLED S!New /\ UNCHANGED stateVars
       [] OTHER             -> FALSE
 
 \* The state is the code's in record r.
 Is(r) ==
     /\ open = r.open /\ nextId = r.nextId /\ held = r.held /\ shown = r.shown /\ want = r.want
     /\ asked = r.asked /\ answered = r.answered
+    /\ drop = r.drop /\ dropAsked = r.dropAsked /\ dropAnswered = r.dropAnswered /\ dropKeep = r.dropKeep /\ deferred = r.deferred
+    /\ archived = r.archived /\ twice = r.twice /\ lastMade = r.lastMade /\ doomed = r.doomed
+    /\ doomedAll = r.doomedAll
 
 IsNext(r) ==
     /\ open' = r.open /\ nextId' = r.nextId /\ held' = r.held /\ shown' = r.shown /\ want' = r.want
     /\ asked' = r.asked /\ answered' = r.answered
+    /\ drop' = r.drop /\ dropAsked' = r.dropAsked /\ dropAnswered' = r.dropAnswered /\ dropKeep' = r.dropKeep /\ deferred' = r.deferred
+    /\ archived' = r.archived /\ twice' = r.twice /\ lastMade' = r.lastMade /\ doomed' = r.doomed
+    /\ doomedAll' = r.doomedAll
 
 TraceMatches == Is(Trace[l])
 
-traceVars == <<open, nextId, held, shown, want, asked, answered, ev, l>>
+traceVars == <<open, nextId, held, shown, want, asked, answered, drop, dropAsked, dropAnswered, dropKeep, deferred, archived, twice, lastMade, doomed, doomedAll, ev, l>>
 
 TraceInit == S!Init /\ l = 1
 
@@ -58,4 +67,7 @@ NoStaleWait == S!NoStaleWait
 NewIsShown == S!NewIsShown
 ChoiceStays == S!ChoiceStays
 WaitEnds == S!WaitEnds
+OneCreateOut == S!OneCreateOut
+ShownNotArchived == S!ShownNotArchived
+ArchiveOnce == S!ArchiveOnce
 =============================================================================

@@ -1063,6 +1063,14 @@ tlc_test(tlc_tab_sessions_witness_first TabSessions witnesses/WTabSessionsFirst.
 tlc_test(tlc_tab_sessions_witness_lost TabSessions witnesses/WTabSessionsLost.cfg action PROPERTY NewIsShown)
 tlc_test(tlc_tab_sessions_witness_stuck TabSessions witnesses/WTabSessionsStuck.cfg action PROPERTY WaitEnds)
 tlc_test(tlc_tab_sessions_witness_oldest TabSessions witnesses/WTabSessionsOldest.cfg action PROPERTY NeighbourShown)
+# Command-W on the new page before its session came (CloseNew): with no other window making sessions, the closed page's
+# session never shown, archived once, only it; witnesses: the wait kept (shown when it comes), the create forgotten
+# (never archived), the archive sent at every state, an archived session given way to.
+tlc_test(tlc_tab_sessions_own TabSessions TabSessionsOwn.cfg pass)
+tlc_test(tlc_tab_sessions_witness_late TabSessions witnesses/WTabSessionsLate.cfg invariant PROPERTY NeverShowsClosed)
+tlc_test(tlc_tab_sessions_witness_forget TabSessions witnesses/WTabSessionsForget.cfg action PROPERTY ArchiveSent)
+tlc_test(tlc_tab_sessions_witness_again TabSessions witnesses/WTabSessionsAgain.cfg invariant PROPERTY ArchiveOnce)
+tlc_test(tlc_tab_sessions_witness_show TabSessions witnesses/WTabSessionsShow.cfg invariant PROPERTY ShownNotArchived)
 foreach(seed 1 2 3)
     tlc_test(tlc_tab_sessions_trace_seed_${seed} TabSessionsTrace TabSessionsTrace.cfg pass
              SIMPLEWALK tab_sessions_walk DATA TabSessionsTraceData SEED ${seed} STEPS 400)
