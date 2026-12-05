@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <ctime>
 #include <map>
+#include <sstream>
 
 namespace nexus::housekeeping {
 
@@ -424,6 +425,10 @@ void Schedule::started(std::int64_t now, bool pressure) {
     if (pressure) lastPressure_ = now;
 }
 
+void Schedule::adopt(const Running& run) {
+    (void)run;  // red first: the rule's test before the rule
+}
+
 std::int64_t Schedule::waitSeconds(std::int64_t now, const Settings& settings) const {
     if (running_) return settings.pressureCheckSeconds;
     const std::int64_t look = lookedAt_ < 0 ? now : lookedAt_ + settings.pressureCheckSeconds;
@@ -572,6 +577,26 @@ std::string ageText(std::int64_t seconds) {
     if (seconds >= 2 * 3600) return unit(seconds / 3600, "hour");
     if (seconds >= 2 * 60) return unit(seconds / 60, "minute");
     return unit(seconds, "second");
+}
+
+std::string runningText(const Running& run, bool dryRun) {
+    return "housekeeping: running since " + timeText(run.started) + " (" + run.reason + (dryRun ? ", dry run" : "") +
+        ")\nprocess " + std::to_string(run.pid) + " started " + std::to_string(run.started) + " reason " + run.reason +
+        "\n";
+}
+
+std::optional<Running> runningFrom(const std::string& status) {
+    if (status.rfind("housekeeping: running since ", 0) != 0) return std::nullopt;
+    const auto line = status.find("\nprocess ");
+    if (line == std::string::npos) return std::nullopt;   // a run from before this line: it names no process
+    std::istringstream in(status.substr(line + 9));
+    Running run;
+    std::string started, reason;
+    if (!(in >> run.pid >> started >> run.started >> reason) || started != "started" || reason != "reason" ||
+            run.pid <= 0 || run.started <= 0)
+        return std::nullopt;
+    std::getline(in >> std::ws, run.reason);
+    return run;
 }
 
 std::string timeText(std::int64_t seconds) {

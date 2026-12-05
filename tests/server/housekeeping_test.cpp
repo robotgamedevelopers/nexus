@@ -318,6 +318,30 @@ void schedule() {
     check(!look.lookDue(start + 10, s) && look.lookDue(start + s.pressureCheckSeconds, s), "then each check time");
     check(look.waitSeconds(start, s) == s.pressureCheckSeconds, "the poll waits for the next look",
         std::to_string(look.waitSeconds(start, s)));
+    // At most one run at a time, across swaps (2026-12-05: four runs at once on the Studio, one left by each swap of
+    // the day, three of them for aurora's low disk): the image swapped to adopts the run its image before started, as
+    // its status names it, rather than start a second beside it. While the adopted run goes nothing is due, however
+    // low the disk; after it, the pressure repeat and the timer count from its start. Plant: make Schedule::adopt do
+    // nothing; the swapped-to schedule starts a second pressure run at once.
+    const Running going{4242, start - 600, "pressure: /Volumes/nova has 8.0 GiB free of 1800.0 GiB"};
+    check(runningFrom(runningText(going, false)) == std::optional<Running>(going), "the status names the run going");
+    check(!runningFrom("housekeeping: running since 2026-12-05 14:35:16 UTC (timer)\n"),
+          "a run from before names no process: nothing to adopt");
+    check(!runningFrom(runningText(going, false).substr(0, 20)) && !runningFrom("housekeeping: last run ..."),
+          "an ended run's status, or garbage, names none");
+    Schedule swapped(start);                        // the image swapped to: a schedule of its own, from now
+    check(swapped.due(start, {full}, s).has_value(), "with nothing adopted a low disk starts a run at once");
+    swapped.adopt(going);
+    check(swapped.running() && !swapped.due(start, {full}, s) && !swapped.due(start + s.everySeconds, {full}, s),
+          "an adopted run: nothing is due while it goes");
+    swapped.ended();
+    check(!swapped.due(start + 60, {full}, s), "after it, no pressure run within the repeat of its start");
+    check(swapped.due(going.started + s.pressureRepeatSeconds, {full}, s).has_value(), "then again while it stays low");
+    Schedule timed(start);
+    timed.adopt({4243, start - 60, "timer"});
+    timed.ended();
+    check(!timed.due(start + s.firstSeconds, {roomy}, s), "an adopted timer run: the next timer counts from it");
+    check(timed.due(start - 60 + s.everySeconds, {roomy}, s) == std::optional<std::string>("timer"), "then the timer");
 }
 
 void args() {
