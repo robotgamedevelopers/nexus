@@ -1417,7 +1417,14 @@ struct Builder {
             cardRecord.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(tree, &cardBox);
             prLayoutTreeFrameSetStyle(tree, card, prLayoutStyleIntern(tree, &cardRecord));
         }
-        const auto cardDecoration = prLayoutDecorationStyleRecord(tree, cardRecord.groups[PrLayoutGroup_Decoration]);
+        auto cardDecoration = prLayoutDecorationStyleRecord(tree, cardRecord.groups[PrLayoutGroup_Decoration]);
+        // A modal is never square (Glenn, 2026-12-04: "Always rounded rectangle dialog. not square."): a card that
+        // came square is rounded here, before the outline takes its corners.
+        if (square(card)) {
+            roundCard(card);
+            cardRecord = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, card));
+            cardDecoration = prLayoutDecorationStyleRecord(tree, cardRecord.groups[PrLayoutGroup_Decoration]);
+        }
         auto box = prLayoutBoxStyleDefault();
         box.display = PrLayoutDisplay_Block;
         box.position = PrLayoutPosition_Absolute;
@@ -6930,15 +6937,11 @@ struct Builder {
             return;
         }
         view.secretPasted = false;
-        PrKitDialog dialog{};
-        dialog.key = prHashString(sv("secret"), 0);
         const std::string title = asking->account + ": " + asking->what;
-        dialog.title = sv(title);
-        const PrLayoutNode body = prKitDialog(kit, window, dialog, typedDialogStyle());
-        dimDialogBackdrop(body);
+        const PrLayoutNode body = dialogCard(window, prHashString(sv("secret"), 0), title);
         if (body != kPrLayoutNodeNone) {
-            popupShown("secret", prLayoutNodeParent(tree, body));
-            modalOutline(prLayoutNodeParent(tree, body));
+            popupShown("secret", prLayoutTreeFrameParent(tree, body));
+            modalOutline(prLayoutTreeFrameParent(tree, body));
         }
         if (body == kPrLayoutNodeNone) {
             // The person closed it (Escape, the close button, a press outside): the request is cancelled.
@@ -6962,6 +6965,7 @@ struct Builder {
                 if (i == selected) prUiSetFocus(ui, button);
                 if (prKitActivated(kit, button) || (selected == i && uiKey(body, keys.confirm))) {
                     const auto picked = name;
+                    modalCue(view, true);
                     view.secrets->openVault("show", picked);
                     break;
                 }
@@ -7017,6 +7021,7 @@ struct Builder {
         view.secretPasted = false;
         // A paste that leaves nothing to give (empty, or spaces and quotes alone) gives nothing.
         if ((enter || pasted) && !askValue(view.secrets->typed()).empty()) {
+            modalCue(view, true);
             view.secrets->submit();
             prKitSetOpen(kit, window, false);   // gone this round: the answer is on its way, nothing waits for it
             view.secretShown = 0;
@@ -7356,9 +7361,9 @@ struct Builder {
         }
     }
 
-    // The signed-in accounts dialog, the /account card and the /logout dialog (openAccountDialog): Prax's dialog, over the
-    // AI's page. The first lists the signed-in accounts, the current one checked, and look.words.sign_in_another; /account
-    // all linked accounts, signed in or not; /logout asks to confirm, naming the email. Closing one changes nothing.
+    // The signed-in accounts dialog and the /account card (openAccountDialog): Prax's dialog (dialogCard), over the AI's
+    // page. The first lists the signed-in accounts, the current one checked, and look.words.sign_in_another; /account
+    // all linked accounts, signed in or not. Closing one changes nothing. (/logout asks with the policy's logout modal.)
     void accountDialog(PrLayoutNode window) {
         auto& menu = view.accounts;
         using Dialog = AccountMenuView::Dialog;
@@ -7377,17 +7382,18 @@ struct Builder {
             prKitSetOpen(kit, window, true);
             menu.dialogShown = true;
         }
-        const std::string& title = (menu.dialog == Dialog::Account || menu.dialog == Dialog::Select) ? look.words.account_title : menu.slotPicker() ? look.words.sign_in_title : look.words.sign_out_title;
-        PrKitDialog dialog{};
-        dialog.key = prHashString(sv(std::string("account-dialog/") + title), 0);
-        dialog.title = sv(std::string_view(title));
-        const PrLayoutNode body = menu.slotPicker() ?
-            prKitModal(kit, window, {.key = dialog.key}, typedDialogStyle().modal) :
-            prKitDialog(kit, window, dialog, typedDialogStyle());
-        dimDialogBackdrop(body);
+        const std::string& title = menu.slotPicker() ? look.words.sign_in_title : look.words.account_title;
+        const PrUiKey key = prHashString(sv(std::string("account-dialog/") + title), 0);
+        PrLayoutNode body = kPrLayoutNodeNone;
+        if (menu.slotPicker()) {
+            body = prKitModal(kit, window, {.key = key}, typedDialogStyle().modal);
+            dimDialogBackdrop(body);
+        } else {
+            body = dialogCard(window, key, title);
+        }
         if (body != kPrLayoutNodeNone) {
-            popupShown(menu.slotPicker() ? "account_modal" : "account_dialog", menu.slotPicker() ? body : prLayoutNodeParent(tree, body));
-            if (!menu.slotPicker()) modalOutline(prLayoutNodeParent(tree, body));   // the slot picker's card is outlined in accountSelector
+            popupShown(menu.slotPicker() ? "account_modal" : "account_dialog", menu.slotPicker() ? body : prLayoutTreeFrameParent(tree, body));
+            if (!menu.slotPicker()) modalOutline(prLayoutTreeFrameParent(tree, body));   // the slot picker's card is outlined in accountSelector
         }
         if (body == kPrLayoutNodeNone) {
             if (!fresh) {
@@ -7399,22 +7405,6 @@ struct Builder {
         auto about = textStyle(PrKitTextRole_Body, PrKitTone_Primary);
         about.wrap = PrKitWrap_Wrap;
         const std::string name(model.tab(model.active()).displayName());
-        if (menu.dialog == Dialog::Logout) {
-            label(body, uiFormat(look.words.logout_confirmation, {{"ai", name}, {"account", menu.logoutShown}}), about);
-            label(body, uiFormat(look.words.logout_needs_sign_in,
-                {{"ai", name}, {"account", menu.logoutNext}}), textStyle(PrKitTextRole_BodySmall, PrKitTone_Muted));
-            const auto row = prKitBox(kit, body, {}, {.direction = PrKitDirection_Row, .align = PrKitAlign_Center});
-            const auto cancel = prKitButton(kit, row, {.key = prHashString(sv("logout-cancel"), 0), .text = sv(look.words.cancel)}, {});
-            const auto confirm = prKitButton(kit, row, {.key = prHashString(sv("logout-confirm"), 0), .text = sv(look.words.sign_out_title)},
-                                             {.variant = PrKitButtonVariant_Primary});
-            if (prKitActivated(kit, cancel)) menu.dialog = Dialog::None;
-            if (prKitActivated(kit, confirm)) {
-                menu.dialog = Dialog::None;
-                if (view.logout && !view.logout() && view.problem.empty())
-                    view.problem = look.words.logout_failed;
-            }
-            return;
-        }
         if (menu.slotPicker()) {
             const auto count = menu.dialogRows.size();
             if (count) menu.loginHighlighted = std::min(menu.loginHighlighted, count - 1);
@@ -7454,7 +7444,7 @@ struct Builder {
         if (chosen->signIn) {
             openAccountDialog(view, Dialog::Select);
         } else if (!chosen->current && view.switchAccount) {
-            if (view.playChirp) view.playChirp(view.windowApp.surface.confirmChirp);
+            modalCue(view, true);           // the modals' one accept cue
             view.switchAccount(chosen->account);
         }
     }
@@ -7557,7 +7547,7 @@ struct Builder {
             view.lastHighlightedAccount.clear();
         secretDialog(window);
         serverDialog(window);
-        archiveDialog(window);
+        modalCard(window);
         view.help.bannerNode = kPrLayoutNodeNone;
         if (view.help.open) helpSheet(window);
         else {
@@ -7572,60 +7562,153 @@ struct Builder {
     // what to type, one field with the kept server or what is typed, and the reason the last Enter was not taken.
     // Enter checks it: a good address is kept and used; a bad one stays, with its reason under the field. Closing it
     // keeps the server there was; with none kept it opens again, as the window has nothing to connect to.
-    static constexpr const char* kArchiveTitle = "Archive session";
-    static constexpr const char* kArchiveQuestion = "Do you really want to archive this session?";
-
-    // Command-W's question (AGENTS.md "Sessions"): a modal of Prax's over the dimmed window, "Do you really want to
-    // archive this session?", with "yes" and "no". Enter or a click on yes archives (view.archiveSession); Escape or a
-    // click on no leaves the session as it was. Nothing under it takes input while it asks.
-    void archiveDialog(PrLayoutNode window) {
-        if (view.archiveAsk == 0 || asking != nullptr) {
-            if (view.archiveShown) prKitSetOpen(kit, window, false);
-            view.archiveShown = false;
-            view.archiveYes = view.archiveNo = view.archiveQuestion = kPrLayoutNodeNone;
-            if (asking != nullptr) view.archiveAsk = 0;
-            return;
-        }
-        const bool fresh = !view.archiveShown;
-        if (fresh) {
-            prKitSetOpen(kit, window, true);
-            view.archiveShown = true;
-        }
+    // Prax's dialog (a title bar with a close box over a body) for the dialogs that still hold fields of their own (the
+    // server, account and secret dialogs; the policy's modals are modalCard's), rounded (Glenn, 2026-12-04: "Always
+    // rounded rectangle dialog. not square."): centred on the whole window (or at its top where the view asks,
+    // typedDialogStyle) over the dimmed window, its corners message_card.radius, clipping its title bar to them, and
+    // every control in it (roundControls, and `control` on what the caller adds) message_card.selected_radius.
+    // Returns its body, or none while it is closed.
+    PrLayoutNode dialogCard(PrLayoutNode trigger, PrUiKey key, std::string_view title) {
         PrKitDialog dialog{};
-        dialog.key = prHashString(sv("archive-session"), 0);
-        dialog.title = sv(std::string_view(kArchiveTitle));
-        const PrLayoutNode body = prKitDialog(kit, window, dialog, typedDialogStyle());
+        dialog.key = key;
+        dialog.title = sv(title);
+        const PrLayoutNode body = prKitDialog(kit, trigger, dialog, typedDialogStyle());
         dimDialogBackdrop(body);
-        if (body == kPrLayoutNodeNone) {
-            // Escape, or Prax's own dismissal: no.
-            view.archiveAsk = 0;
-            view.archiveShown = false;
-            view.archiveYes = view.archiveNo = view.archiveQuestion = kPrLayoutNodeNone;
+        if (body == kPrLayoutNodeNone) return body;
+        const PrLayoutNode card = prLayoutTreeFrameParent(tree, body);
+        roundCard(card);
+        auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, card));
+        auto box = prLayoutBoxStyleRecord(tree, record.groups[PrLayoutGroup_Box]);
+        box.overflowX = box.overflowY = PrLayoutOverflow_Hidden;     // the title bar inside the round corners
+        record.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(tree, &box);
+        prLayoutTreeFrameSetStyle(tree, card, prLayoutStyleIntern(tree, &record));
+        return body;
+    }
+
+    // `node`'s corners, all four, `r` px.
+    void setCorners(PrLayoutNode node, float r) {
+        auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, node));
+        auto decoration = prLayoutDecorationStyleRecord(tree, record.groups[PrLayoutGroup_Decoration]);
+        radius(decoration, std::max(0.0f, r));
+        record.groups[PrLayoutGroup_Decoration] = prLayoutDecorationStyleIntern(tree, &decoration);
+        prLayoutTreeFrameSetStyle(tree, node, prLayoutStyleIntern(tree, &record));
+    }
+
+    // A modal card's corners: message_card.radius, the popups' corner.
+    void roundCard(PrLayoutNode card) {
+        if (card != kPrLayoutNodeNone) setCorners(card, look.messageCard.radius * k());
+    }
+
+    // A control in a modal (a button and its fill, a field, a row): message_card.selected_radius, the corner the
+    // selector's selected row has. Returns the node.
+    PrLayoutNode control(PrLayoutNode node) {
+        if (node != kPrLayoutNodeNone) setCorners(node, look.messageCard.selectedRadius * k());
+        return node;
+    }
+
+    bool square(PrLayoutNode node) {
+        const auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, node));
+        const auto d = prLayoutDecorationStyleRecord(tree, record.groups[PrLayoutGroup_Decoration]);
+        return std::all_of(std::begin(d.radii), std::end(d.radii), [](PrLayoutLength l) { return l.bits == px(0).bits; });
+    }
+
+    // Every box this frame made under `node` that paints (a fill, a border or an outline) with square corners, made a
+    // control (`control`): what Prax puts in a card of its own accord, such as its dialog's close box. It walks the
+    // children the frame made again, as they stood when the last frame was committed.
+    void roundControls(PrLayoutNode node) {
+        for (PrLayoutNode c = prLayoutNodeFirstChild(tree, node); c != kPrLayoutNodeNone; c = prLayoutNodeNextSibling(tree, c)) {
+            if (!(prLayoutNodeKind(tree, c) & PrLayoutNodeKindFlag_Box) ||
+                    prLayoutTreeFrameOrder(tree, c) == kPrLayoutFrameNotCreated || prLayoutTreeFrameParent(tree, c) != node)
+                continue;
+            const auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, c));
+            const auto d = prLayoutDecorationStyleRecord(tree, record.groups[PrLayoutGroup_Decoration]);
+            bool paints = d.background.a > 0 || d.outlineStyle != PrDrawBorderStyle_None;
+            for (int side = 0; side < PrRectSide_Count; ++side) paints = paints || d.borderStyle[side] != PrDrawBorderStyle_None;
+            if (paints && square(c)) control(c);
+            roundControls(c);
+        }
+    }
+
+    // Once the frame's popups are built (buildWindow): each card round, and what paints in it never square.
+    void roundPopups() {
+        for (const auto& p : view.popups) {
+            if (p.card == kPrLayoutNodeNone || !prLayoutNodeIsValid(tree, p.card) ||
+                    prLayoutTreeFrameOrder(tree, p.card) == kPrLayoutFrameNotCreated)
+                continue;
+            if (square(p.card)) roundCard(p.card);
+            roundControls(p.card);
+        }
+    }
+
+    // The modal that shows (View::modal), drawn from its policy declaration (window_app.h ModalSpec; window.star
+    // _modals), the one way every policy modal is drawn (Glenn, 2026-12-04: "All modals should be one thing, with
+    // configuration passed in from starlark"): Prax's modal over the dimmed window, centred on the whole window, its card
+    // the message card's (selectorModalCard: message_card's fill, ink and radius, the pulsing orange outline); its title,
+    // its lines under it, its buttons in a row on the left, each a control (`control`). A click on a button answers it
+    // (answerModal); Enter and Escape answer it in FrameHost::route and dismissModal, on their press. Nothing under it
+    // takes input while it shows.
+    void modalCard(PrLayoutNode window) {
+        const ModalSpec* spec = nullptr;
+        if (view.modal) {
+            const auto& modals = view.windowApp.surface.modals;
+            const auto it = modals.find(view.modal->id);
+            const bool here = model.tab_count() && model.tab(model.active()).id == view.modal->tab;
+            if (it == modals.end() || !here || asking != nullptr) view.modal.reset();
+            else spec = &it->second;
+        }
+        view.modalButtons.clear();
+        if (!view.modal) {
+            if (view.modalShown) prKitSetOpen(kit, window, false);
+            view.modalShown = false;
             return;
         }
-        popupShown("archive", prLayoutNodeParent(tree, body));
-        modalOutline(prLayoutNodeParent(tree, body));
-        // The question in the body, where it wraps to the card: a title is one line and was cut at the card's edge.
-        auto question = textStyle(PrKitTextRole_Body, PrKitTone_Primary);
-        question.wrap = PrKitWrap_Wrap;
-        view.archiveQuestion = label(body, kArchiveQuestion, question);
-        const bool enter = uiKey(body, view.windowApp.surface.keys.confirm);
-        PrKitBoxStyle buttons{};
-        buttons.direction = PrKitDirection_Row;
-        const auto row = prKitStack(kit, body, {.key = prHashString(sv("archive-buttons"), 0)}, buttons);
-        const auto yes = prKitButton(kit, row, {.key = prHashString(sv("archive-yes"), 0), .text = sv("yes")},
-                                     {.variant = PrKitButtonVariant_Primary, .size = PrKitControlSize_Sm});
-        const auto no = prKitButton(kit, row, {.key = prHashString(sv("archive-no"), 0), .text = sv("no")},
-                                    {.variant = PrKitButtonVariant_Ghost, .size = PrKitControlSize_Sm});
-        view.archiveYes = yes;
-        view.archiveNo = no;
-        const std::uint64_t id = view.archiveAsk;
-        if (enter || prKitActivated(kit, yes)) {
-            view.archiveAsk = 0;
-            if (view.archiveSession) view.archiveSession(id);
-        } else if (prKitActivated(kit, no)) {
-            view.archiveAsk = 0;
+        if (!view.modalShown) {
+            prKitSetOpen(kit, window, true);
+            view.modalShown = true;
         }
+        const PrLayoutNode card = prKitModal(kit, window, {.key = prHashString(sv("modal/" + view.modal->id), 0)},
+                                             typedDialogStyle().modal);
+        dimDialogBackdrop(card);
+        if (card == kPrLayoutNodeNone) {
+            // Prax's own dismissal (a press outside): no.
+            view.modalShown = false;
+            answerModal(view, false);
+            return;
+        }
+        popupShown("modal", card);
+        selectorModalCard(card, look.messageCard.selectorWidthEm, false);
+        auto title = textStyle(PrKitTextRole_Display, PrKitTone_Inverse);
+        title.wrap = PrKitWrap_Wrap;
+        label(card, spec->title, title);
+        for (const auto& line : spec->lines) {
+            auto style = textStyle(PrKitTextRole_Body, PrKitTone_Inverse);
+            style.wrap = PrKitWrap_Wrap;
+            label(card, uiFormat(line, view.modal->fields), style);
+        }
+        PrKitBoxStyle row{};
+        row.direction = PrKitDirection_Row;
+        row.align = PrKitAlign_Center;
+        row.gap = look.ui.bubble_padding_y * k();
+        row.place.margin.top = look.messageCard.headingGap * kit->theme.types[PrKitTextRole_Body].lineHeight;
+        const auto buttons = prKitStack(kit, card, {.key = prHashString(sv("modal-buttons"), 0)}, row);
+        std::optional<bool> answer;
+        for (const auto& b : spec->buttons) {
+            const auto button = control(prKitButton(kit, buttons, {.key = prHashString(sv("modal-button/" + b.role), 0),
+                .text = sv(b.label)}, {.variant = PrKitButtonVariant(b.role == "yes" ? PrKitButtonVariant_Primary :
+                                                                     PrKitButtonVariant_Default)}));
+            // As tall as a line of the body's text and the bubbles' padding, with that padding at its ends: Prax's
+            // control height is for its own small text, and the body's size ran past it.
+            const float line = kit->theme.types[PrKitTextRole_Body].lineHeight;
+            auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, button));
+            auto box = prLayoutBoxStyleRecord(tree, record.groups[PrLayoutGroup_Box]);
+            box.height = box.minHeight = px(line + look.ui.bubble_padding_y * k());
+            box.padding[PrRectSide_Left] = box.padding[PrRectSide_Right] = px(look.ui.bubble_padding_x * k());
+            record.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(tree, &box);
+            prLayoutTreeFrameSetStyle(tree, button, prLayoutStyleIntern(tree, &record));
+            view.modalButtons.push_back(button);
+            if (prKitActivated(kit, button)) answer = b.role == "yes";
+        }
+        if (answer) answerModal(view, *answer);
     }
 
     void serverDialog(PrLayoutNode window) {
@@ -7642,14 +7725,10 @@ struct Builder {
             prKitSetOpen(kit, window, true);
             view.serverShown = true;
         }
-        PrKitDialog dialog{};
-        dialog.key = prHashString(sv("server"), 0);
-        dialog.title = sv(look.words.server_title);
-        const PrLayoutNode body = prKitDialog(kit, window, dialog, typedDialogStyle());
-        dimDialogBackdrop(body);
+        const PrLayoutNode body = dialogCard(window, prHashString(sv("server"), 0), look.words.server_title);
         if (body != kPrLayoutNodeNone) {
-            popupShown("server", prLayoutNodeParent(tree, body));
-            modalOutline(prLayoutNodeParent(tree, body));
+            popupShown("server", prLayoutTreeFrameParent(tree, body));
+            modalOutline(prLayoutTreeFrameParent(tree, body));
         }
         if (body == kPrLayoutNodeNone) {
             if (!fresh) choice->cancel();
@@ -7677,7 +7756,10 @@ struct Builder {
             problem.wrap = PrKitWrap_Wrap;
             label(body, std::string(choice->problem()), problem);
         }
-        if (enter) choice->submit();
+        if (enter) {
+            modalCue(view, true);
+            choice->submit();
+        }
     }
 
     std::string policyUiState(const Tab* active) {
@@ -8111,8 +8193,8 @@ struct Builder {
                     break;
                 }
                 const std::uint64_t id = view.shownSession ? view.shownSession() : 0;
-                if (id != 0) view.archiveAsk = id;
-                else view.problem = "This tab shows no session that can be archived.";
+                if (id == 0) view.problem = "This tab shows no session that can be archived.";
+                else openModalCard(view, "archive_session", id);
                 break;
             }
         }
@@ -9304,6 +9386,37 @@ bool routePromptPointer(View& view, PrUi* ui, const PrAppEvent& event) {
     return true;
 }
 
+bool openModalCard(View& view, std::string id, std::uint64_t subject, std::map<std::string, std::string> fields) {
+    if (!view.model || !view.model->tab_count() || !view.windowApp.surface.modals.count(id)) return false;
+    view.modal = View::ModalAsk{std::move(id), view.model->tab(view.model->active()).id, subject, std::move(fields)};
+    return true;
+}
+
+void modalCue(View& view, bool accept) {
+    view.chirp(accept ? view.windowApp.surface.confirmChirp : view.windowApp.surface.cancelChirp);
+}
+
+void answerModal(View& view, bool yes, bool cue) {
+    if (!view.modal) return;
+    const View::ModalAsk ask = std::move(*view.modal);
+    view.modal.reset();
+    view.modalButtons.clear();
+    const auto& modals = view.windowApp.surface.modals;
+    const auto it = modals.find(ask.id);
+    // The modals' one pair of cues, but an action that plays its own (own_cue) plays it instead of the accept cue.
+    if (cue && !(yes && it != modals.end() && it->second.ownCue)) modalCue(view, yes);
+    if (!yes || it == modals.end()) return;
+    const std::string& action = it->second.action;
+    if (action == "archive_session") {
+        // A session closes: the close cue (sounds.close), on the input. When the one close point plays it for every
+        // closed tab and session (the close-cue work), this line goes there.
+        if (it->second.ownCue) view.chirp(view.windowApp.surface.closeChirp);
+        if (view.archiveSession) view.archiveSession(ask.subject);
+    } else if (action == "logout") {
+        if (view.logout && !view.logout() && view.problem.empty()) view.problem = view.look->words.logout_failed;
+    }
+}
+
 bool openAccountDialog(View& view, AccountMenuView::Dialog dialog) {
     using Dialog = AccountMenuView::Dialog;
     auto& menu = view.accounts;
@@ -9333,6 +9446,12 @@ bool openAccountDialog(View& view, AccountMenuView::Dialog dialog) {
             if (view.problem.empty()) view.problem = view.look->words.connect_sign_out;
             return false;
         }
+        // /logout asks with the policy's logout modal (window.star _modals); its yes signs the AI out (answerModal).
+        menu.dialog = Dialog::None;
+        menu.dialogTab = tab.id;    // the tab the sign-out is for (FrameHost's logout checks it)
+        if (!openModalCard(view, "logout", 0, {{"ai", name}, {"account", menu.logoutShown}})) return false;
+        view.problem.clear();
+        return true;
     } else {
         return false;
     }
@@ -9385,7 +9504,7 @@ static bool sessionMenuAnchor(View& view, PrLayoutTree* tree, MenuBox& box, floa
 static bool sessionMenuFree(const View& view) {
     return view.accounts.dialog == AccountMenuView::Dialog::None &&
         (view.secrets == nullptr || view.secrets->showing() == nullptr) && !view.accountPicker &&
-        view.choiceKind.empty() && !view.help.open && view.archiveAsk == 0;
+        view.choiceKind.empty() && !view.help.open && !view.modal;
 }
 
 bool commandSessionMenu(View& view, PrLayoutTree* tree, int step) {
@@ -9725,7 +9844,7 @@ std::string_view askValue(std::string_view text) {
 const char* openModal(const View& view) {
     using Dialog = AccountMenuView::Dialog;
     if (view.help.open) return "help";
-    if (view.archiveAsk != 0) return "archive";
+    if (view.modal) return "modal";
     if (view.secrets && view.secrets->showing()) return "secret";
     if (view.serverChoice && view.serverChoice->asking()) return "server";
     if (view.accounts.dialog != Dialog::None) return view.accounts.slotPicker() ? "account_modal" : "account_dialog";
@@ -9737,12 +9856,12 @@ bool dismissModal(View& view, PrUi* ui) {
     const char* kind = openModal(view);
     if (kind == nullptr) return false;
     // The sound first, on the key itself: input feedback never waits on the work it starts.
-    view.chirp(view.windowApp.surface.cancelChirp);
+    modalCue(view, false);
     const std::string_view k = kind;
     if (k == "help") {
         closeHelp(view);
-    } else if (k == "archive") {
-        view.archiveAsk = 0;                        // no: the session stays as it was
+    } else if (k == "modal") {
+        answerModal(view, false, false);            // no: nothing is done (its cue played above)
     } else if (k == "secret") {
         view.secrets->cancel();                     // the request is cancelled, as Prax's close did
     } else if (k == "server") {
@@ -9857,6 +9976,7 @@ void buildWindow(View& view, PrKit* kit, PrLayoutNode parent) {
     view.pictureLoads.poll();   // the pictures loaded off the frame thread since the last round, taken in
     Builder b{view, kit, kit->ui, kit->tree, *view.look, *view.model, {}};
     b.build(parent);
+    b.roundPopups();
 }
 
 } // namespace nexus

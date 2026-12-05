@@ -324,7 +324,7 @@ void signIn() {
     }
 }
 
-// The signed-in accounts dialog, the /account modal, the secret dialog, the server dialog and Command-W's question: Prax's, centred. Plant: typedDialogStyle at the top
+// The signed-in accounts dialog, the /account modal, the secret dialog, the server dialog and the policy's modals: centred. Plant: typedDialogStyle at the top
 // on the desktop (PrKitModalPlacement_Top).
 void dialogs() {
     for (const auto size : kSizes) {
@@ -354,9 +354,15 @@ void dialogs() {
         }
         {
             Window w(size);
-            w.view.archiveAsk = 1;      // Command-W's question (view.cpp archiveDialog)
+            CHECK(openModalCard(w.view, "archive_session", kRowan));   // Command-W's modal (view.cpp modalCard)
             w.frames(4);
-            CHECK(w.centred("archive"));
+            CHECK(w.centred("modal"));
+        }
+        {
+            Window w(size);
+            CHECK(openAccountDialog(w.view, AccountMenuView::Dialog::Logout));   // /logout's, the same modal
+            w.frames(4);
+            CHECK(w.centred("modal"));
         }
     }
 }
@@ -593,7 +599,7 @@ void lines() {
 void everyKindWalked() {
     const std::set<std::string> walked = {"disconnected", "refusal", "account_selector", "sign_in",
         "account_dialog", "account_modal", "secret", "server", "lock", "dashboard_failed", "connecting",
-        "terminal_problem", "no_tabs", "help", "archive"};
+        "terminal_problem", "no_tabs", "help", "modal"};
     std::set<std::string> named;
     for (const char* kind : kPopupKinds) named.insert(kind);
     CHECK(walked == named);
@@ -773,6 +779,92 @@ void loginOutline() {
     CHECK(outlined(w, card ? "sign_in" : "account_selector").drawn);
 }
 
+// --- Rounded, never square (Glenn, 2026-12-04: "Always rounded rectangle dialog. not square.") ---
+//
+// Every popup card the window can build, walked: the card's corners are all round, the pulsing outline (when it is on
+// this card) has the card's corners, and every box in the card that paints (a fill, a border or an outline: the title
+// bar, the close box, a button and its selected fill, a field, a row) has every corner round, but the title bar, the
+// card's first box, whose top corners are round and whose bottom meets the body. Plants: drop roundPopups from
+// buildWindow, or the corners from dialogCard or modalOutline; the modal, the server, account and secret dialogs fail.
+
+bool round(const PrLayoutDecorationStyle& d, int from = 0, int to = 8) {
+    for (int i = from; i < to; ++i)
+        if (lengthPx(d.radii[i]) <= 0) return false;
+    return true;
+}
+
+PrLayoutDecorationStyle decorationOf(const Window& w, PrLayoutNode node) {
+    return prLayoutDecorationStyleRecord(w.tree,
+        prLayoutStyleRecord(w.tree, prLayoutNodeStyle(w.tree, node)).groups[PrLayoutGroup_Decoration]);
+}
+
+int squareBoxes(const Window& w, PrLayoutNode card, PrLayoutNode node, const std::string& kind) {
+    int square = 0;
+    for (PrLayoutNode c = prLayoutNodeFirstChild(w.tree, node); c != kPrLayoutNodeNone; c = prLayoutNodeNextSibling(w.tree, c)) {
+        if (!(prLayoutNodeKind(w.tree, c) & PrLayoutNodeKindFlag_Box)) continue;
+        const auto d = decorationOf(w, c);
+        bool paints = d.background.a > 0 || d.outlineStyle != PrDrawBorderStyle_None;
+        for (int side = 0; side < PrRectSide_Count; ++side) paints = paints || d.borderStyle[side] != PrDrawBorderStyle_None;
+        const bool bar = node == card && c == prLayoutNodeFirstChild(w.tree, card);
+        if (paints && !(bar ? round(d, 0, 4) : round(d))) {
+            const PrRect b = w.bounds(c);
+            std::fprintf(stderr, "%s: a square box at (%g, %g)-(%g, %g)\n", kind.c_str(), b.left, b.top, b.right, b.bottom);
+            ++square;
+        }
+        square += squareBoxes(w, card, c, kind);
+    }
+    return square;
+}
+
+bool roundedCard(Window& w, const std::string& kind) {
+    const PrLayoutNode card = w.popup(kind);
+    if (card == kPrLayoutNodeNone) {
+        std::fprintf(stderr, "%s: no popup\n", kind.c_str());
+        return false;
+    }
+    const auto d = decorationOf(w, card);
+    bool ok = round(d);
+    if (!ok) std::fprintf(stderr, "%s: the card is square\n", kind.c_str());
+    const auto& outline = w.view.modalOutlineDrawn;
+    if (outline.node != kPrLayoutNodeNone && prLayoutNodeIsValid(w.tree, outline.node) &&
+            prLayoutNodeParent(w.tree, outline.node) == card) {
+        const auto o = decorationOf(w, outline.node);
+        bool same = round(o);
+        for (int i = 0; i < 8; ++i) same = same && o.radii[i].bits == d.radii[i].bits;
+        if (!same) std::fprintf(stderr, "%s: the outline's corners are not the card's\n", kind.c_str());
+        ok = ok && same;
+    }
+    return squareBoxes(w, card, card, kind) == 0 && ok;
+}
+
+void roundedEverywhere() {
+    const auto check = [](const std::string& kind, auto open) {
+        Window w(kSizes[0]);
+        open(w);
+        w.frames(4);
+        CHECK(roundedCard(w, kind));
+    };
+    check("modal", [](Window& w) { CHECK(openModalCard(w.view, "archive_session", kRowan)); });
+    check("modal", [](Window& w) { CHECK(openAccountDialog(w.view, AccountMenuView::Dialog::Logout)); });
+    check("account_dialog", [](Window& w) { CHECK(openAccountDialog(w.view, AccountMenuView::Dialog::Account)); });
+    check("account_modal", [](Window& w) { CHECK(openAccountDialog(w.view, AccountMenuView::Dialog::Select)); });
+    check("server", [](Window& w) { w.server.on = true; });
+    check("secret", [](Window& w) { w.secrets.on = true; });
+    check("secret", [](Window& w) {
+        w.secrets.ask.page = VaultPage::Names;
+        w.secrets.ask.names = {"one", "two"};
+        w.secrets.on = true;
+    });
+    check("help", [](Window& w) { CHECK(openHelp(w.view)); });
+    check("lock", [](Window& w) { w.view.lockScreen = View::LockScreen{"Locked", "Press Enter to unlock."}; });
+    check("disconnected", [](Window& w) {
+        w.link.state.phase = sync::LinkPhase::Connecting;
+        w.link.changed = true;
+        w.frames(int(1.2 / kFrame));
+    });
+    check(std::string("account_selector"), [](Window& w) { w.current = "a3"; w.publish(); });
+}
+
 } // namespace
 
 int main() {
@@ -790,6 +882,7 @@ int main() {
     everyKindWalked();
     goldenOutlines();
     loginOutline();
+    roundedEverywhere();
     if (failures) {
         std::fprintf(stderr, "popup tests: %d failure(s)\n", failures);
         return 1;

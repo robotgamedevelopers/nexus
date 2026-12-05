@@ -658,6 +658,14 @@ if(NEXUS_WINDOW)
     # Where every popup stands (view.cpp popupLayer, Prax's centred dialogs): each kind's card at the window's middle,
     # across and down, at three window sizes, the transcript scrolled; over the real frame code as the desktop app
     # builds it, a kit with no window and a fake link. The system's fonts, made-up time.
+    # The policy's modals as the window reads them (window_app.h readModals): what it cannot draw is refused.
+    add_executable(nexus_modals_policy_tests modals_policy_test.cpp)
+    target_compile_options(nexus_modals_policy_tests PRIVATE ${NEXUS_WARNINGS})
+    target_include_directories(nexus_modals_policy_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+    target_link_libraries(nexus_modals_policy_tests PRIVATE nexus_frame)
+    add_test(NAME modals_policy_unit COMMAND nexus_modals_policy_tests)
+    set_tests_properties(modals_policy_unit PROPERTIES LABELS unit TIMEOUT 30)
+
     add_executable(nexus_popups_tests test_popups.cpp)
     target_compile_options(nexus_popups_tests PRIVATE ${NEXUS_WARNINGS})
     target_include_directories(nexus_popups_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
@@ -812,8 +820,8 @@ if(NEXUS_WINDOW)
             -DWORK=${CMAKE_CURRENT_BINARY_DIR}/session_menu_screenshot
             "-DEXTRA=--size;1600x1000;--session-menu" -P ${CMAKE_CURRENT_SOURCE_DIR}/state_screenshot.cmake)
         set_tests_properties(window_session_menu_screenshot PROPERTIES LABELS functional TIMEOUT 60)
-        # Command-W's question (--archive-ask, view.cpp archiveDialog): "Do you really want to archive this session?",
-        # yes and no, centred over the dimmed window with the modal outline.
+        # Command-W's modal (--archive-ask, view.cpp modalCard, window.star _modals archive_session): "Archive
+        # session?", yes and no, a rounded card centred over the dimmed window with the modal outline.
         add_test(NAME window_archive_screenshot COMMAND ${CMAKE_COMMAND} -DNEXUS=$<TARGET_FILE:nexus>
             -DSTATE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/sessions.state
             -DWORK=${CMAKE_CURRENT_BINARY_DIR}/archive_screenshot

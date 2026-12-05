@@ -777,53 +777,54 @@ int stepShot(const char* path) {
     return shot.write(path, false) ? 0 : 1;
 }
 
-// Command-W always asks "Do you really want to archive this session?" with yes and no, and sends nothing while it
-// asks: Escape, N and no leave the session; Enter, Y and yes archive it (a stop, a close that says "archive", and an
-// ensure of the AI). A key's answer takes the modal down in the frame it is pressed in. Once the server holds the session
-// no more, the tab shows its neighbour, the next older session. Plants: send the close on the press of Command-W (the
-// first "nothing sent" check fails); drop N from FrameHost::route (the N check fails); show the AI's first session after
-// a close (the neighbour check fails).
+// Command-W always asks first, with the policy's archive_session modal (window.star _modals; Glenn, 2026-12-04:
+// "Archive session?", "press enter, yes. cancel no."): the one question "Archive session?" as the card's title and no
+// second wording of it, with yes and no, and nothing sent while it asks. Escape and no leave the session; Enter and yes
+// archive it (a stop, a close that says "archive", and an ensure of the AI). Y and N are not answers. A key's answer
+// takes the modal down in the frame it is pressed in. Once the server holds the session no more, the tab shows its
+// neighbour, the next older session. Plants: send the close on the press of Command-W (the first "nothing sent" check
+// fails); drop Enter from FrameHost::route (the Enter check fails); show the AI's first session after a close (the
+// neighbour check fails); put the old body question back in window.star (the one-wording check fails).
 void archiveAsksFirst() {
     Window w({{1, "first"}, {2, "second"}, {3, "third"}});
     w.pick(0);                                    // "third"
     CHECK(w.transcriptHas("third"));
     auto sent = w.link.sent.size();
     w.commandW();
-    CHECK(w.view.archiveAsk == 3 && openModal(w.view) != nullptr && std::string(openModal(w.view)) == "archive");
-    CHECK(w.view.archiveYes != kPrLayoutNodeNone && w.view.archiveNo != kPrLayoutNodeNone);
-    // The question is drawn whole, inside the card (it was the dialog's one-line title once, cut at the card's edge).
+    CHECK(w.view.modal && w.view.modal->id == "archive_session" && w.view.modal->subject == 3);
+    CHECK(openModal(w.view) != nullptr && std::string(openModal(w.view)) == "modal");
+    CHECK(w.view.modalButtons.size() == 2);
+    const auto yes = [&] { return w.view.modalButtons.size() == 2 ? w.view.modalButtons[0] : kPrLayoutNodeNone; };
+    const auto no = [&] { return w.view.modalButtons.size() == 2 ? w.view.modalButtons[1] : kPrLayoutNodeNone; };
+    CHECK(w.textOf(yes()) == "yes" && w.textOf(no()) == "no");
+    // The question once, inside the card.
     PrLayoutNode card = kPrLayoutNodeNone;
     for (const auto& p : w.view.popups)
-        if (p.kind == "archive") card = p.card;
-    const PrRect c = w.bounds(card), q = w.bounds(w.view.archiveQuestion);
-    CHECK(w.textOf(w.view.archiveQuestion) == "Do you really want to archive this session?");
-    CHECK(q.right > q.left && q.left >= c.left && q.right <= c.right && q.top >= c.top && q.bottom <= c.bottom);
+        if (p.kind == "modal") card = p.card;
+    const std::string shown = w.textOf(card);
+    CHECK(shown.find("Archive session?") != std::string::npos);
+    CHECK(shown.find("Archive session?") == shown.rfind("Archive session?"));
+    CHECK(shown.find("Do you really") == std::string::npos);
     CHECK(w.link.sent.size() == sent);            // nothing sent while it asks
     w.key(PrAppKey('A'), PrAppKeyCode_KeyA);      // any other key: still asking, nothing typed or sent
-    CHECK(w.view.archiveAsk == 3 && w.link.sent.size() == sent && w.ai().draft.empty());
-    w.key(PrAppKey_Escape, PrAppKeyCode_Escape);  // one frame: gone in it
-    CHECK(w.view.archiveAsk == 0 && w.link.sent.size() == sent && w.view.archiveYes == kPrLayoutNodeNone);
-    w.commandW();
-    w.key(PrAppKey('N'), PrAppKeyCode_KeyN);
-    CHECK(w.view.archiveAsk == 0 && w.link.sent.size() == sent && w.view.archiveYes == kPrLayoutNodeNone);
-    CHECK(w.ai().draft.empty());                  // N answered the question; it was not typed
-    w.commandW();
-    w.click(w.view.archiveNo);
-    w.frames(2);
-    CHECK(w.view.archiveAsk == 0 && w.link.sent.size() == sent);
-    w.commandW();
-    w.click(w.view.archiveYes);
-    w.frames(2);
-    CHECK(w.view.archiveAsk == 0 && w.closesOf(sent, 3) == 1);
-    sent = w.link.sent.size();
-    w.commandW();
+    CHECK(w.view.modal && w.link.sent.size() == sent && w.ai().draft.empty());
+    w.key(PrAppKey('N'), PrAppKeyCode_KeyN);      // N and Y are not answers
     w.key(PrAppKey('Y'), PrAppKeyCode_KeyY);
-    CHECK(w.view.archiveAsk == 0 && w.view.archiveYes == kPrLayoutNodeNone && w.closesOf(sent, 3) == 1);
-    CHECK(w.ai().draft.empty());
+    CHECK(w.view.modal && w.link.sent.size() == sent && w.ai().draft.empty());
+    w.key(PrAppKey_Escape, PrAppKeyCode_Escape);  // one frame: gone in it
+    CHECK(!w.view.modal && w.link.sent.size() == sent && w.view.modalButtons.empty());
+    w.commandW();
+    w.click(no());
+    w.frames(2);
+    CHECK(!w.view.modal && w.link.sent.size() == sent);
+    w.commandW();
+    w.click(yes());
+    w.frames(2);
+    CHECK(!w.view.modal && w.closesOf(sent, 3) == 1);
     sent = w.link.sent.size();
     w.commandW();
     w.key(PrAppKey_Enter, PrAppKeyCode_Enter);
-    CHECK(w.view.archiveAsk == 0 && w.view.archiveYes == kPrLayoutNodeNone && w.closesOf(sent, 3) == 1);
+    CHECK(!w.view.modal && w.view.modalButtons.empty() && w.closesOf(sent, 3) == 1);
     // In order: the stop of its turn, the archive, the ensure.
     std::vector<sync::ActionKind> kinds;
     for (std::size_t i = sent; i < w.link.sent.size(); ++i) kinds.push_back(w.link.sent[i].kind);
@@ -846,7 +847,7 @@ void lastSessionKeepsCommandW() {
     const auto tabs = w.model.tab_count();
     const auto sent = w.link.sent.size();
     w.commandW();
-    CHECK(w.view.archiveAsk == 0 && openModal(w.view) == nullptr);
+    CHECK(!w.view.modal && openModal(w.view) == nullptr);
     CHECK(w.link.sent.size() == sent && w.model.tab_count() == tabs && w.model.tab(w.model.active()).name == "rowan");
     CHECK(w.transcriptHas("only"));
 }

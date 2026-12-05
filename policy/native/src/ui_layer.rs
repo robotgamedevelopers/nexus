@@ -22,7 +22,7 @@ pub const CLIENT_KEYS: &[&str] = &[
     "account_auto_label", "account_menu", "account_picker_keys", "account_picker_shortcuts", "account_shortcuts",
     "account_switch_keys", "centered_account_menu", "clear_draft_keys", "clock", "close_session", "command_help",
     "copy_message_keys", "find_bar_keys", "find_keys", "help", "help_keys", "hide_mode_keys", "hide_when_apps_open",
-    "hold_on_enter", "limit_choice_keys", "lock_idle_minutes", "message_card", "model_effort_keys",
+    "hold_on_enter", "limit_choice_keys", "lock_idle_minutes", "message_card", "modals", "model_effort_keys",
     "notification_quiet_ais",
     "output_selection_keys", "overlay_hotkey", "overlay_opacity", "phone", "prompt_commands",
     "prompt_selection_shortcuts",

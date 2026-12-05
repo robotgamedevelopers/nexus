@@ -2569,26 +2569,16 @@ bool FrameHost::route(const PrAppEvent& e) {
     // close it, the scrolling keys and the wheel scroll it, and nothing reaches the prompt, the transcript, the
     // dashboard, a terminal or the strip.
     if (view->help.open && isInputEvent(e)) return helpInput(*view, ui, e);
-    // While Command-W asks "Do you really want to archive this session?" (view.cpp archiveDialog): Enter or Y is yes,
-    // N (and Escape, above, dismissModal) is no, each on its press and gone in the frame it is pressed in; a press reaches
-    // its buttons through Prax, and no other key reaches anything.
-    if (view->archiveAsk != 0 && isInputEvent(e)) {
+    // While a policy modal shows (view.cpp modalCard; window.star _modals): Enter is its yes, on its press, and it is
+    // gone in the frame it is pressed in (Glenn, 2026-12-04: "press enter, yes. cancel no."; Escape, above, dismissModal,
+    // is its no). A press reaches its buttons through Prax, and no other key reaches anything.
+    if (view->modal && isInputEvent(e)) {
         if (e.kind == PrAppEventKind_PointerDown || e.kind == PrAppEventKind_PointerUp ||
                 e.kind == PrAppEventKind_PointerMove)
             return false;
-        if (e.kind == PrAppEventKind_KeyDown && !e.keyboard.repeat &&
-                (e.modifiers & ~(PrAppModifierFlag_CapsLock | PrAppModifierFlag_Shift)) == 0) {
-            const PrAppKey k = e.keyboard.key;
-            const bool shifted = (e.modifiers & PrAppModifierFlag_Shift) != 0;
-            const bool yes = (k == PrAppKey_Enter && !shifted) || k == PrAppKey('Y') || k == PrAppKey('y');
-            const bool no = k == PrAppKey('N') || k == PrAppKey('n');
-            if (yes) {
-                const std::uint64_t id = std::exchange(view->archiveAsk, 0);
-                if (view->archiveSession) view->archiveSession(id);
-            } else if (no) {
-                view->archiveAsk = 0;   // no: the session stays as it was
-            }
-        }
+        if (e.kind == PrAppEventKind_KeyDown && !e.keyboard.repeat && e.keyboard.key == PrAppKey_Enter &&
+                (e.modifiers & ~PrAppModifierFlag_CapsLock) == 0)
+            answerModal(*view, true);
         return true;
     }
     // While the "Disconnected" card holds the tab that shows (view.h disconnectedHolds), only the strip and the keys
