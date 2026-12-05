@@ -48,9 +48,18 @@ struct MenuRow {
 // one the same way. Its title and the lines under it ({name} fields the window fills from what opened it); its buttons,
 // if any (the shipped modals have none: "enter/esc are implicit."), each with its words and its role: "yes" runs the
 // modal's action as Enter does, "no" closes it as Escape does.
+// A modal's one field (fields: at most one), under its title and lines: an address typed in (the server dialog), a
+// secret typed or pasted in, masked (the secret dialog), or a stored secret shown masked, its value only while a press
+// holds it (the vault's entry). Its kind is one of kModalFieldKinds; the placeholder shows in an empty field.
+struct ModalField {
+    std::string kind;
+    std::string placeholder;
+    bool operator==(const ModalField&) const = default;
+};
 struct ModalSpec {
     std::string title;
     std::vector<std::string> lines;
+    std::optional<ModalField> field;
     std::string action;     // run on yes: one of kModalActions
     // The action plays its own cue (own_cue), and the modal's accept cue does not play: an action that closes a session
     // or a tab plays the close cue instead (Glenn, 2026-12-04: "iconic, for closing a session, and distinct from other
@@ -66,10 +75,19 @@ struct ModalSpec {
     std::string acceptCue = "confirm";
     // title_align: "center" (the default) or "left".
     bool titleCentred = true;
+    // title_size: "large" (the default: the message card's display type) or "body" (the body type: a title that is a
+    // sentence saying what to type, such as the server dialog's, which stays two lines on an iPhone).
+    bool titleLarge = true;
     bool operator==(const ModalSpec&) const = default;
 };
-// The actions a modal's yes may run: archive the session the tab shows (Command-W), sign the AI out (/logout).
-inline constexpr const char* kModalActions[] = {"archive_session", "logout"};
+// The actions a modal's yes may run: archive the session the tab shows (Command-W), sign the AI out (/logout). The
+// window's own dialogs drawn by the same modal are named by theirs, and only the window opens them (openModalCard refuses
+// them): the server dialog ("server": Enter keeps the address typed), the secret dialog ("secret": Enter gives the value)
+// and the vault's pages ("vault").
+inline constexpr const char* kModalActions[] = {"archive_session", "logout", "server", "secret", "vault"};
+inline constexpr const char* kWindowModalActions[] = {"server", "secret", "vault"};
+// The kinds of a modal's field (ModalField).
+inline constexpr const char* kModalFieldKinds[] = {"address", "secret", "held"};
 // The cues a modal's yes may play (accept_cue): the modals' accept cue, or the generic selection sound.
 inline constexpr const char* kModalAcceptCues[] = {"confirm", "select"};
 struct TabType {

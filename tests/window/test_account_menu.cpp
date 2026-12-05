@@ -669,6 +669,56 @@ void accountDialogRowsStayInTheCard() {
     }
 }
 
+// The signed-in accounts dialog is the selection dialog, as the /model picker is (Glenn, 2026-12-05, of the toolkit
+// dialog it was: "They do not match the style of nexus."): its rows are the selector's (view.accountRows, the card
+// view.accountMenu), the current account's lit as it opens; Down and Up step the highlight on their press, wrapping at
+// the ends; Enter picks the lit row (another account is switched to, with the accept cue); Escape closes it with
+// nothing switched. Plants: draw it with Prax's menu again (no selector rows); drop the wrap (Up from the first row
+// stays); route the arrows to the /account card alone (FrameHost::event's slotPicker()).
+void signedInDialogIsTheSelection() {
+    const auto arrow = [](Window& w, bool down) {
+        w.send(keyEvent(PrAppEventKind_KeyDown, down ? PrAppKey_Down : PrAppKey_Up, down ? PrAppKeyCode_ArrowDown : PrAppKeyCode_ArrowUp));
+        w.send(keyEvent(PrAppEventKind_KeyUp, down ? PrAppKey_Down : PrAppKey_Up, down ? PrAppKeyCode_ArrowDown : PrAppKeyCode_ArrowUp));
+        w.frame();
+    };
+    {
+        Window w;
+        CHECK(openAccountDialog(w.view, AccountMenuView::Dialog::Account));
+        for (int i = 0; i < 3; ++i) w.frame();
+        auto& menu = w.view.accounts;
+        CHECK(menu.dialogRows.size() == 3);
+        CHECK(w.view.accountRows.size() == 3);               // the selector's rows: a1, a2 and the sign-in row
+        CHECK(w.view.accountMenu != kPrLayoutNodeNone);
+        CHECK(menu.loginHighlighted == 0);                   // the current account, lit as it opens
+        arrow(w, true);
+        CHECK(menu.loginHighlighted == 1);
+        arrow(w, true);
+        CHECK(menu.loginHighlighted == 2);
+        arrow(w, true);
+        CHECK(menu.loginHighlighted == 0);                   // wraps from the last to the first
+        arrow(w, false);
+        CHECK(menu.loginHighlighted == 2);                   // and from the first to the last
+        arrow(w, false);
+        CHECK(menu.loginHighlighted == 1);
+        for (int i = 0; i < 2; ++i) w.frame();
+        CHECK(w.switches().empty());
+        w.enter();
+        CHECK(menu.dialog == AccountMenuView::Dialog::None);
+        CHECK((w.switches() == std::vector<std::string>{"set:7:a2"}));
+    }
+    {
+        Window w;
+        CHECK(openAccountDialog(w.view, AccountMenuView::Dialog::Account));
+        for (int i = 0; i < 3; ++i) w.frame();
+        arrow(w, true);
+        w.send(keyEvent(PrAppEventKind_KeyDown, PrAppKey_Escape, PrAppKeyCode_Escape));
+        w.send(keyEvent(PrAppEventKind_KeyUp, PrAppKey_Escape, PrAppKeyCode_Escape));
+        w.frame();
+        CHECK(w.view.accounts.dialog == AccountMenuView::Dialog::None);
+        CHECK(w.switches().empty());
+    }
+}
+
 // The menu's last row opens the /account card: it lists all linked accounts, signed in or not, the current one marked.
 // Plant: filter saved logins out.
 void signInRowRunsLogin() {
@@ -1289,6 +1339,7 @@ int main() {
     stillFramesWhileTheMenuIsOpen();
     accountCommandOpensTheSelector();
     accountDialogRowsStayInTheCard();
+    signedInDialogIsTheSelection();
     signInRowRunsLogin();
     loginCardUsesTheOriginalLayout();
     overlayKeepsDialogsInsideItsWindow();

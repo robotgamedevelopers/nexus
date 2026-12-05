@@ -2897,7 +2897,9 @@ bool FrameHost::route(const PrAppEvent& e) {
     // A modal owns all input, including mouse presses over transcript text underneath it.
     // Let Prax route it before the transcript selection, composer, board or terminal can consume anything.
     auto& menu = view->accounts;
-    if (menu.slotPicker() && !menu.dialogRows.empty() &&
+    // The account dialogs (the /account card and the signed-in accounts dialog, both the selection dialog): Up and Down
+    // step the highlight, wrapping, on their press.
+    if ((menu.slotPicker() || menu.dialog == AccountMenuView::Dialog::Account) && !menu.dialogRows.empty() &&
             (e.kind == PrAppEventKind_KeyDown || e.kind == PrAppEventKind_KeyUp)) {
         const auto matches = [&](std::string_view chord) {
             PrAppKey key{};

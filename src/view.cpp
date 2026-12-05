@@ -1394,6 +1394,25 @@ struct Builder {
             // The choice went as its command; the draft the person had typed before the key comes back.
             if (!kept.empty() && model.tab(active).draft.empty())
                 model.set_draft(active, kept);
+        } else if (action.starts_with("vault:") && asking != nullptr && asking->page == VaultPage::Names) {
+            // A name picked in the vault's list (secretDialog): its entry opens.
+            const std::string picked = action.substr(6);
+            modalCue(view, true);
+            view.secrets->openVault("show", picked);
+        } else if (action.starts_with("signed:") && view.accounts.dialog == AccountMenuView::Dialog::Account) {
+            // A row picked in the signed-in accounts dialog (accountDialog): the sign-in row opens /account's card,
+            // another account is switched to, and the current one closes it with nothing changed.
+            const std::size_t row = std::stoul(action.substr(7));
+            auto& menu = view.accounts;
+            if (row >= menu.dialogRows.size()) return;
+            const AccountMenuRow chosen = menu.dialogRows[row];
+            menu.dialog = AccountMenuView::Dialog::None;
+            if (chosen.signIn) {
+                openAccountDialog(view, AccountMenuView::Dialog::Select);
+            } else if (!chosen.current && view.switchAccount) {
+                modalCue(view, true);           // the modals' one accept cue
+                view.switchAccount(chosen.account);
+            }
         } else if (action.starts_with("login:") && view.accounts.slotPicker()) {
             view.accounts.dialog = AccountMenuView::Dialog::None;
             if (view.selectAccount) view.selectAccount(action.substr(6));
@@ -7089,12 +7108,16 @@ struct Builder {
         }
     }
 
-    // The secret dialog (docs/secrets.md), over whatever tab shows. A value asked for (a secret an AI asks for, the
-    // sign-in code, a vault entry to write) is the ask card (askCard); the vault's other pages (a list of names, a
-    // stored entry, a wait or a message) are Prax's dialog. Escape, or a press outside the card, cancels the request
-    // (dismissModal). The value is never in the view: the field shows what Secrets::typed() gives each round, masked by
-    // Prax, and each edit goes back through Secrets::type(). Nothing here waits on the network or the disk: an answer is
-    // one action handed to the link thread (frame_host.h LinkSecrets), and the card goes the round it is given.
+    // The secret dialog (docs/secrets.md), over whatever tab shows, drawn by the one modal (modalCard; no title bar, no
+    // close box, no buttons: Glenn, 2026-12-05, "They do not match the style of nexus."). A value asked for (a secret an
+    // AI asks for, the sign-in code, a vault entry to write) is the policy's "secret" modal: one line saying what to
+    // paste and the masked field (Glenn, 2026-12-03: "It could be just a simple wide rounded box with one text and a big
+    // entry dialog."). The vault's list of names is the selection dialog (selectionCard); a stored entry is "vault_entry",
+    // its value masked and shown only while a press holds it; a wait or a message is "vault". Escape, or a press outside
+    // the card, cancels the request (dismissModal). The value is never in the view: the field shows what
+    // Secrets::typed() gives each round, masked by Prax, and each edit goes back through Secrets::type(). Nothing here
+    // waits on the network or the disk: an answer is one action handed to the link thread (frame_host.h LinkSecrets),
+    // and the card goes the round it is given.
     void secretDialog(PrLayoutNode window) {
         if (asking == nullptr) {
             if (view.secretShown != 0) {
@@ -7116,96 +7139,66 @@ struct Builder {
             return;
         }
         view.secretPasted = false;
-        const std::string title = asking->account + ": " + asking->what;
-        const PrLayoutNode body = dialogCard(window, prHashString(sv("secret"), 0), title);
-        if (body != kPrLayoutNodeNone) {
-            popupShown("secret", prLayoutTreeFrameParent(tree, body));
-            modalOutline(prLayoutTreeFrameParent(tree, body));
-        }
-        if (body == kPrLayoutNodeNone) {
-            // The person closed it (Escape, the close button, a press outside): the request is cancelled.
-            view.secretField = kPrLayoutNodeNone;
-            if (!fresh) {
-                view.secrets->cancel();
-            }
-            return;
-        }
         view.secretField = kPrLayoutNodeNone;
-        if (!asking->why.empty()) label(body, asking->why, textStyle(PrKitTextRole_Body, PrKitTone_Muted));
+        const PrUiKey key = prHashString(sv("secret"), 0);
+        const std::map<std::string, std::string> fields{{"account", asking->account}, {"what", asking->what},
+                                                         {"why", asking->why}};
+        PrLayoutNode card = kPrLayoutNodeNone;
         if (asking->page == VaultPage::Names && !asking->names.empty()) {
+            // The selection dialog: the names, the highlighted one lit; Up and Down step it, wrapping; Enter or a press
+            // opens it (selectorAction "vault:").
             auto& selected = view.vaultSelection;
             const auto count = asking->names.size();
-            const auto& keys = view.windowApp.surface.keys;
-            if (uiKey(body, keys.previous)) selected = (selected + count - 1) % count;
-            if (uiKey(body, keys.next)) selected = (selected + 1) % count;
-            for (std::size_t i = 0; i < count; ++i) {
-                const auto& name = asking->names[i];
-                const auto button = prKitButton(kit, body, {.key=prHashString(sv(name), asking->id), .text=sv(name)}, {});
-                if (i == selected) prUiSetFocus(ui, button);
-                if (prKitActivated(kit, button) || (selected == i && uiKey(body, keys.confirm))) {
-                    const auto picked = name;
-                    modalCue(view, true);
-                    view.secrets->openVault("show", picked);
-                    break;
-                }
+            selected = std::min(selected, count - 1);
+            std::vector<AccountItem> items{{uiFormat(windowModal("vault").title, fields), "", false}};
+            for (std::size_t i = 0; i < count; ++i) items.push_back({asking->names[i], "vault:" + asking->names[i], i == selected});
+            card = selectionCard(window, "secret", key, items);
+            if (card != kPrLayoutNodeNone) {
+                const auto& keys = view.windowApp.surface.keys;
+                if (uiKey(card, keys.previous)) selected = (selected + count - 1) % count;
+                if (uiKey(card, keys.next)) selected = (selected + 1) % count;
             }
         } else if (asking->page == VaultPage::Read) {
-            const auto reveal = prKitButton(kit, body, {.key=prHashString(sv("stored-reveal"), asking->id),
-                .text=sv(look.words.secret_reveal)}, {});
-            const bool held = !fresh && prUiIsPressed(ui, reveal, 0);
-            label(body, held ? view.secrets->typed() : std::string_view("••••••••"),
-                  textStyle(PrKitTextRole_Body, PrKitTone_Primary));
+            card = modalCard(window, "secret", key, windowModal("vault_entry"), fields, view.secrets->typed(), {},
+                             fresh).card;
+        } else {
+            card = modalCard(window, "secret", key, windowModal("vault"), fields).card;
         }
+        // The person closed it (a press outside): the request is cancelled.
+        if (card == kPrLayoutNodeNone && !fresh) view.secrets->cancel();
     }
 
     // The ask card (Glenn, 2026-12-03: "It could be just a simple wide rounded box with one text and a big entry
     // dialog.", "so just give me a place to paste that, and then go ENTER", "it's a simple full modal", "as soon as you
-    // paste the code in, the modal disappears"): a full modal, the /account card's modal and face (selectorModalCard), in
-    // the window's middle with the pulsing orange outline; one centred line saying what to paste (askLine) and one long
-    // pill of a field, masked, focused. Nothing else: no title bar, no close button, no "asked by", no reveal. Enter
-    // gives what is typed; a paste gives itself at once; either closes the card in that round, never waiting on the
-    // server (the code goes on in the background; a code the server turns down asks again, LinkSignIn::received).
-    // Escape or a press outside cancels.
+    // paste the code in, the modal disappears"): the policy's "secret" modal, in the window's middle with the pulsing
+    // orange outline; one centred line saying what to paste (askLine) and one long pill of a field, masked, focused.
+    // Nothing else: no title bar, no close button, no "asked by", no reveal. Enter gives what is typed; a paste gives
+    // itself at once; either closes the card in that round, never waiting on the server (the code goes on in the
+    // background; a code the server turns down asks again, LinkSignIn::received). Escape or a press outside cancels.
     void askCard(PrLayoutNode window, bool fresh) {
-        const PrLayoutNode body = prKitModal(kit, window, {.key = prHashString(sv("secret"), 0)}, typedDialogStyle().modal);
-        dimDialogBackdrop(body);
-        if (body == kPrLayoutNodeNone) {
+        const ModalAnswer answer = modalCard(window, "secret", prHashString(sv("secret"), 0), windowModal("secret"),
+                                             {{"ask", askLine(*asking)}}, view.secrets->typed());
+        if (answer.card == kPrLayoutNodeNone) {
             view.secretField = kPrLayoutNodeNone;
             view.secretPasted = false;
             if (!fresh) view.secrets->cancel();
             return;
         }
-        popupShown("secret", body);
-        selectorModalCard(body, look.messageCard.askWidthEm, false);
-        auto line = textStyle(PrKitTextRole_Display, PrKitTone_Inverse, PrKitTextAlign_Center);
-        line.wrap = PrKitWrap_Wrap;
-        label(body, askLine(*asking), line);
-        const bool enter = uiKey(body, view.windowApp.surface.keys.confirm);
-        PrKitTextField field{};
-        field.key = prHashString(sv("secret-field"), 0);
-        const std::string_view typed = view.secrets->typed();
-        field.text = sv(typed);
-        field.inputKind = PrAppTextInputKind_Password;
-        const PrLayoutNode edit = prKitTextField(kit, body, field, PrKitFieldStyle{.size = PrKitControlSize_Lg});
-        askPill(edit);
-        view.secretField = edit;
-        view.textFields.push_back(edit);
-        if (prUiFocus(ui) != edit) prUiSetFocus(ui, edit);
-        PrStringView changed{};
+        view.secretField = answer.field;
         bool pasted = false;
-        if (prKitTextChanged(kit, edit, &changed)) {
-            view.secrets->type(std::string_view(changed.data, changed.size));
+        if (answer.typed) {
+            view.secrets->type(*answer.typed);
             pasted = view.secretPasted;
         }
         view.secretPasted = false;
         // A paste that leaves nothing to give (empty, or spaces and quotes alone) gives nothing.
-        if ((enter || pasted) && !askValue(view.secrets->typed()).empty()) {
+        if ((answer.enter || pasted) && !askValue(view.secrets->typed()).empty()) {
             modalCue(view, true);
             view.secrets->submit();
             prKitSetOpen(kit, window, false);   // gone this round: the answer is on its way, nothing waits for it
             view.secretShown = 0;
             view.secretField = kPrLayoutNodeNone;
-            promptAnotherRound(body);           // and another round now, without it: this frame draws no card
+            promptAnotherRound(answer.card);    // and another round now, without it: this frame draws no card
         }
     }
 
@@ -7628,9 +7621,12 @@ struct Builder {
         }
     }
 
-    // The signed-in accounts dialog and the /account card (openAccountDialog): Prax's dialog (dialogCard), over the AI's
-    // page. The first lists the signed-in accounts, the current one checked, and look.words.sign_in_another; /account
-    // all linked accounts, signed in or not. Closing one changes nothing. (/logout asks with the policy's logout modal.)
+    // The signed-in accounts dialog and the /account card (openAccountDialog): the selection dialog (selectionCard), over
+    // the AI's page, as the model picker is (Glenn, 2026-12-05, of the toolkit dialogs they were: "They do not match the
+    // style of nexus."). The first lists the signed-in accounts, the current one marked, and look.words.sign_in_another;
+    // /account all linked accounts, signed in or not. Up and Down step the highlight, wrapping (FrameHost::event); Enter
+    // or a press picks (selectorAction "signed:", "login:"); Escape or a press outside closes it, changing nothing.
+    // (/logout asks with the policy's logout modal.)
     void accountDialog(PrLayoutNode window) {
         auto& menu = view.accounts;
         using Dialog = AccountMenuView::Dialog;
@@ -7651,73 +7647,40 @@ struct Builder {
         }
         const std::string& title = menu.slotPicker() ? look.words.sign_in_title : look.words.account_title;
         const PrUiKey key = prHashString(sv(std::string("account-dialog/") + title), 0);
-        PrLayoutNode body = kPrLayoutNodeNone;
+        const auto count = menu.dialogRows.size();
+        if (count) menu.loginHighlighted = std::min(menu.loginHighlighted, count - 1);
+        std::vector<AccountItem> items{{look.words.account_title, "", false}};
         if (menu.slotPicker()) {
-            body = prKitModal(kit, window, {.key = key}, typedDialogStyle().modal);
-            dimDialogBackdrop(body);
-        } else {
-            body = dialogCard(window, key, title);
-        }
-        if (body != kPrLayoutNodeNone) {
-            popupShown(menu.slotPicker() ? "account_modal" : "account_dialog", menu.slotPicker() ? body : prLayoutTreeFrameParent(tree, body));
-            if (!menu.slotPicker()) modalOutline(prLayoutTreeFrameParent(tree, body));   // the slot picker's card is outlined in accountSelector
-        }
-        if (body == kPrLayoutNodeNone) {
-            if (!fresh) {
-                menu.dialog = Dialog::None;
-            }
-            menu.dialogShown = false;
-            return;
-        }
-        auto about = textStyle(PrKitTextRole_Body, PrKitTone_Primary);
-        about.wrap = PrKitWrap_Wrap;
-        const std::string name(model.tab(model.active()).displayName());
-        if (menu.slotPicker()) {
-            const auto count = menu.dialogRows.size();
-            if (count) menu.loginHighlighted = std::min(menu.loginHighlighted, count - 1);
-            std::vector<AccountItem> items{{look.words.account_title, "", false}};
             if (!count) items.push_back({look.words.no_linked_accounts, "", false});
             for (std::size_t i = 0; i < count; ++i) {
                 const auto& row = menu.dialogRows[i];
                 items.push_back({row.text, "login:" + row.account, i == menu.loginHighlighted});
             }
-            accountSelector(body, items, true);
-            return;
+        } else if (!count) {
+            items.push_back({uiFormat(look.words.no_signed_in_account, {{"ai", std::string(model.tab(model.active()).displayName())}}), "", false});
+        } else {
+            // A row's text is cut with "…" to the card's inside, and never past account_menu.dialog_text_em of the row's
+            // text: a long email never runs out of the card, on an iPad or an iPhone (`accountDialogRowsStayInTheCard`).
+            // The current account carries the menu's mark before it.
+            const auto& s = view.windowApp.surface.accountMenu;
+            const float card = std::min(look.messageCard.selectorWidthEm * look.ui.body_size * k(),
+                                        view.extent.x / (1 + 2 * look.messageCard.sideExtension / 100));
+            const float room = std::max(0.0f, std::min(s.dialogTextEm * kit->theme.types[kDialogRowRole].size,
+                                                       card - 2 * look.ui.bubble_padding_x * k()));
+            for (std::size_t i = 0; i < count; ++i) {
+                const auto& row = menu.dialogRows[i];
+                const std::string mark = row.current ? s.mark + " " : std::string();
+                const std::string shown = mark + ellipsize(row.signIn ? look.words.sign_in_another : row.text,
+                    room - (mark.empty() ? 0 : menuTextWidth(mark, kDialogRowRole)),
+                    [&](std::string_view t) { return menuTextWidth(t, kDialogRowRole); });
+                items.push_back({shown, "signed:" + std::to_string(i), i == menu.loginHighlighted});
+            }
         }
-        if (menu.dialogRows.empty()) {
-            label(body, uiFormat(look.words.no_signed_in_account, {{"ai", name}}), about);
-            return;
-        }
-        const auto list = prKitMenu(kit, body, {}, {});
-        std::optional<AccountMenuRow> chosen;
-        // A row's text is cut with "…" to the dialog's room (account_menu.dialog_text_em of the menu item's text), and
-        // never past the card's inside: a long email never runs out of the dialog, on an iPad (whose card is narrower
-        // than that many em) or an iPhone (whose card is dialog_width at the text scale, at most the window). What the card takes from its
-        // width is Prax's: its border and padding each side (11) and the item's check column (12 + gap 6, padding 8
-        // each side), `accountDialogRowsStayInTheCard` measures the layout against it.
-        const auto& s = view.windowApp.surface.accountMenu;
-        constexpr float kCardChrome = 2 * 11 + 2 * 8 + 12 + 6;
-        const float card = std::min(typedDialogStyle().width, view.extent.x);
-        const float room = std::max(0.0f, std::min(s.dialogTextEm * kit->theme.types[kDialogRowRole].size,
-                                                   card - kCardChrome));
-        for (const auto& row : menu.dialogRows) {
-            const std::string shown = ellipsize(row.signIn ? look.words.sign_in_another : row.text, room,
-                                                [&](std::string_view t) { return menuTextWidth(t, kDialogRowRole); });
-            const auto item = prKitMenuItem(kit, list,
-                {.key = prHashString(sv(row.signIn ? std::string("+sign-in") : row.account), 0), .text = sv(shown),
-                 .icon = PrStudioIconKind_None, .checked = row.current}, {});
-            PrKitPlace size{};
-            size.height = prKitPx(std::max(view.windowApp.surface.accountMenu.rowHeight, kMinRowHeight));
-            prKitPlace(kit, item, size);
-            if (prKitActivated(kit, item)) chosen = row;
-        }
-        if (!chosen) return;
-        menu.dialog = Dialog::None;
-        if (chosen->signIn) {
-            openAccountDialog(view, Dialog::Select);
-        } else if (!chosen->current && view.switchAccount) {
-            modalCue(view, true);           // the modals' one accept cue
-            view.switchAccount(chosen->account);
+        const PrLayoutNode card = selectionCard(window, menu.slotPicker() ? "account_modal" : "account_dialog", key, items);
+        if (card == kPrLayoutNodeNone) {
+            // Prax's own dismissal (a press outside): closed, nothing changed.
+            if (!fresh) menu.dialog = Dialog::None;
+            menu.dialogShown = false;
         }
     }
 
@@ -7824,7 +7787,7 @@ struct Builder {
             view.lastHighlightedAccount.clear();
         secretDialog(window);
         serverDialog(window);
-        modalCard(window);
+        policyModal(window);
         archivedDialog(window);
         view.help.bannerNode = kPrLayoutNodeNone;
         if (view.help.open) helpSheet(window);
@@ -7836,31 +7799,146 @@ struct Builder {
         }
     }
 
-    // The server dialog (server_choice.h), on iOS where nothing names the server: Prax's dialog, titled Server, saying
-    // what to type, one field with the kept server or what is typed, and the reason the last Enter was not taken.
-    // Enter checks it: a good address is kept and used; a bad one stays, with its reason under the field. Closing it
-    // keeps the server there was; with none kept it opens again, as the window has nothing to connect to.
-    // Prax's dialog (a title bar with a close box over a body) for the dialogs that still hold fields of their own (the
-    // server, account and secret dialogs; the policy's modals are modalCard's), rounded (Glenn, 2026-12-04: "Always
-    // rounded rectangle dialog. not square."): centred on the whole window (or at its top where the view asks,
-    // typedDialogStyle) over the dimmed window, its corners message_card.radius, clipping its title bar to them, and
-    // every control in it (roundControls, and `control` on what the caller adds) message_card.selected_radius.
-    // Returns its body, or none while it is closed.
-    PrLayoutNode dialogCard(PrLayoutNode trigger, PrUiKey key, std::string_view title) {
-        PrKitDialog dialog{};
-        dialog.key = key;
-        dialog.title = sv(title);
-        const PrLayoutNode body = prKitDialog(kit, trigger, dialog, typedDialogStyle());
-        dimDialogBackdrop(body);
-        if (body == kPrLayoutNodeNone) return body;
-        const PrLayoutNode card = prLayoutTreeFrameParent(tree, body);
-        roundCard(card);
-        auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, card));
-        auto box = prLayoutBoxStyleRecord(tree, record.groups[PrLayoutGroup_Box]);
-        box.overflowX = box.overflowY = PrLayoutOverflow_Hidden;     // the title bar inside the round corners
-        record.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(tree, &box);
-        prLayoutTreeFrameSetStyle(tree, card, prLayoutStyleIntern(tree, &record));
-        return body;
+    // THE modal builder: every modal card nexus draws is made here and nowhere else (tests/window/dialog_guard_scan.cmake
+    // fails a toolkit dialog, or Prax's modal called anywhere but here: Glenn, 2026-12-05, "I want these to stop being
+    // created. They are gross.", "They do not match the style of nexus."). Prax's modal, centred on the whole window (or at
+    // its top where the view asks, typedDialogStyle: iOS, above the on-screen keyboard), over the dimmed window; no title
+    // bar, no close box. Its content is the rounded modal's (modalCard) or the selection dialog's (selectionCard). Returns
+    // the card, or none once Prax's own dismissal (a press outside) closed it.
+    PrLayoutNode modalLayer(PrLayoutNode window, PrUiKey key) {
+        const PrLayoutNode card = prKitModal(kit, window, {.key = key}, typedDialogStyle().modal);
+        dimDialogBackdrop(card);
+        return card;
+    }
+
+    // A modal's declaration (window.star _modals, by id), or for a policy from before it was declared, the same modal
+    // from the config's words: the server and secret dialogs are never unaskable.
+    ModalSpec windowModal(const std::string& id) const {
+        const auto& modals = view.windowApp.surface.modals;
+        if (const auto it = modals.find(id); it != modals.end()) return it->second;
+        ModalSpec spec;
+        spec.action = id == "server" || id == "secret" ? id : "vault";
+        if (id == "server") {
+            spec.title = look.words.server_description;
+            spec.titleLarge = false;
+            spec.field = ModalField{"address", look.words.server_placeholder};
+        } else if (id == "secret") {
+            spec.title = "{ask}";
+            spec.field = ModalField{"secret", {}};
+        } else {
+            spec.title = "{account}: {what}";
+            if (id == "vault_entry") spec.field = ModalField{"held", {}};
+            else spec.lines = {"{why}"};
+        }
+        return spec;
+    }
+
+    // What a modal's field did in this round (modalCard).
+    struct ModalAnswer {
+        PrLayoutNode card = kPrLayoutNodeNone;      // none: Prax's own dismissal (a press outside) closed it
+        PrLayoutNode field = kPrLayoutNodeNone;     // the field typed into, or the held one
+        bool enter = false;                         // Enter, on its press
+        std::optional<std::string> typed;           // the field's text, changed in this round
+        bool held = false;                          // a press holds the held field: its value shows
+    };
+
+    // The rounded modal (Glenn, 2026-12-04: "All modals should be one thing, with configuration passed in from
+    // starlark"; "no rounded yes/no buttons", "just the question.", "enter/esc are implicit.", "we are MINIMAL here"): over
+    // modalLayer, the message card's look (selectorModalCard: message_card's fill, ink and radius, the pulsing orange
+    // outline), its declared title (`fields` filled in) and lines under it (a line that comes out empty is not drawn), and
+    // its one field when it declares one: an address or a secret typed in (one long pill, focused; `value` is what it
+    // holds, a secret masked by Prax), or a stored value shown masked and, only while a press holds it (never in the
+    // `fresh` round), as `value` (Glenn: a secret is revealed by holding). `problem`, when there is one, goes under the
+    // field. A card with a field is the wide one (message_card.ask_width_em). No title bar, no close box, no buttons:
+    // Enter and Escape are implicit. Every modal nexus draws with words is this one.
+    ModalAnswer modalCard(PrLayoutNode window, const char* kind, PrUiKey key, const ModalSpec& spec,
+                          const std::map<std::string, std::string>& fields, std::string_view value = {},
+                          std::string_view problem = {}, bool fresh = false) {
+        ModalAnswer answer;
+        answer.card = modalLayer(window, key);
+        if (answer.card == kPrLayoutNodeNone) return answer;
+        const PrLayoutNode card = answer.card;
+        popupShown(kind, card);
+        selectorModalCard(card, spec.field ? look.messageCard.askWidthEm : look.messageCard.selectorWidthEm, false);
+        // The title is centred across the card unless the declaration says title_align "left" (Glenn, 2026-12-04:
+        // "CENTER THE TITLE HORIZONTALLY").
+        auto title = textStyle(spec.titleLarge ? PrKitTextRole_Display : PrKitTextRole_Body, PrKitTone_Inverse,
+                               spec.titleCentred ? PrKitTextAlign_Center : PrKitTextAlign_Start);
+        title.wrap = PrKitWrap_Wrap;
+        label(card, uiFormat(spec.title, fields), title);
+        for (const auto& line : spec.lines) {
+            const std::string text = uiFormat(line, fields);
+            if (text.empty()) continue;
+            auto style = textStyle(PrKitTextRole_Body, PrKitTone_Inverse,
+                                   spec.titleCentred ? PrKitTextAlign_Center : PrKitTextAlign_Start);
+            style.wrap = PrKitWrap_Wrap;
+            label(card, text, style);
+        }
+        answer.enter = uiKey(card, view.windowApp.surface.keys.confirm);
+        if (spec.field && spec.field->kind == "held") {
+            // The stored value, masked; shown while a press holds it, masked again when it lifts.
+            auto box = prLayoutBoxStyleDefault();
+            box.display = PrLayoutDisplay_Block;
+            const float inset = std::max(0.0f, look.ui.bubble_padding_y * k() / 2 - look.ui.prompt_border_width);
+            box.padding[PrRectSide_Top] = box.padding[PrRectSide_Bottom] = px(inset);
+            auto record = prLayoutStyleDefault();
+            record.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(tree, &box);
+            const PrLayoutNode pill = prUiElement(ui, card, prHashString(sv("modal-held"), 0),
+                                                  prLayoutStyleIntern(tree, &record), PrUiFlag_Pressable);
+            askPill(pill);
+            answer.field = pill;
+            answer.held = !fresh && prUiIsPressed(ui, pill, 0);
+            auto text = textStyle(PrKitTextRole_Body, PrKitTone_Primary, PrKitTextAlign_Center);
+            text.wrap = PrKitWrap_Clip;
+            label(pill, answer.held ? value : std::string_view("\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022"), text);
+        } else if (spec.field) {
+            const bool secret = spec.field->kind == "secret";
+            PrKitTextField field{};
+            field.key = prHashString(sv("modal-field"), 0);
+            field.text = sv(value);
+            // What to type, in the empty field, whole where the system's font lets it fit the field, else cut with "…" at
+            // its edge, measured in the field's own role against the pill's inside (the owner, 2026-12-02: "I have no
+            // idea what to put in."; SF on an iPhone shows it whole, a wider fallback font on Linux does not).
+            const auto role = secret ? PrKitTextRole_Body : PrKitTextRole_BodySmall;
+            const float pillHeight = kit->theme.types[PrKitTextRole_Body].lineHeight + look.ui.bubble_padding_y * k();
+            const float cardWidth = std::min(look.messageCard.askWidthEm * look.ui.body_size * k(),
+                                             view.extent.x - 2 * look.ui.dialog_margin * k());
+            const float room = std::max(0.0f, cardWidth - 2 * look.ui.bubble_padding_x * k() - pillHeight -
+                                                  2 * look.ui.prompt_border_width);
+            const std::string hint = ellipsize(spec.field->placeholder, room,
+                                               [&](std::string_view t) { return menuTextWidth(t, role); });
+            if (!hint.empty()) field.placeholder = sv(hint);
+            // A secret masked, and kept out of the clipboard by Prax; an address with a keyboard with @, and no
+            // capitals put in.
+            field.inputKind = secret ? PrAppTextInputKind_Password : PrAppTextInputKind_Email;
+            const PrLayoutNode edit = prKitTextField(kit, card, field,
+                PrKitFieldStyle{.size = PrKitControlSize(secret ? PrKitControlSize_Lg : PrKitControlSize_Sm)});
+            askPill(edit);
+            answer.field = edit;
+            view.textFields.push_back(edit);
+            if (prUiFocus(ui) != edit) prUiSetFocus(ui, edit);
+            PrStringView changed{};
+            if (prKitTextChanged(kit, edit, &changed)) answer.typed = std::string(changed.data, changed.size);
+        }
+        if (!problem.empty()) {
+            auto line = textStyle(PrKitTextRole_BodySmall, kNoticeTone, PrKitTextAlign_Center);
+            line.wrap = PrKitWrap_Wrap;
+            label(card, problem, line);
+        }
+        return answer;
+    }
+
+    // The selection dialog, as the /model picker is (Glenn, 2026-12-05: lists are the selection dialog): over modalLayer,
+    // the selector's card (accountSelector: the /account card's face and the pulsing outline), `items` its heading lines
+    // (no action) and rows, the selected one lit and focused. Up and Down step the highlight, wrapping, and Enter or a
+    // press picks the row, whose action goes to selectorAction; Escape or a press outside closes it. Returns the card, or
+    // none once Prax's own dismissal closed it.
+    PrLayoutNode selectionCard(PrLayoutNode window, const char* kind, PrUiKey key, const std::vector<AccountItem>& items) {
+        const PrLayoutNode card = modalLayer(window, key);
+        if (card == kPrLayoutNodeNone) return card;
+        popupShown(kind, card);
+        accountSelector(card, items, true);
+        return card;
     }
 
     // `node`'s corners, all four, `r` px.
@@ -7891,7 +7969,7 @@ struct Builder {
     }
 
     // Every box this frame made under `node` that paints (a fill, a border or an outline) with square corners, made a
-    // control (`control`): what Prax puts in a card of its own accord, such as its dialog's close box. It walks the
+    // control (`control`): what Prax puts in a card of its own accord, such as a field's box. It walks the
     // children the frame made again, as they stood when the last frame was committed.
     void roundControls(PrLayoutNode node) {
         for (PrLayoutNode c = prLayoutNodeFirstChild(tree, node); c != kPrLayoutNodeNone; c = prLayoutNodeNextSibling(tree, c)) {
@@ -7918,14 +7996,11 @@ struct Builder {
         }
     }
 
-    // The modal that shows (View::modal), drawn from its policy declaration (window_app.h ModalSpec; window.star
-    // _modals), the one way every policy modal is drawn (Glenn, 2026-12-04: "All modals should be one thing, with
-    // configuration passed in from starlark"; "no rounded yes/no buttons", "just the question.", "enter/esc are
-    // implicit.", "we are MINIMAL here"): Prax's modal over the dimmed window, centred on the whole window, its card the
-    // message card's (selectorModalCard: message_card's fill, ink and radius, the pulsing orange outline), no title bar
-    // and no close box; its title and its lines under it, and no buttons. Enter answers it in FrameHost::route and Escape
-    // backs out in dismissModal, on their press; a press outside the card backs out, and a press on it does nothing. Nothing under it takes input while it shows.
-    void modalCard(PrLayoutNode window) {
+    // The policy's modal that shows (View::modal), drawn from its declaration (window_app.h ModalSpec; window.star
+    // _modals) by modalCard, the one way every modal is drawn: the question alone. Enter answers it in FrameHost::route
+    // and Escape backs out in dismissModal, on their press; a press outside the card backs out, and a press on it does
+    // nothing. Nothing under it takes input while it shows.
+    void policyModal(PrLayoutNode window) {
         const ModalSpec* spec = nullptr;
         if (view.modal) {
             const auto& modals = view.windowApp.surface.modals;
@@ -7943,27 +8018,12 @@ struct Builder {
             prKitSetOpen(kit, window, true);
             view.modalShown = true;
         }
-        const PrLayoutNode card = prKitModal(kit, window, {.key = prHashString(sv("modal/" + view.modal->id), 0)},
-                                             typedDialogStyle().modal);
-        dimDialogBackdrop(card);
-        if (card == kPrLayoutNodeNone) {
+        const ModalAnswer answer = modalCard(window, "modal", prHashString(sv("modal/" + view.modal->id), 0), *spec,
+                                             view.modal->fields);
+        if (answer.card == kPrLayoutNodeNone) {
             // Prax's own dismissal (a press outside): no.
             view.modalShown = false;
             answerModal(view, false);
-            return;
-        }
-        popupShown("modal", card);
-        selectorModalCard(card, look.messageCard.selectorWidthEm, false);
-        // The title is centred across the card unless the declaration says title_align "left" (Glenn, 2026-12-04:
-        // "CENTER THE TITLE HORIZONTALLY").
-        auto title = textStyle(PrKitTextRole_Display, PrKitTone_Inverse,
-                               spec->titleCentred ? PrKitTextAlign_Center : PrKitTextAlign_Start);
-        title.wrap = PrKitWrap_Wrap;
-        label(card, uiFormat(spec->title, view.modal->fields), title);
-        for (const auto& line : spec->lines) {
-            auto style = textStyle(PrKitTextRole_Body, PrKitTone_Inverse);
-            style.wrap = PrKitWrap_Wrap;
-            label(card, uiFormat(line, view.modal->fields), style);
         }
         // The question alone: Enter answers it and Escape backs out; nothing on the card confirms (Glenn, 2026-12-05:
         // "There is not any YES or NO buttons.").
@@ -8038,6 +8098,11 @@ struct Builder {
         }
     }
 
+    // The server dialog (server_choice.h), on iOS where nothing names the server: the policy's "server" modal (modalCard),
+    // saying what to type, one field with the kept server or what is typed, an example in it while it is empty, and the
+    // reason the last Enter was not taken under it. Enter checks it: a good address is kept and used; a bad one stays,
+    // with its reason. Escape or a press outside keeps the server there was; with none kept it opens again, as the window
+    // has nothing to connect to.
     void serverDialog(PrLayoutNode window) {
         ServerChoice* choice = view.serverChoice;
         if (choice == nullptr || !choice->asking() || asking != nullptr) {
@@ -8052,45 +8117,16 @@ struct Builder {
             prKitSetOpen(kit, window, true);
             view.serverShown = true;
         }
-        const PrLayoutNode body = dialogCard(window, prHashString(sv("server"), 0), look.words.server_title);
-        if (body != kPrLayoutNodeNone) {
-            popupShown("server", prLayoutTreeFrameParent(tree, body));
-            modalOutline(prLayoutTreeFrameParent(tree, body));
-        }
-        if (body == kPrLayoutNodeNone) {
+        const std::string problem(choice->problem());
+        const ModalAnswer answer = modalCard(window, "server", prHashString(sv("server"), 0), windowModal("server"), {},
+                                             choice->typed(), problem);
+        if (answer.card == kPrLayoutNodeNone) {
             if (!fresh) choice->cancel();
             view.serverShown = false;
             return;
         }
-        auto about = textStyle(PrKitTextRole_Body, PrKitTone_Primary);
-        about.wrap = PrKitWrap_Wrap;
-        label(body, look.words.server_description, about);
-        const bool enter = uiKey(body, view.windowApp.surface.keys.confirm);
-        PrKitTextField field{};
-        field.key = prHashString(sv("server-field"), 0);
-        const std::string_view typed = choice->typed();
-        field.text = sv(typed);
-        // What an address looks like, in the empty field (the owner 2026-12-02: "I have no idea what to put in."),
-        // whole where the system's font lets it fit the field, else cut with "…" at the field's edge, measured in the
-        // field's own role (the small body type) against the card less its padding and the field's: SF on an iPhone
-        // shows it whole, a wider fallback font on Linux does not, and never shows half an address with no mark.
-        constexpr float kFieldChrome = 2 * 11 + 2 * 11 + 4;
-        const float fieldRoom = std::max(0.0f, std::min(typedDialogStyle().width, view.extent.x) - kFieldChrome);
-        const std::string hint = ellipsize(look.words.server_placeholder, fieldRoom,
-                                           [&](std::string_view t) { return menuTextWidth(t, PrKitTextRole_BodySmall); });
-        field.placeholder = sv(hint);
-        field.inputKind = PrAppTextInputKind_Email;   // a keyboard with @, and no capitals put in
-        const PrLayoutNode edit = prKitTextField(kit, body, field, PrKitFieldStyle{.size = PrKitControlSize_Sm});
-        view.textFields.push_back(edit);
-        if (prUiFocus(ui) != edit) prUiSetFocus(ui, edit);
-        PrStringView changed{};
-        if (prKitTextChanged(kit, edit, &changed)) choice->type(std::string_view(changed.data, changed.size));
-        if (!choice->problem().empty()) {
-            auto problem = textStyle(PrKitTextRole_BodySmall, kNoticeTone);
-            problem.wrap = PrKitWrap_Wrap;
-            label(body, std::string(choice->problem()), problem);
-        }
-        if (enter) {
+        if (answer.typed) choice->type(*answer.typed);
+        if (answer.enter) {
             modalCue(view, true);
             choice->submit();
         }
@@ -8602,8 +8638,9 @@ struct Builder {
     // which takes every input, is not. No modal places itself any other way: each card is put in a layer from here
     // (popupLayer, the help sheet) and names itself with popupShown, which records the layer it stands in; the popup
     // test (tests/window/test_popups.cpp) fails a popup whose layer is not one of these, or not the whole window.
-    // Prax's typed dialogs (secretDialog, accountDialog, serverDialog) are placed by Prax's modal, centred over the
-    // whole window by typedDialogStyle; popupShown records Prax's overlay for them and the same test holds them to it.
+    // The modals made by modalLayer (the policy's modals, the secret, server and account dialogs) are placed by Prax's
+    // modal, centred over the whole window by typedDialogStyle; popupShown records Prax's overlay for them and the same
+    // test holds them to it.
     void centreOverWholeWindow(PrLayoutNode layer, bool passThrough) {
         auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, layer));
         auto& group = record.groups[PrLayoutGroup_Box];
@@ -8652,7 +8689,7 @@ struct Builder {
     }
 
     // A popup's card, drawn this round, by its kind (View::popups), and the layer it stands in: the nearest of its
-    // ancestors that centreOverWholeWindow placed, else Prax's overlay (its typed dialogs), else none (a card placed
+    // ancestors that centreOverWholeWindow placed, else Prax's overlay (modalLayer's modals), else none (a card placed
     // some other way, which the popup test fails).
     void popupShown(const char* kind, PrLayoutNode card) {
         if (card == kPrLayoutNodeNone) return;
@@ -9837,6 +9874,11 @@ bool routePromptPointer(View& view, PrUi* ui, const PrAppEvent& event) {
 
 bool openModalCard(View& view, std::string id, std::uint64_t subject, std::map<std::string, std::string> fields) {
     if (!view.model || !view.model->tab_count() || !view.windowApp.surface.modals.count(id)) return false;
+    // The window's own dialogs (the server, secret and vault modals) are opened by the window alone, never as a question.
+    const std::string& action = view.windowApp.surface.modals.at(id).action;
+    if (std::any_of(std::begin(kWindowModalActions), std::end(kWindowModalActions),
+            [&](const char* own) { return action == own; }))
+        return false;
     const bool cue = view.windowApp.surface.modals.at(id).openCue && view.windowApp.surface.modalOpenChirp.gain > 0;
     view.modal = View::ModalAsk{std::move(id), view.model->tab(view.model->active()).id, subject, std::move(fields)};
     if (cue) view.chirp(view.windowApp.surface.modalOpenChirp);     // open_cue: the question shows with sounds.modal_open

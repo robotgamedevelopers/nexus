@@ -68,7 +68,13 @@ struct FakeSecrets final : Secrets {
     std::string_view typed() override { return text; }
     void type(std::string_view t) override { text = t; }
     void submit() override { given.push_back(text); text.clear(); on = false; }
-    void cancel() override { text.clear(); on = false; }
+    void cancel() override { text.clear(); on = false; ++cancels; }
+    std::vector<std::string> opened;    // each vault page asked for, as "action:name"
+    int cancels = 0;
+    bool openVault(std::string_view action, std::string_view name) override {
+        opened.push_back(std::string(action) + ":" + std::string(name));
+        return true;
+    }
 };
 
 struct FakeServerChoice final : ServerChoice {
@@ -77,11 +83,13 @@ struct FakeServerChoice final : ServerChoice {
     bool asking() override { return on; }
     std::string_view current() override { return "me@server.test"; }
     std::string_view typed() override { return text; }
-    std::string_view problem() override { return {}; }
-    void type(std::string_view) override {}
-    void submit() override { on = false; }
+    std::string why;                    // the reason the last Enter was not taken
+    int submits = 0, cancels = 0;
+    std::string_view problem() override { return why; }
+    void type(std::string_view t) override { text = t; }
+    void submit() override { on = false; ++submits; }
     void change() override { on = true; }
-    void cancel() override { on = false; }
+    void cancel() override { on = false; ++cancels; }
 };
 
 struct Window {
@@ -408,6 +416,7 @@ void serverDialogSaysWhatToType() {
         CHECK(about != kPrLayoutNodeNone && hint != kPrLayoutNodeNone);
         if (about == kPrLayoutNodeNone || hint == kPrLayoutNodeNone) continue;
         const PrRect a = w.bounds(about), h = w.bounds(hint);
+        // The description is the modal's title (window.star "server"), in the body type (title_size "body").
         const float line = w.kit->theme.types[PrKitTextRole_Body].lineHeight;
         const int lines = int(std::lround((a.bottom - a.top) / line));
         std::fprintf(stderr, "%s: description %d line(s) of %.1f; placeholder %.1f..%.1f in the card %.1f..%.1f\n", name,
@@ -902,8 +911,10 @@ void shippedModalsAreTheQuestion() {
     const auto& modals = w.view.windowApp.surface.modals;
     CHECK(modals.count("archive_session") == 1 && modals.count("logout") == 1);
     for (const auto& [id, spec] : modals) {
+        // The questions (the confirms; the window's own dialogs, server, secret and vault, are no question).
+        if (spec.action != "archive_session" && spec.action != "logout") continue;
         if (!spec.lines.empty()) std::fprintf(stderr, "%s: %zu line(s)\n", id.c_str(), spec.lines.size());
-        CHECK(spec.lines.empty());
+        CHECK(spec.lines.empty() && !spec.field);
     }
     CHECK(openAccountDialog(w.view, AccountMenuView::Dialog::Logout));
     w.frames(4);
@@ -936,6 +947,202 @@ void roundedEverywhere() {
         w.frames(int(1.2 / kFrame));
     });
     check(std::string("account_selector"), [](Window& w) { w.current = "a3"; w.publish(); });
+}
+
+// --- No toolkit dialogs (Glenn, 2026-12-05, of the Load dialog, a Prax dialog with a title bar and a close box: "Are
+// there any other dialogs that look like the yuck load dialog. I want these to stop being created. They are gross.",
+// "They do not match the style of nexus.") ---
+//
+// Every dialog stands where the one modal builder (view.cpp modalLayer) puts its card, as the policy's modal does (the
+// same number of boxes up to Prax's overlay: a titled dialog's card sits deeper, under its title bar's frame), and a
+// rounded modal holds its declared words and field alone: no title bar's word ("Server"), no button's ("Hold to
+// reveal"). A list is the selection dialog: its rows are the selector's. Plants: draw the server dialog or a vault page
+// with dialogCard again; the reference depth is the archive modal's.
+
+int depthToOverlay(const Window& w, PrLayoutNode card) {
+    int depth = 0;
+    for (PrLayoutNode n = card; n != kPrLayoutNodeNone; n = prLayoutNodeParent(w.tree, n)) ++depth;
+    return depth;
+}
+
+std::vector<std::string> textsIn(const Window& w, PrLayoutNode node) {
+    std::vector<std::string> out;
+    const std::function<void(PrLayoutNode)> walk = [&](PrLayoutNode n) {
+        if (prLayoutNodeKind(w.tree, n) == PrLayoutNodeKind_Text) {
+            const auto t = prLayoutNodeText(w.tree, n);
+            // A field's own empty text (a space) is the field's, not words on the card.
+            const std::string_view text(t.data, t.size);
+            if (text.find_first_not_of(" ") != std::string_view::npos) out.emplace_back(text);
+        }
+        for (PrLayoutNode c = prLayoutNodeFirstChild(w.tree, n); c != kPrLayoutNodeNone; c = prLayoutNodeNextSibling(w.tree, c))
+            walk(c);
+    };
+    walk(node);
+    return out;
+}
+
+constexpr std::uint64_t kVault = std::uint64_t{1} << 62;
+
+void openVaultPage(Window& w, VaultPage page, std::string what, std::string why, std::vector<std::string> names = {}) {
+    w.secrets.ask = SecretAsk{kVault | 1, "a1", std::move(what), "", std::move(why), page, std::move(names)};
+    w.secrets.on = true;
+}
+
+void noToolkitDialogs() {
+    int reference = 0;
+    {
+        Window w(kSizes[0]);
+        CHECK(openModalCard(w.view, "archive_session", kRowan));
+        w.frames(4);
+        reference = depthToOverlay(w, w.popup("modal"));
+        CHECK(reference > 0);
+    }
+    struct Case {
+        const char* name;
+        const char* kind;
+        std::function<void(Window&)> open;
+        std::vector<std::string> words;     // a rounded modal's texts, all of them; empty: a selection dialog
+        std::size_t rows;                   // a selection dialog's rows
+    };
+    const Look look;
+    const Case cases[] = {
+        {"server", "server", [](Window& w) { w.server.text.clear(); w.server.on = true; },
+         {look.words.server_description, look.words.server_placeholder}, 0},
+        {"vault entry", "secret", [](Window& w) { openVaultPage(w, VaultPage::Read, "GH_GATE_TOKEN", ""); },
+         {"a1: GH_GATE_TOKEN", "\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022"}, 0},
+        {"vault wait", "secret", [](Window& w) { openVaultPage(w, VaultPage::Waiting, "GH_GATE_TOKEN", ""); },
+         {"a1: GH_GATE_TOKEN"}, 0},
+        {"vault message", "secret", [](Window& w) { openVaultPage(w, VaultPage::Message, "GH_GATE_TOKEN", "It failed."); },
+         {"a1: GH_GATE_TOKEN", "It failed."}, 0},
+        {"vault empty", "secret", [](Window& w) { openVaultPage(w, VaultPage::Names, "Vault", "No secrets yet."); },
+         {"a1: Vault", "No secrets yet."}, 0},
+        {"vault names", "secret", [](Window& w) { openVaultPage(w, VaultPage::Names, "Vault", "", {"one", "two"}); }, {}, 2},
+        {"signed-in accounts", "account_dialog",
+         [](Window& w) { CHECK(openAccountDialog(w.view, AccountMenuView::Dialog::Account)); }, {}, 3},
+        {"/account", "account_modal",
+         [](Window& w) { CHECK(openAccountDialog(w.view, AccountMenuView::Dialog::Select)); }, {}, 3},
+        {"secret", "secret", [](Window& w) { w.secrets.on = true; }, {}, 0},
+    };
+    for (const auto& c : cases) {
+        Window w(kSizes[0]);
+        c.open(w);
+        w.frames(4);
+        const PrLayoutNode card = w.popup(c.kind);
+        CHECK(card != kPrLayoutNodeNone);
+        if (card == kPrLayoutNodeNone) continue;
+        const int depth = depthToOverlay(w, card);
+        if (depth != reference) std::fprintf(stderr, "%s: the card is %d boxes deep, the modal's %d\n", c.name, depth, reference);
+        CHECK(depth == reference);
+        if (!c.words.empty()) {
+            const auto texts = textsIn(w, card);
+            for (const auto& t : texts)
+                if (std::find(c.words.begin(), c.words.end(), t) == c.words.end())
+                    std::fprintf(stderr, "%s: \"%s\" is on the card\n", c.name, t.c_str());
+            CHECK(texts == c.words);
+        } else if (c.rows) {
+            if (w.view.accountRows.size() != c.rows)
+                std::fprintf(stderr, "%s: %zu selector rows, not %zu\n", c.name, w.view.accountRows.size(), c.rows);
+            CHECK(w.view.accountRows.size() == c.rows && w.view.accountMenu == card);
+        }
+    }
+}
+
+// The vault's list of names is the selection dialog: Down and Up step the lit name, wrapping, and Enter opens the lit
+// one (its entry is asked for: openVault "show"), with the accept cue. Plant: drop the wrap.
+void vaultNamesKeys() {
+    Window w(kSizes[0]);
+    openVaultPage(w, VaultPage::Names, "Vault", "", {"one", "two", "three"});
+    w.frames(4);
+    CHECK(w.view.vaultSelection == 0);
+    w.key(PrAppKey_Down, PrAppKeyCode_ArrowDown);
+    w.frames(2);
+    CHECK(w.view.vaultSelection == 1);
+    w.key(PrAppKey_Up, PrAppKeyCode_ArrowUp);
+    w.frames(2);
+    w.key(PrAppKey_Up, PrAppKeyCode_ArrowUp);
+    w.frames(2);
+    CHECK(w.view.vaultSelection == 2);                  // wraps from the first to the last
+    w.key(PrAppKey_Down, PrAppKeyCode_ArrowDown);
+    w.frames(2);
+    CHECK(w.view.vaultSelection == 0);                  // and from the last to the first
+    w.key(PrAppKey_Down, PrAppKeyCode_ArrowDown);
+    w.frames(2);
+    CHECK(w.secrets.opened.empty());
+    w.key(PrAppKey_Enter, PrAppKeyCode_Enter);
+    w.frames(2);
+    CHECK((w.secrets.opened == std::vector<std::string>{"show:two"}));
+}
+
+// A stored entry shows masked; a press held on the masked value shows it, and it is masked again when the press lifts
+// (docs/secrets.md: reveal by holding). Nothing else on the card reveals it, and Enter does nothing. Plant: show the
+// value unheld; or reveal on a button of its own again (a press on the dots then shows nothing).
+void vaultEntryRevealsWhileHeld() {
+    Window w(kSizes[0]);
+    openVaultPage(w, VaultPage::Read, "GH_GATE_TOKEN", "");
+    w.secrets.text = "ghp_madeup";
+    w.frames(4);
+    const PrLayoutNode card = w.popup("secret");
+    CHECK(card != kPrLayoutNodeNone);
+    PrLayoutNode dots = kPrLayoutNodeNone;
+    const std::function<void(PrLayoutNode)> walk = [&](PrLayoutNode n) {
+        if (prLayoutNodeKind(w.tree, n) == PrLayoutNodeKind_Text) {
+            const auto t = prLayoutNodeText(w.tree, n);
+            if (std::string_view(t.data, t.size).starts_with("\u2022")) dots = n;
+        }
+        for (PrLayoutNode c = prLayoutNodeFirstChild(w.tree, n); c != kPrLayoutNodeNone; c = prLayoutNodeNextSibling(w.tree, c))
+            walk(c);
+    };
+    if (card != kPrLayoutNodeNone) walk(card);
+    CHECK(dots != kPrLayoutNodeNone);
+    CHECK(!w.holds(card, "ghp_madeup"));
+    if (dots == kPrLayoutNodeNone) return;
+    const PrRect b = w.bounds(dots);
+    PrAppEvent e{};
+    e.pointer.position = PrVec2{(b.left + b.right) / 2, (b.top + b.bottom) / 2};
+    e.pointer.primary = true;
+    e.pointer.clicks = 1;
+    e.pointer.type = PrAppPointerType_Mouse;
+    e.kind = PrAppEventKind_PointerMove;
+    w.push(e);
+    w.frame();
+    e.kind = PrAppEventKind_PointerDown;
+    w.push(e);
+    w.frames(2);
+    CHECK(w.holds(w.popup("secret"), "ghp_madeup"));
+    e.kind = PrAppEventKind_PointerUp;
+    w.push(e);
+    w.frames(2);
+    CHECK(w.popup("secret") != kPrLayoutNodeNone && !w.holds(w.popup("secret"), "ghp_madeup"));
+    w.key(PrAppKey_Enter, PrAppKeyCode_Enter);
+    w.frames(2);
+    CHECK(w.secrets.on && w.secrets.given.empty() && w.secrets.cancels == 0);
+}
+
+// The server dialog: what is typed goes to the choice, Enter gives it (with its reason under the field when it was not
+// taken), Escape keeps the server there was. Plant: drop answer.typed from serverDialog.
+void serverDialogKeys() {
+    {
+        Window w(kSizes[0]);
+        w.server.text.clear();
+        w.server.on = true;
+        w.frames(4);
+        w.typeText("me@studio");
+        w.frames(2);
+        CHECK(w.server.text == "me@studio");
+        w.key(PrAppKey_Enter, PrAppKeyCode_Enter);
+        w.frames(2);
+        CHECK(w.server.submits == 1 && w.server.cancels == 0);
+    }
+    {
+        Window w(kSizes[0]);
+        w.server.on = true;
+        w.server.why = "No such host.";
+        w.frames(4);
+        CHECK(w.holds(w.popup("server"), "No such host."));
+        w.key(PrAppKey_Escape, PrAppKeyCode_Escape);
+        w.frames(2);
+        CHECK(w.server.cancels == 1 && w.server.submits == 0 && w.popup("server") == kPrLayoutNodeNone);
+    }
 }
 
 #ifdef NEXUS_POPUPS_SHOT
@@ -1021,6 +1228,10 @@ int main(int argc, char** argv) {
     loginOutline();
     roundedEverywhere();
     shippedModalsAreTheQuestion();
+    noToolkitDialogs();
+    vaultNamesKeys();
+    vaultEntryRevealsWhileHeld();
+    serverDialogKeys();
     if (failures) {
         std::fprintf(stderr, "popup tests: %d failure(s)\n", failures);
         return 1;

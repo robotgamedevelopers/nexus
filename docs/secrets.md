@@ -123,10 +123,11 @@ credential starts its driver for the prompt waiting, without a restart (`Supervi
   instruction to the person.
 - nexus never shows itself for a request (the launch rule: only the hotkey shows the overlay). A request that arrives
   while the overlay is hidden waits for the next show.
-- It is Prax's dialog (`prKitDialog`, the highest layer that does the job) holding one Prax text field of the password
-  kind, with no placeholder and no hint. The field has the focus while the dialog shows, and while it shows no event
+- It is nexus's one modal (`modalCard` in `src/view.cpp`, declared as `window.star`'s `secret` modal): a rounded card
+  centred on the whole window with no title bar, close box or button, one line saying what to paste, and one Prax text
+  field of the password kind, with no placeholder and no hint. The field has the focus while the dialog shows, and while it shows no event
   reaches the sprint tab's page or a terminal's shell (`FrameHost::event`). One paste (Command-V) fills it; typing works
-  too; a paste's line break and the spaces at its ends are cut at Enter. Enter sends; Escape, the close button or a
+  too; a paste's line break and the spaces at its ends are cut at Enter. Enter sends; Escape or a
   press outside the card cancels the request, for every window (Escape backs out one context, and this dialog is one,
   on a terminal tab too).
 - The mask is Prax's: one U+2022 for each code point, so the length shows. A fixed row of dots, whatever the length, is
@@ -1079,7 +1080,7 @@ Seatbelt on macOS), and nsjail, a comparable process jail.
 
 ## Stored secrets in an AI tab
 
-Open `/secrets` on the desktop to list names in the selected account’s vault. Select a name and hold Reveal to see its value. Release to mask it again. Escape closes the window. Switching tabs or account slots clears the value. Use `/secrets set NAME` to store or replace a value, and `/secrets NAME` to open one directly. Type secret values only in the masked field. A failed save keeps the entered value available for retry while the dialog is open.
+Open `/secrets` on the desktop to list names in the selected account’s vault. Up and Down pick a name and Enter opens it; hold a press on its masked value to see it. Release to mask it again. Escape closes the window. Switching tabs or account slots clears the value. Use `/secrets set NAME` to store or replace a value, and `/secrets NAME` to open one directly. Type secret values only in the masked field. A failed save keeps the entered value available for retry while the dialog is open.
 
 Each AI and account slot has its own encrypted store under the server’s `vault/AI/SLOT/` directory. The first write initializes an owner seat and recovery identity. Back up this private directory with the server's protected state. Existing external nova-secrets directories are separate. New vaults are sealed to post-quantum age keys, and a vault never mixes a classic key with a post-quantum one; moving an older vault (and the fleet store) to post-quantum keys is [a runbook](post-quantum-migration.md). The desktop opens a private request over the configured server connection, and the live server checks the tab's active AI and account binding. The vault contents never enter conversation history.
 

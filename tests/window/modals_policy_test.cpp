@@ -1,7 +1,7 @@
 // The policy's modals (window.star _modals, the window answer's `modals`), through the window's own reader
 // (src/window_app.h readModals): absent is none; a declaration the window could not draw as declared is refused with
-// why: no title, an action the window does not know, more than 4 buttons, a button with no words or an unknown role, two
-// yes buttons, a field. No buttons is the shipped shape and is read. Pure: no window, no OS, no clock. Plants: let an unknown action through (readModalsIn's action
+// why: no title, an action the window does not know, any buttons, a field on a confirm, a field of a kind the window does
+// not draw, two fields. No buttons is the shipped shape and is read. Pure: no window, no OS, no clock. Plants: let an unknown action through (readModalsIn's action
 // check), or an empty title; unknownActionIsRefused or emptyTitleIsRefused fails.
 
 #include "window_app.h"
@@ -96,11 +96,41 @@ void badButtonsAreRefused() {
     CHECK(read(R"({"x":{"title":"t","action":"logout","title_align":"center"}})", out, why));
     CHECK(out["x"].titleCentred);
     CHECK(!read(R"({"x":{"title":"t","action":"logout","title_align":"right"}})", out, why));
+    // title_size: large unless the declaration says "body"; anything else is refused.
+    CHECK(read(R"({"x":{"title":"t","action":"server","title_size":"body"}})", out, why));
+    CHECK(!out["x"].titleLarge);
+    CHECK(read(R"({"x":{"title":"t","action":"logout"}})", out, why));
+    CHECK(out["x"].titleLarge);
+    CHECK(!read(R"({"x":{"title":"t","action":"logout","title_size":"huge"}})", out, why));
+}
+
+// The window's own dialogs drawn by the one modal (window.star "server", "secret", "vault_entry") declare their one field:
+// its kind and the example shown while it is empty. A confirm has no field; an unknown kind, two fields, a field that
+// is not an object, and a placeholder of more than one line are refused. Plant: drop the field check in readModalsIn
+// (a confirm with a field is read).
+void aFieldIsRead() {
+    std::map<std::string, ModalSpec> out;
+    std::string why;
+    CHECK(read(R"({"server":{"title":"Your login","fields":[{"kind":"address","placeholder":"you@host"}],)"
+               R"("action":"server"},"secret":{"title":"{ask}","fields":[{"kind":"secret"}],"action":"secret"},)"
+               R"("vault_entry":{"title":"{account}: {what}","fields":[{"kind":"held"}],"action":"vault"}})", out, why));
+    CHECK(out["server"].field && out["server"].field->kind == "address" && out["server"].field->placeholder == "you@host");
+    CHECK(out["secret"].field && out["secret"].field->kind == "secret" && out["secret"].field->placeholder.empty());
+    CHECK(out["vault_entry"].field && out["vault_entry"].field->kind == "held");
+    CHECK(read(R"({"x":{"title":"t","fields":[],"action":"logout"}})", out, why));
+    CHECK(!out["x"].field);
+    CHECK(!read(R"({"x":{"title":"t","fields":[{"kind":"secret"}],"action":"logout"}})", out, why));
+    CHECK(why.find("field") != std::string::npos);
+    CHECK(!read(R"({"x":{"title":"t","fields":[{"kind":"slider"}],"action":"server"}})", out, why));
+    CHECK(!read(R"({"x":{"title":"t","fields":[{"kind":"address"},{"kind":"address"}],"action":"server"}})", out, why));
+    CHECK(!read(R"({"x":{"title":"t","fields":["address"],"action":"server"}})", out, why));
+    CHECK(!read(R"({"x":{"title":"t","fields":[{"kind":"address","placeholder":"a\nb"}],"action":"server"}})", out, why));
 }
 
 } // namespace
 
 int main() {
+    aFieldIsRead();
     absentIsNone();
     aDeclarationIsRead();
     unknownActionIsRefused();

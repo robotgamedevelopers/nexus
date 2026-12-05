@@ -216,8 +216,8 @@ bool oneLine(std::string_view text, std::size_t most) {
         std::none_of(text.begin(), text.end(), [](unsigned char c) { return c < 32 || c == 127; });
 }
 
-// The answer's modals (window_app.h ModalSpec; window.star _modals): each a title, lines, buttons and the action its yes
-// runs. Anything the window could not draw as it is declared is refused here, so a modal never shows half made.
+// The answer's modals (window_app.h ModalSpec; window.star _modals): each a title, lines, at most one field and the action
+// its yes runs. Anything the window could not draw as it is declared is refused here, so a modal never shows half made.
 bool readModalsIn(const PrJson* d, std::map<std::string, ModalSpec>& modals, std::string& why) {
     modals.clear();
     const auto all = prJsonMember(d, 0, {"modals", 6});
@@ -245,9 +245,25 @@ bool readModalsIn(const PrJson* d, std::map<std::string, ModalSpec>& modals, std
             if (line.empty() || line.size() > 1024) return refuse("each line is 1 to 1024 bytes");
             spec.lines.emplace_back(line);
         }
+        // At most one field, of a kind the window draws (kModalFieldKinds), under the title and lines.
         const auto fields = prJsonMember(d, row, {"fields", 6});
-        if (fields != kPrJsonMissing && (prJsonKind(d, fields) != PrJsonKind_Array || prJsonCount(d, fields) != 0))
-            return refuse("fields must be an empty list: the window draws no field in a modal yet");
+        if (fields != kPrJsonMissing && (prJsonKind(d, fields) != PrJsonKind_Array || prJsonCount(d, fields) > 1))
+            return refuse("fields must be a list of at most one field");
+        if (fields != kPrJsonMissing && prJsonCount(d, fields) == 1) {
+            const auto field = prJsonElement(d, fields, 0);
+            if (prJsonKind(d, field) != PrJsonKind_Object) return refuse("a field is an object with a kind");
+            ModalField f;
+            f.kind = std::string(stringAt(d, prJsonMember(d, field, {"kind", 4})));
+            if (std::none_of(std::begin(kModalFieldKinds), std::end(kModalFieldKinds),
+                    [&](const char* known) { return f.kind == known; }))
+                return refuse("a field's kind must be \"address\", \"secret\" or \"held\"");
+            const auto hint = prJsonMember(d, field, {"placeholder", 11});
+            if (hint != kPrJsonMissing) {
+                f.placeholder = std::string(stringAt(d, hint));
+                if (!oneLine(f.placeholder, 256)) return refuse("a field's placeholder is 1 to 256 bytes of one line");
+            }
+            spec.field = std::move(f);
+        }
         // No buttons: Enter answers a modal and Escape backs out of it, and nothing on its card confirms (Glenn,
         // 2026-12-05: "There is not any YES or NO buttons.").
         if (prJsonMember(d, row, {"buttons", 7}) != kPrJsonMissing)
@@ -277,10 +293,21 @@ bool readModalsIn(const PrJson* d, std::map<std::string, ModalSpec>& modals, std
             if (where != "center" && where != "left") return refuse("title_align must be \"center\" or \"left\"");
             spec.titleCentred = where == "center";
         }
+        const auto size = prJsonMember(d, row, {"title_size", 10});
+        if (size != kPrJsonMissing) {
+            const std::string_view how = stringAt(d, size);
+            if (how != "large" && how != "body") return refuse("title_size must be \"large\" or \"body\"");
+            spec.titleLarge = how == "large";
+        }
         spec.action = std::string(stringAt(d, prJsonMember(d, row, {"action", 6})));
         if (std::none_of(std::begin(kModalActions), std::end(kModalActions),
                 [&](const char* known) { return spec.action == known; }))
-            return refuse("action \"" + spec.action.substr(0, 64) + "\" is not one the window knows (archive_session, logout)");
+            return refuse("action \"" + spec.action.substr(0, 64) +
+                          "\" is not one the window knows (archive_session, logout, server, secret, vault)");
+        // A field is typed into or held by the window's own dialogs alone: a confirm has none.
+        const bool windows = std::any_of(std::begin(kWindowModalActions), std::end(kWindowModalActions),
+                                         [&](const char* own) { return spec.action == own; });
+        if (spec.field && !windows) return refuse("only the server, secret and vault modals have a field");
         modals.emplace(id, std::move(spec));
     }
     return true;

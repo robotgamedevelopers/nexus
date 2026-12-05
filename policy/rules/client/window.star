@@ -289,6 +289,8 @@ _MODAL_DEFAULTS = {
     "accept_cue": "confirm",
     # The title is centred across the card (Glenn, 2026-12-04: "CENTER THE TITLE HORIZONTALLY"); "left" is the other.
     "title_align": "center",
+    # The title in the message card's large type; "body" is the other.
+    "title_size": "large",
 }
 
 def _modals(config):
@@ -309,6 +311,25 @@ def _modals(config):
         "archive_session": {"title": "Archive {session}?", "action": "archive_session", "accept_cue": "select", "open_cue": True},
         # /logout: which account, in the question alone.
         "logout": {"title": sign_out + " of {account}?", "action": "logout"},
+        # The window's own dialogs, drawn by the same modal (no title bar, no close box, no buttons: Glenn, 2026-12-05,
+        # of the toolkit dialogs they were: "They do not match the style of nexus."); only the window opens them.
+        # The server dialog (iOS, where nothing names the server): what to type, and the field for it, an example in
+        # it while it is empty; the reason the last Enter was not taken goes under it. Enter keeps a good address.
+        "server": {
+            "title": text.get("server_description", "Your login and the server's name, as user@host."),
+            "fields": [{"kind": "address", "placeholder": text.get("server_placeholder", "you@your-mac.your-tailnet.ts.net")}],
+            "action": "server",
+            # A sentence saying what to type, in the body type, so it stays two lines on an iPhone.
+            "title_size": "body",
+        },
+        # The secret dialog (docs/secrets.md): one line saying what to paste ({ask}) and the masked field; Enter or a paste
+        # gives it (Glenn, 2026-12-03: "It could be just a simple wide rounded box with one text and a big entry dialog.").
+        "secret": {"title": "{ask}", "fields": [{"kind": "secret"}], "action": "secret"},
+        # The vault's pages: which entry ({account}: {what}) and a word about it ({why}: "No secrets yet.", why it could
+        # not be read; a line that comes out empty is not drawn). Its list of names is the selection dialog under this
+        # title; a stored entry is vault_entry, its value masked and shown only while a press holds it.
+        "vault": {"title": "{account}: {what}", "lines": ["{why}"], "action": "vault"},
+        "vault_entry": {"title": "{account}: {what}", "fields": [{"kind": "held"}], "action": "vault"},
     }
     for name, change in config.get("modals", {}).items():
         merged = dict(declared.get(name, {}))

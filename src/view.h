@@ -1040,7 +1040,7 @@ struct View {
         std::string kind;
         PrLayoutNode card = kPrLayoutNodeNone;
         PrLayoutNode layer = kPrLayoutNodeNone;     // what places it: a whole-window layer (centreOverWholeWindow), or
-                                                    // Prax's overlay for a typed dialog; none, placed some other way
+                                                    // Prax's overlay for modalLayer's modals; none, placed some other way
     };
     std::vector<Popup> popups;
     // The server refused this window, or this window the server, for their wire formats (sync/formats.h, LinkState
