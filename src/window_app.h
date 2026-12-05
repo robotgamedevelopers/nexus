@@ -132,7 +132,7 @@ struct AccountSurface {
     std::string clockText;
     UiClockNames clockNames;    // the profile's clock names (clock: weekdays, months, am, pm), for dates the window words
     Chirp copyChirp{1600, 480, 32, 0.04f};
-    Chirp tabChirp, confirmChirp, openChirp, closeChirp, dialogChirp, cancelChirp, readyChirp, holdChirp, discardChirp, sendChirp, stepChirp, startupChirp;
+    Chirp tabChirp, confirmChirp, openChirp, closeChirp, sessionCloseChirp, dialogChirp, cancelChirp, readyChirp, holdChirp, discardChirp, sendChirp, stepChirp, startupChirp;
     Chirp nudgeChirp;   // an empty Enter that interrupts a working AI to read its queue (frame_host.cpp takeQueue)
     std::optional<std::vector<AccountItem>> items;
     std::vector<std::string> tabTitles;

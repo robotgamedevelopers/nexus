@@ -1111,7 +1111,7 @@ void cleanArchivesWithoutAsking() {
         CHECK((kinds == std::vector<sync::ActionKind>{sync::ActionKind::Stop, sync::ActionKind::Close,
                                                       sync::ActionKind::Ensure}));
         CHECK(w.closesOf(sent, 3) == 1);
-        const Chirp& close = w.view.windowApp.surface.closeChirp;
+        const Chirp& close = w.view.windowApp.surface.sessionCloseChirp;
         CHECK(w.heard.size() == 1 && w.heard[0].startHz == close.startHz && w.heard[0].notes == close.notes &&
               w.heard[0].gain == close.gain && close.gain > 0);
     }

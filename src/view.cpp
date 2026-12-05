@@ -8220,7 +8220,7 @@ struct Builder {
                 if (view.windowApp.surface.flags.archive_clean_session_without_asking && tab.draft.empty() &&
                         tab.held.empty() && tab.queue.empty() && view.sessionLooksClean && view.sessionLooksClean(id) &&
                         view.archiveSession) {
-                    view.chirp(view.windowApp.surface.closeChirp);
+                    view.chirp(view.windowApp.surface.sessionCloseChirp);
                     view.archiveSession(id);
                     break;
                 }
@@ -9440,7 +9440,7 @@ void answerModal(View& view, bool yes, bool cue) {
     if (action == "archive_session") {
         // A session closes: the close cue (sounds.close), on the input. When the one close point plays it for every
         // closed tab and session (the close-cue work), this line goes there.
-        if (it->second.ownCue) view.chirp(view.windowApp.surface.closeChirp);
+        if (it->second.ownCue) view.chirp(view.windowApp.surface.sessionCloseChirp);
         if (view.archiveSession) view.archiveSession(ask.subject);
     } else if (action == "logout") {
         if (view.logout && !view.logout() && view.problem.empty()) view.problem = view.look->words.logout_failed;

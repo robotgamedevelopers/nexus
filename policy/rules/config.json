@@ -144,6 +144,12 @@
       "gain": 0.09,
       "to_hz": 245
     },
+    "session_close": {
+      "duration_ms": 120,
+      "from_hz": 900,
+      "gain": 0,
+      "to_hz": 150
+    },
     "confirm": {
       "duration_ms": 80,
       "from_hz": 580,
