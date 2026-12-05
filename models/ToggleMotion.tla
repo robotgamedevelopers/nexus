@@ -124,8 +124,15 @@ NextWith(S(_, _), R, F) ==
 
 Next == NextWith(Show, Reveal, Frame)
 
-\* Frames and the reveal come: each that a change asks for is drawn.
-Spec == Init /\ [][Next]_vars /\ WF_vars(Reveal) /\ WF_vars(Frame)
+\* The frame at which a motion ends: time passes, so a show reaches whole and a hide its end (showSeconds and
+\* hideSeconds after they start).
+Finish ==
+    /\ phase \in {"in", "out"}
+    /\ Frame
+    /\ level' = IF phase = "in" THEN N ELSE 0
+
+\* The reveal comes, and so does the frame that ends a motion: nexus draws a frame for each step while one moves.
+Spec == Init /\ [][Next]_vars /\ WF_vars(Reveal) /\ WF_vars(Finish)
 
 \* Without the fairness: what a finite code trace is checked against.
 SafeSpec == Init /\ [][Next]_vars
