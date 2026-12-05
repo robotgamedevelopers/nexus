@@ -410,6 +410,65 @@ void secretWithoutServer(Child& d) {
     CHECK(count(d.items(), ErrorCode::Protocol) == 0);
 }
 
+// The status lines (docs/driver-protocol.md `status`), to a server whose server line named "status": working before
+// anything of a turn, done after a turn that ended well, idle after a stopped one. Every line decodes as a status the
+// reference reader knows (never Unknown), and names no turn. The rpc drivers answer the same in
+// drivers/rpc/test_status_cases.py, each harness's failures too, from tests/driver/status_cases.json.
+std::vector<Status> statusesOf(const std::vector<DriverReader::Item>& items) {
+    std::vector<Status> out;
+    for (const DriverReader::Item& item : items)
+        if (item.message)
+            if (const Status* st = std::get_if<Status>(&*item.message)) out.push_back(*st);
+    return out;
+}
+
+auto statusOf(StatusState state, std::size_t nth) {
+    return [state, nth](const std::vector<DriverReader::Item>& items) {
+        std::size_t seen = 0;
+        for (const Status& st : statusesOf(items)) if (st.state == state && ++seen == nth) return true;
+        return false;
+    };
+}
+
+// The place of the first item for which `pred` holds, or the size when none does.
+template <class Pred>
+std::size_t firstOf(const std::vector<DriverReader::Item>& items, Pred pred) {
+    for (std::size_t i = 0; i < items.size(); ++i)
+        if (items[i].message && pred(*items[i].message)) return i;
+    return items.size();
+}
+
+void statusSaid(Child& d) {
+    CHECK(d.readUntil([](const auto& items) { return !items.empty(); }));
+    d.send(ServerInfo{{"status"}});
+    d.send(Send{1, "reply"});
+    CHECK(d.readUntil(doneOf(1)));
+    CHECK(d.readUntil(statusOf(StatusState::Done, 1)));
+    const auto& items = d.items();
+    const std::size_t working = firstOf(items, [](const DriverMessage& m) {
+        const Status* st = std::get_if<Status>(&m);
+        return st != nullptr && st->state == StatusState::Working;
+    });
+    const std::size_t text = firstOf(items, [](const DriverMessage& m) { return std::holds_alternative<Text>(m); });
+    const std::size_t done = firstOf(items, [](const DriverMessage& m) { return std::holds_alternative<Done>(m); });
+    const std::size_t finished = firstOf(items, [](const DriverMessage& m) {
+        const Status* st = std::get_if<Status>(&m);
+        return st != nullptr && st->state == StatusState::Done;
+    });
+    CHECK(working < text && text < done && done < finished && finished < items.size());
+    d.send(Send{2, "wait"});
+    CHECK(d.readUntil(textOf(2)));
+    d.send(Stop{2});
+    CHECK(d.readUntil(doneOf(2)));
+    CHECK(d.readUntil(statusOf(StatusState::Idle, 1)));
+    d.closeInput();
+    CHECK(d.exitStatus() == 0);
+    checkStream(d.items(), {1, 2});
+    CHECK(count(d.items(), ErrorCode::Protocol) == 0);
+    for (const Status& st : statusesOf(d.items())) CHECK(st.state != StatusState::Blocked);
+    CHECK(!has<Unknown>(d.items(), [](const Unknown& u) { return u.kind == "status"; }));
+}
+
 // ---- steering a turn (docs/driver-protocol.md, "Steering a turn"): the fake alone names it ----
 
 // The steering lines a driver wrote, in order, as text: q<turn>:<steer ids>/<follow-up ids>, s<turn>:<aborted>, and
@@ -552,6 +611,14 @@ std::string fakeScript(const std::string& name) {
         "emit {\"kind\":\"text-end\"}\nemit {\"kind\":\"done\",\"outcome\":\"stopped\"}\n";
     if (name == "exchange")
         return hello + reply + wait;
+    if (name == "status") {
+        const std::string said = "raw {\"kind\":\"status\",\"state\":\"working\"}\n";
+        return hello + "send\n" + said + "emit {\"kind\":\"text\",\"delta\":\"hello\"}\nemit {\"kind\":\"text-end\"}\n"
+            "emit {\"kind\":\"done\",\"outcome\":\"ok\"}\nraw {\"kind\":\"status\",\"state\":\"done\"}\n"
+            "send\n" + said + "emit {\"kind\":\"text\",\"delta\":\"partial\"}\nawait-stop\n"
+            "emit {\"kind\":\"text-end\"}\nemit {\"kind\":\"done\",\"outcome\":\"stopped\"}\n"
+            "raw {\"kind\":\"status\",\"state\":\"idle\"}\n";
+    }
     if (name == "order")
         return hello + reply;
     if (name == "send_while_open" || name == "eof_while_open")
@@ -605,7 +672,7 @@ int main(int argc, char** argv) {
         {"secret_ask", secretAsk}, {"secret_without_server", secretWithoutServer},
         {"steer_exchange", steerExchange}, {"steer_stopped", steerStopped}, {"steer_crossed", steerCrossed},
         {"steer_unnamed", steerUnnamed}, {"steer_unopened_turn", steerUnopenedTurn}, {"steer_id_order", steerIdOrder},
-        {"steer_paused", steerPaused}};
+        {"steer_paused", steerPaused}, {"status", statusSaid}};
     const auto found = cases.find(name);
     if (found == cases.end() || (kind != "fake" && kind != "prompted")) {
         std::fprintf(stderr, "driver_conformance_test: no case %s of kind %s\n", name.c_str(), kind.c_str());
