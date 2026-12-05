@@ -63,6 +63,7 @@
 #include "android_launch.h"
 #include "board.h"
 #include "client_home.h"
+#include "client_home_keep.h"
 #include "frame_host.h"
 #include "frame_trace.h"
 #include "hitch.h"
@@ -451,10 +452,12 @@ struct App {
     float keyboardRoom = 0;                 // px of content above the on-screen keyboard this frame; 0: none covers it
     bool framed = false;                    // a frame has begun: the first is said in the log
     TouchPan pan;
-    PromptTap promptTap;            // a tap on the prompt brings the soft keyboard (soft_keyboard.h)                           // a finger's drag as the pan iOS makes of it (touch_pan.h)
+    PromptTap promptTap;                    // a tap on the prompt brings the soft keyboard (soft_keyboard.h)
     std::vector<PrAppEvent> panned;         // the events the pan gives in place of one
     HitchDetector hitch{HitchClock{[](void*) { return prTimeMonotonicMilliseconds(); }, nullptr},
         HitchLog{[](void*, const char* line) { std::fprintf(stderr, "%s\n", line); }, nullptr}};
+    // What the window keeps in its client home (client_home_keep.h), the server's part once the server is known.
+    ClientHome homeKept;
 };
 
 // The server the window asks for when nothing names one (server_choice.h), kept in its home's server.txt: as on iOS
@@ -516,12 +519,16 @@ App& appOf(void* context) {
     return *static_cast<App*>(context);
 }
 
-// The app's own events (PrStudioAppDesc::event): the local clock's timer.
-void appEvent(void* context, PrStudioApp*, const PrAppEvent* e) {
+// The app's own events (PrStudioAppDesc::event): the local clock's timer, and the app's lifecycle: leaving the
+// foreground, every AI tab's held message and draft is saved and every waiting write made, as the system may end the
+// app without another frame (as iOS's, main_ios.cpp).
+void appEvent(void* context, PrStudioApp* app, const PrAppEvent* e) {
     App& a = appOf(context);
     if (e->kind == PrAppEventKind_Timer && e->tag == 5) {
         if (updateLocalCalendar(a.view.calendar) && a.window) prAppWindowRequestFrame(prStudioWindowAppWindow(a.window));
     }
+    if (e->kind == PrAppEventKind_LifecycleChanged && prAppLifecycle(prStudioAppApp(app)) != PrAppLifecycle_Active)
+        a.homeKept.keepNow(a.host);
 }
 
 bool open(void* context, PrStudioWindow* window) {
@@ -567,6 +574,7 @@ bool open(void* context, PrStudioWindow* window) {
 
 void closeWindow(void* context, PrStudioWindow*, PrStatus) {
     App& a = appOf(context);
+    a.homeKept.keepNow(a.host);
     systemUiWindow(nullptr);
     a.frameTrace.flush();
     a.window = nullptr;
@@ -706,82 +714,20 @@ void trace(void* context, const PrStudioWindowFrameTimes* t) {
     }
 }
 
-// The client home's files, as the iOS app keeps them (main_ios.cpp keepHome): the applied client policy, the AIs'
-// saved order, the tab layout, the selected tab, the text scale and hide mode.
+// The client home's files: the applied client policy, the frame trace, and what every window keeps
+// (client_home_keep.h: the AIs' saved order, the tab layout, the selected tab, the text scale, hide mode, and once the
+// server is known its kept drafts and held messages), as iOS's (main_ios.cpp keepHome).
 void keepHome(App& a, const std::string& home) {
     static StoreWriter writer;
-    static TabOrderStore order;
-    static TabOrderStore selection;
-    static TabOrderStore scale;
-    static TabOrderStore hideStore;
-    static TabOrderStore layoutStore;
     if (home.empty()) return;
     const auto traceStore = writer.wrap(frameTraceStore(home + "/performance.jsonl"));
     a.frameTrace.write = [traceStore](const std::string& batch) { std::string why; traceStore.write(batch, &why); };
     a.view.application->watch(home + "/policy.bundle.json");
-    order = writer.wrap(fileTabOrderStore());
-    selection = writer.wrap(fileSelectedTabStore());
-    scale = writer.wrap(fileTextScaleStore());
-    hideStore = writer.wrap(fileHideModeStore());
-    layoutStore = writer.wrap(fileLayoutStore());
-    std::string warning;
-    std::vector<std::string> savedOrder = loadTabOrderNames(order, &warning);
-    if (!warning.empty()) std::fprintf(stderr, "nexus: %s\n", warning.c_str());
-
-    SavedLayout savedLayout;
-    bool haveLayout = false;
-    bool layoutReadable = true;
-    std::string text, error;
-    if (layoutStore.read(&text, &error)) {
-        haveLayout = parseLayout(text, &savedLayout);
-        if (!haveLayout) error = "unrecognized or malformed layout";
-    }
-    if (!error.empty()) {
-        layoutReadable = false;
-        std::fprintf(stderr, "nexus: %s could not be restored (%s); leaving the file in place\n",
-            layoutStore.where.c_str(), error.c_str());
-    }
-    a.host.layout = TabLayout(std::move(savedLayout));
-    a.host.layoutStore = layoutReadable ? &layoutStore : nullptr;
-    a.view.restoreTabLayout = [&a] {
-        if (!a.view.windowApp.layoutGeneration) return;
-        a.host.groupPolicyReady = true;
-        a.host.restoreLayout();
-    };
-
-    SavedTab savedTab;
-    bool savedSelection = haveLayout && !a.host.layout.saved().selected.empty();
-    if (!haveLayout) {
-        warning.clear();
-        savedTab = loadSavedTab(selection, &warning, &savedSelection);
-        if (!warning.empty()) std::fprintf(stderr, "nexus: %s\n", warning.c_str());
-    }
-    const bool waitForSaved = savedTab.kind == TabKind::AI;
-    a.host.strip = sync::AIStrip(std::move(savedOrder), waitForSaved ? savedTab.name : std::string(), {});
-    if (savedSelection && !waitForSaved) a.host.strip.personSelected();
-    a.view.moved = [&a] {
-        if (!a.host.strip.taken()) return;
-        std::string why;
-        if (!saveTabOrder(order, *a.model, &why)) std::fprintf(stderr, "nexus: %s\n", why.c_str());
-    };
-    a.host.keep = true;
-    a.host.selectionStore = &selection;
-    a.view.selected = [&a] { a.host.personSelected(); };
-    warning.clear();
-    a.view.askedTextSteps = loadTextScale(scale, -a.view.windowApp.surface.ui.stepsDown(),
-        a.view.windowApp.surface.ui.stepsUp(), &warning, a.view.windowApp.surface.ui.defaultSteps(true));
-    if (!warning.empty()) std::fprintf(stderr, "nexus: %s\n", warning.c_str());
-    a.view.scaled = [&a] {
-        std::string why;
-        if (!saveTextScale(scale, a.look.textSteps, &why)) std::fprintf(stderr, "nexus: %s\n", why.c_str());
-    };
-    warning.clear();
-    a.view.hideMode = loadHideMode(hideStore, &warning);
-    if (!warning.empty()) std::fprintf(stderr, "nexus: %s\n", warning.c_str());
-    a.view.hideModeChanged = [&a] {
-        std::string why;
-        if (!saveHideMode(hideStore, a.view.hideMode, &why)) std::fprintf(stderr, "nexus: %s\n", why.c_str());
-    };
+    a.homeKept.openStores(writer, home);
+    ClientHomeRead what;
+    what.serverLater = true;
+    for (const std::string& line : a.homeKept.read(what)) std::fprintf(stderr, "nexus: %s\n", line.c_str());
+    a.homeKept.keep(a.host, true);
 }
 
 // What main_ios.cpp's main runs, from the arguments on: 0 once the window has run, else what stopped it before.
@@ -829,6 +775,9 @@ int run(const android::LaunchArgs& args, const android::AppDirs& dirs) {
         const int sshPort = args.sshPort;
         auto startLink = [&a, dirs, serverWords, sshPort, home](const std::string& serverHost) {
             if (!home.empty()) a.sounds.keep(home, serverHost);     // each conversation's /quiet, kept for this server
+            // The drafts and held messages kept for this server, each change then saved for it (client_home_keep.h).
+            for (const std::string& line : a.homeKept.keepServer(a.host, serverHost))
+                std::fprintf(stderr, "nexus: %s\n", line.c_str());
             link::InAppSshOptions ssh;
             ssh.dir = dirs.noBackup;
             ssh.port = sshPort;
@@ -848,6 +797,12 @@ int run(const android::LaunchArgs& args, const android::AppDirs& dirs) {
         a.linked = true;
         a.home = home;
         keepHome(a, home);
+        // A server named at launch is kept, when none is, for the next launch from the launcher (as on iOS).
+        if (!args.server.empty()) {
+            std::string warning;
+            keepGivenServer(fileServerStore(home), args.server, true, &warning);
+            if (!warning.empty()) std::fprintf(stderr, "nexus: %s\n", warning.c_str());
+        }
         if (!args.server.empty() || clientConfig().serverSet) {
             startLink(!args.server.empty() ? args.server : clientConfig().serverHost);
         } else {

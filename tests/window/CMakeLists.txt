@@ -601,6 +601,18 @@ if(NEXUS_WINDOW)
     add_test(NAME frame_host_unit COMMAND nexus_frame_host_tests)
     set_tests_properties(frame_host_unit PROPERTIES LABELS unit TIMEOUT 30)
 
+    # What every window keeps in its client home (test_client_home_keep.cpp, src/client_home_keep.h): each kept item
+    # round-trips through the frame host on the desktop's kind of window and the phone's, and no entry point (main.cpp,
+    # main_ios.cpp, main_android.cpp) opens, reads or wires a kept file itself. Its homes are in its working directory.
+    add_executable(nexus_client_home_keep_tests test_client_home_keep.cpp)
+    target_compile_options(nexus_client_home_keep_tests PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(nexus_client_home_keep_tests PRIVATE nexus_frame)
+    target_compile_definitions(nexus_client_home_keep_tests PRIVATE NEXUS_SRC_ROOT="${PROJECT_SOURCE_DIR}")
+    file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/client_home_keep)
+    add_test(NAME client_home_keep_unit COMMAND nexus_client_home_keep_tests
+        WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/client_home_keep)
+    set_tests_properties(client_home_keep_unit PROPERTIES LABELS unit TIMEOUT 30)
+
     # The UI voice's cues (test_ui_audio_cue.cpp): the shipped nudge a little louder than the send blip, one-note cues as
     # before, notes stepping cleanly. Rendered in memory, as the voice plays them: no device, no clock.
     add_executable(nexus_ui_audio_cue_tests test_ui_audio_cue.cpp)
