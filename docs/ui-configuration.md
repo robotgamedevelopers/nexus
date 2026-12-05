@@ -183,7 +183,7 @@ process. Compile and test jobs should run at low priority (`nice -n 15`) so inte
 | `ui_keys` | Native prompt submit/queue/paste and dialog navigation chords; empty disables a chord |
 | `ui_flags` | Overlay and mobile presentation choices |
 | `ui_fonts` | `ui` and `mono` font family names; empty uses the system default |
-| `ui_scroll` | Board scrolling dynamics, settling thresholds and timeouts |
+| `ui_scroll` | Board and phone-list (finger) scrolling dynamics, settling thresholds and timeouts |
 | `clock` | Date/time visibility, format and localized labels |
 | `prompt_style` | Prompt dimensions, fill, selection, caret and HDR text |
 | `transcript_style` | Reply/notice/tool/goal presentation, Markdown, filtering, effects and idle animation |

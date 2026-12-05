@@ -9171,6 +9171,8 @@ bool beginWindowFrame(View& view, PrKit* kit, PrFontSet* fonts) {
         view.board->setBackgroundUpdates(surface.flags.dashboard_background_updates);
         view.board->setRetrySeconds(surface.ui.dashboard_retry_seconds);
     }
+    // The phone's list under the finger moves by the same ui_scroll as the board (finger_scroll.h).
+    view.menuScroll.tuning = surface.scroll;
     const UiMetrics askedMetrics = askedUiOf(view);
     const bool uiChanged = look.ui != askedMetrics || look.colors != surface.colors || look.words != surface.words || look.fonts != surface.fonts || look.flags != surface.flags;
     const bool scaleChanged = look.textSteps != view.askedTextSteps || look.ui != askedMetrics;
@@ -9760,8 +9762,9 @@ bool routeSessionMenu(View& view, PrUi* ui, const PrAppEvent& event) {
         case PrAppEventKind_KeyDown:
         case PrAppEventKind_KeyUp: {
             const auto key = event.keyboard.key;
-            // Command pressed or let go: a tab key carries the menu no more (SessionMenuGesture::tabStep).
-            if (key == PrAppKey_Meta) gesture.unfollow();
+            // Command pressed or let go: a tab key carries the menu no more (SessionMenuGesture::tabStep). The key that is
+            // Command here (style.h, by key position): Meta on a Mac, Alt on a PC keyboard, where Meta is Option.
+            if (style::isCommandKey(key)) gesture.unfollow();
             const auto modifiers = PrAppModifierFlags(event.modifiers & ~PrAppModifierFlag_CapsLock);
             // A Command tab key (window.star select_tab: Command-Left/Right, Command-1/2/3...) with the menu open, or
             // while it follows since such a key found it open: the key selects its tab as it always does, and the menu
