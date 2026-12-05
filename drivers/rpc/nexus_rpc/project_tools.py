@@ -77,9 +77,6 @@ def muse_choice(params, session, tools):
 # The login's private state: never the workspace, and never opened to the shell as a toolchain.
 PROTECTED = (".nexus", ".ssh", ".config", ".codex", ".claude", ".gemini", ".grok", ".local/share", "Library")
 # The PATH a shell gets when the person's own shell startup gives none.
-# The machine's /tmp, which every walled command writes (shell_command). A name so the process wall's functional test can
-# put it beside its stand-in home: a checkout under /tmp would otherwise have the home inside it.
-MACHINE_TMP = Path("/tmp")
 SYSTEM_PATH = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 # Directories the wall reads without a grant, so a PATH folder in one needs none.
 # An allow-list, the wall's own (tools/sandbox darwinRoots, models/MCProcessWall.tla): never /System, /Library or
@@ -379,10 +376,8 @@ def shell_command(wall, root, scratch, command, setup=None):
     # The GitHub grant's sockets (git_grant): the wall reaches a unix socket only inside a --write.
     for write in setup.get("writes", []):
         argv += ["--write", str(write)]
-    # The machine's /tmp, as it resolves (/private/tmp on macOS): written, as AGENTS.md has it (the work dir and tmp),
-    # and none of its unix sockets reached, since tmux's and the ssh agent's live there (nexus-sandbox --deny-sockets).
-    tmp = str(MACHINE_TMP.resolve())
-    argv += ["--write", tmp, "--deny-sockets", tmp]
+    # No shared temporary directory: the AI's own tmp (scratch, its TMPDIR) is the only one written, as in every other
+    # harness's wall (owner's security sweep, 2026-11-30: tmp in every wall is a per-AI tmp, never /tmp).
     for name in dict.fromkeys([*caches, *setup["env"]]):
         argv += ["--env", name]
     return [*argv, "--", "/bin/sh", "-c", command], env
@@ -821,9 +816,9 @@ async def project_tools(home, cwd, keep_out, sender=None, *, health=None, native
                     result = await ask_secret(params.get("arguments"))
                 elif method == "tools/call" and broker and params.get("name") in broker_tools.NAMES:
                     # GitHub and ssh on the person's logins, run here outside the AI's sandbox (broker_tools).
-                    # A copy reads from or lands in the AI's work directory or its tmp (its TMPDIR and /tmp).
+                    # A copy reads from or lands in the AI's work directory or its own tmp (its TMPDIR).
                     result = await broker_tools.call(params["name"], params.get("arguments"), **broker,
-                                                     tmp=(scratch, "/tmp"))
+                                                     tmp=(scratch,))
                 elif method == "tools/call" and toolkit_path and params.get("name") == toolkit.NAME:
                     result = await asyncio.to_thread(toolkit.call, toolkit_path, params.get("arguments", {}))
                 elif method == "tools/call" and reserve and params.get("name") == reserve_tool.NAME:

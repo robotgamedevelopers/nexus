@@ -325,7 +325,7 @@ def home_root(home):
 
 def places(home, tmp=()):
     """Where an AI's copy may read or write, each as the kernel names it: its work directory (the home, first) and its
-    temporary directories (`tmp`: its TMPDIR and /tmp, the process wall's tmp), each that exists. Glenn, 2026-11-30:
+    temporary directories (`tmp`: its own TMPDIR, the process wall's tmp), each that exists. Glenn, 2026-11-30:
     nexus AIs are confined to their work directory and tmp."""
     roots = [home_root(home)]
     for folder in tmp:
