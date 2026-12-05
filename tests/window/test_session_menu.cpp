@@ -979,14 +979,18 @@ void heldCommandNMakesOne() {
 
 // Glenn, 2026-12-04: "When I load a new session with cmd-n, please implicitly put in as if i typed it "Let's begin"",
 // "Do not call the session let's begin :)", "it is new session until i actually type something": Command-N's session
-// gets the opening prompt (ui_text session_new_prompt) first and once, as a send the person made: shown sending on the
-// page at once, sent with Action::opening when the server makes the session, before a prompt typed right after it,
-// with no sound of its own (its prompt that shows makes no blip). Its name stays session_unnamed until the first typed
-// prompt names it, and a session holding only it is clean, so Command-W archives it with no question. "" sends
-// nothing; a switch, a session the server made by itself, or a refused create sends or holds nothing. Plants: return
-// early from FrameHost::queueOpening (no opening); leave Action::opening false (the server names the session from
-// it); put it back in the held bubble on a refusal; drop the opening-prompt skip in sync::sessionLabel (the name);
-// drop the ++blipped_ in sendAfterCreate (a blip); drop the opening in sessionLooksClean (a question): each fails here.
+// gets the opening prompt (ui_text session_new_prompt) first and once, as a send the person made: sent with
+// Action::opening when the server makes the session, before a prompt typed right after it, with no sound of its own.
+// Glenn, 2026-12-05: "when a new session starts with cmd-N, I don't want to see this. 'Let's begin' should only go to
+// the AI, not on the screen.": its outgoing entry is hidden (never drawn, the AI still shown at work), the server keeps
+// no entry of it, and the next prompt that shows still blips as ever. Its name stays session_unnamed until the first
+// typed prompt names it, and a session holding only it is clean, so Command-W archives it with no question (a server
+// from before writes its entry, which still counts as clean). "" sends nothing; a switch, a session the server made by
+// itself, or a refused create sends or holds nothing. Plants: return early from FrameHost::queueOpening (no opening);
+// leave Action::opening false (the server names the session from it); push it unhidden (it shows); put it back in the
+// held bubble on a refusal; drop the opening-prompt skip in sync::sessionLabel (the name); count the opening in
+// sendAfterCreate's blipped_ (the next prompt that shows makes no blip); drop the opening in sessionLooksClean (a
+// question): each fails here.
 void commandNSendsTheOpeningPrompt() {
     const auto prompts = [](const Window& w, std::size_t from) {
         std::vector<sync::Action> out;
@@ -1005,9 +1009,11 @@ void commandNSendsTheOpeningPrompt() {
         CHECK(opening == "Let's begin" && w.look.words.session_unnamed == "new session");   // the shipped config
         const auto sent = w.link.sent.size();
         w.commandN();
-        // Shown sending in the press's frame; nothing goes before the session exists.
+        // Waiting, hidden, in the press's frame: no bubble drawn; nothing goes before the session exists.
         CHECK(std::any_of(w.view.outgoing.begin(), w.view.outgoing.end(),
-                          [&](const auto& b) { return b.text == opening && b.action == 0; }));
+                          [&](const auto& b) { return b.text == opening && b.action == 0 && b.hidden; }));
+        CHECK(std::none_of(w.view.outgoing.begin(), w.view.outgoing.end(),
+                           [&](const auto& b) { return b.text == opening && !b.hidden; }));
         CHECK(prompts(w, sent).empty() && w.ai().held.empty() && w.ai().draft.empty());
         for (const char c : std::string("typed")) w.type(c);
         w.key(PrAppKey_Enter, PrAppKeyCode_Enter);
@@ -1025,22 +1031,29 @@ void commandNSendsTheOpeningPrompt() {
         }
         CHECK(w.names.empty());                       // no sound of its own
         CHECK(labelOf(w, 3) == w.look.words.session_unnamed);
-        // The server shows the opening: still the fresh name, no blip; a clean session for Command-W.
-        w.history[3] = {opening};
+        // The server took the opening and keeps no entry of it: nothing shows, still the fresh name, no blip; a clean
+        // session for Command-W.
+        w.history[3] = {};
         w.publish();
         w.frames(2);
-        CHECK(w.transcriptHas(opening) && w.names.empty());
+        CHECK(!w.transcriptHas(opening) && w.names.empty());
         CHECK(labelOf(w, 3) == w.look.words.session_unnamed);
         CHECK(w.view.sessionLooksClean && w.view.sessionLooksClean(3));
         // The typed prompt shows: it names the session, and blips no second time (it blipped on the press).
-        w.history[3] = {opening, "typed"};
+        w.history[3] = {"typed"};
         w.publish();
         w.frames(2);
-        CHECK(labelOf(w, 3) == "typed" && w.names.empty());
+        CHECK(labelOf(w, 3) == "typed" && w.names.empty() && !w.transcriptHas(opening));
         CHECK(w.view.sessionLooksClean && !w.view.sessionLooksClean(3));
+        // The next prompt that shows, not this window's press (another window's, or a queued one taken), blips once:
+        // nothing counted for the opening silences it.
+        w.history[3] = {"typed", "from elsewhere"};
+        w.publish();
+        w.frames(2);
+        CHECK((w.names == std::vector<std::string>{"other"}) && !w.transcriptHas(opening));
         CHECK(prompts(w, sent).size() == 2);          // once: later states send nothing more
     }
-    {   // A session holding only the opening: Command-W archives it at once, no question.
+    {   // A server from before writes the opening's entry: it still counts as clean, and still names nothing.
         Window w({{1, "first"}, {2, "second"}});
         w.commandN();
         w.history[3] = {};
@@ -1048,6 +1061,16 @@ void commandNSendsTheOpeningPrompt() {
         w.publish();
         w.frames(2);
         w.history[3] = {w.look.words.session_new_prompt};
+        w.publish();
+        w.frames(2);
+        CHECK(w.view.sessionLooksClean && w.view.sessionLooksClean(3));
+        CHECK(labelOf(w, 3) == w.look.words.session_unnamed);
+    }
+    {   // A session that took only the opening (no entry of it): Command-W archives it at once, no question.
+        Window w({{1, "first"}, {2, "second"}});
+        w.commandN();
+        w.history[3] = {};
+        w.open.push_back({3, ""});
         w.publish();
         w.frames(2);
         CHECK(w.mirrorSession() == 3);
