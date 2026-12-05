@@ -13,13 +13,15 @@
 (***************************************************************************)
 EXTENDS Integers, Sequences, TLC, TabSessionsTraceData
 
-VARIABLES open, nextId, held, shown, want, asked, answered, drop, dropAsked, dropAnswered, dropKeep, deferred, archived, twice, lastMade, doomed, doomedAll, due, typed, opened, newMade, early, openedTwice, gone, back, dropBack, fate, ev, l
+VARIABLES open, nextId, held, shown, want, asked, answered, drop, dropAsked, dropAnswered, dropKeep, deferred, archived, twice, lastMade, doomed, doomedAll, due, typed, opened, newMade, early, openedTwice, gone, back, dropBack, fate, seenMax, ev, l
 
 S == INSTANCE TabSessions WITH MaxId <- TraceMaxId, MaxOpen <- TraceMaxOpen, Bug <- "none", OthersMake <- TRUE
 
 ASSUME Len(Trace) >= 1
 
-stateVars == <<open, nextId, held, shown, want, asked, answered, drop, dropAsked, dropAnswered, dropKeep, deferred, archived, twice, lastMade, doomed, doomedAll, due, typed, opened, newMade, early, openedTwice, gone, back, dropBack, fate, ev>>
+stateVars == <<open, nextId, held, shown, want, asked, answered, drop, dropAsked, dropAnswered, dropKeep, deferred, archived, twice, lastMade, doomed, doomedAll, due, typed, opened, newMade, early, openedTwice, gone, back, dropBack, fate, seenMax, ev>>
+\* A choice the code refused changes nothing, and ends no page: its fate is "none".
+keptVars == <<open, nextId, held, shown, want, asked, answered, drop, dropAsked, dropAnswered, dropKeep, deferred, archived, twice, lastMade, doomed, doomedAll, due, typed, opened, newMade, early, openedTwice, gone, back, dropBack, seenMax, ev>>
 
 Step(r) ==
     CASE r.op = "make"     -> S!Make
@@ -32,9 +34,9 @@ Step(r) ==
       [] r.op = "type"     -> S!Type
       [] r.op = "load"     -> S!Load(r.arg)
       [] r.op = "unarchive" -> S!Unarchive(r.arg)
-      [] r.op = "noload"   -> ~ENABLED S!Load(r.arg) /\ UNCHANGED stateVars
-      [] r.op = "nopick"   -> ~ENABLED S!Pick(r.arg) /\ UNCHANGED stateVars
-      [] r.op = "nonew"    -> ~ENABLED S!New /\ UNCHANGED stateVars
+      [] r.op = "noload"   -> ~ENABLED S!Load(r.arg) /\ UNCHANGED keptVars /\ fate' = "none"
+      [] r.op = "nopick"   -> ~ENABLED S!Pick(r.arg) /\ UNCHANGED keptVars /\ fate' = "none"
+      [] r.op = "nonew"    -> ~ENABLED S!New /\ UNCHANGED keptVars /\ fate' = "none"
       [] OTHER             -> FALSE
 
 \* The state is the code's in record r.
@@ -46,7 +48,7 @@ Is(r) ==
     /\ doomedAll = r.doomedAll
     /\ due = r.due /\ typed = r.typed /\ opened = r.opened /\ newMade = r.newMade /\ early = r.early
     /\ openedTwice = r.openedTwice
-    /\ gone = r.gone /\ back = r.back /\ dropBack = r.dropBack /\ fate = r.fate
+    /\ gone = r.gone /\ back = r.back /\ dropBack = r.dropBack /\ fate = r.fate /\ seenMax = r.seenMax
 
 IsNext(r) ==
     /\ open' = r.open /\ nextId' = r.nextId /\ held' = r.held /\ shown' = r.shown /\ want' = r.want
@@ -56,11 +58,11 @@ IsNext(r) ==
     /\ doomedAll' = r.doomedAll
     /\ due' = r.due /\ typed' = r.typed /\ opened' = r.opened /\ newMade' = r.newMade /\ early' = r.early
     /\ openedTwice' = r.openedTwice
-    /\ gone' = r.gone /\ back' = r.back /\ dropBack' = r.dropBack /\ fate' = r.fate
+    /\ gone' = r.gone /\ back' = r.back /\ dropBack' = r.dropBack /\ fate' = r.fate /\ seenMax' = r.seenMax
 
 TraceMatches == Is(Trace[l])
 
-traceVars == <<open, nextId, held, shown, want, asked, answered, drop, dropAsked, dropAnswered, dropKeep, deferred, archived, twice, lastMade, doomed, doomedAll, due, typed, opened, newMade, early, openedTwice, gone, back, dropBack, fate, ev, l>>
+traceVars == <<open, nextId, held, shown, want, asked, answered, drop, dropAsked, dropAnswered, dropKeep, deferred, archived, twice, lastMade, doomed, doomedAll, due, typed, opened, newMade, early, openedTwice, gone, back, dropBack, fate, seenMax, ev, l>>
 
 TraceInit == S!Init /\ l = 1
 

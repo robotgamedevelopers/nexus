@@ -63,9 +63,10 @@ public:
     bool faultFired() const { return fired_; }
 
     void step() {
-        // On a new page, half the picks are a prompt entered there instead, so pages often hold one when they settle.
+        // On a new page, half the picks and loads are a prompt entered there instead, so pages often hold one when they
+        // settle.
         std::size_t op = below(16);
-        if (op >= 4 && op <= 6 && mirror_.pending(tab_) && below(2) == 0) op = 11;
+        if (((op >= 4 && op <= 6) || op == 13 || op == 14) && mirror_.pending(tab_) && below(2) == 0) op = 11;
         switch (op) {
         case 13:
         case 14: {
@@ -279,16 +280,21 @@ private:
         }
         state_ = Sessions(std::move(sessions));
         state_.setNextAction(served_);
+        const std::set<SessionId> archivedBefore = mirror_.archivedSessions();
         mirror_.apply(model_, state_);
         // As FrameHost::newPagesAfterApply: the closed pages' sessions archived, each once; a deferred create sent,
         // or given up at the limit on sessions.
         for (const SessionId id : mirror_.takeArchives()) {
-            twice_ |= !archivesSent_.insert(id).second;
+            // Twice: archived while the window holds it archived still (a session loaded since may be again).
+            twice_ |= archivedBefore.contains(id);
+            archivesSent_.insert(id);
             if (mirror_.session(tab_) == id) fail("a session the window archived is shown");
         }
         if (!mirror_.outstanding(tab_)) {
             dropAnswered_ = dropKeep_ = false;
             dropBack_ = 0;
+        } else if (dropBack_ != 0 && state_.find(dropBack_) != nullptr) {
+            dropKeep_ = true;       // open before the answer: another window loaded it (Mirror keeps it, unarchived)
         }
         if (mirror_.createDue(tab_) && mirror_.loading(tab_) != 0) {
             sendLoad();
@@ -409,7 +415,7 @@ private:
           << ", opened |-> " << set(opened_) << ", newMade |-> " << set(newMade_)
           << ", early |-> " << (early_ ? "TRUE" : "FALSE") << ", openedTwice |-> " << (openedTwice_ ? "TRUE" : "FALSE")
           << ", gone |-> " << set(gone_) << ", back |-> " << mirror_.loading(tab_)
-          << ", dropBack |-> " << mirror_.droppingLoad(tab_) << ", fate |-> \"" << fate_ << "\""
+          << ", dropBack |-> " << mirror_.droppingLoad(tab_) << ", fate |-> \"" << fate_ << "\"" << ", seenMax |-> " << mirror_.highestSeen(tab_)
           << "]";
         trace_.push_back(r.str());
         fate_ = "none";
