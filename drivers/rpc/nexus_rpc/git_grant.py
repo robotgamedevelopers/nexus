@@ -166,6 +166,22 @@ def push_guard(environ):
     return hooks
 
 
+def git_config_env(environ):
+    """The git settings the launcher gave this driver (GIT_CONFIG_COUNT and its pairs, the push guard's among them), as
+    an environment of their own; empty when it gave none or a count that is no number."""
+    try:
+        count = int(environ.get("GIT_CONFIG_COUNT", "0"))
+    except ValueError:
+        return {}
+    out = {}
+    for i in range(count):
+        for name in (f"GIT_CONFIG_KEY_{i}", f"GIT_CONFIG_VALUE_{i}"):
+            if name not in environ:
+                return {}
+            out[name] = environ[name]
+    return {"GIT_CONFIG_COUNT": str(count), **out} if count else {}
+
+
 def with_push_guard(env, hooks):
     """`env` with core.hooksPath = `hooks` added after the git settings it already gives, so an AI's own git runs the
     push guard (docs/security.md, "The push guard")."""

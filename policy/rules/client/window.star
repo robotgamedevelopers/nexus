@@ -619,9 +619,10 @@ def _help_key_rows(config, names, pc = False, platform = "macos"):
 # (Glenn, 2026-12-02: "move pick or close a menu? nooo", "silly.", "tab completion. no... obvious."), or because they
 # mean something only while a card is up that names its own keys ("i have no idea about the at a limit ones"). They
 # stay bound; the sheet lists what is particular to nexus ("remove all silly things please.", "standard macos feature
-# sir."). In the output only ⌘H, double-click and click-drag are listed (Glenn, 2026-12-02: "Remove the shift up/down,
-# return/esc, copy message. all dumb.", "cmd-H and double click are the only real things to do in output window mate",
-# "and click drag."); the window commands are left out ("like closing session, quit window -- these are just ESC").
+# sir."). In the output only ⌘H and double-click are listed (Glenn, 2026-12-02: "Remove the shift up/down,
+# return/esc, copy message. all dumb.", "cmd-H and double click are the only real things to do in output window mate";
+# his "and click drag." was taken back the same evening: "Remove click drag from help. that's obvious."); the window
+# commands are left out ("like closing session, quit window -- these are just ESC").
 # help.unlisted replaces the list. The transcript's top and bottom are listed again since they moved from Command-Up/Down
 # (which open the session menu now) to Command-Option-Up/Down, a chord nobody would guess.
 _HELP_UNLISTED = [
@@ -1015,7 +1016,7 @@ def handle(event, state, config):
             "hide_when_apps_open": config.get("hide_when_apps_open", ["com.blacktree.Quicksilver"]),
             "account_menu": config.get("account_menu", {}),
             "modals": _modals(config),
-            "overlay_opacity": config.get("overlay_opacity", 0.60),
+            "overlay_opacity": config.get("overlay_opacity", 1),  # fully opaque (Glenn, 2026-12-04: "100% opacity the end. go.")
             "tab_groups": groups,
             "closable": closable,
             "shortcuts": shortcuts,
@@ -1207,7 +1208,7 @@ def handle(event, state, config):
         if state["text"] == "/logout":
             if state["key"] == "Enter":
                 return [{"op": "sign_out"}]
-            return [{"op": "notice", "text": "Press Enter to sign out of the selected account."}]
+            return [{"op": "notice", "text": "Press Enter to log out of the selected account."}]
         # A command the window answers (_COMMANDS) that nothing above or its key took is the window's, never a prompt
         # (Glenn, 2026-12-01: "/switch glenn.fiedler@gmail.com" went to the AI): it is not sent, the draft stays, and
         # one short line says what is wrong with it.
