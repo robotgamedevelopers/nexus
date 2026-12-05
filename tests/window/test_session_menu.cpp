@@ -1597,6 +1597,91 @@ void theMenuIsRounded() {
     }
 }
 
+// Command-N and Command-W as AppKit hands them over (Prax's PrAppKitView keyDown:, flagsChanged:): Command's own press
+// first, the letter with Command held, no lift of the letter (AppKit sends none for a Command chord), then Command's
+// lift; with the menu opened by the keys, by a click, and with the AI's one live session (Command-Down opens a menu of
+// one row; Command-W there closes it and does what it does with the menu shut on a last session: nothing, no question,
+// nothing sent). Plants: drop new_session from _SESSION_MENU_PASSES (the menu takes Command-N); open the menu on a
+// click in the Held phase alone (the pass needs Open).
+void commandNWAsAppKitSendsThem() {
+    const auto chord = [](Window& w, PrAppKey k, PrAppKeyCode code) {
+        PrAppEvent e{};
+        e.kind = PrAppEventKind_KeyDown;
+        e.keyboard.key = PrAppKey_Meta;
+        e.keyboard.code = PrAppKeyCode_MetaLeft;
+        e.modifiers = style::kCommand;
+        w.input(e);
+        w.frame();
+        e.keyboard.key = k;
+        e.keyboard.code = code;
+        w.input(e);
+        w.frame();
+        e.kind = PrAppEventKind_KeyUp;
+        e.keyboard.key = PrAppKey_Meta;
+        e.keyboard.code = PrAppKeyCode_MetaLeft;
+        e.modifiers = 0;
+        w.input(e);
+        w.frames(2);
+    };
+    {
+        // Opened by the keys (Command held from Command-Down into the N).
+        Window w({{1, "first"}, {2, "second"}, {3, "third"}});
+        w.frames(2);
+        PrAppEvent e{};
+        e.kind = PrAppEventKind_KeyDown;
+        e.keyboard.key = PrAppKey_Meta;
+        e.keyboard.code = PrAppKeyCode_MetaLeft;
+        e.modifiers = style::kCommand;
+        w.input(e);
+        w.frame();
+        e.keyboard.key = PrAppKey_Down;
+        e.keyboard.code = PrAppKeyCode_ArrowDown;
+        w.input(e);
+        w.frame();
+        CHECK(w.menuShows());
+        const auto sent = w.link.sent.size();
+        e.keyboard.key = PrAppKey('N');
+        e.keyboard.code = PrAppKeyCode_KeyN;
+        w.input(e);
+        w.frames(2);
+        CHECK(!w.menuShows() && !w.view.sessionMenu.gesture.open());
+        CHECK(w.link.sent.size() == sent + 1 && w.link.sent.back().kind == sync::ActionKind::Create);
+    }
+    {
+        // Opened by a click on the selected tab: Command-N, then again with Command-W.
+        Window w({{1, "first"}, {2, "second"}, {3, "third"}});
+        w.frames(2);
+        w.click(w.tabNode("rowan"));
+        CHECK(w.menuShows());
+        auto sent = w.link.sent.size();
+        chord(w, PrAppKey('N'), PrAppKeyCode_KeyN);
+        CHECK(!w.menuShows() && w.link.sent.size() == sent + 1 && w.link.sent.back().kind == sync::ActionKind::Create);
+        Window v({{1, "first"}, {2, "second"}, {3, "third"}});
+        v.frames(2);
+        v.click(v.tabNode("rowan"));
+        CHECK(v.menuShows());
+        sent = v.link.sent.size();
+        chord(v, PrAppKey('W'), PrAppKeyCode_KeyW);
+        CHECK(!v.menuShows() && v.view.modal && v.view.modal->id == "archive_session");
+        CHECK(v.link.sent.size() == sent);
+    }
+    {
+        // One live session: Command-Down opens one row; Command-W closes it, asks nothing, sends nothing.
+        Window w({{1, "only"}});
+        w.frames(2);
+        w.commandArrow(false);
+        CHECK(w.menuShows() && w.rows().size() == 1);
+        const auto tabs = w.model.tab_count();
+        const auto sent = w.link.sent.size();
+        chord(w, PrAppKey('W'), PrAppKeyCode_KeyW);
+        CHECK(!w.menuShows() && !w.view.sessionMenu.gesture.open() && !w.view.modal && openModal(w.view) == nullptr);
+        CHECK(w.link.sent.size() == sent && w.model.tab_count() == tabs && w.activeName() == "rowan");
+        // and the keys work as with no menu: Command-N makes a session.
+        chord(w, PrAppKey('N'), PrAppKeyCode_KeyN);
+        CHECK(w.link.sent.size() == sent + 1 && w.link.sent.back().kind == sync::ActionKind::Create);
+    }
+}
+
 int main(int argc, char** argv) {
     if (argc == 3 && std::string(argv[1]) == "--step-shot") return stepShot(argv[2]);
     if (argc == 3 && std::string(argv[1]) == "--ai-shot") return aiShot(argv[2]);
@@ -1633,6 +1718,7 @@ int main(int argc, char** argv) {
     tabStepAtTheEndsIsQuiet();
     listedKeysPassTheMenu();
     theMenuIsRounded();
+    commandNWAsAppKitSendsThem();
     if (failures) {
         std::fprintf(stderr, "session menu window tests: %d failure(s)\n", failures);
         return 1;
