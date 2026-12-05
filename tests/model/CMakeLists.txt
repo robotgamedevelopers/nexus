@@ -1393,13 +1393,14 @@ endforeach()
 # The push of friend status (models/FriendPush.tla): changes held for each AI and given at the start of a turn, never
 # inside one, coalesced over a window, a new AI at once; never a pip, never to the AI it is about, filtered by kind.
 # Its reversed witnesses: a note given mid-turn, a pip told, a change told to its own AI, a note before its window, a
-# kind held though turned off.
+# kind held though turned off, an AI's flips between working and idle held one by one.
 tlc_test(tlc_friend_push_spec FriendPush FriendPush.cfg pass)
 tlc_test(tlc_friend_push_mid_turn_rejected FriendPush witnesses/WFriendPushMidTurn.cfg action PROPERTY NoMidTurn)
 tlc_test(tlc_friend_push_pips_rejected FriendPush witnesses/WFriendPushPips.cfg action PROPERTY PipsQuiet)
 tlc_test(tlc_friend_push_self_rejected FriendPush witnesses/WFriendPushSelf.cfg invariant PROPERTY NeverToSelf)
 tlc_test(tlc_friend_push_early_rejected FriendPush witnesses/WFriendPushEarly.cfg action PROPERTY Coalesced)
 tlc_test(tlc_friend_push_unfiltered_rejected FriendPush witnesses/WFriendPushUnfiltered.cfg invariant PROPERTY Filtered)
+tlc_test(tlc_friend_push_piled_rejected FriendPush witnesses/WFriendPushPiled.cfg invariant PROPERTY OnePerFriend)
 # Bound to the code: walks of the real hub (friend_push_walk: persons' prompts that open turns or steer running ones,
 # children, a new AI, kinds turned off, time, notes riding on a prompt and to the AIs a new AI wakes, through the one
 # guard Hub::notesGivable), each a behaviour of the spec; a driver whose activity lags as a steer comes (a note into the

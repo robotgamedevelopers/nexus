@@ -64,6 +64,7 @@ TypeOK == Q!TypeOK
 NeverToSelf == Q!NeverToSelf
 Filtered == Q!Filtered
 HeldBounded == Q!HeldBounded
+OnePerFriend == Q!OnePerFriend
 Given(r) == off'[r] = off[r] /\ ((joined[r] /= <<>> /\ joined'[r] = <<>>) \/ (held[r] /= <<>> /\ held'[r] = <<>>))
 NoMidTurn == [][\A r \in TraceAIs : Given(r) => (st[r] = "idle" /\ kids[r] = 0)]_traceVars
 Coalesced == [][\A r \in TraceAIs : (off'[r] = off[r] /\ held[r] /= <<>> /\ held'[r] = <<>>) =>

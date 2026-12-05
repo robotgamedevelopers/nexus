@@ -127,6 +127,11 @@ struct Info {
     std::string name{};         // the person's name for it (/name), the harness's own, and one from the first
     std::string harness_name{}; // prompt (tag 0xA9)
     std::string prompt_name{};
+    // Clean: made new and nothing in it yet but notices (tag 0xAB); Command-W archives it with no question. Only the
+    // SetInfo that makes a session sets it; a later SetInfo keeps it as held, and a step with an append of any kind but
+    // a notice, or an enqueue, clears it, on commit and replay alike (Store::apply). An older session, written without
+    // it, reads as not clean.
+    bool clean = false;
     bool operator==(const Info&) const = default;
 };
 

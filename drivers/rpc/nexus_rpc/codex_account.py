@@ -11,7 +11,7 @@ from pathlib import Path
 
 from . import served
 from .account_runtime import EnrollmentRefused, cache_env, nova_stand_ins
-from .git_grant import push_guard, with_push_guard
+from .git_grant import git_config_env, push_guard, with_push_guard
 
 PERSONAL_PAID_PLANS = frozenset({"go", "plus", "pro", "prolite", "promax"})
 PROFILE = "nexus-chat"
@@ -22,13 +22,12 @@ APPROVED_TOOLS = ("nexus_roadmap", "nexus_cairn", "nexus_secrets", "nexus_regist
                   "nexus_reserve", "nexus_tools", "nexus_bus_send", "nexus_github", "nexus_ssh", "nexus_sprint",
                   "nexus_fleet", "nexus_sandbox", "nexus_go_cache_clean", "nexus_ask_secret", "nexus_health",
                   "nexus_own", "nexus_duty", "nexus_source", "nexus_rough_edge", "nexus_asked")
-# How long Codex waits for a nexus tool's answer: the longest any tool may take, so the tool's own timeout answers first:
-# nexus_ask_secret's, past the server's 10-minute dialog deadline, and the ceiling of a timeoutSeconds the AI sets
-# (project_shell, nexus_ssh, nexus_github, the nova tools: tools.json's timeoutSeconds for each; roadmap
-# t-fh-own-timeout). Codex's default is 60 s.
-TOOL_TIMEOUT_SECONDS = max(served.timeout(name) for name in (
-    "nexus_ask_secret", "project_shell", "nexus_ssh", "nexus_github", "nexus_fleet", "nexus_sandbox",
-    "nexus_go_cache_clean"))
+# How long Codex waits for a nexus tool's answer: never less than the tool's own timeout, which the AI sets to any length
+# (no ceiling, Glenn 2026-12-05: "A tool timeout should be whatever length of time you want to set. There doesn't need
+# to be a limit."; roadmap t-fh-own-timeout). One value serves every tool, so it is served.FOREVER (about 68 years):
+# each tool's own deadline (tools.json, the helper's, or the AI's timeoutSeconds) always answers first. Codex's default
+# is 60 s.
+TOOL_TIMEOUT_SECONDS = served.FOREVER
 # A conversation starts only inside the macOS sandbox, limited or not (chat_command); the admin runs with none.
 NEEDS_SANDBOX = True
 _AUTH = (
@@ -310,6 +309,12 @@ def chat_command(binary, home, cwd, *, keep_out=(), limited=False, write_dirs=()
     its TMPDIR. git_grant: the driver's GitHub grant (git_grant.GitGrant) whose sockets the AI's git reaches."""
     if admin:
         settings = admin_settings() + (list(MEMORY_OFF) if memory_off else [])
+        # The push guard goes to the admin's git as to every AI's (docs/security.md, "The push guard"). Codex's shell drops
+        # an inherited variable whose name holds KEY by default (GIT_CONFIG_KEY_0), leaving a count with no pair, so the
+        # launcher's git settings are named again, whole, for its shell.
+        if push_guard(os.environ):
+            settings.append("shell_environment_policy.set={" + ", ".join(
+                f"{name}={json.dumps(value, ensure_ascii=False)}" for name, value in git_config_env(os.environ).items()) + "}")
         if project_socket:
             settings.extend(['mcp_servers.nexus.command="/usr/bin/nc"',
                              "mcp_servers.nexus.args=" + json.dumps(["-U", str(project_socket)]),

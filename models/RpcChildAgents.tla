@@ -35,6 +35,14 @@
 \* with nothing on it, which the harness takes for a restart that never happened (NoFalseRestart; the driver before
 \* this, ParkReapSpec, did it every turn, and #554's clean exit changed only how it ended, which agy does not look at).
 \*
+\* A parked host still ends at a stop, a failure, its own work or its closing, and the next turn then loads the
+\* conversation into a new process, which agy tells the AI was a server restart. fresh is the driver having run no
+\* host since it started: its first host follows a real restart (the server's, or this AI's driver's: Restart), and
+\* agy's notice is true then. Any later new host of a harness that parks owes the AI a note with its prompt saying
+\* there was no restart and what ended the old host (NoteOwed; backends.reload_note, Turn.host_ended); the driver
+\* adds it exactly then (Send). falseNotice is history: a new host's notice of a restart that never happened, with no
+\* note (NoFalseNotice; NoNoteSpec is the driver without the note, which it rejects).
+\*
 \* Grok reports its sub-agents the same way (subagent_spawned, then subagent_finished, which may never come, on the
 \* parent's session; backends.GrokAgents), Muse too: a subagent item on the root session whose controlStatus goes
 \* accepted or running (a start, or new work given by subagent_send_message), then resultReady or closed, which may
@@ -64,15 +72,17 @@ VARIABLES
     sCount,     \* the server's count (Supervisor::childAgents_)
     sBusy,      \* the server's busy (Supervisor::harnessBusy_)
     up,         \* the driver process is alive
-    falseRestart \* history: a parking harness's host ended at a turn that ended well with nothing on it
+    falseRestart, \* history: a parking harness's host ended at a turn that ended well with nothing on it
+    fresh,      \* the driver has started no host since it started (its first follows a real restart)
+    falseNotice \* history: a new host told the AI of a restart that never happened, with no note from the driver
 
 vars == <<turns, work, open, host, running, spawned, hq, known, reported, busy, dq, sOpen, sCount, sBusy, up,
-          falseRestart>>
+          falseRestart, fresh, falseNotice>>
 
 Init ==
     /\ turns = 0 /\ work = 0 /\ open = FALSE /\ host = FALSE /\ running = {} /\ spawned = {} /\ hq = <<>>
     /\ known = {} /\ reported = 0 /\ busy = FALSE /\ dq = <<>> /\ sOpen = FALSE /\ sCount = 0 /\ sBusy = FALSE
-    /\ up = TRUE /\ falseRestart = FALSE
+    /\ up = TRUE /\ falseRestart = FALSE /\ fresh = TRUE /\ falseNotice = FALSE
 
 CountLine(n) == [kind |-> "count", n |-> n]
 BusyLine(b) == [kind |-> "busy", n |-> IF b THEN 1 ELSE 0]
@@ -86,11 +96,20 @@ Report(n) ==
 \* The busy line, when it changes (Turn.say_busy).
 BusyLines(b) == IF b = busy THEN <<>> ELSE <<BusyLine(b)>>
 
+\* A new host of a harness that parks loads a conversation with a step into a new process, which it tells the AI was a
+\* server restart; with no restart since the last host of this driver ended, the driver owes the AI a note.
+NoteOwed == Parks /\ ~host /\ turns > 0 /\ ~fresh
+
 \* The server sends a prompt; the driver starts the harness for it, or runs the turn on the host it kept (Turn.renew).
-Send ==
+\* noted: the driver's prompt to a new host carries the note (backends.reload_note).
+SendWith(noted) ==
     /\ up /\ ~sOpen /\ ~open /\ dq = <<>> /\ turns < MaxTurn
     /\ turns' = turns + 1 /\ work' = 0 /\ open' = TRUE /\ host' = TRUE /\ sOpen' = TRUE /\ spawned' = {}
+    /\ fresh' = FALSE /\ falseNotice' = (falseNotice \/ (NoteOwed /\ ~noted))
     /\ UNCHANGED <<running, hq, known, reported, busy, dq, sCount, sBusy, up, falseRestart>>
+
+\* This driver notes exactly when the note is owed.
+Send == SendWith(NoteOwed)
 
 \* The parent spawns an agent, or gives one whose work ended more work; the harness reports it on the parent's session.
 Start(a) ==
@@ -98,7 +117,8 @@ Start(a) ==
     /\ Parks => \A i \in DOMAIN hq : hq[i].kind # "done"
     /\ running' = running \cup {a} /\ spawned' = spawned \cup {a} /\ work' = work + 1
     /\ hq' = Append(hq, [kind |-> "start", agent |-> a])
-    /\ UNCHANGED <<turns, open, host, known, reported, busy, dq, sOpen, sCount, sBusy, up, falseRestart>>
+    /\ UNCHANGED <<turns, open, host, known, reported, busy, dq, sOpen, sCount, sBusy, up, falseRestart, fresh,
+                   falseNotice>>
 
 \* An agent's work ends, in a turn or on a kept host; the harness may report it (completed, interrupted, its thread's
 \* turn/completed) or not.
@@ -106,7 +126,8 @@ Finish(a, told) ==
     /\ host /\ a \in running
     /\ running' = running \ {a}
     /\ hq' = IF told THEN Append(hq, [kind |-> "end", agent |-> a]) ELSE hq
-    /\ UNCHANGED <<turns, work, open, host, spawned, known, reported, busy, dq, sOpen, sCount, sBusy, up, falseRestart>>
+    /\ UNCHANGED <<turns, work, open, host, spawned, known, reported, busy, dq, sOpen, sCount, sBusy, up,
+                   falseRestart, fresh, falseNotice>>
 
 \* The parent's turn completes (whatever its status), with agents still running or not; on a harness that parks, with
 \* none running (agy keeps its prompt open while a sub-agent has work: fixtures/antigravity-1.5.16-subagent-spawn.json).
@@ -115,7 +136,7 @@ ParentDone ==
     /\ Parks => running = {}
     /\ hq' = Append(hq, Done)
     /\ UNCHANGED <<turns, work, open, host, running, spawned, known, reported, busy, dq, sOpen, sCount, sBusy, up,
-                   falseRestart>>
+                   falseRestart, fresh, falseNotice>>
 
 \* Whether a turn that ends well may keep its host (Turn.run's keep): only a harness that keeps one, and then always
 \* while the driver counts an agent; with none counted, only for results it holds (Codex), which this model leaves open.
@@ -139,13 +160,13 @@ EndWith(zero, keep, park) ==
     /\ open' = FALSE
     /\ IF keep
        THEN /\ hq' = Tail(hq) /\ busy' = TRUE /\ dq' = dq \o BusyLines(TRUE) \o <<DoneLine>>
-            /\ UNCHANGED <<host, running, known, reported, falseRestart>>
+            /\ UNCHANGED <<host, running, known, reported, falseRestart, fresh, falseNotice>>
        ELSE IF Parks /\ park # "reap"
-       THEN /\ hq' = Tail(hq) /\ UNCHANGED <<host, running, busy, falseRestart>>
+       THEN /\ hq' = Tail(hq) /\ UNCHANGED <<host, running, busy, falseRestart, fresh, falseNotice>>
             /\ IF park = "fixed"
                THEN known' = {} /\ reported' = 0 /\ dq' = dq \o CountLines0 \o <<DoneLine>>
                ELSE UNCHANGED <<known, reported>> /\ dq' = Append(dq, DoneLine)
-       ELSE ReapWith(zero, <<DoneLine>>) /\ falseRestart' = (falseRestart \/ Parks)
+       ELSE ReapWith(zero, <<DoneLine>>) /\ falseRestart' = (falseRestart \/ Parks) /\ UNCHANGED <<fresh, falseNotice>>
 
 \* The driver takes the harness's next notification, in a turn or on a kept host (Turn.idle). Its turn's done ends the
 \* turn, keeping the host or not (`keep`, from KeepChoices).
@@ -156,7 +177,7 @@ ReadWithP(see, zero, keep, park) ==
        ELSE LET k == IF ~see THEN known
                      ELSE IF m.kind = "start" THEN known \cup {m.agent} ELSE known \ {m.agent}
             IN /\ known' = k /\ hq' = Tail(hq) /\ Report(Cardinality(k))
-               /\ UNCHANGED <<open, host, running, busy, falseRestart>>
+               /\ UNCHANGED <<open, host, running, busy, falseRestart, fresh, falseNotice>>
     /\ UNCHANGED <<turns, work, spawned, sOpen, sCount, sBusy, up>>
 
 ReadWith(see, zero, keep) == ReadWithP(see, zero, keep, "fixed")
@@ -165,7 +186,7 @@ ReadWith(see, zero, keep) == ReadWithP(see, zero, keep, "fixed")
 FailWith(zero) ==
     /\ up /\ open
     /\ open' = FALSE /\ ReapWith(zero, <<DoneLine>>)
-    /\ UNCHANGED <<turns, work, spawned, sOpen, sCount, sBusy, up, falseRestart>>
+    /\ UNCHANGED <<turns, work, spawned, sOpen, sCount, sBusy, up, falseRestart, fresh, falseNotice>>
 
 \* A kept host ends with no turn open (Turn.release): the person's stop, the harness closing, or the grace passing
 \* with nothing on it; a parked one when it does work of its own or closes (Turn.parked_idle). Zero, then busy false;
@@ -173,7 +194,7 @@ FailWith(zero) ==
 Release ==
     /\ up /\ host /\ ~open
     /\ ReapWith(TRUE, <<>>)
-    /\ UNCHANGED <<turns, work, open, spawned, sOpen, sCount, sBusy, up, falseRestart>>
+    /\ UNCHANGED <<turns, work, open, spawned, sOpen, sCount, sBusy, up, falseRestart, fresh, falseNotice>>
 
 \* The server reads the driver's next line.
 Serve ==
@@ -183,27 +204,31 @@ Serve ==
          [] l.kind = "busy"  -> sBusy' = (l.n = 1) /\ UNCHANGED <<sOpen, sCount>>
          [] OTHER            -> sOpen' = FALSE /\ UNCHANGED <<sCount, sBusy>>
     /\ dq' = Tail(dq)
-    /\ UNCHANGED <<turns, work, open, host, running, spawned, hq, known, reported, busy, up, falseRestart>>
+    /\ UNCHANGED <<turns, work, open, host, running, spawned, hq, known, reported, busy, up, falseRestart, fresh,
+                   falseNotice>>
 
 \* The driver crashes; the harness and its agents end with it. What it wrote before is still read.
 Crash ==
     /\ up
     /\ up' = FALSE /\ open' = FALSE /\ host' = FALSE /\ running' = {} /\ hq' = <<>> /\ known' = {} /\ reported' = 0
     /\ busy' = FALSE
-    /\ UNCHANGED <<turns, work, spawned, dq, sOpen, sCount, sBusy, falseRestart>>
+    /\ UNCHANGED <<turns, work, spawned, dq, sOpen, sCount, sBusy, falseRestart, fresh, falseNotice>>
 
 \* The server sees the exit (Supervisor::exited: the open turn is cut, the count and busy reset) and starts the driver
 \* again.
 Restart ==
     /\ ~up /\ dq = <<>>
-    /\ up' = TRUE /\ sOpen' = FALSE /\ sCount' = 0 /\ sBusy' = FALSE
-    /\ UNCHANGED <<turns, work, open, host, running, spawned, hq, known, reported, busy, dq, falseRestart>>
+    /\ up' = TRUE /\ sOpen' = FALSE /\ sCount' = 0 /\ sBusy' = FALSE /\ fresh' = TRUE
+    /\ UNCHANGED <<turns, work, open, host, running, spawned, hq, known, reported, busy, dq, falseRestart, falseNotice>>
 
-NextAll(see, zero, park) ==
-    \/ Send \/ ParentDone \/ Serve \/ Crash \/ Restart \/ Release
+\* note: the driver adds its note to a new host's prompt when it is owed (this driver), or never (the one before it).
+NextNote(see, zero, park, note) ==
+    \/ SendWith(note /\ NoteOwed) \/ ParentDone \/ Serve \/ Crash \/ Restart \/ Release
     \/ \E a \in Agents : Start(a) \/ \E told \in BOOLEAN : Finish(a, told)
     \/ \E keep \in BOOLEAN : ReadWithP(see, zero, keep, park)
     \/ FailWith(zero)
+
+NextAll(see, zero, park) == NextNote(see, zero, park, TRUE)
 
 NextWith(see, zero) == NextAll(see, zero, "fixed")
 
@@ -224,7 +249,7 @@ TypeOK ==
     /\ sOpen \in BOOLEAN /\ busy \in BOOLEAN /\ sBusy \in BOOLEAN
     /\ running \subseteq Agents /\ spawned \subseteq Agents /\ known \subseteq Agents
     /\ reported \in 0..Cardinality(Agents) /\ sCount \in 0..Cardinality(Agents)
-    /\ open => host /\ falseRestart \in BOOLEAN
+    /\ open => host /\ falseRestart \in BOOLEAN /\ fresh \in BOOLEAN /\ falseNotice \in BOOLEAN
 
 \* Notifications or lines still in flight.
 Quiet == hq = <<>> /\ dq = <<>>
@@ -255,6 +280,10 @@ ParkedQuiet == (up /\ host /\ ~open /\ ~busy) => running = {}
 \* parked, its closing, the driver's exit).
 NoFalseRestart == ~falseRestart
 
+\* What a parking harness tells the AI on a load into a new process (a server restart stopped its work) is true, or is
+\* answered in the same prompt by the driver's note naming what really ended the old host.
+NoFalseNotice == ~falseNotice
+
 \* Deliberate faults, each a driver this model must reject. ZeroOnSuccess is the driver before this model: zero only
 \* when the parent's turn completed, none when the turn failed or was stopped. Blind is the driver before Codex's
 \* multi-agent v2 reports: it reads only collabAgentToolCall items, so it never sees an agent start.
@@ -269,4 +298,7 @@ BlindSpec == Init /\ [][NextWith(FALSE, TRUE)]_vars /\ Fairness(FALSE, TRUE)
 ParkReapSpec == Init /\ [][NextAll(TRUE, TRUE, "reap")]_vars /\ Fairness(TRUE, TRUE)
 \* A park that leaves the count as the turn left it (the tracker not started afresh). ZeroWhenIdle rejects it.
 ParkStaleSpec == Init /\ [][NextAll(TRUE, TRUE, "stale")]_vars /\ Fairness(TRUE, TRUE)
+\* The driver before the note (backends.reload_note): a new host after a stop or failure says nothing of agy's notice.
+\* NoFalseNotice rejects it.
+NoNoteSpec == Init /\ [][NextNote(TRUE, TRUE, "fixed", FALSE)]_vars /\ Fairness(TRUE, TRUE)
 =============================================================================

@@ -83,9 +83,9 @@ nexus-policy apply client /path/to/my-profile
 
 ## Overlay opacity
 
-Set `"overlay_opacity": 0.60` in the client’s `config.json` and apply the client profile. The shipped
-`client/window.star` returns it as a number from 0 (clear) through 1 (opaque). A profile that omits the field
-gets 0.60. The overlay and terminal use the same dark background. Text and the ordinary window stay opaque.
+The shipped value is 1, fully opaque (Glenn, 2026-12-04: "100% opacity the end. go."), and a profile that omits the
+field gets 1 too. To see through it, set `"overlay_opacity"` lower in the client’s `config.json` and apply the client
+profile: the shipped `client/window.star` returns it as a number from 0 (clear) through 1 (opaque). The overlay and terminal use the same dark background. Text and the ordinary window stay opaque.
 
 
 ## Tab and account navigation
@@ -95,7 +95,7 @@ The client window event supplies `active_tab` (zero-based) and `tab_count` in cu
 end by default. Set `tab_navigation_wrap` to `true` in client `config.json` to wrap around. Numbered shortcuts still select positions directly. In client `config.json`, `tab_navigation` maps chords
 to signed offsets.
 
-On an AI tab, Command-Option-Up and Command-Option-Down scroll to the transcript edges; Command-Up and Command-Down open the session menu (AGENTS.md "Sessions"). Plain Up and Down are the prompt's and switch no account (Glenn, 2026-12-02: "I want to remove the fast up/down switching. It's too easy for a casual user to accidentally do it, unintended."): the shipped `account_switch_keys` map is empty. A person's own map (chord to -1 or 1) binds keys that cycle through signed-in accounts in roster order for the current session, on an empty prompt only: with any text in the draft they are not bound, whatever has the focus. Use `/login` to enroll a configured slot and `/logout` to sign out the active account.
+On an AI tab, Command-Option-Up and Command-Option-Down scroll to the transcript edges; Command-Up and Command-Down open the session menu (AGENTS.md "Sessions"). Plain Up and Down are the prompt's and switch no account (Glenn, 2026-12-02: "I want to remove the fast up/down switching. It's too easy for a casual user to accidentally do it, unintended."): the shipped `account_switch_keys` map is empty. A person's own map (chord to -1 or 1) binds keys that cycle through signed-in accounts in roster order for the current session, on an empty prompt only: with any text in the draft they are not bound, whatever has the focus. Use `/login` to enroll a configured slot and `/logout` to log out of the active account.
 
 When the server offers automatic selection for an AI with multiple linked accounts, the first menu row is
 **auto**. The tab caption also shows the concrete account currently in use. The sign-in card always identifies
@@ -217,9 +217,10 @@ while hidden. Return a physical key code and modifiers, for example
 Use UI Events physical codes such as `Backquote`, `KeyJ` and `F8`. In-window shortcuts
 continue to use logical key names. Applying a client profile updates the global binding.
 
-The legacy `lock` event and `lock_idle_minutes` value are retained for compatibility with the isolated lock
-component. The live desktop client does not read them: the signed-in OS session is sufficient, and nexus adds
-no unlock prompt or idle relock ([security](security.md)).
+The `lock` event and its `lock_idle_minutes` value set the iOS client's idle relock, whose lock is live
+(`src/main_ios.cpp`, [iOS](ios.md)). The live desktop client does not read them: the signed-in OS session is
+sufficient, and nexus adds no unlock prompt or idle relock there ([security](security.md)); only the `--locked`
+screenshot fixture builds the desktop lock.
 
 Type `/help` in an AI tab, or press Command-? on any tab (Alt+Shift+/ on Linux and Windows, where the sheet names keys as a PC keyboard prints them), to open the help sheet: a compact popup card in the window's middle, the whole window behind it (tabs included) darkened by `help.dim`, fully modal, that only Escape closes, with the draft untouched. It works while signed out. It shows the slash commands and the keys in groups by function, flowing down balanced columns (one when the window is narrow), one short row per command or key: the keys drawn as keys, then what it does. While it is open it takes every key, click and scroll; the arrows, Page Up and Page Down, Space, Home and End and a trackpad scroll it. The prompt handler answers `/help` with the client-only operation `help`; the window then asks the client policy's `help` event (`app.help`, `_help_sheet` in `client/window.star`) for the sheet as data, made from the live command table (`_COMMAND_HELP`, `_COMMANDS`) and the config's key bindings, so a rebound key shows as rebound. Its groups, words, colours and layout numbers are config (`docs/ui-configuration.md`, "The help sheet"), changed live with `Nexus ui set`. A fork can reword or add command rows with the client config's `command_help` map.
 
@@ -405,10 +406,10 @@ The server computes the wall each time it starts a driver and puts it in the dri
 The drivers keep their own sockets (the GitHub grant's, the work routes', the bus listener's and the project tools'
 MCP socket) in `/var/tmp`, never in `/tmp` or TMPDIR, which every sandbox may write: no AI's command can remove another
 session's socket or reach it through a grant, and each sandbox is allowed its own sockets by name.
-The RPC drivers' project shell writes the project, its private scratch (its TMPDIR) and the machine's `/tmp` as it
-resolves (`/private/tmp` on macOS), where scripts and tools write by name; `/tmp` comes with nexus-sandbox's
-`--deny-sockets` on the same directory, so its files are written and none of its unix sockets (tmux's, the ssh
-agent's, another session's) is reached (`drivers/rpc/nexus_rpc/project_tools.py` `shell_command`). It also writes the
+The RPC drivers' project shell writes the project and its private scratch (its TMPDIR, inside the AI's own temporary
+directory), and no shared temporary directory: not `/tmp` or `/private/tmp` (nova-reserve's one directory in `/var/tmp`, below, is the only other), as in every other harness's
+wall (`drivers/rpc/nexus_rpc/project_tools.py` `shell_command`; before 2026-12-04 it also wrote `/tmp`, which put every
+AI's scripts in the one directory a stale scratchpad once held the person's keys in). It also writes the
 AI's own memory directory (`docs/accounts.md`, "Where an AI's memory lives"), that one directory and never another AI's
 or the rest of `~/.nexus`; Codex's profile writes it too.
 The one other place in `/var/tmp` an AI's command writes is nova-reserve's machine directory, `/var/tmp/nova-reserve`
@@ -454,6 +455,9 @@ slot in the host's one ledger, counted with every other build on the machine, an
   that holds a directory the AI is given (a test's tree when TMPDIR is unset) keeps the plain `none` instead. The
   login's temporary directory and its parent are `none`, and no file of `~/.ssh` is read. The admin keeps the server's
   temporary directories.
+- A conformance check holds this for every harness: `drivers/rpc/test_parity_tmp.py` names each harness the RPC driver
+  serves (Codex, Grok, Antigravity, Muse) and fails for one with no check, a profile that writes a shared temporary
+  directory or a shell that does; `drivers/claude/test/unit/parity-tmp.test.ts` does the same for Claude.
 - Every walled AI's temporary files and caches are in its own temporary directory: `TMPDIR`, `TMPPREFIX`,
   `PYTHONPYCACHEPREFIX`, `XDG_CACHE_HOME`, and `GOCACHE` and `npm_config_cache` where none is set (`env.ts`
   `cacheEnv`, `account_runtime.cache_env`), so no tool reaches for a cache outside the list (Apple's `python3` writes
@@ -1324,7 +1328,7 @@ next switch or the next turn says otherwise.
 
 ### Editing motion in the client profile
 
-Sent bubbles have no outline by default. To add one, set `transcript_style.sent_outline_width` and `transcript_style.sent_outline_ink`. Pending bubbles use a dashed selection-color outline. Set `transcript_style.pending_dash_seconds` to the time for one dash and gap to travel (default 2 seconds, 0 for stationary). Reduced Motion holds the dashes and text still. The unsent text gently dims and brightens over `pending_text_seconds` (2.8 by default). Set `pending_text_pulse` to zero to disable it. The default is 0.10. Set `sounds.discard` to tune the click when Command-Delete clears the composer. Set `transcript_style.pending_outline_width` from 0 to 8 points before text scaling (default 3). Every card that takes all input draws a solid, thick outline in the prompt caret's colour and pulse, inside its edge so its size does not change: the help sheet, the account, sign-in, sign-out and server dialogs, the secret dialog and the lock screen (the whole window's), and the account selector and the Disconnected card (their tab's). Set `transcript_style.modal_outline_width` from 0 to 8 points before text scaling (default 3; 0 draws none). It breathes `transcript_style.modal_pulse_slowdown` times slower than the caret (1 to 20, default 5). Reduced Motion holds it lit. A prompt the server holds in its queue (sent while the AI works, not yet read by it; the next empty Enter interrupts for it) is the sent bubble with the same dashes, still, thinner and fainter: `transcript_style.queued_outline_width` from 0 to 8 points (default 1.5; 0 draws none) and `transcript_style.queued_outline_opacity` from 0 to 1 of the selection color (default 0.55). When the AI takes it, only the outline goes. `sounds.startup` plays once the overlay hotkey registers. Set `synth` to true for a layered tone that swells and fades. `sounds.step` is the quiet tick when the selected menu row changes. `sounds.hold` plays on staging (silent by default), and `sounds.send` plays when a new outgoing message appears in the live server transcript. `sounds.nudge` plays on every empty Enter while the AI works with nothing held: with prompts queued it is the take's one sound (its merged prompt makes no send blip), and with none it is feedback only: a two-note rising sine chime by default (660 then 990 Hz), a little louder than the blip. Set `notes` (1 to 4, a whole number, default 1) on any cue to play that many equal notes, struck one after another, stepping evenly from `from_hz` to `to_hz` instead of one glide (equal pitches make a double tap).
+Sent bubbles have no outline by default. To add one, set `transcript_style.sent_outline_width` and `transcript_style.sent_outline_ink`. Pending bubbles use a dashed selection-color outline. Set `transcript_style.pending_dash_seconds` to the time for one dash and gap to travel (default 2 seconds, 0 for stationary). Reduced Motion holds the dashes and text still. The unsent text gently dims and brightens over `pending_text_seconds` (2.8 by default). Set `pending_text_pulse` to zero to disable it. The default is 0.10. Set `sounds.discard` to tune the click when Command-Delete clears the composer. Set `transcript_style.pending_outline_width` from 0 to 8 points before text scaling (default 3). Every card that takes all input draws a solid, thick outline in the prompt caret's colour and pulse, inside its edge so its size does not change: the help sheet, the account, sign-in, sign-out and server dialogs, the secret dialog and the lock screen (the whole window's), and the account selector and the Disconnected card (their tab's). Set `transcript_style.modal_outline_width` from 0 to 8 points before text scaling (default 3; 0 draws none). It breathes `transcript_style.modal_pulse_slowdown` times slower than the caret (1 to 20, default 5). Reduced Motion holds it lit. A prompt the server holds in its queue (sent while the AI works, not yet read by it; the next empty Enter interrupts for it) is drawn as a sent bubble: a bubble has two looks, held and sent, and no third (Glenn, 2026-12-02: "an extra state was invented for the bubble"; AGENTS.md "Prompts and sending"). `sounds.startup` plays once the overlay hotkey registers. Set `synth` to true for a layered tone that swells and fades. `sounds.step` is the quiet tick when the selected menu row changes. `sounds.hold` plays on staging (silent by default), and `sounds.send` plays when a new outgoing message appears in the live server transcript. `sounds.nudge` plays on every empty Enter while the AI works with nothing held: with prompts queued it is the take's one sound (its merged prompt makes no send blip), and with none it is feedback only: a two-note rising sine chime by default (660 then 990 Hz), a little louder than the blip. Set `notes` (1 to 4, a whole number, default 1) on any cue to play that many equal notes, struck one after another, stepping evenly from `from_hz` to `to_hz` instead of one glide (equal pitches make a double tap).
 
 The shipped `transcript_style.tool_previews` displays file operations with an action and filename, tool lookups with the selected name, and task controls with a short label. A tail monitor shows the filename it watches. The stored tool summary keeps the original details.
 

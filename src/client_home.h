@@ -4,12 +4,14 @@
 // own config.
 //
 //   config            the window's settings (config.h): `nova-config <path>` and `server <host>`
-//   tab-order.txt, selected-tab.txt, text-scale.txt, terminals.txt
-//                     its saved preferences (tab_order.h)
+//   tab-order.txt, tab-layout.json, selected-tab.txt, text-scale.txt, hide-mode.txt, terminals.txt
+//                     its saved preferences (tab_order.h); these and the two below are opened, read and saved for every
+//                     window (desktop, iOS, Android) by client_home_keep.h ClientHome, and by no entry point itself
 //   kept-drafts.txt   the drafts of AIs with no tab, by server and AI name (tab_order.h KeptDraftsStore),
 //   kept-drafts.lock  and the lock each window's change of them takes
 //   composers.txt     every AI tab's held message and draft, by server and AI name (tab_order.h ComposerKeeper),
 //   composers.lock    and the lock each window's change of them takes
+//   server.txt        iOS's and Android's server, as the person gave it (server_choice.h)
 //   restart.txt       for the moment of a /restart only: what the old window showed (client_restart.h)
 //   nexus.log         on Windows only, its error lines (platform.h startErrorLog)
 //

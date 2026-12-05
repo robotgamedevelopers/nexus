@@ -1,17 +1,78 @@
-# purpose: guards that let a Linux machine get itself out of trouble, a disk report and clean, and a Mac's Go build cache trim (bench, runner and services groups)
+# purpose: guards that let a Linux machine get itself out of trouble, a disk report and clean, a Mac's Go build cache trim, and each machine's last housekeeping run (bench, runner and services groups); rented boxes past due and unattached volumes (control node, read only)
 #
 # health.yml: guards that let a Linux machine get itself out of trouble, and a disk report (cmd/nova-fleet/README.md,
 # "health"): the journal kept on disk, a kernel panic that reboots, ssh sessions the OOM killer may kill, rsyslog's
 # files rotated by size with an already flooded one cut down, a memory ceiling on the login's user slice with a user
 # manager that comes back and may lock nova_service_memlock, older tooling's leftovers removed, a DISK line in the journal every 6 hours (DISK-WARN over nova_health_disk_warn_pct), and an
 # hourly clean of what jobs leave in /tmp, the runners' TMPDIRs and the Go build cache.
-# On a Mac only the Go build cache (`go env GOCACHE` of the login) is trimmed, hourly from a LaunchDaemon run as the login.
+# On a Mac only the Go build cache (`go env GOCACHE` of the login) is trimmed, hourly from a LaunchDaemon run as the login,
+# and kern.num_files is watched every 10 s from a LaunchDaemon run as root, the top holders logged past 50,000.
+# On both, a machine nova_reserve_slots names gets that nova-reserve capacity, set only while no slot is held, and the
+# machine's last housekeeping run is read into a HOUSEKEEPING line. Then, on the control node, read only: the rented
+# machines past their return_by and the unattached volumes, each one line for the fleet admin; nothing is ended here.
 #
 #   nova-fleet health --check --diff
 #   nova-fleet health
+#   nova-secrets exec --only NOVA_PG_PASSWORD,AWS_ACCESS_KEY_ID,AWS_SECRET_ACCESS_KEY -- nova-fleet health -- --check --tags housekeeping
 - name: self-healing guards and the disk report (Linux)
-  hosts: bench:runner:services   # the fleet's workers, never all: a seat-only machine (roles -) is not ours to tune (D13, 2026-11-07)
+  hosts: bench:runner:services   # the fleet's workers, never all: a managed machine (group managed: roles -, no runners) is not ours to tune (D13, 2026-11-07)
   gather_facts: true
   gather_subset: [min, hardware]
   roles:
     - health
+  # Read only (cmd/nova-fleet/README.md, "health"): what bills with nothing using it. nova-fleet rented reads the record;
+  # the volumes are read from the provider when its keys are in the environment. A line for each, and one COST line; a
+  # read that cannot run says why in its COST line, never as none. Ending a machine or deleting a volume is the admin's.
+  post_tasks:
+    - name: the rented machines (nova-fleet rented; once, on the control node)
+      ansible.builtin.command: nova-fleet rented
+      register: health_rented
+      delegate_to: localhost
+      run_once: true
+      tags: [housekeeping]
+      changed_when: false
+      check_mode: false
+      failed_when: false
+
+    - name: the unattached AWS volumes, every region the account has
+      ansible.builtin.shell: |
+        set -u
+        export AWS_MAX_ATTEMPTS=2 AWS_PAGER=
+        o="--cli-connect-timeout 10 --cli-read-timeout 20 --output text"
+        regions=$(aws ec2 describe-regions $o --region us-east-1 --query 'Regions[].RegionName') || exit 1
+        for r in $regions; do
+          ( v=$(aws ec2 describe-volumes $o --region "$r" --filters Name=status,Values=available \
+                  --query 'Volumes[].[VolumeId,Size,CreateTime]' 2>&1) \
+              && printf '%s\n' "$v" | awk -v r="$r" 'NF==3{print "VOLUME-UNATTACHED provider=aws region=" r " id=" $1 " size=" $2 "GiB created=" $3}' \
+              || echo "VOLUME-UNREAD provider=aws region=$r: $(printf '%s' "$v" | tr '\n' ' ')" ) &
+        done
+        wait
+      args: { executable: /bin/bash }
+      register: health_volumes
+      delegate_to: localhost
+      run_once: true
+      tags: [housekeeping]
+      changed_when: false
+      check_mode: false
+      failed_when: false
+      when: lookup('env', 'AWS_ACCESS_KEY_ID') | length > 0
+
+    - name: the cost receipt
+      vars:
+        past: "{{ health_rented.stdout_lines | default([]) | select('search', ' PAST ') | list }}"
+        volumes: "{{ health_volumes.stdout_lines | default([]) | select('match', 'VOLUME-') | sort | list }}"
+        rented_read: "{{ health_rented.rc | default(1) == 0 }}"
+        volumes_read: "{{ health_volumes.rc is defined and health_volumes.rc == 0 }}"
+        rented_why: "{{ (health_rented.stderr | default(health_rented.msg | default(''))) | trim }}"
+      delegate_to: localhost
+      run_once: true
+      tags: [housekeeping]
+      ansible.builtin.debug:
+        msg: "{{ (past | map('regex_replace', '^RENTED ', 'RENTED-PAST ') | list) + volumes + [
+          'COST past=' ~ (past | length if rented_read | bool else '?') ~ ' unattached=' ~
+          ((volumes | select('match', 'VOLUME-UNATTACHED') | list | length) if volumes_read | bool else '?')
+          ~ ('' if rented_read | bool else ' | rented not read: ' ~ rented_why
+               ~ ('' if 'run: ' in rented_why else '; run: nova-secrets exec --only NOVA_PG_PASSWORD -- nova-fleet rented'))
+          ~ ('' if volumes_read | bool else (' | aws volumes not read: ' ~ ((health_volumes.stderr | default('') | trim) if health_volumes.rc is defined
+               else 'no AWS_ACCESS_KEY_ID in the environment') ~ '; run: nova-secrets exec --only NOVA_PG_PASSWORD,AWS_ACCESS_KEY_ID,AWS_SECRET_ACCESS_KEY -- nova-fleet health -- --check --tags housekeeping'))
+          ] }}"

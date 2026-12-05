@@ -27,9 +27,45 @@ def timeout(key, action=None):
     return limits.get(action, limits["*"]) if isinstance(action, str) else limits["*"]
 
 
+# No ceiling on the AI's own timeoutSeconds (Glenn, 2026-12-05: "A tool timeout should be whatever length of time you
+# want to set. There doesn't need to be a limit."). FOREVER is only where a clock stops being able to count: a deadline
+# past it (about 68 years) is the same as none, and is never an error. A call's wait is never cut before its own
+# timeoutSeconds by nexus.
+FOREVER = 2**31 - 1
+
+
 def lever(key):
-    """(default, ceiling) of tool `key`'s timeoutSeconds argument, in seconds, as tools.json's timeoutArg says: how long
-    a call waits or runs when the AI names none, and the most it may ask for (roadmap t-fh-own-timeout). The tool's
-    timeoutSeconds (its bound on the driver's wait) is the ceiling and a minute's margin."""
+    """(default, margin) of tool `key`'s timeoutSeconds argument, in seconds, as tools.json's timeoutArg says: how long
+    a call waits or runs when the AI names none, and how much longer than the call's own seconds the driver waits for
+    its helper (roadmap t-fh-own-timeout). There is no ceiling."""
     arg = _TOOLS[key]["timeoutArg"]
-    return arg["default"], arg["max"]
+    return arg["default"], arg["margin"]
+
+
+def seconds(value, default, lowest=1):
+    """The AI's timeoutSeconds: `default` when it names none (None), else a whole number of seconds from `lowest` up,
+    of any size; ValueError, with words the AI can act on, for anything else."""
+    if value is None:
+        return default
+    if isinstance(value, bool) or not isinstance(value, int) or value < lowest:
+        raise ValueError(f"timeoutSeconds is a whole number of seconds, {lowest} or more (any length you want; there is "
+                         f"no upper limit). It was {value!r}.")
+    return value
+
+
+def deadline(value):
+    """A deadline a clock can hold (s): `value`, or FOREVER when it is longer (asyncio and subprocess turn it into a
+    float, which a huge whole number would overflow)."""
+    return min(value, FOREVER)
+
+
+def wait(key, arguments):
+    """How long the driver waits for a helper's call of `key` (s): tools.json's timeoutSeconds for its action, or the
+    call's own timeoutSeconds and the tool's margin when that is longer, so the helper's own deadline answers first."""
+    action = arguments.get("action") if isinstance(arguments, dict) else None
+    bound = timeout(key, action)
+    arg = _TOOLS[key].get("timeoutArg")
+    asked = arguments.get("timeoutSeconds") if isinstance(arguments, dict) else None
+    if arg and isinstance(asked, int) and not isinstance(asked, bool) and asked > 0:
+        bound = max(bound, asked + arg["margin"])
+    return deadline(bound)

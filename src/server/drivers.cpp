@@ -3072,7 +3072,7 @@ std::optional<std::string> Drivers::notesQuery(sync::SessionId id, const driver:
         }
         return answer;
     };
-    if (a == "scheduled") return sync::scheduledText(notes, ai);
+    if (a == "scheduled") return sync::scheduledText(notes, ai, id);
     if (a == "cancel") {
         if (!sync::cancelWake(notes, ai, q.id, why)) return std::string();
         std::string answer = kept("Cancelled " + q.id + ".");
@@ -3099,12 +3099,12 @@ std::optional<std::string> Drivers::notesQuery(sync::SessionId id, const driver:
         }
         if (q.attach.size() > sync::kMaxFilesPerNote)
             return refuse("A note carries at most " + std::to_string(sync::kMaxFilesPerNote) + " files.");
-        // Where files may come from: the scope the wall's image code uses, with the temporary directory added.
+        // Where files may come from: the scope the wall's image code uses (the AI's work directory), with the AI's own
+        // temporary directory (ownTemp) added: never /tmp or this server's TMPDIR, which hold other AIs' own.
         ImageScope scope;
         std::string scopeWhy;
         if (!fileScope(id, &scope, &scopeWhy)) return refuse("Your work directory is not known, so no file is attached.");
-        scope.roots.push_back("/tmp");
-        if (const char* tmp = std::getenv("TMPDIR"); tmp != nullptr && tmp[0] == '/') scope.roots.push_back(tmp);
+        if (const std::string own = ownTemp(scope.roots[0]); !own.empty()) scope.roots.push_back(own);
         auto staged = std::make_shared<NoteStore::Staged>();
         if (!book->check(q.attach, scope, staged.get(), why)) return std::string();
         // Refused now, before any copying, if the note could not be posted (the caps, the limits); posted for good
