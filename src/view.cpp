@@ -9696,9 +9696,21 @@ void quoteIntoPrompt(View& view, PrUi* ui, std::string_view text, bool atCaret) 
         prUiSetFocus(ui, view.prompt);
 }
 
+std::optional<std::string_view> plainPastedLink(const View& view, std::string_view text) {
+    if (!view.windowApp.surface.flags.paste_link_plain) return std::nullopt;
+    constexpr std::string_view space = " \t\r\n";
+    const auto first = text.find_first_not_of(space);
+    if (first == std::string_view::npos) return std::nullopt;
+    const std::string_view link = text.substr(first, text.find_last_not_of(space) - first + 1);
+    if (link.find_first_of("\r\n") != std::string_view::npos) return std::nullopt;
+    const auto links = chatLinks(link, false);
+    if (links.size() != 1 || links.front().start != 0 || links.front().end != link.size()) return std::nullopt;
+    return link;
+}
+
 bool pasteAsQuote(View& view, PrUi* ui, std::string_view text) {
     if (!view.windowApp.surface.flags.paste_as_quote || !view.model || !view.model->tab_count() ||
-            view.model->tab(view.model->active()).kind != TabKind::AI)
+            view.model->tab(view.model->active()).kind != TabKind::AI || plainPastedLink(view, text))
         return false;
     std::string_view first = text;
     while (!first.empty() && (first.front() == '\n' || first.front() == '\r')) first.remove_prefix(1);

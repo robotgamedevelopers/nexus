@@ -693,7 +693,8 @@
     "session_menu_repeats": true,
     "prompt_history": true,
     "prompt_history_repeat": true,
-    "paste_as_quote": true
+    "paste_as_quote": true,
+    "paste_link_plain": true
   },
   "ui_fonts": {
     "ui": "",
