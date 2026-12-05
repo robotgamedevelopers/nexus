@@ -564,7 +564,7 @@
     "effort_item": "Effort: {effort}",
     "effort_item_unknown": "Effort",
     "server_title": "Server",
-    "server_description": "Your login on the machine that runs nexus-server, then @ and its name: on a tailnet, its Tailscale name.",
+    "server_description": "Your login and the server's name, as user@host.",
     "server_placeholder": "you@your-mac.your-tailnet.ts.net",
     "service_required": "Connect to a server and configure a service for this tab type.",
     "renderer_unavailable": "The native renderer for this tab is unavailable. Check its registration.",

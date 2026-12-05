@@ -502,7 +502,7 @@ checks every row of this table with the setting on and off for Linux and Windows
 | `effort_item` | `"Effort: {effort}"`: the account menu's row that opens the effort picker, as Command-E does |
 | `effort_item_unknown` | `"Effort"`: that row while the session's effort is not known |
 | `server_title` | `"Server"` |
-| `server_description` | `"Your login on the machine that runs nexus-server, then @ and its name: on a tailnet, its Tailscale name."` |
+| `server_description` | `"Your login and the server's name, as user@host."` |
 | `server_placeholder` | `"you@your-mac.your-tailnet.ts.net"` |
 | `service_required` | `"Connect to a server and configure a service for this tab type."` |
 | `renderer_unavailable` | `"The native renderer for this tab is unavailable. Check its registration."` |

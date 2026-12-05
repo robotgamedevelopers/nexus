@@ -5,7 +5,7 @@
 // With --compare, the shot is then compared with a golden image (matches below), and the exit says whether it matched.
 //
 //   nexus_ios_shot STATE OUT.png WIDTH HEIGHT RATIO [--lost] [--tab N] [--status TEXT] [--text-steps N]
-//                  [--ask-server TEXT] [--accounts menu|dialog] [--compare GOLDEN.png]
+//                  [--ask-server TEXT] [--accounts menu|dialog] [--code-block] [--compare GOLDEN.png]
 //
 // STATE `-` is none: the window before the server has sent anything, with no tab. --status sets the link's line (what
 // FrameHost::pollLink writes, sync::linkStatus). The text scale is the one an iOS window starts at
@@ -14,6 +14,8 @@
 // of the state three accounts (two signed in, the first current, and one that needs signing in) and shows the account
 // menu (docs/accounts.md, "Switching accounts"): menu, a finger pressed on the active AI's tab and slid straight down
 // onto the second account (routeAccountMenu, as the window feeds it the pointer); dialog, the signed-in accounts dialog.
+// --code-block adds an AI reply to the selected tab holding a code block of indented lines, some too long for a
+// phone's width (docs/ios.md): each keeps its indent and hangs its next line.
 
 #include <algorithm>
 #include <cstdio>
@@ -159,7 +161,7 @@ struct FirstLaunch : nexus::ServerChoice {
 int main(int argc, char** argv) {
     if (argc < 6) {
         std::fprintf(stderr, "usage: nexus_ios_shot STATE|- OUT.png WIDTH HEIGHT RATIO [--lost] [--tab N] [--status TEXT] "
-            "[--text-steps N] [--ask-server TEXT] [--accounts menu|dialog] [--compare GOLDEN.png]\n");
+            "[--text-steps N] [--ask-server TEXT] [--accounts menu|dialog] [--code-block] [--compare GOLDEN.png]\n");
         return 2;
     }
     const std::string state = argv[1];
@@ -174,6 +176,7 @@ int main(int argc, char** argv) {
     const char* status = nullptr;
     const char* askServer = nullptr;
     const char* accounts = nullptr;
+    bool codeBlock = false;
     int textSteps = nexus::style::kDefaultTextSteps;
     for (int i = 6; i < argc; ++i) {
         if (std::strcmp(argv[i], "--lost") == 0) {
@@ -189,6 +192,8 @@ int main(int argc, char** argv) {
         } else if (std::strcmp(argv[i], "--accounts") == 0 && i + 1 < argc &&
                    (std::strcmp(argv[i + 1], "menu") == 0 || std::strcmp(argv[i + 1], "dialog") == 0)) {
             accounts = argv[++i];
+        } else if (std::strcmp(argv[i], "--code-block") == 0) {
+            codeBlock = true;
         } else if (std::strcmp(argv[i], "--compare") == 0 && i + 1 < argc) {
             golden = argv[++i];
         } else {
@@ -227,6 +232,15 @@ int main(int argc, char** argv) {
         return 2;
     }
     if (status != nullptr) view.status = status;
+    if (codeBlock) {
+        if (state == "-" || model.tab_count() == 0) {
+            std::fprintf(stderr, "nexus_ios_shot: --code-block needs a state with a tab\n");
+            return 2;
+        }
+        model.append(model.active(), nexus::Entry{nexus::EntryKind::AI,
+            "A deeply indented line, as a phone shows it:\n\n```\nvoid f() {\n    if (ready) {\n        for (auto& chunk : chunks) {\n"
+            "            pending_.append(chunk.substr(0, newline_position_in_the_chunk));\n        }\n    }\n}\n```"});
+    }
     view.askedTextSteps = textSteps;
     view.dialogsAtTop = true;   // as the app places a typed dialog (main_ios.cpp, View::dialogsAtTop)
     // A frame as wide as an iPad's is a tablet's: its prompt and column stand ui_style.tablet_edge from the sides, and

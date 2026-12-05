@@ -43,13 +43,24 @@ const runFlags = `  --read <dir>          readable and executable, recursively. 
   --gpu                 macOS: open the Metal and IOSurface IOKit clients and the
                         MTLCompiler, CoreMedia videoencoder and videodecoder services.
   --env <name>          pass NAME from the environment, never as an argument. Repeatable. PATH, HOME, LANG, TERM pass without it; unset is refused.
+  --exec <file>         Linux: only these files run, and the ELF interpreter each names;
+                        the system roots, --read and --write are read without execute. The
+                        command must be one of them. Repeatable.
+  --net-tcp <port>      Linux: TCP connects only to this port, on any host (the kernel
+                        filters TCP by port only); no TCP bind, listen or accept, and no
+                        TCP Fast Open. UDP stays open, so the resolver works. Not with
+                        --net-deny. Repeatable.
+  --dial-fd <n>         Linux: keep the caller's unix stream socket n open, as the
+                        command's descriptor 3. Inside the wall, nova-sandbox dial reaches
+                        the caller through it (nova-sandbox help dial).
 `
 
 const usage = `nova-sandbox: run one command inside a kernel-enforced wall.
 
-  nova-sandbox [--read <dir>]... [--write <dir>]... [--deny <dir>]... [--deny-sockets <dir>]... [--net-deny [--net-allow <host:port>]...] [--gpu] [--env <name>]... -- <cmd> <args...>
+  nova-sandbox [--read <dir>]... [--write <dir>]... [--deny <dir>]... [--deny-sockets <dir>]... [--net-deny [--net-allow <host:port>]... | --net-tcp <port>...] [--exec <file>]... [--dial-fd <n>] [--gpu] [--env <name>]... -- <cmd> <args...>
   nova-sandbox check
   nova-sandbox probe
+  nova-sandbox dial
   nova-sandbox help [<verb>]
 
 ` + runFlags + `
@@ -99,7 +110,20 @@ PROBE FAILED. The steps are listed in the Reference section of cmd/nova-sandbox/
 Exit: 0 PROBE OK; 1 PROBE FAILED; 2 the invocation is malformed.
 `
 
-var verbUsage = map[string]string{"check": checkUsage, "probe": probeUsage}
+const dialUsage = `nova-sandbox dial: reach the caller of the wall this runs in, over --dial-fd.
+
+  nova-sandbox dial
+
+Run inside a wall started with --dial-fd: it makes a unix socketpair, sends one end to
+the caller over descriptor 3 (one byte carrying it), and relays its stdin to the other
+end and that end to its stdout, until both are done. Each dial is a connection of its
+own. A stdio MCP server's command, for a program the wall holds.
+
+Exit: 0 both directions ended; 1 descriptor 3 is not a unix stream socket, or the send
+failed; 2 the invocation is malformed.
+`
+
+var verbUsage = map[string]string{"check": checkUsage, "probe": probeUsage, "dial": dialUsage}
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr, os.Environ()))
@@ -131,13 +155,13 @@ func run(args []string, stdout, stderr io.Writer, env []string) int {
 		case len(args) == 2 && verbUsage[args[1]] != "":
 			fmt.Fprint(stdout, verbUsage[args[1]])
 		default:
-			return malformed(stderr, "help", fmt.Sprintf("no help for %q; the verbs are check probe", strings.Join(args[1:], " ")))
+			return malformed(stderr, "help", fmt.Sprintf("no help for %q; the verbs are check probe dial", strings.Join(args[1:], " ")))
 		}
 		return 0
 	case "-h", "--help":
 		fmt.Fprint(stdout, usage)
 		return 0
-	case "check", "probe":
+	case "check", "probe", "dial":
 		if len(args) > 1 {
 			if len(args) == 2 && isHelp(args[1]) {
 				fmt.Fprint(stdout, verbUsage[v])
@@ -145,8 +169,11 @@ func run(args []string, stdout, stderr io.Writer, env []string) int {
 			}
 			return malformed(stderr, v, fmt.Sprintf("%s takes no flags or arguments and got %s", v, args[1]))
 		}
-		if v == "check" {
+		switch v {
+		case "check":
 			return check(stdout)
+		case "dial":
+			return dial(os.Stdin, stdout, stderr)
 		}
 		return probe(stdout, passedEnv(env, nil))
 	case clientVerb: // hidden: the probe's act inside the wall
@@ -155,7 +182,7 @@ func run(args []string, stdout, stderr io.Writer, env []string) int {
 		return launch(args[1:], stderr, env, false)
 	}
 	if !strings.HasPrefix(args[0], "-") {
-		return malformed(stderr, "", fmt.Sprintf("unknown verb %s; the verbs are check probe help (see nova-sandbox help), or flags then -- <cmd>", args[0]))
+		return malformed(stderr, "", fmt.Sprintf("unknown verb %s; the verbs are check probe dial help (see nova-sandbox help), or flags then -- <cmd>", args[0]))
 	}
 	if slices.ContainsFunc(beforeDashes(args), isHelp) {
 		fmt.Fprint(stdout, usage)
@@ -188,8 +215,17 @@ func launch(args []string, stderr io.Writer, env []string, wait bool) int {
 	if !wait {
 		return report(stderr, "", execWall(w, kept))
 	}
+	// The --dial-fd socket goes to the child as its descriptor 3, and the child is told so.
+	var extra []*os.File
+	if w.dialFd > 0 {
+		f, rf := dialSocket(w.dialFd)
+		if rf != nil {
+			return report(stderr, "", []refusal{*rf})
+		}
+		extra, args = []*os.File{f}, withDialFd(args, dialChildFd)
+	}
 	// The child builds the wall again from the same flags and outer wall, and passes only `kept` on to the command.
-	return supervise(args, append(kept, outerEnv(env)...), stderr)
+	return supervise(args, append(kept, outerEnv(env)...), extra, stderr)
 }
 
 // cwdRefusal resolves the working directory and refuses one outside the wall.
@@ -221,7 +257,7 @@ func beforeDashes(args []string) []string {
 }
 
 // usageReasons are the refusals that mean the invocation itself is malformed.
-var usageReasons = []string{"bad_flag", "bad_value", "no_command", "bad_read", "bad_write", "bad_net", "bad_gpu", "bad_env", "bad_deny"}
+var usageReasons = []string{"bad_flag", "bad_value", "no_command", "bad_read", "bad_write", "bad_net", "bad_gpu", "bad_env", "bad_deny", "bad_exec", "bad_dial"}
 
 // malformedUse reports whether any refusal in bad is one of usageReasons.
 func malformedUse(bad []refusal) bool {
@@ -298,20 +334,28 @@ func parseArgs(args []string) (s spec, bad []refusal) {
 			s.gpu = true
 			continue
 		}
-		dst := map[string]*[]string{"--read": &s.reads, "--write": &s.writes, "--deny": &s.denies, "--deny-sockets": &s.denySockets, "--net-allow": &s.netAllow, "--env": &s.passEnv}[a]
+		var dial []string
+		dst := map[string]*[]string{"--read": &s.reads, "--write": &s.writes, "--deny": &s.denies, "--deny-sockets": &s.denySockets, "--net-allow": &s.netAllow, "--env": &s.passEnv,
+			"--exec": &s.execs, "--net-tcp": &s.netTCP, "--dial-fd": &dial}[a]
 		switch {
 		case dst == nil:
-			bad = append(bad, refuse("bad_flag", "unknown flag %s; the flags are --read --write --deny --deny-sockets --net-deny --net-allow --gpu --env", a))
+			bad = append(bad, refuse("bad_flag", "unknown flag %s; the flags are --read --write --deny --deny-sockets --net-deny --net-allow --net-tcp --exec --dial-fd --gpu --env", a))
 		case i+1 >= len(args):
 			bad = append(bad, refuse("bad_flag", "%s wants a value", a))
 		case strings.HasPrefix(args[i+1], "--"):
 			// The flag swallowed the next flag, or the --: every later complaint would be
 			// a consequence, so this is the only one.
 			want := "an absolute path"
-			if a == "--net-allow" || a == "--env" {
-				want = map[string]string{"--net-allow": "host:port", "--env": "a name"}[a]
+			if w, ok := map[string]string{"--net-allow": "host:port", "--env": "a name", "--net-tcp": "a port", "--dial-fd": "a descriptor number", "--exec": "an absolute file path"}[a]; ok {
+				want = w
 			}
 			return s, []refusal{refuse("bad_value", "%s wants %s, got %q", a, want, args[i+1])}
+		case a == "--dial-fd" && s.dialFd != "":
+			i++
+			bad = append(bad, refuse("bad_dial", "--dial-fd is given once"))
+		case a == "--dial-fd":
+			i++
+			s.dialFd = args[i]
 		default:
 			i++
 			*dst = append(*dst, args[i])

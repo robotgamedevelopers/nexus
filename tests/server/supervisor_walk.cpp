@@ -180,9 +180,10 @@ const char* effectKind(Effect::What w) {
     return "?";
 }
 
-// The id of the server's prompt that waits or runs (Supervisor.tla ServerPrompts): the restart, the limit stop, the
-// recovery or the person's switch of account that wrote it. At most one is ever waiting or open (OneResumeAtATime),
-// so the text names it.
+// The id of the server's prompt that waits (Supervisor.tla ServerPrompts): the restart, the limit stop, the recovery or
+// the person's switch of account that wrote it. At most one waits at a time (OneResumeAtATime), so the text names it;
+// one may run while another waits (a limit stop of a turn that runs one), and the one that runs is named by its turn
+// (Walk::openId).
 long long resumeId = 0;
 
 // "p7" is prompt 7; the server's own prompt (kInterruptedPrompt, kSwitchedPrompt) the step's that wrote it; anything
@@ -892,6 +893,21 @@ private:
         }
     }
 
+    // The id of the open turn's prompt: the server's own is the one written for that turn, since a limit stop of it
+    // writes the next one while it still runs (Supervisor.tla LimitSet; promptId names only the one that waits).
+    long long openId() const {
+        const std::string& text = sup_->openPrompt();
+        const std::uint64_t open = sup_->state().openTurn;
+        if (isServerPrompt(text) && open != 0) {
+            for (auto w = written_.rbegin(); w != written_.rend(); ++w) {
+                if (w->t == open) {
+                    return w->p;
+                }
+            }
+        }
+        return promptId(text);
+    }
+
     std::string record(const char* op, const std::string& kind, std::uint64_t t, const std::string& v,
                        const Output& out) const {
         const Supervisor& s = *sup_;
@@ -901,7 +917,7 @@ private:
         o << "[op |-> " << str(op) << ", kind |-> " << str(kind) << ", t |-> " << t << ", v |-> " << value
           << ", sent |-> " << sent_ << ", restarts |-> " << restarts_ << ", phase |-> " << str(phaseName(s.phase()))
           << ", stage |-> " << str(stageName(s.stage())) << ", open |-> " << s.state().openTurn << ", prompt |-> "
-          << promptId(s.openPrompt()) << ", next |-> " << s.state().nextTurn << ", waiting |-> <<";
+          << openId() << ", next |-> " << s.state().nextTurn << ", waiting |-> <<";
         for (std::size_t i = 0; i < s.state().waiting.size(); ++i) {
             o << (i ? ", " : "") << promptId(s.state().waiting[i]);
         }

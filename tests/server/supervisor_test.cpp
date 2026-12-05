@@ -2606,15 +2606,18 @@ void testRecoverLimitsAdopted() {
 void testRecover() {
     const std::string resume = kInterruptedPrompt;
 
-    // Stella's case: the turn's harness fails. Busy, not red: a recovery is owed, at the first backoff.
+    // Stella's case: the turn's harness fails. Red in the same step (Glenn, 2026-11-29: "if the session is broken, just
+    // make the cursor red. the end."), never busy, while a recovery is owed underneath, at the first backoff
+    // (Supervisor.tla BrokenNeverBusy).
     Supervisor s = recovering();
     Output o = harnessFails(s, kStart + 2);
     CHECK(s.phase() == Phase::Idle && s.turnErrored() && s.owed() && s.owedWork());
-    CHECK(s.activity() == sync::Activity::Busy);
+    CHECK(s.activity() == sync::Activity::Down && s.shownActivity() == sync::Activity::Down);
     CHECK(s.recoveryDue() == kStart + 12 && s.deadline() == kStart + 12 && !s.phaseDeadline());
-    // A millisecond before: nothing.
+    // A millisecond before: nothing, and still red.
     o = s.tick(kStart + 11);
     CHECK(o.effects.empty() && o.commands.empty() && !o.durable && s.owed());
+    CHECK(s.activity() == sync::Activity::Down);
     // At it: the AI is told to go on, by a system prompt that shows nothing, and the idle driver is ended (quietly,
     // never a failed start) so a fresh one resumes the harness session.
     o = s.tick(kStart + 12);
@@ -2646,7 +2649,7 @@ void testRecover() {
     r.exited("exited with status 0", kStart + 13);
     r.message(Hello{1, "h"}, kStart + 14);
     harnessFails(r, kStart + 15);
-    CHECK(r.owed() && r.recoveryDue() == kStart + 45 && r.activity() == sync::Activity::Busy);
+    CHECK(r.owed() && r.recoveryDue() == kStart + 45 && r.activity() == sync::Activity::Down);
     r.tick(kStart + 45);
     r.exited("exited with status 0", kStart + 46);
     r.message(Hello{1, "h"}, kStart + 47);
@@ -2662,7 +2665,7 @@ void testRecover() {
     // A driver that crashes with a turn open: the turn is cut, and the recovery starts a driver for the prompt.
     Supervisor c = recovering();
     o = c.exited("was killed by signal 9", kStart + 2);
-    CHECK(c.phase() == Phase::None && c.owed() && c.owedWork() && c.activity() == sync::Activity::Busy);
+    CHECK(c.phase() == Phase::None && c.owed() && c.owedWork() && c.activity() == sync::Activity::Down);
     CHECK(o.commands.empty());
     o = c.tick(kStart + 12);
     CHECK(o.effects.empty() && kinds(o) == std::vector<Kind>{Kind::Start});
@@ -2674,7 +2677,7 @@ void testRecover() {
     Supervisor i = recovering();
     i.message(Done{1, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 2);
     i.exited("exited with status 1", kStart + 3);
-    CHECK(i.crashed() && i.owed() && !i.owedWork() && i.activity() == sync::Activity::Busy);
+    CHECK(i.crashed() && i.owed() && !i.owedWork() && i.activity() == sync::Activity::Down);
     o = i.tick(kStart + 13);
     CHECK(o.effects.empty() && o.commands.empty() && !i.crashed() && i.activity() == sync::Activity::Idle);
     CHECK(i.recoveries() == 1);
@@ -2695,17 +2698,19 @@ void testRecover() {
     CHECK(sends(o, 2, "next") && !p.owed() && !p.recoveryDue());
 
     // A missing login: red while starting is held back, the recovery waiting for the sign-in, which recovers the
-    // session by itself. A usage limit has its own path: no recovery. Nor any once the server stops.
+    // session by itself: its driver gone, the session stays red through the backoff, and is busy once the recovery
+    // starts a driver. A usage limit has its own path: no recovery. Nor any once the server stops.
     Supervisor n = recovering();
     n.message(Error{"not signed in", "sign in", 1, ErrorCode::NoCredential}, kStart + 2);
     n.message(Done{1, Outcome::Error, std::nullopt, std::nullopt}, kStart + 2);
     CHECK(n.held() && n.owed() && n.activity() == sync::Activity::Down && !n.recoveryDue());
     n.exited("exited with status 0", kStart + 3);
     o = n.signedIn(kStart + 4);
-    CHECK(n.activity() == sync::Activity::Busy && n.recoveryDue() == kStart + 12);
+    CHECK(n.activity() == sync::Activity::Down && n.recoveryDue() == kStart + 12);
     o = n.tick(kStart + 12);
     CHECK(o.effects.empty() && kinds(o) == std::vector<Kind>{Kind::Start} &&
           n.state().waiting == std::vector<std::string>{kInterruptedPrompt});
+    CHECK(n.activity() == sync::Activity::Busy);
     Supervisor u = recovering();
     u.message(Error{"limit reached", "", 1, ErrorCode::UsageLimit}, kStart + 2);
     u.message(Done{1, Outcome::Error, std::nullopt, std::nullopt}, kStart + 2);

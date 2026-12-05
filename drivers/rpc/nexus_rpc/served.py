@@ -25,3 +25,11 @@ def timeout(key, action=None):
     """How long a call of tool `key` with `action` may run (s), as tools.json says; a tool with none has no call to bound."""
     limits = _TOOLS[key]["timeoutSeconds"]
     return limits.get(action, limits["*"]) if isinstance(action, str) else limits["*"]
+
+
+def lever(key):
+    """(default, ceiling) of tool `key`'s timeoutSeconds argument, in seconds, as tools.json's timeoutArg says: how long
+    a call waits or runs when the AI names none, and the most it may ask for (roadmap t-fh-own-timeout). The tool's
+    timeoutSeconds (its bound on the driver's wait) is the ceiling and a minute's margin."""
+    arg = _TOOLS[key]["timeoutArg"]
+    return arg["default"], arg["max"]

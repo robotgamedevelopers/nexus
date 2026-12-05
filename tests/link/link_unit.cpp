@@ -211,11 +211,16 @@ void bootstrap_command_local() {
     const Command c = bootstrapCommand(b);
     CHECK(c.program == "/bin/sh");
     const std::vector<std::string> want = {"-c",
-        remoteLine({"env", "NEXUS_STATE_FORMAT=" + std::to_string(sync::kStateFormat),
+        localLine({"env", "NEXUS_STATE_FORMAT=" + std::to_string(sync::kStateFormat),
                     "NEXUS_HELLO=" + sync::helloText(sync::kWindowHello), "nexus-server", "new", "--client",
                     "window-0123456789abcdef", "--next", "1"})};
     CHECK(c.arguments == want);
     CHECK(c.shown.find("ssh") == std::string::npos);
+    // With SHELL unset or empty, /bin/sh is the login shell (never `exec ""`); over ssh the line stays "$SHELL"'s.
+    CHECK(localLine({"nexus-server", "new"}).starts_with("exec \"${SHELL:-/bin/sh}\" -l -c "));
+    CHECK(c.arguments.back().starts_with("exec \"${SHELL:-/bin/sh}\" -l -c "));
+    b.local = false;
+    CHECK(bootstrapCommand(b).arguments.back().starts_with("exec \"$SHELL\" -l -c "));
 }
 
 // A link making its session again names its client and its first action, and asks only a running server: the variable
