@@ -7532,8 +7532,12 @@ struct Builder {
             view.board->home();
         // the strip may have selected or moved a tab: read the active tab again
         if (model.tab_count() != 0 && model.tab(model.active()).id != view.selectedId) {
+            // A tab that shows because the selected one is gone (closed: its close cue spoke on the press) is no
+            // selection of the person's, and plays no tab blip, which would cut the close cue 5 ms in.
+            bool gone = view.selectedId != ~std::size_t(0);
+            for (std::size_t i = 0; gone && i < model.tab_count(); ++i) gone = model.tab(i).id != view.selectedId;
             view.selectedId = model.tab(model.active()).id;
-            view.chirp(view.windowApp.surface.tabChirp);
+            if (!gone) view.chirp(view.windowApp.surface.tabChirp);
             if (view.selected)
                 view.selected();
         }
@@ -8151,6 +8155,7 @@ struct Builder {
                 if ((legacy && !terminal) || !view.windowApp.closable.value_or(legacy || tab.kind == TabKind::Extension))
                     break;
                 const auto id = tab.id;
+                view.chirpClosed();     // the close cue, once, on the press and before the close (view.h)
                 if (tab.kind == TabKind::AI && view.dismissAI)
                     view.dismissAI(tab);
                 const auto closing = model.active();
@@ -8220,8 +8225,7 @@ struct Builder {
                 if (view.windowApp.surface.flags.archive_clean_session_without_asking && tab.draft.empty() &&
                         tab.held.empty() && tab.queue.empty() && view.sessionLooksClean && view.sessionLooksClean(id) &&
                         view.archiveSession) {
-                    view.chirp(view.windowApp.surface.sessionCloseChirp);
-                    view.archiveSession(id);
+                    view.archiveSession(id);    // its close cue: FrameHost's archiveSession, View::chirpClosed
                     break;
                 }
                 openModalCard(view, "archive_session", id);
@@ -9438,9 +9442,8 @@ void answerModal(View& view, bool yes, bool cue) {
     if (!yes || it == modals.end()) return;
     const std::string& action = it->second.action;
     if (action == "archive_session") {
-        // A session closes: the close cue (sounds.close), on the input. When the one close point plays it for every
-        // closed tab and session (the close-cue work), this line goes there.
-        if (it->second.ownCue) view.chirp(view.windowApp.surface.sessionCloseChirp);
+        // A session closes: its close cue comes from the one close point, FrameHost's archiveSession (View::chirpClosed),
+        // in place of the accept cue (own_cue).
         if (view.archiveSession) view.archiveSession(ask.subject);
     } else if (action == "logout") {
         if (view.logout && !view.logout() && view.problem.empty()) view.problem = view.look->words.logout_failed;

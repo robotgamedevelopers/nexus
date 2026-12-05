@@ -1529,6 +1529,7 @@ void FrameHost::wire() {
             view->problem = "This tab shows no session that can be archived.";
             return;
         }
+        view->chirpClosed();    // the close cue, once, in place of any accept cue, before the sends (view.h)
         for (auto action : actions) link->send(std::move(action));
     };
     view->sessionLooksClean = [this](std::uint64_t id) {
@@ -1948,6 +1949,7 @@ void FrameHost::connect(LinkPort* port, const std::string& serverHost) {
             view->problem = why;
             return;
         }
+        view->chirpNewSession();    // the new-session cue, once, before the create goes (view.h)
         const std::uint64_t number = link->send(std::move(create));
         mirror.awaitNew(tab.id, mark, number);
     };

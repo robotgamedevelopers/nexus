@@ -492,6 +492,15 @@ struct View {
     void chirp(const Chirp& cue) const {
         if (!lockScreen && playChirp) playChirp(cue);
     }
+    // A tab or an AI session closed: the one request of the close cue, `sounds.session_close` (Glenn, 2026-12-04: "we should
+    // have a sound for cmd-w, same for on tabs when closed, and AI session when closed. iconic, for closing a session,
+    // and distinct from other sounds."). Called once per close, on the press that closes it and before the work: the
+    // close key's CloseTab (view.cpp) and an archive answered yes (FrameHost's archiveSession). A close that a dialog
+    // accepted plays this in place of the dialog's accept cue, never both; a dialog backed out of plays `cancel` alone.
+    void chirpClosed() const { chirp(windowApp.surface.sessionCloseChirp); }
+    // Command-N made a new session: the one request of `sounds.session_new`, once, on the press, before the create goes
+    // (FrameHost's newSession; Glenn, 2026-12-04: "cmd-n should have a sound too", "rising in tone", "chick-ah").
+    void chirpNewSession() const { chirp(windowApp.surface.sessionNewChirp); }
     AccountMenuView accounts;
     SessionMenuView sessionMenu;
     // What the menu shows, decided from the server's state (frame_host.cpp). Unset, there is no menu and the commands
