@@ -5185,7 +5185,8 @@ struct Builder {
         }
         const Tab& tab = model.tab(model.active());
         const std::string* growing = view.growing ? view.growing(tab.id) : nullptr;
-        const bool sending = std::any_of(view.outgoing.begin(), view.outgoing.end(), [&](const auto& bubble) { return bubble.tab == tab.id; });
+        const bool sending = std::any_of(view.outgoing.begin(), view.outgoing.end(),
+            [&](const auto& bubble) { return bubble.tab == tab.id && !bubble.hidden; });
         if (look.transcriptStyle.conversationPanel)
             view.conversation = column = element(column, Part::Conversation);
         const bool switched = view.shown != tab.id;
@@ -5683,7 +5684,7 @@ struct Builder {
             if (!left.empty()) message(bubble, left, EntryKind::Person);
         }
         for (const auto& sendingBubble : view.outgoing) {
-            if (sendingBubble.tab != tab.id) continue;
+            if (sendingBubble.tab != tab.id || sendingBubble.hidden) continue;
             const auto entry = element(column, Part::Entry);
             const auto left = sentPictures(entry, tab, sendingBubble.text, sendingBubble.text);
             if (left.empty() && left != sendingBubble.text) continue;

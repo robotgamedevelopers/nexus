@@ -575,7 +575,7 @@ void FrameHost::finishUpload() {
     if (!upload_.valid() || upload_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
     auto result = upload_.get();
     auto bubble = std::find_if(view->outgoing.begin(), view->outgoing.end(),
-        [&](const auto& b) { return b.tab == result.tab && b.action == 0; });
+        [&](const auto& b) { return b.tab == result.tab && b.action == 0 && !b.hidden; });
     if (result.error.empty()) {
         attachments_.uploaded(result.attachments);     // sent: no longer held for the budget
         view->attachmentLabels[{result.tab, result.action.text}] = result.original;
@@ -606,6 +606,10 @@ void FrameHost::showCut(const std::vector<std::uint64_t>& cut) {
         auto bubble = std::find_if(view->outgoing.begin(), view->outgoing.end(),
             [&](const auto& b) { return b.action == number; });
         if (bubble == view->outgoing.end()) continue;
+        if (bubble->hidden) {   // the opening prompt is the window's own: never the person's held bubble
+            view->outgoing.erase(bubble);
+            continue;
+        }
         for (std::size_t i = 0; i < model->tab_count(); ++i)
             if (model->tab(i).id == bubble->tab) model->restore_held(i, bubble->text);
         view->forgetSending(bubble->tab, bubble->text);
@@ -1085,11 +1089,14 @@ sync::SessionWords FrameHost::sessionWords() const {
 
 // Command-N's opening prompt (Glenn, 2026-12-04: "When I load a new session with cmd-n, please implicitly put in as if
 // i typed it "Let's begin""): ui_text session_new_prompt, sent to the new session first, once it is made, as a send
-// the person made: it shows sending, then as the person's message. It names no session (Action::opening). "" sends
-// nothing. Only here, for a session Command-N made: a switch, a load or a session the server made sends nothing.
+// the person made. It goes to the AI only (Glenn, 2026-12-05: "when a new session starts with cmd-N, I don't want to
+// see this. 'Let's begin' should only go to the AI, not on the screen."): its outgoing entry is hidden, never drawn,
+// keeping only the AI shown at work until the server takes it, and the server keeps no entry of it. It names no session
+// (Action::opening). "" sends nothing. Only here, for a session Command-N made: a switch, a load or a session the
+// server made sends nothing.
 void FrameHost::queueOpening(std::size_t tabId) {
     if (!mirror.pending(tabId) || !afterCreate_.open(tabId, sessionWords().opening)) return;
-    view->outgoing.push_back({tabId, 0, sessionWords().opening});
+    view->outgoing.push_back({tabId, 0, sessionWords().opening, true});
 }
 
 void FrameHost::sendAfterCreate() {
@@ -1100,20 +1107,21 @@ void FrameHost::sendAfterCreate() {
         auto settled = afterCreate_.settle(tab, sent, made);
         const auto bubbleOf = [&](const sync::Action& action) {
             return std::find_if(view->outgoing.begin(), view->outgoing.end(), [&](const auto& b) {
-                return b.tab == tab && b.action == 0 && b.text == action.text;
+                return b.tab == tab && b.action == 0 && b.hidden == action.opening && b.text == action.text;
             });
         };
         for (auto& action : settled.send) {
             auto bubble = bubbleOf(action);
-            // Each blipped already, or never will: a typed prompt on the press (view.cpp), the opening prompt not at
-            // all (no added sound); the prompt that shows for it makes no blip (pollLink).
-            if (action.opening || action.text.empty() || action.text.front() != '/' ||
-                    !View::goalSetText(action.text).empty())
+            // Each blipped already: a typed prompt on the press (view.cpp); the prompt that shows for it makes no blip
+            // (pollLink). The opening prompt shows nothing, so it is not counted: a count for it would silence the blip
+            // of the next prompt that shows.
+            if (!action.opening && (action.text.empty() || action.text.front() != '/' ||
+                    !View::goalSetText(action.text).empty()))
                 ++blipped_[made];
             const auto number = link->send(sync::Action(action));
             if (bubble != view->outgoing.end()) bubble->action = number;
         }
-        // The opening is the window's own: its bubble goes, and it never goes into the person's held bubble.
+        // The opening is the window's own: its hidden entry goes, and it never goes into the person's held bubble.
         for (const auto& action : settled.dropped)
             if (auto bubble = bubbleOf(action); bubble != view->outgoing.end()) view->outgoing.erase(bubble);
         // Back to the held bubble newest first: restore_held puts each before what it holds, so the order stays.

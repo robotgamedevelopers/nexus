@@ -43,7 +43,7 @@ import type {
     SettingSource,
 } from '@anthropic-ai/claude-agent-sdk';
 import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk';
-import { served, servedTimeout } from './served.js';
+import { kTimerMaxMs, served, servedTimeout } from './served.js';
 import { cairnTool } from './cairn.js';
 import { registryTool } from './registry.js';
 import { vaultTool, type VaultContext } from './vault.js';
@@ -51,8 +51,8 @@ import { configTool, type ConfigContext } from './config.js';
 import { reserveTool, type ReserveContext } from './reserve.js';
 import type { SessionToolContext } from './tool-helper.js';
 import { toolkitTool } from './toolkit.js';
-import { kNovaTimeoutMs, novaTools, type NovaContext } from './nova.js';
-import { brokerTools, kBrokerTimeoutMs, type BrokerContext } from './broker.js';
+import { novaTools, type NovaContext } from './nova.js';
+import { brokerTools, type BrokerContext } from './broker.js';
 import { roadmapTool } from './roadmap.js';
 import { capped, type Spill, spillFor } from './result-cap.js';
 import { sprintTool, type SprintContext } from './sprint.js';
@@ -494,12 +494,12 @@ export const kSecretMcpToolName = `mcp__nexus__${kSecretToolName}`;
  * first. */
 export const kSecretToolTimeoutMs = servedTimeout(kSecretToolName) * 1000;
 
-/** How long the SDK's MCP server waits for one of its tools: the longest any may take (the nova tools' and the broker's
- * ceiling of the AI's own timeoutSeconds, each with a minute's margin on top of tools.json's), and past the secret
- * dialog's deadline, so each tool's own timeout answers first (roadmap t-fh-own-timeout). */
-export function mcpServerTimeoutMs(nova: boolean, broker: boolean): number {
-    return Math.max(kSecretToolTimeoutMs, nova ? kNovaTimeoutMs + 60000 : 0, broker ? kBrokerTimeoutMs + 60000 : 0);
-}
+/** How long the SDK's MCP server waits for one of its tools: as long as the SDK can (kTimerMaxMs, about 24.8 days, one
+ * JavaScript timer; the harness's own limit), because the AI sets a tool's timeoutSeconds to any length (Glenn,
+ * 2026-12-05: "A tool timeout should be whatever length of time you want to set. There doesn't need to be a limit.";
+ * roadmap t-fh-own-timeout). Each tool's own deadline (the secret dialog's, a helper's, the AI's timeoutSeconds) answers
+ * first; this one is set once per server, so it cannot follow one call's seconds. */
+export const kMcpServerTimeoutMs = kTimerMaxMs;
 
 /** The in-process SDK MCP server that gives Claude the nexus_ask_secret(account, what, why) tool (docs/secrets.md). */
 export function secretMcpServer(askSecret: HarnessStart['askSecret'], busSender?: string, sendMail?: NativeSend, supportsNativeMail?: () => boolean, roadmap?: () => string | undefined, cairn?: () => SessionToolContext | undefined, reserve?: () => ReserveContext | undefined, toolkit?: () => string | undefined, vault?: () => VaultContext | undefined, fleetConfig?: () => ReserveContext | undefined, queryBus?: BusStatus, sprint?: () => SprintContext | undefined, nova?: () => NovaContext | undefined, broker?: () => BrokerContext | undefined, ledger?: LedgerAsk, house?: HouseBinding, health?: () => Promise<string>, spill?: Spill): McpSdkServerConfigWithInstance {
@@ -507,8 +507,8 @@ export function secretMcpServer(askSecret: HarnessStart['askSecret'], busSender?
         name: 'nexus',
         version: '0.1.0',
         alwaysLoad: true,
-        // A play or a sandboxed build runs for hours (nova.ts); the secret dialog's own deadline still answers first.
-        timeout: mcpServerTimeoutMs(Boolean(nova), Boolean(broker)),
+        // A tool runs as long as the AI's own timeoutSeconds says; each tool's own deadline answers first.
+        timeout: kMcpServerTimeoutMs,
         // Every nexus_* result is held to the answer limit, the whole of a larger one in the AI's work dir (result-cap.ts),
         // so the harness never spills one where the wall hides it.
         tools: [

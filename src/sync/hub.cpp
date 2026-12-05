@@ -1965,7 +1965,7 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
             goalSet = goalAsked = 0;
         }
     } else if (kind == ActionKind::Send) {
-        changes.push_back(SessionChange{entry(EntryKind::Person, *text), {}});
+        if (!action.opening) changes.push_back(SessionChange{entry(EntryKind::Person, *text), {}});
         changes.push_back(SessionChange{entry(EntryKind::AI, kReceived), {}});
     } else if (kind == ActionKind::Queue && responder_ != nullptr) {
         changes = goalAsked ? responder_->queueGoal(action.session, *text) : responder_->queue(action.session, *text);
@@ -1973,6 +1973,16 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
         changes.push_back(SessionChange{nullptr, *text});
     } else if (responder_ != nullptr) {
         changes = responder_->stop(action.session);
+    }
+    // Command-N's opening prompt goes to the AI and nowhere else (Glenn, 2026-12-05: "'Let's begin' should only go to
+    // the AI, not on the screen"): the AI is sent it as its first prompt, exactly as any send, and the transcript keeps
+    // no entry of it, so no window shows it now or at any later load. The responder makes the person's entry for the
+    // prompt it admitted (Supervisor::prompt's Prompt effect, before anything it starts); that one entry is left out.
+    if (action.opening && kind == ActionKind::Send) {
+        const auto person = std::find_if(changes.begin(), changes.end(), [&](const SessionChange& c) {
+            return c.entry && c.entry->kind == EntryKind::Person && c.entry->text == *text;
+        });
+        if (person != changes.end()) changes.erase(person);
     }
     changes.insert(changes.begin(), notices.begin(), notices.end());
     // The person's first prompt in the session names it until it has a name of its own or the harness's (sessionLabel):

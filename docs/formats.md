@@ -535,10 +535,11 @@ positions). A session with no names writes no tag, so its bytes are as before; a
 trailing extension, and rewriting the session there drops the names (`store_unit_names`).
 
 `Action.opening` (a `bool`, appended: read through, no number moves) marks the prompt a window sends by itself to a
-session Command-N made (`ui_text` `session_new_prompt`): the server sends it as any prompt and takes no `prompt_name`
-from it, so the person's first typed prompt names the session. A server from before skips the field and names the
-session from that prompt; the window then labels the session past it (`sessionLabel` skips a `prompt_name` and a first
-prompt that are the configured opening text). A window from before leaves it false.
+session Command-N made (`ui_text` `session_new_prompt`): the server sends it to the AI as any prompt, keeps no person's
+entry of it in the transcript (it goes to the AI only, never on the screen), and takes no `prompt_name` from it, so
+the person's first typed prompt names the session. A server from before skips the field, writes its entry as the
+person's message and names the session from that prompt; the window then labels the session past it (`sessionLabel`
+skips a `prompt_name` and a first prompt that are the configured opening text). A window from before leaves it false.
 
 ### Closed sessions
 

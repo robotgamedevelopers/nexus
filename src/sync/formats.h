@@ -85,8 +85,9 @@ constexpr std::uint32_t kOldestServer = kActsFormat;
 // SessionInfo.archived_ms and the action Load (Command-L, docs/formats.md "Archived sessions") read through: an older
 // window skips the time and never sends a load; a window sends Load only for a session a server's page of archived
 // sessions named (`nexus-server archived-page`), which an older server has no verb for, so it never reads one.
-// Action.opening reads through: an older server skips it and names the session from Command-N's opening prompt (the
-// window then labels it from the prompts it holds, past that one), and an older window leaves it false.
+// Action.opening reads through: an older server skips it, shows Command-N's opening prompt as the person's entry and
+// names the session from it (the window then labels it from the prompts it holds, past that one), and an older window
+// leaves it false.
 // SessionInfo.clean (a session with nothing in it yet but notices, docs/formats.md "Clean sessions") reads
 // through: an older window skips it and asks before it archives; an older server leaves it false.
 constexpr std::uint64_t kSchemaBuild = 0xf43b51b5072a9b96ull;
