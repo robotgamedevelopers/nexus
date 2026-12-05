@@ -165,6 +165,20 @@ def nova_reserve_dir(path=NOVA_RESERVE_DIR):
     return real if stat.S_ISDIR(info.st_mode) else None
 
 
+# Grok cuts an MCP tool result at 20,000 bytes by default and puts the rest in its session's mcp/ folder, under
+# GROK_HOME, which the AI's project shell cannot read (grok 1.0.100's own docs: "MCP / `use_tool` results are truncated
+# inline (full payload spilled under the session `mcp/` folder). Default is 20_000 bytes. Override via: env
+# GROK_MAX_MCP_OUTPUT_BYTES"; Johnny, 2026-12-05: "a file fetch stops around twenty kilobytes. The rest is stored
+# where the shell cannot read it"). Every nexus_* answer is already held to the server's answer limit, the whole of a
+# larger one in the AI's work dir (result_cap), so Grok is let take that limit whole, with room for JSON's escapes.
+GROK_MCP_OUTPUT = "GROK_MAX_MCP_OUTPUT_BYTES"
+
+
+def grok_mcp_output_bytes(environ=os.environ):
+    from . import result_cap
+    return 2 * result_cap.limits_from(environ.get(result_cap.ENV), say=lambda _line: None)["answer"]
+
+
 def process_env(provider, home):
     if provider not in PROVIDERS:
         raise ValueError("Unknown provider.")
@@ -191,6 +205,7 @@ def process_env(provider, home):
         # Grok binds each session's local toolset (search_tool and use_tool among it) to a private session folder
         # it makes under the temporary directory. Its sandbox lets it write only its own data directory.
         env["TMPDIR"] = str(home / ".grok/tmp")
+        env[GROK_MCP_OUTPUT] = str(grok_mcp_output_bytes())
     if "TMPDIR" in env:
         # The tools the harness runs keep their caches in its temporary directory, which its sandbox writes; the
         # harness's own XDG_CACHE_HOME stays where its state is.

@@ -653,19 +653,25 @@ std::string Hub::busStatus(SessionId from, const std::string& action,
     if (action.starts_with("status ")) {
         auto& [note, taking] = notes_[source->info.aiName];
         const std::string what = action.substr(7);
+        // Friends read one line of at most kStatusBytes: a longer text is kept to its first kStatusBytes (never in the
+        // middle of a character), and the answer says so (Johnny, 2026-12-05: a status cut with nothing said).
+        constexpr std::size_t kStatusBytes = 200;
+        std::string cut;
         if (what == "open" || what == "busy") taking = what;
         else if (what == "clear") note.clear(), taking.clear();
         else if (what.starts_with("text ")) {
             note = what.substr(5);
             for (auto& c : note) if (c == '\n' || c == '\r' || c == '\t') c = ' ';
-            if (note.size() > 200) {
-                std::size_t end = 200;
+            if (note.size() > kStatusBytes) {
+                std::size_t end = kStatusBytes;
                 while (end > 0 && (static_cast<unsigned char>(note[end]) & 0xC0) == 0x80) --end;
+                cut = " It was " + std::to_string(note.size()) + " bytes, cut to its first " + std::to_string(end) +
+                      ": friends read one line of at most " + std::to_string(kStatusBytes) + " bytes.";
                 note.resize(end);
             }
         } else return {};
         return "Your status, as friends read it with who: " + (note.empty() ? std::string("nothing said") : note) +
-               (taking.empty() ? "" : "; " + taking + " for new work") + ".";
+               (taking.empty() ? "" : "; " + taking + " for new work") + "." + cut;
     }
     if (action == "notify" || action.starts_with("notify on ") || action.starts_with("notify off ")) {
         // Which friend notes this AI gets (Glenn, 2026-12-02: "OK so each AI can filter them then"): every kind on
@@ -989,7 +995,7 @@ bool Hub::wakeWithNotes(SessionId id) {
     return given;
 }
 
-std::vector<Undelivered> Hub::undelivered(std::uint64_t now) {
+std::vector<Undelivered> Hub::undelivered(std::uint64_t now, std::vector<Undelivered>* landed) {
     // The Nexus messages not yet in their recipient's turn: held by Nexus, or given to the driver and waiting; each
     // stuck once kStuckMs has passed since it was first seen so.
     std::vector<Undelivered> out;
@@ -1004,8 +1010,10 @@ std::vector<Undelivered> Hub::undelivered(std::uint64_t now) {
         seen.insert(id);
         const auto [at, fresh] = stuckSeen_.try_emplace(id, now);
         (void)fresh;
-        if (now >= at->second + kStuckMs)
+        if (now >= at->second + kStuckMs) {
             out.push_back({id, prompt.substr(head.size(), open - head.size()), s->info.aiName});
+            stuckTold_.insert_or_assign(id, std::pair{session, out.back()});
+        }
     };
     readHeld();
     for (const auto& h : held_) look(h.session, h.prompt);
@@ -1013,6 +1021,13 @@ std::vector<Undelivered> Hub::undelivered(std::uint64_t now) {
         if (const auto* s = store_.find(id))
             for (const auto& waiting : s->driver.waiting) look(id, waiting);
     std::erase_if(stuckSeen_, [&](const auto& item) { return !seen.contains(item.first); });
+    // A message reported stuck and no longer waiting: its sender is told when it reached a turn (FriendNotes), and
+    // nothing when it went another way.
+    std::erase_if(stuckTold_, [&](const auto& item) {
+        if (seen.contains(item.first)) return false;
+        if (landed && store_.applied(deliveredKey(item.second.first, item.first))) landed->push_back(item.second.second);
+        return true;
+    });
     return out;
 }
 
@@ -1034,7 +1049,9 @@ void Hub::observeFriends() {
     friendsDirty_ = false;
     friendsRead_ = true;
     friendsReadMs_ = now;
-    friendNotes_.observe(now, friends(), undelivered(now), [&](const std::string& ai) { return notifyOff(ai); });
+    std::vector<Undelivered> landed;
+    const auto stuck = undelivered(now, &landed);
+    friendNotes_.observe(now, friends(), stuck, [&](const std::string& ai) { return notifyOff(ai); }, landed);
 }
 
 bool Hub::wakeFriends() {

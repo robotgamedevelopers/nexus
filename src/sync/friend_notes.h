@@ -108,8 +108,10 @@ public:
 
     // A reading of every AI at `now`, and the messages not yet in a turn: each change goes to every AI in `after` but
     // the one it is about (a delivery only to its sender), that has not turned its kind off (`off`), held for it.
+    // `landed`: messages told stuck that have since reached their turn; each sender is told so, once (Johnny,
+    // 2026-12-05: notes "sat queued for hours with no signal when they landed").
     void observe(std::uint64_t now, const std::vector<FriendStatus>& after, const std::vector<Undelivered>& stuck,
-                 const std::function<KindsOff(const std::string&)>& off);
+                 const std::function<KindsOff(const std::string&)>& off, const std::vector<Undelivered>& landed = {});
 
     // What `recipient` would be given now: the new AIs first (each its own note), then the changes held since at least
     // kCoalesceMs as one note. Empty: nothing to give. Whether its turn runs is the hub's to know (Hub::notesGivable):

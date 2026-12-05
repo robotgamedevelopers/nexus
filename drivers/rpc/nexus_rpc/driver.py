@@ -37,12 +37,39 @@ MUSE_SHELL_LINE = ("\nMuse's own shell and file tools are off here by design: yo
                    " nexus MCP tool mcp__nexus__project_shell.")
 GROK_TOOLS_LINE = ("\nYour nexus tools are MCP tools of the nexus_project server: find them with"
                    " search_tool and call them with use_tool by their full names, for example"
-                   " nexus_project__project_shell. A sub-agent you start in the background keeps"
+                   " nexus_project__project_shell. Call no other tool (open_page): nexus refuses it and"
+                   " Grok ends that agent's turn, so tell each sub-agent. A sub-agent you start in"
+                   " the background keeps"
                    " running after your reply ends, and when it finishes nexus gives you its"
                    " result in a new turn.")
 ANTIGRAVITY_WORKER_LINE = ("\nYou can start sub-agents with invoke_subagent, TypeName nexus-worker: each has"
                            " your nexus tools and no others.")
 NATIVE_BUS_LINE = "\nUse nexus_bus_send to contact another configured nexus AI."
+
+
+def refused_line(params, outcome):
+    """The server log's line for a tool call the harness asked leave for and was refused (project_tools.permission),
+    or None when it was allowed: the tool's name, never its arguments. Grok ends the turn of the agent whose call was
+    refused, a sub-agent's included ("Subagent turn was cancelled: user rejected permission"; its StopCancelled reason
+    permission_rejected), so the log says which call it was (Johnny, 2026-12-05: a child calling open_page through
+    use_tool, a tool nexus does not serve)."""
+    params = params if isinstance(params, dict) else {}
+    options = [o for o in params.get("options") or [] if isinstance(o, dict)]
+    chosen = next((o.get("kind") for o in options if outcome.get("optionId") == o.get("optionId")), None)
+    if outcome.get("outcome") == "selected" and chosen in ("allow_once", "allow_always"):
+        return None
+    call = params.get("toolCall") if isinstance(params.get("toolCall"), dict) else {}
+    raw = call.get("rawInput") if isinstance(call.get("rawInput"), dict) else {}
+    meta = call.get("_meta") if isinstance(call.get("_meta"), dict) else {}
+    name = next((n for n in (raw.get("tool_name"), call.get("name"), call.get("title")) if isinstance(n, str) and n),
+                "an unnamed tool")
+    if isinstance(raw.get("subagent_type"), str):
+        name += f" (sub-agent type {raw['subagent_type']})"
+    asker = meta.get("x.ai/requestingSessionId")
+    child = isinstance(asker, str) and asker != params.get("sessionId")
+    name = re.sub(r"[\x00-\x1f\x7f]", " ", name)[:160]
+    return (f"nexus-rpc-driver: refused {name}{' for a sub-agent' if child else ''}: not a tool nexus serves to "
+            "this session; the harness may end that agent's turn over it")
 
 
 def project_line(project):
@@ -216,6 +243,8 @@ class Rpc:
                     from .project_tools import permission
                     outcome = permission(msg.get("params", {}), self.project_session, self.project_methods)
                     reply = {"result": {"outcome": outcome}}
+                    if said := refused_line(msg.get("params", {}), outcome):
+                        print(said, file=sys.stderr, flush=True)
                 elif msg["method"] == "approval/request" and isinstance(msg.get("params"), dict):
                     # Muse asks, takes a receipt, and waits for approval/decide naming one of its own choices.
                     from .project_tools import muse_choice
@@ -592,8 +621,8 @@ class Turn:
             return {"isError": failed, "content": [{"type": "text", "text": message}]}
         query = status_query(args)
         if query is None:
-            from .bus_tool import STATUS_REFUSAL
-            return result(STATUS_REFUSAL, True)
+            from .bus_tool import refusal
+            return result(refusal(args), True)
         return await self.mail_request("bus-query", query, result, wait)
 
     async def health(self):

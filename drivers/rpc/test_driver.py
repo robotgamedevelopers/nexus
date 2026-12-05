@@ -1868,13 +1868,20 @@ class DeliveryQuery(unittest.TestCase):
         self.assertEqual(status_action({"action": "who", "name": "live"}), "who live")
         self.assertEqual(status_action({"action": "who", "name": "offline"}), "who offline")
         self.assertEqual(status_action({"action": "status", "text": "Fixing the CI"}), "status text Fixing the CI")
+        # Any words, punctuation included; the server keeps 200 bytes of one line and says when it cut (Johnny,
+        # 2026-12-05: "a status line was rejected for a comma").
+        for text in ("Fixing the CI, then docs; (soon!) - 50% done: \"r5\"", "two\nlines", "x" * 201, "x" * 65536):
+            self.assertEqual(status_action({"action": "status", "text": text}), "status text " + text)
         for taking in ("open", "busy", "clear"):
             self.assertEqual(status_action({"action": "status", "taking": taking}), "status " + taking)
         for bad in ({"action": "who", "name": "a b"}, {"action": "who", "name": 7}, {"action": "pending", "name": "ada"},
-                    {"action": "status"}, {"action": "status", "text": "two\nlines"}, {"action": "status", "text": ""},
-                    {"action": "status", "text": "x" * 201}, {"action": "status", "taking": "maybe"},
+                    {"action": "status"}, {"action": "status", "text": " "}, {"action": "status", "text": ""},
+                    {"action": "status", "text": "x" * 65537}, {"action": "status", "taking": "maybe"},
                     {"action": "status", "text": "x", "taking": "open"}, {"action": "who", "text": "x"}):
             self.assertIsNone(status_action(bad), bad)
+        from nexus_rpc.bus_tool import refusal, STATUS_REFUSAL
+        self.assertIn("punctuation included", refusal({"action": "status", "text": "x", "taking": "open"}))
+        self.assertEqual(refusal({"action": "who", "name": "a b"}), STATUS_REFUSAL)
 
     def test_notify_shows_and_sets_the_kinds_friends_push(self):
         from nexus_rpc.bus_tool import status_action, STATUS_TOOL
