@@ -689,6 +689,7 @@ struct View {
     std::vector<PrLayoutNode> sessionInfoLabels, sessionInfoValues;
     std::string lastHighlightedAccount;
     uint64_t tabGroupGeneration = 0;
+    uint64_t policyRefusals = 0;               // WindowApplication::refusals as last said on screen (View::problem)
     uint64_t draggingTab = 0;
     std::function<std::string(const std::string& service, const std::string& text)> requestService;
     std::string extensionProblem;

@@ -7782,6 +7782,12 @@ struct Builder {
                 nullptr, active ? &active->draft : nullptr);
         };
         describe();
+        // A client policy edit the window refused is said on screen once, in one short line under the transcript that
+        // the person's next key clears (FrameHost::event), never a transcript item; the last good settings stay.
+        if (view.policyRefusals != view.windowApp.refusals) {
+            view.policyRefusals = view.windowApp.refusals;
+            view.problem = policyRefusedLine(view.windowApp);
+        }
         if (view.tabGroupGeneration != view.windowApp.layoutGeneration) {
             model.set_tab_groups(view.windowApp.groups);
             view.tabGroupGeneration = view.windowApp.layoutGeneration;

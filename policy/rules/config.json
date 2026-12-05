@@ -517,6 +517,7 @@
     "cut_prompt": "{omitted} of {given} bytes were left out: the prompt holds 32 KB.",
     "clipboard_file_failed": "Could not read {file} from the clipboard.",
     "clipboard_failed": "Could not read the clipboard.",
+    "policy_refused": "Settings edit refused: {why}. The last good settings stay.",
     "clipboard_empty": "No files could be read from the clipboard.",
     "clipboard_size": "Paste individual files up to 32 MiB each.",
     "clipboard_image_failed": "The clipboard image could not be read within the 32 MiB limit.",

@@ -1358,11 +1358,24 @@ void WindowApplication::update(policy::Host& host, const char* tab, const std::s
             mayClose, caption, autoLabel, uiSurface, accountLabel, modelLabel, opacity, centered, autoSignIn, why);
     };
     bool good = read();
-    if (good && generation != appliedGeneration_)
+    if (good && generation != appliedGeneration_) {
         refused.clear();
+        // Taken: said beside the bundle, for whoever applied it (Host::verdict).
+        if (const auto failed = host.verdict(true, {}); !failed.empty())
+            std::fprintf(stderr, "nexus: client policy verdict: %s\n", failed.c_str());
+    }
     // A policy edit adopted live whose answer is invalid is refused whole: the program in use before it comes back, what
-    // shows stays as it was, and one line in the client log says why (docs/ui-configuration.md, "Changing the UI live").
+    // shows stays as it was, one line in the client log says why, the window says it on screen in one short line that
+    // the person's next key clears (ui_text policy_refused, View::problem), and the same reason goes back to whoever
+    // applied it (Host::verdict, `nexus-policy apply client`) to fix and apply again (the owner, 2026-12-04: "yes. if you
+    // can't update it, you fall back and try again."; docs/ui-configuration.md, "Changing the UI live").
+    if (!good && appliedGeneration_ && generation != *appliedGeneration_) {
+        if (const auto failed = host.verdict(false, why); !failed.empty())
+            std::fprintf(stderr, "nexus: client policy verdict: %s\n", failed.c_str());
+    }
     if (!good && appliedGeneration_ && generation != *appliedGeneration_ && host.reject()) {
+        refusedWhy = why;
+        ++refusals;
         refused = "The client policy edit was refused: " + why +
             ". The last good settings stay; fix client/window.star or config.json and apply again.";
         std::fprintf(stderr, "nexus: %s\n", refused.c_str());

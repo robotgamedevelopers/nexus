@@ -48,6 +48,12 @@ through a pull request the same day. Never apply them only to the machine you ar
 reaches a release or another device. `nexus-policy apply` is for previewing a change you are also committing here.
 Glenn, 2026-11-25: "I am changing the settings for users to have when they start with nexus".
 
+A live client policy edit the window cannot take falls back and is tried again (Glenn, 2026-12-04: "yes. if you can't
+update it, you fall back and try again."): the window keeps the last good settings, says why on screen in one short
+line (`ui_text.policy_refused`) that the person's next key clears and that is never a transcript item, and gives the same
+reason back to whoever applied it (`nexus-policy apply client` prints it and exits 1), so the edit is fixed and applied
+again; a fixed edit is live with no restart (`live_policy_unit`; docs/ui-configuration.md, "Changing the UI live").
+
 ## Code
 
 - nexus is C++ built with CMake. Build with `cmake -S . -B build -DCMAKE_BUILD_TYPE=Release` and `cmake --build build -j "$(sysctl -n hw.ncpu)"`.
