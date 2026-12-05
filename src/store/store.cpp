@@ -324,6 +324,30 @@ void get_names(Reader& r, Info& info) {
     }
 }
 
+// Optional trailing tag, last of a SetDriver change and last of a session's snapshot frame (after 0xA9): the work that
+// ended with the session's last driver, owed to the AI at its next send (one line each), and whether a driver was
+// started that nexus has not yet seen end. Absent: nothing owed, no driver alive (every older record). Older readers
+// skip it.
+constexpr std::uint8_t kEndedWork = 0xAA;
+void put_ended_work(Writer& w, const Driver& d) {
+    if (d.ended_work.empty() && !d.driver_live) return;
+    w.u8(kEndedWork);
+    w.u8(d.driver_live ? 1 : 0);
+    w.u32(std::uint32_t(d.ended_work.size()));
+    for (const auto& line : d.ended_work) w.str(line);
+}
+bool get_ended_work(Reader& r, Driver& d) {
+    Reader extension = r;
+    if (r.done() || extension.u8() != kEndedWork) return true;
+    const auto live = extension.u8();
+    if (live > 1) return false;
+    d.driver_live = live != 0;
+    const auto count = extension.u32();
+    for (std::uint32_t i = 0; i < count && extension.ok(); ++i) d.ended_work.push_back(extension.str());
+    r = extension;
+    return r.ok();
+}
+
 // A change's fields: an append's entry, an enqueue's prompt, a driver, an info; a dequeue has none.
 void put_change(Writer& w, const Change& c) {
     if (c.kind == Change::Kind::Append) {
@@ -337,6 +361,7 @@ void put_change(Writer& w, const Change& c) {
         put_continuation(w, c.driver);
         put_working(w, c.driver);
         put_goal_commands(w, c.driver);
+        put_ended_work(w, c.driver);
     } else if (c.kind == Change::Kind::SetInfo) {
         put_info(w, c.info);
         put_info_tail(w, c.info);
@@ -824,6 +849,7 @@ Status Store::replay_record(std::span<const std::uint8_t> rec, std::uint64_t seq
                 get_continuation(in, c.driver);
                 get_working(in, c.driver);
                 if (!get_goal_commands(in, c.driver)) return unreadable(dir_, what, "invalid native goal positions");
+                if (!get_ended_work(in, c.driver)) return unreadable(dir_, what, "a driver's ended work is unreadable");
             }
         } else if (kind == std::uint8_t(Change::Kind::Dequeue)) {
             c.kind = Change::Kind::Dequeue;
@@ -917,6 +943,7 @@ Bytes Store::encode_snapshot() const {
         put_working(frame, t.driver);
         put_goal_commands(frame, t.driver);
         put_names(frame, t.info);
+        put_ended_work(frame, t.driver);
         w.bytes(frame.out());
     }
     w.u32(std::uint32_t(applied_.size()));
@@ -1008,6 +1035,8 @@ Status Store::replay_snapshot(std::span<const std::uint8_t> snap) {
                 (!t.driver.queued_goals.empty() && t.driver.queued_goals.back() >= t.queue.size()))
                 return unreadable(dir_, what, "invalid native goal positions");
             get_names(in, t.info);
+            if (!get_ended_work(in, t.driver))
+                return unreadable(dir_, what, "session " + std::to_string(id) + " has unreadable ended work");
         }
         // A framed session may go on with what a later format adds, which is skipped.
         if (framed && !framedIn.ok()) {

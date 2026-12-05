@@ -72,6 +72,15 @@ struct DriverState {
     std::vector<std::uint64_t> waitingGoals{};
     bool goalTurn = false;      // the open or quota-interrupted turn is a native goal operation
     std::vector<std::uint64_t> queuedGoals{};   // positions in the held queue, before delivery
+    // What became of the background work of the session's last driver, as nexus knows it, one line per job or group
+    // ("zsh (2 processes): ended by nexus at 2026-12-05T03:12:00Z", "...: finished", "...: unknown ..."): owed to the
+    // AI once, at the front of its next send, and cleared in that send's step (Supervisor::endedWorkBlock). Durable,
+    // so a restart between the end and that send still tells it (store tag 0xAA).
+    std::vector<std::string> endedWork{};
+    // A driver was started for this session and nexus has not seen it end. Durable: a server that restores a session
+    // with it set never saw that driver end (a crash, a kill, a power loss, a failed swap), so what it ran is unknown,
+    // and is said so (Supervisor's constructor), never guessed.
+    bool driverLive = false;
     bool operator==(const DriverState&) const = default;
 };
 
