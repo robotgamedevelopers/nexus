@@ -156,7 +156,7 @@
     "session_close": {
       "duration_ms": 110,
       "from_hz": 587,
-      "gain": 0.0825,
+      "gain": 0.04125,
       "notes": 2,
       "synth": true,
       "to_hz": 392
