@@ -77,6 +77,17 @@ possible in Starlark.
 | (d) v1.0.50 parity: list open tabs and address one tab or all of an AI's tabs over the bus (A9, A7) | ❌ |
 | (d) v1.0.51 parity: one shared concurrent-turn budget per Codex account, max_concurrent_turns (A2, A8) | ❌ |
 | (d) v1.0.36 parity: an upgrade from an ad-hoc signed client resets the per-folder TCC grants, and the LaunchAgent names its bundle (A11 packaging) | ❌ |
+| (e) One thing, not repeated: one TLA+ walk harness: rng, arguments and trace writer shared by every walk (A13) | ❌ |
+| (e) One thing, not repeated: one window test rig for every offscreen window test (A11) | ❌ |
+| (e) One thing, not repeated: one Apple notification centre for macOS and iOS, one click queue for every platform (core L1 platform) | ❌ |
+| (e) One thing, not repeated: one client home load for desktop, iOS and Android (fixes Android losing drafts) (A11) | ❌ |
+| (e) One thing, not repeated: one slash-command table read by the window, the server and C++ (S3) | ❌ |
+| (e) One thing, not repeated: every person-facing sentence in ui_text, none compiled into C++ (S3) | ❌ |
+| (e) One thing, not repeated: one anchored list menu (session, account, phone list), rows declared in Starlark (A11) | ❌ |
+| (e) One thing, not repeated: every key through the bindings table: menu, help scroll, confirm (S3) | ❌ |
+| (e) One thing, not repeated: one driver implementation of result cap, house, memory, account, nova and tool check (A8) | ❌ |
+| (e) One thing, not repeated: one named style per surface (card, bubble, menu, pill, chip) instead of per-feature radii (A11) | ❌ |
+| (e) One thing, not repeated: one set of CMake configure presets for CI (build, beside core L1) | ❌ |
 | complete | 1% |
 
 [Source data](roadmap.sexp)
