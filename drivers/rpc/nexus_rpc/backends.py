@@ -2,9 +2,7 @@
 
 import asyncio
 import base64
-import fcntl
 import json
-import tempfile
 from datetime import datetime
 import os
 import re
@@ -15,7 +13,8 @@ import uuid
 import logging
 
 from . import secret_tool
-from .catalog import acp_catalog, acp_option, acp_values, discover
+from .catalog import (account_lock, account_path, acp_models, acp_option, acp_values, generation,
+                      listed_catalog, read_cache, session_catalog, write_json)
 from .codex_goal import CodexGoal, goal_request
 from .codex_account import PERSONAL_PAID_PLANS
 from . import spawn_slots
@@ -400,11 +399,12 @@ def take_instructions(turn):
     return owed
 
 
-async def refresh_choices(rpc, provider):
+async def refresh_choices(rpc, provider, account):
     try:
-        return await discover(rpc, provider)
+        return await session_catalog(provider, account, lambda: listed_catalog(rpc, provider))
     except (Failure, OSError, ValueError, KeyError, TypeError):
         logging.warning("%s did not provide a new model catalog", provider)
+        return next(iter(read_cache(account_path(provider, account)).get("order", [])), None)
 
 
 def _instant(value):
@@ -841,8 +841,6 @@ async def codex(rpc, turn):
         "capabilities": {"experimentalApi": True, "requestedCapabilities": ["sessionMcp"]},
     })
     await rpc.notify("initialized", {})
-    first = await refresh_choices(rpc, "codex")
-    turn.model = turn.model or first
     auth = (await rpc.call("account/read", {"refreshToken": False}))["account"]
     if auth is None or auth.get("type") == "apiKey":
         raise Failure("Codex requires a ChatGPT subscription login.", "no-credential", revoked=True)
@@ -853,6 +851,8 @@ async def codex(rpc, turn):
     if expected and not matches_personal(expected, auth.get("email"), auth.get("planType")):
         raise Failure("Sign in to the Personal workspace for the selected ChatGPT email.", "no-credential", revoked=True)
     turn.credential(subscription("codex", auth.get("planType")))
+    first = await refresh_choices(rpc, "codex", turn.account)
+    turn.model = turn.model or first
     # Older app servers can decline the optional quota method. They can still serve the turn.
     snapshot = await rpc.call("account/rateLimits/read", {}, optional=True)
     if isinstance(snapshot, dict):
@@ -1113,7 +1113,7 @@ async def acp_efforts(rpc, sid, configs):
     return efforts, last
 
 
-async def account_efforts(rpc, sid, configs, home, *, force=False):
+async def account_efforts(rpc, sid, configs, home, *, force=False, captured=None, directory=None):
     """Reuse this account's successful discovery for a day; ACP reports the available models on session open."""
     model = acp_option(configs, "model") or {}
     offered = list(acp_values(model.get("options", [])))
@@ -1127,7 +1127,8 @@ async def account_efforts(rpc, sid, configs, home, *, force=False):
         try:
             data = json.loads(path.read_text())
             levels = data["levels"]
-            if (0 <= time.time() - data["checked"] < 86400 and data["offered"] == offered
+            if (captured is not None and data.get("generation", "") == captured
+                    and 0 <= time.time() - data["checked"] < 86400 and data["offered"] == offered
                     and isinstance(levels, dict) and levels.get(current) == current_levels
                     and all(isinstance(group, list) and all(isinstance(v, str) for v in group)
                             for group in levels.values())):
@@ -1137,16 +1138,15 @@ async def account_efforts(rpc, sid, configs, home, *, force=False):
         return None
 
     # A second session waiting on the same account can reuse the first session's completed check.
-    with path.with_suffix(".lock").open("a") as lock:
-        await asyncio.to_thread(fcntl.flock, lock, fcntl.LOCK_EX)
+    async with account_lock(path.with_suffix(".lock")):
+        if captured is None:
+            captured = generation(directory)
         cached = None if force else recent()
         if cached is not None:
             return cached, configs
         levels, restored = await acp_efforts(rpc, sid, configs)
-        if levels is not None:
-            with tempfile.NamedTemporaryFile("w", dir=path.parent, delete=False) as tmp:
-                json.dump({"checked": time.time(), "offered": offered, "levels": levels}, tmp)
-            os.replace(tmp.name, path)
+        if levels is not None and captured is not None and captured == generation(directory):
+            write_json(path, json.dumps({"checked": time.time(), "generation": captured, "offered": offered, "levels": levels}))
         return levels, restored
 
 
@@ -1203,6 +1203,8 @@ async def acp(rpc, turn):
         opened.append(True)
         owed()
 
+    captured = generation()
+    observed_at = time.time()
     result = await session(
         replaying,
         ("session/new", options),
@@ -1214,7 +1216,8 @@ async def acp(rpc, turn):
     # Antigravity's catalog is written below, once each model's effort levels are known.
     try:
         if turn.harness != "antigravity":
-            first = acp_catalog(turn.harness, result)
+            first = await session_catalog(turn.harness, turn.account, None, observed=acp_models(result) or {},
+                                          captured=captured, observed_at=observed_at)
             turn.model = turn.model or first
     except (OSError, ValueError, KeyError, TypeError):
         logging.warning("%s did not provide a new model catalog", turn.harness)
@@ -1240,9 +1243,10 @@ async def acp(rpc, turn):
     known = True
     if turn.harness == "antigravity":
         try:
-            efforts, configs = await account_efforts(rpc, sid, configs, turn.account_home)
+            efforts, configs = await account_efforts(rpc, sid, configs, turn.account_home, captured=captured)
             # The first model listed is the catalog's default, as for the other harnesses.
-            first = acp_catalog(turn.harness, result, efforts)
+            first = await session_catalog(turn.harness, turn.account, None, observed=acp_models(result, efforts) or {},
+                                          captured=captured, observed_at=observed_at)
             turn.model = turn.model or first
         except (Failure, OSError, ValueError, KeyError, TypeError):
             # The catalog stays as last written. The session may be left on any model it was selecting, so the
@@ -1545,7 +1549,7 @@ async def muse(rpc, turn):
         "capabilities": {"experimentalApi": True, "requestedCapabilities": ["sessionMcp"]},
     })
     await rpc.notify("initialized", {})
-    first = await refresh_choices(rpc, "muse")
+    first = await refresh_choices(rpc, "muse", turn.account)
     turn.model = turn.model or first
     turn.credential(await turn.provider.subscription_tier(rpc, lambda usage: muse_quota(turn, usage)))
     # promptUnmatched: an action no rule allows comes to the driver as approval/request, which allows once only a tool

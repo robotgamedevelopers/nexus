@@ -374,6 +374,30 @@ function errorOf(messages: DriverMessage[]): Extract<DriverMessage, { kind: 'err
     return e;
 }
 
+void test('only a subscription session discovers models, before its first prompt', async () => {
+    for (const allowed of [false, true]) {
+        const host = new TestHost();
+        let discoveries = 0;
+        let release: () => void = () => undefined;
+        host.prepare = h => {
+            h.account = allowed ? kSubscription : { ...kSubscription, apiKeySource: 'ANTHROPIC_API_KEY' };
+            Object.assign(h, { refreshCatalog: () => {
+                discoveries++;
+                return new Promise<void>(resolve => { release = resolve; });
+            } });
+        };
+        const driver = new Driver(host, { account: 'main', cwd: '/work', settingSources: [] });
+        driver.start();
+        driver.feed(line({ kind: 'send', turn: 3, prompt: 'hello' }));
+        await settle();
+        assert.equal(discoveries, allowed ? 1 : 0);
+        assert.deepEqual(host.harness.prompts, []);
+        release();
+        await settle();
+        assert.deepEqual(host.harness.prompts, allowed ? ['hello'] : []);
+    }
+});
+
 void test('an API key is refused before any prompt reaches Claude', async () => {
     const host = await refusedAtStart({ ...kSubscription, apiKeySource: 'ANTHROPIC_API_KEY' });
     const out = host.take();

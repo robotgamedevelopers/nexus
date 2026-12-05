@@ -219,6 +219,7 @@ public:
         // The accounts out of credits with a reset time ahead, kept across a start (server/credits_book.h; the server's
         // <dir>/credits). Read at start(), each session's supervisor taking its account's entry (Config::outAtStart),
         // and written as a session's credits run out with a reset time and come back (keepBook). Empty: in memory only.
+        std::function<void(const std::string&)> sessionStarted{};
         std::string creditsBook{};
         // A planted fault for the swap record's reversed witnesses (models/SwapAdopt.tla, tests/server/swap_adopt_walk):
         // the code before 2026-12-05. RecordClosed names a closed session's supervisor in the record; AllOrNone refuses
@@ -268,7 +269,6 @@ public:
     std::vector<sync::SessionChange> queueGoal(sync::SessionId id, const std::string& prompt) override;
     std::vector<sync::SessionChange> resetContext(sync::SessionId, const sync::DriverState&, bool compact) override;
     std::string aiInfo(const std::string&) const override;
-    void catalogChanged(const std::string& harness) { catalogs_.erase(harness); }
     std::string catalog(const sync::SessionInfo&) const override;
     std::vector<sync::SessionChange> stop(sync::SessionId id) override;
     std::vector<sync::SessionChange> takeQueue(sync::SessionId id, const std::string& join) override;
@@ -489,7 +489,7 @@ private:
         Millis nextRead = 0;
         std::string json;
     };
-    mutable std::map<std::string, CatalogCache> catalogs_;
+    mutable std::map<std::pair<std::string, std::string>, CatalogCache> catalogs_;
     mutable std::string oldNamesSaid_;   // the drivers file's old-name notice last logged (readDriverTable)
     const sync::SessionStore& store_;
     Options options_;

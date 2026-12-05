@@ -44,6 +44,69 @@ class RefreshCatalog(unittest.TestCase):
                     account_runtime.store_receipt(account, provider)
                 yield root, account, fake
 
+    def test_model_list_is_daily_per_account_and_generation(self):
+        async def exercise(provider, root):
+            rows = ([{"id": "original"}] if provider == "codex" else [{"modelId": "original"}])
+            page = {"data" if provider == "codex" else "models": rows}
+            rpc = mock.Mock(call=mock.AsyncMock(return_value=page))
+            directory = root / provider
+            with mock.patch.dict(os.environ, {"NEXUS_CATALOG_DIR": str(directory)}), \
+                    mock.patch.object(catalog.time, "time", return_value=100) as clock:
+                def get(account="one"):
+                    return backends.refresh_choices(rpc, provider, account)
+
+                self.assertEqual(await asyncio.gather(get(), get()), ["original", "original"])
+                self.assertEqual(rpc.call.await_count, 1)
+                await get("two")
+                clock.return_value += 86399
+                await get()
+                self.assertEqual(rpc.call.await_count, 2)
+                clock.return_value += 1
+                await get()
+                self.assertEqual(rpc.call.await_count, 3)
+                path = catalog.account_path(provider, "one")
+                self.assertEqual(json.loads((directory / (provider + ".json")).read_text())["account"], "one")
+                before = path.read_bytes()
+                marker = directory / "refresh-generation"
+                marker.write_text("second")
+                rpc.call.side_effect = ValueError("unavailable")
+                self.assertEqual(await get(), "original")
+                self.assertEqual(path.read_bytes(), before)
+
+                async def changed(*args):
+                    marker.write_text("third")
+                    return page
+
+                rpc.call.side_effect = changed
+                await get()
+                self.assertEqual(path.read_bytes(), before)
+                rpc.call.side_effect = None
+                self.assertEqual(await get(), "original")
+                self.assertEqual(json.loads(path.read_text())["generation"], "third")
+                self.assertEqual(rpc.call.await_count, 6)
+                self.assertEqual(json.loads(catalog.account_path(provider, "two").read_text())["generation"], "")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            for provider in ("codex", "muse"):
+                with self.subTest(provider=provider):
+                    asyncio.run(exercise(provider, Path(tmp)))
+
+    def test_grok_publishes_changed_session_models_without_a_discovery_request(self):
+        async def exercise(root):
+            async def opened(name, captured, observed_at):
+                model = {"models": {"currentModelId": name, "availableModels": [{"modelId": name}]}}
+                return await catalog.session_catalog("grok", "one", None, directory=root,
+                                                     observed=catalog.acp_models(model), captured=captured, observed_at=observed_at)
+
+            self.assertEqual(await opened("old", "", 1), "old")
+            self.assertEqual(await opened("changed", "", 3), "changed")
+            self.assertEqual(await opened("slow-old", "", 2), "changed")
+            (root / "refresh-generation").write_text("next")
+            self.assertEqual(await opened("stale", "", 4), "changed")
+            self.assertEqual(await opened("new", "next", 5), "new")
+        with tempfile.TemporaryDirectory() as tmp:
+            asyncio.run(exercise(Path(tmp)))
+
     def test_grok_and_antigravity_refresh_from_the_command_line(self):
         # Each lists its models to the named account's session, and the catalog the window's pickers read is written.
         expected = {
@@ -79,7 +142,7 @@ class RefreshCatalog(unittest.TestCase):
             with mock.patch.object(backends, "acp_efforts", side_effect=discover) as sweep, \
                     mock.patch.object(backends.time, "time", return_value=1000) as clock:
                 def get(home, force=False):
-                    return backends.account_efforts(None, "session", configs, home, force=force)
+                    return backends.account_efforts(None, "session", configs, home, force=force, directory=root)
 
                 await asyncio.gather(get(first), get(first))
                 self.assertEqual(sweep.await_count, 1)
@@ -95,6 +158,9 @@ class RefreshCatalog(unittest.TestCase):
                 configs[0]["options"].append({"value": "new"})
                 await get(first)
                 self.assertEqual(sweep.await_count, 5)
+                (root / "refresh-generation").write_text("updated")
+                await asyncio.gather(get(first), get(first))
+                self.assertEqual(sweep.await_count, 6)
 
         with tempfile.TemporaryDirectory() as tmp:
             asyncio.run(exercise(Path(tmp)))

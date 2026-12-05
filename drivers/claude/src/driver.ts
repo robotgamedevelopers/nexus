@@ -86,7 +86,7 @@ import {
 
 /** What the driver uses of the SDK's Query. */
 export type Harness = Pick<Query, 'interrupt' | 'setModel' | 'applyFlagSettings' | 'accountInfo' | 'close'> &
-    Partial<Pick<Query, 'usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET' | 'stopTask' | 'mcpServerStatus' | 'reconnectMcpServer'>> & AsyncIterable<SDKMessage> & {catalogReady?: Promise<unknown>};
+    Partial<Pick<Query, 'usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET' | 'stopTask' | 'mcpServerStatus' | 'reconnectMcpServer'>> & AsyncIterable<SDKMessage> & {refreshCatalog?: () => Promise<unknown>};
 
 /** How a harness is started: a new session (`sessionId`) or a resumed one (`resume`). */
 export interface HarnessStart {
@@ -1071,12 +1071,12 @@ export class Driver {
 
     /** The credential check, before any prompt: a first-party subscription login and no API key, or a refusal. */
     private async check(harness: Harness, generation: number, sessionId: string): Promise<void> {
+        const current = () => generation === this.generation && !this.ended;
         let info: AccountInfo;
         try {
-            if (harness.catalogReady) await harness.catalogReady;
             info = await harness.accountInfo();
         } catch (e) {
-            if (generation !== this.generation || this.ended) {
+            if (!current()) {
                 return;
             }
             const why = message(e);
@@ -1088,7 +1088,7 @@ export class Driver {
             this.fail(`the Claude harness did not start: ${why}`);
             return;
         }
-        if (generation !== this.generation || this.ended) {
+        if (!current()) {
             return;
         }
         const provider = info.apiProvider ?? 'firstParty';
@@ -1127,8 +1127,12 @@ export class Driver {
             this.record('refused');
             return;
         }
+        if (harness.refreshCatalog) {
+            await harness.refreshCatalog();
+            if (!current()) return;
+        }
         void harness.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET?.({skipBehaviors: true}).then(usage => {
-            if (generation !== this.generation || this.ended) return;
+            if (!current()) return;
             for (const [minutes, percent] of [[300, usage.rate_limits?.five_hour?.utilization],
                 [10080, usage.rate_limits?.seven_day?.utilization]] as const) {
                 if (typeof percent === 'number' && percent >= 0 && percent <= 100)

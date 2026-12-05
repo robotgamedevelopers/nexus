@@ -1,10 +1,16 @@
 """Normalize provider discovery responses into the nexus keyboard picker catalog."""
 
+import asyncio
+import fcntl
 import json
 import os
 import re
 import tempfile
+import time
+from contextlib import asynccontextmanager
 from pathlib import Path
+
+from .account_runtime import ACCOUNT
 
 IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}")
 
@@ -25,7 +31,7 @@ def private_dirs(path):
             pass
 
 
-def save(provider, rows, resolved=None, default_efforts=None, *, directory=None):
+def model_catalog(rows, resolved=None, default_efforts=None):
     models = {}
     for name, efforts, selected in rows:
         if not isinstance(name, str) or not IDENTIFIER.fullmatch(name):
@@ -37,18 +43,109 @@ def save(provider, rows, resolved=None, default_efforts=None, *, directory=None)
     for field, values in (("resolved", resolved), ("default_efforts", default_efforts)):
         if values:
             catalog[field] = {k: v for k, v in values.items() if k in models and isinstance(v, str) and IDENTIFIER.fullmatch(v)}
-    data = json.dumps(catalog, separators=(",", ":"))
-    if len(data) > 16384:
-        return
-    root = directory or Path.home() / ".nexus/server/catalogs"
-    private_dirs(root)
-    with tempfile.NamedTemporaryFile(mode="w", dir=root, delete=False) as temp:
-        temp.write(data)
-    os.replace(temp.name, root / (provider + ".json"))
-    return next(iter(models))
+    return catalog
 
 
-async def discover(rpc, provider, *, directory=None):
+def catalog_root(directory=None):
+    return Path(directory or os.environ.get("NEXUS_CATALOG_DIR") or Path.home() / ".nexus/server/catalogs")
+
+
+def generation(directory=None):
+    try:
+        return (catalog_root(directory) / "refresh-generation").read_text().strip()
+    except FileNotFoundError:
+        return ""
+    except (OSError, UnicodeError):
+        return None
+
+
+def write_json(path, data):
+    private_dirs(path.parent)
+    temp = tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False)
+    try:
+        with temp:
+            temp.write(data)
+        os.replace(temp.name, path)
+    finally:
+        Path(temp.name).unlink(missing_ok=True)
+
+
+def publish(provider, catalog, directory=None):
+    if catalog:
+        data = json.dumps(catalog, separators=(",", ":"))
+        if len(data) <= 16384:
+            write_json(catalog_root(directory) / (provider + ".json"), data)
+            return catalog["order"][0]
+
+
+def save(provider, rows, resolved=None, default_efforts=None, *, directory=None):
+    return publish(provider, model_catalog(rows, resolved, default_efforts), directory)
+
+
+@asynccontextmanager
+async def account_lock(path):
+    private_dirs(path.parent)
+    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT, 0o600), "w") as lock:
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                await asyncio.sleep(0.05)
+        yield
+
+
+def account_path(provider, account, directory=None):
+    if not ACCOUNT.fullmatch(account):
+        raise ValueError("Invalid catalog account")
+    return catalog_root(directory) / "accounts" / account / (provider + ".json")
+
+
+def read_cache(path):
+    try:
+        data = json.loads(path.read_text())
+        first = data["order"][0]
+        if isinstance(first, str) and IDENTIFIER.fullmatch(first) and first in data["models"]:
+            return data
+    except (OSError, ValueError, KeyError, TypeError, IndexError):
+        pass
+    return {}
+
+
+async def session_catalog(provider, account, fetch, *, directory=None, observed=None, captured=None, observed_at=None, force=False):
+    """Share one successful discovery per account/day/generation. ACP already supplies observed models on open."""
+    path = account_path(provider, account, directory)
+    async with account_lock(path.with_suffix(".lock")):
+        stamp = generation(directory)
+        previous = read_cache(path)
+        first = next(iter(previous.get("order", [])), None)
+        if stamp is None or (observed is not None and captured != stamp):
+            return first
+        # An older ACP open can complete after a newer open observed a changed offering.
+        last_open = previous.get("observed_at")
+        if (observed_at is not None and isinstance(last_open, (float, int)) and observed_at < last_open <= time.time()
+                and previous.get("generation") == stamp):
+            return first
+        checked = previous.get("checked")
+        if (not force and previous.get("generation") == stamp and isinstance(checked, (float, int))
+                and 0 <= time.time() - checked < 86400
+                and (observed is None or all(previous.get(k) == v for k, v in observed.items()))):
+            return first
+        catalog = observed if observed is not None else await fetch()
+        if not catalog or generation(directory) != stamp:
+            return first
+        entry = {**catalog, "checked": time.time(), "generation": stamp}
+        if observed_at is not None:
+            entry["observed_at"] = observed_at
+        data = json.dumps(entry, separators=(",", ":"))
+        if len(data) > 16384:
+            return first
+        publish(provider, {**catalog, "account": account}, directory)
+        write_json(path, data)
+        return catalog["order"][0]
+
+
+async def listed_catalog(rpc, provider):
     rows = []
     targets = {}
     efforts = {}
@@ -71,7 +168,11 @@ async def discover(rpc, provider, *, directory=None):
             return
         seen.add(cursor)
         params = {"cursor": cursor}
-    return save(provider, rows, targets, efforts, directory=directory)
+    return model_catalog(rows, targets, efforts)
+
+
+async def discover(rpc, provider, *, directory=None):
+    return publish(provider, await listed_catalog(rpc, provider), directory)
 
 
 def acp_values(options):
@@ -89,7 +190,7 @@ def acp_option(configs, kind):
     return next((c for c in configs if c.get("category") == category or c.get("id") in names), None)
 
 
-def acp_catalog(provider, session, efforts=None, *, directory=None):
+def acp_models(session, efforts=None):
     """Save an ACP session's models. efforts maps a model to the levels it was seen to offer; without it only
     the session's current model has the effort levels the session lists, since ACP lists them for that model alone."""
     configs = session.get("configOptions", [])
@@ -100,4 +201,8 @@ def acp_catalog(provider, session, efforts=None, *, directory=None):
     current = model.get("currentValue") or legacy.get("currentModelId")
     if efforts is None:
         efforts = {current: list(acp_values(effort.get("options", [])))}
-    return save(provider, [(value, efforts.get(value, []), value == current) for value in offered], directory=directory)
+    return model_catalog([(value, efforts.get(value, []), value == current) for value in offered])
+
+
+def acp_catalog(provider, session, efforts=None, *, directory=None):
+    return publish(provider, acp_models(session, efforts), directory)

@@ -978,6 +978,21 @@ void held(Server& s, const std::string& dir, const std::string& fake) {
 }
 
 void account(Server& s, const std::string& dir, const std::string& fake) {
+    // A picker for another account on the same harness must never reuse the first account's answer.
+    const std::string root = dir + "/catalogs";
+    std::filesystem::create_directories(root + "/accounts/work");
+    const std::string work = R"({"models":{"work-only":[]},"account":"work"})";
+    const std::string play = R"({"models":{"play-only":[]},"account":"play"})";
+    writeFile(root + "/accounts/work/sample.json", work);
+    writeFile(root + "/sample.json", play);
+    sync::SessionInfo picker;
+    picker.harness = "sample";
+    picker.account = "work";
+    CHECK(s.drivers->catalog(picker) == work);
+    picker.account = "play";
+    CHECK(s.drivers->catalog(picker) == play);
+    picker.account = "other";
+    CHECK(s.drivers->catalog(picker).empty());
     // each start runs the script from the top: the first answers with text until stopped, the second at once
     setUp(dir, fake, "count-starts " + dir + "/starts\nrecord " + dir + "/starts.log\n" + kHello +
         "send\non-start 1 emit {\"kind\":\"session\",\"id\":\"s-1\"}\n"
