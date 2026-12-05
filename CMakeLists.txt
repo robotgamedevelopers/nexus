@@ -355,7 +355,7 @@ include(cmake/policy.cmake)
 
 # The non-drawing logic: tabs, transcripts, drafts, send and queue, and when the overlay shows and hides (overlay.h).
 # No OS, no time.
-add_library(nexus_model STATIC src/model.cpp src/overlay.cpp src/cursor.cpp src/credits_bubble.cpp src/client_lock.cpp src/attachments.cpp
+add_library(nexus_model STATIC src/model.cpp src/overlay.cpp src/toggle_motion.cpp src/cursor.cpp src/credits_bubble.cpp src/client_lock.cpp src/attachments.cpp
     src/prompt_quotes.cpp src/client_reload_attempts.cpp src/notice_tray.cpp)
 # The words it puts on screen (the lock's, the credits bubble's) default to the shipped profile (cmake/ui_defaults.cmake).
 include(cmake/ui_defaults.cmake)
