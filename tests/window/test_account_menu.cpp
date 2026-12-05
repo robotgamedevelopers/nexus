@@ -963,7 +963,7 @@ void selectSignedOutAccountOutOfCredits() {
 // 2026-12-01, of the generic line a typed "/login <email>" got: "Please do not show me noise like this"). An account
 // that is not this AI's gets one short line naming the ones that are, and the draft stays; the line goes on the next
 // key. Tab completes the email after /account. /login is gone (Glenn, 2026-12-02: "Maybe there is no need to have two
-// separate commands. They both need to the same thing exactly"), nor /select and /switch (2026-12-04: the command is
+// separate commands. They both need to the same thing exactly"), as is /switch (the listed command is
 // /account): typed, each sends nothing and says "Use /account <email>.". Plants: bind /account only alone (window.star): no claim is sent; drop the problem's clear in
 // FrameHost::event: the line sticks; take "/login" out of _REMOVED_COMMANDS: the line goes.
 void selectWithAnAccountStartsItsSignIn() {
@@ -992,7 +992,7 @@ void selectWithAnAccountStartsItsSignIn() {
     unknown.frame();
     CHECK(unknown.view.problem.empty());
 
-    for (const char* text : {"/login", "/login spare@example.test", "/select", "/select spare@example.test", "/switch"}) {
+    for (const char* text : {"/login", "/login spare@example.test", "/switch"}) {
         Window gone;
         gone.command(text);
         gone.frame();
@@ -1003,7 +1003,16 @@ void selectWithAnAccountStartsItsSignIn() {
         CHECK(gone.view.accounts.dialog == AccountMenuView::Dialog::None);
     }
 
-    for (const char* verb : {"/account "}) {
+    Window alias;
+    alias.command("/select");
+    alias.frame();
+    CHECK(alias.view.accounts.dialog == AccountMenuView::Dialog::Select);
+    Window direct;
+    direct.command("/select spare@example.test");
+    direct.frame();
+    CHECK(direct.switches() == std::vector<std::string>{"7:a3"});
+
+    for (const char* verb : {"/account ", "/select "}) {
         Window tab;
         tab.model.set_draft(tab.model.active(), std::string(verb) + "sp");
         tab.view.prompted = ~std::size_t(0);

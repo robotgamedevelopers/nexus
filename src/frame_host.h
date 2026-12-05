@@ -517,6 +517,7 @@ private:
     struct AccountSelection {
         std::uint64_t action = 0;
         std::string target;     // empty: nothing to show ahead of the server (a relative command, a sign-out)
+        std::string previous{}; // the guarded switch can become a sign-in while still on this account
     };
     std::map<sync::SessionId, AccountSelection> accountSelections_;
     // The account the window shows for `session`: the one a switch in flight goes to, else the server's.
@@ -589,6 +590,7 @@ private:
     std::uint64_t claimAccount(sync::SessionId session, const std::string& account, const std::string& ai,
                                bool offMachine);
     void startLogin(const std::string& account, bool select = false);
+    void startSessionLogin(sync::SessionId session, const std::string& account, bool select);
     void settleLogin();
     void settleLogin(sync::SessionId id);
     // The email a sign-in of this account asks Claude's page for before it authorizes, or empty for the address as it

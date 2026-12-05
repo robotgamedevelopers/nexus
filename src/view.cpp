@@ -8424,7 +8424,7 @@ struct Builder {
                     std::istringstream input(model.tab(model.active()).draft);
                     std::string command, address, extra;
                     input >> command >> address;
-                    if (command != "/account") break;
+                    if (command != "/account" && command != "/select") break;
                     if (!address.empty()) {
                         // /account <account> switches to it, signing in to it first when it is signed out, the same as
                         // the /account card's row (FrameHost::startLogin), and the card shows it as the one signing in.

@@ -705,9 +705,22 @@ void FrameHost::pollLink() {
         });
         accountState_ = s.sessions;
         settlePressed();
-        std::erase_if(accountSelections_, [&](const auto& pending) {
-            return !s.sessions.nextAction() || !s.sessions.find(pending.first) || s.sessions.nextAction() > pending.second.action;
-        });
+        for (auto it = accountSelections_.begin(); it != accountSelections_.end();) {
+            const auto id = it->first;
+            const auto* session = s.sessions.find(id);
+            if (session && s.sessions.nextAction() && s.sessions.nextAction() <= it->second.action) {
+                ++it;
+                continue;
+            }
+            const auto selection = std::move(it->second);
+            it = accountSelections_.erase(it);
+            if (!s.sessions.nextAction() || !session || selection.previous.empty() ||
+                selection.previous != session->info.account || selection.target.empty()) continue;
+            const auto* roster = rosterOf(id);
+            if (roster && std::any_of(roster->accounts.begin(), roster->accounts.end(), [&](const auto& a) {
+                return a.name == selection.target && a.needsSignIn;
+            })) startSessionLogin(id, selection.target, true);
+        }
         std::erase_if(settingSelections_, [&](const auto& pending) {
             return !s.sessions.nextAction() || !s.sessions.find(pending.first) || s.sessions.nextAction() > pending.second.action;
         });
@@ -1294,7 +1307,7 @@ void FrameHost::setAccount(sync::SessionId session, const std::string& target, c
     // A named account shows as the session's from this press (accountCaption, the /account card's mark); a relative
     // command ("+next") or the automatic mode names none ahead of the server.
     const bool named = !target.empty() && target.front() != '+' && target != sync::kAutoAccountTarget;
-    if (accountState_.nextAction()) accountSelections_[session] = {number, named ? target : std::string()};
+    if (accountState_.nextAction()) accountSelections_[session] = {number, named ? target : std::string(), previous};
     signInFeedback_.personActed(session);   // a switch ends the session's sign-in notice (sync/sign_in_notices.h)
 }
 
@@ -1405,19 +1418,17 @@ void FrameHost::startLogin(const std::string& account, bool select) {
         signInFeedback_.outcome(selectedSession(), "Reconnect to the nexus server to sign in.");
         return;
     }
-    const auto session = mirror.session(model->tab(model->active()).id);
+    startSessionLogin(selectedSession(), account, select);
+}
+
+void FrameHost::startSessionLogin(sync::SessionId session, const std::string& account, bool select) {
     const auto* current = accountState_.find(session);
-    const auto* roster = activeAccountRoster();
+    const auto* roster = rosterOf(session);
     if (!current || !roster) return;
     const auto it = std::find_if(roster->accounts.begin(), roster->accounts.end(),
                                  [&](const auto& a) { return a.name == account; });
     if (it == roster->accounts.end() || !pickable(*it)) return;
     if (select && accountSelections_.contains(session)) return;
-    if (!it->needsSignIn) {
-        signInFeedback_.end(session);
-        if (select && current->info.account != account) setAccount(session, account, current->info.account);
-        return;
-    }
     // The account picked now is the person's newest choice: it replaces a sign-in still pending in this tab, never
     // waits behind it (Glenn, 2026-12-01: "NO i don't want that." of "Finish the pending account sign-in first.").
     if (const auto pending = pendingLogins_.find(session); pending != pendingLogins_.end() && pending->second.account != account) {
@@ -1428,14 +1439,19 @@ void FrameHost::startLogin(const std::string& account, bool select) {
         }
         pendingLogins_.erase(pending);
     }
+    if (!it->needsSignIn) {
+        signInFeedback_.end(session);
+        if (select && current->info.account != account) setAccount(session, account, current->info.account);
+        return;
+    }
     if (sync::usesLocalSignInPage(current->info.harness) && !sync::signsInOnDevicePage(current->info.harness) &&
             !signIn.canOpenPage(current->info.harness)) {
-        signInFeedback_.outcome(selectedSession(), view->windowApp.surface.words.sign_in_server_machine);
+        signInFeedback_.outcome(session, view->windowApp.surface.words.sign_in_server_machine);
         return;
     }
     const auto* offer = offerFor(account);
     if (offer && !offer->opener.empty() && offer->opener != signIn.opener.token()) {
-        signInFeedback_.outcome(selectedSession(), "This sign-in is open in another nexus window.");
+        signInFeedback_.outcome(session, "This sign-in is open in another nexus window.");
         return;
     }
     if (pendingClaims_.contains(account)) {
@@ -1449,7 +1465,7 @@ void FrameHost::startLogin(const std::string& account, bool select) {
         // It rides that flow: when the flow ends unsigned, so does it (settleLogin), never left pending to switch the
         // conversation whenever the account is signed in later (models/WindowLogin.tla FlowLive).
         login.flow = offer->id;
-        signInFeedback_.progress(selectedSession(), signIn.reopen(*offer));
+        signInFeedback_.progress(session, signIn.reopen(*offer));
         return;
     }
     login.action = claimAccount(session, account, current->info.aiName, signIn.offMachine(current->info.harness));

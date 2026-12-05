@@ -833,6 +833,26 @@ void signInCardSwitchesToASignedInAccount() {
         w.view.selectAccount("codex-space");
         CHECK(switched(w));
     }
+    {   // The picker was open before the server discovered the target had lost its login.
+        Window w("stella");
+        start(w);
+        w.view.selectAccount("codex-space");
+        CHECK(switched(w));
+        auto publish = [&](bool needs, unsigned next) {
+            w.link.state.sessions.setAIs({{"stella", {{"codex-main", "", true}, {"codex-space", "", needs}}}});
+            w.link.state.sessions.setNextAction(next);
+            w.link.changed = true;
+            w.host.pollBackground();
+        };
+        publish(true, 2);
+        CHECK(w.link.sent.size() == 2 && w.link.sent.back().kind == sync::ActionKind::SignInClaim &&
+              w.link.sent.back().account == "codex-space" && w.link.sent.back().session == 2);
+        publish(true, 2);
+        CHECK(w.link.sent.size() == 2);
+        publish(false, 3);
+        CHECK(w.link.sent.size() == 3 && w.link.sent.back().kind == sync::ActionKind::SetAccount &&
+              w.link.sent.back().text == "codex-space" && w.link.sent.back().account == "codex-main");
+    }
     {   // A signed-out other account: signed in first, and the conversation moves once it is.
         Window w("stella");
         start(w);

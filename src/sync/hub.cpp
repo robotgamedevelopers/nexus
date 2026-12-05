@@ -2357,9 +2357,22 @@ bool Hub::set(const Action& action, std::string* why, const std::string& client,
         return counted(action, "Resolve the pending model-limit choice or stop the interrupted work before changing its account or model.", why, client);
     SessionInfo info = session->info;
     std::string account = action.text;
-    if (action.kind == ActionKind::SetAccount && !action.account.empty() &&
-            (session->info.account != action.account || (signsIn(account) && !usable(account))))
-        return counted(action, "The active account or saved login changed. Choose a signed-in account again.", why, client);
+    if (action.kind == ActionKind::SetAccount && !action.account.empty()) {
+        if (session->info.account != action.account)
+            return counted(action, "The active account changed. Choose the account again.", why, client);
+        // A named picker choice is explicit. Recheck the helper's enrollment receipt here, even if the
+        // roster hasn't seen a refused turn since restart. An unchosen account still opens no sign-in.
+        const auto* slot = accounts_ ? accounts_->account(account) : nullptr;
+        if (refused.empty() && slot && accounts_->linked(info.aiName, account) && signsIn(account) &&
+            slot->billing == accounts::Billing::Subscription && enrollsByHelper(slot->provider) &&
+            probe_ && !probe_(*slot)) {
+            if (!count(action, why, client)) return false;
+            needsSignIn(account, "");
+            return true;    // publish the sign-in offer while the conversation stays on its previous account
+        }
+        if (signsIn(account) && !usable(account))
+            return counted(action, "The saved login changed. Choose the account again.", why, client);
+    }
     const bool chooseAuto = action.kind == ActionKind::SetAccount && account == kAutoAccountTarget;
     if (refused.empty() && chooseAuto) {
         const auto pool = subscriptionsFor(info.aiName);
