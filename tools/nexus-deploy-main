@@ -140,10 +140,50 @@ for V in "$DIR/policy-runtime"; do
   [ -d "$SP/nexus_rpc" ] && rsync -a --delete --exclude __pycache__ drivers/rpc/nexus_rpc/ "$SP/nexus_rpc/"
   "$V/bin/python" -I -c 'import nexus_policy, nova_steer' || { echo "deploy: $V cannot import the new policy"; exit 1; }
 done
-# the window: its own copy of the same program at a stable path (docs/README.md; install does not place the client)
-python3 -I tools/nexus-update-client build-release/Nexus.app ~/Applications/Nexus.app
-# the window's policy bundle is this commit's too (the old copy kept), applied before the window restarts
-cp -p ~/.nexus/client/policy.bundle.json "$WORK/client-policy-bak-$SHA.json"; build-release/nexus-policy apply client policy/rules; echo "deploy: client policy applied from $SHA"
-osascript -e 'quit app id "com.robotgamedevelopers.nexus"' >/dev/null 2>&1 || true; sleep 3; open -g ~/Applications/Nexus.app
-git rev-parse HEAD > "$WORK/nexus-deployed-sha"
+# the window: the new app is installed, the window restarted onto it (never during a sign-in), and only then are this
+# commit's window settings applied, so the window that checks them is the one they were written for. Applied to the old
+# window first, a release that adds a setting was refused by it and stopped the deploy before its restart (v1.0.23,
+# 2026-12-05: "/load" in the settings, a 1.0.22 window). The hooks the block calls are these; its test gives its own.
+nexus_update_client() { python3 -I tools/nexus-update-client build-release/Nexus.app ~/Applications/Nexus.app; }
+window_quit() { osascript -e 'quit app id "com.robotgamedevelopers.nexus"' >/dev/null 2>&1 || true; }
+window_open() { open -g ~/Applications/Nexus.app; }
+window_running() { [ "$(osascript -e 'application id "com.robotgamedevelopers.nexus" is running' 2>/dev/null)" = true ]; }
+client_policy_apply() { build-release/nexus-policy apply client policy/rules; }
+# BEGIN window_then_settings (tests/build/deploy_window_first_check.cmake runs exactly this block)
+# signins_waiting <server log>: the id of each sign-in whose newest line is "waiting" (one in flight), one per line.
+# Only the "sign-in <id>: <account>: <step>" lines are read, and of them only the id and the step.
+signins_waiting() {
+  { grep -E 'sign-in [0-9]+: [^:]+: ' "$1" 2>/dev/null || true; } | sed -E 's/^.*sign-in ([0-9]+): [^:]+: (.*)$/\1 \2/' |
+    awk '{ id = $1; sub(/^[0-9]+ /, ""); last[id] = $0 } END { for (id in last) if (last[id] == "waiting") print id }' | sort -n
+}
+# window_then_settings <sha> <work dir> <server log>: install the window app, wait while a sign-in is in flight (up to
+# SIGNIN_WAIT seconds, polling every SIGNIN_POLL), restart the window onto the new app, record the deployed sha, then apply
+# the window settings to the new window. Each stop is one named `deploy:` line and a failing return.
+window_then_settings() {
+  local sha=$1 work=$2 log=$3 waited=0 ids n
+  nexus_update_client || { echo "deploy: the window app was not installed; the server runs $sha, the window and its settings are left as they were"; return 1; }
+  ids=$(signins_waiting "$log")
+  while [ -n "$ids" ]; do
+    if [ "$waited" -ge "${SIGNIN_WAIT:-600}" ]; then
+      echo "deploy: sign-in $(echo $ids) still waiting after ${waited}s; the server runs $sha and the window app is installed, but the window was not restarted and its settings not applied: run the deploy again once the sign-in ends"
+      return 1
+    fi
+    [ "$waited" -eq 0 ] && echo "deploy: sign-in $(echo $ids) waiting; the window is restarted once it ends (up to ${SIGNIN_WAIT:-600}s)"
+    sleep "${SIGNIN_POLL:-15}"; waited=$((waited + ${SIGNIN_POLL:-15})); ids=$(signins_waiting "$log")
+  done
+  window_quit
+  n=0; while window_running; do n=$((n + 1)); [ "$n" -le "${WINDOW_WAIT:-30}" ] || { echo "deploy: the old window did not quit within ${WINDOW_WAIT:-30}s; the server runs $sha and the window app is installed, but the window was not restarted and its settings not applied"; return 1; }; sleep 1; done
+  window_open
+  n=0; until window_running; do n=$((n + 1)); [ "$n" -le "${WINDOW_WAIT:-30}" ] || { echo "deploy: the new window did not start within ${WINDOW_WAIT:-30}s; the server runs $sha, its settings are not applied: open ~/Applications/Nexus.app and run the deploy again"; return 1; }; sleep 1; done
+  echo "deploy: the window restarted onto $sha"
+  # the server and the window are this commit's now, whatever the settings step says
+  git rev-parse HEAD > "$work/nexus-deployed-sha"
+  sleep "${WINDOW_SETTLE:-5}"
+  # the window's policy bundle is this commit's too (the old copy kept), applied to the window that runs this commit
+  cp -p ~/.nexus/client/policy.bundle.json "$work/client-policy-bak-$sha.json" 2>/dev/null || true
+  client_policy_apply || { echo "deploy: the new window ($sha) refused this commit's own window settings: a real fault in policy/rules or the window, not an old window; it keeps its last good settings"; return 1; }
+  echo "deploy: client policy applied from $sha"
+}
+# END window_then_settings
+window_then_settings "$SHA" "$WORK" "$DIR/server.log" || exit 1
 echo "deploy: done $SHA $H"
