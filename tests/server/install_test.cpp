@@ -8,6 +8,7 @@
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -48,6 +49,13 @@ void testProcesses() {
     CHECK(readProcesses(text, &back, &why));
     CHECK(back == p);
     CHECK(readProcesses("pid 1\nsession background\nOK\n", &back, &why) && back.session == "background");
+    // The closed sessions: one line each, read back; a closed line with more than its id, or twice, refused.
+    Processes withClosed = p;
+    withClosed.closed = {4, 9};
+    CHECK(formatProcesses(withClosed).find("closed 4\nclosed 9\nOK\n") != std::string::npos);
+    CHECK(readProcesses(formatProcesses(withClosed), &back, &why) && back == withClosed);
+    CHECK(!readProcesses("pid 1\nsession login\nclosed 4 5\nOK\n", &back, &why));
+    CHECK(!readProcesses("pid 1\nsession login\nclosed 4\nclosed 4\nOK\n", &back, &why));
     // Refused: no OK, a line that does not read, the same driver twice, a session it does not know, no pid.
     CHECK(!readProcesses("pid 1\nsession login\n", &back, &why) && why.find("OK") != std::string::npos);
     CHECK(!readProcesses("pid 1\nsession login\nwhat\nOK\n", &back, &why));
@@ -140,6 +148,9 @@ struct World {
     // The target's character, and what the handover does.
     std::string newSession = "login";
     bool newKeepsDrivers = true;
+    bool archivesAtSwap = false;   // the person archives session 5's session while the swap runs: its driver ends
+    std::set<std::uint64_t> closed;
+    bool swapEnds = false;   // the swap ends the server (its record refused both ways): the job starts the target afresh
     bool work = false;
     int handoverExit = -1;   // -1: as the world goes
     int rollbackExit = 0;
@@ -237,6 +248,7 @@ struct FakeControl final : Control {
         out->drivers = w.drivers;
         out->services = w.services;
         out->retired = w.retired;
+        out->closed = w.closed;
         return true;
     }
 };
@@ -279,11 +291,20 @@ struct Rig {
                 const bool rollingBack = w.handovers.size() > 1;
                 if (rollingBack && w.rollbackExit != 0) return w.rollbackExit;
                 if (!rollingBack && w.handoverExit >= 0) return w.handoverExit;
-                if (w.serving && allowSwap) {
+                if (w.serving && allowSwap && w.swapEnds) {
+                    // The swap ended the server and its drivers; the handover says so and starts the target.
+                    out->push_back(handover::kSwapEndedServer);
+                    w.serving = false;
+                    w.drivers.clear();
+                } else if (w.serving && allowSwap) {
                     // The swap: the same process, its drivers and services.
                     w.build = hash;
                     w.session = hash == kNew ? w.newSession : "login";
                     if (!w.newKeepsDrivers) w.drivers.clear();
+                    if (w.archivesAtSwap && w.drivers.count(5) == 1) {
+                        w.drivers.erase(5);
+                        w.closed.insert(5);
+                    }
                     if (w.retiresIdle && hash == kNew && w.drivers.count(5) == 1) {
                         // The target retires the idle adopted driver at its idle point (Supervisor::retireStale).
                         w.retired[5] = w.retiredAs != 0 ? w.retiredAs : w.drivers.at(5);
@@ -316,6 +337,35 @@ struct Rig {
 };
 
 void testEngine() {
+    // A session archived by the person while the swap runs (Command-W at the wrong moment): its driver ended by the
+    // close, never read as lost; the install keeps the good build and says so (Install.tla Confirm, witness
+    // archived-lost). Planted, a good build is rolled back.
+    for (const Fault fault : {Fault::None, Fault::ArchivedLost}) {
+        Rig g(false, false, false, fault);
+        g.w.archivesAtSwap = true;
+        g.w.drivers[5] = 505;
+        Result r;
+        if (fault == Fault::None) {
+            CHECK(g.run(r) == kExitOk);
+            CHECK(has(r.out, "1 driver ended by the person's archive of its session during the install (session 5)"));
+            CHECK(has(r.out, "swapped in place: 1 drivers"));
+        } else {
+            CHECK(g.run(r) == kExitRolledBack);
+            CHECK(has(r.err, "session 5's driver (process 505) did not go on through the swap"));
+        }
+    }
+    // A swap that ended the server (the studio, 2026-12-05): the target serves, started afresh by the job, and the
+    // install fails, saying the drivers' work was cut; never "a quiet point".
+    {
+        Rig g;
+        g.w.swapEnds = true;
+        Result r;
+        CHECK(g.run(r) == kExitFailed);
+        CHECK(has(r.err, "FAILED: the swap ended the server"));
+        CHECK(has(r.err, "was cut"));
+        CHECK(!has(r.out, "quiet point"));
+        CHECK(g.w.events.back() == "failed");
+    }
     // Under the job: a swap, the same process, every driver and service went on; the job is never started.
     {
         Rig g;

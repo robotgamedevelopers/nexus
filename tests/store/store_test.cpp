@@ -13,6 +13,7 @@
 #include "store/store.h"
 #include "fixtures/main_store.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -1844,6 +1845,59 @@ void test_closed() {
     }
 }
 
+// A session's names (Info::name, harness_name, prompt_name; the trailing tag 0xA9): after every other tag in a SetInfo
+// change and at the end of a session's snapshot frame, so a reader from before skips them; across a crash and a
+// compaction they read back as written, and a session with none writes no tag. Plant: drop get_names from the snapshot
+// read; the compacted check fails.
+void test_names() {
+    MemFs fs;
+    StoreOptions small;
+    small.compact_bytes = 1;
+    {
+        Opened o = open_store(fs);
+        CHECK_OK(o.st);
+        CHECK_OK(o.s->commit(1, made("ada", {append("hello")})));
+        CHECK_OK(o.s->commit(2, made("ada")));
+        Change c = info("ada");
+        c.info.name = "Physics";
+        c.info.harness_name = "physics-step";
+        c.info.prompt_name = "Profile the physics step";
+        CHECK_OK(o.s->commit(1, std::vector<Change>{c}, "w1", 1));
+        CHECK(o.s->session(1)->info.name == "Physics" && o.s->session(2)->info.name.empty());
+    }
+    {
+        Journal j(fs, "store");
+        Journal::Recovery r;
+        CHECK_OK(j.open(r));
+        // The record ends with the tag, its three strings, then the client and its number.
+        Writer tail;
+        tail.u8(0xA9);
+        tail.str("Physics");
+        tail.str("physics-step");
+        tail.str("Profile the physics step");
+        const auto& want = tail.out();
+        const auto& last = r.records.empty() ? want : r.records.back();
+        CHECK(!r.records.empty() && std::search(last.begin(), last.end(), want.begin(), want.end()) != last.end());
+    }
+    fs.crash(fs.plan_all(false));
+    {
+        Opened o = open_store(fs, small);
+        CHECK_OK(o.st);
+        CHECK(o.s != nullptr && o.s->session(1)->info.name == "Physics" &&
+              o.s->session(1)->info.harness_name == "physics-step" &&
+              o.s->session(1)->info.prompt_name == "Profile the physics step");
+        CHECK_OK(o.s->commit(3, made("cy")));    // compacts: the snapshot carries the tag
+    }
+    fs.crash(fs.plan_all(false));
+    {
+        Opened o = open_store(fs, small);
+        CHECK_OK(o.st);
+        CHECK(o.s != nullptr && o.s->session(1)->info.name == "Physics" &&
+              o.s->session(1)->info.prompt_name == "Profile the physics step" &&
+              o.s->session(2)->info.name.empty() && o.s->session(2)->info.prompt_name.empty());
+    }
+}
+
 // ---- lock ----
 
 // The store's lock (Fs::lock, Store::open, Store::inspect; models/store/StoreLock.tla) on MemFs: on the store's
@@ -2163,6 +2217,7 @@ const Group kGroups[] = {
     {"dequeue", test_dequeue},
     {"instance", test_instance},
     {"closed", test_closed},
+    {"names", test_names},
     {"formats", test_formats},
     {"lock", test_lock},
     {"start_order", test_start_order},

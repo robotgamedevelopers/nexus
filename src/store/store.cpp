@@ -304,6 +304,26 @@ void get_closed(Reader& r, Info& info) {
     }
 }
 
+// Optional framed tail, after every other in a SetInfo change and at the end of a session's snapshot frame: the
+// session's names (the person's, the harness's, the first prompt's). Old readers skip it; no tag, no names.
+constexpr std::uint8_t kSessionNames = 0xA9;
+void put_names(Writer& w, const Info& info) {
+    if (info.name.empty() && info.harness_name.empty() && info.prompt_name.empty()) return;
+    w.u8(kSessionNames);
+    w.str(info.name);
+    w.str(info.harness_name);
+    w.str(info.prompt_name);
+}
+void get_names(Reader& r, Info& info) {
+    Reader extension = r;
+    if (!r.done() && extension.u8() == kSessionNames) {
+        info.name = extension.str();
+        info.harness_name = extension.str();
+        info.prompt_name = extension.str();
+        r = extension;
+    }
+}
+
 // A change's fields: an append's entry, an enqueue's prompt, a driver, an info; a dequeue has none.
 void put_change(Writer& w, const Change& c) {
     if (c.kind == Change::Kind::Append) {
@@ -323,6 +343,7 @@ void put_change(Writer& w, const Change& c) {
         put_auto_account(w, c.info);
         put_goal(w, c.info);
         put_closed(w, c.info);
+        put_names(w, c.info);
     }
 }
 
@@ -814,6 +835,7 @@ Status Store::replay_record(std::span<const std::uint8_t> rec, std::uint64_t seq
                 get_auto_account(in, c.info);
                 get_goal(in, c.info);
                 get_closed(in, c.info);
+                get_names(in, c.info);
             }
         } else if (framed) {
             ++skipped_;
@@ -894,6 +916,7 @@ Bytes Store::encode_snapshot() const {
         put_closed(frame, t.info);
         put_working(frame, t.driver);
         put_goal_commands(frame, t.driver);
+        put_names(frame, t.info);
         w.bytes(frame.out());
     }
     w.u32(std::uint32_t(applied_.size()));
@@ -984,6 +1007,7 @@ Status Store::replay_snapshot(std::span<const std::uint8_t> snap) {
             if (!get_goal_commands(in, t.driver) ||
                 (!t.driver.queued_goals.empty() && t.driver.queued_goals.back() >= t.queue.size()))
                 return unreadable(dir_, what, "invalid native goal positions");
+            get_names(in, t.info);
         }
         // A framed session may go on with what a later format adds, which is skipped.
         if (framed && !framedIn.ok()) {

@@ -471,8 +471,15 @@ void Drivers::lookAtTrees(Process* only) {
     }
 }
 
-void Drivers::endTree(sync::SessionId id, Slot& t, Output& out, Millis now) {
-    Process& p = *t.proc;
+void Drivers::endTree(sync::SessionId id, Slot& t, Millis now) {
+    const EndPlan plan = endJobs(id, *t.proc, now);
+    if (plan.targets.empty()) return;
+    // The AI is told at its next prompt (noteEndedJobs); the person has nothing to do, and endJobs's log line has it
+    // (AGENTS.md "The server writes nothing of its own into a conversation").
+    t.sup.noteEndedJobs(describeEnded(plan.targets));
+}
+
+EndPlan Drivers::endJobs(sync::SessionId id, Process& p, Millis now) {
     lookAtTrees(&p);
     // The harness's background jobs (its shells, monitors and what runs in their groups), nothing else of the tree; never
     // nexus's own program (an install the AI ran) nor what it started (planEnd; models/DriverEnd.tla Spared).
@@ -482,15 +489,8 @@ void Drivers::endTree(sync::SessionId id, Slot& t, Output& out, Millis now) {
     log(id, "driver " + std::to_string(p.pid) + " ended: " + (plan.targets.empty() ? std::string("no background job it "
         "started was still running") : describeEnded(plan.targets) + " of its background jobs ended with it (SIGTERM, "
         "then SIGKILL after " + std::to_string(options_.timing.termGrace) + " ms)"));
-    if (plan.targets.empty()) return;
-    sweeps_.push_back(Sweep{id, plan, now + options_.timing.termGrace});
-    const std::string what = describeEnded(plan.targets);
-    t.sup.noteEndedJobs(what);
-    Effect notice;
-    notice.what = Effect::What::Notice;
-    notice.text = "nexus ended the background work " + aiOf(id) + "'s driver had started, with the driver (" + what +
-        "); " + aiOf(id) + " is told at its next prompt.";
-    out.effects.push_back(std::move(notice));
+    if (!plan.targets.empty()) sweeps_.push_back(Sweep{id, plan, now + options_.timing.termGrace});
+    return plan;
 }
 
 void Drivers::sweep(Millis now, bool all) {
@@ -971,33 +971,41 @@ bool Drivers::start(Millis now) {
     // The server started again: each conversation that had a turn is owed its return summary (docs/coming-back.md).
     if (hub_) hub_->serverStarted();
     for (sync::SessionId id : store_.ids()) {
-        const sync::StoredSession* stored = store_.find(id);
-        sync::DriverState state = stored->driver;
-        const ResolvedDriver r = resolve(id);
-        if (state.openTurn == 0 && !state.working && state.waiting.empty() && state.continuationPrompt.empty() &&
-            (stored->queue.empty() || !r.problem.empty() || !listed(id))) {
-            // Nothing to run, or only queued prompts and no driver to give them (they stay queued, as they are): the
-            // session shows idle, or down when its AI has no driver configured or is not in ais.json.
-            showResolved(id, r);
-            continue;
-        }
-        std::string dropped;
-        if (!r.problem.empty() && !state.waiting.empty()) {
-            dropped = std::to_string(state.waiting.size()) + " prompt" + (state.waiting.size() == 1 ? "" : "s") +
-                " waiting for " + stored->info.aiName + " when nexus-server stopped could not be sent: " +
-                r.problem;
-            state.waiting.clear();
-            state.waitingGoals.clear();
-        }
-        Output out;
-        slots_.emplace(id, Slot(Supervisor(config(id, r), state, now, &out, stored->queue)));
-        if (!dropped.empty()) {
-            out.effects.push_back(Effect{Effect::What::Notice, dropped, 0});
-            out.durable = true;
-        }
-        if (!run(id, std::move(out), now, false)) {
-            return false;
-        }
+        if (!startSession(id, now)) return false;
+    }
+    return true;
+}
+
+// One session as a start finds it in the store (start(), and a session whose swap record entry was dropped: endDropped):
+// shown idle or down when nothing waits, else a supervisor over its durable state, which recovers an open turn as after
+// a restart. False when the store did not take a step.
+bool Drivers::startSession(sync::SessionId id, Millis now) {
+    const sync::StoredSession* stored = store_.find(id);
+    sync::DriverState state = stored->driver;
+    const ResolvedDriver r = resolve(id);
+    if (state.openTurn == 0 && !state.working && state.waiting.empty() && state.continuationPrompt.empty() &&
+        (stored->queue.empty() || !r.problem.empty() || !listed(id))) {
+        // Nothing to run, or only queued prompts and no driver to give them (they stay queued, as they are): the
+        // session shows idle, or down when its AI has no driver configured or is not in ais.json.
+        showResolved(id, r);
+        return true;
+    }
+    std::string dropped;
+    if (!r.problem.empty() && !state.waiting.empty()) {
+        dropped = std::to_string(state.waiting.size()) + " prompt" + (state.waiting.size() == 1 ? "" : "s") +
+            " waiting for " + stored->info.aiName + " when nexus-server stopped could not be sent: " +
+            r.problem;
+        state.waiting.clear();
+        state.waitingGoals.clear();
+    }
+    Output out;
+    slots_.emplace(id, Slot(Supervisor(config(id, r), state, now, &out, stored->queue)));
+    if (!dropped.empty()) {
+        out.effects.push_back(Effect{Effect::What::Notice, dropped, 0});
+        out.durable = true;
+    }
+    if (!run(id, std::move(out), now, false)) {
+        return false;
     }
     return true;
 }
@@ -1108,8 +1116,10 @@ std::vector<sync::SessionChange> Drivers::preparePrompt(sync::SessionId id, cons
     if (goalCommand && sup.staleBuild() && sup.phase() != Phase::Ending && sup.phase() != Phase::None) {
         pendingSup_.reset();
         pendingOut_ = Output{};
-        return {{entry(EntryKind::Person, prompt), {}}, {entry(EntryKind::Notice,
-            "This Codex driver is still running an older build. Retry /goal once its replacement starts."), {}}};
+        // Not written into the conversation: the server log says it (AGENTS.md; Glenn, 2026-12-04: "log only.").
+        log(id, "goal command not sent: the driver is still running an older build; /goal again once its replacement "
+            "starts");
+        return {{entry(EntryKind::Person, prompt), {}}};
     }
     // Another AI's message never overtakes an older one that waits (Supervisor::bus).
     const bool into = sup.phase() == Phase::Working && sup.driverSteers();
@@ -1163,8 +1173,10 @@ std::vector<sync::SessionChange> Drivers::prepareQueued(sync::SessionId id, cons
     if (goalCommand && sup.staleBuild() && sup.phase() != Phase::Ending && sup.phase() != Phase::None) {
         pendingSup_.reset();
         pendingOut_ = Output{};
-        return {{entry(EntryKind::Notice, "The native goal was not queued: this driver is still running an older build. "
-            "Retry /goal once its replacement starts."), {}}};
+        // Not written into the conversation: the server log says it (AGENTS.md; Glenn, 2026-12-04: "log only.").
+        log(id, "goal command not queued: the driver is still running an older build; /goal again once its "
+            "replacement starts");
+        return {};
     }
     append(pendingOut_, sup.queued(prompt, now, goalCommand));
     for (sync::SessionChange& c : changes(pendingOut_, sup)) {
@@ -1459,6 +1471,7 @@ void Drivers::closed(sync::SessionId id) {
     }
     log(id, "the session was closed: its driver is ended");
     const Millis now = options_.clock();
+    closedAt_[id] = now;
     run(id, it->second.sup.shutdown(now), now, false);
 }
 
@@ -1549,6 +1562,19 @@ bool Drivers::swappable(std::string* why) const {
             *why = "session " + std::to_string(id) + "'s driver is starting";
             return false;
         }
+        // A closed session (an archive, Command-W) whose driver is still ending: its process belongs to no session the
+        // record could name, so the swap waits for it to exit (models/SwapAdopt.tla SwapPoint, witness
+        // WSwapAdoptClosedLive).
+        if (t.proc && store_.closed(id) && options_.swapFault != Options::SwapFault::ClosedLive) {
+            // No bound here: the swap waits, and at its deadline is given up and the server drains (the fail-safe).
+            // The line names what it waits for, and for how long, so a driver that never exits is seen.
+            const auto at = closedAt_.find(id);
+            *why = "session " + std::to_string(id) + " was closed and its driver (process " +
+                   std::to_string(t.proc->pid) + ") is still ending" +
+                   (at == closedAt_.end() ? std::string()
+                                          : ", " + std::to_string(options_.clock() - at->second) + " ms after the close");
+            return false;
+        }
     }
     return true;
 }
@@ -1556,6 +1582,11 @@ bool Drivers::swappable(std::string* why) const {
 std::vector<SwapSession> Drivers::swapSessions() const {
     std::vector<SwapSession> out;
     for (const auto& [id, t] : slots_) {
+        // Only what the store holds: a closed session's supervisor stays in slots_ after its driver ended, and the image
+        // swapped to, whose store finds no closed session, would refuse the record for naming it (the studio, 2026-12-05:
+        // session 6 archived at 02:17, the swap at 02:24 refused by both images, every driver ended; SwapAdopt.tla
+        // RecordHeld, witness WSwapAdoptRecordClosed).
+        if (store_.find(id) == nullptr && options_.swapFault != Options::SwapFault::RecordClosed) continue;
         SwapSession s;
         s.id = id;
         s.sup = t.sup.snapshot();
@@ -1571,29 +1602,50 @@ std::vector<SwapSession> Drivers::swapSessions() const {
 
 bool Drivers::adopt(const std::vector<SwapSession>& sessions, std::string* why, std::string from) {
     std::map<sync::SessionId, Slot> slots;
-    for (const SwapSession& s : sessions) {
-        if (store_.find(s.id) == nullptr) {
-            *why = "the swap record names session " + std::to_string(s.id) + ", which the store does not hold";
+    // One entry that cannot be adopted is dropped, loudly, and every other adopted. A refusal of the whole record ends
+    // every driver (the image swapped to execs back, and one that cannot take it either ends as at a crash: the studio,
+    // 2026-12-05), so no single entry may cost the rest (models/SwapAdopt.tla SwapKeepsAdoptable, witness
+    // WSwapAdoptAllOrNone). Nothing of a dropped entry is touched here: its driver is ended by endDropped once the image
+    // serves, so a refusal after this (the store failing below, or the start's later steps) hands the record back
+    // whole, every descriptor open (witness WSwapAdoptDropEarly).
+    std::vector<Dropped> dropped;
+    auto drop = [&](const SwapSession& s, const std::string& what) {
+        if (options_.swapFault == Options::SwapFault::AllOrNone) {
+            *why = "the swap record's entry for session " + std::to_string(s.id) + ": " + what;
             return false;
         }
-        Slot slot(Supervisor::adopt(config(s.id, resolve(s.id)), s.sup));
+        dropped.push_back(Dropped{s.id, s.process, what});
+        if (options_.swapFault == Options::SwapFault::DropEarly && s.process) {
+            host_->close(s.process->in);
+            host_->close(s.process->out);
+            host_->killGroup(s.process->pid, SIGKILL);
+        }
+        return true;
+    };
+    for (const SwapSession& s : sessions) {
+        if (store_.find(s.id) == nullptr) {
+            if (!drop(s, store_.closed(s.id) ? "the session is closed" : "the store does not hold the session")) return false;
+            continue;
+        }
+        std::unique_ptr<Process> p;
         if (s.process) {
-            auto p = std::make_unique<Process>();
+            p = std::make_unique<Process>();
+            if (!p->reader.restore(s.process->reader)) {
+                if (!drop(s, "its driver output reader cannot be where the record says")) return false;
+                continue;
+            }
             p->pid = s.process->pid;
             p->nativeBus = s.process->nativeBus;
             p->in = s.process->in;
             p->out = s.process->out;
             p->pending = s.process->pending;
             p->closeInput = s.process->closeInput;
-            if (!p->reader.restore(s.process->reader)) {
-                *why = "session " + std::to_string(s.id) + "'s driver output reader cannot be where the record says";
-                return false;
-            }
             p->brokenSince = s.process->brokenSince;
             p->broken = s.process->broken;
             p->brokenTold = s.process->brokenTold;
-            slot.proc = std::move(p);
         }
+        Slot slot(Supervisor::adopt(config(s.id, resolve(s.id)), s.sup));
+        slot.proc = std::move(p);
         slots.emplace(s.id, std::move(slot));
     }
     slots_ = std::move(slots);
@@ -1650,7 +1702,69 @@ bool Drivers::adopt(const std::vector<SwapSession>& sessions, std::string* why, 
             return false;
         }
     }
+    adopted_ = 0;
+    for (const SwapSession& s : sessions) {
+        if (s.process && std::none_of(dropped.begin(), dropped.end(), [&](const Dropped& d) { return d.id == s.id; }))
+            ++adopted_;
+    }
+    dropped_ = std::move(dropped);
+    for (const Dropped& d : dropped_) {
+        log(d.id, "the swap record's entry for this session is dropped: " + d.what +
+            (d.process ? "; its driver " + std::to_string(d.process->pid) + " is ended once this image serves"
+                       : std::string()) + "; every other driver is adopted");
+    }
     return true;
+}
+
+bool Drivers::endDropped(Millis now, std::size_t* adopted, std::string* why) {
+    if (adopted != nullptr) *adopted = adopted_;
+    std::vector<Dropped> dropped = std::move(dropped_);
+    dropped_.clear();
+    for (Dropped& d : dropped) {
+        if (d.process) {
+            // The whole tree, as any driver's end (endJobs: its background jobs in their own groups too), then its
+            // own group, its descriptors closed; its exit collected by serve, never waited for here.
+            Process p;
+            p.pid = d.process->pid;
+            if (options_.swapFault != Options::SwapFault::DropEarly) {
+                (void)endJobs(d.id, p, now);
+                host_->close(d.process->in);
+                host_->close(d.process->out);
+            }
+            host_->killGroup(p.pid, SIGKILL);
+            strays_.push_back(Stray{d.id, p.pid, now + options_.timing.termGrace, false});
+            log(d.id, "driver " + std::to_string(p.pid) + " of the dropped swap record entry ended (SIGKILL)");
+        }
+        // A session the store still holds goes through the start's own path: an open turn is recovered, what waits
+        // is started, as after a restart; nothing of it shows idle with work stranded (SwapAdopt.tla NoStranded,
+        // witness WSwapAdoptDroppedIdle).
+        if (store_.find(d.id) != nullptr && options_.swapFault != Options::SwapFault::DroppedIdle &&
+            slots_.find(d.id) == slots_.end()) {
+            if (!startSession(d.id, now)) {
+                *why = "the store failed while session " + std::to_string(d.id) + " was started after its swap record "
+                       "entry was dropped";
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+void Drivers::collectStrays(Millis now) {
+    for (auto it = strays_.begin(); it != strays_.end();) {
+        if (host_->exited(it->pid)) {
+            log(it->id, "driver " + std::to_string(it->pid) + " of the dropped swap record entry " + host_->reap(it->pid));
+            it = strays_.erase(it);
+            continue;
+        }
+        if (!it->told && now >= it->deadline) {
+            it->told = true;
+            log(it->id, "driver " + std::to_string(it->pid) + " of the dropped swap record entry is still running " +
+                std::to_string(now - (it->deadline - options_.timing.termGrace)) + " ms after its SIGKILL: it is "
+                "collected once it exits; nothing waits for it");
+        }
+        ++it;
+    }
 }
 
 const Supervisor* Drivers::supervisor(sync::SessionId id) const {
@@ -1702,18 +1816,22 @@ std::vector<sync::SessionChange> Drivers::changes(const Output& out, const Super
     return changes;
 }
 
-// A failure the person is not told in the transcript (server/driver_messages.h MessageShown): a turn cut short (the
-// server restarted, the driver went, a message written into it may not have arrived) and every failure of a driver but
-// the ones that answer the person's own ask. Each goes to the server log with its cause, so nothing fails silently; a
-// failure that breaks the session shows in the state cursor, red until it works again (showOpen).
+// What the person is not told in the transcript (server/driver_messages.h MessageShown): a turn cut short (the
+// server restarted, the driver went, a message written into it may not have arrived), a turn stopped, a line of the
+// server's own marked logOnly, and every failure of a driver but the ones that answer the person's own ask. Each goes
+// to the server log with its cause, so nothing fails silently; a failure that breaks the session shows in the state
+// cursor, red until it works again (showOpen).
 bool Drivers::hiddenFailure(sync::SessionId id, const Effect& e) const {
     if (shownInTranscript(e)) {
         return false;
     }
     const MessageShown how = e.problemCode.empty() ? MessageShown::Quiet :
         driverMessageShown(driverMessageId(e.problemCode, e.problemCause));
-    log(id, std::string(how == MessageShown::Broken ? "failure (session broken)" : "turn cut short") + ": " +
-        e.text + (e.problemCause.empty() ? std::string() : " [" + e.problemCode + ": " + e.problemCause + "]"));
+    const std::string cause = e.problemCause.empty() ? std::string() : " [" + e.problemCode + ": " + e.problemCause + "]";
+    if (how == MessageShown::Broken) log(id, "failure (session broken): " + e.text + cause);
+    else if (e.what == Effect::What::Stopped) log(id, "turn stopped");
+    else if (e.what == Effect::What::Cut || !e.problemCode.empty()) log(id, "turn cut short: " + e.text + cause);
+    else log(id, e.text + cause);
     return true;
 }
 
@@ -2315,7 +2433,7 @@ void Drivers::collect(sync::SessionId id, Slot& t, Output& out, Millis now) {
     // What it started in its process group (its harness) goes with it, while its pid, not yet collected, still names
     // the group: a next driver for the session never works beside it. So does every other process it started, in a
     // group of its own (a background shell): SIGTERM now, SIGKILL after the grace (endTree, sweep).
-    endTree(id, t, out, now);
+    endTree(id, t, now);
     host_->killGroup(p.pid, SIGKILL);
     const std::string ended = host_->reap(p.pid);
     readSome(id, t, out, now, kReadChunk);
@@ -2416,6 +2534,7 @@ bool Drivers::serve(Millis now, bool* changed) {
         lookAtTrees();
     }
     sweep(now, false);
+    collectStrays(now);
     for (auto& [id, t] : slots_) {
         Output out;
         if (t.proc) {

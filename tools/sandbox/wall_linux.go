@@ -7,6 +7,7 @@ import (
 	"os"
 	"runtime"
 	"strconv"
+	"strings"
 	"syscall"
 	"unsafe"
 )
@@ -54,7 +55,9 @@ func landlockABI() (int, bool) {
 // host is what this kernel offers the wall.
 func host() linuxHost {
 	abi, ok := landlockABI()
-	return linuxHost{landlock: ok, abi: abi, seccomp: seccompAvailable(), resolverDir: resolverDirOf("/etc/resolv.conf")}
+	low, high := ephemeralRange("/proc/sys/net/ipv4/ip_local_port_range")
+	return linuxHost{landlock: ok, abi: abi, seccomp: seccompAvailable(), resolverDir: resolverDirOf("/etc/resolv.conf"),
+		ephemeralLow: low, ephemeralHigh: high}
 }
 
 // wallCheck says whether the wall can be built here: abi, whether --net-deny is
@@ -93,14 +96,23 @@ func execWall(w *wall, env []string) []refusal {
 			return fail("sandbox_failed", "%s could not be added to the landlock ruleset: %v", ru.path, err)
 		}
 	}
+	for _, port := range rs.bindPorts {
+		a := netPort{netBindTCP, uint64(port)}
+		if _, _, errno := syscall.Syscall6(sysAddRule, fd, ruleTypeNetPort, uintptr(unsafe.Pointer(&a)), 0, 0, 0); errno != 0 {
+			return fail("sandbox_failed", "TCP bind port %d could not be added: %v", port, errno)
+		}
+	}
 	for _, port := range rs.connectPorts {
 		a := netPort{netConnectTCP, uint64(port)}
 		if _, _, errno := syscall.Syscall6(sysAddRule, fd, ruleTypeNetPort, uintptr(unsafe.Pointer(&a)), 0, 0, 0); errno != 0 {
-			return fail("sandbox_failed", "--net-allow port %d could not be added: %v", port, errno)
+			return fail("sandbox_failed", "TCP port %d could not be added: %v", port, errno)
 		}
 	}
 	if err := closeInheritedFDs(fdDir()); err != nil {
 		return fail("sandbox_failed", "inherited descriptors could not be closed: %v", err)
+	}
+	if err := keepDialFd(w); err != nil {
+		return fail("sandbox_failed", "the --dial-fd socket could not be kept: %v", err)
 	}
 	// Restriction is per thread and Go moves goroutines between threads: pin this one
 	// to the thread that is restricted, so the exec happens on it. It is never
@@ -158,4 +170,22 @@ func stillAt(fd int, path string) error {
 		return fmt.Errorf("it is now %s: it changed after it was checked", got)
 	}
 	return nil
+}
+
+// ephemeralRange is the kernel's ephemeral port range as the file says it ("32768\t60999"), or 0, 0.
+func ephemeralRange(path string) (low, high uint16) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return 0, 0
+	}
+	f := strings.Fields(string(b))
+	if len(f) != 2 {
+		return 0, 0
+	}
+	l, err1 := strconv.ParseUint(f[0], 10, 16)
+	h, err2 := strconv.ParseUint(f[1], 10, 16)
+	if err1 != nil || err2 != nil || l == 0 || h < l {
+		return 0, 0
+	}
+	return uint16(l), uint16(h)
 }

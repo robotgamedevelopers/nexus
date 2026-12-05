@@ -117,6 +117,9 @@ struct Info {
     std::string goal{};
     std::uint64_t goal_next_ms = 0;
     bool closed = false;        // closed by the person: kept, never written again, not counted (tag 0xA5)
+    std::string name{};         // the person's name for it (/name), the harness's own, and one from the first
+    std::string harness_name{}; // prompt (tag 0xA9)
+    std::string prompt_name{};
     bool operator==(const Info&) const = default;
 };
 

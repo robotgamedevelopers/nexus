@@ -35,20 +35,39 @@
 (*                 GoalClears rejects it.                                  *)
 (*   "send-stays"  a sent bubble (and its pulse) kept after the server's   *)
 (*                 state holds it. PressEndsWhenHeld rejects it.           *)
+(*   "pending-grey" a new session's page shows the server's look of the    *)
+(*                 session it showed (grey when that one is idle).         *)
+(*                 PendingIsActive rejects it.                             *)
+(*   "pending-stays" the loading look kept after the window heard the      *)
+(*                 create answered. PendingEndsWhenHeard rejects it.       *)
+(*                                                                         *)
+(* Command-N ("new", Glenn, 2026-12-04: "Please always go to activity of  *)
+(* the AI in the knight rider pip while you are loading that AI in the new *)
+(* session. always flashing like active. otherwise, seems like not        *)
+(* working, doing anything."): the create is an action like the others;   *)
+(* from the press until the window hears a state that answered it (made   *)
+(* the session or refused it) the tab shows the AI at work (pending, the  *)
+(* create's number; Mirror::pending in FrameHost::cursorShown). Made, the  *)
+(* tab shows the new session, whose turn the server reports as it is, and *)
+(* its look is the server's from then on. Here Command-N is pressed only  *)
+(* with nothing else of the window's outstanding, and nothing is pressed  *)
+(* on the new page (what is entered there is TabSessions.tla's Type).     *)
 (***************************************************************************)
 EXTENDS Naturals, Sequences
 
 CONSTANTS MaxAct, MaxAns, Fault
 
 Goals == {"g1", "g2"}
-Kinds == {"send", "goal", "stop"}
+Kinds == {"send", "goal", "stop", "new"}
 NoGoal == "none"
 
-VARIABLES sTurn, sGoal, applied, answers, acts, hTurn, hGoal, hApplied, hAnswers, outgoing, pgoal, pans, stopping
+VARIABLES sTurn, sGoal, applied, answers, acts, hTurn, hGoal, hApplied, hAnswers, outgoing, pgoal, pans, stopping,
+          pending
 
 server == <<sTurn, sGoal, applied, answers>>
-window == <<hTurn, hGoal, hApplied, hAnswers, outgoing, pgoal, pans, stopping>>
-vars == <<sTurn, sGoal, applied, answers, acts, hTurn, hGoal, hApplied, hAnswers, outgoing, pgoal, pans, stopping>>
+window == <<hTurn, hGoal, hApplied, hAnswers, outgoing, pgoal, pans, stopping, pending>>
+vars == <<sTurn, sGoal, applied, answers, acts, hTurn, hGoal, hApplied, hAnswers, outgoing, pgoal, pans, stopping,
+          pending>>
 
 Act == [kind : Kinds, text : Goals \cup {NoGoal}]
 
@@ -57,12 +76,14 @@ TypeOK ==
     /\ acts \in Seq(Act) /\ Len(acts) <= MaxAct /\ applied <= Len(acts)
     /\ hTurn \in BOOLEAN /\ hGoal \in Goals \cup {NoGoal} /\ hApplied \in 0..applied /\ hAnswers \in 0..answers
     /\ outgoing \subseteq 1..MaxAct /\ pgoal \in 0..MaxAct /\ pans \in 0..MaxAns /\ stopping \subseteq 1..MaxAct
+    /\ pending \in 0..MaxAct
 
 \* The cursor the server's state gives the window (sync::cursorOf), and the one it shows (FrameHost::cursorShown): a
 \* send pressed and not yet held shows the AI at work over the server's idle; nothing a press does shows idle.
 Served == IF hTurn THEN "busy" ELSE "idle"
 Shown ==
-    IF Fault = "stop-grey" /\ stopping # {} /\ Served = "busy" THEN "idle"
+    IF pending # 0 /\ Fault # "pending-grey" THEN "busy"
+    ELSE IF Fault = "stop-grey" /\ stopping # {} /\ Served = "busy" THEN "idle"
     ELSE IF Served = "idle" /\ outgoing # {} THEN "busy"
     ELSE Served
 Look == IF Shown = "idle" THEN "grey" ELSE "pulse"
@@ -73,29 +94,40 @@ Overlay == IF pgoal # 0 THEN acts[pgoal].text ELSE hGoal
 Init ==
     /\ sTurn = FALSE /\ sGoal = NoGoal /\ applied = 0 /\ answers = 0 /\ acts = <<>>
     /\ hTurn = FALSE /\ hGoal = NoGoal /\ hApplied = 0 /\ hAnswers = 0
-    /\ outgoing = {} /\ pgoal = 0 /\ pans = 0 /\ stopping = {}
+    /\ outgoing = {} /\ pgoal = 0 /\ pans = 0 /\ stopping = {} /\ pending = 0
 
 \* ---- The person's presses (FrameHost's submit and stop, as View's keys call them) ----
 
 PressSend ==
+    /\ pending = 0
     /\ Len(acts) < MaxAct
     /\ acts' = Append(acts, [kind |-> "send", text |-> NoGoal])
     /\ outgoing' = outgoing \cup {Len(acts) + 1}
-    /\ UNCHANGED <<pgoal, pans, stopping, hTurn, hGoal, hApplied, hAnswers>> /\ UNCHANGED server
+    /\ UNCHANGED <<pgoal, pans, stopping, hTurn, hGoal, hApplied, hAnswers, pending>> /\ UNCHANGED server
 
 PressGoal(g) ==
+    /\ pending = 0
     /\ Len(acts) < MaxAct
     /\ acts' = Append(acts, [kind |-> "goal", text |-> g])
     /\ outgoing' = outgoing \cup {Len(acts) + 1}
     /\ pgoal' = Len(acts) + 1 /\ pans' = hAnswers
-    /\ UNCHANGED <<stopping, hTurn, hGoal, hApplied, hAnswers>> /\ UNCHANGED server
+    /\ UNCHANGED <<stopping, hTurn, hGoal, hApplied, hAnswers, pending>> /\ UNCHANGED server
 
 \* A stop shows nothing of its own ahead of the server; the "stop-grey" fault is the version that did.
 PressStop ==
+    /\ pending = 0
     /\ Len(acts) < MaxAct
     /\ acts' = Append(acts, [kind |-> "stop", text |-> NoGoal])
     /\ stopping' = IF Fault = "stop-grey" THEN stopping \cup {Len(acts) + 1} ELSE stopping
-    /\ UNCHANGED <<outgoing, pgoal, pans, hTurn, hGoal, hApplied, hAnswers>> /\ UNCHANGED server
+    /\ UNCHANGED <<outgoing, pgoal, pans, hTurn, hGoal, hApplied, hAnswers, pending>> /\ UNCHANGED server
+
+\* Command-N, with everything the window sent applied and heard: the create goes, and its page shows the AI at work.
+PressNew ==
+    /\ pending = 0 /\ Len(acts) < MaxAct
+    /\ applied = Len(acts) /\ hApplied = applied /\ outgoing = {} /\ pgoal = 0 /\ stopping = {}
+    /\ acts' = Append(acts, [kind |-> "new", text |-> NoGoal])
+    /\ pending' = Len(acts) + 1
+    /\ UNCHANGED <<outgoing, pgoal, pans, stopping, hTurn, hGoal, hApplied, hAnswers>> /\ UNCHANGED server
 
 \* ---- The server (the hub applying each action in order, and the AI's own work) ----
 
@@ -115,6 +147,9 @@ Apply ==
                 \/ sTurn' = TRUE /\ sGoal' = a.text /\ UNCHANGED answers
                 \/ sTurn' = TRUE /\ UNCHANGED <<sGoal, answers>>
                 \/ Answer /\ UNCHANGED <<sTurn, sGoal>>
+         [] a.kind = "new" ->     \* made: the tab's session is the new one, its turn as the server has it; or refused
+                \/ sTurn' \in BOOLEAN /\ sGoal' = NoGoal /\ UNCHANGED answers
+                \/ UNCHANGED <<sTurn, sGoal, answers>>
          [] OTHER -> sTurn' \in {sTurn, FALSE} /\ UNCHANGED <<sGoal, answers>>
     /\ UNCHANGED acts /\ UNCHANGED window
 
@@ -141,10 +176,11 @@ Hear ==
                    THEN 0 ELSE pgoal
     /\ pans' = IF pgoal' = 0 THEN 0 ELSE pans
     /\ stopping' = {x \in stopping : x > applied \/ sTurn}
+    /\ pending' = IF pending # 0 /\ pending <= applied /\ Fault # "pending-stays" THEN 0 ELSE pending
     /\ UNCHANGED acts /\ UNCHANGED server
 
 Next ==
-    \/ PressSend \/ \E g \in Goals : PressGoal(g) \/ PressStop
+    \/ PressSend \/ \E g \in Goals : PressGoal(g) \/ PressStop \/ PressNew
     \/ Apply \/ TurnEnds \/ Work \/ GoalReport
     \/ Hear
 
@@ -164,6 +200,11 @@ PressEndsWhenHeld == \A x \in outgoing : x > hApplied
 \* A pressed goal clears once the state heard refused it or left the AI not at work without it, and gives way to the
 \* server's once that holds it.
 GoalClears == ~GoalEnds(hTurn, hGoal, hAnswers, hApplied)
+
+\* A new session's page shows the AI at work until the window hears its create answered, whatever the server says of
+\* the session it showed; and no longer than that.
+PendingIsActive == pending # 0 => Look = "pulse"
+PendingEndsWhenHeard == pending # 0 => pending > hApplied
 
 \* The pressed goal is a goal the person set, and shows as the overlay.
 GoalShown == pgoal # 0 => acts[pgoal].kind = "goal" /\ Overlay = acts[pgoal].text

@@ -1144,7 +1144,9 @@ void everyCommandRunsOutOfCreditsAndSignedOut() {
             case Does::Picker: ok = ok && !sendsText && w.view.choiceKind == std::string(row.text).substr(1); break;
             case Does::Secrets: ok = ok && !sendsText && draft.empty() && w.view.problem.empty(); break;
             case Does::Dialog:
-                ok = ok && !sendsText && draft.empty() && w.view.accounts.dialog == row.dialog;
+                // /logout asks with the policy's logout modal (window.star _modals), the others with their dialog.
+                ok = ok && !sendsText && draft.empty() && (row.dialog == AccountMenuView::Dialog::Logout ?
+                    w.view.modal && w.view.modal->id == "logout" : w.view.accounts.dialog == row.dialog);
                 break;
             case Does::Switch: ok = ok && !sendsText && draft.empty() && w.switches() == std::vector<std::string>{signedOut ? "set:7:a2" : "set:7:a1"}; break;
             case Does::Quiet: ok = ok && !sendsText && draft.empty() && quiet.size() == 1; break;
@@ -1185,7 +1187,7 @@ void loginEnrollsOnlyItsSlot() {
 void logoutKeepsSelectedSlot() {
     Window w;
     w.command("/logout");
-    CHECK(w.view.accounts.dialog == AccountMenuView::Dialog::Logout);
+    CHECK(w.view.modal && w.view.modal->id == "logout");       // the policy's logout modal (window.star _modals)
     CHECK(w.view.accounts.logoutShown == "person@home.test" && w.view.accounts.logoutNext.empty());
     const auto before = w.link.sent.size();
     CHECK(w.view.logout());
@@ -1202,7 +1204,7 @@ void logoutOfTheLastAccountMovesNowhere() {
     w.publish();
     w.frame();
     w.command("/logout");
-    CHECK(w.view.accounts.dialog == AccountMenuView::Dialog::Logout && w.view.accounts.logoutNext.empty());
+    CHECK(w.view.modal && w.view.modal->id == "logout" && w.view.accounts.logoutNext.empty());
     CHECK(w.view.logout());
     CHECK(w.switches().empty());
 }

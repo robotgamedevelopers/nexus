@@ -25,8 +25,10 @@ should not lock down so that every AI added by default is completely broken").
   Settings path (Privacy & Security > Full Disk Access, or Files & Folders > Removable Volumes or Network Volumes) and
   the alternative of a home in `~/NexusWorkspaces`. A limited AI never works in the home directory itself.
 - **It is limited, and the limit is one nexus can keep there.** `"limit": true` is the default. Every driver keeps it
-  on macOS; on Linux the Claude and Muse drivers keep it, and Codex, Antigravity and Grok, which run only inside
-  macOS's sandbox, cannot run there at all, which the check says. nexus never turns a limit off for you. Only when the
+  on macOS; on Linux the Claude, Muse, Antigravity and Grok drivers keep it (Antigravity and Grok inside
+  nexus-sandbox, which needs Landlock ABI 6, Linux 6.12; on WSL2 `wsl --update` brings it), and Codex, which runs only
+  inside macOS's sandbox, cannot run there at all. The check says which, and on Linux nexus-sandbox's own reason when
+  the kernel cannot hold the wall. nexus never turns a limit off for you. Only when the
   limit itself is what stops an AI does the check offer `"limit": false`, and it says the cost: unlimited, the AI reads
   and writes everywhere your user can.
 - **It can commit in its own home.** An AI's checkout's `.git` is writable to it (Codex keeps it read-only unless
@@ -395,10 +397,12 @@ the new one's driver reads. The old account's login is kept for switching back. 
 
 A Claude account with no `email` learns it from its first sign-in: the identity Claude reports for the login just
 completed is recorded as the account's `email` in `accounts.json` (a commit in the config repository), shown in the
-account menu, and told in the transcript ("Signed in to work as you@example.org."). From then on the account takes only
+account menu, and told in the server log ("account work: Signed in to work as you@example.org."), never in a
+conversation (AGENTS.md, "The server writes nothing of its own into a conversation"). From then on the account takes only
 that identity. A sign-in whose identity is already another Claude account's email is refused, and its login removed:
 a browser still signed in to one account (a personal session, say) cannot quietly become another account's login. The
-conversation is told why, and stays where it was. Without nexus-claude-auth beside the server, an account with no email
+conversation stays where it was; the server log says why ("Could not sign in to <account>: ..."), and nothing is
+written into the conversation (AGENTS.md, "The server writes nothing of its own into a conversation"). Without nexus-claude-auth beside the server, an account with no email
 signs in by the older `claude setup-token`, which proves no identity.
 
 Until then, the window's account rows show it by the email of the server machine's own Claude Code login when that
@@ -657,6 +661,32 @@ switch:
   its language server has memory settings of its own (`disable_memory`, `disable_auto_generate_memories` in its
   protocol) that no CLI setting nexus could verify reaches; that switch is owed
   (`docs/roadmap.sexp`, `ai-memory-off-antigravity`).
+
+## What an AI starts with
+
+The fixed prefix is what an AI is sent before its first user word that is nexus's: the text the launcher and the driver put
+in its startup context (the nova tool table, the setup guide, the file-access rule, the bus and project lines) and the
+name, description and input schema of every tool its harness lists, counted with every binding on (the most it is ever
+given). Its home files, its memory index and the project's `AGENTS.md` (repo-sized, given once per session to every
+harness) are not in it; the table prints the last on a line of its own. A token is estimated as a fourth of a UTF-8 byte,
+rounded up: a local approximation, the same in both drivers, never a vendor's tokenizer.
+
+`python3 drivers/rpc/prefix_table.py` (from `drivers/rpc`) prints the table for Codex, Grok, Antigravity and Muse and
+`drivers/claude/test/unit/prefix.test.ts` prints Claude's; both fail when a prefix grows past its budget, so a change that adds
+to what every AI starts with says so. Measured 2026-12-04 on main with the `timeoutSeconds` lever (own-timeout) in, before and after cutting what was said twice (a tool
+description that restated its own property descriptions, the native bus line that restated `nexus_bus_send`'s `reply_to`,
+the timer lines in both bus tools, Muse's shell line that restated the project line):
+
+| harness | startup before | startup after | tools before | tools after |
+|---|---|---|---|---|
+| claude | 405 | 405 | 7370 | 7260 |
+| codex | 562 | 548 | 7199 | 7088 |
+| grok | 785 | 771 | 7411 | 7300 |
+| antigravity | 733 | 719 | 7411 | 7300 |
+| muse | 920 | 897 | 7411 | 7300 |
+
+Claude's startup counts only what its driver adds; the launcher's table (163 tokens) is the same for every harness and is in
+the others' rows. The project's `AGENTS.md` is about 39,000 tokens, five times the rest together.
 
 ## Where a sub-agent starts
 

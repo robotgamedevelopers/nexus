@@ -101,6 +101,25 @@ add_test(NAME window_ios_account_menu_planted
         --compare ${golden}/account-menu-ipad.png)
 set_tests_properties(window_ios_account_menu_planted PROPERTIES LABELS "functional;ios" TIMEOUT 60 WILL_FAIL TRUE)
 
+# window_ios_code_block_<device>: a reply with a code block of indented lines, some too long for the width, at an
+# iPhone's and an iPad's size (docs/ios.md, "Code blocks"): each line keeps its indent and a long one hangs its next line
+# in, never wrapping to the left edge or leaving a line of spaces alone. Their reversed witness,
+# window_ios_code_block_planted, is the iPhone's frame with no code block, which must not match the golden. (The layout
+# itself is asserted by tests/voice/test_phone_layout.cpp aLongCodeLineKeepsItsIndent, red when the indent wraps.)
+foreach(device_size "iphone;402;874;3" "ipad;1032;1376;2")
+    list(GET device_size 0 device)
+    list(GET device_size 1 w)
+    list(GET device_size 2 h)
+    list(GET device_size 3 r)
+    add_test(NAME window_ios_code_block_${device}
+        COMMAND nexus_ios_shot ${state} ${work}/code-block-${device}.png ${w} ${h} ${r} --code-block
+            --compare ${golden}/code-block-${device}.png)
+    set_tests_properties(window_ios_code_block_${device} PROPERTIES LABELS "functional;ios" TIMEOUT 60)
+endforeach()
+add_test(NAME window_ios_code_block_planted
+    COMMAND nexus_ios_shot ${state} ${work}/code-block-planted.png 402 874 3 --compare ${golden}/code-block-iphone.png)
+set_tests_properties(window_ios_code_block_planted PROPERTIES LABELS "functional;ios" TIMEOUT 60 WILL_FAIL TRUE)
+
 # Writes the golden images again (see above): each shot without --compare, straight into tests/ios/golden.
 if(NEXUS_IOS_SIMULATOR)
     add_custom_target(nexus_ios_goldens
@@ -120,6 +139,10 @@ if(NEXUS_IOS_SIMULATOR)
             ${golden}/account-dialog.png 1032 1376 2 --accounts dialog
         COMMAND ${CMAKE_CROSSCOMPILING_EMULATOR} $<TARGET_FILE:nexus_ios_shot> ${state}
             ${golden}/account-dialog-iphone.png 402 874 3 --accounts dialog
+        COMMAND ${CMAKE_CROSSCOMPILING_EMULATOR} $<TARGET_FILE:nexus_ios_shot> ${state}
+            ${golden}/code-block-iphone.png 402 874 3 --code-block
+        COMMAND ${CMAKE_CROSSCOMPILING_EMULATOR} $<TARGET_FILE:nexus_ios_shot> ${state}
+            ${golden}/code-block-ipad.png 1032 1376 2 --code-block
         DEPENDS nexus_ios_shot
         COMMENT "Writing tests/ios/golden/iphone.png, ipad.png, status.png, server.png, server-empty.png and the account menu's on the simulator; look at each before committing"
         VERBATIM)
