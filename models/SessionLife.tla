@@ -102,17 +102,17 @@ Unasked(i) == UnaskedOk(i) /\ UnaskedBody(i)
 \* A load (Hub::apply, ActionKind::Load) of an archived session: open again under its id, counted, its turn
 \* cleaned, refused at the limit.
 LoadOk(i) == /\ i \in (IF Bug = "final" THEN closed ELSE archived)
-               /\ (Bug = "limit" \/ count < Limit)
-               /\ (Bug = "renumber" => next <= MaxId)
+             /\ (Bug = "limit" \/ count < Limit)
+             /\ (Bug = "renumber" => next <= MaxId)
 LoadBody(i) == /\ open' = open \cup {IF Bug = "renumber" THEN next ELSE i}
-                 /\ next' = IF Bug = "renumber" THEN next + 1 ELSE next
-                 /\ closed' = closed \ {i} /\ archived' = archived \ {i}
-                 /\ turn' = IF Bug = "stale" THEN turn ELSE turn \ {i}
-                 /\ count' = count + 1
-                 /\ told' = told \ {i} /\ back' = back \cup {i}
-                 \* Loaded, it is dirty: what it holds is its archived past (sync::applyStoredStep).
-                 /\ work' = work \cup {IF Bug = "renumber" THEN next ELSE i} /\ unasked' = unasked \ {i}
-                 /\ UNCHANGED <<toldBack, issued>> /\ UNCHANGED Durable
+               /\ next' = IF Bug = "renumber" THEN next + 1 ELSE next
+               /\ closed' = closed \ {i} /\ archived' = archived \ {i}
+               /\ turn' = IF Bug = "stale" THEN turn ELSE turn \ {i}
+               /\ count' = count + 1
+               /\ told' = told \ {i} /\ back' = back \cup {i}
+               \* Loaded, it is dirty: what it holds is its archived past (sync::applyStoredStep).
+               /\ work' = work \cup {IF Bug = "renumber" THEN next ELSE i} /\ unasked' = unasked \ {i}
+               /\ UNCHANGED <<toldBack, issued>> /\ UNCHANGED Durable
 Load(i) == LoadOk(i) /\ LoadBody(i)
 
 \* The batch's flush (DurableStore::flush): every step of it durable with one sync, and only then told.
