@@ -15,13 +15,15 @@ import (
 // process group, so a terminal read is not stopped. SIGINT, SIGTERM, SIGHUP and
 // SIGQUIT are forwarded to the child's pid. On Linux, procAttr sets Pdeathsig so
 // the command dies with the waiter. There is no Pdeathsig on other systems.
-func supervise(args []string, env []string, stderr io.Writer) int {
+// extra go to the child from its descriptor 3 on (--dial-fd).
+func supervise(args []string, env []string, extra []*os.File, stderr io.Writer) int {
 	self, err := os.Executable()
 	if err != nil {
 		return report(stderr, "", []refusal{refuse("sandbox_failed", "this binary could not be found: %v", err)})
 	}
 	cmd := exec.Command(self, append([]string{applyVerb}, args...)...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr, cmd.Env = os.Stdin, os.Stdout, os.Stderr, env
+	cmd.ExtraFiles = extra
 	cmd.SysProcAttr = procAttr()
 	if err = cmd.Start(); err != nil {
 		return report(stderr, "", []refusal{refuse("sandbox_failed", "the command could not be started: %v", err)})

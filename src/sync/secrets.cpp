@@ -322,7 +322,8 @@ SecretEffects SecretDesk::answer(std::uint64_t id, const SecretValue& value, Sec
             return out;
         }
         out.replies.push_back(SecretReply{id, asker, false, reason::kMalformed, r.account, r.what});
-        out.notes.push_back(SecretNote{id, r.asker, "refused", r.account, note(r, "was not stored: " + problem)});
+        out.notes.push_back(SecretNote{id, r.asker, "refused", r.account, note(r, "was not stored: " + problem), false,
+                                       true});
         out.log.push_back(SecretLog{id, r.account, reason::kMalformed, problem});
         end(static_cast<std::size_t>(it - open_.begin()), SecretState::Refused, out);
         return out;
@@ -415,7 +416,7 @@ SecretEffects SecretDesk::retireLogin(const std::string& account, const std::str
             note(r, held ? "that arrived was not stored: this account now requires verified sign-in, so sign it in in "
                            "the browser instead" :
                            "was not asked for any longer: this account now requires verified sign-in, so sign it in "
-                           "in the browser instead"), captured});
+                           "in the browser instead"), captured, true});
         out.log.push_back({r.id, account, held ? "discarded" : reason::kCancelled,
             held ? "the held value was not written: this account now requires verified sign-in" :
                    "this account now requires verified sign-in"});

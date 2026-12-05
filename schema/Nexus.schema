@@ -366,7 +366,9 @@ enum ActionKind
 // wiped once acknowledged as a secret is. A window sends them only to a server whose state says it serves terminals
 // (`SessionsDiff.terminals_served`), so a server from before them never reads one. `off_machine` is a claim's: the
 // window's browser cannot reach the server's loopback, so a Codex flow it starts is Codex's device flow; a window from
-// before leaves it false and gets the browser flow, as before.
+// before leaves it false and gets the browser flow, as before. `opening` is a send's: the prompt a window sends by
+// itself to a session Command-N made (ui_text session_new_prompt), which names no session (SessionInfo.prompt_name);
+// a server from before skips it and names the session from it, and a window from before leaves it false.
 table Action
 {
     kind        ActionKind
@@ -381,6 +383,7 @@ table Action
     columns     uint32
     rows        uint32
     off_machine bool
+    opening     bool
 }
 
 // An actions diff (Actions::diff_from): the number of its first action, and the actions from there, one unbroken run.

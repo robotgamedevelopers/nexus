@@ -153,7 +153,7 @@ rate and ratio), its first frame (size and safe area), and whenever it cannot dr
 ## Sounds
 
 The window plays the same cues as the desktop's and the iOS app's (`sounds` in `docs/policy.md`: send, hold, nudge,
-copy, tab, dialog, confirm, cancel, discard, step, ready), through the same voice (`src/ui_sounds.h`). Its output is an
+copy, tab, session_close, session_new, dialog, confirm, cancel, discard, step, ready), through the same voice (`src/ui_sounds.h`). Its output is an
 AAudio stream of nexus's own (`src/ui_audio_aaudio.h`, `src/ui_audio_android.cpp`), playback only: float frames, shared
 with other apps and never exclusive, low latency, opened when a cue comes and kept open while cues follow. The stream
 is the system's own sounds (usage `ASSISTANCE_SONIFICATION`, content `SONIFICATION`, as a key's click), so the system's

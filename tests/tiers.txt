@@ -49,6 +49,7 @@ setup_functional_macwindow                  pr       NEXUS_LINK+APPLE    # the M
 window_functional_overlay_toggle            pr       NEXUS_SERVER_PARTS  # the Linux window's hotkey: `nexus --toggle` reaches the window once
 window_functional_desktop_notify            pr       NEXUS_WINDOW+LINUX  # the Linux window's notifications on a private dbus-daemon: post, click, replace, withdraw
 link_e2e_install_swap                       pr       NEXUS_LINK          # install mid-turn: swapped in place, the same driver and service, the turn done after (3.5 s at -O0 on amd-3, 2026-12-04)
+link_e2e_swap_keeps_work                    pr       NEXUS_LINK+NEXUS_LINK_PYTHON  # the swap keeps both kinds of AI's work: open turns, background agents and their wakes; the rpc driver retired at idle and started fresh from the target, the Claude one kept (3.4 s mini-m5 -O0, 5.2 s captain -O0 under load, 2026-12-04); its refused twin, swap_refused_keeps_work, stays nightly (install_stale_supervisor covers a deferral per PR)
 link_e2e_install_stale_supervisor           pr       NEXUS_LINK          # install under a supervisor from before the swap: no swap, nothing drained or killed, deferred (the studio, 2026-11-30)
 bus_listener_functional                     pr       NEXUS_LINK          # a bus hook released and waited for, never killed while it releases; a hung one killed and said
 link_e2e_install_interrupt                  pr       NEXUS_LINK          # install --interrupt mid-turn: never a swap; the turn stopped as asked, the target started fresh, confirmed (the studio, 2026-11-30)
@@ -89,7 +90,9 @@ window_functional_ui_config                pr       NEXUS_WINDOW
 window_functional_goal                     pr       NEXUS_WINDOW
 frame_trace_unit                          pr       NEXUS_WINDOW_LOGIC
 frame_trace_rotation                      pr       NEXUS_WINDOW_LOGIC
-window_functional_foreground_priority      pr       NEXUS_WINDOW+APPLE
+# window_functional_foreground_priority is the nightly's (the default for a functional test) since 2026-12-04: it reaches
+# the window server, so it runs only where NEXUS_TEST_DISPLAY=1 (tests/window/display_guard.h), on the nightly's Mac;
+# the pull-request Macs are runners in the owner's login session on the Studio.
 
 # The window's input cases (test_input.cpp kInputCases), in six shards side by side; the few over 5 s alone are
 # window_input_slow, in the nightly. Until 2026-12-03 the whole run was one test, window_input (146 s on a Mac at -O0),

@@ -739,20 +739,22 @@ void hubReloadAndRotate() {
     CHECK(hub.applyAccounts(edit, "reload", &report));
     CHECK(has(report, "account cx's provider codex -> claude"));
     CHECK(store.find(1)->info.harness == "claude" && has({lastNotice(store, 1)}, "provider is now claude"));
-    // A reload that drops the AI: its session is kept as it is (its account too), told once.
+    // A reload that drops the AI: its session is kept as it is (its account too), and told in the server log only
+    // (AGENTS.md "The server writes nothing of its own into a conversation"): red with the old notice planted back.
     const Registry withAda = edit;
     const std::size_t entries = store.find(1)->transcript.size();
+    std::vector<std::string> quiet;
+    hub.quietLogWith([&](const std::string& l) { quiet.push_back(l); });
     edit.ais.erase(edit.ais.begin());
     CHECK(hub.applyAccounts(edit, "reload", &report));
     CHECK(has(report, "AI ada removed") && has(report, "session 1 (ada): its AI was removed"));
-    CHECK(store.find(1)->info.account == "cx" && store.find(1)->transcript.size() == entries + 1);
-    CHECK(has({lastNotice(store, 1)}, "ada was taken out of ais.json"));
-    CHECK(has({lastNotice(store, 1)}, "its queued prompts are kept"));
+    CHECK(store.find(1)->info.account == "cx" && store.find(1)->transcript.size() == entries);
+    CHECK(has(quiet, "session 1 (ada): taken out of ais.json") && has(quiet, "its queued prompts are kept"));
     // A reload while it is out changes nothing of it; one that puts it back settles it: cx is still linked, so it stays.
     CHECK(hub.applyAccounts(edit, "reload again", &report));
-    CHECK(store.find(1)->transcript.size() == entries + 1);
+    CHECK(store.find(1)->transcript.size() == entries);
     CHECK(hub.applyAccounts(withAda, "reload", &report));
-    CHECK(store.find(1)->info.account == "cx" && store.find(1)->transcript.size() == entries + 1);
+    CHECK(store.find(1)->info.account == "cx" && store.find(1)->transcript.size() == entries);
     // The keeper was given each registry applied.
     CHECK(keeper.kept.size() == 4 && keeper.kept.back() == withAda);
 }

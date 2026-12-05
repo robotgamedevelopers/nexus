@@ -242,7 +242,7 @@ class Protocol(unittest.TestCase):
             self.assertEqual((reply.returncode, reply.stdout.strip()), (0, "-1 -1 37 1 0"))
 
     @contextlib.contextmanager
-    def driver(self, harness, *args, rejected=False, receipt=True, root=None, name="sample", primary=False):
+    def driver(self, harness, *args, rejected=False, receipt=True, root=None, name="sample", primary=False, context=None):
         directory = contextlib.nullcontext(root) if root else tempfile.TemporaryDirectory()
         with directory as root:
             account = Path(root) / ".nexus/server/harness" / harness / name
@@ -257,7 +257,7 @@ class Protocol(unittest.TestCase):
             fake.write_text("#!" + sys.executable + "\n" + (HERE / "fake_harness.py").read_text())
             fake.chmod(0o700)
             with tempfile.TemporaryFile() as instructions:
-                content = b"Primary session context." if primary else b"Standing instructions from a synthetic home."
+                content = context or (b"Primary session context." if primary else b"Standing instructions from a synthetic home.")
                 instructions.write(content)
                 if primary:
                     (account / "primary-instructions").write_bytes(content)

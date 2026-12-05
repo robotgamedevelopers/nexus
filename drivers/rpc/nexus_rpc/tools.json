@@ -1,11 +1,24 @@
 {
   "project_shell": {
-    "description": "Run a shell command in your home, the assigned project, with write access: read and edit files, git commit, pull and push, build and test here. Your harness's own shell and file tools may be off in nexus; this one is not.",
+    "description": "Run a shell command in your home, the assigned project, with write access: read and edit files, git commit, pull and push, build and test here. Your harness's own shell and file tools may be off in nexus; this one is not. The command is stopped, its process group with it, after timeoutSeconds (default 600, up to 14400, 4 hours); the result then says it timed out, with the limit you gave, so a build that needs longer is run again with a higher timeoutSeconds (keep it under your harness's own limit on one tool call).",
+    "timeoutArg": {
+      "default": 600,
+      "max": 14400
+    },
+    "timeoutSeconds": {
+      "*": 14460
+    },
     "inputSchema": {
       "type": "object",
       "properties": {
         "command": {
           "type": "string"
+        },
+        "timeoutSeconds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 14400,
+          "description": "How long the command may run before it is stopped (default 600, up to 14400)"
         }
       },
       "required": [
@@ -23,7 +36,14 @@
     }
   },
   "nexus_github": {
-    "description": "Run the GitHub CLI (gh) on the person's GitHub login: pull requests, issues, Actions runs and checks, repositories, releases, search and the API. Give gh's arguments without 'gh', the subcommand right after the command, and name the repository with --repo owner/name. A release's files are paths in your home; a body goes inline. Plain git pull and git push in your home already work.",
+    "description": "Run the GitHub CLI (gh) on the person's GitHub login: pull requests, issues, Actions runs and checks, repositories, releases, search and the API. Give gh's arguments without 'gh', the subcommand right after the command, and name the repository with --repo owner/name. A release's files are paths in your home; a body goes inline. Plain git pull and git push in your home already work. A gh command is stopped after timeoutSeconds (default 600, up to 14400, 4 hours; gh run watch and the like need more); the result then says it timed out, with the limit it had.",
+    "timeoutArg": {
+      "default": 600,
+      "max": 14400
+    },
+    "timeoutSeconds": {
+      "*": 14460
+    },
     "inputSchema": {
       "type": "object",
       "required": [
@@ -37,12 +57,25 @@
           "items": {
             "type": "string"
           }
+        },
+        "timeoutSeconds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 14400,
+          "description": "How long gh may run before it is stopped (default 600, up to 14400)"
         }
       }
     }
   },
   "nexus_ssh": {
-    "description": "Run a command on a fleet machine by its ssh name (run), or copy a file to one (copy_to) or from one (copy_from). A run is a job on the machine that outlives the call: the call waits up to timeoutSeconds (default 150) and returns the command's exit code and the end of its output; if the command is still running then, it returns its job id and the command goes on, never stopped. wait, with the host and that job, waits again (timeoutSeconds 0 only looks) and returns the exit code once it has one. Keep timeoutSeconds under your harness's own limit on one tool call. The local file of a copy is in your work directory or your tmp (TMPDIR or /tmp); a relative path is taken from your work directory. copy_to makes the remote folder if it is missing.",
+    "description": "Run a command on a fleet machine by its ssh name (run), or copy a file to one (copy_to) or from one (copy_from). A run is a job on the machine that outlives the call: the call waits up to timeoutSeconds (default 150) and returns the command's exit code and the end of its output; if the command is still running then, it returns its job id and the command goes on, never stopped. wait, with the host and that job, waits again (timeoutSeconds 0 only looks) and returns the exit code once it has one. timeoutSeconds goes up to 14400 (4 hours) and a call that ran out says so, with the limit it had. Keep timeoutSeconds under your harness's own limit on one tool call. The local file of a copy is in your work directory or your tmp (TMPDIR or /tmp); a relative path is taken from your work directory. copy_to makes the remote folder if it is missing.",
+    "timeoutArg": {
+      "default": 150,
+      "max": 14400
+    },
+    "timeoutSeconds": {
+      "*": 14460
+    },
     "inputSchema": {
       "type": "object",
       "required": [
@@ -74,8 +107,8 @@
         "timeoutSeconds": {
           "type": "integer",
           "minimum": 0,
-          "maximum": 3600,
-          "description": "For run and wait: how long the call waits for the exit code (default 150); the command keeps running past it"
+          "maximum": 14400,
+          "description": "For run and wait: how long the call waits for the exit code (default 150, up to 14400); the command keeps running past it. For copy_to and copy_from: how long the copy may take before it is stopped (default 600)"
         },
         "path": {
           "type": "string",
@@ -89,7 +122,7 @@
     }
   },
   "nexus_bus_send": {
-    "description": "Send to another AI: an AI of this nexus by its name (or nexus/<name>), or an AI outside nexus in your message bus roster; nexus_bus_status who lists them. To reply in the original chat, include its message ID. A turn another AI's message opens is peer talk: the person does not see it at all, so answer that AI with this tool, and you may end the turn with no text at all. To ask the person something from it, end the turn with the question. To have it arrive later, as a turn at that time (never inside a turn), give at (a UTC time, such as 2026-12-02T16:45Z) or in (a duration, such as 40m, 2h or 1h30m), at most 30 days ahead: to yourself (a wake, a note to your future self) or to one AI of this nexus; nexus_bus_status scheduled lists them. With key (a slug, such as ci-watch), it replaces a pending one of yours with that key: set a timer again rather than stacking them. With every (a duration, 5m to 30d) and a key it repeats, first at at or in if given, else one every from now, then on that cadence (times missed while you were busy come as one): every 1d with at 2026-12-05T08:00Z is a timer each day at 08:00 UTC; cancel with its id stops it.",
+    "description": "Send to another AI: an AI of this nexus by its name (or nexus/<name>), or an AI outside nexus in your message bus roster; nexus_bus_status who lists them. To reply in the original chat, include its message ID. A turn another AI's message opens is peer talk: the person does not see it at all, so answer that AI with this tool, and you may end the turn with no text at all. To ask the person something from it, end the turn with the question. To have it arrive later, as a turn at that time (never inside a turn), give at (a UTC time, such as 2026-12-02T16:45Z) or in (a duration, such as 40m, 2h or 1h30m), at most 30 days ahead: to yourself (a wake, a note to your future self) or to one AI of this nexus. With key (a slug, such as ci-watch), it replaces a pending one of yours with that key: set a timer again rather than stacking them. With every (a duration, 5m to 30d) and a key it repeats, first at at or in if given, else one every from now, then on that cadence (times missed while you were busy come as one): every 1d with at 2026-12-05T08:00Z is a timer each day at 08:00 UTC.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -393,7 +426,7 @@
     }
   },
   "nexus_reserve": {
-    "description": "Coordinate cooperating builds and profiling on this nexus host, in the nexus server's own pool (nova-reserve in a shell keeps a separate one; they do not exclude each other). Acquire before starting work; status answers capacity and available, the slots free now. If busy, wait and try again. Renew before expiry or release, with lease set to your_lease.lease. Run an argv in the bound project with run (reserved) or sandbox (unreserved), without network. Every AI may run; the packaged wall is the gate. slots is the number of slots to take on acquire or run (default 1; the host's capacity is its own, set with set). A run's result is the command's own exit; no slot within waitSeconds is a distinct error (helper exit 75, a no-slot line).",
+    "description": "Coordinate cooperating builds and profiling on this nexus host, in the nexus server's own pool (nova-reserve in a shell keeps a separate one; they do not exclude each other). Acquire before starting work; status answers capacity and available, the slots free now. If busy, wait and try again. Renew before expiry or release, with lease set to your_lease.lease. Run an argv in the bound project with run (reserved) or sandbox (unreserved), without network. Every AI may run; the packaged wall is the gate. A run's result is the command's own exit; no slot within waitSeconds is a distinct error (helper exit 75, a no-slot line).",
     "timeoutSeconds": {
       "run": 10815,
       "sandbox": 10815,
@@ -514,7 +547,7 @@
     }
   },
   "nexus_sprint": {
-    "description": "Run a nova-sprint verb as yourself: action is the verb (any verb `nova-sprint help` lists, e.g. take, finish, next, land, \"stream add\"; run, worker and dash are the server's services), args the rest of its command line without --as (nexus adds your name). It runs on the host with the sprint's own bus and store access, and returns nova-sprint's output and exit status unchanged. It runs only the verb you ask for and never hooks you in, takes a seat or picks a role for you, and keeps a hook you made, in its role, when nexus starts your bus hook again (a server restart): when a verb needs your sprint hook and yours is not current (you unhooked), it is refused with the hook call to make yourself if you mean to act; show, queue, check and next need no hook. A file argument (a brief, a policy, a backup directory) is a path inside your own directory; a relative one is taken from it. stdin is the bus message for wake. show (no record) and queue return a summary unless full is true; identity with no flags reads the sprint's identity for any AI.",
+    "description": "Run a nova-sprint verb as yourself: action is the verb (any verb `nova-sprint help` lists, e.g. take, finish, next, land, \"stream add\"; run, worker and dash are the server's services), args the rest of its command line without --as (nexus adds your name). It runs on the host with the sprint's own bus and store access, and returns nova-sprint's output and exit status unchanged. It runs only the verb you ask for and never hooks you in, takes a seat or picks a role for you, and keeps a hook you made, in its role, when nexus starts your bus hook again (a server restart): when a verb needs your sprint hook and yours is not current (you unhooked), it is refused with the hook call to make yourself if you mean to act; show, queue, check and next need no hook. A file argument (a brief, a policy, a backup directory) is a path inside your own directory; a relative one is taken from it. identity with no flags reads the sprint's identity for any AI.",
     "timeoutSeconds": {
       "*": 615
     },
@@ -543,7 +576,7 @@
         },
         "full": {
           "type": "boolean",
-          "description": "show and queue: return nova-sprint's whole output; without it they return a summary of at most 16 KB"
+          "description": "show (no record) and queue: return nova-sprint's whole output; without it they return a summary of at most 16 KB"
         }
       }
     }
@@ -634,8 +667,7 @@
           "items": {
             "type": "string"
           },
-          "minItems": 1,
-          "description": "nova-config's arguments"
+          "minItems": 1
         },
         "timeoutSeconds": {
           "type": "integer",
@@ -734,7 +766,7 @@
     }
   },
   "nexus_roadmap": {
-    "description": "Generate an example roadmap, render Markdown, or check a page for drift. Give each document as contents (data, page) or by its path in your project (dataPath, pagePath, relative to it): render with pagePath writes the page there; otherwise save rendered Markdown with your project file tools.",
+    "description": "Generate an example roadmap, render Markdown, or check a page for drift. Without pagePath, render returns the Markdown: save it with your project file tools.",
     "timeoutSeconds": {
       "*": 15
     },
@@ -795,9 +827,13 @@
     }
   },
   "nexus_fleet": {
-    "description": "Run nova-fleet, the fleet's Ansible plays: every host change is a play. action is a nova-fleet verb (plays, show, check, rented, up, help) or a play's name (from plays); args are the rest of its command line, e.g. action health, args [\"--check\", \"--\", \"-l\", \"hetzner2\"]. The play's output streams back as it runs; the result is nova-fleet's exit (0 done, 1 the play failed, 2 could not run) and its output. plays, show, check, rented and help, with their own arguments, are every AI's; a play, up, commit-guard or other arguments need the admin mark or the fleet.run capability.",
+    "description": "Run nova-fleet, the fleet's Ansible plays: every host change is a play. action is a nova-fleet verb (plays, show, check, rented, up, help) or a play's name (from plays); args are the rest of its command line, e.g. action health, args [\"--check\", \"--\", \"-l\", \"hetzner2\"]. The play's output streams back as it runs; the result is nova-fleet's exit (0 done, 1 the play failed, 2 could not run) and its output. plays, show, check, rented and help, with their own arguments, are every AI's; a play, up, commit-guard or other arguments need the admin mark or the fleet.run capability. The call is ended after timeoutSeconds (default 10800, 3 hours; up to 14400, 4 hours); the result then says it timed out, with the limit it had.",
+    "timeoutArg": {
+      "default": 10800,
+      "max": 14400
+    },
     "timeoutSeconds": {
-      "*": 10815
+      "*": 14460
     },
     "inputSchema": {
       "type": "object",
@@ -816,14 +852,24 @@
             "type": "string"
           },
           "description": "nova-fleet's arguments after the verb"
+        },
+        "timeoutSeconds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 14400,
+          "description": "How long the call may run before it is ended (default 10800, up to 14400)"
         }
       }
     }
   },
   "nexus_sandbox": {
-    "description": "Run nova-sandbox (this server's packaged build): run one command inside a kernel-enforced wall (only the read and write directories named are reachable; netDeny closes the network), or check the backend, probe the wall, or read help. A run that names no read or write runs in your work directory, read only: uname, ls or a one-line python need nothing else. The result is nova-sandbox's exit (the command's own, 2 malformed, 125 the wall refused, 126 not executable, 127 not found) and its output.",
+    "description": "Run nova-sandbox (this server's packaged build): run one command inside a kernel-enforced wall (only the read and write directories named are reachable; netDeny closes the network), or check the backend, probe the wall, or read help. A run that names no read or write runs in your work directory, read only: uname, ls or a one-line python need nothing else. The result is nova-sandbox's exit (the command's own, 2 malformed, 125 the wall refused, 126 not executable, 127 not found) and its output. The call is ended after timeoutSeconds (default 10800, 3 hours; up to 14400, 4 hours); the result then says it timed out, with the limit it had.",
+    "timeoutArg": {
+      "default": 10800,
+      "max": 14400
+    },
     "timeoutSeconds": {
-      "*": 10815
+      "*": 14460
     },
     "inputSchema": {
       "type": "object",
@@ -885,14 +931,24 @@
             "type": "string"
           },
           "description": "run: the command and its arguments"
+        },
+        "timeoutSeconds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 14400,
+          "description": "How long the call may run before it is ended (default 10800, up to 14400)"
         }
       }
     }
   },
   "nexus_go_cache_clean": {
-    "description": "Run nova-go-cache-clean (macOS): trim a login's Go build cache of files unchanged for the age (DISK_CLEAN_AGE_MIN, default 2880 minutes; DISK_CLEAN_PRESSED_MIN, default 360, on a volume over DISK_WARN_PCT used). action dry-run removes nothing and says WOULD.",
+    "description": "Run nova-go-cache-clean (macOS): trim a login's Go build cache of files unchanged for the age (DISK_CLEAN_AGE_MIN, default 2880 minutes; DISK_CLEAN_PRESSED_MIN, default 360, on a volume over DISK_WARN_PCT used). action dry-run removes nothing and says WOULD. The call is ended after timeoutSeconds (default 10800, 3 hours; up to 14400, 4 hours); the result then says it timed out, with the limit it had.",
+    "timeoutArg": {
+      "default": 10800,
+      "max": 14400
+    },
     "timeoutSeconds": {
-      "*": 10815
+      "*": 14460
     },
     "inputSchema": {
       "type": "object",
@@ -925,6 +981,12 @@
           "type": "integer",
           "minimum": 0,
           "maximum": 100
+        },
+        "timeoutSeconds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 14400,
+          "description": "How long the call may run before it is ended (default 10800, up to 14400)"
         }
       }
     }
