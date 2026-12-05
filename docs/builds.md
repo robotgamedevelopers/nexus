@@ -541,6 +541,19 @@ handover **swaps** instead (`docs/roadmap.sexp`, `t-takeover-no-interrupt`; `Srv
   (`PromptOnce`), no `settings` line and no "please continue" is sent, and nothing is shown in any conversation
   (`NothingAsPerson`). A turn in progress reads on from the byte where the old image stopped, and its background
   agents never notice (`SwapKeepsWork`). It logs `swapped from <hash>: <n> drivers, <m> services adopted`.
+- **The record names only open sessions, and no entry costs another.** A session archived (Command-W) keeps its
+  supervisor in the drivers after its driver has exited, and the store finds no closed session: so the record names a
+  closed session's supervisor never, and there is no swap point while a closed session's driver is still ending. An
+  entry the new image cannot adopt anyway (a session its store does not hold, a reader state that does not restore) is
+  dropped with a line in the log, `the swap record's entry for this session was dropped: <why>; its driver <pid> was
+  ended`, and every other driver is adopted; the build gone back, should it come to that, does the same. Until
+  2026-12-05 one such entry refused the whole record: on the studio a session archived at 02:17 was named in the record
+  of the swap at 02:24, both images refused it, and every driver ended with the server, a turn and four background
+  agents among them (`models/SwapAdopt.tla` `RecordHeld`, `SwapKeepsAdoptable`, `NoOrphan`; witnesses
+  `WSwapAdoptRecordClosed`, `WSwapAdoptAllOrNone`, `WSwapAdoptBefore`, `WSwapAdoptClosedLive`; bound by
+  `swap_adopt_walk`). A swap that ends the server all the same is never reported as a quiet point: the handover says
+  the server it asked to swap ended without serving again, and `install` fails (exit 1) saying the drivers' work was
+  cut, even though the target serves.
 - **An adopted driver retires at idle.** An adopted driver still runs the old build's code and was told the old
   build's helper paths, so it is ended quietly at its next idle point: no turn open, nothing queued, no child agents,
   its harness not busy, and no sign-in it asked for waiting (at the adoption itself when it is already idle, else when

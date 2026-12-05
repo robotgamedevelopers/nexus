@@ -212,6 +212,12 @@ public:
         // <dir>/credits). Read at start(), each session's supervisor taking its account's entry (Config::outAtStart),
         // and written as a session's credits run out with a reset time and come back (keepBook). Empty: in memory only.
         std::string creditsBook{};
+        // A planted fault for the swap record's reversed witnesses (models/SwapAdopt.tla, tests/server/swap_adopt_walk):
+        // the code before 2026-12-05. RecordClosed names a closed session's supervisor in the record; AllOrNone refuses
+        // the whole record for one entry it cannot adopt; ClosedLive takes a swap point while a closed session's driver
+        // is still ending.
+        enum class SwapFault { None, RecordClosed, AllOrNone, ClosedLive };
+        SwapFault swapFault = SwapFault::None;
     };
 
     // Over the sessions in `store`; attach() the hub that commits to it before anything else.
@@ -336,8 +342,9 @@ public:
     // The swap (docs/builds.md, "The swap"; models/handover/Handover.tla SrvSwap). swappable(): whether this is a swap
     // point for the drivers: no batch held and nothing kept for one (holding), no send between send() and sent(), no
     // secret ask or bus message read and not yet handed on, and no driver starting (its hello not yet read: what it
-    // was started with is not settled until then). False, with why, otherwise. swapSessions(): every session's
-    // supervisor (Supervisor::snapshot) and driver process, for the swap record.
+    // was started with is not settled until then), and no closed session's driver still ending. False, with why,
+    // otherwise. swapSessions(): every open session's supervisor (Supervisor::snapshot) and driver process, for the swap
+    // record; a closed session's is never named (models/SwapAdopt.tla RecordHeld).
     bool swappable(std::string* why) const;
     // The routes a native send to an AI outside Nexus takes (BusRelay::setRoutes): the config's bus launcher and
     // bus-names, and each inbox this server hooks with its Redis address. The server sets them at each read of the bus
@@ -355,8 +362,9 @@ public:
     // reader where it was. Nothing is started, written, committed or shown as anyone's act (PromptOnce,
     // NothingAsPerson, SwapKeepsWork): the windows are shown each session's open text and activity as they were. Every
     // other session is shown idle or down, as start() shows one with nothing to run, and nothing is started for it.
-    // False, with why, for a session the store does not hold or a reader state that does not restore; nothing is
-    // adopted then. `from` is the build swapped from (SwapRecord::from). Each driver adopted runs that older build's
+    // An entry for a session the store does not hold (a closed one), or whose reader state does not restore, is
+    // dropped with a line in the log and its driver ended; every other entry is adopted (models/SwapAdopt.tla
+    // SwapKeepsAdoptable). False, with why, only when the store fails. `from` is the build swapped from (SwapRecord::from). Each driver adopted runs that older build's
     // code and helpers (Supervisor::adoptedFromSwap), and is retired at its next idle point, so the next prompt starts
     // one of this build (Supervisor::retireStale; retireStale below); one idle now is retired here.
     bool adopt(const std::vector<SwapSession>& sessions, std::string* why, std::string from = {});

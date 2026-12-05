@@ -841,3 +841,20 @@ cmake -DWORK=/tmp/tlc-window -DMODELS=$PWD/models -DMODULE=MCWindow -DCFG=MCWind
 3. Add a witness per property: a module in `witnesses/` that passes one broken action to `NextWithAll` (widen it with the new actions), and a config that checks only that property. Register it in `tests/model/CMakeLists.txt` with the property it must violate, then read its counterexample and confirm it fails for the reason intended.
 4. Teach `trace_walk.cpp` the new operations and their arguments, and `WindowTrace.tla`'s `Step` the new record kinds. Keep a faulty subclass that the trace check rejects.
 5. Keep each instance small enough that TLC finishes in seconds; bound growth with a state constraint, not with guards in the actions.
+
+## SwapAdopt: the swap record's sessions
+
+`SwapAdopt.tla` (src/server/drivers.h swappable, swapSessions, adopt): two sessions, a driver started, a session archived
+(Command-W) while its driver lives, the driver's exit, the swap, the image swapped to adopting or refusing, the build
+gone back, and the server ending. The record names only open sessions (`RecordHeld`); no swap point while a closed
+session's driver is still ending (`NoOrphan`); an entry that cannot be adopted (a closed session, a reader state that
+does not restore) is dropped alone (`SwapKeepsAdoptable`). `SwapAdoptTrace.tla` checks `swap_adopt_walk`'s traces of
+the real drivers (seeds 1 to 8), and each planted fault's walk is rejected. The studio, 2026-12-05: session 6 archived
+at 02:17 was named in the record of the swap at 02:24; both images refused it and every driver ended.
+
+| Witness | The break | Caught by |
+|---|---|---|
+| `WSwapAdoptRecordClosed` | the record names a closed session's supervisor, kept after its driver exited (`record_closed`) | `RecordHeld` |
+| `WSwapAdoptAllOrNone` | one entry not adopted refuses the whole record, and the build gone back ends every driver (`all_or_none`) | `SwapKeepsAdoptable` |
+| `WSwapAdoptBefore` | both, the code before 2026-12-05: an archived session in the record ends every driver (`before`) | `SwapKeepsAdoptable` |
+| `WSwapAdoptClosedLive` | a swap point while a closed session's driver is still ending: its process goes into the new image unowned (`closed_live`) | `NoOrphan` |

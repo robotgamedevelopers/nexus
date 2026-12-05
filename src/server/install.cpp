@@ -587,6 +587,18 @@ int Engine::run(const std::string& hash, Result& r) {
                         (retired == 1 ? "its" : "each one's") + " next prompt starts a driver of " + hash;
             }
             r.out.push_back(line);
+        } else if (before_.serving &&
+                   std::find(r.out.begin(), r.out.end(), handover::kSwapEndedServer) != r.out.end()) {
+            // The swap ended the server (the handover's own line, above): the target serves now, started afresh by the
+            // job, but every driver of the server before ended with it, and their work was cut. A failed install,
+            // said so, never a quiet point (the studio, 2026-12-05).
+            r.err.push_back("FAILED: the swap ended the server (process " + std::to_string(before_.pid) + ") and its " +
+                            std::to_string(before_.processes.drivers.size()) + " drivers; " + hash +
+                            " serves now, started afresh by " + now->name + ", but any turn or background work those "
+                            "drivers ran was cut. See server.log for why the swap failed");
+            r.exit = kExitFailed;
+            emit("failed");
+            return r.exit;
         } else if (before_.serving) {
             // Said only when it is true: a handover whose --interrupt stopped running work said so (its own line,
             // above), and this line says the same, never "a quiet point" (Rowan, 2026-12-02: an scp cut at 73 of 104

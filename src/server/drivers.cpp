@@ -1549,6 +1549,13 @@ bool Drivers::swappable(std::string* why) const {
             *why = "session " + std::to_string(id) + "'s driver is starting";
             return false;
         }
+        // A closed session (an archive, Command-W) whose driver is still ending: its process belongs to no session the
+        // record could name, so the swap waits for it to exit (models/SwapAdopt.tla SwapPoint, witness
+        // WSwapAdoptClosedLive).
+        if (t.proc && store_.closed(id) && options_.swapFault != Options::SwapFault::ClosedLive) {
+            *why = "session " + std::to_string(id) + " was closed and its driver is still ending";
+            return false;
+        }
     }
     return true;
 }
@@ -1556,6 +1563,11 @@ bool Drivers::swappable(std::string* why) const {
 std::vector<SwapSession> Drivers::swapSessions() const {
     std::vector<SwapSession> out;
     for (const auto& [id, t] : slots_) {
+        // Only what the store holds: a closed session's supervisor stays in slots_ after its driver ended, and the image
+        // swapped to, whose store finds no closed session, would refuse the record for naming it (the studio, 2026-12-05:
+        // session 6 archived at 02:17, the swap at 02:24 refused by both images, every driver ended; SwapAdopt.tla
+        // RecordHeld, witness WSwapAdoptRecordClosed).
+        if (store_.find(id) == nullptr && options_.swapFault != Options::SwapFault::RecordClosed) continue;
         SwapSession s;
         s.id = id;
         s.sup = t.sup.snapshot();
@@ -1571,10 +1583,39 @@ std::vector<SwapSession> Drivers::swapSessions() const {
 
 bool Drivers::adopt(const std::vector<SwapSession>& sessions, std::string* why, std::string from) {
     std::map<sync::SessionId, Slot> slots;
+    // One entry that cannot be adopted is dropped, loudly, and its driver ended; every other is adopted. A refusal of
+    // the whole record ends every driver (the image swapped to execs back, and one that cannot take it either ends as
+    // at a crash: the studio, 2026-12-05), so no single entry may cost the rest (models/SwapAdopt.tla
+    // SwapKeepsAdoptable, witness WSwapAdoptAllOrNone).
+    auto drop = [this, why](const SwapSession& s, const std::string& what) {
+        if (options_.swapFault == Options::SwapFault::AllOrNone) {
+            *why = "the swap record's entry for session " + std::to_string(s.id) + ": " + what;
+            return false;
+        }
+        std::string line = "the swap record's entry for this session was dropped: " + what;
+        if (s.process) {
+            host_->close(s.process->in);
+            host_->close(s.process->out);
+            host_->killGroup(s.process->pid, SIGTERM);
+            host_->killGroup(s.process->pid, SIGKILL);
+            line += "; its driver " + std::to_string(s.process->pid) + " was ended (" + host_->reap(s.process->pid) +
+                    ")";
+        }
+        line += "; every other driver is adopted";
+        log(s.id, line);
+        return true;
+    };
     for (const SwapSession& s : sessions) {
         if (store_.find(s.id) == nullptr) {
-            *why = "the swap record names session " + std::to_string(s.id) + ", which the store does not hold";
-            return false;
+            if (!drop(s, store_.closed(s.id) ? "the session is closed" : "the store does not hold the session")) return false;
+            continue;
+        }
+        if (s.process) {
+            driver::DriverReader probe;
+            if (!probe.restore(s.process->reader)) {
+                if (!drop(s, "its driver output reader cannot be where the record says")) return false;
+                continue;
+            }
         }
         Slot slot(Supervisor::adopt(config(s.id, resolve(s.id)), s.sup));
         if (s.process) {
@@ -1586,8 +1627,8 @@ bool Drivers::adopt(const std::vector<SwapSession>& sessions, std::string* why, 
             p->pending = s.process->pending;
             p->closeInput = s.process->closeInput;
             if (!p->reader.restore(s.process->reader)) {
-                *why = "session " + std::to_string(s.id) + "'s driver output reader cannot be where the record says";
-                return false;
+                if (!drop(s, "its driver output reader cannot be where the record says")) return false;
+                continue;
             }
             p->brokenSince = s.process->brokenSince;
             p->broken = s.process->broken;

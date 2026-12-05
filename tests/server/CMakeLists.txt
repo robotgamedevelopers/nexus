@@ -1580,9 +1580,40 @@ add_executable(drivers_swap_test drivers_swap_test.cpp)
 target_link_libraries(drivers_swap_test PRIVATE nexus_drivers nexus_durable)
 target_compile_options(drivers_swap_test PRIVATE ${warnings})
 foreach(group midturn refusals presentfirst relay newconfig stale_idle stale_working queued_goal stale_kept_claude stale_held
-        pinned_claude)
+        pinned_claude archived)
     add_test(NAME swap_unit_drivers_${group} COMMAND drivers_swap_test ${group})
     set_tests_properties(swap_unit_drivers_${group} PROPERTIES LABELS unit TIMEOUT 30)
+endforeach()
+
+# The swap record's sessions (models/SwapAdopt.tla; the studio, 2026-12-05: a session archived with Command-W was named
+# in the record and both images refused it, ending every driver): the record names only open sessions, no swap point
+# while a closed session's driver is still ending, and an entry that cannot be adopted is dropped alone. Four reversed
+# witnesses, and swap_adopt_walk's traces of the real drivers checked against SwapAdoptTrace.tla, with each planted
+# fault's walk rejected (a deadlock).
+add_executable(swap_adopt_walk swap_adopt_walk.cpp)
+target_link_libraries(swap_adopt_walk PRIVATE nexus_drivers nexus_durable)
+target_compile_options(swap_adopt_walk PRIVATE ${warnings})
+add_dependencies(model_checks swap_adopt_walk)
+tlc_test(tlc_swap_adopt SwapAdopt SwapAdopt.cfg pass)
+foreach(witness RecordClosed:RecordHeld AllOrNone:SwapKeepsAdoptable Before:SwapKeepsAdoptable ClosedLive:NoOrphan)
+    string(REPLACE ":" ";" parts "${witness}")
+    list(GET parts 0 fault)
+    list(GET parts 1 property)
+    string(TOLOWER "${fault}" lower)
+    tlc_test(tlc_swap_adopt_witness_${lower} SwapAdopt witnesses/WSwapAdopt${fault}.cfg invariant PROPERTY ${property})
+endforeach()
+foreach(seed 1 2 3 4 5 6 7 8)
+    tlc_test(tlc_swap_adopt_trace_seed_${seed} SwapAdoptTrace SwapAdoptTrace.cfg pass
+             SIMPLEWALK swap_adopt_walk DATA SwapAdoptTraceData SEED ${seed} STEPS 300)
+endforeach()
+# Seed 1 swaps around an archived session (record-closed), spoils an entry's reader (all-or-none), and swaps
+# while an archived session's driver is still ending (closed-live).
+foreach(faulty record-closed:1 all-or-none:1 closed-live:1)
+    string(REPLACE ":" ";" parts "${faulty}")
+    list(GET parts 0 fault)
+    list(GET parts 1 seed)
+    tlc_test(tlc_swap_adopt_trace_faulty_${fault}_rejected SwapAdoptTrace SwapAdoptTrace.cfg deadlock
+             SIMPLEWALK swap_adopt_walk DATA SwapAdoptTraceData SEED ${seed} STEPS 300 FAULTY ${fault})
 endforeach()
 
 # A driver that stops reading its input (src/server/drivers.cpp flushInput): taken as broken past Options::maxInput

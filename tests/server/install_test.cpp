@@ -140,6 +140,7 @@ struct World {
     // The target's character, and what the handover does.
     std::string newSession = "login";
     bool newKeepsDrivers = true;
+    bool swapEnds = false;   // the swap ends the server (its record refused both ways): the job starts the target afresh
     bool work = false;
     int handoverExit = -1;   // -1: as the world goes
     int rollbackExit = 0;
@@ -279,7 +280,12 @@ struct Rig {
                 const bool rollingBack = w.handovers.size() > 1;
                 if (rollingBack && w.rollbackExit != 0) return w.rollbackExit;
                 if (!rollingBack && w.handoverExit >= 0) return w.handoverExit;
-                if (w.serving && allowSwap) {
+                if (w.serving && allowSwap && w.swapEnds) {
+                    // The swap ended the server and its drivers; the handover says so and starts the target.
+                    out->push_back(handover::kSwapEndedServer);
+                    w.serving = false;
+                    w.drivers.clear();
+                } else if (w.serving && allowSwap) {
                     // The swap: the same process, its drivers and services.
                     w.build = hash;
                     w.session = hash == kNew ? w.newSession : "login";
@@ -316,6 +322,18 @@ struct Rig {
 };
 
 void testEngine() {
+    // A swap that ended the server (the studio, 2026-12-05): the target serves, started afresh by the job, and the
+    // install fails, saying the drivers' work was cut; never "a quiet point".
+    {
+        Rig g;
+        g.w.swapEnds = true;
+        Result r;
+        CHECK(g.run(r) == kExitFailed);
+        CHECK(has(r.err, "FAILED: the swap ended the server"));
+        CHECK(has(r.err, "was cut"));
+        CHECK(!has(r.out, "quiet point"));
+        CHECK(g.w.events.back() == "failed");
+    }
     // Under the job: a swap, the same process, every driver and service went on; the job is never started.
     {
         Rig g;
