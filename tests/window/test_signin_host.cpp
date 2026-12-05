@@ -267,6 +267,20 @@ void refusesALookalike() {
     CHECK(f.signIn.problem.empty() && f.opened.empty());    // once
 }
 
+// The refusal is said in the profile's words (ui_text sign_in_bad_address, as a reopen of the same offer says it), never
+// C++'s own sentence. Plant: step() words it "<account>'s sign-in address failed validation. Restart ...".
+void refusalSaysThePolicysSentence() {
+    Fixture f("studio.local", "laptop");
+    UiText words;
+    words.sign_in_bad_address = "That sign-in address is not one nexus opens (fixture).";
+    f.signIn.words = &words;
+    const std::string lookalike = "https://claude.com.evil.example/cai/oauth/authorize?redirect_uri=http%3A%2F%2F"
+                                  "localhost%3A54545%2Fcallback&state=fakeStHostXq7wP2";
+    f.signIn.received(offering("tokWindowA1", lookalike, "studio"));
+    f.signIn.step();
+    CHECK(f.opened.empty() && f.signIn.problem == "That sign-in address is not one nexus opens (fixture).");
+}
+
 void deliberateSwitchOnly() {
     Fixture f("studio", "laptop");
     f.signIn.received(offering("tokWindowA1", kUrl, "studio"));
@@ -588,6 +602,7 @@ int main() {
     privateSignInPages();
     deliberateSwitchOnly();
     codeNotTakenNamesItsHarness();
+    refusalSaysThePolicysSentence();
     if (failures != 0) {
         std::fprintf(stderr, "signin host: %d check(s) failed\n", failures);
         return 1;

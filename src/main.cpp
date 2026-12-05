@@ -513,11 +513,11 @@ void pasted(void* context, PrStatus status, PrStringView text) {
 // system, and the one copy out of a buffer that is valid only during its callback.
 
 // A file's bytes read from its path, off the frame thread: exactly `size` bytes, or why not.
-AttachmentLoad readPath(std::string path, std::uint64_t size, std::string failed) {
-    return [path = std::move(path), size, failed = std::move(failed)](std::string* error) {
+AttachmentLoad readPath(std::string path, std::uint64_t size, std::string failed, std::string tooLarge) {
+    return [path = std::move(path), size, failed = std::move(failed), tooLarge = std::move(tooLarge)](std::string* error) {
         std::string bytes;
         if (size > kMaxAttachmentBytes) {
-            *error = failed + " Attachments support 32 MiB per file.";
+            *error = failed + " " + tooLarge;
             return bytes;
         }
         std::ifstream input(std::filesystem::path(std::u8string(path.begin(), path.end())), std::ios::binary);
@@ -619,7 +619,7 @@ void filesRead(void* ctx, PrStatus read, const PrAppDataFile* files, uint32_t co
             r->app.host.failAttachment(id, words.clipboard_size);
         else if (files[i].path.size)
             r->app.host.loadAttachment(id, readPath(std::string(files[i].path.data, files[i].path.size), files[i].size,
-                uiFormat(words.clipboard_file_failed, {{"file", name}})));
+                uiFormat(words.clipboard_file_failed, {{"file", name}}), words.clipboard_size));
         else
             r->files.push_back({id, name, i, files[i].size});
     }

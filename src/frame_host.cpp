@@ -525,7 +525,7 @@ void LinkSignIn::step() {
         // The window's own check of the page's host (sync::parseSignInUrl): nothing is opened, and the flow ends at its
         // deadline. The URL is never shown.
         problemAccount = next.account;
-        problem = next.account + "'s sign-in address failed validation. Restart sign-in on the server.";
+        problem = text().sign_in_bad_address;
     } else if (next.kind == sync::SignInOpener::Step::Kind::Open) {
         if (!loopback && next.privatePage) {
             auto& page = forwards_[next.id];
@@ -1210,7 +1210,7 @@ bool FrameHost::activateSignIn() {
     if (!current) return false;
     if (sync::usesLocalSignInPage(current->info.harness) && !sync::signsInOnDevicePage(current->info.harness) &&
             !signIn.canOpenPage(current->info.harness)) {
-        signInFeedback_.outcome(selectedSession(), "Open nexus on the server machine to sign in to " + choice->name + ". Your draft is kept.");
+        signInFeedback_.outcome(selectedSession(), view->windowApp.surface.words.sign_in_server_machine);
         return true;
     }
     if (offer && !offer->opener.empty()) {
@@ -1407,7 +1407,7 @@ void FrameHost::startLogin(const std::string& account, bool select) {
     }
     if (sync::usesLocalSignInPage(current->info.harness) && !sync::signsInOnDevicePage(current->info.harness) &&
             !signIn.canOpenPage(current->info.harness)) {
-        signInFeedback_.outcome(selectedSession(), "Open nexus on the server machine to sign in to " + accountShownAs(*it) + ".");
+        signInFeedback_.outcome(selectedSession(), view->windowApp.surface.words.sign_in_server_machine);
         return;
     }
     const auto* offer = offerFor(account);
@@ -1541,7 +1541,7 @@ void FrameHost::wireAccountMenu() {
     view->loginAccount = [this](const std::string& account) { startLogin(account); };
     view->logoutTarget = [this](std::string& account, std::string& shown, std::string& next) {
         if (!link || phase != sync::LinkPhase::Connected) {
-            view->problem = "Reconnect to the nexus server before signing out.";
+            view->problem = view->windowApp.surface.words.connect_sign_out;
             return false;
         }
         const auto* choice = activeChoice();
@@ -1876,7 +1876,7 @@ void FrameHost::connect(LinkPort* port, const std::string& serverHost) {
     };
     view->signOut = [this] {
         if (!link || phase != sync::LinkPhase::Connected) {
-            view->problem = "Reconnect to the nexus server before signing out.";
+            view->problem = view->windowApp.surface.words.connect_sign_out;
             return false;
         }
         const auto* choice = activeChoice();
@@ -2384,11 +2384,14 @@ void FrameHost::startReads() {
 }
 
 void FrameHost::startRead(std::uint64_t id, AttachmentLoad load) {
-    auto job = [inbox = inbox_, id, load = std::move(load), wake = uploadWake] {
+    // The sentence for a file over the limit is the profile's (ui_text clipboard_size), copied here: the job runs off
+    // the frame thread, where the policy may be replaced.
+    auto job = [inbox = inbox_, id, load = std::move(load), wake = uploadWake,
+                tooLarge = view->windowApp.surface.words.clipboard_size] {
         LoadedAttachment done{id, {}, {}};
         done.bytes = load(&done.error);
         if (done.error.empty() && done.bytes.size() > kMaxAttachmentBytes)
-            done.error = "Attachments support 32 MiB per file.";
+            done.error = tooLarge;
         if (!done.error.empty()) done.bytes.clear();
         {
             std::lock_guard<std::mutex> hold(inbox->lock);

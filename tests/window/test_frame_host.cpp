@@ -421,6 +421,40 @@ void logoutUsesTheConfirmedAccountAndReturnsToSignIn() {
     CHECK(!w.view.signOut() && w.link.sent.size() == 5);
 }
 
+// The sign-in and sign-out sentences the window says are the profile's (ui_text), never C++ near-copies of them: a
+// sign-out with no link to the server says connect_sign_out (from /logout and from the account card alike), and a
+// sign-in that only a window on the server's machine can open (a mock harness's private page, from a window off that
+// machine) says sign_in_server_machine, from the card's row and from Enter alike. Plant: "Reconnect to the nexus server
+// before signing out." and "Open nexus on the server machine to sign in to <account>." worded in C++.
+void signInSentencesAreThePolicys() {
+    {
+        Window w("chat");
+        w.view.windowApp.surface.words.connect_sign_out = "Sign-out needs the server (fixture).";
+        CHECK(!w.view.signOut() && w.view.problem == "Sign-out needs the server (fixture).");
+        w.view.problem.clear();
+        std::string account, shown, next;
+        CHECK(!w.view.logoutTarget(account, shown, next) && w.view.problem == "Sign-out needs the server (fixture).");
+    }
+    Window w("chat");
+    w.view.windowApp.surface.words.sign_in_server_machine = "Sign in from the server's machine (fixture).";
+    auto session = std::make_shared<sync::SessionView>();
+    session->id = 10;
+    session->info = {"chat", "mock", "personal", "", ""};
+    w.link.state.phase = sync::LinkPhase::Connected;
+    w.link.state.sessions = sync::Sessions({session});
+    w.link.state.sessions.setAIs({{"chat", {{"personal", "Personal", true}}}});
+    w.link.state.sessions.setNextAction(1);
+    w.link.changed = true;
+    w.host.pollLink();
+    const auto tab = w.model.tab(w.model.active()).id;
+    w.link.sent.clear();
+    w.view.accountAction("sign_in:personal");
+    CHECK(w.link.sent.empty() && w.view.signInFeedback(tab) == "Sign in from the server's machine (fixture).");
+    w.view.windowApp.surface.words.sign_in_server_machine = "Only on the server's machine (fixture).";
+    CHECK(w.view.activateSignIn() && w.link.sent.empty());
+    CHECK(w.view.signInFeedback(tab) == "Only on the server's machine (fixture).");
+}
+
 void remoteSignInCardClaimsTheSelectedAccount() {
     for (const std::string harness : {"codex", "antigravity"}) {
         Window w("chat");
@@ -1637,6 +1671,7 @@ void aQuietLinkDrawsNoCaption() {
 }
 
 int main() {
+    signInSentencesAreThePolicys();
     accountSwitchShowsOnThePress();
     modelShowsOnThePress();
     signInShowsOnThePress();
