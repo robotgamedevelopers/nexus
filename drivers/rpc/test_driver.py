@@ -476,6 +476,31 @@ class Protocol(unittest.TestCase):
                     self.assertFalse((account / "sent").exists())
             self.assertFalse(memory.exists())
 
+    def test_the_sub_agent_limit_reaches_each_harness(self):
+        # ais.json's max_subagents (Glenn, 2026-12-05: "They should each have 32 max (this should be configurable)."):
+        # the server's --max-subagents reaches every harness by its own setting, as tests/driver/subagent_limit_cases.json
+        # says, read from what the harness was started with (fake_harness: its command line and its environment); 32
+        # with no flag; nothing for Antigravity, which has no setting. Out of range is refused before any harness runs.
+        cases = json.loads((HERE.parents[1] / "tests/driver/subagent_limit_cases.json").read_text())["cases"]
+        for case in cases:
+            if case["harness"] not in HARNESSES:
+                continue
+            for args in ((["--max-subagents", str(case["max_subagents"])],) +
+                         (((),) if case["max_subagents"] == 32 else ())):
+                with self.subTest(case=case["name"], args=args), self.driver(case["harness"], *args) as (p, account):
+                    self.assertEqual(self.reply(p, 1)[-1]["outcome"], "ok")
+                    said = json.loads((account / "subagent-limit.json").read_text())
+                    self.assertEqual(said, {"args": case["args"], "env": case["env"]})
+        for h in HARNESSES:
+            for bad in ("0", "1025", "x", "2.5"):
+                with self.subTest(h=h, bad=bad), self.driver(h, "--max-subagents", bad) as (p, account):
+                    error = self.read(p)
+                    self.assertEqual(error["code"], "other")
+                    # Refused as every malformed argument is: in one line, before any harness starts.
+                    self.assertIn("Invalid startup arguments", error["cause"])
+                    self.assertEqual(p.wait(timeout=3), 1)
+                    self.assertFalse((account / "subagent-limit.json").exists())
+
     def test_memory_directory_refusals(self):
         with tempfile.TemporaryDirectory() as root:
             for h in ("codex", "grok"):

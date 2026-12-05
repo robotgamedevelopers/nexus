@@ -453,7 +453,7 @@ bool readTranscriptStyle(const PrJson* d, Index obj, TranscriptStyle& style, std
         const auto key = stringAt(d, i);
         if (key != "fill" && key != "ink" && key != "person_ink" && key != "bus_ink" && key != "message_inks" && key != "notice_ink" && key != "status_ink" && key != "switch_email_ink" &&
                 key != "idle_animations" && key != "battery_animation_idle_seconds" && key != "goal_outline_width" && key != "goal_gap" && key != "goal_max_height_percent" && key != "goal_min_height" && key != "goal_padding" && key != "goal_max_width_fraction" && key != "goal_max_height_fraction" && key != "goal_ink" && key != "goal_fill" && key != "caption_padding_x" && key != "caption_padding_y" && key != "tool_gap" && key != "tool_chevron" && key != "tool_chevron_size" && key != "tool_chevron_gap" && key != "tool_chevron_ink" && key != "work_lines" && key != "goal_label" && key != "radius" && key != "show_notices" && key != "hidden_notice_fragments" && key != "hidden_tool_prefixes" && key != "hide_mode" && key != "show_tools" && key != "reply_width" && key != "reply_measure" && key != "markdown" && key != "conversation_panel" && key != "tool_previews" && key != "tool_prompts" && key != "tool_inks" && key != "list_gap_em" && key != "list_item_gap_lines" && key != "heading_gap_lines" && key != "lead_gap_lines" &&
-                key != "panel_fill" && key != "link_ink" && key != "pending_text_pulse" && key != "pending_text_seconds" && key != "pending_dash_seconds" && key != "pending_outline_width" && key != "modal_outline_width" && key != "modal_pulse_slowdown" && key != "sent_outline_width" && key != "sent_outline_ink" && key != "read_path_ink" && key != "command_ink" && key != "code_ink" && key != "code_fill" &&
+                key != "panel_fill" && key != "link_ink" && key != "pending_text_pulse" && key != "pending_text_seconds" && key != "pending_dash_seconds" && key != "pending_outline_width" && key != "modal_outline_width" && key != "modal_pulse_slowdown" && key != "disconnected_outline_still" && key != "sent_outline_width" && key != "sent_outline_ink" && key != "read_path_ink" && key != "command_ink" && key != "code_ink" && key != "code_fill" &&
                 key != "code_background" && key != "code_padding" && key != "code_radius" && key != "code_size_offset" &&
                 key != "glyph_peak" && key != "glyph_seconds" && key != "glyph_stagger" &&
                 key != "person_bold" && key != "person_flash_peak" && key != "person_flash_seconds" &&
@@ -690,6 +690,7 @@ bool readTranscriptStyle(const PrJson* d, Index obj, TranscriptStyle& style, std
         readPoints(d, obj, {"pending_outline_width", 21}, style.pendingOutlineWidth, 0, 8) &&
         readPoints(d, obj, {"modal_outline_width", 19}, style.modalOutlineWidth, 0, 8) &&
         readPoints(d, obj, {"modal_pulse_slowdown", 20}, style.modalPulseSlowdown, 1, 20) &&
+        readFlag(d, obj, {"disconnected_outline_still", 26}, style.disconnectedOutlineStill) &&
         readPoints(d, obj, {"radius", 6}, style.radius, 0, 64) &&
         readFlag(d, obj, {"show_notices", 12}, style.showNotices) && readFlag(d, obj, {"show_tools", 10}, style.showTools) &&
         readPoints(d, obj, {"list_item_gap_lines", 19}, style.listItemGapLines, 0, 4) &&
@@ -814,6 +815,8 @@ bool readSurface(const PrJson* doc, AccountSurface& surface) {
                 !readPoints(doc, drop, {"tab_move_threshold", 18}, menu.tabMoveThreshold, 4, 128) ||
                 !readPoints(doc, drop, {"dialog_text_em", 14}, menu.dialogTextEm, 4, 80) ||
                 !readPoints(doc, drop, {"hover_opacity", 13}, menu.hoverOpacity, 0, 1) ||
+                !readFlag(doc, drop, {"join", 4}, menu.join) ||
+                !readPoints(doc, drop, {"join_radius", 11}, menu.joinRadius, 0, 64) ||
                 !readColor(doc, drop, {"fill", 4}, menu.fill) || !readColor(doc, drop, {"ink", 3}, menu.ink) ||
                 !readColor(doc, drop, {"hover_fill", 10}, menu.hoverFill) ||
                 !readColor(doc, drop, {"mark_ink", 8}, menu.markInk)) return false;
@@ -963,6 +966,7 @@ bool readSurface(const PrJson* doc, AccountSurface& surface) {
         metricsValue.selection_opacity > 1 || metricsValue.transcript_selection_opacity > 1 ||
         metricsValue.prompt_markup_opacity < 0 || metricsValue.prompt_markup_opacity > 1 ||
         metricsValue.scanner_spread < 0.01 || metricsValue.scanner_decay_seconds > 3 ||
+        metricsValue.scanner_share_percent < 1 || metricsValue.scanner_share_percent > 100 ||
         metricsValue.scanner_glow_radius > 64 || metricsValue.scanner_glow_strength > 1 || metricsValue.scanner_core > 1 ||
         metricsValue.cursor_glow_radius > 64 || metricsValue.cursor_glow_strength > 1 ||
         metricsValue.window_width < 100 || metricsValue.window_height < 100 ||

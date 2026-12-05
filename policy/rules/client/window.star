@@ -68,8 +68,9 @@ _COMMAND_HELP = [
     (["/goal <text>"], "/goal", "Set goal"),   # Glenn, 2026-12-02: "Remove (repeated every 5m)"
     (["/goal"], "/goal", "Show goal"),
     (["/goal clear"], "/goal", "Clear goal"),
-    # One row: /name alone, which clears the name, works when typed and is in docs/policy.md's command table (two rows
-    # left the Conversation column more than two rows taller than the others: help_overlay_unit popupOverADimmedWindow).
+    # One row: /name alone, which shows the name, and /name clear work when typed and are in docs/policy.md's command
+    # table (two rows left the Conversation column more than two rows taller than the others: help_overlay_unit
+    # popupOverADimmedWindow).
     (["/name <words>"], "/name", "Name session"),
     (["/stop"], "/stop", "Stop AI"),
     # The effort is optional (/model fable works); shown because it is the common path (Glenn, 2026-12-02: "make sure
@@ -186,8 +187,8 @@ _COMMANDS = {
     "/model": ("server", False),
     "/effort": ("server", False),
     "/goal": ("server", False),
-    # /name <words> names the session in its AI's list; /name alone clears the name (the server keeps it: SessionInfo
-    # name).
+    # /name <words> names the session in its AI's list; /name clear clears the name; /name alone answers with the name
+    # (the server keeps it: SessionInfo name).
     "/name": ("server", False),
     "/compact": ("server", False),
     "/clear": ("server", False),
@@ -203,6 +204,15 @@ _COMMANDS = {
 
 # The commands that run in every state and never go to the AI as a prompt: every one that needs no model.
 _NEXUS_COMMANDS = [name for name, (answered, needs_model) in _COMMANDS.items() if not needs_model]
+
+# Whether a prompt's text is a Nexus command (/help, or a name of prompt_commands, stock _NEXUS_COMMANDS): such a command
+# runs directly, in every state, and is never held, queued behind a bubble or sent to the AI as a prompt (AGENTS.md "Slash
+# commands run directly"). Any other text, a line starting with "/" that is no command among it, is a prompt, and keeps
+# every row of the LOCKED table (AGENTS.md "Prompts and sending"; "a `/` line nexus does not know goes to the AI as any
+# prompt").
+def _nexus_command(text, config):
+    words = text.split()
+    return bool(words) and (words[0] == "/help" or words[0] in config.get("prompt_commands", _NEXUS_COMMANDS))
 
 # The keys that open the model and effort pickers on an AI's prompt; a repeat of a picker's own key steps to its next
 # choice. A fork changes or empties them with model_effort_keys in its config.
@@ -231,6 +241,24 @@ def _close_words(config):
     words = dict(_CLOSE_SESSION)
     words.update(config.get("close_session", {}))
     return words
+
+# Two shapes that meet are one shape (Glenn, 2026-12-05: "Maybe you could make the menus for sessions a unified bubble?
+# eg. "Rowan" and then one nice bubble, all inner and outer edges rounded as the two join." and "I think this is our
+# design language. No square edges."). A menu that drops from a tab (the session menu, and on a touch screen the
+# account menu) is drawn with the tab's highlight as one filled shape in the menu's fill: the gap between them bridged,
+# every outer corner rounded (the tab's at tab_style selected_radius, the menu's at account_menu radius), and every inner
+# corner where the tab's edge meets the menu's a concave fillet of join_radius points, which shrinks with the step
+# between the edges when the step is narrower (src/joined_shape.h, the one builder: view.cpp joinedPanel). join False
+# draws the menu as its own box under the tab again. A fork changes either in account_menu in its config.
+_JOIN_DEFAULTS = {
+    "join": True,
+    "join_radius": 10,
+}
+
+def _account_menu(config):
+    menu = dict(_JOIN_DEFAULTS)
+    menu.update(config.get("account_menu", {}))
+    return menu
 
 # The window's modals, as data (Glenn, 2026-12-04: "There should be standardized code that can just be called by
 # starlark to create these type of model dialogs", "All modals should be one thing, with configuration passed in from
@@ -726,12 +754,13 @@ _WINDOW_KEYS = dict([("Command+" + digit, "tab_" + str(pos + 1)) for pos, digit 
     # A new session of the AI whose tab is in front, shown in that tab (Glenn, 2026-12-04; AGENTS.md "Sessions";
     # src/sync/tab_sessions.h newSession). Nothing was bound to it before.
     ("Command+N", "new_session"),
-    # The session menu under the AI's tab, from the keyboard: the first press opens it with the shown session lit, each
-    # press after moves the light up or down a row, stopping at the ends unless ui_flags session_menu_wrap_sessions;
+    # The session menu under the AI's tab, from the keyboard: the first press opens it with the light one step from the
+    # shown session (Down the next, Up the previous; the shown one keeps its mark), each press after moves the light up
+    # or down a row, wrapping at the ends (ui_flags session_menu_wrap_sessions, shipped true: Glenn, 2026-12-05, "let's
+    # add wrapping around, and always go +1 or -1 from the current session");
     # Enter shows the lit session, Escape closes it with no change (src/view.cpp commandSessionMenu, routeSessionMenu;
     # Glenn, 2026-12-04: "OK cmd-up/down should show the menu under the AI, and select it there, so i know which session
-    # i'm using", "i then press enter to select", "or esc to abort"; "up/down might not wrap either, i'll have to see
-    # how it feels. maybe it should not wrap. yes."). One step a press (not in repeating_keys). They
+    # i'm using", "i then press enter to select", "or esc to abort"). One step a press (not in repeating_keys). They
     # scrolled the transcript to its top and bottom before, which moved to Command-Option-Up and Down
     # (transcript_scroll_keys).
     ("Command+ArrowUp", "previous_session"),
@@ -1014,7 +1043,7 @@ def handle(event, state, config):
             "tab_style": config.get("tab_style", {}),
             "notification_quiet_ais": config.get("notification_quiet_ais", []),
             "hide_when_apps_open": config.get("hide_when_apps_open", ["com.blacktree.Quicksilver"]),
-            "account_menu": config.get("account_menu", {}),
+            "account_menu": _account_menu(config),
             "modals": _modals(config),
             "overlay_opacity": config.get("overlay_opacity", 1),  # fully opaque (Glenn, 2026-12-04: "100% opacity the end. go.")
             "tab_groups": groups,
@@ -1029,7 +1058,7 @@ def handle(event, state, config):
         words = state.get("ui", {}).get("draft", "").split()
         # A Nexus command (_COMMANDS) runs in every state, out of credits and signed out too: the account reminder's
         # Enter (client/accounts.star) and the window's sign-in leave it to the prompt, and it never goes to the AI.
-        window["prompt_command"] = bool(words) and (words[0] == "/help" or words[0] in config.get("prompt_commands", _NEXUS_COMMANDS))
+        window["prompt_command"] = _nexus_command(state.get("ui", {}).get("draft", ""), config)
         # This answer reads a draft whose first character is neither "/" nor whitespace only as "not empty" (every use
         # of ui.draft below looks for a command at its start), so the window asks again for a keystroke into such a
         # draft only when it starts or stops being one: typing never waits on these rules (Glenn, 2026-12-02: "every
@@ -1236,7 +1265,8 @@ def handle(event, state, config):
             if state.get("busy", False) and state.get("queued", 0) > 0:
                 return [{"op": "nudge"}, {"op": "take_queue"}]
             return [{"op": "nudge"}]
-        if config.get("hold_on_enter", False) and not state["text"].lstrip().startswith("/"):
+        # A Nexus command runs directly (_nexus_command); every other text, "/" first or not, takes the table's rows.
+        if config.get("hold_on_enter", False) and not _nexus_command(state["text"], config):
             # The full send (Glenn, 2026-12-02: "if i have a bubble, and I go cmd-enter, that's a "full send" which is
             # send the queue + interrupt (one step)"): while the AI works, Command-Enter sends the bubble and
             # interrupts for it, with the nudge; idle, there is nothing to interrupt, and it is a send.

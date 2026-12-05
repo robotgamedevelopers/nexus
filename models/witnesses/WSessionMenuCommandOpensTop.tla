@@ -1,6 +1,6 @@
 --------------------- MODULE WSessionMenuCommandOpensTop ---------------------
-\* Reversed witness: Command-Up/Down opens the menu with its top row lit, whatever session the tab shows, so the person
-\* cannot see which session they are using. CommandOpensOnTheShown must reject it.
+\* Reversed witness: Command-Up/Down opens the menu with its top row lit, whatever session the tab shows, not one step
+\* from the shown session. CommandOpensOnTheShown must reject it.
 EXTENDS SessionMenu
 
 BrokenCommand == \E k \in {"up", "down"} :

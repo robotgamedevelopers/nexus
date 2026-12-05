@@ -86,6 +86,27 @@ int main() {
     CHECK(plan("Command+Shift+Enter", "", 0, true, true) == Delivery::Release && nudged && interrupted);
     CHECK(plan("Command+Shift+Enter", "now", 0, false, false) == Delivery::Release && nudged && !interrupted);
     CHECK(plan("Command+Shift+Enter", "", 0, false, true) == Delivery::Release && nudged && !interrupted);
+    // A line starting with "/" that is no nexus command is a prompt like any other, and keeps every row of the LOCKED
+    // table (AGENTS.md "Prompts and sending"; "a `/` line nexus does not know goes to the AI as any prompt"): Enter
+    // holds it, Command-Enter with a bubble is the full send, with none a send, and Command-Shift-Enter the force full
+    // send. Plant: hold_on_enter's rows skipping every draft that starts with "/" (as v1.0.19 did), and this fails.
+    for (const std::string text : {"/usr/local is full", "/frobnicate", "  /tmp/x.log"}) {
+        CHECK(plan("Enter", text, 0, true, false) == Delivery::Hold && !nudged && !interrupted);
+        CHECK(plan("Enter", text, 0, false, true) == Delivery::Hold && !nudged && !interrupted);
+        CHECK(plan("Command+Enter", text, 0, true, true) == Delivery::Release && nudged && interrupted);
+        CHECK(plan("Command+Enter", text, 0, false, true) == Delivery::Release && nudged && !interrupted);
+        CHECK(plan("Command+Enter", text, 0, true, false) == Delivery::Release && !nudged && !interrupted);
+        CHECK(plan("Command+Shift+Enter", text, 0, true, false) == Delivery::Release && nudged && interrupted);
+        CHECK(plan("Command+Shift+Enter", text, 0, false, false) == Delivery::Release && nudged && !interrupted);
+    }
+    // A nexus command (window.star _COMMANDS) runs directly, never held or queued behind a bubble (AGENTS.md "Slash
+    // commands run directly"; "A command nexus answers ... is never sent to the AI as a prompt and runs in every
+    // state"): Enter sends it at once, Command-Enter as ever, with no nudge.
+    for (const std::string text : {"/info", "/model opus", "/goal ship it", "/usage"}) {
+        CHECK(plan("Enter", text, 0, true, true) == Delivery::Send && !nudged && !interrupted);
+        CHECK(plan("Enter", text, 0, false, false) == Delivery::Send && !nudged && !interrupted);
+        CHECK(plan("Command+Enter", text, 0, true, true) == Delivery::Queue && !nudged && !interrupted);
+    }
     // The one interrupt (Glenn, 2026-12-02: "I should only be able to interrupt, if there are queued up messages
     // ready to send, and I have sent them, but the AI has not actually processed them yet."): over every prompt key,
     // draft, queue, working or idle, and held or not, the client plans the take only for an empty Enter while the AI

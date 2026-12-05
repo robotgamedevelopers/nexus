@@ -1384,6 +1384,7 @@ Output Supervisor::into(const std::string& text, bool followUp, Millis now, bool
         command(Command::Kind::Write, {}, line.line);
         if (!person) {
             out_.busWritten.push_back(text);
+            if (std::string id = sync::busHeaderId(text); !id.empty()) out_.busIds.push_back(std::move(id));
         }
         return finish();
     }
@@ -1853,8 +1854,13 @@ void Supervisor::writeNext() {
         peerTurn_ = peer != peerWaiting_.end();
         if (peerTurn_) peerWaiting_.erase(peer);
         wake = std::exchange(wakeNext_, false);
-        if (batchBus() || sync::busPrompt(openPrompt_)) {
+        if (batchBus()) {
             out_.busWritten.push_back(openPrompt_);
+            for (std::string& id : batchIds_) out_.busIds.push_back(std::move(id));
+            batchIds_.clear();
+        } else if (sync::busPrompt(openPrompt_)) {
+            out_.busWritten.push_back(openPrompt_);
+            if (std::string id = sync::busHeaderId(openPrompt_); !id.empty()) out_.busIds.push_back(std::move(id));
         }
         // After an interruption the turn opens with the return summary, before anything else, listing what is in
         // flight besides what this turn gives; never on a turn the harness woke itself for, which keeps it for the
@@ -1922,6 +1928,9 @@ bool Supervisor::batchBus() {
         return false;
     }
     openPrompt_ = std::move(joined);
+    batchIds_.clear();
+    for (const std::string& part : parts)
+        if (std::string id = sync::busHeaderId(part); !id.empty()) batchIds_.push_back(std::move(id));
     return true;
 }
 

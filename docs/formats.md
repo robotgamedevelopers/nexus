@@ -288,7 +288,7 @@ server's state is.
   0, no notice pending), the turn that carried it (`u64`, 0: not yet written to a driver) and why it is being sent
   again (`u8`: 0 it is not, 1 nexus restarted, 2 its driver ended, before that turn was confirmed), then the newer
   evidence seen while it was in flight (`u32` count, each line `str`), kept apart from the notice; last in a
-  SetDriver change (after `0xA7`/`0xA8`) and last in a session's snapshot frame (after `0xAB`). Written only when a
+  SetDriver change and last in a session's snapshot frame (after `0xAA`, the open turn's mail). Written only when a
   notice is pending or a driver is alive. Absent: **nothing owed and no driver alive**, as in every older record; that
   claims least, since a server that reads no mark says nothing rather than guessing. A server that restores a session
   whose mark says a driver is alive never saw that driver end, so it tells the AI that driver's work is unknown; one
@@ -300,8 +300,8 @@ server's state is.
   so a record without one reads in a build before them; one with one is refused there and the swap goes back), and
   no alive mark: the adopting image takes a driver alive from its phase. Not in `schema/Nexus.schema` (the store is
   not on schema's tables yet, as `0xA6` to `0xA9` are not): `sync::kSchemaBuild` does not move.
-  The tag is `0xAE`, not the next free byte: `0xAA` was taken by other changes in flight at the same time (a
-  session archived, a turn's mail), and `0xAC` and `0xAD` are left for them, so no byte ever has two meanings.
+  The tag is `0xAE`, not the next free byte: `0xAA` is the open turn's mail, and `0xAC` and `0xAD` were left for
+  other changes in flight at the same time (a session archived), so no byte ever has two meanings.
 - Absent summary flag: **none owed**. An absent session account means the owner of the harness ID is unknown.
   The server starts a new harness session and provides recent transcript entries on its first send. An explicitly
   empty account identifies the accountless harness. A known account may resume in the same working directory,
@@ -544,7 +544,7 @@ For Claude from a window on another machine than its server (an iPhone, an iPad,
 ### Session names
 
 `SessionInfo.name`, `harness_name` and `prompt_name` are appended table fields (read through: no format number moves,
-rule 5). `name` is the person's (`/name <words>`; `/name` alone empties it), `harness_name` the harness's own for the
+rule 5). `name` is the person's (`/name <words>`; `/name clear` empties it), `harness_name` the harness's own for the
 session, `prompt_name` the short name the server takes once from the person's first prompt that is not a slash command
 (`sync/tab_sessions.h` `shortName`). A window shows the first that is not empty (`sessionLabel`). A reader from before
 skips them; a writer from before leaves them empty, and the window then names the session from the first prompt it
@@ -554,10 +554,11 @@ positions). A session with no names writes no tag, so its bytes are as before; a
 trailing extension, and rewriting the session there drops the names (`store_unit_names`).
 
 `Action.opening` (a `bool`, appended: read through, no number moves) marks the prompt a window sends by itself to a
-session Command-N made (`ui_text` `session_new_prompt`): the server sends it as any prompt and takes no `prompt_name`
-from it, so the person's first typed prompt names the session. A server from before skips the field and names the
-session from that prompt; the window then labels the session past it (`sessionLabel` skips a `prompt_name` and a first
-prompt that are the configured opening text). A window from before leaves it false.
+session Command-N made (`ui_text` `session_new_prompt`): the server sends it to the AI as any prompt, keeps no person's
+entry of it in the transcript (it goes to the AI only, never on the screen), and takes no `prompt_name` from it, so
+the person's first typed prompt names the session. A server from before skips the field, writes its entry as the
+person's message and names the session from that prompt; the window then labels the session past it (`sessionLabel`
+skips a `prompt_name` and a first prompt that are the configured opening text). A window from before leaves it false.
 
 ### Closed sessions
 
@@ -583,12 +584,14 @@ carries no tag, so after rolling forward again that session stays open.
 ### Clean sessions
 
 `SessionInfo.clean` (bool) is an appended table field (read through: no format number moves). The server sets it on a
-session it makes and clears it for good once anything but a notice goes into it (`sync::applyStoredStep`); Command-W
+session it makes and clears it for good once anything but a notice, an AI's entry or a tool's goes into it
+(`sync::applyStoredStep`, `sync::keepsClean`: Command-N's opening keeps no entry and the AI's answer to it is no work
+of the person's); Command-W
 archives a clean session with no question, the same archive as a confirmed one (`sync::archivesWithoutAsking`). A
 reader from before skips the field; a writer from before leaves it false, and the window then judges from the entries
 it holds. The store appends an optional tag `0xAB` (no payload) after the names (`0xA9`), in a framed SetInfo change
 and at the end of the session's snapshot frame. Only the SetInfo that makes a session can set it; a later one keeps it
-as held; a step with an append of any kind but a notice (2), or an enqueue, clears it, as does a close, on commit and
+as held; a step with an append of any kind but an AI's (1), a notice (2) or a tool's (3), or an enqueue, clears it, as does a close, on commit and
 on replay alike (`Store::apply`). A session without the tag reads as not clean, so every older store reads as before;
 an older reader skips the tag as any trailing extension (`store_unit_clean`, `durable_unit_clean`).
 ### Attention marks, the window's view and plain-language notices

@@ -937,6 +937,9 @@ void test_friend_status() {
     CHECK(has(full, "\nada\trestarts today\t2\n"));
     CHECK(has(full, "\nada\tsays\tnothing\tnot said if taking new work\n"));
     CHECK(has(full, "\nada\tseat\tadmin"));
+    // The sub-agents it may run at once, as its driver gave its harness (ais.json max_subagents: 32 unless it says),
+    // and the children running now (its last child gone above).
+    CHECK(has(full, "\nada\tsub-agents\tat most 32 at once\t0 children running now"));
     CHECK(full.find("\nbo\t") == std::string::npos);
     // The restarts are today's: the next day has none.
     now += 86'400'000;
@@ -1441,8 +1444,7 @@ void test_native_bus_held() {
               "WAKE FAILED at 2025-12-01T12:03:10Z: bo's driver could not be started for it; nexus starts it again for "
               "what waits.");
         clock += 1000;
-        hub.busWritten(bo, "2 messages from other AIs waited for you.\n\n[1 of 2]\n" + driver.given[0] + "\n\n[2 of 2]\n" +
-                           driver.given[1]);
+        CHECK(hub.busWritten(bo, {first, second}));
         CHECK(hub.busDelivery(1, first) == "DELIVERED at 2025-12-01T12:03:11Z: bo was given it in a turn.");
         CHECK(hub.busDelivery(1, second) == "DELIVERED at 2025-12-01T12:03:11Z: bo was given it in a turn.");
         // The sender asks by the status query; an id it did not send is answered so, in words.
@@ -1471,6 +1473,79 @@ void test_native_bus_held() {
     hub.useAccounts(registry, nullptr);
     CHECK(hub.busDelivery(1, first) == "DELIVERED at a time not known (before the server last started): bo was given it "
           "in a turn.");
+
+    // A restart cut turn 4, the one both were written in (its record names them: DriverState::turnMail; cold audit
+    // 2026-12-05: "delivered" was recorded when the write was decided, and a server that died before the bytes went
+    // left them unread). Both come back in the order they were written, under their own ids, and are given again after
+    // the server's own prompt to go on, saying so to their recipient; the third, given and not written, is not in it.
+    // What their ids say is queued again, and why.
+    DriverState cut;
+    cut.openTurn = 4;
+    cut.turnMail = {first, second};
+    cut.waiting = {"go on", "later prompt"};
+    cut.waitingGoals = {1};
+    const auto serverFirst = [](const std::string& p) { return p == "go on"; };
+    const auto back = hub.cutTurnMail(bo, cut);
+    CHECK(back && back->size() == 2 && (*back)[0].id == first && (*back)[1].id == second &&
+          (*back)[0].sender == "ada" && (*back)[0].subject == "Plan");
+    std::vector<std::string> replay;
+    for (const auto& c : *back) replay.push_back(Hub::replayPrompt(c.prompt));
+    CHECK(has(replay[0], "(id " + first + ")") && has(replay[0], "you may already have read it and acted on it"));
+    CHECK(sync::busHeaderId(replay[0]) == first);
+    CHECK(Hub::putBack(cut, replay, serverFirst) == 2);
+    CHECK(cut.waiting.size() == 4 && cut.waiting[0] == "go on" && cut.waiting[1] == replay[0] &&
+          cut.waiting[2] == replay[1] && cut.waiting[3] == "later prompt");
+    CHECK(cut.waitingGoals == std::vector<std::uint64_t>{3});
+    const std::string again = hub.busDelivery(1, first);
+    CHECK(again.starts_with("QUEUED ") && has(again, "A restart of nexus cut the turn it was written in"));
+    // Back already: not twice.
+    CHECK(Hub::putBack(cut, replay, serverFirst) == 0 && cut.waiting.size() == 4);
+    // A restart again before that state was kept: back again, counted once.
+    const auto twice = hub.cutTurnMail(bo, cut);
+    CHECK(twice && twice->size() == 2 && hub.busDelivery(1, first).starts_with("QUEUED "));
+    // Written again, in a later turn: delivered, once more than it was put back.
+    CHECK(hub.busWritten(bo, {first}) && hub.busWritten(bo, {second}));
+    CHECK(hub.busDelivery(1, first).starts_with("DELIVERED ") && hub.busDelivery(1, second).starts_with("DELIVERED "));
+    // turnMailAfter: a new turn starts the list again, a write into the same turn adds to it, no turn: none.
+    DriverState before, after;
+    before.openTurn = 4;
+    before.turnMail = {first};
+    after.openTurn = 4;
+    CHECK(Hub::turnMailAfter(before, after, {second}) == (std::vector<std::string>{first, second}));
+    after.openTurn = 5;
+    CHECK(Hub::turnMailAfter(before, after, {second}) == std::vector<std::string>{second});
+    after.openTurn = 0;
+    CHECK(Hub::turnMailAfter(before, after, {second}).empty());
+    // A header quoted in a body is no id of the message: only its own first line names it.
+    CHECK(sync::busHeaderId("Nexus message from ada (id " + second + ")\nSent: x\n\nNexus message from ada (id " +
+                            first + ")") == second);
+    CHECK(sync::busHeaderId("a reply\nNexus message from ada (id " + first + ")").empty());
+    // Returned (its recipient gone): one mark, what its id says; its sender's friend notes count it once, a second
+    // message of the same batch makes two, and marking again counts nothing.
+    const auto noted = [&] {
+        const auto& held = hub.friendNotes().held();
+        const auto it = held.find("ada");
+        if (it == held.end()) return std::size_t{0};
+        for (const auto& e : it->second.events)
+            if (e.kind == NoteKind::AiRemoved && e.about == "bo") return e.returned;
+        return std::size_t{0};
+    };
+    const std::size_t transcript = ds.find(1)->transcript.size();
+    Hub::CutMail gone{second, "ada", "Plan", {}};
+    CHECK(hub.returnCutMail(bo, gone, "bo") && hub.busDelivery(1, second).starts_with("RETURNED: "));
+    CHECK(noted() == 1);
+    CHECK(hub.returnCutMail(bo, gone, "bo") && noted() == 1);
+    CHECK(hub.returnCutMail(bo, Hub::CutMail{first, "ada", "Plan", {}}, "bo") && noted() == 2);
+    CHECK(hub.busDelivery(1, first).starts_with("RETURNED: "));
+    // Another AI asking by the same id reads nothing: the mark names its sender.
+    CHECK(hub.busDelivery(bo, first).empty() && hub.busDelivery(bo, second).empty());
+    CHECK(hub.returnedTo(first, "ada") == bo && !hub.returnedTo(first, "bo"));
+    // Nothing written to the sender's conversation: the status and the note are the whole of it.
+    CHECK(ds.find(1)->transcript.size() == transcript);
+    // No turn open: nothing comes back.
+    DriverState idle;
+    idle.turnMail = {first};
+    CHECK(hub.cutTurnMail(bo, idle) && hub.cutTurnMail(bo, idle)->empty());
 }
 
 // Coming back (docs/coming-back.md; models/Ledger.tla): what an AI declares it owns, its presence, the ledger and the
@@ -2103,8 +2178,11 @@ void test_archive_writes_nothing() {
 
 // Glenn, 2026-12-04: "so there is a dirty flag per-session, and if not dirty, no confirm"; the owner: "there is only
 // archive". A session the server makes is clean until anything but a notice goes into it, and stays so across a
-// restart; a clean session archives like any other, and the store keeps it closed and not clean. Plant: drop
-// `out.clean = i.clean` from durable.cpp toInfo; session 3 reads dirty after the restart.
+// restart; a clean session archives like any other, and the store keeps it closed and not clean. Command-N's opening
+// prompt and the AI's answer to it leave a session clean (Glenn, 2026-12-05: "when I cmd-w on a session, "Let's begin"
+// is marking it dirty, and it shouldn't :)"), and it loads clean after a restart; a dirty one loads dirty. Plants: drop
+// `out.clean = i.clean` from durable.cpp toInfo (session 3 reads dirty after the restart); let an AI's entry dirty a
+// session in applyStoredStep or Store::apply (session 1 reads dirty).
 void test_clean() {
     store::MemFs fs;
     store::StoreOptions options;
@@ -2117,6 +2195,10 @@ void test_clean() {
         CHECK(hub.apply(create(2, "ada", 1), &why, "w"));
         CHECK(hub.apply(create(3, "ada", 1), &why, "w"));
         CHECK(hub.apply(act(4, ActionKind::Send, 2, "hello"), &why, "w"));
+        auto opening = act(5, ActionKind::Send, 1, "Let's begin");
+        opening.opening = true;
+        CHECK(hub.apply(opening, &why, "w"));
+        CHECK(!ds.find(1)->transcript.empty() && ds.find(1)->transcript.back()->kind == EntryKind::AI);
         CHECK(ds.find(1)->info.clean && !ds.find(2)->info.clean && ds.find(3)->info.clean);
         CHECK(hub.state().find(3) != nullptr && hub.state().find(3)->info.clean);
     }
@@ -2128,7 +2210,7 @@ void test_clean() {
         std::string why;
         CHECK(ds.find(1)->info.clean && !ds.find(2)->info.clean && ds.find(3)->info.clean);
         CHECK(hub.state().find(3) != nullptr && hub.state().find(3)->info.clean);
-        CHECK(hub.apply(act(5, ActionKind::Close, 3, std::string(kArchiveClose)), &why, "w"));
+        CHECK(hub.apply(act(6, ActionKind::Close, 3, std::string(kArchiveClose)), &why, "w"));
         CHECK(ds.closed(3) && ds.find(3) == nullptr && hub.state().find(3) == nullptr);
     }
     fs.crash(fs.plan_all(false));

@@ -38,6 +38,7 @@
 #include "server/ai_health.h"
 #include "server/credits_book.h"
 #include "server/one_home.h"
+#include "server/usage_lookup.h"
 #include "server/ai_readiness.h"
 #include "server/builds.h"
 #include "server/bus_inbox.h"
@@ -484,7 +485,7 @@ private:
     // AIs with no bus listener of their own are hooked there, so that nova-sprint finds them on the bus.
     std::string sprintBus_;
     void refreshSubscriptionUsage(bool startNew);
-    std::optional<nexus::Command> usageCommand(const accounts::Account& slot);
+    std::optional<nexus::Command> usageCommand(const accounts::Account& slot, std::string* why);
     // The usage lookups in flight, by account: one each, with the login it was started for (a result for a slot whose
     // email or provider changed meanwhile says nothing).
     struct UsageLookup {
@@ -1427,7 +1428,13 @@ void Server::control(int fd) {
         handoverStop_ = true;
         return;
     }
+    // Refused while a swap is pending (Handover.tla SwapNotDraining): the swap ends first, by itself.
     if (request == "drain") {
+        if (const std::string refused = drainRefusal(swapTarget_); !refused.empty()) {
+            std::fprintf(stderr, "nexus-server: `drain` refused: a swap to build %s is pending\n", swapTarget_.c_str());
+            writeAll(fd, refused + "\n");
+            return;
+        }
         drain_.request(static_cast<std::uint64_t>(nowMs()));
         writeAll(fd, "OK\n");
         return;
@@ -2360,46 +2367,63 @@ void Server::serveUpdates(Millis now) {
 // per account per five minutes, but once more after the account's reset time arrived (Glenn, 2026-12-01: "the
 // exception being I think if the account reset time has arrived!"); never on a timer, at a start, a swap or a deploy,
 // so an account no one uses or asks about is never contacted. The hub keeps both rules (sync/credit_checks.h) and
-// hands over the accounts to look up; here each runs on its own thread, one in flight per account, bounded at 15 s,
-// and every account taken is answered: with what the lookup read, or with nothing (no lookup exists for it, it could
-// not start, it failed, or its account changed meanwhile), which claims nothing either way.
+// hands over the accounts to look up; here each runs on its own thread, one in flight per account, bounded at
+// sync::kUsageLookupSeconds, and every account taken is answered: with what the lookup read, or with nothing (no lookup
+// exists for it, it could not start, it failed, it timed out, or its account changed meanwhile), which claims nothing
+// either way. Never silently (Glenn, 2026-12-05): each end is one line in the server log (server/usage_lookup.h) and
+// is what the next /usage says when there is no reading to show.
 void Server::refreshSubscriptionUsage(bool startNew) {
     const auto* registry = hub_->accounts();
+    const auto told = [](const std::string& line) { std::fprintf(stderr, "nexus-server: %s\n", line.c_str()); };
     for (auto it = usageLookups_.begin(); it != usageLookups_.end();) {
         if (it->second.result.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
             ++it;
             continue;
         }
         const auto result = it->second.result.get();
-        std::optional<sync::UsageReading> reading;
+        auto outcome = usageLookupOutcome(result);
         const auto* slot = registry ? registry->account(it->first) : nullptr;
-        if (slot && slot->provider == it->second.provider && slot->email == it->second.email &&
-            hub_->signedIn().contains(slot->name) && result.end == CommandResult::End::Exited && !result.code) {
-            reading = sync::readUsage(result.out);
+        if (!slot || slot->provider != it->second.provider || slot->email != it->second.email ||
+                !hub_->signedIn().contains(slot->name)) {
+            outcome = {std::nullopt, {sync::LookupEnd::NoLookup, 0, "account_changed"}};
         }
-        if (hub_->usageLooked(it->first, reading)) usageChanged_ = true;
+        told(usageLookupLogLine(it->first, outcome, &result));
+        if (hub_->usageLooked(it->first, outcome.reading, outcome.end)) usageChanged_ = true;
         it = usageLookups_.erase(it);
     }
     for (const std::string& name : hub_->takeUsageAsked()) {
+        // One in flight per account: that one answers (the hub hands an account over only once it is answered).
+        if (usageLookups_.contains(name)) continue;
         const auto* slot = registry ? registry->account(name) : nullptr;
         std::optional<nexus::Command> command;
-        if (startNew && slot && !usageLookups_.contains(name)) command = usageCommand(*slot);
+        std::string why = !slot ? "no_account" : !startNew ? "server_stopping" : std::string();
+        if (why.empty()) command = usageCommand(*slot, &why);
         if (!command) {
-            if (hub_->usageLooked(name, std::nullopt)) usageChanged_ = true;
+            const UsageLookupOutcome outcome{std::nullopt, {sync::LookupEnd::NoLookup, 0, why}};
+            told(usageLookupLogLine(name, outcome, nullptr));
+            if (hub_->usageLooked(name, std::nullopt, outcome.end)) usageChanged_ = true;
             continue;
         }
         usageLookups_[name] = UsageLookup{
-            std::async(std::launch::async, [run = *command] { return runCommand(run, 15); }), slot->email,
-            slot->provider};
+            std::async(std::launch::async,
+                       [run = *command] { return runCommand(run, sync::kUsageLookupSeconds); }),
+            slot->email, slot->provider};
     }
 }
 
 // The command that reads `slot`'s subscription usage without a turn and without renewing its login, or none: a
 // verified Claude subscription (the helper's `usage`) or a Codex one on the standard RPC driver (nexus_rpc.usage).
 // Every other account has no lookup: a legacy Claude slot, Grok, Muse, Antigravity, an API-billed account.
-std::optional<nexus::Command> Server::usageCommand(const accounts::Account& slot) {
-    if ((!slot.requiresVerifiedEmail() && slot.provider != "codex") ||
-        slot.billing != accounts::Billing::Subscription || !hub_->signedIn().contains(slot.name)) return std::nullopt;
+std::optional<nexus::Command> Server::usageCommand(const accounts::Account& slot, std::string* why) {
+    // `why`: one fixed word for no lookup, which the log and the next /usage say (conversation.star).
+    const auto none = [why](const char* word) {
+        *why = word;
+        return std::nullopt;
+    };
+    if (slot.billing != accounts::Billing::Subscription) return none("not_subscription");
+    if (!hub_->signedIn().contains(slot.name)) return none("not_signed_in");
+    if (slot.provider != "codex" && slot.provider != "claude") return none("no_lookup_for_harness");
+    if (slot.provider == "claude" && !slot.requiresVerifiedEmail()) return none("no_verified_email");
     if (slot.provider == "codex") {
         // Use the same isolated interpreter and Codex binary as the configured Nexus RPC driver.
         // Custom non-RPC drivers still publish their own quota events.
@@ -2408,17 +2432,18 @@ std::optional<nexus::Command> Server::usageCommand(const accounts::Account& slot
         contents << file.rdbuf();
         const auto table = parseDriverTable(contents.str(), paths_.home);
         const auto configured = table.drivers.find("codex");
-        if (configured == table.drivers.end()) return std::nullopt;
+        if (configured == table.drivers.end()) return none("not_rpc_driver");
         const auto& words = configured->second;
         const auto module = std::find(words.begin(), words.end(), "nexus_rpc.driver");
         if (module == words.end() || module - words.begin() < 3 || module[-1] != "-m" ||
-            module[-2] != "-I" || !module[-3].starts_with('/')) return std::nullopt;
+            module[-2] != "-I" || !module[-3].starts_with('/')) return none("not_rpc_driver");
         const auto binary = std::find(module, words.end(), "--binary");
-        if (binary == words.end() || std::next(binary) == words.end()) return std::nullopt;
+        if (binary == words.end() || std::next(binary) == words.end()) return none("not_rpc_driver");
         return nexus::Command{module[-3], {"-I", "-B", "-m", "nexus_rpc.usage", "--binary", *std::next(binary),
                               "--account", slot.name}, "Codex subscription usage"};
     }
-    if (verifiedHelper_.empty() || authClaude_.empty()) return std::nullopt;
+    if (verifiedHelper_.empty()) return none("no_helper");
+    if (authClaude_.empty()) return none("no_claude_cli");
     return nexus::Command{verifiedHelper_, {"usage", "--account-dir", paths_.accounts + "/" + slot.name,
                           "--email", slot.email, "--claude", authClaude_}, "Claude subscription usage"};
 }

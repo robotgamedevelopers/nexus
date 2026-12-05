@@ -49,15 +49,17 @@ def _numbers(value, out):
 SHOWN = 16
 
 
-def running_readout(harness, labels, programs=0):
-    """The sub-agent readout of a harness that reports no slot limit to nexus (every one but Muse): how many run and
-    who holds them, each by the label its harness gave it at its start ("unlabelled" where it gave none), and the AI's
-    background programs, counted. The words are defined once, in tests/driver/slots_cases.json, and said the same by
-    the Claude driver (drivers/claude/src/slots.ts runningReadout)."""
+def running_readout(harness, labels, programs=0, limit=None):
+    """The sub-agent readout of a harness that reports no slot count to nexus (every one but Muse): how many run and
+    who holds them, each by the label its harness gave it at its start ("unlabelled" where it gave none), the AI's
+    background programs, counted, and the limit the driver gave the harness (ais.json max_subagents; None for a
+    harness with no setting for it, subagent_limit). The words are defined once, in tests/driver/slots_cases.json, and
+    said the same by the Claude driver (drivers/claude/src/slots.ts runningReadout)."""
     line = f"Sub-agents: {len(labels) or 'none'} running"
     if programs:
         line += f", and {programs} background program{'' if programs == 1 else 's'}"
-    line += f"; {harness} reports no slot limit to nexus."
+    line += (f"; at most {limit} at once." if limit is not None
+             else f"; {harness} has no setting for how many run at once, so nexus sets none.")
     rows = [f"- {label or 'unlabelled'}" for label in labels[:SHOWN]]
     if len(labels) > SHOWN:
         rows.append(f"- and {len(labels) - SHOWN} more")

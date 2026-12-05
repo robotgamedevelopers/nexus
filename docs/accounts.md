@@ -535,8 +535,10 @@ session menu's in `models/SessionMenu.tla`.
 | `retire_at_idle` | each AI | no (`true`) | `true` or `false`, without quotes: whether a driver of the AI that an install adopted from an older build is retired at its next idle point, so the next prompt starts one of the new build ([builds](builds.md), "The swap"); `false` keeps it until it ends of itself, and `nexus-server stale` lists it. Written only when `false`. A build before 2026-12-01 refuses the key, so set it after the install that brings it |
 | `memory` | each AI | no (nexus's own place) | the absolute path of a directory that already exists, other than `"/"`: where the AI's memory is, the same on every account (below, "Where an AI's memory lives"); or `true` or `false`, without quotes: memory on or off for this AI ([one-home.md](one-home.md), "No memory"). Off, no memory directory is given, made or loaded; every driver is also given `--no-memory`, which turns the harness's own memory off where it has a switch (below, "Memory off"). Written only when given. A build before 2026-12-01 refuses the key |
 | `memory` | top | no (`true`) | `false`, without quotes: memory off for every AI that does not say otherwise. Written only when `false` |
+| `max_subagents` | top | no (`32`) | a whole number from 1 to 1024, without quotes: how many sub-agents every AI that does not say runs at once (below, "How many sub-agents an AI runs"). Written only when given. A build before 2026-12-05 refuses the key |
 | `home_root` | top | no (`~/nexus`) | the absolute directory every AI's home is in, `<home_root>/<name>` ([one-home.md](one-home.md)); never `/`, your home directory or one above it, or `~/.nexus`. Written only when given |
 | `cairns` | each AI | no (nexus's per-session store) | the absolute directory of the AI's own notes store, as `~/nexus/<name>/cairns`: `nexus_cairn` writes there, one nova-cairn session per nexus session ([one-home.md](one-home.md), "Cairns come home"). Written only when given |
+| `max_subagents` | each AI | no (the top-level `max_subagents`, else `32`) | a whole number from 1 to 1024, without quotes: how many sub-agents this AI runs at once, on every harness that has a setting for it (below, "How many sub-agents an AI runs"). Written only when given. A build before 2026-12-05 refuses the key |
 | `old_homes` | each AI | no (none) | a list of absolute directories, each once, never `/`: where the AI lived before, given to its limited Claude driver read only (`--read-dir`; the RPC drivers do not take it yet), never written, until it says it has moved; none may be, hold or sit inside another AI's directories ([one-home.md](one-home.md), "Old homes"). Written only when it holds one |
 | `accounts` | each AI | no (none) | a list of account names from accounts.json, each once; the shipped account rotation policy uses this order (see [customizing policy](policy.md)) |
 | `default` | each AI | no (none) | one of the AI's `accounts`, or `null` for none |
@@ -590,6 +592,31 @@ server once a second, and prints one line: `signed in` (at once when the account
 (no such account, a provider without in-app sign-in, no server, or not signed in within the sign-in's 10 minutes and
 one more). The person signs the account in in the browser from nexus's window; the AI sees nothing of the sign-in. A
 driver started after a sign-in runs under its AI's `limit` as every driver start does (below).
+
+### How many sub-agents an AI runs
+
+Glenn, 2026-12-05, after an AI hit Claude Code's limit of 20 sub-agents running at once inside nexus: "I would like
+you to do this, when you run claude inside nexus. Also, for all other AIs. They should each have 32 max (this should
+be configurable)."
+
+Every AI may run 32 sub-agents at once. ais.json's top-level `max_subagents` changes that for every AI that does not
+say, and an AI's own `max_subagents` changes it for that AI; each is a whole number from 1 to 1024. The server gives
+every driver `--max-subagents <n>` (docs/driver-protocol.md), and the driver hands it to its harness by the harness's
+own setting:
+
+| Harness | Setting | Given as |
+|---|---|---|
+| Claude | `CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS` (Claude's own default is 20) | `<n>` in Claude's environment |
+| Codex | `agents.max_concurrent_threads_per_session` (the sub-agents; the root's own thread is not counted) | `-c agents.max_concurrent_threads_per_session=<n>` |
+| Grok | `GROK_MAX_CONCURRENT_SUBAGENTS` (its `subagents.max_concurrent`) | `<n>` in Grok's environment |
+| Muse | `agents.execution_capacity` (counts the root's own slot; Muse's own default is 8) | `-c agents.execution_capacity=<n + 1>` |
+| Antigravity | none: agy's flags, settings and environment name no limit on concurrent sub-agents | nothing; its readout says so |
+
+`nexus_health` reads the limit out beside what runs (`Sub-agents: 2 running; at most 32 at once.`; Muse's slots
+`used of <n + 1>`), and `nexus_bus_status` `who <name>` gives a `sub-agents` line: `at most <n> at once` and how many
+children run now. A change after `nexus-server config reload` takes effect the next time the AI's driver starts: a
+driver already running keeps the value it started with. The cases, the same for every
+harness, are `tests/driver/subagent_limit_cases.json`.
 
 ## Where an AI's memory lives
 

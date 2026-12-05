@@ -74,6 +74,13 @@ target_compile_options(credits_book_test PRIVATE ${warnings})
 add_test(NAME credits_book_unit COMMAND credits_book_test)
 set_tests_properties(credits_book_unit PROPERTIES LABELS unit TIMEOUT 30)
 
+# How a usage lookup ended and its server log line (src/server/usage_lookup.h): fake command results only.
+add_executable(usage_lookup_test usage_lookup_test.cpp)
+target_link_libraries(usage_lookup_test PRIVATE nexus_supervisor)
+target_compile_options(usage_lookup_test PRIVATE ${warnings})
+add_test(NAME server_unit_usage_lookup COMMAND usage_lookup_test)
+set_tests_properties(server_unit_usage_lookup PROPERTIES LABELS unit TIMEOUT 30)
+
 add_executable(supervisor_test supervisor_test.cpp)
 target_link_libraries(supervisor_test PRIVATE nexus_supervisor)
 target_compile_options(supervisor_test PRIVATE ${warnings})
@@ -739,11 +746,12 @@ tlc_test(tlc_steer_place_trace_faulty_late_rejected SteerPlaceTrace SteerPlaceTr
 # Messages between AIs (models/BusMail.tla; AIs living in Nexus, 2026-12-01): none lost, none twice, in order, the
 # backlog in one turn, each with its send time, the startup text once, the restart notice only after a restart, and
 # what the sender is told true. The spec on three messages; each reversed witness of the code before it rejected (one
-# bug each: drop, busyError, overtake, oneByOne, arrival, everyTurn, kill, untracked); the hub's and the supervisor's
-# walks (bus_mail_walk) checked against the spec, and a walk whose hub is never told what was written rejected.
+# bug each: drop, busyError, overtake, oneByOne, arrival, everyTurn, kill, untracked, keepCut); the hub's and the
+# supervisor's walks (bus_mail_walk, server restarts with a turn open among their steps) checked against the spec, and a
+# walk whose hub is never told what was written, or whose restart puts nothing of the cut turn back, rejected.
 tlc_test(tlc_bus_mail BusMail BusMail.cfg pass)
 foreach(pair Drop:NoLoss BusyError:ReceiptTrue Overtake:InOrder OneByOne:OneTurnForTheBacklog Arrival:SentStamped
-             EveryTurn:ContextOnce Kill:NoticeOnlyAfterRestart Untracked:StatusTrue)
+             EveryTurn:ContextOnce Kill:NoticeOnlyAfterRestart Untracked:StatusTrue KeepCut:NoneOnlyInACutTurn)
     string(REPLACE ":" ";" parts ${pair})
     list(GET parts 0 fault)
     list(GET parts 1 property)
@@ -756,6 +764,8 @@ foreach(seed 1 2 3)
 endforeach()
 tlc_test(tlc_bus_mail_trace_faulty_untracked_rejected BusMailTrace BusMailTrace.cfg deadlock
          SIMPLEWALK bus_mail_walk DATA BusMailTraceData SEED 1 STEPS 120 FAULTY untracked)
+tlc_test(tlc_bus_mail_trace_faulty_keepcut_rejected BusMailTrace BusMailTrace.cfg deadlock
+         SIMPLEWALK bus_mail_walk DATA BusMailTraceData SEED 1 STEPS 120 FAULTY keepcut)
 # The compaction bubble (models/Compaction.tla; Glenn, 2026-12-01: "Can we have compacting as a green bubble?"): the
 # spec on three starts and ends, two turns, two driver exits and a server restart, every invariant; a reversed witness
 # per bug class (a compaction left open by its turn's done or its driver's exit: NeverStuck; a second start opening a

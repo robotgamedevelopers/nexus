@@ -1103,7 +1103,7 @@ void every_command_answered_out_of_credits_and_signed_out() {
         }
     };
     const std::vector<std::string> commands{"/info", "/usage", "/model", "/model m1", "/model m1 high", "/effort",
-        "/effort high", "/goal", "/goal clear", "/goal off", "/name Physics", "/name", "/compact", "/clear"};
+        "/effort high", "/goal", "/goal clear", "/goal off", "/name Physics", "/name clear", "/name", "/compact", "/clear"};
     enum class State { OutOfCredits, SignedOut, MidTurn };
     for (const State state : {State::OutOfCredits, State::SignedOut, State::MidTurn}) {
         const char* named = state == State::OutOfCredits ? "out of credits" : state == State::SignedOut ? "signed out" : "mid-turn";
@@ -1145,15 +1145,15 @@ void every_command_answered_out_of_credits_and_signed_out() {
             const bool setting = command == "/model m1" || command == "/model m1 high";
             // Stopping a goal prints nothing either (Glenn, 2026-12-02: "superfluous noise"): the goal bar going away is the answer.
             const bool goalStop = command == "/goal clear" || command == "/goal off";
-            // /name prints nothing (Glenn, 2026-12-04: "i don't want to see shit like that."): the session menu's
-            // label is the answer.
-            const bool naming = command.rfind("/name", 0) == 0;
+            // /name <words> and /name clear print nothing (Glenn, 2026-12-04: "i don't want to see shit like that."):
+            // the session menu's label is the answer. A bare /name is answered like /usage (Glenn, 2026-12-05).
+            const bool naming = command.rfind("/name ", 0) == 0;
             // A /compact that is taken prints nothing (AGENTS.md "The server writes nothing of its own into a
             // conversation"): its answer is the compacted context the next turn opens with. One refused (mid-turn)
             // still says why.
             const bool compacted = command == "/compact" && s->driver.summary;
             const bool answered = command == "/clear" ? s->info.contextEpoch == epoch + 1 && s->transcript.empty() :
-                naming ? s->info.name == (command == "/name" ? "" : "Physics") && s->transcript.size() == before :
+                naming ? s->info.name == (command == "/name clear" ? "" : "Physics") && s->transcript.size() == before :
                 compacted ? s->transcript.size() == before :
                 goalStop ? s->info.goal.empty() && s->transcript.size() == before :
                 setting ? s->info.model == "m1" && s->transcript.size() == before :
@@ -3063,7 +3063,8 @@ void session_rows_newest_first() {
 
 // A session's name: the person's (/name) over the harness's over the first prompt's, kept on the server. The first
 // prompt names it once (a slash command names nothing, a later prompt changes nothing); /name <words> names it and /name
-// alone clears it, and nothing goes to the AI; a new session copies no name. The name is written in the prompt's own
+// clear clears it, silently; /name alone changes nothing and answers with the name; nothing goes to the AI; a new session
+// copies no name. The name is written in the prompt's own
 // record, never a second one (one record per client action: models/LoopPass.tla, pass_walk's traces deadlocked on a
 // second). Plant: drop nameFromPrompt's call in Hub::applyMessage, and the name checks fail; commit the name on its own
 // after the prompt's, and the record count fails.
@@ -3099,10 +3100,27 @@ void session_names() {
     CHECK(store.find(1)->info.name == "Physics" && label() == "Physics");
     CHECK(store.find(1)->transcript.size() == lines);
     CHECK(responder.sentTo.size() == sent);
-    hub.apply(act(ActionKind::Queue, 1, "/name"));
+    // A bare /name changes nothing and answers with the name the session menu shows, in one answer bubble like
+    // /usage's (Glenn, 2026-12-05: "when I go "/name" without a name, I want you to just print out the name in a
+    // bubble. Like for usage."), sent or queued.
+    for (const ActionKind kind : {ActionKind::Send, ActionKind::Queue}) {
+        const auto had = store.find(1)->transcript.size();
+        hub.apply(act(kind, 1, "/name"));
+        const auto* s = store.find(1);
+        CHECK(s->info.name == "Physics" && label() == "Physics");
+        CHECK(s->transcript.size() == had + 1 && s->transcript.back()->kind == EntryKind::Notice &&
+              s->transcript.back()->answer && s->transcript.back()->text == "**Name**\nPhysics");
+        CHECK(responder.sentTo.size() == sent && s->queue.empty());
+    }
+    // /name clear clears it, silently, as /goal clear does (Glenn, 2026-12-02: "/goal clear").
+    const auto answered = store.find(1)->transcript.size();
+    hub.apply(act(ActionKind::Queue, 1, "/name clear"));
     CHECK(store.find(1)->info.name.empty() && label() == "Profile the physics step");
-    CHECK(store.find(1)->transcript.size() == lines);
+    CHECK(store.find(1)->transcript.size() == answered);
     CHECK(responder.sentTo.size() == sent && store.find(1)->queue.empty());
+    // With no name of its own, a bare /name answers with the name the menu shows: here the first prompt's.
+    hub.apply(act(ActionKind::Send, 1, "/name"));
+    CHECK(store.find(1)->transcript.back()->text == "**Name**\nProfile the physics step");
     // The harness's name stands between them.
     auto info = store.find(1)->info;
     info.harnessName = "physics-step";
@@ -3129,6 +3147,57 @@ void session_names() {
     hub.apply(act(ActionKind::Send, made, "Tune the solver"));
     CHECK(store.find(made)->info.promptName == "Tune the solver");
     CHECK(sessionRows(hub.state(), "ada", 1, kSessionWords).at(0).label == "Tune the solver");
+}
+
+// Command-N's opening prompt goes to the AI and is never on the screen (Glenn, 2026-12-05: "when a new session starts
+// with cmd-N, I don't want to see this. 'Let's begin' should only go to the AI, not on the screen."): the responder is
+// sent it as any prompt (its driver gets it as the first prompt) and the transcript keeps no person's entry of it, so
+// no state any window loads holds it; what the send makes after it (the reply) is kept. A send that is not the opening,
+// of the same text, still shows; and a hub with no responder writes no entry for it either. Plants: drop the erase in
+// Hub::applyMessage (the opening shows); erase every person's entry of the step (the typed one goes too); drop the
+// `!action.opening` in the no-responder branch.
+void opening_prompt_reaches_the_ai_unseen() {
+    struct PromptsResponder : RecordingResponder {
+        std::vector<std::string> prompts;
+        std::vector<SessionChange> send(SessionId id, const std::string& prompt) override {
+            prompts.push_back(prompt);
+            return RecordingResponder::send(id, prompt);
+        }
+    };
+    const auto people = [](const StoredSession* s) {
+        std::vector<std::string> out;
+        for (const auto& e : s->transcript)
+            if (e->kind == EntryKind::Person) out.push_back(e->text);
+        return out;
+    };
+    {
+        PromptsResponder responder;
+        MemoryStore store;
+        Hub hub(store, Limits{}, &responder, [] { return std::string(); });
+        withSessions(hub, {"ada"});
+        auto opening = act(ActionKind::Send, 1, "Let's begin");
+        opening.opening = true;
+        CHECK(hub.apply(opening));
+        CHECK((responder.prompts == std::vector<std::string>{"Let's begin"}));
+        CHECK(people(store.find(1)).empty());
+        CHECK(!store.find(1)->transcript.empty() && store.find(1)->transcript.back()->kind == EntryKind::AI);
+        for (const auto& view : hub.state().sessions())
+            for (const auto& e : view->entries) CHECK(!(e->kind == EntryKind::Person && e->text == "Let's begin"));
+        // The person's own prompt shows as ever, even the same words.
+        CHECK(hub.apply(act(ActionKind::Send, 1, "Let's begin")));
+        CHECK(hub.apply(act(ActionKind::Send, 1, "Fix the build")));
+        CHECK((responder.prompts == std::vector<std::string>{"Let's begin", "Let's begin", "Fix the build"}));
+        CHECK((people(store.find(1)) == std::vector<std::string>{"Let's begin", "Fix the build"}));
+    }
+    {   // No responder: the placeholder reply alone.
+        MemoryStore store;
+        Hub hub(store);
+        withSessions(hub, {"ada"});
+        auto opening = act(ActionKind::Send, 1, "Let's begin");
+        opening.opening = true;
+        CHECK(hub.apply(opening));
+        CHECK(people(store.find(1)).empty() && store.find(1)->transcript.size() == 1);
+    }
 }
 
 // A server from before Action::opening names the session from Command-N's opening prompt: the window passes that name
@@ -3848,8 +3917,10 @@ void hub_close_frees_the_place() {
 
 // The dirty flag over the in-memory store (sync::applyStoredStep, the same rule as store::Store::apply): a session made
 // is clean, a notice keeps it so, a prompt makes it dirty for good (a later info that says clean does not undo it), and
-// a clean session archives like any other ("there is only archive"). Plant: let a later info set clean in
-// applyStoredStep; the dirty check fails.
+// a clean session archives like any other ("there is only archive"). Command-N's opening prompt and the AI's answer to
+// it keep it clean (Glenn, 2026-12-05: "when I cmd-w on a session, "Let's begin" is marking it dirty, and it
+// shouldn't :)"); the person's first typed prompt after them makes it dirty. Plants: let a later info set clean in
+// applyStoredStep (the dirty check fails); let an AI's entry dirty it (session 3 reads dirty).
 void hub_clean_flag() {
     MemoryStore store;
     Hub hub(store);
@@ -3864,6 +3935,24 @@ void hub_clean_flag() {
     CHECK(!store.find(1)->info.clean);
     CHECK(hub.apply(act(ActionKind::Close, 2, std::string(kArchiveClose)), &why));
     CHECK(store.closed(2) && hub.state().find(2) == nullptr);
+    // The opening and the AI's answer to it (its reply and a tool's run, as its driver writes them): clean, and the
+    // window archives it with no question; then the person types, and it is dirty for good.
+    withSessions(hub, {"cy"});
+    const SessionId cy = hub.state().first("cy")->id;
+    auto opening = act(ActionKind::Send, cy, "Let's begin");
+    opening.opening = true;
+    CHECK(hub.apply(opening, &why));
+    CHECK(store.commit(cy, {SessionChange{entry(EntryKind::AI, "Hello."), {}},
+                            SessionChange{entry(EntryKind::Tool, "ls"), {}}}, {}, 0, &why));
+    CHECK(store.find(cy)->info.clean && hub.state().find(cy)->info.clean);
+    CHECK(archivesWithoutAsking(*hub.state().find(cy), "Let's begin"));
+    CHECK(hub.apply(act(ActionKind::Send, cy, "Fix the build"), &why));
+    CHECK(!store.find(cy)->info.clean && !archivesWithoutAsking(*hub.state().find(cy), "Let's begin"));
+    // A bus message is no answer to the opening: dirty.
+    withSessions(hub, {"dee"});
+    const SessionId dee = hub.state().first("dee")->id;
+    CHECK(store.commit(dee, {SessionChange{entry(EntryKind::Bus, "bo\nhi"), {}}}, {}, 0, &why));
+    CHECK(!store.find(dee)->info.clean);
 }
 
 // Whether Command-W asks (sync::archivesWithoutAsking): not when the server holds the session clean, nor, from a server
@@ -3901,10 +3990,24 @@ void archives_without_asking_rule() {
     CHECK(archivesWithoutAsking(queuedOpening, "Let's begin"));
     queuedOpening.queue.push_back("more");
     CHECK(!archivesWithoutAsking(queuedOpening, "Let's begin"));
+    // The AI's answer to the opening, and its tools', leave it clean too (Glenn, 2026-12-05: "when I cmd-w on a session,
+    // "Let's begin" is marking it dirty, and it shouldn't :)"); the person's first typed prompt after it makes it dirty.
+    // Plant: let an AI's entry fail the walk in archivesWithoutAsking (keepsClean of Notice alone); `answered` asks.
     SessionView answered;
     answered.entries.push_back(entry(EntryKind::Person, "Let's begin"));
-    answered.entries.push_back(entry(EntryKind::AI, "Hello"));           // an answer is work in it
+    answered.entries.push_back(entry(EntryKind::AI, "Hello"));
+    answered.entries.push_back(entry(EntryKind::Tool, "ls"));
+    CHECK(archivesWithoutAsking(answered, "Let's begin"));
+    SessionView unseen;                                                  // a server that keeps no entry of the opening
+    unseen.entries.push_back(entry(EntryKind::AI, "Hello"));
+    CHECK(archivesWithoutAsking(unseen, "Let's begin"));
+    answered.entries.push_back(entry(EntryKind::Person, "Fix the build"));
     CHECK(!archivesWithoutAsking(answered, "Let's begin"));
+    unseen.entries.push_back(entry(EntryKind::Person, "Fix the build"));
+    CHECK(!archivesWithoutAsking(unseen, "Let's begin"));
+    SessionView bus;
+    bus.entries.push_back(entry(EntryKind::Bus, "bo\nhi"));
+    CHECK(!archivesWithoutAsking(bus, "Let's begin"));
 }
 
 // What a confirmed /close sends: a close of the session the tab shows, then an ensure of its AI; nothing from a tab that
@@ -4037,6 +4140,7 @@ const Case kCases[] = {
     {"session_rows_newest_first", session_rows_newest_first},
     {"session_names", session_names},
     {"session_label_passes_the_opening_prompt", session_label_passes_the_opening_prompt},
+    {"opening_prompt_reaches_the_ai_unseen", opening_prompt_reaches_the_ai_unseen},
     {"link_status_lines", link_status_lines},
     {"take_prompt_rules", take_prompt_rules},
     {"actions_stop_kind", actions_stop_kind},

@@ -72,10 +72,13 @@ struct DriverState {
     std::vector<std::uint64_t> waitingGoals{};
     bool goalTurn = false;      // the open or quota-interrupted turn is a native goal operation
     std::vector<std::uint64_t> queuedGoals{};   // positions in the held queue, before delivery
+    // The ids of the Nexus AIs' messages written in the open turn, kept in the same record as the step that opened it
+    // or wrote into it (Hub::turnMailAfter), so that a restart that cuts it gives them again (Hub::cutTurnMail).
+    std::vector<std::string> turnMail{};
     // What became of the background work of the session's last driver, as nexus knows it, one line per job or group
-    // ("zsh (2 processes): ended by nexus at 2026-12-05T03:12:00Z", "...: finished", "...: unknown ..."): owed to the
-    // AI once, at the front of its next send, and cleared in that send's step (Supervisor::endedWorkBlock). Durable,
-    // so a restart between the end and that send still tells it (store tag 0xAE).
+    // ("zsh (pid 102): ended: nexus asked it to stop at ..., and it was gone at ...", "...: finished on its own ...",
+    // "...: outcome unknown"): owed to the AI at the front of its next send (Supervisor::endedWorkBlock), and kept until
+    // its driver confirms that turn. Durable, so a restart before then still tells it (store tag 0xAE).
     std::vector<std::string> endedWork{};
     // A driver was started for this session and nexus has not seen it end. Durable: a server that restores a session
     // with it set never saw that driver end (a crash, a kill, a power loss, a failed swap), so what it ran is unknown,
@@ -162,7 +165,8 @@ bool stepFits(SessionId id, const StoredSession* had, SessionId next, const std:
 void applyStoredChange(StoredSession& session, const SessionChange& change);
 // A step's changes, in order, to a session the store holds (`made`: the step makes it), with the rule that keeps
 // SessionInfo::clean, the same as store::Store::apply's on commit and replay: the info that makes the session sets it,
-// any later info keeps it as held, and an entry but a notice, a queued prompt, a cleared context or a close clears it.
+// any later info keeps it as held, and an entry but a notice, an AI's or a tool's (keepsClean), a queued prompt, a
+// cleared context or a close clears it.
 void applyStoredStep(StoredSession& session, bool made, const std::vector<SessionChange>& changes);
 
 class MemoryStore : public SessionStore {
@@ -491,12 +495,19 @@ public:
     // the time of each change is this server's, and one from before it last started is said to be not known. Empty
     // for an id the AI did not send.
     std::string busDelivery(SessionId from, const std::string& id) const;
+    // Whether message `id` given to session `session` was returned.
+    bool returned(SessionId session, const std::string& id) const;
+    // The session message `id` was returned from, when the AI `sender` sent it (its mark says so); nullopt otherwise.
+    std::optional<SessionId> returnedTo(const std::string& id, const std::string& sender) const;
     // A wake that is due (sync/notes.h): delivered once as a turn of `recipient`'s first session on its default
     // instance, never into an open turn. NotNow while that session has a turn open, or cannot take a message now (its
     // account signed out, the person's queued prompts, out of credits, older held messages): the caller keeps it and
     // asks again. Delivered also when it was already (its receipt is in the store, so a crash between the delivery and
     // the notes' write never delivers it twice; models/Notes.tla FiresOnce).
-    enum class NoteDelivery { Delivered, NotNow, Refused };
+    // Gone: its recipient is no longer an AI of this nexus (not in the AIs list it holds), for good. Refused: not
+    // delivered now for a cause that may pass (no AIs list held, a drivers-file problem, a recipient not yet in the
+    // drivers' roster during a config reload, the store): the caller keeps it and tries again.
+    enum class NoteDelivery { Delivered, NotNow, Refused, Gone };
     // `set`: the session a wake was set in (Wake::session; 0 for none or one from before): an AI's wake for itself
     // goes back to it while it is open (wakeSession), not to the AI's first session.
     NoteDelivery deliverNote(const std::string& recipient, const std::string& id, const std::string& author,
@@ -510,9 +521,37 @@ public:
     // Held messages go on: each recipient that can take mail now is given its oldest held message first, each in turn,
     // until one cannot be. Returns whether any went. The server calls it on every pass.
     bool deliverHeld();
-    // Session `id`'s driver was written `text`, a turn's prompt or a message into its running turn: each Nexus AI's
-    // message in it is delivered, now (Supervisor Output::busWritten).
-    void busWritten(SessionId id, const std::string& text);
+    // Session `id`'s driver was written the Nexus AIs' messages `ids` (Supervisor Output::busIds: each from its own
+    // envelope's header, never a body), in a turn's prompt or into its running turn: each is delivered, now. False
+    // when the store did not take the step.
+    bool busWritten(SessionId id, const std::vector<std::string>& ids);
+    // The Nexus AIs' messages written in the turn open after a supervisor step (DriverState::turnMail), kept in the
+    // same store record as that step (Drivers::changes): `before` as the store holds it, `after` the supervisor's state,
+    // `written` the step's writes (Output::busWritten). A new turn starts the list again; no turn open, none.
+    static std::vector<std::string> turnMailAfter(const DriverState& before, const DriverState& after,
+                                                  const std::vector<std::string>& writtenIds);
+    // A turn cut by a restart (Supervisor: "nexus-server restarted while ... was answering"): its messages from other
+    // AIs (state.turnMail, kept in the record that opened the turn or wrote into it) may never have reached the driver,
+    // as the bytes go only after the store's flush. Each given to session `id` comes back, in the order it was written,
+    // to be given again once under its own id, and what its id says is queued again until it is written again
+    // (models/BusMail.tla Crash, NoneOnlyInACutTurn). nullopt when the store did not take a step.
+    struct CutMail {
+        std::string id, sender, subject, prompt;   // prompt: as first given; replayPrompt is what goes again
+    };
+    std::optional<std::vector<CutMail>> cutTurnMail(SessionId id, const DriverState& state);
+    // A cut turn's message as it is given again: the same envelope and id, then nexus's word to its recipient that it
+    // may already have read and acted on it.
+    static std::string replayPrompt(const std::string& prompt);
+    // Put `replay` back in what waits, ahead of it (after a leading prompt `keepFirst` says is the server's own) and
+    // in order; one already there is not put twice. Goals named by place move on. Returns how many went in.
+    static std::size_t putBack(DriverState& state, const std::vector<std::string>& replay,
+                               const std::function<bool(const std::string&)>& keepFirst);
+    // A cut turn's message in session `id`, whose AI `to` is no longer of this nexus: marked RETURNED in one record,
+    // and that is the whole return. What its id says to its sender is RETURNED, with why, through any restart and
+    // after the cut session is closed (busDelivery); its sender, an AI still here, also finds it counted in its friend
+    // notes at its next turn (FriendNotes::returned). Once marked it is never marked or counted again; nothing is made
+    // or held for it, so a full store never fails a restart. False only when the store did not take the step.
+    bool returnCutMail(SessionId id, const CutMail& mail, const std::string& to);
     // Session `id`'s driver could not be started while `waiting` waited for it: each Nexus AI's message among them is
     // marked, and stays queued for the next start.
     void busWakeFailed(SessionId id, const std::vector<std::string>& waiting);
@@ -697,8 +736,10 @@ public:
     // start, or its account changed meanwhile). The reading shows on the next /usage, and says whether the account
     // has credits: a session a person switched to it shows the "Out of credits" bubble at once when it is out, and
     // nothing when it has credits or the reading says neither (models/OutOfCredits.tla Result). True when what a
-    // window gets changed.
-    bool usageLooked(const std::string& account, const std::optional<UsageReading>& reading);
+    // window gets changed. `end` says how it ended (sync/credit_checks.h LookupEnd), which the next /usage says when it
+    // has no reading to show; None keeps nothing of it.
+    bool usageLooked(const std::string& account, const std::optional<UsageReading>& reading,
+                     const UsageLookupEnd& end = {});
     // A turn's own evidence of its account's credits (Drivers): its harness reported the account's usage limit, with
     // the reset time when it gave one (Unix seconds; 0: none), or the turn of session `id` was answered with no error.
     // What is known of the account follows, for the sessions a person switched to it and for the server's own choice
@@ -900,6 +941,15 @@ private:
     static std::string heldKey(SessionId session, const std::string& id);
     static std::string mailKey(SessionId session, const std::string& id);
     static std::string deliveredKey(SessionId session, const std::string& id);
+    // How many times a message was put back after a restart cut its turn (cutTurnMail): delivered while
+    // deliveredKey's count is past this one's.
+    static std::string againKey(SessionId session, const std::string& id);
+    // A cut turn's message returned (returnCutMail): its RETURNED mark.
+    static std::string returnedKey(SessionId session, const std::string& id, const std::string& sender);
+    // Whether a message given to session `session` is delivered now: written in a turn not cut since.
+    bool mailDelivered(SessionId session, const std::string& id) const;
+    // What a returned message's id says (busDelivery), its recipient named.
+    static std::string returnedLine(const std::string& to);
     static std::string wakeFailedKey(SessionId session, const std::string& id);
     std::vector<SignInOffer> publicOffers() const;
     void needSignIn(const std::string& account);
@@ -1023,6 +1073,8 @@ private:
     std::set<std::string> creditsAvailable_;
     std::set<std::string> prompted_;
     CreditChecks checks_;                    // each account's credits as known, each session's bubble from it
+    // By account: how its last usage lookup ended and when (ms), for /usage (usageLooked).
+    std::map<std::string, std::pair<UsageLookupEnd, std::uint64_t>> lookupEnds_;
     std::set<SessionId> allOutSaid_;         // sessions whose "every account is out" line the log already has
     bool lookable(const std::string& account) const;
     void refreshAll(const std::vector<SessionId>& ids);

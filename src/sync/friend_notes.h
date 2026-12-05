@@ -41,6 +41,7 @@ struct FriendStatus {
     std::string note;                      // what it says it works on (status text), "" for nothing said
     std::string taking;                    // "open" or "busy" as it said (status open|busy), "" for not said
     std::vector<std::string> seat;         // what its seat in ais.json grants, by name only: admin, limited
+    unsigned maxSubagents = 32;            // the sub-agents it may run at once (ais.json max_subagents, Registry::maxSubagents)
     bool driven = false;                   // a person typed a prompt to it within kDrivenMs
     unsigned contextResets = 0;            // its compactions and clears since the server started
     // Online, or offline and why (Glenn, 2026-12-02: "who is online, who is offline"): "" online; else "never started",
@@ -98,6 +99,7 @@ struct FriendEvent {
     bool flip = false;
     std::uint64_t since = 0;               // held: when its latest flip came
     std::size_t flips = 0;                 // held: the flips it stands for
+    std::size_t returned = 0;              // a removal: the recipient's messages to it returned (FriendNotes::returned)
     bool operator==(const FriendEvent&) const = default;
 };
 
@@ -133,6 +135,9 @@ public:
     void turnedOff(const std::string& recipient, KindsOff off);
     // An AI removed: what it holds goes.
     void forget(const std::string& recipient);
+    // One more of `sender`'s messages to `to`, an AI removed, was returned (Hub::returnCutMail: marked once, so counted
+    // once): held for `sender` as the removal's note, which says how many, one line however many there are.
+    void returned(std::uint64_t now, const std::string& sender, const std::string& to);
 
     struct Held {
         std::uint64_t first = 0;               // when the oldest held change came

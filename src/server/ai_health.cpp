@@ -451,6 +451,7 @@ std::vector<Subject> subjects(const World& w) {
         }
         // Checked as a start takes it: a memory directory ais.json names must be there (docs/accounts.md).
         if (s.driverProblem.empty()) addMemory(&s.command, s.harness, w.home, w.registry, ai.name);
+        if (s.driverProblem.empty()) addMaxSubagents(&s.command, s.harness, w.registry, ai.name);
         out.push_back(std::move(s));
     }
     return out;

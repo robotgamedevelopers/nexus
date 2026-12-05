@@ -459,7 +459,9 @@ private:
     std::vector<sync::SessionChange> preparePrompt(sync::SessionId id, const std::string& prompt, std::string* busRefusal,
                                                    bool person, bool goalCommand = false);
     // `id` given (the driver's own step, commit): a failure is told in plain words (plainEntry); else as it is.
-    std::vector<sync::SessionChange> changes(const Output& out, const Supervisor& sup, sync::SessionId id = 0) const;
+    // `session`: the session whose stored state the step follows (its turnMail; 0: `id`).
+    std::vector<sync::SessionChange> changes(const Output& out, const Supervisor& sup, sync::SessionId id = 0,
+                                             sync::SessionId session = 0) const;
     bool hiddenFailure(sync::SessionId id, const Effect& e) const;
     sync::EntryRef plainEntry(sync::SessionId id, const Effect& e) const;
     bool showOpen(sync::SessionId id, const Slot& t);
@@ -569,6 +571,9 @@ private:
     // The wakes and the board (sync/notes.h, server/note_store.h; docs/notes.md): read at the first use.
     std::unique_ptr<NoteStore> notes_;
     bool notesTried_ = false;
+    // A due wake refused for a cause that may pass (Hub::NoteDelivery::Refused): kept, and tried again no sooner than
+    // this wall time; logged once per wake, not on every pass.
+    std::map<std::string, std::uint64_t> wakeRetry_;
     NoteStore* noteBook();
     std::uint64_t wallNow() const { return options_.wall ? options_.wall() : 0; }
     // nexus_bus_status's notes verbs: scheduled, cancel, board, board post | read | save | take. Empty: not one. A verb

@@ -102,6 +102,7 @@ struct Driver {
     std::vector<std::uint64_t> waiting_goals{};
     bool goal_turn = false;
     std::vector<std::uint64_t> queued_goals{};
+    std::vector<std::string> turn_mail{};   // the Nexus AIs' messages written in the open turn (tag 0xAA)
     // What ended with the session's last driver, owed to the AI once (tag 0xAE), and whether a driver was started that
     // nexus has not yet seen end (sync::DriverState::endedWork, driverLive).
     std::vector<std::string> ended_work{};
@@ -128,10 +129,11 @@ struct Info {
     std::string name{};         // the person's name for it (/name), the harness's own, and one from the first
     std::string harness_name{}; // prompt (tag 0xA9)
     std::string prompt_name{};
-    // Clean: made new and nothing in it yet but notices (tag 0xAB); Command-W archives it with no question. Only the
-    // SetInfo that makes a session sets it; a later SetInfo keeps it as held, and a step with an append of any kind but
-    // a notice, or an enqueue, clears it, on commit and replay alike (Store::apply). An older session, written without
-    // it, reads as not clean.
+    // Clean: made new and nothing in it yet the person typed (tag 0xAB); Command-W archives it with no question. Only
+    // the SetInfo that makes a session sets it; a later SetInfo keeps it as held, and a step with an append of any kind
+    // but a notice, an AI's or a tool's (the AI's answer to Command-N's opening prompt; Glenn, 2026-12-05), or an
+    // enqueue, clears it, on commit and replay alike (Store::apply). An older session, written without it, reads as not
+    // clean.
     bool clean = false;
     bool operator==(const Info&) const = default;
 };

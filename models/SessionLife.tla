@@ -14,8 +14,10 @@
 \*   "dirtyunasked" Command-W archives a session with work in it with no question
 \*
 \* Clean (AGENTS.md "Sessions"; Glenn, 2026-12-04: "so there is a dirty flag per-session, and if not dirty, no confirm";
-\* the owner: "there is only archive"): a session is made clean, and work in it (an entry but a notice, a queued prompt:
-\* Store::apply) makes it dirty for good. Command-W archives a clean session with no question (Unasked: the window's
+\* the owner: "there is only archive"): a session is made clean, and work in it (what the person typed: their prompt, a
+\* queued prompt, a bus message, a cleared context: Store::apply) makes it dirty for good. Command-N's opening prompt
+\* and the AI's answer to it are no work (Glenn, 2026-12-05: "when I cmd-w on a session, "Let's begin" is marking it
+\* dirty, and it shouldn't :)"): the session stays as it was (Opening). Command-W archives a clean session with no question (Unasked: the window's
 \* rule, sync::archivesWithoutAsking, over the server's flag); a dirty one closes only by a close the person confirmed
 \* (Close: Command-W's archive after its yes, or /close). Either is the same archive on the server.
 \*
@@ -57,6 +59,10 @@ WorkBody(i) == /\ work' = work \cup {i}
                /\ UNCHANGED <<next, open, closed, count, dNext, dOpen, dClosed, told, issued, unasked, dWork, dUnasked>>
 Work(i) == i \in open /\ WorkBody(i)
 
+\* Command-N's opening prompt and the AI's answer to it (Hub::apply Send with Action::opening, the AI's and its tools'
+\* entries after it): no work, so nothing the spec holds changes; a clean session stays clean.
+Opening(i) == i \in open /\ UNCHANGED vars
+
 \* Command-W with no question (view.cpp ArchiveSession, sync::archivesWithoutAsking): the same archive, of a clean
 \* session only.
 UnaskedOk(i) == i \in open /\ (i \notin work \/ Bug = "dirtyunasked")
@@ -79,7 +85,7 @@ Crash == /\ next' = IF Bug = "reuse" THEN Cardinality(dOpen) + 1 ELSE dNext
          /\ work' = dWork /\ unasked' = dUnasked
          /\ UNCHANGED <<dNext, dOpen, dClosed, told, issued, dWork, dUnasked>>
 
-Next == Make \/ (\E i \in open : Close(i) \/ Work(i) \/ Unasked(i)) \/ Flush \/ Crash
+Next == Make \/ (\E i \in open : Close(i) \/ Work(i) \/ Opening(i) \/ Unasked(i)) \/ Flush \/ Crash
 Spec == Init /\ [][Next]_vars
 
 \* The trace's step: the event as the walk took it, each one total so that a step the code took and the spec would not
@@ -87,6 +93,7 @@ Spec == Init /\ [][Next]_vars
 Do(event, id) == CASE event = "make"  -> IF MakeOk THEN MakeBody ELSE UNCHANGED vars
                    [] event = "close" -> IF id \in open THEN CloseBody(id) ELSE UNCHANGED vars
                    [] event = "work"  -> IF id \in open THEN WorkBody(id) ELSE UNCHANGED vars
+                   [] event = "opening" -> UNCHANGED vars
                    [] event = "unasked" -> IF UnaskedOk(id) THEN UnaskedBody(id) ELSE UNCHANGED vars
                    [] event = "flush" -> Flush
                    [] event = "crash" -> Crash
