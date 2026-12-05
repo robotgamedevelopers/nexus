@@ -3378,7 +3378,16 @@ int swapKeepsWork(const std::string& binary, const std::string& dir, const std::
     CHECK(writeFile(dir + "/drivers",
         "driver claude " + fake + " --script " + dir + "/ada.script\n"
         "driver codex " + python + " " + dir + "/current/bin/swap_rpc_driver.py " + rpc + " " + state + "\n"
-        "ai ada claude " + dir + "/work-ada\nai bo codex " + dir + "/work-bo\n"));
+        "ai ada claude " + dir + "/work-ada\nai bo codex " + dir + "/work-bo\n" +
+        (refused ? std::string() : "driver grok " + fake + " --script " + dir + "/cy.script\nai cy grok " + dir + "/work-cy\n")));
+    // cy (not refused): a session archived (Command-W) after its driver answered one prompt, just before the swap. Its
+    // supervisor stays in the drivers after its driver ends, and the store holds no closed session: a record naming it
+    // was refused by both images and ended every driver (the studio, 2026-12-05; models/SwapAdopt.tla RecordHeld).
+    CHECK(refused || (::mkdir((dir + "/work-cy").c_str(), 0700) == 0 &&
+        writeFile(dir + "/cy.script",
+            "emit {\"kind\":\"hello\",\"protocol\":1,\"harness\":\"grok\",\"features\":[\"limit\"]}\n"
+            "emit {\"kind\":\"credential\",\"billing\":\"subscription\",\"plan\":\"max\"}\n"
+            "prompt hi\nstream 0 \"cy-done \"\nemit {\"kind\":\"done\",\"outcome\":\"ok\"}\n")));
 
     const pid_t pid = startServe(dir + "/current/bin/nexus-server", dir);
     CHECK(pid > 0);
@@ -3469,6 +3478,27 @@ int swapKeepsWork(const std::string& binary, const std::string& dir, const std::
     }
     const std::string boAtSwap = text("bo");
     mark("both turns open, each with a background agent");
+    if (!refused) {
+        // cy answers one prompt, then its session is archived: its driver ends, and the swap comes after.
+        link.send(act(sync::ActionKind::Send, sid("cy"), "hi"));
+        const bool cyDone = waitFor([&] {
+            pump();
+            const sync::SessionView* v = view("cy");
+            if (v == nullptr || v->activity != sync::Activity::Idle) return false;
+            for (const sync::EntryRef& e : v->entries)
+                if (e->kind == EntryKind::AI && e->text == "cy-done ") return true;
+            return false;
+        }, kStallSeconds);
+        CHECK(cyDone);
+        if (!cyDone) {
+            std::fprintf(stderr, "link_e2e: cy did not answer\n%s\n", readFile(dir + "/server.log").c_str());
+            return 1;
+        }
+        const sync::SessionId cy = sid("cy");
+        link.send(act(sync::ActionKind::Close, cy, "archive"));
+        CHECK(waitFor([&] { pump(); return view("cy") == nullptr; }, kStallSeconds));
+        mark("cy's session archived");
+    }
 
     server::install::Processes before;
     bool known = false;
@@ -3510,6 +3540,10 @@ int swapKeepsWork(const std::string& binary, const std::string& dir, const std::
     CHECK(after.pid == pid && after.drivers.count(sid("ada")) == 1 && after.drivers.at(sid("ada")) == adaDriver);
     CHECK(after.drivers.count(sid("bo")) == 1 && after.drivers.at(sid("bo")) == boDriver);
     const std::string logAtInstall = readFile(dir + "/server.log");
+    // The archived session never reaches the record: nothing refused, nothing dropped.
+    CHECK(logAtInstall.find("the swap record was refused") == std::string::npos);
+    CHECK(logAtInstall.find("the swap record's entry for this session was dropped") == std::string::npos);
+    CHECK(refused || logAtInstall.find("the session was closed: its driver is ended") != std::string::npos);
     const std::size_t swapped = logAtInstall.find("swapped from " + hashA + ": 2 drivers, 0 services adopted");
     if (refused) {
         CHECK(logAtInstall.find("swapped from") == std::string::npos);
