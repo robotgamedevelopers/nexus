@@ -7618,8 +7618,15 @@ struct Builder {
         field.key = prHashString(sv("server-field"), 0);
         const std::string_view typed = choice->typed();
         field.text = sv(typed);
-        // What an address looks like, in the empty field (the owner 2026-12-02: "I have no idea what to put in.").
-        field.placeholder = sv(look.words.server_placeholder);
+        // What an address looks like, in the empty field (the owner 2026-12-02: "I have no idea what to put in."),
+        // whole where the system's font lets it fit the field, else cut with "…" at the field's edge, measured in the
+        // field's own role (the small body type) against the card less its padding and the field's: SF on an iPhone
+        // shows it whole, a wider fallback font on Linux does not, and never shows half an address with no mark.
+        constexpr float kFieldChrome = 2 * 11 + 2 * 11 + 4;
+        const float fieldRoom = std::max(0.0f, std::min(typedDialogStyle().width, view.extent.x) - kFieldChrome);
+        const std::string hint = ellipsize(look.words.server_placeholder, fieldRoom,
+                                           [&](std::string_view t) { return menuTextWidth(t, PrKitTextRole_BodySmall); });
+        field.placeholder = sv(hint);
         field.inputKind = PrAppTextInputKind_Email;   // a keyboard with @, and no capitals put in
         const PrLayoutNode edit = prKitTextField(kit, body, field, PrKitFieldStyle{.size = PrKitControlSize_Sm});
         view.textFields.push_back(edit);

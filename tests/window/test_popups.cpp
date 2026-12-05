@@ -359,7 +359,8 @@ void dialogs() {
 
 // The server dialog says what to type, in one plain line, and its empty field shows an example in full (the owner,
 // 2026-12-03: "I have no idea what to put in."): X// on an iPhone's narrower card, and the placeholder, you@your-mac.your-tailnet.ts.net, is drawn whole inside the field
-// at both sizes and both text scales (a placeholder cut at the field's edge shows half an address). Plants: the
+// at both sizes (whole where the font allows, else cut with "…" inside the field: never half an address with no mark;
+// the old text, cut at the field's edge, showed "ts.n"). Plants: the
 // four-line description of PR 812 (policy/rules/config.json server_description), a field in the body type, which cuts the placeholder
 // at the field's edge.
 void serverDialogSaysWhatToType() {
@@ -379,7 +380,11 @@ void serverDialogSaysWhatToType() {
                 const auto t = prLayoutNodeText(w.tree, n);
                 const std::string_view text(t.data, t.size);
                 if (text == w.look.words.server_description) about = n;
-                if (text == w.look.words.server_placeholder) hint = n;
+                // Whole, or cut with "…" where the system's font is too wide for the field (view.cpp serverDialog).
+                if (text == w.look.words.server_placeholder ||
+                    (text.ends_with("\xE2\x80\xA6") && text.size() > 12 &&
+                     std::string_view(w.look.words.server_placeholder).starts_with(text.substr(0, text.size() - 3))))
+                    hint = n;
             }
             for (PrLayoutNode c = prLayoutNodeFirstChild(w.tree, n); c != kPrLayoutNodeNone; c = prLayoutNodeNextSibling(w.tree, c))
                 walk(c);
