@@ -208,18 +208,25 @@ bool stopTarget(const Model& model, std::size_t i, const Mirror& mirror, Session
     return true;
 }
 
-std::vector<Action> closeActions(const Model& model, std::size_t i, const Mirror& mirror) {
-    const SessionId id = sessionOf(model, i, mirror);
+std::vector<Action> closeActions(const Model& model, std::size_t i, const Mirror& mirror, bool archive,
+                                 SessionId session) {
+    const SessionId id = session ? session : sessionOf(model, i, mirror);
     if (id == 0 || model.tab(i).primaryChat()) {
         return {};
     }
     Action close;
     close.kind = ActionKind::Close;
     close.session = id;
+    if (archive) close.text = std::string(kArchiveClose);
     Action ensure;
     ensure.kind = ActionKind::Ensure;
     ensure.aiName = model.tab(i).name;
-    return {close, ensure};
+    if (!archive) return {close, ensure};
+    // An archive stops the session's turn first, as Command-Escape would (a stop of a session at rest stops nothing).
+    Action stop;
+    stop.kind = ActionKind::Stop;
+    stop.session = id;
+    return {stop, close, ensure};
 }
 
 } // namespace nexus::sync

@@ -420,6 +420,9 @@ void testText() {
         Output o = s.message(Done{1, Outcome::Stopped, 0.5, std::nullopt}, kStart + 3);
         CHECK((whats(o) == std::vector<What>{What::Reply, What::Stopped}) && o.sessionCostUsd == 0.5);
         CHECK(entryKind(What::Stopped) == EntryKind::Notice);
+        // No "Stopped." line for the person: the cursor going idle says it, and the server log has "turn stopped"
+        // (AGENTS.md "The server writes nothing of its own into a conversation"). Red with Stopped shown again.
+        CHECK(!shownInTranscript(o.effects[1]));
     }
 }
 
@@ -1234,6 +1237,9 @@ void testPlace() {
     CHECK(o.effects.size() == 2 && o.effects[1].what == What::Notice);
     CHECK(contains(o.effects[1].text, "ada now works in /v, and the conversation so far was held in /w"));
     CHECK(contains(o.effects[1].text, "starts afresh, given a summary of it with the next prompt"));
+    // Logged only, never shown to the person: red with logOnly taken off the notice in Supervisor (the owner,
+    // 2026-12-04: "Plesae don't show me thing s like this").
+    CHECK(o.effects[1].logOnly && !shownInTranscript(o.effects[1]));
     CHECK(summaries == 0);
     o = s.message(Hello{1, "h"}, kStart + 8);
     CHECK((written(o) == std::vector<ServerMessage>{Send{2, "SUM two"}}));
@@ -1335,6 +1341,8 @@ void testLimit() {
         CHECK(as.phase() == Phase::Stopping && ao.commands.size() == 1 &&
               contains(ao.commands[0].line, "\"kind\":\"stop\"") &&
               contains(ao.effects[0].text, "no longer admin in ais.json"));
+        // The person is not shown it: the server log has it (AGENTS.md). Red with logOnly dropped in stopWeaker.
+        CHECK(!ao.effects.empty() && ao.effects[0].logOnly && !shownInTranscript(ao.effects[0]));
         ao = as.message(Done{1, Outcome::Stopped, std::nullopt, std::nullopt}, kStart + 3);
         CHECK(ended(as, ao) && as.retiring());
         // The stop was the server's: the next driver starts sandboxed by itself, for the prompt to go on.
@@ -1474,6 +1482,7 @@ void testLimit() {
         CHECK(ks.phase() == Phase::Stopping && ko.commands.size() == 1 &&
               contains(ko.commands[0].line, "\"kind\":\"stop\"") &&
               contains(ko.effects[0].text, "kept out of more directories"));
+        CHECK(!ko.effects.empty() && !shownInTranscript(ko.effects[0]));
         ko = ks.message(Done{1, Outcome::Stopped, std::nullopt, std::nullopt}, kStart + 3);
         CHECK(ended(ks, ko));
         ko = ks.exited("exited with status 0", kStart + 4);     // started again for the prompt to go on
@@ -1513,6 +1522,7 @@ void testLimit() {
         CHECK(rs.phase() == Phase::Stopping && ro.commands.size() == 1 &&
               contains(ro.commands[0].line, "\"kind\":\"stop\"") && !ro.effects.empty() &&
               contains(ro.effects[0].text, "old homes"));
+        CHECK(!ro.effects.empty() && !shownInTranscript(ro.effects[0]));
         ro = rs.message(Done{1, Outcome::Stopped, std::nullopt, std::nullopt}, kStart + 3);
         CHECK(ended(rs, ro));
         ro = rs.exited("exited with status 0", kStart + 4);     // started again for the prompt to go on
@@ -1884,15 +1894,6 @@ public:
     std::vector<std::string> joins;     // each take-queue the hub passed on, by its join text
 };
 
-std::string lastNotice(const sync::SessionStore& store, sync::SessionId id) {
-    for (auto it = store.find(id)->transcript.rbegin(); it != store.find(id)->transcript.rend(); ++it) {
-        if ((*it)->kind == EntryKind::Notice) {
-            return (*it)->text;
-        }
-    }
-    return std::string();
-}
-
 // A reload that drops the AI with a turn open: the turn is stopped by the stop line and ends at its done, the
 // driver is ended, the session's transcript has the notice, its queue is kept, and nothing starts while the AI is
 // out (a reload that keeps it out, a prompt queued meanwhile). A reload that adds it back lets the queue go on.
@@ -1919,18 +1920,15 @@ void testHubAIRemoved() {
     CHECK(hub.applyAccounts(accounts::Registry{}, "reload", &report));
     CHECK(responder.presents == std::vector<bool>{false});
     CHECK(written(responder.last) == std::vector<ServerMessage>{Stop{1}} && responder.sup.phase() == Phase::Stopping);
-    CHECK(store.find(1)->transcript.size() == entries + 1);
-    CHECK(contains(lastNotice(store, 1), "ada was taken out of ais.json (the accounts and AIs were changed: "
-                                         "reload), so nexus-server stopped any work running in this session and ended "
-                                         "its driver."));
-    CHECK(contains(lastNotice(store, 1), "its queued prompts are kept"));
+    // Nothing written into the conversation: the hub's server log has it (AGENTS.md).
+    CHECK(store.find(1)->transcript.size() == entries);
     Output o = responder.sup.message(Done{1, Outcome::Stopped, std::nullopt, std::nullopt}, ++now);
     CHECK(o.taken == 0 && ended(responder.sup, o));
     o = responder.sup.exited("exited with status 0", ++now);
     CHECK(o.commands.empty() && responder.sup.phase() == Phase::None);
     // While out: a reload that keeps it out tells nobody; a prompt queued is kept, and starts nothing.
     CHECK(hub.applyAccounts(accounts::Registry{}, "reload again", &report));
-    CHECK(responder.presents.size() == 1 && store.find(1)->transcript.size() == entries + 1);
+    CHECK(responder.presents.size() == 1 && store.find(1)->transcript.size() == entries);
     CHECK(hub.apply(sync::Action{4, sync::ActionKind::Queue, 1, "", "q3", ""}, &why, "w"));
     CHECK(responder.last.commands.empty() && responder.last.taken == 0 && responder.sup.queue().size() == 3);
     CHECK((store.find(1)->queue == std::vector<std::string>{"q1", "q2", "q3"}));
@@ -4186,6 +4184,10 @@ void testSteering() {
         CHECK(!s.driverSteers() && !s.driverFollowsUp() && !s.driverSettles());
         Output o = s.steer("x", kStart + 2);
         CHECK(written(o).empty() && noticeHas(o, "names no \"steer\""));
+        // Logged, never shown: it goes at the next turn (AGENTS.md). Red with logOnly dropped in Supervisor::write.
+        CHECK(std::none_of(o.effects.begin(), o.effects.end(), [](const Effect& e) {
+            return contains(e.text, "names no \"steer\"") && shownInTranscript(e);
+        }));
         CHECK(s.state().waiting == std::vector<std::string>{"x"});
         o = s.followUp("y", kStart + 3);
         CHECK(written(o).empty() && (s.state().waiting == std::vector<std::string>{"x", "y"}));

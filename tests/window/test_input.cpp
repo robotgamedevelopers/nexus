@@ -1058,8 +1058,9 @@ void everyBindingRunsOncePerPress() {
         Harness h;
         table = h.view.windowApp.shortcuts;
         // The keys Glenn named are press-only: Command-W, Command-T, Command-Escape, Command-H, and stepping through an
-        // AI's sessions (Command-Up/Down); tab switching alone repeats.
-        for (const auto command : {WindowCommand::CloseTab, WindowCommand::OpenTerminal, WindowCommand::Stop,
+        // AI's sessions (Command-Up/Down); tab switching alone repeats. On an AI's tab, as here, Command-W asks to archive
+        // the session (ArchiveSession) rather than closing a tab.
+        for (const auto command : {WindowCommand::ArchiveSession, WindowCommand::OpenTerminal, WindowCommand::Stop,
                  WindowCommand::HideMode, WindowCommand::Help, WindowCommand::Zoom, WindowCommand::StepSession}) {
             const Shortcut* s = bindingOf(h, command);
             CHECK(s != nullptr && !s->repeats);
@@ -5526,8 +5527,8 @@ void goalShowsOnThePress() {
     h.frame();
     CHECK((w.played == std::vector<std::string>{"send"}));
     CHECK(h.view.goal(w.tab) == "ship the release" && h.view.goalBox != kPrLayoutNodeNone);
-    // Another goal the server refuses (an answer saying why, the AI left idle): it shows from the press, then goes, and
-    // the server's goal shows again.
+    // Another goal the server refuses (the refusal saying why, the AI left idle): it shows from the press, then goes,
+    // and the server's goal shows again.
     w.activity = sync::Activity::Idle;
     w.applied();
     w.played.clear();
@@ -5535,7 +5536,7 @@ void goalShowsOnThePress() {
     h.enter();
     CHECK((w.played == std::vector<std::string>{"send"}));
     CHECK(h.view.goal(w.tab) == "another");
-    w.add(EntryKind::Notice, "The goal was not set.", true);
+    w.add(EntryKind::Notice, "No driver runs the AI ada.", true);
     w.applied();
     CHECK(h.view.goal(w.tab) == "ship the release");
     // A native goal: taken, the AI at work, and shown by the server only once its harness says so. The overlay holds

@@ -147,7 +147,10 @@ credential starts its driver for the prompt waiting, without a restart (`Supervi
   that thread. The frame test (`docs/frame-budget.md`, `secret_dialog`) opens it, types, pastes, sends and cancels,
   every frame within 8.3 ms.
 - When the request ends elsewhere (answered in another window, cancelled, past its deadline), the dialog closes. The
-  outcome shows as one line in the asker's session (`stored`, or `refused` and why), with no value.
+  outcome goes to server.log (`stored`, or `refused` and why), with no value, and the asking AI has its answer; the
+  asker's session shows a line only when a value the person gave was dropped (a malformed paste, a held value retired),
+  since nothing else asks anything of the person (AGENTS.md, "The server writes nothing of its own into a
+  conversation").
 
 ## The wire
 
@@ -506,10 +509,11 @@ The state machine is `models/SignIn.tla`, bound to the code by [sign-in trace wa
    grace after the process was told to end) is stored all the same, and a needed flow for the account ends dropped:
    the person signed in, so nothing asks again (`models/SignIn.tla` `EveryPrintTaken`).
 
-**How a flow ends.** Each end is one state and one plain notice in the account's sessions; each but captured and
+**How a flow ends.** Each end is one state and one server log line (never a line in a conversation: the sign-in card
+asks again by itself; AGENTS.md, "The server writes nothing of its own into a conversation"); each but captured and
 dropped makes a fresh flow at once, so the next show of the window starts the sign-in again.
 
-| end | when | notice |
+| end | when | log line |
 |---|---|---|
 | captured | the token was printed and is a subscription's login | "was signed in in the browser" |
 | cancelled | the person declined on the page, and the window's gate forwarded that | "declined on the page" |

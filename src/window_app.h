@@ -18,7 +18,7 @@
 
 namespace nexus {
 
-enum class WindowCommand { OutputSelection, Find, CopyMessage, ScrollTranscript, ClearComposer, ReplaceDraft, SelectPrompt, SelectTab, MoveTab, Zoom, OpenTerminal, CloseTerminal, Stop, OpenTab, CloseTab, InvokeService, AccountCommand, AccountPicker, AccountAction, ResolveLimit, AccountMenu, HideMode, ReloadDashboard, Help, NewSession, StepSession };
+enum class WindowCommand { OutputSelection, Find, CopyMessage, ScrollTranscript, ClearComposer, ReplaceDraft, SelectPrompt, SelectTab, MoveTab, Zoom, OpenTerminal, CloseTerminal, Stop, OpenTab, CloseTab, InvokeService, AccountCommand, AccountPicker, AccountAction, ResolveLimit, AccountMenu, HideMode, ReloadDashboard, Help, NewSession, StepSession, ArchiveSession };
 struct Shortcut {
     PrAppKey key;
     PrAppModifierFlags modifiers;
@@ -28,6 +28,10 @@ struct Shortcut {
     // Whether a held key's repeats run it again (the window answer's repeating_keys: by default the tab-switching
     // chords). Otherwise it runs once for each press, and its repeats run nothing.
     bool repeats = false;
+    // Whether it still runs while the session menu is open, closing the menu (the window answer's session_menu_passes:
+    // by default new_session, archive_session, help and select_tab). Otherwise the open menu takes its key and does
+    // nothing.
+    bool passesSessionMenu = false;
 };
 // Menu and Back are the phone's form (docs/voice.md): the list of AIs with its microphone, and the way back to it from
 // a tab.
@@ -38,6 +42,34 @@ struct MenuRow {
     std::string title;
     Shortcut command{};
 };
+// A modal the window draws (policy/rules/client/window.star _modals; Glenn, 2026-12-04: "All modals should be one
+// thing, with configuration passed in from starlark"): all of it is the policy's, and src/view.cpp modalCard draws every
+// one the same way. Its title and the lines under it ({name} fields the window fills from what opened it); its buttons,
+// if any (the shipped modals have none: "enter/esc are implicit."), each with its words and its role: "yes" runs the
+// modal's action as Enter does, "no" closes it as Escape does.
+struct ModalButton {
+    std::string label, role;
+    bool operator==(const ModalButton&) const = default;
+};
+struct ModalSpec {
+    std::string title;
+    std::vector<std::string> lines;
+    std::vector<ModalButton> buttons;
+    std::string action;     // run on yes: one of kModalActions
+    // The action plays its own cue (own_cue), and the modal's accept cue does not play: an action that closes a session
+    // or a tab plays the close cue instead (Glenn, 2026-12-04: "iconic, for closing a session, and distinct from other
+    // sounds"), so two cues never stack. False unless the declaration says so.
+    bool ownCue = false;
+    // cancel_cue: whether no (Escape, a press outside) plays the cancel cue. True unless the declaration says false.
+    bool cancelCue = true;
+    // open_cue: the modal shows with sounds.modal_open. False unless the declaration says so.
+    bool openCue = false;
+    // title_align: "center" (the default) or "left".
+    bool titleCentred = true;
+    bool operator==(const ModalSpec&) const = default;
+};
+// The actions a modal's yes may run: archive the session the tab shows (Command-W), sign the AI out (/logout).
+inline constexpr const char* kModalActions[] = {"archive_session", "logout"};
 struct TabType {
     std::string title, group, native, service;
     bool operator==(const TabType&) const = default;
@@ -104,8 +136,12 @@ struct AccountSurface {
     std::string clockText;
     UiClockNames clockNames;    // the profile's clock names (clock: weekdays, months, am, pm), for dates the window words
     Chirp copyChirp{1600, 480, 32, 0.04f};
-    Chirp tabChirp, confirmChirp, openChirp, closeChirp, dialogChirp, cancelChirp, readyChirp, holdChirp, discardChirp, sendChirp, stepChirp, startupChirp;
+    Chirp tabChirp, confirmChirp, openChirp, closeChirp, sessionCloseChirp, menuOpenChirp, menuCloseChirp, sessionMenuOpenChirp, modalOpenChirp, dialogChirp, cancelChirp, readyChirp, holdChirp, discardChirp, sendChirp, stepChirp, startupChirp;
     Chirp nudgeChirp;   // an empty Enter that interrupts a working AI to read its queue (frame_host.cpp takeQueue)
+    // sessionCloseChirp (sounds.session_close): a tab or an AI session closed, Command-W on a closable tab, an AI session
+    // archived; played by View::chirpClosed alone, never `close`, which is the overlay hiding.
+    // Command-N made a new session (sounds.session_new): played by View::chirpNewSession alone.
+    Chirp sessionNewChirp;
     std::optional<std::vector<AccountItem>> items;
     std::vector<std::string> tabTitles;
     std::vector<std::string> quietAIs;      // notification_quiet_ais: AIs that post no notification (frame_host.h)
@@ -133,6 +169,7 @@ struct AccountSurface {
     // of them in the strip's order.
     std::optional<std::vector<std::size_t>> menuTabs;
     std::vector<MenuRow> menuRows;
+    std::map<std::string, ModalSpec> modals;    // by id, from the answer's modals (ModalSpec)
 };
 
 struct MessageCardStyle {
@@ -348,5 +385,8 @@ inline std::string policyRefusedLine(const WindowApplication& app) {
 // Reads a window answer's menu_rows (docs/policy.md, The iPhone's form) into `rows`: absent is none; a malformed list is
 // refused, with why. readWindow uses it on every answer; a test reads one alone.
 bool readMenuRows(std::string_view json, std::vector<MenuRow>& rows, std::string& why);
+// Reads a window answer's modals into `modals`: absent is none; a modal with no title, an unknown action, more than 4
+// buttons, a button with no words or an unknown role, or a field (none is drawn yet) is refused, with why.
+bool readModals(std::string_view json, std::map<std::string, ModalSpec>& modals, std::string& why);
 
 } // namespace nexus

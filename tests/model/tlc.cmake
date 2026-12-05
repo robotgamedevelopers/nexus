@@ -41,7 +41,10 @@
 #               into WORK, with SEED and STEPS, and FAULTY sideways for the gesture that keeps the menu on a sideways move
 #   SESSIONMENUWALK optional, in place of WALK: session_menu_walk; it is run first and writes SessionMenuTraceData.tla
 #               into WORK, with SEED and STEPS, and FAULTY sideways for the gesture that keeps the menu on a sideways move
-#               or click for the one whose click on the tab never leaves the menu open
+#               or click for the one whose click on the tab never leaves the menu open, or command for the host that
+#               shows the session Command-Up/Down lights at once, or follow for the gesture whose following ends when
+#               a Command tab key lands on a tab that is not an AI's, or pass for the menu that lets every window binding
+#               through
 #   SUPWALK     optional, in place of WALK: tests/server's supervisor_walk; it is run first and writes
 #               SupervisorTraceData.tla into WORK, with SEED and STEPS, FAULTY one of turn, resume, queue,
 #               limit, setting, account, activity, dir, interrupt, recover, switch, remove or unknown (both with CHURN), or
@@ -579,10 +582,10 @@ elseif(DEFINED MENUWALK AND NOT "${MENUWALK}" STREQUAL "")
     endif()
 elseif(DEFINED SESSIONMENUWALK AND NOT "${SESSIONMENUWALK}" STREQUAL "")
     set(walk_args "${SEED}" "${STEPS}")
-    if(FAULTY STREQUAL "sideways" OR FAULTY STREQUAL "click")
+    if(FAULTY STREQUAL "sideways" OR FAULTY STREQUAL "click" OR FAULTY STREQUAL "command" OR FAULTY STREQUAL "follow" OR FAULTY STREQUAL "pass")
         list(APPEND walk_args --faulty-${FAULTY})
     elseif(DEFINED FAULTY AND NOT FAULTY STREQUAL "")
-        message(FATAL_ERROR "tlc.cmake: FAULTY is ${FAULTY}, not sideways or click")
+        message(FATAL_ERROR "tlc.cmake: FAULTY is ${FAULTY}, not sideways, click, command, follow or pass")
     endif()
     execute_process(COMMAND "${SESSIONMENUWALK}" ${walk_args} "${WORK}/SessionMenuTraceData.tla"
         RESULT_VARIABLE walk_rc OUTPUT_VARIABLE walk_out ERROR_VARIABLE walk_out TIMEOUT 30)
