@@ -1,0 +1,23 @@
+# Planted cases for cmake/behaviours.cmake (.github/behaviours-check.sh --selftest): a unit test (tier_pr), a
+# functional test (tier_nightly) and another, a functional test tests/ci/behaviours/cmake/tiers.txt moves to every pull
+# request, and a unit test in two shards. Each table under tables/ is configured on its own; only good.txt configures.
+cmake_minimum_required(VERSION 3.28)
+project(behaviours_planted LANGUAGES NONE)
+include(${CMAKE_CURRENT_LIST_DIR}/../../../../cmake/test_targets.cmake)
+enable_testing()
+option(PLANTED_ON "" ON)
+option(PLANTED_OFF "" OFF)
+add_test(NAME fast_unit COMMAND ${CMAKE_COMMAND} -E true)
+set_tests_properties(fast_unit PROPERTIES LABELS unit)
+add_test(NAME slow_functional COMMAND ${CMAKE_COMMAND} -E true)
+set_tests_properties(slow_functional PROPERTIES LABELS functional)
+add_test(NAME other_functional COMMAND ${CMAKE_COMMAND} -E true)
+set_tests_properties(other_functional PROPERTIES LABELS functional)
+add_test(NAME happy_path COMMAND ${CMAKE_COMMAND} -E true)
+set_tests_properties(happy_path PROPERTIES LABELS functional)
+foreach(shard 0 1)
+    add_test(NAME sharded_shard_${shard} COMMAND ${CMAKE_COMMAND} -E true)
+    set_tests_properties(sharded_shard_${shard} PROPERTIES LABELS unit)
+endforeach()
+include(${CMAKE_CURRENT_LIST_DIR}/../../../../cmake/tiers.cmake)
+include(${CMAKE_CURRENT_LIST_DIR}/../../../../cmake/behaviours.cmake)

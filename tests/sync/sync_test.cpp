@@ -987,7 +987,7 @@ void conversation_commands() {
         const std::size_t before = store.find(1)->transcript.size();
         CHECK(send(buy) && store.find(1)->transcript.size() == before + 1);
         CHECK(store.find(1)->transcript.back()->kind == EntryKind::Notice);
-        CHECK(store.find(1)->transcript.back()->text.starts_with("nexus never buys usage"));
+        CHECK(store.find(1)->transcript.back()->text.starts_with("nexus never buys usage"));  // behaviour: nexus-never-buys-usage
     }
     nexus::accounts::Registry registry;
     registry.accounts = {{"one", "codex"}, {"two", "claude"}, {"three", "claude"}};
@@ -1153,7 +1153,7 @@ void every_command_answered_out_of_credits_and_signed_out() {
             // The answer reaches the window marked, as the hub's state carries it.
             const auto* view = hub.state().find(1);
             const bool carried = command == "/clear" || setting || goalStop || (view && !view->entries.empty() && view->entries.back()->answer);
-            if (prompted || !answered || !carried) {
+            if (prompted || !answered || !carried) {  // behaviour: every-command-answers-out-of-credits-signed-out-and-mid-turn
                 std::fprintf(stderr, "%s, %s: %s was not answered by nexus (prompted %d, answered %d, carried %d, sent %zu)\n",
                     named, kind == ActionKind::Send ? "sent" : "queued", command.c_str(), prompted, answered, carried, responder.sentTo.size() - sentTo);
                 ++failures;
@@ -1223,7 +1223,7 @@ void model_command_forms() {
         return store.find(1)->info.model == model && store.find(1)->info.effort == effort;
     };
     // An alias.
-    CHECK(typed("/model opus").empty() && now("claude-opus-5-5", "") && logged("model: claude-opus-5-5, effort default"));
+    CHECK(typed("/model opus").empty() && now("claude-opus-5-5", "") && logged("model: claude-opus-5-5, effort default"));  // behaviour: a-typed-model-command-takes-silently
     // An alias and an effort.
     CHECK(typed("/model opus medium").empty() && now("claude-opus-5-5", "medium") && logged("model: claude-opus-5-5, effort medium"));
     // A no-op: still taken and logged, printed no more than a change.
@@ -1343,7 +1343,7 @@ void hub_create_copies_settings() {
     CHECK(!hub.apply(create(7, "ada", 9), &why, "w"));
     CHECK(why == "no session 9 to copy");
     CHECK(store.size() == 3 && store.applied("w") == 7);
-    CHECK(hub.state().find(2)->info == (SessionInfo{"ada", "harness-ada", "work", "opus", "high"}));
+    CHECK(hub.state().find(2)->info == (SessionInfo{"ada", "harness-ada", "work", "opus", "high"}));  // behaviour: new-session-copies-settings
     CHECK(hub.state().find(3)->info == (SessionInfo{"bo", "harness-bo", "work", "opus", "high"}));
     // the AI's first session is still the lowest id
     CHECK(hub.state().first("ada")->id == 1);
@@ -2447,11 +2447,11 @@ void cursor_from_the_servers_state() {
         const CursorState want = a == Activity::Busy ? CursorState::Busy
             : a == Activity::Working ? CursorState::Working
             : a == Activity::Idle ? CursorState::Idle : CursorState::Down;
-        CHECK(cursorOf(LinkPhase::Connected, 0, mirror, id) == want);
+        CHECK(cursorOf(LinkPhase::Connected, 0, mirror, id) == want);  // behaviour: cursor-follows-servers-state
         for (std::uint64_t quiet = 1000; quiet < kQuietMs; quiet += 1000)
             CHECK(cursorOf(LinkPhase::Connected, quiet, mirror, id) == want);
         CHECK(cursorOf(LinkPhase::Connected, kQuietMs - 1, mirror, id) == want);
-        CHECK(cursorOf(LinkPhase::Connected, kQuietMs, mirror, id) == CursorState::Lost);
+        CHECK(cursorOf(LinkPhase::Connected, kQuietMs, mirror, id) == CursorState::Lost);  // behaviour: cursor-hollow-after-six-seconds-quiet
         CHECK(cursorOf(LinkPhase::Connecting, 0, mirror, id) == CursorState::Lost);
         CHECK(cursorOf(LinkPhase::Failed, 0, mirror, id) == CursorState::Lost);
         for (std::uint64_t quiet : {kQuietMs, kQuietMs * 10})
@@ -2692,7 +2692,7 @@ void mirror_marks_entries_not_received() {
     m.set_draft(1, "line two");
     CHECK(m.hold_draft(1));
     CHECK(mirror.apply(m, stateOf("bo", t, {})));
-    CHECK(m.tab(1).held == "line one\nline two");
+    CHECK(m.tab(1).held == "line one\nline two");  // behaviour: reload-keeps-held-bubble
     CHECK(!mirror.missingHistory(m.tab(1).id) && tr.size() == 10);
     for (unsigned i = 0; i < 10; ++i) CHECK(tr[i].text == std::to_string(i));
 }
@@ -3420,7 +3420,7 @@ void drafts_outlive_their_tabs() {
     strip.take(m, listState({"ada", "bo", "cy"}));
     CHECK(m.set_draft(0, "to ada") && m.set_draft(1, "to bo"));
     StripTake t = strip.take(m, listState({"ada", "cy"}));
-    CHECK(tabNames(m) == "ada cy" && t.keptChanged && strip.kept().size() == 1 && strip.kept().at("bo") == "to bo");
+    CHECK(tabNames(m) == "ada cy" && t.keptChanged && strip.kept().size() == 1 && strip.kept().at("bo") == "to bo");  // behaviour: ai-removed-on-the-server-loses-its-tab
     t = strip.take(m, listState({"ada", "bo", "cy"}));
     CHECK(tabNames(m) == "ada cy bo" && t.keptChanged && strip.kept().empty());
     CHECK(m.tab(2).draft == "to bo" && m.tab(0).draft == "to ada");
@@ -3744,7 +3744,7 @@ void stop_never_filtered_by_the_window() {
         outcomes.push_back(hub.apply(a, &why, "w") ? "ok" : why);
     }
     CHECK((outcomes == std::vector<std::string>{"ok", "ok", "ok", "ok", "no session 7"}));
-    CHECK((r.stopped == std::vector<SessionId>{1, 1, 1}));
+    CHECK((r.stopped == std::vector<SessionId>{1, 1, 1}));  // behaviour: stop-sent-whatever-window-shows
     CHECK(store.applied("w") == 5);
 }
 
@@ -3767,7 +3767,7 @@ void hub_close_frees_the_place() {
     CHECK(!hub.apply(ensure(0, "cy"), &why) && why.find("its limit") != std::string::npos);
     // ada busy: not closed, told in its transcript.
     CHECK(hub.setActivity(1, Activity::Busy));
-    CHECK(!hub.apply(act(ActionKind::Close, 1, ""), &why) && why.find("was not closed") != std::string::npos);
+    CHECK(!hub.apply(act(ActionKind::Close, 1, ""), &why) && why.find("was not closed") != std::string::npos);  // behaviour: close-refused-while-ai-works
     CHECK(store.size() == 2 && hub.state().find(1) != nullptr && r.closedIds.empty());
     CHECK(hub.state().find(1)->entries.back()->text.find("was not closed") != std::string::npos);
     CHECK(hub.setActivity(1, Activity::Idle));

@@ -240,7 +240,7 @@ void backsOut(Window& w, const std::string& kind, const std::string& popup) {
     w.escape(onKey);
     if (onKey.size() != 1 || w.heard.size() != 1)
         std::fprintf(stderr, "%s: %zu cue(s) on the key, %zu in all\n", kind.c_str(), onKey.size(), w.heard.size());
-    CHECK(onKey.size() == 1 && sameCue(onKey[0], cancel));      // on the key event, before any frame
+    CHECK(onKey.size() == 1 && sameCue(onKey[0], cancel));      // on the key event, before any frame  // behaviour: escape-out-of-a-modal-plays-one-cancel-sound
     CHECK(w.heard.size() == 1);                                  // once: no second cue as the modal goes
     const char* after = openModal(w.view);
     if (after != nullptr) std::fprintf(stderr, "%s: still open after Escape (%s)\n", kind.c_str(), after);
@@ -348,7 +348,7 @@ void noCancelNoCue() {
     w.heard.clear();
     std::vector<Chirp> onKey;
     w.escape(onKey);
-    CHECK(w.heard.empty());
+    CHECK(w.heard.empty());  // behaviour: a-popup-with-no-cancel-plays-nothing-on-escape
     CHECK(w.popup("disconnected") != kPrLayoutNodeNone);
 }
 

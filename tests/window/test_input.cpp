@@ -499,13 +499,13 @@ void enterHoldsAndEmptyEnterSendsExactlyTheText() {
     Harness h;
     h.type("hello");
     h.enter();
-    CHECK(h.active().held == "hello" && h.active().draft.empty() && h.active().transcript.empty());
+    CHECK(h.active().held == "hello" && h.active().draft.empty() && h.active().transcript.empty());  // behaviour: enter-holds-the-message
     h.enter();
     if (h.active().transcript.size() == 1 && h.active().transcript[0].text != "hello")
         std::fprintf(stderr, "  sent %s\n", shown(h.active().transcript[0].text).c_str());
     CHECK(h.active().transcript.size() == 1);
     CHECK(h.active().transcript.size() == 1 && h.active().transcript[0].kind == EntryKind::Person);
-    CHECK(h.active().transcript.size() == 1 && h.active().transcript[0].text == "hello");
+    CHECK(h.active().transcript.size() == 1 && h.active().transcript[0].text == "hello");  // behaviour: empty-enter-releases-the-held-messages
     CHECK(h.active().held.empty() && h.active().queue.empty());
     if (!h.active().draft.empty())
         std::fprintf(stderr, "  draft after send %s\n", shown(h.active().draft).c_str());
@@ -569,7 +569,7 @@ void emptyEnterWhileWorkingTakesTheQueue() {
     }
     played.clear();
     holdEnter(4);                                   // held: one nudge, however long
-    CHECK(takes == 0 && h.stops == 0 && (played == std::vector<std::string>{"nudge"}));
+    CHECK(takes == 0 && h.stops == 0 && (played == std::vector<std::string>{"nudge"}));  // behaviour: nudge-sound-once-per-press-not-repeat
     played.clear();
     h.model.set_draft(0, "q1");
     CHECK(h.model.queue(0));
@@ -581,7 +581,7 @@ void emptyEnterWhileWorkingTakesTheQueue() {
     h.enter();                                      // working, two waiting: the take, with the nudge's sound and flash
     CHECK(h.view.scanners[tab].nudged > nudgedBefore);
     CHECK(takes == 1 && h.stops == 0 && h.active().transcript.empty() && h.active().held.empty());
-    CHECK((played == std::vector<std::string>{"nudge"}));
+    CHECK((played == std::vector<std::string>{"nudge"}));  // behaviour: nudge-take-plays-nudge-sound-only
     played.clear();
     holdEnter(4);                                   // held: one take, however long
     CHECK(takes == 2 && h.stops == 0 && (played == std::vector<std::string>{"nudge"}));
@@ -594,17 +594,17 @@ void emptyEnterWhileWorkingTakesTheQueue() {
     h.type("later");
     h.enter();                                      // text is held, as ever: the orange dashed bubble
     CHECK(takes == 3 && h.active().held == "later");
-    CHECK((played == std::vector<std::string>{"hold"}));
+    CHECK((played == std::vector<std::string>{"hold"}));  // behaviour: queued-text-plays-hold-sound
     for (int i = 0; i < 3; ++i) h.frame();
     nudgedBefore = h.view.scanners[tab].nudged;
     h.enter();                                      // something held: the empty Enter sends it, its blip on the press
     CHECK(takes == 3 && h.stops == 0 && h.active().held.empty() &&
-          (played == std::vector<std::string>{"hold", "send"}));
+          (played == std::vector<std::string>{"hold", "send"}));  // behaviour: empty-enter-send-plays-send-sound
     CHECK(h.view.scanners[tab].nudged == nudgedBefore);
     cursor = CursorState::Idle;
     played.clear();
     h.enter();                                      // idle: the cosmetic nudge, no take ("ai is not working")
-    CHECK(takes == 3 && h.stops == 0 && (played == std::vector<std::string>{"nudge"}));
+    CHECK(takes == 3 && h.stops == 0 && (played == std::vector<std::string>{"nudge"}));  // behaviour: idle-empty-enter-plays-nudge-sound
     while (!h.active().queue.empty()) h.model.take_queued(0);
     played.clear();
     h.enter();
@@ -670,7 +670,7 @@ void commandEnterSendsTheHeldAndTheDraft() {
     h.type("then this");
     h.enter(style::kCommand);
     CHECK(h.active().transcript.size() == 2);
-    CHECK(h.active().transcript.size() == 2 && h.active().transcript[1].text == "first\nthen this");
+    CHECK(h.active().transcript.size() == 2 && h.active().transcript[1].text == "first\nthen this");  // behaviour: command-enter-sends-the-held-and-the-draft-last
     CHECK(h.active().queue.empty() && h.active().held.empty() && h.active().draft.empty());
 }
 
@@ -701,7 +701,7 @@ void shiftEnterInsertsOneLineFeed() {
     h.type("b");
     if (h.active().draft != "a\nb")
         std::fprintf(stderr, "  draft %s\n", shown(h.active().draft).c_str());
-    CHECK(h.active().draft == "a\nb");
+    CHECK(h.active().draft == "a\nb");  // behaviour: shift-enter-breaks-the-line
     CHECK(h.active().transcript.empty());
     // The prompt grows to the two lines, and back to one once they are sent.
     h.frame();
@@ -746,12 +746,12 @@ void blankDraftsSendNothing() {
 void commandDigitSelectsATabAndTypesNothing() {
     Harness h;
     h.commandDigit(2);
-    CHECK(h.model.active() == 1);
+    CHECK(h.model.active() == 1);  // behaviour: command-digit-selects-a-tab
     h.commandDigit(1);
     CHECK(h.model.active() == 0);
     for (int d : {3, 4, 5, 6, 7, 8, 9, 0}) {   // no such tab: nothing changes
         h.commandDigit(d);
-        CHECK(h.model.active() == 0);
+        CHECK(h.model.active() == 0);  // behaviour: command-digit-with-no-tab-does-nothing
     }
     CHECK(h.model.tab(0).draft.empty());
     CHECK(h.model.tab(1).draft.empty());
@@ -848,7 +848,7 @@ void textKeysScaleTheTranscriptAndThePrompt() {
 
     h.larger();
     CHECK(h.look.textSteps == 1);
-    CHECK(h.promptTextHeight() > prompt1 + 1);
+    CHECK(h.promptTextHeight() > prompt1 + 1);  // behaviour: command-plus-scales-every-tab
     CHECK(h.firstEntryHeight() > entry1 + 1);
     h.smaller();
     CHECK(h.look.textSteps == 0);
@@ -876,7 +876,7 @@ void textScaleIsClamped() {
     for (int i = 0; i < style::kTextStepsUp + style::kTextStepsDown + 5; ++i)
         h.smaller();
     CHECK(h.look.textSteps == -style::kTextStepsDown);
-    CHECK(near(style::textScale(h.look.textSteps), style::kTextScaleMin));
+    CHECK(near(style::textScale(h.look.textSteps), style::kTextScaleMin));  // behaviour: text-scale-stops-at-the-limits
     CHECK(h.active().draft.empty());
 }
 
@@ -968,11 +968,11 @@ void escapeHidesAndCommandEscapeStops() {
     const Tab before0 = h.model.tab(0);
     const Tab before1 = h.model.tab(1);
     h.key(PrAppKey_Escape, PrAppKeyCode_Escape);
-    CHECK(h.hides == 1 && h.stops == 0);
+    CHECK(h.hides == 1 && h.stops == 0);  // behaviour: escape-hides-overlay
     h.key(PrAppKey_Escape, PrAppKeyCode_Escape, PrAppModifierFlag_CapsLock);
     CHECK(h.hides == 2 && h.stops == 0);
     h.key(PrAppKey_Escape, PrAppKeyCode_Escape, style::kCommand);
-    CHECK(h.hides == 2 && h.stops == 1);
+    CHECK(h.hides == 2 && h.stops == 1);  // behaviour: command-escape-stops-the-ai-without-hiding
     h.key(PrAppKey_Escape, PrAppKeyCode_Escape, PrAppModifierFlags(style::kCommand | PrAppModifierFlag_CapsLock));
     CHECK(h.hides == 2 && h.stops == 2);
     CHECK(h.model.active() == 0);
@@ -1014,7 +1014,7 @@ void escapeWindowedHidesNothing() {
     h.view.hide = nullptr;
     h.type("draft");
     h.key(PrAppKey_Escape, PrAppKeyCode_Escape);
-    CHECK(h.hides == 0 && h.stops == 0);
+    CHECK(h.hides == 0 && h.stops == 0);  // behaviour: windowed-escape-does-nothing
     CHECK(h.active().draft == "draft");
     CHECK(h.model.active() == 0);
 }
@@ -1067,7 +1067,7 @@ void everyBindingRunsOncePerPress() {
         }
         std::size_t tabKeys = 0;
         for (const auto& s : table) {
-            CHECK(s.repeats == (s.command == WindowCommand::SelectTab));
+            CHECK(s.repeats == (s.command == WindowCommand::SelectTab));  // behaviour: held-keys-repeat-for-the-tab-select-chords-only
             tabKeys += s.command == WindowCommand::SelectTab ? 1 : 0;
         }
         CHECK(tabKeys >= 12);   // Command-1 to Command-0, Command-Left and Command-Right
@@ -1231,7 +1231,7 @@ void dragMovesATab() {
     CHECK(h.model.active() == 1);
     CHECK(h.saves == 0);
     h.dragTab(2, 0);
-    CHECK(h.order() == "f3 f1 f2 f4");
+    CHECK(h.order() == "f3 f1 f2 f4");  // behaviour: drag-reorders-a-tab
     CHECK(h.saves == 1);                     // a move asks for the order to be saved, once
     CHECK(h.active().name == "f2");          // the same AI, now at position 3
     CHECK(h.model.active() == 2);
@@ -1795,7 +1795,7 @@ void peerTalkHiddenShowsNothing() {
         frames(with);
         frames(without);
         CHECK(contains(with, "Hi there.") && contains(with, "hello") && contains(with, "what are you two doing?"));
-        CHECK(!contains(with, "Noted, checking.") && !contains(with, "Done with both.") && !contains(with, "ring test"));
+        CHECK(!contains(with, "Noted, checking.") && !contains(with, "Done with both.") && !contains(with, "ring test"));  // behaviour: peer-talk-shows-nothing-in-hide-mode
         CHECK(!contains(with, "messages with") && !contains(with, "message with") && !contains(with, "Stella"));
         CHECK(with.findText(with.window(), "Show") == kPrLayoutNodeNone);
         CHECK(with.view.hiddenItems.size() > 0 && without.view.hiddenItems.size() > 0);
@@ -1991,7 +1991,7 @@ void aFingerDragSelectsNothing() {
         press(static_cast<PrAppEventKind>(cancelled ? PrAppEventKind_PointerCancel : PrAppEventKind_PointerUp), to,
             PrAppPointerType_Touch);
         h.frame();
-        CHECK(copy().empty());
+        CHECK(copy().empty());  // behaviour: finger-drag-selects-nothing
         CHECK(prLayoutNodeHighlights(h.tree, quick, nullptr, 0) == 0);
     }
     // The same drag with a mouse selects the text, as it always has.
@@ -2007,7 +2007,7 @@ void aFingerDragSelectsNothing() {
     press(PrAppEventKind_PointerDown, from, PrAppPointerType_Touch, 2);
     press(PrAppEventKind_PointerUp, from, PrAppPointerType_Touch);
     h.frame();
-    CHECK(h.model.tab(0).draft == "> The quick brown fox jumps over the lazy dog.\n\n");
+    CHECK(h.model.tab(0).draft == "> The quick brown fox jumps over the lazy dog.\n\n");  // behaviour: double-tap-quotes-paragraph
 }
 
 void namedBusBubbles() {
@@ -2375,7 +2375,7 @@ void emptyEnterNudgeFlashesTheScanner() {
         // shipped 0.3 s fade, eased out, about a tenth of it; ScannerNudge::left).
         const double since = h.time - nudged, rest = 1 - since / fade;
         CHECK(since > 0 && since < fade);
-        CHECK(at[0] > brightest * rest * rest * 0.95);
+        CHECK(at[0] > brightest * rest * rest * 0.95);  // behaviour: nudge-flashes-scanner-bright
         double last = at[0], unlit = -1;
         bool sawDark = false;
         while (h.time + 1.0 / 60 < nudged + fade + dark) {
@@ -2388,7 +2388,7 @@ void emptyEnterNudgeFlashesTheScanner() {
             last = lamps[0];
             if (sinceNudge >= fade) {                         // the dark: every lamp as unlit as the sweep's darkest
                 if (unlit < 0) unlit = lamps[0];
-                CHECK(lamps[0] == unlit && unlit <= dimmest);
+                CHECK(lamps[0] == unlit && unlit <= dimmest);  // behaviour: nudge-scanner-goes-dark-after-flash
                 sawDark = true;
             }
         }
@@ -2399,7 +2399,7 @@ void emptyEnterNudgeFlashesTheScanner() {
         if (restarted.size() != agents) continue;
         CHECK(h.time - nudged >= fade + dark);
         CHECK(restarted[0] > unlit);
-        CHECK(restarted[0] == *std::max_element(restarted.begin(), restarted.end()));
+        CHECK(restarted[0] == *std::max_element(restarted.begin(), restarted.end()));  // behaviour: nudge-scanner-sweep-restarts-from-left
         if (agents > 1) CHECK(restarted.back() < restarted[0]);
     }
 }
@@ -2536,7 +2536,7 @@ void quoteSelectionIntoPrompt() {
     const auto sentBefore = h.model.tab(0).transcript.size();
     const auto top = offset();
     doubleClick("First paragraph of words.");
-    CHECK(h.model.tab(0).draft == "> First paragraph of words.\n\n");
+    CHECK(h.model.tab(0).draft == "> First paragraph of words.\n\n");  // behaviour: double-click-quotes-the-paragraph
     settled();
     CHECK(h.model.tab(0).transcript.size() == sentBefore && h.model.tab(0).held.empty());
     CHECK(offset() == top);
@@ -3455,10 +3455,10 @@ void promptDrawsEmphasisAsTyped() {
     h.type("*");
     faces = promptFaces(h);
     CHECK(promptText(faces) == upTo + "*");
-    CHECK((hiddenTexts(faces) == List{"*", "*"}));
+    CHECK((hiddenTexts(faces) == List{"*", "*"}));  // behaviour: finished-span-markers-are-hidden
     const auto lead = faceFor(faces, "This is testing markdown "), word = faceFor(faces, "cursive");
     CHECK(upright(lead) && lead->style.weight == regular);
-    CHECK(italic(word) && word->style.weight == regular);
+    CHECK(italic(word) && word->style.weight == regular);  // behaviour: emphasis-renders-italic-as-typed
     if (!lead || !word) return;
     for (const auto& f : faces) {
         if (outOfSight(f)) continue;
@@ -3761,7 +3761,7 @@ void promptMarkersShowWhileEditingThere() {
     }
     // Right across the opening edge: in sight from the edge on.
     for (uint32_t at = 0; at < opening; ++at) h.key(PrAppKey_Right, PrAppKeyCode_ArrowRight);
-    CHECK(caret().caret == opening && shows());
+    CHECK(caret().caret == opening && shows());  // behaviour: markers-come-back-while-the-caret-is-in-the-span
     // Delete at the left edge takes the opening marker: the span is gone, the text plain, the bytes exact.
     h.key(PrAppKey_Delete, PrAppKeyCode_Delete);
     std::string want = kItalicSentence;
@@ -4937,7 +4937,7 @@ void noAttentionDotOnTabs() {
         const PrRect r = h.bounds(c);
         const bool dot = prLayoutNodeKind(h.tree, c) != PrLayoutNodeKind_Text && r.right - r.left > 1 &&
             near(r.right - r.left, r.bottom - r.top) && r.right - r.left < 12;
-        CHECK(!dot);
+        CHECK(!dot);  // behaviour: no-attention-dot-on-an-ai-tab
     }
 }
 
@@ -5678,7 +5678,7 @@ void busyStartsOnThePress() {
     CHECK(w.cursor() == CursorState::Idle);
     h.enter();                                              // sent
     CHECK(w.sent() == 1);
-    CHECK(w.cursor() == CursorState::Busy);
+    CHECK(w.cursor() == CursorState::Busy);  // behaviour: sent-prompt-shows-working-at-once
     h.frame();
     CHECK(w.scannerBusy());
     // The keys read the server's state, never the look (AGENTS.md "Prompts and sending", LOCKED): Command-Enter on a
@@ -5689,7 +5689,7 @@ void busyStartsOnThePress() {
     h.enter();
     h.enter(style::kCommand);
     CHECK(w.sent() == 2 && w.link.sent.back().kind == sync::ActionKind::Queue);
-    CHECK((w.played == std::vector<std::string>{"hold", "nudge"}));
+    CHECK((w.played == std::vector<std::string>{"hold", "nudge"}));  // behaviour: keys-read-server-state-not-pressed-look
     w.publish();                                            // a state from before the server applied it
     CHECK(w.cursor() == CursorState::Busy);
     h.frame();
@@ -5823,7 +5823,7 @@ void hideModeKeepsOnlyProseKinds() {
         CHECK(keeps(EntryKind::AI, "The bench is up.", hide));
         CHECK(keeps(EntryKind::Person, "Can you check the bench?", hide));
         // AI-to-AI talk, hidden: a message between AIs, and sub-agent traffic.
-        CHECK(keeps(EntryKind::Bus, "sage\nCard 12 is yours: fix the flaky ring test.", hide) == !hide);
+        CHECK(keeps(EntryKind::Bus, "sage\nCard 12 is yours: fix the flaky ring test.", hide) == !hide);  // behaviour: hide-mode-hides-ai-to-ai-talk
         CHECK(keeps(EntryKind::Tool, "Agent: check the bench", hide) == !hide);
         CHECK(keeps(EntryKind::Tool, "SendMessage: sage", hide) == !hide);
         // The AI's command-line activity, hidden: a command it runs, its output, another tool call.
@@ -5834,7 +5834,7 @@ void hideModeKeepsOnlyProseKinds() {
         // model fallback.
         CHECK(keeps(EntryKind::Notice, "**Session info**\n\n- **AI:** ada", hide, true));
         CHECK(keeps(EntryKind::Notice, "Unknown model ` gpt `. The choices: ` opus `.", hide, true));
-        CHECK(keeps(EntryKind::Notice, "Ada's driver reports: the harness exited.", hide));
+        CHECK(keeps(EntryKind::Notice, "Ada's driver reports: the harness exited.", hide));  // behaviour: hide-mode-shows-errors-aimed-at-the-person
         CHECK(keeps(EntryKind::Notice, "Sign in to ada@example.test in nexus before sending a prompt.", hide));
         CHECK(keeps(EntryKind::Notice, "Switched to ada@example.test (work)", hide));
         CHECK(keeps(EntryKind::Notice, "Switched to model claude-sonnet-5", hide));
@@ -6011,7 +6011,7 @@ void commandAnswersShowInHideMode() {
     notices.hideModeKinds = {EntryKind::Notice};
     Entry answer{EntryKind::Notice, "**Session info**"};
     answer.answer = true;
-    CHECK(hideModeKeeps(notices, answer, true));
+    CHECK(hideModeKeeps(notices, answer, true));  // behaviour: an-answer-to-your-command-shows-in-hide-mode
     CHECK(!hideModeKeeps(notices, Entry{EntryKind::Notice, "**Session info**"}, true));
     // Busy too (Glenn, 2026-11-30: "Rowan was busy. Typing "/info" did nothing."): the answer shows mid-turn.
     for (const bool hide : {true, false})
@@ -6094,7 +6094,7 @@ void outOfCreditsBubbleShowsInHideMode() {
         credits = CreditsShown{at, account};
         state = CursorState::None;
         for (int i = 0; i < 3; ++i) h.frame();
-        CHECK(count(first) == 1 && count(account) == 1 && count("Out of credits on " + account) == 0);
+        CHECK(count(first) == 1 && count(account) == 1 && count("Out of credits on " + account) == 0);  // behaviour: out-of-credits-bubble-shows-in-hide-mode-too
         CHECK(!resets.empty() && count(resets) == 1);
         CHECK(h.hasText(h.window(), "The agent you started finished.") == !hide);     // hide mode hides the rest
         // White on the dark red, its text where a notice's text starts: the AI's left edge.
@@ -6131,7 +6131,7 @@ void outOfCreditsBubbleShowsInHideMode() {
         // fine."): neither idle (withCredits makes it None) nor while a turn checks; nothing breathes; the bubble stays
         // one. A broken AI (Down) is still red.
         const auto none = rowsWith(CursorState::None);
-        CHECK(rowsWith(CursorState::CreditsCheck) == none);
+        CHECK(rowsWith(CursorState::CreditsCheck) == none);  // behaviour: no-cursor-while-out-of-credits
         CHECK(rowsWith(CursorState::Down) == none + 1);
         state = CursorState::CreditsCheck;
         h.frame();
@@ -6252,11 +6252,11 @@ void commandHTogglesHideMode() {
 
     h.key(PrAppKey('H'), PrAppKeyCode_KeyH, style::kCommand);
     h.frame();
-    CHECK(h.view.hideMode && saved == 1);
+    CHECK(h.view.hideMode && saved == 1);  // behaviour: command-h-toggles-hide-mode
     CHECK(h.entries().size() == 4);
     CHECK(shows("Can you check the bench is up?") && shows("Let me look at the bench.") &&
           shows("The bench is up, with a load of 0.4.") && shows("Thanks."));
-    CHECK(!shows("$ ssh -o ConnectTimeout=10 hetzner1 uptime"));
+    CHECK(!shows("$ ssh -o ConnectTimeout=10 hetzner1 uptime"));  // behaviour: hide-mode-hides-the-ais-command-lines
     CHECK(!h.hasText(h.window(), "/srv/bench/status.txt") && !h.findTextStarting(h.window(), "/srv/bench"));
     CHECK(!shows("The agent you started finished."));
     CHECK(!shows("Card 12 is yours: fix the flaky ring test.") && !h.findTextStarting(h.window(), "message from"));
@@ -6780,7 +6780,7 @@ void workGroupsShowTheLatestThreeLines() {
     if (h.view.workNodes.size() != 1) return;
     const PrLayoutNode group = h.view.workNodes.front();
     const auto lines = workLinesOf(h, group);
-    CHECK(lines.size() == 3);
+    CHECK(lines.size() == 3);  // behaviour: a-work-group-shows-its-latest-three-lines
     if (lines.size() != 3) return;
     CHECK(!h.hasText(h.window(), "$ ssh hetzner1 uptime"));
     CHECK(!h.hasText(h.window(), "$ cmake --build build -j 8 --target ring_unit"));
@@ -6835,7 +6835,7 @@ void aDoubleClickOnAWorkGroupQuotesEveryLine() {
         doubleClick(host, h.ui, {r.left + 20, (r.top + r.bottom) / 2}, [&] { h.frame(); });
         const auto& draft = h.model.tab(0).draft;
         if (draft != workGroupQuote()) std::fprintf(stderr, "double-click on \"%s\" quoted \"%s\"\n", on, draft.c_str());
-        CHECK(draft == workGroupQuote());
+        CHECK(draft == workGroupQuote());  // behaviour: double-click-on-a-work-group-quotes-every-line
         CHECK(!h.view.selection.hasAI() && prUiFocus(h.ui) == h.view.prompt);
     }
 }
@@ -6950,7 +6950,7 @@ void promptQuoteRendersAsAQuote() {
     CHECK(h.model.tab(0).draft == "> First paragraph of words.\n\n");
     if (q.shown() != "First paragraph of words.\n") std::fprintf(stderr, "  prompt shows %s\n", shown(q.shown()).c_str());
     CHECK(q.shown() == "First paragraph of words.\n");
-    CHECK(q.shown().find('>') == std::string::npos);
+    CHECK(q.shown().find('>') == std::string::npos);  // behaviour: the-prompt-shows-a-quote-rendered-not-as-markdown
     CHECK(h.view.promptQuoteBars.size() == 1);
     const auto leaf = q.leaf();
     CHECK(leaf);
@@ -6985,7 +6985,7 @@ void promptQuoteDeletesWhole() {
     auto& h = q.h;
     q.doubleClick("First paragraph of words.");
     q.backspace();
-    CHECK(h.model.tab(0).draft.empty() && q.shown().empty() && h.view.promptQuoteBars.empty());
+    CHECK(h.model.tab(0).draft.empty() && q.shown().empty() && h.view.promptQuoteBars.empty());  // behaviour: a-prompt-quote-deletes-whole
     // Backspace at the start of the text under a quote takes the quote, and the text stays.
     q.doubleClick("First paragraph of words.");
     h.type("ok");
@@ -7880,7 +7880,7 @@ void toolLinesAreOneCompactLine() {
     CHECK(lines.size() == 2);
     PrRect column = h.bounds(prLayoutNodeFirstChild(h.tree, h.view.transcript));
     for (PrLayoutNode line : lines) {
-        CHECK(near(h.height(line), style::kToolPitch));
+        CHECK(near(h.height(line), style::kToolPitch));  // behaviour: a-tool-call-is-one-compact-line
         CHECK(h.bounds(line).right <= column.right + 0.5f);
     }
     if (lines.size() == 2) {
@@ -7902,7 +7902,7 @@ void growingTextShowsAfterTheTranscript() {
     growing = "Hel";
     h.frame();
     std::vector<PrLayoutNode> e = h.entries();
-    CHECK(e.size() == 2 && h.hasText(e.back(), "Hel"));
+    CHECK(e.size() == 2 && h.hasText(e.back(), "Hel"));  // behaviour: reply-text-shows-after-the-transcript-as-it-grows
     growing = "Hello, there";
     h.frame();
     e = h.entries();
@@ -7916,7 +7916,7 @@ void growingTextShowsAfterTheTranscript() {
     h.model.append(0, Entry{EntryKind::AI, "Hello, there."});
     h.frame();
     e = h.entries();
-    CHECK(e.size() == 3 && h.hasText(e[1], "Hello, there.") && !h.hasText(e[1], "Hello, there"));
+    CHECK(e.size() == 3 && h.hasText(e[1], "Hello, there.") && !h.hasText(e[1], "Hello, there"));  // behaviour: a-closed-reply-joins-the-transcript
     h.commandDigit(2);
     CHECK(h.entries().empty());     // emma's tab: alex's growing text is alex's
 }
@@ -7955,7 +7955,7 @@ void stateCursorUnderTheLastText() {
     CHECK(lamps().size() == 1);
     const double heard = h.time;
     while (h.time < heard + h.look.transcriptStyle.scannerCountHold + 1.0 / 60) h.frame();
-    CHECK(lamps().size() == agents);
+    CHECK(lamps().size() == agents);  // behaviour: cursor-cell-per-active-agent
     // The agents came mid-cycle: the cycle under way finishes over the one lamp, and the next crosses all four
     // (scanner_glow.h), so phases count from the next cycle.
     auto blueAt = [&](double phase, unsigned cell) {
@@ -7981,7 +7981,7 @@ void stateCursorUnderTheLastText() {
             CHECK(near(segment.right - segment.left, caret.right - caret.left));
             CHECK(near(segment.bottom - segment.top, caret.bottom - caret.top));
             const auto color = fillOf(h, cell);
-            CHECK(color.b > color.r);
+            CHECK(color.b > color.r);  // behaviour: cursor-working-cells-are-blue
         }
     }
     h.smaller();
@@ -7991,7 +7991,7 @@ void stateCursorUnderTheLastText() {
     CHECK(lamps().size() == agents);
     for (int i = 0; i < 32; ++i) h.frame();
     CHECK(lamps().size() == 1 && !h.view.breathing);
-    CHECK(colorMatches(fillOf(h, lamps()[0]), h.look.prompt.fill));
+    CHECK(colorMatches(fillOf(h, lamps()[0]), h.look.prompt.fill));  // behaviour: cursor-idle-is-prompt-gray
     state = CursorState::Down;
     h.frame();
     CHECK(lamps().empty());
@@ -8066,7 +8066,7 @@ void lostDrawsTheOutlineNotTheIdleSquare() {
         const auto lost = h.bounds(cell());
         CHECK(near(lost.left, idle.left) && near(lost.top, idle.top) && near(lost.right, idle.right) &&
               near(lost.bottom, idle.bottom));
-        CHECK(fillOf(h, cell()).a == 0 && !colorMatches(fillOf(h, cell()), h.look.prompt.fill));
+        CHECK(fillOf(h, cell()).a == 0 && !colorMatches(fillOf(h, cell()), h.look.prompt.fill));  // behaviour: cursor-lost-is-hollow-outline
         const auto ring = prLayoutNodeFirstChild(h.tree, cell());
         CHECK(painted(h, ring) == PrLayoutContentKind_Painter);
         if (ring != kPrLayoutNodeNone) {
@@ -8583,7 +8583,7 @@ void scannerKeepsItsTimeAcrossTabs() {
         if (!same(stayed[i], returned[i]))
             std::fprintf(stderr, "lamp %u after the tab came back: blue %.3f, the sweep never left %.3f\n", i,
                 double(returned[i].b), double(stayed[i].b));
-        CHECK(same(stayed[i], returned[i]));
+        CHECK(same(stayed[i], returned[i]));  // behaviour: scanner-keeps-time-across-tabs
     }
     // The head is away from the first lamp: what came back is not a sweep started over.
     CHECK(stayed[0].b < stayed[3].b || stayed[0].b < stayed[2].b);
@@ -8655,9 +8655,9 @@ void scannerLampsGlowWithTheirLight() {
     for (const auto& g : glows) std::printf(" %.3f", g.alpha);
     std::printf("\n");
     const auto head = glows[7];
-    CHECK(head.alpha > 0.5 && head.blur > 0 && head.rim);
+    CHECK(head.alpha > 0.5 && head.blur > 0 && head.rim);  // behaviour: scanner-head-glows-most
     // The tail glows less as it fades, toward the oldest.
-    CHECK(glows[6].alpha < head.alpha && glows[5].alpha < glows[6].alpha && glows[6].alpha > 0);
+    CHECK(glows[6].alpha < head.alpha && glows[5].alpha < glows[6].alpha && glows[6].alpha > 0);  // behaviour: scanner-tail-cools-off
     // Unlit (the sweep just begun, the head at the first lamp): no glow, no rim.
     GlowWindow start(8, 0.02);
     const auto first = start.lamps();
@@ -8743,7 +8743,7 @@ void glowMovesNothing() {
                         "%.2f,%.2f-%.2f,%.2f without\n", int(state), zoom, i, double(b[i].left), double(b[i].top),
                         double(b[i].right), double(b[i].bottom), double(a[i].left), double(a[i].top), double(a[i].right),
                         double(a[i].bottom));
-                CHECK(same);
+                CHECK(same);  // behaviour: glow-takes-no-room
             }
             // With every glow setting 0 nothing glows.
             for (const auto n : plain.lamps()) CHECK(glowOf(plain.h, n).alpha == 0 && !glowOf(plain.h, n).rim);
@@ -8782,9 +8782,9 @@ void cursorsGlow() {
     const auto red = glowOf(broken.h, broken.h.entries().back());
     std::printf("broken cursor glow %.3f (blur %.2f px), caret %.3f\n", red.alpha, double(red.blur),
         glowOf(broken.h, broken.caret()).alpha);
-    CHECK(red.alpha > 0.3 && red.blur > 0);
+    CHECK(red.alpha > 0.3 && red.blur > 0);  // behaviour: broken-cursor-glows-red
     GlowWindow lost(1, 0, {}, CursorState::Lost);
-    CHECK(glowOf(lost.h, lost.lamps().empty() ? kPrLayoutNodeNone : lost.lamps().front()).alpha == 0);
+    CHECK(glowOf(lost.h, lost.lamps().empty() ? kPrLayoutNodeNone : lost.lamps().front()).alpha == 0);  // behaviour: lost-outline-has-no-glow
     // Out of credits, checking: no cursor, so no glow and nothing breathing (Glenn, 2026-11-30: "No cursor is fine.").
     {
         Harness h;
@@ -9593,10 +9593,10 @@ void nothingAroundTheOpenPrompt() {
     h.frame();
     PrLayoutNode footer = prLayoutNodeParent(h.tree, h.view.promptBox);
     CHECK(prLayoutNodeFirstChild(h.tree, footer) == h.view.promptBox);
-    CHECK(prLayoutNodeNextSibling(h.tree, h.view.promptBox) == kPrLayoutNodeNone);
+    CHECK(prLayoutNodeNextSibling(h.tree, h.view.promptBox) == kPrLayoutNodeNone);  // behaviour: nothing-stands-around-the-open-prompt
     CHECK(!h.hasText(prLayoutTreeRoot(h.tree), h.view.status));
     std::vector<PrLayoutNode> e = h.entries();
-    CHECK(!e.empty() && h.hasText(e.back(), h.view.problem));
+    CHECK(!e.empty() && h.hasText(e.back(), h.view.problem));  // behaviour: a-refused-send-is-told-at-the-transcript-end
     h.view.problem.clear();
     h.view.promptOpen = false;
     h.view.status = "Connecting to studio";
@@ -10376,7 +10376,7 @@ void pasteReturnsBeforeItsLoad() {
     CHECK(loader.jobs.size() == 1);
     CHECK(h.active().draft == "before ");
     const auto list = host.attachments().of(h.active().id);
-    CHECK(list.size() == 1 && list[0]->state == AttachmentState::Loading && list[0]->name == "pasted.txt");
+    CHECK(list.size() == 1 && list[0]->state == AttachmentState::Loading && list[0]->name == "pasted.txt");  // behaviour: paste-returns-before-its-load
     h.frame();
     // Loading: one stamp in the tray and no words about it. Plant: draw the chip text again.
     CHECK(stampsOf(h).size() == 1);
@@ -10701,7 +10701,7 @@ void sendCarriesTheLoadingOnesOver() {
     // The upload of shot.png is the one job waiting; the strip keeps notes.txt, loading, above an empty prompt.
     CHECK(h.active().draft.empty());
     auto list = host.attachments().of(h.active().id);
-    CHECK(list.size() == 1 && list[0]->name == "notes.txt" && list[0]->state == AttachmentState::Loading);
+    CHECK(list.size() == 1 && list[0]->name == "notes.txt" && list[0]->state == AttachmentState::Loading);  // behaviour: send-leaves-loading-attachment-above-prompt
     CHECK(loader.jobs.size() == 2);
     loader.run(host, 1);                      // the upload
     // While it uploads, the sending bubble already shows the image and not its "[shot.png (N bytes) #N]" line
@@ -10873,7 +10873,7 @@ void sentImageStandsInFromTheCorner() {
         if (bubble != kPrLayoutNodeNone) {
             const auto text = h.bounds(bubble);
             // Its own bubble above the text's, one spacing apart, on the text bubble's edge, as wide as it.
-            CHECK(close(text.top - image.bottom, spacing));
+            CHECK(close(text.top - image.bottom, spacing));  // behaviour: sent-image-own-bubble-above-text
             CHECK(close(image.right, text.right));
             CHECK(close(image.right - image.left, text.right - text.left));
             CHECK(close((image.bottom - image.top) * 2, image.right - image.left));
@@ -10946,7 +10946,7 @@ void pendingImagesAreTheirOwnBubbles() {
         const auto first = h.bounds(stamps.front());
         // One left edge: the prompt's and the output card's.
         CHECK(near(first.left, prompt.left));
-        CHECK(near(first.left, card.left));
+        CHECK(near(first.left, card.left));  // behaviour: pending-images-share-prompt-left-edge
         CHECK(near(prompt.left, empty.left));
         // The same spacing above, below and between.
         CHECK(near(first.top - card.bottom, spacing));
@@ -11002,7 +11002,7 @@ void pendingImagesAreTheirOwnBubbles() {
             h.pointer(PrAppEventKind_PointerUp, h.centre(stamps[1 % stamps.size()]));
         }
         h.frame();
-        CHECK(host.attachments().of(h.active().id).size() == 3);
+        CHECK(host.attachments().of(h.active().id).size() == 3);  // behaviour: click-on-waiting-image-removes-nothing
         CHECK(stampsOf(h).size() == 3);
         CHECK(h.active().draft == "words");
         CHECK(prUiFocus(h.ui) == h.view.prompt);
@@ -11019,7 +11019,7 @@ void pendingImagesAreTheirOwnBubbles() {
     CHECK(host.attachments().of(h.active().id).size() == 4);
     // Command-Delete: every attachment gone on the key, the draft too, the row's room given back at once.
     h.key(PrAppKey_Backspace, PrAppKeyCode_Backspace, style::kCommand);
-    CHECK(host.attachments().of(h.active().id).empty());
+    CHECK(host.attachments().of(h.active().id).empty());  // behaviour: command-delete-clears-waiting-attachments
     CHECK(h.active().draft.empty());
     CHECK(h.active().queue == queued);
     h.frame();
@@ -11151,7 +11151,7 @@ void attachmentsNeverWaitAndLoadOnce() {
     h.enter(style::kCommand);
     CHECK(h.active().draft.empty() && loader.jobs.size() == 1);
     for (int i = 0; i < 3; ++i) h.frame();
-    CHECK(loads() == 1 && pictures.jobs.empty());
+    CHECK(loads() == 1 && pictures.jobs.empty());  // behaviour: image-loaded-once-for-stamp-and-bubble
     CHECK(!h.entries().empty() && imagesUnder(h, h.entries().back()).size() == 1);
     loader.run(host);
     host.finishUpload();
@@ -11290,7 +11290,7 @@ void commandTAddsAndShowsATerminal() {
     h.type("draft");
     h.commandT();
     CHECK(h.model.tab_count() == 3);
-    CHECK(h.model.active() == 2 && h.active().kind == TabKind::Terminal && h.active().id == 2);
+    CHECK(h.model.active() == 2 && h.active().kind == TabKind::Terminal && h.active().id == 2);  // behaviour: command-t-opens-a-terminal-tab
     CHECK(h.terminals.running.count(2) == 1);
     CHECK(!h.terminals.shown.empty() && h.terminals.shown.back() == 2);
     CHECK(h.terminals.parent == h.window());    // the terminal's view fills the room the strip leaves in the window
@@ -11328,7 +11328,7 @@ void commandWOnAAIDoesNothing() {
     Harness h;
     h.type("keep");
     h.commandW();
-    CHECK(h.model.tab_count() == 2 && h.model.active() == 0 && h.active().draft == "keep");
+    CHECK(h.model.tab_count() == 2 && h.model.active() == 0 && h.active().draft == "keep");  // behaviour: command-w-does-nothing-on-an-ai-tab
     h.commandT();
     h.commandDigit(2);
     h.commandW();
@@ -11346,7 +11346,7 @@ void commandWClosesTheTerminal() {
     CHECK(h.ids() == "0 1 2 3 4" && h.model.active() == 4);
     h.commandDigit(4);  // id 3, between two terminals
     h.commandW();
-    CHECK(h.ids() == "0 1 2 4" && h.model.active() == 2 && h.active().id == 2);   // immediately left
+    CHECK(h.ids() == "0 1 2 4" && h.model.active() == 2 && h.active().id == 2);   // immediately left  // behaviour: command-w-closes-the-terminal
     CHECK((h.terminals.closed == std::vector<std::size_t>{3}));
     CHECK(h.terminals.shown.back() == 2);
     h.commandW();       // no terminal left of this one
@@ -11411,7 +11411,7 @@ void escapeOnATerminalHidesNothing() {
     h.key(PrAppKey_Escape, PrAppKeyCode_Escape);
     h.key(PrAppKey_Escape, PrAppKeyCode_Escape, style::kCommand);
     h.key(PrAppKey_Enter, PrAppKeyCode_Enter);
-    CHECK(h.hides == 0 && h.stops == 0);
+    CHECK(h.hides == 0 && h.stops == 0);  // behaviour: escape-on-terminal-hides-nothing
     CHECK(h.model.active() == 2);
     h.larger();
     CHECK(h.look.textSteps == 1 && near(h.terminals.scale, style::textScale(1)));
@@ -11476,7 +11476,7 @@ void anEndedTerminalCloses() {
     CHECK(h.ids() == "0 1 3" && h.model.active() == 2 && h.active().id == 3);
     h.terminals.finished.insert(3);
     h.frame();
-    CHECK(h.ids() == "0 1" && h.model.active() == 0);   // alex, selected before the terminals
+    CHECK(h.ids() == "0 1" && h.model.active() == 0);   // alex, selected before the terminals  // behaviour: exiting-the-shell-closes-the-tab
     CHECK((h.terminals.closed == std::vector<std::size_t>{2, 3}));
     CHECK(h.view.promptBox != kPrLayoutNodeNone);
 }
@@ -11493,7 +11493,7 @@ void aTerminalWithNoShellShowsItsLine() {
     h.terminals.shown.clear();
     h.frame();
     h.frame();
-    CHECK(h.hasText(prLayoutTreeRoot(h.tree), line));
+    CHECK(h.hasText(prLayoutTreeRoot(h.tree), line));  // behaviour: a-terminal-with-no-shell-shows-its-line
     CHECK(h.terminals.shown.empty());
     CHECK(h.ids() == "0 1 2" && h.active().id == 2);
     h.key(PrAppKey_Escape, PrAppKeyCode_Escape);
@@ -11509,7 +11509,7 @@ void aTerminalThatCannotStartLeavesNoTab() {
     Harness h;
     h.terminals.refuse = true;
     h.commandT();
-    CHECK(h.ids() == "0 1" && h.model.active() == 0);
+    CHECK(h.ids() == "0 1" && h.model.active() == 0);  // behaviour: a-terminal-that-cannot-start-leaves-the-previous-tab
     h.terminals.refuse = false;
     h.commandT();
     CHECK(h.ids() == "0 1 3");
@@ -11592,7 +11592,7 @@ void dragsStayInTheirZone() {
     h.commandT();   // 4
     h.frame();
     h.dragTab(3, 0);        // a terminal before an AI
-    CHECK(h.ids() == "0 1 2 3 4");
+    CHECK(h.ids() == "0 1 2 3 4");  // behaviour: cross-group-drag-leaves-the-tab-in-place
     h.dragTab(3, 1);        // between the AIs' end and ... still an AI's place
     CHECK(h.ids() == "0 1 2 3 4");
     h.dragTab(0, 3);        // an AI among the terminals
@@ -11618,7 +11618,7 @@ void dragsStayInTheirZone() {
 // terminals follow them. Its page shows, below the strip, and no prompt.
 void sprintTabIsFirstAndCommandOne() {
     Harness h = withSprint();
-    CHECK((h.labels() == std::vector<std::string>{"Dashboard", "F1", "F2"}));
+    CHECK((h.labels() == std::vector<std::string>{"Dashboard", "F1", "F2"}));  // behaviour: sprint-tab-is-first
     CHECK(h.active().kind == TabKind::Dashboard);
     CHECK(h.board.shows > 0 && h.view.prompt == kPrLayoutNodeNone && h.view.promptBox == kPrLayoutNodeNone);
     CHECK(h.board.extent.x == 1000 && h.board.extent.y > 600 && h.board.extent.y < 780);
@@ -11692,7 +11692,7 @@ void choosingTheSprintTabGoesHome() {
     Harness h = withSprint();
     CHECK(h.board.homes == 0);
     h.commandDigit(1);
-    CHECK(h.board.homes == 1);
+    CHECK(h.board.homes == 1);  // behaviour: command-one-takes-the-board-home
     h.commandDigit(2);
     CHECK(h.board.homes == 1);
     h.commandDigit(1);
@@ -11833,7 +11833,7 @@ void sprintTabNeverMoves() {
     h.dragTab(0, 2);
     CHECK(h.ids() == "3 0 1 2" && h.saves == 0);
     h.dragTab(2, 0);
-    CHECK(h.model.tab(0).kind == TabKind::Dashboard && h.saves == 0);
+    CHECK(h.model.tab(0).kind == TabKind::Dashboard && h.saves == 0);  // behaviour: sprint-tab-never-moves
     h.dragTab(1, 3);
     CHECK(h.ids() == "3 1 2 0" && h.saves == 1);
     CHECK((h.labels() == std::vector<std::string>{"Dashboard", "F2", "F3", "F1"}));
@@ -12016,7 +12016,7 @@ void tabletSharesOneEdge() {
         const PrRect box = h.bounds(h.view.promptBox);
         const PrRect column = h.bounds(h.view.items[h.active().id].column);
         const PrRect tab = h.bounds(h.view.tabNodes.front());
-        CHECK(near(box.left, edge) && near(box.right, extent.x - edge));
+        CHECK(near(box.left, edge) && near(box.right, extent.x - edge));  // behaviour: tablet-content-uses-20pt-edges
         CHECK(near(column.left, edge) && near(column.right, extent.x - edge));
         CHECK(near(tab.left, edge));
         if (!near(box.left, edge) || !near(box.right, extent.x - edge) || !near(column.left, edge) ||

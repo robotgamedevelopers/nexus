@@ -263,7 +263,7 @@ void testOutcome() {
 
 void testNames() {
     CHECK(sync::outsideBusName("rowan", false) == "rowan");
-    CHECK(sync::outsideBusName("rowan", true) == "nexus/rowan");
+    CHECK(sync::outsideBusName("rowan", true) == "nexus/rowan");  // behaviour: nexus-ai-prefixed-outside-the-bus
     CHECK((sync::outsideBusAs("rowan", false) == std::vector<std::string>{"--as", "rowan"}));
     CHECK((sync::outsideBusAs("rowan", true) == std::vector<std::string>{"--as", "nexus/rowan", "--nexus-server"}));
     CHECK(sync::novaBusTooOld("nova-bus hook: unknown flag --nexus-server; run: nova-bus hook -h"));
@@ -275,7 +275,7 @@ void testNames() {
     CHECK(sync::busEnvelopeSender("nexus/rowan") && sync::busEnvelopeSender("sprint"));
     CHECK(sync::busEnvelopeSender(std::string(141, 'a')));
     CHECK(!sync::busEnvelopeSender("") && !sync::busEnvelopeSender("a b") && !sync::busEnvelopeSender("a\tb"));
-    CHECK(!sync::busPeerName("nexus/rowan") && sync::busPeerName("rowan"));
+    CHECK(!sync::busPeerName("nexus/rowan") && sync::busPeerName("rowan"));  // behaviour: real-bus-name-never-holds-slash
 }
 
 } // namespace

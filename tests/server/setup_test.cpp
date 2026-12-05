@@ -480,7 +480,7 @@ void kde() {
                       "nexus-toggle.desktop _launch Nexus 'Show or hide nexus' && "));
     CHECK(has(k.undo, "setForeignShortcutKeys 'asa(ai)' 4 kwin 'Walk Through Windows of Current Application' KWin "
                       "'Walk Through Windows of Current Application' 2 4 268435552 0 0 0 4 134217824 0 0 0"));
-    CHECK(has(k.undo, "&& rm -f " + file));
+    CHECK(has(k.undo, "&& rm -f " + file));  // behaviour: linux-desktop-binding-prints-its-undo-line
     const auto commands = shellCommands(k.undo);
     CHECK(commands.size() == 4);
 

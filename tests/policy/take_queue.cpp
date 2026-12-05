@@ -55,18 +55,18 @@ int main() {
     // Glenn, 2026-12-02, in steps: the AI busy, the held (orange dashed) bubble's Enter sends it, and it waits on the
     // server; Enter again, with that waiting, nudges the AI: the take, with the nudge's sound and flash; with nothing
     // waiting, the nudge as feedback only; idle, the nudge as feedback only.
-    CHECK(plan("Enter", "", 2, true, true) == Delivery::Release && !nudged);        // held: sent, no interrupt
+    CHECK(plan("Enter", "", 2, true, true) == Delivery::Release && !nudged);        // held: sent, no interrupt  // behaviour: empty-enter-sends-held-bubble
     CHECK(plan("Enter", "", 0, true, true) == Delivery::Release && !nudged);
-    CHECK(plan("Enter", "", 2, true, false) == Delivery::TakeQueue && nudged);      // waiting: the take, nudged
-    CHECK(plan("Enter", "  \n ", 1, true, false) == Delivery::TakeQueue && nudged);
-    CHECK(plan("Enter", "", 0, true, false) == Delivery::None && nudged);           // nothing waiting: feedback only
+    CHECK(plan("Enter", "", 2, true, false) == Delivery::TakeQueue && nudged);      // waiting: the take, nudged  // behaviour: empty-enter-nudge-takes-the-queue
+    CHECK(plan("Enter", "  \n ", 1, true, false) == Delivery::TakeQueue && nudged);  // behaviour: whitespace-prompt-counts-as-empty
+    CHECK(plan("Enter", "", 0, true, false) == Delivery::None && nudged);           // nothing waiting: feedback only  // behaviour: empty-enter-nothing-unread-cosmetic-nudge
     CHECK(plan("Enter", " ", 0, true, false) == Delivery::None && nudged);
     // Idle: the nudge, cosmetic (Glenn, 2026-12-02: "(and cosmetic, if notihng to interrupt... ai is not working)").
-    CHECK(plan("Enter", "", 0, false, false) == Delivery::None && nudged);
+    CHECK(plan("Enter", "", 0, false, false) == Delivery::None && nudged);  // behaviour: empty-enter-idle-cosmetic-nudge
     CHECK(plan("Enter", "", 2, false, false) == Delivery::None && nudged);
-    CHECK(plan("Enter", "more", 2, true, false) == Delivery::Hold && !nudged);
+    CHECK(plan("Enter", "more", 2, true, false) == Delivery::Hold && !nudged);  // behaviour: enter-with-text-queues
     // Command-Enter on nothing is the same nudge (Glenn, 2026-12-03: "cmd-enter on nothing." "--> cosmetic nudge.").
-    CHECK(plan("Command+Enter", "", 2, true, false) == Delivery::None && nudged && !interrupted);
+    CHECK(plan("Command+Enter", "", 2, true, false) == Delivery::None && nudged && !interrupted);  // behaviour: command-enter-on-nothing-cosmetic-nudge
     CHECK(plan("Command+Enter", "", 0, true, false) == Delivery::None && nudged && !interrupted);
     CHECK(plan("Command+Enter", "", 0, false, false) == Delivery::None && nudged && !interrupted);
     CHECK(plan("Command+Enter", " ", 2, false, false) == Delivery::None && nudged && !interrupted);
@@ -75,16 +75,16 @@ int main() {
     // nudge; idle, the nudge is cosmetic (Glenn, 2026-12-02: "If there is NOTHING to interrupt the AI for. play the
     // fucking sound and thing and make it cosmetic."; "i did a full send on a queue of 3 bubbles. no nudge."). There is
     // no silent full send.
-    CHECK(plan("Command+Enter", "", 0, true, true) == Delivery::Release && nudged && interrupted);
+    CHECK(plan("Command+Enter", "", 0, true, true) == Delivery::Release && nudged && interrupted);  // behaviour: full-send-interrupts-while-working
     // No queue: an ordinary send ("when i go cmd-enter, but there is no *queue*, ... it just means send normally").
-    CHECK(plan("Command+Enter", "more", 0, true, false) == Delivery::Release && !nudged && !interrupted);
-    CHECK(plan("Command+Enter", "", 0, false, true) == Delivery::Release && nudged && !interrupted);
+    CHECK(plan("Command+Enter", "more", 0, true, false) == Delivery::Release && !nudged && !interrupted);  // behaviour: command-enter-text-no-queue-sends-normally
+    CHECK(plan("Command+Enter", "", 0, false, true) == Delivery::Release && nudged && !interrupted);  // behaviour: full-send-idle-is-cosmetic
     CHECK(plan("Enter", "", 0, true, true) == Delivery::Release && !nudged && !interrupted);
     // The force full send (Glenn, 2026-12-02: "if i have no queued bubbles and i go cmd-shift-enter, that is force
     // full send"): working, the typed prompt is sent and interrupts; idle, the cosmetic nudge with the send.
-    CHECK(plan("Command+Shift+Enter", "now", 0, true, false) == Delivery::Release && nudged && interrupted);
+    CHECK(plan("Command+Shift+Enter", "now", 0, true, false) == Delivery::Release && nudged && interrupted);  // behaviour: force-full-send-interrupts-while-working
     CHECK(plan("Command+Shift+Enter", "", 0, true, true) == Delivery::Release && nudged && interrupted);
-    CHECK(plan("Command+Shift+Enter", "now", 0, false, false) == Delivery::Release && nudged && !interrupted);
+    CHECK(plan("Command+Shift+Enter", "now", 0, false, false) == Delivery::Release && nudged && !interrupted);  // behaviour: force-full-send-idle-is-cosmetic
     CHECK(plan("Command+Shift+Enter", "", 0, false, true) == Delivery::Release && nudged && !interrupted);
     // The one interrupt (Glenn, 2026-12-02: "I should only be able to interrupt, if there are queued up messages
     // ready to send, and I have sent them, but the AI has not actually processed them yet."): over every prompt key,
@@ -99,13 +99,13 @@ int main() {
                         const Delivery d = plan(key, text, queued, busy, held);
                         const bool sent = std::string(key) == "Enter" && text.find_first_not_of(" \n") == std::string::npos &&
                             queued > 0 && busy && !held;
-                        CHECK((d == Delivery::TakeQueue) == sent);
+                        CHECK((d == Delivery::TakeQueue) == sent);  // behaviour: only-empty-enter-with-unread-interrupts
                         CHECK(d != Delivery::Stop);
                     }
     for (bool open : {false, true})
         for (std::size_t queued : {std::size_t{0}, std::size_t{1}, std::size_t{3}}) {
             join.clear();
-            CHECK(nexus::policy::takeQueue(server, {}, open, queued, join, why) == (open && queued > 0));
+            CHECK(nexus::policy::takeQueue(server, {}, open, queued, join, why) == (open && queued > 0));  // behaviour: server-takes-only-with-turn-and-queue
         }
     if (failures != 0) {
         std::fprintf(stderr, "%d check(s) failed\n", failures);

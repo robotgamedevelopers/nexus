@@ -190,7 +190,7 @@ void aGroupReadBeforeItsExecIsReadAgain() {
     const PollCommit found = commitPollForeground(shared, after, kSsh, "space");
     CHECK(found.changed && !found.recheck);
     takeForegroundWatch(shared, seen);
-    CHECK(seen.group == kSsh && seen.remote == "space" && foregroundSettled(seen, kSh));
+    CHECK(seen.group == kSsh && seen.remote == "space" && foregroundSettled(seen, kSh));  // behaviour: ssh-session-labels-the-terminal-with-its-machine
     CHECK(!pollNeedsArguments(shared, kSsh, kSh) && !foregroundNeedsArguments(seen, kSsh, kSh));
 }
 

@@ -163,7 +163,7 @@ void answers_are_reused_and_lookups_are_rare() {
     c.answered("a", CreditVerdict::Unknown, 0, kNow + 2000 + kFive, true);
     c.switched(1, "b", true, false, kNow + 3000 + kFive);
     c.switched(1, "a", true, true, kNow + 3000 + kFive);
-    CHECK(c.takeAsked().empty() && !c.ask("a", kNow + 4000 + kFive) && c.flying().empty());
+    CHECK(c.takeAsked().empty() && !c.ask("a", kNow + 4000 + kFive) && c.flying().empty());  // behaviour: credit-lookup-once-per-five-minutes
     CHECK(c.ask("a", kNow + 1000 + 2 * kFive) && c.takeAsked() == Names{"a"});
     // A shorter reuse time uses an answer again for less, and never makes a lookup more often.
     CreditChecks quick;
@@ -341,7 +341,7 @@ void hub_switch_with_credits_is_ready() {
     CHECK(w.to(1, "two") && w.store.find(1)->info.account == "two");
     CHECK(w.last(1).starts_with("Switched to two@example.test"));
     CHECK(w.hub.takeUsageAsked() == Names{"two"} && w.hub.takeUsageAsked().empty());
-    CHECK(w.credits(1) == Credits{});                                       // checking: ready, no bubble
+    CHECK(w.credits(1) == Credits{});                                       // checking: ready, no bubble  // behaviour: switch-to-an-account-with-credits-is-ready
     CHECK(!w.hub.usageLooked("two", UsageReading{40, 100, 12, false, 0}));  // Fable-only at 100% is no credit limit
     CHECK(w.credits(1) == Credits{});
     // /usage shows what the lookup read, as before.
@@ -361,12 +361,12 @@ void hub_switch_to_an_out_account_shows_its_bubble() {
     CHECK(w.hub.takeUsageAsked() == Names{"two"});
     const std::size_t entries = w.store.find(1)->transcript.size();
     CHECK(w.hub.usageLooked("two", UsageReading{40, -1, 100, false, kReset}));
-    CHECK(w.credits(1) == (Credits{true, kReset, "two@example.test"}));
+    CHECK(w.credits(1) == (Credits{true, kReset, "two@example.test"}));  // behaviour: switch-to-an-out-account-shows-its-bubble
     CHECK(w.store.find(1)->transcript.size() == entries);      // a state, never an entry
     CHECK(w.credits(2) == Credits{});                           // bea, on account one, shows nothing of it
     // The weekly window used up is out too; so is Codex with no credits.
     CHECK(w.to(2, "two") && w.credits(2) == (Credits{true, kReset, "two@example.test"}));   // known: at once
-    CHECK(w.to(1, "cx") && w.credits(1) == Credits{});          // the bubble of the account just left is gone
+    CHECK(w.to(1, "cx") && w.credits(1) == Credits{});          // the bubble of the account just left is gone  // behaviour: switching-away-takes-the-old-bubble-away
     CHECK(w.hub.takeUsageAsked() == Names{"cx"});
     CHECK(w.hub.usageLooked("cx", UsageReading{100, -1, 30, false, 0}));
     CHECK(w.credits(1) == (Credits{true, 0, "cx@example.test"}));    // no reset time said: no "Resets at" line
@@ -530,7 +530,7 @@ void hub_rotation_skips_accounts_known_out() {
     w.now = (kReset + 600) * 1000;
     w.hub.creditsTick();
     CHECK(w.hub.rotate(2, &why, {}, &noEligible) && w.store.find(2)->info.account == "two");
-    CHECK(w.hub.takeUsageAsked().empty() && w.credits(2) == Credits{});
+    CHECK(w.hub.takeUsageAsked().empty() && w.credits(2) == Credits{});  // behaviour: no-credit-lookup-at-servers-own-switch
     // With no reset time, an account known out is passed over for the reuse time, then tried again.
     w.hub.reportLimit("one", 0);
     CHECK(!w.hub.rotate(2, &why, {}, &noEligible));

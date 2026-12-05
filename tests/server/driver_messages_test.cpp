@@ -174,7 +174,7 @@ void the_ids_are_the_right_ones() {
                                          "could not be checked.") == "provider_unreachable");
     CHECK(driverMessageId("starts-held", "Can't reach Google (oauth2.googleapis.com: no DNS answer), so the login "
                                          "could not be checked.") == "provider_unreachable");
-    CHECK(driverMessageShown("provider_unreachable") == MessageShown::Broken);
+    CHECK(driverMessageShown("provider_unreachable") == MessageShown::Broken);  // behaviour: a-driver-failure-is-no-transcript-item-and-turns-the-cursor-red
     CHECK(driverMessageId("usage-limit", "anything") == "usage_limit");
     CHECK(driverMessageId("harness", "Claude ended the turn with an error (error_during_execution): Prompt is too long")
           == "conversation_too_long");
@@ -188,7 +188,7 @@ void the_ids_are_the_right_ones() {
     CHECK(driverMessageId("other", "something nobody wrote yet") == kUnrecognized);
     // Paid extra usage is the person's choice (Glenn, 2026-12-03): one plain notice, never a failure or a sign-in.
     CHECK(driverMessageId("other", "claude-main is now using paid extra usage") == "extra_usage");
-    CHECK(driverMessageShown("extra_usage") == MessageShown::Shown);
+    CHECK(driverMessageShown("extra_usage") == MessageShown::Shown);  // behaviour: paid-extra-usage-is-told-once-in-plain-words
     CHECK(driverMessageId("no-credential", "claude-main is now using paid extra usage") == "sign_in_needed");
     CHECK(causeInWords("nexus driver policy: cy's home folder") == "Cy's home folder");
     CHECK(harnessName("codex") == "Codex" && harnessName("") == "harness" && harnessName("ollama") == "Ollama");

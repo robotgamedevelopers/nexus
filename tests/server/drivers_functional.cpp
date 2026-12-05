@@ -1475,7 +1475,7 @@ void fableAuto(Server& s, const std::string& dir, const std::string& fake, bool 
     // The server switched by itself, and the work went on on Opus, answered.
     CHECK(s.serveUntil([&] { return idle(s) && s.driver().nextTurn == 3; }, 10));
     const auto& info = s.store.find(kAda)->info;
-    CHECK(info.model == "opus" && info.effort == "medium" && info.account == "a1" && !info.autoAccount);
+    CHECK(info.model == "opus" && info.effort == "medium" && info.account == "a1" && !info.autoAccount);  // behaviour: out-of-fable-switches-to-opus
     CHECK(!s.driver().modelLimitPending && s.driver().continuationPrompt.empty());
     CHECK(has(readFile(dir + "/sends"), "send 2:"));
     CHECK(s.sup().model() == "opus");     // the continuation went to a driver told Opus

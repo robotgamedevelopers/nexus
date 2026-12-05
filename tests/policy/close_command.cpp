@@ -40,13 +40,13 @@ int main() {
         for (const char* typed : {"/close", "  /close "}) {
             const auto ask = plan(host, key, typed);
             CHECK(ask.delivery == Delivery::None);
-            CHECK(ask.text && *ask.text == "/close confirm");
+            CHECK(ask.text && *ask.text == "/close confirm");  // behaviour: close-asks-for-confirm-first
             CHECK(ask.notices.size() == 1 && ask.notices[0].find("close this session") != std::string::npos &&
                   ask.notices[0].find("keeps its transcript") != std::string::npos);
         }
     }
     const auto confirmed = plan(host, "Enter", "/close confirm");
-    CHECK(confirmed.delivery == Delivery::CloseSession && !confirmed.text && confirmed.notices.empty());
+    CHECK(confirmed.delivery == Delivery::CloseSession && !confirmed.text && confirmed.notices.empty());  // behaviour: close-confirm-closes-session
     const auto queued = plan(host, "Command+Enter", "/close confirm");
     CHECK(queued.delivery == Delivery::None && !queued.text && queued.notices.size() == 1);
     const auto extra = plan(host, "Enter", "/close everything");

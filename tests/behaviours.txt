@@ -1,0 +1,207 @@
+# The behaviours a person sees, each held by a test that runs on every pull request (cmake/behaviours.cmake,
+# .github/behaviours-check.sh, docs/ci-tiers.md "Behaviours"). The owner, 2026-12-04: "Features must not just disappear
+# like this." A row is `<id> <test> <platform> [<twin>]`: the behaviour's id, the ctest that holds it (a sharded test
+# by its base: window_input, sync_unit), where that test is registered (tests/tiers.txt's condition; `!VAR` negates),
+# and, for a nightly test, its per-pull-request twin. The configure fails when a row's test is missing or not per pull
+# request. The line in the test that holds the behaviour carries `behaviour: <id>` in a comment. Removing a row, or
+# changing or removing a marked line, needs the owner's quoted words in the pull request's body:
+# `Owner: "<his words>" (<id>)`, and the body says plainly what the person loses (AGENTS.md, "How nexus behaves").
+# Adding a row needs nothing. The rules themselves, with his words, are AGENTS.md's; this table is what holds them.
+#
+# Seeded 2026-12-04 from every owner rule of AGENTS.md that a per-pull-request test already holds, and the OS
+# behaviours nexus relies on (the app switcher, a launcher, key repeat, the hotkey's key position, a desktop binding's
+# undo line).
+
+# The overlay's show and hide animation (AppKit's zoom and fade, lost in fd33e8d2, #467): its row comes with its test
+# on branch rowan/toggle-zoom-fade, as
+# overlay-show-animation  window_functional_foreground_priority  NEXUS_WINDOW+APPLE  <its per-PR twin>
+windowed-escape-does-nothing                                     window_input                             NEXUS_WINDOW                     # Windowed, Escape does nothing and the draft stays
+hotkey-hides-visible-overlay                                     overlay_unit                             ALWAYS                           # The hotkey hides an overlay that is up with the keyboard
+hotkey-shows-after-command-tab                                   overlay_unit                             ALWAYS                           # After Command-Tab the next hotkey press shows the overlay
+hotkey-shows-overlay-without-keyboard                            overlay_unit                             ALWAYS                           # Hotkey on an overlay lacking the keyboard shows it
+hotkey-is-chosen-by-key-position                                 ui_layer_unit                            NEXUS_WINDOW+NEXUS_WINDOW_LOGIC  # The hotkey is the Backquote key (Command-backtick) by position
+yielded-keyboard-hides-overlay                                   overlay_unit                             ALWAYS                           # An overlay that loses the keyboard hides on the next frame
+app-switcher-hides-overlay                                       overlay_unit                             ALWAYS                           # The OS app switcher hides a shown overlay at once
+command-tab-is-the-mac-app-switcher                              overlay_unit                             ALWAYS                           # On macOS Command-Tab (not Option-Tab) is the app switcher
+alt-or-win-is-the-windows-app-switcher                           overlay_unit                             ALWAYS                           # On Windows Alt-Tab and Win-Tab are the app switcher
+alt-or-super-is-the-linux-app-switcher                           overlay_unit                             ALWAYS                           # On Linux Alt-Tab and Super-Tab are the app switcher
+listed-launcher-hides-overlay                                    overlay_unit                             ALWAYS                           # A listed launcher (Quicksilver) opening hides the overlay
+escape-hides-overlay                                             window_input                             NEXUS_WINDOW                     # Escape on an AI's tab hides the overlay
+escape-on-terminal-hides-nothing                                 window_input                             NEXUS_WINDOW                     # Escape on a terminal tab goes to the terminal, no hide
+escape-out-of-a-modal-plays-one-cancel-sound                     modal_escape_unit                        NEXUS_WINDOW                     # Escape out of a modal plays the cancel sound once, on the key
+a-popup-with-no-cancel-plays-nothing-on-escape                   modal_escape_unit                        NEXUS_WINDOW                     # Escape on the Disconnected card plays no sound
+sprint-tab-is-first                                              window_input                             NEXUS_WINDOW                     # The strip reads Dashboard first, then the AIs
+sprint-tab-never-moves                                           window_input                             NEXUS_WINDOW                     # Dragging never moves the sprint tab from first place
+ai-removed-on-the-server-loses-its-tab                           sync_unit                                !NEXUS_ANDROID                   # An AI removed on the server loses its tab live
+removed-ais-draft-is-kept-and-given-back                         window_unit                              NEXUS_WINDOW_LOGIC               # A removed AI's draft returns when its tab does
+held-message-and-draft-come-back-after-a-quit                    window_unit                              NEXUS_WINDOW_LOGIC               # A held message comes back held after a quit
+a-crash-loses-at-most-the-last-change                            window_unit                              NEXUS_WINDOW_LOGIC               # After a crash the held message and draft are as last saved
+drag-reorders-a-tab                                              window_input                             NEXUS_WINDOW                     # Dragging a tab reorders it within its group
+cross-group-drag-leaves-the-tab-in-place                         window_input                             NEXUS_WINDOW                     # A drop in another group leaves the tab where it was
+saved-ai-order-is-restored                                       window_unit                              NEXUS_WINDOW_LOGIC               # The AIs come back at launch in their saved order
+command-digit-selects-a-tab                                      window_input                             NEXUS_WINDOW                     # Command-2 selects the second tab in the strip
+command-digit-with-no-tab-does-nothing                           window_input                             NEXUS_WINDOW                     # A Command-digit with no tab changes nothing
+command-one-takes-the-board-home                                 window_input                             NEXUS_WINDOW                     # Command-1 shows the sprint tab and takes the board home
+held-keys-repeat-for-the-tab-select-chords-only                  window_input                             NEXUS_WINDOW                     # A held key repeats only for tab select chords; others run once
+command-t-opens-a-terminal-tab                                   window_input                             NEXUS_WINDOW                     # Command-T adds a terminal tab at the end and shows it
+a-terminal-that-cannot-start-leaves-the-previous-tab             window_input                             NEXUS_WINDOW                     # A shell that cannot start leaves no tab; the old tab shows
+windows-terminal-is-a-wsl2-login-bash                            terminal_launch_unit                     ALWAYS                           # On Windows a terminal is the WSL2 login bash, never cmd
+a-terminal-with-no-shell-shows-its-line                          window_input                             NEXUS_WINDOW                     # With no WSL2 the tab shows one line saying what is missing
+command-w-closes-the-terminal                                    window_input                             NEXUS_WINDOW                     # Command-W closes a terminal; the tab to its left shows
+command-w-does-nothing-on-an-ai-tab                              window_input                             NEXUS_WINDOW                     # Command-W on an AI's tab does nothing
+exiting-the-shell-closes-the-tab                                 window_input                             NEXUS_WINDOW                     # When the shell exits the tab closes and the earlier tab shows
+ssh-session-labels-the-terminal-with-its-machine                 terminal_watch_unit                      ALWAYS                           # A terminal in an ssh session is labelled with the machine
+command-plus-scales-every-tab                                    window_input                             NEXUS_WINDOW                     # Command-plus makes the prompt text larger
+text-scale-stops-at-the-limits                                   window_input                             NEXUS_WINDOW                     # Command-minus stops at the smallest scale (0.5)
+selected-tab-comes-back-by-ai-name                               window_unit                              NEXUS_WINDOW_LOGIC               # The selected AI tab is selected again at relaunch
+selected-tab-falls-back-to-the-sprint-tab                        window_unit                              NEXUS_WINDOW_LOGIC               # A selected tab that is gone leaves the sprint tab selected
+terminals-reopen-in-their-order                                  window_unit                              NEXUS_WINDOW_LOGIC               # Saved terminals reopen in order, each in its directory
+text-scale-comes-back-after-a-relaunch                           window_unit                              NEXUS_WINDOW_LOGIC               # The text scale is the one saved
+enter-holds-the-message                                          window_input                             NEXUS_WINDOW                     # Enter holds the message in its tab, sends nothing
+empty-enter-releases-the-held-messages                           window_input                             NEXUS_WINDOW                     # Enter on an empty draft sends what is held
+command-enter-sends-the-held-and-the-draft-last                  window_input                             NEXUS_WINDOW                     # Command-Enter sends held lines then the draft as one message
+shift-enter-breaks-the-line                                      window_input                             NEXUS_WINDOW                     # Shift-Enter adds a line break to the draft
+command-escape-stops-the-ai-without-hiding                       window_input                             NEXUS_WINDOW                     # Command-Escape stops the AI and does not hide
+command-m-opens-the-model-picker                                 model_effort_keys_unit                   NEXUS_WINDOW+NEXUS_WINDOW_LOGIC  # Command-M opens the model picker (taken from macOS minimize)
+command-e-opens-the-effort-picker                                model_effort_keys_unit                   NEXUS_WINDOW+NEXUS_WINDOW_LOGIC  # Command-E opens the effort picker
+a-picker-key-repeat-steps-and-wraps                              model_effort_keys_unit                   NEXUS_WINDOW+NEXUS_WINDOW_LOGIC  # Repeating a picker's key steps to the next choice, wrapping
+help-sheet-lists-every-bound-key                                 help_overlay_unit                        NEXUS_WINDOW                     # Every key the window binds is on the /help sheet
+nothing-stands-around-the-open-prompt                            window_input                             NEXUS_WINDOW                     # Nothing sits under the prompt box: no labels or hints
+a-refused-send-is-told-at-the-transcript-end                     window_input                             NEXUS_WINDOW                     # Why a prompt was not sent shows at the transcript's end
+reply-text-shows-after-the-transcript-as-it-grows                window_input                             NEXUS_WINDOW                     # The AI's reply streams in below the transcript
+a-closed-reply-joins-the-transcript                              window_input                             NEXUS_WINDOW                     # When the reply ends it is one closed transcript entry
+double-click-quotes-the-paragraph                                window_input                             NEXUS_WINDOW                     # Double-click quotes the whole paragraph into the prompt
+double-click-on-a-work-group-quotes-every-line                   window_functional_work_groups            NEXUS_WINDOW                     # Double-click on a work group quotes every line of it
+the-prompt-shows-a-quote-rendered-not-as-markdown                window_functional_prompt_quotes          NEXUS_WINDOW                     # The prompt shows a quote without its > marks
+a-prompt-quote-deletes-whole                                     window_functional_prompt_quotes          NEXUS_WINDOW                     # Backspace after a quote removes all of it at once
+emphasis-renders-italic-as-typed                                 window_functional_prompt_markdown        NEXUS_WINDOW                     # A typed *word* shows italic in the prompt
+finished-span-markers-are-hidden                                 window_functional_prompt_markdown        NEXUS_WINDOW                     # The asterisks of a finished span are out of sight
+markers-come-back-while-the-caret-is-in-the-span                 window_functional_prompt_markdown        NEXUS_WINDOW                     # Markers show again when the caret is on the span
+a-tool-call-is-one-compact-line                                  window_input                             NEXUS_WINDOW                     # Each tool call is one line high, never wrapped
+a-work-group-shows-its-latest-three-lines                        window_functional_work_groups            NEXUS_WINDOW                     # A run of tool lines shows only its latest three
+command-h-toggles-hide-mode                                      window_input                             NEXUS_WINDOW                     # Command-H turns hide mode on and the transcript thins
+hide-mode-hides-the-ais-command-lines                            window_input                             NEXUS_WINDOW                     # In hide mode the AI's commands and tool lines are gone
+hide-mode-is-on-by-default                                       window_unit                              NEXUS_WINDOW_LOGIC               # With nothing saved, hide mode starts on
+an-answer-to-your-command-shows-in-hide-mode                     window_input                             NEXUS_WINDOW                     # The answer to /info shows even in hide mode
+every-command-answers-out-of-credits-signed-out-and-mid-turn     sync_unit                                !NEXUS_ANDROID                   # /info and the other commands always answer, in any state
+a-typed-model-command-takes-silently                             sync_unit                                !NEXUS_ANDROID                   # /model opus changes the model and prints nothing
+hide-mode-hides-ai-to-ai-talk                                    window_input                             NEXUS_WINDOW                     # In hide mode other AIs' bus messages are hidden
+hide-mode-shows-errors-aimed-at-the-person                       window_input                             NEXUS_WINDOW                     # In hide mode an error notice still shows
+peer-talk-shows-nothing-in-hide-mode                             window_functional_peer_talk              NEXUS_WINDOW                     # Peer talk leaves no line, count or gap in hide mode
+no-attention-dot-on-an-ai-tab                                    window_input                             NEXUS_WINDOW                     # No dot or mark stands beside an AI's tab name
+no-notification-for-the-session-in-view                          frame_host_unit                          NEXUS_WINDOW                     # No notification for the AI you are looking at
+a-read-mark-withdraws-its-notification                           frame_host_unit                          NEXUS_WINDOW                     # A notification goes away when the mark is read anywhere
+clicking-a-notification-shows-that-ais-tab                       frame_host_unit                          NEXUS_WINDOW                     # Clicking a notification shows nexus on that AI's tab
+a-driver-failure-is-no-transcript-item-and-turns-the-cursor-red  server_unit_driver_messages              NEXUS_SERVER_PARTS               # A failure goes to the log and the cursor turns red
+out-of-credits-names-the-account-and-reset-time                  supervisor_unit_out_of_credits           NEXUS_SERVER_PARTS               # Out of credits is a state with the account and reset time
+credits-back-removes-the-out-of-credits-state                    supervisor_unit_out_of_credits           NEXUS_SERVER_PARTS               # A turn answered with no error brings the credits back
+out-of-credits-bubble-shows-in-hide-mode-too                     window_functional_out_of_credits         NEXUS_WINDOW                     # One Out of credits bubble, in hide mode and with it off
+out-of-credits-drops-a-wake                                      supervisor_unit_credits_held             NEXUS_SERVER_PARTS               # While out until a reset, a wake is dropped
+out-of-credits-refuses-a-bus-message                             supervisor_unit_credits_held             NEXUS_SERVER_PARTS               # While out until a reset, a bus message is not taken
+out-of-credits-keeps-its-reset-time                              supervisor_unit_out_of_credits           NEXUS_SERVER_PARTS               # A later limit with no time keeps the reset time
+no-cursor-while-out-of-credits                                   window_functional_out_of_credits         NEXUS_WINDOW                     # No cursor is drawn while out of credits
+switch-to-an-account-with-credits-is-ready                       sync_unit_credit_checks                  ALWAYS                           # Switching to an account with credits shows no bubble
+switch-to-an-out-account-shows-its-bubble                        sync_unit_credit_checks                  ALWAYS                           # Switching to an account that is out shows its bubble
+switching-away-takes-the-old-bubble-away                         sync_unit_credit_checks                  ALWAYS                           # The bubble of the account left goes with the switch
+nexus-never-buys-usage                                           sync_unit                                !NEXUS_ANDROID                   # /extra-usage and other purchase commands get a refusal notice
+paid-extra-usage-is-told-once-in-plain-words                     server_unit_driver_messages              NEXUS_SERVER_PARTS               # Extra usage carries on with one plain notice
+linux-desktop-binding-prints-its-undo-line                       setup_unit_kde                           NEXUS_SERVER_PARTS               # Setup's KDE hotkey prints a one-line undo that removes the file
+enter-with-text-queues                                           policy_unit_take_queue                   NEXUS_POLICY_TOOL_TESTS          # Enter on typed text queues it in the held bubble
+empty-enter-sends-held-bubble                                    policy_unit_take_queue                   NEXUS_POLICY_TOOL_TESTS          # Empty Enter sends the queued bubble, no nudge
+empty-enter-nudge-takes-the-queue                                policy_unit_take_queue                   NEXUS_POLICY_TOOL_TESTS          # Empty Enter with sent-unread work is the real nudge
+whitespace-prompt-counts-as-empty                                policy_unit_take_queue                   NEXUS_POLICY_TOOL_TESTS          # A prompt of spaces only nudges like an empty one
+empty-enter-nothing-unread-cosmetic-nudge                        policy_unit_take_queue                   NEXUS_POLICY_TOOL_TESTS          # Working, nothing unread: nudge sound and flash only
+empty-enter-idle-cosmetic-nudge                                  policy_unit_take_queue                   NEXUS_POLICY_TOOL_TESTS          # Idle empty Enter: nudge sound and flash, nothing sent
+full-send-interrupts-while-working                               policy_unit_take_queue                   NEXUS_POLICY_TOOL_TESTS          # Command-Enter on a queued bubble sends and interrupts, one press
+full-send-idle-is-cosmetic                                       policy_unit_take_queue                   NEXUS_POLICY_TOOL_TESTS          # Idle full send: sent with the nudge sound, nothing interrupted
+command-enter-text-no-queue-sends-normally                       policy_unit_take_queue                   NEXUS_POLICY_TOOL_TESTS          # Command-Enter with no queue just sends, no nudge
+command-enter-on-nothing-cosmetic-nudge                          policy_unit_take_queue                   NEXUS_POLICY_TOOL_TESTS          # Command-Enter on an empty prompt is only a nudge
+force-full-send-interrupts-while-working                         policy_unit_take_queue                   NEXUS_POLICY_TOOL_TESTS          # Command-Shift-Enter sends and interrupts, one press
+force-full-send-idle-is-cosmetic                                 policy_unit_take_queue                   NEXUS_POLICY_TOOL_TESTS          # Idle force full send: sent with the nudge sound, no interrupt
+only-empty-enter-with-unread-interrupts                          policy_unit_take_queue                   NEXUS_POLICY_TOOL_TESTS          # Nothing but the empty Enter with sent-unread work interrupts
+server-takes-only-with-turn-and-queue                            policy_unit_take_queue                   NEXUS_POLICY_TOOL_TESTS          # The server interrupts only with a turn open and prompts queued
+queued-text-plays-hold-sound                                     window_input                             NEXUS_WINDOW                     # Enter on text queues the bubble with the hold sound
+empty-enter-send-plays-send-sound                                window_input                             NEXUS_WINDOW                     # Empty Enter sending a queued bubble plays the send sound
+nudge-take-plays-nudge-sound-only                                window_input                             NEXUS_WINDOW                     # The nudge plays the nudge sound alone, no send blip
+nudge-sound-once-per-press-not-repeat                            window_input                             NEXUS_WINDOW                     # Holding Enter gives one nudge sound, not a stack
+idle-empty-enter-plays-nudge-sound                               window_input                             NEXUS_WINDOW                     # Idle empty Enter plays the nudge sound only
+nudge-flashes-scanner-bright                                     window_input                             NEXUS_WINDOW                     # The nudge flashes the whole scanner strip bright
+nudge-scanner-goes-dark-after-flash                              window_input                             NEXUS_WINDOW                     # After the flash the scanner stays dark for the sound
+nudge-scanner-sweep-restarts-from-left                           window_input                             NEXUS_WINDOW                     # Then the knight rider sweep restarts from the left
+sent-prompt-shows-working-at-once                                window_input                             NEXUS_WINDOW                     # A sent prompt shows the AI working from the press
+keys-read-server-state-not-pressed-look                          window_input                             NEXUS_WINDOW                     # The keys read the server's state, never the pressed look
+cursor-cell-per-active-agent                                     window_input                             NEXUS_WINDOW                     # One cursor cell for each active agent
+cursor-working-cells-are-blue                                    window_input                             NEXUS_WINDOW                     # Working cursor cells are blue
+cursor-idle-is-prompt-gray                                       window_input                             NEXUS_WINDOW                     # Waiting for the person shows one prompt-gray cell
+cursor-lost-is-hollow-outline                                    window_input                             NEXUS_WINDOW                     # A lost server shows a hollow outline, never the gray cell
+cursor-follows-servers-state                                     sync_unit                                !NEXUS_ANDROID                   # The cursor shows what the server's state says
+cursor-hollow-after-six-seconds-quiet                            sync_unit                                !NEXUS_ANDROID                   # Six seconds with no word from the server turns the cursor hollow
+scanner-other-pips-unmoved-when-one-comes                        scanner_glow_unit                        !NEXUS_ANDROID                   # A pip coming or going leaves the other pips alone
+scanner-keeps-time-across-tabs                                   window_input                             NEXUS_WINDOW                     # Back on a tab, the sweep is where it would be
+scanner-head-glows-most                                          window_input                             NEXUS_WINDOW                     # The scanner's head lamp glows with a bright core
+scanner-tail-cools-off                                           window_input                             NEXUS_WINDOW                     # The tail behind the head glows less and less
+glow-takes-no-room                                               window_input                             NEXUS_WINDOW                     # The glow moves no lamp, text or prompt edge
+broken-cursor-glows-red                                          window_input                             NEXUS_WINDOW                     # The broken (red) cursor has a soft red glow
+lost-outline-has-no-glow                                         window_input                             NEXUS_WINDOW                     # The hollow Lost outline does not glow
+redials-at-once-after-server-stop                                sync_unit_redial                         ALWAYS                           # After a clean server stop the window reconnects at once
+redials-after-six-seconds-silence                                sync_unit_redial                         ALWAYS                           # A crashed server is redialled after 6 s of silence
+stopped-server-stays-stopped                                     sync_unit_redial                         ALWAYS                           # A reconnect never starts a server that was stopped
+redial-backoff-caps-at-four-seconds                              sync_unit_redial                         ALWAYS                           # Reconnect attempts back off to at most every 4 s
+disconnected-card-after-grace                                    disconnected_unit                        NEXUS_WINDOW                     # A second after losing the server the card appears
+disconnected-card-says-disconnected                              disconnected_unit                        NEXUS_WINDOW                     # The card reads "Disconnected"
+disconnected-card-never-blinks                                   disconnected_unit                        NEXUS_WINDOW                     # The card stands still while the loss lasts
+disconnected-card-clears-when-heard                              disconnected_unit                        NEXUS_WINDOW                     # The card goes the frame the link is heard again
+disconnected-card-covers-dashboard                               disconnected_unit                        NEXUS_WINDOW                     # Dashboard tabs show the card too
+disconnected-card-not-on-terminal                                disconnected_unit                        NEXUS_WINDOW                     # Terminal tabs show no card
+card-enter-leaves-prompt-text                                    disconnected_unit                        NEXUS_WINDOW                     # Enter under the card leaves the prompt's text untouched
+card-blocks-all-other-input                                      disconnected_unit                        NEXUS_WINDOW                     # Typing, paste, clicks and scrolling do nothing under the card
+card-escape-hides-overlay-keeps-card                             disconnected_unit                        NEXUS_WINDOW                     # Escape hides the overlay and never takes the card down
+card-tab-keys-still-work                                         disconnected_unit                        NEXUS_WINDOW                     # The tab keys still work under the card
+card-no-caret                                                    disconnected_unit                        NEXUS_WINDOW                     # No prompt caret is drawn under the card
+card-dashboard-takes-no-input                                    disconnected_unit                        NEXUS_WINDOW                     # A dashboard under the card takes nothing and holds its page
+card-terminal-keeps-working                                      disconnected_unit                        NEXUS_WINDOW                     # A terminal tab is never held by the card
+server-echo-of-sent-prompt-silent                                frame_host_unit                          NEXUS_WINDOW                     # The server showing your prompt later makes no sound
+take-queue-echo-silent                                           frame_host_unit                          NEXUS_WINDOW                     # After a take the server's state adds no sound
+queue-sent-at-turn-end-one-send-sound                            frame_host_unit                          NEXUS_WINDOW                     # A queue that goes by itself at a turn's end plays one send sound
+reload-keeps-held-bubble                                         sync_unit                                !NEXUS_ANDROID                   # A reconnect or reload keeps the held bubble
+stop-sent-whatever-window-shows                                  sync_unit                                !NEXUS_ANDROID                   # Command-Escape always sends its stop
+take-queue-steers-joined-prompts                                 supervisor_unit_take_queue_keeps_agents  NEXUS_SERVER_PARTS               # Queued prompts reach the running turn as one message
+take-queue-keeps-agents-running                                  supervisor_unit_take_queue_keeps_agents  NEXUS_SERVER_PARTS               # The take never ends the AI's sub-agents
+taken-message-below-reply-so-far                                 supervisor_unit_steer_place              NEXUS_SERVER_PARTS               # A message taken in stands below the reply so far
+close-asks-for-confirm-first                                     policy_unit_close                        NEXUS_POLICY_TOOL_TESTS          # /close asks for /close confirm and closes nothing
+close-confirm-closes-session                                     policy_unit_close                        NEXUS_POLICY_TOOL_TESTS          # /close confirm closes the session
+close-refused-while-ai-works                                     sync_unit                                !NEXUS_ANDROID                   # A session the AI works in is not closed, and says why
+new-session-copies-settings                                      sync_unit                                !NEXUS_ANDROID                   # A new session copies the account, model and effort of the one it names
+disconnected-card-centred-whole-window                           popups_unit                              NEXUS_WINDOW                     # The Disconnected card sits in the middle of the whole window
+sign-in-card-centred-whole-window                                popups_unit                              NEXUS_WINDOW                     # The sign-in and account cards are centred over the whole window
+account-modal-centred-whole-window                               popups_unit                              NEXUS_WINDOW                     # The /account dialog is centred over the whole window
+help-popup-centred-whole-window                                  popups_unit                              NEXUS_WINDOW                     # The help popup is centred over the whole window
+no-sign-in-card-after-restart                                    signin_unit_hub_restart_no_card          NEXUS_SERVER_PARTS               # After a restart no account asks to sign in until refused
+choosing-an-account-asks-no-sign-in                              signin_unit_hub_select_no_card           NEXUS_SERVER_PARTS               # Choosing a signed-in account puts up no sign-in card
+fable-limit-never-marks-account-out                              supervisor_unit_fable_only_limit         NEXUS_SERVER_PARTS               # Out of Fable is the model's limit, never "Out of credits"
+out-of-fable-switches-to-opus                                    ais_functional_fable_auto_opus           NEXUS_SERVER_PARTS               # Out of Fable, the session moves to Opus and goes on
+no-credit-lookup-at-servers-own-switch                           sync_unit_credit_checks                  ALWAYS                           # The server's own switch at a limit asks the provider nothing
+credit-lookup-once-per-five-minutes                              sync_unit_credit_checks                  ALWAYS                           # An account's usage is looked up at most once in five minutes
+new-ai-is-limited-by-default                                     ais_unit_health                          NEXUS_SERVER_PARTS               # An AI added is limited to its directory
+new-ai-gets-its-own-workspace-home                               ais_unit_health                          NEXUS_SERVER_PARTS               # A new AI lives in ~/NexusWorkspaces/<name>
+not-ready-ai-shows-red-cursor                                    ais_unit_health                          NEXUS_SERVER_PARTS               # An AI that is not ready shows a red cursor
+no-provider-contact-on-recheck-timer                             ais_unit_health                          NEXUS_SERVER_PARTS               # Timed health rechecks never reach the provider
+nexus-ai-prefixed-outside-the-bus                                bus_relay_unit_names                     NEXUS_SERVER_PARTS               # A nexus AI appears outside nexus as nexus/<name>
+real-bus-name-never-holds-slash                                  bus_relay_unit_names                     NEXUS_SERVER_PARTS               # An outside AI cannot take a name with a slash
+paste-returns-before-its-load                                    window_input                             NEXUS_WINDOW                     # A big paste lists a loading chip at once and never waits
+send-leaves-loading-attachment-above-prompt                      window_input                             NEXUS_WINDOW                     # A loading attachment stays above the prompt after a send
+image-loaded-once-for-stamp-and-bubble                           window_input                             NEXUS_WINDOW                     # A pasted image loads once for its stamp and its bubble
+sent-image-own-bubble-above-text                                 window_unit_image_bubbles                NEXUS_WINDOW                     # A sent image is its own bubble, above the text bubble
+pending-images-share-prompt-left-edge                            window_unit_image_bubbles                NEXUS_WINDOW                     # Waiting images stand on the prompt's left edge
+click-on-waiting-image-removes-nothing                           window_unit_image_bubbles                NEXUS_WINDOW                     # A click on a waiting image removes nothing
+command-delete-clears-waiting-attachments                        window_unit_image_bubbles                NEXUS_WINDOW                     # Command-Delete removes every waiting image and file
+finger-drag-selects-nothing                                      window_input                             NEXUS_WINDOW                     # On a touch screen a finger's drag selects nothing
+double-tap-quotes-paragraph                                      window_input                             NEXUS_WINDOW                     # A double tap quotes the paragraph into the prompt
+finger-pan-follows-finger-one-to-one                             scroll_glide_unit                        ALWAYS                           # A finger's drag scrolls the page 1:1
+tablet-content-uses-20pt-edges                                   window_input                             NEXUS_WINDOW                     # On a tablet the content sits 20 pt from each side
+hardware-keyboard-keeps-full-height                              keyboard_frames_unit                     NEXUS_WINDOW                     # With a hardware keyboard the layout keeps its full height
+hardware-keyboard-tap-keeps-editing                              keyboard_frames_unit                     NEXUS_WINDOW                     # With a hardware keyboard a tap does not end editing
+scroll-tap-moves-one-line                                        scroll_glide_unit                        ALWAYS                           # A tap of Up or Down moves one line
+scroll-hold-at-2000-px-per-second                                scroll_glide_unit                        ALWAYS                           # A held arrow scrolls at 2000 px/s
+scroll-key-repeats-never-reach-the-page                          scroll_glide_unit                        ALWAYS                           # The OS's key repeats never reach the page
+scroll-bounces-at-an-end                                         scroll_glide_unit                        ALWAYS                           # A key at an end bounces past it and springs back

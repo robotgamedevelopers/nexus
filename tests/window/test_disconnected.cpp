@@ -350,9 +350,9 @@ void lostShowsTheCardOnTheAITab() {
     w.frames(0.9);
     CHECK(!w.shows());
     w.frames(0.2);
-    CHECK(w.shows());
+    CHECK(w.shows());  // behaviour: disconnected-card-after-grace
     const Looks l = w.looks();
-    CHECK(l.text == "Disconnected");
+    CHECK(l.text == "Disconnected");  // behaviour: disconnected-card-says-disconnected
     CHECK(l.text == w.look.words.disconnected_label);
     const float middle = (l.card.left + l.card.right) / 2;
     CHECK(std::fabs(middle - w.extent.x / 2) <= 1);
@@ -392,7 +392,7 @@ void stillFramesWhileDisconnectedAndConnected() {
         last = now;
     }
     if (changed || missing) std::fprintf(stderr, "disconnected, 600 frames: %d changed, %d without the card\n", changed, missing);
-    CHECK(changed == 0 && missing == 0);
+    CHECK(changed == 0 && missing == 0);  // behaviour: disconnected-card-never-blinks
 }
 
 // Heard again: the card goes on that frame, and a loss after it waits a whole grace again. Plant: keep the card once
@@ -404,7 +404,7 @@ void reconnectClearsTheCard() {
     CHECK(w.shows());
     w.publish();
     w.frame();
-    CHECK(!w.shows());
+    CHECK(!w.shows());  // behaviour: disconnected-card-clears-when-heard
     CHECK(!w.view.disconnected);
     w.frames(2);
     CHECK(!w.shows());
@@ -444,7 +444,7 @@ void dashboardYesTerminalNo() {
     if (dashboard < w.model.tab_count()) {
         w.model.select_tab(dashboard);
         w.frame();
-        CHECK(w.shows());
+        CHECK(w.shows());  // behaviour: disconnected-card-covers-dashboard
         CHECK(w.looks().text == "Disconnected");
     }
     w.model.add_terminal();
@@ -454,7 +454,7 @@ void dashboardYesTerminalNo() {
         w.frame();
         shown += w.shows();
     }
-    CHECK(shown == 0);
+    CHECK(shown == 0);  // behaviour: disconnected-card-not-on-terminal
     w.model.select_tab(w.tabOf(TabKind::AI));
     w.frame();
     CHECK(w.shows());
@@ -544,7 +544,7 @@ void enterUnderTheCardSendsNothing() {
     CHECK(w.enter(PrAppModifierFlag_Shift));
     w.frames(0.5);
     if (w.ai().draft != "my prompt") std::fprintf(stderr, "  draft after Enter: \"%s\"\n", w.ai().draft.c_str());
-    CHECK(w.ai().draft == "my prompt");
+    CHECK(w.ai().draft == "my prompt");  // behaviour: card-enter-leaves-prompt-text
     CHECK(w.ai().held.empty() && w.ai().queue.empty());
     CHECK(w.ai().transcript.size() == entries);
     CHECK(w.link.sent.size() == sent);
@@ -577,7 +577,7 @@ void nothingElseReachesTheHeldTab() {
     passed += !w.key(PrAppKey_Backspace, PrAppKeyCode_Backspace);
     w.frames(0.2);
     if (passed) std::fprintf(stderr, "  %d inputs passed the card\n", passed);
-    CHECK(passed == 0);
+    CHECK(passed == 0);  // behaviour: card-blocks-all-other-input
     CHECK(w.ai().draft == "kept");
     CHECK(w.view.hideMode == hide && w.view.askedTextSteps == steps && !w.view.find.open);
     CHECK(!w.promptFocused());
@@ -595,9 +595,9 @@ void theStripAndItsKeysStillWork() {
     CHECK(dashboard < w.model.tab_count());
     CHECK(!w.key(PrAppKey_Escape, PrAppKeyCode_Escape));
     CHECK(w.hides == 1);
-    CHECK(w.shows());
+    CHECK(w.shows());  // behaviour: card-escape-hides-overlay-keeps-card
     CHECK(!w.commandDigit(int(dashboard) + 1));
-    CHECK(w.model.active() == dashboard);
+    CHECK(w.model.active() == dashboard);  // behaviour: card-tab-keys-still-work
     CHECK(!w.commandDigit(int(ai) + 1));
     CHECK(w.model.active() == ai);
     if (dashboard < w.view.tabNodes.size()) {
@@ -631,7 +631,7 @@ void noCaretUnderTheCard() {
         carets += w.caretDrawn();
     }
     if (focused || carets) std::fprintf(stderr, "  under the card: %d frames focused, %d with a caret\n", focused, carets);
-    CHECK(focused == 0 && carets == 0);
+    CHECK(focused == 0 && carets == 0);  // behaviour: card-no-caret
     w.publish();
     w.frames(0.05);
     CHECK(w.promptFocused() && w.caretDrawn());
@@ -654,7 +654,7 @@ void theDashboardHoldsUnderTheCard() {
     passed += !w.key(PrAppKey(' '), PrAppKeyCode_Space, 0, " ");
     passed += !w.command('R', PrAppKeyCode_KeyR);
     CHECK(passed == 0);
-    CHECK(w.board.reloads == 0 && w.board.held);
+    CHECK(w.board.reloads == 0 && w.board.held);  // behaviour: card-dashboard-takes-no-input
     w.publish();
     w.frame();
     CHECK(!w.board.held && !w.shows());
@@ -668,7 +668,7 @@ void aTerminalIsNeverHeld() {
     CHECK(!w.command('T', PrAppKeyCode_KeyT));
     CHECK(w.model.tab(w.model.active()).kind == TabKind::Terminal);
     CHECK(!disconnectedHolds(w.view));
-    CHECK(!w.type("ls"));
+    CHECK(!w.type("ls"));  // behaviour: card-terminal-keeps-working
     CHECK(!w.key(PrAppKey_Escape, PrAppKeyCode_Escape));
     CHECK(w.hides == 0);
     CHECK(!w.shows());

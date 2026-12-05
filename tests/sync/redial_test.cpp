@@ -33,7 +33,7 @@ void backoff() {
         CHECK(redialBackoffMs(k) <= kRedialMaxMs);
         CHECK(redialBackoffMs(k) >= redialBackoffMs(k - 1));
     }
-    CHECK(redialBackoffMs(~0u) == kRedialMaxMs);
+    CHECK(redialBackoffMs(~0u) == kRedialMaxMs);  // behaviour: redial-backoff-caps-at-four-seconds
 }
 
 // At launch: due at once, and allowed to start a server.
@@ -85,9 +85,9 @@ void endedByServer() {
     r.ended();
     CHECK(r.serverEnded());
     CHECK(r.lost(kStart + 30));
-    CHECK(r.due(kStart + 30));
+    CHECK(r.due(kStart + 30));  // behaviour: redials-at-once-after-server-stop
     CHECK(r.waitMs(kStart + 30) == 0);
-    CHECK(!r.mayStart());
+    CHECK(!r.mayStart());  // behaviour: stopped-server-stays-stopped
     // The next server is not up yet: the attempt fails and the next waits; then it is, and the session made goes on.
     r.failed(kStart + 30);
     CHECK(!r.due(kStart + 30 + kRedialFirstMs - 1));
@@ -108,7 +108,7 @@ void quietSession() {
     CHECK(!r.quiet(kStart + kQuietMs - 1));
     CHECK(!r.due(kStart + kQuietMs - 1));
     CHECK(r.waitMs(kStart + kQuietMs - 1) == 1);
-    CHECK(r.quiet(kStart + kQuietMs));
+    CHECK(r.quiet(kStart + kQuietMs));  // behaviour: redials-after-six-seconds-silence
     CHECK(r.due(kStart + kQuietMs));
     // A late hearing (the network came back) makes it not quiet again.
     r.heard(kStart + kQuietMs + 5);

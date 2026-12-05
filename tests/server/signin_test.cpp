@@ -1268,7 +1268,7 @@ void hub_restart_no_card() {
     { Server first(fs, k); }
     Server s(fs, k, {}, false);   // the restart: the same store, a new hub that has heard from no driver
     CHECK(s.hub->state().offers().empty() && s.runner.started.empty());
-    CHECK(!s.hub->state().ais().front().accounts.front().needsSignIn);
+    CHECK(!s.hub->state().ais().front().accounts.front().needsSignIn);  // behaviour: no-sign-in-card-after-restart
     sync::Action prompt;
     prompt.kind = sync::ActionKind::Send;
     prompt.session = 1;
@@ -1308,7 +1308,7 @@ void hub_select_no_card() {
     CHECK(s.hub->apply(select, &why, "c1"));
     CHECK(s.store.find(1)->info.account == "a1");
     CHECK(s.hub->state().offers().empty() && !s.hub->signIns().live("a1") && s.runner.started.empty());
-    CHECK(!s.hub->state().ais().front().accounts.front().needsSignIn);
+    CHECK(!s.hub->state().ais().front().accounts.front().needsSignIn);  // behaviour: choosing-an-account-asks-no-sign-in
     CHECK(!holds(s.transcript(1), "needs signing in"));
     // Its vendor refuses a turn on a1: now the card is up, and the session is still on a1.
     s.hub->reportSignedIn("a1", false);
