@@ -21,10 +21,14 @@ struct ChatRun {
 
 // A table cell: its runs in their own looks (a header cell's too: the bubble draws the header heavier), and its column's
 // alignment, with whether its marker named the start (`:---`) rather than none (`---`), so that a copy writes it back.
+// A cell written whole between `==` (`==**7**==`) is highlighted: drawn on a rounded chip in the working blue, its
+// markers gone (/agents' total; Glenn, 2026-12-05: "highlight it with light blue backgronud"). Only a whole cell: `==`
+// inside a cell's words is text ("a == b").
 struct ChatCell {
     std::vector<ChatRun> runs;
     PrKitTextAlign align = PrKitTextAlign_Start;
     bool markedStart = false;
+    bool highlight = false;
 };
 
 struct ChatParagraph {

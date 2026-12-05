@@ -3841,6 +3841,13 @@ struct Builder {
                     decoration.borderColor[side] = edge;
                     decoration.borderStyle[side] = PrDrawBorderStyle_Solid;
                 }
+                // The table's outer corners are round (ui_style table_corner_radius), as the bubble round it is: each
+                // corner cell rounds its own outer corner, its rules and its fill with it.
+                const float corner = look.ui.table_corner_radius * k();
+                const bool top = r == 0, bottom = r + 1 == rows.size(), first = c == 0, last = c + 1 == count;
+                for (const auto [at, round] : {std::pair{0, top && first}, std::pair{1, top && last},
+                        std::pair{2, bottom && last}, std::pair{3, bottom && first}})
+                    if (round) decoration.radii[2 * at] = decoration.radii[2 * at + 1] = px(corner);
                 cellStyle.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(tree, &cellBox);
                 cellStyle.groups[PrLayoutGroup_Decoration] = prLayoutDecorationStyleIntern(tree, &decoration);
                 const auto cell = prLayoutTreeFrameElement(tree, row, 0, prLayoutStyleIntern(tree, &cellStyle));
@@ -3856,7 +3863,8 @@ struct Builder {
                 std::string cellText;
                 for (const auto& run : source.runs) cellText += run.text;
                 view.selection.quoteAs(text, std::move(cellText));
-                for (const auto& run : source.runs) {
+                for (std::size_t n = 0; n < source.runs.size(); ++n) {
+                    const auto& run = source.runs[n];
                     // The header row is drawn heavier, each run keeping its own look: body text strong, code strong mono.
                     const auto role = r != 0 ? run.role : run.role == PrKitTextRole_Body ? PrKitTextRole_Strong :
                         run.role == PrKitTextRole_Mono ? PrKitTextRole_MonoStrong : run.role;
@@ -3864,8 +3872,23 @@ struct Builder {
                     style.wrap = PrKitWrap_Wrap;
                     const auto span = prKitText(kit, text, {}, style);
                     if (wholeWords[c]) breakOnlyLongWords(span);
-                    ink(span, run.href.empty() ? look.transcriptStyle.ink :
-                        look.transcriptStyle.linkInk.value_or(look.tabs.selectedFill), true);
+                    ink(span, source.highlight ? look.colors.table_highlight_ink : run.href.empty() ?
+                        look.transcriptStyle.ink : look.transcriptStyle.linkInk.value_or(look.tabs.selectedFill), true);
+                    // A highlighted cell (`==...==`, ChatCell::highlight): its words on a rounded chip in the working
+                    // blue (the busy cursor's bright end, ui_style cursor_busy_bright_*), padded at its two ends.
+                    if (source.highlight) {
+                        auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, span));
+                        auto chip = prLayoutDecorationStyleRecord(tree, record.groups[PrLayoutGroup_Decoration]);
+                        chip.background = prColor16FromColor(cursorFill(look, CursorState::Busy, kBreathLevels - 1));
+                        radius(chip, look.ui.table_highlight_radius * k());
+                        record.groups[PrLayoutGroup_Decoration] = prLayoutDecorationStyleIntern(tree, &chip);
+                        auto chipBox = prLayoutBoxStyleRecord(tree, record.groups[PrLayoutGroup_Box]);
+                        const float pad = look.ui.table_highlight_padding * k();
+                        if (n == 0) chipBox.padding[PrRectSide_Left] = px(pad);
+                        if (n + 1 == source.runs.size()) chipBox.padding[PrRectSide_Right] = px(pad);
+                        record.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(tree, &chipBox);
+                        prLayoutTreeFrameSetStyle(tree, span, prLayoutStyleIntern(tree, &record));
+                    }
                     const auto leaf = prLayoutTreeFrameText(tree, span, 0, sv(run.text));
                     if (!run.href.empty()) view.selection.link(leaf, run.href);
                 }

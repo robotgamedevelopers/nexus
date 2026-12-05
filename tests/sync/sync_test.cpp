@@ -1053,6 +1053,32 @@ void conversation_commands() {
     CHECK(store.find(1)->info.model == "m1" && store.find(1)->info.effort == "high");
     CHECK(store.find(2)->info.contextEpoch == 0 && store.find(2)->transcript.empty());
     CHECK(send("/usage") && store.find(1)->transcript.back()->text.find("No subscription bound") != std::string::npos);
+    // /agents (Glenn, 2026-12-05): the agents the bar draws, the AI's own turn first with the session's model and effort
+    // (m1, high), then each child as its driver reported it; a row per model, most agents first and then by name; a
+    // column per effort level, low to high, then one for an effort not reported; a bold Total row, its count
+    // highlighted. Nothing at work: one line.
+    CHECK(send("/agents") && store.find(1)->transcript.back()->text == "No agents at work");
+    CHECK(hub.setActivity(1, Activity::Working, 7));
+    hub.setChildren(1, 6, {}, {"claude-opus-5-5", "claude-opus-5-5", "claude-sonnet-5-5", "", "grok-4", "claude-opus-5-5"},
+        {"high", "medium", "low", "", "", "medium"});
+    CHECK(send("/agents"));
+    CHECK(store.find(1)->transcript.back()->text ==
+        "| Model | Agents | low | medium | high | \u2014 |\n"
+        "|:--|:-:|:-:|:-:|:-:|:-:|\n"
+        "| Opus 5.5 | 3 |  | 2 | 1 |  |\n"
+        "| Sonnet 5.5 | 1 | 1 |  |  |  |\n"
+        "| grok-4 | 1 |  |  |  | 1 |\n"
+        "| m1 | 1 |  |  | 1 |  |\n"
+        "| \u2014 | 1 |  |  |  | 1 |\n"
+        "| **Total** | ==**7**== | **1** | **2** | **2** | **2** |");
+    // No effort reported by any: no effort column; equal counts by name, so two asks give the same order.
+    hub.setChildren(1, 2, {}, {"grok-4", "grok-3"}, {});
+    CHECK(hub.setActivity(1, Activity::Working, 2));
+    CHECK(send("/agents"));
+    CHECK(store.find(1)->transcript.back()->text ==
+        "| Model | Agents |\n|:--|:-:|\n| grok-3 | 1 |\n| grok-4 | 1 |\n| **Total** | ==**2**== |");
+    CHECK(hub.setActivity(1, Activity::Idle, 0));
+    hub.setChildren(1, 0, {});
     // A harness's command that buys usage or turns extra usage on is answered here, never handed to the AI (Glenn,
     // 2026-12-03: "Just don't allow *buying it* from inside nexus OK").
     for (const char* buy : {"/extra-usage", "/upgrade max", "/Buy", "  /top-up 20"}) {

@@ -127,6 +127,12 @@ def _short_model(name):
     numbers = [part for part in parts if part.isdigit() and len(part) < 8]
     return " ".join([word.capitalize() for word in words] + ([".".join(numbers)] if numbers else []))
 
+def _sum(values):
+    total = 0
+    for value in values:
+        total += value
+    return total
+
 def _agents_table(state):
     words = _AGENTS_WORDS
     agents = state.get("agents", [])
@@ -158,14 +164,14 @@ def _agents_table(state):
         columns = [level for level in _EFFORT_ORDER if level in known] + sorted([level for level in known if level not in _EFFORT_ORDER])
         if words["unknown"] in levels:
             columns.append(words["unknown"])
-    names = sorted(rows.keys(), key = lambda name: (-sum(rows[name].values()), name))
+    names = sorted(rows.keys(), key = lambda name: (-_sum(rows[name].values()), name))
     lines = ["| " + " | ".join([words["model"], words["agents"]] + columns) + " |",
              "|" + "|".join([":--", ":-:"] + [":-:" for _ in columns]) + "|"]
     for name in names:
         counts = rows[name]
-        cells = [_text(name), str(sum(counts.values()))] + [str(counts[level]) if counts.get(level, 0) else "" for level in columns]
+        cells = [_text(name), str(_sum(counts.values()))] + [str(counts[level]) if counts.get(level, 0) else "" for level in columns]
         lines.append("| " + " | ".join(cells) + " |")
-    totals = [sum([rows[name].get(level, 0) for name in names]) for level in columns]
+    totals = [_sum([rows[name].get(level, 0) for name in names]) for level in columns]
     total = ["**" + words["total"] + "**", "==**" + str(len(agents)) + "**=="] + ["**" + str(n) + "**" if n else "" for n in totals]
     lines.append("| " + " | ".join(total) + " |")
     return "\n".join(lines)

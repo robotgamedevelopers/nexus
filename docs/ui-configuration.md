@@ -293,6 +293,8 @@ canonical, and `docs/policy.md` documents the existing style groups.
 | `scanner_dim_gain` | `0.09` |
 | `scanner_spread` | `0.55` |
 | `scanner_share_percent` | `50` |
+| `table_corner_radius` | `8` (a Markdown table's outer corners) |
+| `table_highlight_radius` / `table_highlight_padding` | `6` / `6` (a highlighted table cell's chip, `==...==`: its corners and its padding at each end; its fill is the busy cursor's bright end, `cursor_busy_bright_*`) |
 | `scanner_decay_seconds` | `0.35` |
 | `scanner_glow_radius` | `9` |
 | `scanner_glow_strength` | `0.75` |
@@ -362,6 +364,7 @@ canonical, and `docs/policy.md` documents the existing style groups.
 | `find_current` | `"#c77a1a"` (the background of the current match) |
 | `credits_fill` / `credits_outline` / `credits_ink` | `"#831a18"` / `"#ea3d38"` / `"#ffffff"` (the out-of-credits bubble) |
 | `switch_fill` / `switch_outline` / `switch_ink` | `"#1479b0"` / `"#5cb4ef"` / `"#ffffff"` (the account-switch bubble) |
+| `table_highlight_ink` | `"#0c0f13"` (the words of a highlighted table cell, on its working-blue chip) |
 
 ## ui_keys
 
