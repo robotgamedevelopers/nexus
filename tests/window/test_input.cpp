@@ -7170,6 +7170,39 @@ void pasteQuotesAsADoubleClickDoes() {
         pasteInto(q, "First paragraph of words.");
         CHECK(q.h.model.tab(0).draft == "First paragraph of words.");
     }
+    // A link alone goes in plain (Glenn, 2026-12-05: "OK an exception. When I paste a link, it'd by nice if it weren't
+    // quoted...."): one link, as the transcript finds links (chatLinks), with nothing beside it on its one line, the
+    // whitespace around it left out. A link among words, or two on two lines, is quoted as any paste. Plants: no
+    // exception (the bare link is quoted); a regex of its own that takes "see https://x" (quoted no more).
+    for (const char* link : {"https://example.com/a?b=1", "https://example.com/a?b=1\n", "  http://example.com/x  \r\n"}) {
+        QuoteHarness q;
+        q.h.type("Look: ");
+        pasteInto(q, link);
+        std::string want = link;
+        want = want.substr(want.find_first_not_of(" "));
+        want = want.substr(0, want.find_first_of(" \r\n"));
+        if (q.h.model.tab(0).draft != "Look: " + want)
+            std::fprintf(stderr, "  link %s -> %s\n", shown(link).c_str(), shown(q.h.model.tab(0).draft).c_str());
+        CHECK(q.h.model.tab(0).draft == "Look: " + want);
+        CHECK(q.h.view.promptQuoteBars.empty());
+    }
+    {
+        QuoteHarness q;
+        pasteInto(q, "see https://example.com/a");
+        CHECK(q.h.model.tab(0).draft == "> see https://example.com/a\n\n");
+    }
+    {
+        QuoteHarness q;
+        pasteInto(q, "https://example.com/a\nhttps://example.com/b\n");
+        CHECK(q.h.model.tab(0).draft == "> https://example.com/a\n> https://example.com/b\n\n");
+    }
+    {
+        // ui_flags.paste_link_plain off: a link is quoted as any paste.
+        QuoteHarness q;
+        q.h.view.windowApp.surface.flags.paste_link_plain = false;
+        pasteInto(q, "https://example.com/a");
+        CHECK(q.h.model.tab(0).draft == "> https://example.com/a\n\n");
+    }
     {
         // A paste past the preview size is an attachment, as before, and nothing goes into the draft.
         QuoteHarness q;

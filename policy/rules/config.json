@@ -697,6 +697,7 @@
     "prompt_history": true,
     "prompt_history_repeat": true,
     "paste_as_quote": true,
+    "paste_link_plain": true,
     "selector_wrap": true
   },
   "ui_fonts": {
