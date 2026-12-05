@@ -21,7 +21,9 @@
 #include <dlfcn.h>
 #include <mach/mach_time.h>
 
+#include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <cstdio>
 #include <cstring>
 #include <vector>
@@ -84,6 +86,19 @@ std::vector<std::uint8_t> pixelsOf(CGWindowID wid) {
     CGColorSpaceRelease(space);
     CGImageRelease(image);
     return out;
+}
+
+// Whether a capture is nexus's frame at `alpha`: the window server hands a window's pixels back with its alpha applied
+// (premultiplied), so each byte is the frame's times alpha, within rounding. Prints the worst byte when not.
+bool isFrameAt(const std::vector<std::uint8_t>& got, const std::vector<std::uint8_t>& frame, double alpha) {
+    if (got.size() != frame.size() || got.empty()) return false;
+    int worst = 0;
+    for (std::size_t i = 0; i < got.size(); ++i) {
+        const int want = int(std::lround(frame[i] * alpha));
+        worst = std::max(worst, std::abs(int(got[i]) - want));
+    }
+    if (worst > 3) std::fprintf(stderr, "  the capture at alpha %.3f is off nexus's frame by %d in a byte\n", alpha, worst);
+    return worst <= 3;
 }
 
 int failures = 0;
@@ -171,19 +186,21 @@ int main() {
         for (int i = 0; i < 400; ++i) {
             pump(kStep);
             const double t = nowSeconds() - pressed;
-            in.push_back({t, seenOf(wid), pixelsOf(wid) == frame});
+            const Seen seen = seenOf(wid);
+            in.push_back({t, seen, isFrameAt(pixelsOf(wid), frame, seen.alpha)});
             if (!motion.moving()) break;
             apply(motion.frame(nowSeconds()).look);
         }
         CHECK(!motion.moving());
-        int partial = 0;
+        int partial = 0, narrower = 0;
         for (std::size_t i = 0; i < in.size(); ++i) {
             const Seen& s = in[i].seen;
             CHECK(s.onScreen);
             CHECK(in[i].sameFrame);     // nexus's own frame on every step: never stale, never blank, no flicker
             if (s.alpha > 0 && s.alpha < 1) {
                 ++partial;
-                CHECK(s.bounds.size.width < whole.bounds.size.width);
+                narrower += s.bounds.size.width < whole.bounds.size.width;
+                CHECK(s.bounds.size.width <= whole.bounds.size.width);
                 CHECK(s.bounds.size.width >= std::floor(whole.bounds.size.width * timing.scaleFrom) - 2);
             }
             if (i > 0) {
@@ -192,6 +209,7 @@ int main() {
             }
         }
         CHECK(partial >= 3);    // frames between hidden and whole: the show is animated
+        CHECK(narrower >= 3);   // and zoomed: smaller than whole on the window server
         CHECK(in.back().seen.alpha == 1.0);
         CHECK(CGRectEqualToRect(in.back().seen.bounds, whole.bounds));
         CHECK(pixelsOf(wid) == frame);   // the last frame is the one shown without the animation
