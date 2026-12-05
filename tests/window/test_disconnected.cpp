@@ -82,9 +82,12 @@ struct Looks {
     const void* font = nullptr;
     float size = 0;
     std::uint64_t color = 0;
+    std::uint64_t outline = 0;  // the card's modal outline colour (view.cpp modalOutline), which never pulses here
+    int outlines = 0;           // how many solid outlines the card holds
     PrRect frame{}, card{};
     bool operator==(const Looks& o) const {
         return shows == o.shows && text == o.text && font == o.font && size == o.size && color == o.color &&
+               outline == o.outline && outlines == o.outlines &&
                std::memcmp(&frame, &o.frame, sizeof frame) == 0 && std::memcmp(&card, &o.card, sizeof card) == 0;
     }
 };
@@ -311,6 +314,16 @@ struct Window {
         l.shows = shows();
         if (!l.shows) return l;
         l.card = bounds(view.disconnectedCard);
+        // The modal outline: a box of its own over the card, its one child with a solid outline (view.cpp modalOutline).
+        for (PrLayoutNode n = prLayoutNodeFirstChild(tree, view.disconnectedCard); n != kPrLayoutNodeNone;
+             n = prLayoutNodeNextSibling(tree, n)) {
+            if (prLayoutNodeKind(tree, n) == PrLayoutNodeKind_Text) continue;
+            const auto record = prLayoutStyleRecord(tree, prLayoutNodeStyle(tree, n));
+            const auto d = prLayoutDecorationStyleRecord(tree, record.groups[PrLayoutGroup_Decoration]);
+            if (d.outlineStyle != PrDrawBorderStyle_Solid) continue;
+            ++l.outlines;
+            std::memcpy(&l.outline, &d.outlineColor, std::min(sizeof l.outline, sizeof d.outlineColor));
+        }
         const PrLayoutNode text = textIn(view.disconnectedCard);
         if (text == kPrLayoutNodeNone) return l;
         const auto t = prLayoutNodeText(tree, text);
@@ -393,6 +406,10 @@ void stillFramesWhileDisconnectedAndConnected() {
     }
     if (changed || missing) std::fprintf(stderr, "disconnected, 600 frames: %d changed, %d without the card\n", changed, missing);
     CHECK(changed == 0 && missing == 0);
+    // Modal within its tab, it keeps its outline (AGENTS.md "The Disconnected card is modal"), held lit: "It never
+    // blinks while the loss lasts" (AGENTS.md). Plant: let the outline breathe as the other modals' does, and the
+    // frames above change.
+    CHECK(last.outlines == 1);
 }
 
 // Heard again: the card goes on that frame, and a loss after it waits a whole grace again. Plant: keep the card once

@@ -369,6 +369,31 @@ void aChangeThatHoldsShowsOnceWhole() {
 
 } // namespace
 
+// The strip's lamps fill the row (Glenn, 2026-12-05: "there is no need to limit the knight rider bar like this"): 40
+// agents in a row with room for them show 40 lamps, never half of what fits; in a narrow row, as many as fit inside its
+// right edge and no more. The person's bubbles share the line while the strip is at most the share (50%) of the row,
+// and stand above it past that. Plants: the old halving (fits / 2 + 1); a strip past the edge; above at half or less.
+void lampsFillTheRow() {
+    const float cell = 9, gap = 3;   // the pitch is 12 px
+    const auto wide = nexus::scannerFit(40, 2000, cell, gap, 50);
+    CHECK(wide.lamps == 40);
+    CHECK(!wide.above);              // 40 lamps are 477 px of 2000: beside the bubbles, as today
+    const auto narrow = nexus::scannerFit(40, 300, cell, gap, 50);
+    CHECK(narrow.lamps == 25);       // 25 * 9 + 24 * 3 = 297 <= 300; 26 would be 309
+    CHECK(narrow.lamps * cell + (narrow.lamps - 1) * gap <= 300);
+    CHECK(narrow.above);
+    CHECK(nexus::scannerFit(40, 297, cell, gap, 50).lamps == 25);   // exactly to the edge
+    CHECK(nexus::scannerFit(3, 300, cell, gap, 50).lamps == 3);
+    CHECK(!nexus::scannerFit(3, 300, cell, gap, 50).above);
+    // The switch: at half the row the bubbles stay beside it; one lamp past half, above.
+    CHECK(!nexus::scannerFit(12, 282, cell, gap, 50).above);        // 141 px of 282
+    CHECK(nexus::scannerFit(12, 280, cell, gap, 50).above);         // 141 px of 280
+    CHECK(!nexus::scannerFit(12, 280, cell, gap, 100).above);       // the share is the setting's
+    // Never no lamp: a row with no room still draws one, and no count draws one.
+    CHECK(nexus::scannerFit(5, 0, cell, gap, 50).lamps == 1);
+    CHECK(nexus::scannerFit(0, 300, cell, gap, 50).lamps == 1);
+}
+
 int main() {
     nudgeFlashesGoesDarkThenSweepsFromTheLeft();
     nudgeResetsTheSweepWhereverItWas();
@@ -383,6 +408,7 @@ int main() {
     motionIsTheSetting();
     aCountThatComesAndGoesDrawsNothing();
     aChangeThatHoldsShowsOnceWhole();
+    lampsFillTheRow();
     if (failures) {
         std::fprintf(stderr, "%d check(s) failed\n", failures);
         return 1;

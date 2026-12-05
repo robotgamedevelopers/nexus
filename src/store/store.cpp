@@ -258,6 +258,24 @@ bool get_goal_commands(Reader& r, Driver& d) {
     return r.ok();
 }
 
+// Optional framed tail, last in a SetDriver change and last in a session's snapshot frame (after the clean tag): the ids
+// of the Nexus AIs' messages written in the open turn (sync::DriverState::turnMail), in the record that opened it or
+// wrote into it. Old readers skip it; no tag, none.
+constexpr std::uint8_t kTurnMail = 0xAA;
+void put_turn_mail(Writer& w, const Driver& d) {
+    if (d.turn_mail.empty()) return;
+    w.u8(kTurnMail);
+    w.u32(std::uint32_t(d.turn_mail.size()));
+    for (const auto& id : d.turn_mail) w.str(id);
+}
+void get_turn_mail(Reader& r, Driver& d) {
+    Reader extension = r;
+    if (r.done() || extension.u8() != kTurnMail) return;
+    const auto count = extension.u32();
+    for (std::uint32_t i = 0; i < count && extension.ok(); ++i) d.turn_mail.push_back(extension.str());
+    r = extension;
+}
+
 // Optional trailing tag. Older records and snapshots retain their named account as a pin.
 constexpr std::uint8_t kAutoAccount = 0xA2;
 
@@ -360,6 +378,7 @@ void put_change(Writer& w, const Change& c) {
         put_continuation(w, c.driver);
         put_working(w, c.driver);
         put_goal_commands(w, c.driver);
+        put_turn_mail(w, c.driver);
     } else if (c.kind == Change::Kind::SetInfo) {
         put_info(w, c.info);
         put_info_tail(w, c.info);
@@ -859,6 +878,7 @@ Status Store::replay_record(std::span<const std::uint8_t> rec, std::uint64_t seq
                 get_continuation(in, c.driver);
                 get_working(in, c.driver);
                 if (!get_goal_commands(in, c.driver)) return unreadable(dir_, what, "invalid native goal positions");
+                get_turn_mail(in, c.driver);
             }
         } else if (kind == std::uint8_t(Change::Kind::Dequeue)) {
             c.kind = Change::Kind::Dequeue;
@@ -954,6 +974,7 @@ Bytes Store::encode_snapshot() const {
         put_goal_commands(frame, t.driver);
         put_names(frame, t.info);
         put_clean(frame, t.info);
+        put_turn_mail(frame, t.driver);
         w.bytes(frame.out());
     }
     w.u32(std::uint32_t(applied_.size()));
@@ -1046,6 +1067,7 @@ Status Store::replay_snapshot(std::span<const std::uint8_t> snap) {
                 return unreadable(dir_, what, "invalid native goal positions");
             get_names(in, t.info);
             get_clean(in, t.info);
+            get_turn_mail(in, t.driver);
         }
         // A framed session may go on with what a later format adds, which is skipped.
         if (framed && !framedIn.ok()) {

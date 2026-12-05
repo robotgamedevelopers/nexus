@@ -205,6 +205,15 @@ _COMMANDS = {
 # The commands that run in every state and never go to the AI as a prompt: every one that needs no model.
 _NEXUS_COMMANDS = [name for name, (answered, needs_model) in _COMMANDS.items() if not needs_model]
 
+# Whether a prompt's text is a Nexus command (/help, or a name of prompt_commands, stock _NEXUS_COMMANDS): such a command
+# runs directly, in every state, and is never held, queued behind a bubble or sent to the AI as a prompt (AGENTS.md "Slash
+# commands run directly"). Any other text, a line starting with "/" that is no command among it, is a prompt, and keeps
+# every row of the LOCKED table (AGENTS.md "Prompts and sending"; "a `/` line nexus does not know goes to the AI as any
+# prompt").
+def _nexus_command(text, config):
+    words = text.split()
+    return bool(words) and (words[0] == "/help" or words[0] in config.get("prompt_commands", _NEXUS_COMMANDS))
+
 # The keys that open the model and effort pickers on an AI's prompt; a repeat of a picker's own key steps to its next
 # choice. A fork changes or empties them with model_effort_keys in its config.
 _MODEL_EFFORT_KEYS = {"Command+M": "model", "Command+E": "effort"}
@@ -256,19 +265,21 @@ def _account_menu(config):
 # starlark", "There should be no duplication across different models."). The window draws every one with the same code
 # (src/view.cpp modalCard): a rounded card centred on the whole window over the dimmed window, the pulsing orange
 # outline, and the question (Glenn, 2026-12-04: "no rounded yes/no buttons", "just the question.", "enter/esc are
-# implicit.", "we are MINIMAL here"): Enter is yes, Escape (or a press outside the card) is no, each on its press. A
-# declaration says only what differs from _MODAL_DEFAULTS: its title, its lines ({name} fields the window fills: {ai},
-# {account}), its buttons, the action its "yes" runs (one the window knows: window_app.h kModalActions), and own_cue
+# implicit.", "we are MINIMAL here"): Enter answers it, on its press, and Escape (or a press outside the card) backs out.
+# A modal has no buttons and nothing on its card confirms (Glenn, 2026-12-05: "There is not any YES or NO buttons.").
+# A declaration says only what differs from _MODAL_DEFAULTS: its title, its lines ({name} fields the window fills: {ai},
+# {account}, {session}), the action Enter runs (one the window knows: window_app.h kModalActions), and own_cue
 # when that action plays its own cue (a session closed plays the close cue, never the accept cue as well). Every modal
-# plays the same accept and cancel cues (sounds.confirm, sounds.cancel); no declaration chooses its own. A fork
-# rewords or adds one with `modals` in its config, by id, over these.
+# plays the same cancel cue (sounds.cancel); Enter plays accept_cue, "confirm" (sounds.confirm) unless the declaration says
+# "select", the generic selection sound (sounds.select, the tab's "bloop"). A fork rewords or adds one with `modals` in
+# its config, by id, over these.
 _MODAL_DEFAULTS = {
     "lines": [],
     "fields": [],
-    "buttons": [],
     "own_cue": False,
     "cancel_cue": True,
     "open_cue": False,
+    "accept_cue": "confirm",
     # The title is centred across the card (Glenn, 2026-12-04: "CENTER THE TITLE HORIZONTALLY"); "left" is the other.
     "title_align": "center",
 }
@@ -277,11 +288,18 @@ def _modals(config):
     text = config.get("ui_text", {})
     sign_out = text.get("sign_out_title", "Log out")
     declared = {
-        # Command-W on an AI's tab (Glenn, 2026-12-04: "Archive session?", "press enter, yes. cancel no.").
+        # Command-W on an AI's tab: "Archive <session name>?" and nothing else, the name the session menu shows ({session};
+        # its fresh-session word, ui_text session_unnamed, when it has none). Enter archives, Escape cancels; there are
+        # no buttons (Glenn, 2026-12-05: "there is no \"yes\". The archive is just a simple modal with nothing in it
+        # except \"Archive <session name>?\" and enter archives, esc cancels. Got it? There is not any YES or NO
+        # buttons.").
         # It shows with a cue of its own, the close cue's higher note (open_cue; Glenn, 2026-12-04: "or possibly, play the
         # sound when it shows?", "the higher pitched on", "then the exit sound makes sense"), so backing out has
         # something to answer.
-        "archive_session": {"title": "Archive session?", "action": "archive_session", "own_cue": True, "open_cue": True},
+        # Enter plays the generic selection sound alone, the tab's "bloop", never the close
+        # cue on top (Glenn, 2026-12-05: "can you please make sure when I go \"enter\" in archive session, it just plays
+        # the same \"bloop\" as tab selection? This is our generic \"selection\" sound see.").
+        "archive_session": {"title": "Archive {session}?", "action": "archive_session", "accept_cue": "select", "open_cue": True},
         # /logout: which account, in the question alone.
         "logout": {"title": sign_out + " of {account}?", "action": "logout"},
     }
@@ -745,12 +763,13 @@ _WINDOW_KEYS = dict([("Command+" + digit, "tab_" + str(pos + 1)) for pos, digit 
     # A new session of the AI whose tab is in front, shown in that tab (Glenn, 2026-12-04; AGENTS.md "Sessions";
     # src/sync/tab_sessions.h newSession). Nothing was bound to it before.
     ("Command+N", "new_session"),
-    # The session menu under the AI's tab, from the keyboard: the first press opens it with the shown session lit, each
-    # press after moves the light up or down a row, stopping at the ends unless ui_flags session_menu_wrap_sessions;
+    # The session menu under the AI's tab, from the keyboard: the first press opens it with the light one step from the
+    # shown session (Down the next, Up the previous; the shown one keeps its mark), each press after moves the light up
+    # or down a row, wrapping at the ends (ui_flags session_menu_wrap_sessions, shipped true: Glenn, 2026-12-05, "let's
+    # add wrapping around, and always go +1 or -1 from the current session");
     # Enter shows the lit session, Escape closes it with no change (src/view.cpp commandSessionMenu, routeSessionMenu;
     # Glenn, 2026-12-04: "OK cmd-up/down should show the menu under the AI, and select it there, so i know which session
-    # i'm using", "i then press enter to select", "or esc to abort"; "up/down might not wrap either, i'll have to see
-    # how it feels. maybe it should not wrap. yes."). One step a press (not in repeating_keys). They
+    # i'm using", "i then press enter to select", "or esc to abort"). One step a press (not in repeating_keys). They
     # scrolled the transcript to its top and bottom before, which moved to Command-Option-Up and Down
     # (transcript_scroll_keys).
     ("Command+ArrowUp", "previous_session"),
@@ -1048,7 +1067,7 @@ def handle(event, state, config):
         words = state.get("ui", {}).get("draft", "").split()
         # A Nexus command (_COMMANDS) runs in every state, out of credits and signed out too: the account reminder's
         # Enter (client/accounts.star) and the window's sign-in leave it to the prompt, and it never goes to the AI.
-        window["prompt_command"] = bool(words) and (words[0] == "/help" or words[0] in config.get("prompt_commands", _NEXUS_COMMANDS))
+        window["prompt_command"] = _nexus_command(state.get("ui", {}).get("draft", ""), config)
         # This answer reads a draft whose first character is neither "/" nor whitespace only as "not empty" (every use
         # of ui.draft below looks for a command at its start), so the window asks again for a keystroke into such a
         # draft only when it starts or stops being one: typing never waits on these rules (Glenn, 2026-12-02: "every
@@ -1255,7 +1274,8 @@ def handle(event, state, config):
             if state.get("busy", False) and state.get("queued", 0) > 0:
                 return [{"op": "nudge"}, {"op": "take_queue"}]
             return [{"op": "nudge"}]
-        if config.get("hold_on_enter", False) and not state["text"].lstrip().startswith("/"):
+        # A Nexus command runs directly (_nexus_command); every other text, "/" first or not, takes the table's rows.
+        if config.get("hold_on_enter", False) and not _nexus_command(state["text"], config):
             # The full send (Glenn, 2026-12-02: "if i have a bubble, and I go cmd-enter, that's a "full send" which is
             # send the queue + interrupt (one step)"): while the AI works, Command-Enter sends the bubble and
             # interrupts for it, with the nudge; idle, there is nothing to interrupt, and it is a send.

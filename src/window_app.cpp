@@ -247,22 +247,10 @@ bool readModalsIn(const PrJson* d, std::map<std::string, ModalSpec>& modals, std
         const auto fields = prJsonMember(d, row, {"fields", 6});
         if (fields != kPrJsonMissing && (prJsonKind(d, fields) != PrJsonKind_Array || prJsonCount(d, fields) != 0))
             return refuse("fields must be an empty list: the window draws no field in a modal yet");
-        // Buttons are optional: the shipped modals have none (Enter is yes, Escape no).
-        const auto buttons = prJsonMember(d, row, {"buttons", 7});
-        if (buttons != kPrJsonMissing && (prJsonKind(d, buttons) != PrJsonKind_Array || prJsonCount(d, buttons) > 4))
-            return refuse("buttons must be a list of at most 4");
-        int yes = 0, no = 0;
-        for (uint32_t i = 0; i < prJsonCount(d, buttons); ++i) {
-            const auto b = prJsonElement(d, buttons, i);
-            ModalButton button{std::string(stringAt(d, prJsonMember(d, b, {"label", 5}))),
-                               std::string(stringAt(d, prJsonMember(d, b, {"role", 4})))};
-            if (!oneLine(button.label, 64)) return refuse("each button needs a label of 1 to 64 bytes of one line");
-            if (button.role == "yes") ++yes;
-            else if (button.role == "no") ++no;
-            else return refuse("a button's role is \"yes\" or \"no\"");
-            spec.buttons.push_back(std::move(button));
-        }
-        if (yes > 1 || no > 1) return refuse("at most one yes button and one no button");
+        // No buttons: Enter answers a modal and Escape backs out of it, and nothing on its card confirms (Glenn,
+        // 2026-12-05: "There is not any YES or NO buttons.").
+        if (prJsonMember(d, row, {"buttons", 7}) != kPrJsonMissing)
+            return refuse("a modal has no buttons: Enter answers it and Escape backs out; take \"buttons\" out");
         const auto own = prJsonMember(d, row, {"own_cue", 7});
         if (own != kPrJsonMissing && prJsonKind(d, own) != PrJsonKind_True && prJsonKind(d, own) != PrJsonKind_False)
             return refuse("own_cue must be a boolean");
@@ -275,6 +263,13 @@ bool readModalsIn(const PrJson* d, std::map<std::string, ModalSpec>& modals, std
         if (shows != kPrJsonMissing && prJsonKind(d, shows) != PrJsonKind_True && prJsonKind(d, shows) != PrJsonKind_False)
             return refuse("open_cue must be a boolean");
         spec.openCue = prJsonKind(d, shows) == PrJsonKind_True;
+        const auto accept = prJsonMember(d, row, {"accept_cue", 10});
+        if (accept != kPrJsonMissing) {
+            spec.acceptCue = std::string(stringAt(d, accept));
+            if (std::none_of(std::begin(kModalAcceptCues), std::end(kModalAcceptCues),
+                    [&](const char* known) { return spec.acceptCue == known; }))
+                return refuse("accept_cue must be \"confirm\" or \"select\"");
+        }
         const auto align = prJsonMember(d, row, {"title_align", 11});
         if (align != kPrJsonMissing) {
             const std::string_view where = stringAt(d, align);
@@ -453,7 +448,7 @@ bool readTranscriptStyle(const PrJson* d, Index obj, TranscriptStyle& style, std
         const auto key = stringAt(d, i);
         if (key != "fill" && key != "ink" && key != "person_ink" && key != "bus_ink" && key != "message_inks" && key != "notice_ink" && key != "status_ink" && key != "switch_email_ink" &&
                 key != "idle_animations" && key != "battery_animation_idle_seconds" && key != "goal_outline_width" && key != "goal_gap" && key != "goal_max_height_percent" && key != "goal_min_height" && key != "goal_padding" && key != "goal_max_width_fraction" && key != "goal_max_height_fraction" && key != "goal_ink" && key != "goal_fill" && key != "caption_padding_x" && key != "caption_padding_y" && key != "tool_gap" && key != "tool_chevron" && key != "tool_chevron_size" && key != "tool_chevron_gap" && key != "tool_chevron_ink" && key != "work_lines" && key != "goal_label" && key != "radius" && key != "show_notices" && key != "hidden_notice_fragments" && key != "hidden_tool_prefixes" && key != "hide_mode" && key != "show_tools" && key != "reply_width" && key != "reply_measure" && key != "markdown" && key != "conversation_panel" && key != "tool_previews" && key != "tool_prompts" && key != "tool_inks" && key != "list_gap_em" && key != "list_item_gap_lines" && key != "heading_gap_lines" && key != "lead_gap_lines" &&
-                key != "panel_fill" && key != "link_ink" && key != "pending_text_pulse" && key != "pending_text_seconds" && key != "pending_dash_seconds" && key != "pending_outline_width" && key != "modal_outline_width" && key != "modal_pulse_slowdown" && key != "sent_outline_width" && key != "sent_outline_ink" && key != "read_path_ink" && key != "command_ink" && key != "code_ink" && key != "code_fill" &&
+                key != "panel_fill" && key != "link_ink" && key != "pending_text_pulse" && key != "pending_text_seconds" && key != "pending_dash_seconds" && key != "pending_outline_width" && key != "modal_outline_width" && key != "modal_pulse_slowdown" && key != "disconnected_outline_still" && key != "sent_outline_width" && key != "sent_outline_ink" && key != "read_path_ink" && key != "command_ink" && key != "code_ink" && key != "code_fill" &&
                 key != "code_background" && key != "code_padding" && key != "code_radius" && key != "code_size_offset" &&
                 key != "glyph_peak" && key != "glyph_seconds" && key != "glyph_stagger" &&
                 key != "person_bold" && key != "person_flash_peak" && key != "person_flash_seconds" &&
@@ -690,6 +685,7 @@ bool readTranscriptStyle(const PrJson* d, Index obj, TranscriptStyle& style, std
         readPoints(d, obj, {"pending_outline_width", 21}, style.pendingOutlineWidth, 0, 8) &&
         readPoints(d, obj, {"modal_outline_width", 19}, style.modalOutlineWidth, 0, 8) &&
         readPoints(d, obj, {"modal_pulse_slowdown", 20}, style.modalPulseSlowdown, 1, 20) &&
+        readFlag(d, obj, {"disconnected_outline_still", 26}, style.disconnectedOutlineStill) &&
         readPoints(d, obj, {"radius", 6}, style.radius, 0, 64) &&
         readFlag(d, obj, {"show_notices", 12}, style.showNotices) && readFlag(d, obj, {"show_tools", 10}, style.showTools) &&
         readPoints(d, obj, {"list_item_gap_lines", 19}, style.listItemGapLines, 0, 4) &&
@@ -729,10 +725,17 @@ bool readSurface(const PrJson* doc, AccountSurface& surface) {
             return !shaped || chirp.notes == 1;
         };
         // A cue: one part, or `parts`, played in order (2 to kChirpMostParts, each audible): an object, or the name of
-        // another entry of sounds that is one part (a click two cues share).
+        // another entry of sounds that is one part (a click two cues share). A whole cue may also be the name of another
+        // entry that is an object: the same sound under a second name (sounds.tab is "select", the generic selection
+        // sound; Glenn, 2026-12-05).
         auto cue = [&](PrStringView name, Chirp& chirp) {
-            const auto item = prJsonMember(doc, sounds, name);
+            auto item = prJsonMember(doc, sounds, name);
             if (item == kPrJsonMissing) return true;
+            if (prJsonKind(doc, item) == PrJsonKind_String) {
+                const std::string named(stringAt(doc, item));
+                item = prJsonMember(doc, sounds, {named.data(), named.size()});
+                if (item == kPrJsonMissing) return false;
+            }
             if (prJsonKind(doc, item) != PrJsonKind_Object) return false;
             const auto parts = prJsonMember(doc, item, {"parts", 5});
             if (parts == kPrJsonMissing) return part(item, chirp);
@@ -757,12 +760,15 @@ bool readSurface(const PrJson* doc, AccountSurface& surface) {
             return true;
         };
         if (prJsonKind(doc, sounds) != PrJsonKind_Object || !cue({"copy", 4}, surface.copyChirp) || !cue({"tab", 3}, surface.tabChirp) ||
+                !cue({"select", 6}, surface.selectChirp) ||
                 !cue({"confirm", 7}, surface.confirmChirp) ||
                 !cue({"open", 4}, surface.openChirp) || !cue({"close", 5}, surface.closeChirp) || !cue({"session_close", 13}, surface.sessionCloseChirp) || !cue({"menu_open", 9}, surface.menuOpenChirp) || !cue({"menu_close", 10}, surface.menuCloseChirp) || !cue({"session_menu_open", 17}, surface.sessionMenuOpenChirp) || !cue({"modal_open", 10}, surface.modalOpenChirp) ||
                 !cue({"dialog", 6}, surface.dialogChirp) || !cue({"cancel", 6}, surface.cancelChirp) ||
                 !cue({"startup", 7}, surface.startupChirp) || !cue({"step", 4}, surface.stepChirp) || !cue({"discard", 7}, surface.discardChirp) || !cue({"hold", 4}, surface.holdChirp) || !cue({"send", 4}, surface.sendChirp) ||
                 !cue({"nudge", 5}, surface.nudgeChirp) || !cue({"session_new", 11}, surface.sessionNewChirp) ||
                 !cue({"ready", 5}, surface.readyChirp)) return false;
+        // A table with no "select" (a profile from before it): the generic selection sound is the tab's.
+        if (prJsonMember(doc, sounds, {"select", 6}) == kPrJsonMissing) surface.selectChirp = surface.tabChirp;
     }
     const auto quiet = prJsonMember(doc, 0, {"notification_quiet_ais", 22});
     if (quiet != kPrJsonMissing) {
@@ -965,6 +971,7 @@ bool readSurface(const PrJson* doc, AccountSurface& surface) {
         metricsValue.selection_opacity > 1 || metricsValue.transcript_selection_opacity > 1 ||
         metricsValue.prompt_markup_opacity < 0 || metricsValue.prompt_markup_opacity > 1 ||
         metricsValue.scanner_spread < 0.01 || metricsValue.scanner_decay_seconds > 3 ||
+        metricsValue.scanner_share_percent < 1 || metricsValue.scanner_share_percent > 100 ||
         metricsValue.scanner_glow_radius > 64 || metricsValue.scanner_glow_strength > 1 || metricsValue.scanner_core > 1 ||
         metricsValue.cursor_glow_radius > 64 || metricsValue.cursor_glow_strength > 1 ||
         metricsValue.window_width < 100 || metricsValue.window_height < 100 ||
