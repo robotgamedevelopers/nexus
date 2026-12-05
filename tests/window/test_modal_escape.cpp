@@ -483,9 +483,11 @@ void tapOutsideCloses() {
                  if (w.view.pickerCommand) w.view.pickerCommand("open");
              }},
             {"modal", "modal", [](Window& w) { CHECK(openModalCard(w.view, "archive_session", kRowan)); }},     // a policy modal's question
-            {"archived", "archived", [](Window& w) {     // Command-L's list of archived sessions, to load one
+            {"archived", "account_selector", [](Window& w) {     // Command-L's list, the model picker's selector
                  w.view.archived = ArchivedListView{};
                  w.view.archived.tab = w.model.tab(w.model.active()).id;
+                 w.view.choiceKind = "load";
+                 w.view.choiceTab = w.view.archived.tab;
              }},
         };
         for (const auto& c : cases) {
