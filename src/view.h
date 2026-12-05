@@ -745,6 +745,10 @@ struct View {
     // shownSession names the session the tab in front shows (0 for none, or the primary's), for Command-W's modal.
     std::function<std::uint64_t()> shownSession;
     std::function<void(std::uint64_t)> archiveSession;
+    // Whether the window can tell that session `id` of the tab in front holds nothing yet: every entry it holds of its
+    // transcript is a notice, from its first, and nothing is queued (sync::SessionView). False when it cannot tell (not
+    // in the state, or its transcript's start not held); unset, always false. For Command-W's no-question archive.
+    std::function<bool(std::uint64_t)> sessionLooksClean;
     std::function<void()> closeSession;         // /close confirmed on an AI's tab: a close of the session it shows,
                                                 // for the server to decide (sync/client.h closeActions); unset, none
     // With a server: the AI's text still growing in the session an AI's tab (by Tab::id) shows, the open entry

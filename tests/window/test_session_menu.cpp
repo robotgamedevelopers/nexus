@@ -47,6 +47,7 @@
 #include <cstdio>
 #include <cstring>
 #include <optional>
+#include <set>
 #include <memory>
 #include <string>
 #include <vector>
@@ -104,6 +105,8 @@ struct Window {
     std::vector<std::pair<sync::SessionId, std::string>> open;
     bool withClaude = false;    // a third AI, "claude", with as many sessions as stella
     int cues = 0;               // the cues the window asked to play (view.playChirp)
+    std::vector<Chirp> heard;   // and which
+    std::set<sync::SessionId> clean;    // rowan's sessions with nothing in them but a notice
     std::size_t extra = 0;      // more sessions each of stella and claude holds, besides their first
 
     explicit Window(std::vector<std::pair<sync::SessionId, std::string>> sessions, PrVec2 size = {1600, 1000},
@@ -124,7 +127,7 @@ struct Window {
         host.view = &view;
         host.ui = ui;
         host.connect(&link, "server.test");
-        view.playChirp = [this](const Chirp&) { ++cues; };
+        view.playChirp = [this](const Chirp& cue) { ++cues; heard.push_back(cue); };
         publish();
         for (int i = 0; i < 3; ++i) frame();
         model.select_tab(tabOf("rowan"));
@@ -147,7 +150,7 @@ struct Window {
             v->id = id;
             v->info = {"rowan", "claude", "", "", ""};
             v->entries.push_back(std::make_shared<const sync::SessionEntry>(
-                sync::SessionEntry{EntryKind::Person, prompt, true}));
+                sync::SessionEntry{clean.contains(id) ? EntryKind::Notice : EntryKind::Person, prompt, true}));
             views.push_back(v);
         }
         for (const char* ai : {"stella", "claude"}) {
@@ -1083,6 +1086,64 @@ void archiveAsksFirst() {
     CHECK(w.transcriptHas("second") && !w.transcriptHas("first"));
 }
 
+// Ask only when dirty (Glenn, 2026-12-04: "When is the cmd-w on dirty not going to prompt?" / "on not dirty."):
+// Command-W on a session that holds nothing but notices, with nothing typed in the prompt, asks nothing: the close
+// cue once and no other, then a stop, the archive and an ensure, as the yes path sends. A draft, a prompt in the
+// session, or ui_flags archive_clean_session_without_asking off, and it asks, sending nothing. Plants: drop the draft
+// check in view.cpp ArchiveSession (the draft case archives), or the Notice test in frame_host.cpp sessionLooksClean
+// (the dirty case archives); each fails here.
+void cleanArchivesWithoutAsking() {
+    const auto setUp = [](Window& w) {
+        w.clean = {3};
+        w.publish();
+        w.frames(2);
+        w.pick(0);                                // "fresh", the newest
+    };
+    {
+        Window w({{1, "first"}, {2, "second"}, {3, "fresh"}});
+        setUp(w);
+        const auto sent = w.link.sent.size();
+        w.heard.clear();
+        w.commandW();
+        CHECK(!w.view.modal && openModal(w.view) == nullptr);
+        std::vector<sync::ActionKind> kinds;
+        for (std::size_t i = sent; i < w.link.sent.size(); ++i) kinds.push_back(w.link.sent[i].kind);
+        CHECK((kinds == std::vector<sync::ActionKind>{sync::ActionKind::Stop, sync::ActionKind::Close,
+                                                      sync::ActionKind::Ensure}));
+        CHECK(w.closesOf(sent, 3) == 1);
+        const Chirp& close = w.view.windowApp.surface.closeChirp;
+        CHECK(w.heard.size() == 1 && w.heard[0].startHz == close.startHz && w.heard[0].notes == close.notes &&
+              w.heard[0].gain == close.gain && close.gain > 0);
+    }
+    {   // A draft typed in its prompt: it asks.
+        Window w({{1, "first"}, {2, "second"}, {3, "fresh"}});
+        setUp(w);
+        w.type('x');
+        CHECK(w.ai().draft == "x");
+        const auto sent = w.link.sent.size();
+        w.commandW();
+        CHECK(w.view.modal && w.view.modal->id == "archive_session" && w.link.sent.size() == sent);
+    }
+    {   // A prompt in the session: it asks.
+        Window w({{1, "first"}, {2, "fresh"}, {3, "third"}});
+        w.clean = {2};
+        w.publish();
+        w.frames(2);
+        w.pick(0);                                // "third"
+        const auto sent = w.link.sent.size();
+        w.commandW();
+        CHECK(w.view.modal && w.view.modal->id == "archive_session" && w.link.sent.size() == sent);
+    }
+    {   // The setting off: it asks.
+        Window w({{1, "first"}, {2, "second"}, {3, "fresh"}});
+        w.layer(R"({"ui_flags":{"archive_clean_session_without_asking":false}})");
+        setUp(w);
+        const auto sent = w.link.sent.size();
+        w.commandW();
+        CHECK(w.view.modal && w.view.modal->id == "archive_session" && w.link.sent.size() == sent);
+    }
+}
+
 // With the AI's last live session Command-W does what it did on an AI's tab before sessions: the close key's rule, which
 // on the shipped window closes nothing there. It asks nothing, sends nothing, and the tab stays. Plant: ask to archive
 // with one session (drop the `live < 2` branch in view.cpp ArchiveSession); the first check fails.
@@ -1274,6 +1335,7 @@ int main(int argc, char** argv) {
     enterShowsThereEscapeGoesHome();
     aiStepIsStill();
     archiveAsksFirst();
+    cleanArchivesWithoutAsking();
     lastSessionKeepsCommandW();
     closedLeaves();
     wrapIsASetting();

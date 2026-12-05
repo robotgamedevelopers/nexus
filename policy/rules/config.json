@@ -629,7 +629,8 @@
     "notification_sound": true,
     "notification_when_active": true,
     "session_menu_wrap_sessions": false,
-    "session_menu_wrap_ais": false
+    "session_menu_wrap_ais": false,
+    "archive_clean_session_without_asking": true
   },
   "ui_fonts": {
     "ui": "",

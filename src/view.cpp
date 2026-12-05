@@ -8208,8 +8208,23 @@ struct Builder {
                     break;
                 }
                 const std::uint64_t id = lit ? lit : view.shownSession ? view.shownSession() : 0;
-                if (id == 0) view.problem = "This tab shows no session that can be archived.";
-                else openModalCard(view, "archive_session", id);
+                if (id == 0) {
+                    view.problem = "This tab shows no session that can be archived.";
+                    break;
+                }
+                // Ask only when dirty (Glenn, 2026-12-04: "When is the cmd-w on dirty not going to prompt?" / "on not
+                // dirty."; ui_flags archive_clean_session_without_asking): a session nothing went into, with nothing
+                // typed, queued or held in the tab's prompt, is archived at once by the yes path's action, with the close
+                // cue once and no accept cue. Anything in it, or a session the window cannot tell about, and it asks.
+                const Tab& tab = model.tab(model.active());
+                if (view.windowApp.surface.flags.archive_clean_session_without_asking && tab.draft.empty() &&
+                        tab.held.empty() && tab.queue.empty() && view.sessionLooksClean && view.sessionLooksClean(id) &&
+                        view.archiveSession) {
+                    view.chirp(view.windowApp.surface.closeChirp);
+                    view.archiveSession(id);
+                    break;
+                }
+                openModalCard(view, "archive_session", id);
                 break;
             }
         }

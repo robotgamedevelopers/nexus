@@ -1531,6 +1531,12 @@ void FrameHost::wire() {
         }
         for (auto action : actions) link->send(std::move(action));
     };
+    view->sessionLooksClean = [this](std::uint64_t id) {
+        const auto* session = accountState_.find(id);
+        if (session == nullptr || session->first != 0 || !session->queue.empty()) return false;
+        return std::all_of(session->entries.begin(), session->entries.end(),
+                           [](const sync::EntryRef& e) { return e && e->kind == EntryKind::Notice; });
+    };
     view->limitOffer = [this] { return currentLimit(); };
     view->resolveLimit = [this](const LimitOffer& shown, const std::string& choice) {
         if (!link || !shown.connected || !shown.request || shown.waiting || shown != currentLimit()) return;
