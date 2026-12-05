@@ -1343,6 +1343,7 @@ int run(const Context& ctx, const Options& given, Ports& ports, Result& r) {
                 // GNOME's own window keys are taken before any window sees them, so nexus takes back the two it binds
                 // as on a Mac: Alt-` (GNOME's next window of the same app; Super-` keeps doing that) and Alt-Escape,
                 // the stop key (Command-Escape, AGENTS.md; GNOME's "switch windows directly", which Alt-Tab also does).
+                // Each one taken prints the line that gives GNOME back exactly the list it read, as KDE's does.
                 struct Taken {
                     const char* key;
                     const char* binding;
@@ -1365,6 +1366,8 @@ int run(const Context& ctx, const Options& given, Ports& ports, Result& r) {
                                       kGnomeWmSchema + " " + t.key + " exited " + std::to_string(done.code) + ":" +
                                       lastLines(done.out, 3) + ")");
                     s.did(t.did);
+                    s.note(std::string("hotkey: to give ") + t.name + " back to GNOME, run: " +
+                           shellLine({"gsettings", "set", kGnomeWmSchema, t.key, trimmed(had.out)}));
                 }
             }
         }

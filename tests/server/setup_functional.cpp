@@ -63,6 +63,37 @@ int failures = 0;
 
 bool has(const std::string& text, const std::string& part) { return text.find(part) != std::string::npos; }
 
+// A printed undo line split into its commands and words as a shell would: single quotes, backslashes, `&&`.
+std::vector<std::vector<std::string>> shellCommands(const std::string& line) {
+    std::vector<std::vector<std::string>> commands(1);
+    std::string word;
+    bool inWord = false, quoted = false;
+    for (std::size_t i = 0; i < line.size(); ++i) {
+        const char c = line[i];
+        if (quoted) {
+            if (c == '\'') quoted = false;
+            else word += c;
+        } else if (c == '\'') {
+            quoted = inWord = true;
+        } else if (c == '\\' && i + 1 < line.size()) {
+            word += line[++i];
+            inWord = true;
+        } else if (c == ' ') {
+            if (inWord) commands.back().push_back(word);
+            word.clear();
+            inWord = false;
+        } else if (c == '&' && i + 1 < line.size() && line[i + 1] == '&') {
+            commands.emplace_back();
+            ++i;
+        } else {
+            word += c;
+            inWord = true;
+        }
+    }
+    if (inWord) commands.back().push_back(word);
+    return commands;
+}
+
 std::string joined(const std::vector<std::string>& lines) {
     std::string out;
     for (const std::string& l : lines) out += l + "\n";
@@ -992,6 +1023,29 @@ int window(const std::string& program, const std::string& root) {
     CHECK(settings["org.gnome.desktop.wm.keybindings cycle-windows"] == "@as []");   // Alt-Escape is the stop key
     CHECK(sets == 6);
     CHECK(has(joined(r.out), "next: press Alt-`"));
+    // Every desktop binding setup takes prints the line that undoes it (audit 2026-12-04 #5: GNOME's cycle-windows was
+    // emptied with none), and each line, run as a shell would split it, gives GNOME back exactly the list it had.
+    std::vector<std::string> taken, undos;
+    for (const std::string& line : r.out) {
+        if (line.rfind("took ", 0) == 0) taken.push_back(line);
+        if (line.rfind("hotkey: to give ", 0) == 0 && has(line, " back to GNOME, run: ")) undos.push_back(line);
+    }
+    CHECK(taken.size() == 2 && undos.size() == taken.size());
+    CHECK(has(joined(undos), "to give Alt-` back to GNOME, run: gsettings set org.gnome.desktop.wm.keybindings "
+                             "switch-group "));
+    CHECK(has(joined(undos), "to give Alt-Escape back to GNOME, run: gsettings set org.gnome.desktop.wm.keybindings "
+                             "cycle-windows "));
+    {
+        auto restored = settings;
+        for (const std::string& line : undos) {
+            for (const auto& argv : shellCommands(line.substr(line.find(" run: ") + 6))) {
+                CHECK(argv.size() == 5 && argv[0] == "gsettings" && argv[1] == "set");
+                if (argv.size() == 5) restored[argv[2] + " " + argv[3]] = argv[4];
+            }
+        }
+        CHECK(restored["org.gnome.desktop.wm.keybindings switch-group"] == "['<Super>Above_Tab', '<Alt>Above_Tab']");
+        CHECK(restored["org.gnome.desktop.wm.keybindings cycle-windows"] == "['<Alt>Escape']");
+    }
 
     // The second run: nothing registered, nothing set, every file as it was.
     const auto before = snapshot(ctx.serverDir);
@@ -1000,6 +1054,7 @@ int window(const std::string& program, const std::string& root) {
     CHECK(run(ctx, o, ports, again) == kExitOk);
     std::fprintf(stderr, "second run:\n%s%s", joined(again.out).c_str(), joined(again.err).c_str());
     CHECK(f.registered == 1 && windowRegistered == 1 && sets == 6);
+    CHECK(!has(joined(again.out), "back to GNOME"));   // nothing taken, nothing to undo
     CHECK(sameSnapshot(snapshot(ctx.serverDir), before));
     CHECK(snapshot(home + "/.config") == homeBefore);
 
