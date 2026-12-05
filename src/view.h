@@ -550,7 +550,21 @@ struct View {
     // shown at work from the press (FrameHost::cursorShown). A hidden one is Command-N's opening prompt, which goes to
     // the AI only (Glenn, 2026-12-05: "'Let's begin' should only go to the AI, not on the screen"): never drawn, never
     // held again, but the AI still shows at work until the server takes it.
-    struct OutgoingBubble { size_t tab; uint64_t action; std::string text; bool hidden = false; };
+    // `session`: the session it was sent to, as the tab showed it (0 on Command-N's page until its session is made); it
+    // shows only while its tab shows that session (Glenn, 2026-12-05: "... switch back and between, and the queues
+    // remain there, inside each session.").
+    struct OutgoingBubble {
+        size_t tab;
+        uint64_t action;
+        std::string text;
+        bool hidden = false;
+        uint64_t session = 0;
+    };
+    // Whether a sending bubble shows on tab `tab` now: its tab's, of the session the tab shows (sessionOf; unset: every
+    // one of its tab's).
+    bool showsOutgoing(const OutgoingBubble& b, std::size_t tab) const {
+        return b.tab == tab && (!sessionOf || b.session == sessionOf(tab));
+    }
     std::vector<OutgoingBubble> outgoing;
     std::map<std::pair<size_t, std::string>, std::string> attachmentLabels;
     bool dialogVisible = false, savingPower = false;

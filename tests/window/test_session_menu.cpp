@@ -1193,6 +1193,54 @@ void eachSessionHasItsOwnScanner() {
     CHECK(!w.view.scanners.contains(2 | View::kSessionScanner) && w.view.scannerOf(tab) != nullptr);
 }
 
+// Glenn, 2026-12-05: "I should actually be able to queue up stuff in one session, switch to another, queue up stuff in
+// that session, switch back and between, and the queues remain there, inside each session.": two held in A, one in B;
+// back to A shows A's two, to B B's one; each empty Enter sends its own session's bubble to that session, in order,
+// and a sending bubble shows only in its own session. The prompt's draft is not part of it (swapDraft, as before).
+// Plants: drop swapHeld from Mirror::show (B shows A's bubble); drop the session test in View::showsOutgoing (A shows
+// B's sending bubble).
+void eachSessionKeepsItsOwnQueue() {
+    Window w({{1, "first"}, {2, "second"}});
+    w.layer(R"({"ui_text":{"session_new_prompt":""}})");
+    const auto enter = [&](const std::string& text) {
+        for (const char c : text) w.type(c);
+        w.key(PrAppKey_Enter, PrAppKeyCode_Enter);
+    };
+    const auto show = [&](sync::SessionId id) {
+        w.view.showSession(id);
+        w.frames(2);
+        CHECK(w.mirrorSession() == id);
+    };
+    show(1);
+    enter("a1");
+    enter("a2");
+    CHECK(w.ai().held == "a1\na2");
+    show(2);
+    CHECK(w.ai().held.empty());
+    enter("b1");
+    CHECK(w.ai().held == "b1");
+    show(1);
+    CHECK(w.ai().held == "a1\na2");
+    show(2);
+    CHECK(w.ai().held == "b1");
+    const auto sent = w.link.sent.size();
+    w.key(PrAppKey_Enter, PrAppKeyCode_Enter);           // B's goes to B
+    CHECK(w.link.sent.size() == sent + 1 && w.link.sent.back().session == 2 && w.link.sent.back().text == "b1");
+    CHECK(w.ai().held.empty());
+    const auto tab = w.ai().id;
+    const auto shownHere = [&] {
+        std::size_t n = 0;
+        for (const auto& b : w.view.outgoing) n += w.view.showsOutgoing(b, tab) && !b.hidden;
+        return n;
+    };
+    CHECK(shownHere() == 1);
+    show(1);
+    CHECK(shownHere() == 0 && w.ai().held == "a1\na2");  // B's sending bubble is B's
+    w.key(PrAppKey_Enter, PrAppKeyCode_Enter);           // A's goes to A
+    CHECK(w.link.sent.size() == sent + 2 && w.link.sent.back().session == 1 && w.link.sent.back().text == "a1\na2");
+    CHECK(w.ai().held.empty() && shownHere() == 1);
+}
+
 // Glenn, 2026-12-04: "Please always go to activity of the AI in the knight rider pip while you are loading that AI in
 // the new session. always flashing like active. otherwise, seems like not working, doing anything.": from Command-N's
 // press until the window hears its create answered, the tab's cursor is the AI at work (FrameHost::cursorShown,
@@ -2309,6 +2357,7 @@ int main(int argc, char** argv) {
     commandNSendsTheOpeningPrompt();
     commandNShowsTheAIAtWork();
     eachSessionHasItsOwnScanner();
+    eachSessionKeepsItsOwnQueue();
     switchBackIsInstant();
     lastSessionKeepsCommandW();
     everyCloseRequestsTheCloseCueOnce();

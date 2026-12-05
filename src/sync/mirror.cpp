@@ -137,6 +137,40 @@ void Mirror::swapDraft(Model& model, std::size_t i, SessionId to) {
     if (kept != drafts_.end()) drafts_.erase(kept);
 }
 
+void Mirror::swapHeld(Model& model, std::size_t i, SessionId to) {
+    const std::size_t tabId = model.tab(i).id;
+    if (const SessionId from = session(tabId); from != 0 && from != to && !model.tab(i).held.empty())
+        helds_[from] = model.tab(i).held;
+    if (session(tabId) == to) return;
+    model.pop_held(i);
+    if (const auto kept = helds_.find(to); kept != helds_.end()) {
+        model.restore_held(i, std::move(kept->second));
+        helds_.erase(kept);
+    }
+}
+
+std::string Mirror::heldOf(const Model& model, SessionId id) const {
+    for (std::size_t i = 0; i < model.tab_count(); ++i)
+        if (model.tab(i).kind == TabKind::AI && !pending(model.tab(i).id) && session(model.tab(i).id) == id)
+            return model.tab(i).held;
+    const auto kept = helds_.find(id);
+    return kept == helds_.end() ? std::string() : kept->second;
+}
+
+void Mirror::restoreHeld(Model& model, SessionId id, std::size_t tabId, std::string text) {
+    for (std::size_t i = 0; i < model.tab_count(); ++i) {
+        const Tab& tab = model.tab(i);
+        if (tab.kind != TabKind::AI) continue;
+        if (id == 0 ? tab.id == tabId : !pending(tab.id) && session(tab.id) == id) {
+            model.restore_held(i, std::move(text));
+            return;
+        }
+    }
+    if (id == 0) return;
+    auto& held = helds_[id];
+    held = held.empty() ? std::move(text) : text + "\n" + held;
+}
+
 void Mirror::leaveNewPage(Model& model, std::size_t i, SessionId to) {
     // Off the new session's page before it came: the draft `to` kept comes back, and what was typed on the page
     // after it, so neither is lost.
@@ -148,6 +182,11 @@ void Mirror::leaveNewPage(Model& model, std::size_t i, SessionId to) {
     const std::string& typed = model.tab(i).draft;
     if (!typed.empty()) draft = draft.empty() ? typed : draft + "\n" + typed;
     model.set_draft(i, std::move(draft));
+    // The held bubble `to` kept comes back, before what was held on the page.
+    if (const auto kept = helds_.find(to); kept != helds_.end()) {
+        model.restore_held(i, std::move(kept->second));
+        helds_.erase(kept);
+    }
 }
 
 bool Mirror::show(Model& model, std::size_t i, SessionId id, const Sessions& state) {
@@ -170,6 +209,7 @@ bool Mirror::show(Model& model, std::size_t i, SessionId id, const Sessions& sta
     }
     if (session(tab.id) == id) return false;
     swapDraft(model, i, id);
+    swapHeld(model, i, id);
     restart(model, i, *view);
     return true;
 }
@@ -188,6 +228,9 @@ void Mirror::awaitNewShown(Model& model, std::size_t i, SessionId above, std::ui
     if (const SessionId from = session(tabId); from != 0) {
         keep(model, i, from);
         if (!model.tab(i).draft.empty()) drafts_[from] = model.tab(i).draft;
+        // Its held bubble is its own: kept for its return, and the new page holds none.
+        if (!model.tab(i).held.empty()) helds_[from] = model.tab(i).held;
+        model.pop_held(i);
     }
     model.set_draft(i, std::string());
     model.clear_output(i);
@@ -375,6 +418,7 @@ bool Mirror::apply(Model& model, const Sessions& state) {
                         changed = true;
                     } else if (session(tab.id) != s->id) {
                         swapDraft(model, i, s->id);
+                        swapHeld(model, i, s->id);
                         restart(model, i, *s);
                         changed = true;
                     }
