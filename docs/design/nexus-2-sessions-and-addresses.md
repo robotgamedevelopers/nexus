@@ -44,8 +44,11 @@ nexus, for all time.
 
 Inside one nexus, short addresses work: `rowan` is Rowan's continuing session, `rowan.84` is session 84, and
 `rowan-inky` is the session named "inky". Every session has its own inbox and wakes itself, so there is no listener
-seat to fight over. Rowan's sessions can talk to each other, and other AIs can talk to any of them. Mail is never lost:
+seat to fight over. Rowan's sessions can talk to each other, and other AIs can talk to any of them. Mail is never silently lost:
 if a session closes with mail waiting, the mail moves to the continuing session, and the sender is told where it went.
+A message never runs twice. In one rare case nexus cannot know whether the vendor took a message: its driver died
+while handing it over, and that vendor gives no way to check. nexus then does not guess or retry. It tells the AI and
+the sender that the message may or may not have arrived, and leaves the choice to them.
 
 ## 0. One home server, client/server
 
@@ -152,24 +155,32 @@ if a session closes with mail waiting, the mail moves to the continuing session,
    continuing). Glenn's "including your own" is read as "your own AI's other sessions". An immediate send that
    resolves to the sending session itself is refused when it is accepted. Mail later moved to its own sender (4.1) is
    delivered marked "your own message, moved".
-5. **Delivery: never lost, and at most one turn per message.**
+5. **Delivery: never silently lost, and at most one turn per message.**
    - **Take.** One store commit, before anything reaches the vendor, binds the message to its **originating session**
      (the identity it is offered in), a nexus turn number, and a fresh **attempt id**. The prompt carries the message's
      stable id, so every later lookup matches by id, never by text.
    - **Accept.** When the harness accepts the turn, the driver reports the vendor's turn id, and the server records
      it. A recorded turn is final. If the turn is cut, it stays visible in the transcript as interrupted, and the
      message is never offered again.
-   - **Unconfirmed attempts.** An attempt with no recorded turn is **pending**. It is resolved only by reconciling
-     against the originating session's harness session, and only behind a **fence**: the harness process that held
-     the offer must have been ended, and its end confirmed. Only then is a lookup that does not find the message id
-     final (the attempt failed, and the message may be offered again under a new attempt). A lookup that finds it
-     records that turn. A lookup that cannot be made, or that ran before the fence, decides nothing, and the attempt
-     stays pending.
+   - **Unconfirmed attempts.** An attempt with no recorded turn is **pending**. A local process ending is no fence:
+     it may have handed the request to the vendor's service, and the vendor can still accept it late. Only the
+     authority that creates the turn, the vendor, can rule that out. So each driver declares whether it has
+     **authoritative acceptance**. It has it only if its vendor gives an idempotency key keyed by our stable message
+     id, or a lookup that is authoritative after a fence at the vendor (for example a vendor session that serializes
+     turns, so that a confirmed later turn proves that no earlier pending turn will be accepted).
+   - **With the capability:** an authoritative lookup that finds the message id records that turn, and an
+     authoritative negative fails the attempt, so the message may be offered again or forwarded. A lookup that cannot
+     be made, or is not yet authoritative, decides nothing, and the attempt stays pending.
+   - **Without it:** there is never an automatic retry. The message becomes **unknown**: "unknown: may have been
+     accepted by rowan.84". It is never offered again. The AI is told once, on its next prompt, with the message id and
+     text, so that it can decide (for example, by sending it again itself), and the sender's delivery status says the
+     same.
    - **Pending blocks moving.** While an attempt is pending, the message stays bound to its originating session and is
      never forwarded, moved (4.1), returned or deleted (4.5). The sender's delivery status says "awaiting confirmation
-     from rowan.84". Archiving 84 or removing its AI first reconciles every pending attempt in it, behind the fence.
-     What is still pending stays bound to 84 (archived) until a later reconcile, after a restart or a Load, settles it.
-   - Every v2 driver must support the fence (end and confirm) and the lookup by message id (10.2).
+     from rowan.84". Archiving 84, or removing its AI, first settles every pending attempt in it as above. What a
+     capable driver cannot settle yet stays bound to 84 (archived) until a later reconcile, after a restart or a Load.
+   - So "at most one turn per message" is absolute, and "never lost" means **never silently lost**: a message is
+     delivered, returned, or reported as unknown, to the AI and to the sender.
 6. **Timers** belong to the AI: a `key` is shared by the AI's sessions, and `scheduled` lists each timer with the
    session that set it. When a timer is **set**, a name or id address resolves to that session's identity (a
    self-wake, to the setting session's identity). A bare `<ai>` is kept as is and resolves when the timer **fires**.
@@ -280,12 +291,14 @@ store, not just pure functions, which closes the gap #969's reader found.
 - State, per store: `guid`, `writable`, `binding`, `next`, `predecessors`, `retired` (with destination and handover
   id), `usedHandovers`; `live` and `archived` sessions (`ai`, `id`, `name`); `cont[ai]`; `inbox[s]`; `held[ai]`;
   per message `origin`, `attempts` (each pending, failed or turned), `vendorTurn`; `timers` with occurrences;
-  `lastHolder`. Across stores: `harness[s]` (per harness session, the message ids it has accepted, made **visible**
-  to a lookup only after a delay), `proc[s]` (the harness process holding an offer: running, ended, confirmed),
+  `lastHolder`; `capable[ai]` (authoritative acceptance). Across stores: `vendor[s]` (per harness session, the
+  message ids the vendor has accepted, made **visible** to a lookup only after a delay), `inFlight[s]` (requests
+  handed to the vendor and not yet accepted or fenced, which outlive the local process),
   and `everMinted` (pairs of GUID and id). Three stores: the home store and two competing destination copies.
 - Actions: `Open`, `Name`, `AddAI`, `RemoveAI`, `RosterAdd`, `Send`, `Reply`, `SetTimer`, `Fire`, `Take`,
-  `Offer` (two independent offers of one message may race), `VendorAccept` (possibly late, after the driver died),
-  `MakeVisible`, `RecordTurn`, `EndProcess`, `ConfirmEnd`, `Reconcile`, `Archive`, `Load`, `Compact`, `Swap`,
+  `Offer` (two independent offers of one message may race), `EndProcess` (the local harness process exits),
+  `VendorAccept` (at the vendor, which can fire after `EndProcess`), `VendorFence` (for a capable driver: the vendor's
+  idempotency key or a serialized later turn), `MakeVisible`, `RecordTurn`, `Reconcile`, `MarkUnknown`, `TellAI`, `Archive`, `Load`, `Compact`, `Swap`,
   `Retire`, `Copy` (to either destination copy), `ReplayMarker`, `OpenStore` (binding check), `TakeHome`, and `Crash`
   before and after each commit (including between consuming a timer and enqueueing, in both orders, which the single
   transaction makes impossible).
@@ -293,13 +306,14 @@ store, not just pure functions, which closes the gap #969's reader found.
   - `AddressUnique`: each address maps to at most one target.
   - `OneWritable`: at most one writable store per GUID.
   - `IdOnce`: no pair of GUID and id is minted twice, in one store or across both.
-  - `NeverLost`: every accepted message is in exactly one inbox or `held`, is bound to its origin with a pending
-    attempt, has a recorded turn, or was returned to its sender with a notice. Every timer occurrence is either still
+  - `NeverSilentlyLost`: every accepted message is in exactly one inbox or `held`, is bound to its origin with a
+    pending attempt, has a recorded turn, was returned to its sender with a notice, or is **unknown** and both the AI
+    and the sender were told. Every timer occurrence is either still
     due in `timers` or has its envelope accepted, never neither.
-  - `OneTurn`: across every harness session, each message id is accepted in at most one turn, including through
-    archive, restart and Load.
-  - `FencedRetry`: a new attempt for a message starts only after its previous attempt's process is confirmed ended and
-    a visible lookup missed it.
+  - `OneTurn`: across every harness session, the vendor accepts each message id in at most one turn, including a
+    late accept after `EndProcess`, and through archive, restart and Load.
+  - `FencedRetry`: a new attempt starts only for a capable driver, after `VendorFence` and a visible authoritative
+    lookup that missed the message. An incapable driver's message is never offered twice.
   - `PendingStays`: a message with a pending attempt is never moved, forwarded, returned or deleted.
   - `OneHandover`: a retired marker's GUID is kept by at most one store, its named destination.
   - `NoSelfSend`: no immediate send was accepted with its sender as its target.
@@ -311,26 +325,30 @@ store, not just pure functions, which closes the gap #969's reader found.
 - Liveness (with `Take`, `VendorAccept` and `Reconcile` fair on every live session whose AI can run, and `Fire` fair):
   an inbox message is eventually taken, an attempt whose harness session is reachable is eventually settled, and a
   timer eventually fires.
-- Reversed witnesses: an `Archive` that drops the inbox breaks `NeverLost`; a `Name` without the check breaks
+- Reversed witnesses: an `Archive` that drops the inbox breaks `NeverSilentlyLost`; a `Name` without the check breaks
   `AddressUnique`; the id form `<ai>-<id>` with `AddAI("c-2")` breaks `AddressUnique`; a `TakeHome` that keeps the
   GUID without the retired marker breaks `IdOnce`; an `OpenStore` that trusts the store's own path breaks `OneWritable`;
   a timer that resolves its name address at firing breaks `TimerTarget` after a rename; a reply resolved by name breaks
   `ReplyByIdentity`; a `Take` that skips `Reconcile` breaks `OneTurn` after a crash; an `Archive` that moves a pending
   attempt breaks `OneTurn` (the stated case: accepted in 84, the driver dies, 84 is archived, the message runs again
-  in 12); a lookup before `ConfirmEnd` or `MakeVisible` that is taken as final breaks `OneTurn` (a late accept); a
+  in 12); a retry after `EndProcess` alone, without `VendorFence`, breaks `OneTurn` (a late `VendorAccept`); an
+  incapable driver that retries breaks `OneTurn`; a
   `TakeHome` on a copy that is not the marker's destination, or a replayed marker, breaks `OneHandover`; firing that
-  consumes the timer in one step and enqueues in another breaks `NeverLost` at a crash between them.
+  consumes the timer in one step and enqueues in another breaks `NeverSilentlyLost` at a crash between them.
 - Tests on a real store, counting vendor turns across both sessions: a crash before the accept and a crash after it,
-  each through archive, restart and Load; a crash between a timer's two writes, in both orders (each must be
+  each through archive, restart and Load; a fixture vendor that accepts **after** the local process has exited, run
+  once with a capable driver (settled by the fence, one turn) and once with an incapable one (unknown, told once,
+  never re-offered), with the two outcomes told apart; a crash between a timer's two writes, in both orders (each must be
   impossible); two destination copies racing `take-home`.
 
 ## 10. Open questions, each with a recommendation
 
 1. **Closed: `<Product>-2` AI names against id addresses.** A defect of the first draft's `<ai>-<id>`. The `<ai>.<id>`
    form and rule 2.4 make the clash impossible.
-2. **Harnesses that cannot be fenced or asked whether they hold a prompt** (3.5). Recommendation: every v2 driver
-   must support both. A driver that cannot is not shipped.
-4. **A pending attempt that can never be settled** (its harness session is lost for good). Its message would stay
-   "awaiting confirmation" forever. Recommendation: only the person can release it, with one verb that offers it
-   again and says it may be a repeat. nexus never does this by itself.
+2. **Which vendors give authoritative acceptance** (3.5). Each v2 driver states its capability, and its tests prove
+   it against the late-accept fixture. Recommendation: assume none until shown; an incapable driver is still
+   shipped, and its rare crash case is reported as unknown.
+4. **A capable driver's pending attempt that can never be settled** (its vendor session is lost for good).
+   Recommendation: after the vendor confirms the session is gone, treat it as unknown (3.5) and tell the AI and the
+   sender. nexus never retries it by itself.
 3. **The id in the tab's session column**: not shown, to stay minimal. `/info` and `who` have it.
