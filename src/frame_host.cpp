@@ -269,6 +269,12 @@ std::string LinkSignIn::providerName(const std::string& provider) {
     return provider;
 }
 
+std::string LinkSignIn::codeNotTakenNotice(const std::string& provider) {
+    const std::string page = provider == "antigravity" ? "Google" : providerName(provider);
+    return providerName(provider) + " did not complete sign-in after you submitted the code. Click your account to "
+        "open a fresh " + page + " sign-in page.";
+}
+
 void LinkSignIn::submitCode() {
     const sync::SignInOffer* ask = codeAsk();
     if (ask == nullptr || port == nullptr || typedFor_ != ask->id) {
@@ -669,11 +675,8 @@ void FrameHost::pollLink() {
             } else if (claim != pendingClaims_.end() && stillNeeded == true && signIn.codeSent(claim->second.flow) &&
                     std::none_of(s.sessions.offers().begin(), s.sessions.offers().end(),
                         [&](const auto& offer) { return offer.id == claim->second.flow; })) {
-                signInFeedback_.outcome(owner, signIn.codeProvider(claim->second.flow) == "claude"
-                    ? "Claude did not complete sign-in after you submitted the code. Click your account to open a "
-                      "fresh Claude sign-in page."
-                    : "Antigravity did not complete sign-in after you submitted the code. "
-                      "Click your account to open a fresh Google sign-in page.");
+                signInFeedback_.outcome(owner,
+                    LinkSignIn::codeNotTakenNotice(signIn.codeProvider(claim->second.flow)));
             }
         }
         if (phase == sync::LinkPhase::Connected) {

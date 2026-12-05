@@ -552,6 +552,25 @@ void lockedClaimsNothing() {
 
 } // namespace
 
+// A code sent that did not finish its sign-in is told with the harness's own name and the page a click opens fresh:
+// Claude's for Claude, Google's for Antigravity (a Google account's login), the harness's own for any other; never
+// "Antigravity" or "Google" for another harness. Plant: every provider but claude worded as Antigravity's.
+void codeNotTakenNamesItsHarness() {
+    CHECK(nexus::LinkSignIn::codeNotTakenNotice("claude") ==
+          "Claude did not complete sign-in after you submitted the code. Click your account to open a fresh Claude "
+          "sign-in page.");
+    CHECK(nexus::LinkSignIn::codeNotTakenNotice("antigravity") ==
+          "Antigravity did not complete sign-in after you submitted the code. Click your account to open a fresh "
+          "Google sign-in page.");
+    for (const std::string provider : {"codex", "grok", "muse", "mock"}) {
+        const std::string said = nexus::LinkSignIn::codeNotTakenNotice(provider);
+        const std::string name = nexus::LinkSignIn::providerName(provider);
+        CHECK(said.find("Antigravity") == std::string::npos && said.find("Google") == std::string::npos);
+        CHECK(said.rfind(name + " did not complete sign-in", 0) == 0);
+        CHECK(said.find("a fresh " + name + " sign-in page.") != std::string::npos);
+    }
+}
+
 int main() {
     cancelsOwnedEnrollmentBeforeUrl();
     claimsOnceShown();
@@ -568,6 +587,7 @@ int main() {
     unrelatedSessionCannotCancelEnrollment();
     privateSignInPages();
     deliberateSwitchOnly();
+    codeNotTakenNamesItsHarness();
     if (failures != 0) {
         std::fprintf(stderr, "signin host: %d check(s) failed\n", failures);
         return 1;
