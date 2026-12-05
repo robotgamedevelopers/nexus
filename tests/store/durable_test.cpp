@@ -1537,6 +1537,9 @@ void test_native_bus_held() {
     CHECK(hub.returnCutMail(bo, gone, "bo") && noted() == 1);
     CHECK(hub.returnCutMail(bo, Hub::CutMail{first, "ada", "Plan", {}}, "bo") && noted() == 2);
     CHECK(hub.busDelivery(1, first).starts_with("RETURNED: "));
+    // Another AI asking by the same id reads nothing: the mark names its sender.
+    CHECK(hub.busDelivery(bo, first).empty() && hub.busDelivery(bo, second).empty());
+    CHECK(hub.returnedTo(first, "ada") == bo && !hub.returnedTo(first, "bo"));
     // Nothing written to the sender's conversation: the status and the note are the whole of it.
     CHECK(ds.find(1)->transcript.size() == transcript);
     // No turn open: nothing comes back.

@@ -473,6 +473,10 @@ public:
     // the time of each change is this server's, and one from before it last started is said to be not known. Empty
     // for an id the AI did not send.
     std::string busDelivery(SessionId from, const std::string& id) const;
+    // Whether message `id` given to session `session` was returned.
+    bool returned(SessionId session, const std::string& id) const;
+    // The session message `id` was returned from, when the AI `sender` sent it (its mark says so); nullopt otherwise.
+    std::optional<SessionId> returnedTo(const std::string& id, const std::string& sender) const;
     // A wake that is due (sync/notes.h): delivered once as a turn of `recipient`'s first session on its default
     // instance, never into an open turn. NotNow while that session has a turn open, or cannot take a message now (its
     // account signed out, the person's queued prompts, out of credits, older held messages): the caller keeps it and
@@ -919,7 +923,7 @@ private:
     // deliveredKey's count is past this one's.
     static std::string againKey(SessionId session, const std::string& id);
     // A cut turn's message returned (returnCutMail): its RETURNED mark.
-    static std::string returnedKey(SessionId session, const std::string& id);
+    static std::string returnedKey(SessionId session, const std::string& id, const std::string& sender);
     // Whether a message given to session `session` is delivered now: written in a turn not cut since.
     bool mailDelivered(SessionId session, const std::string& id) const;
     // What a returned message's id says (busDelivery), its recipient named.

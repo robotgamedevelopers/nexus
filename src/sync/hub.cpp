@@ -1031,7 +1031,7 @@ std::vector<Undelivered> Hub::undelivered(std::uint64_t now, std::vector<Undeliv
         if (!prompt.starts_with(head) || open == prompt.npos || close == prompt.npos || close < open) return;
         const std::string id = prompt.substr(open + 5, close - open - 5);
         const auto* s = store_.find(session);
-        if (!s || mailDelivered(session, id) || store_.applied(returnedKey(session, id))) return;
+        if (!s || mailDelivered(session, id) || returned(session, id)) return;
         seen.insert(id);
         const auto [at, fresh] = stuckSeen_.try_emplace(id, now);
         (void)fresh;
@@ -1331,8 +1331,28 @@ std::string Hub::againKey(SessionId session, const std::string& id) {
     return "nexus:mail-again:" + std::to_string(session) + ":" + id;
 }
 
-std::string Hub::returnedKey(SessionId session, const std::string& id) {
-    return "nexus:mail-returned:" + std::to_string(session) + ":" + id;
+// The RETURNED mark names its message, the session it was cut in, and the AI that sent it, as its envelope's header
+// says (the hub writes it): "nexus:mail-returned:<id>:<session>:<sender>". Who may read it is that fact, never an open
+// session (busDelivery); neither ids nor AI names hold ':'.
+std::string Hub::returnedKey(SessionId session, const std::string& id, const std::string& sender) {
+    return "nexus:mail-returned:" + id + ":" + std::to_string(session) + ":" + sender;
+}
+
+bool Hub::returned(SessionId session, const std::string& id) const {
+    return !store_.appliedFrom("nexus:mail-returned:" + id + ":" + std::to_string(session) + ":").empty();
+}
+
+std::optional<SessionId> Hub::returnedTo(const std::string& id, const std::string& sender) const {
+    const std::string head = "nexus:mail-returned:" + id + ":";
+    for (const auto& [key, count] : store_.appliedFrom(head)) {
+        if (count == 0) continue;
+        const auto colon = key.find(':', head.size());
+        if (colon == key.npos || key.substr(colon + 1) != sender) continue;
+        SessionId session = 0;
+        const auto parsed = std::from_chars(key.data() + head.size(), key.data() + colon, session);
+        if (parsed.ec == std::errc{} && parsed.ptr == key.data() + colon) return session;
+    }
+    return std::nullopt;
 }
 
 bool Hub::mailDelivered(SessionId session, const std::string& id) const {
@@ -1537,7 +1557,7 @@ std::optional<std::vector<Hub::CutMail>> Hub::cutTurnMail(SessionId id, const Dr
     const auto* s = store_.find(id);
     if (s == nullptr || state.openTurn == 0) return out;
     for (const auto& mail : state.turnMail) {
-        if (!store_.applied(mailKey(id, mail)) || store_.applied(returnedKey(id, mail))) continue;
+        if (!store_.applied(mailKey(id, mail)) || returned(id, mail)) continue;
         const std::string* prompt = nullptr;
         for (const auto& [index, p] : s->busPrompts) {
             (void)index;
@@ -1592,8 +1612,8 @@ std::size_t Hub::putBack(DriverState& state, const std::vector<std::string>& rep
 
 
 bool Hub::returnCutMail(SessionId id, const CutMail& mail, const std::string& to) {
-    const std::string done = returnedKey(id, mail.id);
-    if (store_.applied(done)) return true;
+    if (returned(id, mail.id)) return true;
+    const std::string done = returnedKey(id, mail.id, mail.sender);
     // One record, the whole return: what its id says (busDelivery) is RETURNED from here, through any restart.
     std::string problem;
     if (!store_.commit(0, {}, done, 1, &problem)) {
@@ -1628,6 +1648,12 @@ std::string Hub::busDelivery(SessionId from, const std::string& id) const {
     if (!source || !id.starts_with("nx-") || dash == id.npos ||
             std::from_chars(id.data() + 3, id.data() + dash, sender).ptr != id.data() + dash)
         return {};
+    // Returned: its mark names the AI that sent it, so any session of that AI reads it, the one it was sent from open
+    // or closed, and no other AI does.
+    if (const auto cut = returnedTo(id, source->info.aiName)) {
+        const auto* s = store_.find(*cut);
+        return returnedLine(s ? s->info.aiName : std::string("its recipient"));
+    }
     const auto* origin = store_.find(sender);
     if (!origin || origin->info.aiName != source->info.aiName) return {};
     for (const auto session : store_.ids()) {
@@ -1646,7 +1672,6 @@ std::string Hub::busDelivery(SessionId from, const std::string& id) const {
             }
         const auto times = mailTimes_.find(std::to_string(session) + ":" + id);
         const MailTimes at = times == mailTimes_.end() ? MailTimes{} : times->second;
-        if (store_.applied(returnedKey(session, id))) return returnedLine(name);
         if (mailDelivered(session, id))
             return "DELIVERED " + timeOf(at.delivered) + ": " + name + " was given it in a turn.";
         if (!given) {
@@ -1669,9 +1694,6 @@ std::string Hub::busDelivery(SessionId from, const std::string& id) const {
                     "nexus starts it again for what waits.";
         return line;
     }
-    // Returned from a session closed since (its cut session, closed by the person): the mark still says so.
-    for (const auto session : store_.closedIds())
-        if (store_.applied(returnedKey(session, id))) return returnedLine("its recipient");
     return {};
 }
 
@@ -4695,7 +4717,7 @@ LedgerView Hub::ledgerView(SessionId id, const std::vector<std::string>* waiting
             if (ids.size() != 1 || !prompt.starts_with("Nexus message from " + ai + " (id ")) continue;
             const bool given = store_.applied(mailKey(other, ids[0])) != 0;
             const bool held = !given && store_.applied(heldKey(other, ids[0])) != 0;
-            if (!held && (!given || mailDelivered(other, ids[0]) || store_.applied(returnedKey(other, ids[0])))) continue;
+            if (!held && (!given || mailDelivered(other, ids[0]) || returned(other, ids[0]))) continue;
             const auto h = busHeaderOf(prompt);
             view.sent.push_back({s->info.aiName, h ? h->subject : std::string(), h ? h->sent : "a time not known",
                                  busDelivery(id, ids[0])});

@@ -1237,8 +1237,7 @@ void cutTurnReturnedAtEveryBoundary() {
             DurableStore look;
             std::string why;
             CHECK(look.open(copy, "/store", &why));
-            for (const auto sid : look.ids())
-                for (const auto& id : ids) marked += look.applied("nexus:mail-returned:" + std::to_string(sid) + ":" + id) != 0;
+            for (const auto& id : ids) marked += look.appliedFrom("nexus:mail-returned:" + id + ":").size();
         }
         std::uint64_t next = nextAction(copy);
         Rig g(copy, root / ("cut-" + std::to_string(at)), next, withoutBo);
@@ -1287,6 +1286,42 @@ void cutTurnReturnedWithAFullStore() {
         for (const auto& id : ids) CHECK(g.hub->busDelivery(ada, id).starts_with("RETURNED: "));
     }
     gSessionLimit = sync::Limits{}.sessions;
+    fs::remove_all(root);
+}
+
+// The conversation a returned message was sent from, closed before the restart: another conversation of the same AI
+// reads RETURNED by the original id (its mark names the AI that sent it); a different AI reads nothing of it (Stella's
+// review of #1012: the lookup went through the sending session, which a closed one is not).
+void cutTurnReturnedReadFromAnotherConversation() {
+    const fs::path root = fs::current_path() / "cut-turn-other-conversation";
+    fs::remove_all(root);
+    store::MemFs shared;
+    std::uint64_t num = 1;
+    sync::SessionId ada1 = 0;
+    const auto ids = twoInACutTurn(shared, root, num, &ada1);
+    {
+        DurableStore ds;
+        std::string why;
+        CHECK(ds.open(shared, "/store", &why));
+        CHECK(ds.commit(ada1, {sync::closeChange()}, "", 0, &why));
+    }
+    {
+        Rig g(shared, root, num, withoutBo);
+        const sync::SessionId ada2 = g.ids["ada"];
+        CHECK(ada2 != 0 && ada2 != ada1 && g.store.closed(ada1));
+        for (const auto& id : ids) {
+            CHECK(g.hub->busDelivery(ada2, id).starts_with("RETURNED: "));
+            CHECK(g.hub->busDelivery(g.ids["cy"], id).empty());
+        }
+    }
+    {
+        // And after another restart.
+        Rig g(shared, root, num, withoutBo);
+        for (const auto& id : ids) {
+            CHECK(g.hub->busDelivery(g.ids["ada"], id).starts_with("RETURNED: "));
+            CHECK(g.hub->busDelivery(g.ids["cy"], id).empty());
+        }
+    }
     fs::remove_all(root);
 }
 
@@ -1865,6 +1900,7 @@ int main() {
     cutTurnReturnedAtEveryBoundary();
     cutTurnReturnedWithAFullStore();
     cutTurnReturnedWithTheSenderGone();
+    cutTurnReturnedReadFromAnotherConversation();
     cutTurnReplaysOnlyTheOuterMessage();
     wakeBackToItsSession();
     wakeFromOthersFiltered();
