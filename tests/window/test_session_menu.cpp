@@ -131,6 +131,8 @@ struct Window {
     std::map<sync::SessionId, std::vector<std::string>> history;
     std::map<sync::SessionId, std::uint64_t> tailFrom;
     std::size_t extra = 0;      // more sessions each of stella and claude holds, besides their first
+    sync::Readiness readiness = sync::Readiness::Unknown;   // rowan's, as the server's health check last found it
+    std::map<sync::SessionId, sync::Activity> activity;     // a session's AI's, where not idle
 
     explicit Window(std::vector<std::pair<sync::SessionId, std::string>> sessions, PrVec2 size = {1600, 1000},
                     const char* idiom = "desktop")
@@ -180,6 +182,7 @@ struct Window {
             auto v = std::make_shared<sync::SessionView>();
             v->id = id;
             v->info = {"rowan", "claude", "", "", ""};
+            if (const auto a = activity.find(id); a != activity.end()) v->activity = a->second;
             if (const auto whole = history.find(id); whole != history.end()) {
                 v->first = tailFrom.contains(id) ? tailFrom[id] : 0;
                 for (std::size_t k = v->first; k < whole->second.size(); ++k)
@@ -205,6 +208,7 @@ struct Window {
         link.state.heardMsAgo = 0;
         link.state.sessions = sync::Sessions(views);
         std::vector<sync::ServerAI> ais{{"rowan", {}}, {"stella", {}}};
+        ais[0].readiness = readiness;
         if (withClaude) ais.push_back({"claude", {}});
         link.state.sessions.setAIs(std::move(ais));
         link.state.sessions.setNextAction(link.sent.size() + 1);
@@ -299,6 +303,11 @@ struct Window {
         frame();
     }
     void commandN() {
+        pressN();
+        frame();
+    }
+    // Command-N's key events alone, no frame after them.
+    void pressN() {
         PrAppEvent e{};
         e.kind = PrAppEventKind_KeyDown;
         e.modifiers = style::kCommand;
@@ -307,7 +316,6 @@ struct Window {
         input(e);
         e.kind = PrAppEventKind_KeyUp;
         input(e);
-        frame();
     }
     // One key event of Command-Up (`up`) or Down, then a frame.
     void commandKey(PrAppEventKind kind, bool up, bool repeat = false, PrAppModifierFlags extra = 0) {
@@ -727,22 +735,32 @@ void commandNRequestsTheNewSessionCueOnce() {
 }
 
 // Glenn, 2026-12-04: "Do not even show \"a new session with rowan is being made\" just queue up anything i type and
-// enter in prompt the end.", and of the line, "never print this"): Command-N shows the new session's page and an
-// empty prompt in the frame of the press (the old session's contents kept), says nothing, and a second press says
+// enter in prompt the end.", and of the line, "never print this"; "When i go cmd-N, the new session should be
+// INSTANT", "no RTT, no delay", "no wait for ready."): with the create's reply and the driver's ready both withheld,
+// Command-N shows the new session's page, drawn, and its prompt focused in the press's own frame (the old session's contents kept), says nothing, and a second press says
 // nothing and sounds nothing; Enter queues as anywhere, and what is sent before the server makes the session shows
 // sending and goes to it, in order, once it does, with no flicker after; a refused create
 // puts the tab back on the old session, as it was, and what was entered back in the held bubble, saying so. Plants:
 // awaitNew in place of awaitNewShown in FrameHost's newSession (the old page stays, the bubble goes to the old
-// session); drop the pending branch of submit (the same); restore the "being made" refusal text; each fails here.
+// session); drop the pending branch of submit (the same); restore the "being made" refusal text; clear the page when
+// the session binds (Mirror::apply, the flicker); each fails here.
 void newSessionIsInstant() {
     {
         Window w({{1, "first"}, {2, "second"}});
+        w.readiness = sync::Readiness::Checking;  // the AI's driver not reported ready, and stays so
+        w.publish();
+        w.frame();
         w.model.set_draft(w.model.active(), "half written");
         const auto sent = w.link.sent.size();
-        w.commandN();                             // the press and its frame
+        // No round trip: the new page is on screen in the press's own frame (0 frames after it), no reply in.
+        CHECK(w.textOf(w.view.transcript).find("first") != std::string::npos);
+        w.pressN();
+        w.frame();
         CHECK(w.link.sent.size() == sent + 1 && w.link.sent.back().kind == sync::ActionKind::Create);
         CHECK(!w.transcriptHas("first") && w.ai().transcript.empty() && w.ai().draft.empty());
+        CHECK(w.textOf(w.view.transcript).find("first") == std::string::npos);   // as drawn
         CHECK(w.view.problem.empty() && w.mirrorSession() == 0);
+        CHECK(w.view.prompt != kPrLayoutNodeNone && prUiFocus(w.ui) == w.view.prompt);   // typable
         const auto news = w.heardOf("new");
         w.commandN();                             // a second press: nothing sent, nothing said, no cue
         CHECK(w.link.sent.size() == sent + 1 && w.view.problem.empty() && w.heardOf("new") == news);
@@ -760,11 +778,14 @@ void newSessionIsInstant() {
         for (const char c : std::string("after")) w.type(c);
         w.key(PrAppKey_Enter, PrAppKeyCode_Enter);   // queued again, before the session comes
         w.key(PrAppKey_Enter, PrAppKeyCode_Enter);
-        w.open.push_back({3, "Session made."});  // the server makes it
+        const auto before = w.ai().transcriptGeneration;
+        w.open.push_back({3, "Session made."});  // the server makes it; its driver still starting
         w.clean = {3};
+        w.activity[3] = sync::Activity::Busy;
         w.publish();
         w.frame();
         CHECK(w.mirrorSession() == 3 && !w.transcriptHas("first"));
+        CHECK(w.ai().transcriptGeneration == before);  // bound in place: the page never cleared, no flicker
         // The prompts, in order, to the new session, each as the empty Enter sends a bubble (a queue action); besides
         // them only the window's view of the session it shows.
         std::vector<sync::Action> prompts;
