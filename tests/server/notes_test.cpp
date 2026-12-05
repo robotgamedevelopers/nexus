@@ -252,6 +252,18 @@ void stored() {
     CHECK(!in7.empty() && !in8.empty() && replaced.empty() && k.wakes.size() == 2);
     CHECK(!sync::postWake(k, "ada", "ada", "s", "b2", kT0 + kMin, kT0, false, &why, "ci", &replaced, 7).empty());
     CHECK(replaced == in7 && k.wakes.size() == 2 && k.wakes[0].id == in8);
+    // `scheduled` asked in session 8 says which of ada's own wakes come back to another session: 7's, not 8's; asked
+    // from no known session it says nothing of sessions. Plant: drop the "set in another session" clause.
+    sync::postWake(k, "bo", "ada", "s", "from bo", kT0 + kMin, kT0, true, &why);
+    const std::string from8 = sync::scheduledText(k, "ada", 8);
+    const auto lineOf = [&](const std::string& text, const std::string& id) {
+        const auto at = text.find(id);
+        return at == text.npos ? std::string() : text.substr(at, text.find('\n', at) - at);
+    };
+    CHECK(has(lineOf(from8, k.wakes[1].id), "set in another session"));
+    CHECK(!has(lineOf(from8, in8), "set in another session"));
+    CHECK(!has(lineOf(from8, k.wakes[2].id), "set in another session"));     // from bo: it goes where messages go
+    CHECK(!has(sync::scheduledText(k, "ada"), "another session"));
 }
 
 // Refused at posting, never at delivery (cold review 2026-12-02): text that is not UTF-8; and a stored note with more

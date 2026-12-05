@@ -2995,7 +2995,7 @@ std::optional<std::string> Drivers::notesQuery(sync::SessionId id, const driver:
         }
         return answer;
     };
-    if (a == "scheduled") return sync::scheduledText(notes, ai);
+    if (a == "scheduled") return sync::scheduledText(notes, ai, id);
     if (a == "cancel") {
         if (!sync::cancelWake(notes, ai, q.id, why)) return std::string();
         std::string answer = kept("Cancelled " + q.id + ".");

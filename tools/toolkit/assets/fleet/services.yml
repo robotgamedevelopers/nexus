@@ -18,8 +18,9 @@
 #
 # nova_service_only names the records a run renders and restarts (a list, or one
 # comma-separated word: -e nova_service_only=service-a,service-b); every other
-# unit on the machine is left as it is and nothing is retired. A name no
-# record of the run's machines carries is refused before anything is written.
+# unit on the machine is left as it is and nothing is retired but the units
+# nova_retire_foreign names. A name no record of the run's machines carries is
+# refused before anything is written.
 #
 # nova_service_restart names the records a run restarts whether or not their unit
 # file changed (a list, or one comma-separated word:
@@ -43,10 +44,23 @@
 # by itself: with units to retire the play refuses, naming them, unless
 # -e nova_service_retire_all=true.
 #
+# nova_retire_foreign hands a unit this play did not write over to a record: a
+# JSON list of exact names, each a launchd label or plist basename on darwin
+# (com.example.app or com.example.app.plist; the job is booted out by the Label
+# the file holds) or a systemd unit name on linux (app, read as app.service, or
+# app.timer), in the login's place or the system's. Each is retired like a
+# marked unit, under nova_service_only too, before any unit is loaded, so the
+# old listener is gone when the record's starts:
+#   nova-fleet services -- -l <machine> -e nova_service_only=app
+#     -e '{"nova_retire_foreign":["com.example.app"]}'
+# A name that is a glob or a path, one of this play's own (com.nova.service.*,
+# nova-service-*: nova_retire_units is for those), or one no unit on the machine
+# has is refused, naming it, before anything is written.
+#
 # A unit whose file (or timer) changed is restarted, named in the receipt as
 # restarted=<names> (would-restart=<names> under --check).
 - name: service units from the service records
-  hosts: bench:runner:services   # the fleet's workers, never all: a seat-only machine (roles -) runs no unit (D13, 2026-11-07)
+  hosts: bench:runner:services   # the fleet's workers, never all: a managed machine (group managed: roles -, no runners) runs no unit (D13, 2026-11-07)
   gather_facts: true
   gather_subset: [min]
   vars:
@@ -82,6 +96,19 @@
       {%- endfor -%}
       {{ (all | selectattr('name', 'in', service_only) | list) if service_only else all }}
     service_names: "{{ service_records | map(attribute='name') | list }}"
+    # the units nova_retire_foreign names, each as the file it is: a darwin name
+    # without .plist gets it, a linux name without .service or .timer gets .service
+    service_foreign: >-
+      {%- set out = [] -%}
+      {%- for n in nova_retire_foreign -%}
+      {%- if service_darwin -%}
+      {%- set f = n if n.endswith('.plist') else n ~ '.plist' -%}
+      {%- else -%}
+      {%- set f = n if (n.endswith('.service') or n.endswith('.timer')) else n ~ '.service' -%}
+      {%- endif -%}
+      {%- set _ = out.append({'name': n, 'file': f}) -%}
+      {%- endfor -%}
+      {{ out }}
     service_scope: "{{ 'system' if service_system else 'user' }}"
     service_runtime: { XDG_RUNTIME_DIR: "/run/user/{{ ansible_facts['user_uid'] }}" }
     # The mark every unit this play writes carries (its templates' first
@@ -107,6 +134,67 @@
           nova_retire_units must be a list of record names, given as JSON: -e '{"nova_retire_units":["name"]}'
           (a key=value -e is a string); got {{ nova_retire_units | string }}
         quiet: true
+
+    - name: nova_retire_foreign is a list
+      ansible.builtin.assert:
+        that: nova_retire_foreign is not string and nova_retire_foreign is not mapping and nova_retire_foreign is iterable
+        fail_msg: >-
+          nova_retire_foreign must be a list of unit labels, given as JSON: -e '{"nova_retire_foreign":["com.example.app"]}'
+          (a key=value -e is a string); got {{ nova_retire_foreign | string }}
+        quiet: true
+
+    # find's patterns are globs: a name is taken only when it holds no glob or path character, so it matches one file.
+    - name: every name nova_retire_foreign gives is an exact unit name
+      ansible.builtin.assert:
+        that:
+          - nova_retire_foreign | reject('string') | list | length == 0
+          - nova_retire_foreign | reject('match', '^[A-Za-z0-9@_.:-]+$') | list | length == 0
+        fail_msg: >-
+          nova_retire_foreign names {{ nova_retire_foreign | map('string') | reject('match', '^[A-Za-z0-9@_.:-]+$') | join(', ') }}:
+          a name is an exact launchd label or unit file name (letters, digits and @_.:-), never a glob or a path; nothing was written
+        quiet: true
+
+    - name: nova_retire_foreign names none of this play's own units
+      ansible.builtin.assert:
+        that: nova_retire_foreign | select('match', '^(com[.]nova[.]service[.]|nova-service-)') | list | length == 0
+        fail_msg: >-
+          nova_retire_foreign names {{ nova_retire_foreign | select('match', '^(com[.]nova[.]service[.]|nova-service-)') | join(', ') }},
+          which this play writes: retire one of its own by record name with -e '{"nova_retire_units":["name"]}'; nothing was written
+        quiet: true
+
+    - name: the units nova_retire_foreign names, in either place
+      ansible.builtin.find:
+        paths: "{{ item }}"
+        patterns: "{{ service_foreign | map(attribute='file') | list }}"
+        file_type: any
+      loop: ["{{ service_user_dir }}", "{{ service_system_dir }}"]
+      register: service_foreign_found
+      when: nova_retire_foreign | length > 0
+
+    - name: every unit nova_retire_foreign names is on this machine
+      ansible.builtin.assert:
+        that: service_foreign_missing | length == 0
+        fail_msg: >-
+          nova_retire_foreign names {{ service_foreign_missing | join(', ') }}, which no unit on {{ inventory_hostname }} is
+          (looked for {{ service_foreign | selectattr('name', 'in', service_foreign_missing) | map(attribute='file') | join(', ') }}
+          in {{ service_user_dir }} and {{ service_system_dir }}); nothing was written
+        quiet: true
+      vars:
+        service_foreign_missing: >-
+          {{ service_foreign | rejectattr('file', 'in', service_foreign_found.results | selectattr('files', 'defined')
+             | map(attribute='files') | flatten | map(attribute='path') | map('basename') | list)
+             | map(attribute='name') | list }}
+      when: nova_retire_foreign | length > 0
+
+    # launchd boots a job out by its Label, which a hand-placed plist need not share with its file name.
+    - name: the launchd label of each unit nova_retire_foreign names (darwin)
+      ansible.builtin.command:
+        argv: [plutil, -extract, Label, raw, -o, "-", "{{ item }}"]
+      loop: "{{ service_foreign_found.results | default([]) | selectattr('files', 'defined') | map(attribute='files') | flatten | map(attribute='path') | list }}"
+      register: service_foreign_labels
+      changed_when: false
+      check_mode: false
+      when: service_darwin
 
     - name: every record nova_service_only names is on one of this run's machines
       ansible.builtin.assert:
@@ -256,8 +344,9 @@
       register: service_marked
 
     # Retired: a marked unit no record on the host names, every marked unit in
-    # the other place, and a unit nova_retire_units names. system says which
-    # domain or scope holds a unit.
+    # the other place, and a unit nova_retire_units names (none of these under
+    # nova_service_only); and, always, a unit nova_retire_foreign names. system
+    # says which domain or scope holds a unit; label is a foreign unit's launchd Label.
     - name: the units to retire
       ansible.builtin.set_fact:
         service_ours: "{{ service_marked.results | map(attribute='files') | flatten | map(attribute='path') | list }}"
@@ -275,6 +364,13 @@
           {%- endfor -%}
           {%- endfor -%}
           {%- endif -%}
+          {%- for found in service_foreign_found.results | default([]) | selectattr('files', 'defined') -%}
+          {%- for f in found.files -%}
+          {%- set label = service_foreign_labels.results | default([]) | selectattr('item', 'equalto', f.path) | selectattr('stdout', 'defined')
+                            | map(attribute='stdout') | map('trim') | first | default(f.path | basename | regex_replace('[.]plist$', ''), true) -%}
+          {%- set _ = out.append({'name': f.path | basename, 'file': f.path, 'system': found.item == service_system_dir, 'foreign': true, 'label': label}) -%}
+          {%- endfor -%}
+          {%- endfor -%}
           {{ out }}
 
     # A host with no service rows at all would retire every unit this play
@@ -289,7 +385,7 @@
           list is intended, say so: -e nova_service_retire_all=true
         quiet: true
       vars:
-        service_retire_unasked: "{{ service_retire | rejectattr('name', 'in', nova_retire_units) | list }}"
+        service_retire_unasked: "{{ service_retire | rejectattr('name', 'in', nova_retire_units) | rejectattr('foreign', 'defined') | list }}"
 
     - name: the units of other tools, left as they are
       ansible.builtin.debug:
@@ -309,7 +405,7 @@
     # Retired units first, then the new ones are loaded: an old timer or a kept-alive
     # singleton still live when its replacement starts would run the job twice.
     - name: unload the retired (darwin; one launchd does not hold is already out)
-      ansible.builtin.command: "launchctl bootout {{ 'system' if item.system else 'gui/' ~ ansible_facts['user_uid'] }}/{{ item.file | basename | regex_replace('[.]plist$', '') }}"
+      ansible.builtin.command: "launchctl bootout {{ 'system' if item.system else 'gui/' ~ ansible_facts['user_uid'] }}/{{ item.label | default(item.file | basename | regex_replace('[.]plist$', '')) }}"
       loop: "{{ service_retire }}"
       loop_control: { label: "{{ item.name }}" }
       register: service_bootout
@@ -317,6 +413,21 @@
       failed_when: service_bootout.rc not in [0, 3, 113]
       changed_when: service_bootout.rc == 0
       when: service_darwin
+
+    # bootout returns before launchd has let go of the job: a foreign unit's listener
+    # is gone before the record that takes it over is loaded.
+    - name: wait until launchd has let go of the retired foreign units (darwin)
+      ansible.builtin.command: "launchctl print {{ 'system' if item.item.system else 'gui/' ~ ansible_facts['user_uid'] }}/{{ item.item.label }}"
+      register: service_foreign_gone
+      until: service_foreign_gone.rc != 0
+      retries: 10
+      delay: 1
+      changed_when: false
+      failed_when: service_foreign_gone.rc == 0
+      loop: "{{ service_bootout.results | default([]) }}"
+      loop_control: { label: "{{ item.item.name }}" }
+      become: "{{ item.item.system | default(false) }}"
+      when: service_darwin and not ansible_check_mode and item is not skipped and item.item.foreign | default(false) and item.rc | default(1) == 0
 
     - name: stop the retired (linux)
       ansible.builtin.systemd_service:
