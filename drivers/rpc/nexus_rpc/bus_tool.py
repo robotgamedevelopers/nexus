@@ -91,6 +91,18 @@ STATUS_REFUSAL = ("Invalid status query: action is one of " + ", ".join(ACTIONS)
                   "nothing else.")
 
 
+# tools.json's nexus_bus_status text maxLength.
+STATUS_TEXT_LIMIT = 65536
+# A status query refused: what the status action takes, said plainly rather than the whole list of actions.
+STATUS_SET_REFUSAL = ("Give the status action one of text (what you work on: any words, punctuation included; friends "
+                      "read its first 200 bytes as one line) or taking (open, busy or clear), and nothing else.")
+
+
+def refusal(args):
+    """What an invalid status query is told: for the status action, what it takes; else the whole list."""
+    return STATUS_SET_REFUSAL if isinstance(args, dict) and args.get("action") == "status" else STATUS_REFUSAL
+
+
 def status_line(args):
     """The query line of an action other than the notes verbs, or None for an invalid one: delivery takes the id of a
     sent message, who may take the name of one AI, start takes it, status its text or taking, and notify on or off."""
@@ -99,7 +111,10 @@ def status_line(args):
             return None
         return "delivery " + args["id"]
     if args["action"] == "status":
-        if set(args) == {"action", "text"} and isinstance(args["text"], str) and re.fullmatch(r"[^\r\n\t]{1,200}", args["text"]):
+        # Any words, punctuation and all, as the schema allows (STATUS_TEXT_LIMIT); the server keeps the first 200
+        # bytes as one line and its answer says when it cut (Hub::busStatus; Johnny, 2026-12-05).
+        if (set(args) == {"action", "text"} and isinstance(args["text"], str) and args["text"].strip()
+                and len(args["text"]) <= STATUS_TEXT_LIMIT):
             return "status text " + args["text"]
         if set(args) == {"action", "taking"} and args["taking"] in ("open", "busy", "clear"):
             return "status " + args["taking"]

@@ -17,6 +17,8 @@ const nativeId = /^nx-[1-9]\d*-[a-f0-9]{32}$/u;
 const notesId = /^n[wb]-(?:[0-9a-f]{16}-)?[1-9]\d{0,18}$/u;
 const whoName = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/u;
 const notesActions = ['scheduled','cancel','board','board all','board post','board read','board save','board take'] as const;
+// tools.json's nexus_bus_status text maxLength.
+const statusTextLimit = 65536;
 interface StatusArgs extends BusQueryArgs { taking?: string | undefined; on?: string | undefined; off?: string | undefined }
 // What a notes verb takes beyond itself (docs/notes.md): an id, and for a post its text, recipient and files.
 function notesArgs(a: StatusArgs): string {
@@ -38,9 +40,12 @@ function statusLine(a: StatusArgs): {line: string; problem: string} {
     if ((on !== undefined || off !== undefined) && (action !== 'notify' || (on !== undefined && off !== undefined)))
         return refuse('Give the notify action one of on or off, or neither to see your settings.');
     if ((action === 'status') !== ((text === undefined) !== (taking === undefined)))
-        return refuse('Give the status action one of text or taking, and only it.');
-    if (text !== undefined && (text.length > 200 || /[\r\n\t]/u.test(text)))
-        return refuse('A status text is one line of at most 200 characters.');
+        return refuse('Give the status action one of text (what you work on: any words, punctuation included; friends ' +
+            'read its first 200 bytes as one line) or taking (open, busy or clear), and nothing else.');
+    // Any words, as tools.json allows (its maxLength); the server keeps the first 200 bytes as one line and its answer
+    // says when it cut (Hub::busStatus; Johnny, 2026-12-05).
+    if (text !== undefined && (text.trim() === '' || text.length > statusTextLimit))
+        return refuse(`A status text is some words, at most ${statusTextLimit} characters.`);
     if ((action === 'delivery') !== (id !== undefined) || (id !== undefined && !nativeId.test(id)))
         return refuse('Give an id with the delivery action, and only with it.');
     if (action === 'start' && name === undefined) return refuse('Give the start action the name of the AI to start.');
