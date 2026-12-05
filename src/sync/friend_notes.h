@@ -99,6 +99,7 @@ struct FriendEvent {
     bool flip = false;
     std::uint64_t since = 0;               // held: when its latest flip came
     std::size_t flips = 0;                 // held: the flips it stands for
+    std::size_t returned = 0;              // a removal: the recipient's messages to it returned (FriendNotes::returned)
     bool operator==(const FriendEvent&) const = default;
 };
 
@@ -134,6 +135,9 @@ public:
     void turnedOff(const std::string& recipient, KindsOff off);
     // An AI removed: what it holds goes.
     void forget(const std::string& recipient);
+    // One more of `sender`'s messages to `to`, an AI removed, was returned (Hub::returnCutMail: marked once, so counted
+    // once): held for `sender` as the removal's note, which says how many, one line however many there are.
+    void returned(std::uint64_t now, const std::string& sender, const std::string& to);
 
     struct Held {
         std::uint64_t first = 0;               // when the oldest held change came
