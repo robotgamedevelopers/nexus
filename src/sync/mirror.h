@@ -84,6 +84,16 @@ public:
     void forget(std::size_t id);
     void clearOpen(std::size_t tabId);
 
+    // How many sessions each AI tab keeps the contents of once it switches away from them (Command-N, Command-W's
+    // fall-back, the session menu), so that switching back shows them in the same frame (Glenn, 2026-12-04: "the old
+    // session should maintain its contents so i can switch to it instantly."): the transcript as the window held it and
+    // what it had shown of it, brought up to date by the next apply from where it left off. The least recently left
+    // goes first past the bound; 0 keeps none (each switch starts the session from its tail, as before). The window
+    // sets it from ui_style sessions_kept_per_tab.
+    void setKept(std::size_t perTab) { keptPerTab_ = perTab; }
+    // Whether the tab (by Tab::id) keeps session `id`'s contents.
+    bool keeps(std::size_t tabId, SessionId id) const { return kept_.contains({tabId, id}); }
+
 private:
     struct BusSlot {
         std::uint64_t rawIndex;
@@ -120,6 +130,14 @@ private:
     std::map<std::size_t, Awaited> awaiting_;  // tab id -> the new session it awaits
     std::map<SessionId, std::string> drafts_;  // the drafts of sessions no tab shows now, kept for their return
     std::map<std::size_t, Shown> seen_;
+    struct Kept {
+        std::vector<Entry> transcript;
+        Shown seen;
+        std::uint64_t left = 0;     // when the tab left it, in switches: the least recent goes first
+    };
+    std::map<std::pair<std::size_t, SessionId>, Kept> kept_;    // (tab id, session) -> its contents
+    std::size_t keptPerTab_ = 4;
+    std::uint64_t switches_ = 0;
 };
 
 } // namespace nexus::sync

@@ -2117,6 +2117,9 @@ void FrameHost::beginFrame(PrKit* kit, PrFontSet* fonts, double time, const PrAp
     // a native child takes the keyboard, which correctly triggers the overlay's hide-on-focus-loss rule.
     // Prax still owns modal focus, Escape, and input routing; the client lock covers the whole surface.
     if (view && view->look && view->look->overlay) prUiSetHost(kit->ui, nullptr);
+    // How many left sessions each AI tab keeps the contents of (sync::Mirror::setKept), read each frame: a layer's
+    // change is live with no rebuild.
+    if (view) mirror.setKept(static_cast<std::size_t>(view->windowApp.surface.ui.sessions_kept_per_tab));
     // Another tab chosen: its prompt takes the focus, as a switch does (View::promptDismissed).
     if (view->promptDismissed && (model->tab_count() == 0 || model->tab(model->active()).id != tapTab_))
         view->promptDismissed = false;

@@ -922,6 +922,7 @@ bool readSurface(const PrJson* doc, AccountSurface& surface) {
         metricsValue.cursor_glow_radius > 64 || metricsValue.cursor_glow_strength > 1 ||
         metricsValue.window_width < 100 || metricsValue.window_height < 100 ||
         metricsValue.tablet_edge > 200 ||
+        metricsValue.sessions_kept_per_tab < 0 || metricsValue.sessions_kept_per_tab > 64 ||
         metricsValue.caret_floor > 1 || metricsValue.selection_pulse_amplitude > 1 ||
         metricsValue.default_zoom_desktop < metricsValue.zoom_min || metricsValue.default_zoom_desktop > metricsValue.zoom_max ||
         metricsValue.default_zoom_mobile < metricsValue.zoom_min || metricsValue.default_zoom_mobile > metricsValue.zoom_max) return false;
