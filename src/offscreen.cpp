@@ -15,6 +15,7 @@
 #include "pr/gpu_select.h"
 #include "pr/image.h"
 #include "pr/image_select.h"
+#include "pr/kit_panel.h"
 #include "pr/layout_scene.h"
 #include "pr/text.h"
 #include "pr/texture_cache.h"
@@ -28,11 +29,20 @@ namespace {
 struct Build {
     View* view;
     PrKit* kit;
+    bool underPanel;
 };
 
 void buildOffscreen(void* context, PrUi*, const PrUiRound*) {
     Build& b = *static_cast<Build*>(context);
-    buildWindow(*b.view, b.kit, kPrLayoutNodeNone);
+    PrLayoutNode parent = kPrLayoutNodeNone;
+    if (b.underPanel) {
+        PrKitPanelStyle style{
+            .box = {.overflow = PrKitOverflow_Clip, .place = {.width = prKitPercent(100), .height = prKitPercent(100)}},
+            .background = PrKitBackground(PrKitBackground_None),
+        };
+        parent = prKitPanel(b.kit, kPrLayoutNodeNone, {}, style);
+    }
+    buildWindow(*b.view, b.kit, parent);
 }
 
 } // namespace
@@ -124,7 +134,7 @@ void OffscreenFrame::frame(const std::function<void(double, const PrAppDisplay&)
     // as the live window takes it each frame (FrameHost::frame): a shot that skipped it drew the defaults, a white
     // card on the dark window (Glenn, 2026-12-03: "Uh, the background should not be white man.").
     if (view_.look != nullptr) beginWindowFrame(view_, kit_, fonts_);
-    Build b{&view_, kit_};
+    Build b{&view_, kit_, underPanel_};
     prUiFrame(ui_, &desc, buildOffscreen, &b);
     if (after) after();
 }
@@ -147,7 +157,7 @@ void OffscreenFrame::frameAt(double time, double delta) {
     if (view_.look != nullptr) beginWindowFrame(view_, kit_, fonts_);
     PrUiFrameDesc desc{.time = time, .delta = delta, .extent = extent_, .maxRounds = 4,
         .display = display_, .preferences = {}};
-    Build b{&view_, kit_};
+    Build b{&view_, kit_, underPanel_};
     prUiFrame(ui_, &desc, buildOffscreen, &b);
 }
 

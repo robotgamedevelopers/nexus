@@ -960,6 +960,46 @@ struct Builder {
         return prUiElement(ui, parent, key, style(ui, look, p), flags);
     }
 
+    // The window part, the outermost box of the window, as the toggle's zoom and fade draws it (View::toggleLook,
+    // toggle_frame.h): at its alpha and scaled about the window's centre, as one layer over the transparent backdrop.
+    // Whole, it is the window part as it is, unchanged.
+    PrLayoutNode windowPart(PrLayoutNode parent) {
+        const PrLayoutNode window = element(parent, Part::Window);
+        const ToggleLook toggle = view.toggleLook;
+        laidOutScale_ = view.toggleScaleLaidOut;    // the scale the last layout, which this round's queries read, had
+        view.toggleScaleLaidOut = float(toggle.scale);
+        if (toggle == ToggleLook{1, 1}) return window;
+        auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, window));
+        auto effect = prLayoutEffectStyleRecord(tree, record.groups[PrLayoutGroup_Effect]);
+        const float scale = float(toggle.scale);
+        effect.opacity = float(toggle.alpha);
+        effect.transform = prLayoutTransformFromAffine2(PrAffine2{scale, 0, 0, scale, 0, 0});
+        effect.originX = effect.originY = prLayoutLengthPercent(50);
+        effect.transformBox = PrLayoutTransformBox_BorderBox;
+        record.groups[PrLayoutGroup_Effect] = prLayoutEffectStyleIntern(tree, &effect);
+        // Isolated, so the layer has effects of its own to carry the alpha: Prax (c99549fe, layout_scene.cpp layer)
+        // plays a transformed layer's opacity only through its compositing effects, and drops it without them
+        // (window_functional_toggle_zoom off macOS measured the frame at full alpha while it scaled).
+        auto compositing = prLayoutCompositingStyleRecord(tree, record.groups[PrLayoutGroup_Compositing]);
+        compositing.isolated = true;
+        record.groups[PrLayoutGroup_Compositing] = prLayoutCompositingStyleIntern(tree, &compositing);
+        prLayoutTreeFrameSetStyle(tree, window, prLayoutStyleIntern(tree, &record));
+        return window;
+    }
+
+    // A rectangle the last layout gave in viewport coordinates, as painted, in the window part's own coordinates, as
+    // laid out: without the toggle's scale about the window's centre (windowPart). What is placed from a query (the
+    // prompt's caret and quote bars, the goal) is laid out inside the scaled window part, so it is placed in these, or
+    // it would be scaled twice, and a frame late when the scale changes. Whole, the two are the same.
+    PrRect laidOut(PrRect painted) const {
+        const float s = laidOutScale_;
+        if (s == 1 || !(s > 0)) return painted;
+        const float cx = view.extent.x / 2, cy = view.extent.y / 2;
+        return {cx + (painted.left - cx) / s, cy + (painted.top - cy) / s, cx + (painted.right - cx) / s,
+            cy + (painted.bottom - cy) / s};
+    }
+    PrRect laidOut(PrLayoutRect painted) const { return laidOut(prLayoutRectToPx(painted)); }
+
     PrLayoutNode label(PrLayoutNode parent, std::string_view text, PrKitTextStyle s) {
         return prKitLabel(kit, parent, PrKitLabel{.key = 0, .text = sv(text)}, s);
     }
@@ -6033,7 +6073,7 @@ struct Builder {
         PrLayoutRect bounds{};
         if (!prLayoutNodeTextCaret(tree, caret.position.node, caret.position.offset, caret.affinity,
                 PrLayoutCoordinates_Viewport, &bounds)) return;
-        auto at = prLayoutRectToPx(bounds);
+        auto at = laidOut(bounds);
         // At the end of a span's hidden closing marker the caret's leaf has no height (hiddenLook: no line height of its
         // own), so its rect sits on the line's baseline and the caret would stand lower than on any other text: the
         // caret takes the line's top and bottom from the last leaf before it that has a height, where that leaf ends.
@@ -6045,18 +6085,18 @@ struct Builder {
                 if (reached) return;
                 PrLayoutRect end{};
                 if (prLayoutNodeTextCaret(tree, leaf, uint32_t(prLayoutNodeText(tree, leaf).size), PrLayoutTextAffinity_Downstream,
-                        PrLayoutCoordinates_Viewport, &end) && prLayoutRectToPx(end).bottom - prLayoutRectToPx(end).top >= 1)
+                        PrLayoutCoordinates_Viewport, &end) && laidOut(end).bottom - laidOut(end).top >= 1)
                     before = leaf;
             });
             PrLayoutRect end{};
             if (before != kPrLayoutNodeNone && prLayoutNodeTextCaret(tree, before, uint32_t(prLayoutNodeText(tree, before).size),
                     PrLayoutTextAffinity_Downstream, PrLayoutCoordinates_Viewport, &end)) {
-                at.top = prLayoutRectToPx(end).top;
-                at.bottom = prLayoutRectToPx(end).bottom;
+                at.top = laidOut(end).top;
+                at.bottom = laidOut(end).bottom;
             }
         }
-        const auto field = prLayoutRectToPx(prLayoutNodeBounds(tree, edit, PrLayoutCoordinates_Viewport));
-        const auto origin = prLayoutRectToPx(prLayoutNodeBounds(tree, parent, PrLayoutCoordinates_Viewport));
+        const auto field = laidOut(prLayoutNodeBounds(tree, edit, PrLayoutCoordinates_Viewport));
+        const auto origin = laidOut(prLayoutNodeBounds(tree, parent, PrLayoutCoordinates_Viewport));
         prLayoutTreeFrameSetCarets(tree, nullptr, 0);
         const auto [width, height] = look.prompt.segmentSize(k());
         const float top = (at.top + at.bottom - height) / 2;
@@ -6306,8 +6346,8 @@ struct Builder {
             return leaves.parts.back();
         };
         const auto coords = PrLayoutCoordinates_Viewport;
-        const auto field = prLayoutRectToPx(prLayoutNodeBounds(tree, edit, coords));
-        const auto origin = prLayoutRectToPx(prLayoutNodeBounds(tree, parent, coords));
+        const auto field = laidOut(prLayoutNodeBounds(tree, edit, coords));
+        const auto origin = laidOut(prLayoutNodeBounds(tree, parent, coords));
         if (field.right - field.left < 2 || field.bottom - field.top < 2) return;
         const auto q = quoteLook();
         const float width = q.barWidth;
@@ -6327,10 +6367,10 @@ struct Builder {
             if (count == 0 && !prLayoutNodeTextCaret(tree, leaf, from, PrLayoutTextAffinity_Downstream,
                                                      coords, &boxes[0])) continue;
             count = std::clamp<uint32_t>(count, 1, 64);
-            float top = prLayoutRectToPx(boxes[0]).top, bottom = prLayoutRectToPx(boxes[0]).bottom;
+            float top = laidOut(boxes[0]).top, bottom = laidOut(boxes[0]).bottom;
             for (uint32_t i = 1; i < count; ++i) {
-                top = std::min(top, prLayoutRectToPx(boxes[i]).top);
-                bottom = std::max(bottom, prLayoutRectToPx(boxes[i]).bottom);
+                top = std::min(top, laidOut(boxes[i]).top);
+                bottom = std::max(bottom, laidOut(boxes[i]).bottom);
             }
             top = std::max(top, field.top);
             bottom = std::min(bottom, field.bottom);
@@ -6470,7 +6510,7 @@ struct Builder {
         // follows the area within the frame. Before the area's first layout there is none, and the next round has it.
         PrVec2 extent{};
         if (!prUiExtent(ui, view.transcript, PrUiAxisFlag_Both, &extent) || extent.x <= 0 || extent.y <= 0) return;
-        const auto area = prLayoutRectToPx(prLayoutNodeBounds(tree, view.transcript, PrLayoutCoordinates_Viewport));
+        const auto area = laidOut(prLayoutNodeBounds(tree, view.transcript, PrLayoutCoordinates_Viewport));
         const auto& s = look.transcriptStyle;
         const float scale = k();
         const float edge = s.goalOutlineWidth * scale, pad = s.goalPadding * scale;
@@ -7107,6 +7147,7 @@ struct Builder {
 
     bool pickerInput = false;
     PrLayoutNode popupParent_ = kPrLayoutNodeNone;   // the page's window this round: popups are declared under it
+    float laidOutScale_ = 1;    // the window part's toggle scale at the last layout (windowPart, laidOut)
     std::vector<PrLayoutNode> modalLayers_{};         // the layers centreOverWholeWindow placed this round
     bool transcriptFlush_ = false;   // this round's panel meets the line under the tabs (transcript, flushTop)
 
@@ -7138,7 +7179,7 @@ struct Builder {
                 }
             }
         }
-        PrLayoutNode window = element(parent, Part::Window);
+        PrLayoutNode window = windowPart(parent);
         popupParent_ = window;
         view.popups.clear();
         modalLayers_.clear();
@@ -7470,7 +7511,7 @@ struct Builder {
                 view.pendingBoardId.reset();
             } else prUiRequestFrame(ui);
         }
-        PrLayoutNode window = element(parent, Part::Window);
+        PrLayoutNode window = windowPart(parent);
         view.tableFrames.clear();
         view.selection.begin(tree, model.tab_count() ? model.tab(model.active()).id : SIZE_MAX,
             model.tab_count() ? model.tab(model.active()).transcriptGeneration : 0);

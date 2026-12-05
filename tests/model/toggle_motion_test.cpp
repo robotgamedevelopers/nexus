@@ -2,6 +2,7 @@
 // back, and lock that in. we don't lose that."). Time is an argument; the window is a stand-in that does what the
 // motion answers, as main.cpp's carryOut, trace and beginFrame do. No window, no clock, no OS.
 
+#include "toggle_frame.h"
 #include "toggle_motion.h"
 
 #include <cmath>
@@ -10,6 +11,7 @@
 
 namespace {
 
+using nexus::ToggleCarry;
 using nexus::ToggleLook;
 using nexus::ToggleMotion;
 using nexus::TogglePhase;
@@ -290,6 +292,79 @@ void theLooks() {
 
 } // namespace
 
+// Windows and Linux (toggle_frame.h): the hotkey's show is drawn in nexus's frame. Veiled, the window is transparent and
+// the frame drawn first is the look the show starts from, nothing seen; from the reveal the window is whole and the
+// frame carries the look, rising to exactly whole.
+void inTheFrameTheHotkeysShowRisesFromNothing() {
+    ToggleMotion m;
+    CHECK(m.show(true, false, 10, kShipped) == ToggleShow::Veil);
+    CHECK(m.animates());
+    const ToggleCarry veiled = nexus::toggleCarry(m.phase(), m.look(), m.animates());
+    CHECK(veiled.windowOpacity == 0);
+    CHECK(veiled.frame == (ToggleLook{0, 1}));      // nothing seen, laid out whole
+    const ToggleLook first = m.revealed(10 + kFrame);
+    CHECK(!m.animates());
+    ToggleCarry c = nexus::toggleCarry(m.phase(), first, m.animates());
+    CHECK(c.windowOpacity == 1);
+    CHECK(c.frame == first);
+    CHECK(first.alpha > 0 && first.alpha < 1);
+    double alpha = first.alpha;
+    for (double t = 10 + 2 * kFrame; m.moving(); t += kFrame) {
+        const auto f = m.frame(t);
+        c = nexus::toggleCarry(m.phase(), f.look, m.animates());
+        CHECK(c.windowOpacity == 1);
+        CHECK(c.frame == f.look);
+        CHECK(f.look.alpha >= alpha);
+        alpha = f.look.alpha;
+    }
+    CHECK(c.frame == (ToggleLook{1, 1}));
+}
+
+// Windows and Linux: any other show is whole at once: its first frame is whole, unseen until the window shows it.
+void inTheFrameOtherShowsAreWholeAtOnce() {
+    for (const auto& timing : {kShipped, ToggleTiming{0, 0, 0.98}}) {
+        for (const bool hotkey : {false, true}) {
+            if (hotkey && timing.showSeconds > 0) continue;     // the hotkey's show that moves, above
+            ToggleMotion m;
+            CHECK(m.show(hotkey, false, 10, timing) == ToggleShow::Veil);
+            CHECK(!m.animates());
+            const ToggleCarry veiled = nexus::toggleCarry(m.phase(), m.look(), m.animates());
+            CHECK(veiled.windowOpacity == 0);
+            CHECK(veiled.frame == (ToggleLook{1, 1}));
+            const ToggleLook look = m.revealed(10 + kFrame);
+            CHECK(nexus::toggleCarry(m.phase(), look, m.animates()) == (ToggleCarry{1, {1, 1}}));
+        }
+    }
+}
+
+// Windows and Linux: the hotkey's hide falls in the frame with the window whole, and its last frame, as the window goes
+// off the screen, is drawn empty with the window transparent: nothing of it to show again.
+void inTheFrameTheHotkeysHideEndsEmpty() {
+    ToggleMotion m;
+    m.show(true, false, 10, kShipped);
+    m.revealed(10);
+    for (double t = 10; m.moving(); t += kFrame) m.frame(t);
+    CHECK(m.hide(true, true, 20, kShipped));
+    bool ended = false;
+    double alpha = 1;
+    for (double t = 20 + kFrame; m.moving(); t += kFrame) {
+        const auto f = m.frame(t);
+        const ToggleCarry c = nexus::toggleCarry(m.phase(), f.look, m.animates());
+        if (!f.orderOut) CHECK(c.frame == f.look);
+        CHECK(f.look.alpha <= alpha);
+        alpha = f.look.alpha;
+        if (f.orderOut) {
+            ended = true;
+            CHECK(c.windowOpacity == 0);
+            CHECK(c.frame == (ToggleLook{0, 1}));   // nothing seen, laid out whole for the next show
+        } else {
+            CHECK(c.windowOpacity == 1);
+            CHECK(c.frame.alpha > 0);
+        }
+    }
+    CHECK(ended);
+}
+
 int main() {
     theHotkeysShowZoomsAndFadesIn();
     theFirstFrameIsNexussOwnAndStartsAtThePress();
@@ -300,10 +375,13 @@ int main() {
     aHideBeforeTheFirstFrameIsAtOnce();
     theTimingIsLive();
     theLooks();
+    inTheFrameTheHotkeysShowRisesFromNothing();
+    inTheFrameOtherShowsAreWholeAtOnce();
+    inTheFrameTheHotkeysHideEndsEmpty();
     if (failures) {
         std::fprintf(stderr, "toggle_motion_unit: %d failures\n", failures);
         return 1;
     }
-    std::puts("toggle_motion_unit: 9 cases passed");
+    std::puts("toggle_motion_unit: 12 cases passed");
     return 0;
 }

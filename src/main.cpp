@@ -121,6 +121,7 @@
 #include "no_core.h"
 #include "offscreen.h"
 #include "overlay.h"
+#include "toggle_frame.h"
 #include "toggle_motion.h"
 #if defined(__linux__)
 #include "hotkey_portal.h"
@@ -215,7 +216,11 @@ struct App {
     std::string home;               // the client home, where the toggle's socket is
 #endif
     OverlayRules rules;             // when the overlay shows and hides (overlay.h)
-    ToggleMotion motion;            // the system hotkey's zoom and fade (toggle_motion.h), carried out on macOS
+    ToggleMotion motion;            // the system hotkey's zoom and fade (toggle_motion.h), on every desktop
+    // The backdrop the overlay's window shows (PrAppFrame::backdrop; at first the one it was made with): on Windows and
+    // Linux the toggle's zoom and fade is drawn in nexus's frame, which needs one that presents alpha (toggle_frame.h).
+    PrAppWindowBackdrop shownBackdrop = PrAppWindowBackdrop_Opaque;
+    bool toggleAtOnceSaid = false;  // the line saying the toggle is at once over this backdrop, said once
     bool demoTerminal = false;      // --demo-terminal: the screenshot shows a terminal tab after a command
     std::unique_ptr<PromptAttachments> demoPending;     // --demo-pending: the attachments shown above the prompt
     bool backdrop = false;          // --backdrop: the screenshot is see-through over stripes
@@ -316,7 +321,8 @@ ToggleTiming toggleTiming(const App& a) {
     return {ui.overlay_show_seconds, ui.overlay_hide_seconds, ui.overlay_scale_from};
 }
 
-// The window's scale about its centre, on macOS (platform.h scaleOverlay); elsewhere it is always whole.
+// The window's scale about its centre, on macOS (platform.h scaleOverlay); elsewhere the window is always whole, and
+// nexus's frame carries the scale (applyLook).
 void scaleWindow(PrAppWindow* window, double scale) {
 #if NEXUS_MACOS
     PrSurface surface{};
@@ -327,10 +333,21 @@ void scaleWindow(PrAppWindow* window, double scale) {
 #endif
 }
 
-// The look the toggle gives the window: its alpha and its scale.
-void applyLook(PrAppWindow* window, ToggleLook look) {
+// The look the toggle gives the window: its alpha and its scale. macOS: the window's own, on the window server. Windows
+// and Linux: nexus's own frame is drawn at the look (View::toggleLook), the window whole while any of it is seen and
+// transparent while a show is veiled (toggle_frame.h toggleCarry); a new look asks for the frame that draws it.
+void applyLook(App& a, PrAppWindow* window, ToggleLook look) {
+#if NEXUS_MACOS
+    (void)a;
     prAppWindowSetOpacity(window, static_cast<float>(look.alpha));
     scaleWindow(window, look.scale);
+#else
+    const ToggleCarry carry = toggleCarry(a.motion.phase(), look, a.motion.animates());
+    prAppWindowSetOpacity(window, static_cast<float>(carry.windowOpacity));
+    if (a.view.toggleLook == carry.frame) return;
+    a.view.toggleLook = carry.frame;
+    if (prAppWindowIsVisible(window)) prAppWindowRequestFrame(window);
+#endif
 }
 
 // Does what the overlay's rules answered. Show covers the screen with the window, shows it and gives it the keyboard
@@ -338,16 +355,24 @@ void applyLook(PrAppWindow* window, ToggleLook look) {
 // checks after kKeyCheckSeconds that it has the keyboard. Hide hides it and, on macOS, gives the keyboard back to the
 // app the person was in when the overlay showed, if the overlay held the keyboard and the hide is no `handOff` to the
 // browser (overlay.h overlayReturnsFocus, platform.h returnOverlayFocus).
-// `hotkey`: the act is the person's system hotkey. On macOS its show zooms and fades in from nexus's own frame, and its
-// hide zooms and fades out, the window passing clicks and hidden to the rules until it is off the screen (toggle_motion.h;
-// Glenn, 2026-12-04: "get it back, and lock that in. we don't lose that."). Every other show and hide is at once.
+// `hotkey`: the act is the person's system hotkey. On every desktop its show zooms and fades in from nexus's own frame,
+// and its hide zooms and fades out, the window passing clicks and hidden to the rules until it is off the screen
+// (toggle_motion.h; Glenn, 2026-12-04: "get it back, and lock that in. we don't lose that." and "we need to get this
+// working on the other platforms too... =p"). Every other show and hide is at once.
 void carryOut(App& a, OverlayAct act, bool handOff = false, bool hotkey = false) {
     if (act == OverlayAct::None || a.window == nullptr)
         return;
     PrAppWindow* window = prStudioWindowAppWindow(a.window);
     PrApp* app = prStudioWindowApp(a.window);
 #if !NEXUS_MACOS
-    hotkey = false;     // Windows and Linux: roadmap overlay-toggle-zoom-windows, overlay-toggle-zoom-linux
+    // Windows and Linux draw the zoom and fade in nexus's frame, which only a backdrop that presents alpha shows as a
+    // fade to what is behind (toggle_frame.h); over any other the hotkey's toggle is at once, as every other.
+    if (hotkey && a.shownBackdrop != PrAppWindowBackdrop_Transparent) {
+        hotkey = false;
+        if (!std::exchange(a.toggleAtOnceSaid, true))
+            std::fprintf(stderr, "nexus: the overlay's window shows no transparent backdrop (overlay_blur is on, or the "
+                "desktop gives the window none), so the hotkey shows and hides it at once, without its zoom and fade\n");
+    }
 #endif
     // Whether the person sees it as shown: a window fading out after the hotkey's hide is hidden already.
     const bool shown = prAppWindowIsVisible(window) && !a.motion.hiding();
@@ -408,7 +433,7 @@ void carryOut(App& a, OverlayAct act, bool handOff = false, bool hotkey = false)
         // Still on screen, fading out after the hotkey's hide: it takes clicks again and zooms back in from where it is
         // (or, for a show not the hotkey's, is whole at once); the keyboard is given below.
         prAppWindowSetPointerPassthrough(window, false);
-        applyLook(window, a.motion.look());
+        applyLook(a, window, a.motion.look());
         if (a.motion.moving()) prAppWindowRequestFrame(window);
         a.play(a.view.windowApp.surface.openChirp);     // hidden to the person until now: a show, as a reveal's
     } else if (prAppWindowSurface(window, &surface) != PrStatus_Ok || !coverScreen(surface)) {
@@ -421,7 +446,7 @@ void carryOut(App& a, OverlayAct act, bool handOff = false, bool hotkey = false)
         a.preparingReveal = true;
         a.revealFrameReady = false;
         a.boardRevealStep.reset();
-        applyLook(window, a.motion.look());     // alpha 0 until nexus's own frame is drawn (trace)
+        applyLook(a, window, a.motion.look());     // alpha 0 until nexus's own frame is drawn (trace)
         prAppWindowSetVisible(window, true);
         prAppWindowRequestUnpacedFrame(window);
         // A locked window claims no sign-in: the browser opens only for an owner who has unlocked (window_lock.h).
@@ -960,6 +985,7 @@ void palette(void*, PrStudioWindow* window, const PrAppUserPreferences*, PrKitPa
 void beginFrame(void* context, PrStudioWindow* window, const PrAppFrame* f) {
     App& a = appOf(context);
     updateLocalCalendar(a.view.calendar);
+    a.shownBackdrop = f->backdrop;  // what the toggle's zoom and fade is drawn over on Windows and Linux (carryOut)
 #ifdef __APPLE__
     PrSurface prioritySurface{};
     if (prAppWindowSurface(prStudioWindowAppWindow(window), &prioritySurface) == PrStatus_Ok) {
@@ -1020,7 +1046,7 @@ void beginFrame(void* context, PrStudioWindow* window, const PrAppFrame* f) {
     if (a.overlay && a.motion.moving()) {
         PrAppWindow* moving = prStudioWindowAppWindow(window);
         const ToggleMotion::Frame step = a.motion.frame(lockNow());
-        applyLook(moving, step.look);
+        applyLook(a, moving, step.look);
         if (step.orderOut) {
             prAppWindowSetVisible(moving, false);
             prAppWindowSetPointerPassthrough(moving, false);
@@ -1182,7 +1208,8 @@ void appEvent(void* context, PrStudioApp* studio, const PrAppEvent* e) {
     if (e->kind == PrAppEventKind_Wake && a.overlay && (a.toggle || a.portalHotkey)) {
         const unsigned presses = (a.toggle ? a.toggle->take() : 0) + (a.portalHotkey ? a.portalHotkey->take() : 0);
         for (unsigned n = presses; n > 0; --n)
-            carryOut(a, a.preparingReveal ? OverlayAct::Hide : a.rules.hotkey(overlayVisible(a), overlayActive(a)));
+            carryOut(a, a.preparingReveal ? OverlayAct::Hide : a.rules.hotkey(overlayVisible(a), overlayActive(a)), false,
+                true);
     }
 #endif
 #if NEXUS_MACOS || defined(_WIN32) || defined(__linux__)
@@ -1344,7 +1371,7 @@ void trace(void* context, const PrStudioWindowFrameTimes* t) {
                 // The completed frame must be visible before AppKit is asked to give the panel the keyboard. The
                 // hotkey's show starts its zoom and fade here, from this frame, already part of the way in
                 // (toggle_motion.h revealed); any other show is whole at once.
-                applyLook(window, a.motion.revealed(lockNow()));
+                applyLook(a, window, a.motion.revealed(lockNow()));
                 if (a.motion.moving()) prAppWindowRequestFrame(window);
                 prAppWindowFocus(window);
                 a.play(a.view.windowApp.surface.openChirp);
@@ -2393,6 +2420,7 @@ int nexusClientMain(int argc, char** argv) {
             options.presence = PrAppPresence_Accessory;
         // start() creates the overlay's window itself, so that nexus holds it before its first frame.
         a.overlayWindow = a.overlay ? &window : nullptr;
+        a.shownBackdrop = window.backdrop;  // until a frame says which it shows (beginFrame)
         // The codecs Prax decodes a font's image glyphs with (a bitmap emoji font's: Apple Color Emoji, Noto Color
         // Emoji). Without them Prax has no decoder for such a glyph: an emoji took its width in the line and drew
         // nothing.
