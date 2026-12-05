@@ -299,8 +299,9 @@ void LinkSignIn::submitCode() {
     wipeCode();
     codeProvider_[id] = ask->provider;
     codeSent_[id] = port->send(std::move(action));
-    problemAccount = account;
-    problem = "Code submitted. Waiting for " + providerName(ask->provider) + " to finish signing in…";
+    // No "Code submitted. Waiting for …" caption: the card goes as the code is sent, and the sign-in's end is the
+    // answer (AGENTS.md: a sign-in's card carries no status text; the window's own confirmations, 2026-12-04).
+    problem.clear();
 }
 
 void LinkSignIn::received(const sync::Sessions& state) {
@@ -762,7 +763,10 @@ void FrameHost::pollLink() {
     refreshPicker();
     heardMsAgo = s.heardMsAgo;
     view->connecting = s.phase == sync::LinkPhase::Connecting;
-    view->status = sync::linkStatus(s.phase, host, s.heardMsAgo, s.problem);
+    // A quiet link ("No contact with <host> for N s") draws no caption: the Disconnected card says it a second later
+    // (sync/disconnected.h kDisconnectedGraceMs), and one line saying it twice is chatter (2026-12-04).
+    view->status = s.phase == sync::LinkPhase::Connected ? std::string() :
+        sync::linkStatus(s.phase, host, s.heardMsAgo, s.problem);
     view->refusal = s.refused && s.phase == sync::LinkPhase::Failed ? s.problem : std::string();
 }
 
@@ -797,7 +801,7 @@ void LinkSecrets::fetchVault() {
     if (port && port->startVault(binding_.session, binding_.ai, binding_.account, operation_, vaultName_,
                                  sync::SecretValue(vaultValue_.bytes()))) {
         vault_.page = VaultPage::Waiting;
-        vault_.why = operation_ == "set" ? text().vault_saving : text().vault_opening;
+        vault_.why.clear();     // no "Saving…"/"Opening…": it confirms the person's Return (2026-12-04)
     } else {
         vault_.page = operation_ == "set" ? VaultPage::Write : VaultPage::Message;
         vault_.why = operation_ == "set" ? text().vault_save_failed : text().vault_unavailable;
@@ -817,8 +821,11 @@ const SecretAsk* LinkSecrets::showing() {
                     vault_.why = text().vault_save_failed;
                 } else if (!ok) vault_.why = text().vault_failed;
                 else if (operation_ == "set") {
-                    vaultValue_.clear();
-                    vault_.why = text().vault_saved;
+                    // Saved: the card closes, with no "Saved." (the person pressed Return; nothing more is said:
+                    // AGENTS.md "The server writes nothing of its own into a conversation" and the window's own
+                    // confirmations, 2026-12-04).
+                    vault_.page = VaultPage::None;
+                    closeVault();
                 }
                 else if (operation_ == "show") {
                     vaultValue_ = std::move(result);
@@ -831,7 +838,7 @@ const SecretAsk* LinkSecrets::showing() {
                     vault_.why = vault_.names.empty() ? text().vault_empty : "";
                 }
             }
-            return &vault_;
+            if (vault_.page != VaultPage::None) return &vault_;
         }
     }
     if (const sync::SignInOffer* ask = signIn != nullptr ? signIn->codeAsk() : nullptr) {
@@ -1080,8 +1087,7 @@ bool FrameHost::activateSignIn() {
     if (view->accountPicker) return true;
     if (!link) return false;
     if (model->tab_count() && accountSelections_.contains(mirror.session(model->tab(model->active()).id))) {
-        signInFeedback_.progress(selectedSession(), "Switching accounts. Your draft is kept.");
-        return true;
+        return true;    // the switch already runs: no "Switching accounts." caption (the window's confirmations, 2026-12-04)
     }
     const auto* choice = activeChoice();
     if (!choice) return false;
@@ -1114,13 +1120,10 @@ bool FrameHost::activateSignIn() {
     }
     signIn.choose(choice->name);
     if (pendingClaims_.contains(choice->name)) {
-        signInFeedback_.progress(selectedSession(), "Waiting for the server to open sign-in…");
-        return true;
+        return true;    // the claim is on its way: no caption (the window's confirmations, 2026-12-04)
     }
-    // The press shows that sign-in started at once, in the words /account's sign-in uses (startLogin), not only when
-    // the server opens the flow (Glenn, 2026-12-02: every visual change driven by input happens on the input event). It
-    // is a progress notice: it ends on the next action, or when the claim is answered and nothing runs any more.
-    signInFeedback_.progress(selectedSession(), "Signing in to " + accountShownAs(*choice) + "…");
+    // No "Signing in to …" caption (Glenn, 2026-12-01: "Stop showing me status text in the popup"; the window's own
+    // confirmations, 2026-12-04): the press opens the sign-in itself, its visible change on the input event.
     sync::Action action;
     action.kind = sync::ActionKind::SignInClaim;
     action.pastesCode = true;
@@ -1310,8 +1313,7 @@ void FrameHost::startLogin(const std::string& account, bool select) {
     }
     auto& login = pendingLogins_[session];
     login = {account, select ? std::optional(current->info.account) : std::nullopt};
-    signIn.choose(account);
-    signInFeedback_.progress(selectedSession(), "Signing in to " + accountShownAs(*it) + "…");
+    signIn.choose(account);     // no "Signing in to …" caption (as activateSignIn)
     if (offer && offer->opener == signIn.opener.token()) {
         // It rides that flow: when the flow ends unsigned, so does it (settleLogin), never left pending to switch the
         // conversation whenever the account is signed in later (models/WindowLogin.tla FlowLive).

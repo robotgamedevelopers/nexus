@@ -252,9 +252,7 @@
     "list_item_gap_lines": 0.25,
     "heading_gap_lines": 0.3,
     "lead_gap_lines": 0.5,
-    "message_inks": {
-      "Glenn asks for the bus verification again after replacing your idle driver. Start your scoped bus wrapper using Monitor with the absolute wrapper path in your startup instructions, hook --as rowan --harness claude. Pass the full stream to Monitor. Confirm HOOK OK or exact error, and leave the successful listener running. No pushes, writes to your repo, or inbox contents in your reply.": "#86c5ff"
-    },
+    "message_inks": {},
     "hidden_tool_prefixes": ["Agent:", "SendMessage:", "mcp__nexus__nexus_bus_send:", "nexus_bus_send:"],
     "hidden_notice_fragments": [
       "'s sign-in was not finished in 10 minutes:",
@@ -586,12 +584,9 @@
     "sign_in_code_hint": "Paste the code here",
     "vault_title": "Secrets",
     "vault_enter_value": "Enter the value, then press Return to save.",
-    "vault_saving": "Saving…",
-    "vault_opening": "Opening…",
     "vault_save_failed": "Could not save. Press Return to retry.",
     "vault_unavailable": "The vault is unavailable. Close and try again.",
     "vault_failed": "The vault request failed.",
-    "vault_saved": "Saved.",
     "vault_empty": "No stored secrets. Use /secrets set NAME to add one."
   },
   "ui_keys": {
