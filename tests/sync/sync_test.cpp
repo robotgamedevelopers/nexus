@@ -3085,7 +3085,7 @@ void session_names() {
     CHECK(store.find(1)->transcript.back()->answer);
     // Never the AI's: nothing goes to the driver, and no person's message carrying it is in the transcript (1.0.19 sent
     // "/name inky" to the AI as a message).
-    CHECK(responder.sentTo.size() == sent);
+    CHECK(responder.sentTo.size() == sent);  // behaviour: name-command-never-reaches-the-ai
     for (const auto& e : store.find(1)->transcript)
         CHECK(!(e->kind == EntryKind::Person && e->text.rfind("/name", 0) == 0));
     hub.apply(act(ActionKind::Queue, 1, "/name"));

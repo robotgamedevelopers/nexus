@@ -205,3 +205,13 @@ scroll-tap-moves-one-line                                        scroll_glide_un
 scroll-hold-at-2000-px-per-second                                scroll_glide_unit                        ALWAYS                           # A held arrow scrolls at 2000 px/s
 scroll-key-repeats-never-reach-the-page                          scroll_glide_unit                        ALWAYS                           # The OS's key repeats never reach the page
 scroll-bounces-at-an-end                                         scroll_glide_unit                        ALWAYS                           # A key at an end bounces past it and springs back
+
+# Merged 2026-12-04 evening: sessions in a tab (#940, #941, #944), and the owner's "100% opacity the end. go."
+tab-is-the-ai-name-alone                                         session_menu_unit                        NEXUS_WINDOW                     # The tab reads the AI's name alone, however many sessions
+name-command-never-reaches-the-ai                                sync_unit                                !NEXUS_ANDROID                   # /name renames the session and never goes to the AI
+command-w-asks-before-archiving                                  session_menu_unit                        NEXUS_WINDOW                     # Command-W asks to archive and sends nothing while it asks
+archive-only-on-confirm                                          session_menu_unit                        NEXUS_WINDOW                     # A yes archives: the stop, the archive, the ensure
+command-w-on-the-last-session-asks-nothing                       session_menu_unit                        NEXUS_WINDOW                     # With the last session Command-W asks nothing and closes nothing
+command-up-steps-to-the-session-above                            session_menu_unit                        NEXUS_WINDOW                     # Command-Up shows the session above, opening no menu
+session-step-once-per-press                                      session_menu_unit                        NEXUS_WINDOW                     # A held Command-Up steps once, on the press
+overlay-fully-opaque                                             policy_unit_overlay_opacity              NEXUS_POLICY_TOOL_TESTS          # The overlay is 100% opaque, shipped and as its fallbacks

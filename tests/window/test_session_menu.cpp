@@ -357,7 +357,7 @@ void theTabIsTheAINameAlone() {
             w.view.phoneMenu = false;
             w.frames(3);
             const Strip first = strip(w);
-            CHECK(names(w));
+            CHECK(names(w));  // behaviour: tab-is-the-ai-name-alone
             for (const auto& text : first.texts) CHECK(text.find('\xC2') == std::string::npos && text.find("session") == std::string::npos);
             CHECK(same(first, base));
             // Switch among the sessions: each frame's strip is the one before, bit for bit.
@@ -558,9 +558,9 @@ void commandArrowsStep() {
     w.commandArrow(false);
     CHECK(w.transcriptHas("first"));                 // no wrap past the bottom
     w.commandArrow(true);
-    CHECK(w.transcriptHas("second") && !w.menuShows());
+    CHECK(w.transcriptHas("second") && !w.menuShows());  // behaviour: command-up-steps-to-the-session-above
     w.commandArrow(true, 1);                         // pressed, then one repeat: one step (press only)
-    CHECK(w.transcriptHas("third"));
+    CHECK(w.transcriptHas("third"));  // behaviour: session-step-once-per-press
     w.commandArrow(true);
     CHECK(w.transcriptHas("fourth"));
     w.commandArrow(true);
@@ -594,7 +594,7 @@ void archiveAsksFirst() {
     const PrRect c = w.bounds(card), q = w.bounds(w.view.archiveQuestion);
     CHECK(w.textOf(w.view.archiveQuestion) == "Do you really want to archive this session?");
     CHECK(q.right > q.left && q.left >= c.left && q.right <= c.right && q.top >= c.top && q.bottom <= c.bottom);
-    CHECK(w.link.sent.size() == sent);            // nothing sent while it asks
+    CHECK(w.link.sent.size() == sent);            // nothing sent while it asks  // behaviour: command-w-asks-before-archiving
     w.key(PrAppKey('A'), PrAppKeyCode_KeyA);      // any other key: still asking, nothing typed or sent
     CHECK(w.view.archiveAsk == 3 && w.link.sent.size() == sent && w.ai().draft.empty());
     w.key(PrAppKey_Escape, PrAppKeyCode_Escape);  // one frame: gone in it
@@ -623,7 +623,7 @@ void archiveAsksFirst() {
     // In order: the stop of its turn, the archive, the ensure.
     std::vector<sync::ActionKind> kinds;
     for (std::size_t i = sent; i < w.link.sent.size(); ++i) kinds.push_back(w.link.sent[i].kind);
-    CHECK((kinds == std::vector<sync::ActionKind>{sync::ActionKind::Stop, sync::ActionKind::Close,
+    CHECK((kinds == std::vector<sync::ActionKind>{sync::ActionKind::Stop, sync::ActionKind::Close,  // behaviour: archive-only-on-confirm
                                                   sync::ActionKind::Ensure}));
     CHECK(w.link.sent.size() == sent + 3 && w.link.sent[sent].session == 3 && w.link.sent[sent + 2].aiName == "rowan");
     CHECK(w.ai().draft.empty());                  // Enter answered the question; nothing was sent as a prompt
@@ -642,7 +642,7 @@ void lastSessionKeepsCommandW() {
     const auto tabs = w.model.tab_count();
     const auto sent = w.link.sent.size();
     w.commandW();
-    CHECK(w.view.archiveAsk == 0 && openModal(w.view) == nullptr);
+    CHECK(w.view.archiveAsk == 0 && openModal(w.view) == nullptr);  // behaviour: command-w-on-the-last-session-asks-nothing
     CHECK(w.link.sent.size() == sent && w.model.tab_count() == tabs && w.model.tab(w.model.active()).name == "rowan");
     CHECK(w.transcriptHas("only"));
 }
