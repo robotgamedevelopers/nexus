@@ -10,7 +10,7 @@ import os
 import tempfile
 from pathlib import Path
 
-from .account_runtime import enrolled, home_for, process_env
+from .account_runtime import enrolled, home_for, process_env, walled
 from .catalog import acp_catalog, discover, save
 from .driver import Rpc
 
@@ -22,7 +22,7 @@ async def account_catalog(provider, binary, home):
     env = process_env(provider, home)
     if provider == "grok":
         env["GROK_AGENT"] = "nexus-conversation"
-    proc = await asyncio.create_subprocess_exec(*command, cwd=room, env=env,
+    proc = await asyncio.create_subprocess_exec(*walled(command, env), cwd=room, env=env,
         stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
         limit=2**20)
     try:

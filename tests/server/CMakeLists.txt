@@ -503,6 +503,10 @@ tlc_test(tlc_supervisor_recover MCSupervisor MCSupervisorRecoverOne.cfg pass WOR
 tlc_test(tlc_supervisor_recover_two MCSupervisor MCSupervisorRecoverTwo.cfg pass WORKERS 8 NIGHTLY CAP 0)
 tlc_test(tlc_supervisor_witness_broken_stays WSupBrokenStays WSupBrokenStays.cfg invariant
          PROPERTY RedOnlyAfterRepeats)
+# A broken session shows red at once, never busy while its recovery is owed (Supervisor.tla BrokenNeverBusy; Glenn,
+# 2026-11-29: "if the session is broken, just make the cursor red. the end."), and its reversed witness: a recovery
+# owed shown busy, as the code from #231 to 2026-12-04.
+tlc_test(tlc_supervisor_witness_owed_busy WSupOwedBusy WSupOwedBusy.cfg invariant PROPERTY BrokenNeverBusy)
 # A recovery owed for work kept across a stop or a crash of the server (Supervisor.tla OwedWork, OwedWorkSurvives), and
 # its reversed witness: a mark of the open turn alone, which drops the recovery.
 tlc_test(tlc_supervisor_witness_owed_work_lost WSupOwedWorkLost WSupOwedWorkLost.cfg action
@@ -1804,8 +1808,9 @@ endif()
 # Setup, the first install from a build tree (src/server/setup.h, docs/setup.md):
 #   unit        setup_test: the record, the drivers file the server reads (the Claude driver with --claude, the
 #               person's own), the Claude setup accepts (it runs, Claude Code 2.1.322 or newer), ctest's summary (a
-#               failure or no test run is never a pass), the build tree's refusals, the command line, WSL1 refused
-#               before any step, macOS outside the desktop session refused before any step (launchctl faked); KDE's
+#               failure or no test run is never a pass) and its -j (the cores allowed), the build tree's refusals,
+#               the command line, WSL1 refused before any step, macOS outside the desktop session refused before any
+#               step (launchctl faked); KDE's
 #               hotkey (setup_unit_kde) against a fake kglobalaccel and a fake HOME in its working directory: KWin's
 #               walk loses Alt-` and Alt-~ only, Nexus gets Alt-`, the printed undo puts it all back, a second run
 #               changes nothing. No time, processes or sockets, and no file outside the working directory.
@@ -1833,7 +1838,7 @@ endif()
 add_executable(setup_test setup_test.cpp)
 target_link_libraries(setup_test PRIVATE nexus_setup nexus_supervisor)
 target_compile_options(setup_test PRIVATE ${warnings})
-foreach(group record drivers claude ctest tree usage name wsl1 desktop kde)
+foreach(group record drivers claude ctest tree usage name wsl1 desktop kde fetch)
     add_test(NAME setup_unit_${group} COMMAND setup_test ${group})
     set_tests_properties(setup_unit_${group} PROPERTIES LABELS unit TIMEOUT 30)
 endforeach()

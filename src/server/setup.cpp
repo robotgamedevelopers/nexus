@@ -317,10 +317,23 @@ std::string driversText(const Options& o, const std::string& workspace, const Dr
     return out;
 }
 
+bool fetchesHarness(const std::string& harness) {
+    return harness == "grok" || harness == "antigravity" || harness == "muse";
+}
+
+std::vector<std::string> fetchCommand(const std::string& python, const std::string& harness, const std::string& dir) {
+    return {python, "-I", "-m", "nexus_rpc.harness_fetch", harness, dir + "/harness-binaries"};
+}
+
 std::string tabLine(const Options& o) {
     if (!o.name.empty()) return "tab: " + o.name;
     const std::string_view product = accounts::productName(o.harness);
     return "tab: " + (product.empty() ? o.harness : std::string(product)) + " (no name given)";
+}
+
+unsigned testJobs(long online, long allowed) {
+    const long n = allowed > 0 && (online <= 0 || allowed < online) ? allowed : online;
+    return n > 0 ? static_cast<unsigned>(n) : 4;
 }
 
 std::size_t testsPassed(const std::string& output, std::string* why) {
@@ -374,8 +387,12 @@ std::string lowered(std::string text) {
 // XDG_CURRENT_DESKTOP, lowered: the one line or the one place to add Alt-` running `toggle`. Pure.
 std::string hotkeyStep(const std::string& desktop, const std::string& toggle) {
     const auto is = [&](const char* name) { return desktop.find(name) != std::string::npos; };
+    // sway reads ~/.config/sway/config in place of its own /etc/sway/config, not as well: with no such file, the one
+    // line made into one would be all of sway's config (no keys, no bar), so the step copies sway's own first.
     if (is("sway"))
-        return "add `bindsym Mod1+grave exec " + toggle + "` to ~/.config/sway/config, then `swaymsg reload`";
+        return "add `bindsym Mod1+grave exec " + toggle + "` to ~/.config/sway/config, then `swaymsg reload` (with no "
+               "such file yet, first `mkdir -p ~/.config/sway && cp /etc/sway/config ~/.config/sway/config`: sway reads "
+               "yours in place of its own)";
     if (is("hyprland"))
         return "add `bind = ALT, grave, exec, " + toggle + "` to ~/.config/hypr/hyprland.conf (Hyprland reloads it)";
     if (is("kde"))
@@ -792,6 +809,24 @@ int run(const Context& ctx, const Options& given, Ports& ports, Result& r) {
                 "session on this Mac, or pass --no-login-item (the server is started from this session and does not "
                 "come back after a restart) and open " + dir + "/current/Nexus.app yourself later");
     }
+    // check (Linux): the login item is a systemd user unit, so a user manager must answer `systemctl --user`. In a
+    // container, over `su`, or on a machine booted without systemd, systemctl is there and its user manager is not:
+    // the cold run of 2026-12-04 found it only at the login item, after the tests and the placing, with a unit file
+    // left behind. Refused before anything is written; --no-login-item registers nothing. (No systemctl at all is
+    // named with the other missing programs below.)
+    if (!ctx.macos && o.loginItem && !(ctx.wsl && !ctx.systemd)) {
+        const std::string systemctl = ports.which("systemctl");
+        if (!systemctl.empty()) {
+            const Run m = ports.run({systemctl, "--user", "show-environment"}, "/", true);
+            if (m.code != 0)
+                return s.fail(kExitRefused,
+                    "no systemd user manager answers here (`systemctl --user show-environment`: " +
+                    (firstLine(m.out).empty() ? "exit " + std::to_string(m.code) : firstLine(m.out)) +
+                    "), and the server's login item is a systemd user unit, so setup changes nothing. Either run "
+                    "setup in your own login session (a desktop, or ssh as yourself, not su), or pass --no-login-item "
+                    "(the server is started from this session and does not come back after a restart)");
+        }
+    }
 
     // check: a build tree.
     std::string build, source, why;
@@ -880,6 +915,8 @@ int run(const Context& ctx, const Options& given, Ports& ports, Result& r) {
     } else if (o.harness == "claude") {
         binary = o.binary.empty() ? ports.which("claude") : o.binary;
         if (binary.empty()) missing.push_back(installHint("claude", ctx.macos));
+    } else if (o.binary.empty() && fetchesHarness(o.harness)) {
+        // nexus's own copy, fetched once the drivers' Python is there (below): nothing to find on the PATH.
     } else {
         binary = o.binary.empty() ? ports.which(harnessProgram(o.harness)) : o.binary;
         if (binary.empty()) missing.push_back(installHint(harnessProgram(o.harness), ctx.macos));
@@ -1079,6 +1116,26 @@ int run(const Context& ctx, const Options& given, Ports& ports, Result& r) {
                                                std::to_string(p.code) + " (its output is above)");
             }
             s.did("made the drivers' Python environment " + venv);
+        }
+    }
+
+    // the harness's program: the vendor's build for this machine, fetched and verified (harness_fetch.py).
+    if (binary.empty() && fetchesHarness(o.harness)) {
+        const std::vector<std::string> fetch = fetchCommand(venvPython, o.harness, dir);
+        if (o.dryRun) {
+            binary = dir + "/harness-binaries/" + o.harness + "-<version>-<platform>/" + harnessProgram(o.harness);
+            s.did("fetch " + o.harness + "'s program for this machine from its vendor, verified, into " + dir +
+                  "/harness-binaries");
+        } else {
+            const Run f = ports.run(fetch, "/", true);
+            std::string path = f.out;
+            while (!path.empty() && (path.back() == '\n' || path.back() == '\r' || path.back() == ' ')) path.pop_back();
+            path = path.substr(path.find_last_of('\n') == std::string::npos ? 0 : path.find_last_of('\n') + 1);
+            if (f.code != 0 || path.empty() || path.front() != '/')
+                return s.fail(kExitFailed, "fetching " + o.harness + "'s program failed:" + lastLines(f.out, 3) +
+                                               " (or pass --binary PATH to a program you installed)");
+            binary = path;
+            s.did("fetched " + o.harness + "'s program, verified, to " + binary);
         }
     }
 
@@ -1343,6 +1400,7 @@ int run(const Context& ctx, const Options& given, Ports& ports, Result& r) {
                 // GNOME's own window keys are taken before any window sees them, so nexus takes back the two it binds
                 // as on a Mac: Alt-` (GNOME's next window of the same app; Super-` keeps doing that) and Alt-Escape,
                 // the stop key (Command-Escape, AGENTS.md; GNOME's "switch windows directly", which Alt-Tab also does).
+                // Each one taken prints the line that gives GNOME back exactly the list it read, as KDE's does.
                 struct Taken {
                     const char* key;
                     const char* binding;
@@ -1365,6 +1423,8 @@ int run(const Context& ctx, const Options& given, Ports& ports, Result& r) {
                                       kGnomeWmSchema + " " + t.key + " exited " + std::to_string(done.code) + ":" +
                                       lastLines(done.out, 3) + ")");
                     s.did(t.did);
+                    s.note(std::string("hotkey: to give ") + t.name + " back to GNOME, run: " +
+                           shellLine({"gsettings", "set", kGnomeWmSchema, t.key, trimmed(had.out)}));
                 }
             }
         }

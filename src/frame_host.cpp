@@ -4,6 +4,7 @@
 #include "setting_shown.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <functional>
 #include <sstream>
@@ -2798,9 +2799,27 @@ bool FrameHost::route(const PrAppEvent& e) {
         // Only the picker and the tab strip accept pointer input. The registered keyboard
         // shortcuts and focused row still go through Prax, including Escape and Enter.
         if (e.kind == PrAppEventKind_PointerDown || e.kind == PrAppEventKind_PointerUp ||
-                e.kind == PrAppEventKind_PointerMove) {
-            return e.pointer.position.y >= view->headerHeight &&
-                   (!ui || !inside(prUiTree(ui), view->accountMenu, e.pointer.position));
+                e.kind == PrAppEventKind_PointerMove || e.kind == PrAppEventKind_PointerCancel) {
+            const bool away = e.pointer.position.y >= view->headerHeight &&
+                              (!ui || !inside(prUiTree(ui), view->accountMenu, e.pointer.position));
+            // A finger's tap outside the card does what Escape does (dismissModal), so that a picker is never a trap
+            // on a screen with no keyboard (t-ios-modal-touch-exit). A press that moved past the slop, a pan the
+            // system took, and a mouse's click close nothing.
+            constexpr float kTapSlop = 10;
+            if (e.pointer.type == PrAppPointerType_Touch) {
+                if (e.kind == PrAppEventKind_PointerDown) {
+                    outsideTap_ = away ? std::optional<PrVec2>(e.pointer.position) : std::nullopt;
+                } else if (e.kind == PrAppEventKind_PointerMove) {
+                    if (outsideTap_ && std::hypot(e.pointer.position.x - outsideTap_->x,
+                                                  e.pointer.position.y - outsideTap_->y) > kTapSlop)
+                        outsideTap_.reset();
+                } else if (e.kind == PrAppEventKind_PointerUp) {
+                    if (std::exchange(outsideTap_, std::nullopt) && away) dismissModal(*view, ui);
+                } else {
+                    outsideTap_.reset();
+                }
+            }
+            return e.kind == PrAppEventKind_PointerCancel || away;
         }
         if (e.kind == PrAppEventKind_Scroll)
             return !ui || !inside(prUiTree(ui), view->accountMenu, e.scroll.position);

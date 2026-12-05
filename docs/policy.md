@@ -458,8 +458,16 @@ slot in the host's one ledger, counted with every other build on the machine, an
   `PYTHONPYCACHEPREFIX`, `XDG_CACHE_HOME`, and `GOCACHE` and `npm_config_cache` where none is set (`env.ts`
   `cacheEnv`, `account_runtime.cache_env`), so no tool reaches for a cache outside the list (Apple's `python3` writes
   its bytecode under HOME's `Library/Caches` otherwise).
-- Grok and Antigravity run whole inside their own sandbox-exec profiles (their account and room only); Muse has its
-  shell, writes and file reads off. Each RPC driver's login-shell probe for PATH (`project_tools.login_path`) starts
+- Grok and Antigravity run whole inside their own walls (their account and room only): sandbox-exec profiles on
+  macOS, and on Linux nexus-sandbox with the same grants as Linux can say them (`grok_account._command`,
+  `antigravity_account._command`): only the harness runs (`--exec`), it reads its account and writes its own data and
+  temporary directory, and it connects by TCP to port 443 only (`--net-tcp`); Antigravity's language server also
+  listens on an ephemeral port of its own, which it connects to. Its project tools are reached through
+  `nexus-sandbox dial` over a descriptor the driver passes in (`--dial-fd`, `dial.py`), since no unix socket is
+  reachable in the wall. Where Linux says less than macOS: Landlock filters TCP by port, not host, so port 443 (and
+  for Antigravity the ephemeral range) is reachable on any host, where macOS allows the ephemeral ports on localhost
+  only; DNS goes over UDP, which stays open, where macOS allows the system resolver only; and a fork is not refused
+  (macOS refuses Grok's fork without project tools). Muse has its shell, writes and file reads off. Each RPC driver's login-shell probe for PATH (`project_tools.login_path`) starts
   in `/`, not the home directory.
 - `ais.json` `admin` (`--no-sandbox`) is the one exception: that AI runs with no sandbox, as the person. So no other
   AI's wall writes the admin's directories on this machine (`policy::adminKeptOut`): what another AI left there would
@@ -921,6 +929,11 @@ only, so the block rides along once. Codex is told to read no `AGENTS.md` itself
 would cut at 32 KiB, so it has the one whole copy the launcher gives. The primary conversation has no project and gets
 no block.
 
+`tests/driver/agents_md_cases.json` names every harness and how it takes the block (new and resumed conversation).
+The launcher's test launches each one, admin or not; the rpc driver's test gives the block to each fake harness the way
+that harness takes instructions, and the Claude driver's test does the same for Claude. A harness added without a case
+fails all three, and a case whose harness lacks the block fails its driver's test.
+
 <a id="nothing-depends-on-remembering"></a>
 
 ## Nothing depends on remembering
@@ -1373,7 +1386,7 @@ The optional `sounds` entries `open`, `close`, `dialog`, `confirm`, `cancel`, `r
 
 A cue may be shaped, and may be several parts in a row. A shaped part (any of `attack_ms`, `decay_ms`, `sweep_ms` or `noise`; one note) rises linearly over `attack_ms` (0–100, tenths of a millisecond kept), falls exponentially to -60 dB `decay_ms` after that (0–4000), and fades over its last millisecond so it never clicks off; with `sweep_ms` (0–1000) its pitch moves from `from_hz` towards `to_hz` exponentially, nearly there by `sweep_ms`, and holds (a drum's kick); with `noise: true` it is seeded white noise, the same samples every time, and its pitch fields do nothing (a tick). `gap_ms` (0–1000) is silence before a part. `"parts": [...]` (2 to 4, and nothing else beside it) plays its parts in order as one cue; each is an object with these fields, or the name of another `sounds` entry that is one part, so two cues share it: the shipped `chick`, a noise tick of 8 ms, is not played alone. `session_new` is Command-N making a new session, played once on the press (Glenn, 2026-12-04: "cmd-n should have a sound too", "rising in tone", "chick-ah", "new_n1 is great. ship that"): the chick, then a short rising note, 500 Hz to 650 Hz over 60 ms with a 6 ms rise, 10 ms after it.
 
-Copying selected transcript text clears its highlight and plays `sounds.copy`. All cues pass through the client audio player, where `/quiet` mutes cues for the selected session and account.
+Copying selected transcript text clears its highlight and plays `sounds.copy`. All cues pass through the client audio player, where `/quiet` mutes cues for the selected session and account. With `NEXUS_SILENT=1` in its environment the window plays no cue at all (its audio output is never opened) and posts no system notification: every test, screenshot, mock and bench run sets it, so tests and benches make no sound and show nothing (AGENTS.md).
 
 In an AI chat, `transcript_scroll_keys` maps key chords to `top`, `bottom`, `page_up` or `page_down`. Command-Option-Up and Command-Option-Down (and Control-Up and Control-Down) snap to the oldest and newest displayed output. Page Up and Page Down move one viewport. The prompt retains focus.
 

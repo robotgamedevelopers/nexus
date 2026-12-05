@@ -1,0 +1,15 @@
+{
+ "about": "The project's AGENTS.md reaches every harness (roadmap t-fn-parity-agents; owner, 2026-11-30: every harness gets the project's AGENTS.md in its instructions). The launcher (policy/nexus_policy.py project_agents) puts the block in the AI's startup context, whatever its harness and whether or not the AI is admin; each driver gives the harness that context the way its harness takes instructions. Defined once, here: policy/test_policy.py launches every harness named here and finds the block once; drivers/rpc/test_agents_md_cases.py gives it to the rpc driver's fake harness of each of Codex, Antigravity, Grok and Muse; drivers/claude/test/unit/agents-md-cases.test.ts gives it to the Claude driver's. A harness with no case here fails all three, so a harness added without the block is caught. `how` says where the harness takes it; `new` and `resumed` say whether a conversation the driver begins, and one it resumes, is given the block by this driver (Grok and Muse keep it in the conversation, so a resumed one has it already and is not sent it again).",
+ "block": {
+  "begin": "<<< nexus: the project's AGENTS.md >>>",
+  "end": "<<< nexus: end of the project's AGENTS.md >>>",
+  "rule": "NEVER-SAY-FRIEND-RULE"
+ },
+ "cases": [
+  {"harness": "claude", "how": "the system prompt's append, on every query", "new": true, "resumed": true},
+  {"harness": "codex", "how": "the thread's developerInstructions", "new": true, "resumed": true},
+  {"harness": "antigravity", "how": "the session's systemPrompt append", "new": true, "resumed": true},
+  {"harness": "grok", "how": "an embedded resource with the first prompt of a conversation the driver began", "new": true, "resumed": false},
+  {"harness": "muse", "how": "the first input part of the first prompt of a conversation the driver began", "new": true, "resumed": false}
+ ]
+}
