@@ -83,6 +83,10 @@ struct SessionInfo {
     std::string name{};
     std::string harnessName{};
     std::string promptName{};
+    // An archived session's (Command-W): when it was archived, in ms of the server's wall clock (0: not known, or not
+    // archived). Only a page of archived sessions carries it (Hub::archivedPage, `nexus-server archived-page`); a live
+    // session's is 0.
+    std::uint64_t archivedMs = 0;
     bool operator==(const SessionInfo&) const = default;
 };
 

@@ -6,6 +6,7 @@
 #pragma once
 
 #include <cstdint>
+#include <exception>
 #include <string>
 #include <utility>
 #include <vector>
@@ -41,6 +42,34 @@ struct ImageFetch {
     std::string payload;        // the bytes, or the reason
 };
 
+// A page of an AI's archived sessions (Command-L; `nexus-server archived-page`, sync/hub.h Hub::archivedPage), as the
+// window asked for it: the AI, the bound it asked below (0: from the newest), and the sessions, newest first, each with
+// its info (archivedMs) and, for one from before names, its first prompt. `failed` with why when the server was not
+// reached or sent no page.
+struct ArchivedPage {
+    std::string ai;
+    sync::SessionId before = 0;
+    std::vector<sync::SessionRef> sessions;
+    bool failed = false;
+    std::string why;
+};
+
+// The page in a server's answer to `nexus-server archived-page` (a state's whole diff), or failed with why.
+inline ArchivedPage archivedPageOf(std::string ai, sync::SessionId before, const std::string& bytes) {
+    ArchivedPage page{std::move(ai), before, {}, false, {}};
+    sync::Sessions decoded;
+    try {
+        decoded.apply_string(bytes);
+    } catch (const std::exception&) {
+        page.failed = true;
+        page.why = "the server's list of archived sessions could not be read";
+        return page;
+    }
+    for (auto it = decoded.sessions().rbegin(); it != decoded.sessions().rend(); ++it)
+        if ((*it)->info.aiName == page.ai && (page.before == 0 || (*it)->id < page.before)) page.sessions.push_back(*it);
+    return page;
+}
+
 struct LinkPort {
     virtual ~LinkPort() = default;
     // The latest state; true if it changed since the last call that returned true. Never waits.
@@ -52,6 +81,13 @@ struct LinkPort {
     virtual void cancelVault() {}
     virtual bool finishVault(sync::SecretValue&, bool&) { return false; }
     virtual void requestHistory(sync::SessionId, std::uint64_t, std::uint64_t) {}
+    // Asks the server for a page of AI `ai`'s archived sessions below id `before` (0: the newest); its answer comes from
+    // takeArchived, later. Never waits. A link that cannot ask answers at once that it cannot.
+    virtual void requestArchived(const std::string& ai, sync::SessionId before) {
+        archived_.push_back({ai, before, {}, true, "this window's link cannot ask the server for archived sessions"});
+    }
+    // The pages that came since the last call, in the order asked.
+    virtual std::vector<ArchivedPage> takeArchived() { return std::exchange(archived_, {}); }
     // An action for the server, in order. Never waits.
     virtual std::uint64_t send(sync::Action action) = 0;
     // Asks the server for an image a reply of `session` names (`nexus-server reply-image`); its end comes from
@@ -64,6 +100,7 @@ struct LinkPort {
 
 private:
     std::vector<ImageFetch> unasked_;
+    std::vector<ArchivedPage> archived_;
 };
 
 } // namespace nexus

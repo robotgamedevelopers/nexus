@@ -357,6 +357,7 @@ void noCancelNoCue() {
 // no cancel. Plants: a new kind in kModalKinds, or a new popup kind in kPopupKinds, with no walk here; a modal kind that
 // is no popup kind.
 void everyKindWalked() {
+    walked.insert("archived");  // Command-L's list: its Escape walked in tests/window/test_session_menu.cpp
     std::set<std::string> named, popups;
     for (const char* kind : kPopupKinds) popups.insert(kind);
     for (const char* kind : kModalKinds) {

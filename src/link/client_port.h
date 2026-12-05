@@ -213,6 +213,45 @@ public:
         images_.push_back(std::move(job));
     }
 
+    // `nexus-server archived-page <ai> <before>` over the bootstrap's ssh, as a history page is asked, on a thread of its
+    // own (sync/hub.h Hub::archivedPage). Exit 0 is the page; 1 or 2 a server too old to know the command, or none
+    // running; anything else, the server not reached.
+    void requestArchived(const std::string& ai, sync::SessionId before) override {
+        std::packaged_task fetch([b = bootstrap_, run = run_, ai, before]() mutable {
+            auto verb = std::find(b.command.begin(), b.command.end(), "new");
+            if (verb == b.command.end())
+                return ArchivedPage{ai, before, {}, true,
+                    "the server command this window runs has no `new` to ask archived sessions in place of"};
+            *verb = "archived-page";
+            b.command.insert(b.command.end(), {ai, std::to_string(before)});
+            b.client.clear();
+            const auto result = run(bootstrapCommand(b), b.timeoutSeconds);
+            if (result.end == CommandResult::End::Exited && result.code == 0 && !result.out.empty())
+                return archivedPageOf(ai, before, result.out);
+            if (result.end == CommandResult::End::Exited && (result.code == 1 || result.code == 2))
+                return ArchivedPage{ai, before, {}, true, "the server lists no archived sessions (it is older than "
+                    "this window, or not running)"};
+            return ArchivedPage{ai, before, {}, true, "the server was not reached for its archived sessions"};
+        });
+        ArchivedJob job;
+        job.result = fetch.get_future();
+        job.worker = std::async(std::launch::async, [fetch = std::move(fetch), wake = wake_]() mutable {
+            fetch();
+            if (wake) wake();
+        });
+        archivedJobs_.push_back(std::move(job));
+    }
+
+    std::vector<ArchivedPage> takeArchived() override {
+        std::vector<ArchivedPage> done;
+        while (!archivedJobs_.empty() &&
+                archivedJobs_.front().result.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+            done.push_back(archivedJobs_.front().result.get());
+            archivedJobs_.erase(archivedJobs_.begin());
+        }
+        return done;
+    }
+
     std::vector<ImageFetch> takeImages() override {
         std::vector<ImageFetch> done;
         for (auto it = images_.begin(); it != images_.end();) {
@@ -228,7 +267,7 @@ public:
 
     // Ends the link: mosh's shutdown, so the server ends this session (up to two seconds, at quit).
     ~ClientPort() override { stopping_->store(true); }
-    void close() { stopping_->store(true); pages_.clear(); images_.clear(); link_.reset(); }
+    void close() { stopping_->store(true); pages_.clear(); images_.clear(); archivedJobs_.clear(); link_.reset(); }
 
 private:
     struct HistoryJob {
@@ -255,6 +294,11 @@ private:
         std::future<void> worker;
     };
     std::vector<ImageJob> images_;
+    struct ArchivedJob {
+        std::future<ArchivedPage> result;
+        std::future<void> worker;
+    };
+    std::vector<ArchivedJob> archivedJobs_;     // in the order asked; taken in that order
     ClientLink::Snapshot latest_;
     std::unique_ptr<ClientLink> link_;
 };

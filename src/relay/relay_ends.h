@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "link_port.h"
@@ -23,6 +24,9 @@ public:
     // An action for the server: the bytes to write. Its number is the relay's link's (relay/relay_life.h).
     std::string send(const sync::Action& action);
     std::string history(sync::SessionId id, std::uint64_t epoch, std::uint64_t before);
+    std::string archived(const std::string& ai, sync::SessionId before) { return archivedAskFrame(ai, before); }
+    // The pages of archived sessions the relay answered since the last call, in order.
+    std::vector<ArchivedPage> takeArchived() { return std::exchange(pages_, {}); }
     // Bytes the relay wrote. False, with why, once they are not the relay protocol (a Hello not this build's, a frame
     // that does not parse or apply): the caller ends that relay, and the reason is the state's problem.
     bool feed(const char* data, std::size_t size, std::string* why);
@@ -46,17 +50,19 @@ private:
     bool helloRead_ = false;
     LinkState shown_;
     bool changed_ = true;
+    std::vector<ArchivedPage> pages_;
 };
 
 // The relay's end.
 class RelayServer {
 public:
     struct Request {
-        enum class Kind { Action, History } kind = Kind::Action;
+        enum class Kind { Action, History, Archived } kind = Kind::Action;
         sync::Action action;            // with Action
         sync::SessionId session = 0;    // with History: requestHistory's arguments
         std::uint64_t epoch = 0;
-        std::uint64_t before = 0;
+        std::uint64_t before = 0;       // with History, and with Archived (requestArchived's, with ai)
+        std::string ai;
     };
 
     // The bytes to write first (this end's Hello).
@@ -67,6 +73,8 @@ public:
     std::vector<Request> take();
     // The bytes of a frame for the link's state.
     std::string state(const LinkState& s) { return writer_.frame(s); }
+    // The bytes of a frame that answers an ask for archived sessions.
+    std::string archived(const ArchivedPage& page) const { return archivedFrame(page); }
 
 private:
     FrameReader reader_;

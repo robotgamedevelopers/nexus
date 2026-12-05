@@ -46,14 +46,14 @@ endif()
 add_custom_target(store_checks DEPENDS store_test durable_test journal_walk store_lock_walk session_close_walk)
 add_dependencies(model_checks store_checks)
 
-foreach(group codec memfs journal journal_crash store ids store_crash driver migrate dequeue formats instance closed names lock
+foreach(group codec memfs journal journal_crash store ids store_crash driver migrate dequeue formats instance closed names archived lock
               start_order)
     add_test(NAME store_unit_${group} COMMAND store_test ${group})
     set_tests_properties(store_unit_${group} PROPERTIES LABELS unit TIMEOUT 60)
 endforeach()
 foreach(group restart resend crash batch batch_flush take migrate kinds switch_notice_reconnect answer_reconnect peer_reconnect compaction_reconnect bus_reconnect
               bus_history native_bus bus_sent_time native_bus_held ledger ledger_text
-              native_bus_outside native_bus_outside_session friend_status friend_notes friend_notes_hub native_bus_envelope close close_batch
+              native_bus_outside native_bus_outside_session friend_status friend_notes friend_notes_hub native_bus_envelope close close_batch reopen
               several_sessions)
     add_test(NAME durable_unit_${group} COMMAND durable_test ${group})
     set_tests_properties(durable_unit_${group} PROPERTIES LABELS unit TIMEOUT 60)
@@ -242,23 +242,36 @@ foreach(fault unlocked restore-first held-refused reader-busy no-gate)
                    WALKER store_lock_walk WALK 1 2000 --faulty-${fault})
 endforeach()
 
-# A session's life over the store (models/SessionLife.tla): made, closed, flushed and crashed. The spec on three places
-# and six ids, every invariant and ClosedStays; its reversed witnesses (a close still counted, a close told but never
-# made durable, a restart that mints from the count); the code's walks on four seeds checked step by step against it
+# A session's life over the store (models/SessionLife.tla): made, its turns, closed for good or archived, reopened,
+# flushed and crashed. The spec on two places and four ids, every invariant, ClosedStays and CleanReopen (three places
+# and five ids nightly); its reversed witnesses (a close still counted, a close told but never made durable, a restart
+# that mints from the count, a reopen of a session closed for good, one past the limit, one under a new id, one that
+# keeps the cut turn, one told but never made durable); the code's walks on four seeds checked step by step against it
 # (session_close_walk: the Hub over a DurableStore on MemFs); and the walks of the broken code rejected.
 set(session_models "${PROJECT_SOURCE_DIR}/models")
 store_tlc_test(tlc_session_life_spec SessionLife SessionLife.cfg pass WORKERS 2 MODELSDIR ${session_models})
+store_tlc_test(tlc_session_life_wide SessionLife SessionLifeWide.cfg pass WORKERS 2 NIGHTLY MODELSDIR ${session_models})
 store_tlc_test(tlc_session_life_counts_closed_rejected SessionLife witnesses/WSessionCountsClosed.cfg invariant
                PROPERTY CountIsOpen WORKERS 2 MODELSDIR ${session_models})
 store_tlc_test(tlc_session_life_volatile_close_rejected SessionLife witnesses/WSessionVolatileClose.cfg invariant
                PROPERTY CloseDurable WORKERS 2 MODELSDIR ${session_models})
 store_tlc_test(tlc_session_life_id_reuse_rejected SessionLife witnesses/WSessionIdReuse.cfg invariant
                PROPERTY IdsNeverReused WORKERS 2 MODELSDIR ${session_models})
+store_tlc_test(tlc_session_life_reopen_final_rejected SessionLife witnesses/WSessionReopenFinal.cfg action
+               PROPERTY ClosedStays WORKERS 2 MODELSDIR ${session_models})
+store_tlc_test(tlc_session_life_reopen_limit_rejected SessionLife witnesses/WSessionReopenLimit.cfg invariant
+               PROPERTY CountIsOpen WORKERS 2 MODELSDIR ${session_models})
+store_tlc_test(tlc_session_life_reopen_renumber_rejected SessionLife witnesses/WSessionReopenRenumber.cfg invariant
+               PROPERTY ReopenKeepsId WORKERS 2 MODELSDIR ${session_models})
+store_tlc_test(tlc_session_life_reopen_stale_rejected SessionLife witnesses/WSessionReopenStale.cfg action
+               PROPERTY CleanReopen WORKERS 2 MODELSDIR ${session_models})
+store_tlc_test(tlc_session_life_reopen_volatile_rejected SessionLife witnesses/WSessionReopenVolatile.cfg invariant
+               PROPERTY ReopenDurable WORKERS 2 MODELSDIR ${session_models})
 foreach(seed 1 2 3 4)
     store_tlc_test(tlc_session_life_trace_seed_${seed} SessionLifeTrace SessionLifeTrace.cfg pass WORKERS 1
                    MODELSDIR ${session_models} WALKER session_close_walk WALK ${seed} 300)
 endforeach()
-foreach(fault count volatile)
+foreach(fault count volatile vreopen stale)
     store_tlc_test(tlc_session_life_trace_${fault}_rejected SessionLifeTrace SessionLifeTrace.cfg invariant
                    PROPERTY Matches WORKERS 1 MODELSDIR ${session_models} WALKER session_close_walk
                    WALK 1 300 --fault ${fault})

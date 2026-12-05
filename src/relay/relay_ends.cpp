@@ -44,6 +44,15 @@ bool RelayClient::feed(const char* data, std::size_t size, std::string* why) {
             helloRead_ = true;
             continue;
         }
+        if (frame.kind == FrameKind::Archived) {
+            ArchivedPage page;
+            if (!readArchived(frame.body, &page, why)) {
+                *why = std::string(kRelay) + " sent " + *why;
+                return false;
+            }
+            pages_.push_back(std::move(page));
+            continue;
+        }
         if (frame.kind != FrameKind::State) {
             *why = std::string(kRelay) + " sent a frame of kind " + std::to_string(static_cast<int>(frame.kind)) +
                 ", which only a window sends";
@@ -105,6 +114,9 @@ bool RelayServer::feed(const char* data, std::size_t size, std::string* why) {
         } else if (frame.kind == FrameKind::History) {
             r.kind = Request::Kind::History;
             ok = readHistory(frame.body, &r.session, &r.epoch, &r.before, why);
+        } else if (frame.kind == FrameKind::ArchivedAsk) {
+            r.kind = Request::Kind::Archived;
+            ok = readArchivedAsk(frame.body, &r.ai, &r.before, why);
         } else {
             *why = "a frame of kind " + std::to_string(static_cast<int>(frame.kind)) + ", which only a relay sends";
         }

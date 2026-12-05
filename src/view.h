@@ -325,6 +325,37 @@ struct SessionMenuView {
     std::vector<PrLayoutNode> rowTexts;         // each row's text
 };
 
+// Command-L's list of an AI's archived sessions (view.cpp archivedDialog; AGENTS.md "Sessions"): a modal over the
+// window, newest first, paged by the server (`nexus-server archived-page`): the first page is asked as it opens, and
+// the next once the highlight or the wheel reaches the last row held. Up and Down move the highlight, Enter or a click
+// reopens the session (View::reopenSession), Escape closes it with nothing sent.
+struct ArchivedListView {
+    struct Row {
+        std::uint64_t id = 0;
+        std::string label;              // sync/tab_sessions.h sessionLabel
+        std::uint64_t archivedMs = 0;   // when it was archived (the server's wall clock); 0: not known
+    };
+    static constexpr std::size_t kShown = 8;   // rows shown at once; the wheel and the arrows move through the rest
+    std::size_t tab = ~std::size_t(0);  // the Tab::id it was opened on; ~0 while it is closed
+    std::string ai;                     // whose archived sessions
+    std::vector<Row> rows;              // the pages so far, newest first
+    std::size_t highlight = 0;
+    std::size_t top = 0;                // the first row shown
+    bool asking = false;                // a page is asked and not answered
+    std::uint64_t askedBelow = 0;       // the bound of the page asked (0: the newest)
+    bool end = false;                   // the server has no more
+    std::string problem;                // why no page came
+    bool shown = false;                 // the dialog showed last round
+    std::vector<PrLayoutNode> rowNodes; // the rows shown, as the last round built them (rowNodes[i] is rows[top + i])
+    bool open() const { return tab != ~std::size_t(0); }
+    // Closed, all it held forgotten; `shown` stays for the next round to close Prax's dialog.
+    void close() {
+        const bool was = shown;
+        *this = ArchivedListView{};
+        shown = was;
+    }
+};
+
 // The account menu that drops from the active AI's tab on a touch screen, and the signed-in accounts dialog, the /account
 // card and the /logout dialog (account_menu.h, docs/accounts.md "Switching accounts"). The menu's gesture is fed the
 // pointer by routeAccountMenu before the tab strip sees it; the menu draws below the tab's highlight and changes nothing about the tab. On a desktop
@@ -354,7 +385,7 @@ struct AccountMenuView {
 // in kModalKinds too (below), and every other is a popup with no cancel.
 inline constexpr const char* kPopupKinds[] = {"disconnected", "refusal", "account_selector", "sign_in",
     "account_dialog", "account_modal", "secret", "server", "lock", "dashboard_failed", "connecting",
-    "terminal_problem", "no_tabs", "help", "archive"};
+    "terminal_problem", "no_tabs", "help", "archive", "archived"};
 
 // The pictures the window draws from an image's bytes: a pasted image's stamp, a sent image in the person's bubble,
 // an image an AI's reply names. Each is loaded off the frame thread, once for its bytes: the texture source opened and,
@@ -736,6 +767,12 @@ struct View {
     PrLayoutNode archiveQuestion = kPrLayoutNodeNone;   // the question's text, in the card's body
     std::function<std::uint64_t()> shownSession;
     std::function<void(std::uint64_t)> archiveSession;
+    // Command-L on an AI's tab: its archived sessions (ArchivedListView). askArchived asks the server for the page of
+    // the AI's below an id (0: the newest; LinkPort::requestArchived); reopenSession sends the reopen of one and has the
+    // tab show it once the server holds it again (sync::ActionKind::Reopen, Mirror::awaitReopen).
+    ArchivedListView archived;
+    std::function<void(const std::string&, std::uint64_t)> askArchived;
+    std::function<void(std::uint64_t)> reopenSession;
     std::function<void()> closeSession;         // /close confirmed on an AI's tab: a close of the session it shows,
                                                 // for the server to decide (sync/client.h closeActions); unset, none
     // With a server: the AI's text still growing in the session an AI's tab (by Tab::id) shows, the open entry
@@ -1044,7 +1081,7 @@ bool helpInput(View& view, PrUi* ui, const PrAppEvent& e);
 // them, as ever. The Escape test (tests/window/test_modal_escape.cpp) walks every kind and holds both lists together; a
 // new modal names its kind in both.
 inline constexpr const char* kModalKinds[] = {"help", "secret", "server", "account_dialog", "account_modal",
-    "account_selector", "archive"};
+    "account_selector", "archive", "archived"};
 // The topmost modal that shows (a kModalKinds entry), or null when none does.
 const char* openModal(const View& view);
 // Escape out of a modal: the one path every modal's Escape goes through (Glenn, 2026-12-03: "Feels like we should have

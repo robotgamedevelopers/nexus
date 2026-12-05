@@ -1,11 +1,12 @@
 // A seeded random walk of one AI's tab and its sessions (src/sync/tab_sessions.h, src/sync/mirror.h Mirror::show and
 // awaitNew), written as a trace for TLC to check against models/TabSessions.tla (TabSessionsTrace.tla):
 //
-//   tab_sessions_walk <seed> <steps> <out.tla> [--faulty-new | --faulty-first]
+//   tab_sessions_walk <seed> <steps> <out.tla> [--faulty-new | --faulty-first | --faulty-reopen]
 //
-// The walk plays the server (it makes sessions with the AI, with the next id, closes them, and answers the window's
-// create by making its session or refusing it, moving Sessions::nextAction past it) and the person (a pick
-// of a session by id, Command-N), and drives the real Mirror over a real Model and the real newSession, as the window's
+// The walk plays the server (it makes sessions with the AI, with the next id, archives them, reopens one as another
+// window would, and answers the window's create or reopen by making or reopening its session or refusing it, moving
+// Sessions::nextAction past it) and the person (a pick of a session by id, Command-N, Command-L's pick of an archived
+// session), and drives the real Mirror over a real Model and the real newSession, as the window's
 // frame does (frame_host.cpp). Each record names the step and the code's state after it: the server's sessions, the
 // ids the window holds, the session the tab shows, and the new session it awaits. A choice the code refuses is recorded
 // as such (nopick, nonew), and the spec must have no such step there either. After every step the tab's transcript must be the shown session's.
@@ -15,6 +16,8 @@
 //                   that state (a deadlock).
 //   --faulty-first  after every state the window shows the AI's first session again, whatever the person chose.
 //                   No step of the spec reaches that state (a deadlock).
+//   --faulty-reopen Command-L sends the reopen and forgets to await it, so the tab stays where it was when the session
+//                   comes back: no step of the spec reaches that state (a deadlock).
 
 #include <cstdint>
 #include <cstdio>
@@ -55,7 +58,7 @@ public:
     bool faultFired() const { return fired_; }
 
     void step() {
-        switch (below(10)) {
+        switch (below(13)) {
         case 0:
         case 3:
             if (next_ > kMaxId) return receive();
@@ -68,12 +71,50 @@ public:
             std::advance(it, static_cast<long>(below(open_.size())));
             const SessionId id = *it;
             open_.erase(it);
+            gone_.insert(id);
             record("close", static_cast<int>(id));
             return;
         }
+        case 10: {
+            // Command-L's pick: an archived session the window does not hold (a page of the server's named it), reopened
+            // (sync::ActionKind::Reopen) and awaited back (Mirror::awaitReopen).
+            if (asked_ != 0 || gone_.empty() || mirror_.session(tab_) == 0) return receive();
+            auto it = gone_.begin();
+            std::advance(it, static_cast<long>(below(gone_.size())));
+            if (state_.find(*it) != nullptr) return receive();
+            back_ = *it;
+            asked_ = action_++;
+            answered_ = false;
+            if (fault_ == "reopen") fired_ = true;
+            else mirror_.awaitReopen(tab_, back_, asked_);
+            return record("reopen", static_cast<int>(back_));
+        }
+        case 11: {
+            // Another window reopens one of the AI's archived sessions.
+            if (gone_.empty()) return receive();
+            auto it = gone_.begin();
+            std::advance(it, static_cast<long>(below(gone_.size())));
+            const SessionId id = *it;
+            gone_.erase(it);
+            open_.insert(id);
+            return record("unarchive", static_cast<int>(id));
+        }
         case 2:
-            // The server answers the window's create: makes its session, or refuses it.
+            // The server answers the window's create: makes its session, or refuses it; or its reopen: opens the
+            // archived session again, or refuses it (the limit, or another window reopened it first).
             if (asked_ == 0) return receive();
+            if (back_ != 0) {
+                const bool made = gone_.contains(back_) && open_.size() < Limits{}.sessions && below(4) != 0;
+                if (made) {
+                    gone_.erase(back_);
+                    open_.insert(back_);
+                }
+                served_ = asked_ + 1;
+                asked_ = 0;
+                back_ = 0;
+                answered_ = true;
+                return record("serveback", made ? 1 : 0);
+            }
             {
                 const bool made = next_ <= kMaxId && below(3) != 0;
                 if (made) open_.insert(next_++);
@@ -179,6 +220,7 @@ private:
         r << "[op |-> \"" << op << "\", arg |-> " << arg << ", open |-> " << set(open_) << ", nextId |-> " << next_
           << ", held |-> " << set(held) << ", shown |-> " << shown << ", want |-> " << mirror_.awaiting(tab_)
           << ", asked |-> " << (asked_ != 0 ? "TRUE" : "FALSE") << ", answered |-> " << (answered_ ? "TRUE" : "FALSE")
+          << ", gone |-> " << set(gone_) << ", back |-> " << mirror_.reopening(tab_) << ", askedBack |-> " << back_
           << "]";
         trace_.push_back(r.str());
     }
@@ -197,6 +239,8 @@ private:
     Mirror mirror_;
     Sessions state_;
     std::set<SessionId> open_;
+    std::set<SessionId> gone_;      // the AI's archived sessions the server keeps
+    SessionId back_ = 0;            // the archived session the window's outstanding reopen names
     SessionId next_ = 2;
     // The server's side of the window's creates: the action number of the one outstanding (0 for none), the next
     // action number the window sends, the one the server takes next (Sessions::nextAction), and whether it answered the
@@ -214,8 +258,10 @@ int main(int argc, char** argv) {
     std::string fault;
     if (argc == 5 && std::strcmp(argv[4], "--faulty-new") == 0) fault = "new";
     else if (argc == 5 && std::strcmp(argv[4], "--faulty-first") == 0) fault = "first";
+    else if (argc == 5 && std::strcmp(argv[4], "--faulty-reopen") == 0) fault = "reopen";
     if (argc != 4 && fault.empty()) {
-        std::fprintf(stderr, "usage: tab_sessions_walk <seed> <steps> <out.tla> [--faulty-new | --faulty-first]\n");
+        std::fprintf(stderr, "usage: tab_sessions_walk <seed> <steps> <out.tla> [--faulty-new | --faulty-first | "
+                             "--faulty-reopen]\n");
         return 2;
     }
     const std::uint64_t seed = std::strtoull(argv[1], nullptr, 10);

@@ -1898,6 +1898,82 @@ void test_names() {
     }
 }
 
+// An archived session (Info::archived, archived_ms; the trailing tag 0xAA, written only beside the closed tag 0xA5):
+// the record carries 0xA5 then 0xAA and the time, so a reader from before, which skips the unknown tag, reads the
+// session as closed for good; across a crash and a compaction it reads back archived with its time; a reopen is the
+// info with neither tag, and the session reads back open; the tag without the closed one means nothing. Plants: drop
+// get_archived from the snapshot read (the compacted check fails); write the tag without 0xA5 (the record check fails).
+void test_archived() {
+    MemFs fs;
+    StoreOptions small;
+    small.compact_bytes = 1;
+    {
+        Opened o = open_store(fs);
+        CHECK_OK(o.st);
+        CHECK_OK(o.s->commit(1, made("ada", {append("hello")})));
+        CHECK_OK(o.s->commit(2, made("ada")));
+        Change c = info("ada");
+        c.info.closed = true;
+        c.info.archived = true;
+        c.info.archived_ms = 1764892800123;
+        CHECK_OK(o.s->commit(1, std::vector<Change>{c}, "w1", 1));
+        CHECK(o.s->session(1)->info.closed && o.s->session(1)->info.archived);
+        // The tag alone, on an open session, is not written and reads as nothing.
+        Change open2 = info("ada");
+        open2.info.archived = true;
+        open2.info.archived_ms = 7;
+        CHECK_OK(o.s->commit(2, std::vector<Change>{open2}, "w1", 2));
+        CHECK(!o.s->session(2)->info.closed);
+    }
+    {
+        Journal j(fs, "store");
+        Journal::Recovery r;
+        CHECK_OK(j.open(r));
+        Writer tail;
+        tail.u8(0xA5);
+        tail.u8(0xAA);
+        tail.u64(1764892800123);
+        const auto& want = tail.out();
+        CHECK(r.records.size() >= 2);
+        if (r.records.size() >= 2) {
+            const auto& archive = r.records[r.records.size() - 2];
+            CHECK(std::search(archive.begin(), archive.end(), want.begin(), want.end()) != archive.end());
+        }
+    }
+    fs.crash(fs.plan_all(false));
+    {
+        Opened o = open_store(fs, small);
+        CHECK_OK(o.st);
+        CHECK(o.s != nullptr && o.s->session(1)->info.closed && o.s->session(1)->info.archived &&
+              o.s->session(1)->info.archived_ms == 1764892800123);
+        CHECK(o.s != nullptr && !o.s->session(2)->info.archived && o.s->session(2)->info.archived_ms == 0);
+        CHECK_OK(o.s->commit(3, made("cy")));    // compacts: the snapshot carries the tag
+    }
+    fs.crash(fs.plan_all(false));
+    {
+        Opened o = open_store(fs, small);
+        CHECK_OK(o.st);
+        CHECK(o.s != nullptr && o.s->session(1)->info.archived && o.s->session(1)->info.archived_ms == 1764892800123 &&
+              o.s->session(1)->transcript.size() == 1 && o.s->session(1)->transcript[0].text == "hello");
+        // The reopen: the info with neither tag, the same id, the transcript kept.
+        CHECK_OK(o.s->commit(1, std::vector<Change>{info("ada")}, "w1", 3));
+        CHECK(!o.s->session(1)->info.closed && !o.s->session(1)->info.archived && o.s->next_session() == 4);
+    }
+    fs.crash(fs.plan_all(false));
+    {
+        Opened o = open_store(fs, small);
+        CHECK_OK(o.st);
+        CHECK(o.s != nullptr && !o.s->session(1)->info.closed && !o.s->session(1)->info.archived &&
+              o.s->session(1)->transcript.size() == 1 && o.s->next_session() == 4);
+        CHECK_OK(o.s->commit(4, made("dee")));   // compacts again: the reopened session stays open
+    }
+    {
+        Opened o = open_store(fs, small);
+        CHECK_OK(o.st);
+        CHECK(o.s != nullptr && !o.s->session(1)->info.closed && !o.s->session(1)->info.archived);
+    }
+}
+
 // ---- lock ----
 
 // The store's lock (Fs::lock, Store::open, Store::inspect; models/store/StoreLock.tla) on MemFs: on the store's
@@ -2218,6 +2294,7 @@ const Group kGroups[] = {
     {"instance", test_instance},
     {"closed", test_closed},
     {"names", test_names},
+    {"archived", test_archived},
     {"formats", test_formats},
     {"lock", test_lock},
     {"start_order", test_start_order},

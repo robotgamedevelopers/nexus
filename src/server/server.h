@@ -111,6 +111,10 @@ int servicesCommand(const Paths& p, const std::vector<std::string>& args);
 // has the store (it holds the lock): the store is not read under a writer.
 int vaultWindow(const Paths& paths, const std::vector<std::string>& args, const std::string& self);
 int historyCommand(const Paths& p, const std::vector<std::string>& args);
+// `nexus-server archived-page <ai> <before>`, run by a window over its bootstrap (link/client_port.h requestArchived):
+// a page of the AI's archived sessions with ids below `before` (0: from the newest), newest first (sync/hub.h
+// Hub::archivedPage), as a state's bytes on standard output, exit 0; 1 for bad arguments or no server.
+int archivedCommand(const Paths& p, const std::vector<std::string>& args);
 // `nexus-server reply-image <session> <path>`: an image a reply names, for a window (server/reply_image.h).
 int replyImageCommand(const Paths& p, const std::vector<std::string>& args);
 int storeCommand(const Paths& p, const std::vector<std::string>& args);

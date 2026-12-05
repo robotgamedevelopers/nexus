@@ -2,7 +2,8 @@
 // (sync/sessions.h). Which session an AI's tab shows is the window's own, kept here and nowhere on the server or the
 // wire: the AI's first session (the lowest id) in the first state that holds one, and that one from then on, until
 // the person chooses another of the AI's sessions from the tab's list (show; sync/tab_sessions.h), makes a new one in
-// the tab (awaitNew: the tab shows it once a state holds it), or the server holds it no more (the person closed it):
+// the tab (awaitNew: the tab shows it once a state holds it), reopens an archived one (awaitReopen: the same, by its
+// id), or the server holds it no more (the person closed it):
 // then the AI's first session in the state, from its start (models/TabSessions.tla). The
 // mirror appends the session's closed entries in order, each once. Changes to the server's bus sender list can hide
 // or reveal bus rows within those entries. An entry still open (the AI's text as it grows) is not
@@ -77,6 +78,13 @@ public:
     void awaitNew(std::size_t tabId, SessionId above, std::uint64_t action);
     // The id above which the tab (by Tab::id) awaits a new session; 0 when it awaits none.
     SessionId awaiting(std::size_t tabId) const;
+    // Command-L on the AI tab `tabId`: the window sent a reopen of archived session `id`, as action number `action`.
+    // The tab shows it, as show would, once a state holds it; a state past `action` that holds none ends the wait (the
+    // server refused it: the limit on open sessions). It replaces any new session awaited, and a pick replaces it
+    // (models/TabSessions.tla ReopenShown).
+    void awaitReopen(std::size_t tabId, SessionId id, std::uint64_t action);
+    // The session the tab (by Tab::id) awaits back; 0 when it awaits none.
+    SessionId reopening(std::size_t tabId) const;
 
     // Forgets the tab (by Tab::id) whose AI left the server's list (sync/client.h applyAIs): the session it
     // showed and what it showed of it. Ids are never reused, so an AI that comes back has a new tab, which starts
@@ -115,7 +123,8 @@ private:
     std::map<std::size_t, SessionId> session_;   // tab id -> the session it shows: the window's own, never sent
     struct Awaited {
         SessionId above = 0;        // the tab awaits the AI's first session above this id (Command-N)
-        std::uint64_t action = 0;   // the create's action number; 0 when not known
+        std::uint64_t action = 0;   // the create's (or the reopen's) action number; 0 when not known
+        SessionId back = 0;         // or: the tab awaits this archived session back (Command-L), with above 0
     };
     std::map<std::size_t, Awaited> awaiting_;  // tab id -> the new session it awaits
     std::map<SessionId, std::string> drafts_;  // the drafts of sessions no tab shows now, kept for their return

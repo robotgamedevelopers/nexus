@@ -82,7 +82,10 @@ constexpr std::uint32_t kOldestServer = kActsFormat;
 // false, which is the browser flow it always had.
 // SessionInfo.name, harness_name and prompt_name (a session's names, docs/formats.md "Session names") read through: an
 // older window skips them and labels the session from the prompts it holds; an older server leaves them empty.
-constexpr std::uint64_t kSchemaBuild = 0xdec9cf525bc07776ull;
+// SessionInfo.archived_ms and the action Reopen (Command-L, docs/formats.md "Archived sessions") read through: an older
+// window skips the time and never sends a reopen; a window sends Reopen only for a session a server's page of archived
+// sessions named (`nexus-server archived-page`), which an older server has no verb for, so it never reads one.
+constexpr std::uint64_t kSchemaBuild = 0xc86edbd845397cd9ull;
 
 // What each end says first on a link (schema/Nexus.schema table Hello): the format it speaks (proto), the oldest of
 // the other end it works with (minPeer), and schema's build version of the tables it speaks (schema; 0: an end from

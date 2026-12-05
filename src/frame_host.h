@@ -408,6 +408,9 @@ struct FrameHost {
     void pollBackground();
     // The images replies name (reply_images.h): the asks that ended taken in, the next asks made, what is not drawn let go.
     void stepImages();
+    // Command-L's pages of archived sessions (View::archived): those that came taken in, the next asked when the list
+    // reached its last row.
+    void stepArchived();
     // The "Disconnected" card's notice, at the frame's `time` (seconds): View::disconnected from it.
     void stepDisconnect(double time);
 
