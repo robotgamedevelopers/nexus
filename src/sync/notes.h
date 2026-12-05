@@ -7,6 +7,12 @@
 // it in `scheduled` and may `cancel` it, and a wake an AI set for itself shows it as waiting (its pip glows, and `who`
 // says "waiting until <time>").
 //
+// A timer is a wake that repeats: nexus_bus_send with `every` (a duration, 5m to 30d) and a `key`, first due at `at` or
+// `in` if given, else one `every` from now. After each delivery its next time is the first of its cadence (its first
+// time, plus whole multiples of `every`) after now, so the times it missed while its AI was busy, signed out, out of
+// credits or the server was down are one delivery, never a burst. It stays pending until it is cancelled, or replaced
+// by a wake of the same key; it does not show its AI as waiting.
+//
 // The board is put on and taken off, never delivered: a note posted to no one is on the shared board every nexus AI
 // sees; one posted to another AI is on that AI's part of the board, seen by it and by the poster; one posted to the
 // poster itself is private. A note may carry files, copied into the board's store when it is posted. Posting never
@@ -28,6 +34,8 @@ inline constexpr std::size_t kMaxNoteChars = 4000;             // a note's or a 
 inline constexpr std::size_t kBoardShown = 20;                 // `board` lists the newest this many open notes
 inline constexpr std::size_t kMaxOpenPerAuthor = 50;           // pending wakes, and open board notes, each
 inline constexpr std::uint64_t kMaxWakeAheadMs = 30ull * 24 * 60 * 60 * 1000;
+inline constexpr std::uint64_t kMinEveryMs = 5ull * 60 * 1000;                // a timer's shortest period
+inline constexpr std::uint64_t kMaxEveryMs = 30ull * 24 * 60 * 60 * 1000;     // and its longest
 inline constexpr std::uint64_t kMaxFileBytes = 10ull * 1024 * 1024;
 inline constexpr std::uint64_t kMaxNoteBytes = 50ull * 1024 * 1024;
 inline constexpr std::size_t kMaxFilesPerNote = 20;
@@ -47,6 +55,11 @@ struct Wake {
     // first session). Kept in the file as a record of its own after the wake's ("wake-session"), so a wake without one
     // is written as before.
     std::uint64_t session = 0;
+    // A timer's period, in milliseconds (0: a wake delivered once), and the first time of its cadence (its first due):
+    // it is due at start + n * every. Kept in the file as a record of its own after the wake's ("wake-every"), so a
+    // wake that does not repeat is written as before.
+    std::uint64_t every = 0;
+    std::uint64_t start = 0;
     bool operator==(const Wake&) const = default;
 };
 
@@ -87,18 +100,30 @@ std::string utcMinute(std::uint64_t unixMs);
 std::optional<std::uint64_t> parseUtc(const std::string& text);
 // A duration: one or more <number><unit>, unit s, m, h or d ("40m", "1h30m", "2d"); positive.
 std::optional<std::uint64_t> parseDuration(const std::string& text);
+// A duration as parseDuration reads it, in its largest units: "1d", "2h30m", "45m", "90s" -> "1m30s".
+std::string durationText(std::uint64_t ms);
 // UTF-8 characters in text (bytes that do not begin a character are not counted).
 std::size_t characters(const std::string& text);
 
 // A wake's due time from `at` or `in` (exactly one given), checked against now and the 30-day limit; nullopt with why.
 std::optional<std::uint64_t> wakeTime(const std::string& at, const std::string& in, std::uint64_t now, std::string* why);
+// A timed message's first due and period (0: once) from `at`, `in` and `every`: with `every` (5m to 30d, and a `key`),
+// first at `at` or `in` if given, else one `every` from now; without it, as wakeTime. nullopt with why.
+struct WakeTime {
+    std::uint64_t due = 0, every = 0;
+};
+std::optional<WakeTime> wakeSchedule(const std::string& at, const std::string& in, const std::string& every,
+                                     const std::string& key, std::uint64_t now, std::string* why);
+// A timer's next due after now: the first start + n * every (n >= 0) that is strictly after now.
+std::uint64_t nextDue(std::uint64_t start, std::uint64_t every, std::uint64_t now);
 
 // Post a wake; its id, or empty with why. `isAI` says whether a name is a nexus AI. With a `key` (a slug: a-z, 0-9
 // and -, at most 64, starting with a letter or digit), a pending wake of the same author and key is replaced, its id
 // put in *replaced.
 std::string postWake(Notes& notes, const std::string& author, const std::string& to, const std::string& subject,
                      const std::string& body, std::uint64_t due, std::uint64_t now, bool toIsAI, std::string* why,
-                     const std::string& key = {}, std::string* replaced = nullptr, std::uint64_t session = 0);
+                     const std::string& key = {}, std::string* replaced = nullptr, std::uint64_t session = 0,
+                     std::uint64_t every = 0);
 // Whether `key` is a wake's key as postWake takes it.
 bool wakeKey(const std::string& key);
 // The wakes due at now, earliest first (ties by posting order).
@@ -108,15 +133,23 @@ std::vector<Wake> dueWakes(const Notes& notes, std::uint64_t now);
 // has a turn open or cannot take a message now (NoMidTurn); else Deliver.
 enum class WakeStep { Wait, Deliver, Done };
 WakeStep wakeStep(bool recipientBusy, bool delivered);
-// Remove a wake (delivered): false when it was not pending.
+// The id a wake's delivery is receipted by (Hub::deliverNote): its own id for a wake delivered once; for a timer, its id
+// and the due time of this delivery ("nw-...@<ms>"), so that each of its deliveries is once (FiresOnce) and the receipt
+// of one never reads as the next's (models/RepeatWakes.tla DoneOnlyIfDelivered).
+std::string deliveryId(const Wake& w);
+// Remove a wake (delivered, or its recipient gone): false when it was not pending.
 bool removeWake(Notes& notes, const std::string& id);
+// A wake delivered at now: one delivered once is removed; a timer's due moves to nextDue (models/RepeatWakes.tla
+// Deliver). False when it was not pending.
+bool wakeDelivered(Notes& notes, const std::string& id, std::uint64_t now);
 // Cancel a wake, by its author or its recipient: the line to answer with; false with why.
 bool cancelWake(Notes& notes, const std::string& ai, const std::string& id, std::string* why);
-// The earliest wake `ai` set for itself, pending; 0 for none (its pip glows while there is one).
+// The earliest wake `ai` set for itself, pending and not a timer; 0 for none (its pip glows while there is one: a timer
+// that comes back every day would keep it glowing, so it does not count).
 std::uint64_t waitingUntil(const Notes& notes, const std::string& ai);
 // The prompt a wake is delivered as.
 std::string wakePrompt(const Wake& w);
-// `scheduled`: the wakes `ai` set and the ones set for it, pending.
+// `scheduled`: the wakes `ai` set and the ones set for it, pending; a timer with "every <d>" after its next time.
 std::string scheduledText(const Notes& notes, const std::string& ai);
 
 // Whether `ai` sees note n on its board (and may read it): shared, posted by it, or posted to it.

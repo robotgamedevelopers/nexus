@@ -20,7 +20,9 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "model.h"
@@ -64,7 +66,8 @@ public:
     bool compacting(std::size_t id) const;
 
     // The person chose session `id` for the AI tab at index `i` (sync/tab_sessions.h): from now on the tab shows it,
-    // from its start, as a new tab does; the draft and the held message stay. The next apply brings its entries. Any new
+    // from its start, as a new tab does. Each session keeps its own draft: the tab's draft is kept for the session it
+    // left, and the draft it had for `id` comes back (empty for none). The next apply brings its entries. Any new
     // session the tab awaited is no longer awaited: the person's choice wins. False, and the transcript as it was,
     // unless `id` is a session of the tab's AI in `state` other than the one it shows (one that is not the AI's
     // changes nothing at all).
@@ -76,12 +79,71 @@ public:
     void awaitNew(std::size_t tabId, SessionId above, std::uint64_t action);
     // The id above which the tab (by Tab::id) awaits a new session; 0 when it awaits none.
     SessionId awaiting(std::size_t tabId) const;
+    // Command-N as the window does it (Glenn, 2026-12-04: "Do not even show \"a new session with rowan is being made\"
+    // just queue up anything i type and enter in prompt the end."): awaitNew, and the new session's page at once, in
+    // the frame of the press: the tab at index `i` keeps the contents and draft of the session it shows (setKept), and
+    // its transcript and prompt are empty. session() still names the session it showed until the new one comes; the
+    // tab is pending meanwhile. When it comes it takes the tab with nothing cleared or swapped (what was typed stays);
+    // a refused create puts the tab back on the session it showed, as it kept it.
+    void awaitNewShown(Model& model, std::size_t i, SessionId above, std::uint64_t action);
+    // Whether the tab (by Tab::id) shows a new session's page that the server has not made yet.
+    bool pending(std::size_t tabId) const;
+    // How a pending tab's wait ended, once, for FrameHost to send or give back what was typed meanwhile: Made with the
+    // new session's id, Refused (the create answered with none), Left (the person picked another session), Closed
+    // (the person closed the page, closeNewPage); None while it waits, or when there was no pending wait.
+    enum class WaitEnd { None, Made, Refused, Left, Closed };
+    std::pair<WaitEnd, SessionId> takeWaitEnd(std::size_t tabId);
+
+    // Command-W on the new session's page before the server made it (Glenn, 2026-12-04: "please always, immediately,
+    // close that new session window, clean it up in the background as needed. user input cmd-w must have instant
+    // feedback."): in this frame the tab at index `i` goes back to the session it showed, as it kept it at the press,
+    // its draft with what was typed on the page after it (leaveNewPage), and the wait ends Closed. The create is not
+    // taken back: the session it makes is remembered, never shown, and archived once a state holds it (takeArchives);
+    // a create the server refuses leaves nothing to archive, and one not sent yet (createDue) is never sent. False,
+    // and nothing changed, when the tab shows no such page (models/TabSessions.tla CloseNew).
+    bool closeNewPage(Model& model, std::size_t i, const Sessions& state);
+    // The sessions made by creates whose page was closed (closeNewPage), each once, as the state that first holds it
+    // was applied: for FrameHost to archive (sync::closeActions with `archive`).
+    std::vector<SessionId> takeArchives() { return std::exchange(archives_, {}); }
+    // The sessions the window archived that way and the state still holds: never shown, picked or given way to.
+    bool archived(SessionId id) const { return archived_.contains(id); }
+    const std::set<SessionId>& archivedSessions() const { return archived_; }
+    // The mark of the create of a page closed (closeNewPage) or left by a pick (show) whose answer the window has not
+    // seen yet (0: none), by Tab::id. A left page's session is kept, never archived; either way the next Command-N's
+    // create waits for that answer (awaitNewDeferred), so the window tells the sessions apart.
+    SessionId dropping(std::size_t tabId) const;
+    // Command-N on the AI tab at index `i` while a closed page's create is still with the server (dropping): its page
+    // at once, as awaitNewShown, but the create waits until the closed one is answered, so the window tells the two
+    // sessions apart (one create with the server at a time); createDue says when to send it.
+    void awaitNewDeferred(Model& model, std::size_t i);
+    // Whether the tab (by Tab::id) holds such a page whose create may go now (the closed one answered); whether it
+    // holds one at all.
+    bool createDue(std::size_t tabId) const;
+    bool deferred(std::size_t tabId) const;
+    // The deferred create sent, as action `action`, awaiting the AI's first session above `above` (newSession's mark).
+    void createSent(std::size_t tabId, SessionId above, std::uint64_t action);
+    // The deferred create refused before it went (newSession said no: the sessions full): as a create the server
+    // refused, the tab goes back to the session it showed and the wait ends Refused.
+    void createRefused(Model& model, std::size_t i, const Sessions& state);
+    // Whether Command-N in the tab would make a second new session: a new one awaited or deferred (newSession's
+    // `awaiting`).
+    SessionId newOnItsWay(std::size_t tabId) const;
 
     // Forgets the tab (by Tab::id) whose AI left the server's list (sync/client.h applyAIs): the session it
     // showed and what it showed of it. Ids are never reused, so an AI that comes back has a new tab, which starts
     // from the session's first entries as any new tab does.
     void forget(std::size_t id);
     void clearOpen(std::size_t tabId);
+
+    // How many sessions each AI tab keeps the contents of once it switches away from them (Command-N, Command-W's
+    // fall-back, the session menu), so that switching back shows them in the same frame (Glenn, 2026-12-04: "the old
+    // session should maintain its contents so i can switch to it instantly."): the transcript as the window held it and
+    // what it had shown of it, brought up to date by the next apply from where it left off. The least recently left
+    // goes first past the bound; 0 keeps none (each switch starts the session from its tail, as before). The window
+    // sets it from ui_style sessions_kept_per_tab.
+    void setKept(std::size_t perTab) { keptPerTab_ = perTab; }
+    // Whether the tab (by Tab::id) keeps session `id`'s contents.
+    bool keeps(std::size_t tabId, SessionId id) const { return kept_.contains({tabId, id}); }
 
 private:
     struct BusSlot {
@@ -107,14 +169,44 @@ private:
     };
     static bool reconcileBus(Model& model, std::size_t tab, Shown& seen, const SessionView& view);
     // The tab at index i shows `view` from its start: the transcript only goes, what the person holds to send stays.
-    void restart(Model& model, std::size_t i, const SessionView& view);
+    // `keepLeaving`: the session it leaves keeps its contents (keep).
+    void restart(Model& model, std::size_t i, const SessionView& view, bool keepLeaving = true);
+    // The tab at index i keeps the contents of `from`, the session it leaves, the least recently left going past the
+    // bound.
+    void keep(Model& model, std::size_t i, SessionId from);
+    // The tab at index i leaves the new session's page before the session came, for `to`: its draft comes back with
+    // what was typed on the page after it.
+    void leaveNewPage(Model& model, std::size_t i, SessionId to);
+    // The tab at index i goes to session `to` by the person's choice (show, Command-N): its draft is kept for the
+    // session it leaves, and `to`'s comes back.
+    void swapDraft(Model& model, std::size_t i, SessionId to);
     std::map<std::size_t, SessionId> session_;   // tab id -> the session it shows: the window's own, never sent
     struct Awaited {
         SessionId above = 0;        // the tab awaits the AI's first session above this id (Command-N)
         std::uint64_t action = 0;   // the create's action number; 0 when not known
+        bool pending = false;       // the tab shows the new session's page already (awaitNewShown)
+        bool deferred = false;      // its create waits for a closed page's to be answered (awaitNewDeferred)
     };
+    struct Dropped {
+        SessionId above = 0;        // the closed page's create makes the AI's first session above this id
+        std::uint64_t action = 0;   // the create's action number
+        bool keep = false;          // the page was left by a pick (show), not closed: its session stays, unarchived
+    };
+    std::map<std::size_t, Dropped> dropped_;   // tab id -> a closed or left page's create, not yet seen answered
+    std::set<SessionId> archived_;             // sessions archived that way the state still holds
+    std::vector<SessionId> archives_;          // to be archived, for FrameHost (takeArchives)
+    std::map<std::size_t, std::pair<WaitEnd, SessionId>> waitEnds_;
     std::map<std::size_t, Awaited> awaiting_;  // tab id -> the new session it awaits
+    std::map<SessionId, std::string> drafts_;  // the drafts of sessions no tab shows now, kept for their return
     std::map<std::size_t, Shown> seen_;
+    struct Kept {
+        std::vector<Entry> transcript;
+        Shown seen;
+        std::uint64_t left = 0;     // when the tab left it, in switches: the least recent goes first
+    };
+    std::map<std::pair<std::size_t, SessionId>, Kept> kept_;    // (tab id, session) -> its contents
+    std::size_t keptPerTab_ = 4;
+    std::uint64_t switches_ = 0;
 };
 
 } // namespace nexus::sync

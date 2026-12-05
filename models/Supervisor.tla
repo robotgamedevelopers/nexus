@@ -202,6 +202,11 @@ ResumeOf(r) == 0 - r
 \* them to please continue.").
 LimitStops == {0 - (MaxRestarts + k) : k \in 1 .. MaxSwitches}
 LimitStopOf(k) == 0 - (MaxRestarts + k)
+\* The server's prompt to go on after the person's switch of account numbered k (switches; Switched), "Switched to
+\* another account. Please continue" in the code (kSwitchedPrompt): the id of change k, as a limit stop's is, since the
+\* change numbered k is one or the other. Never waiting while a turn is open (it is put only with none open and nothing
+\* waiting), so TakesBack and PersonStopNotResumed, which read LimitStops, never meet one.
+SwitchOf(k) == LimitStopOf(k)
 \* The same prompt written by the recovery numbered k (rcs): after every limit stop's.
 Recovers == {0 - (MaxRestarts + MaxSwitches + k) : k \in 1 .. MaxRecovered}
 RecoverOf(k) == 0 - (MaxRestarts + MaxSwitches + k)
@@ -695,7 +700,23 @@ SetAccountWith(Ac(_, _), a) ==
     /\ switches' = switches + 1
     /\ UNCHANGED <<sent, restarts>>
     /\ s' = Ac(Fresh, a)
-AccountSet(x, a) == Advance([x EXCEPT !.account = a])
+\* A switch to another account tells the AI to go on (Glenn, 2026-12-04: "I would like you to push an implicit [Please
+\* continue] after I switch to a new account"; Supervisor::accountSwitched, called by Drivers when the hub committed the
+\* person's switch): the server's prompt for this change first among the waiting prompts, a system prompt that shows
+\* nothing, in the same step, so the next driver, started under the new account, is sent it as its first turn. Only
+\* with no turn open (a turn that runs finishes on the old account, and a usage limit hands its work on by itself:
+\* never into an open turn), no continuation owed (it is the AI's next send already), nothing waiting (a prompt of the
+\* person's, or the server's own prompt to go on, is enough), the server not stopping and the AI in ais.json (the hub
+\* refuses a switch for an AI out of it). A switch the hub refuses never reaches the supervisor: nothing is written.
+\* SwitchTold is TRUE; the witness WSupSwitchUntold replaces it with FALSE, the code before 2026-12-04. SwitchWhen is
+\* SwitchTells; the witness WSupSwitchIntoTurn replaces it with any change of account, open turn or not.
+SwitchTells(x, a) == a # x.account /\ x.open = 0 /\ x.cont = 0 /\ x.waiting = <<>> /\ ~x.down /\ ~x.absent
+SwitchTold == TRUE
+SwitchWhen(x, a) == SwitchTells(x, a)
+Switched(x, a) ==
+    LET y == [x EXCEPT !.account = a] IN
+    IF SwitchTold /\ SwitchWhen(x, a) THEN PutFirst(y, SwitchOf(switches + 1)) ELSE y
+AccountSet(x, a) == Advance(Switched(x, a))
 SetAccount(a) == SetAccountWith(AccountSet, a)
 
 \* The session's instance changed (an edit): its directory is d, and h says whether it is on this machine. A driver
@@ -966,7 +987,7 @@ NextWith(P, M(_), Ex, T, R) == NextWithAll(P, QueuePrompt, Stop, M, Ex, T, R)
 NextAdvance(A(_)) ==
     NextAI(PromptWith(A), QueuePromptWith(A), Stop, LAMBDA m : MessageA(m, Gather, A), ExitA(ExitedWith, A),
                TimeoutA(End, End, A), RestartA(Restarted, A), SetSetting,
-               LAMBDA a : SetAccountWith(LAMBDA x, b : A([x EXCEPT !.account = b]), a),
+               LAMBDA a : SetAccountWith(LAMBDA x, b : A(Switched(x, b)), a),
                LAMBDA d, h : SetPlaceWith(LAMBDA x, e, g : A([x EXCEPT !.dir = e, !.here = g]), d, h),
                RemoveAIA(Removed, A), AddBackA(A)) \/ (\E v \in BOOLEAN : SetLimit(v)) \/ BrokenA(A)
 
@@ -1371,6 +1392,12 @@ AgentsSurviveStop == [][~s.down /\ s'.down /\ (s.agents \/ s.busy) => s'.mark]_v
 
 \* The mark is only ever held while the server stops or after it stopped: a server that runs reads the work itself.
 MarkOnlyWhenStopped == s.mark => s.down
+
+\* The person's switch of account tells the AI to go on exactly when it is the one prompt owed (SwitchTells): the step
+\* that changes the account writes the server's prompt for that change, once, then and only then; never with a turn
+\* open, a continuation owed or anything waiting. NoSystemPromptAsPerson keeps it off the person's entries.
+SwitchContinues ==
+    [][s'.account # s.account => (s'.fate[SwitchOf(switches')] # "unsent") = SwitchTells(s, s'.account)]_vars
 
 \* A system prompt never becomes a person entry (Glenn, 2026-11-30: "standardize this so it follows the other pass
 \* \"Please continue\""): no step appends the server's prompt as the person's, so the transcript shows the AI's turn

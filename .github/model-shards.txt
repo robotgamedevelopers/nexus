@@ -1,13 +1,13 @@
-# Since 2026-12-03 these shards are the nightly's (nightly.yml, model) and a run by hand's; a pull request runs ci.yml's
-# models jobs, packed by measured time (.github/model-bins.py, .github/model-times.txt), and the pr and nightly tiers
-# below say only which of the nightly's jobs a by-hand run with prime false picks.
+# These shards are the nightly's (nightly.yml, model) and a run by hand's; no pull request starts TLC (Glenn,
+# 2026-12-04: "There is no need to run TLC in each PR. We run them nightly only."), and the pr and nightly tiers below
+# say only which of the nightly's jobs a by-hand run with prime false picks.
 #
 # The model shards: every test labelled `model` (TLA+ specs, reversed witnesses and the code's trace checks), split so
 # each job fits 2 minutes (.github/workflows/models.yml runs one job per row, or per pack of rows, each in its
 # slices: the pack and slices lines at the end, .github/model-jobs.sh). The largest instances (label model_nightly)
 # and the macOS-only traces run in the nightly alone (nightly.yml model-large and model-window).
 #
-# A row is `<shard> <tier> <run> <node> <skip>`: tier is pr (every pull request and push to main, through ci.yml, and
+# A row is `<shard> <tier> <run> <node> <skip>`: tier is pr (a run by hand with prime false, and
 # the nightly) or nightly (the nightly alone); run and skip are ctest regexes (-R and -E over the model label; `-` for
 # none); node is `node` for a shard whose traces run the Claude driver under Node, `-` otherwise. The programs come
 # from models.yml's build job, which builds what the model tests run (.github/build-tests.sh). A model test no row
@@ -203,6 +203,9 @@ window               pr       -                                              -  
 # reversed witnesses and three faulty walks of credits_walk (now over the hub too), about 30 core-seconds: 9 slices.
 # 2026-12-02, the push of friend status: the catch-all window job gains tlc_friend_push_spec (21 s on hetzner2, 4
 # workers' share at 2), five reversed witnesses and seven traces of friend_push_walk (1-3 s each), about 45 core-seconds.
+# 2026-12-04, timers (models/RepeatWakes.tla): the catch-all window job gains tlc_repeat_wakes (18 s on the studio),
+# eight reversed witnesses and fourteen traces of notes_walk's timer walk (under 1 s each), about 35 core-seconds;
+# tlc_repeat_wakes_large is model_nightly (model-large; 91 s on 4 workers on the studio).
 pack models-store            store-lock relay
 pack models-journal          accounts-rest journal
 pack models-supervisor       supervisor-rest supervisor-ai-rest supervisor-stale

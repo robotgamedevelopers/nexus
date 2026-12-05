@@ -170,8 +170,8 @@ std::string compactToolLabel(std::string_view format, std::string_view detail) {
 constexpr PrKitTextRole kSelectedTabRole = PrKitTextRole_MonoStrong;
 constexpr PrKitTextRole kTabRole = PrKitTextRole_MonoNum;
 constexpr PrKitTextRole kAccountRole = PrKitTextRole_Caption;
-// The text of a menu item in the kit's dialogs (the /account and /select rows), and the room kept either side of a dialog
-// whose rows are cut to fit (accountDialog).
+// The text of a menu item in the kit's dialogs (the signed-in accounts dialog's and the /account card's rows), and the
+// room kept either side of a dialog whose rows are cut to fit (accountDialog).
 constexpr PrKitTextRole kDialogRowRole = PrKitTextRole_Body;
 
 // The AI's text an item of the transcript draws as one (TranscriptItems): the text of its first entry `entry`, then of
@@ -1417,7 +1417,14 @@ struct Builder {
             cardRecord.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(tree, &cardBox);
             prLayoutTreeFrameSetStyle(tree, card, prLayoutStyleIntern(tree, &cardRecord));
         }
-        const auto cardDecoration = prLayoutDecorationStyleRecord(tree, cardRecord.groups[PrLayoutGroup_Decoration]);
+        auto cardDecoration = prLayoutDecorationStyleRecord(tree, cardRecord.groups[PrLayoutGroup_Decoration]);
+        // A modal is never square (Glenn, 2026-12-04: "Always rounded rectangle dialog. not square."): a card that
+        // came square is rounded here, before the outline takes its corners.
+        if (square(card)) {
+            roundCard(card);
+            cardRecord = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, card));
+            cardDecoration = prLayoutDecorationStyleRecord(tree, cardRecord.groups[PrLayoutGroup_Decoration]);
+        }
         auto box = prLayoutBoxStyleDefault();
         box.display = PrLayoutDisplay_Block;
         box.position = PrLayoutPosition_Absolute;
@@ -1459,10 +1466,10 @@ struct Builder {
         }
     }
 
-    // A selector card as a modal's content (Prax's modal puts it in the window's middle): the /select card's look
+    // A selector card as a modal's content (Prax's modal puts it in the window's middle): the /account card's look
     // (Part::SelectorCard: its fill, corners and type), `widthEm` body-font units wide and never wider than the window
     // leaves, with the pulsing orange modal outline (modalOutline). With `face`, the card's face is its background
-    // (SelectorBackground: past the card's own box by message_card's extensions), as /select draws it, and the outline
+    // (SelectorBackground: past the card's own box by message_card's extensions), as /account draws it, and the outline
     // goes on the face, or the face would cover it (Glenn, 2026-12-03: "Please give the select and login pages the
     // golden outline treatment"); without, the card is its own face, the same padding all round (the ask card).
     void selectorModalCard(PrLayoutNode card, float widthEm, bool face) {
@@ -1504,7 +1511,7 @@ struct Builder {
         // The card's face is its background (SelectorBackground: the fill and the corner, past the card's own box by
         // message_card's extensions), painted over the card's own box; so the modal outline goes on the face, or the
         // face would cover it (Glenn, 2026-12-03: "Please give the select and login pages the golden outline
-        // treatment"). Every selector: /select's modal, the signed-out selector, and the model, effort and AI choices.
+        // treatment"). Every selector: /account's modal, the signed-out selector, and the model, effort and AI choices.
         if (modal) selectorModalCard(card, look.messageCard.selectorWidthEm, true);
         else modalOutline(element(card, Part::SelectorBackground));
         const float lineHeight = kit->theme.types[PrKitTextRole_Body].lineHeight;
@@ -2049,6 +2056,7 @@ struct Builder {
             // A tablet's first tab starts on the content's edge (tabletEdge), as the transcript and the composer do.
             tabPlace.margin.left = i == 0 && tabletEdge(view) > 0 ? tabletEdge(view) :
                 (i == 0 ? look.tabs.leading : look.tabs.gap) * k();
+            // The tab's text is the AI's name alone (Glenn, 2026-12-04: "Always, only the AI name"), whatever its sessions.
             const auto titleText = i < view.windowApp.surface.tabTitles.size() ?
                 view.windowApp.surface.tabTitles[i] : label(model.tab(i));
             if (current.empty() && look.tabs.reserveWidth) {
@@ -2072,7 +2080,7 @@ struct Builder {
             prLayoutTreeFrameSetStyle(tree, text, prLayoutStyleIntern(tree, &titleStyle));
             if (!current.empty()) accountDropdown(title, current);
             if (active && model.tab(i).kind == TabKind::AI) {
-                view.menuAnchor = tab;          // a press here opens the account menu (routeAccountMenu)
+                view.menuAnchor = tab;          // the session menu (routeSessionMenu), or on a touch screen the account menu
                 view.menuAnchorText = text;
             }
             view.tabNodes[i] = tab;
@@ -6900,6 +6908,14 @@ struct Builder {
             prUiTextEditSetSelection(ui, edit, PrUiTextSelection{end, end});
             view.promptAnchorBefore = view.promptCaretBefore = end;
         }
+        // The prompt's history sees this round's draft and caret, so a browse an edit, a send or a caret move ended is
+        // over by the next key (routePromptHistory; prompt_history.h observe).
+        if (!pickerInput && !prUiTextEditIsComposing(ui, edit)) {
+            const auto selection = prUiTextEditSelection(ui, edit);
+            const auto& draft = model.tab(active).draft;
+            view.promptHistory.observe({model.tab(active).id, view.shownSession ? view.shownSession() : 0, draft,
+                selection.anchor == selection.caret && selection.caret == promptShownOf(view, draft).text.size()});
+        }
     }
 
     // The secret dialog (docs/secrets.md), over whatever tab shows. A value asked for (a secret an AI asks for, the
@@ -6929,15 +6945,11 @@ struct Builder {
             return;
         }
         view.secretPasted = false;
-        PrKitDialog dialog{};
-        dialog.key = prHashString(sv("secret"), 0);
         const std::string title = asking->account + ": " + asking->what;
-        dialog.title = sv(title);
-        const PrLayoutNode body = prKitDialog(kit, window, dialog, typedDialogStyle());
-        dimDialogBackdrop(body);
+        const PrLayoutNode body = dialogCard(window, prHashString(sv("secret"), 0), title);
         if (body != kPrLayoutNodeNone) {
-            popupShown("secret", prLayoutNodeParent(tree, body));
-            modalOutline(prLayoutNodeParent(tree, body));
+            popupShown("secret", prLayoutTreeFrameParent(tree, body));
+            modalOutline(prLayoutTreeFrameParent(tree, body));
         }
         if (body == kPrLayoutNodeNone) {
             // The person closed it (Escape, the close button, a press outside): the request is cancelled.
@@ -6961,6 +6973,7 @@ struct Builder {
                 if (i == selected) prUiSetFocus(ui, button);
                 if (prKitActivated(kit, button) || (selected == i && uiKey(body, keys.confirm))) {
                     const auto picked = name;
+                    modalCue(view, true);
                     view.secrets->openVault("show", picked);
                     break;
                 }
@@ -6976,7 +6989,7 @@ struct Builder {
 
     // The ask card (Glenn, 2026-12-03: "It could be just a simple wide rounded box with one text and a big entry
     // dialog.", "so just give me a place to paste that, and then go ENTER", "it's a simple full modal", "as soon as you
-    // paste the code in, the modal disappears"): a full modal, the /select card's modal and face (selectorModalCard), in
+    // paste the code in, the modal disappears"): a full modal, the /account card's modal and face (selectorModalCard), in
     // the window's middle with the pulsing orange outline; one centred line saying what to paste (askLine) and one long
     // pill of a field, masked, focused. Nothing else: no title bar, no close button, no "asked by", no reveal. Enter
     // gives what is typed; a paste gives itself at once; either closes the card in that round, never waiting on the
@@ -7016,6 +7029,7 @@ struct Builder {
         view.secretPasted = false;
         // A paste that leaves nothing to give (empty, or spaces and quotes alone) gives nothing.
         if ((enter || pasted) && !askValue(view.secrets->typed()).empty()) {
+            modalCue(view, true);
             view.secrets->submit();
             prKitSetOpen(kit, window, false);   // gone this round: the answer is on its way, nothing waits for it
             view.secretShown = 0;
@@ -7064,8 +7078,9 @@ struct Builder {
         std::vector<Shortcut> pressed;
         for (const auto& binding : view.windowApp.shortcuts) {
             // The account commands typed in the prompt are bound over the card's keys (client/window.star: a Nexus
-            // command runs signed out too), so they fire with the card up; dropping them here left /select <email>
-            // with no key at all while the card showed (Glenn, 2026-12-02: "/select glenn@spacegame.dev" did nothing).
+            // command runs signed out too), so they fire with the card up; dropping them here left /account <email>
+            // with no key at all while the card showed (Glenn, 2026-12-02, of it as /select:
+            // "/select glenn@spacegame.dev" did nothing).
             // Help opens over the card too: the card is a new person's first screen (the cold runs, 2026-12-02); once
             // open, the sheet takes every key (FrameHost::route), so the card's Escape and Enter wait under it.
             if (view.selectorVisible() && binding.command != WindowCommand::SelectTab &&
@@ -7185,7 +7200,11 @@ struct Builder {
     }
 
     // A row's box inside the menu: its height, and its fill (the row under the finger is lit).
-    void placeRow(PrLayoutNode node, float height, float left, float right, std::optional<unsigned> fill, float opacity) {
+    // The first row's top corners and the last row's bottom corners take the menu's own corner (`top`, `bottom`), so a
+    // lit row never squares off the rounded menu (Glenn, 2026-12-04: "Can you please make the AI tab session menu
+    // rounded").
+    void placeRow(PrLayoutNode node, float height, float left, float right, std::optional<unsigned> fill, float opacity,
+                  float top = 0, float bottom = 0) {
         auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, node));
         auto& boxGroup = record.groups[PrLayoutGroup_Box];
         auto box = prLayoutBoxStyleRecord(tree, boxGroup);
@@ -7206,8 +7225,108 @@ struct Builder {
         auto& decorationGroup = record.groups[PrLayoutGroup_Decoration];
         auto decoration = prLayoutDecorationStyleRecord(tree, decorationGroup);
         decoration.background = fill ? prColor16FromColor(faded(rgb(*fill), opacity)) : prColor16FromColor(PrColor{0, 0, 0, 0});
+        // radii: horizontal then vertical for each corner, from the top left clockwise.
+        for (int i = 0; i < 8; ++i) decoration.radii[i] = px(i < 4 ? top : bottom);
         decorationGroup = prLayoutDecorationStyleIntern(tree, &decoration);
         prLayoutTreeFrameSetStyle(tree, node, prLayoutStyleIntern(tree, &record));
+    }
+
+    // The menu of the selected AI's live sessions under its tab (session_menu.h), while it shows: newest first, each row
+    // a light for what that session's AI is doing (grey stopped, the state cursor's blue at work and red down) and its
+    // label, the session the tab shows marked. Its top is just below the tab's highlight and its left edge on the
+    // highlight's; each row's text starts where the tab label's text starts, in the tab label's size and the unselected
+    // weight, cut with "…" and never wrapped. The row under the pointer, or the arrows' row, is lit.
+    void sessionDropMenu(PrLayoutNode window) {
+        auto& menu = view.sessionMenu;
+        menu.node = kPrLayoutNodeNone;
+        menu.rowNodes.clear();
+        menu.rowTexts.clear();
+        if (menu.gesture.open() && (!model.tab_count() || model.tab(model.active()).id != menu.tab || menu.rows.empty() ||
+                asking != nullptr || view.help.open)) {
+            menu.gesture.dismiss();     // the tab it drops from went, or a card came over it: it goes, nothing picked
+            menu.tab = ~std::size_t(0);
+            menu.rows.clear();
+        }
+        if (!menu.gesture.open()) return;
+        const auto& s = view.windowApp.surface.accountMenu;
+        const float em = kit->theme.types[kTabRole].size;
+        const float light = std::round(0.5f * em);
+        const float lightColumn = light + std::round(0.5f * em);
+        const float markWidth = menuTextWidth(s.mark) + menuTextWidth(" ");
+        float widest = 0;
+        for (const auto& row : menu.rows)
+            widest = std::max(widest, lightColumn + menuTextWidth(row.label) + (row.shown ? markWidth : 0));
+        const float inset = menu.textInset >= 0 ? menu.textInset : s.paddingX;
+        AccountMenuStyle placed = s;
+        placed.paddingX = std::max(inset, 0.0f);
+        menu.layout = layoutSessionMenu(menu.anchor, menu.rows.size(), widest, em, view.extent.x, placed);
+        const auto layer = element(window, Part::SelectorLayer);
+        placeFixed(layer, menu.layout.menu, s.fill, 1, s.radius);
+        menu.node = layer;
+        const auto hovered = menu.gesture.hovered();
+        for (std::size_t i = 0; i < menu.rows.size(); ++i) {
+            const auto& row = menu.rows[i];
+            const auto node = prUiElement(ui, layer, prHashString(sv("session-menu-row"), row.id),
+                                          style(ui, look, Part::SelectorLayer), 0);
+            const bool lit = hovered && *hovered == i;
+            placeRow(node, menu.layout.rows[i].height(), placed.paddingX, s.paddingX,
+                     lit ? std::optional<unsigned>(s.hoverFill) : std::nullopt, s.hoverOpacity,
+                     i == 0 ? s.radius : 0, i + 1 == menu.rows.size() ? s.radius : 0);
+            {
+                // The light, then the label from the left; the mark at the right end.
+                auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, node));
+                auto& flexGroup = record.groups[PrLayoutGroup_Flex];
+                auto flex = prLayoutFlexStyleRecord(tree, flexGroup);
+                flex.justifyContent = PrLayoutAlignment_FlexStart;
+                flexGroup = prLayoutFlexStyleIntern(tree, &flex);
+                prLayoutTreeFrameSetStyle(tree, node, prLayoutStyleIntern(tree, &record));
+            }
+            const auto dot = prUiElement(ui, node, prHashString(sv("session-menu-light"), row.id),
+                                         style(ui, look, Part::SelectorLayer), 0);
+            {
+                auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, dot));
+                auto& boxGroup = record.groups[PrLayoutGroup_Box];
+                auto box = prLayoutBoxStyleRecord(tree, boxGroup);
+                box.position = PrLayoutPosition_Static;
+                for (auto& edge : box.inset) edge = prLayoutLengthAuto();
+                box.width = box.minWidth = box.height = box.minHeight = px(light);
+                box.margin[PrRectSide_Right] = px(lightColumn - light);
+                boxGroup = prLayoutBoxStyleIntern(tree, &box);
+                auto& decorationGroup = record.groups[PrLayoutGroup_Decoration];
+                auto decoration = prLayoutDecorationStyleRecord(tree, decorationGroup);
+                // Grey while stopped (the strip's grey ink); the state cursor's blue at work, its red when down.
+                decoration.background = prColor16FromColor(row.state == CursorState::Idle || row.state == CursorState::None
+                    ? rgb(look.tabs.ink) : cursorFill(look, row.state, kBreathLevels - 1));
+                radius(decoration, light / 2);
+                decorationGroup = prLayoutDecorationStyleIntern(tree, &decoration);
+                auto& flexGroup = record.groups[PrLayoutGroup_Flex];
+                auto flex = prLayoutFlexStyleRecord(tree, flexGroup);
+                flex.grow = flex.shrink = 0;
+                flex.basis = prLayoutLengthAuto();
+                flexGroup = prLayoutFlexStyleIntern(tree, &flex);
+                prLayoutTreeFrameSetStyle(tree, dot, prLayoutStyleIntern(tree, &record));
+            }
+            const float room = menu.layout.textMax - lightColumn - (row.shown ? markWidth : 0);
+            const auto shown = ellipsize(row.label, room, [&](std::string_view t) { return menuTextWidth(t); });
+            auto appearance = textStyle(kTabRole, PrKitTone_Primary);
+            appearance.wrap = PrKitWrap_Clip;
+            const auto text = label(node, shown, appearance);
+            ink(text, s.ink);
+            {
+                auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, text));
+                auto& flexGroup = record.groups[PrLayoutGroup_Flex];
+                auto flex = prLayoutFlexStyleRecord(tree, flexGroup);
+                flex.grow = 1;
+                flexGroup = prLayoutFlexStyleIntern(tree, &flex);
+                prLayoutTreeFrameSetStyle(tree, text, prLayoutStyleIntern(tree, &record));
+            }
+            if (row.shown) {
+                const auto mark = label(node, s.mark, appearance);
+                ink(mark, s.markInk);
+            }
+            menu.rowNodes.push_back(node);
+            menu.rowTexts.push_back(text);
+        }
     }
 
     // The account menu under the active AI's tab (account_menu.h), while the finger that opened it is down: one row per
@@ -7241,7 +7360,8 @@ struct Builder {
                                           style(ui, look, Part::SelectorLayer), 0);
             const bool lit = hovered && *hovered == i;
             placeRow(node, menu.layout.rows[i].height(), placed.paddingX, s.paddingX,
-                     lit ? std::optional<unsigned>(s.hoverFill) : std::nullopt, s.hoverOpacity);
+                     lit ? std::optional<unsigned>(s.hoverFill) : std::nullopt, s.hoverOpacity,
+                     i == 0 ? s.radius : 0, i + 1 == menu.rows.size() ? s.radius : 0);
             const float room = menu.layout.textMax - (row.current ? markWidth : 0);
             const auto shown = ellipsize(row.signIn ? look.words.sign_in_another : row.text, room, [&](std::string_view t) { return menuTextWidth(t); });
             auto appearance = textStyle(kTabRole, PrKitTone_Primary);
@@ -7257,9 +7377,9 @@ struct Builder {
         }
     }
 
-    // The /account, /select and /logout dialogs (openAccountDialog): Prax's dialog, over the AI's page. /account lists the
-    // signed-in accounts, the current one checked, and look.words.sign_in_another; /select all linked accounts, signed in
-    // or not; /logout asks to confirm, naming the email. Closing one changes nothing.
+    // The signed-in accounts dialog and the /account card (openAccountDialog): Prax's dialog (dialogCard), over the AI's
+    // page. The first lists the signed-in accounts, the current one checked, and look.words.sign_in_another; /account
+    // all linked accounts, signed in or not. Closing one changes nothing. (/logout asks with the policy's logout modal.)
     void accountDialog(PrLayoutNode window) {
         auto& menu = view.accounts;
         using Dialog = AccountMenuView::Dialog;
@@ -7278,17 +7398,18 @@ struct Builder {
             prKitSetOpen(kit, window, true);
             menu.dialogShown = true;
         }
-        const std::string& title = (menu.dialog == Dialog::Account || menu.dialog == Dialog::Select) ? look.words.account_title : menu.slotPicker() ? look.words.sign_in_title : look.words.sign_out_title;
-        PrKitDialog dialog{};
-        dialog.key = prHashString(sv(std::string("account-dialog/") + title), 0);
-        dialog.title = sv(std::string_view(title));
-        const PrLayoutNode body = menu.slotPicker() ?
-            prKitModal(kit, window, {.key = dialog.key}, typedDialogStyle().modal) :
-            prKitDialog(kit, window, dialog, typedDialogStyle());
-        dimDialogBackdrop(body);
+        const std::string& title = menu.slotPicker() ? look.words.sign_in_title : look.words.account_title;
+        const PrUiKey key = prHashString(sv(std::string("account-dialog/") + title), 0);
+        PrLayoutNode body = kPrLayoutNodeNone;
+        if (menu.slotPicker()) {
+            body = prKitModal(kit, window, {.key = key}, typedDialogStyle().modal);
+            dimDialogBackdrop(body);
+        } else {
+            body = dialogCard(window, key, title);
+        }
         if (body != kPrLayoutNodeNone) {
-            popupShown(menu.slotPicker() ? "account_modal" : "account_dialog", menu.slotPicker() ? body : prLayoutNodeParent(tree, body));
-            if (!menu.slotPicker()) modalOutline(prLayoutNodeParent(tree, body));   // the slot picker's card is outlined in accountSelector
+            popupShown(menu.slotPicker() ? "account_modal" : "account_dialog", menu.slotPicker() ? body : prLayoutTreeFrameParent(tree, body));
+            if (!menu.slotPicker()) modalOutline(prLayoutTreeFrameParent(tree, body));   // the slot picker's card is outlined in accountSelector
         }
         if (body == kPrLayoutNodeNone) {
             if (!fresh) {
@@ -7300,22 +7421,6 @@ struct Builder {
         auto about = textStyle(PrKitTextRole_Body, PrKitTone_Primary);
         about.wrap = PrKitWrap_Wrap;
         const std::string name(model.tab(model.active()).displayName());
-        if (menu.dialog == Dialog::Logout) {
-            label(body, uiFormat(look.words.logout_confirmation, {{"ai", name}, {"account", menu.logoutShown}}), about);
-            label(body, uiFormat(look.words.logout_needs_sign_in,
-                {{"ai", name}, {"account", menu.logoutNext}}), textStyle(PrKitTextRole_BodySmall, PrKitTone_Muted));
-            const auto row = prKitBox(kit, body, {}, {.direction = PrKitDirection_Row, .align = PrKitAlign_Center});
-            const auto cancel = prKitButton(kit, row, {.key = prHashString(sv("logout-cancel"), 0), .text = sv(look.words.cancel)}, {});
-            const auto confirm = prKitButton(kit, row, {.key = prHashString(sv("logout-confirm"), 0), .text = sv(look.words.sign_out_title)},
-                                             {.variant = PrKitButtonVariant_Primary});
-            if (prKitActivated(kit, cancel)) menu.dialog = Dialog::None;
-            if (prKitActivated(kit, confirm)) {
-                menu.dialog = Dialog::None;
-                if (view.logout && !view.logout() && view.problem.empty())
-                    view.problem = look.words.logout_failed;
-            }
-            return;
-        }
         if (menu.slotPicker()) {
             const auto count = menu.dialogRows.size();
             if (count) menu.loginHighlighted = std::min(menu.loginHighlighted, count - 1);
@@ -7355,7 +7460,7 @@ struct Builder {
         if (chosen->signIn) {
             openAccountDialog(view, Dialog::Select);
         } else if (!chosen->current && view.switchAccount) {
-            if (view.playChirp) view.playChirp(view.windowApp.surface.confirmChirp);
+            modalCue(view, true);           // the modals' one accept cue
             view.switchAccount(chosen->account);
         }
     }
@@ -7393,6 +7498,7 @@ struct Builder {
         updateApplication();
         pickerInput = view.selectorVisible() || view.accountPicker.has_value() || !view.choiceKind.empty();
         captureShortcuts(keys);
+        view.sessionMenu.followStep = false;    // a tab key's, for its binding in this round alone
         // A key's row of the account menu, chosen since the last round (routeAccountMenu): its key's binding, run as
         // the key's own press runs it.
         // One tap is one press (#912): the binding runs once, whatever its repeats.
@@ -7435,8 +7541,12 @@ struct Builder {
             view.board->home();
         // the strip may have selected or moved a tab: read the active tab again
         if (model.tab_count() != 0 && model.tab(model.active()).id != view.selectedId) {
+            // A tab that shows because the selected one is gone (closed: its close cue spoke on the press) is no
+            // selection of the person's, and plays no tab blip, which would cut the close cue 5 ms in.
+            bool gone = view.selectedId != ~std::size_t(0);
+            for (std::size_t i = 0; gone && i < model.tab_count(); ++i) gone = model.tab(i).id != view.selectedId;
             view.selectedId = model.tab(model.active()).id;
-            view.chirp(view.windowApp.surface.tabChirp);
+            if (!gone) view.chirp(view.windowApp.surface.tabChirp);
             if (view.selected)
                 view.selected();
         }
@@ -7447,6 +7557,7 @@ struct Builder {
         }
         page(window, composing);
         accountDropMenu(window);
+        sessionDropMenu(window);
         accountDialog(window);
         const bool dialog = view.accountMenu != kPrLayoutNodeNone || asking != nullptr;
         if (dialog && !view.dialogVisible) view.chirp(view.windowApp.surface.dialogChirp);
@@ -7457,10 +7568,12 @@ struct Builder {
             view.lastHighlightedAccount.clear();
         secretDialog(window);
         serverDialog(window);
+        modalCard(window);
         view.help.bannerNode = kPrLayoutNodeNone;
         if (view.help.open) helpSheet(window);
         else {
-            view.help.layer = view.help.card = view.help.scroller = view.help.content = kPrLayoutNodeNone;
+            view.help.layer = view.help.card = view.help.scroller = view.help.content = view.help.closeKey =
+                kPrLayoutNodeNone;
             view.help.dimDrawn = 0;
             helpBannerWarm(window);
         }
@@ -7470,6 +7583,160 @@ struct Builder {
     // what to type, one field with the kept server or what is typed, and the reason the last Enter was not taken.
     // Enter checks it: a good address is kept and used; a bad one stays, with its reason under the field. Closing it
     // keeps the server there was; with none kept it opens again, as the window has nothing to connect to.
+    // Prax's dialog (a title bar with a close box over a body) for the dialogs that still hold fields of their own (the
+    // server, account and secret dialogs; the policy's modals are modalCard's), rounded (Glenn, 2026-12-04: "Always
+    // rounded rectangle dialog. not square."): centred on the whole window (or at its top where the view asks,
+    // typedDialogStyle) over the dimmed window, its corners message_card.radius, clipping its title bar to them, and
+    // every control in it (roundControls, and `control` on what the caller adds) message_card.selected_radius.
+    // Returns its body, or none while it is closed.
+    PrLayoutNode dialogCard(PrLayoutNode trigger, PrUiKey key, std::string_view title) {
+        PrKitDialog dialog{};
+        dialog.key = key;
+        dialog.title = sv(title);
+        const PrLayoutNode body = prKitDialog(kit, trigger, dialog, typedDialogStyle());
+        dimDialogBackdrop(body);
+        if (body == kPrLayoutNodeNone) return body;
+        const PrLayoutNode card = prLayoutTreeFrameParent(tree, body);
+        roundCard(card);
+        auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, card));
+        auto box = prLayoutBoxStyleRecord(tree, record.groups[PrLayoutGroup_Box]);
+        box.overflowX = box.overflowY = PrLayoutOverflow_Hidden;     // the title bar inside the round corners
+        record.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(tree, &box);
+        prLayoutTreeFrameSetStyle(tree, card, prLayoutStyleIntern(tree, &record));
+        return body;
+    }
+
+    // `node`'s corners, all four, `r` px.
+    void setCorners(PrLayoutNode node, float r) {
+        auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, node));
+        auto decoration = prLayoutDecorationStyleRecord(tree, record.groups[PrLayoutGroup_Decoration]);
+        radius(decoration, std::max(0.0f, r));
+        record.groups[PrLayoutGroup_Decoration] = prLayoutDecorationStyleIntern(tree, &decoration);
+        prLayoutTreeFrameSetStyle(tree, node, prLayoutStyleIntern(tree, &record));
+    }
+
+    // A modal card's corners: message_card.radius, the popups' corner.
+    void roundCard(PrLayoutNode card) {
+        if (card != kPrLayoutNodeNone) setCorners(card, look.messageCard.radius * k());
+    }
+
+    // A control in a modal (a button and its fill, a field, a row): message_card.selected_radius, the corner the
+    // selector's selected row has. Returns the node.
+    PrLayoutNode control(PrLayoutNode node) {
+        if (node != kPrLayoutNodeNone) setCorners(node, look.messageCard.selectedRadius * k());
+        return node;
+    }
+
+    bool square(PrLayoutNode node) {
+        const auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, node));
+        const auto d = prLayoutDecorationStyleRecord(tree, record.groups[PrLayoutGroup_Decoration]);
+        return std::all_of(std::begin(d.radii), std::end(d.radii), [](PrLayoutLength l) { return l.bits == px(0).bits; });
+    }
+
+    // Every box this frame made under `node` that paints (a fill, a border or an outline) with square corners, made a
+    // control (`control`): what Prax puts in a card of its own accord, such as its dialog's close box. It walks the
+    // children the frame made again, as they stood when the last frame was committed.
+    void roundControls(PrLayoutNode node) {
+        for (PrLayoutNode c = prLayoutNodeFirstChild(tree, node); c != kPrLayoutNodeNone; c = prLayoutNodeNextSibling(tree, c)) {
+            if (!(prLayoutNodeKind(tree, c) & PrLayoutNodeKindFlag_Box) ||
+                    prLayoutTreeFrameOrder(tree, c) == kPrLayoutFrameNotCreated || prLayoutTreeFrameParent(tree, c) != node)
+                continue;
+            const auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, c));
+            const auto d = prLayoutDecorationStyleRecord(tree, record.groups[PrLayoutGroup_Decoration]);
+            bool paints = d.background.a > 0 || d.outlineStyle != PrDrawBorderStyle_None;
+            for (int side = 0; side < PrRectSide_Count; ++side) paints = paints || d.borderStyle[side] != PrDrawBorderStyle_None;
+            if (paints && square(c)) control(c);
+            roundControls(c);
+        }
+    }
+
+    // Once the frame's popups are built (buildWindow): each card round, and what paints in it never square.
+    void roundPopups() {
+        for (const auto& p : view.popups) {
+            if (p.card == kPrLayoutNodeNone || !prLayoutNodeIsValid(tree, p.card) ||
+                    prLayoutTreeFrameOrder(tree, p.card) == kPrLayoutFrameNotCreated)
+                continue;
+            if (square(p.card)) roundCard(p.card);
+            roundControls(p.card);
+        }
+    }
+
+    // The modal that shows (View::modal), drawn from its policy declaration (window_app.h ModalSpec; window.star
+    // _modals), the one way every policy modal is drawn (Glenn, 2026-12-04: "All modals should be one thing, with
+    // configuration passed in from starlark"; "no rounded yes/no buttons", "just the question.", "enter/esc are
+    // implicit.", "we are MINIMAL here"): Prax's modal over the dimmed window, centred on the whole window, its card the
+    // message card's (selectorModalCard: message_card's fill, ink and radius, the pulsing orange outline), no title bar
+    // and no close box; its title, its lines under it, and buttons only if it declares some (the shipped ones do not),
+    // each a control (`control`). Enter and Escape answer it in FrameHost::route and dismissModal, on their press; a press
+    // outside the card is no. Nothing under it takes input while it shows.
+    void modalCard(PrLayoutNode window) {
+        const ModalSpec* spec = nullptr;
+        if (view.modal) {
+            const auto& modals = view.windowApp.surface.modals;
+            const auto it = modals.find(view.modal->id);
+            const bool here = model.tab_count() && model.tab(model.active()).id == view.modal->tab;
+            if (it == modals.end() || !here || asking != nullptr) view.modal.reset();
+            else spec = &it->second;
+        }
+        view.modalButtons.clear();
+        if (!view.modal) {
+            if (view.modalShown) prKitSetOpen(kit, window, false);
+            view.modalShown = false;
+            return;
+        }
+        if (!view.modalShown) {
+            prKitSetOpen(kit, window, true);
+            view.modalShown = true;
+        }
+        const PrLayoutNode card = prKitModal(kit, window, {.key = prHashString(sv("modal/" + view.modal->id), 0)},
+                                             typedDialogStyle().modal);
+        dimDialogBackdrop(card);
+        if (card == kPrLayoutNodeNone) {
+            // Prax's own dismissal (a press outside): no.
+            view.modalShown = false;
+            answerModal(view, false);
+            return;
+        }
+        popupShown("modal", card);
+        selectorModalCard(card, look.messageCard.selectorWidthEm, false);
+        // The title is centred across the card unless the declaration says title_align "left" (Glenn, 2026-12-04:
+        // "CENTER THE TITLE HORIZONTALLY").
+        auto title = textStyle(PrKitTextRole_Display, PrKitTone_Inverse,
+                               spec->titleCentred ? PrKitTextAlign_Center : PrKitTextAlign_Start);
+        title.wrap = PrKitWrap_Wrap;
+        label(card, uiFormat(spec->title, view.modal->fields), title);
+        for (const auto& line : spec->lines) {
+            auto style = textStyle(PrKitTextRole_Body, PrKitTone_Inverse);
+            style.wrap = PrKitWrap_Wrap;
+            label(card, uiFormat(line, view.modal->fields), style);
+        }
+        if (spec->buttons.empty()) return;  // the question alone: Enter and Escape answer it
+        PrKitBoxStyle row{};
+        row.direction = PrKitDirection_Row;
+        row.align = PrKitAlign_Center;
+        row.gap = look.ui.bubble_padding_y * k();
+        row.place.margin.top = look.messageCard.headingGap * kit->theme.types[PrKitTextRole_Body].lineHeight;
+        const auto buttons = prKitStack(kit, card, {.key = prHashString(sv("modal-buttons"), 0)}, row);
+        std::optional<bool> answer;
+        for (const auto& b : spec->buttons) {
+            const auto button = control(prKitButton(kit, buttons, {.key = prHashString(sv("modal-button/" + b.role), 0),
+                .text = sv(b.label)}, {.variant = PrKitButtonVariant(b.role == "yes" ? PrKitButtonVariant_Primary :
+                                                                     PrKitButtonVariant_Default)}));
+            // As tall as a line of the body's text and the bubbles' padding, with that padding at its ends: Prax's
+            // control height is for its own small text, and the body's size ran past it.
+            const float line = kit->theme.types[PrKitTextRole_Body].lineHeight;
+            auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, button));
+            auto box = prLayoutBoxStyleRecord(tree, record.groups[PrLayoutGroup_Box]);
+            box.height = box.minHeight = px(line + look.ui.bubble_padding_y * k());
+            box.padding[PrRectSide_Left] = box.padding[PrRectSide_Right] = px(look.ui.bubble_padding_x * k());
+            record.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(tree, &box);
+            prLayoutTreeFrameSetStyle(tree, button, prLayoutStyleIntern(tree, &record));
+            view.modalButtons.push_back(button);
+            if (prKitActivated(kit, button)) answer = b.role == "yes";
+        }
+        if (answer) answerModal(view, *answer);
+    }
+
     void serverDialog(PrLayoutNode window) {
         ServerChoice* choice = view.serverChoice;
         if (choice == nullptr || !choice->asking() || asking != nullptr) {
@@ -7484,14 +7751,10 @@ struct Builder {
             prKitSetOpen(kit, window, true);
             view.serverShown = true;
         }
-        PrKitDialog dialog{};
-        dialog.key = prHashString(sv("server"), 0);
-        dialog.title = sv(look.words.server_title);
-        const PrLayoutNode body = prKitDialog(kit, window, dialog, typedDialogStyle());
-        dimDialogBackdrop(body);
+        const PrLayoutNode body = dialogCard(window, prHashString(sv("server"), 0), look.words.server_title);
         if (body != kPrLayoutNodeNone) {
-            popupShown("server", prLayoutNodeParent(tree, body));
-            modalOutline(prLayoutNodeParent(tree, body));
+            popupShown("server", prLayoutTreeFrameParent(tree, body));
+            modalOutline(prLayoutTreeFrameParent(tree, body));
         }
         if (body == kPrLayoutNodeNone) {
             if (!fresh) choice->cancel();
@@ -7519,7 +7782,10 @@ struct Builder {
             problem.wrap = PrKitWrap_Wrap;
             label(body, std::string(choice->problem()), problem);
         }
-        if (enter) choice->submit();
+        if (enter) {
+            modalCue(view, true);
+            choice->submit();
+        }
     }
 
     std::string policyUiState(const Tab* active) {
@@ -7593,7 +7859,7 @@ struct Builder {
                 prJsonWriterEndArray(w);
             }
         }
-        // What /select takes after it, as the /select card shows it: Tab completes it (window.star).
+        // What /account takes after it, as the /account card shows it: Tab completes it (window.star).
         if (active && active->kind == TabKind::AI && view.accountLoginRows) {
             const auto rows = view.accountLoginRows();
             if (!rows.empty()) {
@@ -7801,8 +8067,12 @@ struct Builder {
             }
             case WindowCommand::SelectTab: {
                 const auto index = static_cast<std::size_t>(key.argument);
+                const auto was = model.active();
                 if (index < model.tab_count() && index != model.active()) view.keyboardTabSelection = true;
                 select(index);
+                // A tab key that found the session menu open, or following: the menu follows the selection
+                // (routeSessionMenu, followSessionMenu).
+                if (std::exchange(view.sessionMenu.followStep, false)) followSessionMenu(view, tree, model.active() != was);
                 break;
             }
             case WindowCommand::MoveTab: {
@@ -7835,10 +8105,10 @@ struct Builder {
                     std::istringstream input(model.tab(model.active()).draft);
                     std::string command, address, extra;
                     input >> command >> address;
-                    if (command != "/select") break;
+                    if (command != "/account") break;
                     if (!address.empty()) {
-                        // /select <account> switches to it, signing in to it first when it is signed out, the same as
-                        // the /select card's row (FrameHost::startLogin), and the card shows it as the one signing in.
+                        // /account <account> switches to it, signing in to it first when it is signed out, the same as
+                        // the /account card's row (FrameHost::startLogin), and the card shows it as the one signing in.
                         auto& act = view.selectAccount;
                         if (input >> extra) { view.problem = uiFormat(look.words.select_usage, {{"command", command}}); break; }
                         const auto rows = view.accountLoginRows ? view.accountLoginRows() : std::vector<AccountMenuRow>{};
@@ -7898,6 +8168,7 @@ struct Builder {
                 if ((legacy && !terminal) || !view.windowApp.closable.value_or(legacy || tab.kind == TabKind::Extension))
                     break;
                 const auto id = tab.id;
+                view.chirpClosed();     // the close cue, once, on the press and before the close (view.h)
                 if (tab.kind == TabKind::AI && view.dismissAI)
                     view.dismissAI(tab);
                 const auto closing = model.active();
@@ -7934,6 +8205,49 @@ struct Builder {
                 if (model.tab_count() && model.tab(model.active()).kind == TabKind::AI && view.newSession)
                     view.newSession();
                 break;
+            case WindowCommand::StepSession:
+                // Command-Up/Down: the session menu opens under the AI's tab, the shown session lit, in this round
+                // (routeSessionMenu moves the light while it is open). Nothing is shown until Enter.
+                if (model.tab_count() && model.tab(model.active()).kind == TabKind::AI)
+                    (void)commandSessionMenu(view, tree, key.argument);
+                break;
+            case WindowCommand::ArchiveSession: {
+                // Command-W on an AI's tab whose AI has two live sessions or more: ask first, always (archiveDialog); the
+                // primary conversation is never archived. With its last live session (or none), Command-W does what it
+                // did on an AI's tab before sessions, unchanged: the close key's rule (CloseTab, below), and asks nothing.
+                // From the open session menu (session_menu_passes), the session lit there; otherwise the one shown.
+                const std::uint64_t lit = std::exchange(view.sessionMenu.archiveRow, 0);
+                if (!model.tab_count() || model.tab(model.active()).kind != TabKind::AI) break;
+                // The new session's page, before the server made it (Command-N just pressed): closed in this frame,
+                // with no question, however many sessions the AI has (FrameHost closeNewSession; Glenn, 2026-12-04:
+                // "user input cmd-w must have instant feedback.").
+                if (!lit && view.closeNewSession && view.closeNewSession()) break;
+                const std::size_t live = view.sessionList ? view.sessionList().size() : 0;
+                if (live < 2) {
+                    Shortcut close = key;
+                    close.command = WindowCommand::CloseTab;
+                    shortcut(close);
+                    break;
+                }
+                const std::uint64_t id = lit ? lit : view.shownSession ? view.shownSession() : 0;
+                if (id == 0) {
+                    view.problem = "This tab shows no session that can be archived.";
+                    break;
+                }
+                // Ask only when dirty (Glenn, 2026-12-04: "When is the cmd-w on dirty not going to prompt?" / "on not
+                // dirty."; ui_flags archive_clean_session_without_asking): a session nothing went into, with nothing
+                // typed, queued or held in the tab's prompt, is archived at once by the yes path's action, with the close
+                // cue once and no accept cue. Anything in it, or a session the window cannot tell about, and it asks.
+                const Tab& tab = model.tab(model.active());
+                if (view.windowApp.surface.flags.archive_clean_session_without_asking && tab.draft.empty() &&
+                        tab.held.empty() && tab.queue.empty() && view.sessionLooksClean && view.sessionLooksClean(id) &&
+                        view.archiveSession) {
+                    view.archiveSession(id);    // its close cue: FrameHost's archiveSession, View::chirpClosed
+                    break;
+                }
+                openModalCard(view, "archive_session", id);
+                break;
+            }
         }
     }
 
@@ -8512,6 +8826,7 @@ struct Builder {
         });
         if (banner) helpBanner(header, plan.banner, c.background);
         else helpLabel(header, sheet.title, plan.type.title, s.titleWeight, c.title, true);
+        help.closeKey = kPrLayoutNodeNone;
         if (!sheet.closeKeys.empty() || !sheet.closeText.empty()) {
             // Over the banner's top right, where it has faded into the sheet; beside the title when there is none.
             const auto close = helpBox(header, [&](PrLayoutBoxStyle& b, PrLayoutFlexStyle& flex, PrLayoutDecorationStyle&) {
@@ -8526,6 +8841,7 @@ struct Builder {
                 flex.columnGap = px(s.pillGap * em * 1.5f);
                 flex.shrink = 0;
             }, banner ? 1 : 0);
+            help.closeKey = close;
             for (const auto& key : sheet.closeKeys) helpKey(close, key);
             helpLabel(close, sheet.closeText, plan.type.text, s.textWeight, c.text, false);
         }
@@ -9053,6 +9369,63 @@ void quoteIntoPrompt(View& view, PrUi* ui, std::string_view text, bool atCaret) 
         prUiSetFocus(ui, view.prompt);
 }
 
+bool routePromptHistory(View& view, PrUi* ui, const PrAppEvent& event) {
+    if (event.kind != PrAppEventKind_KeyDown || !ui || !view.model || !view.model->tab_count()) return false;
+    Model& model = *view.model;
+    const auto active = model.active();
+    const Tab& tab = model.tab(active);
+    auto& history = view.promptHistory;
+    const auto& surface = view.windowApp.surface;
+    if (tab.kind != TabKind::AI || !surface.flags.prompt_history) {
+        history.end();
+        return false;
+    }
+    PrLayoutTree* tree = prUiTree(ui);
+    const bool focused = view.prompt != kPrLayoutNodeNone && prLayoutNodeIsValid(tree, view.prompt) &&
+        prUiFocus(ui) == view.prompt;
+    if (!focused || view.find.open || view.selectorVisible() || view.accountPicker || !view.choiceKind.empty() ||
+            prUiTextEditIsComposing(ui, view.prompt))
+        return false;
+    const auto& draft = tab.draft;
+    const auto selection = prUiTextEditSelection(ui, view.prompt);
+    const auto end = promptShownOf(view, draft).text.size();
+    // A draft this round has not shown yet (a recall a moment ago) comes back with the caret at its end.
+    const bool caretAtEnd = view.prompted != tab.id || (selection.anchor == selection.caret && selection.caret == end);
+    const PromptHistory::Place at{tab.id, view.shownSession ? view.shownSession() : 0, draft, caretAtEnd};
+    const auto modifiers = PrAppModifierFlags(event.modifiers & ~PrAppModifierFlag_CapsLock);
+    const auto is = [&](const std::string& name) {
+        PrAppKey k{};
+        PrAppModifierFlags m{};
+        return !name.empty() && uiChord(name, k, m) && k == event.keyboard.key && m == modifiers;
+    };
+    // Escape ends a browse, the text staying the person's draft, and goes on to what it does (hides the overlay).
+    if (is(surface.keys.dismiss)) {
+        history.end();
+        return false;
+    }
+    const bool older = is(surface.keys.history_previous);
+    if (!older && !is(surface.keys.history_next)) {
+        history.observe(at);
+        return false;
+    }
+    // A held key steps on the OS's repeat ("with repeat"), unless ui_flags prompt_history_repeat is off: then a repeat
+    // is taken while browsing and steps nothing, and passes to the text area otherwise.
+    if (event.keyboard.repeat && !surface.flags.prompt_history_repeat) {
+        history.observe(at);
+        return history.browsing();
+    }
+    auto step = history.key(older ? PromptHistory::Key::Older : PromptHistory::Key::Newer, at, promptHistoryOf(tab));
+    if (step.changed) {
+        // The text shows in this frame, the caret at its end (the build takes the draft back as quoteIntoPrompt's does).
+        // No cue: a step plays nothing, and a press that changes nothing changes nothing.
+        model.set_draft(active, std::move(step.draft));
+        view.promptCaret = static_cast<uint32_t>(model.tab(active).draft.size());
+        view.prompted = ~std::size_t(0);
+        prUiRequestFrame(ui);
+    }
+    return step.taken;
+}
+
 bool routePromptPointer(View& view, PrUi* ui, const PrAppEvent& event) {
     const bool down = event.kind == PrAppEventKind_PointerDown && event.pointer.button == 0;
     if (down || event.kind == PrAppEventKind_PointerCancel) {
@@ -9121,6 +9494,41 @@ bool routePromptPointer(View& view, PrUi* ui, const PrAppEvent& event) {
     return true;
 }
 
+bool openModalCard(View& view, std::string id, std::uint64_t subject, std::map<std::string, std::string> fields) {
+    if (!view.model || !view.model->tab_count() || !view.windowApp.surface.modals.count(id)) return false;
+    const bool cue = view.windowApp.surface.modals.at(id).openCue && view.windowApp.surface.modalOpenChirp.gain > 0;
+    view.modal = View::ModalAsk{std::move(id), view.model->tab(view.model->active()).id, subject, std::move(fields)};
+    if (cue) view.chirp(view.windowApp.surface.modalOpenChirp);     // open_cue: the question shows with sounds.modal_open
+    return true;
+}
+
+void modalCue(View& view, bool accept) {
+    view.chirp(accept ? view.windowApp.surface.confirmChirp : view.windowApp.surface.cancelChirp);
+}
+
+void answerModal(View& view, bool yes, bool cue) {
+    if (!view.modal) return;
+    const View::ModalAsk ask = std::move(*view.modal);
+    view.modal.reset();
+    view.modalButtons.clear();
+    const auto& modals = view.windowApp.surface.modals;
+    const auto it = modals.find(ask.id);
+    // The modals' one pair of cues, but an action that plays its own (own_cue) plays it instead of the accept cue.
+    // ... and a modal whose declaration says cancel_cue false leaves quietly on no (Glenn, 2026-12-04: "Archive session
+    // popup, don't play anything on exit (esc)").
+    const bool known = it != modals.end();
+    if (cue && !(yes && known && it->second.ownCue) && !(!yes && known && !it->second.cancelCue)) modalCue(view, yes);
+    if (!yes || it == modals.end()) return;
+    const std::string& action = it->second.action;
+    if (action == "archive_session") {
+        // A session closes: its close cue comes from the one close point, FrameHost's archiveSession (View::chirpClosed),
+        // in place of the accept cue (own_cue).
+        if (view.archiveSession) view.archiveSession(ask.subject);
+    } else if (action == "logout") {
+        if (view.logout && !view.logout() && view.problem.empty()) view.problem = view.look->words.logout_failed;
+    }
+}
+
 bool openAccountDialog(View& view, AccountMenuView::Dialog dialog) {
     using Dialog = AccountMenuView::Dialog;
     auto& menu = view.accounts;
@@ -9131,6 +9539,8 @@ bool openAccountDialog(View& view, AccountMenuView::Dialog dialog) {
     const Tab& tab = view.model->tab(view.model->active());
     const std::string name(tab.displayName());
     menu.gesture.cancel();
+    view.sessionMenu.gesture.dismiss();
+    view.sessionMenu.rows.clear();
     menu.dialogRows.clear();
     if (dialog == Dialog::Account || dialog == Dialog::Select) {
         const auto rows = view.accountMenuRows ? view.accountMenuRows() : std::nullopt;
@@ -9139,14 +9549,21 @@ bool openAccountDialog(View& view, AccountMenuView::Dialog dialog) {
                 view.look->words.connect_choose_account;
             return false;
         }
-        // /select lists every linked account, signed in or not (the /login card folded in: Glenn, 2026-12-02, "They
-        // both need to the same thing exactly"); /account the signed-in ones and the row that opens /select.
+        // /account lists every linked account, signed in or not (the /login card folded in: Glenn, 2026-12-02, "They
+        // both need to the same thing exactly"; named /account since 2026-12-04); the signed-in accounts dialog the
+        // signed-in ones and the row that opens the /account card.
         menu.dialogRows = dialog == Dialog::Select && view.accountLoginRows ? view.accountLoginRows() : *rows;
     } else if (dialog == Dialog::Logout) {
         if (!view.logoutTarget || !view.logoutTarget(menu.logoutAccount, menu.logoutShown, menu.logoutNext)) {
             if (view.problem.empty()) view.problem = view.look->words.connect_sign_out;
             return false;
         }
+        // /logout asks with the policy's logout modal (window.star _modals); its yes signs the AI out (answerModal).
+        menu.dialog = Dialog::None;
+        menu.dialogTab = tab.id;    // the tab the sign-out is for (FrameHost's logout checks it)
+        if (!openModalCard(view, "logout", 0, {{"ai", name}, {"account", menu.logoutShown}})) return false;
+        view.problem.clear();
+        return true;
     } else {
         return false;
     }
@@ -9181,7 +9598,320 @@ static void addKeyRows(View& view, std::vector<AccountMenuRow>& rows) {
     }
 }
 
+// The highlight of the selected AI's tab and its label's inset, as the last round laid them out: where the session menu
+// drops from. False when the round drew no AI tab.
+static bool sessionMenuAnchor(View& view, PrLayoutTree* tree, MenuBox& box, float& textInset) {
+    if (view.menuAnchor == kPrLayoutNodeNone || !prLayoutNodeIsValid(tree, view.menuAnchor)) return false;
+    const auto r = prLayoutRectToPx(prLayoutNodeBounds(tree, view.menuAnchor, PrLayoutCoordinates_Viewport));
+    box = MenuBox{r.left, r.top, r.right, r.bottom};
+    textInset = -1;
+    if (view.menuAnchorText != kPrLayoutNodeNone && prLayoutNodeIsValid(tree, view.menuAnchorText)) {
+        const auto t = prLayoutRectToPx(prLayoutNodeBounds(tree, view.menuAnchorText, PrLayoutCoordinates_Viewport));
+        textInset = std::max(0.0f, t.left - box.left);
+    }
+    return true;
+}
+
+// Whether nothing modal is up that the session menu would open over: no dialog, secret, picker, choice or help sheet.
+static bool sessionMenuFree(const View& view) {
+    return view.accounts.dialog == AccountMenuView::Dialog::None &&
+        (view.secrets == nullptr || view.secrets->showing() == nullptr) && !view.accountPicker &&
+        view.choiceKind.empty() && !view.help.open && !view.modal;
+}
+
+// The step cue of a menu's Up/Down: only when the light moved. A step that leaves it where it was (stopped at an end)
+// plays nothing (Glenn, 2026-12-04: "if i go up/down in the menu, but no selection is change, do not play the tink
+// sound. this applies to all up/down menus. and all left/right tab selection :)"). The account menu's and the
+// pickers' steps, and the tab cue (Builder: only when the selected tab changed), already play on a change alone.
+static void stepCue(View& view, std::optional<std::size_t> before, std::optional<std::size_t> after) {
+    if (before != after && view.playChirp) view.playChirp(view.windowApp.surface.stepChirp);
+}
+
+bool commandSessionMenu(View& view, PrLayoutTree* tree, int step) {
+    auto& menu = view.sessionMenu;
+    auto& gesture = menu.gesture;
+    if (step != -1 && step != 1) return false;
+    gesture.setWrap(view.windowApp.surface.flags.session_menu_wrap_sessions);
+    if (gesture.phase() == SessionMenuGesture::Phase::Open) {
+        // Open (by the keys or a click): the light moves one row, stopping at the ends unless ui_flags
+        // session_menu_wrap_sessions; nothing is shown until Enter.
+        const auto before = gesture.hovered();
+        if (!gesture.command(step > 0, menu.rows.size(), std::nullopt).consumed) return false;
+        stepCue(view, before, gesture.hovered());
+        return true;
+    }
+    if (gesture.phase() != SessionMenuGesture::Phase::Closed || !sessionMenuFree(view) || !view.model ||
+            !view.model->tab_count() || view.model->tab(view.model->active()).kind != TabKind::AI || !view.sessionList)
+        return false;
+    MenuBox box;
+    float inset = -1;
+    if (!sessionMenuAnchor(view, tree, box, inset)) return false;
+    auto rows = view.sessionList();
+    if (rows.empty()) return false;
+    const auto shown = std::find_if(rows.begin(), rows.end(), [](const SessionMenuRow& r) { return r.shown; });
+    const std::optional<std::size_t> at = shown == rows.end() ? std::nullopt :
+        std::optional<std::size_t>(std::size_t(shown - rows.begin()));
+    if (!gesture.command(step > 0, rows.size(), at).opened) return false;
+    menu.anchor = box;
+    menu.textInset = inset;
+    menu.tab = menu.homeTab = view.model->tab(view.model->active()).id;
+    menu.rows = std::move(rows);
+    menu.layout = {};
+    // The session menu opens with the step tink (sounds.session_menu_open; Glenn, 2026-12-04: "play the up/down
+    // tink when you first open the session menu"); never the overlay's open cue.
+    if (view.playChirp && view.windowApp.surface.sessionMenuOpenChirp.gain > 0) view.playChirp(view.windowApp.surface.sessionMenuOpenChirp);
+    return true;
+}
+
+// A Command tab key selected a tab with the menu open, or following (routeSessionMenu): the menu follows the selection
+// in this round (SessionMenuGesture::tabStep). On an AI's tab with sessions it opens under that tab, keyed, the shown
+// session lit, with no cue of its own (the tab key's is the one); on any other tab none shows. Nothing of the menu left
+// behind is applied. `moved`: the selection changed (false at an end, or the tab already selected: nothing changes).
+void followSessionMenu(View& view, PrLayoutTree* tree, bool moved) {
+    auto& menu = view.sessionMenu;
+    if (!view.model) return;
+    auto& model = *view.model;
+    const std::size_t at = model.active();
+    const bool ai = at < model.tab_count() && model.tab(at).kind == TabKind::AI && !model.tab(at).primaryChat() &&
+        view.sessionList;
+    std::vector<SessionMenuRow> rows;
+    PrLayoutNode node = kPrLayoutNodeNone;
+    if (ai && at < view.tabNodes.size()) node = view.tabNodes[at];
+    const bool placed = node != kPrLayoutNodeNone && prLayoutNodeIsValid(tree, node);
+    if (moved && ai && placed) rows = view.sessionList();
+    const auto shown = std::find_if(rows.begin(), rows.end(), [](const SessionMenuRow& row) { return row.shown; });
+    const std::optional<std::size_t> lit = shown == rows.end() ? std::nullopt :
+        std::optional<std::size_t>(std::size_t(shown - rows.begin()));
+    menu.gesture.setWrap(view.windowApp.surface.flags.session_menu_wrap_sessions);
+    (void)menu.gesture.tabStep(view.windowApp.surface.flags.session_menu_follows_tab_step, moved,
+                               ai && placed && !rows.empty(), rows.size(), lit);
+    if (!moved) return;
+    if (menu.gesture.open()) {
+        const auto r = prLayoutRectToPx(prLayoutNodeBounds(tree, node, PrLayoutCoordinates_Viewport));
+        menu.anchor = MenuBox{r.left, r.top, r.right, r.bottom};
+        menu.tab = menu.homeTab = model.tab(at).id;
+        menu.rows = std::move(rows);
+        menu.layout = {};
+    } else {
+        menu.tab = ~std::size_t(0);
+        menu.rows.clear();
+    }
+}
+
+bool routeSessionMenu(View& view, PrUi* ui, const PrAppEvent& event) {
+    auto& menu = view.sessionMenu;
+    auto& gesture = menu.gesture;
+    // The pointer's menu: on a touch screen the double-tap account menu stays under the tab (routeAccountMenu). There
+    // the session menu opens by Command-Up/Down alone; its keys are below, and a press anywhere closes it.
+    if (view.touchScreen && event.kind != PrAppEventKind_KeyDown && event.kind != PrAppEventKind_KeyUp &&
+            !(gesture.open() && (event.kind == PrAppEventKind_Text || event.kind == PrAppEventKind_Paste ||
+                                 event.kind == PrAppEventKind_CompositionUpdate ||
+                                 event.kind == PrAppEventKind_CompositionEnd))) {
+        if (event.kind == PrAppEventKind_PointerDown && gesture.open()) {
+            gesture.dismiss();
+            menu.tab = ~std::size_t(0);
+            menu.rows.clear();
+            if (ui) prUiRequestFrame(ui);
+            return true;
+        }
+        return false;
+    }
+    gesture.setWrap(view.windowApp.surface.flags.session_menu_wrap_sessions);
+    gesture.setThreshold(view.windowApp.surface.accountMenu.tabMoveThreshold);
+    const PrVec2 p = event.pointer.position;
+    SessionMenuGesture::Step step;
+    const auto pick = [&](const std::vector<SessionMenuRow>& rows, std::optional<std::size_t> chosen) {
+        if (!chosen || *chosen >= rows.size() || !view.model || !view.model->tab_count() ||
+                view.model->tab(view.model->active()).id != menu.tab)
+            return;
+        // A pick plays the select cue, once, even on the session already shown and in a menu of one row (Glenn,
+        // 2026-12-04: "If there is only one session, and even if it is the saem one as current in an AI, play the
+        // select sound."; "when you press enter. just for feedbakc").
+        const auto& row = rows[*chosen];
+        if (view.playChirp) view.playChirp(view.windowApp.surface.confirmChirp);
+        if (!row.shown && view.showSession) view.showSession(row.id);
+    };
+    switch (event.kind) {
+        case PrAppEventKind_Text:
+        case PrAppEventKind_Paste:
+        case PrAppEventKind_CompositionUpdate:
+        case PrAppEventKind_CompositionEnd:
+            // Modal for keys: nothing typed, pasted or composed reaches the prompt while the menu shows.
+            return gesture.open();
+        case PrAppEventKind_KeyDown:
+        case PrAppEventKind_KeyUp: {
+            const auto key = event.keyboard.key;
+            // Command pressed or let go: a tab key carries the menu no more (SessionMenuGesture::tabStep).
+            if (key == PrAppKey_Meta) gesture.unfollow();
+            const auto modifiers = PrAppModifierFlags(event.modifiers & ~PrAppModifierFlag_CapsLock);
+            // A Command tab key (window.star select_tab: Command-Left/Right, Command-1/2/3...) with the menu open, or
+            // while it follows since such a key found it open: the key selects its tab as it always does, and the menu
+            // follows the selection in the same round (view.cpp SelectTab, followSessionMenu; ui_flags
+            // session_menu_follows_tab_step). Glenn, 2026-12-04: "holding cmd, if you go left/right, and you already have
+            // an ai session menu open, for each AI tab you select, open its session menu too when selected. close when
+            // not selected. stick with standard cmd-left/right behavior (all tab groups)"; "when i go cmd-1/2/3, if i
+            // have had a session menu up, and have not let go of cmd, and the tab selected is an AI, open its session
+            // menu. thx". Its repeats run as the binding's repeating_keys say.
+            if (event.kind == PrAppEventKind_KeyDown && view.windowApp.surface.flags.session_menu_follows_tab_step &&
+                    (gesture.phase() == SessionMenuGesture::Phase::Open || gesture.following()) &&
+                    std::any_of(view.windowApp.shortcuts.begin(), view.windowApp.shortcuts.end(), [&](const Shortcut& s) {
+                        return s.command == WindowCommand::SelectTab && s.key == key && s.modifiers == modifiers;
+                    })) {
+                menu.followStep = true;
+                return false;
+            }
+            if (gesture.phase() != SessionMenuGesture::Phase::Open) return false;
+            // A modifier alone is no key: it passes, so the chords after it read right.
+            if (key == PrAppKey_Shift || key == PrAppKey_Control || key == PrAppKey_Alt || key == PrAppKey_Meta ||
+                    key == PrAppKey_CapsLock || key == PrAppKey_Fn)
+                return false;
+            // The menu's keys are config's (ui_keys previous, next, confirm, dismiss), and the window's previous or next
+            // session chord (window.star _WINDOW_KEYS previous_session, next_session: Command-Up/Down) moves the light as
+            // Up and Down do. Plain Left and Right are no keys of the menu (Glenn, 2026-12-04: "skip the left/right
+            // without cmd"): taken, as any other key, and nothing plays.
+            const auto is = [&](const std::string& name) {
+                PrAppKey k{};
+                PrAppModifierFlags m{};
+                return !name.empty() && uiChord(name, k, m) && k == key && m == modifiers;
+            };
+            const auto& keys = view.windowApp.surface.keys;
+            // A window binding listed in session_menu_passes (window.star _SESSION_MENU_PASSES: Command-N, Command-W,
+            // help, and the tab keys Command-Left/Right and Command-1/2/3) still runs: the menu closes on its press,
+            // nothing of it applied, and the key goes on to the binding, from the tab the menu was under. Command-W asks
+            // about the session lit in the menu, not the one shown (Glenn, 2026-12-04: "even while I have the menu open
+            // for the AI session menu, cmd-N should work"; "When the menu is open for an AI tab session, cmd-left/right
+            // goes left right (ignoring the menu), and cmd-1/2/3 just selects (again ignoring the menu).")
+            const auto passing = std::find_if(view.windowApp.shortcuts.begin(), view.windowApp.shortcuts.end(),
+                [&](const Shortcut& s) { return s.passesSessionMenu && s.key == key && s.modifiers == modifiers; });
+            if (passing != view.windowApp.shortcuts.end()) {
+                if (event.kind == PrAppEventKind_KeyUp || event.keyboard.repeat) return true;
+                const auto lit = gesture.hovered();
+                const auto rows = menu.rows;
+                if (gesture.pass(true).consumed) return true;
+                menu.archiveRow = passing->command == WindowCommand::ArchiveSession && lit && *lit < rows.size()
+                    ? rows[*lit].id : 0;
+                menu.tab = ~std::size_t(0);
+                menu.rows.clear();
+                if (ui) prUiRequestFrame(ui);
+                return false;
+            }
+            const auto bound = std::find_if(view.windowApp.shortcuts.begin(), view.windowApp.shortcuts.end(),
+                [&](const Shortcut& s) {
+                    return s.command == WindowCommand::StepSession && s.key == key && s.modifiers == modifiers;
+                });
+            std::optional<SessionMenuGesture::Key> k;
+            if (bound != view.windowApp.shortcuts.end()) k = bound->argument > 0 ? SessionMenuGesture::Key::Down
+                                                                                  : SessionMenuGesture::Key::Up;
+            else if (is(keys.previous)) k = SessionMenuGesture::Key::Up;
+            else if (is(keys.next)) k = SessionMenuGesture::Key::Down;
+            else if (is(keys.confirm)) k = SessionMenuGesture::Key::Enter;
+            else if (is(keys.dismiss)) k = SessionMenuGesture::Key::Escape;
+            // Any other key is the menu's and does nothing: it is modal for keys until Enter or Escape (Glenn,
+            // 2026-12-04, "i then press enter to select", "or esc to abort"; agreed "sure" to the modal menu).
+            else k = SessionMenuGesture::Key::Other;
+            // The menu's keys are its own, the lift too; they act on the press only, as every binding, except that a
+            // held Up or Down keeps stepping on the key's repeat (ui_flags session_menu_repeats; Glenn, 2026-12-04:
+            // "repeats don't work in session menu up/down").
+            const bool steps = k && (*k == SessionMenuGesture::Key::Up || *k == SessionMenuGesture::Key::Down);
+            if (event.kind == PrAppEventKind_KeyUp) return true;
+            if (event.keyboard.repeat && !(steps && view.windowApp.surface.flags.session_menu_repeats)) return true;
+            const auto rows = menu.rows;
+            const auto home = menu.homeTab;
+            const auto before = gesture.hovered();
+            step = gesture.key(*k, rows.size());
+            pick(rows, step.chosen);
+            if (*k == SessionMenuGesture::Key::Up || *k == SessionMenuGesture::Key::Down) {
+                stepCue(view, before, gesture.hovered());
+            } else if (*k == SessionMenuGesture::Key::Escape) {
+                // Escape out of the session menu is silent unless sounds.menu_close is configured (Glenn, 2026-12-04:
+                // "Please no sound when I esc out of the session menu").
+                if (view.windowApp.surface.menuCloseChirp.gain > 0) view.chirp(view.windowApp.surface.menuCloseChirp);
+                // Escape goes back to the tab the menu first opened on, its session as it was (a menu that followed a
+                // tab key opened on that tab: followSessionMenu).
+                if (step.closed && view.model && home != menu.tab)
+                    for (std::size_t i = 0; i < view.model->tab_count(); ++i)
+                        if (view.model->tab(i).id == home) view.model->select_tab(i);
+            }
+            break;
+        }
+        case PrAppEventKind_PointerDown: {
+            // Only one click on the selected AI's tab opens the menu (Glenn, 2026-12-04: "it should be the click when the
+            // tab is already selected"): a press on a tab not selected only selects it, and the second press of a
+            // double-click is not one click, so a double-click on a tab selects it and opens nothing.
+            bool onAnchor = false;
+            std::vector<SessionMenuRow> rows;
+            if (ui && sessionMenuFree(view) && !gesture.open() && event.pointer.button == 0 && event.pointer.clicks == 1 &&
+                    view.model && view.model->tab_count() && view.model->tab(view.model->active()).kind == TabKind::AI &&
+                    view.sessionList) {
+                MenuBox box;
+                float inset = -1;
+                // A menu to pick from: two live sessions or more (one has nothing else to show).
+                if (sessionMenuAnchor(view, prUiTree(ui), box, inset) && box.contains(p.x, p.y) &&
+                        (rows = view.sessionList()).size() >= 2) {
+                    onAnchor = true;
+                    menu.anchor = box;
+                    menu.textInset = inset;
+                }
+            }
+            if (!gesture.open() && event.pointer.button != 0) return false;
+            step = gesture.down(p.x, p.y, onAnchor, menu.layout);
+            if (step.opened) {
+                menu.tab = menu.homeTab = view.model->tab(view.model->active()).id;
+                menu.rows = std::move(rows);
+                menu.layout = {};
+                // The session menu opens with the step tink (sounds.session_menu_open; Glenn, 2026-12-04: "play the up/down
+                // tink when you first open the session menu"); never the overlay's open cue.
+                if (view.playChirp && view.windowApp.surface.sessionMenuOpenChirp.gain > 0) view.playChirp(view.windowApp.surface.sessionMenuOpenChirp);
+            }
+            break;
+        }
+        case PrAppEventKind_PointerMove: {
+            const auto before = gesture.hovered();
+            step = gesture.move(p.x, p.y, menu.layout);
+            if (step.startTabMove && ui) {
+                // The press was the menu's; it becomes the tab's drag: the strip gets the press where it began, then
+                // this movement, past the kit's own threshold, as if it had seen them all along.
+                PrAppEvent press = event;
+                press.kind = PrAppEventKind_PointerDown;
+                press.pointer.position = PrVec2{gesture.originX(), gesture.originY()};
+                press.pointer.clicks = 1;
+                prUiPushEvent(ui, kPrUiViewportMain, &press);
+                prUiPushEvent(ui, kPrUiViewportMain, &event);
+                prUiRequestFrame(ui);
+                menu.tab = ~std::size_t(0);
+                menu.rows.clear();
+                return true;
+            }
+            if (gesture.hovered() != before) {
+                if (gesture.hovered() && view.playChirp) view.playChirp(view.windowApp.surface.stepChirp);
+                if (ui) prUiRequestFrame(ui);
+            }
+            break;
+        }
+        case PrAppEventKind_PointerUp: {
+            const auto rows = menu.rows;
+            step = gesture.up(p.x, p.y, menu.layout);
+            pick(rows, step.chosen);
+            break;
+        }
+        case PrAppEventKind_PointerCancel:
+            step = gesture.cancel();
+            break;
+        default:
+            return false;
+    }
+    if (step.closed) {
+        menu.tab = ~std::size_t(0);
+        menu.rows.clear();
+    }
+    if ((step.consumed || step.closed) && ui) prUiRequestFrame(ui);
+    return step.consumed;
+}
+
 bool routeAccountMenu(View& view, PrUi* ui, const PrAppEvent& event) {
+    // A touch screen's menu: on a desktop a double-click on the AI's tab opens none (Glenn, 2026-12-04: "remove the
+    // account selection double click on tab for AIs"); the pointer's menu there is the session menu.
+    if (!view.touchScreen) return false;
     auto& menu = view.accounts;
     auto& gesture = menu.gesture;
     gesture.setThreshold(view.windowApp.surface.accountMenu.tabMoveThreshold);
@@ -9218,7 +9948,7 @@ bool routeAccountMenu(View& view, PrUi* ui, const PrAppEvent& event) {
                 menu.tab = view.model->tab(view.model->active()).id;
                 menu.rows = std::move(*rows);
                 menu.layout = {};
-                if (view.playChirp) view.playChirp(view.windowApp.surface.openChirp);
+                if (view.playChirp && view.windowApp.surface.menuOpenChirp.gain > 0) view.playChirp(view.windowApp.surface.menuOpenChirp);  // sounds.menu_open: never the overlay's open cue; silent unless configured
             }
             break;
         }
@@ -9337,6 +10067,7 @@ std::string_view askValue(std::string_view text) {
 const char* openModal(const View& view) {
     using Dialog = AccountMenuView::Dialog;
     if (view.help.open) return "help";
+    if (view.modal) return "modal";
     if (view.secrets && view.secrets->showing()) return "secret";
     if (view.serverChoice && view.serverChoice->asking()) return "server";
     if (view.accounts.dialog != Dialog::None) return view.accounts.slotPicker() ? "account_modal" : "account_dialog";
@@ -9348,10 +10079,12 @@ bool dismissModal(View& view, PrUi* ui) {
     const char* kind = openModal(view);
     if (kind == nullptr) return false;
     // The sound first, on the key itself: input feedback never waits on the work it starts.
-    view.chirp(view.windowApp.surface.cancelChirp);
+    modalCue(view, false);
     const std::string_view k = kind;
     if (k == "help") {
         closeHelp(view);
+    } else if (k == "modal") {
+        answerModal(view, false, false);            // no: nothing is done (its cue played above)
     } else if (k == "secret") {
         view.secrets->cancel();                     // the request is cancelled, as Prax's close did
     } else if (k == "server") {
@@ -9410,7 +10143,8 @@ bool helpInput(View& view, PrUi* ui, const PrAppEvent& e) {
                                          : std::string_view(view.windowApp.surface.keys.dismiss), dismissKey, dismissModifiers) &&
                              key == dismissKey && modifiers == dismissModifiers;
         // Only Escape closes it (Glenn, 2026-12-02: "fully model. nothing until you esc."): the help key, any other key
-        // and any click do nothing but scroll it.
+        // and any click do nothing but scroll it. On a touch screen with no keyboard the esc key in the corner is
+        // Escape (below).
         if (dismiss) {
             dismissModal(view, ui);
             return true;
@@ -9430,6 +10164,31 @@ bool helpInput(View& view, PrUi* ui, const PrAppEvent& e) {
         scrollHelp(view, ui, pixels.y);
         return true;
     }
+    // A touch screen with no keyboard attached has no Escape: there the esc key in the card's corner is one, a finger's
+    // tap on it sending Escape. A tap anywhere else, a mouse's click (on it too), a press the system took for a pan
+    // (PointerCancel) and any press while a keyboard is attached do nothing, as the sheet is fully modal.
+    case PrAppEventKind_PointerDown:
+    case PrAppEventKind_PointerUp:
+    case PrAppEventKind_PointerCancel: {
+        const bool finger = e.pointer.type == PrAppPointerType_Touch && !view.device.hardwareKeyboard;
+        bool onKey = false;
+        if (finger && ui != nullptr && view.help.closeKey != kPrLayoutNodeNone &&
+            prLayoutNodeIsValid(prUiTree(ui), view.help.closeKey)) {
+            const PrRect key =
+                prLayoutRectToPx(prLayoutNodeBounds(prUiTree(ui), view.help.closeKey, PrLayoutCoordinates_Viewport));
+            const PrVec2 at = e.pointer.position;
+            onKey = at.x >= key.left && at.x <= key.right && at.y >= key.top && at.y <= key.bottom;
+        }
+        if (e.kind == PrAppEventKind_PointerDown) {
+            view.help.fingerOnClose = onKey;
+        } else if (e.kind == PrAppEventKind_PointerUp && view.help.fingerOnClose && onKey) {
+            view.help.fingerOnClose = false;
+            dismissModal(view, ui);
+        } else {
+            view.help.fingerOnClose = false;
+        }
+        return true;
+    }
     default:
         return true;    // a key up, text, a paste, a press, a drop: nothing under the sheet takes it
     }
@@ -9440,6 +10199,7 @@ void buildWindow(View& view, PrKit* kit, PrLayoutNode parent) {
     view.pictureLoads.poll();   // the pictures loaded off the frame thread since the last round, taken in
     Builder b{view, kit, kit->ui, kit->tree, *view.look, *view.model, {}};
     b.build(parent);
+    b.roundPopups();
 }
 
 } // namespace nexus

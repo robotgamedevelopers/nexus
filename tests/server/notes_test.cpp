@@ -272,6 +272,130 @@ void refusals() {
     CHECK(sync::decodeNotes(sync::encodeNotes(many)) == many);
 }
 
+// Timers (docs/notes.md, "Timers"; models/RepeatWakes.tla): a wake with `every` and a key repeats on its cadence.
+void timers() {
+    std::string why;
+    CHECK(sync::durationText(30 * kMin) == "30m" && sync::durationText(24 * 60 * kMin) == "1d");
+    CHECK(sync::durationText(150 * kMin) == "2h30m" && sync::durationText(90'000) == "1m30s");
+    CHECK(sync::parseDuration(sync::durationText(7 * 24 * 60 * kMin + 61'000)) == 7 * 24 * 60 * kMin + 61'000);
+    // First at at or in when given, else one period from now.
+    auto t = sync::wakeSchedule("", "", "1d", "daily", kT0, &why);
+    CHECK(t && t->due == kT0 + 24 * 60 * kMin && t->every == 24 * 60 * kMin);
+    t = sync::wakeSchedule("", "10m", "1h", "k", kT0, &why);
+    CHECK(t && t->due == kT0 + 10 * kMin && t->every == 60 * kMin);
+    t = sync::wakeSchedule("2026-12-03T08:00Z", "", "1d", "standup", kT0, &why);
+    CHECK(t && t->due == *sync::parseUtc("2026-12-03T08:00Z") && t->every == 24 * 60 * kMin);
+    t = sync::wakeSchedule("", "40m", "", "", kT0, &why);
+    CHECK(t && t->due == kT0 + 40 * kMin && t->every == 0);
+    // Every refusal, in words.
+    CHECK(!sync::wakeSchedule("", "", "1d", "", kT0, &why) && has(why, "needs a key"));
+    CHECK(!sync::wakeSchedule("", "", "4m59s", "k", kT0, &why) && has(why, "every 5m at the least") && has(why, "shorter"));
+    CHECK(sync::wakeSchedule("", "", "5m", "k", kT0, &why).has_value());
+    CHECK(sync::wakeSchedule("", "", "30d", "k", kT0, &why).has_value());
+    CHECK(!sync::wakeSchedule("", "", "30d1s", "k", kT0, &why) && has(why, "30d at the most") && has(why, "longer"));
+    CHECK(!sync::wakeSchedule("", "", "daily", "k", kT0, &why) && has(why, "Give `every` as a duration"));
+    CHECK(!sync::wakeSchedule("2026-12-03T08:00Z", "1h", "1d", "k", kT0, &why) && has(why, "not both"));
+    CHECK(!sync::wakeSchedule("2020-01-01T00:00Z", "", "1d", "k", kT0, &why) && has(why, "has passed"));
+    CHECK(!sync::wakeSchedule("", "31d", "1d", "k", kT0, &why) && has(why, "30 days"));
+    // The cadence: the first slot strictly after now.
+    CHECK(sync::nextDue(kT0, 10 * kMin, kT0) == kT0 + 10 * kMin);
+    CHECK(sync::nextDue(kT0, 10 * kMin, kT0 + 10 * kMin) == kT0 + 20 * kMin);
+    CHECK(sync::nextDue(kT0, 10 * kMin, kT0 + 10 * kMin - 1) == kT0 + 10 * kMin);
+    CHECK(sync::nextDue(kT0, 10 * kMin, kT0 - 1) == kT0);
+    CHECK(sync::nextDue(kT0, 10 * kMin, kT0 + 1000 * kMin + 1) == kT0 + 1010 * kMin);
+
+    sync::Notes n;
+    std::string replaced;
+    // postWake itself refuses a timer with no key, or a period out of range.
+    CHECK(sync::postWake(n, "ada", "ada", "s", "b", kT0 + kMin, kT0, false, &why, {}, nullptr, 0, 10 * kMin).empty() &&
+          has(why, "needs a key"));
+    CHECK(sync::postWake(n, "ada", "ada", "s", "b", kT0 + kMin, kT0, false, &why, "k", nullptr, 0, 4 * kMin).empty());
+    CHECK(sync::postWake(n, "ada", "ada", "s", "b", kT0 + kMin, kT0, false, &why, "k", nullptr, 0, 31 * 24 * 60 * kMin)
+              .empty());
+    CHECK(n.wakes.empty());
+    const std::string t1 = sync::postWake(n, "ada", "ada", "Review", "the day's PRs", kT0 + 10 * kMin, kT0, false, &why,
+                                          "review", &replaced, 0, 10 * kMin);
+    CHECK(t1 == "nw-1" && n.wakes[0].every == 10 * kMin && n.wakes[0].start == kT0 + 10 * kMin);
+    // Not waiting: a timer would keep its AI's pip glowing for good.
+    CHECK(sync::waitingUntil(n, "ada") == 0);
+    CHECK(has(sync::scheduledText(n, "ada"), "  every 10m  key review"));
+    const std::string prompt = sync::wakePrompt(n.wakes[0]);
+    CHECK(prompt.starts_with("Timer from ada, due " + sync::utcTime(kT0 + 10 * kMin) + ", repeating every 10m (key "
+                             "review; set " + sync::utcTime(kT0) + "; id nw-1, which cancel takes to stop it)\n"));
+    // Each delivery has its own receipt id; a wake delivered once keeps its own id.
+    const std::string d1 = sync::deliveryId(n.wakes[0]);
+    CHECK(d1 == "nw-1@" + std::to_string(kT0 + 10 * kMin));
+    // Delivered on time: the next slot.
+    CHECK(sync::wakeDelivered(n, t1, kT0 + 10 * kMin));
+    CHECK(n.wakes.size() == 1 && n.wakes[0].due == kT0 + 20 * kMin && sync::deliveryId(n.wakes[0]) != d1);
+    CHECK(sync::dueWakes(n, kT0 + 19 * kMin).empty() && sync::dueWakes(n, kT0 + 20 * kMin).size() == 1);
+    // A long gap (the AI busy, the server down): the slots missed are this one delivery, and the next is on the
+    // cadence, after now; never a burst.
+    CHECK(sync::wakeDelivered(n, t1, kT0 + 125 * kMin));
+    CHECK(n.wakes[0].due == kT0 + 130 * kMin && sync::dueWakes(n, kT0 + 125 * kMin).empty());
+    // Set again with its key: replaced, never stacked; a timer and a wake of one key replace each other.
+    const std::string t2 = sync::postWake(n, "ada", "ada", "Review", "v2", kT0 + 5 * kMin, kT0, false, &why, "review",
+                                          &replaced, 0, 60 * kMin);
+    CHECK(!t2.empty() && replaced == t1 && n.wakes.size() == 1 && n.wakes[0].every == 60 * kMin);
+    replaced.clear();
+    const std::string once = sync::postWake(n, "ada", "ada", "Review", "just once", kT0 + 5 * kMin, kT0, false, &why,
+                                            "review", &replaced);
+    CHECK(!once.empty() && replaced == t2 && n.wakes.size() == 1 && n.wakes[0].every == 0);
+    CHECK(sync::wakeDelivered(n, once, kT0 + 5 * kMin) && n.wakes.empty());
+    // Cancel is final: by its author or its recipient, and nothing of it is left.
+    const std::string t3 = sync::postWake(n, "ada", "bo", "Standup", "notes", kT0 + kMin, kT0, true, &why, "standup",
+                                          nullptr, 0, 24 * 60 * kMin);
+    CHECK(has(sync::scheduledText(n, "bo"), "from ada") && has(sync::scheduledText(n, "bo"), "every 1d"));
+    CHECK(sync::cancelWake(n, "bo", t3, &why) && n.wakes.empty() && !sync::wakeDelivered(n, t3, kT0 + 2 * kMin));
+    // Timers count toward the 50 pending.
+    sync::Notes full;
+    for (int i = 0; i < 50; ++i)
+        CHECK(!sync::postWake(full, "ada", "ada", "s", "b", kT0 + kMin, kT0, false, &why, "k" + std::to_string(i),
+                              nullptr, 0, 10 * kMin).empty());
+    CHECK(sync::postWake(full, "ada", "ada", "s", "b", kT0 + kMin, kT0, false, &why, "k50", nullptr, 0, 10 * kMin)
+              .empty() && has(why, "50"));
+}
+
+// A timer in the file: version 2 only while one is pending, so a store with none stays version 1, which a build from
+// before timers reads; version 1 files are read as they are (the upgrade: no timer in them); a wake-every record is
+// read only in version 2, after its wake, with a period this build takes and a due on its cadence.
+void storedTimers() {
+    std::string why;
+    sync::Notes n;
+    n.epoch = "0123456789abcdef";
+    sync::postWake(n, "ada", "ada", "once", "b", kT0 + kMin, kT0, false, &why, {}, nullptr, 7);
+    CHECK(sync::encodeNotes(n).starts_with("nexus-notes 1\n"));
+    const std::string t = sync::postWake(n, "ada", "ada", "daily", "b", kT0 + 10 * kMin, kT0, false, &why, "daily",
+                                         nullptr, 7, 24 * 60 * kMin);
+    sync::wakeDelivered(n, t, kT0 + 3 * 24 * 60 * kMin);
+    const std::string v2 = sync::encodeNotes(n);
+    CHECK(v2.starts_with("nexus-notes 2\n") && has(v2, "10:wake-every"));
+    CHECK(sync::decodeNotes(v2) == n);
+    CHECK(n.wakes[1].due == kT0 + 10 * kMin + 3 * 24 * 60 * kMin && n.wakes[1].session == 7);
+    // The timer gone: version 1 again.
+    sync::cancelWake(n, "ada", t, &why);
+    CHECK(sync::encodeNotes(n).starts_with("nexus-notes 1\n") && sync::decodeNotes(sync::encodeNotes(n)) == n);
+    // A version 1 file as a build before timers wrote it: read whole, every wake delivered once.
+    const std::string v1 = "nexus-notes 1\n4:next1:24:wake4:nw-13:ada3:ada13:179620000000013:1796200060000"
+                           "1:s1:b0:";
+    const auto old = sync::decodeNotes(v1);
+    CHECK(old && old->wakes.size() == 1 && old->wakes[0].every == 0 && old->wakes[0].start == 0 &&
+          old->wakes[0].due == kT0 + kMin);
+    // wake-every in a version 1 file, before any wake, naming another, off its cadence or out of range: not read.
+    const std::string rec = "10:wake-every4:nw-17:6000000" + std::string("13:1796200060000");
+    CHECK(sync::decodeNotes("nexus-notes 2\n4:next1:24:wake4:nw-13:ada3:ada13:179620000000013:1796200060000"
+                            "1:s1:b0:" + rec));
+    CHECK(!sync::decodeNotes(v1 + rec));
+    CHECK(!sync::decodeNotes("nexus-notes 2\n4:next1:2" + rec));
+    CHECK(!sync::decodeNotes("nexus-notes 2\n4:next1:24:wake4:nw-13:ada3:ada13:179620000000013:1796200060000"
+                             "1:s1:b0:10:wake-every4:nw-27:600000013:1796200060000"));
+    CHECK(!sync::decodeNotes("nexus-notes 2\n4:next1:24:wake4:nw-13:ada3:ada13:179620000000013:1796200060000"
+                             "1:s1:b0:10:wake-every4:nw-17:600000013:1796200000001"));
+    CHECK(!sync::decodeNotes("nexus-notes 2\n4:next1:24:wake4:nw-13:ada3:ada13:179620000000013:1796200060000"
+                             "1:s1:b0:10:wake-every4:nw-15:6000013:1796200060000"));
+    CHECK(!sync::decodeNotes("nexus-notes 3\n4:next1:2"));
+}
+
 // ---- The store's files: under this test's working directory only.
 
 void writeFile(const fs::path& p, const std::string& text) {
@@ -660,7 +784,8 @@ struct Rig {
         return answer(ai, nonce);
     }
     std::string sendTimed(const std::string& ai, const std::string& to, const std::string& at, const std::string& in,
-                          const std::string& subject, const std::string& body, const std::string& key = {}) {
+                          const std::string& subject, const std::string& body, const std::string& key = {},
+                          const std::string& every = {}) {
         static int n = 1000;
         driver::BusSend m;
         m.turn = turnOf(ai);
@@ -673,6 +798,7 @@ struct Rig {
         m.at = at;
         m.in = in;
         m.key = key;
+        m.every = every;
         says(ai, m);
         return answer(ai, nonce);
     }
@@ -874,7 +1000,7 @@ void keyThroughTheServer() {
         CHECK(!first.empty() && has(again, "replacing " + first + " (key ci-watch)"));
         const std::string listed = g.query("ada", driver::BusQuery{0, {}, "scheduled"});
         CHECK(has(listed, "Pending 1") && has(listed, "key ci-watch") && !has(listed, first));
-        CHECK(has(g.sendTimed("ada", "ada", "", "", "CI", "now", "ci-watch"), "give at or in"));
+        CHECK(has(g.sendTimed("ada", "ada", "", "", "CI", "now", "ci-watch"), "give at, in or every"));
         g.done("ada");
     }
     fs::remove_all(root);
@@ -1150,10 +1276,101 @@ void wakeBackToItsSession() {
     fs::remove_all(root);
 }
 
+// A timer through the server (docs/notes.md, "Timers"): set with every and a key, refused without them or out of
+// range; on its cadence, never into a turn, the times missed while its AI was busy one delivery; through a crash
+// between a delivery and the notes' write, never twice and moved on; through a restart; and cancel stops it for good.
+void timerThroughTheServer() {
+    const fs::path root = fs::current_path() / "wake-timer";
+    fs::remove_all(root);
+    store::MemFs shared;
+    std::uint64_t num = 1;
+    std::string id, notesBefore;
+    {
+        Rig g(shared, root, num);
+        g.prompt("ada", "set a timer");
+        CHECK(has(g.toDriver("ada"), "\"repeat-wakes\""));
+        CHECK(has(g.sendTimed("ada", "ada", "", "", "Check", "b", "", "30m"), "needs a key"));
+        CHECK(has(g.sendTimed("ada", "ada", "", "", "Check", "b", "check", "4m"), "every 5m at the least"));
+        CHECK(has(g.sendTimed("ada", "ada", "", "", "Check", "b", "check", "31d"), "every 30d at the most"));
+        CHECK(has(g.sendTimed("ada", "ada", "", "", "Check", "b", "check", "weekly"), "Give `every` as a duration"));
+        const std::string receipt = g.sendTimed("ada", "ada", "", "", "Check", "look at the queue", "check", "30m");
+        id = idAfter(receipt, "timer");
+        CHECK(storeId(id, "nw-", "1") && has(receipt, "first at " + sync::utcTime(kT0 + 30 * kMin) + ", then every "
+                                                       "30m, to yourself") && has(receipt, "(key check)"));
+        CHECK(has(g.query("ada", driver::BusQuery{0, {}, "scheduled"}), "every 30m  key check"));
+        g.done("ada");
+        g.serve();
+        // A timer does not hold its AI as waiting.
+        CHECK(g.shown("ada") == sync::Activity::Idle);
+        g.wall = kT0 + 30 * kMin;
+        g.serve();
+        g.opened("ada");
+        CHECK(count(g.toDriver("ada"), "Timer from ada, due " + sync::utcTime(kT0 + 30 * kMin) + ", repeating every "
+                                       "30m (key check;") == 1);
+        CHECK(has(g.query("ada", driver::BusQuery{0, {}, "scheduled"}), sync::utcTime(kT0 + 60 * kMin)));
+        g.done("ada");
+        // Busy from before its next time to long after: never into the turn; at its end, one delivery for the four
+        // times missed, and the next on the cadence after now.
+        g.wall = kT0 + 59 * kMin;
+        g.prompt("ada", "a long job");
+        g.wall = kT0 + 200 * kMin;
+        g.serve();
+        g.serve();
+        CHECK(count(g.toDriver("ada"), "Timer from ada") == 1);
+        g.done("ada");
+        g.serve();
+        g.opened("ada");
+        CHECK(count(g.toDriver("ada"), "Timer from ada") == 2);
+        CHECK(count(g.toDriver("ada"), "due " + sync::utcTime(kT0 + 60 * kMin)) == 1);
+        CHECK(sync::decodeNotes(readFile(root / "notes" / "notes"))->wakes.at(0).due == kT0 + 210 * kMin);
+        g.done("ada");
+        notesBefore = readFile(root / "notes" / "notes");
+        g.wall = kT0 + 211 * kMin;
+        g.serve();
+        g.opened("ada");
+        CHECK(count(g.toDriver("ada"), "Timer from ada") == 3);
+        g.done("ada");
+    }
+    // A crash between that delivery and the notes' write: the old notes, due at 210; the store has its receipt, so it
+    // is not delivered again, and is moved on to 240.
+    writeFile(root / "notes" / "notes", notesBefore);
+    {
+        Rig g(shared, root, num);
+        g.wall = kT0 + 215 * kMin;
+        g.serve();
+        g.serve();
+        g.opened("ada");
+        CHECK(!has(g.toDriver("ada"), "Timer from ada"));
+        const auto kept = sync::decodeNotes(readFile(root / "notes" / "notes"));
+        CHECK(kept && kept->wakes.size() == 1 && kept->wakes[0].due == kT0 + 240 * kMin);
+    }
+    // A restart: still pending, and it comes at its time.
+    {
+        Rig g(shared, root, num);
+        g.wall = kT0 + 240 * kMin;
+        g.serve();
+        g.opened("ada");
+        CHECK(count(g.toDriver("ada"), "Timer from ada, due " + sync::utcTime(kT0 + 240 * kMin)) == 1);
+        g.done("ada");
+        // Cancelled: stopped for good, however long after.
+        g.prompt("ada", "stop the timer");
+        CHECK(has(g.query("ada", driver::BusQuery{0, {}, "cancel", {}, {}, id}), "Cancelled " + id));
+        g.done("ada");
+        g.wall = kT0 + 10'000 * kMin;
+        g.serve();
+        g.serve();
+        CHECK(count(g.toDriver("ada"), "Timer from ada") == 1);
+        CHECK(sync::decodeNotes(readFile(root / "notes" / "notes"))->wakes.empty());
+    }
+    fs::remove_all(root);
+}
+
 int main() {
     times();
     wakes();
     wakeKeys();
+    timers();
+    storedTimers();
     board();
     boardListing();
     stored();
@@ -1168,6 +1385,7 @@ int main() {
     wakeBackToItsSession();
     wakeFromOthersFiltered();
     keyThroughTheServer();
+    timerThroughTheServer();
     theBoard();
     boardAttachScope();
     boardCopiesOffTheLoop();

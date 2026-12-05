@@ -612,6 +612,8 @@ export class Driver {
     private nativeBus = false;
     private busStatus = false;
     private ledger = false;
+    /** The server repeats timed messages: nexus_bus_send's `every` (docs/notes.md, "Timers"). */
+    private repeatWakes = false;
     private reserve: ReserveContext | undefined;
     private cairn: SessionToolContext | undefined;
     private vault: VaultContext | undefined;
@@ -767,6 +769,9 @@ export class Driver {
                 this.record('bus-refused');
                 return {receipt: '', error: 'Send from a live nexus session on a server with native messaging, after its first prompt and not while it is being stopped.'};
             }
+            // A server from before timers would take every's in or at as one wake and drop the repeat: refused here.
+            if (args.every !== undefined && !this.repeatWakes)
+                return {receipt: '', error: 'This nexus server does not repeat timed messages (every): update nexus.'};
             msg = {kind: 'bus-send' as const, turn: this.lastTurn, nonce, ...args};
         }
         return this.request(msg, () => { this.record('bus-send', {turn: msg.turn}); });
@@ -1292,6 +1297,7 @@ export class Driver {
                     this.nativeBus = m.features.includes('native-bus');
                     this.busStatus = m.features.includes('bus-status');
                     this.ledger = m.features.includes('ledger');
+                    this.repeatWakes = m.features.includes('repeat-wakes');
                     this.secrets = m.features.includes('secrets');
                     this.house = {house: m.features.includes('house'), ...(m.source !== undefined ? {source: m.source} : {}),
                         ...(m.build !== undefined ? {build: m.build} : {}), ...(m.version !== undefined ? {version: m.version} : {})};

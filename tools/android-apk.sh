@@ -56,9 +56,9 @@ find "$java" -name '*.java' > "$stage/sources.txt"
 javac -source 8 -target 8 -Xlint:-options -Werror -bootclasspath "$platform" -d "$stage/classes" @"$stage/sources.txt"
 find "$stage/classes" -name '*.class' > "$stage/class-files.txt"
 "$tools/d8" --release --min-api 33 --lib "$platform" --output "$stage/dex" @"$stage/class-files.txt"
-# The manifest and the launcher's icon (src/android/res: a PNG for each density and the adaptive icon), against the
-# platform's resources (the theme and the colour they name); --debug-mode makes it debuggable, so that
-# `adb shell run-as` reaches the app's files.
+# The manifest and the launcher's icon (src/android/res: a PNG for each density, the adaptive icon and its background
+# colour), against the platform's resources (the theme and the colour they name); --debug-mode makes it debuggable, so
+# that `adb shell run-as` reaches the app's files.
 "$tools/aapt2" compile --dir "$res" -o "$stage/res.zip"
 "$tools/aapt2" link --debug-mode -I "$platform" --manifest "$manifest" -o "$stage/unaligned.apk" "$stage/res.zip"
 "$strip" --strip-unneeded -o "$stage/lib/arm64-v8a/libnexus.so" "$library"

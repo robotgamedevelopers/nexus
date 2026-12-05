@@ -19,6 +19,9 @@
 //   comes up only when the person taps the prompt, with no hardware keyboard attached; never for the prompt's focus
 //   alone, at launch, on resume or on a tab switch (src/soft_keyboard.h). It goes down when the prompt stops editing
 //   or a hardware keyboard is attached; one detached leaves it down until the next tap.
+// - A link: the window's link opener (src/url_opener.h handedBrowser) hands each one to openUrl, on its own thread,
+//   which starts the device's browser with an ACTION_VIEW intent, as a new task: a sign-in page, a chat's link, a
+//   board's. Prax's Android backend opens no URL, and the NDK cannot start an activity.
 // - A hardware key's character: Prax's Android backend reports keys by position and meaning only (the NDK has no
 //   keyboard layouts), so the view reads each key's character from the key event before the input method sees it
 //   (onKeyPreIme, which runs once the native side has passed the key back for the input method) and hands it to nexus
@@ -37,11 +40,13 @@
 package com.robotgamedevelopers.nexus;
 
 import android.app.NativeActivity;
+import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.content.res.Configuration;
 import android.graphics.Insets;
+import android.net.Uri;
 import android.os.Bundle;
 import android.os.SystemClock;
 import android.text.Editable;
@@ -238,6 +243,23 @@ public class NexusActivity extends NativeActivity {
             // back, so the request goes down with the keyboard.
             WindowInsetsController controller = getWindow().getInsetsController();
             if (controller != null) controller.hide(WindowInsets.Type.ime());
+        }
+    }
+
+    // Called by libnexus.so on its link opener's thread (src/url_opener.h handedBrowser): the device's browser opens
+    // `url`, an http or https link (the opener drops every other scheme), in a task of its own. True when the system
+    // took it; false with no activity open, no browser installed, or a refusal.
+    static boolean openUrl(String url) {
+        final NexusActivity activity = open;
+        if (activity == null || url == null) return false;
+        Intent view = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+        view.addCategory(Intent.CATEGORY_BROWSABLE);
+        view.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        try {
+            activity.startActivity(view);
+            return true;
+        } catch (ActivityNotFoundException | SecurityException e) {
+            return false;
         }
     }
 

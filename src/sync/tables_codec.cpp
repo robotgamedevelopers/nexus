@@ -144,6 +144,9 @@ std::string writeTables(const SessionsChange& change) {
         putText(b.main, x->info.catalog, s.info.catalog, scratch);
         putText(b.main, x->info.goal, s.info.goal, scratch);
         x->info.goal_next_ms = s.info.goalNextMs;
+        putText(b.main, x->info.name, s.info.name, scratch);
+        putText(b.main, x->info.harness_name, s.info.harnessName, scratch);
+        putText(b.main, x->info.prompt_name, s.info.promptName, scratch);
         putText(b.main, x->info.limit_model, s.info.limitModel, scratch);
         x->info.auto_account = s.info.autoAccount;
         putText(b.main, x->primary_name, s.info.primaryName, scratch);
@@ -328,6 +331,9 @@ SessionsChange readTables(const std::string& diff, int* unknown) {
             s.info.catalog = textOf(x.info.catalog);
             s.info.goal = textOf(x.info.goal);
             s.info.goalNextMs = x.info.goal_next_ms;
+            s.info.name = textOf(x.info.name);
+            s.info.harnessName = textOf(x.info.harness_name);
+            s.info.promptName = textOf(x.info.prompt_name);
             s.info.limitModel = textOf(x.info.limit_model);
             s.info.autoAccount = x.info.auto_account;
             s.info.primaryName = textOf(x.primary_name);

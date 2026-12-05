@@ -95,7 +95,7 @@ The client window event supplies `active_tab` (zero-based) and `tab_count` in cu
 end by default. Set `tab_navigation_wrap` to `true` in client `config.json` to wrap around. Numbered shortcuts still select positions directly. In client `config.json`, `tab_navigation` maps chords
 to signed offsets.
 
-On an AI tab, Command-Up and Command-Down scroll to the transcript edges. Plain Up and Down are the prompt's and switch no account (Glenn, 2026-12-02: "I want to remove the fast up/down switching. It's too easy for a casual user to accidentally do it, unintended."): the shipped `account_switch_keys` map is empty. A person's own map (chord to -1 or 1) binds keys that cycle through signed-in accounts in roster order for the current session, on an empty prompt only: with any text in the draft they are not bound, whatever has the focus. Use `/login` to enroll a configured slot and `/logout` to sign out the active account.
+On an AI tab, Command-Option-Up and Command-Option-Down scroll to the transcript edges; Command-Up and Command-Down open the session menu (AGENTS.md "Sessions"). Plain Up and Down are the prompt's and switch no account (Glenn, 2026-12-02: "I want to remove the fast up/down switching. It's too easy for a casual user to accidentally do it, unintended."): the shipped `account_switch_keys` map is empty. A person's own map (chord to -1 or 1) binds keys that cycle through signed-in accounts in roster order for the current session, on an empty prompt only: with any text in the draft they are not bound, whatever has the focus. Use `/login` to enroll a configured slot and `/logout` to sign out the active account.
 
 When the server offers automatic selection for an AI with multiple linked accounts, the first menu row is
 **auto**. The tab caption also shows the concrete account currently in use. The sign-in card always identifies
@@ -145,16 +145,16 @@ style, never bigger; a long email is cut with "…", never wrapped.
 | `padding_x` | 14 | points either side of a row's text |
 | `radius` | 10 | the menu's corner radius |
 | `max_width_em` | 22 | the widest the menu grows, in the tab label's em |
-| `dialog_text_em` | 16 | the widest a row's text is in the `/account` and `/select` dialogs, in their text's em; longer is cut with "…" |
+| `dialog_text_em` | 16 | the widest a row's text is in the signed-in accounts dialog and the `/account` card, in their text's em; longer is cut with "…" |
 | `tab_move_threshold` | 12 | points sideways from the press past which the press becomes the tab's move |
 | `fill`, `ink` | `#2a2a2a`, `#ffffff` | the menu and its text |
 | `hover_fill`, `hover_opacity` | `#86c5ff`, 0.5 | the row under the finger |
 | `mark`, `mark_ink` | `✓`, `#86c5ff` | the current account's mark |
 
-`/account` and `/select` are bound in stock `client/window.star` to the `account_menu` shortcut op, whose
-argument is `account`, `select` or `logout`, with or without words after them; they fire with the sign-in card up
-too. The window's `ui` carries `login_accounts`, the `/select` card's rows as shown (emails), which Tab completes
-after `/select `.
+`/account` is bound in stock `client/window.star` to the `account_menu` shortcut op with the argument `select` (the
+op also takes `account`, the signed-in accounts dialog, and `logout`), with or without words after it; they fire with the sign-in card up
+too. The window's `ui` carries `login_accounts`, the `/account` card's rows as shown (emails), which Tab completes
+after `/account `.
 
 ### Editing sign-in and tabs in Starlark
 
@@ -235,7 +235,10 @@ pair. Not supported on iOS yet, where it says so.
 The fork can return `prompt_command` for a draft that should bypass the account reminder.
 
 `repeating_keys` lists the chords whose bindings run again at each repeat of a held key (by default the tab-switching
-chords); every other binding runs once per press (`docs/ui-configuration.md`).
+chords; Command-Up/Down, which open the session menu and move its light, run once per press); every other binding runs once per press (`docs/ui-configuration.md`).
+
+`session_menu_passes` lists the window actions whose bindings still run while the session menu is open, closing it (by
+default `new_session`, `archive_session`, `help` and `select_tab`); the open menu takes every other key and does nothing with it.
 
 `draft_commands_only: true` says the answer reads a `draft` whose first character is neither `/` nor whitespace
 only as "not empty": the window then asks `app.window` again for a keystroke into such a draft only when the draft
@@ -782,7 +785,7 @@ A heading stands a paragraph's blank line below what is above it and `transcript
 Markdown list items share a marker column. Set `transcript_style.list_gap_em` to change the space between the marker and the text at every zoom level (0–4, default 0.4).
 
 When the selected account needs sign-in, the shipped client policy shows a centered sign-in card and the composer.
-The card is the `/select` picker itself: its title is `ui_text.account_title` ("Account") and its rows are the AI's
+The card is the `/account` picker itself: its title is `ui_text.account_title` ("Account") and its rows are the AI's
 accounts, each by its email, the current one selected; there is no separate "Please sign in to ..." card.
 A client profile can customize this card by setting `message_card` in
 `config.json` or returning it from `app.window`. Its defaults are
@@ -1010,7 +1013,7 @@ notice, "nexus never buys usage, changes a plan or turns extra usage on. Do that
 outside nexus.", and is never sent to the AI or its harness (`sync_unit`).
 
 A window row is never sent, in any state (Glenn, 2026-12-01: a typed account switch with an email went to the AI). The
-account commands (`/select`, `/account`) bind Enter and Command-Enter whenever the prompt is open
+account command (`/account`) binds Enter and Command-Enter whenever the prompt is open
 and no picker is (the sign-in reminder's card up too). Words after a window command do the obvious thing where there
 is one, and otherwise get one short line saying what is wrong with them, the draft kept; no line ever says that the
 command was a command or was not sent (Glenn, 2026-12-01: "Please do not show me noise like this"). The line goes on
@@ -1020,8 +1023,7 @@ the person's next key, as every line under the transcript does. `/usage` and `/i
 | Typed | Does |
 |:--|:--|
 | `/help <anything>` | opens help |
-| `/account <anything>` | opens the account dialog |
-| `/select <email>` | switches to that account (its email or name), signing in to it first when it is signed out, as choosing it on the card does; none of this AI's: "No account x here. Accounts: a, b" |
+| `/account <email>` | switches to that account (its email or name), signing in to it first when it is signed out, as choosing it on the card does; none of this AI's: "No account x here. Accounts: a, b" |
 | `/logout <anything>` | one line: it takes nothing after it |
 | `/quiet on`, `/quiet off` | mutes, unmutes; any other word: one line |
 | `/loud <anything>` | one line: it takes nothing after it |
@@ -1029,20 +1031,21 @@ the person's next key, as every line under the transcript does. `/usage` and `/i
 | `/stop <anything>` | stops |
 | `/close <anything>` | one line: type `/close` alone, it asks first |
 | `/restart <anything>`, `/quit <anything>` | one line: it takes nothing after it |
-| `/switch <anything>` | removed (Glenn, 2026-12-02: "Standardize on /select <account>", "remove switch"): one line, "Use /select <email>.", never sent |
-| `/login <anything>` | removed (Glenn, 2026-12-02: "Maybe there is no need to have two separate commands. They both need to the same thing exactly"): one line, "Use /select <email>.", never sent |
+| `/select <anything>` | renamed (Glenn, 2026-12-04: change "/switch" to "/account", "which is a much better name"): one line, "Use /account <email>.", never sent |
+| `/switch <anything>` | removed (Glenn, 2026-12-02: "Standardize on /select <account>", "remove switch"): one line, "Use /account <email>.", never sent |
+| `/login <anything>` | removed (Glenn, 2026-12-02: "Maybe there is no need to have two separate commands. They both need to the same thing exactly"): one line, "Use /account <email>.", never sent |
 
 | Command | Answered by | Needs the model | Out of credits | Signed out |
 |:--|:--|:--|:--|:--|
 | `/help` | window | no | runs | runs |
 | `/info` | server | no | answers | answers |
 | `/usage` | server | no | answers what is known | answers what is known |
-| `/account` | window | no | opens its dialog | opens its dialog |
-| `/select`, `/select <email>` | window | no | its card, or switches to the email given (signing in first) | its card, or switches |
+| `/account`, `/account <email>` | window | no | its card, or switches to the email given (signing in first) | its card, or switches |
 | `/logout` | window | no | asks, naming the email | asks, naming the email |
 | `/model`, `/effort` | server (the picker: window) | no | lists, sets for the next turn | lists, sets |
 | `/goal`, `/goal clear` | server | no | answers, stops | answers, stops |
 | `/goal <text>` | server | no (its text is a prompt) | requests the goal through the session’s harness | refused with the reason: sign in first |
+| `/name <words>`, `/name` | server | no | names the session, or clears its name | names the session, or clears its name |
 | `/compact` | server | no | marks the next turn | marks the next turn |
 | `/clear` | server | no | clears | clears the window's own copy |
 | `/quiet`, `/quiet off`, `/loud` | window | no | sets | sets |
@@ -1229,10 +1232,13 @@ take the work (the session is pinned, or Auto finds no other signed-in subscript
   they go on. A prompt the person queued is theirs and goes as before. With no reset time, a prompt or a wake is
   the check, as above (`Supervisor::creditsHeld`).
 - **Back.** A turn answered with no error brings the credits back: the bubble goes and the cursor is as ever.
-- **Another account.** The credits that ran out were the account's. When the session's account changes (`/select
+- **Another account.** The credits that ran out were the account's. When the session's account changes (`/account
   <email>`, the account picker, or the rotation), the bubble, its reset time and its hold go, the limit's red goes,
-  and a hold the limit put on starting lifts, so the prompts the person queued go on the new account. Nothing else is
-  sent: the switch is the person's, or the server's rotation (`Supervisor::setAccount`, `Credits::accountChanged`).
+  and a hold the limit put on starting lifts, so the prompts the person queued go on the new account. The person's
+  switch also tells the AI to go on, once, with "Switched to another account. Please continue" as a system prompt, when
+  no turn runs and nothing waits (Glenn, 2026-12-04; docs/accounts.md "Switching accounts"). Nothing else is sent, and
+  the server's rotation sends nothing of its own: the work it hands on goes as its continuation
+  (`Supervisor::setAccount`, `Supervisor::accountSwitched`, `Credits::accountChanged`).
 
 Out with a reset time still ahead is kept across a start: the server writes each such account and its reset time to
 `<dir>/credits` (`src/server/credits_book.h`), and the next server's supervisor for a session on that account starts
@@ -1257,7 +1263,7 @@ account is the session's), and so does a restart, by the credits book (`HoldOutl
 Glenn, 2026-12-01: "when you switch, could you please check to see if the account has credits -- and if it does, go to
 a blue prompt (knight rider), otherwise, update the 'Out of credits' red dialog for the latest selected account." and
 "This will fix the common case where one sub runs out, and then i want to quickly scrub my other accounts to switch to
-one that has credits available, see". A person's switch of a session's account (`/select <email>`, the picker, or keys
+one that has credits available, see". A person's switch of a session's account (`/account <email>`, the picker, or keys
 the person bound) is an ask for the new account's credits ("My own switch is an ask for the credits on teh
 account. yes. correct."). The server answers it from what it knows, or looks the account's usage up
 (`src/sync/credit_checks.h`, `Hub::set`, `Hub::usageLooked`):
@@ -1363,11 +1369,13 @@ An AI's reply that holds a Markdown image of an absolute path, `![what](/dir/fil
 
 The window checks the bytes again when they arrive, shows at most eight images a reply and holds at most 64 MiB of them, letting go of the least recently drawn. An image that is not shown says why in its place, in one line: what the server refused and its reason, bytes that were no image, the server unreachable after three tries, or a server too old to send images. Only an AI's own reply shows images; a path in a person's message or another AI's bus message stays words. Nothing here shows the person what the AI could not already show: the AI can read every file under its working directory and could put its bytes in a reply as text. The window's record of the images is `src/reply_images.h`, modelled in `models/ReplyImages.tla`; the reading is `src/server/reply_image.h`.
 
-The optional `sounds` entries `open`, `close`, `dialog`, `confirm`, `cancel`, and `ready` use the same chirp fields. The client remembers /quiet across launches. /quiet off and /loud restore sound.
+The optional `sounds` entries `open`, `close`, `dialog`, `confirm`, `cancel`, `ready`, `session_close` and `session_new` use the same chirp fields, with `notes` (1 to 4, a whole number: that many struck notes stepping from `from_hz` to `to_hz` instead of one glide) and `synth` (a layered, bell-like timbre). `open` and `close` are the overlay showing and hiding. `session_close` is the close cue: a tab or an AI session closed (Command-W on a terminal's or another closable tab, a session archived), requested once per close on the press, in place of a dialog's accept cue when a dialog accepted the close; a question backed out of plays `cancel` alone. It ships as two parts, high then low: a struck bell at 590 Hz for 50 ms, then a plain tone falling 300 Hz to 270 Hz for 60 ms. `cancel` is a thin flat 285 Hz tone of 60 ms that rises over 25 ms and dissolves, so backing out never sounds like something was done.
+
+A cue may be shaped, and may be several parts in a row. A shaped part (any of `attack_ms`, `decay_ms`, `sweep_ms` or `noise`; one note) rises linearly over `attack_ms` (0–100, tenths of a millisecond kept), falls exponentially to -60 dB `decay_ms` after that (0–4000), and fades over its last millisecond so it never clicks off; with `sweep_ms` (0–1000) its pitch moves from `from_hz` towards `to_hz` exponentially, nearly there by `sweep_ms`, and holds (a drum's kick); with `noise: true` it is seeded white noise, the same samples every time, and its pitch fields do nothing (a tick). `gap_ms` (0–1000) is silence before a part. `"parts": [...]` (2 to 4, and nothing else beside it) plays its parts in order as one cue; each is an object with these fields, or the name of another `sounds` entry that is one part, so two cues share it: the shipped `chick`, a noise tick of 8 ms, is not played alone. `session_new` is Command-N making a new session, played once on the press (Glenn, 2026-12-04: "cmd-n should have a sound too", "rising in tone", "chick-ah", "new_n1 is great. ship that"): the chick, then a short rising note, 500 Hz to 650 Hz over 60 ms with a 6 ms rise, 10 ms after it.
 
 Copying selected transcript text clears its highlight and plays `sounds.copy`. All cues pass through the client audio player, where `/quiet` mutes cues for the selected session and account.
 
-In an AI chat, `transcript_scroll_keys` maps key chords to `top`, `bottom`, `page_up` or `page_down`. Control-Up and Control-Down snap to the oldest and newest displayed output. Page Up and Page Down move one viewport. The prompt retains focus.
+In an AI chat, `transcript_scroll_keys` maps key chords to `top`, `bottom`, `page_up` or `page_down`. Command-Option-Up and Command-Option-Down (and Control-Up and Control-Down) snap to the oldest and newest displayed output. Page Up and Page Down move one viewport. The prompt retains focus.
 
 
 ### Complete UI profile

@@ -100,7 +100,9 @@ void claudePasteFromAnotherMachine() {
             secrets.submit();
             CHECK(f.port.sent.size() == 2 && f.port.sent.back().kind == sync::ActionKind::SignInCode &&
                   f.port.sent.back().secret.bytes() == code && f.port.sent.back().request == 3);
-            CHECK(f.signIn.problem.find("Waiting for Claude") != std::string::npos);
+            // No "Code submitted. Waiting for Claude…" caption: the sign-in's end is the answer (the window's own
+            // confirmations, 2026-12-04); red with the caption planted back in LinkSignIn::submitCode.
+            CHECK(f.signIn.problem.empty());
             // Clicking the account again opens the same page, never the listener's URL.
             f.signIn.reopen(f.signIn.opener.view().front());
             CHECK(f.opened.size() == 2 && f.opened.back() == page && f.gates.empty());

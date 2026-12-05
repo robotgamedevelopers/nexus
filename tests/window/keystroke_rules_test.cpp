@@ -6,7 +6,7 @@
 //   - a plain character typed into a plain draft runs no Starlark (policy::Host::decisions counts every evaluation);
 //   - the answer kept is the one a fresh window computes for that draft: shortcuts, panels and prompt_command alike;
 //   - a draft that starts with "/" or whitespace (Unicode's too: a no-break space) is asked about on every keystroke,
-//     so the /model, /effort and /select Tab completions and the /select and /account Enter bindings are as they were;
+//     so the /model, /effort and /account Tab completions and the /account Enter binding are as they were;
 //   - Enter, Command+Enter and Command+Shift+Enter are decided on the press by app.prompt_key, one evaluation each, with
 //     the plans they had (tests/policy/take_queue.cpp holds every row of the table).
 // Pure logic: the packaged rules, no files, no clock, no network.
@@ -113,8 +113,8 @@ int main() {
     CHECK(asFresh(window, ""));
 
     // A command draft is read whole: every keystroke asks, and the Tab completion follows it.
-    for (const std::string typed : {"/", "/m", "/mo", "/model", "/model ", "/model o", "/model op", "/select ",
-             "/select a", "/account", "/logout"}) {
+    for (const std::string typed : {"/", "/m", "/mo", "/model", "/model ", "/model o", "/model op", "/account ",
+             "/account a", "/account", "/logout"}) {
         before = host.decisions();
         describe(host, window, typed);
         CHECK(host.decisions() == before + 1);
@@ -122,7 +122,7 @@ int main() {
     }
     describe(host, window, "/model o");
     CHECK(hasTabCompletion(window));
-    describe(host, window, "/select a");
+    describe(host, window, "/account a");
     CHECK(hasTabCompletion(window));
     CHECK(window.surface.promptCommand);
 
