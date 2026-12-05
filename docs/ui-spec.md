@@ -1,6 +1,6 @@
 # UI specification: vanilla nexus as it works today
 
-The goal, in the owner's words (Glenn, 2026-12-05): "The goal for nexus to be a starting point for people to customize
+The goal, in the owner's words (Glenn, 2026-12-05 (live, to Rowan)): "The goal for nexus to be a starting point for people to customize
 their own UI and workflow exactly how they like it."
 
 This is the specification of vanilla nexus: the client window as this repository ships it, with the defaults in

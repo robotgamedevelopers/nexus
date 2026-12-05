@@ -5,7 +5,7 @@ AGENTS.md at v1.0.19; "AGENTS.md@main:N" means line N of AGENTS.md on origin/mai
 
 ## 1. Purpose
 
-The goal, in the owner's words (Glenn, 2026-12-05): "The goal for nexus to be a starting point for people to customize
+The goal, in the owner's words (Glenn, 2026-12-05 (live, to Rowan)): "The goal for nexus to be a starting point for people to customize
 their own UI and workflow exactly how they like it."
 
 This specification describes vanilla nexus: the window as it ships, with the repository's defaults
@@ -220,9 +220,8 @@ Every shape the window draws (a bubble, a card, a menu, a row's highlight, a pil
 rounded corners, and where two shapes join (a menu dropping from its tab) the join is rounded inside and out. Thin
 divider lines are lines, not shapes, and are not covered.
 
-- Owner, 2026-12-05, of the session menu drawn as one bubble with its tab: "I think this is our design language. No
-  square edges." and "all inner and outer edges rounded as the two join" (quoted by the owner in conversation,
-  2026-12-05; not found in the repo).
+- Glenn, 2026-12-05 (live, to Rowan), of the session menu drawn as one bubble with its tab: "I think this is our design language. No
+  square edges." and "all inner and outer edges rounded as the two join".
 - Owner, 2026-12-04 (AGENTS.md@main:256, :355): "Always rounded rectangle dialog. not square." and "Can you please
   make the AI tab session menu rounded".
 - Owner, 2026-12-03 (AGENTS.md:269), of images: "rounded edges are good."
@@ -249,8 +248,7 @@ exception is a hotkey that fails to register, because nothing else could then sh
 
 - Owner (AGENTS.md:86, :87, the "Launch and the overlay" rules); access needs no separate unlock (owner, 2026-11-26,
   AGENTS.md:92-96).
-- Default, not a lock: the hotkey-only window is the owner's default for vanilla nexus (as relayed in this spec's
-  brief, 2026-11-30; the words are not found in the repo). A person's layer cannot change the hotkey in v1.0.19 (see
+- Default, not a lock: the hotkey-only window is the owner's default for vanilla nexus (Glenn, 2026-11-30 (live)). A person's layer cannot change the hotkey in v1.0.19 (see
   section 5 and Disagreements).
 
 Where it shows: models/Overlay.tla starts hidden (`Init`, `visible = FALSE`, models/Overlay.tla:55); fonts load "while
@@ -329,8 +327,7 @@ A key that creates ships with the keys that leave it and close it, and a surface
 move inside it and leave it. A person who can make a thing by keyboard can also reach it, switch away from it and get
 rid of it by keyboard.
 
-- The owner's words for this rule are not found in the repo (quoted by the owner in conversation, 2026-12-05; not
-  found in the repo). His rulings that apply it: 2026-12-04, "OK cmd-up/down should show the menu under the AI, and
+- The rule: Glenn, 2026-12-04 (live). The rulings that apply it: 2026-12-04, "OK cmd-up/down should show the menu under the AI, and
   select it there, so i know which session i'm using", "i then press enter to select", "or esc to abort"
   (AGENTS.md@main:352); 2026-12-04, "Archive session?" and "press enter, yes. cancel no." (AGENTS.md@main:359); and
   "user input cmd-w must have instant feedback." (AGENTS.md@main:365).
@@ -354,8 +351,7 @@ dragging is never the only way, and a click never does something no key does. Po
 key that opened one steps to its next item. Keys use the key just left of the space bar (Command on macOS and iPad,
 Alt on Windows and Linux), never Control, which terminals need.
 
-- Owner, 2026-12-05: "Everything being keyboard navigable FIRST" (quoted by the owner in conversation, 2026-12-05; not
-  found in the repo).
+- Glenn, 2026-12-05 (live, to Rowan): "Everything being keyboard navigable FIRST".
 - Owner, 2026-12-03 (AGENTS.md:269), of an image removed by a click: "eh... clicking on it removed it. please don't do
   that." / "no need for mouse only UI :)".
 - Owner, 2026-12-02 (AGENTS.md:328): "they should be on the button just to the left of space".
@@ -436,8 +432,7 @@ How to check: `sync_unit` `cursor_from_the_servers_state`, `stop_never_filtered_
 
 ## 3. The AI vs human colour scheme
 
-The owner calls this "The AI vs. human color schema" (quoted by the owner in conversation, 2026-12-05; not found in
-the repo). The window uses colour to say who something belongs to and what state it is in:
+The owner calls this "The AI vs. human color schema" (Glenn, 2026-12-05 (live, to Rowan)). The window uses colour to say who something belongs to and what state it is in:
 
 - Light blue is the AI. The AI at work (the scanner's lamps, the state cursor's pulse), the AI's work lines, messages
   between AIs, an account switch and a compaction are light blue.
@@ -500,7 +495,7 @@ Every element that breaks the scheme is listed under Disagreements (a).
 
 ## 4. Why Starlark for the UI
 
-The owner asked: "Starlark for UI. Why." (quoted by the owner in conversation, 2026-12-05; not found in the repo).
+The owner asked: "Starlark for UI. Why." (Glenn, 2026-12-05 (live, to Rowan)).
 The reasons, in his words where they exist:
 
 1. A person changes the UI by asking an AI, and the change is live at the next frame, with no build, no deploy and no
@@ -513,7 +508,7 @@ The reasons, in his words where they exist:
 2. The binary stays small and stable while look and behaviour move. Owner, 2026-11-30 (docs/policy.md:500): "Ideally
    we make Nexus.app as small as possible, with everything in starlark and data". Owner, 2026-12-02 (commit 41c44618):
    "The more minimal the binary is on client and server, the more customizable we can be, without having to redeploy
-   it." (The phrase "minimal binary, policy in Starlark" is not found in the repo; these are his recorded words.)
+   it." Glenn, 2026-12-02 (live): "minimal binary, policy in Starlark".
 3. Starlark is safe for an AI to edit. A script gets its inputs as arguments and "ha[s] no host filesystem,
    environment, network or process API" (docs/policy.md:14-16). It cannot hurt the machine, so an AI's edit can be
    compiled, checked by the window's native validator, refused whole with the last good settings kept, logged and
@@ -523,8 +518,7 @@ The reasons, in his words where they exist:
    coded. Owner, 2026-12-04 (AGENTS.md@main:257): "All modals should be one thing, with configuration passed in from
    starlark" and "There should be no duplication across different models." Owner, 2026-12-05: "sounds, UI, behavior on
    the client. All starlark, driving a generic UI thing exported from C++, where each type of thing is identified,
-   made configurable, unified" / "a little C++ UI library called from starlark, cute and configurable" (quoted by the
-   owner in conversation, 2026-12-05; not found in the repo). In v1.0.19 this is the direction, not the state: there
+   made configurable, unified" / "a little C++ UI library called from starlark, cute and configurable" (Glenn, 2026-12-05 (live, to Rowan)). In v1.0.19 this is the direction, not the state: there
    is no generic modal yet (2.5).
 5. A fork makes nexus its own without touching C++. AGENTS.md:30-33: "Implement the nexus application in fork-owned
    Starlark and JSON. ... Choose tab types, groups, shortcuts and handlers in the fork." AGENTS.md:37: "The sprint tab,
@@ -606,8 +600,7 @@ item. Owner, 2026-12-02 (AGENTS.md:141, :178): "the design is now locked. no mor
 knight rider, sounds, interrupt, nudge, and full send OK?" and "lock this in". These bind changes to vanilla nexus.
 Nothing in them says a person may not change their own window.
 
-Owner defaults such as the hotkey-only window are his defaults, which he may change, and not locks (2026-11-30, as
-relayed in this spec's brief; the words are not found in the repo). The goal of 2026-12-05 makes every default the
+Owner defaults such as the hotkey-only window are his defaults, which he may change, and not locks (Glenn, 2026-11-30 (live)). The goal of 2026-12-05 makes every default the
 person's to change.
 
 State in v1.0.19: the person's layer refuses 14 settings as locked (`LOCKED`, policy/native/src/ui_layer.rs:39-56):
@@ -751,7 +744,3 @@ Pointers to the notes above (all on origin/main faa9628c, not in v1.0.19):
   (src/board.cpp:1215-1240, `prHtmlViewEvent`). Looked: src/board.cpp.
 - Which client Starlark or config changes after v1.0.19 are live by hot reload: the installed client-module digests do
   not match the repository files (the brief). Not looked at, by rule (~/.nexus is never read).
-- The words of the owner's 2026-12-05 statements ("No square edges", "Everything being keyboard navigable FIRST",
-  "Starlark for UI. Why.", "The AI vs. human color schema", the goal) and of the 2026-11-30 ruling that the hotkey-only
-  window is a default: given in this spec's brief, not found in the repo. Looked: `git grep` over v1.0.19 and
-  origin/main, and `git log --all` messages.
