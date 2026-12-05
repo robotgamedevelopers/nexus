@@ -94,7 +94,7 @@ void theHotkeysShowZoomsAndFadesIn() {
     CHECK(partial >= 8);     // 0.12 s at 120 Hz: about 14 frames on the way in
     Window plain;
     plain.show(false, 10.0);
-    CHECK(w.seen.back() == ToggleLook{1, 1});
+    CHECK(w.seen.back() == (ToggleLook{1, 1}));
     CHECK(w.seen.back() == plain.look);
     CHECK(w.seen.back().alpha == 1.0 && w.seen.back().scale == 1.0);
 }
@@ -163,7 +163,7 @@ void nothingButTheHotkeyAnimates() {
     Window w;
     w.show(false, 1.0);
     CHECK(w.motion.phase() == TogglePhase::Still);
-    CHECK(w.look == ToggleLook{1, 1});
+    CHECK(w.look == (ToggleLook{1, 1}));
     CHECK(w.seen.size() == 2 && w.seen[0].alpha == 0);   // the veil, then whole
     w.hide(false, 2.0);
     CHECK(!w.onScreen);
@@ -216,7 +216,7 @@ void aPressMidwayGoesOnFromTheLookItHas() {
     CHECK(next.alpha > mid.alpha);
     CHECK(std::fabs(w.motion.frame(now).look.alpha - mid.alpha) < 1e-9);    // the clock was set to the same look
     now = w.run(now);
-    CHECK(w.look == ToggleLook{1, 1});
+    CHECK(w.look == (ToggleLook{1, 1}));
     // Mid-show, the hotkey's hide fades out from where the show had got to.
     Window s;
     s.show(true, 1.0);
@@ -232,7 +232,7 @@ void aPressMidwayGoesOnFromTheLookItHas() {
     o.hide(true, now);
     o.motion.frame(now + 0.03);
     CHECK(o.motion.show(false, true, now + 0.03, kShipped) == ToggleShow::Reverse);
-    CHECK(o.motion.look() == ToggleLook{1, 1});
+    CHECK(o.motion.look() == (ToggleLook{1, 1}));
     CHECK(!o.motion.moving());
 }
 
@@ -250,7 +250,7 @@ void theTimingIsLive() {
     const ToggleTiming off{0, 0, 0.98};
     ToggleMotion m;
     CHECK(m.show(true, false, 1.0, off) == ToggleShow::Veil);
-    CHECK(m.revealed(1.01) == ToggleLook{1, 1});
+    CHECK(m.revealed(1.01) == (ToggleLook{1, 1}));
     CHECK(!m.moving());
     CHECK(!m.hide(true, true, 2.0, off));
     const ToggleTiming slow{0.5, 0.25, 0.9};
