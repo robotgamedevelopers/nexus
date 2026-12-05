@@ -6,8 +6,8 @@ import unittest
 import prefix_table
 
 # Budgets: the measured numbers (2026-12-04, after the trim) plus about 3 percent of slack.
-BUDGET = {"codex": {"startup": 565, "tools": 6940}, "grok": {"startup": 795, "tools": 7040},
-          "antigravity": {"startup": 740, "tools": 7040}, "muse": {"startup": 925, "tools": 7040}}
+BUDGET = {"codex": {"startup": 565, "tools": 7310}, "grok": {"startup": 795, "tools": 7520},
+          "antigravity": {"startup": 740, "tools": 7520}, "muse": {"startup": 925, "tools": 7520}}
 
 
 class Prefix(unittest.TestCase):

@@ -669,17 +669,17 @@ rounded up: a local approximation, the same in both drivers, never a vendor's to
 
 `python3 drivers/rpc/prefix_table.py` (from `drivers/rpc`) prints the table for Codex, Grok, Antigravity and Muse and
 `drivers/claude/test/unit/prefix.test.ts` prints Claude's; both fail when a prefix grows past its budget, so a change that adds
-to what every AI starts with says so. Measured 2026-12-04, before and after cutting what was said twice (a tool
+to what every AI starts with says so. Measured 2026-12-04 on main with the `timeoutSeconds` lever (own-timeout) in, before and after cutting what was said twice (a tool
 description that restated its own property descriptions, the native bus line that restated `nexus_bus_send`'s `reply_to`,
 the timer lines in both bus tools, Muse's shell line that restated the project line):
 
 | harness | startup before | startup after | tools before | tools after |
 |---|---|---|---|---|
-| claude | 405 | 405 | 7015 | 6905 |
-| codex | 562 | 548 | 6843 | 6732 |
-| grok | 785 | 771 | 6941 | 6830 |
-| antigravity | 733 | 719 | 6941 | 6830 |
-| muse | 920 | 897 | 6941 | 6830 |
+| claude | 405 | 405 | 7370 | 7260 |
+| codex | 562 | 548 | 7199 | 7088 |
+| grok | 785 | 771 | 7411 | 7300 |
+| antigravity | 733 | 719 | 7411 | 7300 |
+| muse | 920 | 897 | 7411 | 7300 |
 
 Claude's startup counts only what its driver adds; the launcher's table (163 tokens) is the same for every harness and is in
 the others' rows. The project's `AGENTS.md` is about 39,000 tokens, five times the rest together.

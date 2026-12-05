@@ -20,7 +20,7 @@ const read = (name: string): string => readFileSync(new URL(`../../src/${name}`,
 
 // Budgets: the measured numbers (2026-12-04, after the trim) plus about 3 percent of slack. Lower them when the prefix
 // is cut; raise them only with the reason in the change.
-const kBudget = { startup: 420, tools: 7110 };
+const kBudget = { startup: 420, tools: 7480 };
 
 void test('the estimate is a fourth of the bytes, rounded up', () => {
     assert.deepEqual(['', 'a', 'abcd', 'abcde', 'é'].map(tokens), [0, 1, 1, 2, 1]);
