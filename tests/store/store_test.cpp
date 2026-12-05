@@ -1794,6 +1794,8 @@ void test_ended_work() {
         d.driver.working = true;
         d.driver.driver_live = true;
         d.driver.ended_work = {"zsh (pid 102): ended by nexus at 2026-12-05T03:12:00Z", "java (pid 106): unknown"};
+        d.driver.ended_work_id = 4;
+        d.driver.ended_work_repeat = 1;
         CHECK_OK(o.s->commit(1, std::vector<Change>{d}, "w1", 1));
     }
     {
@@ -1813,6 +1815,9 @@ void test_ended_work() {
         driverFrame.u32(2);
         driverFrame.str("zsh (pid 102): ended by nexus at 2026-12-05T03:12:00Z");
         driverFrame.str("java (pid 106): unknown");
+        driverFrame.u64(4);       // the notice's id
+        driverFrame.u64(0);       // not yet written to a driver
+        driverFrame.u8(1);        // to be sent again: nexus restarted before it was confirmed
         want.bytes(driverFrame.out());
         want.str("w1");
         want.u64(1);
@@ -1827,7 +1832,8 @@ void test_ended_work() {
         Opened o = open_store(fs);
         CHECK_OK(o.st);
         CHECK(o.s != nullptr && o.s->session(1)->driver.driver_live && o.s->session(1)->driver.ended_work == lines &&
-              o.s->session(1)->driver.working);
+              o.s->session(1)->driver.working && o.s->session(1)->driver.ended_work_id == 4 &&
+              o.s->session(1)->driver.ended_work_turn == 0 && o.s->session(1)->driver.ended_work_repeat == 1);
         // Told and cleared: no tag at all, as every older record.
         CHECK_OK(o.s->commit(1, std::vector<Change>{setDriver(4, 0, "", {})}, "w1", 2));
         CHECK(!o.s->session(1)->driver.driver_live && o.s->session(1)->driver.ended_work.empty());
@@ -1843,6 +1849,8 @@ void test_ended_work() {
         Change d = setDriver(3, 0, "s-2", {});
         d.driver.driver_live = true;
         d.driver.ended_work = lines;
+        d.driver.ended_work_id = 2;
+        d.driver.ended_work_turn = 3;   // written in turn 3, not yet confirmed
         CHECK_OK(o.s->commit(1, std::vector<Change>{d}));
     }
     fs2.crash(fs2.plan_all(false));
@@ -1850,7 +1858,8 @@ void test_ended_work() {
         Opened o = open_store(fs2, small);
         CHECK_OK(o.st);
         CHECK(o.s != nullptr && o.s->session(1)->driver.driver_live && o.s->session(1)->driver.ended_work == lines &&
-              o.s->session(1)->driver.session == "s-2");
+              o.s->session(1)->driver.session == "s-2" && o.s->session(1)->driver.ended_work_id == 2 &&
+              o.s->session(1)->driver.ended_work_turn == 3);
     }
 }
 

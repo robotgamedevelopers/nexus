@@ -4120,7 +4120,10 @@ void testSteering() {
             const auto& next = std::get<Send>(literal.front());
             CHECK(!next.goalCommand && contains(next.prompt, "worker 42") && next.prompt.ends_with("SUMMARY next"));
         }
-        CHECK(!s.state().summary && s.endedWork().empty());
+        // Kept until the driver confirms the turn that carried it, then gone (models/EndedWork.tla Confirm).
+        CHECK(!s.state().summary && !s.endedWork().empty() && s.state().endedWorkTurn == 2);
+        s.message(doneOf(2), kStart + 3);
+        CHECK(s.endedWork().empty() && s.state().endedWorkTurn == 0 && s.state().endedWorkId == 0);
     }
     // Wakes, bus prompts and server reminders cannot become native operations by copying the command.
     {
