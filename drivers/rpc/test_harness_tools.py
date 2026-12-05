@@ -215,6 +215,7 @@ class LaunchSettings(unittest.TestCase):
     def test_grok_may_fork_for_the_tool_socket(self):
         # The profile text only: the sandbox itself is never run here, so the platform check is stood in for.
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(grok_account.sys, "platform", "darwin"), \
+                mock.patch.object(grok_account, "LINUX", False), \
                 mock.patch.object(grok_account.Path, "is_file", return_value=True):
             home = Path(tmp) / "account"
             home.mkdir(mode=0o700)

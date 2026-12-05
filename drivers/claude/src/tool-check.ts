@@ -14,7 +14,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { secretMcpServer } from './driver.js';
 import type { HouseBinding } from './house.js';
 
-export type Listed = { listing?: string; name: string; inputSchema: unknown }[];
+export type Listed = { listing?: string; name: string; description?: string; inputSchema: unknown }[];
 
 const never = (): never => {
     throw new Error('the tools check lists tools and calls none');
@@ -44,7 +44,7 @@ async function listed(mcp: ReturnType<typeof secretMcpServer>): Promise<Listed> 
     await client.connect(clientSide);
     try {
         const { tools } = await client.listTools();
-        return tools.map((t) => ({ name: t.name, inputSchema: t.inputSchema }));
+        return tools.map((t) => ({ name: t.name, description: t.description ?? '', inputSchema: t.inputSchema }));
     } finally {
         await client.close();
         await mcp.instance.close();

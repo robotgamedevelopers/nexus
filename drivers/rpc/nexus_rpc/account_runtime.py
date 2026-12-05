@@ -37,6 +37,61 @@ def without_browser(command, platform=None):
     return [SANDBOX_EXEC, "-p", NO_BROWSER_PROFILE, *command]
 
 
+# On Linux Grok and Antigravity run whole inside nexus-sandbox (tools/sandbox): Landlock and seccomp, with the Linux
+# form of their macOS profiles (--exec, --net-tcp, --dial-fd). nexus-server names the build's sandbox directory to its
+# drivers in NEXUS_SANDBOX_BIN (server/main.cpp, home.h sandboxBinOf: <bin>/sandbox), and nexus-sandbox is staged
+# beside it as <bin>/nexus-sandbox (server.cpp, the drivers' sandbox helper).
+SANDBOX_BIN = "NEXUS_SANDBOX_BIN"
+# What nexus-sandbox passes into its wall by itself: every other name goes with --env (nexus-sandbox help).
+WALL_KEEPS = frozenset(("PATH", "HOME", "LANG", "TERM"))
+
+
+def linux_wall(env=None):
+    """This build's nexus-sandbox, from NEXUS_SANDBOX_BIN, or None when the server named none or it is not there."""
+    sandbox = (os.environ if env is None else env).get(SANDBOX_BIN, "")
+    if not os.path.isabs(sandbox):
+        return None
+    wall = Path(sandbox).parent / "nexus-sandbox"
+    return wall if wall.is_file() and os.access(wall, os.X_OK) else None
+
+
+def wall_command(wall, binary, *, reads=(), writes=(), net=(), dial_fd=None):
+    """`binary` inside nexus-sandbox `wall`: only it runs (--exec), it reads `reads`, writes `writes`, and connects by
+    TCP to the ports of `net` only. With `dial_fd`, the driver's socket for its project tools is the harness's
+    descriptor 3, and `nexus-sandbox dial` (which may then run too) reaches it: the harness's MCP command
+    (mcp_spec)."""
+    command = [str(wall), "--exec", str(binary)]
+    for path in reads:
+        command += ["--read", str(path)]
+    for path in writes:
+        command += ["--write", str(path)]
+    for port in net:
+        command += ["--net-tcp", str(port)]
+    if dial_fd is not None:
+        command += ["--exec", str(wall), "--dial-fd", str(dial_fd)]
+    return [*command, "--", str(binary)]
+
+
+def walled(command, env):
+    """`command` with an --env for each name of `env` nexus-sandbox does not pass by itself, when it runs in
+    nexus-sandbox; any other command as it is. Every spawn of a harness's command goes through it, with the env it is
+    spawned with: a name left out would never reach the harness."""
+    command = [str(part) for part in command]
+    if not command or Path(command[0]).name != "nexus-sandbox" or "--" not in command:
+        return command
+    names = [name for name in sorted(env) if name not in WALL_KEEPS]
+    return [command[0], *[flag for name in names for flag in ("--env", name)], *command[1:]]
+
+
+def mcp_spec(socket, wall=None):
+    """The command a harness starts for the driver's project tools: `nc -U <socket>` (macOS: its profile allows that
+    socket), or inside a Linux wall, where no unix socket is reachable, `nexus-sandbox dial` over the descriptor the
+    driver passed (dial.py)."""
+    if wall is not None:
+        return {"command": str(wall), "args": ["dial"]}
+    return {"command": "/usr/bin/nc", "args": ["-U", str(socket)]}
+
+
 class EnrollmentRefused(ValueError):
     """A safe, public failure category for a provider enrollment."""
 

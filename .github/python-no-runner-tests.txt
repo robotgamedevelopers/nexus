@@ -1,5 +1,6 @@
 # The Python tests no CI machine can run today: each needs a vendor's AI harness program on a real Mac (agy for
-# Antigravity, grok, and Muse through NEXUS_TEST_MUSE_BINARY), and no CI machine has those installed. That is
+# Antigravity, grok, and Muse through NEXUS_TEST_MUSE_BINARY), or test_linux_wall_vendors's on Linux (the vendors' Linux
+# programs in nexus-sandbox, to the sign-in step), and no CI machine has those installed. That is
 # deliberate (2026-11-30): these programs are not to be installed on the fleet's CI Macs. No job runs these
 # tests, and every job leaves them out (.github/python-tests.py reads this file with the others); they come back to
 # .github/python-vendor-tests.txt when a CI machine carries the programs. A row naming a test that does not exist
@@ -15,3 +16,8 @@ drivers/rpc test_muse_account.NativeMuseTests.test_real_login_and_cold_subscript
 drivers/rpc test_muse_account.NativeMuseTests.test_approved_login_survives_mint_outage_and_missing_receipt
 drivers/rpc test_muse_account.NativeMuseTests.test_unsubscribed_replacement_keeps_original_grant
 drivers/rpc test_muse_account.NativeMuseTests.test_empty_toolset_replaces_old_session_toolset_on_resume
+drivers/rpc test_linux_wall_vendors.Walled.test_grok_login_prints_its_device_page_inside_the_wall
+drivers/rpc test_linux_wall_vendors.Walled.test_grok_conversation_starts_in_the_wall_and_needs_a_sign_in
+drivers/rpc test_linux_wall_vendors.Walled.test_antigravity_login_prints_its_google_page_inside_the_wall
+drivers/rpc test_linux_wall_vendors.Walled.test_antigravity_conversation_starts_in_the_wall_and_needs_a_sign_in
+drivers/rpc test_linux_wall_vendors.DriverCheck.test_the_check_asks_for_the_sign_in
