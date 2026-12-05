@@ -279,6 +279,11 @@ With the shipped values a lamp's pitch is about 22.5 points. At the default 1000
 not shown) follows the last lamp, in the Meta text role and status tone (part 03), top-aligned with the lamps
 (`src/view.cpp:5632`). The caption shows only while working.
 
+Newest ruling (Glenn, 2026-12-05 (live)): "there is no need to limit the knight rider bar like this" / "Unless you are
+truly at the right of the screen, then you do :)". The bar is to use the full width of the room, and `+N` shows only
+when the lamps reach the right edge. v1.0.19 still halves the room (`/ 2 + 1`, `src/view.cpp:5563`): see
+Disagreements. The fix is in progress.
+
 Gap between lamps: `transcript_style.scanner_gap`, 4.2 points before zoom (0.15 of the body size).
 
 ### The head: curve and motion
@@ -563,7 +568,7 @@ these keys). When it may not:
 
 ## Many agents, narrow windows, platforms
 
-- **Many agents.** At most half the lamps that fit, plus one; the rest are counted in the `+N` caption. The strip never
+- **Many agents.** In v1.0.19, at most half the lamps that fit, plus one (the full width is ruled and in progress; see "Lamp count"); the rest are counted in the `+N` caption. The strip never
   wraps. The limit also bounds layout work for large fleets.
 - **Narrow windows.** The room follows `prompt_style.width`; on a tablet (idiom `"pad"`) the prompt is the window less
   `ui_style.tablet_edge` a side (part 05), so the room shrinks with it. The minimum is one lamp, plus the caption.
@@ -679,6 +684,10 @@ No element or action of the bar lacks a keyboard path.
 10. `docs/policy.md:1165-1166` says "A take-queue (an empty Enter with prompts queued) is a send and does not flash"
    and `:1156` that the sweep holds "briefly at each end"; the code flashes on the take (`window.star:1142`,
    `src/view.cpp:5776-5784`) and the shipped curve has no hold. AGENTS.md:192 (2026-12-02) agrees with the code.
+11. Lamp limit: v1.0.19 shows at most half the lamps that fit, plus one (`/ 2 + 1`, `src/view.cpp:5559-5563`), and
+   counts the rest in `+N`, against Glenn, 2026-12-05 (live): "there is no need to limit the knight rider bar like
+   this" / "Unless you are truly at the right of the screen, then you do :)". The ruling: the full width, `+N` only at
+   the right edge. Fix in progress.
 
 ## Merged, not yet live
 
@@ -690,6 +699,8 @@ No element or action of the bar lacks a keyboard path.
   is doing; once the server makes the session its own state shows, and the sweep is not restarted; a refused create
   ends it (`FrameHost::cursorShown`, `Mirror::pending`; `PendingIsActive` in `models/PressedLook.tla`). C++ change:
   not live until a new client build.
+- In progress (not merged): the bar uses the full width of the room and shows `+N` only at the right edge (Glenn,
+  2026-12-05 (live)); removes the `/ 2 + 1` limit at `src/view.cpp:5563`.
 - No change after v1.0.19 to `src/scanner_glow.h`, `src/cursor.h`, `src/cursor.cpp`, the scanner code of `src/view.cpp`,
   or the `scanner_*` and `cursor_*` keys of config.json and window.star.
 
