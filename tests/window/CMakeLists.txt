@@ -876,6 +876,29 @@ if(NEXUS_WINDOW AND APPLE)
     add_test(NAME window_functional_foreground_priority COMMAND nexus_platform_priority_tests)
     set_tests_properties(window_functional_foreground_priority PROPERTIES LABELS functional TIMEOUT 15)
 
+    # The system hotkey's zoom and fade measured on the window server (src/toggle_motion.h, platform.h scaleOverlay):
+    # frames between hidden and whole, rising and ending exactly whole, nexus's own frame on each, a hide that leaves
+    # nothing behind, and nothing else animated (Glenn, 2026-12-04: "get it back, and lock that in.").
+    add_executable(nexus_toggle_zoom_tests toggle_zoom_test.mm ../../src/platform_mac.mm)
+    target_compile_options(nexus_toggle_zoom_tests PRIVATE ${NEXUS_WARNINGS} -fobjc-arc)
+    target_link_libraries(nexus_toggle_zoom_tests PRIVATE prax::surface nexus_model "-framework AppKit"
+        "-framework CoreGraphics" "-framework QuartzCore" "-framework UserNotifications")
+    add_test(NAME window_functional_toggle_zoom COMMAND nexus_toggle_zoom_tests)
+    set_tests_properties(window_functional_toggle_zoom PROPERTIES LABELS functional TIMEOUT 20)
+
+    # Launch shows nothing: the real nexus started as its login item starts it, watched on the window server
+    # (launch_watch.mm), its fixture profile binding the overlay to a key nobody presses and silencing its start.
+    add_executable(nexus_launch_watch launch_watch.mm)
+    target_compile_options(nexus_launch_watch PRIVATE ${NEXUS_WARNINGS} -fobjc-arc)
+    target_link_libraries(nexus_launch_watch PRIVATE "-framework AppKit" "-framework CoreGraphics")
+    if(TARGET nexus)
+        add_test(NAME window_functional_launch_shows_nothing COMMAND ${CMAKE_COMMAND} "-DTOOL=${policy_tool}"
+            -DNEXUS=$<TARGET_FILE:nexus> -DWATCH=$<TARGET_FILE:nexus_launch_watch>
+            "-DRULES=${PROJECT_SOURCE_DIR}/policy/rules" "-DROOT=${CMAKE_CURRENT_BINARY_DIR}/launch-shows-nothing"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/launch_shows_nothing.cmake")
+        set_tests_properties(window_functional_launch_shows_nothing PROPERTIES LABELS functional TIMEOUT 30)
+    endif()
+
     # Command-Escape through AppKit's real key path to the program (src/key_forward.h): the stop key of 2026-11-29.
     add_executable(nexus_key_forward_tests key_forward_test.mm ../../src/key_forward_mac.mm)
     target_include_directories(nexus_key_forward_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)

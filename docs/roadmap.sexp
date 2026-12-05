@@ -587,6 +587,7 @@
      ("linux-hotkey" "The hotkey on every Linux desktop: bound by setup on GNOME and KDE Plasma (KWin's walk through an application's windows gives up Alt-` and Alt-~, with the one undo line printed), the one line printed for sway, Hyprland, river and labwc; the GlobalShortcuts portal on Hyprland")
      ("linux-browser" "A Linux desktop with no default browser: setup says so with the fixing line; xdg-open's failure is seen, and nothing prints the sign-in URL")
      ("linux-papercuts" "First ten minutes on a Linux desktop: libdecor plugins, nova-config noise in the log, ssh host as a terminal's title, stacked sign-in notices, x86 frame budget, a real GPU")
+     ("overlay-toggle-zoom-linux" "The system hotkey's zoom and fade on the Linux overlay, as on macOS (src/toggle_motion.h, the same ToggleMotion and ui_style timing): a wlr-layer-shell surface has no compositor-side scale or alpha a client sets, so Prax draws nexus's own frame scaled and faded itself, with a still-frames test on Wayland (Glenn, 2026-12-04: \"get it back, and lock that in. we don't lose that.\")")
      )
    :columns (("done" "done"))
    :cells (
@@ -679,6 +680,7 @@
   (:id "window-features" :type :roadmap :title "Window features"
    :rows (
      ("picture-loads-device-move" "PictureLoads realize in the texture cache off the frame thread; a device lost and replaced (prTextureCacheSetDevice, which no other thread may ask during) waits for the loads running first (View::pictureLoads.finish) before the cache moves")
+     ("overlay-toggle-zoom-windows" "The system hotkey's zoom and fade on the Windows overlay, as on macOS (src/toggle_motion.h, the same ToggleMotion and ui_style timing): alpha and scale through a DirectComposition transform in Prax's Win32 backend, from nexus's own frame, with a still-frames test on captain's Windows side (Glenn, 2026-12-04: \"get it back, and lock that in. we don't lose that.\")")
      ("nexus-dashboard" "A real nexus dashboard: AIs and their work, health, accounts and credits, the build; hidden until it is ready" :later t)
      ("live-banner" "The nexus banner drawn live from sines: the curves converge on one point in real time" :later t)
      ("screen-observation" "Let an AI see a display or window the human chooses with Screen Recording permission" :later t)

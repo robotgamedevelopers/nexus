@@ -834,6 +834,8 @@ bool readSurface(const PrJson* doc, AccountSurface& surface) {
 #undef NEXUS_UI_KEYS
     if (surface.scroll.coast_decay_per_ms >= 1) return false;
     if (surface.ui.dashboard_retry_seconds < 1 || surface.ui.credits_outline_width > 16) return false;
+    if (surface.ui.overlay_show_seconds > 1 || surface.ui.overlay_hide_seconds > 1 ||
+        surface.ui.overlay_scale_from < 0.5 || surface.ui.overlay_scale_from > 1) return false;
     const auto& metricsValue = surface.ui;
     if (metricsValue.body_size < 1 || metricsValue.line_pitch < 1 || metricsValue.tool_pitch < 1 ||
         metricsValue.zoom_step < 0.01 || metricsValue.zoom_step > 1 || metricsValue.zoom_min < 0.1 ||

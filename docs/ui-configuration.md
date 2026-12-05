@@ -332,6 +332,9 @@ canonical, and `docs/policy.md` documents the existing style groups.
 | `notification_interval_seconds` | `60` |
 | `credits_outline_width` | `1` (the out-of-credits and account-switch bubbles' outline, in points; at most 16) |
 | `dashboard_retry_seconds` | `10` (how long after a failed load the dashboard tries again; at least 1) |
+| `overlay_show_seconds` | `0.12` (the system hotkey's show: how long the overlay zooms and fades in, from nexus's own frame; at most 1; 0 shows it at once) |
+| `overlay_hide_seconds` | `0.12` (the system hotkey's hide: how long it zooms and fades out before it leaves the screen; at most 1; 0 hides it at once) |
+| `overlay_scale_from` | `0.98` (its size, as a fraction of the screen, as a show starts and a hide ends; from 0.5 to 1) |
 
 ## ui_colors
 

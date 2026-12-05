@@ -15,6 +15,12 @@ add_executable(overlay_test overlay_test.cpp)
 target_link_libraries(overlay_test PRIVATE nexus_model)
 target_compile_options(overlay_test PRIVATE ${warnings})
 
+# The system hotkey's zoom and fade (src/toggle_motion.h): its unit tests, and the walk whose traces
+# ToggleMotionTrace.tla checks.
+add_executable(toggle_motion_test toggle_motion_test.cpp)
+target_link_libraries(toggle_motion_test PRIVATE nexus_model)
+target_compile_options(toggle_motion_test PRIVATE ${warnings})
+
 # The client lock's rules (src/client_lock.h): their unit tests, and the walk whose traces ClientLockTrace.tla checks.
 add_executable(client_lock_test client_lock_test.cpp)
 target_link_libraries(client_lock_test PRIVATE nexus_model)
@@ -43,7 +49,7 @@ target_link_libraries(notice_tray_test PRIVATE nexus_model)
 target_compile_options(notice_tray_test PRIVATE ${warnings})
 
 # Every program the tests run, to build without the rest of the project: cmake --build <dir> --target model_checks
-add_custom_target(model_checks DEPENDS model_test overlay_test client_lock_test attachments_test prompt_quotes_test
+add_custom_target(model_checks DEPENDS model_test overlay_test toggle_motion_test client_lock_test attachments_test prompt_quotes_test
     reload_attempts_test notice_tray_test)
 
 # The walks whose traces TLC checks, which run on Linux and macOS only: a native Windows build has no TLC tests
@@ -87,6 +93,11 @@ if(NEXUS_SERVER_PARTS)
     add_executable(overlay_walk overlay_walk.cpp)
     target_link_libraries(overlay_walk PRIVATE nexus_model)
     target_compile_options(overlay_walk PRIVATE ${warnings})
+
+    add_executable(toggle_motion_walk toggle_motion_walk.cpp)
+    target_link_libraries(toggle_motion_walk PRIVATE nexus_model)
+    target_compile_options(toggle_motion_walk PRIVATE ${warnings})
+    add_dependencies(model_checks toggle_motion_walk)
 
     # The client lock's walk (src/client_lock.h), for ClientLockTrace.tla.
     add_executable(lock_walk lock_walk.cpp)
@@ -217,6 +228,8 @@ add_test(NAME model_unit COMMAND model_test)
 set_tests_properties(model_unit PROPERTIES LABELS unit TIMEOUT 30)
 add_test(NAME overlay_unit COMMAND overlay_test)
 set_tests_properties(overlay_unit PROPERTIES LABELS unit TIMEOUT 30)
+add_test(NAME toggle_motion_unit COMMAND toggle_motion_test)
+set_tests_properties(toggle_motion_unit PROPERTIES LABELS unit TIMEOUT 30)
 add_test(NAME notice_tray_unit COMMAND notice_tray_test)
 set_tests_properties(notice_tray_unit PROPERTIES LABELS unit TIMEOUT 30)
 add_test(NAME client_lock_unit COMMAND client_lock_test)
@@ -1458,6 +1471,24 @@ tlc_test(tlc_ai_readiness_trace_faulty_stale AIReadinessTrace AIReadinessTrace.c
          READYWALK SEED 1 STEPS 1500 FAULTY stale)
 tlc_test(tlc_ai_readiness_trace_faulty_timed AIReadinessTrace AIReadinessTrace.cfg invariant PROPERTY Matches
          READYWALK SEED 1 STEPS 1500 FAULTY timed)
+
+# The system hotkey's zoom and fade (src/toggle_motion.h, models/ToggleMotion.tla): the spec, its reversed witnesses
+# (a show seen before nexus's frame, as AppKit's grew the panel in; a hide that ends with the window left on the screen,
+# AppKit's afterimage; every show animating), the code's walks on three seeds, and the walk of a window left on the
+# screen after its fade rejected.
+tlc_test(tlc_toggle_motion_spec ToggleMotion ToggleMotion.cfg pass)
+tlc_test(tlc_toggle_motion_witness_stale_frame WToggleStaleFrame witnesses/WToggleStaleFrame.cfg invariant
+         PROPERTY VeiledIsDark)
+tlc_test(tlc_toggle_motion_witness_afterimage WToggleAfterimage witnesses/WToggleAfterimage.cfg invariant
+         PROPERTY StillIsWhole)
+tlc_test(tlc_toggle_motion_witness_every_show_moves WToggleEveryShowMoves witnesses/WToggleEveryShowMoves.cfg action
+         PROPERTY OnlyTheHotkeyVeilsToAnimate)
+foreach(seed 1 2 3)
+    tlc_test(tlc_toggle_motion_trace_${seed} ToggleMotionTrace ToggleMotionTrace.cfg pass SIMPLEWALK toggle_motion_walk
+             DATA ToggleMotionTraceData SEED ${seed} STEPS 1500)
+endforeach()
+tlc_test(tlc_toggle_motion_trace_faulty_linger ToggleMotionTrace ToggleMotionTrace.cfg invariant PROPERTY TraceMatches
+         SIMPLEWALK toggle_motion_walk DATA ToggleMotionTraceData SEED 1 STEPS 1500 FAULTY linger)
 
 # When the window tries an installed client module (src/client_reload_attempts.h, models/ReloadRetry.tla): the spec,
 # its reversed witness (an install marked seen before it is tried, so a failure is final), the code's walks on three

@@ -454,7 +454,10 @@
     "cursor_lost_hue": 0,
     "notification_interval_seconds": 60,
     "credits_outline_width": 1,
-    "dashboard_retry_seconds": 10
+    "dashboard_retry_seconds": 10,
+    "overlay_show_seconds": 0.12,
+    "overlay_hide_seconds": 0.12,
+    "overlay_scale_from": 0.98
   },
   "ui_colors": {
     "background": "#0c0f13",
