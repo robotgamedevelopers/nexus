@@ -487,6 +487,11 @@ std::size_t count(const std::string& text, const std::string& part) {
     return n;
 }
 
+void dump(const char* what, const std::vector<std::string>& lines) {
+    std::fprintf(stderr, "%s:\n", what);
+    for (const auto& l : lines) std::fprintf(stderr, "  [%s]\n", l.c_str());
+}
+
 // A planned restart (docs/coming-back.md "What became of your previous driver's background work"; Stella, 2026-12-04,
 // rough edges re-de245ee5 and re-2df00a28). The driver ran a background shell with a child (nexus ends both), a tail
 // that finished on its own before the end, a JVM batch that left its shell's group (nexus leaves it running: unknown),
@@ -522,6 +527,7 @@ void aRestartTellsWhatEndedOnce() {
         CHECK(s != nullptr);
         if (s != nullptr) {
             CHECK(!s->driver.driverLive);
+            dump("ended work kept", s->driver.endedWork);
             CHECK((s->driver.endedWork == std::vector<std::string>{
                 "sleep (pid 103): ended by nexus at " + kAt, "zsh (pid 102): ended by nexus at " + kAt,
                 "tail (pid 107): finished on its own before " + kAt,
@@ -573,6 +579,7 @@ void aRestartTellsWhatEndedOnce() {
         g.driverSays(driver::Hello{1, "claude", {"limit"}});
         g.driverSays(driver::Credential{driver::Billing::Subscription, "max"});
         const std::string sent = writtenSince(g, from);
+        if (!contains({sent}, "still there?")) dump("third server wrote", {sent, g.logged.empty() ? "" : g.logged.back()});
         CHECK(contains({sent}, "still there?"));
         CHECK(!contains({sent}, "what became of your previous driver") && !contains({sent}, "java"));
     }

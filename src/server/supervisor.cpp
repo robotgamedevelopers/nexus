@@ -208,7 +208,10 @@ Supervisor::Supervisor(Config config, sync::DriverState state, Millis now, Outpu
 }
 
 Supervisor::Snapshot Supervisor::snapshot() const {
-    return Snapshot{state_, queue_, phase_, stage_, deadline_, openPrompt_, gathered_, childAgents_, harnessBusy_,
+    // A driver alive is not carried as a mark: the adopting image takes it from the phase (adopt).
+    sync::DriverState state = state_;
+    state.driverLive = false;
+    return Snapshot{std::move(state), queue_, phase_, stage_, deadline_, openPrompt_, gathered_, childAgents_, harnessBusy_,
         wakeNext_, joinNext_, finished_, failed_, held_, noCredential_, turnErrored_, crashed_, down_, lastFailure_,
         lastCause_, lastFix_, limitRefusal_, driverEmail_, driverAccount_, driverCwd_, driverLimited_, driverKeepsOut_,
         driverModel_, driverEffort_, driverAdmin_, retiring_, driverSteers_, driverFollowsUp_, driverSettles_,

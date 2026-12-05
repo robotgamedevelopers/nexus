@@ -2354,8 +2354,11 @@ void testInterrupted() {
     Supervisor idle = working("hi");
     idle.message(Done{1, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 2);
     idle.shutdown(kStart + 3);
-    make(committed(idle), &first);
-    CHECK(first.effects.empty() && !first.durable && first.commands.empty());
+    // (No exit was seen for its driver here, so the next server owes it an "unknown" for that driver's work, a line
+    // of its next send: no prompt, no effect, nothing started. Supervisor::noteEndedWork.)
+    Supervisor fromIdle = make(committed(idle), &first);
+    CHECK(first.effects.empty() && first.commands.empty() && fromIdle.state().waiting.empty());
+    CHECK(fromIdle.state().endedWork.size() == 1 && !fromIdle.state().driverLive);
 
     // A driver that exits while the server runs (its own restart) cuts the turn and clears the mark: nothing is
     // written in, then or at the next server's start.
@@ -4091,7 +4094,9 @@ void testSteering() {
         s.prompt("/goal clear", kStart + 1, false);
         s.prompt("/goal clear", kStart + 2, true, true);
         s.stop(kStart + 3);
-        auto resumed = make(s.state());
+        auto stopped = s.state();
+        stopped.driverLive = false;     // its driver's end was seen: nothing of its work is owed here
+        auto resumed = make(stopped);
         CHECK(sends(resumed.message(Hello{1, "h"}, kStart + 4), 1, "/goal clear"));
         CHECK((written(resumed.message(doneOf(1), kStart + 5)) ==
             std::vector<ServerMessage>{Send{2, "/goal clear", false, true}}));
