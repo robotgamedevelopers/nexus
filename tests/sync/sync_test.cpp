@@ -3917,8 +3917,10 @@ void hub_close_frees_the_place() {
 
 // The dirty flag over the in-memory store (sync::applyStoredStep, the same rule as store::Store::apply): a session made
 // is clean, a notice keeps it so, a prompt makes it dirty for good (a later info that says clean does not undo it), and
-// a clean session archives like any other ("there is only archive"). Plant: let a later info set clean in
-// applyStoredStep; the dirty check fails.
+// a clean session archives like any other ("there is only archive"). Command-N's opening prompt and the AI's answer to
+// it keep it clean (Glenn, 2026-12-05: "when I cmd-w on a session, "Let's begin" is marking it dirty, and it
+// shouldn't :)"); the person's first typed prompt after them makes it dirty. Plants: let a later info set clean in
+// applyStoredStep (the dirty check fails); let an AI's entry dirty it (session 3 reads dirty).
 void hub_clean_flag() {
     MemoryStore store;
     Hub hub(store);
@@ -3933,6 +3935,24 @@ void hub_clean_flag() {
     CHECK(!store.find(1)->info.clean);
     CHECK(hub.apply(act(ActionKind::Close, 2, std::string(kArchiveClose)), &why));
     CHECK(store.closed(2) && hub.state().find(2) == nullptr);
+    // The opening and the AI's answer to it (its reply and a tool's run, as its driver writes them): clean, and the
+    // window archives it with no question; then the person types, and it is dirty for good.
+    withSessions(hub, {"cy"});
+    const SessionId cy = hub.state().first("cy")->id;
+    auto opening = act(ActionKind::Send, cy, "Let's begin");
+    opening.opening = true;
+    CHECK(hub.apply(opening, &why));
+    CHECK(store.commit(cy, {SessionChange{entry(EntryKind::AI, "Hello."), {}},
+                            SessionChange{entry(EntryKind::Tool, "ls"), {}}}, {}, 0, &why));
+    CHECK(store.find(cy)->info.clean && hub.state().find(cy)->info.clean);
+    CHECK(archivesWithoutAsking(*hub.state().find(cy), "Let's begin"));
+    CHECK(hub.apply(act(ActionKind::Send, cy, "Fix the build"), &why));
+    CHECK(!store.find(cy)->info.clean && !archivesWithoutAsking(*hub.state().find(cy), "Let's begin"));
+    // A bus message is no answer to the opening: dirty.
+    withSessions(hub, {"dee"});
+    const SessionId dee = hub.state().first("dee")->id;
+    CHECK(store.commit(dee, {SessionChange{entry(EntryKind::Bus, "bo\nhi"), {}}}, {}, 0, &why));
+    CHECK(!store.find(dee)->info.clean);
 }
 
 // Whether Command-W asks (sync::archivesWithoutAsking): not when the server holds the session clean, nor, from a server
@@ -3970,10 +3990,24 @@ void archives_without_asking_rule() {
     CHECK(archivesWithoutAsking(queuedOpening, "Let's begin"));
     queuedOpening.queue.push_back("more");
     CHECK(!archivesWithoutAsking(queuedOpening, "Let's begin"));
+    // The AI's answer to the opening, and its tools', leave it clean too (Glenn, 2026-12-05: "when I cmd-w on a session,
+    // "Let's begin" is marking it dirty, and it shouldn't :)"); the person's first typed prompt after it makes it dirty.
+    // Plant: let an AI's entry fail the walk in archivesWithoutAsking (keepsClean of Notice alone); `answered` asks.
     SessionView answered;
     answered.entries.push_back(entry(EntryKind::Person, "Let's begin"));
-    answered.entries.push_back(entry(EntryKind::AI, "Hello"));           // an answer is work in it
+    answered.entries.push_back(entry(EntryKind::AI, "Hello"));
+    answered.entries.push_back(entry(EntryKind::Tool, "ls"));
+    CHECK(archivesWithoutAsking(answered, "Let's begin"));
+    SessionView unseen;                                                  // a server that keeps no entry of the opening
+    unseen.entries.push_back(entry(EntryKind::AI, "Hello"));
+    CHECK(archivesWithoutAsking(unseen, "Let's begin"));
+    answered.entries.push_back(entry(EntryKind::Person, "Fix the build"));
     CHECK(!archivesWithoutAsking(answered, "Let's begin"));
+    unseen.entries.push_back(entry(EntryKind::Person, "Fix the build"));
+    CHECK(!archivesWithoutAsking(unseen, "Let's begin"));
+    SessionView bus;
+    bus.entries.push_back(entry(EntryKind::Bus, "bo\nhi"));
+    CHECK(!archivesWithoutAsking(bus, "Let's begin"));
 }
 
 // What a confirmed /close sends: a close of the session the tab shows, then an ensure of its AI; nothing from a tab that
