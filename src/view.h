@@ -1244,6 +1244,11 @@ void quoteIntoPrompt(View& view, PrUi* ui, std::string_view text, bool atCaret);
 // it is a quote already (its first line starts with `>`: a cut of the prompt's own quote goes back as it was); the
 // paste then goes in as typed.
 bool pasteAsQuote(View& view, PrUi* ui, std::string_view text);
+// The one exception (Glenn, 2026-12-05: "OK an exception. When I paste a link, it'd by nice if it weren't quoted...."):
+// text that is, trimmed of the whitespace around it, one link and nothing else on one line, as the transcript finds
+// links (chatLinks), goes in plain at the caret as typed. The link, trimmed, or none: ui_flags.paste_link_plain off,
+// several lines, several links, or any word beside the link.
+std::optional<std::string_view> plainPastedLink(const View& view, std::string_view text);
 // The active tab's draft as the prompt shows it (prompt_quotes.h), made again when the draft changed.
 const PromptShown& promptShownOf(View& view, const std::string& draft);
 bool routePromptPointer(View& view, PrUi* ui, const PrAppEvent& event);

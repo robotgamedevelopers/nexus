@@ -3091,6 +3091,17 @@ bool FrameHost::route(const PrAppEvent& e) {
         return true;
     }
     const std::size_t room = promptRoom(*view, ui);
+    // A link alone goes in plain at the caret, without the whitespace around it (plainPastedLink;
+    // ui_flags.paste_link_plain): a link copied with its line's end is still one link.
+    if (e.kind == PrAppEventKind_Paste) {
+        const auto link = plainPastedLink(*view, {e.input.text.data, e.input.text.size});
+        if (link && link->size() != e.input.text.size && link->size() <= room) {
+            PrAppEvent plain = e;
+            plain.input.text = PrStringView{link->data(), link->size()};
+            prUiPushEvent(ui, kPrUiViewportMain, &plain);
+            return true;
+        }
+    }
     if (e.input.text.size <= room) {
         return false;
     }
