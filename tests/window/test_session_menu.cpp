@@ -37,6 +37,8 @@
 //   - the lit first and last rows take the menu's rounded corners (Glenn, 2026-12-04: "Can you please make the AI tab
 //     session menu rounded");
 //   - Command-W asks before it archives, and the neighbour shows after; with one session it asks nothing.
+//   - every close, a terminal's tab by Command-W or a session archived by any yes, requests the close cue
+//     (sounds.session_close) exactly once; backing out of the question requests none.
 //
 // No clock (the frames' time is made up), no process, no socket, no network. `nexus_session_menu_tests --step-shot
 // FILE` draws three sessions after Command-Down to a PNG through the window's offscreen frame (src/offscreen.h).
@@ -49,6 +51,7 @@
 #include <optional>
 #include <set>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -87,6 +90,18 @@ int failures = 0;
 constexpr double kFrame = 1.0 / 120;
 constexpr sync::SessionId kStella = 100;
 
+// A terminal's tab with no shell: it records which terminals the window holds open.
+struct FakeTerminals final : Terminals {
+    std::set<std::size_t> running;
+    bool open(std::size_t id) override { running.insert(id); return true; }
+    void close(std::size_t id) override { running.erase(id); }
+    void show(std::size_t, PrLayoutNode) override {}
+    void update(std::size_t) override {}
+    bool ended(std::size_t) override { return false; }
+    std::string title(std::size_t) override { return {}; }
+    void setTextScale(float) override {}
+};
+
 struct Window {
     PrFontSystem* system = prFontSystemCreate(PrFontSystemBackend_Default);
     PrFontSet* fonts = prFontSetCreate(nullptr);
@@ -99,6 +114,7 @@ struct Window {
     View view;
     FrameHost host;
     test::FakeLink link;
+    FakeTerminals terminals;
     double time = 1000;
     PrVec2 extent;
     // The server's sessions with rowan: id, the person's prompt in it; and stella's one session (kStella).
@@ -106,6 +122,8 @@ struct Window {
     bool withClaude = false;    // a third AI, "claude", with as many sessions as stella
     int cues = 0;               // the cues the window asked to play (view.playChirp)
     std::vector<Chirp> heard;   // and which
+    // and by name, the cue in the table it is: "close" is sounds.session_close, the close cue; "new" session_new.
+    std::vector<std::string> names;
     std::set<sync::SessionId> clean;    // rowan's sessions with nothing in them but a notice
     std::size_t extra = 0;      // more sessions each of stella and claude holds, besides their first
 
@@ -123,11 +141,19 @@ struct Window {
         view.look = &look;
         view.extent = extent;
         view.idiom = idiom;
+        view.terminals = &terminals;
         host.model = &model;
         host.view = &view;
         host.ui = ui;
         host.connect(&link, "server.test");
-        view.playChirp = [this](const Chirp& cue) { ++cues; heard.push_back(cue); };
+        view.playChirp = [this](const Chirp& cue) {
+            ++cues;
+            heard.push_back(cue);
+            const auto& s = view.windowApp.surface;
+            names.push_back(&cue == &s.sessionCloseChirp ? "close" : &cue == &s.cancelChirp ? "cancel" :
+                            &cue == &s.confirmChirp ? "confirm" : &cue == &s.closeChirp ? "overlay close" :
+                            &cue == &s.sessionNewChirp ? "new" : &cue == &s.tabChirp ? "tab" : "other");
+        };
         publish();
         for (int i = 0; i < 3; ++i) frame();
         model.select_tab(tabOf("rowan"));
@@ -374,6 +400,7 @@ struct Window {
         frames(2);
     }
     const Tab& ai() const { return model.tab(tabOf("rowan")); }
+    std::size_t heardOf(const std::string& name) const { return std::size_t(std::count(names.begin(), names.end(), name)); }
     bool transcriptHas(const std::string& text) const {
         for (const auto& e : ai().transcript)
             if (e.kind == EntryKind::Person && e.text == text) return true;
@@ -658,6 +685,31 @@ void commandNMakesAndShows() {
     const auto rows = w.view.sessionList();
     CHECK(rows.size() == 3 && rows.front().label == "made" && rows.front().shown);
     CHECK(w.view.prompt != kPrLayoutNodeNone && prUiFocus(w.ui) == w.view.prompt);
+}
+
+// Command-N's cue (Glenn, 2026-12-04: "cmd-n should have a sound too", "rising in tone"): sounds.session_new, requested
+// exactly once on the press that sends the create, and nothing more: not on a second press while the first waits, not
+// when the server's state brings the new session (no tab blip, no sound on the round trip). Pressed with the session
+// menu open, the menu goes and the cue sounds once. Plants: drop View::chirpNewSession from FrameHost's newSession (the
+// first check fails); play it again when the new session shows (the round-trip check fails).
+void commandNRequestsTheNewSessionCueOnce() {
+    Window w({{1, "first"}, {2, "second"}});
+    CHECK(w.view.windowApp.surface.sessionNewChirp.gain > 0);
+    w.names.clear();
+    w.commandN();
+    CHECK((w.names == std::vector<std::string>{"new"}));
+    w.commandN();                                   // the first still waits: nothing sent, nothing heard
+    CHECK((w.names == std::vector<std::string>{"new"}));
+    w.open.push_back({3, "made"});
+    w.publish();
+    w.frames(10);
+    CHECK(w.transcriptHas("made") && (w.names == std::vector<std::string>{"new"}));
+    w.click(w.tabNode("rowan"));
+    CHECK(w.menuShows());
+    w.names.clear();
+    const auto sent = w.link.sent.size();
+    w.commandN();
+    CHECK(!w.menuShows() && w.link.sent.size() == sent + 1 && (w.names == std::vector<std::string>{"new"}));
 }
 
 // Command-Down opens the menu under the AI's tab in the frame of the press, before the key is let go: the shown session
@@ -1157,6 +1209,56 @@ void lastSessionKeepsCommandW() {
     CHECK(w.transcriptHas("only"));
 }
 
+// The close cue (Glenn, 2026-12-04: "we should have a sound for cmd-w, same for on tabs when closed, and AI session
+// when closed. iconic, for closing a session, and distinct from other sounds."; "please don't play the close overlay
+// sound when i go cmd-w on an ai session"): sounds.session_close, requested exactly once by each close and by nothing
+// else, on the press. Command-W on a terminal's tab closes it with the cue and no tab blip; the archive question
+// answered yes (Enter) requests it once and never the accept cue or the overlay's close beside it; backed out of by
+// Escape it requests `cancel` alone, by a press outside no close cue. Plants: drop View::chirpClosed from view.cpp's
+// CloseTab (the terminal check fails) or from FrameHost's archiveSession (each yes check fails); call it twice (every
+// "exactly once" fails); play the tab blip for the neighbour a close leaves selected (the terminal check fails).
+void everyCloseRequestsTheCloseCueOnce() {
+    Window w({{1, "first"}, {2, "second"}, {3, "third"}, {4, "fourth"}});
+    CHECK(w.view.windowApp.surface.sessionCloseChirp.gain > 0);     // the shipped table has it, audible
+    const auto tabs = w.model.tab_count();
+    w.model.add_terminal();
+    w.frames(2);
+    CHECK(w.model.tab(w.model.active()).kind == TabKind::Terminal && w.model.tab_count() == tabs + 1);
+    w.names.clear();
+    w.commandW();
+    CHECK(w.model.tab_count() == tabs && w.model.tab(w.model.active()).kind != TabKind::Terminal);
+    CHECK((w.names == std::vector<std::string>{"close"}));
+    w.model.select_tab(w.tabOf("rowan"));
+    w.frames(2);
+    w.pick(0);
+    w.names.clear();
+    w.commandW();
+    CHECK(w.view.modal && w.names.empty());                          // asking is not closing
+    w.key(PrAppKey_Escape, PrAppKeyCode_Escape);
+    CHECK(!w.view.modal && (w.names == std::vector<std::string>{"cancel"}));
+    w.commandW();
+    w.click(PrVec2{4, w.extent.y - 4});
+    w.frames(2);
+    CHECK(!w.view.modal && w.heardOf("close") == 0);
+    for (int round = 0; round < 2; ++round) {
+        const auto sent = w.link.sent.size();
+        const auto shown = w.view.shownSession ? w.view.shownSession() : 0;
+        w.commandW();
+        CHECK(w.view.modal && shown != 0);
+        w.names.clear();
+        w.key(PrAppKey_Enter, PrAppKeyCode_Enter);
+        CHECK(!w.view.modal && w.closesOf(sent, shown) == 1);
+        CHECK((w.names == std::vector<std::string>{"close"}));
+        w.open.erase(std::remove_if(w.open.begin(), w.open.end(), [shown](const auto& o) { return o.first == shown; }),
+                     w.open.end());
+        w.publish();
+        w.frames(3);
+    }
+    w.names.clear();
+    w.frames(10);
+    CHECK(w.heardOf("close") == 0);                                 // nothing on the server's round trip
+}
+
 // A closed session leaves the menu; with one left, the tab shows the AI's name alone and the tab opens nothing.
 // Plant: keep a closed session's row.
 void closedLeaves() {
@@ -1324,6 +1426,7 @@ int main(int argc, char** argv) {
     aSidewaysDragMovesTheTab();
     theMenuFitsANarrowWindow();
     commandNMakesAndShows();
+    commandNRequestsTheNewSessionCueOnce();
     commandOpensTheMenuOnTheShown();
     commandMovesTheLightAndEnterShows();
     escapeAbortsAndHidesNothing();
@@ -1337,6 +1440,7 @@ int main(int argc, char** argv) {
     archiveAsksFirst();
     cleanArchivesWithoutAsking();
     lastSessionKeepsCommandW();
+    everyCloseRequestsTheCloseCueOnce();
     closedLeaves();
     wrapIsASetting();
     tabStepAtTheEndsIsQuiet();

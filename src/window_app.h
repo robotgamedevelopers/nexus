@@ -134,6 +134,10 @@ struct AccountSurface {
     Chirp copyChirp{1600, 480, 32, 0.04f};
     Chirp tabChirp, confirmChirp, openChirp, closeChirp, sessionCloseChirp, dialogChirp, cancelChirp, readyChirp, holdChirp, discardChirp, sendChirp, stepChirp, startupChirp;
     Chirp nudgeChirp;   // an empty Enter that interrupts a working AI to read its queue (frame_host.cpp takeQueue)
+    // sessionCloseChirp (sounds.session_close): a tab or an AI session closed, Command-W on a closable tab, an AI session
+    // archived; played by View::chirpClosed alone, never `close`, which is the overlay hiding.
+    // Command-N made a new session (sounds.session_new): played by View::chirpNewSession alone.
+    Chirp sessionNewChirp;
     std::optional<std::vector<AccountItem>> items;
     std::vector<std::string> tabTitles;
     std::vector<std::string> quietAIs;      // notification_quiet_ais: AIs that post no notification (frame_host.h)
