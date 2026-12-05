@@ -923,7 +923,8 @@
   (:id "t-ios-attachments" :type :task :title "Pasted images and files from iPhone and iPad: an upload over the in-app ssh (nexus-receive behind nexus-ios-gate), each image its own rounded bubble as on macOS" :state :todo)
   (:id "t-ios-notifications" :type :task :title "The \"needs you\" notification on iPhone and iPad, through the system's notification centre" :state :todo)
   (:id "t-ios-link-line" :type :task :title "The iOS link's failure line is one short plain line, and names the post-quantum exchange only when that step failed" :state :todo)
-  (:id "t-ios-account-dialog-overflow" :type :task :title "A long email stays inside the account dialog's box on iPad and iPhone" :state :todo)
+  (:id "t-ios-account-dialog-overflow" :type :task :title "A long email stays inside the account dialog's box on iPad and iPhone" :state :done
+   :evidence ("src/view.cpp accountDialog: a row's text is cut to the card's inside (card width less Prax's border, padding and check column)" "tests/window: test_account_menu accountDialogRowsStayInTheCard (iPad and iPhone sizes, desktop and iOS text scale); tests/ios goldens account-dialog.png, account-dialog-iphone.png"))
   ; Lessons from "Freehand: The Bitter Lesson Comes to Agent Harnesses" (arXiv 2612.02442, 2026-12-01): a small prompt and
   ; few fixed rules, safety in the environment, and the levers handed to the model. Ideas only; none started.
   (:id "lessons-from-freehand" :type :roadmap :title "Lessons from Freehand: a smaller prefix, levers for the AI, safety in the walls"

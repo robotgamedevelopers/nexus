@@ -90,6 +90,12 @@ add_test(NAME window_ios_account_dialog
     COMMAND nexus_ios_shot ${state} ${work}/account-dialog.png 1032 1376 2 --accounts dialog
         --compare ${golden}/account-dialog.png)
 set_tests_properties(window_ios_account_dialog PROPERTIES LABELS "functional;ios" TIMEOUT 60)
+# The same dialog at an iPhone's size: the long email is cut inside the card (tests/window/test_account_menu.cpp
+# accountDialogRowsStayInTheCard measures it; these two frames are what it looks like).
+add_test(NAME window_ios_account_dialog_iphone
+    COMMAND nexus_ios_shot ${state} ${work}/account-dialog-iphone.png 402 874 3 --accounts dialog
+        --compare ${golden}/account-dialog-iphone.png)
+set_tests_properties(window_ios_account_dialog_iphone PROPERTIES LABELS "functional;ios" TIMEOUT 60)
 add_test(NAME window_ios_account_menu_planted
     COMMAND nexus_ios_shot ${state} ${work}/account-menu-planted.png 1032 1376 2 --accounts dialog
         --compare ${golden}/account-menu-ipad.png)
@@ -112,6 +118,8 @@ if(NEXUS_IOS_SIMULATOR)
             ${golden}/account-menu-ipad.png 1032 1376 2 --accounts menu
         COMMAND ${CMAKE_CROSSCOMPILING_EMULATOR} $<TARGET_FILE:nexus_ios_shot> ${state}
             ${golden}/account-dialog.png 1032 1376 2 --accounts dialog
+        COMMAND ${CMAKE_CROSSCOMPILING_EMULATOR} $<TARGET_FILE:nexus_ios_shot> ${state}
+            ${golden}/account-dialog-iphone.png 402 874 3 --accounts dialog
         DEPENDS nexus_ios_shot
         COMMENT "Writing tests/ios/golden/iphone.png, ipad.png, status.png, server.png, server-empty.png and the account menu's on the simulator; look at each before committing"
         VERBATIM)

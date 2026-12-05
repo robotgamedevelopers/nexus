@@ -12,6 +12,7 @@
 #include <cstring>
 #include <functional>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include "pr/font_set.h"
@@ -625,6 +626,47 @@ void accountCommandOpensTheSelector() {
     walk(prLayoutTreeRoot(w.tree));
     CHECK(cut);
     CHECK(w.switches().empty());
+}
+
+// The signed-in accounts dialog's rows stay inside its card at an iPad's and an iPhone's size: a long email is cut with "…" to the
+// card's room (the checkmark's column and the card's padding taken off), never run out past its edge (the iPad golden
+// showed "a.person.with.a.long.work.address@r…" crossing the right border). Plant: the cut ignores the card (room =
+// dialog_text_em alone).
+void accountDialogRowsStayInTheCard() {
+    // At the desktop's text scale and at the one an iOS window starts at (style.h kDefaultTextSteps, -2 there).
+    constexpr int kIosSteps = -2;
+    for (const auto& [extent, idiom, steps] : {std::tuple{PrVec2{1032, 1376}, "pad", 0}, std::tuple{PrVec2{402, 874}, "phone", 0},
+                                               std::tuple{PrVec2{1032, 1376}, "pad", kIosSteps},
+                                               std::tuple{PrVec2{402, 874}, "phone", kIosSteps}}) {
+        Window w(extent);
+        w.view.askedTextSteps = steps;
+        for (int i = 0; i < 3; ++i) w.frame();
+        CHECK(openAccountDialog(w.view, AccountMenuView::Dialog::Account));
+        w.frame();
+        for (int i = 0; i < 3; ++i) w.frame();
+        CHECK(w.view.accounts.dialog == AccountMenuView::Dialog::Account);
+        PrLayoutNode card = kPrLayoutNodeNone;
+        for (const auto& p : w.view.popups)
+            if (std::string_view(p.kind) == "account_dialog") card = p.card;
+        CHECK(card != kPrLayoutNodeNone);
+        if (card == kPrLayoutNodeNone) continue;
+        const PrRect box = w.bounds(card);
+        int texts = 0;
+        const std::function<void(PrLayoutNode)> walk = [&](PrLayoutNode n) {
+            if (prLayoutNodeKind(w.tree, n) == PrLayoutNodeKind_Text) {
+                const PrRect t = w.bounds(n);
+                ++texts;
+                if (t.right > box.right + 0.5f || t.left < box.left - 0.5f)
+                    std::fprintf(stderr, "%s: text %.1f..%.1f outside the card %.1f..%.1f\n", idiom, t.left, t.right,
+                                 box.left, box.right);
+                CHECK(t.left >= box.left - 0.5f && t.right <= box.right + 0.5f);
+            }
+            for (PrLayoutNode c = prLayoutNodeFirstChild(w.tree, n); c != kPrLayoutNodeNone; c = prLayoutNodeNextSibling(w.tree, c))
+                walk(c);
+        };
+        walk(card);
+        CHECK(texts >= 4);
+    }
 }
 
 // The menu's last row opens the /account card: it lists all linked accounts, signed in or not, the current one marked.
@@ -1243,6 +1285,7 @@ int main() {
     theLabelNeverChanges();
     stillFramesWhileTheMenuIsOpen();
     accountCommandOpensTheSelector();
+    accountDialogRowsStayInTheCard();
     signInRowRunsLogin();
     loginCardUsesTheOriginalLayout();
     overlayKeepsDialogsInsideItsWindow();
