@@ -94,7 +94,15 @@ OffscreenFrame::OffscreenFrame(View& view, PrFontSet* fonts, PrVec2 extent, floa
         if (view_.fullWidthMessages) view_.look->transcriptStyle.replyWidth = 100;
         if (view_.fullWidthMessages) view_.look->ui.person_bubble_max_percent = 100;
     }
-    PrKitTheme theme = windowTheme(fonts, seeThrough, view_.askedTextSteps);
+    // The window's configured theme (its message_card, transcript, tabs, prompt, metrics, colours and fonts), as the live
+    // window's kit has it: the window pushes its theme into a kit only when its settings change (beginWindowFrame), and
+    // nothing changes between a test's frames and its shot, so a kit made with the defaults would keep them (a card's
+    // text in black, not message_card.ink). Without a look, the defaults.
+    PrKitTheme theme = view_.look != nullptr ?
+        windowTheme(fonts, seeThrough, view_.askedTextSteps, view_.look->overlayOpacity, view_.look->messageCard,
+                    view_.look->transcriptStyle, view_.look->tabs, view_.look->prompt, view_.look->ui,
+                    view_.look->colors, view_.look->fonts) :
+        windowTheme(fonts, seeThrough, view_.askedTextSteps);
     // The compositor's clock is the frames' made-up time (frame, frameAt), so what it animates (a scrollbar's fade)
     // is a function of that time, as the tree is.
     ui_ = createUi(tree_, [](void* self) { return static_cast<OffscreenFrame*>(self)->view_.time * 1000; }, this);
