@@ -1033,13 +1033,6 @@ customization may change anything here (R209, R018).
 
 ## Keys
 
-### R159 — Keys and contexts
-
-- Date: 2026-11-11. Source: AGENTS.md@main:339.
-- Words: "Everything is driven by the keyboard, and fast. Every action has a key; the mouse is never required, and dragging is only ever a second way. Pop-ups open at once, a repeat of the key steps to the next item, and typing filters the list."
-- Rule: Every action has a key; pop-ups open at once; a repeat of the key steps; typing filters a list.
-- Note: AGENTS.md "Decided by the owner, not yet built (2026-11-11)".
-
 ### R160 — Escape backs out one context
 
 - Date: 2026-11-11. Source: AGENTS.md@main:346.

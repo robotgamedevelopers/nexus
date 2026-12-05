@@ -14,7 +14,6 @@ Line numbers are v1.0.23 (tag v1.0.23, commit db859191) throughout; prax paths a
 - 0.2.6: toolkit buttons, fields and menu items outside a card are square (`kPrKitRadius` unused; prax lib/studio/kit/include/pr/kit_theme.h:262-263), including the account control under an AI's title (src/view.cpp:1901-1912); only cards and the controls in them are rounded (src/view.cpp:7896-7919)
 - 0.2.6: text highlights (selection, find matches) are square (prax lib/layout/src/layout_paint.cpp:2478-2484; src/view.cpp:4092-4094, :6603-6606)
 - 0.2.12: no keyboard path opens a transcript link (src/chat_selection.cpp:286-287), the Details toggle (src/view.cpp:2013-2033; Tab from the prompt is refocused each frame, src/view.cpp:6989-6994), a partial-message selection (src/chat_selection.cpp:254-283), a table-cell quote (src/view.cpp:3930), iOS "Change server" (src/view.cpp:9327-9332) or the phone's microphones (src/view.cpp:1772-1785, :1131-1135)
-- 0.2.12: no list filters as the person types (none in src/view.cpp or src/account_picker.h)
 - 0.2.12: Shift-Up/Down select messages only once a click has made a selection, so the double-click quote has no complete keyboard path (policy/rules/client/window.star:756, :1198-1200)
 - 0.2.12: Alt-Shift-= does not zoom on Linux: the key arrives as "=" and matches no binding (policy/rules/client/window.star:767-768, :369-370)
 - 0.2.17: switching sessions clears the transcript selection and does not restore it; the kept output state is the scroll, hide-mode anchor, open details and find query only (src/view.h:919-924; src/view.cpp:2313-2358)
@@ -164,13 +163,12 @@ Line numbers are v1.0.23 (tag v1.0.23, commit db859191) throughout; prax paths a
 - 7.16 (R228): `session_menu_passes` ships with "help" in it (window.star:802)
 - 7.16: lights: a session waiting on tools is orange (`cursor_working_*`), a lost one a solid grey dot (`cursor_lost_*`), the stopped light `tab_style.ink` (view.cpp:7547-7548, :764, :767); settled in 06 (S6).
 - 7.17, 9.5 (R229): Load plays no `sounds.dialog` on show, no `sounds.step` on a move and no `sounds.confirm` on a load (src/frame_host.cpp:2876-2889; src/view.cpp:8031-8035)
-- 7.17 (R229, R159): Command-L again while Load is open does nothing (Load takes every key) instead of moving the light (src/frame_host.cpp:2852-2891)
+- 7.17 (R229): Command-L again while Load is open does nothing (Load takes every key) instead of moving the light (src/frame_host.cpp:2852-2891)
 - 7.17 (R229): a press outside Load closes it (the toolkit's dismissal), where the selection dialog swallows it (src/view.cpp:7994-7998)
 - 7.17 (R229): Load's rows are cut with "…" to `account_menu.dialog_text_em` ems (src/view.cpp:8013-8024)
 - 7.17 (R229): Load shows at most 8 rows (fixed) rather than as many as the selection dialog's height cap allows (src/view.h:348; src/frame_host.cpp:2859-2876)
 - 7.17 (R229): Load's Up/Down stop at the ends instead of wrapping (src/frame_host.cpp:2878-2883)
 - 7.17 (R229): Load is a toolkit dialog titled "Archived sessions" with a close box; its rows are toolkit buttons (lit row Primary, others Ghost, small), not the selection dialog's rows (src/view.cpp:7990-7993, :8026-8030)
-- 7.17: typing in Load does nothing; it does not filter the list (R159) (src/frame_host.cpp:2852-2884).
 - 7.17: a load from Load (Enter or a click on a row) plays no `sounds.confirm` (R179) (src/frame_host.cpp:2876-2880; src/view.cpp:8035-8038).
 - 7.20: the phone list's rows and chevron have no nexus key binding; only Tab focus reaches them (view.cpp:1064, :1086, :1184; 11.3).
 - 7.24: the talk mic, the prompt mic and "Open {AI}" are tap only (view.cpp:1126, :1135, :1785).

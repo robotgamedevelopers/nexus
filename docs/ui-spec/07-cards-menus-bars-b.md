@@ -113,9 +113,9 @@ later page comes, load-more under the rows; when the list cannot come, load-fail
 
 **Keys inside.** The selection dialog's (7.11), on the press and never on a repeat: Up / Down move the light one row,
 wrapping past either end of the rows held, and the list scrolls to keep it in view; Command-L again moves it down
-one row, as a picker's own chord does (R159); Enter loads the lit session; Escape
+one row, as a picker's own chord does (R229); Enter loads the lit session; Escape
 backs out with nothing sent (10.11). The wheel scrolls the rows. A click on a row loads it; a press outside the card is
-swallowed. Typing filters the list (R159, 7.11); every other key does nothing.
+swallowed. Every other key, typing included, does nothing.
 
 **A load.** The server decides it at once: the session is open again under its own id, at its place by creation in the
 session menu (not the top), and its harness resumes it at its next prompt. The press is answered in its frame: the
@@ -176,7 +176,7 @@ A choice changes only the session the tab shows; the AI's other sessions and eve
 effort (R224).
 
 **Keys inside** (every other binding but `select_tab` is off): ArrowUp / ArrowDown, and the picker's own chord again,
-light the previous / next choice, wrapping (R159); the other picker's chord switches picker; Enter chooses: the draft
+light the previous / next choice, wrapping; the other picker's chord switches picker; Enter chooses: the draft
 becomes "/model value" or "/effort value" and is entered as Enter enters it, then the earlier draft returns; Escape
 closes with the draft as it was. With no catalog yet, Enter and the arrows do nothing. A click or tap on a row chooses; a
 press outside is swallowed. **Closes.** A choice, Escape, the tab leaving the front, a secret ask. **Sounds.**

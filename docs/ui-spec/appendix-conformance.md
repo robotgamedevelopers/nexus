@@ -76,7 +76,7 @@ How to check each section of the body: an existing test by name, or a manual ste
 - By hand: unplug the mouse and do every action in the table below, then every action of the spec.
 - Gaps to report (no key in vanilla): fullscreen; mute (`/quiet` only); resetting text size; opening a transcript link;
   the Details toggle; a partial-message selection; quoting one table cell; the phone's "Change server" and
-  microphones; filtering a list by typing.
+  microphones.
 - Check each Control exception of 0.2.12 on macOS, on a PC with mac mode on (Control+A/C/X/V/Z/Y dropped in text
   fields) and off (Control edits), and in a terminal tab.
 

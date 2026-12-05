@@ -308,7 +308,7 @@ signed-out card does not show; the `/account` card shows `ui_text.no_linked_acco
 
 **Keys inside** (`account_picker_keys`): ArrowUp / ArrowDown light the previous / next account, wrapping; Enter picks the
 lit one; Escape backs out (the signed-out card is then dismissed for that account and tab). The wheel scrolls the
-rows. No other key switches the account (R080). Build this: typing filters the list, in every selection dialog (R159, extended (Rowan, 2026-12-05, under R229)). With `sign_in_on_select`, every pick signs in first if needed, then switches; off, a pick only switches.
+rows. No other key switches the account (R080). Typing does nothing in a selection dialog. With `sign_in_on_select`, every pick signs in first if needed, then switches; off, a pick only switches.
 A click or tap on a row picks it; a press elsewhere below the strip is swallowed and does not close the card.
 **Closes.** A pick, Escape, the tab leaving the front, a secret ask. **Sounds.** `sounds.dialog` on show;
 `sounds.step` when the light moves (R185); `sounds.confirm` on every pick (R179); `sounds.cancel` on Escape.
@@ -352,7 +352,7 @@ A pick, Escape, the tab changing, a secret ask. **Sounds.** The selection dialog
 The choice when the subscription runs out mid-request: switch to another account, or drop to a lower model, on an AI tab
 while the server offers a choice for the shown session. Build this: the offer is a selection dialog (7.11) with two rows,
 the account first, then the model, and no buttons (Rowan, 2026-12-05, under R229). Up / Down move the light, wrapping; Enter takes the lit
-choice and the dialog goes that frame (R121); Escape closes it with the offer left open; typing filters (R159).
+choice and the dialog goes that frame (R121); Escape closes it with the offer left open.
 `limit_choice_keys.account` and `.model` still take a choice directly. With no connection, or while a choice waits, it
 shows no rows. **Sounds.** The selection dialog's (7.11).
 

@@ -142,10 +142,9 @@ Example: the session menu (part 07).
 
 ### 0.2.12 Everything keyboard navigable, first
 
-Every action has a key, and the keyboard is the first way (R019, R159). Pointer and touch are second ways: dragging is
+Every action has a key, and the keyboard is the first way (R019). Pointer and touch are second ways: dragging is
 never the only way, and a click never does what no key does (R072). Pop-ups open at once. The model and effort keys
-pressed again step to the next choice. Typing in an open picker or menu
-filters its list (R159), the session menu excepted (7.16).
+pressed again step to the next choice. No list filters as the person types.
 
 nexus's own chords use Command (Alt on a PC), never Control (R162). The exceptions are deliberate (R164; 10.1): with
 mac mode off, a PC's text editing takes Control; a terminal keeps its platform's copy and paste keys; Control-Up and

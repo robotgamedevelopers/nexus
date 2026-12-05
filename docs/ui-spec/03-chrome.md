@@ -117,7 +117,7 @@ a chevron and the tab's title centred (7 owns the list and the back bar).
 ```
 
 Build this: with a hardware keyboard, Tab and Enter reach and open a list row (11.3), a tab key (`tab_1` ... `tab_10`)
-closes the list and shows that tab, and Escape with nothing open in a tab goes back to the list (R019, R159).
+closes the list and shows that tab, and Escape with nothing open in a tab goes back to the list (R019).
 
 ### 3.2.5 Edge cases
 
