@@ -49,9 +49,9 @@ SessionChange archiveChange(std::uint64_t ms) {
     return c;
 }
 
-SessionChange reopenChange() {
+SessionChange loadChange() {
     SessionChange c;
-    c.reopen = true;
+    c.load = true;
     return c;
 }
 
@@ -69,10 +69,10 @@ bool stepFits(SessionId id, const StoredSession* had, SessionId next, const std:
     if (id == 0) {
         return refuse("a change names no session");
     }
-    // A reopen is the first change of its step, to the archived session the store hands as `had`.
+    // A load is the first change of its step, to the archived session the store hands as `had`.
     for (std::size_t i = 0; i < changes.size(); ++i) {
-        if (changes[i].reopen && (had == nullptr || i != 0)) {
-            return refuse("session " + std::to_string(id) + ": a reopen is the first change of a step to an archived "
+        if (changes[i].load && (had == nullptr || i != 0)) {
+            return refuse("session " + std::to_string(id) + ": a load is the first change of a step to an archived "
                 "session");
         }
     }
@@ -91,7 +91,7 @@ bool stepFits(SessionId id, const StoredSession* had, SessionId next, const std:
     // Every take must find a prompt in the queue at its point of the step.
     std::size_t queued = had == nullptr ? 0 : had->queue.size();
     for (const SessionChange& c : changes) {
-        if (c.close || c.reopen) {
+        if (c.close || c.load) {
             continue;
         }
         if (c.take && queued == 0) {
@@ -111,7 +111,7 @@ void applyStoredChange(StoredSession& s, const SessionChange& c) {
         s.info.archivedMs = c.archive ? c.archivedMs : 0;
         return;     // the store keeps the session aside as it is (SessionStore::closedIds)
     }
-    if (c.reopen) {
+    if (c.load) {
         s.info.archivedMs = 0;
         return;     // back among the open sessions, as it was archived; the step's other changes follow
     }
@@ -168,19 +168,19 @@ bool MemoryStore::commit(SessionId id, const std::vector<SessionChange>& changes
         }
         return false;
     }
-    const bool reopen = !changes.empty() && changes.front().reopen;
-    if (!changes.empty() && closed(id) && !(reopen && archived(id))) {
+    const bool load = !changes.empty() && changes.front().load;
+    if (!changes.empty() && closed(id) && !(load && archived(id))) {
         if (why != nullptr) {
-            *why = "session " + std::to_string(id) + (reopen ? " is closed for good: it is never reopened" :
+            *why = "session " + std::to_string(id) + (load ? " is closed for good: it is never loaded" :
                 " is closed: it takes no change");
         }
         return false;
     }
-    if (!stepFits(id, reopen ? &closed_.at(id) : find(id), next_, changes, why)) {
+    if (!stepFits(id, load ? &closed_.at(id) : find(id), next_, changes, why)) {
         return false;
     }
     if (!changes.empty()) {
-        if (reopen) {
+        if (load) {
             sessions_.emplace(id, std::move(closed_.at(id)));
             closed_.erase(id);
             archived_.erase(id);
@@ -387,8 +387,8 @@ bool Hub::apply(const Action& action, std::string* why, const std::string& clien
         return resolveLimit(action, why, client);
     if (action.kind == ActionKind::Close)
         return closeSession(action, why, client);
-    if (action.kind == ActionKind::Reopen)
-        return reopenSession(action, why, client);
+    if (action.kind == ActionKind::Load)
+        return loadSession(action, why, client);
     if (action.kind == ActionKind::View)
         return viewAction(action, why, client);
     if (action.kind == ActionKind::TakeQueue) {
@@ -605,32 +605,32 @@ bool Hub::closeSession(const Action& action, std::string* why, const std::string
 }
 
 // Command-L's pick: archived session `action.session` open again under its own id, at once, in its place by creation
-// among its AI's sessions (models/SessionLife.tla Reopen). The server decides against what it holds now: a session
-// closed for good (/close) is never reopened, and one past the limit on open sessions is refused, said in the session
+// among its AI's sessions (models/SessionLife.tla Load). The server decides against what it holds now: a session
+// closed for good (/close) is never loaded, and one past the limit on open sessions is refused, said in the session
 // the window's tab showed (`action.request`), when it holds it. Its driver's state is cleaned in the same step: the
 // archive ended its driver, maybe mid-turn, so no turn is open, nothing waits for a driver, and no continuation or
-// model choice is owed (CleanReopen). Prompts that waited or were queued when it was archived are not sent: they are
+// model choice is owed (CleanLoad). Prompts that waited or were queued when it was archived are not sent: they are
 // listed in a notice, for the person to send again (and with none, nothing is written into the transcript) (AGENTS.md "Sessions"). The driver
-// starts again as a restart starts it, on the harness's own session, at the next prompt (Responder::reopened).
-bool Hub::reopenSession(const Action& action, std::string* why, const std::string& client) {
+// starts again as a restart starts it, on the harness's own session, at the next prompt (Responder::loaded).
+bool Hub::loadSession(const Action& action, std::string* why, const std::string& client) {
     const SessionId id = action.session;
     if (!action.text.empty())
-        return counted(action, "a reopen carries no text", why, client);
+        return counted(action, "a load carries no text", why, client);
     if (store_.find(id) != nullptr)
         return counted(action, "session " + std::to_string(id) + " is open already", why, client);
     const std::optional<StoredSession> kept = store_.archivedSession(id);
     if (!kept)
         return counted(action, store_.closed(id) ? "session " + std::to_string(id) + " was closed for good: it is "
-            "never reopened" : "no archived session " + std::to_string(id), why, client);
+            "never loaded" : "no archived session " + std::to_string(id), why, client);
     if (store_.size() >= limits_.sessions) {
-        const std::string refused = "The archived session \"" + sessionLabelOf(*kept) + "\" was not reopened: nexus "
+        const std::string refused = "The archived session \"" + sessionLabelOf(*kept) + "\" was not loaded: nexus "
             "keeps at most " + std::to_string(limits_.sessions) + " sessions open, and " + std::to_string(store_.size()) +
-            " are. Archive one of them, then reopen it.";
+            " are. Archive one of them, then load it.";
         const StoredSession* shown = action.request != 0 ? store_.find(action.request) : nullptr;
         if (shown == nullptr) return counted(action, refused, why, client);
         std::string failed;
         if (!store_.commit(action.request, {{answer(refused), {}}}, client, action.num, &failed)) {
-            if (why != nullptr) *why = "session " + std::to_string(id) + " not reopened: " + failed;
+            if (why != nullptr) *why = "session " + std::to_string(id) + " not loaded: " + failed;
             return false;
         }
         refresh(action.request);
@@ -650,12 +650,12 @@ bool Hub::reopenSession(const Action& action, std::string* why, const std::strin
     clean.exhaustedAccounts.clear();
     clean.modelLimitPending = false;
     clean.working = false;
-    std::vector<SessionChange> changes{reopenChange()};
+    std::vector<SessionChange> changes{loadChange()};
     SessionChange driver;
     driver.driver = clean;
     changes.push_back(std::move(driver));
     for (std::size_t i = 0; i < kept->queue.size(); ++i) changes.push_back(takeQueued());
-    // Nothing says it was reopened: the tab showing it is the answer (Glenn, 2026-12-04, of a line /name wrote: "i
+    // Nothing says it was loaded: the tab showing it is the answer (Glenn, 2026-12-04, of a line /name wrote: "i
     // don't want to see shit like that."). Only prompts it would otherwise lose are listed.
     if (!unsent.empty()) {
         std::string said = "Not sent: these prompts were waiting when this session was archived; send again any you "
@@ -665,11 +665,11 @@ bool Hub::reopenSession(const Action& action, std::string* why, const std::strin
     }
     std::string failed;
     if (!store_.commit(id, changes, client, action.num, &failed)) {
-        if (why != nullptr) *why = "session " + std::to_string(id) + " not reopened: " + failed;
+        if (why != nullptr) *why = "session " + std::to_string(id) + " not loaded: " + failed;
         return false;
     }
     refresh(id);
-    if (responder_ != nullptr) responder_->reopened(id);
+    if (responder_ != nullptr) responder_->loaded(id);
     return true;
 }
 

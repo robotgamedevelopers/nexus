@@ -83,15 +83,15 @@ enum class ActionKind : std::uint8_t {
     TerminalInput = 28,     // bytes typed into terminal `terminal`, in `secret` (wiped once acknowledged)
     TerminalResize = 29,    // terminal `terminal`'s screen becomes `columns` by `rows`
     TerminalClose = 30,     // terminal `terminal` closes: its shell is ended
-    // Command-L's pick: archived session `session` open again under its id (sync/hub.h Hub::reopenSession). `request`
+    // Command-L's pick: archived session `session` open again under its id (sync/hub.h Hub::loadSession). `request`
     // is the session the window's tab showed, where a refusal (the limit on open sessions) is said; 0 for none. The
     // window sends it only for a session a page of archived sessions named (`nexus-server archived-page`), which a
     // server from before it does not serve; one that read it anyway would read it as Unknown and count it.
-    Reopen = 31,
+    Load = 31,
 };
 
 // The last kind this build knows.
-constexpr ActionKind kLastActionKind = ActionKind::Reopen;
+constexpr ActionKind kLastActionKind = ActionKind::Load;
 
 // Whether `kind` is one of the terminals' four.
 constexpr bool isTerminal(ActionKind kind) {

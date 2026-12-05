@@ -146,20 +146,20 @@ bool DurableStore::commit(sync::SessionId id, const std::vector<sync::SessionCha
         return false;
     }
     std::vector<sync::SessionChange> step = changes;
-    const bool reopen = !step.empty() && step.front().reopen;
-    // The test fault StaleReopen reopens a session as it was archived: its driver is not cleaned.
-    if (reopen && fault_ == TestFault::StaleReopen)
+    const bool load = !step.empty() && step.front().load;
+    // The test fault StaleLoad loads a session as it was archived: its driver is not cleaned.
+    if (load && fault_ == TestFault::StaleLoad)
         std::erase_if(step, [](const sync::SessionChange& c) { return c.driver.has_value(); });
-    if (!step.empty() && closed_.contains(id) && !(reopen && archived_.contains(id))) {
+    if (!step.empty() && closed_.contains(id) && !(load && archived_.contains(id))) {
         if (why != nullptr) {
-            *why = "session " + std::to_string(id) + (reopen ? " is closed for good: it is never reopened" :
+            *why = "session " + std::to_string(id) + (load ? " is closed for good: it is never loaded" :
                 " is closed: it takes no change");
         }
         return false;
     }
-    // A reopen brings the archived session back as the store keeps it; the step is checked against it (sync::stepFits).
+    // A load brings the archived session back as the store keeps it; the step is checked against it (sync::stepFits).
     std::optional<sync::StoredSession> back;
-    if (reopen) {
+    if (load) {
         const store::Session* kept = store_->session(id);
         if (kept == nullptr) {
             if (why != nullptr) *why = "session " + std::to_string(id) + " is not in the store";
@@ -178,7 +178,7 @@ bool DurableStore::commit(sync::SessionId id, const std::vector<sync::SessionCha
         }
     }
     // A close is written as the session's info, as it is by then, with the closed tag (store.h); an archive with the
-    // archived tag beside it. A reopen is the info with neither.
+    // archived tag beside it. A load is the info with neither.
     std::optional<sync::SessionInfo> info;
     if (held != sessions_.end()) {
         info = held->second.info;
@@ -198,11 +198,11 @@ bool DurableStore::commit(sync::SessionId id, const std::vector<sync::SessionCha
             sc.info.closed = fault_ != TestFault::VolatileClose;
             sc.info.archived = c.archive && sc.info.closed;
             sc.info.archived_ms = sc.info.archived ? c.archivedMs : 0;
-        } else if (c.reopen) {
+        } else if (c.load) {
             sc.kind = store::Change::Kind::SetInfo;
             sc.info = toStored(*info);
-            // The test fault VolatileReopen writes the reopen as the session still archived.
-            sc.info.closed = sc.info.archived = fault_ == TestFault::VolatileReopen;
+            // The test fault VolatileLoad writes the load as the session still archived.
+            sc.info.closed = sc.info.archived = fault_ == TestFault::VolatileLoad;
             sc.info.archived_ms = sc.info.archived ? info->archivedMs : 0;
         } else if (c.clearTranscript) {
             sc.kind = store::Change::Kind::Append;

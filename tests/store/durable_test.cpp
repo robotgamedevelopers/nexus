@@ -1950,14 +1950,14 @@ void test_close() {
     }
 }
 
-// Archiving and reopening (Command-W, Command-L; models/SessionLife.tla Archive, Reopen): an archive is a close that
-// the store keeps as archived, with its queue and its driver's state as they were, even mid-turn; a reopen opens it
+// Archiving and loading (Command-W, Command-L; models/SessionLife.tla Archive, Load): an archive is a close that
+// the store keeps as archived, with its queue and its driver's state as they were, even mid-turn; a load opens it
 // again under its own id, its driver clean (no turn open, nothing waiting, no continuation, no model choice owed), the
 // prompts that waited or were queued listed in its notice and not sent, counted under the limit and refused past it
 // (said in the session the tab shows), and never of a session closed for good; across a crash and a compaction it
-// stays open and its archive is gone. Plants: let reopenSession skip the limit check (the refusal check fails); keep the
-// driver as archived (the clean checks fail); write the reopen with the archived tag (the after-crash check fails).
-void test_reopen() {
+// stays open and its archive is gone. Plants: let loadSession skip the limit check (the refusal check fails); keep the
+// driver as archived (the clean checks fail); write the load with the archived tag (the after-crash check fails).
+void test_load() {
     store::MemFs fs;
     store::StoreOptions options;
     {
@@ -1993,28 +1993,28 @@ void test_reopen() {
         // Hub::archivedPage: the window's rows, newest first, labelled by the first prompt.
         const auto rows = hub.archivedPage("ada", 0).sessions();
         CHECK(rows.size() == 1 && rows[0]->id == 2 && sessionLabel(*rows[0]) == "hello");
-        // The freed place takes session 3: at the limit again, the reopen is refused, said in session 1 (the tab's).
+        // The freed place takes session 3: at the limit again, the load is refused, said in session 1 (the tab's).
         CHECK(hub.apply(create(6, "ada", 1), &why, "w"));
         CHECK(ds.size() == 2 && ds.nextId() == 4);
-        Action back = act(7, ActionKind::Reopen, 2);
+        Action back = act(7, ActionKind::Load, 2);
         back.request = 1;
         CHECK(!hub.apply(back, &why, "w"));
-        CHECK(why.find("was not reopened") != std::string::npos && why.find("at most 2") != std::string::npos);
+        CHECK(why.find("was not loaded") != std::string::npos && why.find("at most 2") != std::string::npos);
         CHECK(ds.archived(2) && ds.size() == 2);
         const StoredSession* one = ds.find(1);
         CHECK(one != nullptr && !one->transcript.empty() &&
-              one->transcript.back()->text.find("\"hello\" was not reopened") != std::string::npos);
+              one->transcript.back()->text.find("\"hello\" was not loaded") != std::string::npos);
         // Refused and counted: text on it, an open session, none, and one closed for good.
-        Action texted = act(8, ActionKind::Reopen, 2, "x");
+        Action texted = act(8, ActionKind::Load, 2, "x");
         CHECK(!hub.apply(texted, &why, "w") && why.find("carries no text") != std::string::npos);
-        CHECK(!hub.apply(act(9, ActionKind::Reopen, 1), &why, "w") && why.find("open already") != std::string::npos);
-        CHECK(!hub.apply(act(10, ActionKind::Reopen, 99), &why, "w") && why.find("no archived session") != std::string::npos);
+        CHECK(!hub.apply(act(9, ActionKind::Load, 1), &why, "w") && why.find("open already") != std::string::npos);
+        CHECK(!hub.apply(act(10, ActionKind::Load, 99), &why, "w") && why.find("no archived session") != std::string::npos);
         CHECK(hub.apply(closeOf(11, 3), &why, "w"));
         CHECK(ds.closed(3) && !ds.archived(3));
-        CHECK(!hub.apply(act(12, ActionKind::Reopen, 3), &why, "w") && why.find("closed for good") != std::string::npos);
+        CHECK(!hub.apply(act(12, ActionKind::Load, 3), &why, "w") && why.find("closed for good") != std::string::npos);
         CHECK(ds.applied("w") == 12);
-        // Room again: reopened under its own id, clean, its unsent prompts listed, no id minted.
-        CHECK(hub.apply(act(13, ActionKind::Reopen, 2), &why, "w"));
+        // Room again: loaded under its own id, clean, its unsent prompts listed, no id minted.
+        CHECK(hub.apply(act(13, ActionKind::Load, 2), &why, "w"));
         const StoredSession* two = ds.find(2);
         CHECK(two != nullptr && !ds.closed(2) && !ds.archived(2) && ds.size() == 2 && ds.nextId() == 4);
         if (two != nullptr) {
@@ -2184,7 +2184,7 @@ const Group kGroups[] = {{"restart", test_restart}, {"resend", test_resend}, {"c
                          {"friend_notes", test_friend_notes}, {"friend_notes_hub", test_friend_notes_hub},
                          {"native_bus_envelope", test_native_bus_envelope},
                          {"close", test_close}, {"archive_writes_nothing", test_archive_writes_nothing},
-                         {"close_batch", test_close_batch}, {"reopen", test_reopen},
+                         {"close_batch", test_close_batch}, {"load", test_load},
                          {"several_sessions", test_several_sessions}};
 
 } // namespace

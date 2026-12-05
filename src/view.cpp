@@ -7740,7 +7740,7 @@ struct Builder {
 
     // Command-L's list (AGENTS.md "Sessions"; view.h ArchivedListView): a modal of Prax's over the dimmed window, the
     // AI's archived sessions newest first, kShown rows at a time from `top`, each its label and when it was archived,
-    // the highlighted one a primary button. A click on a row reopens it (view.reopenSession); the keys are routed in
+    // the highlighted one a primary button. A click on a row loads it (view.loadSession); the keys are routed in
     // frame_host.cpp (Up, Down, Enter; Escape through dismissModal), and so is the wheel.
     void archivedDialog(PrLayoutNode window) {
         auto& list = view.archived;
@@ -7803,7 +7803,7 @@ struct Builder {
         else if (!list.problem.empty()) label(body, list.problem, muted);
         if (picked) {
             list.close();
-            if (view.reopenSession) view.reopenSession(*picked);
+            if (view.loadSession) view.loadSession(*picked);
         }
     }
 

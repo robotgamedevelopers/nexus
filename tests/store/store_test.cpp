@@ -1900,7 +1900,7 @@ void test_names() {
 
 // An archived session (Info::archived, archived_ms; the trailing tag 0xAA, written only beside the closed tag 0xA5):
 // the record carries 0xA5 then 0xAA and the time, so a reader from before, which skips the unknown tag, reads the
-// session as closed for good; across a crash and a compaction it reads back archived with its time; a reopen is the
+// session as closed for good; across a crash and a compaction it reads back archived with its time; a load is the
 // info with neither tag, and the session reads back open; the tag without the closed one means nothing. Plants: drop
 // get_archived from the snapshot read (the compacted check fails); write the tag without 0xA5 (the record check fails).
 void test_archived() {
@@ -1955,7 +1955,7 @@ void test_archived() {
         CHECK_OK(o.st);
         CHECK(o.s != nullptr && o.s->session(1)->info.archived && o.s->session(1)->info.archived_ms == 1764892800123 &&
               o.s->session(1)->transcript.size() == 1 && o.s->session(1)->transcript[0].text == "hello");
-        // The reopen: the info with neither tag, the same id, the transcript kept.
+        // The load: the info with neither tag, the same id, the transcript kept.
         CHECK_OK(o.s->commit(1, std::vector<Change>{info("ada")}, "w1", 3));
         CHECK(!o.s->session(1)->info.closed && !o.s->session(1)->info.archived && o.s->next_session() == 4);
     }
@@ -1965,7 +1965,7 @@ void test_archived() {
         CHECK_OK(o.st);
         CHECK(o.s != nullptr && !o.s->session(1)->info.closed && !o.s->session(1)->info.archived &&
               o.s->session(1)->transcript.size() == 1 && o.s->next_session() == 4);
-        CHECK_OK(o.s->commit(4, made("dee")));   // compacts again: the reopened session stays open
+        CHECK_OK(o.s->commit(4, made("dee")));   // compacts again: the loaded session stays open
     }
     {
         Opened o = open_store(fs, small);

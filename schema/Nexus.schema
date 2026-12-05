@@ -351,7 +351,7 @@ enum ActionKind
     TerminalInput,
     TerminalResize,
     TerminalClose,
-    Reopen
+    Load
 }
 
 // One action: its kind, the session it names (a create's to copy from; 0: none), a create's or an ensure's AI,

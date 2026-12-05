@@ -336,7 +336,7 @@ struct SessionMenuView {
 // Command-L's list of an AI's archived sessions (view.cpp archivedDialog; AGENTS.md "Sessions"): a modal over the
 // window, newest first, paged by the server (`nexus-server archived-page`): the first page is asked as it opens, and
 // the next once the highlight or the wheel reaches the last row held. Up and Down move the highlight, Enter or a click
-// reopens the session (View::reopenSession), Escape closes it with nothing sent.
+// loads the session (View::loadSession), Escape closes it with nothing sent.
 struct ArchivedListView {
     struct Row {
         std::uint64_t id = 0;
@@ -792,11 +792,11 @@ struct View {
     std::function<std::uint64_t()> shownSession;
     std::function<void(std::uint64_t)> archiveSession;
     // Command-L on an AI's tab: its archived sessions (ArchivedListView). askArchived asks the server for the page of
-    // the AI's below an id (0: the newest; LinkPort::requestArchived); reopenSession sends the reopen of one and has the
-    // tab show it once the server holds it again (sync::ActionKind::Reopen, Mirror::awaitReopen).
+    // the AI's below an id (0: the newest; LinkPort::requestArchived); loadSession sends the load of one and has the
+    // tab show it once the server holds it again (sync::ActionKind::Load, Mirror::awaitLoad).
     ArchivedListView archived;
     std::function<void(const std::string&, std::uint64_t)> askArchived;
-    std::function<void(std::uint64_t)> reopenSession;
+    std::function<void(std::uint64_t)> loadSession;
     // Whether the window can tell that session `id` of the tab in front holds nothing yet: every entry it holds of its
     // transcript is a notice, from its first, and nothing is queued (sync::SessionView). False when it cannot tell (not
     // in the state, or its transcript's start not held); unset, always false. For Command-W's no-question archive.

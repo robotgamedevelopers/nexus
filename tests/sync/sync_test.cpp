@@ -3841,20 +3841,20 @@ void hub_close_frees_the_place() {
     CHECK((r.closedIds == std::vector<SessionId>{1, 2}));
 }
 
-// A reopen on the server (Command-L; sync/hub.h Hub::reopenSession, models/SessionLife.tla Reopen) over the
+// A load on the server (Command-L; sync/hub.h Hub::loadSession, models/SessionLife.tla Load) over the
 // MemoryStore: an archived session is open again under its own id, in the state at its place by id (creation), its
-// driver clean and its responder told; a reopen past the limit is refused with a notice in the session the tab shows; a
-// session closed for good is never reopened; the window's page of archived sessions lists the AI's, newest first by id.
-// The action crosses the wire under its own name. Plants: let a reopen of a /close'd session through (the "closed for
-// good" check fails); skip Responder::reopened (the told check fails).
-void hub_reopen_an_archived_session() {
-    class Reopening : public RecordingResponder {
+// driver clean and its responder told; a load past the limit is refused with a notice in the session the tab shows; a
+// session closed for good is never loaded; the window's page of archived sessions lists the AI's, newest first by id.
+// The action crosses the wire under its own name. Plants: let a load of a /close'd session through (the "closed for
+// good" check fails); skip Responder::loaded (the told check fails).
+void hub_load_an_archived_session() {
+    class Loading : public RecordingResponder {
     public:
-        void reopened(SessionId id) override { reopenedIds.push_back(id); }
-        std::vector<SessionId> reopenedIds;
+        void loaded(SessionId id) override { loadedIds.push_back(id); }
+        std::vector<SessionId> loadedIds;
     };
     MemoryStore store;
-    Reopening r;
+    Loading r;
     Limits limits;
     limits.sessions = 2;
     Hub hub(store, limits, &r);
@@ -3870,21 +3870,21 @@ void hub_reopen_an_archived_session() {
     const auto adaPage = hub.archivedPage("ada", 0).sessions();
     CHECK(adaPage.size() == 1 && adaPage[0]->id == 1);
     CHECK(hub.archivedPage("bo", 0).sessions().size() == 1 && hub.archivedPage("ada", 1).sessions().empty());
-    // Two new sessions fill the places (ids 3 and 4); bo's reopen is refused, said in session 3.
+    // Two new sessions fill the places (ids 3 and 4); bo's load is refused, said in session 3.
     CHECK(hub.apply(ensure(0, "ada"), &why) && hub.apply(ensure(0, "bo"), &why));
     CHECK(store.size() == 2 && store.nextId() == 5);
-    Action back = act(ActionKind::Reopen, 2, "");
+    Action back = act(ActionKind::Load, 2, "");
     back.request = 3;
-    CHECK(!hub.apply(back, &why) && why.find("was not reopened") != std::string::npos);
-    CHECK(hub.state().find(3)->entries.back()->text.find("was not reopened") != std::string::npos);
-    CHECK(store.archived(2) && r.reopenedIds.empty());
-    // Session 4 closed for good: never reopened.
+    CHECK(!hub.apply(back, &why) && why.find("was not loaded") != std::string::npos);
+    CHECK(hub.state().find(3)->entries.back()->text.find("was not loaded") != std::string::npos);
+    CHECK(store.archived(2) && r.loadedIds.empty());
+    // Session 4 closed for good: never loaded.
     CHECK(hub.apply(act(ActionKind::Close, 4, ""), &why));
-    CHECK(!hub.apply(act(ActionKind::Reopen, 4, ""), &why) && why.find("closed for good") != std::string::npos);
+    CHECK(!hub.apply(act(ActionKind::Load, 4, ""), &why) && why.find("closed for good") != std::string::npos);
     // Room: 2 comes back under its own id, between 1 and 3 in the state (id order is creation order), clean.
-    CHECK(hub.apply(act(ActionKind::Reopen, 2, ""), &why));
+    CHECK(hub.apply(act(ActionKind::Load, 2, ""), &why));
     CHECK(store.find(2) != nullptr && !store.closed(2) && !store.archived(2) && store.nextId() == 5);
-    CHECK(r.reopenedIds == std::vector<SessionId>{2});
+    CHECK(r.loadedIds == std::vector<SessionId>{2});
     std::vector<SessionId> ids;
     for (const auto& s : hub.state().sessions()) ids.push_back(s->id);
     CHECK((ids == std::vector<SessionId>{2, 3}));
@@ -3893,23 +3893,23 @@ void hub_reopen_an_archived_session() {
     // ada's 1, archived idle with nothing waiting, comes back silent: its transcript as it was, no line saying so.
     CHECK(hub.apply(act(ActionKind::Close, 3, ""), &why));
     const auto lines = store.archivedSession(1)->transcript.size();
-    CHECK(hub.apply(act(ActionKind::Reopen, 1, ""), &why));
+    CHECK(hub.apply(act(ActionKind::Load, 1, ""), &why));
     CHECK(store.find(1) != nullptr && store.find(1)->transcript.size() == lines);
     CHECK(hub.archivedPage("bo", 0).sessions().empty());
     // The action crosses the wire under its own name, the shown session with it.
     Actions held(1);
-    Action reopen = act(ActionKind::Reopen, 1, "");
-    reopen.request = 3;
-    held.add(reopen);
+    Action load = act(ActionKind::Load, 1, "");
+    load.request = 3;
+    held.add(load);
     const auto parsed = Actions::parse(held.init_diff());
-    CHECK(parsed.size() == 1 && parsed[0].kind == ActionKind::Reopen && parsed[0].session == 1 &&
+    CHECK(parsed.size() == 1 && parsed[0].kind == ActionKind::Load && parsed[0].session == 1 &&
           parsed[0].request == 3);
 }
 
-// Command-L's pick in the window (Mirror::awaitReopen; models/TabSessions.tla ReopenShown): the tab shows the reopened
+// Command-L's pick in the window (Mirror::awaitLoad; models/TabSessions.tla LoadShown): the tab shows the loaded
 // session once a state holds it, by its id and not as the newest; a state past the action that holds none ends the
 // wait (refused); the person's pick replaces it.
-void mirror_awaits_a_reopened_session() {
+void mirror_awaits_a_loaded_session() {
     Model m(ais2());
     Mirror mirror;
     const std::size_t ada = m.tab(0).id;
@@ -3920,27 +3920,27 @@ void mirror_awaits_a_reopened_session() {
     const Sessions one({view(1, "ada", "one"), view(5, "ada", "five")});
     mirror.apply(m, one);
     CHECK(mirror.show(m, 0, 5, one));
-    mirror.awaitReopen(ada, 3, 7);
-    CHECK(mirror.reopening(ada) == 3 && mirror.awaiting(ada) == 0);
+    mirror.awaitLoad(ada, 3, 7);
+    CHECK(mirror.loading(ada) == 3 && mirror.awaiting(ada) == 0);
     // Another session made meanwhile, newer than 3, is not it.
     Sessions newer({view(1, "ada", "one"), view(5, "ada", "five"), view(6, "ada", "six")});
     newer.setNextAction(7);
     mirror.apply(m, newer);
-    CHECK(mirror.session(ada) == 5 && mirror.reopening(ada) == 3);
+    CHECK(mirror.session(ada) == 5 && mirror.loading(ada) == 3);
     Sessions back({view(1, "ada", "one"), view(3, "ada", "three"), view(5, "ada", "five"), view(6, "ada", "six")});
     back.setNextAction(8);
     CHECK(mirror.apply(m, back));
-    CHECK(mirror.session(ada) == 3 && mirror.reopening(ada) == 0);
+    CHECK(mirror.session(ada) == 3 && mirror.loading(ada) == 0);
     CHECK(m.tab(0).transcript.size() == 1 && m.tab(0).transcript[0].text == "three");
     // Refused: answered with no session 2; the tab stays.
-    mirror.awaitReopen(ada, 2, 9);
+    mirror.awaitLoad(ada, 2, 9);
     Sessions refused({view(1, "ada", "one"), view(3, "ada", "three"), view(5, "ada", "five")});
     refused.setNextAction(10);
     mirror.apply(m, refused);
-    CHECK(mirror.reopening(ada) == 0 && mirror.session(ada) == 3);
+    CHECK(mirror.loading(ada) == 0 && mirror.session(ada) == 3);
     // A pick ends the wait.
-    mirror.awaitReopen(ada, 2, 11);
-    CHECK(mirror.show(m, 0, 1, refused) && mirror.reopening(ada) == 0);
+    mirror.awaitLoad(ada, 2, 11);
+    CHECK(mirror.show(m, 0, 1, refused) && mirror.loading(ada) == 0);
 }
 
 // What a confirmed /close sends: a close of the session the tab shows, then an ensure of its AI; nothing from a tab that
@@ -4120,8 +4120,8 @@ const Case kCases[] = {
     {"stop_never_filtered_by_the_window", stop_never_filtered_by_the_window},
     {"hub_close_frees_the_place", hub_close_frees_the_place},
     {"close_actions_rules", close_actions_rules},
-    {"hub_reopen_an_archived_session", hub_reopen_an_archived_session},
-    {"mirror_awaits_a_reopened_session", mirror_awaits_a_reopened_session},
+    {"hub_load_an_archived_session", hub_load_an_archived_session},
+    {"mirror_awaits_a_loaded_session", mirror_awaits_a_loaded_session},
     {"mirror_follows_a_closed_session", mirror_follows_a_closed_session},
     {"sessions_activity_and_tool_lines", sessions_activity_and_tool_lines},
     {"hub_activity", hub_activity},

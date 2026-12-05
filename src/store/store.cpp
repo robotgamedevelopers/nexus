@@ -325,9 +325,9 @@ void get_names(Reader& r, Info& info) {
 }
 
 // Optional trailing tag, after every other in a SetInfo change and at the end of a session's snapshot frame (after the
-// names): the session was archived (Command-W), not closed for good, and may be reopened (Command-L); u64 when, in ms
+// names): the session was archived (Command-W), not closed for good, and may be loaded (Command-L); u64 when, in ms
 // of the server's wall clock (0: not known). It rides only with the closed tag 0xA5, so an older reader, which skips
-// it, reads the session as closed and writes it no more; this build reads the pair as archived. A reopen writes the
+// it, reads the session as closed and writes it no more; this build reads the pair as archived. A load writes the
 // info with neither (store.h, docs/formats.md "Archived sessions").
 constexpr std::uint8_t kSessionArchived = 0xAA;
 void put_archived(Writer& w, const Info& info) {

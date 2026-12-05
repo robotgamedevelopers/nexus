@@ -554,6 +554,7 @@ private:
     void queueOpening(std::size_t tabId);
     void sendAfterCreate();
     void newPagesAfterApply();
+    void sendDue(std::size_t i);
     // Whether an Enter in the active tab would go to sign-in rather than send (activateSignIn's answer, without acting).
     bool signInTakesEnter() const;
     struct LimitSelection { uint64_t request, action; };

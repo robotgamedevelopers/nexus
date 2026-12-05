@@ -1476,7 +1476,7 @@ void Drivers::closed(sync::SessionId id) {
     run(id, it->second.sup.shutdown(now), now, false);
 }
 
-void Drivers::reopened(sync::SessionId id) {
+void Drivers::loaded(sync::SessionId id) {
     unresolved_.erase(id);
     if (auto it = slots_.find(id); it != slots_.end()) {
         Slot& t = it->second;
@@ -1492,7 +1492,7 @@ void Drivers::reopened(sync::SessionId id) {
         }
         slots_.erase(it);
     }
-    log(id, "the archived session was reopened: its next prompt starts its driver on the harness's own session");
+    log(id, "the archived session was loaded: its next prompt starts its driver on the harness's own session");
     if (started_) showResolved(id, resolve(id));
 }
 

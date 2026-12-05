@@ -51,10 +51,10 @@ public:
 
     // Test-only, for the trace binding's negative checks (tests/store/session_close_walk.cpp --fault), which TLC must
     // reject (models/SessionLife.tla): CountClosed counts closed sessions toward the limit, as before closing existed;
-    // VolatileClose closes a session here but writes it to the store still open; VolatileReopen reopens one here but
-    // writes it to the store still archived; StaleReopen reopens one without the step's driver change, so its turn as
+    // VolatileClose closes a session here but writes it to the store still open; VolatileLoad loads one here but
+    // writes it to the store still archived; StaleLoad loads one without the step's driver change, so its turn as
     // archived stays. Never set by the server.
-    enum class TestFault { None, CountClosed, VolatileClose, VolatileReopen, StaleReopen };
+    enum class TestFault { None, CountClosed, VolatileClose, VolatileLoad, StaleLoad };
     void testFault(TestFault fault) { fault_ = fault; }
 
     // Group commit (store::Store::begin_batch, flush): every commit until flush() is applied here and appended, and
@@ -77,7 +77,7 @@ private:
     bool busy_ = false;
     std::map<sync::SessionId, sync::StoredSession> sessions_;
     std::set<sync::SessionId> closed_;
-    std::set<sync::SessionId> archived_;     // the closed sessions that were archived: a reopen may open them again
+    std::set<sync::SessionId> archived_;     // the closed sessions that were archived: a load may open them again
     TestFault fault_ = TestFault::None;
 };
 

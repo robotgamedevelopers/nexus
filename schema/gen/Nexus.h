@@ -171,7 +171,7 @@ enum class ActionKind : uint8_t
     TerminalInput = 28,
     TerminalResize = 29,
     TerminalClose = 30,
-    Reopen = 31,
+    Load = 31,
     Max = 31, // the exported extent (SPEC §4.2)
 };
 
@@ -211,7 +211,7 @@ inline const char * EnumName( ActionKind value )
         case ActionKind::TerminalInput: return "TerminalInput";
         case ActionKind::TerminalResize: return "TerminalResize";
         case ActionKind::TerminalClose: return "TerminalClose";
-        case ActionKind::Reopen: return "Reopen";
+        case ActionKind::Load: return "Load";
         default: return "???";
     }
 }

@@ -238,7 +238,7 @@ enum ActionKind
     variant TerminalInput id=0x137d5adf533fa567
     variant TerminalResize id=0x5d7b466226f5100d
     variant TerminalClose id=0x496bb63b1ddf295f
-    variant Reopen id=0xd92f50233df5a438
+    variant Load id=0xd92f50233df5a438
 
 enum Activity
     variant Idle id=0xc92905d14a9421f3

@@ -1548,11 +1548,11 @@ void lastSessionKeepsCommandW() {
 // Command-L on an AI's tab: the list of its archived sessions opens and asks the server for the first page (below no
 // id); the rows come newest first, each with its archive time; Down past the last row asks the next page below the
 // oldest held, and an empty page ends the asking; Up and Down move the highlight on the press only; Escape closes and
-// sends nothing; Enter reopens the highlighted one (a Reopen naming it, and the tab's shown session for a refusal);
+// sends nothing; Enter loads the highlighted one (a Load naming it, and the tab's shown session for a refusal);
 // once the server holds it again the tab shows it, in the menu at its place by creation (between 1 and 4, not the
 // top). Plants: drop the Command-L binding from window.star (the list never opens); ask the next page with before = 0
-// (the second ask's check fails); have reopenSession skip awaitReopen (the tab stays on "fourth").
-void archivedListReopens() {
+// (the second ask's check fails); have loadSession skip awaitLoad (the tab stays on "fourth").
+void archivedListLoads() {
     Window w({{1, "first"}, {4, "fourth"}});
     w.pick(0);                                    // "fourth"
     CHECK(w.transcriptHas("fourth"));
@@ -1600,7 +1600,7 @@ void archivedListReopens() {
     w.key(PrAppKey_Escape, PrAppKeyCode_Escape);
     w.frames(2);
     CHECK(!w.view.archived.open() && openModal(w.view) == nullptr && w.link.sent.size() == sent);
-    // Open again: a fresh first page; Down to "second", Enter reopens it.
+    // Open again: a fresh first page; Down to "second", Enter loads it.
     w.key(PrAppKey('L'), PrAppKeyCode_KeyL, style::kCommand);
     CHECK(w.view.archived.open() && w.view.archived.rows.empty());
     CHECK(w.link.asked.size() == 3 && w.link.asked.back().second == 0);
@@ -1614,9 +1614,9 @@ void archivedListReopens() {
     CHECK(!w.view.archived.open());
     CHECK(w.link.sent.size() == sent + 1);
     if (w.link.sent.size() != sent + 1) return;
-    CHECK(w.link.sent.back().kind == sync::ActionKind::Reopen && w.link.sent.back().session == 2 &&
+    CHECK(w.link.sent.back().kind == sync::ActionKind::Load && w.link.sent.back().session == 2 &&
           w.link.sent.back().request == 4 && w.link.sent.back().text.empty());
-    CHECK(w.ai().draft.empty());                  // Enter reopened; nothing was sent as a prompt
+    CHECK(w.ai().draft.empty());                  // Enter loaded; nothing was sent as a prompt
     // The server holds it again: the tab shows it, at its place by creation.
     w.open = {{1, "first"}, {2, "second"}, {4, "fourth"}};
     w.publish();
@@ -1625,7 +1625,7 @@ void archivedListReopens() {
     w.click(w.tabNode("rowan"));
     CHECK((w.rows() == std::vector<std::string>{"fourth", "second", "first"}));
     w.key(PrAppKey_Escape, PrAppKeyCode_Escape);
-    // A click on a row reopens too; a failed page says why.
+    // A click on a row loads too; a failed page says why.
     w.key(PrAppKey('L'), PrAppKeyCode_KeyL, style::kCommand);
     w.link.pages.push_back({"rowan", 0, {row(3, "third", 0)}, false, {}});
     w.frames(2);
@@ -1634,7 +1634,7 @@ void archivedListReopens() {
     CHECK(w.view.archived.problem == "not reached" && w.view.archived.end);
     if (w.view.archived.rowNodes.size() == 1) w.click(w.view.archived.rowNodes[0]);
     w.frames(2);
-    CHECK(!w.view.archived.open() && w.link.sent.back().kind == sync::ActionKind::Reopen &&
+    CHECK(!w.view.archived.open() && w.link.sent.back().kind == sync::ActionKind::Load &&
           w.link.sent.back().session == 3);
 }
 
@@ -2170,7 +2170,7 @@ int main(int argc, char** argv) {
     switchBackIsInstant();
     lastSessionKeepsCommandW();
     everyCloseRequestsTheCloseCueOnce();
-    archivedListReopens();
+    archivedListLoads();
     closedLeaves();
     wrapIsASetting();
     tabStepAtTheEndsIsQuiet();

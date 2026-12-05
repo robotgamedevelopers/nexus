@@ -2,7 +2,7 @@
 // DurableStore on MemFs, as nexus-server does (each pass a batch, made durable by its flush), through creates at and
 // past the limit on sessions, turns opened and ended in a session (its driver's state committed as a responder commits
 // it), closes for good (of open sessions, and of closed or unknown ones, which are refused; refused too while a turn is
-// open), archives (Command-W: carried out mid-turn too), reopens (Command-L: of archived sessions, and of sessions
+// open), archives (Command-W: carried out mid-turn too), loads (Command-L: of archived sessions, and of sessions
 // closed for good or unknown, refused, and refused past the limit), flushes, and crashes that keep nothing the batch
 // had not made durable, each followed by a restart that opens the store again. After each step it records the event
 // and what the store holds: the next id, the open sessions, the closed ones and the archived among them, the count the
@@ -10,11 +10,11 @@
 // SessionLifeTraceData.tla, which models/SessionLifeTrace.tla checks step by step against the spec
 // (tests/store/CMakeLists.txt, tlc_session_life_trace_*).
 //
-//   session_close_walk <seed> <steps> [--fault count|volatile|vreopen|stale] <out.tla>
+//   session_close_walk <seed> <steps> [--fault count|volatile|vload|stale] <out.tla>
 //
 // --fault runs the code with DurableStore::TestFault set, which TLC must reject: `count` counts closed sessions toward
-// the limit; `volatile` writes a close to the store as the session still open; `vreopen` writes a reopen to the store as
-// the session still archived; `stale` reopens a session without cleaning its driver's state. No time, no sockets, no
+// the limit; `volatile` writes a close to the store as the session still open; `vload` writes a load to the store as
+// the session still archived; `stale` loads a session without cleaning its driver's state. No time, no sockets, no
 // network, no files but the one written.
 
 #include "server/durable.h"
@@ -118,15 +118,15 @@ public:
         record(archive ? "archive" : "close", id);
     }
 
-    // Command-L's pick: a reopen of session `id`.
-    void reopen(SessionId id) {
+    // Command-L's pick: a load of session `id`.
+    void load(SessionId id) {
         Action a;
         a.num = ds_->applied("w") + 1;
-        a.kind = ActionKind::Reopen;
+        a.kind = ActionKind::Load;
         a.session = id;
         std::string why;
         hub_->apply(a, &why, "w");      // refused for a session not archived, or past the limit, counted
-        record("reopen", id);
+        record("load", id);
     }
 
     bool flush() {
@@ -168,7 +168,7 @@ private:
 };
 
 int usage() {
-    std::fprintf(stderr, "usage: session_close_walk <seed> <steps> [--fault count|volatile|vreopen|stale] <out.tla>\n");
+    std::fprintf(stderr, "usage: session_close_walk <seed> <steps> [--fault count|volatile|vload|stale] <out.tla>\n");
     return 2;
 }
 
@@ -183,8 +183,8 @@ int main(int argc, char** argv) {
         if (std::strcmp(argv[3], "--fault") != 0) return usage();
         if (std::strcmp(argv[4], "count") == 0) fault = server::DurableStore::TestFault::CountClosed;
         else if (std::strcmp(argv[4], "volatile") == 0) fault = server::DurableStore::TestFault::VolatileClose;
-        else if (std::strcmp(argv[4], "vreopen") == 0) fault = server::DurableStore::TestFault::VolatileReopen;
-        else if (std::strcmp(argv[4], "stale") == 0) fault = server::DurableStore::TestFault::StaleReopen;
+        else if (std::strcmp(argv[4], "vload") == 0) fault = server::DurableStore::TestFault::VolatileLoad;
+        else if (std::strcmp(argv[4], "stale") == 0) fault = server::DurableStore::TestFault::StaleLoad;
         else return usage();
     }
     const char* out = argv[argc - 1];
@@ -209,7 +209,7 @@ int main(int argc, char** argv) {
         } else if (pick < 17) {
             // Mostly an archived session; now and then one closed for good, open or never made (refused, counted).
             const auto archived = walk.archivedIds();
-            walk.reopen(!archived.empty() && rng.below(5) != 0 ? archived[rng.below(archived.size())]
+            walk.load(!archived.empty() && rng.below(5) != 0 ? archived[rng.below(archived.size())]
                                                               : 1 + rng.below(walk.nextId() + 1));
         } else if (pick < 22) {
             if (!walk.flush()) return 1;

@@ -98,13 +98,13 @@ struct SessionChange {
     bool clearTranscript = false;
     // The session closes: the last change of its step. It stays in the store as it is, and takes no step again.
     bool close = false;
-    // With close: the close is an archive (Command-W), which a reopen may undo; archivedMs is when (the server's wall
+    // With close: the close is an archive (Command-W), which a load may undo; archivedMs is when (the server's wall
     // clock, ms; 0: not known). A close without it is final (/close).
     bool archive = false;
     std::uint64_t archivedMs = 0;
     // The first change of a step to an archived session: it is open again, under its own id, with its transcript,
-    // queue and driver as they were archived, then the step's other changes (Hub::reopenSession cleans its driver).
-    bool reopen = false;
+    // queue and driver as they were archived, then the step's other changes (Hub::loadSession cleans its driver).
+    bool load = false;
 };
 
 // The take change: the oldest queued prompt leaves the queue.
@@ -113,10 +113,10 @@ SessionChange takeQueued();
 SessionChange infoChange(SessionInfo info);
 // The close change.
 SessionChange closeChange();
-// The archive change: a close a reopen may undo, archived at `ms` (0: not known).
+// The archive change: a close a load may undo, archived at `ms` (0: not known).
 SessionChange archiveChange(std::uint64_t ms);
-// The reopen change, first in its step.
-SessionChange reopenChange();
+// The load change, first in its step.
+SessionChange loadChange();
 
 // One archived session, as a page of them lists it (SessionStore::archivedPage): its id, what it is (its archivedMs
 // set), and the person's first prompt in it, for a session from before names (sync/tab_sessions.h sessionLabel).
@@ -135,7 +135,7 @@ public:
     virtual std::vector<SessionId> ids() const = 0;     // in order
     virtual std::vector<SessionId> closedIds() const = 0;   // the closed sessions it keeps, in order
     virtual bool closed(SessionId id) const = 0;
-    // An archived session is a closed one that a reopen may open again (SessionChange::archive, reopen); every other
+    // An archived session is a closed one that a load may open again (SessionChange::archive, load); every other
     // closed session is closed for good.
     virtual bool archived(SessionId id) const = 0;
     // Up to `count` of AI `ai`'s archived sessions with ids below `before` (0: no bound), newest (highest id) first.
@@ -148,7 +148,7 @@ public:
     // One step, all or none: `changes` to session `id`, and, when `client` is not empty, that client's applied counter
     // set to `num`. A session the store does not hold is made only by a step to id nextId() whose first change is an
     // info; a step with no changes names no session (id 0); a step to a closed session, or with a change after a close,
-    // is refused, but for a step to an archived session whose first change is a reopen (its id is unchanged, and it
+    // is refused, but for a step to an archived session whose first change is a load (its id is unchanged, and it
     // counts toward size() again). False, with why, when the step was not taken; a store that failed to write takes no later step
     // either (failed()).
     virtual bool commit(SessionId id, const std::vector<SessionChange>& changes, const std::string& client,
@@ -159,7 +159,7 @@ public:
     virtual bool failed() const = 0;
 };
 
-// Whether a step of `changes` to session `id` may be taken by a store that holds `had` (null: not held; for a reopen,
+// Whether a step of `changes` to session `id` may be taken by a store that holds `had` (null: not held; for a load,
 // the archived session) and whose next id is `next`: refused with why otherwise. Both stores apply this one rule.
 bool stepFits(SessionId id, const StoredSession* had, SessionId next, const std::vector<SessionChange>& changes,
               std::string* why);
@@ -308,10 +308,10 @@ public:
     }
     // Session `id` was just closed, durable: its driver is ended, and nothing of it is written again.
     virtual void closed(SessionId id) { (void)id; }
-    // Archived session `id` was just reopened, durable, its driver's state cleaned (Hub::reopenSession): what is left of
+    // Archived session `id` was just loaded, durable, its driver's state cleaned (Hub::loadSession): what is left of
     // its archived driver goes unread, and it resumes as a restart resumes a session, its next driver on the harness's
     // own session (DriverState::session).
-    virtual void reopened(SessionId id) { (void)id; }
+    virtual void loaded(SessionId id) { (void)id; }
 };
 
 // Where the secret dialog's effects go besides the sessions (sync/secrets.h): each asker's one answer, and the log's
@@ -945,7 +945,7 @@ private:
     bool secretAction(const Action& action, std::string* why, const std::string& client);
     bool createSession(const Action& action, std::string* why, const std::string& client, bool requireDefault = false);
     bool closeSession(const Action& action, std::string* why, const std::string& client);
-    bool reopenSession(const Action& action, std::string* why, const std::string& client);
+    bool loadSession(const Action& action, std::string* why, const std::string& client);
     bool make(const Action& action, const SessionInfo& info, std::string* why, const std::string& client);
     // `notes`: friend notes that ride on this prompt when it starts a turn (Hub::apply, a person's prompt), given once
     // it is committed.
