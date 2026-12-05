@@ -218,7 +218,7 @@ struct App {
     std::unique_ptr<PromptAttachments> demoPending;     // --demo-pending: the attachments shown above the prompt
     bool backdrop = false;          // --backdrop: the screenshot is see-through over stripes
     bool sessionMenuShot = false;   // --session-menu: the screenshot shows the session menu open (routeSessionMenu)
-    bool archiveShot = false;       // --archive-ask: the screenshot shows Command-W's question (view.cpp archiveDialog)
+    bool archiveShot = false;       // --archive-ask: the screenshot shows Command-W's modal (view.cpp modalCard)
     std::unique_ptr<PraxTerminals> terminals;   // over the window's kit, from open() to close()
     std::vector<Machine> machines;  // the fleet's machines, which name a terminal tab in ssh to one (remote.h)
     std::unique_ptr<PraxBoard> board;           // the sprint tab's page, over the window's kit, from open() to close()
@@ -1400,15 +1400,18 @@ int screenshot(App& a, const char* path, PrVec2 extent, float ratio) {
         for (int i = 0; i < 4; ++i)
             frame();
     }
-    // --archive-ask: Command-W's question over the AI's tab, "Do you really want to archive this session?", as Command-W
-    // opens it on the session the tab shows.
+    // --archive-ask: Command-W's modal over the AI's tab (window.star _modals archive_session), as Command-W opens it
+    // on the session the tab shows.
     if (a.archiveShot) {
         const std::uint64_t shown = a.view.shownSession ? a.view.shownSession() : 0;
         if (shown == 0) {
             std::fprintf(stderr, "nexus: --archive-ask needs an AI's tab in front that shows a session\n");
             menuFailed = true;
         } else {
-            a.view.archiveAsk = shown;
+            if (!openModalCard(a.view, "archive_session", shown)) {
+                std::fprintf(stderr, "nexus: --archive-ask: the policy declares no archive_session modal\n");
+                menuFailed = true;
+            }
             for (int i = 0; i < 4; ++i)
                 frame();
         }

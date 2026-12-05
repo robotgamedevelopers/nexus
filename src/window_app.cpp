@@ -210,6 +210,71 @@ bool readMenuRowsIn(const PrJson* d, std::vector<MenuRow>& rows, std::string& wh
     return true;
 }
 
+bool oneLine(std::string_view text, std::size_t most) {
+    return !text.empty() && text.size() <= most &&
+        std::none_of(text.begin(), text.end(), [](unsigned char c) { return c < 32 || c == 127; });
+}
+
+// The answer's modals (window_app.h ModalSpec; window.star _modals): each a title, lines, buttons and the action its yes
+// runs. Anything the window could not draw as it is declared is refused here, so a modal never shows half made.
+bool readModalsIn(const PrJson* d, std::map<std::string, ModalSpec>& modals, std::string& why) {
+    modals.clear();
+    const auto all = prJsonMember(d, 0, {"modals", 6});
+    if (all == kPrJsonMissing) return true;
+    if (prJsonKind(d, all) != PrJsonKind_Object || prJsonCount(d, all) > 32) {
+        why = "modals must be an object of at most 32 modals by id";
+        return false;
+    }
+    for (auto at = prJsonFirst(d, all); at != kPrJsonMissing; at = prJsonAfter(d, all, at)) {
+        const std::string id(stringAt(d, at));
+        const auto row = prJsonMember(d, all, {id.data(), id.size()});
+        const auto refuse = [&](const std::string& what) {
+            why = "modals." + id.substr(0, 64) + ": " + what;
+            return false;
+        };
+        if (!oneLine(id, 64) || prJsonKind(d, row) != PrJsonKind_Object) return refuse("must be an object under a short id");
+        ModalSpec spec;
+        spec.title = std::string(stringAt(d, prJsonMember(d, row, {"title", 5})));
+        if (!oneLine(spec.title, 256)) return refuse("needs a title of 1 to 256 bytes of one line");
+        const auto lines = prJsonMember(d, row, {"lines", 5});
+        if (lines != kPrJsonMissing && (prJsonKind(d, lines) != PrJsonKind_Array || prJsonCount(d, lines) > 4))
+            return refuse("lines must be a list of at most 4 texts");
+        for (uint32_t i = 0; i < prJsonCount(d, lines); ++i) {
+            const auto line = stringAt(d, prJsonElement(d, lines, i));
+            if (line.empty() || line.size() > 1024) return refuse("each line is 1 to 1024 bytes");
+            spec.lines.emplace_back(line);
+        }
+        const auto fields = prJsonMember(d, row, {"fields", 6});
+        if (fields != kPrJsonMissing && (prJsonKind(d, fields) != PrJsonKind_Array || prJsonCount(d, fields) != 0))
+            return refuse("fields must be an empty list: the window draws no field in a modal yet");
+        const auto buttons = prJsonMember(d, row, {"buttons", 7});
+        if (prJsonKind(d, buttons) != PrJsonKind_Array || prJsonCount(d, buttons) == 0 || prJsonCount(d, buttons) > 4)
+            return refuse("needs a list of 1 to 4 buttons");
+        int yes = 0, no = 0;
+        for (uint32_t i = 0; i < prJsonCount(d, buttons); ++i) {
+            const auto b = prJsonElement(d, buttons, i);
+            ModalButton button{std::string(stringAt(d, prJsonMember(d, b, {"label", 5}))),
+                               std::string(stringAt(d, prJsonMember(d, b, {"role", 4})))};
+            if (!oneLine(button.label, 64)) return refuse("each button needs a label of 1 to 64 bytes of one line");
+            if (button.role == "yes") ++yes;
+            else if (button.role == "no") ++no;
+            else return refuse("a button's role is \"yes\" or \"no\"");
+            spec.buttons.push_back(std::move(button));
+        }
+        if (yes > 1 || no > 1) return refuse("at most one yes button and one no button");
+        const auto own = prJsonMember(d, row, {"own_cue", 7});
+        if (own != kPrJsonMissing && prJsonKind(d, own) != PrJsonKind_True && prJsonKind(d, own) != PrJsonKind_False)
+            return refuse("own_cue must be a boolean");
+        spec.ownCue = prJsonKind(d, own) == PrJsonKind_True;
+        spec.action = std::string(stringAt(d, prJsonMember(d, row, {"action", 6})));
+        if (std::none_of(std::begin(kModalActions), std::end(kModalActions),
+                [&](const char* known) { return spec.action == known; }))
+            return refuse("action \"" + spec.action.substr(0, 64) + "\" is not one the window knows (archive_session, logout)");
+        modals.emplace(id, std::move(spec));
+    }
+    return true;
+}
+
 bool groupName(std::string_view name) {
     return !name.empty() && name.size() <= 64 && std::none_of(name.begin(), name.end(),
         [](unsigned char c) { return c < 32 || c == 127; });
@@ -974,6 +1039,15 @@ bool readMenuRows(std::string_view json, std::vector<MenuRow>& rows, std::string
     return readMenuRowsIn(doc.get(), rows, why);
 }
 
+bool readModals(std::string_view json, std::map<std::string, ModalSpec>& modals, std::string& why) {
+    std::unique_ptr<PrJson, decltype(&prJsonDestroy)> doc(prJsonCreate(), prJsonDestroy);
+    if (!prJsonParse(doc.get(), {json.data(), json.size()}, nullptr)) {
+        why = "not JSON";
+        return false;
+    }
+    return readModalsIn(doc.get(), modals, why);
+}
+
 namespace {
 
 bool readWindow(const std::string& answer, std::string_view tab, bool promptOpen, MessageCardStyle& card,
@@ -1001,6 +1075,7 @@ bool readWindow(const std::string& answer, std::string_view tab, bool promptOpen
         return false;
     }
     if (!readMenuRowsIn(d, surface.menuRows, why)) return false;
+    if (!readModalsIn(d, surface.modals, why)) return false;
     centered = signInOnSelect = false;
     if (!readFlag(d, 0, {"centered_account_menu", 21}, centered) ||
         !readFlag(d, 0, {"sign_in_on_select", 17}, signInOnSelect)) {

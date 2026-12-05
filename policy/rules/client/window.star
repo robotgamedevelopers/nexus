@@ -232,6 +232,48 @@ def _close_words(config):
     words.update(config.get("close_session", {}))
     return words
 
+# The window's modals, as data (Glenn, 2026-12-04: "There should be standardized code that can just be called by
+# starlark to create these type of model dialogs", "All modals should be one thing, with configuration passed in from
+# starlark", "There should be no duplication across different models."). The window draws every one with the same code
+# (src/view.cpp modalCard): a rounded card centred on the whole window over the dimmed window, the pulsing orange
+# outline, the title, the body lines, the buttons; Enter is the "yes" button, Escape the "no", each on its press. A
+# declaration says only what differs from _MODAL_DEFAULTS: its title, its lines ({name} fields the window fills: {ai},
+# {account}), its buttons, the action its "yes" runs (one the window knows: window_app.h kModalActions), and own_cue
+# when that action plays its own cue (a session closed plays the close cue, never the accept cue as well). Every modal
+# plays the same accept and cancel cues (sounds.confirm, sounds.cancel); no declaration chooses its own. A fork
+# rewords or adds one with `modals` in its config, by id, over these.
+_MODAL_DEFAULTS = {
+    "lines": [],
+    "fields": [],
+    "buttons": [{"label": "yes", "role": "yes"}, {"label": "no", "role": "no"}],
+    "own_cue": False,
+}
+
+def _modals(config):
+    text = config.get("ui_text", {})
+    sign_out = text.get("sign_out_title", "Log out")
+    declared = {
+        # Command-W on an AI's tab (Glenn, 2026-12-04: "Archive session?", "press enter, yes. cancel no.").
+        "archive_session": {"title": "Archive session?", "action": "archive_session", "own_cue": True},
+        # /logout.
+        "logout": {
+            "title": sign_out + "?",
+            "lines": [line for line in [text.get("logout_confirmation", ""), text.get("logout_needs_sign_in", "")] if line],
+            "buttons": [{"label": sign_out, "role": "yes"}, {"label": text.get("cancel", "Cancel"), "role": "no"}],
+            "action": "logout",
+        },
+    }
+    for name, change in config.get("modals", {}).items():
+        merged = dict(declared.get(name, {}))
+        merged.update(change)
+        declared[name] = merged
+    modals = {}
+    for name, declaration in declared.items():
+        modal = dict(_MODAL_DEFAULTS)
+        modal.update(declaration)
+        modals[name] = modal
+    return modals
+
 # /help: a full-window sheet over the whole page (Glenn, 2026-12-01: "I suggest a full screen popup over the whole page,
 # with cancel on ESC to leave it. And separate out a nice display of the slash commands and the keyboard commands,
 # grouped nicely by function if possible."). The policy answers the help event with the sheet, as data: its words, its
@@ -947,6 +989,7 @@ def handle(event, state, config):
             "notification_quiet_ais": config.get("notification_quiet_ais", []),
             "hide_when_apps_open": config.get("hide_when_apps_open", ["com.blacktree.Quicksilver"]),
             "account_menu": config.get("account_menu", {}),
+            "modals": _modals(config),
             "overlay_opacity": config.get("overlay_opacity", 0.60),
             "tab_groups": groups,
             "closable": closable,
@@ -1031,9 +1074,9 @@ def handle(event, state, config):
                     else:
                         continue
                     window["shortcuts"] = _bind(window["shortcuts"], "Tab", ["replace_draft", command + next_value])
-        # On an AI's tab the close key (Command-W) archives the session it shows, after the window asks "Do you really
-        # want to archive this session?" (src/view.cpp archiveDialog; AGENTS.md "Sessions"). With the AI's last live
-        # session the window does what close_tab did there before, unchanged (view.cpp ArchiveSession).
+        # On an AI's tab the close key (Command-W) archives the session it shows, after the window asks with the
+        # archive_session modal (_modals; AGENTS.md "Sessions"). With the AI's last live session the window does what
+        # close_tab did there before, unchanged (view.cpp ArchiveSession).
         if state["tab"] == "ai":
             for chord, action in config.get("window_keys", _WINDOW_KEYS).items():
                 if action == "close_tab":
